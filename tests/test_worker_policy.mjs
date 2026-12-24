@@ -26,6 +26,31 @@ try {
   writeFileSync(join(dir, 'config.toml'), `model = "${FIXED_MODEL}"\n[mcp_servers.aws-mcp]\ncommand = "unused"\n`);
   writeFileSync(join(dir, 'models_cache.json'), JSON.stringify({ models: [{ slug: FIXED_MODEL }] }));
   assert.equal(nativeModel(dir, dir), FIXED_MODEL);
+  // DS-1917: the settings the Codex app writes for itself pass in the forms it writes, and in no other.
+  const plain = readFileSync(join(dir, 'config.toml'), 'utf8');
+  const withConfig = (top, tables) => { writeFileSync(join(dir, 'config.toml'), `${top}\n${plain}\n${tables}\n`); return nativeModel(dir, dir); };
+  assert.equal(withConfig('service_tier = "default"', `[notice.model_migrations]
+"gpt-5.4" = "gpt-5.5"
+[features]
+js_repl = false
+[shell_environment_policy.set]
+NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S = "abc"
+[hooks.state."/repo/.codex/hooks.json:session_start:0:0"]
+trusted_hash = "sha256:abc"`), FIXED_MODEL);
+  for (const [top, tables] of [['service_tier = "fast"', ''], ['unknown_key = true', ''], ['', '[notice]\nother = true'],
+    ['', '[features]\njs_repl = true'], ['', '[features]\njs_repl = false\nmulti_agent = true'],
+    ['', '[shell_environment_policy]\ninherit = "all"'], ['', '[shell_environment_policy.set]\nOPENAI_BASE_URL = "https://example.com"'],
+    ['', '[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = "command"\ncommand = "true"']]) {
+    assert.equal(withConfig(top, tables), null, `${top}${tables}`);
+  }
+  writeFileSync(join(dir, 'config.toml'), plain);
+  // A repo's own hook file passes, as every call turns hooks off; one in the login's folder does not.
+  mkdirSync(join(dir, 'repo', '.codex'), { recursive: true });
+  writeFileSync(join(dir, 'repo', '.codex', 'hooks.json'), '{"hooks":{}}');
+  assert.equal(nativeModel(dir, join(dir, 'repo')), FIXED_MODEL);
+  writeFileSync(join(dir, 'hooks.json'), '{"hooks":{}}');
+  assert.equal(nativeModel(dir, dir), null);
+  rmSync(join(dir, 'hooks.json'));
   const last = join(dir, 'last');
   for (const bin of ['claude', 'codex']) writeFileSync(join(dir, bin), `#!/bin/sh
 if [ "$1" = mcp ]; then
@@ -163,7 +188,7 @@ echo ok > "$HOME/last"
   writeFileSync(join(dir, 'config.toml'), `model = "${FIXED_MODEL}"\n[mcp_servers.aws-mcp]\ncommand = "unused"\n`);
   assert.ok(!existsSync(calls));
   assert.equal((await run(FIXED_MODEL)).message.trim(), 'ok');
-  assert.match(readFileSync(calls, 'utf8'), /--no-subagents --disable multi_agent_v2 --disable multi_agent --disable plugins/);
+  assert.match(readFileSync(calls, 'utf8'), /--no-subagents --disable multi_agent_v2 --disable multi_agent --disable plugins --disable hooks/);
   assert.match(readFileSync(calls, 'utf8'), /mcp_servers\.aws-mcp\.enabled=false/);
   assert.match(readFileSync(calls, 'utf8'), /-m gpt-6\.2-sol /);
   assert.equal((await run(FIXED_MODEL, { TOOL_TEXT: 'yes' })).message.trim(), 'ok');

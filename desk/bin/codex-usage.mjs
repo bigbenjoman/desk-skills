@@ -38,7 +38,7 @@ import {
 } from 'node:path';
 import * as zlib from 'node:zlib';
 
-const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
+export const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
 const KEYS = Object.keys(CODEX_WINDOWS);
 const SLOTS = ['primary', 'secondary'];
 const ROLLOUT = /(^|\/)rollout-[^/]*\.jsonl(\.zst)?$/;
