@@ -52,6 +52,7 @@ import {
   inheritedBlockers,
   isHeld,
   leftPark,
+  mergedCurrent,
   mergedTailPr,
   needsSession,
   noDbPark,
@@ -582,8 +583,9 @@ function blockerViews(tickets, epic) {
       && ownEpicSplit(rec).blockers.some((b) => !(b.key in tickets) && b.category === 'done' && !('resolution' in b && 'resolved' in b)),
   };
 }
-// A ticket waiting to merge on the person's steps (merge_after).
-const waitsOnStep = (t) => keysOf(t.merge_after).length > 0 && !t.merged_at;
+// Whether ticket `t` of `tickets` waits to merge on the person's steps (merge_after). One requeued since it
+// merged does: merged_at keeps its first merge, and the merge driver holds its new PR by the same keys.
+const waitsOnStep = (tickets, t) => keysOf(t.merge_after).length > 0 && !mergedCurrent(tickets, t.key);
 
 // A ticket's open "is blocked by" links to tickets outside this queue, from its triage record's
 // `blockers`, kept on the ticket as outside_blockers [{key, category, assignee?}] for desk-q and
@@ -598,8 +600,8 @@ const waitsOnStep = (t) => keysOf(t.merge_after).length > 0 && !t.merged_at;
 // are tracker keys), triage (as for person-step holds), now, dry.
 export function* decideOutsideBlockers(s) {
   const { ownEpicOf, outsideOf, wontDoOf, resolutionUnread } = blockerViews(s.tickets, s.epic);
-  const onTracker = Object.values(s.tickets).filter((t) => s.onJira && !(t.state === 'done' && !waitsOnStep(t)) && s.trackerKeys.has(t.key));
-  const due = onTracker.filter((t) => (waitsOnStep(t) || keysOf(t.wont_do_link).length > 0 || resolutionUnread(s.triage[t.key] ?? null) || (t.outside_blockers ?? outsideOf(s.triage[t.key] ?? null) ?? []).length > 0)
+  const onTracker = Object.values(s.tickets).filter((t) => s.onJira && !(t.state === 'done' && !waitsOnStep(s.tickets, t)) && s.trackerKeys.has(t.key));
+  const due = onTracker.filter((t) => (waitsOnStep(s.tickets, t) || keysOf(t.wont_do_link).length > 0 || resolutionUnread(s.triage[t.key] ?? null) || (t.outside_blockers ?? outsideOf(s.triage[t.key] ?? null) ?? []).length > 0)
     && !(t.outside_blockers_read && s.now - Date.parse(t.outside_blockers_read) < INTAKE_EVERY_MS)).map((t) => t.key);
   let triage = s.triage;
   if (due.length) {
@@ -808,7 +810,7 @@ const raiseOpenPrs = (t, open, s) => raiseRecord(t, 'open_blocker_pr', open, s,
 // The snapshot: tickets, triage, stepLabels, inputLabels (as for person-step holds), dry.
 export function* decideMergeHolds(s) {
   const landed = new Map();
-  for (const t of Object.values(s.tickets).filter(waitsOnStep)) {
+  for (const t of Object.values(s.tickets).filter((x) => waitsOnStep(s.tickets, x))) {
     const steps = keysOf(t.merge_after);
     const doneNow = [], unlinked = [];
     for (const p of steps) {

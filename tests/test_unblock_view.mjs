@@ -17,6 +17,7 @@ process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { REBUILD_MS, actionOf, buildView, mergeSay, unblockView } = await import('../desk/bin/unblock-view.mjs');
 const { NOBODY } = await import('../desk/bin/desk-q-model.mjs');
 const { loadBatches } = await import('../desk/bin/wait-graph.mjs');
+const { decideMergeHolds } = await import('../desk/bin/pass/parks.mjs');
 const { putOffEntry } = await import('../desk/bin/not-now.mjs');
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -199,6 +200,24 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   t('AC4 one closed without shipping holds it until the person removes the link, which settles the PR', [heldPr(wontDo), wontDo.path.map((s) => s.items)], [[[['C-1', 'remove the link to C-1, closed without landing its code', 'no', ['H-1']]], null], [['C-1', '#7']]]);
   t('negative control: one Done and merged into this base holds nothing', said(gate(merged)), [['#7', 'merge #7', 'yes', ['H-1']]]);
   t('AC4 one Done in no batch, its landing not known here, holds it on landing its code', heldPr(behind({ merge_after: 'G-1' }, { gate: ['G-1'] }, null, doneRec('G-1'))), [[['G-1', 'land the code of G-1, in no batch', 'no', ['H-1']]], null]);
+  // Requeued since its first merge, its merge_after kept: the pass lifts it as any other, so the map says the same.
+  const again = (category) => {
+    const rec = { blockers: [{ key: 'S-1', category }] };
+    const b = batch({ 'D-1': { ...pr(12), merged_at: '2026-12-19T08:00:00.000Z', pr_status: { ...pr(12).pr_status, at: '2026-12-20T08:00:00.000Z' } }, 'H-1': held('D-1') },
+      { ...after({ 'D-1': { steps: ['S-1'] } }), triage: (k) => (k === 'D-1' ? rec : null) });
+    const lifts = [...decideMergeHolds({ tickets: b.q.tickets, triage: { 'D-1': rec }, stepLabels: [], inputLabels: [], dry: false })].filter((a) => a.type === 'set').length;
+    return [said(view(b)), lifts];
+  };
+  t('AC4 the new PR of a ticket requeued after a merge is desk\'s to merge only where the pass lifts its hold', [again('done'), again('new')], [[[['#12', 'merge #12', 'yes', ['H-1']]], 1], [[['S-1', 'take your step S-1', 'no', ['H-1']]], 0]]);
+  // Two Done blockers of the person's, by their resolution, each holding a PR until its code lands.
+  const pair = (...resolutions) => {
+    const recs = Object.fromEntries(resolutions.map((resolution, i) => [`D-${i + 1}`, { blockers: [{ key: `G-${i + 1}`, category: 'done', resolution, assignee: 'Sam Person' }], blocker_needs: { [`G-${i + 1}`]: { needs: 'merge', why: 'its API' } } }]));
+    return view(batch({ 'D-1': { ...pr(7), merge_after: 'G-1' }, 'D-2': { ...pr(8), merge_after: 'G-2' }, 'H-1': held('D-1'), 'H-2': held('D-2') },
+      { ...after({ 'D-1': { gate: ['G-1'] }, 'D-2': { gate: ['G-2'] } }), triage: (k) => recs[k] ?? null }), { person: 'Sam Person' }).path.map((s) => [s.action, s.who, s.items, s.frees.startable]);
+  };
+  t('AC3 two links the person removes are one step, which settles both PRs', pair('Won\'t Do', 'Won\'t Do'), [['one round of links to remove: G-1, G-2', 'Sam Person', ['G-1', '#7', 'G-2', '#8'], ['H-1', 'H-2']]]);
+  t('AC3 two tickets of the person\'s whose code is to land are one step', pair('Done', 'Done'), [['one round of code to land: G-1, G-2', 'Sam Person', ['G-1', 'G-2'], ['H-1', 'H-2']]]);
+  t('negative control: one of each is two steps', pair('Won\'t Do', 'Done').map(([a]) => a).sort(), ['land the code of G-2', 'remove the link to G-1, closed without landing its code']);
   // An epic PR no ticket waits on directly, first reached through a merge-after wait.
   const viaAfter = view([batch({ 'C-1': merged, 'C-2': asks('Which name?') }, { name: 'E-1', q: { epic: 'E-1', base: 'epic/E-1', promotion: { pr: 9, at: '2026-12-18T09:00:00.000Z' } } }), batch({ 'D-1': { ...pr(7), merge_after: 'C-1' }, 'H-1': held('D-1') }, { q: { base: 'main' }, ...after({ 'D-1': { order: ['C-1'] } }) })]);
   t('AC4 an epic PR reached only through what merges after it waits on its open child too', [said(viaAfter), root(viaAfter, '#9') ?? null], [[['C-2', 'answer C-2', 'no', ['C-2', 'H-1']]], null]);

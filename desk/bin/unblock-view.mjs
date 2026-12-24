@@ -178,10 +178,10 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
     case 'outside': {
       const from = n.seenFrom?.[0], owner = from ? graph.ownerFrom(from.stateDir, n.key).owner : 'unknown';
       const does = lands ? `land the code of ${n.key}` : `finish ${n.key}`;
-      if (owner === 'person') return person(me, does, lands ? null : sharedAction(n));
+      if (owner === 'person') return person(me, does, lands ? 'one round of code to land' : sharedAction(n));
       return { who: owner === 'unknown' ? 'owner unknown' : owner, authority: 'outside', action: `${does}, in no batch`, together: null };
     }
-    case 'link': return person(me, `remove the link to ${n.key}, closed without landing its code`);
+    case 'link': return person(me, `remove the link to ${n.key}, closed without landing its code`, 'one round of links to remove');
     default:
       if (lands && n.t?.state === 'done' && (n.t.result?.pr != null || onlyAfter)) return desk(`land the code of ${n.key}`);
       // Finished with no PR, nothing of it will merge: only the person lets what waits on it start. A PR that
