@@ -775,6 +775,18 @@ const unmergedBlockers = (q, t, keys) => {
   return keys.filter((p) => (q.tickets[p] ? !mergedCurrent(q.tickets, p) : outside.includes(p)));
 };
 
+// The tickets of queue `q` held behind any of `keys`.
+const heldBehind = (q, keys) => Object.values(q?.tickets ?? {}).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).some((k) => keys.includes(k)));
+// Wakes the supervisor for each ticket the merge of `keys` may unblock, in this queue `q` and the repo's
+// other batches, rather than leaving it to the interval or an idle batch's recheck. With no supervisor here
+// none starts, and a wake that fails leaves it to them.
+function wakeUnblocked(q, keys) {
+  let others = [];
+  try { others = listBatches(repoSlug()).filter((b) => resolve(b.queue) !== resolve(QUEUE) && existsSync(b.queue)); } catch { /* this queue alone */ }
+  const queues = [q, ...others.map((b) => { try { return readQueue(b.queue); } catch { return null; } })];
+  for (const x of queues.flatMap((o) => heldBehind(o, keys))) try { wakeBatch(repoSlug(), x.key, 'unblocked'); } catch { /* as above */ }
+}
+
 // `release <KEY>` on ticket t held behind blockers (a dependency hold, park kind hold): released once every
 // blocker has merged its current work, as merge-driver.sh release_chain releases it, back to triaged at
 // the front of the spawn order. A requeue refuses a held ticket and names release, so this is the one
@@ -2442,6 +2454,8 @@ switch (cmd) {
     }
     applySetBatch(q, args, setBase);
     save(q);
+    // The epic PR's merge, which lifts what other batches hold behind the epic (batches.mjs epicMerged).
+    if (q.epic && args.some((a) => a.startsWith('promotion.merged_at='))) wakeUnblocked(q, [q.epic]);
     console.log(`batch: ${args.join(' ')}`);
     break;
   }
@@ -2627,10 +2641,8 @@ switch (cmd) {
     console.log(`${key} merged at ${t.merged_at}`);
     for (const o of doneBy) console.log(`${o.key} merged at ${o.merged_at}: done by PR #${pr}`);
     const through = [key, ...doneBy.map((o) => o.key)];
-    const freed = Object.values(q.tickets).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).some((k) => through.includes(k)));
-    // A tick starts for what it unblocks, rather than at the next interval; with no supervisor here, none does.
-    // One another batch holds behind it lifts only once it is Done on that batch's base, so no wake is due there.
-    if (freed.length) { try { wakeBatch(repoSlug(), freed[0].key, 'unblocked'); } catch { /* the interval's tick passes it */ } }
+    const freed = heldBehind(q, through);
+    wakeUnblocked(q, through);
     if (revived) {
       // What waits on it now: the merge driver releases each on its next loop (woken here), the pass where none runs.
       const ready = freed.filter((x) => !unmergedBlockers(q, x, blockersOf(x)).length && !x.held_outside).map((x) => x.key);

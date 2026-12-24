@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: supervisor capacity checks (a held pool looked at again with no worker running)
 # layer: L2
-# budget: 120 (38 CPU s measured on an M5 Pro, times three for a CI runner)
+# budget: 140 (46 CPU s measured on an M5 Pro, times three for a CI runner)
 # supervisor.mjs over one batch (supervisor_setup.sh) whose one ticket waits for OpenCode Go. The fake pass
 # reads the pool through the real start gate (go-usage.mjs goStartGate) with $T/go.json as OpenCode's
 # answer, writes the real decision line, and starts work only where the gate lets it: $T/events holds each
@@ -109,6 +109,19 @@ check "a merge recorded for a blocker wakes the batch of the ticket held behind 
 queue true '{}' '{"A":{"key":"A","state":"done","result":{"pr":5}},"C":{"key":"C","state":"done","done_by":{"pr":5}},"D":{"key":"D","state":"parked","held_by":"C","park":{"kind":"hold","question":"held by orchestrator: blocked by C"}}}'
 out=$(cd "$T/repo" && node "$B/queue.mjs" merged A --pr 5 2>&1)
 check "and so does one for a ticket held behind another that PR finished" 'ls "$HOME/.desk-autopilot/acme__widgets/exits" | grep -Eq "^D\.[0-9]+w\.json$"'
+XQ="$DESK_HOME/repos/acme__widgets/batches/X-1/queue.json"; mkdir -p "$(dirname "$XQ")"
+behind(){ printf '{"key":"%s","state":"parked","held_by":"%s","held_outside":"%s","outside_read":"2026-12-24T00:00:00.000Z","park":{"kind":"hold","question":"held by orchestrator: blocked by %s"}}' "$1" "$2" "$2" "$2"; }
+printf '{"version":1,"batch":"X-1","supervised":true,"tickets":{"E":%s,"F":%s,"G":%s}}\n' "$(behind E A)" "$(behind F EP-1)" "$(behind G Z)" > "$XQ"
+printf '{"version":1,"batch":"EP-1","epic":"EP-1","feature":true,"supervised":true,"promotion":{"pr":9},"tickets":{"A":{"key":"A","state":"done","result":{"pr":5}}}}\n' > "$DESK_QUEUE"
+out=$(cd "$T/repo" && node "$B/queue.mjs" merged A --pr 5 2>&1); first=$(ls "$HOME/.desk-autopilot/acme__widgets/exits" | cut -d. -f1 | tr '\n' ' ')
+out=$(cd "$T/repo" && node "$B/queue.mjs" set-batch "promotion.merged_at=2026-12-24T01:00:00Z" 2>&1); both=$(ls "$HOME/.desk-autopilot/acme__widgets/exits" | cut -d. -f1 | tr '\n' ' ')
+check "a merge wakes another batch of the repo for the ticket it holds behind it, and an epic PR's merge for one behind the epic" '[ "$first" = "B D E " ] && [ "$both" = "B D E F " ]'
+# An idle batch runs its pass on that wake, though nothing in its own queue changed.
+: > "$T/events"; rm -f "$CHECK" "$T"/usage/go-hold.* "$T/state/supervisor.wake"; answer free
+queue true '{}' "{\"B\":$(behind B Z)}"
+out=$(tick); n=$(n_of pass); out=$(tick); idle=$(n_of pass)
+printf '{"wake":"unblocked","ticket":"B"}\n' > "$EX/B.1w.json"; out=$(tick)
+check "an idle batch passes for a ticket a merge may have unblocked, and asks about its blocker again" '[ "$n $idle $(n_of pass)" = "1 1 2" ] && [ "$(jq -r .tickets.B.outside_read "$DESK_QUEUE")" = null ]'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

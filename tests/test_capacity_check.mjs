@@ -15,6 +15,7 @@ mkdirSync(process.env.DESK_USAGE_DIR, { recursive: true });
 const { checkDue, deferCheck, nextCheck, readCheck, writeCheck } = await import('../desk/bin/capacity-check.mjs');
 const { retryWait, stillWaiting } = await import('../desk/bin/retry-wait.mjs');
 const G = await import('../desk/bin/go-usage.mjs');
+const { record } = await import('../desk/bin/bench-quota.mjs');
 const { goRow } = await import('../desk/bin/logins.mjs');
 const { subscriptionStanding } = await import('../desk/bin/worker-endpoint.mjs');
 
@@ -127,4 +128,23 @@ await gate(now + 7 * HOUR, { ...full, at: now });
 assert.equal((await gate(now + 7 * HOUR, { state: 'accepted', at: now, usage: { ...free.usage, five_hour: null } })).kind, 'limit');
 const over = await gate(now + 8 * HOUR, free);
 assert.deepEqual([over.why, over.kind, G.readGoHold(sub), G.goRetryAt('main', [sub])], [null, null, null, null]);
+
+// AC3: a limit only desk's ledger gives is kept the same way once OpenCode cannot be read.
+const spentAt = now + 10 * HOUR, spentLedger = join(T, 'spent.jsonl');
+record({ id: 'spent', account: `opencode-go:${sub.model}`, keyFile: sub.dir, at: iso(spentAt), ended: iso(spentAt), allowance: 200 }, spentLedger);
+const table = { ok: true, path: 'p', plans: [{ provider: 'OpenCode', plan: 'Go Plus', windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: sub.model }] }] };
+const spent = { ledger: spentLedger, rows: [{ plans: 'p' }], plansOf: () => table };
+const byLedger = (ms, answer) => G.goStartGate(sub, { ...at(ms), ...spent, check: async () => { reads += 1; return answer; } });
+reads = 0;
+assert.equal((await byLedger(spentAt, down)).kind, 'limit');
+assert.equal((await byLedger(spentAt + 30_000, down)).kind, 'limit');
+assert.equal(reads, 1, 'and is not read again before its wait is over');
+const later = spentAt + 40 * 24 * HOUR;
+assert.equal((await byLedger(later, down)).kind, 'limit', 'a clock past every window of the ledger lifts nothing');
+assert.equal((await byLedger(spentAt - 24 * HOUR, down)).kind, 'limit', 'nor one moved back');
+const used = (more) => G.goUsageBySubscription({ subs: [sub], ...spent, now: later, ...more })[0].reading.monthly;
+assert.deepEqual([used({}).held, used({ held: false })], [true, null], 'a record of use is the ledger\'s own figure, never the hold');
+assert.deepEqual([(await byLedger(later, { state: 'accepted', at: later, usage: null })).why, G.readGoHold(sub)], [null, null], 'OpenCode taking the key ends it, though it gives no figures');
+assert.equal((await byLedger(spentAt + 1000, { state: 'accepted', at: spentAt + 1000, usage: null })).kind, 'limit', 'which leaves the limit to the ledger');
+assert.equal(G.readGoHold(sub), null);
 console.log('ok capacity check (AC1 to AC3, rollback)');

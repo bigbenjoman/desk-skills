@@ -114,11 +114,12 @@ export function goReading({ sub, entries, limit, check = null, hold = null, benc
   return out;
 }
 
-// Every Go subscription with its reading, held where the start gate holds it.  -> [{ login: sub, reading }]
-export function goUsageBySubscription({ subs = goSubscriptions(), ledger = ledgerPath(), rows = null, plansOf = loadPlans, checks = {}, now = Date.now() } = {}) {
+// Every Go subscription with its reading, held where the start gate holds it, or with `held` false what was
+// used alone, for a record of use.  -> [{ login: sub, reading }]
+export function goUsageBySubscription({ subs = goSubscriptions(), ledger = ledgerPath(), rows = null, plansOf = loadPlans, checks = {}, held = true, now = Date.now() } = {}) {
   const entries = readLedger(ledger);
   const read = rows ?? readResults();
-  return subs.map((sub) => ({ login: sub, reading: goReading({ sub, entries, limit: subscriptionLimit(sub, { rows: read, plansOf }), check: checks[sub.name] ?? null, hold: readGoHold(sub), now }) }));
+  return subs.map((sub) => ({ login: sub, reading: goReading({ sub, entries, limit: subscriptionLimit(sub, { rows: read, plansOf }), check: checks[sub.name] ?? null, hold: held ? readGoHold(sub) : null, now }) }));
 }
 
 // OpenCode's usage response, checked field by field as tests/fixtures/opencode-go-usage.json records it:
@@ -177,6 +178,8 @@ export function meterOf(c) {
 // ---- a limit OpenCode gave, kept until OpenCode says it is over ---------------------------------------
 // <usage dir>/go-hold.<hash of its key file's path>.json, one a subscription, shared by every repo here:
 //   { v, name, window, resetsAt (epoch seconds), seen_at, tries: failed reads since, tried_at, retry_at }
+// With `ledger`, desk's own ledger gave it while OpenCode could not be read (goStartGate): it ends once
+// OpenCode takes the key again, which leaves the limit to its figures, or to the ledger where it gives none.
 const holdPath = (sub) => join(usageDir(), `go-hold.${createHash('sha1').update(sub.dir).digest('hex')}.json`);
 // A file that is there but cannot be read holds too, with no reset known.
 export function readGoHold(sub) {
@@ -189,11 +192,22 @@ export function readGoHold(sub) {
 }
 // The windows OpenCode's `usage` gives as at their limit.
 const atLimit = (usage) => GO_KEYS.filter((k) => usage[k]?.limited);
-// Whether `usage` gives the window `hold` is on: any window, where the hold names none it saw.
-const givesHeld = (hold, usage) => (hold.seen_at ? !!usage?.[hold.window] : GO_KEYS.some((k) => usage?.[k]));
+// Whether `check` gives the window `hold` is on: any window, where the hold names none it saw, and for the
+// ledger's own any accepted key.
+const givesHeld = (hold, check) => (hold.ledger ? check?.state === 'accepted' : hold.seen_at ? !!check?.usage?.[hold.window] : GO_KEYS.some((k) => check?.usage?.[k]));
 // Whether `check` is OpenCode's word on `hold`: it gives the held window, and was read no earlier than the
 // hold was last set or tried.
-const answersHold = (hold, check) => givesHeld(hold, check?.usage) && ![hold.seen_at, hold.tried_at].some((at) => Date.parse(at ?? '') > check.at);
+const answersHold = (hold, check) => givesHeld(hold, check) && ![hold.seen_at, hold.tried_at].some((at) => Date.parse(at ?? '') > check.at);
+// One that cannot be written still holds this pass; the next read settles it again.
+function keepHold(sub, hold) {
+  try { writeJsonAtomic(holdPath(sub), hold); } catch { /* as above */ }
+  return hold;
+}
+// `hold` after one more failed read, its next one put off.
+function putOff(sub, hold, { now, random }) {
+  const tries = (Number(hold.tries) || 0) + 1;
+  return keepHold(sub, { ...hold, tries, tried_at: new Date(now).toISOString(), retry_at: new Date(now + retryWait(tries, random)).toISOString() });
+}
 // Subscription `sub`'s hold after its key `check` (checkGoKey), kept: set by OpenCode's figures, ended once
 // they give the held window with room (givesHeld), and otherwise left standing with its next read put off. A key refused or missing is its own reason to start nothing and leaves the
 // hold as it was.   -> the hold, or null
@@ -201,22 +215,14 @@ export function settleGoHold(sub, check, { now = Date.now(), random = Math.rando
   const usage = check?.usage ?? {};
   const kept = readGoHold(sub);
   const full = atLimit(usage);
-  let hold;
   if (full.length) {
     const window = full.reduce((a, b) => (usage[b].resetsAt > usage[a].resetsAt ? b : a));
-    hold = { v: 1, name: sub.name, window, resetsAt: usage[window].resetsAt, seen_at: new Date(check.at ?? now).toISOString(), tries: 0, tried_at: null, retry_at: null };
-  } else {
-    if (!kept || ['refused', 'missing'].includes(check?.state)) return kept;
-    if (givesHeld(kept, usage)) {
-      try { rmSync(holdPath(sub), { force: true }); } catch { /* the next read ends it again */ }
-      return null;
-    }
-    const tries = (Number(kept.tries) || 0) + 1;
-    hold = { ...kept, tries, tried_at: new Date(now).toISOString(), retry_at: new Date(now + retryWait(tries, random)).toISOString() };
+    return keepHold(sub, { v: 1, name: sub.name, window, resetsAt: usage[window].resetsAt, seen_at: new Date(check.at ?? now).toISOString(), tries: 0, tried_at: null, retry_at: null });
   }
-  // One that cannot be written still holds this pass.
-  try { writeJsonAtomic(holdPath(sub), hold); } catch { /* the next read settles it again */ }
-  return hold;
+  if (!kept || ['refused', 'missing'].includes(check?.state)) return kept;
+  if (!givesHeld(kept, check)) return putOff(sub, kept, { now, random });
+  try { rmSync(holdPath(sub), { force: true }); } catch { /* the next read ends it again */ }
+  return null;
 }
 // When the held subscription named `name` may next be read (ms), or null with no wait on it.
 export function goRetryAt(name, subs = goSubscriptions()) {
@@ -250,8 +256,8 @@ export function goFullWindow(reading, now = Date.now()) {
 // that subscription numbered, and why no worker may start on it now, its key checked with OpenCode
 // (`kind` 'key') or a window of its own at its limit ('limit'), with when that window resets
 // (`resetsAt`, epoch seconds, or null) and which it is (`window`), and `claude` the reading it judged, in
-// a Claude reading's shape. A key that could not be checked stops nothing by itself, but leaves a hold
-// OpenCode gave standing, and the check is not made again before that hold's next read is due.
+// a Claude reading's shape. A key that could not be checked stops nothing by itself, but leaves a kept hold
+// standing, keeps a limit the ledger gives as one, and is not checked again before that hold's next read is due.
 //   -> { sub, check, why, kind, resetsAt, window, claude }
 export async function goStartGate(row, { subs = goSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now(), random = Math.random } = {}) {
   const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
@@ -261,6 +267,8 @@ export async function goStartGate(row, { subs = goSubscriptions(), check = check
   const c = wait ? { state: 'error', why: `its last ${kept.tries} read(s) failed, and it is read again from ${kept.retry_at}` } : await check(sub);
   const hold = wait ? kept : settleGoHold(sub, c, { now, random });
   const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), check: c, hold, now });
+  const full = !hold && c.state === 'error' ? goFullWindow(reading, now) : null;
+  if (full) putOff(sub, { v: 1, name: sub.name, window: full, resetsAt: reading[full].resetsAt, seen_at: null, ledger: true, tries: 0 }, { now, random });
   const { why, ...standing } = goStanding(reading, now);
   return { sub, check: c, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit', ...standing };
 }

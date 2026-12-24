@@ -106,7 +106,8 @@
 // running (capacity-check.mjs): each pass leaves the batch's next check in <batch state>/supervisor.check.json,
 // and the tick that ends with one due before the next interval waits for it. The pass it starts reads an
 // OpenCode Go pool again before anything may start; one that cannot be read stays held and is tried again at
-// growing waits. A Claude or Codex limit has no reader but a model call, so that pass goes by its known reset.
+// growing waits. A Claude limit has no reader but a model call, and Codex's logs hold nothing newer with no
+// worker running, so for either that pass goes by the known reset.
 //
 // Before the round's passes, each tick reads every open ticket, epic and promotion PR of the round's batches in batched
 // GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
@@ -770,6 +771,13 @@ function exitFiles(dir) {
 const exitKeys = (files) => new Set(files.map((f) => basename(f.file).replace(/\.[^.]*\.json$/, '')));
 // A lock offer's wake, or a merge's for a ticket it unblocks (desk-env.mjs wakeBatch, <KEY>.<ts>w.json): it wakes a round as an exit does, but no worker exited.
 const isOffer = (f) => /\.\d+w\.json$/.test(f.file);
+// The tickets of queue `q`, still held, that this round's wakes say a merge may have unblocked (queue.mjs wakeUnblocked).
+const unblockedIn = (q) => [...roundRead].filter((file) => isOffer({ file })).flatMap((file) => {
+  try {
+    const w = JSON.parse(readFileSync(file, 'utf8'));
+    return w.wake === 'unblocked' && isHeld(q.tickets?.[w.ticket]) ? [q.tickets[w.ticket]] : [];
+  } catch { return []; }
+});
 // The state folders of the batches a round woken by exits `keys` passes, or null for every batch: a
 // batch holding one of those tickets, or whose worker left that ticket's exit record in its state, and
 // every batch where a key is in none, since nothing then says which batch it came from. The rest wait
@@ -1521,7 +1529,9 @@ function batchInterval(intake) {
   const designDue = () => { try { return designRefSweepDue(E.repoStateOf(state)) && ownsDesignRef(E.repoRoot(), q); } catch { return false; } };
   // And its capacity check falling due: only a pass reads the pool again.
   const check = readCheck(state), capacityDue = checkDue(check);
-  if ((idle || unchanged) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue && !capacityDue && !designDue()) {
+  // And a merge that may have unblocked a ticket held here: the blocker's own state need not have changed.
+  const unblocked = unblockedIn(q);
+  if ((idle || unchanged) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue && !capacityDue && !unblocked.length && !designDue()) {
     intakeAlone();
     const retryAt = unchanged ? s.unchanged.next : s.idle_next;
     const parkAt = all.filter((t) => t.state === 'parked' && t.park?.clears_when?.kind === 'after')
@@ -1550,6 +1560,9 @@ function batchInterval(intake) {
       // The pass may start workers, so sleep is held off before it begins, not only after the round.
       try { keepAwake(roundBatches, true); } catch { /* the round's end tries again */ }
       if (capacityDue) log([`== ${stamp()} capacity check due (${check.event}): ${check.pool.vendor} ${check.pool.login ?? '?'}${check.resets_at ? `, reset ${check.resets_at}` : ''}; this pass judges it again`]);
+      // The pass asks whether a blocker outside the batch landed at most once an interval (pass/parks.mjs
+      // decideOutsideHolds): a merge since then is asked about now.
+      for (const t of unblocked) if (t.outside_read) spawnSync(process.execPath, [join(HERE, 'queue.mjs'), 'set', t.key, 'outside_read=null'], { cwd: process.cwd(), env: process.env, stdio: 'ignore' });
       runPass(state, q, s, log, stamp, intake, outside);
     } else recordTick(state, { outcome: 'config_refused' });
   } finally { dropLock(state); }
