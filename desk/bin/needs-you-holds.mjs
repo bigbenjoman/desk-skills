@@ -7,6 +7,7 @@ import { claimHoursOf, claimLive, transcriptOf } from './claims.mjs';
 import { followOnPending } from './harvest.mjs';
 import {
   claimOf,
+  claimsIn,
   clearClaim,
   lapsedClaimOf,
   readRegister,
@@ -55,6 +56,17 @@ export function withLapsed(f, register) {
   const { need } = f.item, end = ' Then say done.', who = claimerText(lapsed);
   const line = ` ${lapsed.session ? `Session ${lapsed.session}` : who} claimed it on ${String(lapsed.at).slice(0, 10)}, and the claim lapsed unrun after ${CLAIM_MAX_DAYS} days.`;
   return { ...f, item: { ...f.item, lapsed, rawNeed: need, need: need.endsWith(end) ? `${need.slice(0, -end.length)}${line}${end}` : `${need}${line}` } };
+}
+// Every check after merge under a live claim, put off or not, oldest claim first: those of the batches
+// `scope` holds where `named`, else of every configured repo, a quiet one's included, and only the one
+// keyed `only` where given. `followItems` is needs-you.mjs's own read of a batch's checks, as (r, reads,
+// register). `list --item`, `list --json` and `claimed` read a claimed check through this.
+export function claimedChecks({ named, scope, repos, only = null }, followItems, now) {
+  return (named ? scope : repos).filter((x) => !x.error && x.q).flatMap((r) => {
+    const register = readRegister(r.stateDir);
+    if (!claimsIn(register).some((c) => (only ? c.item === only : c.item.startsWith(FOLLOW)))) return [];
+    return followItems(r, null, register).map((f) => ({ ...f, ...f.item, claim: liveClaim(r, f.t.key, register, now), holding: holdingOf(r.q, f.t.key) }));
+  }).filter((i) => i.claim && (!only || i.t.key === only)).sort((a, b) => Date.parse(a.claim.at) - Date.parse(b.claim.at));
 }
 // A claimed check `i` as a line: its repo, who claimed it, when and how long ago (`age`), then its whole
 // text and, where something waits on it, `holding` in words.

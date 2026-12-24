@@ -511,6 +511,7 @@ import {
 import {
   CLAIM_MAX_DAYS,
   claimAfter,
+  claimedChecks,
   claimedJson,
   claimedLine,
   dropHold,
@@ -558,7 +559,6 @@ import {
   addPutOff,
   changedLine,
   changes,
-  claimsIn,
   clearClaim,
   inputsHash,
   lookup,
@@ -3598,7 +3598,7 @@ const heldByText = (i, now) => [`Claimed by you, holding ${i.holding.flow}:`,
 // A list of one item (`only`) gives a claimed check whole, as `claimed` does, whoever claimed it.
 const claimedText = (i, now) => claimedLine(i, since(now - Date.parse(i.claim.at)), i.holding ? holdingText(i.holding, now) : '');
 export function listText(c, now = Date.now(), me = process.env.CLAUDE_CODE_SESSION_ID || null) {
-  const first = c.only ? claimedChecks(c, now) : me ? (c.checking ?? []).filter((i) => i.holding && i.claim.session === me) : [];
+  const first = c.only ? claimedChecks(c, followItems, now) : me ? (c.checking ?? []).filter((i) => i.holding && i.claim.session === me) : [];
   if (first.length) c = { ...c, checking: c.only ? [] : c.checking.filter((i) => !first.includes(i)) };
   const top = first.flatMap((i) => (c.only ? claimedText(i, now) : heldByText(i, now)));
   const body = listBody(c, now);
@@ -3720,7 +3720,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
-    checking: claimedChecks(c, now).map(claimedJson),
+    checking: claimedChecks(c, followItems, now).map(claimedJson),
     claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
       actions: i.resume ? [actionJson(i, [i.resume[0], null, i.resume[2]])] : [] })),
     usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts() };
@@ -4547,20 +4547,10 @@ export function claim({ word = null, item, session = null, person = null, now = 
   return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed by session ${session}. desk-q shows it as checking (${session}) and leaves it out of your count until it is done${until}, and for ${CLAIM_MAX_DAYS} days at most.` };
 }
 
-// Every check after merge under a live claim, put off or not, oldest claim first: those of the batches
-// `scope` holds where `named`, else of every configured repo, a quiet one's included, and only the one
-// keyed `only` where given. `list --item`, `list --json` and `claimed` read a claimed check through this.
-function claimedChecks({ named, scope, repos, only = null }, now) {
-  return (named ? scope : repos).filter((x) => !x.error && x.q).flatMap((r) => {
-    const register = readRegister(r.stateDir);
-    if (!claimsIn(register).some((c) => (only ? c.item === only : c.item.startsWith(FOLLOW)))) return [];
-    return followItems(r, null, register).map((f) => ({ ...f, ...f.item, claim: liveClaim(r, f.t.key, register, now), holding: holdingOf(r.q, f.t.key) }));
-  }).filter((i) => i.claim && (!only || i.t.key === only)).sort((a, b) => Date.parse(a.claim.at) - Date.parse(b.claim.at));
-}
-// Those claimed checks (claimedChecks) as lines, each whole (claimedLine), and only `by`'s where given.
+// Every claimed check (claimedChecks) as lines, each whole (claimedLine), and only `by`'s where given.
 export function claimedList({ word = null, by = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
   const { named, scope } = scopeOf(repos, word);
-  const all = claimedChecks({ named, scope, repos }, now).filter((i) => !by || [i.claim.session, i.claim.person].includes(by));
+  const all = claimedChecks({ named, scope, repos }, followItems, now).filter((i) => !by || [i.claim.session, i.claim.person].includes(by));
   return all.length ? all.map((i) => claimedText(i, now)).join('\n') : `No check after merge is claimed${by ? ` by ${by}` : ''}${named ? ` in ${named.name}` : ''}.`;
 }
 
