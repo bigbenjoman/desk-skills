@@ -31,12 +31,13 @@
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isHeld, promotionReadiness, routedOpen } from './batch-state.mjs';
+import { isHeld, promotionHolds, promotionReadiness, routedOpen } from './batch-state.mjs';
 import { archiveMarker, listBatches } from './batches.mjs';
 import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
 import { ownHolds } from './desk-q-merge-holds.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
+import { healthFile } from './health.mjs';
 import { intakePath } from './intake.mjs';
 import { inputsPrint } from './log-fingerprints.mjs';
 import { notNowPath } from './not-now.mjs';
@@ -88,8 +89,18 @@ export const actionOf = (question) => ACTIONS.find(([, re]) => re.test(String(qu
 const mayAct = (authority) => (authority === 'desk-auto' ? 'yes' : authority === 'desk-ask' ? 'ask' : 'no');
 
 const MERGES = 'one round of merges';
-// What a PR asks of the person by desk-q's reason for it (prWhy's code), where two PRs can share it.
-const PR_ASKS = { green: ['merge', MERGES], running: ['merge', MERGES], approval: ['approve', 'one round of PR approvals'] };
+// What a PR asks of the person by desk-q's reason for it (prWhy): [the verb, the action two PRs share]. One
+// that waits on its base shares it with those on the same base alone.
+function prAsk(why) {
+  const on = why?.base ? ` on ${why.base}` : '';
+  switch (why?.code) {
+    case 'green': case 'running': return ['merge', MERGES];
+    case 'approval': return ['approve', 'one round of PR approvals'];
+    case 'hold': return ['settle the merge hold of', 'one round of merge holds'];
+    case 'held': case 'skipped': return ['undraft', 'one round of undrafts'];
+    default: return ['settle', why?.code ? `one round of PRs to settle (${why.code}${on})` : null];
+  }
+}
 
 // Who clears root `n` and what they do: { who, authority, action, together }. `together` is the action it
 // can share with other roots of the same person, or null. `prOf(n)` is what is known of a PR node (buildView).
@@ -102,7 +113,7 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
     const to = nodes.get(e.to), together = actionOf(n.t?.park?.question);
     if (to.kind === 'session') return { who: to.key, authority: `session:${to.key}`, action: `take ${n.key} in ${to.key}`, together: null };
     if (n.kind === 'pr') {
-      const [verb, shared] = PR_ASKS[prOf(n).why] ?? ['settle', null];
+      const [verb, shared] = prAsk(prOf(n).why);
       return person(to.key, `${verb} ${n.key}`, shared);
     }
     if (e.why === 'unadmitted') return person(to.key, `admit ${n.key}`, 'one admit');
@@ -119,8 +130,8 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
       const epic = incoming.some((e) => e.kind === 'epic-merge');
       const states = [...new Set(incoming.flatMap((e) => (e.kind === 'pr-state' ? e.states : [])))];
       if (states.length) return desk(`clear ${n.key} (${states.join(', ')})`);
-      if (after?.steps.length) return person(me, `take your step ${after.steps.join(', ')}, which ${n.key} merges after`);
-      if (after?.admit.length) return person(me, `admit ${after.admit.join(', ')}, which ${n.key} merges after`);
+      const first = after?.steps.length ? `take your step ${after.steps.join(', ')}` : after?.admit.length ? `admit ${after.admit.join(', ')}` : null;
+      if (first) return person(me, `${first}, which ${n.key} merges after`, first);
       const action = `merge ${epic ? 'epic ' : ''}${n.key}`;
       return held || say === 'no' ? person(me, action, MERGES) : desk(action, say === 'yes' ? 'desk-auto' : 'desk-ask');
     }
@@ -308,11 +319,13 @@ export function mergeSay(b, pr) {
     const own = promotionReadiness(b.q), t = prTicket(b, pr);
     let head = t?.pr_status?.head ?? null, target = t?.pr_status?.base ?? null;
     if (own && Number(own.pr) === Number(pr)) {
-      const row = (id) => E.repoConfigValue(b.repo, id), o = b.q.promotion.owner;
-      [head, target] = o?.pr === own.pr ? [o.head ?? null, o.target ?? null] : [null, null];
+      const row = (id) => E.repoConfigValue(b.repo, id), p = b.q.promotion, o = p.owner?.pr === own.pr ? p.owner : null;
+      const source = row('default-branch') || 'main', carried = promotionHolds(Object.values(b.q.tickets ?? {}), p.since ?? null);
+      // The driver merges it into the default branch alone, and records a target only while it asks for one.
+      head = o?.head ?? null; target = o?.target ?? source;
       const mode = ownerMode(row(MODE_ROW)), merge = mergeOn(row(MERGE_ROW));
-      const c = mergeCovered({ kind: own.kind, pr, head, target, source: row('default-branch') || 'main', mode, merge, prodOff: prodOff(row(PROD_ROW)), approval: b.q.promotion_approval ?? null, carried: own.carried });
-      if (own.carried.length || (!c.ok && !(mode === 'on' && merge))) return 'no';
+      const c = mergeCovered({ kind: own.kind, pr, head, target, source, mode, merge, prodOff: prodOff(row(PROD_ROW)), approval: b.q.promotion_approval ?? null, carried });
+      if (carried.length || (!c.ok && !(mode === 'on' && merge))) return 'no';
       if (!c.ok) return 'ask';
     } else if (!t && state !== 'config') return 'no'; // a PR no ticket owns merges only on the config's own grant
     return state === 'config' || (state === 'batch' && approvalCovers(b.q, pr, head, target).ok) ? 'yes' : 'ask';
@@ -323,6 +336,18 @@ export function mergeSay(b, pr) {
 // `prWhy` are buildGraph's; `mergeOf(batch, pr)` is mergeSay's answer.
 export function buildView(batches, { now = Date.now(), slugs = [], person = null, prWhy = null, mergeOf = mergeSay } = {}) {
   const graph = buildGraph(batches, { person, prWhy });
+  // The graph has an open epic or promotion PR wait on nothing, but its merge driver holds it until every
+  // child is through (batch-state.mjs promotionReadiness): one requeued or added since is what it waits on.
+  for (const b of batches) {
+    const own = promotionReadiness(b.q), pr = own && graph.nodes.get(`pr:${b.repo ?? ''}#${own.pr}`);
+    for (const key of pr ? own.open : []) {
+      const n = graph.nodes.get(`${b.stateDir}\t${key}`);
+      if (!n) continue;
+      const e = { from: pr.id, to: n.id, kind: 'epic-merge', source: b.queue ?? null, since: n.t.park?.since ?? n.t.updated_at ?? n.t.added_at ?? null, key };
+      pr.edges.push(e);
+      graph.edges.push(e);
+    }
+  }
   const deadOf = new Map(graph.roots.filter((r) => r.dead).map((r) => [r.id, r.dead]));
   const dead = (id) => {
     const off = graph.nodes.get(id).edges?.find((e) => e.kind === 'put-off');
@@ -333,7 +358,7 @@ export function buildView(batches, { now = Date.now(), slugs = [], person = null
   // (`held`), and mergeOf's answer, `say`.
   const prOf = (n) => {
     const b = batches.find((x) => x.repo === n.repo && (x.batch ?? null) === n.batch), t = b && prTicket(b, n.pr);
-    return { why: t ? prWhy?.({ q: b.q, ctx: b.ctx }, t)?.code ?? null : null, routed: routedOpen(t), after: keysIn(t?.merge_after).length ? b.ctx?.afterKinds?.(t) ?? null : null,
+    return { why: t ? prWhy?.({ q: b.q, ctx: b.ctx }, t) ?? null : null, routed: routedOpen(t), after: keysIn(t?.merge_after).length ? b.ctx?.afterKinds?.(t) ?? null : null,
       held: ownHolds(t).length > 0, say: b ? mergeOf(b, n.pr) : 'no' };
   };
   const all = [...new Set([...slugs, ...batches.map((b) => b.repo)])].filter((s) => s != null);
@@ -347,7 +372,7 @@ const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } ca
 
 // The files the view is read from, by batch: its queue and archive, and in its state folder what the graph
 // and a ticket's row read (a running ticket's log says its worker finished).
-const stateFiles = (s) => [join(s, 'health.json'), intakePath(s), join(s, ADMIT_FILE), notNowPath(s), archiveMarker(s), metricsPath(s)];
+const stateFiles = (s) => [healthFile(s),intakePath(s), join(s, ADMIT_FILE), notNowPath(s), archiveMarker(s), metricsPath(s)];
 const STATE_DIRS = ['triage', 'orchestrators', 'logs'];
 function inputFiles(repos) {
   const files = [];

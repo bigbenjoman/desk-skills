@@ -123,7 +123,12 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   // The batch's own promotion or epic PR under §3b Promotion merge.
   const rows = (prod) => `\n## 3b. Limits and budgets\n\n| Setting | Value |\n|---|---|\n| Promotion owner | \`on\` |\n| Promotion merge | \`yes\` |\n\n## 4. Facts\n\n| Field | Value |\n|---|---|\n| Main deploys production | \`${prod}\` |\n`;
   conf('acme__prod', 'yes', rows('yes')); conf('acme__free', 'yes', rows('no'));
-  const feature = (extra = {}) => ({ feature: true, base: 'feat/x', tickets: {}, promotion: { pr: 7, owner: { pr: 7, head: A, target: 'main' } }, ...extra });
+  // As the driver records it: a target only while it asks for an approval (promotion-owner.mjs decideOwner).
+  const feature = (extra = {}) => ({ feature: true, base: 'feat/x', tickets: {}, promotion: { pr: 7, owner: { pr: 7, head: A } }, ...extra });
+  const epic = (extra = {}) => ({ ...feature(extra), feature: false, epic: 'E-1' });
+  t('an epic PR is desk\'s by the standing yes, by an approval of its head or by a tap covering it, after a yes otherwise, and the person\'s where a child carried a merge hold',
+    [of('acme__free', null, epic()), of('acme__prod', null, epic({ promotion_approval: { pr: 7, head: A, target: 'main' } })), of('acme__tap', tap({ 7: A }), epic()), of('acme__prod', null, epic()), of('acme__tap', tap({ 7: B }), epic()),
+      of('acme__free', null, epic({ tickets: { 'C-1': { key: 'C-1', state: 'done', merged_at: '2026-12-19T08:00:00Z', result: { pr: 3 }, promotion_hold: 'infra' } } }))], ['yes', 'yes', 'yes', 'ask', 'ask', 'no']);
   t('a promotion PR is desk\'s where merging deploys nothing or its head is approved, after a yes where it deploys, and the person\'s with the row unset',
     [of('acme__free', null, feature()), of('acme__prod', null, feature({ promotion_approval: { pr: 7, head: A, target: 'main' } })), of('acme__prod', null, feature({ promotion_approval: { pr: 7, head: B, target: 'main' } })), of('acme__yes', null, feature())], ['yes', 'yes', 'ask', 'no']);
 }
@@ -144,6 +149,19 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   t('AC4 a PR a merge hold covers is the person\'s to merge', who(v, '#7'), ['Sam Person', 'no', 'merge #7']);
   t('AC4 a PR that merges after the person\'s step names the step', who(v, '#8'), ['Sam Person', 'no', 'take your step S-1, which #8 merges after']);
   t('AC4 a PR whose review gaps went to someone else is theirs, and its row is explained', [who(v, '#9'), v.items.find((i) => i.key === 'D-3')?.who_acts, v.unexplained], [['Dana Ops', 'no', 'settle the review gaps of #9'], 'Dana Ops', []]);
+}
+// An open epic PR waits on a child not through: the child's question is the root, not the merge.
+{
+  const child = (state) => [batch({ 'C-1': state }, { name: 'E-1', q: { epic: 'E-1', base: 'epic/E-1', promotion: { pr: 9, at: '2026-12-18T09:00:00.000Z' } } }), batch({ 'H-1': held('E-1') })];
+  const open = view(child(asks('Which name?')));
+  t('an epic PR with a child still open waits on that child', [open.roots.map((r) => r.key), root(open, 'C-1')?.frees.startable], [['C-1'], ['C-1', 'H-1']]);
+  const through = view(child({ state: 'done', merged_at: '2026-12-18T08:00:00.000Z', result: { pr: 3 } }));
+  t('negative control: with every child through, its merge is the root', through.roots.map((r) => r.label), ['epic #9']);
+  const step = { ctx: { ...NOBODY, afterKinds: () => ({ steps: ['S-1'], admit: [], order: [], gate: [] }) } };
+  const pr = (n) => ({ state: 'done', merge_after: 'S-1', result: { pr: n }, pr_status: { pr: n, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [] } });
+  t('AC3 two PRs that merge after the same step of the person are one step', view(batch({ 'D-1': pr(7), 'D-2': pr(8), 'H-1': held('D-1'), 'H-2': held('D-2') }, step)).path.map((s) => [s.action, s.items]), [['take your step S-1: #7, #8', ['#7', '#8']]]);
+  const why = (r, x) => ({ code: 'behind', base: x.result.pr === 9 ? 'release' : 'main' });
+  t('AC3 PRs needing the same thing are one step, and those on another base are not', view(batch({ 'D-1': pr(7), 'D-2': pr(8), 'D-3': pr(9), 'H-1': held('D-1'), 'H-2': held('D-2'), 'H-3': held('D-3') }), { prWhy: why }).path.map((s) => s.items).sort(), [['#7', '#8'], ['#9']]);
 }
 // A put-off beside another wait: clearing the other alone frees nothing behind it.
 {
@@ -187,8 +205,10 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   process.env.DESK_JIRA_NAME = 'Someone Else';
   t('AC5 so does another caller\'s name, by which an outside ticket is theirs', at(NOW + 120_000 + 20_000), new Date(NOW + 140_000).toISOString());
   delete process.env.DESK_JIRA_NAME;
-  at(NOW + 120_000 + 30_000);
-  t(`AC5 one ${REBUILD_MS / 60_000} minutes old is built again, as a wait can turn a row with no file changed`, at(NOW + 120_000 + REBUILD_MS), new Date(NOW + 120_000 + REBUILD_MS).toISOString());
+  const last = NOW + 150_000;
+  at(last);
+  t('AC5 one just under the limit stands', at(last + REBUILD_MS - 1000), new Date(last).toISOString());
+  t(`AC5 one ${REBUILD_MS / 60_000} minutes old is built again, as a wait can turn a row with no file changed`, at(last + REBUILD_MS), new Date(last + REBUILD_MS).toISOString());
 }
 
 // ---- AC6: desk-q --json unblock <repo>
