@@ -4,7 +4,9 @@
 //
 //   GET /api/models?order=&view=&harness=&provider=&weights=&runnable=&lifecycle=   the catalogue, a model an item
 //   GET /api/models/<model id>             one model: its routes, their entitlements, its pools and evidence
-//   GET /api/compare?ids=<route id>,…      up to MAX_COMPARE routes side by side, in the order asked for
+//   GET /api/compare?ids=<id>,…&order=&harness=&basis=   up to MAX_COMPARE side by side, in the order asked for, each
+//                                          a route id or a model at one effort (`<model id>:<effort>`, none where
+//                                          its result gives none)
 //   GET /api/decisions?of=routing          what the shadow router would have chosen, newest first
 //   GET /api/performance                   the recorded starts of each route
 //   GET /api/policy                        the shadow router's candidates, in its order, and its rules
@@ -32,6 +34,10 @@
 // each row still says which. A model measured at one effort in several keeps the one that does best in the order
 // asked for. Costs stay in their own currency, with FX beside them to show them in pounds.
 //
+// A comparison of models at an effort gives the figures the catalogue shows for the same order and harness, what an
+// EXAMPLE task costs at each one's list price, and, with basis=desk, what this computer's own work on each came to
+// in the last whole month (usage-ledger.mjs planCosts). Work is one model's only where every run of its ticket was.
+//
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
 // (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL.
 //
@@ -45,12 +51,16 @@
 // `missing`. `good_at` is its last good reading, which a failure never moves, and `until` how long that stands.
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { DEFAULT_EFFORT } from './desk-env.mjs';
+import { atCacheShare, costBill } from './costs.mjs';
+import { addMonths } from './day-keys.mjs';
+import * as E from './desk-env.mjs';
+import { legacyIdentity } from './launched-model.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
-import { isFable, over as past, site } from './models-common.mjs';
+import { isFable, iso, over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
 import { ANY_HARNESS, LIFECYCLES, TRUST, UUID, effortAt, readCrosswalk, readModels, unlike } from './models-store.mjs';
 import { usageDir } from './usage-files.mjs';
+import { listPrices } from './worker-cost.mjs';
 
 const V = 1;
 const LIMIT = 100, MAX_LIMIT = 200, MAX_COMPARE = 4;
@@ -71,17 +81,25 @@ const FX = { USD: { gbp: 0.78, as_of: '2026-12-23' } };
 // The name desk starts a worker on where a repo's config names no other.
 const DEFAULT_MODEL = 'opus';
 const LOCAL = { agents: 8, memory_gb: 256, min_tokens_per_second: 20 };
+// The task a cache assumption is priced on: one size for every model, with no cache writes, its input sent over
+// requests each short enough for a model's standard price, never the higher one some charge for a long prompt.
+const EXAMPLE = { input: 1_000_000, output: 100_000 };
+// The runs a model's own results need before a rate is given from them.
+const MIN_RUNS = 20;
 const VERDICTS = ['passes', 'fast_no_score', 'too_slow', 'not_tested', 'too_big'];
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+// A model at one effort, from its id in a comparison, or null.
+const variantOf = (id) => { const [model_id, effort, ...rest] = id.split(':'); return UUID.test(model_id) && !rest.length && (effort === '' || NAME.test(effort ?? '')) ? { model_id, effort: effort || null } : null; };
 const oneOf = (...list) => (v) => list.includes(v);
 const PAGED = { limit: (v) => /^[1-9]\d{0,2}$/.test(v) && Number(v) <= MAX_LIMIT, cursor: () => true };
 const PARAMS = {
   models: { ...PAGED, order: oneOf(...Object.keys(ORDERS)), view: oneOf('local'), harness: oneOf('any'), provider: (v) => NAME.test(v), weights: oneOf('open', 'closed'), runnable: oneOf('true', 'false'),
     lifecycle: oneOf(...LIFECYCLES) },
   model: {},
-  compare: { ids: (v) => { const ids = v.split(','); return ids.length <= MAX_COMPARE && new Set(ids).size === ids.length && ids.every((id) => UUID.test(id)); } },
+  compare: { ids: (v) => { const ids = v.split(','); return ids.length <= MAX_COMPARE && new Set(ids).size === ids.length && ids.every((id) => UUID.test(id) || variantOf(id)); },
+    order: oneOf(...Object.keys(ORDERS)), harness: oneOf('any'), basis: oneOf('desk') },
   decisions: { ...PAGED, of: oneOf('routing') },
   performance: PAGED,
   policy: PAGED,
@@ -253,13 +271,25 @@ const NO_RUN = { verdict: 'not_tested', memory_gb: null, weights_gb: null, conte
 const localOf = (runs, scored) => runs.map((o) => ({ o, l: verdictOf(o, scored) }))
   .sort((a, b) => VERDICTS.indexOf(a.l.verdict) - VERDICTS.indexOf(b.l.verdict) || largest(a.l.tokens_per_second_each, b.l.tokens_per_second_each) || newer(a.o, b.o))[0]?.l ?? NO_RUN;
 
+// Every model of snapshot `s` with its routes and rows, and what `order` ranks a row by among them.
+//   -> { all: [{ m, routes, rows, line }], basis, over, scale, score }
+function ranker(s, { order, harness }, now) {
+  const routesOf = Map.groupBy(s.routes, (r) => r.model_id), rowsOf = measured(s.observations, now);
+  const basis = basisOf([...rowsOf.values()].flat(), harness ? ANY_HARNESS : undefined);
+  const all = s.models.map((m) => ({ m, routes: routesOf.get(m.id) ?? [], rows: rowsOf.get(m.id) ?? [] })).map((x) => ({ ...x, line: modelLine(x.m, x.routes) }));
+  // With any harness the scale takes in every one a model was measured in, as which of them is best goes by it.
+  const rankedRows = (xs) => xs.flatMap((x) => (harness ? x.rows : effortsOf(x.rows, x.routes, basis).best)).filter((r) => rankable(r, basis));
+  const own = rankedRows(all.filter((x) => x.line.runnable));
+  const over = Object.values(spansOf(own)).every(([lo, hi]) => hi > lo) ? 'runnable' : 'all';
+  const scale = over === 'all' ? rankedRows(all) : own;
+  return { all, basis, over, scale, score: order ? scorer(order, scale, basis) : () => null };
+}
+
 // Every model of snapshot `s` the filters keep, in the order asked for.  -> { items, more }
 function catalogue(s, { order, view, harness, provider, weights, runnable, lifecycle }, now) {
   if (view && order) throw new Refused(400, 'filter', 'The local view has an order of its own.');
-  const routesOf = Map.groupBy(s.routes, (r) => r.model_id), rowsOf = measured(s.observations, now);
-  const basis = basisOf([...rowsOf.values()].flat(), harness ? ANY_HARNESS : undefined);
+  const { all, basis, over, scale, score } = ranker(s, { order, harness }, now);
   const standard = new Set(s.aliases.filter((a) => a.name === DEFAULT_MODEL && past(a.from, now) && !past(a.to, now)).map((a) => a.model_id));
-  const all = s.models.map((m) => ({ m, routes: routesOf.get(m.id) ?? [], rows: rowsOf.get(m.id) ?? [] })).map((x) => ({ ...x, line: modelLine(x.m, x.routes) }));
   const kept = all.filter(({ m, routes, line }) => (!provider || routes.some((r) => r.provider === provider)) && (!weights || line.weights === weights)
     && (!runnable || String(line.runnable) === runnable) && (!lifecycle || m.lifecycle === lifecycle));
   const byName = (a, b) => byText(a.publisher, b.publisher) || byText(a.release, b.release) || byText(a.id, b.id);
@@ -274,17 +304,11 @@ function catalogue(s, { order, view, harness, provider, weights, runnable, lifec
     return { items, more: { local: LOCAL } };
   }
 
-  // With any harness the scale takes in every one a model was measured in, as which of them is best goes by it.
-  const rankedRows = (xs) => xs.flatMap((x) => (harness ? x.rows : effortsOf(x.rows, x.routes, basis).best)).filter((r) => rankable(r, basis));
-  const own = rankedRows(all.filter((x) => x.line.runnable));
-  const over = Object.values(spansOf(own)).every(([lo, hi]) => hi > lo) ? 'runnable' : 'all';
-  const scale = over === 'all' ? rankedRows(all) : own;
-  const score = order ? scorer(order, scale, basis) : () => null;
   const items = kept.map(({ routes, rows, line }) => {
     const { best, none } = effortsOf(rows, routes, basis, harness && score);
     const scored = best.map((r) => ({ exact: score(r), r })).sort((a, b) => largest(a.exact, b.exact) || byEffort(a.r, b.r));
     const efforts = [...scored.map(({ exact, r }) => ({ ...figuresOf(r), ...(order ? { score: shown(exact), exact } : {}) })), ...none.sort(byEffort).map((e) => ({ ...e, ...(order ? { score: null, exact: null } : {}) }))];
-    return { exact: scored[0]?.exact ?? null, item: { ...line, desk_default: standard.has(line.id) ? DEFAULT_EFFORT : null, ...(order ? { best_effort: scored[0]?.exact == null ? null : scored[0].r.effort } : {}), efforts, routes: routes.map((r) => routeLine(r, now)) } };
+    return { exact: scored[0]?.exact ?? null, item: { ...line, desk_default: standard.has(line.id) ? E.DEFAULT_EFFORT : null, ...(order ? { best_effort: scored[0]?.exact == null ? null : scored[0].r.effort } : {}), efforts, routes: routes.map((r) => routeLine(r, now)) } };
   });
   items.sort((a, b) => (order ? largest(a.exact, b.exact) || largest(a.item.efforts[0]?.coding_index, b.item.efforts[0]?.coding_index) : 0) || byName(a.item, b.item));
   const used = scale.length ? [...scale, ...kept.flatMap((x) => x.rows.filter((r) => rankable(r, basis)))] : [];
@@ -312,21 +336,93 @@ function oneModel(s, id, now) {
     routes: routes.map((r) => routeFull(r, now)), pools: s.pools.filter((p) => p.routes.some((r) => mine.has(r))).map(poolOf), observations: s.observations.filter((o) => o.model_id === id).sort(newer).map(evidenceOf) };
 }
 
-// Routes side by side, each with what was measured on it, else of its model at its effort. `differs` names what
-// keeps their figures from being compared, and then nothing ranks them.
-function compared(s, ids, now) {
-  const byModel = measured(s.observations, now), basis = basisOf([...byModel.values()].flat()), found = [];
-  const items = ids.map((id) => {
-    const r = s.routes.find((x) => x.id === id);
-    if (!r) throw notFound();
-    const rows = (byModel.get(r.model_id) ?? []).filter((x) => x.effort === r.effort);
-    const own = rows.filter((x) => x.route_id === id);
-    const got = effortsOf(own.length ? own : rows.filter((x) => x.route_id === null), [], basis).best[0];
-    if (got) found.push(got);
-    return { ...routeFull(r, now), model: { id: r.model.id, publisher: r.model.publisher, release: r.model.release, weights: r.model.weights }, figures: got ? figuresOf(got) : { effort: r.effort, ...UNMEASURED } };
+// What an EXAMPLE task costs in pounds on the first of `routes` with a list price, with none and with all of its
+// input read from the cache: any share between is on the line between them. A price is the one a source's
+// catalogue in good standing lists for the route's path, else desk's own list's.
+//   -> { gbp: { at_0, at_100 } | null, why (null, `no_price`, `no_cache_price` or `no_fx`), path, source: { site, attribution } | null, as_of }
+const KINDS = ['input', 'cache_read', 'output'];
+function exampleCost(routes, feeds, now) {
+  const at = iso(now);
+  const tariffs = [...routes].sort((a, b) => byText(a.path, b.path)).flatMap((r) => {
+    const listed = feeds.filter((x) => x.state === 'current' && x.provider === r.provider).flatMap((x) => x.rows.filter((row) => row.path === r.path && row.currency && !row.held.length).map((row) => ({
+      path: r.path, currency: row.currency, prices: row, source: { site: site(x.source.url), attribution: x.source.attribution }, as_of: x.as_of })));
+    const own = listPrices(r.path);
+    return [...listed, ...(own ? [{ path: r.path, currency: own.currency, prices: own.prices, source: null, as_of: null }] : [])];
   });
-  const differs = found.length < 2 ? [] : [...unlike(found).map((d) => d.field), ...(new Set(found.map((r) => r.currency).filter(Boolean)).size > 1 ? ['currency'] : [])];
-  return { items, more: { differs, unmeasured: items.filter((i) => !i.figures.measured).map((i) => i.id) } };
+  const has = (t, kinds) => kinds.every((k) => t.prices[k] != null);
+  const t = tariffs.find((x) => has(x, KINDS)) ?? tariffs.find((x) => has(x, ['input', 'output']));
+  const none = (why) => ({ gbp: null, why, path: t?.path ?? null, source: t?.source ?? null, as_of: t?.as_of ?? null });
+  if (!t) return none('no_price');
+  if (!has(t, KINDS)) return none('no_cache_price');
+  if (t.currency !== 'GBP' && !FX[t.currency]) return none('no_fx');
+  const terms = { from: at, to: null, source: 'list price' };
+  const tariff = { ...terms, route: t.path, currency: t.currency, tax: null, tax_rate: null, prices: Object.fromEntries(KINDS.map((k) => [k, t.prices[k]])) };
+  const fx = Object.entries(FX).map(([currency, r]) => ({ ...terms, currency, gbp: String(r.gbp) }));
+  const cost = (share) => Number(costBill({ usage: [{ route: t.path, at, tokens: atCacheShare({ input: EXAMPLE.input, cache_read: 0, output: EXAMPLE.output, reasoning: 0 }, share) }], tariffs: [tariff], fx }).total.gbp.total);
+  return { ...none(null), gbp: { at_0: cost(0), at_100: cost(100) } };
+}
+
+// Routes, or models at one effort, side by side: a route with what was measured on it, else of its model at its
+// effort, and a model with what the catalogue shows. `differs` names what keeps their figures from being compared,
+// and then nothing ranks them.
+function compared(s, ids, params, feeds, now) {
+  const { all, basis, score } = ranker(s, params, now), found = [];
+  const modelOf = new Map(all.map((x) => [x.m.id, x]));
+  const items = ids.map((id) => {
+    const v = variantOf(id), r = v ? null : s.routes.find((x) => x.id === id);
+    const x = modelOf.get((v ?? r)?.model_id);
+    if (!x) throw notFound();
+    const { effort } = v ?? r;
+    const rows = x.rows.filter((row) => row.effort === effort);
+    const own = rows.filter((row) => row.route_id === id);
+    const got = effortsOf(v ? rows : own.length ? own : rows.filter((row) => row.route_id === null), [], basis, params.harness && score).best[0];
+    if (got) found.push(got);
+    return { ...(v ? { id, effort, routes: x.routes.map((row) => routeLine(row, now)), example: exampleCost(x.routes, feeds, now) } : routeFull(r, now)),
+      model: { id: x.m.id, publisher: x.m.publisher, release: x.m.release, weights: x.m.weights, runnable: x.line.runnable, prohibited: x.line.prohibited }, figures: got ? figuresOf(got) : { effort, ...UNMEASURED } };
+  });
+  const differs = found.length < 2 ? [] : [...unlike(found, params.harness ? ANY_HARNESS : undefined).map((d) => d.field), ...(new Set(found.map((r) => r.currency).filter(Boolean)).size > 1 ? ['currency'] : [])];
+  return { items, more: { differs, unmeasured: items.filter((i) => !i.figures.measured).map((i) => i.id), example: EXAMPLE, fx: FX } };
+}
+
+// What desk's own work on each of `ids` came to in the last whole month, in the owner's repos alone. A rate or a
+// cost is given only from MIN_RUNS runs, and one that cannot be known is null, never zero.
+//   -> { items: [{ id, attempts, retries, accepted, unverified, ms, per_task_usd: { low, high } | null, status, why }], more: { desk: { state, month, min_attempts } } }
+async function deskResults(s, cw, ids, now) {
+  const month = addMonths(iso(now).slice(0, 7), -1); // cut-ok: an ISO time's month
+  const none = { attempts: 0, retries: 0, accepted: 0, unverified: 0, ms: null, per_task_usd: null, status: 'insufficient_evidence', why: ['no_attempts'] };
+  const answer = (state, of = () => none) => ({ items: ids.map((id) => ({ id, ...of(id) })), more: { desk: { state, month, min_attempts: MIN_RUNS } } });
+  if (cw.state !== 'applied') return answer(cw.state);
+  E.forgetReads(); // this thread outlives edits to the machine profile, which names the shared accounts
+  const { readLines, readPlanCosts, readUsageLog } = await import('./usage-ledger.mjs');
+  const repos = new Set(reposOf(cw)), ran = new Map(), seen = [], keyOf = (repo, ticket) => `${repo}\0${ticket}`;
+  for (const l of readLines(readUsageLog())) { // each run's latest reading, the one planCosts counts
+    if (!repos.has(l.repo)) continue;
+    const name = l.actual_model ?? l.model, idOf = (model) => legacyIdentity({ model, runner: l.runner, effort: l.effort, at: l.started_at }, s).model_id;
+    // A session on a provider's endpoint is told only the part of its model's path after the provider.
+    const model_id = idOf(name) ?? (name ? idOf(`${l.runner}/${name}`) : null);
+    const on = model_id && l.effort && l.effort !== E.NO_EFFORT ? `${model_id}:${l.effort}` : null, k = keyOf(l.repo, l.ticket);
+    ran.set(k, !ran.has(k) || ran.get(k) === on ? on : null);
+    if (String(l.ended_at ?? l.at).startsWith(month)) seen.push({ model_id, on });
+  }
+  // Why no ticket is `id`'s alone, though it ran or may have: null where it is known not to have.
+  const unmatched = (id) => {
+    const { model_id } = variantOf(id);
+    return seen.some((r) => r.on === id) ? 'runs_mixed' : seen.some((r) => r.model_id === model_id && !r.on) ? 'effort_not_recorded' : seen.some((r) => !r.model_id) ? 'runs_unidentified' : null;
+  };
+  let workloads;
+  try { ({ workloads } = await readPlanCosts(E, { month, now, workloadOf: (repo, ticket) => ran.get(keyOf(repo, ticket)) ?? null })); } catch {
+    // Its message can quote the machine profile, which names accounts, so the log says only where to read it.
+    console.error(`desk-ui: models: desk's own results for ${month} could not be read; usage-ledger.mjs plan-cost ${month} says why`);
+    return answer('unreadable');
+  }
+  return answer('current', (id) => {
+    const w = workloads.find((x) => x.workload === id), why = w ? null : unmatched(id);
+    if (why) return { ...none, attempts: null, retries: null, accepted: null, unverified: null, why: [why] };
+    if (!w) return none;
+    const few = w.attempts.runs < MIN_RUNS;
+    return { attempts: w.attempts.runs, retries: w.attempts.retries, accepted: w.tasks.accepted, unverified: w.tasks.unverified, ms: few ? null : w.attempts.ms, per_task_usd: few ? null : w.per_task?.usd ?? null,
+      status: few ? none.status : w.status, why: few ? ['too_few_attempts'] : w.why };
+  });
 }
 
 // ---- the router and what ran ---------------------------------------------------------------------------
@@ -442,9 +538,15 @@ export async function modelsRead(path, query, now = Date.now()) {
     if (read === 'models') { const c = catalogue(s, params, now); return { body: page(read, params, c.items, from, now, c.more) }; }
     if (read === 'model') return { body: page(read, params, [oneModel(s, id, now)], from, now) };
     if (read === 'compare') {
-      if (!params.ids) throw new Refused(400, 'filter', `ids names 1 to ${MAX_COMPARE} routes.`);
-      const c = compared(s, params.ids.split(','), now);
-      return { body: page(read, params, c.items, from, now, c.more) };
+      if (!params.ids) throw new Refused(400, 'filter', `ids names 1 to ${MAX_COMPARE} routes or models.`);
+      const ids = params.ids.split(',');
+      if (params.basis && !ids.every(variantOf)) throw new Refused(400, 'filter', 'Desk’s own results are of models at an effort, never of a route.');
+      // As the catalogue does, so the window keeps the comparison it has rather than hearing that its models are gone.
+      if (s.state === 'unreadable') return { body: page(read, params, [], from, now) };
+      const c = compared(s, ids, params, owner ? readCatalogue(owner, { now }) : [], now);
+      if (!params.basis) return { body: page(read, params, c.items, from, now, c.more) };
+      const own = await deskResults(s, readCrosswalk(owner), ids, now);
+      return { body: page(read, params, own.items, from, now, own.more) };
     }
     const cw = owner ? readCrosswalk(owner) : { state };
     if (cw.why) console.error(`desk-ui: models: ${cw.why}`);
