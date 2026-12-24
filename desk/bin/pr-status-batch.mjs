@@ -5,8 +5,8 @@
 //
 // Each PR is kept as `gh pr view --json <the pass's fields>` prints it (viewOf), so the pass turns it
 // into a status exactly as it does a live read (pass/pr-status.mjs statusOfView). A PR whose checks,
-// reviews or comments run past one page is left out, and so read live, as gh pages through them and this
-// does not. Other `gh pr view` reads of the pass take the fields the tick holds from it too (pass.mjs
+// reviews or comments run past one page has the rest read here; one whose pages could not all be read is
+// left out, and so read live. Other `gh pr view` reads of the pass take the fields the tick holds from it too (pass.mjs
 // tickAnswer), so a pass with N open ticket PRs makes this one batched read and no per-PR view.
 //
 // The file: { repo, at, prs: { <n>: view }, queries: [{ prs: [n], cost, error? }] }. A file for another
@@ -32,7 +32,7 @@ export const TICK_MAX_MS = 30 * 60 * 1000;
 // While mirror reads are on, a mirror copy older than this gives way to the tick's batched read.
 export const MIRROR_MAX_AGE_S = 90;
 const CONTEXTS = 100;
-// A PR with more conversation comments than this is left out, as one with more reviews than REVIEWS_LAST is.
+// The conversation comments one page holds, newest first, as REVIEWS_LAST is for reviews.
 const COMMENTS_LAST = 100;
 // One query's gh call is ended after this, so a hung call cannot hold the supervisor's round.
 export const QUERY_TIMEOUT_MS = 60 * 1000;
@@ -43,13 +43,20 @@ const ZERO_TIME = '0001-01-01T00:00:00Z';
 // node. Not the mirror's own fields: a status context's description is left out, as gh pr view has none,
 // and the PR's author carries its type.
 // The body and conversation comments are for the undraft step's read of a draft (pass/pr-read.mjs UNDRAFT_FIELDS).
+// Each list takes the cursor its next page starts from (`more`), none for the first.
+const from = (word, cursor) => (cursor ? `, ${word}: ${JSON.stringify(cursor)}` : '');
+const LISTS = {
+  reviews: (cursor) => `reviews(last: ${REVIEWS_LAST}${from('before', cursor)}) { totalCount pageInfo { startCursor } nodes { ${REVIEW_NODE} } }`,
+  comments: (cursor) => `comments(last: ${COMMENTS_LAST}${from('before', cursor)}) { totalCount pageInfo { startCursor } nodes { ${COMMENT_NODE} } }`,
+  checks: (cursor) => `commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: ${CONTEXTS}${from('after', cursor)}) { pageInfo { hasNextPage endCursor }
+    nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
+      ... on StatusContext { context state targetUrl createdAt } } } } } } }`,
+};
 const FIELDS = `state url updatedAt createdAt mergedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
   body author { __typename login } mergeCommit { oid }
-  reviews(last: ${REVIEWS_LAST}) { totalCount nodes { ${REVIEW_NODE} } }
-  comments(last: ${COMMENTS_LAST}) { totalCount nodes { ${COMMENT_NODE} } }
-  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: ${CONTEXTS}) { pageInfo { hasNextPage }
-    nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
-      ... on StatusContext { context state targetUrl createdAt } } } } } } }`;
+  ${LISTS.reviews()}
+  ${LISTS.comments()}
+  ${LISTS.checks()}`;
 // A PR author's login as gh prints it: an account that is not a user (an App's bot) as app/<login>.
 // A review's author gh prints as GitHub gives it.
 const loginOf = (a) => (a?.login && a.__typename && a.__typename !== 'User' ? `app/${a.login}` : a?.login ?? '');
@@ -64,9 +71,34 @@ function rollupNode(c) {
 }
 
 // Whether a PR node carries all its checks and reviews.
-const whole = (node) => !node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage
-  && (node.reviews?.totalCount ?? 0) <= (node.reviews?.nodes ?? []).length
-  && (node.comments?.totalCount ?? 0) <= (node.comments?.nodes ?? []).length;
+const contextsOf = (node) => node?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+const cut = (list) => (list?.totalCount ?? 0) > (list?.nodes ?? []).length;
+const whole = (node) => !contextsOf(node)?.pageInfo?.hasNextPage && !cut(node.reviews) && !cut(node.comments);
+const nodesIn = (node) => (node.reviews?.nodes ?? []).length + (node.comments?.nodes ?? []).length + (contextsOf(node)?.nodes ?? []).length;
+// `node` with the rest of its reviews, comments and checks, `ask(fields)` giving the PR's node with
+// those alone, or null where they could not all be read, or its head moved between two pages. Read to the
+// end however many pages there are, as a live read of the PR is: one left out would be read live, those
+// same pages again, by every pass. A page that adds nothing ends it.
+function completed(node, ask) {
+  let x = node, had = -1;
+  while (!whole(x) && nodesIn(x) > had) {
+    had = nodesIn(x);
+    const parts = { reviews: cut(x.reviews) && x.reviews.pageInfo?.startCursor, comments: cut(x.comments) && x.comments.pageInfo?.startCursor,
+      checks: contextsOf(x)?.pageInfo?.hasNextPage && contextsOf(x).pageInfo.endCursor };
+    const wanted = Object.entries(parts).filter(([, cursor]) => cursor);
+    const got = wanted.length ? ask(`headRefOid ${wanted.map(([k, cursor]) => LISTS[k](cursor)).join(' ')}`) : null;
+    if (!got || got.headRefOid !== node.headRefOid) return null;
+    const next = { ...x };
+    for (const k of ['reviews', 'comments']) if (parts[k]) next[k] = { ...got[k], nodes: [...(got[k]?.nodes ?? []), ...x[k].nodes] };
+    if (parts.checks) {
+      const commit = x.commits.nodes[0].commit, more = contextsOf(got);
+      if (!more) return null;
+      next.commits = { nodes: [{ commit: { ...commit, statusCheckRollup: { contexts: { ...more, nodes: [...contextsOf(x).nodes, ...(more.nodes ?? [])] } } } }] };
+    }
+    x = next;
+  }
+  return whole(x) ? x : null;
+}
 
 // A PR node as `gh pr view --json` prints the fields the pass reads, or null where it is not whole.
 export function viewOf(node) {
@@ -91,6 +123,8 @@ export function viewOf(node) {
     ...(node.updatedAt ? { updatedAt: node.updatedAt } : {}),
   };
 }
+// The fields of a view read with FIELDS, by the names `gh pr view --json` gives them.
+export const VIEW_FIELDS = new Set(Object.keys(viewOf({ state: 'OPEN', body: '', createdAt: null, comments: {}, updatedAt: ZERO_TIME })));
 
 const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
   timeout: QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' });
@@ -113,8 +147,18 @@ export function readStatuses({ repo, numbers, run = ghRun }) {
     const errors = (json?.errors ?? []).map((e) => e?.message).filter(Boolean);
     const q = { prs, cost: json?.data?.rateLimit?.cost ?? null };
     if (!found) { queries.push({ ...q, error: errors.join('; ') || String(r?.stderr ?? '').trim().split('\n')[0] || `gh exited ${r?.status ?? '?'}` }); continue; }
-    for (const n of prs) { const v = viewOf(found[`pr${n}`]); if (v) views[n] = v; }
     queries.push(errors.length ? { ...q, error: errors.join('; ') } : q);
+    for (const n of prs) {
+      const node = found[`pr${n}`];
+      const v = viewOf(node?.state && !whole(node) ? completed(node, (fields) => {
+        const m = run(['api', 'graphql', '-f', `query=${prsQuery(owner, name, [n], fields)}`]);
+        let page = null;
+        try { page = JSON.parse(String(m?.stdout ?? '')); } catch { /* unanswered: the PR is left out */ }
+        queries.push({ prs: [n], cost: page?.data?.rateLimit?.cost ?? null, ...(page?.data?.repository ? {} : { error: `#${n}'s next page was not read` }) });
+        return page?.data?.repository?.[`pr${n}`] ?? null;
+      }) : node);
+      if (v) views[n] = v;
+    }
   }
   return { views, queries };
 }

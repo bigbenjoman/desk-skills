@@ -145,8 +145,10 @@ function readRange({ root, def, ref: raw, exec }) {
 }
 
 // One repo's promotion: {why} when it has no Promotion ref or the range cannot be read, {empty: true}
-// when nothing landed since it, else {range, prs, loose, fetched, page}. `exec` runs git and gh.
-export function promotionFor({ slug, root, ghRepo, def, ref: raw, staging, exec = run }) {
+// when nothing landed since it, else {range, prs, loose, fetched, page}. `exec` runs git and gh. A pass
+// gives `kept(repo, args, read)` (pass.mjs keptBody), which answers a PR's view from an earlier pass's read
+// while the PR is unchanged, and else from `read(args)`.
+export function promotionFor({ slug, root, ghRepo, def, ref: raw, staging, exec = run, kept = (_repo, args, read) => read(args) }) {
   const rr = readRange({ root, def, ref: raw, exec });
   if (rr.why) return { why: rr.why };
   const r = { ref: rr.ref };
@@ -155,7 +157,7 @@ export function promotionFor({ slug, root, ghRepo, def, ref: raw, staging, exec 
   if (!c.prs.length && !c.loose.length) return { empty: true };
   const prs = c.prs.map((n) => {
     let v = null;
-    try { v = JSON.parse(exec('gh', ['pr', 'view', String(n), '--repo', ghRepo, '--json', 'number,title,url,body'])); } catch { /* listed as not read */ }
+    try { v = JSON.parse(kept(ghRepo, ['pr', 'view', String(n), '--repo', ghRepo, '--json', 'number,title,url,body'], (args) => exec('gh', args))); } catch { /* listed as not read */ }
     if (!v?.url) return { number: n, title: '(not read)', url: `https://github.com/${ghRepo}/pull/${n}`, steps: [], broken: false, unread: true };
     return { number: n, title: v.title, url: v.url, steps: personSteps(v.body), broken: isProductionBroken(v), unread: false };
   });
@@ -213,14 +215,14 @@ export function approve({ slug, state, range, by, now = new Date() }) {
 // range does not hold it (it merged into a batch base); anything else is read again next pass. The
 // push is carried on every pass until the evening question or a "go", as the digest's is, so a
 // notification that failed goes out again. Returns {push, page} or null.
-export function urgentPromotion({ inputs, state, dir, merged = [], now = new Date(), exec = run }) {
+export function urgentPromotion({ inputs, state, dir, merged = [], now = new Date(), exec = run, kept }) {
   if (promotionRef(inputs.ref).why) return null;
   const s = readPromotionState(state);
   const carried = s.urgent_push ? { push: s.urgent_push, page: null } : null;
   const read = s.seen ?? [];
   const unread = merged.filter((n) => !read.includes(n));
   if (!unread.length) return carried;
-  const p = promotionFor({ ...inputs, exec });
+  const p = promotionFor({ ...inputs, exec, kept });
   if (p.why) return carried;
   const prs = p.prs ?? [];
   const inRange = new Set(prs.filter((x) => !x.unread).map((x) => x.number));
