@@ -275,6 +275,19 @@ describe('screen history', () => {
     await there(() => control('[data-card="DS-2"]'), 'Ticket screen');
   });
 
+  it('finds a control that is in no row by its words, among others saying the same', () => {
+    const entry = { values: {} };
+    const page = (names) => <div><HistoryScreen entry={entry}>{names.map((n, i) => <a key={i} href="#x">{n}</a>)}</HistoryScreen></div>;
+    const first = render(page(['DS-1', 'DS-2', 'DS-2', 'All changes']));
+    screen.getAllByText('DS-2')[1].focus();
+    first.unmount();
+    render(page(['New', 'DS-1', 'DS-2', 'DS-2']));
+    expect(document.activeElement).toBe(screen.getAllByText('DS-2')[1]);
+    cleanup();
+    render(page(['DS-1', 'DS-2']));
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it('leaves focus to the nearest control before one that has gone, and to none when the row has', () => {
     const entry = { values: {}, focus: ['data-worker', 'DS-1', 0, 2] };
     const page = (id, names) => <div><HistoryScreen entry={entry}><article data-worker={id}>{names.map((n) => <button key={n}>{n}</button>)}</article></HistoryScreen></div>;

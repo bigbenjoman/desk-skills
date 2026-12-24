@@ -97,25 +97,32 @@ const ROWS = ['data-row', 'data-item', 'data-card', 'data-repo', 'data-worker', 
 const ROW = ROWS.map((attr) => `[${attr}]:not([${attr}=""])`).join(', ');
 const rowsNamed = (box, attr, value) => [...box.querySelectorAll(`[${attr}]`)].filter((el) => el.getAttribute(attr) === value);
 const controls = (row) => [row, ...row.querySelectorAll('*')].filter((el) => el.tabIndex >= 0);
+const wordsOf = (el) => `${el.tagName} ${el.getAttribute('aria-label') ?? el.textContent}`;
+const saying = (box, words) => controls(box).filter((el) => wordsOf(el) === words);
 
 // Where focus is in `box`: a focusable row or element by its own name, else a control by the row it is in,
-// which of the rows so named that is, and its place among the row's controls. Null when it is in neither.
+// which of the rows so named that is, and its place among the row's controls. A control in no row is known
+// by its words, and which of the controls saying them it is. Null when focus is not in `box`.
 function focusPlace(box) {
   const at = document.activeElement;
   if (!at || !box.contains(at)) return null;
   const own = at.closest('[data-row], [data-item], [id]');
   if (own && box.contains(own) && own.tabIndex >= 0) return ['data-row', 'data-item', 'id'].map((attr) => [attr, own.getAttribute(attr)]).find(([, value]) => value != null);
   const row = at.closest(ROW);
-  if (!row || !box.contains(row)) return null;
+  if (!row || !box.contains(row)) return [null, wordsOf(at), saying(box, wordsOf(at)).indexOf(at)];
   const attr = ROWS.find((a) => row.getAttribute(a));
   const value = row.getAttribute(attr);
   return [attr, value, rowsNamed(box, attr, value).indexOf(row), controls(row).indexOf(at)];
 }
 
-// A control that has gone, or is hidden until its row holds focus, leaves it to the nearest one before it.
+// A row's control that has gone, or is hidden until its row holds focus, leaves it to the nearest one before
+// it; one in no row, drawn again in a closed fold, to the fold's summary.
 function focusControl(box, attr, value, nth, place) {
-  const row = rowsNamed(box, attr, value)[nth];
-  for (const el of row ? controls(row).slice(0, place + 1).reverse() : []) {
+  const found = attr ? rowsNamed(box, attr, value)[nth] : saying(box, value)[nth];
+  if (!found) return;
+  const tries = attr ? controls(found).slice(0, place + 1).reverse() : [found];
+  if (!attr) for (let fold = found.closest('details'); fold; fold = fold.parentElement.closest('details')) tries.push(fold.querySelector('summary'));
+  for (const el of tries) {
     el.focus({ preventScroll: true });
     if (document.activeElement === el) return;
   }
