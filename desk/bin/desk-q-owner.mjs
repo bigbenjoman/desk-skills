@@ -2,14 +2,33 @@
 // nothing moves until someone acts, so a screen that draws the bare state says "needs you" of a step
 // another person takes. Every screen that labels one ticket reads it here instead, by the owner the Queue
 // lists it under For your information for (needs-you.mjs handedTo).
-import { LABEL, STATE_SGR, groupOf, shownState } from './desk-q-model.mjs';
+import { isHeld } from './batch-state.mjs';
+import {
+  LABEL,
+  STATE_SGR,
+  groupOf,
+  heldAsks,
+  outsideOf,
+  prRow,
+  shownState,
+} from './desk-q-model.mjs';
 import { handedTo } from './needs-you.mjs';
 
 // Who but the person takes the step of row `x` ({ t, k, pr }) of batch `r`: { who, need }, `need` the Queue's
 // words for it, or null where the step is the person's or nobody's.
 export const takerOf = (r, x) => (x && groupOf(x.k) === 'needs' ? handedTo(x.b ?? r, x) : null);
 
-export const waitingOn = (who) => `waiting on ${who}`;
+// The same for ticket `t` of batch `r`, by name, on lines about it from elsewhere (a ticket held behind it, a
+// claim on it, its PR as GitHub has it now), where it needs someone or will once its claim ends. A hold, a
+// question on blockers outside the batch and any other state are never handed on (step-owner.mjs
+// HANDED_KINDS), so their items are not built: a held one's reads every blocker's, down the whole chain.
+export function needsOwner(r, t) {
+  const pr = prRow(t);
+  if (!pr && (!['parked', 'triaged'].includes(t.state) || (isHeld(t) && !heldAsks(t)) || (outsideOf(t).length && (t.open_questions ?? 0) > 0))) return null;
+  return handedTo(r, { t, k: 'needs', ...(pr ? { pr } : {}) })?.who ?? null;
+}
+
+export const waitingOn =(who) => `waiting on ${who}`;
 
 // Row `x` as a screen draws its state: { k, label, sgr, who }, `k` the key its colour and key line go by. One
 // whose step is someone else's reads as waiting, on them by name.

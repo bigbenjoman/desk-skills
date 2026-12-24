@@ -52,12 +52,22 @@ const tickets = {
   'S-1': heldBy('OPS-1', { held_outside: 'OPS-1' }),
   'R-1': { state: 'triaged', lane: 'A', open_questions: 0 },
 };
-const theirs = ['C-1', 'C-2', 'C-3', 'H-2'];
+// Lines about a ticket from elsewhere: one held behind H-2, one behind a draft of Chris's that the person put
+// back, one behind a ticket of Chris's whose worktree is in use, and three of Chris's a session has claimed.
+const claimed = (session, more = {}) => ({ state: 'parked', lane: 'A', ...more, park: { question: 'lane C: agree the plan', since: minsAgo(30), claim: { session, at: minsAgo(5) } } });
+Object.assign(tickets, {
+  'H-3': heldBy('H-2'), 'D-1': green(33, { undraft: { call: 'held', pr: 33 } }), 'H-4': heldBy('D-1'),
+  'W-1': { state: 'triaged', lane: 'A', open_questions: 0, worktree_busy: { why: 'its worktree has uncommitted changes' } }, 'H-5': heldBy('W-1'),
+  'C-4': parked('Which plan does the config § of the pricing page name?'), 'H-6': heldBy('C-4'),
+  'L-1': claimed('sess-1', { lane: 'D' }), 'L-2': claimed('sess-2', { lane: 'D' }),
+});
+tickets['D-1'].pr_status.isDraft = true;
+const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'H-2'], assigned = [...theirs, 'D-1', 'W-1', 'L-1'];
 const STATE = join(HOME, '.desk-autopilot', SLUG), QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 write(QUEUE, JSON.stringify({ version: 1, batch: 'own', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { key: k, added_at: minsAgo(600), ...x }])) }));
 write(join(STATE, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'own', pid: 1, at: minsAgo(60) }));
 for (const k of Object.keys(tickets)) {
-  write(join(STATE, 'triage', `${k}.json`), JSON.stringify({ ticket: k, epic: null, summary: `${k} title`, size: 'M', lane: 'A', assignee: theirs.includes(k) ? 'Chris Anthony' : 'Avery Dev',
+  write(join(STATE, 'triage', `${k}.json`), JSON.stringify({ ticket: k, epic: null, summary: `${k} title`, size: 'M', lane: 'A', assignee: assigned.includes(k) ? 'Chris Anthony' : 'Avery Dev',
     ...(k === 'S-1' ? { blockers: [{ key: 'OPS-1', category: 'new', type: 'Task', summary: 'Add the agent', assignee: 'Avery Dev', labels: ['ops-step'] }] } : {}) }));
 }
 // Merges enough for the dated views to list tickets at all.
@@ -105,6 +115,23 @@ t('DS-1861 AC2 a ticket page\'s heading says who it waits on', ['C-1', 'C-2', 'M
 t('DS-1861 AC2 nothing on it asks the person', ['C-1', 'C-2', 'C-3'].map((k) => /needs you|you answer|Needs your|For you/i.test(screenOf(k))), [false, false, false]);
 t('DS-1861 AC2 its Starts waits on their answer, and the person\'s own on theirs', ['C-1', 'M-1'].map((k) => /^Starts +(.+)$/m.exec(screenOf(k))?.[1]), ['once Chris Anthony answers it', 'once you answer it']);
 t('DS-1861 AC2 a ticket it holds up is named with who that one waits on', /Holding up .*H-2 \(waiting on Chris Anthony\)/.test(screenOf('M-1')), true);
+
+// ---- lines about a ticket from elsewhere name the same owner as its own item
+const rowText = (key) => Q.needText(r, r.rows.find((x) => x.t.key === key));
+t('DS-1861 AC2 a ticket held behind one names who that one needs, its question, its park\'s words or the person\'s own step on it',
+  ['H-3', 'H-4', 'H-5', 'H-6'].map(rowText), ['behind H-2, which needs Chris Anthony', 'behind #33, which needs you', 'behind W-1, which needs you', 'behind C-4, which needs Chris Anthony']);
+const blockerLine = (key, b) => screenOf(key).split('\n').find((l) => new RegExp(`^ +\\S ${b} `).test(l)) ?? '';
+t('DS-1861 AC2 and so does its page\'s blocker row', [['H-3', 'H-2'], ['H-6', 'C-4'], ['H-5', 'W-1']].map(([k, b]) => [blockerLine(k, b).includes("Chris Anthony's step, not yours"), blockerLine(k, b).includes('needs you')]), [[true, false], [true, false], [false, true]]);
+t('DS-1861 AC2 a draft the person put back stays theirs to release in its PR\'s verdict, whoever has the ticket', [verdict('D-1').tone, verdict('D-1').text], ['person', 'Held by you in draft, undraft it to release it.']);
+t('DS-1861 AC2 a claimed ticket needs its assignee again once the claim ends', ['L-1', 'L-2'].map((k) => /a pass drops the claim and it needs (.+?) again/.exec(screenOf(k).replace(/\n▌ /g, ' '))?.[1]), ['Chris Anthony', 'you']);
+{
+  // A repo whose only waiting ticket waits on Chris's park, as home's note says it.
+  const only = (keys) => ({ ...r, batches: undefined, prs: [], rows: r.rows.filter((x) => keys.includes(x.t.key)) });
+  t('DS-1861 AC2 home\'s note on what every waiting ticket waits on names them too', [Q.waitCause(only(['H-6']), { stepRows: [] }), Q.waitCause(only(['H-5']), { stepRows: [] })], ['1 waits on C-4 (needs Chris Anthony)', '1 waits on W-1 (needs you)']);
+}
+// The owner a pass gives an expired put-off's line is the item's as well (itemOwner).
+const { itemOwner } = await import(join(BIN, 'needs-you.mjs'));
+t('DS-1861 AC2 a pass names no one for a step that is the person\'s on another\'s ticket', ['C-1', 'H-2', 'D-1', 'W-1'].map((k) => itemOwner({ slug: SLUG, stateDir: STATE, q: r.q }, k)), ['Chris Anthony', 'Chris Anthony', null, null]);
 
 // ---- the ships list and the dated views
 const lineOf = (text, key) => plain(text).split('\n').find((l) => new RegExp(`(^| )${key} `).test(l)) ?? '';

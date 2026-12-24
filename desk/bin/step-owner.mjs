@@ -12,7 +12,7 @@
 // person with no name in §1 leave the step the person's, as does a missing credential no one else has,
 // which the item then says. pass/ask-approvals.mjs asks the reviewers on GitHub. This also holds how a
 // check's error line reads as asking for an approval (approvalCause).
-import { browserRead, holdsKept, promotionHolds } from './batch-state.mjs';
+import { promotionHolds } from './batch-state.mjs';
 import { repoConfigValue, repoConfigValues, repoPermission } from './desk-env.mjs';
 import { parseHoldNote } from './desk-q-waits.mjs';
 import { approvalHand, approvalOnly, peopleLogin } from './feedback-options.mjs';
@@ -308,14 +308,10 @@ export function prCause(slug, t, rec, stuck = null) {
   const i = handedPr(slug, t, rec, w);
   return i.theirs ? { cause: 'others-step', who: i.owner ?? 'someone else' } : i.askNext ? { cause: 'step', adds: `Its approval is not yours to give: ${i.askNext}` } : 'step';
 }
-// Who but the person ticket t waits on, by name, or null, for desk-q's words about it: on its PR's step, `w`
-// prWhy's, or without one on its park or its open question. A hold, and a park on the person's own config,
-// are theirs whoever has the ticket.
-const OWN_ROW = /\bconfig §|\/desk-setup\b/;
-export function ticketOwner(slug, t, rec, w = null) {
-  if (!slug || (!w && (!['parked', 'triaged'].includes(t.state) || holdsKept(t)))) return null;
-  const text = w ? '' : String(t.park?.question ?? '');
-  const i = handed({ slug }, t, { need: '', actions: [], queued: !w && browserRead(text) }, { w, assignee: rec?.assignee, text, mine: () => OWN_ROW.test(text) });
+// Who but the person merges ticket t's PR where a hold leaves the merge to a person, by name, or null, for a PR
+// that needs nobody yet. Who a ticket waits on now is its needs-you item's to say (desk-q-owner.mjs needsOwner).
+export function mergeTaker(slug, t, rec) {
+  const i = slug ? handedPr(slug, t, rec, { code: 'hold' }) : {};
   return i.theirs ? i.owner ?? 'someone else' : null;
 }
 // The person's step on ticket t's PR where its reviewer's answer left it theirs, saying what was answered, or

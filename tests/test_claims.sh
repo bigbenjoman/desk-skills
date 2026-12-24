@@ -172,6 +172,9 @@ fs.writeFileSync(p, JSON.stringify(q));' "$DESK_QUEUE"
 own="$HOME/.config/desk/repos/$(node --input-type=module -e 'console.log((await import(process.argv[1])).repoSlug())' "$B/desk-env.mjs")"
 mkdir -p "$T/state/triage" "$own"; echo '{"ticket":"K-15","assignee":"Chris Anthony"}' > "$T/state/triage/K-15.json"
 { cat "$T/config.md"; printf '\n## 1. Who you are\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n'; } > "$own/config.md"
+# K-16 is theirs too: a question whose claim ends in this pass, its session's transcript gone.
+session sid-left old; q add K-16 Story A; q set K-16 state=triaged "branch=feat/K-16"; q park K-16 "Which plan name goes on the invoice?"
+q park K-16 --claimed-by sid-left; rm "$T/home/.claude/projects/-work-repo/sid-left.jsonl"; echo '{"ticket":"K-16","assignee":"Chris Anthony"}' > "$T/state/triage/K-16.json"
 node --input-type=module -e '
 const { addClaim } = await import(process.argv[1]);
 addClaim({ item: "follow:K-13", session: "sid-orch", ticket: "K-13", at: "2026-01-01T00:00:00Z" }, process.argv[2]);
@@ -182,6 +185,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1552 AC2 a claim holding the archive past 12h is released though its session is active, the reason stated" '[ "$(claim_of follow:K-13)" = none ] && grep -q "follow:K-13: released session sid-orch.s claim: it has held batch claims.s archive past 12h (§3b Release idle claims after (hours)), so needs-you lists the check for you again" <<< "$out"'
 check "DS-1552 AC2 the person is told once, with the reason" '[ "$(grep -c "^PUSH: .*follow:K-13 is yours again: session sid-orch.s claim has held batch claims.s archive past 12h" <<< "$out")" = 1 ]'
 check "DS-1861 AC2 one on someone else's ticket is released as theirs again, and not pushed to the person" '[ "$(claim_of follow:K-15)" = none ] && grep -q "follow:K-15: released .*, so needs-you lists the check as Chris Anthony.s again" <<< "$out" && ! grep -q "^PUSH: .*follow:K-15" <<< "$out"'
+check "DS-1861 AC2 a claim dropped from someone else's ticket says its park needs them again, not the person" '[ "$(field K-16 park.claim)" = null ] && grep -q "K-16: session sid-left.s transcript is gone, so its claim is dropped: its park stays and it needs Chris Anthony again" <<< "$out"'
 check "DS-1552 AC2 a claim made since the wait began, inside the hours, stays" '[ "$(claim_of follow:K-14)" = sid-orch ] && ! grep -q "follow:K-14: " <<< "$out"'
 
 echo "claims: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

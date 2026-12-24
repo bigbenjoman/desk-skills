@@ -7,7 +7,7 @@ import { causedReport } from '../desk/bin/pass/causes.mjs';
 import { statusOfView } from '../desk/bin/pass/pr-status.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { ownerOf, peopleRows, rowIsPerson, stepRole } from '../desk/bin/route-step.mjs';
-import { batchPr, batchPrStep, blockerOwner, handAsk, handed, handedAsk, heldWait, keepReview, mergeSteps, peopleIn, prCause, reviewAnswers, stepWords, theirParks, ticketOwner, whoseSteps } from '../desk/bin/step-owner.mjs';
+import { batchPr, batchPrStep, blockerOwner, handAsk, handed, handedAsk, heldWait, keepReview, mergeSteps, mergeTaker, peopleIn, prCause, reviewAnswers, stepWords, theirParks, whoseSteps } from '../desk/bin/step-owner.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -256,10 +256,7 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
   t('AC3 an ask needing credentials the person lacks is their owner\'s, naming a ticket or not; a choice and desk\'s own are not',
     [ask(DRY_RUN), ask({ ...DRY_RUN, on: 'B-1' }), ask({ ...DRY_RUN, on: 'A-1' }), ask({ ...DRY_RUN, options: ['now', 'later'] }), ask({ ...DRY_RUN, settles: 'promise' }), ask({ text: 'reply to the invoice email' })].map((x) => x[1]),
     ['Sam Ops', 'Sam Ops', 'Chris Anthony', null, null, null]);
-  const parkedOn = (key, question) => ({ key, state: 'parked', park: { question } });
-  t('AC2 desk-q names who a park waits on, but not on the person\'s own config, a hold or their own ticket',
-    [ticketOwner(SLUG, parkedOn('A-1', 'Which name?'), recs['A-1']), ticketOwner(SLUG, parkedOn('A-1', 'config §3 pr-edit is "no"'), recs['A-1']), ticketOwner(SLUG, { ...tickets['A-1'], state: 'running' }, recs['A-1']), ticketOwner(SLUG, parkedOn('B-1', 'Which name?'), recs['B-1']), ticketOwner(SLUG, tickets['A-1'], recs['A-1'], { code: 'hold' })],
-    ['Chris Anthony', null, null, null, 'Chris Anthony']);
+  t('AC2 desk-q names who merges a held PR on another person\'s ticket, and no one on the person\'s own', [mergeTaker(SLUG, tickets['A-1'], recs['A-1']), mergeTaker(SLUG, tickets['B-1'], recs['B-1'])], ['Chris Anthony', null]);
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');

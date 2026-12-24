@@ -516,7 +516,7 @@ export function prVerdictJson(r, key, ps, { now = Date.now() } = {}) {
   // prNeed reads the status the last pass recorded on a done ticket, so it is handed this read as that.
   const pr = prNumberOf(t0);
   const t = { ...t0, state: 'done', result: { ...t0.result, pr }, pr_status: { ...ps, pr } };
-  const need = prNeed(r.q, t, ctx, now), who = need.k === 'needs' ? ctx.ownerOf?.(t, need.why) ?? null : null;
+  const need = prNeed(r.q, t, ctx, now), who = need.k === 'needs' ? ctx.ownerOf?.(t) ?? null : null;
   if (!need.green) {
     const tone = need.k === 'needs' && !who ? 'person' : !who && need.segs.some(([, c]) => c === FAIL || c === WARN) ? 'warn' : 'info';
     const text = sentence(segText(need.segs).replaceAll(' · ', ', '));

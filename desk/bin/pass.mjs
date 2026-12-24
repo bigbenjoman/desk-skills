@@ -4569,7 +4569,7 @@ for (const t of CLAIMS.hours > 0 ? Object.values(queue().tickets) : []) {
   if (!tr && c.dirty_at && !plan && !session) continue;
   if (!tr || plan || session) {
     q('set', t.key, 'park.claim=null');
-    const then = plan ? 'plan-first work, it waits for a session again' : session ? 'only a session takes it on, so its park stays and it needs you again' : 'its park stays and it needs you again';
+    const again = `its park stays and it needs ${ownedCause(t.key, null)?.who ?? 'you'} again`, then = plan ? 'plan-first work, it waits for a session again' : session ? `only a session takes it on, so ${again}` : again;
     report.clears.push(`${t.key}: ${tr ? idle : `session ${c.session}'s transcript is gone`}, so its claim is dropped: ${then}`);
     continue;
   }
