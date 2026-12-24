@@ -37,6 +37,15 @@ export function lockOutcome(file, pid, now = Date.now()) {
   };
 }
 
+// What a pass says when orchestrator.lock `file` is held by `pid`: its message, and the `held` its verdict
+// carries for the supervisor's record of the refusal (supervisor.mjs runPass).
+export function lockRefusal(file, pid) {
+  const held = lockOutcome(file, pid);
+  let since = '?', by = '';
+  try { ({ since = '?', by = '' } = JSON.parse(readFileSync(file, 'utf8'))); } catch { /* still being written */ }
+  return { held, message: `another orchestrator holds the lock (pid ${pid ?? '?'}${by ? `, ${by}` : ''}, since ${since}).\nif it is dead, remove ${file}` };
+}
+
 export function killedPass(result, startedAt, now = Date.now()) {
   if (result.error?.code !== 'ETIMEDOUT') return null;
   return { outcome: 'pass_killed', pass_at: startedAt, pid: result.pid ?? null, age_ms: Math.max(0, now - Date.parse(startedAt)) };

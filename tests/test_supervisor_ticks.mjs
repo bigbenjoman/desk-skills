@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendTick, appendTrimmed, killedPass, lockOutcome, nextWake, ticksPath, unchangedTick } from '../desk/bin/supervisor-ticks.mjs';
+import { appendTick, appendTrimmed, killedPass, lockOutcome, lockRefusal, nextWake, ticksPath, unchangedTick } from '../desk/bin/supervisor-ticks.mjs';
 import { scratch } from './scratch.mjs';
 
 const state = scratch('supervisor-ticks-');
@@ -40,6 +40,12 @@ const orchestrator = join(state, 'orchestrator.lock');
 writeFileSync(orchestrator, JSON.stringify({ pid: process.pid, since: passAt, by: 'queue.mjs stop A-1' }));
 assert.equal(lockOutcome(orchestrator, process.pid, now).outcome, 'lock_held');
 assert.equal(lockOutcome(orchestrator, process.pid + 1, now).age_ms, null);
+// A refused pass names the holder and what it runs, and carries the same record; a lock gone or half written reads as unknown.
+const refusal = lockRefusal(orchestrator, process.pid);
+assert.equal(refusal.message, `another orchestrator holds the lock (pid ${process.pid}, queue.mjs stop A-1, since ${passAt}).\nif it is dead, remove ${orchestrator}`);
+assert.deepEqual([refusal.held.outcome, refusal.held.pid], ['lock_held', process.pid]);
+writeFileSync(orchestrator, '{');
+assert.equal(lockRefusal(orchestrator, null).message, `another orchestrator holds the lock (pid ?, since ?).\nif it is dead, remove ${orchestrator}`);
 writeFileSync(orchestrator, JSON.stringify({ pid: process.pid }));
 utimesSync(orchestrator, new Date(passAt), new Date(passAt));
 assert.equal(lockOutcome(orchestrator, process.pid, now).age_ms, 60_000);

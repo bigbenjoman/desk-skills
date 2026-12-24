@@ -1349,7 +1349,7 @@ import {
   suiteWait,
   usersText,
 } from './suite-wait.mjs';
-import { lockOutcome } from './supervisor-ticks.mjs';
+import { lockRefusal } from './supervisor-ticks.mjs';
 import { rebuildSweep } from './sweep-redo.mjs';
 import * as TEST_RUNS from './test-runs.mjs';
 import {
@@ -1624,11 +1624,9 @@ const LOCK = join(STATE, 'orchestrator.lock');
 function claim() {
   const pid = tryLockFile(LOCK);
   if (pid === true) return;
-  const held = lockOutcome(LOCK, pid); // the supervisor's tick record of this refusal (supervisor.mjs runPass)
-  let since = '?', by = '';
-  try { ({ since = '?', by = '' } = JSON.parse(readFileSync(LOCK, 'utf8'))); } catch { /* still being written */ }
+  const { message, held } = lockRefusal(LOCK, pid);
   RECORDS = false;
-  process.exit(verdict('error', `another orchestrator holds the lock (pid ${pid ?? '?'}${by ? `, ${by}` : ''}, since ${since}).\nif it is dead, remove ${LOCK}`, { held }));
+  process.exit(verdict('error', message, { held }));
 }
 claim();
 
