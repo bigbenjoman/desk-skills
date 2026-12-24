@@ -2709,9 +2709,11 @@ switch (cmd) {
     // outside instead, which pass.mjs lifts once Jira has it Done (a step has no code to land).
     const outside = [];
     if (personStepPark(t)) for (const o of Object.values(q.tickets)) {
-      if (!blockersOf(o).includes(key)) continue;
-      const was = String(o.held_outside ?? '').split('|').filter(Boolean);
-      if (!was.includes(key)) o.held_outside = [...was, key].join('|');
+      // One held until its release keeps its blockers in that hold's park.
+      const at = behindRelease(o).includes(key) ? o.park : blockersOf(o).includes(key) ? o : null;
+      if (!at) continue;
+      const was = String(at.held_outside ?? '').split('|').filter(Boolean);
+      if (!was.includes(key)) at.held_outside = [...was, key].join('|');
       outside.push(o.key);
     }
     save(q);

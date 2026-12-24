@@ -558,7 +558,7 @@ out=$(admit H-2 H-3); rc=$?
 check "admit: a ticket failing a check is refused to the person with why, exit 11" '[ $rc -eq 11 ] && grep -q "^not admitted H-2: open question(s): which tier?$" <<< "$out" && grep -q "^not admitted H-3: lane C: needs a plan$" <<< "$out"'
 check "admit: a refused ticket is not queued or handed to the digest" '[ "$(qget tickets.H-2)" = undefined ] && [ "$(handed H-2)" = none ]'
 
-# DS-1865: --until-release admits a graph with every check as usual, held until each ticket's own release.
+# --until-release admits a graph with every check as usual, held until each ticket's own release.
 rec UR-1 A; rec UR-2 A '"blockers":[{"key":"UR-1","category":"new"},{"key":"UR-9","category":"new"}]'
 out=$(admit UR-2 UR-1 --by ben --until-release); rc=$?
 check "DS-1865 AC1: two linked stories are admitted in one call, each held until its release" \

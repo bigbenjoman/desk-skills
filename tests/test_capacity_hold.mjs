@@ -75,7 +75,7 @@ t('released, it is triaged again with its handoff stage, and no park', [back.sta
 t('a queued ticket released is queued again', [run('release', 'C-2').status, read().tickets['C-2'].state], [0, 'queued']);
 t('release on a ticket not held for capacity is refused', [run('release', 'P-1').status !== 0, read().tickets['P-1'].state], [true, 'parked']);
 
-// DS-1865: a hold laid at admission (admit --until-release), over a ticket's blockers or a park of its own.
+// A hold laid at admission (admit --until-release), over a ticket's blockers or a park of its own.
 const B = await import('../desk/bin/batch-state.mjs');
 const { readyToStart } = await import('../desk/bin/pass/shared.mjs');
 const { dueRelease } = await import('../desk/bin/pass/release-due.mjs');
@@ -115,6 +115,15 @@ put('U-1', { state: 'done', park: null, result: { pr: 4 }, merged_at: at });
 t('AC2 its blocker merged, it is still on hold', [U('U-4').state, U('U-4').park.kind, readyToStart(U('U-4'))], ['parked', 'capacity', false]);
 t('released once its blocker merged, it is ready to start', [run('release', 'U-4').status, U('U-4').state, U('U-4').held_by, readyToStart(U('U-4'))], [0, 'triaged', null, true]);
 t('released, one with a park of its own is back on that park', [run('release', 'U-3').status, U('U-3').state, /^lane C/.test(U('U-3').park.question)], [0, 'parked', true]);
+
+// The person's step it waits on, Done and dropped from the batch, never merges: its hold is one outside the
+// batch from then on, which the pass lifts once Jira has the step Done, so the release must not lose that.
+triage('U-5'); triage('U-6', link('U-5'));
+run('admit', 'U-5', '--by', 'ben');
+run('admit', 'U-6', '--by', 'ben', '--hold', 'U-5', '--until-release');
+put('U-5', { state: 'parked', park: { question: "the person's step: labelled ben-step (config §4 Person-step labels), so no worker can do it", kind: 'person-step', since: at } });
+t('a dropped person\'s step is kept in the hold as one outside the batch', [run('drop', 'U-5').status, U('U-6').state, U('U-6').park.kind, U('U-6').park.held_outside, 'held_outside' in U('U-6')], [0, 'parked', 'capacity', 'U-5', false]);
+t('so its release leaves it on a hold the pass can lift', [run('release', 'U-6').status, U('U-6').park.kind, U('U-6').held_by, U('U-6').held_outside], [0, 'hold', 'U-5', 'U-5']);
 
 rmSync(S, { recursive: true, force: true });
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

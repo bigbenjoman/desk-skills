@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { lock, unlock } from './dir-lock.mjs';
 import { parkClass } from './failure-class.mjs';
 import { parkCauseOf } from './park-cause.mjs';
-import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, LedgerRefusal } from './queue-store.mjs';
+import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, keys as keysIn, LedgerRefusal } from './queue-store.mjs';
 import { STATES, FINISHED, PARK_KINDS, blockersOf, isBaseRedRepair } from './queue-states.mjs';
 import { parkKindOf, bareHold, capacityHold, capacityText, CAPACITY_PREFIX, HELD_PREFIX } from './batch-state.mjs';
 
@@ -107,7 +107,6 @@ export function holdForCapacity(t, reason, holder = null, now = new Date().toISO
   return `${t.key} held for capacity: ${why}. No pass starts it, and needs-you lists it as held, not as yours; queue.mjs release ${t.key} returns it to ${from}`;
 }
 
-const keysIn = (v) => String(v ?? '').split('|').filter(Boolean);
 // The park a hold behind blockers writes (queue.mjs hold, admit --hold): released once every blocker's PR merges.
 export const heldPark = (blockers) => newPark(`${HELD_PREFIX}: blocked by ${blockers.join(', ')} — starts once their PRs merge`, undefined, 'hold');
 

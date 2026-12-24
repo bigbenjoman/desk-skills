@@ -137,7 +137,7 @@ console.log([untilDay('blocked-until-2026-11-14'), untilDay('Blocked-Until-2026-
 " 2>&1)
 check "DS-555 a label's day is a real YYYY-MM-DD day, the latest wins, a bad one wins over all, and a batch waiting on either is not settled" '[ "$out" = "2026-11-14 null null {\"label\":\"blocked-until-2026-12-01\",\"until\":\"2026-12-01\"} {\"label\":\"blocked-until-\",\"bad\":true} null false false true" ]'
 
-# DS-1865: tickets admitted with --until-release start on no pass, merged blocker or restart, only on their
+# Tickets admitted with --until-release start on no pass, merged blocker or restart, only on their
 # release. Each pass is its own process, as a restarted supervisor's is. R-3 has no hold and R-4 only a
 # blocker, so a pass that starts nothing at all would fail here too.
 story(){ node -e 'const [f, ticket, ...bs] = process.argv.slice(1); require("fs").writeFileSync(f, JSON.stringify({ ticket, type: "Story", lane: "A", size: "S", files_in_scope: [], unknowns: [], lint: [], labels: [], epic: null, blockers: bs.map((key) => ({ key, category: "new", type: "Story", summary: "x" })) }))' "$T/state/triage/$1.json" "$@"; }

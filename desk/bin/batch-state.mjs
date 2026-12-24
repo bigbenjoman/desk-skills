@@ -35,6 +35,7 @@ import {
 import {
   archivePath,
   attachArchive,
+  keys as keysIn,
   mergedPrs,
 } from './queue-store.mjs';
 import {
@@ -444,7 +445,7 @@ export const capacityText = (t) => {
 };
 // The blockers a capacity hold laid at admission (queue-writer.mjs holdUntilRelease) keeps in its park until
 // its release. They are not in held_by, so no step that lifts a hold once its blockers merge reads them.
-export const behindRelease = (t) => (capacityHold(t) ? String(t.park.held_by ?? '').split('|').filter(Boolean) : []);
+export const behindRelease = (t) => (capacityHold(t) ? keysIn(t.park.held_by) : []);
 
 // Parked on a hold, a stop or a date (a dependency chain, released by merge-driver.sh release_chain or by
 // the one sanctioned manual release once every predecessor's PR has merged).

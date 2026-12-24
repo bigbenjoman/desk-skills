@@ -666,7 +666,7 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     keys(eligibility(snap(red, { firsts: { D: { tier: 2, rank: 0 }, F: { tier: 1, rank: 0 } } })).spawnable).join(), 'B,D,F,N');
 }
 
-// ---- DS-1865: a ticket admitted held until its release is no candidate, whatever became of its blocker ----
+// ---- a ticket admitted held until its release is no candidate, whatever became of its blocker ----
 {
   const laid = (key, fields = {}) => { const x = triaged(key, fields); holdUntilRelease(x, { holder: 'ben' }); return x; };
   const ts = () => byKey(laid('A'), laid('B', { held_by: 'A' }), laid('C', { held_by: 'M' }), triaged('M', { state: 'done', merged_at: '2026-12-24T00:00:00Z' }), triaged('N'));
