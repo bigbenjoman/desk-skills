@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, s
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { checkDue, compare, windowOf, figures, watchRelease, pinBlocks, recordRelease, readWatch, readReleases, fyiState, chargedRows, liveSpans, liveChanges, releaseCaused, rollbackPush, WINDOW_TICKETS, MIN_TICKETS } from '../desk/bin/release-watch.mjs';
+import { checkDue, compare, windowOf, figures, watchRelease, pinBlocks, recordRelease, readWatch, readReleases, fyiState, chargedRows, liveSpans, liveChanges, releaseCaused, rollbackPush, manualRollback, WINDOW_TICKETS, MIN_TICKETS } from '../desk/bin/release-watch.mjs';
 import { parkedHours } from '../desk/bin/stuck-time.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
 import { heldCommits, pruneReleases } from '../desk/bin/installed.mjs';
@@ -452,7 +452,32 @@ writeFileSync(process.env.GH_LIST, '[]');
 out = at6(2.2);
 t('DS-1928 AC4: killed between the push and the PR, it makes the branch again and opens the PR',
   [readWatch(g6.dir).pinned?.pr, out.lines.some((l) => /opened revert PR #77/.test(l)), head6() === pushed6], [77, true, false]);
+// Its PR closed and its branch deleted on GitHub, a later rollback of the release pushes the branch anew.
+killed6();
+sh('git', ['-C', g6.origin, 'branch', '-q', '-D', branch6]);
+out = at6(2.3);
+t('DS-1928: a revert branch deleted on GitHub is pushed again', [readWatch(g6.dir).pinned?.pr, out.lines.some((l) => /opened revert PR #77/.test(l)), !!head6()], [77, true, true]);
+// One somebody else pushed to since is left as it is.
+killed6();
+sh('git', ['-C', g6.origin, 'update-ref', `refs/heads/${branch6}`, more6]);
+out = at6(2.4);
+t('DS-1928: a revert branch somebody pushed to since is not overwritten', [readWatch(g6.dir).pinned?.pr, out.lines.some((l) => /no revert PR opened: git push of/.test(l)), head6() === more6], [null, true, true]);
 delete process.env.GH_LIST;
+// By hand (desk-q rollback) the same holds: killed part way, the next check or the command run again finishes it.
+const g7 = fixture('ds1928-by-hand');
+recordRelease(g7.dir, { at: T0, from: g7.p, to: g7.r, merges: 2 }, g7.home);
+const hand7 = (over = {}) => manualRollback([g7.r], { dir: g7.dir, src: g7.src, home: g7.home, state: g7.state, now: T0 + 2 * H, restart: () => [], ...over });
+let midway7 = null;
+hand7({ restart: () => { midway7 = readWatch(g7.dir); return []; } });
+t('DS-1928: a rollback by hand that finished leaves none to finish, and is refused a second time',
+  [readWatch(g7.dir).rolling_back ?? null, checkDue({ dir: g7.dir, src: g7.src, at: new Date(T0 + 4 * H) }), /already rolled back/.test(hand7().text)], [null, false, true]);
+const killed7 = () => writeFileSync(join(g7.dir, 'release-watch.json'), JSON.stringify(midway7));
+killed7();
+const r7 = hand7();
+t('DS-1928: one killed part way is finished by running it again', [r7.code, readWatch(g7.dir).pinned?.pr, readWatch(g7.dir).rolling_back ?? null], [0, 77, null]);
+killed7();
+watchRelease({ dir: g7.dir, src: g7.src, at: new Date(T0 + 2 * H + 60_000), rowsFor: () => { throw new Error('read the logs'); }, home: g7.home, state: g7.state, restart: () => [] });
+t('DS-1928: or by the next check', [readWatch(g7.dir).pinned?.pr, readWatch(g7.dir).judged[g7.r].verdict, readWatch(g7.dir).rolling_back ?? null], [77, 'rolled back by hand', null]);
 
 // DS-1517 AC4: the pin holds the tripped release, not the next one main moved on to.
 const g3 = fixture('ds1517-pin');

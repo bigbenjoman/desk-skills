@@ -337,7 +337,10 @@ export function openRevertPr({ src, dir, tripped, merges, title, body }) {
       const r = inWt('revert', '--no-edit', ...(m.merge ? ['-m', '1'] : []), m.sha);
       if (!r.ok) { inWt('revert', '--abort'); return { ok: false, why: `${short(m.sha)} does not revert cleanly on origin/main: ${lastLine(r.err || r.out)}` }; }
     }
-    const push = inWt('push', '-q', '--force-with-lease', '-u', 'origin', branch);
+    // A branch desk pushed before is replaced only where nobody has pushed to it since. One deleted on
+    // GitHub is expected gone, as the checkout still holds where it was.
+    const there = git('ls-remote', 'origin', `refs/heads/${branch}`).out;
+    const push = inWt('push', '-q', there ? '--force-with-lease' : `--force-with-lease=${branch}:`, '-u', 'origin', branch);
     if (!push.ok) return { ok: false, why: `git push of ${branch} failed: ${lastLine(push.err)}` };
     const made = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', title, '--body', body], { cwd: wt });
     const url = /https:\/\/\S+\/pull\/\d+/.exec(made.out)?.[0];
@@ -452,12 +455,18 @@ function coveredHead(src, dir, tripped) {
 }
 
 // ---- the check -----------------------------------------------------------------------------------------
-// A rollback a check began and did not finish (it was killed), or null: one not yet pinned, or whose pin
-// still holds. A pin lifted since, by a newer install or by hand, ended it.
+// A rollback begun, by a check or by hand, and not finished (it was killed), or null: one not yet pinned,
+// or whose pin still holds. A pin lifted since, by a newer install or by hand, ended it.
 const unfinished = (s) => {
   const r = s.rolling_back;
   return r && (!r.pinned || s.pinned?.tripped === r.tripped) ? r : null;
 };
+// Clears what the watch state keeps of a rollback that is done.
+function endRollBack(dir) {
+  const s = readWatch(dir);
+  delete s.rolling_back;
+  writeWatch(dir, s);
+}
 // Whether a check is due at `now` (ms): at once while a rollback is unfinished, which reads no logs, else
 // at most one every CHECK_EVERY_MS, while a release is not yet judged and no pin holds.
 function dueAt(dir, now) {
@@ -547,9 +556,7 @@ function finishRollBack({ dir, src, home, clock, rest }) {
   }
   writeWatch(dir, s);
   const { lines } = rollBack({ dir, src, tripped, previous, metric, evidence, samples, now, home, ...rest });
-  const after = readWatch(dir);
-  delete after.rolling_back;
-  writeWatch(dir, after);
+  endRollBack(dir);
   holdOpen(dir, now, home);
   return lines;
 }
@@ -642,13 +649,16 @@ export function manualRollback(argv, { dir, src, home = E.deskHome(), now = Date
       return { code: 1, text: `nothing rolled back: ${arg} is not a release with one before it (releases kept: ${kept})` };
     }
     const s = readWatch(dir);
-    if (s.pinned?.tripped === tripped) {
+    // One killed part way is finished by running it again, or by the next check.
+    if (s.pinned?.tripped === tripped && !unfinished(s)) {
       return { code: 1, text: `nothing rolled back: release ${short(tripped)} is already rolled back, with ${short(s.pinned.commit)} pinned${s.pinned.pr ? ` until revert PR #${s.pinned.pr} merges or is closed` : ''}` };
     }
-    delete s.rolling_back;
+    const why = { metric: 'asked by hand', evidence: `desk-q rollback ${arg}` };
+    s.rolling_back = { tripped, previous, ...why, samples: null };
     s.judged = { ...(s.judged ?? {}), [tripped]: { at: new Date(now).toISOString(), from: previous, verdict: 'rolled back by hand' } };
     writeWatch(dir, s);
-    const r = rollBack({ dir, src, tripped, previous, metric: 'asked by hand', evidence: `desk-q rollback ${arg}`, home, now, ...rest });
+    const r = rollBack({ dir, src, tripped, previous, ...why, home, now, ...rest });
+    endRollBack(dir);
     return { code: r.pinned || r.pr ? 0 : 1, text: r.lines.join('\n') };
   } finally { lock.release(); }
 }
