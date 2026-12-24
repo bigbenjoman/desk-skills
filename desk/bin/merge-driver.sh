@@ -1162,6 +1162,12 @@ stale_update(){
   rm -f "$f"
   log "#$1 $4; the update requested at ${2:0:9} is stale ($why) — dropped, and updating again"
 }
+# update_asked <n> <sha> -> 0 when a gh update was asked for at <sha> and has given no new head, held or not. Such a
+# PR goes on to behind even out of turn (passed over, say), which names the update, asks once more or holds it.
+update_asked(){
+  [ ! -f "$SD/format-sync-$1-$2" ] || return 1
+  [ -f "$SD/updated-$1-$2" ] || [ -f "$SD/update-reask-$1-$2" ] || [ -f "$SD/update-held-$1-$2" ]
+}
 #   update_branch <n> <why> [<sha> <key>] -> 4 on the format route (format_route): no update here; with
 # <sha> and <key> the ticket's `base_sync` ({ head, at, why }) asks the pass for a sync try at that head
 # (fix-tries.mjs fixCall), once per head; sync_turns adds its `next` as the loop ends. Each ask counts
@@ -2225,13 +2231,14 @@ NODE
   esac
   local why; why=$(printf '%s' "$r" | jq -r '(if (.overlap // []) | length > 0 then "; it changes \(.overlap | if length > 3 then (.[:3] | join(", ")) + " and \(length - 3) more" else join(", ") end) too, so it is not merged behind" else "" end) + (if .scope_why then "; the scope command could not exempt it: \(.scope_why)" else "" end)' 2>/dev/null)
   # Only the next in order is updated, as a BEHIND PR is: each merge would make every other one stale again.
-  if [ "$UPDATE_PERM" = yes ] && [ "$NEXT_PR" != "$1" ]; then
-    log "#$1 green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since, and it is not next in order (${NOT_NEXT:-#$NEXT_PR is first}) — HELD, not updated this loop"
-    return 1
+  # One already asked for is followed up whoever has the turn (update_asked).
+  local wait=""; [ "$UPDATE_PERM" = yes ] && [ "$NEXT_PR" != "$1" ] && wait=1
+  if [ -z "$wait" ] || update_asked "$1" "$2"; then
+    behind "$1" "$2" "$3" "re-check" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since$why" \
+      "stale checks: $BASE_BRANCH changed $files since #$1's checks ran at $since; §3 pr-update-branch is $UPDATE_PERM, so a person updates its branch" \
+      && { blocked_clear "$3" "stale checks:"; return 1; }
   fi
-  behind "$1" "$2" "$3" "re-check" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since$why" \
-    "stale checks: $BASE_BRANCH changed $files since #$1's checks ran at $since; §3 pr-update-branch is $UPDATE_PERM, so a person updates its branch" \
-    && blocked_clear "$3" "stale checks:"
+  [ -z "$wait" ] || log "#$1 green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since, and it is not next in order (${NOT_NEXT:-#$NEXT_PR is first}) — HELD, not updated this loop"
   return 1
 }
 
@@ -2531,6 +2538,8 @@ EOF_RESOLVE
       # one is updated unreviewed, and gives the turn back once asked.
       fresh=""; [ "$(printf '%s' "$g" | jq -r .unreported)" = true ] && fresh=reviewed
       if ! next_in_order "$n" "$key" "$g" "$waived" "$fresh" update; then
+        # turn: it never took one, but an update already asked for is followed up (update_asked)
+        update_asked "$n" "$sha" && behind "$n" "$sha" "$key" && return 1
         log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"
         return 1 # turn: it never took one
       fi

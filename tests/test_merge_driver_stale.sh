@@ -285,6 +285,12 @@ S743=$(old_branch_edit fix/T-743 README.md); S744=$(old_branch_edit fix/T-744 RE
 stloop any "T-743 T-744"; stloop any "T-743 T-744"
 check "DS-1790 AC2 a ready PR whose files overlap main's change stays held behind the PR first in order, naming it" \
   '[ -z "$(merged)" ] && [ "$(updates 743)" = 1 ] && [ "$(updates 744)" = 0 ] && echo "$out" | grep -q "#744 green at ${S744:0:9}, but main changed README.md since its checks ran at .*, and it is not next in order (#743 is first) — HELD, not updated this loop"'
+# #744's own update was asked for before #743 took the turn: it is still named, and asked again past the bound.
+touch "$SD/updated-744-$S744"; stloop any "T-743 T-744"
+check "DS-1903 a green PR out of turn with an update pending is held for that update" \
+  '[ "$(updates 744)" = 0 ] && echo "$out" | grep -qE "#744 green at ${S744:0:9}, .*; update already requested at ${S744:0:9} \([0-9:]{5}Z\) — HELD for it to land"'
+touch -t 202001010000 "$SD/updated-744-$S744"; stloop any "T-743 T-744"
+check "DS-1903 and past the bound it is asked once more, out of turn" '[ "$(updates 744)" = 1 ] && [ -f "$SD/update-reask-744-$S744" ]'
 rm -f "$T/api-out.json"
 
 finish stale

@@ -197,6 +197,14 @@ echo "$SHA950 $(( $(date +%s) - 1801 ))" > "$SD/turn-1950"; : > "$T/gh.log"; tur
 check "DS-1822 AC1 loop 2: past MERGE_DRIVER_HEAD_TURN_SECS at one head, it is HELD as blocking, naming it" \
   'echo "$out" | grep -qF "#1950 HELD as blocking: it has been first in order at e95000000 since " && echo "$out" | grep -qF "past MERGE_DRIVER_HEAD_TURN_SECS=1800, so it is passed over until it gets one — the next ready PR takes its turn" && [ "$(cut -d" " -f3 "$SD/turn-1950")" = passed ]'
 check "DS-1822 AC1 loop 2: and the next ready PR takes the turn and is updated" '[ "$(ups 1950)" = 0 ] && [ "$(ups 1951)" = 1 ] && ! echo "$out" | grep -qF "(#1950 is first)"'
+check "DS-1903: passed over inside the bound, its pending update is still named as its hold" \
+  'echo "$out" | grep -qE "#1950 BEHIND; update already requested at e95000000 \([0-9:]{5}Z\) — HELD for it to land"'
+touch -t 202001010000 "$SD/updated-1950-$SHA950"; : > "$T/gh.log"; turn_loop
+check "DS-1903: passed over past the bound, its update is asked once more while #1951 keeps the turn" \
+  '[ "$(ups 1950)" = 1 ] && [ -f "$SD/update-reask-1950-$SHA950" ] && echo "$out" | grep -qF "#1950 BEHIND; the update requested at e95000000 is stale (no new head 45 minutes after it) — dropped, and updating again" && echo "$out" | grep -qF "#1951 BEHIND; update already requested at e95100000"'
+touch -t 202001010000 "$SD/updated-1950-$SHA950"; : > "$T/gh.log"; turn_loop; turn_loop
+check "DS-1903: that one stale too, it is HELD for a person and never asked a third time" \
+  '[ "$(ups 1950)" = 0 ] && echo "$out" | grep -qF "#1950 BEHIND; gh pr update-branch was asked twice at e95000000 and GitHub gave no new head either time — HELD"'
 # #1951's update gives it a new head, green, clean-reviewed and confirmed a loop ago; #1950 is still stuck.
 SHA951B=e951b00000000000000000000000000000000000
 vp 1951 "$SHA951B" "$CLEAN"; setsha 1951 e951b
