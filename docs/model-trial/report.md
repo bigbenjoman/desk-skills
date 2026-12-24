@@ -20,8 +20,7 @@ nothing in desk switches model because of it.
 | Criterion | What is missing |
 |---|---|
 | AC2 | Kimi K3.1 Pro has not run. Earlier benches had used 342% of its weekly allowance when the trial began |
-| AC3 | The Codex arms have no score from another vendor. `plan.md` has Claude score them, which has not been done |
-| AC4 | The check on a 64 GB Mac has not been run here. A published figure from another person's Mac is below |
+| AC3 | The Codex arms have no score from another vendor. `plan.md` had Claude score them. The person decided on 24 December to use no Claude judge and leave these results unconfirmed |
 
 ## Results
 
@@ -69,7 +68,7 @@ MiMo took a median of 101 seconds on a triage, against Opus's 15.
 
 ## Estimate: an M5 Ultra with 256 GB
 
-**An estimate from other people's published measurements. Nothing here was measured by desk.**
+**An estimate from other people's published measurements. Desk has not used an M5 Ultra.**
 
 | | GLM-5.3-Flash | MiMo-V2.6-Flash |
 |---|---|---|
@@ -86,9 +85,17 @@ How the sessions figure was reached:
 - A 512 GB M5 Ultra served four GLM sessions at 78 tokens a second in total, with a 278 GiB build that
   does not fit in 256 GB [2].
 
-**The 64 GB comparison.** A published run on an M5 Pro with 64 GB, the same model of Mac as desk's, gave
-1,781 tokens a second reading and 54 writing on Qwen3-Coder-30B-A3B with a 16,000-token prompt [3]. That
-is a much smaller model than the two in the trial. Desk has not repeated it.
+**The check on a 64 GB Mac.** Measured on desk's M5 Pro with 64 GB on 24 December, with
+Qwen3-Coder-30B-A3B at 4 bits and `mlx-lm` 0.32.2. One run at each length, 300 tokens written:
+
+| Prompt | Reading | Writing | Peak memory |
+|---|---|---|---|
+| 4,008 tokens | 1,049 tokens a second | 70 tokens a second | 18.3 GB |
+| 16,008 tokens | 1,495 tokens a second | 51 tokens a second | 19.4 GB |
+
+The Mac was busy with desk's workers (load average about 38), so these are low estimates. A published run on
+the same kind of Mac gave 1,781 reading and 54 writing at 16,000 tokens [3]. This model is much smaller than
+the two in the trial, so it checks the published figures, not whether those two would fit.
 
 ## Cost and payback
 
