@@ -49,7 +49,7 @@ import { same } from './queue-store.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 const TIMEOUT_MS = 5000;
-const MAX_BYTES = 5 * 1024 * 1024;
+export const MAX_BYTES = 5 * 1024 * 1024;
 const TRIES = 3;
 const BACKOFF_MS = 1000;
 // The longest a refresh waits for a provider's own delay before it leaves the retry to a later one.
@@ -76,12 +76,12 @@ export const FEEDS = Object.freeze({
 });
 
 // ---- what may be kept -------------------------------------------------------------------------------------
-class Refused extends Error { constructor(code) { super(code); this.code = code; } }
-const refuse = (code) => { throw new Refused(code); };
-const NO_LICENCE = /^(unknown|unlicen[sc]ed|none|n\/?a|tbc|tbd|todo|-|\?)$/i;
+export class Refused extends Error { constructor(code) { super(code); this.code = code; } }
+export const refuse = (code) => { throw new Refused(code); };
+export const NO_LICENCE = /^(unknown|unlicen[sc]ed|none|n\/?a|tbc|tbd|todo|-|\?)$/i;
 
 // Refuses a source whose rights are not recorded or have ended.
-function checkRights({ licence, attribution, rights_until: until }, now) {
+export function checkRights({ licence, attribution, rights_until: until }, now) {
   if (!text(licence) || NO_LICENCE.test(licence) || !text(attribution) || (until !== null && !time(until))) refuse('rights_missing');
   if (over(until, now)) refuse('rights_expired');
 }
@@ -269,8 +269,8 @@ export async function refresh(owner, id, { usage, env = process.env, fetch = glo
 }
 
 // ---- an import -------------------------------------------------------------------------------------------
-const only = (o, keys) => isObject(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
-const webAddress = (v) => { try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password; } catch { return false; } };
+export const only = (o, keys) => isObject(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
+export const webAddress = (v) => { try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password; } catch { return false; } };
 
 // Takes a licensed document, given as its text, checked as a feed is:
 //   { v: 1, source: { id, provider, url, licence, attribution, rights_until }, as_of, effective_from, effective_to, rows }
