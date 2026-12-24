@@ -330,8 +330,12 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1920 one whose loop before gave no hold either is a stall', j(cases.map((c) => read(c, { prev: [reused(c[0], c[1], c[4])] }).stalls.length)), j([1, 1, 1]));
   t('DS-1920 nor does a hold of an earlier head account for it', read(cases[0], { prev: ['#2677 red at bbbbbbbbb: test failed'] }).stalls.length, 1);
   t('DS-1920 nor the loop before, once the driver has said nothing for 15 minutes', read(cases[0], { at: day(cases[0][3]) - STALL_MS }).stalls.length, 1);
-  const moved = read(cases[0], { lines: [`#2677 green at 9a85735bc${behind('a.mjs', '0ba181986', 2700)}`] });
-  t('DS-1920 a loop that has said its hold is read alone: the front is the one it names', j(Object.keys(moved.seen).filter((k) => k.startsWith('front:'))), j(['front:2700']));
+  const fronts = (line) => Object.keys(read(cases[0], { lines: [reused(...cases[0].slice(0, 2), '14:19'), line] }).seen).filter((k) => k.startsWith('front:'));
+  t('DS-1920 a loop that has said its hold is read alone: the front is the one it names', j(fronts(`#2677 green at 9a85735bc${behind('a.mjs', '0ba181986', 2700)}`)), j(['front:2700']));
+  t('DS-1920 and one that names none, a hold or a turn taken, waits behind no PR', j([
+    '#2677 green at 9a85735bc, but main changed a.mjs since its checks ran at 0ba181986 — backed off, and asked again after it',
+    '#2677 green at 9a85735bc, but main changed a.mjs since its checks ran at 0ba181986 -> sync try asked of the pass at 9a85735bc: asked',
+  ].map(fronts)), j([[], []]));
 }
 // ---- DS-1920: #2672, read 8 seconds into the confirmation that follows its lifted review hold -------------
 {

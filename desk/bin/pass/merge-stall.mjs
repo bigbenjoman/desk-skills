@@ -19,8 +19,8 @@
 // saying only that its verdict was reused. A ready PR a loop does not try (a red base, merges paused, a
 // merge first) gets a line saying so (merge-driver.sh untried), so its record stays fresh.
 //
-// The driver writes a PR's lines as its loop goes, so a record that accounts for nothing may be of a loop
-// still on the PR: `prev`, what the loop before said, then stands with it, for that one loop. A PR
+// The driver writes a PR's lines as its loop goes, so a record saying no more than that its verdict was
+// reused may be of a loop still on the PR: `prev`, what the loop before said, then stands with it. A PR
 // confirming (`green`, the head and when it began) is one it merges once that ends, so it is accounted for
 // until it has confirmed for STALL_MS.
 //
@@ -110,7 +110,7 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
     const rec = said?.[pr];
     const current = rec && Number.isFinite(rec.at) && now - rec.at < STALL_MS;
     const loop = current ? rec.lines ?? [] : [];
-    const fresh = current && !accounts(loop, s.head) ? [...loop, ...(rec.prev ?? [])] : loop;
+    const fresh = current && loop.every((l) => REUSED.test(l)) ? [...loop, ...(rec.prev ?? [])] : loop;
     const read = (said == null ? [logged].filter(Boolean) : fresh).filter((l) => ofHead(l, s.head));
     const front = Number(read.map((l) => FRONT.exec(l)?.[1]).find(Boolean));
     if (front && front !== pr) fronts.set(front, [...(fronts.get(front) ?? []), { pr, line: read.find((l) => FRONT.test(l)) }]);
