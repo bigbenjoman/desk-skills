@@ -642,6 +642,9 @@ export function lineAccount(l, accountOfLogin = () => null) {
   const k = l?.login ? accountOfLogin(l.login) : null;
   return { key: k ?? `login:${name}`, label: k?.includes('@') ? k : `${name} (${ACCOUNT_UNKNOWN})` };
 }
+// Whether a usage ledger line's run spends its Claude login's allowance: a Codex or endpoint run spends
+// another subscription, though its line names the Claude login it was given.
+export const onClaude = (l) => (l?.runner ?? 'claude') === 'claude';
 // Whether logins `a` and `b` spend one account's limits: one folder, or two loginAccount reads as one
 // account (a login whose account cannot be read shares it with no other folder).
 export const sameAccount = (a, b) => !!a && !!b && (a.dir === b.dir || loginAccount(a).key === loginAccount(b).key);
