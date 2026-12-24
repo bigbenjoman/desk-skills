@@ -129,7 +129,8 @@
 // repo (standingFix). Batches' passes can overlap, so a fix is run under one lock for the repo (fixLock)
 // and recorded before it is let go, and a pass that finds another ran it, or saw the check pass, since its
 // own checks began checks again before it runs anything. A fix run, and each check's last pass (`ok_at`), is
-// dated when the check answered, not when its health run began. The check passing
+// dated when the check answered, not when its health run began, and Claude's pass when the API took its real
+// call, which may be an earlier run's. The check passing
 // ends the streak, and the next failure runs it again. A hold past 2 hours is told again at each
 // check-in by repo-stall.mjs, with its age and fix.
 //
@@ -833,13 +834,15 @@ export const seenRecord = (state) => parsedFile('health record', healthFile(stat
 export const failingChecks = (state) => (seenRecord(state)?.failing ?? []).filter((id) => typeof id === 'string');
 
 // The real call of a login whose sign-in passed: the one made under HEALTH_TTL_MS ago, kept in
-// health.json's `calls` under `key`, or a new one. -> { refused: { status, why } | null, kept: { at } | null }
+// health.json's `calls` under `key`, or a new one. -> { refused: { status, why } | null, kept: { at } | null,
+// taken }, `at` and `taken` when the API answered, `taken` null where it refused the call or gave no answer.
 function realCall(key, login, env, prev, now) {
   const was = prev?.calls?.[key]?.at;
   const age = was ? now - Date.parse(was) : Infinity;
-  if (age >= 0 && age < HEALTH_TTL_MS) return { refused: null, kept: { at: was } };
+  if (age >= 0 && age < HEALTH_TTL_MS) return { refused: null, kept: { at: was }, taken: was };
   const p = probeNow({ login, env, timeoutMs: CALL_TIMEOUT_MS });
-  return { refused: p.refused ?? null, kept: p.ok ? { at: new Date(now).toISOString() } : null };
+  const at = new Date().toISOString();
+  return { refused: p.refused ?? null, kept: p.ok ? { at } : null, taken: p.ok || p.limit ? at : null };
 }
 
 // §4 Health fixes as the pass runs them: the items the row's grammar takes (config-schema.mjs
@@ -1167,6 +1170,8 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   // When each check run now last answered. Batches' passes overlap, so which came first, one's check passing
   // or another's fix, is told by these times and never by when either run started.
   const answeredAt = {};
+  // When the API took the real call that Claude's pass rests on, which may be an earlier run's.
+  let callTaken = null;
   // The §4 Health fixes run for each check's current failure streak, and the checks whose fix ran now.
   const fixRuns = {};
   const fixedNow = [];
@@ -1238,10 +1243,11 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     if (db && !db.ok && !db.tried?.length && was?.ok === false && was.tried?.length) results.database = { ...db, tried: was.tried };
     loginResults = Object.fromEntries(others.map((l, i) => [loginKey(l), ranLogins[i]]));
     // Once the rest have answered, as a real call waits on its session and would hold their timers.
-    const real = (key, login, r) => {
+    const real = (key, login, r, last = prev) => {
       if (!r?.ok) return r;
-      const c = realCall(key, login, env, prev, now);
+      const c = realCall(key, login, env, last, now);
       if (c.kept) calls[key] = c.kept;
+      if (key === 'claude') { callTaken = c.taken; noteAnswer(key)(); }
       return c.refused ? { ok: false, why: `a real call was refused: ${c.refused.why}`, kind: 'auth', refused: c.refused.status } : r;
     };
     const own = (() => { try { return loginOf(env.CLAUDE_CONFIG_DIR); } catch { return null; } })();
@@ -1252,12 +1258,12 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     // and is then checked again. A later failing run of the same streak finds it in `fix_runs` and runs
     // nothing.
     const iso = new Date(now).toISOString();
-    // Checked again as the first run was: Claude's sign-in through a real call too (a refused call is
-    // never kept, so this one is made afresh), and a failing database still capped where it was. The
+    // Checked again as the first run was: Claude's sign-in through a real call too (made afresh, as one
+    // kept from before the failure says nothing of it), and a failing database still capped where it was. The
     // container restart this run made stays on the database's result, which the health line reads.
     const checkAgain = async (id, r, started) => {
       const ran = await runCheck(id, env, timeoutMs, retryMs, false, now, { started }).then(noteAnswer(id));
-      return id === 'claude' ? real('claude', own, ran)
+      return id === 'claude' ? real('claude', own, ran, null)
         : id === 'database' ? { ...ran, ...(!ran.ok && r.capped ? { capped: true } : {}), ...(r.restart ? { restart: r.restart } : {}) } : ran;
     };
     const noFix = (id) => waiting.has(id) || HOLDS_NO_SPAWN.has(id) || ['limit', 'server'].includes(results[id].kind);
@@ -1370,7 +1376,10 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     // Since when each check holding spawns has failed, and its fix, for needs-you's item (repo-stall.mjs).
     const since = Object.fromEntries(holding.map((id) => [id, failedSince(id) ?? at]));
     // When each check last passed, kept through the failures after it, as a check not run now keeps its own.
-    const okAt = Object.fromEntries(wanted.map((id) => [id, results[id].ok && !waiting.has(id) ? answeredAt[id] : prev?.ok_at?.[id]]).filter(([, t]) => t));
+    // Claude's pass is as old as its real call: one kept from an earlier run, or left unanswered, does not
+    // show that a refusal another batch met since is over.
+    const passedAt = (id) => (results[id].ok && !waiting.has(id) ? (id === 'claude' ? callTaken : answeredAt[id]) : null);
+    const okAt = Object.fromEntries(wanted.map((id) => [id, passedAt(id) ?? prev?.ok_at?.[id]]).filter(([, t]) => t));
     const fixes = Object.fromEntries(holding.map((id) => [id, fixOf(id, results[id])]));
     writeJsonAtomic(healthFile(state), { at, results, failing, holding, since, ok_at: okAt, fixes, streak, failing_runs: runs, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...fixed, ...actions });
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a

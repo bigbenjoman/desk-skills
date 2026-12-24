@@ -863,6 +863,7 @@ function sideRound() {
       passBatch(b, batches[0].state);
     }
     enterBatch(null);
+    wantHeld(batches);
     startDriver(batches, { since });
   } finally { enterBatch(null); }
 }
@@ -1054,6 +1055,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   // needs, so the round starts it for them.
   for (const b of batches) { const t = lastTick(b.state); if (t?.driver && t.began > start) driverWanted.add(batchWord(b.name)); }
   if (!named && lightWaiting(batches[0].state)) driverWanted.add(batchWord(null));
+  wantHeld(batches);
   // Before the driver's start, so a batch left with none is still on the map it reads, and is recorded.
   let asked = false;
   try { asked = unblockPass(batches[0].state); } catch (e) {
@@ -1724,10 +1726,11 @@ function unblockRun(log, what, args, timeout = CHECKIN_TIMEOUT_MS, then = 'the n
 // counts this tick's own. What it says for the first time goes in the standing batch's log.
 // It may run the machine's checks and their fixes, as a pass does, so it has a pass's time.
 // It is told which batches this round's passes found idle and have not recorded so: those want no driver.
+// And which want one, so that its start is the first of the tick's repairs.
 // -> whether it asks for the repo's merge driver, which this process starts and watches.
 function unblockPass(standing) {
   if (!firstTime('unblock-pass')) return false;
-  const r = unblockRun(logTo(standing), 'unblock pass', ['step', ...(workersRunning() ? ['--busy'] : []), ...idleArgs()], PASS_TIMEOUT_MS);
+  const r = unblockRun(logTo(standing), 'unblock pass', ['step', ...(workersRunning() ? ['--busy'] : []), ...driverArgs()], PASS_TIMEOUT_MS);
   sayUnblock(standing, r);
   return r?.driver === true;
 }
@@ -1741,14 +1744,21 @@ function idleArgs() {
   const recorded = (b) => { try { return foundIdle(b.state, readQueue(b.queue)); } catch { return false; } };
   return roundBatches.filter((b) => idleThisRound.has(b.state) && !recorded(b)).map((b) => `--idle=${batchWord(b.name)}`);
 }
+// This tick's name in the ledger: the repairs of all its rounds, and any made while it waited for the tick
+// lock (sideRound), count towards one limit.
+const TICK_ID = `${new Date().toISOString()}-${process.pid}`;
+const driverArgs = () => [`--tick=${TICK_ID}`, ...idleArgs(), ...[...driverWanted].map((b) => `--wanted=${b}`)];
 // Has the unblock pass's ledger record a driver this tick is about to start, for each batch it starts for that
 // the round's step did not ask for: a round can start one with no step, or for what the step does not look at.
-// It never keeps the driver from starting.
+// -> whether the start waits for the next tick instead, this one having made all the repairs it may. A failure
+// to record it never keeps the driver from starting.
 function noteDriverStart(standing, since) {
   try {
-    sayUnblock(standing, unblockRun(logTo(standing), 'unblock pass: recording the merge driver\'s start',
-      ['starting', `--since=${new Date(since).toISOString()}`, ...idleArgs(), ...[...driverWanted].map((b) => `--wanted=${b}`)], CHECKIN_TIMEOUT_MS, 'it starts unrecorded'));
-  } catch { /* nowhere to say it */ }
+    const r = unblockRun(logTo(standing), 'unblock pass: recording the merge driver\'s start',
+      ['starting', `--since=${new Date(since).toISOString()}`, ...driverArgs()], CHECKIN_TIMEOUT_MS, 'it starts unrecorded');
+    sayUnblock(standing, r);
+    return r?.hold === true;
+  } catch { return false; /* nowhere to say it */ }
 }
 
 // While no worker runs in any of the repo's batches, the item that frees the most, waiting 2 hours or
@@ -1966,6 +1976,12 @@ const driverLog = (state) => join(state, 'merge-driver.log');
 // The batches (batchWord) whose pass this round left tickets to merge under a merge grant, with no driver
 // running, and the standing one where its light loop has PRs waiting.
 const driverWanted = new Set();
+// Adds the batches a start held by the last tick was for (s.driver_held), as an idle or unchanged batch may
+// run no pass to ask again. One this round's pass found idle is left to what that pass asked.
+function wantHeld(batches) {
+  const held = readState(batches[0].state).driver_held ?? [];
+  for (const b of batches) if (held.includes(batchWord(b.name)) && !idleThisRound.has(b.state)) driverWanted.add(batchWord(b.name));
+}
 // The repo's driver this tick started, by pid and start time, until it takes the repo's lock (hasWork).
 let driverStarted = null;
 // The state folders of the batches whose pass this round reported idle (owedBatches), recorded idle or
@@ -1992,16 +2008,18 @@ function driverRound(batches, { since, asked }) {
 function watchOrStart(state, batches, { since, asked }) {
   const s = readState(state);
   const lines = [];
-  const was = JSON.stringify(s.driver ?? null);
+  const kept = () => JSON.stringify([s.driver ?? null, s.driver_held ?? null]), was = kept();
   const holder = driverHolder(state, E.REPO_DRIVER_LOCK);
   lines.push(...watchDriver(state, s, holder));
   // Read every tick, whatever this round's passes asked: a driver that died, or one stopped for a batch's
   // archive, would otherwise wait on a pass that asks again, which an unchanged batch may not run.
   const owed = holder || asked || driverWanted.size ? [] : owedBatches(batches);
   if (!holder && !asked && !driverWanted.size && standingWantsDriver(batches)) driverWanted.add(batchWord(null));
-  if (!holder && (asked || driverWanted.size || owed.length)) {
-    // Recorded before it starts, while the map still has what waits on it.
-    noteDriverStart(state, since);
+  const wants = !holder && (asked || driverWanted.size > 0 || owed.length > 0);
+  // Recorded before it starts, while the map still has what waits on it.
+  const held = wants && noteDriverStart(state, since);
+  s.driver_held = held && driverWanted.size ? [...driverWanted] : undefined;
+  if (wants && !held) {
     // The driver takes in every batch's queue tickets and holds (held_by) on each sweep by itself. Its
     // output goes to its log from the first line, so what it says before it takes --log is kept too.
     const env = { ...process.env };
@@ -2021,7 +2039,7 @@ function watchOrStart(state, batches, { since, asked }) {
     finally { if (fd !== undefined) closeSync(fd); }
   }
   // A running driver ends a run of failed starts, which is kept though nothing is logged.
-  if (lines.length || JSON.stringify(s.driver ?? null) !== was) writeState(state, s);
+  if (lines.length || kept() !== was) writeState(state, s);
   return lines;
 }
 // The batches whose unmerged PRs wait on the repo's driver as their queues record them (batches.mjs

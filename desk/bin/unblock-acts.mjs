@@ -10,18 +10,21 @@
 //             (env-secrets.mjs): put back from the main checkout's file, never while a worker runs there
 //   register  duplicate lines in a batch's put-off register (not-now.mjs): merged
 //
-//   tierOne({ slug, view, past, now, idle })  -> { records, todo }, reading only; `idle` names the batches a
-//              pass has just found idle, whose state may not record it yet:
+//   tierOne({ slug, view, past, now, idle, wanted })  -> { records, todo }, reading only; `idle` names the
+//              batches a pass has just found idle, whose state may not record it yet, and `wanted` those the
+//              supervisor wants the driver for whatever their record says:
 //     records  ledger lines for what desk's own repairs have already done and the ledger does not hold
 //     todo     what is left to do, [{ entries, run, split?, driver? }]: `entries` the ledger's lines without
 //              time, mode or result, and `run(entries)` -> those lines with theirs ([] where nothing is left
 //              to do), or null where a pass holds the batch and it waits. It is one repair however many roots
 //              it clears, but with `split` one for each line, and may be given only the first of them.
 //              `driver`: it asks for the merge driver
-//   takeActs({ records, todo })         -> { entries, driver, left }: takes them, at most MAX_ACTS with
-//              what is already done, though the driver's ask, first of them, never waits, and gives the lines
-//              with their results. `driver`: start the driver; `left`: how many wait for the next tick
-//   driverStarts({ slug, past, since, idle, wanted }) -> the lines of a driver start the step did not ask for
+//   takeActs({ records, todo, made })   -> { entries, driver, left }: takes them, the driver's ask first, at
+//              most MAX_ACTS with what is already done and the `made` of this tick, and gives the lines with
+//              their results. `driver`: start the driver; `left`: how many wait for the next tick
+//   actsMade(past, tick)                -> how many repairs the ledger has for the tick `tick`
+//   driverStarts({ slug, past, since, tick, idle, wanted }) -> { entries, hold }: the lines of a driver start
+//              the step did not ask for, or `hold` where MAX_ACTS are made and it waits for the next tick
 // A `result` is asked (the driver, not yet seen running), cleared or failed. A failed try is not made again
 // while its `inputs` stand.
 import { createHash } from 'node:crypto';
@@ -73,28 +76,32 @@ function stopped({ slug, mine, rootOf, idle, wanted = [] }) {
   });
 }
 
-function drivers({ slug, mine, rootOf, past, now, idle }) {
+function drivers({ slug, mine, rootOf, past, now, idle, wanted }) {
   // The last ask since one was seen to work.
   const asked = (b) => {
     const last = past.findLast((e) => e.result && e.root === `driver:${slug}:${nameOf(b)}`);
     return last?.result === 'asked' && now - Date.parse(last.at) < DAY_MS ? last : null;
   };
   const records = mine.filter((b) => asked(b) && live(slug, b)).map((b) => {
-    const { at: _, mode: _m, ...e } = asked(b);
+    const { at: _, mode: _m, tick: _t, ...e } = asked(b);
     return { ...e, result: 'cleared', detail: 'the merge driver is running' };
   });
-  const entries = stopped({ slug, mine, rootOf, idle });
+  const running = mine.filter((b) => live(slug, b)).map(nameOf);
+  const entries = stopped({ slug, mine, rootOf, idle, wanted: wanted.filter((w) => !running.includes(w)) });
   return { records, todo: entries.length ? [{ entries, driver: true, run: (es) => es.map((e) => ({ ...e, result: 'asked', detail: 'asked the supervisor to start it' })) }] : [] };
 }
 
 // The lines of a driver start the supervisor is about to make, for the batches with none of theirs in the
-// ledger since `since` (ms), when its round began: the step has not asked for those.
-export function driverStarts({ slug, past, since, now = Date.now(), batches = loadBatches().batches, idle = [], wanted = [] }) {
+// ledger since `since` (ms), when its round began: the step has not asked for those. A start the step has
+// asked for is one of the tick's repairs already, so it is never held.
+export function driverStarts({ slug, past, since, tick = null, now = Date.now(), batches = loadBatches().batches, idle = [], wanted = [] }) {
+  const asks = past.filter((e) => e.result === 'asked' && Date.parse(e.at) >= since), had = new Set(asks.map((e) => e.root));
+  if (!asks.some((e) => e.tick === tick) && actsMade(past, tick) >= MAX_ACTS) return { entries: [], hold: true };
   let map = null;
   const rootOf = (id) => (map ??= viewOf(batches, slug, now)).roots.find((r) => r.id === id) ?? null;
-  const had = new Set(past.filter((e) => e.result === 'asked' && Date.parse(e.at) >= since).map((e) => e.root));
-  return stopped({ slug, mine: batches.filter((b) => b.repo === slug), rootOf, idle, wanted }).filter((e) => !had.has(e.root))
+  const entries = stopped({ slug, mine: batches.filter((b) => b.repo === slug), rootOf, idle, wanted }).filter((e) => !had.has(e.root))
     .map((e) => ({ ...e, result: 'asked', detail: 'the supervisor starts it' }));
+  return { entries, hold: false };
 }
 
 // ---- failing checks ----------------------------------------------------------------------------
@@ -219,10 +226,10 @@ const viewOf = (batches, slug, now) => buildView(batches, { now, slugs: [slug], 
 
 // `view` is the repo's map, and `past` the ledger's lines. A driver that ended since the map was built is
 // not in it yet, so a root it lacks is looked for in one built now.
-export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatches().batches, fixes = healthFixes(), rows = envSource(), idle = [] }) {
+export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatches().batches, fixes = healthFixes(), rows = envSource(), idle = [], wanted = [] }) {
   let fresh = null;
   const rootOf = (id) => view?.roots.find((r) => r.id === id) ?? (fresh ??= viewOf(batches, slug, now)).roots.find((r) => r.id === id) ?? null;
-  const at = { slug, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows, idle };
+  const at = { slug, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows, idle, wanted };
   const had = new Set(past.filter((e) => e.result && e.result !== 'asked').map((e) => `${e.root}\n${e.inputs}`));
   const isNew = (e) => !had.has(`${e.root}\n${e.inputs}`);
   // A driver's ask and its clearing share their inputs, so one cleared before is not taken for this one.
@@ -233,12 +240,17 @@ export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatc
   };
 }
 
-export async function takeActs({ records, todo }) {
+// A driver's start is one repair, however many batches it is asked for.
+export function actsMade(past, tick) {
+  const mine = tick == null ? [] : past.filter((e) => e.result && e.tick === tick);
+  return new Set(mine.map((e) => (e.result === 'asked' ? `asked ${e.at}` : `${e.root}\n${e.inputs}`))).size;
+}
+
+export async function takeActs({ records, todo, made = 0 }) {
   const entries = [...records];
-  let room = Math.max(0, MAX_ACTS - records.length), left = 0, driver = false;
+  let room = Math.max(0, MAX_ACTS - made - records.length), left = 0, driver = false;
   for (const a of todo) {
-    // The supervisor starts a stopped driver in this tick however much else was done, so its ask never waits.
-    const wants = a.split ? a.entries.length : 1, take = a.driver ? 1 : Math.min(wants, room);
+    const wants = a.split ? a.entries.length : 1, take = Math.min(wants, room);
     if (!take) { left += wants; continue; }
     const mine = a.split ? a.entries.slice(0, take) : a.entries; // cut-ok: a list
     let done;
@@ -246,7 +258,7 @@ export async function takeActs({ records, todo }) {
     if (!done) { left += wants; continue; }
     left += wants - take;
     if (!done.length) continue;
-    room = Math.max(0, room - take);
+    room -= take;
     driver ||= a.driver === true;
     entries.push(...done);
   }

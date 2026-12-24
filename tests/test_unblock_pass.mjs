@@ -333,6 +333,37 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   runHealth();
   t('DS-1812 AC2 a pass is dated when the check answered, not when its run began', Date.parse(recOf(state).ok_at.database) - Date.parse(recOf(state).at) >= 500, true);
   fake('docker', `[ "$1" != exec ] || [ -f "${T}/up-database" ]`);
+  // The API takes one batch's real call, then refuses every one, though `claude auth status` passes. That
+  // batch's own checks run on every pass, as its database is down, and rest on the call it kept.
+  resting(['database']);
+  const refuses = join(T, 'api-refuses'), realCalls = join(T, 'real.calls');
+  fake('claude', `[ "$1" = -p ] || exit 0\necho call >> "${realCalls}"\n[ -f "${refuses}" ] && { echo '{"type":"result","is_error":true,"api_error_status":403,"result":"API Error: 403"}'; exit 1; }\necho '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'`);
+  fake('fix-it', `echo "$1" >> "${calls}"`);
+  rmSync(join(other, 'health.json'), { force: true });
+  runHealth();
+  const callAt = recOf(state).calls?.claude?.at, claudeFixes = () => fixes().filter((c) => c === 'claude').length;
+  writeFileSync(refuses, '');
+  const runOther = () => spawnSync(...healthRun(other));
+  runOther();
+  const refusedOnce = [claudeFixes(), recOf(other).holding.includes('claude')];
+  for (let i = 0; i < 3; i++) { runHealth(); runOther(); }
+  t('DS-1812 AC2 a Claude pass resting on a kept call does not end another batch\'s streak, so the fix runs once', [refusedOnce, claudeFixes(), recOf(state).failing], [[1, true], 1, ['database']]);
+  t('DS-1812 AC2 as that pass is dated when the API took the call', [callAt != null, recOf(state).ok_at.claude === callAt, recOf(state).calls.claude.at === callAt], [true, true, true]);
+  // The kept call has aged out and a new one is taken: that ends the streak, and the next refusal is a new one.
+  const aged = recOf(state);
+  writeFileSync(join(state, 'health.json'), JSON.stringify({ ...aged, calls: { claude: { at: ago(0.5) } } }));
+  rmSync(refuses);
+  runHealth();
+  writeFileSync(refuses, '');
+  runOther();
+  t('DS-1812 AC2 a new real call the API takes ends it, so the next refusal runs the fix', [recOf(state).ok_at.claude > callAt, claudeFixes()], [true, 2]);
+  // A call that gets no answer passes the check, and says nothing of the refusal either.
+  fake('claude', 'exit 0');
+  writeFileSync(join(state, 'health.json'), JSON.stringify({ ...recOf(state), calls: {} }));
+  const beforeNone = recOf(state).ok_at.claude;
+  runHealth();
+  t('DS-1812 AC2 a pass whose real call got no answer is not dated as one', [recOf(state).failing, recOf(state).ok_at.claude === beforeNone], [['database'], true]);
+  fake('claude', `[ -f "${T}/up-claude" ]`);
   fake('fix-it', `echo "$1" >> "${calls}"; touch "${T}/up-$1"`);
   rmSync(join(queueDir, 'batches'), { recursive: true });
   row('report');
@@ -377,7 +408,28 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   const took = await takeActs({ records: [{ root: 'done' }], todo: [1, 2, 3].map(act) });
   t('DS-1812 AC4 a repair already made this tick is one of the 3', [MAX_ACTS, took.entries.map((e) => e.root), took.left], [3, ['done', 'r1', 'r2'], 1]);
   const full = await takeActs({ records: ['a', 'b', 'c'].map((root) => ({ root })), todo: [{ ...act(0), driver: true }, act(1)] });
-  t('DS-1812 AC1 the merge driver, which starts this tick whatever else was done, is recorded with 3 already made', [full.driver, full.entries.map((e) => e.root), full.left], [true, ['a', 'b', 'c', 'r0'], 1]);
+  t('DS-1812 AC4 with 3 already made the merge driver waits for the next tick too', [full.driver, full.entries.map((e) => e.root), full.left], [false, ['a', 'b', 'c'], 2]);
+  const second = await takeActs({ records: [], todo: [{ ...act(0), driver: true }, ...[1, 2, 3].map(act)] });
+  t('DS-1812 AC4 the merge driver is the first of the 3', [second.driver, second.entries.map((e) => e.root), second.left], [true, ['r0', 'r1', 'r2'], 1]);
+
+  // The step and the supervisor's own driver start, in one tick: 3 between them.
+  const inTick = (id, cmd, ...args) => run('unblock-pass.mjs', cmd, ...(cmd === 'starting' ? [`--since=${ago(0)}`] : []), `--tick=${id}`, ...args);
+  const ofTick = (id) => ledger().filter((e) => e.result && e.tick === id).map((e) => `${e.result} ${e.root.replace(`:${SLUG}`, '')}`);
+  const again4 = () => { rmSync(file, { force: true }); for (const d of dirs) twice(d); };
+  again4();
+  const firstTick = inTick('t1', 'step', '--wanted=standing');
+  t('DS-1812 AC4 a driver the supervisor wants is the first of the step\'s 3', [firstTick.driver, ofTick('t1').length, ofTick('t1')[0], firstTick.lines?.at(-1)], [true, 3, 'asked driver:standing', '2 more repair(s) wait for the next tick']);
+  t('DS-1812 AC4 and its start in that tick is neither held nor a fourth line', [inTick('t1', 'starting', '--wanted=standing'), ofTick('t1').length], [{ lines: [] }, 3]);
+  again4();
+  inTick('t2', 'step');
+  const heldStart = inTick('t2', 'starting', '--wanted=standing');
+  t('DS-1812 AC4 a start the step did not know of waits where the step made 3 repairs', [ofTick('t2').length, heldStart.hold, heldStart.lines?.length], [3, true, 1]);
+  t('DS-1812 AC4 and the next tick may make it', [inTick('t3', 'starting', '--wanted=standing').hold, ofTick('t3')], [undefined, ['asked driver:standing']]);
+  t('DS-1812 AC4 a start made earlier in a tick counts towards its step\'s 3', [inTick('t4', 'starting', '--wanted=standing').hold, (again4(), inTick('t4', 'starting', '--wanted=standing'), inTick('t4', 'step'), ofTick('t4').length)], [undefined, 3]);
+  row('report');
+  again4();
+  t('DS-1812 AC5 at report a start is never held, and the step says nothing of a driver only the supervisor wants', [inTick('t5', 'starting', '--wanted=standing'), inTick('t5', 'step', '--wanted=standing').lines?.some((l) => l.includes('merge driver'))], [{ lines: [] }, false]);
+  row('on');
   const threw = await takeActs({ records: [], todo: [{ entries: [{ root: 'r' }], run: () => { throw new Error('disk full'); } }] });
   t('DS-1812 a repair that throws is recorded as failed', threw.entries, [{ root: 'r', result: 'failed', detail: 'disk full' }]);
 

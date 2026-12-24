@@ -100,9 +100,9 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   `supervisor.log`, and keeps it in `<repo state>/unblock-ledger.jsonl`, once for the same root, action
   and question. While a queue of the repo's cannot be read it names that queue instead. At `on` it also
   makes desk's own repairs on every tick, at most 3 (`unblock-acts.mjs`): a stopped merge driver
-  started again (by this tick, straight after the step, and never put off for the 3; a driver the
-  supervisor starts without the step's asking is recorded too), a failing check's §4 Health fixes run,
-  placeholder values put back in a waiting ticket's env file, and the put-off register's duplicate lines
+  started again (the first of the 3, by this tick, straight after the step; a driver the supervisor
+  starts without the step's asking is recorded and counted too, and waits for the next tick where this
+  one has made 3 repairs), a failing check's §4 Health fixes run, placeholder values put back in a waiting ticket's env file, and the put-off register's duplicate lines
   merged. Each has a ledger line with its result, and one that cleared is on the map as already cleared
   for 7 days. At `report` it only says them;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
