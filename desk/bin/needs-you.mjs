@@ -2202,8 +2202,7 @@ export function itemOwner(r, key) {
   } catch { return null; }
 }
 const STUCK = 'stuck-pr:';
-// The items of the kind `key` is, for batch `r`: each kind needs-you can hand to someone else, beside a ticket's
-// own and a step. None for any other kind.
+// Batch `r`'s items of the kind `key` is, where needs-you can hand that kind to someone else (a ticket's own and a step apart).
 function ownedItems(r, key) {
   if (key.startsWith(FOLLOW)) return followItems(r);
   if (key.startsWith(LINK)) return linkItems(r);
@@ -2925,10 +2924,8 @@ const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
 const handedPark = (r, t) => SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) });
 export const theirTicket = (r, t) => forInfo(handedPark(r, t));
-// The need of row x for desk-q's ticket page where its step is another person's, or null; answeredNeed's, where a
-// reviewer answered the person's own PR and left the step theirs.
+// The need of row x where its step is another person's, for desk-q's ticket page, or null.
 export const handedNeed = (r, x) => { const i = itemOf(r, x); return forInfo(i) ? i.need : null; };
-export const answeredNeed = (r, x) => { const i = itemOf(r, x); return i.answered && !forInfo(i) ? i.need : null; };
 function itemFor(r, x, reads, finds) {
   const t = x.t;
   if (x.dup) return x.dup;
@@ -3281,14 +3278,13 @@ function stampItem(r, x, item, by = null) {
 // Follow items a session can do (forSession) are not in `shown` or `items`: `follows` lists those nobody
 // has taken on and `checking` those a session has claimed (followChecks), desk-q's "For a session".
 // Items for information only (forInfo) are in neither either: `fyi` lists them, and `fyiRows` holds the
-// ticket rows whose step is another person's (step-owner.mjs), each with its item; `answeredRows` what each of
-// `rows` a reviewer has answered shows of it.
+// ticket rows whose step is another person's (step-owner.mjs), each with its item.
 export function needsCount(r) {
   const registers = new Map();
   const register = (b) => { if (!registers.has(b.stateDir)) registers.set(b.stateDir, readRegister(b.stateDir)); return registers.get(b.stateDir); };
   const rows = [], held = [];
   let putOff = 0;
-  const items = [], offItems = [], offRows = [], fyi = [], fyiRows = new Map(), answeredRows = new Map();
+  const items = [], offItems = [], offRows = [], fyi = [], fyiRows = new Map();
   // An item that is no ticket row, by its register entry: put off, dropped (neither listed nor
   // counted), or listed in `into`, `listed` saying so. `dir` is the state folder it is put off in.
   const place = (s, dir, listed = () => {}, into = items) => {
@@ -3306,7 +3302,7 @@ export function needsCount(r) {
     const b = x.b ?? r;
     if (stepHeld(b, x) || noPrHeld(b, x) || planFirstHeld(b, x)) { held.push(x); continue; }
     const j = judged(b, x, register(b));
-    if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else if (forInfo(j.item)) fyiRows.set(x, j.item); else { rows.push(x); if (j.item.askNext) answeredRows.set(x, `#${x.t.result.pr} · ${j.item.askNext}`); }
+    if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else if (forInfo(j.item)) fyiRows.set(x, j.item); else rows.push(x);
   }
   const live = new Set(), liveNoPr = new Set();
   for (const s of stepItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir, () => live.add(s.item.step), forInfo(s.item) ? fyi : items);
@@ -3344,7 +3340,7 @@ export function needsCount(r) {
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own)]) {
     if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
-  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows, answeredRows };
+  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows };
 }
 
 // Every put-off needsCount counts for batch `r` but its plan-first item, which the digest reads from
@@ -4055,7 +4051,12 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // login named hands it to the person the item names. Handed on, it waits on them under their name.
   const feedbackDo = () => feedbackAnswer(verb, verb === 'hand' ? (text.trim() || id || item.actions.find(([a]) => a.startsWith('hand '))?.[0].slice(5) || '') : text, item, {
     r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix,
-    waitOn: (login) => { addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: `@${login}`, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir); return notNowPath(r.stateDir); },
+    // On the person's own PR the request is kept as the pass keeps its own, so the reviewer's answer to it brings the item back.
+    waitOn: (login) => {
+      const at = new Date(now).toISOString(), m = SO.ownPr(r.slug, x.t) ? queueCmd(r, ['set', ticket, `approval_asked=${JSON.stringify(SO.handedAsk(x.t, login, at))}`]) : { ok: true };
+      addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, { ...item, answered: m.ok ? null : item.answered }), by: `@${login}`, at, actions: verbsOf(item) }), r.stateDir);
+      return `${notNowPath(r.stateDir)}${m.ok ? '' : `; that they were asked could not be recorded (${m.out}), so their answer may not bring it back`}`;
+    },
     dropCache: () => dropThreads(join(repoStateOf(r.stateDir), 'cache'), ghRepoOf(r), x.t.result.pr) });
   // answer.mjs and the handback leave a park claimed in the queue to its session, so that claim goes first:
   // only the claim read above, checked under the queue lock, so one taken since is never cleared (dropHold).

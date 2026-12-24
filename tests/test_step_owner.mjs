@@ -7,7 +7,7 @@ import { causedReport } from '../desk/bin/pass/causes.mjs';
 import { statusOfView } from '../desk/bin/pass/pr-status.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { ownerOf, peopleRows, rowIsPerson, stepRole } from '../desk/bin/route-step.mjs';
-import { batchPr, batchPrStep, blockerOwner, handAsk, handed, heldWait, keepReview, mergeSteps, peopleIn, prCause, reviewAnswers, stepWords, theirParks, ticketOwner, whoseSteps } from '../desk/bin/step-owner.mjs';
+import { batchPr, batchPrStep, blockerOwner, handAsk, handed, handedAsk, heldWait, keepReview, mergeSteps, peopleIn, prCause, reviewAnswers, stepWords, theirParks, ticketOwner, whoseSteps } from '../desk/bin/step-owner.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -211,6 +211,10 @@ t('AC1 so is one held by an approval its children carried in, but not beside a c
     t(`AC1 ${what} approved at its head and still held for an approval is the person's, asked of the approver or of no one`, [got(REQUEST), got(null)], [[null, 0, true], [null, 0, true]]);
     t(`AC1 ${what} the same, while another reviewer asked has not answered, is still theirs`, got(TWO), ['Chris Anthony', 0, false]);
   }
+  // The request the person's hand makes keeps those desk asked before who have not answered, and no one else.
+  const handed2 = (asked_, status) => handedAsk({ result: { pr: 70 }, approval_asked: asked_, pr_status: { head: 'e2', ...status } }, 'mousedown', 'T');
+  t('AC1 a review asked for by hand is kept beside the requests still open', [handed2(TWO, {}), handed2(TWO, { answers: [{ by: 'joni-p', state: 'COMMENTED' }] }), handed2({ ...TWO, why: 'no' }, {}), handed2(null, {})].map((x) => [x.pr, x.head, x.at, x.to.join()]),
+    [['joni-p,mousedown'], ['mousedown'], ['mousedown'], ['mousedown']].map(([to]) => [70, 'e2', 'T', to]));
   // The pass's line on a ticket stuck on the check that asks for that approval: said as the person's, with the answer.
   const stuckOn = (reviews) => { const report = causedReport({ waiting: [], waits: [] }); report.say(prCause(ASKING, { ...gated('acme-dev'), state: 'done', approval_asked: { ...REQUEST, pr: 1 }, pr_status: { ...gated('acme-dev').pr_status, head: 'e1', answers: reviewAnswers(reviews, 'e1') } }, null, red('gate')), 'K-1: STUCK'); return [report.waiting, report.waits]; };
   t('AC1 the pass\'s line on a PR stuck on that approval is the reviewer\'s while they are asked, then the person\'s, saying what was answered', [stuckOn([]), stuckOn([rv('COMMENTED')])],

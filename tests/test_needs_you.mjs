@@ -5148,11 +5148,11 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
 
   // Once the reviewer desk asked has submitted a review that is no approval of the head, the PR is asked about
   // again after a dismissal or an outdated approval, and is the person's after changes requested or a comment.
-  const answered = (state, at, head = 'h261') => put('answered1861', { port: 4872, beat: 1, supervised: true, merge: 'yes', handle: 'acme-dev', rows: { 'pr-request-review': 'yes' }, people: { 'Code reviewer': 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)' }, tickets: Object.fromEntries(
+  const answered = (state, at, head = 'h261', behind = false) => put('answered1861', { port: 4872, beat: 1, supervised: true, merge: 'yes', handle: 'acme-dev', rows: { 'pr-request-review': 'yes' }, people: { 'Code reviewer': 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)' }, tickets: Object.fromEntries(
     [['V-1', 'approval: GitHub needs an approving review: a person approves it before desk merges it'], ['V-2', 'merge hold: a code owner must approve it — `db/**`']].map(([k, note]) => {
       const x = greenPr(261);
       return [k, { ...x, merge_blocked: note, approval_asked: { pr: 261, head: 'h261', to: ['mousedown'], at: minsAgo(60) }, pr_status: { ...x.pr_status, author: 'acme-dev', head, answers: state ? [{ by: 'mousedown', state, at: minsAgo(at) }] : [] } }];
-    })) });
+    }).concat((behind ? [['V-3', 'V-1'], ['V-4', 'V-2']] : []).map(([k, b]) => [k, { state: 'parked', lane: 'A', held_by: b, park: { question: `held by orchestrator: blocked by ${b}`, since: minsAgo(30) } }]))) });
   let now1861 = null;
   const both = () => { const s = now1861 = split('answered1861'); return `${s.mine} | ${s.fyi} | ${s.shown}`; };
   // Of the split `both` last read.
@@ -5161,17 +5161,47 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC1 a PR whose review request stands is its reviewer\'s', both(), ' | V-1,V-2 | 0');
   answered('CHANGES_REQUESTED', 30);
   t('DS-1861 AC1 after changes requested it is the person\'s, counted, and says what was answered', `${both()} ${saysAll('Your account opened it, so its approval is not yours to give: @mousedown requested changes, so settle them, then ask @mousedown to review it again.')}`, 'V-1,V-2 |  | 2 true');
-  t('DS-1861 AC1 and desk-q\'s ticket page says the same, never to approve it', `${/Needs you: PR #261 .*@mousedown requested\s+changes/s.test(strip(ticketScreen(world('answered1861'), 'V-1', { width: 400 })))}`, 'true');
-  const rowsA = strip(repoScreen(world('answered1861')));
-  t('DS-1861 AC1 nor do its rows, which give the answer', `${rowsA.split('#261 · @mousedown requested changes').length - 1} ${/approve it|then merge it/.test(rowsA)}`, '2 false');
+  // desk-q and the desk app say it wherever they say what the PR needs, never to approve or merge it: its page, its
+  // rows, listed or put off, the PR's verdict, and the page of a ticket held behind it.
+  const { prVerdictJson } = await import('../desk/bin/desk-q-json.mjs');
+  answered('CHANGES_REQUESTED', 30, 'h261', true);
+  const wa = world('answered1861'), SAID = /@mousedown requested\s+changes/, WRONG = /approve it|then merge it|your merge/;
+  const pages = { page: ticketScreen(wa, 'V-1', { width: 400 }), verdict: prVerdictJson(wa, 'V-1', wa.q.tickets['V-1'].pr_status).text, behind: ticketScreen(wa, 'V-3', { width: 400 }), 'behind a hold': ticketScreen(wa, 'V-4', { width: 400 }) };
+  t('DS-1861 AC1 and so do its desk-q page, its verdict and the page of a ticket behind it', JSON.stringify(Object.entries(pages).filter(([, s]) => !SAID.test(strip(s)) || WRONG.test(strip(s)))), '[]');
+  const rowsOf = () => { const s = strip(repoScreen(world('answered1861'))); return `${s.split('#261 · @mousedown requested changes').length - 1} ${WRONG.test(s)}`; };
+  answered('CHANGES_REQUESTED', 30);
+  t('DS-1861 AC1 and its rows', rowsOf(), '2 false');
   for (const key of ['V-1', 'V-2']) N.record({ word: 'answered1861', ticket: key, action: 'not-now' });
-  t('DS-1861 AC1 put off, it is off the list', both(), ' |  | 0');
+  t('DS-1861 AC1 put off, it is off the list, and its rows say the same', `${both()} | ${rowsOf()}`, ' |  | 0 | 2 false');
   answered('COMMENTED', 20);
   t('DS-1861 AC1 a later answer brings it back, saying what it was', `${both()} ${saysAll('@mousedown answered with a comment and no approval, so settle what it says')}`, 'V-1,V-2 |  | 2 true');
   answered('DISMISSED', 20, 'h262');
   t('DS-1861 AC1 dismissed by a push, it is the reviewer\'s, asked again by the next pass', `${both()} ${saysAll('The review from @mousedown was dismissed, so the next pass requests their review again on GitHub.')}`, ' | V-1,V-2 | 0 true');
   answered('OUTDATED', 20, 'h262');
   t('DS-1861 AC1 and so is one whose approval a push outdated', `${both()} ${saysAll('A push outdated the approval from @mousedown, so the next pass requests their review again on GitHub.')}`, ' | V-1,V-2 | 0 true');
+
+  // A review the person's hand requested is a request too, with no grant for the pass to ask: what the reviewer
+  // answers brings the PR back to the person as it does for one the pass requested.
+  {
+    const handWorld = (approval_asked, answers = [], head = 'h281') => {
+      const x = greenPr(281);
+      put('hand1861', { port: 4874, beat: 1, supervised: true, merge: 'yes', handle: 'acme-dev', rows: { 'pr-request-review': 'ask' }, people: { 'Code reviewer': 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)' },
+        tickets: { 'H-1': { ...x, merge_blocked: 'approval: GitHub needs an approving review: a person approves it before desk merges it', approval_asked, pr_status: { ...x.pr_status, author: 'acme-dev', head, answers } } } });
+    };
+    const seen = () => { const s = split('hand1861'); return [s.mine, s.fyi, s.of('H-1')?.need ?? '']; };
+    onGitHub(281, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h281', reviewRequests: [{ login: 'mousedown' }] });
+    // As the pass had it refused before, which the hand's request replaces.
+    handWorld({ pr: 281, head: 'h281', to: ['mousedown'], at: minsAgo(60), why: 'not a collaborator' });
+    const before = seen(), ran = N.record({ word: 'hand1861', ticket: 'H-1', action: 'hand', reads: fbReads() });
+    const kept = world('hand1861').q.tickets['H-1'].approval_asked;
+    t('DS-1861 AC1 hand asks the reviewer and keeps the request as the pass does, and the item is off the list', `${before[1]} | ${ran.ok} ${kept?.pr} ${kept?.head} ${kept?.to} ${kept?.why} | ${seen().join()}`, 'H-1 | true 281 h281 mousedown undefined | ,,');
+    const late = (state) => [{ by: 'mousedown', state, at: new Date(Date.parse(kept.at) + 60_000).toISOString() }];
+    const after = (...a) => { handWorld(kept, ...a); const [mine, fyi, need] = seen(); return [mine, fyi, need.split('is not yours to give: ')[1]?.split('.')[0]]; };
+    t('DS-1861 AC1 the reviewer\'s comment, or changes requested, brings it back as the person\'s', JSON.stringify([after(late('COMMENTED')), after(late('CHANGES_REQUESTED'))]), JSON.stringify([
+      ['H-1', '', '@mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again'],
+      ['H-1', '', '@mousedown requested changes, so settle them, then ask @mousedown to review it again']]));
+    t('DS-1861 AC1 and so does a push that outdates their approval, as the pass may not ask again', JSON.stringify(after(late('OUTDATED'), 'h282')), JSON.stringify(['H-1', '', 'a push outdated the approval from @mousedown, so ask @mousedown to review it again']));
+  }
 
   // AC2: the step ticket the person's work waits on, and a parked ticket, each assigned to someone else, to
   // the person, to no one, or never read.

@@ -117,6 +117,14 @@ const askedOf = (t) => (t.approval_asked?.pr === t.result?.pr ? t.approval_asked
 // review decision or, with no check failing (`red`), a merge hold that wants the PR approved.
 const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(t.merge_blocked ?? '')) || (!red && !!holdApproval(t.merge_blocked));
 
+// The record of a review of ticket t's PR the person's hand requested from `login` at `at`, as the pass keeps its
+// own (approval_asked), with those already asked who have not answered: what they answer is then read the same way.
+export function handedAsk(t, login, at) {
+  const was = askedOf(t), ps = t.pr_status, answered = [login, ...(ps?.approvals ?? []), ...(ps?.answers ?? []).map((a) => a.by)];
+  const still = was && !was.why ? (was.to ?? []).filter((l) => !answered.some((a) => same(a, l))) : [];
+  return { pr: t.result.pr, head: ps?.head ?? null, to: [...still, login], at };
+}
+
 // GitHub drops a reviewer from the requested list once they submit a review, so a request stands only while
 // none of those it asked has submitted one since: one dismissed, one asking for changes, a comment, or an
 // approval a push has outdated. One rule for a ticket's PR and the batch's own: both reads of a PR
@@ -309,6 +317,13 @@ export function ticketOwner(slug, t, rec, w = null) {
   const text = w ? '' : String(t.park?.question ?? '');
   const i = handed({ slug }, t, { need: '', actions: [], queued: !w && browserRead(text) }, { w, assignee: rec?.assignee, text, mine: () => OWN_ROW.test(text) });
   return i.theirs ? i.owner ?? 'someone else' : null;
+}
+// The person's step on ticket t's PR where its reviewer's answer left it theirs, saying what was answered, or
+// null: desk-q says it in place of why the PR waits (`w`, prWhy's).
+export function answeredStep(slug, t, rec, w) {
+  if (!slug || !reviewEnd(t)) return null;
+  const i = handedPr(slug, t, rec, w);
+  return i.theirs ? null : i.askNext ?? null;
 }
 // The pass's two lookups of whose step a line is, over the queue's tickets now (`tickets()`) and their triage
 // records (`recOf(key)`). Each gives the cause of a line that is the person's as `mine` ('step', or the answer
