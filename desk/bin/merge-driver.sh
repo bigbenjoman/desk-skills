@@ -251,6 +251,7 @@
 # the runs behind its failing non-advisory checks, at most twice per check per head, 12 minutes apart.
 # A check still red after both goes back to a fix worker: pass.mjs reads reruns-<n>-<sha> and
 # cooldown-<n> in <state>/merge-driver for that, so their names and contents are shared with it.
+# One red only at CI steps the repo says a rerun cannot change goes back at once, with no rerun (fixed_red).
 # A red §4 State check reads the PR's state, not its code, so it is never rerun: each is logged with
 # the error its run gave. One of kind `approval` is recorded as merge_blocked (`approval: …`) for the
 # person, unless its run started before an APPROVED review of the head or a clean verdict at it,
@@ -2283,7 +2284,12 @@ unknown_age(){ # unknown_age <n> <sha> <key> <merge state>
 held_rerun(){ # held_rerun <n> <sha> <gate json> <gate state> <key>
   [ "$4" = fail ] || return 0
   log "#$1 red at ${2:0:9} under its merge hold: $(printf '%s' "$3" | jq -r '.gate.reasons[:3] | join("; ")')"
-  stale_base "$1" "$2" "$3" "$5" || rerun "$1" "$2" "$3"
+  stale_base "$1" "$2" "$3" "$5" || fixed_red "$1" "$2" "$3" "$5" || rerun "$1" "$2" "$3"
+}
+
+# The gate's red checks but its §4 State checks, one a line: the name, a tab and its run id.
+red_runs(){ # red_runs <gate json>
+  printf '%s' "$1" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")'
 }
 
 # A red PR whose red checks include one red on the base where it branched and green on the base since
@@ -2298,8 +2304,7 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
   [ "$UPDATE_PERM" = yes ] && [ -n "$4" ] && [ -z "$EPIC_KEY" ] || return 1
   [ "$(printf '%s' "$3" | jq -r '.gate.pending | length')" = 0 ] || return 1
   local said rc=0 list at
-  said=$(printf '%s' "$3" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")' \
-    | node "$DESK_RUN_BIN/stale-base.mjs" "$REPO" "$BASE_BRANCH" "$4" "$2" 2>/dev/null) || rc=$?
+  said=$(red_runs "$3" | node "$DESK_RUN_BIN/stale-base.mjs" "$REPO" "$BASE_BRANCH" "$4" "$2" 2>/dev/null) || rc=$?
   if [ "$rc" = 3 ]; then log "#$1 at ${2:0:9}: $said"; return 0; fi
   [ "$rc" = 0 ] && [ -n "$said" ] || return 1
   list=$(printf '%s\n' "$said" | paste -sd ',' - | sed 's/,/, /g')
@@ -2317,6 +2322,27 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
   fi
   log "#$1 red at ${2:0:9} on $list, red only where $BASE_BRANCH was, but update-branch was refused: $(printf '%s' "${UPDATE_OUT:-}" | tail -1) — rerun as usual"
   return 1
+}
+
+# A red PR whose every red check failed at a CI step the repo lists as one a rerun cannot change
+# (`no-rerun-steps` in the base's .github/desk-ci.yml), or only reports such a job (no-rerun.mjs), is
+# never rerun: recorded on its ticket as `no_rerun` ({ head, checks }), which fix-tries.mjs fixCall reads
+# to send its fix try with no rerun waited on. Cleared once that no longer holds at the head. An epic or
+# promotion PR has no ticket to send, so it is rerun as before. -> 0 when it is not to be rerun; 1 to go on.
+fixed_red(){ # fixed_red <n> <sha> <gate json> <key>
+  [ -z "$EPIC_KEY" ] || return 1
+  [ "$(printf '%s' "$3" | jq -r '.gate.pending | length')" = 0 ] || return 1
+  local said="" was="" now
+  said=$(red_runs "$3" | node "$DESK_RUN_BIN/no-rerun.mjs" "$REPO" "$BASE_BRANCH" "$2" 2>/dev/null) || said=""
+  [ -z "$4" ] || was=$(jq -c --arg k "$4" '.tickets[$k].no_rerun // empty' "$DESK_QUEUE" 2>/dev/null)
+  if [ -z "$said" ]; then
+    [ -z "$was" ] || node "$Q" set "$4" no_rerun=null >/dev/null 2>&1 || true
+    return 1
+  fi
+  now=$(jq -nc --arg h "$2" --arg s "$said" '{head: $h, checks: ($s | split("\n") | map(split("\t")[0]))}')
+  [ -z "$4" ] || [ "$was" = "$now" ] || node "$Q" set "$4" "no_rerun=$now" >/dev/null 2>&1 || true
+  log "#$1 red at ${2:0:9} on what a rerun cannot change: $(printf '%s' "$said" | jq -Rrs 'split("\n") | map(select(length > 0) | split("\t") | "\"\(.[0])\" \(.[1])") | join(", ")') — not rerunning; $(if [ -n "$4" ]; then echo "the next pass sends it to a fix worker, or reports it stuck"; else echo "no ticket owns it, so a person fixes it"; fi)"
+  return 0
 }
 
 # held_wait <n> <sha>: PR <n>, green at <sha> on an earlier loop, is held from merging on this one. try_pr
@@ -2519,7 +2545,7 @@ EOF_RESOLVE
         [ -z "$TICKETLESS" ] && waivable "$n" "$sha" "$g" "$key" && waived=1
         if [ -z "$waived" ]; then
           log "#$n BEHIND at ${sha:0:9}, but not next in order (it is red) — not updated this loop"
-          rerun "$n" "$sha" "$g"; return 1
+          fixed_red "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; return 1
         fi
       fi
       # A required check only a new head starts (gate.mjs unreported) comes before any review, so a PR missing
@@ -2566,7 +2592,7 @@ EOF_RESOLVE
       fi
       # A waiver only lets a head merge, which one awaiting an approval may not, and its note would replace the approval's.
       if [ -z "$review_required" ] && [ -z "$awaiting" ] && [ -z "$TICKETLESS" ] && waivable "$n" "$sha" "$g" "$key"; then waived="$WAIVED"
-      else [ -n "$review_required" ] || [ -n "$awaiting" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; next_release "$n"; return 1; fi ;;
+      else [ -n "$review_required" ] || [ -n "$awaiting" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || fixed_red "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; next_release "$n"; return 1; fi ;;
     *) [ -n "$review_required" ] || approval_clear "$key"; log "#$n not green yet ($state): $(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')"
        # A PR whose checks are running may be the loop's next in order, which holds back the BEHIND PRs after it.
        # Pending with nothing running (a merge extra check missing or skipped) waits on no run, so it holds nothing.

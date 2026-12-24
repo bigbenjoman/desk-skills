@@ -199,7 +199,7 @@ t('AC1 the command exits 1, naming each, with how to fix it', [dead.status, dead
 // ---- the dead-code baseline only shrinks: the guard CI runs against a pull request's base --------
 const G = scratch('desk-static-dead-guard-');
 const git = (...a) => execFileSync('git', ['-C', G, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const guard = (ref = 'HEAD') => spawnSync(process.execPath, [join(R, 'tests/dead_code_guard.mjs'), '--base', ref], { cwd: G, encoding: 'utf8' });
+const guard = (ref = 'HEAD') => spawnSync(process.execPath, [join(R, 'tests/dead_code_guard.mjs'), '--base', ref], { cwd: G, encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: '' } });
 git('init', '-q');
 put(G, 'README', 'x\n');
 git('add', '-A');
