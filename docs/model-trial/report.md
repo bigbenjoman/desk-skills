@@ -44,7 +44,7 @@ Haiku meets the refutation rule exactly at its limit, and rightly confirmed 10 f
 
 ### The answers were scored twice
 
-Kimi ran a day after the other 13 models. So that every score came from the same sheets, ChatGPT then scored
+Kimi ran after the other 13 models had been scored. So that every score came from the same sheets, ChatGPT then scored
 all 14 models again on new ones. The table holds that second scoring. No model's mean moved by more than 0.3.
 **One result changed: Sonnet met the admission rule the first time (4.05 to Opus's 4.24) and not the second
 (3.86 to 4.29).** So it is not put forward there, and any result close to the 0.25 limit is weak evidence.
