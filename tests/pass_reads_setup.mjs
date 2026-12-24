@@ -120,7 +120,7 @@ export const pass = ({ state, q, log, config: cfg = config }) => {
 export const prReads = (r) => r.calls.filter((l) => /^pr (view|list) /.test(l));
 
 // A Jira repo whose workers may run, at `name`: its config, with `rows` added to §4. Admits run for real up to
-// their triage, which `triageLimited` has Claude refuse.
+// their triage, which `triageLimited` has Codex refuse.
 export function jiraConfig(name, rows = '') {
   link(readdirSync(BIN));
   const routing = join(process.env.HOME, '.agents', 'skills', 'desk-ticket', 'references', 'desk-ticket-routing.md'); // triage.sh wants it
@@ -139,10 +139,20 @@ export function jiraBug(st, key) {
   writeFileSync(join(st, `${key}.json`), JSON.stringify({ key, fields: { summary: `Fix ${key}`, issuetype: { name: 'Bug' }, status: { name: 'To Do', statusCategory: { key: 'new' } }, issuelinks: [], labels: [], updated: iso(NOW - 86400000), description: 'The total in src/x.mjs is wrong.' } }));
   writeFileSync(join(stub, 'desk-jira'), `#!/bin/sh\n[ "$1" = get ] && [ -f '${st}/'"$2.json" ] && exec cat '${st}/'"$2.json"\n[ "$1" = get ] && exit 1\necho '{"issues":[]}'\n`, { mode: 0o755 });
 }
-// Claude refuses each triage at a usage limit; `sessions` is the shell that answers its session list, the
-// only other call. -> how many triages were tried.
+// The coding subscription, a signed-in Codex login with a fixed model, refuses each triage at a usage limit
+// that gives no reset time. Triage runs on it alone (triage-route.mjs), so a triage asked of Claude is not
+// counted; `sessions` is the shell that answers Claude's session list. -> how many triages were tried.
 export function triageLimited(st, sessions = "echo '[]'") {
-  const tried = join(st, 'triaged');
-  writeFileSync(join(stub, 'claude'), `#!/bin/sh\ncase " $* " in *" -p "*) echo x >> '${tried}'; echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day","resetsAt":1900000000}}'; echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"Claude AI usage limit reached"}'; exit 1 ;; esac\n[ "$1" = auth ] && { echo '{"loggedIn":true,"email":"me@example.com"}'; exit 0; }\n${sessions}\n`, { mode: 0o755 });
+  const tried = join(st, 'triaged'), codexHome = join(process.env.HOME, '.codex'), model = 'gpt-6.1-sol';
+  mkdirSync(codexHome, { recursive: true });
+  mkdirSync(process.env.DESK_CONFIG_ROOT, { recursive: true });
+  writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: model, visibility: 'list' }] }));
+  writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { id_token: `x.${Buffer.from('{"email":"me@example.com"}').toString('base64url')}.x` } }));
+  writeFileSync(join(codexHome, 'config.toml'), `model = "${model}"\n`);
+  writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `codex` | `default` | `~/.codex` | `default` |', '',
+    '## Coding', '', '| Coding default |', '|---|', '| `codex default` |', ''].join('\n'));
+  // `sandbox` is the probe of what a triage may read (triage-profile.mjs): the checkout reads, and no denied file does.
+  writeFileSync(join(stub, 'codex'), `#!/bin/sh\ncase "$1" in\n  login) exit 0 ;;\n  mcp) echo '[]'; exit 0 ;;\n  sandbox) echo reads; exit 0 ;;\n  exec) echo x >> '${tried}'; printf 'model: ${model}\\nprovider: openai\\nYou have hit your usage limit\\n' >&2; exit 1 ;;\nesac\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(stub, 'claude'), `#!/bin/sh\ncase " $* " in *" -p "*) exit 1 ;; esac\n[ "$1" = auth ] && { echo '{"loggedIn":true,"email":"me@example.com"}'; exit 0; }\n${sessions}\n`, { mode: 0o755 });
   return () => (existsSync(tried) ? readFileSync(tried, 'utf8').length / 2 : 0);
 }
