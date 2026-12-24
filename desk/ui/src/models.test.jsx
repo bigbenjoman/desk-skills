@@ -717,4 +717,23 @@ describe('Models in the frame', () => {
     expect(await screen.findByText('Nano is the only scored model that passes')).toBeTruthy();
     expect(screen.getByRole('link', { name: '8 local agents' }).getAttribute('aria-current')).toBe('page');
   });
+
+  it('DS-1890 a snapshot the server refuses, with none held, is said with a retry, and no catalogue is read until one is given', async () => {
+    window.innerWidth = 1440;
+    const s = stubServer({ at: new Date().toISOString(), rev: 1, repos: [], no_batch: [], tickets: {}, models: { v: 1, rev: 1, scope: 'acme' } });
+    const models = serve(), rest = s.get;
+    let refused = true;
+    const get = vi.fn((url, o) => (url.startsWith('/api/models') || url.startsWith('/api/sources') ? models(url) : url === '/api/snapshot' && refused ? Promise.resolve(json({ error: 'broken' }, 500)) : rest(url, o)));
+    render(<App deps={{ get, Events: s.Events }} />);
+    await screen.findByRole('navigation', { name: 'Desk' });
+    act(() => { fireEvent.keyDown(window, { key: '9', metaKey: true }); });
+    const main = await screen.findByRole('main', { name: 'Models' });
+    expect((await within(main).findByRole('alert')).textContent).toContain('didn’t say whose models to show');
+    expect(within(main).queryByText('Loading model scores…')).toBeNull();
+    expect(models).not.toHaveBeenCalled();
+    refused = false;
+    fireEvent.click(within(main).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('heading', { name: 'Pro 5 at Medium' })).toBeTruthy();
+    expect(models.mock.calls.every(([url]) => url.includes('owner=acme'))).toBe(true);
+  });
 });

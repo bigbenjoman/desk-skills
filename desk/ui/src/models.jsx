@@ -463,10 +463,14 @@ function Registry({ items, owner, now }) {
 }
 
 // ---- the screen ----------------------------------------------------------------------------------------
-// Nothing is read until the snapshot says whose models they are, and another owner's start afresh.
-export function Models(props) {
+// Nothing is read until the snapshot says whose models they are, and another owner's start afresh. `sized` with no
+// snapshot is a server that gave none (App.jsx): that is said, and `retry` asks it again.
+export function Models({ sized = false, retry, ...props }) {
   if (props.snapshot) return <Screen key={props.snapshot.models?.scope ?? ''} {...props} />;
-  return <main aria-label="Models" className="px-4 pt-5 pb-6 min-[1200px]:px-6">{TITLE}<Loading /></main>;
+  return (
+    <main aria-label="Models" className="px-4 pt-5 pb-6 min-[1200px]:px-6">{TITLE}
+      {sized ? <Unanswered className="mt-3" error="Desk’s server didn’t say whose models to show, so none are shown." retry={retry} /> : <Loading />}</main>
+  );
 }
 const TITLE = <h1 className="m-0 text-2xl leading-[34px] font-semibold tracking-tight">Models</h1>;
 
