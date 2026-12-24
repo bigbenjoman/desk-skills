@@ -640,9 +640,7 @@ import {
   subTitle,
   untrustedRepos,
 } from './logins.mjs';
-import {
-  SPEND_CEILING_KEY,
-} from './machine.mjs';
+import { SPEND_CEILING_KEY } from './machine.mjs';
 import { mainFirstMode } from './main-first.mjs';
 import {
   DRAIN_ROW,
@@ -1008,6 +1006,7 @@ import {
   unpushedIn,
   untilText,
   verdictHandle,
+  verdictPosted,
 } from './pass/shared.mjs';
 import {
   PASS_LIMIT_ENV,
@@ -2504,7 +2503,7 @@ function handoffRefusal(t, stage) {
 // session, from a briefing rebuilt out of the one the try's spawn moved aside, with no leftovers of the
 // stage it replaced in it but the try's verdict among its findings, and the try's round moved aside.
 // With no readable briefing to rebuild from, it is recorded done instead, saying so.
-function thenStage(t, { log, h, pr, stage, line }) {
+function thenStage(t, { log, h, pr, stage, line, ended = 'its worker finished' }) {
   const path = handoffPath(STATE, t.key);
   if (!existsSync(path) && existsSync(`${path}.old`)) renameSync(`${path}.old`, path);
   const was = readHandoff(STATE, t.key);
@@ -2516,7 +2515,7 @@ function thenStage(t, { log, h, pr, stage, line }) {
   writeFileSync(path, `${JSON.stringify({ ticket: t.key, stage, criteria, lane, verification, review: [...review, verdict], evidence }, null, 2)}\n`);
   logDecisions(t, log, pr);
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
-  q('set', t.key, `fix.finished=${PASS_AT}`, `fix.ended=its worker finished; Stage ${stage} follows`, `result.pr=${pr}`, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`,
+  q('set', t.key, `fix.finished=${PASS_AT}`, `fix.ended=${ended}; Stage ${stage} follows`, `result.pr=${pr}`, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`,
     ...(cost ? [`handoff_cost=${(Number(cost) + (Number(t.handoff_cost) || 0)).toFixed(2)}`] : []));
   // The try's AUTOPILOT_DONE would keep the Stage `stage` session from spawning: its round moves aside,
   // as a requeue does.
@@ -7277,16 +7276,15 @@ function recordWorkerHead(t) {
 }
 
 // A fix try is queued against its PR as it was then, and may wait passes for a slot: just before it
-// spawns, its PR is read again. Merged, closed, or at a head past the one the try was made for, the try
-// ends with no worker and the ticket is done on its PR again, so the PR's own reading records the merge
-// or the close, and drafts a try for the new head if one is still needed. No worker ran it, so it is
-// marked `no_worker`, which every reader of a finished try's work refuses (fix-tries.mjs
-// workerFinished): its threads are not replied on as worked, nor an earlier worker's summary quoted as
-// its own. It is taken out of fix_tries too, so it counts against none of the PR's tries. A PR that
-// cannot be read holds it this pass. Only a merge or a close ends a try whose worker started (resumed,
-// handed off, or requeued after it parked), which is its own try's and may have moved the head itself, and a person's call (their answer on the
-// gaps, their instruction, a review they sent back), which is theirs and is never drafted again from
-// the PR: its worker carries it out at the new head. -> true when it must not spawn.
+// spawns, its PR is read again. Merged, closed, at a head past the one the try was made for, or, for a
+// review try, with a verdict posted at that head since (verdictPosted), the try ends with no worker and
+// the ticket is done on its PR again, whose own reading records the merge or the close and drafts any try
+// still needed; a review try sent in place of a stage goes on to the stage after it (thenStage). No worker
+// ran it, so it is marked `no_worker`, which every reader of a finished try's work refuses (fix-tries.mjs
+// workerFinished), and taken out of fix_tries, so it counts against none of the PR's tries. A PR that
+// cannot be read holds it this pass. A moved head never ends a try whose worker started, which stays a
+// try made however it ends. Only a merge or a close ends a person's call (their answer on the gaps, their
+// instruction, a review they sent back): its worker carries it out at the new head. -> true when it must not spawn.
 function fixTryStale(t) {
   const f = t.fix;
   if (!f || f.finished || f.pr == null) return false;
@@ -7299,16 +7297,14 @@ function fixTryStale(t) {
     return false;
   }
   const resumed = toResume(t) || toHandoff(t);
-  // A try whose worker started already (fix.started), and parked or stopped and was requeued since, is
-  // its own try's as a resumed session is: that worker may have pushed the head past f.head itself.
+  // A try whose worker started already (fix.started) and was requeued since may have moved the head itself.
   const ran = resumed || Boolean(f.started);
   const verb = resumed ? 'resumed' : ran ? 'spawned again' : 'spawned';
-  // A renames fix holds the merge as an instruction does (merge-driver.sh instruction_held), so a moved
-  // head does not end it either: its worker updates the migrations at the new head.
+  // A renames fix holds the merge as an instruction does (merge-driver.sh instruction_held), so a moved head does not end it either.
   const headBound = Boolean(f.head) && !ran && redraftable(f);
   const what = `${tryLabel(f)} on PR #${f.pr}`;
   let v = null;
-  try { v = JSON.parse(readOrThrow(`gh pr view ${f.pr}`, 'gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', 'state,headRefOid,mergedAt'], { fresh: true })); } catch (e) {
+  try { v = JSON.parse(readOrThrow(`gh pr view ${f.pr}`, 'gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', `state,headRefOid,mergedAt${f.kind === 'rereview' ? ',reviews' : ''}`], { fresh: true })); } catch (e) {
     sayWait('rerun', `${t.key}: its ${what} was not ${verb}: the PR could not be read to check it is still open${headBound ? ' at the try\'s head' : ''} (${e.message}). The next pass reads it again`);
     return true;
   }
@@ -7317,17 +7313,19 @@ function fixTryStale(t) {
     return true;
   }
   const merged = v.state === 'MERGED';
+  const posted = v.state === 'OPEN' && redraftable(f) && verdictPosted(t, f, v, conflictHandle, ran);
   const ended = merged ? `PR #${f.pr} merged${v.mergedAt ? ` at ${v.mergedAt}` : ''}`
     : v.state === 'CLOSED' ? `PR #${f.pr} was closed unmerged`
-    : headBound && v.headRefOid !== f.head ? `head moved: PR #${f.pr} is at ${String(v.headRefOid).slice(0, 9)}, past ${String(f.head).slice(0, 9)} the try was made for` : null;
+    : headBound && v.headRefOid !== f.head ? `head moved: PR #${f.pr} is at ${String(v.headRefOid).slice(0, 9)}, past ${String(f.head).slice(0, 9)} the try was made for`
+    : posted ? `a review verdict is posted at PR #${f.pr}'s head ${String(v.headRefOid).slice(0, 9)} since the try was queued` : null;
   if (!ended) return false;
-  // A PR still open (its head moved) leads with the review at that head; a merged or closed one has none to gate.
-  const line = `${t.key}: ${v.state === 'OPEN' ? `${prVerdict(f.pr, t)}; ` : ''}its ${what} was not ${verb}, ${ended}: the try is finished and the ticket done on its PR again`;
+  const said = `${v.state === 'OPEN' ? `${prVerdict(f.pr, t)}; ` : ''}its ${what} was not ${verb}, ${ended}: the try is finished`;
+  const line = `${t.key}: ${said} and the ticket done on its PR again`;
   if (DRY) { report.done.push(`${line} (dry run: nothing recorded)`); return true; }
-  // A try whose worker ran stays a try made. Its spawn cleared result, so the PR is put back for the
-  // done tickets' reading below.
+  // A try whose worker ran stays a try made. Its spawn cleared result, so the PR is put back.
   const unrun = ran ? [] : unrunFields(t, f);
   q('set', t.key, `fix.finished=${PASS_AT}`, `fix.ended=${ended}`, ...unrun, `result.pr=${f.pr}`, 'state=done', 'handoff=null', ...(resumed ? ['resume=null'] : []), 'worktree_busy=null');
+  if (posted && f.then) { thenStage(t, { log: '', h: '', pr: f.pr, stage: String(f.then), line: said, ended }); return true; }
   // --pr replaces the ticket's merge record, so a merge already recorded on this PR (and who merged it) is
   // kept; one recorded on an earlier PR is replaced, and this one owes the tracker Done step.
   if (merged) q('merged', t.key, ...(v.mergedAt ? [v.mergedAt] : []), ...(t.merge?.pr != null && Number(t.merge.pr) === Number(f.pr) ? [] : ['--pr', String(f.pr)]));
