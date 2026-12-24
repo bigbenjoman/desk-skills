@@ -488,6 +488,38 @@ for (const f of ['index.html', 'trends.html']) {
   t('AC12 with its own measure', pSix['trends.html'].includes('<span class="sub end">median, first start to merge</span>'), true);
 }
 
+// A lever page's Mode section, and each of its rows as `<repo>: <badge> | <effect>`.
+const modeOf = (page) => page.split('aria-labelledby="md"')[1]?.split('</section>')[0] ?? '';
+const modes = (page) => [...modeOf(page).matchAll(/<tr data-mode="([^"]+)"><th scope="row">[^<]+<\/th><td><span class="badge [^"]+">([^<]+)<\/span><\/td><td>([^<]*)</g)].map((m) => `${m[1]}: ${m[2]} | ${m[3]}`);
+const badges = (page) => modes(page).map((m) => m.split(' | ')[0]);
+
+// The mode is what admission does with the next ticket, whatever the latest evaluation last read.
+{
+  const at = (h) => iso2(NOW2 - h * HOUR);
+  const event = (lever, h, o) => ({ v: 1, id: `${lever}-${h}`, at: at(h), repo: DS, lever, actor: 'ben', reason_code: 'ben_override', ...o });
+  const modeWith = (lever, { levers = '`auto`', evaluated = null, events = [], frozen = false } = {}) => {
+    const files = { [`${DS}/levers.jsonl`]: jsonl(events), ...(evaluated ? { [`${DS}/lever-evals.jsonl`]: jsonl([ev(lever, { state: evaluated, on: 5, off: 5 })]) } : {}), ...(frozen ? { 'levers.freeze': '{}\n' } : {}) };
+    const page = P.renderPages(V.buildView({ ...machine({ repos: [{ slug: DS, gh: 'bigbenjoman/desk-skills', levers }], now: NOW2, files }), now: NOW2, tz: 'UTC', generatedAt: NOW2 }))[`lever-${lever}.html`];
+    return { row: modes(page)[0], crumb: page.split('<h1>')[1].split('</div>')[0].replace(/<[^>]+>/g, '|') };
+  };
+  const row = (lever, o) => modeWith(lever, o).row;
+  const kept = (lever) => event(lever, 90, { kind: 'transition', from: 'trial', to: 'adopted', actor: 'controller', reason_code: 'adopt_all_conditions' });
+  t('mode: set by hand to a value reads on, with the value', row('preflight', { evaluated: 'overridden', events: [event('preflight', 30, { kind: 'override', from: 'trial', to: 'overridden', value: 'fingerprint' })] }), 'desk-skills: On by hand · fingerprint | On for new tickets, because it was set by hand.');
+  t('mode: set by hand to its baseline reads off', row('preflight', { evaluated: 'overridden', events: [event('preflight', 30, { kind: 'override', from: 'trial', to: 'overridden', value: 'config' })] }), 'desk-skills: Off · 28 Dec | It was set by hand to config.');
+  t('mode: turned off by hand since the evaluation reads off at once', row('wrappers', { evaluated: 'adopted', events: [kept('wrappers'), event('wrappers', 1, { kind: 'override', from: 'adopted', to: 'off', value: 'off' })] }), 'desk-skills: Off · 29 Dec | It was set by hand.');
+  t('mode: named by the row after it was evaluated reads on by hand', row('wrappers', { levers: '`auto` `wrappers`', evaluated: 'reverted' }), 'desk-skills: On by hand | On for new tickets, because the levers row names it.');
+  t('mode: evaluated once, then left out of a row with no auto, reads off', row('wrappers', { levers: '`preflight`', evaluated: 'trial' }), 'desk-skills: Off | The levers row does not name it.');
+  const fresh = modeWith('wrappers');
+  t('mode: on trial before its first evaluation reads as being tested, in the heading too', `${fresh.row} ${/Being tested/.test(fresh.crumb)} ${/never tested/.test(fresh.crumb)}`, 'desk-skills: Being tested | On for some new tickets and off for the rest, drawn at random. true false');
+  t('mode: a freeze stops a trial', row('wrappers', { evaluated: 'trial', frozen: true }), 'desk-skills: Off · trials frozen | Trials are frozen on this computer, so no new ticket draws it.');
+  t('mode: a freeze leaves a kept lever on', row('wrappers', { events: [kept('wrappers')], frozen: true })?.split(' | ')[0], 'desk-skills: Kept');
+  const hold = (id) => event('wrappers', 2, { kind: 'needs_you', actor: 'controller', reason_code: 'held_for_harm', state_id: id });
+  t('mode: a trial held for harm reads off', row('wrappers', { evaluated: 'trial', events: [hold(null)] }), 'desk-skills: Off · held for harm | A check crossed its limit, so no new ticket gets it until you decide.');
+  t('mode: a kept lever held for harm reads off', row('wrappers', { evaluated: 'adopted', events: [kept('wrappers'), hold('wrappers-90')] })?.split(' | ')[0], 'desk-skills: Off · held for harm');
+  t('mode: a log that can’t be read is not called off', row('wrappers', { events: ['x'] }), 'desk-skills: Couldn’t read | levers.jsonl line 1 can’t be read, so desk can’t say which mode it is in.');
+  t('mode: a worker model waits for the codex trial', row('worker-model', { levers: '`auto` `trial:worker-model` `trial:codex`' })?.split(' | ')[0], 'desk-skills: Off · waiting for codex');
+}
+
 // A lever waiting on Ben: its page has the decision, each choice with its command and a Copy button.
 // An on/off lever, so its choices are Keep it off and Test it again (effort has arms, not off).
 const NOW3 = Date.parse('2026-11-26T15:18:00.000Z');
@@ -531,9 +563,6 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
   const twice = P.renderPages(tripState({ reverts: [{ v: 1, repo: DS, lever: TL, id: 'r0', at: '2026-11-22T08:00:00.000Z', kind: 'trip', from: 'trial', to: 'reverted', actor: 'trip', reason_code: 'own_step_error' },
     { v: 1, repo: DS, lever: TL, id: 'r1', at: '2026-11-23T08:00:00.000Z', kind: 'override', from: 'reverted', to: 'trial', actor: 'ben', reason_code: 'ben_override' }] }))[`lever-${TL}.html`];
   t('decision: frozen after a second revert says so', twice.includes('desk has turned it off 2 times. If desk turns it off again, it stays off until you turn it back on.'), true);
-  // DS-1883: the mode is its own section, before any measured figure.
-  const modeOf = (page) => page.split('aria-labelledby="md"')[1]?.split('</section>')[0] ?? '';
-  const badges = (page) => [...modeOf(page).matchAll(/<tr data-mode="([^"]+)"><th scope="row">[^<]+<\/th><td><span class="badge [^"]+">([^<]+)</g)].map((m) => `${m[1]}: ${m[2]}`);
   t('DS-1883 AC1 a lever desk turned off reads Off with its day', badges(h).some((b) => /^desk-skills: Off · \d+ \w+$/.test(b)), true);
   t('DS-1883 the mode comes before the measured results, and holds no cost', `${h.indexOf('id="md"') < h.indexOf('id="mr"')} ${/\$/.test(modeOf(h))}`, 'true false');
   const never = pSix['lever-codex.html'];

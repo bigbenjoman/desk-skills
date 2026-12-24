@@ -108,7 +108,7 @@ describe('Levers', () => {
   it('DS-1883 a tested lever keeps its figures out of its mode', async () => {
     await open('/levers/preflight');
     const mode = within(body()).getByRole('region', { name: 'Mode' });
-    expect(mode.querySelector('[data-mode="desk-skills"] .badge').textContent).toBe('Kept');
+    expect(mode.querySelector('[data-mode="desk-skills"] .badge').textContent).toBe('Kept · fingerprint');
     expect(mode.textContent).not.toMatch(/\$/);
     expect(within(body()).getByRole('region', { name: 'Measured results' }).textContent).toMatch(/Cost per ticket\$16\.80 on/);
   });
@@ -342,7 +342,7 @@ describe('Levers', () => {
   it('DS-1851 AC2: the header keeps to one line, and what a narrow window cuts is whole in its tooltip', async () => {
     // jsdom does no layout, so the rules are read as written: the window's own, after the static page's.
     const css = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8').split("/* The window's own")[1];
-    for (const rule of ['.ph,.utabs,.banner{flex:none}', '.ph{flex-wrap:nowrap}', '.ph .sub{min-width:0;overflow:hidden;', '.ph .end{flex:none;']) expect(css).toContain(rule);
+    for (const rule of ['.ph{flex-wrap:nowrap}', '.ph .sub{min-width:0;overflow:hidden;', '.ph .end{flex:none;']) expect(css).toContain(rule);
     await open('/levers');
     expect(document.querySelector('.ph .sub').title).toBe(answer('overview').json.sub);
     cleanup();

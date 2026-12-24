@@ -539,22 +539,27 @@ const eligibleNote = (r) => eligibleCells(r).map((c) => sentence(cap(c.note))).j
 // `text` on a lever's standing, then the repos where it is eligible but draws no ticket.
 const withEligible = (r, text) => [text, eligibleNote(r)].filter(Boolean).join(' ');
 
+// Each standing's badge: its class and its word, with `more` after the word.
+const BADGE = Object.freeze({ testing: ['b-run', 'Being tested'], kept: ['b-done', 'Kept'], by_hand: ['b-out', 'On by hand'], error: ['b-grey', 'Couldn’t read'], off: ['b-grey', 'Off'] });
+const badge = (is, more = '') => `<span class="badge ${BADGE[is][0]}">${esc(BADGE[is][1] + more)}</span>`;
+const NEEDS_BADGE = '<span class="badge b-needs"><span class="g">◆</span>Needs a look</span>';
+
 function statusBadges(r, tz) {
   const b = [];
-  if (r.group === 'testing') b.push(r.ready ? '<span class="badge b-out"><span class="dot run"></span>Ready to decide</span>' : '<span class="badge b-run">Being tested</span>');
-  else if (r.group === 'kept') b.push(`<span class="badge b-done">Kept${r.main?.as_of ? ` · ${esc(dayMonth(r.main.as_of, tz))}` : ''}</span>`);
-  else if (r.group === 'pinned') b.push('<span class="badge b-out">On by hand</span>');
-  else if (r.group === 'error') b.push('<span class="badge b-grey">Couldn’t read</span>');
+  if (r.group === 'testing') b.push(r.ready ? '<span class="badge b-out"><span class="dot run"></span>Ready to decide</span>' : badge('testing'));
+  else if (r.group === 'kept') b.push(badge('kept', r.main?.as_of ? ` · ${dayMonth(r.main.as_of, tz)}` : ''));
+  else if (r.group === 'pinned') b.push(badge('by_hand'));
+  else if (r.group === 'error') b.push(badge('error'));
   else if (!onlyEligible(r)) {
     const d = r.cells.map((c) => offDate(c, tz)).find(Boolean);
-    b.push(`<span class="badge b-grey">Off · ${d ? esc(d) : r.cells.some(sampled) ? 'not tested now' : 'never tested'}</span>`);
+    b.push(badge('off', ` · ${d ?? (r.cells.some(sampled) ? 'not tested now' : 'never tested')}`));
   }
   const eligible = eligibleCells(r);
   if (eligible.length) b.push(`<span class="badge b-grey">${esc(cap(eligible[0].status))}${onlyEligible(r) ? '' : ` in ${esc(andList(eligible.map((c) => c.repo)))}`}</span>`);
   // Eligible in a repo only for the tickets its Worker location's local share keeps on this computer.
   const share = r.cells.map((c) => c.share_only).find(Boolean);
   if (share) b.push(`<span class="badge b-grey">${esc(cap(share))}</span>`);
-  if (r.needs) b.push('<span class="badge b-needs"><span class="g">◆</span>Needs a look</span>');
+  if (r.needs) b.push(NEEDS_BADGE);
   return b.join('');
 }
 
@@ -627,7 +632,7 @@ function leversBody(s, view) {
   }).join('');
   const stale = s.board?.state === 'stale' && s.board.age ? `<div role="status" class="inote warn-note"><span>No new results for ${esc(String(s.board.age.words).replace(/ ago$/, ''))}. These are from ${esc(since(s.board.age.as_of, tz))}.</span></div>` : '';
   return `${notes(s.status, s.board)}${stale}${enrolNote(s.not_enrolled ?? [], view.repos ?? [])}`
-    + '<div class="tbox"><table class="ltable"><thead><tr><th scope="col" class="c-lever">Lever</th><th scope="col" class="c-status">Mode</th><th scope="col" class="c-tix">Tickets so far</th><th scope="col">What desk sees so far</th><th scope="col" class="c-chev"><span class="sr">Open</span></th></tr></thead>'
+    + '<div class="tbox"><table class="ltable"><thead><tr><th scope="col" class="c-lever">Lever</th><th scope="col" class="c-status">Status</th><th scope="col" class="c-tix">Tickets so far</th><th scope="col">What desk sees so far</th><th scope="col" class="c-chev"><span class="sr">Open</span></th></tr></thead>'
     + `<tbody>${groups}</tbody></table></div>`;
 }
 
@@ -870,24 +875,36 @@ function leverStats(c, text = false) {
   return st.length ? `<div class="stats">${st.join('')}</div>` : '';
 }
 
-// A lever's mode in one repo: [the badge's class, its word, what the mode does to that repo's tickets].
-function modeWords(c, tz) {
-  if (c.state === 'error') return ['b-grey', 'Couldn’t read', `${basename(c.error?.file) || 'Its record'}${c.error?.line ? ` line ${c.error.line}` : ''} can’t be read, so desk can’t say which mode it is in.`];
-  if (TESTING_STATES.includes(c.state)) return ['b-run', 'Being tested', 'On for some new tickets and off for the rest, drawn at random.'];
-  if (KEPT.includes(c.state)) return ['b-done', 'Kept', 'On after its test. A few tickets may still run without it, to compare.'];
-  if (c.state === 'pinned') return ['b-out', 'On by hand', 'On for every ticket, because the repo’s levers row names it.'];
-  // The row already names the repo and the status, so the effect is the reason alone.
-  if (c.state === 'eligible') return ['b-grey', `Off · ${c.status}`, sentence(cap(String(c.note ?? c.status).replace(`${c.status} in ${c.repo}: `, '')))];
-  if (c.state === 'ineligible') return ['b-grey', `Off · ${c.status}`, sentence(cap(c.why ?? c.status))];
-  const d = offDate(c, tz);
-  return ['b-grey', d ? `Off · ${d}` : 'Off', c.reason ? sentence(cap(c.reason)) : c.sample ? 'Not being tested now.' : 'Never tested here.'];
+// A lever's mode in one repo (levers-view.mjs leverMode): what follows the badge's word, and what the mode
+// does to that repo's new tickets. A view built before cells carried a mode says so.
+const modeOf = (c) => c.mode ?? { is: 'error' };
+const modeMore = (m, tz) => (m.is === 'off' && (m.status ?? m.at) ? ` · ${m.status ?? dayMonth(m.at, tz)}` : m.value && m.is !== 'off' ? ` · ${m.value}` : '');
+function modeEffect(m) {
+  if (m.is === 'error') return m.error ? `${basename(m.error.file) || 'Its record'}${m.error.line ? ` line ${m.error.line}` : ''} can’t be read, so desk can’t say which mode it is in.` : 'This build does not record it. The next build will.';
+  if (m.is === 'testing') return 'On for some new tickets and off for the rest, drawn at random.';
+  if (m.is === 'kept') return 'On after its test. A few tickets may still run without it, to compare.';
+  if (m.is === 'by_hand') return `On for new tickets, because ${m.why}.`;
+  return m.why ? sentence(cap(m.why)) : m.at ? 'Not being tested now.' : 'Never tested here.';
+}
+// The badges a lever's page is headed with: each mode it is in, naming its repos where they differ.
+function modeBadges(cells, needs, tz) {
+  const by = new Map();
+  for (const is of ['kept', 'by_hand', 'testing', 'off', 'error']) for (const c of cells) {
+    if (modeOf(c).is !== is) continue;
+    const more = modeMore(modeOf(c), tz);
+    const k = is + more;
+    by.set(k, { is, more, repos: [...(by.get(k)?.repos ?? []), c.repo] });
+  }
+  // With no repo enrolled the lever is off in every one.
+  if (!by.size) by.set('off', { is: 'off', more: '', repos: [] });
+  return [...by.values()].map(({ is, more, repos }) => badge(is, `${more}${by.size > 1 ? ` in ${andList(repos)}` : ''}`)).join('') + (needs ? NEEDS_BADGE : '');
 }
 
 // The lever's mode in every repo, apart from what was measured, so a lever that is off says so before any figure.
 function modeSection(s, tz) {
-  const row = (repo, [cls, word, does], more = []) => `<tr data-mode="${esc(repo)}"><th scope="row">${esc(repo)}</th><td><span class="badge ${cls}">${esc(word)}</span></td><td>${esc([does, ...more.filter(Boolean).map((x) => sentence(cap(x)))].join(' '))}</td></tr>`;
-  const rows = [...(s.cells ?? []).map((c) => row(c.repo, modeWords(c, tz), [c.share_only, c.held?.why])),
-    ...(s.not_enrolled ?? []).map((n) => row(n.repo, ['b-grey', 'Off', 'This repo’s levers row is none or isn’t set, so desk tests nothing here.']))];
+  const row = (repo, m, more = []) => `<tr data-mode="${esc(repo)}"><th scope="row">${esc(repo)}</th><td>${badge(m.is, modeMore(m, tz))}</td><td>${esc([modeEffect(m), ...more.filter(Boolean).map((x) => sentence(cap(x)))].join(' '))}</td></tr>`;
+  const rows = [...(s.cells ?? []).map((c) => row(c.repo, modeOf(c), modeOf(c).is === 'testing' ? [c.share_only, c.held?.why] : [])),
+    ...(s.not_enrolled ?? []).map((n) => row(n.repo, { is: 'off', why: 'this repo’s levers row is none or isn’t set, so desk tests nothing here' }))];
   if (!rows.length) return '';
   return '<section aria-labelledby="md"><div class="sec-h"><h2 id="md">Mode</h2><span class="sub">opening this page changes nothing</span></div>'
     + `<div class="tbox"><table class="dtable"><thead><tr><th scope="col">Repo</th><th scope="col">Mode now</th><th scope="col">Effect</th></tr></thead><tbody>${rows.join('')}</tbody></table></div></section>`;
@@ -1573,8 +1590,8 @@ export function pageParts(page, s, { view, changes = [], now = Date.parse(view.g
   if (page === 'overview') return { tab: 'overview', title: 'Overview', crumb: null, body: overviewBody(s, changes, view, built) };
   if (page === 'levers') return { tab: 'levers', title: 'Levers', crumb: null, body: leversBody(s, view) };
   if (page === 'lever') {
-    const r = leverRow({ lever: s.lever, layer: s.layer, min: s.min, cells: (s.cells ?? []).map((c) => ({ ...c, ...(c.sample ?? {}) })) }, leverItems(view.panels.waiting?.items));
-    return { tab: 'levers', title: s.lever, crumb: { name: s.lever, badges: statusBadges(r, view.tz ?? 'UTC') }, body: leverBody(s, view) };
+    const needs = leverItems(view.panels.waiting?.items).some((w) => w.lever === s.lever);
+    return { tab: 'levers', title: s.lever, crumb: { name: s.lever, badges: modeBadges(s.cells ?? [], needs, view.tz ?? 'UTC') }, body: leverBody(s, view) };
   }
   if (page === 'trends') return { tab: 'trends', title: 'Trends', crumb: null, body: trendsBody(s) };
   if (page === 'changes') return { tab: 'changes', title: s.page === 1 ? 'Changes' : `Changes, page ${s.page}`, crumb: null, body: changesBody(s, changes, built) };

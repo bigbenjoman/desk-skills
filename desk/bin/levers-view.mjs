@@ -33,11 +33,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, repoConfigValue, repoConfigValues, repoDirs, rowStates, rowTrial, shownNames } from './desk-env.mjs';
+import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, repoConfigValue, repoConfigValues, repoDirs, rowArms, rowStates, rowTrial, shownNames } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, drawWords, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, armOn, decideChoices, drawWords, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, trialArms, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
@@ -45,7 +45,7 @@ import { recordBroken } from './levers-refresh.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
-import { leverStatesIn, pairAsked, pairTrial } from './levers-auto.mjs';
+import { REVIEW_LEVER, harmHeld, leverStatesIn, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
 import * as ST from './stuck-time.mjs';
@@ -601,6 +601,49 @@ function latestChanges(rows) {
   return out;
 }
 
+// What a lever does to repo `r`'s next tickets, read as the draw reads it (levers-auto.mjs draw): the levers
+// row, the lever's preconditions, its state in the log, the freeze and any hold for harm. Never the latest
+// evaluation's state, which is up to a day old and is not updated once the row names the lever.
+//   -> { is: 'testing' | 'kept' | 'by_hand' | 'off' | 'error', why?, status?, value?, at?, error? }, `status`
+//   a short word for an off that has one, `at` when a lever that was on or tested went off
+function leverMode(lever, r, frozen) {
+  const reg = REGISTRY[lever];
+  const off = (why, more = {}) => ({ is: 'off', ...(why ? { why } : {}), ...more });
+  if (r.configRead.error) return { is: 'error', error: r.configRead.error };
+  const row = trialArms({ states: rowStates(r.items ?? []), trial: rowTrial(r.items ?? []), arms: rowArms(r.items ?? []) });
+  if (row.refused[lever]) return off(row.refused[lever]);
+  if (row.states[lever] === 'pinned') {
+    if (isValued(reg) && !reg.row_value && !reg.row_set) return off('the levers row names it but can give it no value');
+    return { is: 'by_hand', why: 'the levers row names it', ...(reg.row_value ? { value: reg.row_value } : {}) };
+  }
+  if (row.states[lever] !== 'auto') return off('the levers row does not name it');
+  const pre = preconditions(lever, r.values);
+  if (!pre.eligible) return off(pre.failed.map((p) => p.why).join('; '), { status: pre.failed.map((p) => p.status ?? p.why).join('; ') });
+  if (r.log.error) return { is: 'error', error: r.log.error };
+  const states = leverStatesIn(r.log.rows);
+  const s = states[lever];
+  if (s.state === 'overridden') {
+    const on = s.value ? armOn(reg, s.value) : !!reg.row_set && s.legacy !== 'off';
+    const value = isValued(reg) && s.value ? { value: s.value } : {};
+    if (on) return { is: 'by_hand', why: 'it was set by hand', ...value };
+    return off(s.value || s.legacy ? `it was set by hand${value.value ? ` to ${value.value}` : ''}` : 'it was set by hand with no value recorded', { at: s.at });
+  }
+  const held = harmHeld(r.log.rows, { key: lever }, states);
+  const stopped = () => off('a check crossed its limit, so no new ticket gets it until you decide', { status: 'held for harm' });
+  if (KEPT.includes(s.state)) return held ? stopped() : { is: 'kept', ...(s.value ? { value: s.value } : {}) };
+  if (TESTING_STATES.includes(s.state)) {
+    if (drawWords(reg, { state: s.state, trial: row.trial })) return off(`its levers row does not name trial:${lever}`, { status: drawWords(reg, { state: s.state, trial: row.trial }) });
+    if (frozen) return off('trials are frozen on this computer, so no new ticket draws it', { status: 'trials frozen' });
+    if (held) return stopped();
+    // No worker model lever is drawn while the review lever's trial is open.
+    if (reg.model === 'worker' && qualityTrials({ slug: r.slug, events: r.log.rows, states: row.states, values: r.values, trial: row.trial, arms: row.arms }).some((t) => t.key === REVIEW_LEVER)) {
+      return off(`no ticket draws it while the ${REVIEW_LEVER} trial is open`, { status: `waiting for ${REVIEW_LEVER}` });
+    }
+    return { is: 'testing' };
+  }
+  return off(reasonWording(latestChanges(r.log.rows).get(lever)?.reason_code), s.at ? { at: s.at } : {});
+}
+
 const panel = (state, body = {}, errors = []) => ({ state: errors.length ? 'error' : state, ...(errors.length ? { errors } : {}), ...body });
 const errs = (...reads) => reads.flat(Infinity).map((x) => x?.error).filter(Boolean);
 
@@ -701,7 +744,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
     };
     return {
       lever, layer: reg.layer,
-      cells: repos.map((r) => withHeld(r, (() => {
+      cells: repos.map((r) => ({ mode: leverMode(lever, r, frozen), ...withHeld(r, (() => {
         const col = repoView.find((c) => c.slug === r.slug);
         if (r.evals.error) return { repo: r.name, state: 'error', error: r.evals.error };
         const e = latest.get(`${r.slug}|${lever}`);
@@ -746,7 +789,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
           effect, cost, time,
           guardrails, guardrail_chip: chip, decision: e.decision ?? null, reason_code: e.reason_code ?? null, reason: reasonWording(e.reason_code), next: e.next ?? null, ...shareOnly,
         };
-      })())),
+      })()) })),
     };
   });
   const boardErrors = errs(repos.map((r) => r.evals), pooled, repos.map((r) => r.configRead));

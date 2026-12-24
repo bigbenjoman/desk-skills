@@ -38,11 +38,11 @@ function Header({ title, sub, url }) {
     </header>
   );
 }
-const GROUP_TITLE = 'pb-2 text-[17px] leading-6 font-semibold tracking-tight';
+const GROUP_TITLE = 'text-[17px] leading-6 font-semibold tracking-tight';
 function Group({ title, children }) {
   return (
     <section aria-label={title} className="flex flex-col pb-5">
-      <h2 className={GROUP_TITLE}>{title}</h2>
+      <h2 className={`pb-2 ${GROUP_TITLE}`}>{title}</h2>
       <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-subtle">{children}</div>
     </section>
   );
@@ -113,7 +113,7 @@ function AppSection({ go }) {
           onPick={(v) => setPref('conversations', v)} />
       </Group>
       <section aria-label="Worker restrictions" className="pb-5">
-        <h2 className={GROUP_TITLE}>Worker restrictions</h2>
+        <h2 className={`pb-2 ${GROUP_TITLE}`}>Worker restrictions</h2>
         <p className="pb-2 text-[13px] text-muted-fg">Fable is excluded across all worker routes. Nothing in this window can change that.</p>
         <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }} className="text-[13px] font-medium text-focus hover:underline">View controls <span aria-hidden="true">→</span></a>
       </section>
@@ -204,7 +204,7 @@ function NotificationsSection({ repos, held, counted }) {
       </Group>}
       {counted && <Fragment key={repos.length}><p className="-mt-3 pb-5 text-[12.5px] text-muted-fg">A muted repo sends no notifications, except when production breaks.</p>
       <section aria-label="Who sends notifications" className="flex flex-col gap-2 pb-5">
-        <div className="flex items-center"><h2 id="notify-sender" className="text-[17px] leading-6 font-semibold tracking-tight">Who sends notifications</h2><Saved of={saved} id="sender" /></div>
+        <div className="flex items-center"><h2 id="notify-sender" className={GROUP_TITLE}>Who sends notifications</h2><Saved of={saved} id="sender" /></div>
         <div role="radiogroup" aria-labelledby="notify-sender" className="flex flex-col gap-2">
           {SENDERS.map((s) => (
             <button key={s.id} type="button" role="radio" aria-checked={n.sender === s.id}
