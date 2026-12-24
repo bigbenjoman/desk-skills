@@ -75,6 +75,11 @@ const other = { v: 1, owner: 'employer', models: [recs('employer')(901, { publis
 // The window has its own copy of the efforts and their order, as it cannot import these.
 const [own, { EFFORTS }, { effortAt }] = await Promise.all(['../desk/ui/src/models-catalogue.js', '../desk/bin/config-schema.mjs', '../desk/bin/models-store.mjs'].map((f) => import(f)));
 t('DS-1885 the window has desk\'s own efforts, in its order', [own.EFFORTS, [...EFFORTS, 'other', null].map(own.effortAt)], [EFFORTS, [...EFFORTS, 'other', null].map(effortAt)]);
+const { ENDPOINT_SUBSCRIPTIONS } = await import('../desk/bin/endpoint-subscriptions.mjs');
+const providerOf = own.FIELDS.find((f) => f.id === 'provider').route;
+t('the window names every endpoint subscription as desk does, as a plan and as a provider',
+  ENDPOINT_SUBSCRIPTIONS.map(({ kind }) => [...own.planNames({ routes: [{ covered: true, plans: [{ kind }] }] }), ...providerOf({ provider: kind })]),
+  ENDPOINT_SUBSCRIPTIONS.map(({ label }) => [label, label]));
 
 // ---- the server
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
