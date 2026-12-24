@@ -1,6 +1,6 @@
 // suite: a repo pinned to Token Pass (its workers start there, and new work moves along the fallback order while its credit is used up)
 // layer: L3
-// budget: 60 DS-1926 (21 CPU s here for its first eight passes of twelve; no CI runs yet)
+// budget: 60 DS-1926 (41 CPU s here for twelve passes; no CI runs yet)
 // covers: desk/bin/pass/limit-chain-run.mjs desk/bin/worker-policy.mjs
 // The real pass.mjs against a local stand-in for Vercel's credits read (vercel-gateway.mjs) and a stub
 // spawn-worker.sh that asks the real worker policy, as the real one does, and records what it was given.
@@ -45,7 +45,7 @@ writeFileSync(CONFIG, ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub
   '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${repo}\` |`, `| Worktrees directory | \`${join(T, 'wt')}\` |`, '',
   '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `autopilot-workers` | Run workers | `yes` | `yes` |',
   '| `opencode-go` | The OpenCode Go models that may be sent repo content | `no` | `kimi-k3.1-pro eu zero-retention` |',
-  `| \`${TP}\` | The Token Pass models that may be sent repo content | \`no\` | \`zai/glm-5.3 us zero-retention\` |`, '',
+  `| \`${TP}\` | The Token Pass models that may be sent repo content | \`no\` | \`zai/glm-5.3 us zero-retention\` \`zai/glm-5.2 us zero-retention\` |`, '',
   '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `9 / 9` | `9 / 9` |', '| Worker models | `default` | `default finder=haiku text=haiku` |','| Usage pacing headroom (points) | `5` | `off` |', ''].join('\n'));
 const key = (name, text) => { const p = join(T, name); writeFileSync(p, `${text}\n`, { mode: 0o600 }); return p; };
 const tpKey = key('tp.key', 'vck-pin'), goKey = key('go.key', 'sk-go');
