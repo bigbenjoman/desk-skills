@@ -28,7 +28,7 @@ import { join } from 'node:path';
 import { SAME_WINDOW_S } from './bench-quota.mjs';
 import { addRequestTokens, isSubagentFile, keepRequest, requestOf, sessionOfFile, transcriptCaller, transcripts } from './cache-report.mjs';
 import { addDays, weekStart } from './day-keys.mjs';
-import { lineAccount } from './logins.mjs';
+import { lineAccount, onClaude } from './logins.mjs';
 import { usageDir } from './usage-files.mjs';
 import { TOKEN_KINDS } from './worker-cost.mjs';
 
@@ -209,7 +209,8 @@ export function ticketUse({ lines, shipped, calibration, weightsOf, accountOfLog
     const sums = new Map();
     for (const l of mine) {
       const byModel = lineModels(l);
-      if (!byModel) { unknown += 1; continue; }
+      // A Codex or endpoint run spends none of the Claude account its line names.
+      if (!byModel || !onClaude(l)) { unknown += 1; continue; }
       if (cloudUnowned(l)) { unowned += 1; continue; }
       const a = lineAccount(l, accountOfLogin).key;
       const w = weighted(byModel, weightsOf(a)?.models);
