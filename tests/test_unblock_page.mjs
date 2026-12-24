@@ -16,7 +16,7 @@ process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { STALE_MS, isMapFile, mapFigures, mapRows, renderMap } = await import('../desk/bin/unblock-page.mjs');
-const { unblockDir, withHistory } = await import('../desk/bin/unblock-view.mjs');
+const { buildView, unblockDir, withHistory } = await import('../desk/bin/unblock-view.mjs');
 const { mapState, recordStopped, refresh } = await import('../desk/bin/unblock-refresh.mjs');
 const { unblockLine, mapControl } = await import('../desk/bin/desk-q-pages.mjs');
 let fails = 0;
@@ -91,7 +91,8 @@ const page = (repo, opts = {}) => renderMap(repo, { at: AT, name: 'shop', links,
 // ---- the cleared list and what came back, from two builds
 {
   const r = (id, may, more = {}) => ({ id, key: id, label: id, kind: 'ticket', action: `answer ${id}`, who: 'x', desk_may_act: may, frees: { count: 2 }, ...more });
-  const v = (at, roots, more = {}) => ({ v: 1, at, unread: [], repos: [{ slug: 'a', roots }], ...more });
+  const { v: version } = buildView([]);
+  const v = (at, roots, more = {}) => ({ v: version, at, unread: [], repos: [{ slug: 'a', roots }], ...more });
   const one = withHistory(v('2026-12-20T10:00:00.000Z', [r('A', 'yes'), r('B', 'yes')]), null);
   t('the first build has cleared nothing', [one.repos[0].cleared, one.repos[0].roots.map((x) => x.returned)], [[], [null, null]]);
   const two = withHistory(v('2026-12-20T10:10:00.000Z', [r('B', 'no')]), one);
@@ -142,7 +143,7 @@ const html = (slug) => readFileSync(join(dir, 'pages', `${slug}.html`), 'utf8');
 }
 // Tickets no root holds are logged once for each change.
 {
-  const build = (unexplained, at) => () => ({ v: 1, at, unread: [], repos: [mapRepo({ slug: 'acme__shop', unexplained })] });
+  const build = (unexplained, at) => () => ({ at, unread: [], repos: [mapRepo({ slug: 'acme__shop', unexplained })] });
   const own = join(T, 'lost'), log = () => readFileSync(join(own, 'unexplained.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).unexplained.length);
   const first = refresh({ now: NOW, dir: own, build: build(LOST, '2026-12-20T14:00:00.000Z') });
   refresh({ now: NOW, dir: own, build: build(LOST, '2026-12-20T14:01:00.000Z') });
@@ -179,7 +180,7 @@ const html = (slug) => readFileSync(join(dir, 'pages', `${slug}.html`), 'utf8');
 }
 // The refresh takes away the page of a repo that is no longer set up.
 {
-  const own = join(T, 'gone'), build = (slugs, at) => () => ({ v: 1, at, unread: [], repos: slugs.map((slug) => mapRepo({ slug })) });
+  const own = join(T, 'gone'), build = (slugs, at) => () => ({ at, unread: [], repos: slugs.map((slug) => mapRepo({ slug })) });
   refresh({ now: NOW, dir: own, build: build(['acme__shop', 'acme__app'], '2026-12-20T14:00:00.000Z') });
   refresh({ now: NOW, dir: own, build: build(['acme__shop'], '2026-12-20T14:01:00.000Z') });
   t('a repo no longer set up keeps no page', [existsSync(join(own, 'pages', 'acme__app.html')), existsSync(join(own, 'pages', 'acme__shop.html'))], [false, true]);
