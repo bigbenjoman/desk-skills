@@ -109,6 +109,28 @@ describe('Decisions', () => {
     expect(go.mock.calls).toEqual([['/workers/desk-skills/DS-1'], ['/t/desk-skills/DS-2']]);
   });
 
+  it('DS-1881: a ticket put off, or waiting behind another, reads as the Queue has it, not as Needs you', async () => {
+    const tickets = { [SLUG]: [{ key: 'DS-1', state: 'needs', group: 'putoff' }, { key: 'DS-2', state: 'stuck', group: 'waiting' }] };
+    render(<Decisions snapshot={{ at: at(10, 8), repos: REPOS, tickets }} go={vi.fn()} get={async () => json(TWO)} />);
+    await screen.findByText(/3 since/);
+    expect([...document.querySelectorAll('[data-disposition]')].map((t) => t.textContent)).toEqual(['Put off', 'Waiting', 'Unknown']);
+  });
+
+  it('DS-1881 AC3: a call arriving keeps focus on the control it was on, and the table where it was scrolled', async () => {
+    const answers = [TWO, { ...TWO, items: [call(9, 'DS-9', 9, 40), ...TWO.items] }];
+    const get = async () => json(answers.shift());
+    const page = (rev) => <Decisions snapshot={{ at: at(10, 8), repos: REPOS, decisions: { rev } }} go={vi.fn()} routes={ROUTES} get={get} />;
+    const { rerender } = render(page('a'));
+    const was = await screen.findByRole('button', { name: 'Ticket DS-2' });
+    was.focus();
+    document.querySelector('[data-sideways]').scrollLeft = 40;
+    rerender(page('b'));
+    await screen.findByText(/4 since/);
+    expect(was.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Ticket DS-2' }));
+    expect(document.querySelector('[data-sideways]').scrollLeft).toBe(40);
+  });
+
   it('DS-1881: a repo\'s tab shows its calls alone, and says so when it has none', async () => {
     const go = vi.fn();
     const view = (path) => <Decisions path={path} snapshot={{ at: at(10, 8), repos: [...REPOS, { id: 'x', slug: 'x', name: 'idle' }] }} go={go} get={async () => json(TWO)} />;

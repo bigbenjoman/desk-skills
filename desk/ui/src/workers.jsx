@@ -12,7 +12,7 @@ import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
 import { resetOf, windowWord } from './usage-figures.js';
-import { listed, plural, runningSplit, stageName } from './words.js';
+import { decoded, listed, plural, runningSplit, stageName } from './words.js';
 import { rememberAnswer, savedBody, ticketUrl, useSaved } from './resources.js';
 import { ticketPath } from './routes.js';
 
@@ -319,7 +319,7 @@ function Row({ w, log, now, open, openTicket, repoLink, get, held, stopped }) {
   const s = useStop(w, get, stopped);
   const trigger = useRef(null);
   const title = w.title ?? 'Title not reported';
-  const model = [modelWord(log?.model) ?? modelWord(w.model) ?? 'Model unknown', log?.effort ?? w.effort].filter(Boolean).join(' · ');
+  const model = [modelWord(log?.model) ?? modelWord(w.model) ?? 'Model unknown', log?.effort ?? w.effort ?? 'effort unknown'].join(' · ');
   const subscription = w.subscription ?? 'Subscription unknown';
   return (
     <tbody data-worker={w.key} data-stuck={stuck != null ? '' : undefined} data-held={held ? '' : undefined} data-paused={!held && w.usage_paused ? '' : undefined}>
@@ -331,7 +331,7 @@ function Row({ w, log, now, open, openTicket, repoLink, get, held, stopped }) {
             {openTicket ? <TextLink className="max-w-full truncate" onClick={openTicket}>{title}</TextLink> : title}
           </Two>
         </td>
-        <td className={CELL}><Two title={label ? stageName(label) : NOT_REPORTED} sub={since != null ? `${took(now - since)} in stage` : null}><span data-stage="">{label ? stageName(label) : NOT_REPORTED}</span></Two></td>
+        <td className={CELL}><Two title={label ? stageName(label) : NOT_REPORTED} sub={since != null ? `${took(now - since)} in stage` : label ? 'Start not reported' : null}><span data-stage="">{label ? stageName(label) : NOT_REPORTED}</span></Two></td>
         <td className={CELL} key={held ? 'held' : w.usage_paused ? 'paused' : stuck != null ? 'stuck' : 'live'} data-signal=""><Signal w={w} log={log} now={now} label={label} held={held} stuck={stuck} /></td>
         <td className={CELL}><Two title={`${model} · ${subscription}`} sub={subscription}>{model}</Two></td>
         {/* A worker that may be stuck has no Stop here: Look closer opens the live view, whose Stop is the place to stop it (§7.1). */}
@@ -358,7 +358,7 @@ export function idleLine(read) {
 function headerLine(m, workers) {
   const running = m?.running ?? workers.length;
   const paused = Math.min(running, m?.paused ?? workers.filter((w) => w.usage_paused).length);
-  return [runningSplit(running, paused, `${running} running`), m?.cap != null && `machine cap ${m.cap}`, m?.avail_gib != null && `${Number(m.avail_gib).toFixed(1)} GiB free`].filter(Boolean).join(' · ');
+  return [runningSplit(running, paused, `${running} running`), m && `machine cap ${m.cap ?? 'unknown'}`, m?.avail_gib != null && `${Number(m.avail_gib).toFixed(1)} GiB free`].filter(Boolean).join(' · ');
 }
 
 const workerPath = (w) => `/workers/${encodeURIComponent(w.repo)}/${encodeURIComponent(w.key)}`;
@@ -453,6 +453,43 @@ function Stages({ label, times }) {
         );
       })}
     </ol>
+  );
+}
+
+// What happened to a worker, oldest first: its start, then each stage it reported with the time it took.
+// `at` is null for a stage whose start was not reported.
+function eventsOf(w, label, times, now, held) {
+  const start = ms(w?.spawned_at);
+  const rows = STAGES.flatMap(([id, name]) => (ms(times[id]) != null ? [{ id, at: ms(times[id]), name: `${id}/9 ${name}` }] : []));
+  if (start != null) rows.push({ id: 'spawned', at: start, name: 'Spawned', said: [w.port ? `port ${w.port}` : 'port unknown', w.subscription ?? 'subscription unknown'].join(' · ') });
+  rows.sort((a, b) => a.at - b.at);
+  const cur = stageId(label);
+  if (cur && ms(times[cur]) == null) rows.push({ id: cur, at: null, name: stageName(label), said: 'Start not reported' });
+  return rows.map((r, i) => {
+    if (r.said) return r;
+    const next = rows.slice(i + 1).find((x) => x.at != null);
+    return { ...r, said: next ? `${took(next.at - r.at)} in stage` : w && !held ? `${took(now - r.at)} so far${w.usage_paused ? ', paused now' : ''}` : 'Last stage reported' };
+  });
+}
+
+const EVENT_COLS = [{ name: 'Time', w: 22 }, { name: 'Event', w: 37 }, { name: 'Evidence', w: 41 }];
+// The events in a box of one height, kept at the newest, so one that arrives moves nothing under it.
+function EventTable({ rows, pending }) {
+  const box = useRef(null);
+  useLayoutEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [rows.length]);
+  return (
+    <BoardTable label="Events" cols={EVENT_COLS} ref={box} role="region" aria-label="Worker events" tabIndex={0} data-events="" className="h-44 overflow-y-auto">
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.id} className={ROW} data-event={r.id}>
+            <td className={`${CELL} tabular-nums`}>{r.at != null ? clock(r.at) : 'Not reported'}</td>
+            <td className={CELL}>{r.name}</td>
+            <td className={`${CELL} truncate tabular-nums`} title={r.said}>{r.said}</td>
+          </tr>
+        ))}
+        {!rows.length && <tr className={ROW}><td colSpan={EVENT_COLS.length} className={`${CELL} text-muted-fg`}>{pending ? <Hold className="h-5 w-full" /> : 'No events reported yet'}</td></tr>}
+      </tbody>
+    </BoardTable>
   );
 }
 
@@ -591,8 +628,9 @@ function Facts({ rows }) {
 
 // One worker's live view: the stage stepper, what it is doing, its stream and its facts. `embedded` is
 // the ticket page's Live tab, under the ticket's own header.
-// `converse`, where given, is Open conversation about this worker, and `health` opens the Health screen.
-export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = false, title = null, workers = null, reload = null, converse = null, health = null }) {
+// `converse`, where given, is Open conversation about this worker, `openTicket` opens its ticket's page and
+// `health` the Health screen.
+export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = false, title = null, workers = null, reload = null, converse = null, openTicket = null, health = null }) {
   const now = useNow();
   const own = useWorkers(get, 0, workers);
   const read = own.read;
@@ -674,7 +712,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
         <div className="flex flex-wrap items-start gap-x-2.5 gap-y-2">
           {!embedded && (
             <div className="flex min-h-7 flex-wrap items-center gap-2.5">
-              <h2 className="m-0 text-[13px] font-medium">{ticket}</h2>
+              <h2 className="m-0 text-[13px] font-medium">{openTicket && !w?.base_fix ? <TextLink data-place="ticket" title={`Open ${ticket}'s page`} onClick={openTicket}>{ticket}</TextLink> : ticket}</h2>
               {held ? <span data-state-line="" className="text-[13px]"><Tag tone="warn">◆ held</Tag> <span className="text-needs">{heldLine(held, label)}</span></span>
                 : w?.usage_paused ? <Tag data-worker-state="">Paused</Tag>
                   : w ? <Tag data-worker-state="">Running</Tag> : read && <Tag data-worker-state="">{read.error ? 'Unknown' : 'Not running'}</Tag>}
@@ -700,6 +738,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
               <p data-hero="" className="m-0 text-[13px] leading-5 break-words"><b className="font-semibold">{hero.lead}:</b> {hero.rest}</p>
             )}
         </section>
+        <EventTable rows={eventsOf(w, label, times, now, held)} pending={!read && !log?.backfilled} />
         <section aria-label="Live log" className="relative flex min-h-0 flex-col rounded-lg border border-border bg-card">
           <div className="flex items-center gap-2 rounded-t-lg border-b border-border bg-subtle px-2.5 py-1.5">
             <button type="button" aria-pressed={follow} className={follow ? `${OUTLINE} bg-secondary` : OUTLINE} onClick={() => (follow ? stopFollowing() : setFollow(true))}><Icon name="arrow-down-to-line" size={14} />Follow</button>
@@ -750,7 +789,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
           <div className="grid grid-cols-2 gap-x-8 gap-y-2">
             <Facts rows={[
               ['Last activity', last != null ? ago(now - last) : 'None yet'], ['Idle passes', w ? String(w.idle_passes ?? 'Unknown') : null],
-              ['Model', [modelWord(log?.model) ?? modelWord(w?.model) ?? 'Unknown', (log?.effort ?? w?.effort) && `effort ${log?.effort ?? w?.effort}`].filter(Boolean).join(' · ')],
+              ['Model', [modelWord(log?.model) ?? modelWord(w?.model) ?? 'Unknown', `effort ${log?.effort ?? w?.effort ?? 'unknown'}`].join(' · ')],
               ['Subscription', w ? w.subscription ?? 'Unknown' : null],
             ]} />
             <Facts rows={[
@@ -770,7 +809,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
 // Start sheet on its ticket beside it (Open conversation about this worker), once the Conversations
 // route exists; forking the worker's own session is the conversation transcript's to add.
 export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
-  const [, , name, key] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  const [, , name, key] = path.split('/').map(decoded);
   // Read again as a worker starts, ends, pauses at a usage limit or resumes from one.
   const { read, reload } = useWorkers(get, `${snapshot?.machine?.running ?? ''}/${snapshot?.machine?.paused ?? ''}`);
   const [starting, setStarting] = useState(null);
@@ -783,7 +822,7 @@ export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch
     return (
       <div className="flex min-h-full">
         <div className="flex min-w-0 grow flex-col">
-          <WorkerLive key={id} slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} reload={reload} converse={converse} health={routes.health ? () => go('/health') : null} />
+          <WorkerLive key={id} slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} reload={reload} converse={converse} openTicket={routes.ticket ? () => go(ticketPath(name, key)) : null} health={routes.health ? () => go('/health') : null} />
         </div>
         {converse && starting === id && <StartPanel slug={repo.slug} ticket={key} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(null)} />}
       </div>

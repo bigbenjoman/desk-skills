@@ -4,7 +4,7 @@
 // health badge carries a new `rev`, so it moves as the passes record. A failing check opens the
 // decisions of a repo it fails in, with the check named in the path (decisionsPath).
 import { Hold, Unanswered } from './loading.jsx';
-import { BoardHead, BoardTable, Callout, CELL, GUTTER, ROW, Tag, TextLink } from './boards.jsx';
+import { Afresh, BoardHead, BoardTable, Callout, CELL, GUTTER, ROW, Tag, TextLink } from './boards.jsx';
 import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
 import { Command, clock } from './system.jsx';
@@ -34,9 +34,9 @@ export function healthLine({ rows, at }) {
 function evidenceOf(row) {
   if (row.state === 'failed' && row.id !== 'desk') {
     const runs = !Number.isFinite(row.runs) ? 'run count not reported' : row.runs > 1 ? `failing ${row.runs} passes` : 'failing on the last pass';
-    return { lead: row.why ?? 'Reason not reported', rest: ` · ${runs} · ${row.holds ?? 'what it holds is not reported'}`, when: row.since ? `since ${clock(row.since)}` : null };
+    return { lead: row.why ?? 'Reason not reported', rest: ` · ${runs} · ${row.holds ?? 'what it holds is not reported'}`, when: row.since ? `since ${clock(row.since)}` : 'start time not reported' };
   }
-  const when = row.id !== 'desk' ? null : row.state === 'moving' && row.since ? `since ${clock(row.since)}` : row.at ? `checked ${clock(row.at)}` : null;
+  const when = row.id !== 'desk' ? null : row.state === 'moving' && row.since ? `since ${clock(row.since)}` : row.at ? `checked ${clock(row.at)}` : 'check time not reported';
   return { lead: null, rest: row.text ?? NOT_REPORTED, when };
 }
 
@@ -55,8 +55,8 @@ function NextAction({ row, go, routes }) {
   const link = row.link && (
     <a href={row.link} title="Opens in your browser" onClick={(e) => { e.preventDefault(); window.desk?.openExternal?.(row.link); }} className="font-medium text-focus hover:underline">See the check ↗</a>
   );
-  if (row.state === 'ok') return <span className="text-muted-fg">None needed</span>;
-  if (!row.fix && !row.run && !link && !repos.length) return <span className="text-muted-fg">{known(row) ? 'None needed' : 'The next pass checks it again'}</span>;
+  const none = row.state === 'ok' || !(row.fix || row.run || link || repos.length);
+  if (none) return <span className="text-muted-fg">{row.state === 'ok' || row.state === 'moving' ? 'None needed' : known(row) ? 'Not reported: see the evidence' : 'The next pass checks it again'}</span>;
   return (
     <div className="flex flex-col items-start gap-1.5">
       {row.fix && <p className="m-0 leading-5 break-words" data-fix="">{row.fix}</p>}
@@ -82,7 +82,7 @@ function CheckRow({ id, name, tag, children, next }) {
 function HeadroomRow({ machine, go, routes }) {
   const gib = machine?.avail_gib == null ? NaN : Number(machine.avail_gib);
   const read = Number.isFinite(gib);
-  const said = [`${gib.toFixed(1)} GiB free`, machine?.running != null && plural(machine.running, 'worker'), machine?.cap != null && `cap ${machine.cap}`].filter(Boolean).join(' · ');
+  const said = [`${gib.toFixed(1)} GiB free`, machine?.running != null ? plural(machine.running, 'worker') : 'worker count unknown', `cap ${machine?.cap ?? 'unknown'}`].join(' · ');
   return (
     <CheckRow id="headroom" name="Host headroom" tag={read ? ['Measured', 'neutral'] : ['Unknown', 'neutral']}
       next={routes.workers ? <TextLink onClick={() => go?.('/workers')}>Inspect workers</TextLink> : <span className="text-muted-fg">None needed</span>}>
@@ -115,7 +115,7 @@ export function Health({ snapshot, go, routes = {}, get = (u, o) => fetch(u, o) 
         {!h && !error && <Hold className="h-9 w-full shrink-0" />}
         {error && <Unanswered error={error} retry={() => readAgain('/api/health')} />}
         {h && (
-          <div key={shapeOf(h.rows)} className="flex flex-col gap-4 tabular-nums" data-checks="">
+          <Afresh by={shapeOf(h.rows)} className="flex flex-col gap-4 tabular-nums" data-checks="">
             {failing.length > 0 && (
               <Callout data-incident="">
                 <b className="mr-3 font-semibold">{plural(failing.length, 'check')} failing</b>
@@ -128,7 +128,7 @@ export function Health({ snapshot, go, routes = {}, get = (u, o) => fetch(u, o) 
                 <HeadroomRow machine={snapshot?.machine} go={go} routes={routes} />
               </tbody>
             </BoardTable>
-          </div>
+          </Afresh>
         )}
       </div>
     </main>

@@ -119,7 +119,7 @@ describe('the Workers grid', () => {
     grid({ workers: [worker('DS-676', { title: null, stage: null, spawned_at: null, model: null, effort: null, subscription: null, log_at: null }), worker('DS-677')], ready: [], next_pass_at: null });
     await screen.findByText('DS-677');
     const cells = [...document.querySelectorAll('[data-worker="DS-676"] td')].map((c) => c.textContent);
-    expect(cells.slice(1, 5)).toEqual(['Title not reportedStart not reported', 'Not reported yet', '●No signal yet', 'Model unknownSubscription unknown']);
+    expect(cells.slice(1, 5)).toEqual(['Title not reportedStart not reported', 'Not reported yet', '●No signal yet', 'Model unknown · effort unknownSubscription unknown']);
     expect(document.querySelector('[data-worker="DS-677"] [data-stage]').textContent).toBe('3/9 Implement');
   });
 
@@ -422,6 +422,20 @@ describe('a worker paused at a usage limit (DS-1850)', () => {
     fireEvent.click(screen.getByRole('button', { name: '← desk-skills workers' }));
     fireEvent.click(screen.getByRole('button', { name: 'Check health →' }));
     expect(go.mock.calls).toEqual([['/workers/desk-skills'], ['/health']]);
+  });
+
+  it('DS-1881: the detail lists its start and each stage it reported, a missing time labelled, and its key opens its ticket', async () => {
+    const s = server({ workers: [worker('DS-676', { stage: { label: '3/9 implement', at: null } })], ready: [], next_pass_at: null });
+    const go = vi.fn();
+    render(<Workers path="/workers/desk-skills/DS-676" go={go} snapshot={SNAP} routes={{ ticket: () => null }} get={s.get} Events={s.Events} />);
+    await logPending();
+    const events = () => [...document.querySelectorAll('[data-event]')].map((r) => [...r.children].map((c) => c.textContent));
+    const spawned = ['07:48', 'Spawned', 'port 4831 · ben@studia.example'];
+    await waitFor(() => expect(events()).toEqual([spawned, ['Not reported', '3/9 Implement', 'Start not reported']]));
+    s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [{ kind: 'stage', label: '3/9 implement', at: at(8, 0) }, { kind: 'stage', label: '4/9 verify', at: at(9, 30) }] });
+    expect(events()).toEqual([spawned, ['08:00', '3/9 Implement', '1h 30m in stage'], ['09:30', '4/9 Verify', '32m so far']]);
+    fireEvent.click(screen.getByRole('button', { name: 'DS-676' }));
+    expect(go).toHaveBeenCalledWith('/t/desk-skills/DS-676');
   });
 
   it('its live view says it is paused and when it resumes, not that it is running or stuck', async () => {

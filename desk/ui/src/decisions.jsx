@@ -6,16 +6,16 @@
 // /decisions is every repo's, /decisions/<repo> one repo's, and /decisions/<repo>/<check> one repo's
 // opened from a health check (health.jsx decisionsPath), whose evidence stays above them.
 import { Hold, Unanswered } from './loading.jsx';
-import { BoardHead, BoardTable, Callout, CELL, Filters, GUTTER, NoMatches, RepoLink, repoNames, RepoTabs, ROW, Tag, TextLink, useFilter } from './boards.jsx';
+import { Afresh, BoardHead, BoardTable, Callout, CELL, Filters, GUTTER, NoMatches, RepoLink, repoNames, RepoTabs, ROW, Tag, TextLink, useFilter } from './boards.jsx';
 import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
 import { Evidence } from './health.jsx';
 import { clock } from './system.jsx';
 import { stateOf } from './ticket.jsx';
-import { stageName } from './words.js';
+import { ticketPath } from './routes.js';
+import { decoded, stageName } from './words.js';
 
 const sinceText = (d) => (d.checkin ? `the ${clock(d.since)} check-in` : clock(d.since));
-const plain = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 
 // The items as groups by ticket: [{ ticket, repo, items }], in the order above.
 function byTicket(items) {
@@ -35,14 +35,15 @@ function whereNow(snapshot, repo, ticket) {
   const slug = (snapshot?.repos ?? []).find((r) => r.name === repo)?.slug;
   const row = (snapshot?.tickets?.[slug] ?? []).find((t) => t.key === ticket);
   if (!row) return { stage: 'Unknown', word: 'Unknown', tone: 'neutral', running: false };
-  const [, word, tone] = stateOf(row);
+  // A row put off, or held behind another item, keeps its own state: its group says so, as the Queue does.
+  const [, word, tone] = stateOf(row.group === 'putoff' || row.group === 'waiting' ? { state: row.group } : row);
   const stage = typeof row.stage === 'string' ? row.stage : row.stage?.label;
   return { stage: stage ? stageName(stage) : 'Not reported', word: word.replace(/^./, (c) => c.toUpperCase()), tone: TONE[tone] ?? 'neutral', running: row.state === 'running' };
 }
 
 function Decision({ d, now, snapshot, go, routes }) {
   const others = (d.options ?? []).filter((o) => o !== d.chose);
-  const page = `/t/${encodeURIComponent(d.repo)}/${encodeURIComponent(d.ticket)}`;
+  const page = ticketPath(d.repo, d.ticket);
   const toTicket = d.ticket && routes.ticket;
   const toWorker = d.ticket && now.running && routes.workers;
   return (
@@ -90,7 +91,7 @@ function Incident({ id, get, snapshot, go }) {
 const COLS = [{ name: 'Ticket', w: 12 }, { name: 'Repository', w: 14 }, { name: 'Stage', w: 14 }, { name: 'Disposition', w: 13 }, { name: 'Reason', w: 37 }, { name: 'Inspect', w: 10 }];
 
 export function Decisions({ path = '/decisions', go, routes = {}, snapshot, get = (u, o) => fetch(u, o) }) {
-  const [repo = null, check = null] = path.split('/').slice(2).filter(Boolean).map(plain);
+  const [repo = null, check = null] = path.split('/').slice(2).filter(Boolean).map(decoded);
   const read = useRead(get, '/api/decisions', `${snapshot?.at} ${snapshot?.decisions?.rev}`, "desk can't read the decisions.");
   const d = read?.body ?? null;
   const error = read?.error ?? null;
@@ -113,13 +114,15 @@ export function Decisions({ path = '/decisions', go, routes = {}, snapshot, get 
         {/* A call that says something new can take another line, moving every row under it, so the rows are
             then drawn afresh together. */}
         {groups.length > 0 && (
-          <BoardTable key={JSON.stringify(d.items)} label="Decisions" cols={COLS}>
-            {groups.map((g) => (
-              <tbody key={`${g.repo} ${g.ticket}`} aria-label={`${g.ticket ?? 'No ticket'} in ${g.repo}`} data-group={g.ticket ?? ''}>
-                {g.items.map((i) => <Decision key={i.id} d={i} now={nowOf.get(i)} snapshot={snapshot} go={go} routes={routes} />)}
-              </tbody>
-            ))}
-          </BoardTable>
+          <Afresh by={JSON.stringify(d.items)}>
+            <BoardTable label="Decisions" cols={COLS}>
+              {groups.map((g) => (
+                <tbody key={`${g.repo} ${g.ticket}`} aria-label={`${g.ticket ?? 'No ticket'} in ${g.repo}`} data-group={g.ticket ?? ''}>
+                  {g.items.map((i) => <Decision key={i.id} d={i} now={nowOf.get(i)} snapshot={snapshot} go={go} routes={routes} />)}
+                </tbody>
+              ))}
+            </BoardTable>
+          </Afresh>
         )}
       </div>
     </main>

@@ -158,6 +158,29 @@ describe('Health', () => {
     expect(states()).toEqual(['Failing', 'Unknown', 'Passing', 'Passing', 'Unknown']);
     expect([line('codex'), line('gh')].map((r) => r.querySelector('[data-line]').textContent)).toEqual(['Not reported', 'Not reported']);
     expect(line('codex').textContent).toContain('The next pass checks it again');
+    expect(line('browser').textContent).toContain('start time not reported');
+    expect(line('browser').textContent).toContain('Not reported: see the evidence');
+    expect(line('gh').textContent).toContain('None needed');
+  });
+
+  it('DS-1881: a failing desk row with no fix to offer never says none is needed', async () => {
+    open({ at: at(10, 7), rows: [{ id: 'desk', name: 'desk', state: 'failed', at: at(10, 7), text: 'No install of desk is recorded on this computer. Run ./install.sh in the desk-skills checkout.' }] });
+    await screen.findByText(/^No install of desk/);
+    expect(line('desk').lastElementChild.textContent).toBe('Not reported: see the evidence');
+  });
+
+  it('DS-1881 AC3: focus on a row\'s control stays on it as the rows are drawn afresh', async () => {
+    const gh = { id: 'gh', name: 'gh', state: 'failed', why: 'signed out', runs: 1, since: at(9, 0), holds: 'holds every spawn', repos: ['desk-skills', 'web'] };
+    const answers = [[gh, DESK_OK], [{ id: 'jira', name: 'jira', state: 'failed', why: 'refused', runs: 1, since: at(9, 0), holds: 'holds nothing' }, gh, DESK_OK]];
+    const get = async () => json({ at: at(10, 7), rows: answers.shift() });
+    const page = (rev) => <Health snapshot={{ at: at(10, 8), health: { rev } }} go={vi.fn()} routes={{ decisions: () => null }} get={get} />;
+    const { rerender } = render(page('a'));
+    const was = await screen.findByRole('button', { name: 'Review web decisions' });
+    was.focus();
+    rerender(page('b'));
+    await screen.findByText('refused');
+    expect(was.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Review web decisions' }));
   });
 
   it('DS-1881 AC3: a refresh the server does not answer keeps every row in place, and one it refuses shows the refusal instead', async () => {
@@ -185,6 +208,8 @@ describe('Health', () => {
     await screen.findByText('All 8 checks pass · checked 10:07');
     expect(line('headroom').textContent).toContain('Host headroomMeasured27.5 GiB free · 7 workers · cap 30');
     const row = line('headroom');
+    rerender(page({ avail_gib: 27.5 }));
+    expect(row.textContent).toContain('27.5 GiB free · worker count unknown · cap unknown');
     rerender(page({ running: 7, cap: 30 }));
     expect(line('headroom')).toBe(row);
     expect(row.textContent).toContain('Host headroomUnknownNo recent memory reading');
