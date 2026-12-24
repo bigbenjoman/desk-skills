@@ -1,10 +1,11 @@
 // suite: desk-ui Models reads (the paged catalogue, its ranks and local view, detail, compare, routing decisions, performance and policy)
 // layer: L2
-// covers: desk/bin/desk-ui-models.mjs desk/ui/src/models-catalogue.js desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
+// covers: desk/bin/route-performance.mjs
+// covers: desk/bin/desk-ui-models.mjs desk/bin/local-inference.mjs desk/ui/src/models-catalogue.js desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
 // The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
 // router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
 // last checks are that no read made one or wrote a file.
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
@@ -114,6 +115,32 @@ for (const [repo, lines] of Object.entries({ acme__web: [decision(1), decision(2
   mkdirSync(dirname(auditFile(repo)), { recursive: true });
   writeFileSync(auditFile(repo), `${lines.join('\n')}\n`);
 }
+// Two owners' tickets, worked and merged since the sidecar was written: each run an hour on the clock, half of it
+// active, for a dollar.
+const { launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
+const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
+const { batchPaths } = await import('../desk/bin/desk-env.mjs');
+function worked(repo, key, starts, { merged = true, size = 'M' } = {}) {
+  const { state } = batchPaths(repo);
+  for (const d of ['workers', 'triage']) mkdirSync(join(state, d), { recursive: true });
+  writeFileSync(join(state, 'triage', `${key}.json`), JSON.stringify({ size }));
+  starts.forEach(({ kind = 'fresh', path = 'main', effort = 'high', model: ran = 'glint/pro', most = ran, ended = 'done' }, i) => {
+    const at = `2026-12-10T0${i + 1}:00:00Z`, end = `2026-12-10T0${i + 2}:00:00Z`, session = `${key}-${i}`;
+    launchAttempt(state, { key }, { kind, path, configured: 'opus', drawn: 'opus', now: () => Date.parse(at) }).end('spawned', { session });
+    appendFileSync(join(state, 'workers', `${key}.runs.jsonl`), `${JSON.stringify({ ticket: key, session, at })}\n`);
+    writeStopRow(join(state, 'workers', `${key}.exit.json`), session, { class: ended, at: end });
+    appendFileSync(ledger, `${JSON.stringify({ v: 1, id: `${repo}-${session}`, at: end, repo, batch: null, ticket: key, session, run: session, pr: null, started_at: at, ended_at: end, start: 'fresh', start_stage: '0', runner: 'claude', login: 'login-secret',
+      account: 'a@x.io', model: most, actual_model: ran, effort, usd: 1, ms: 1_800_000 })}\n`);
+  });
+  if (merged) appendFileSync(join(HOME, '.desk-autopilot', 'merges.jsonl'), `${JSON.stringify({ at: '2026-12-11T00:00:00Z', repo: repo.replace('__', '/'), pr: '7', sha: 'c'.repeat(40), by: 'merger', event: 'merged', ticket: key })}\n`);
+}
+worked('acme__web', 'WEB-101', [{}, { kind: 'fix' }]);
+worked('acme__web', 'WEB-102', [{}, { kind: 'resumed', path: 'handoff' }]);
+for (let n = 103; n < 119; n++) worked('acme__web', `WEB-${n}`, [{}], { size: n === 103 ? 'S' : 'M' });
+// One whose review seats used more tokens, on another model, than the one it started on.
+for (const n of [119, 120]) worked('acme__web', `WEB-${n}`, [{ effort: 'medium', most: n === 119 ? 'open' : 'glint/pro' }]);
+worked('acme__web', 'WEB-121', [{ effort: 'medium', ended: 'failed' }], { merged: false });
+for (let n = 1; n < 30; n++) worked('employer__app', `EMP-${n}`, [{ model: 'secret-model', effort: 'max' }]);
 const evidence = { verified_at: '2026-12-01T00:00:00Z', expires_at: '2026-12-20T00:00:00Z' };
 writeFileSync(join(USAGE, 'model-router.json'), JSON.stringify({ approval: { note: 'approval-secret' }, router: {
   requirements: { harnesses: ['claude-code'], tools: ['bash'], context_tokens: 200000, data_handling: ['no-training'] },
@@ -193,9 +220,20 @@ t('they page too', [(await read(`/api/decisions?of=routing&limit=1&cursor=${(awa
 const screen = await read('/api/decisions');
 t('the Decisions screen\'s own read is as it was', [Object.keys(screen), screen.items], [['status', 'since', 'checkin', 'items'], []]);
 const perf = await read('/api/performance');
-t('performance counts each route\'s starts, and one whose route is not known by its model', [perf.items.map((i) => [i.release, i.effort, i.starts, i.last_at]), perf.starts],
-  [[['pro', 'high', 2, '2026-12-21T00:00:00Z'], ['open', null, 1, '2026-12-22T00:00:00Z']], { total: 4, route_known: 2, model_known: 1, unknown: 1 }]);
-t('work accepted is missing, not zero', [perf.items[0].accepted, perf.items[0].missing.accepted], [null, 'not_observed']);
+t('performance still says how much of the ledger the sidecar could name', perf.starts, { total: 4, route_known: 2, model_known: 1, unknown: 1 });
+t('DS-1888 AC1 a ticket accepted on its second attempt is one completion, and both attempts are in the cost and the time', [perf.cohort.attempts, perf.cohort.result.accepted, perf.cohort.result.retried, perf.cohort.result.spend.api, perf.cohort.result.elapsed_ms],
+  [22, 20, 1, { value: 23_000_000, missing: 0 }, { value: 23 * 3_600_000, missing: 0 }]);
+t('DS-1888 how the attempts ended, each with its own time and spend', perf.cohort.result.outcomes.map((o) => [o.outcome, o.attempts, o.active_ms.value, o.spend.api.value]), [['accepted', 20, 21 * 1_800_000, 21_000_000], ['again', 1, 1_800_000, 1_000_000], ['failed', 1, 1_800_000, 1_000_000]]);
+t('DS-1888 the plan\'s share is unknown while the month is on, and says so', [perf.cohort.result.spend.plan, perf.cohort.result.plan_why.includes('month_not_over')], [null, true]);
+t('DS-1888 AC2 each route, by the model an attempt started on, has its own count, and one with too few attempts has no figure and no place among the rest', perf.items.map((i) => [i.release, i.effort, i.harness, i.provider, i.attempts, i.enough, i.result?.accepted ?? null]),
+  [['pro', 'high', 'claude', 'anthropic', 19, false, null], ['pro', 'medium', 'claude', 'anthropic', 3, false, null]]);
+const few = await read('/api/performance?effort=medium');
+t('DS-1888 AC2 a filter that leaves too few gives their count alone', [few.cohort, few.filters.effort], [{ attempts: 3, needed: 20, enough: false, open: 0, unverified: 0, result: null }, 'medium']);
+t('DS-1888 each filter keeps what it names, and offers only what the month has', [(await read('/api/performance?size=S')).cohort.attempts, (await read('/api/performance?activity=review')).cohort.attempts, (await read('/api/performance?month=2026-11&host=mac')).cohort.attempts, perf.options],
+  [1, 0, 0, { month: ['2026-12'], activity: ['build', 'review'], host: ['mac'], repo: ['acme__web'], size: ['M', 'S'], harness: ['claude'], effort: ['high', 'medium'] }]);
+t('DS-1888 AC3 another owner\'s repo, or owner, is refused as one nobody has', await Promise.all(['repo=employer__app', 'repo=nobody__app', 'owner=employer'].map((q) => refused(`/api/performance?${q}`))), [[404, 'not_found'], [404, 'not_found'], [404, 'not_found']]);
+t('DS-1888 AC3 an answer says which owner it was asked for', [(await read('/api/performance?owner=acme')).filters.owner, perf.filters.owner], ['acme', null]);
+t('DS-1888 AC3 and nothing of it, nor any login or account, is in an answer', ['EMP-', 'employer', 'secret', 'a@x.io', 'login'].filter((s) => JSON.stringify([perf, few]).includes(s)), []);
 const pol = await read('/api/policy');
 t('the policy is the shadow router\'s, with lapsed evidence said', [pol.state, pol.mode, pol.items.map((c) => [c.id, c.evidence.expired]), pol.threshold, pol.prohibited], ['current', 'shadow', [['claude/claude-opus-5-5@claude-code:high', true]], 0.6, ['fable']]);
 t('and says when its file was written, not when it was read', pol.asOf, statSync(join(USAGE, 'model-router.json')).mtime.toISOString());
@@ -216,6 +254,7 @@ for (const [what, path, want] of [
   ['a filter it does not take', '/api/models?path=/etc/passwd', [400, 'filter']], ['an order there is not', '/api/models?order=cheapest', [400, 'filter']], ['a filter given twice', '/api/models?runnable=true&runnable=false', [400, 'filter']],
   ['a ranked local view', '/api/models?view=local&order=cost', [400, 'filter']], ['a limit past the most', '/api/models?limit=201', [400, 'limit']], ['no limit at all', '/api/models?limit=0', [400, 'limit']],
   ['a cursor it never gave', '/api/models?cursor=xyz', [400, 'cursor']], ['decisions of something else', '/api/decisions?of=spend', [400, 'filter']],
+  ['a month there is not', '/api/performance?month=2026-13', [400, 'filter']], ['a repo that is a path', '/api/performance?repo=../x', [400, 'filter']],
 ]) t(`AC2 ${what} is refused`, await refused(path), want);
 const bodies = await Promise.all([`/api/models/${id(901)}`, `/api/models/${id(999)}`, '/api/models?owner=employer', '/api/models?owner=nobody'].map(async (p) => (await get(p)).text));
 t('AC2 what another owner has is answered as what nobody has', new Set(bodies).size, 1);
@@ -249,9 +288,6 @@ for (const [what, path, want] of [
 
 // November's work: 21 tickets run on pro at medium, 15 merged and one more with no launch evidence, three on open at
 // high, one run on both, and one of another owner's repo.
-const { launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
-const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
-const { batchPaths } = await import('../desk/bin/desk-env.mjs');
 const { BENCH_ONLY_PROFILE, setSizingRows } = await import('../desk/bin/machine.mjs');
 const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
 const HALF = 1_800_000, NOV = Date.parse('2026-11-10T00:00:00Z');
@@ -287,6 +323,8 @@ t('DS-1887 desk\'s own results are the last whole month\'s, of the tickets one m
 t('DS-1887 and a verified task has a cost, as a range where some plan use went unread', [mine.status, mine.per_task_usd.low > 0, mine.per_task_usd.high > mine.per_task_usd.low, mine.per_task_usd.high <= 200e6 / 15], ['estimated', true, true, true]);
 t('DS-1887 AC3 under twenty attempts gives its counts and no rate', [thin.attempts, thin.accepted, thin.ms, thin.per_task_usd, thin.why], [3, 3, null, null, ['too_few_attempts']]);
 t('DS-1887 AC3 one nothing ran on has none, not a cost of zero', [idle.attempts, idle.per_task_usd, idle.why], [0, null, ['no_attempts']]);
+const endpoint = await read('/api/performance?month=2026-11&effort=high');
+t('DS-1888 a run on a provider\'s endpoint, told only part of its model\'s path, is on that model\'s route here as in Compare', endpoint.items.map((i) => [i.release, i.model_id, i.attempts]).slice(0, 1), [['open', id(OPEN), 3]]);
 const states = [], logged = [], toLog = process.stderr.write;
 process.stderr.write = (text) => { logged.push(String(text)); return true; };
 for (const value of ['a@x.io until soon', 'off']) {
@@ -375,6 +413,8 @@ t('and once that list is rolled back it is held and cannot be, though its subscr
 reverseLegacy('acme', { now });
 const back = await read(`${deskUrl}&order=quality`);
 t('DS-1887 once the sidecar naming the owner\'s repos is rolled back, no work is counted and no figure given', [back.desk.state, back.items.map((i) => [i.attempts, i.accepted, i.per_task_usd])], ['reversed', [[0, 0, null], [0, 0, null], [0, 0, null]]]);
+const undone = await read('/api/performance');
+t('DS-1888 nor does any attempt count on My performance, and the read says why', [undone.state, undone.stale, undone.items, undone.cohort.attempts, undone.cohort.result, undone.options.repo], ['reversed', true, [], 0, null, []]);
 
 // ---- DS-1890: feeds that go wrong, a price that moves and a model no longer offered
 writeFileSync(join(modelsDir('acme'), 'sources.json'), JSON.stringify({ v: 1, sources: Object.entries(FEEDS).map(([id, f]) => ({ id, url: f.url, licence: 'Example terms', attribution: 'Example Gateway', rights_until: null })) }));
