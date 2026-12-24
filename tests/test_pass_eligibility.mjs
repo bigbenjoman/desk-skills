@@ -13,6 +13,7 @@ import {
   toResume,
 } from '../desk/bin/pass/eligibility.mjs';
 import { heldHoldOf, holdOf } from '../desk/bin/pass/report.mjs';
+import { readyOrder } from '../desk/bin/pass/ready-order.mjs';
 import {
   runPhase,
   runSteps,
@@ -26,7 +27,7 @@ import {
 } from '../desk/bin/pass/shared.mjs';
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
 import { firstTier } from '../desk/bin/spawn-order.mjs';
-import { buildGraph, readiness } from '../desk/bin/wait-graph.mjs';
+import { buildGraph } from '../desk/bin/wait-graph.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -734,16 +735,12 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     for (let i = 0; i < 12; i += 1) add('big', i, i % 3 ? 'M' : 'L');
     for (let i = 0; i < 2; i += 1) add('small', 20 + i, 'S');
     const seen = { big: 0, small: 0 }, hours = { big: 0, small: 0 }, gap = { big: 0, small: 0 }, waited = [];
-    let prev = null, share = null, running = [];
+    let kept = null, running = [];
     for (let step = 0; step < 600; step += 1) {
       const graph = buildGraph(Object.entries(q).map(([repo, tickets]) => ({ repo, batch: null, stateDir: `/s/${repo}`, q: { tickets }, triage: (k) => sizes[k] ?? null })), { rows: false });
-      prev = readiness(graph, { prev });
-      const { order, share: turns } = fairOrder(prev.entries, { share });
-      share = turns;
-      const e = order[0];
-      share = startTurn(share, e);
+      kept = readyOrder(graph, kept);
+      const e = kept.readiness.entries[kept.order[0]];
       q[e.repo][e.key].state = 'running';
-      q[e.repo][e.key].step = step;
       running.push(e);
       if (running.length > 5) { const done = running.shift(); delete q[done.repo][done.key]; }
       seen[e.repo] += 1; hours[e.repo] += e.hours;

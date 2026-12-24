@@ -1,6 +1,6 @@
 // suite: wait graph (roots across batches and repos, owners, dead roots, the pass's NOTIFY comparison, cycles reported once)
 // layer: L1
-// covers: desk/bin/wait-graph.mjs
+// covers: desk/bin/wait-graph.mjs desk/bin/pass/ready-order.mjs
 // buildGraph over in-memory batches, and loadBatches over fixture queues, triage records and not-now
 // registers under a throwaway HOME and DESK_HOME. Nothing touches your real ~/.claude or state.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -953,6 +953,32 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
       batch('acme__app', '/s/x', { 'X-1': held('KAN-5', { held_outside: 'KAN-5' }) }), batch('acme__app', '/s/y', { 'KAN-5': { state: 'running' } }), batch('acme__api', '/s/z', { 'KAN-5': { state: 'running' } }),
     ]);
     t('DS-1892 negative control: the one in its own repo is the one meant', near.ambiguous.length, 0);
+  }
+
+  // The file the pass keeps it in: read back by the next pass, and left alone by one that may not write.
+  {
+    const { keepReadyOrder, readyFile } = await import('../desk/bin/pass/ready-order.mjs');
+    const file = join(T, 'ready', 'ready.json');
+    const read = () => JSON.parse(readFileSync(file, 'utf8'));
+    const graph = (a = {}) => buildGraph([on(batch('acme__app', '/s/a', { 'A-1': merged(1), 'A-2': held('A-1'), 'A-4': todo(), ...a }), 'main')]);
+    const old = has({ main: [OLD] }), rewritten = has({ main: [NEW] });
+    keepReadyOrder(graph(), { file, landed: old, dry: true });
+    t('DS-1892 a dry pass keeps nothing', existsSync(file), false);
+    keepReadyOrder(graph(), { file, landed: old });
+    t('DS-1892 the ready tickets are kept in order', j(read().order), j(['/s/a\tA-2', '/s/a\tA-4']));
+    const before = readFileSync(file, 'utf8');
+    keepReadyOrder(buildGraph([]), { file, landed: old, complete: false });
+    t('DS-1892 a pass that could not read every queue leaves what was kept', readFileSync(file, 'utf8') === before, true);
+    keepReadyOrder(graph({ 'A-2': todo() }), { file, landed: rewritten });
+    t('DS-1892 AC1 the next pass holds a released ticket whose blocker left the base, by the file alone', j([read().order, read().readiness.computed]), j([['/s/a\tA-4'], ['/s/a\tA-2']]));
+    keepReadyOrder(graph({ 'A-2': todo(), 'A-4': { state: 'running' } }), { file, landed: rewritten });
+    t('DS-1892 a ticket that started since is charged to its repo, once', j(read().share.used), j({ acme__app: 4 }));
+    keepReadyOrder(graph({ 'A-2': todo(), 'A-4': { state: 'running' } }), { file, landed: rewritten });
+    t('DS-1892 and not again while it runs', j(read().share.used), j({ acme__app: 4 }));
+    writeFileSync(file, '{not json');
+    keepReadyOrder(graph(), { file, landed: null });
+    t('DS-1892 rollback: a file that does not read, and no way to read the base, keep the merged blocker\'s ticket held', j(read().order), j(['/s/a\tA-4']));
+    t('DS-1892 its own file is beside the cycle markers', readyFile(), join(process.env.HOME, '.desk-autopilot', 'wait-graph', 'ready.json'));
   }
 
   // landedIn over a fake git: main holds OLD, and the clone has never seen NEW.

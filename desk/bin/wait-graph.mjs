@@ -805,9 +805,9 @@ function chainsOf(ids, facts) {
   return { cyclic, path };
 }
 
-// readiness's `landed`, over git: `gitOf(repo)` runs git in a clone of the repo that has just fetched, as
-// clears-when.mjs isAncestor takes it, or is null where there is none; `defaultOf(repo)` is its default
-// branch. A commit the clone lacks is unread rather than absent, and a git that fails throws, which
+// readiness's `landed`, over git: `gitOf(repo)` runs git in a clone of the repo, as clears-when.mjs
+// isAncestor takes it, or is null where there is none; `defaultOf(repo)` is its default branch. A base is
+// read as that clone last fetched it. A commit the clone lacks is unread rather than absent, and a git that fails throws, which
 // readiness reads as unread.
 export const landedIn = (gitOf, defaultOf = () => null) => ({ repo, base, commits }) => {
   const git = gitOf(repo), branch = base ?? defaultOf(repo);

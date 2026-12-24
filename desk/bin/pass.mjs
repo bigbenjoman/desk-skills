@@ -881,6 +881,7 @@ import {
   epicState,
   promotionOpens,
 } from './pass/promotion-pr.mjs';
+import { keepReadyOrder } from './pass/ready-order.mjs';
 import {
   KEYED_WAITS,
   anyRule,
@@ -10305,6 +10306,8 @@ try {
   lines.push(...deadLines(graph, STATE, DEAD_ROOTS, { file: join(STATE, 'wait-graph-dead.json'), dry: DRY }));
   cycleReport = reportCycles(graph, { complete: !unread.length, dry: DRY });
   lines.push(...cycleReport.lines);
+  // Which tickets of every repo nothing holds, in fair order: kept in a file, and nothing starts by it.
+  try { keepReadyOrder(graph, { complete: !unread.length, dry: DRY }); } catch (e) { lines.push(`ready order: not kept (${String(e?.message ?? e).split('\n')[0]})`); }
 } catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
 // a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is
