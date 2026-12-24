@@ -7,6 +7,7 @@
 // and its tokens are the `tokens input=<n> output=<n>` line that call printed (codex-usage.mjs).
 //
 //   seatUsage(logText)  -> Map(run -> Map(role -> { input, output }))
+//   seatRows(logText)   -> [{ review, role, input, output }], the same as the usage ledger's line keeps them
 
 import { messageUsage } from './worker-cost.mjs';
 
@@ -52,3 +53,5 @@ export function seatUsage(logText) {
   for (const { tag, input, output } of messageUsage(String(logText ?? ''), (d) => seats.get(d.parent_tool_use_id)).values()) add(tag.run, tag.role, input, output);
   return out;
 }
+
+export const seatRows = (logText) => [...seatUsage(logText)].flatMap(([review, roles]) => [...roles].map(([role, use]) => ({ review, role, ...use })));

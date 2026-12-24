@@ -47,9 +47,9 @@ const resultEv = (session, { input = 100, output = 200, read = 3000, write: w = 
 
 // A batch: its queue, its state folder and its own ledger file (the use cache's folder).
 let n = 0;
-const batch = (tickets) => {
+const batch = (tickets, slug = 'q') => {
   const dir = join(T, `b${++n}`);
-  const queue = join(dir, 'q', 'queue.json');
+  const queue = join(dir, slug, 'queue.json');
   write(queue, JSON.stringify({ version: 1, tickets }));
   return { queue, state: join(dir, 'state'), ledger: dirname(queue), usage: join(dir, 'costs', 'usage.jsonl') };
 };
@@ -477,6 +477,117 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC3: its dollars are unknown, saying why, and it is written once', j([got[0]?.usd, got[0]?.tokens, /Codex seat/.test(got[0]?.why ?? ''), readFileSync(b.usage, 'utf8').trim().split('\n').length]), j([null, null, true, 2]));
   const run = { run: `r-2@${at('18', '08:00')}`, start_stage: '4b', usd: 2 };
   t('AC3: the ticket\'s cost keeps its run\'s dollars, its shadow stage unknown', j(U.ticketRunCost([run], { calls: got })), j({ cost: 2, by_stage: [{ stage: '4b', runs: 1, usd: 2 }, { stage: 'shadow', runs: 1, usd: null }] }));
+}
+
+// ---- DS-1874: each routing decision joined once with its cost, its proven model and its accepted head ----
+{
+  const { attemptEvidence, evidencePath, launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
+  const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
+  const KEY = 'DS-30';
+  const SECRET = ['sk', 'synthetic', 'credential'].join('-');
+  const PROMPT = 'Work the confidential widget ticket';
+  const HEAD = 'b'.repeat(40);
+  // One owner's batch: a first attempt whose log has no init event, then a fix try that review seats read.
+  const owner = (slug, s) => {
+    const b = batch({ [KEY]: { key: KEY, lane: 'A', state: 'done', result: { pr: 42 } } }, slug);
+    const start = (kind, hm, session, outcome = 'spawned', reservation = null) => {
+      const a = launchAttempt(b.state, { key: KEY }, { kind, configured: 'opus', drawn: 'opus', now: () => Date.parse(at('20', hm)) });
+      a.end(outcome, { preflight: 'opus', session, reservation });
+      if (session) record(b, KEY, { at: at('20', hm), session, stage: kind === 'fix' ? 'task' : '0', attempt: a.attempt });
+      return a.attempt;
+    };
+    const stop = (session, hm) => writeStopRow(join(b.state, 'workers', `${KEY}.exit.json`), session, { class: 'done', note: PROMPT, at: at('20', hm) });
+    const first = start('fresh', '08:00', `${s}-1`);
+    const refused = start('fix', '08:50', null, 'memory_held');
+    const fix = start('fix', '09:00', `${s}-2`, 'spawned', 'lease-2');
+    const said = { type: 'user', message: { role: 'user', content: `${PROMPT} ${SECRET}` } };
+    const seat = [call('a1', { type: 'tool_use', id: 'seat1', name: 'Agent', input: { description: 'desk-review abc-1 correctness', prompt: PROMPT } }),
+      { type: 'assistant', parent_tool_use_id: 'seat1', message: { id: 'sm1', model: OPUS, content: [], usage: { input_tokens: 5, output_tokens: 7 } } }];
+    log(b, `${KEY}.log.round1`, [spawnEv(`${s}-1`, at('20', '08:00')), said, resultEv(`${s}-1`)], at('20', '08:30'));
+    log(b, `${KEY}.log`, [spawnEv(`${s}-2`, at('20', '09:00'), 'task'), initEv(`${s}-2`), said, ...seat, resultEv(`${s}-2`)], at('20', '09:30'));
+    // Each exit recorded twice.
+    for (const [n2, hm] of [[1, '08:31'], [1, '08:32'], [2, '09:31'], [2, '09:32']]) stop(`${s}-${n2}`, hm);
+    return { b, first, refused, fix, start, stop };
+  };
+  const mine = owner('acme__app', 'mine'), theirs = owner('beta__app', 'theirs');
+  // One ledger file for the machine, as costs/usage.jsonl is, written twice, and a run's line read once more.
+  const usage = mine.b.usage;
+  for (const b of [mine.b, theirs.b, mine.b, theirs.b]) await recordAll({ ...b, usage });
+  appendFileSync(usage, jsonl(U.readUsageLog(usage).filter((l) => l.session === 'mine-2').map((l) => ({ ...l, id: 'again', prompt: PROMPT, api_key: SECRET }))));
+  const out = join(mine.b.state, 'decider', 'x.json');
+  write(out, `${j({ ...resultEv('c-30'), total_cost_usd: 0.25 })}\n`);
+  for (const b of [mine.b, mine.b, theirs.b]) U.recordCalls({ queue: b.queue, path: usage, caller: 'decider', ticket: KEY, id: 'x', out, at: at('20', '07:00') });
+  const merge = (repo, event, sha, hm, extra = {}) => ({ at: at('20', hm), repo, pr: '42', sha, by: 'merger', event, ...extra });
+  const merges = [merge('acme/app', 'claim', 'a'.repeat(40), '08:40'), merge('acme/app', 'failed', 'a'.repeat(40), '08:41', { ticket: KEY }),
+    merge('acme/app', 'merged', HEAD, '10:00', { ticket: KEY }), merge('acme/app', 'merged', HEAD, '10:01'), merge('beta/app', 'merged', 'c'.repeat(40), '10:02', { ticket: KEY })];
+  const read = (o = {}) => U.attemptOutcomes({ repo: 'acme__app', ghRepo: 'acme/app', ticket: KEY, attempts: attemptEvidence(mine.b.state, KEY), entries: U.readUsageLog(usage), calls: U.readCallLog(usage), merges, ...o });
+  const got = read();
+  const rowOf = (r, id) => r.attempts.find((a) => a.attempt === id);
+
+  t('DS-1874 AC1: with each exit, line and call recorded twice, each debit is counted once', j([got.cost, got.by_kind]), j([2.25, { fresh: { attempts: 1, usd: 1 }, fix: { attempts: 1, usd: 1 } }]));
+  t('DS-1874 AC1: only the merged head is accepted, once, by the attempt that had the ticket then', j(got.accepted.map((a) => [a.pr, a.head, a.attempt, a.held])), j([[42, HEAD, mine.fix, []]]));
+  const f = rowOf(got, mine.fix);
+  t('DS-1874: the decision carries its reservation, proven model, timing, seats, cost and result',
+    j([f.drawn, f.reservation, f.actual_model, f.started_at, f.ended_at, f.seats, f.usd, f.tokens.output, f.result.class, f.lines.length]),
+    j(['opus', 'lease-2', OPUS, at('20', '09:00'), at('20', '09:30'), [{ review: 'abc-1', role: 'correctness', input: 5, output: 7 }], 1, 200, 'done', 1]));
+  t('DS-1874: a start refused before it ran is kept as a decision that cost nothing known', j([rowOf(got, mine.refused).outcome, rowOf(got, mine.refused).usd, rowOf(got, mine.refused).held]), j(['memory_held', null, ['not_started']]));
+  const f1 = rowOf(got, mine.first);
+  t('DS-1874 AC2: with no init event the actual model is unverified, though the ledger line names one', j([U.readUsageLog(usage).find((l) => l.session === 'mine-1').model, f1.actual_model, f1.model_proof, f1.held]), j([OPUS, null, 'unverified', ['model_unverified']]));
+
+  // The other owner shares the ticket key, the PR number, the login and the model.
+  const text = JSON.stringify(got);
+  t('DS-1874 AC3: no prompt, credential, login or account, and nothing of the other owner\'s, is in the answer',
+    j([PROMPT, SECRET, 'worker@example.com', '"login"', 'theirs-', theirs.first, theirs.fix, 'c'.repeat(40), 'beta'].filter((s) => text.includes(s))), '[]');
+  t('DS-1874 AC3: the other owner\'s query is as separate', j([read({ repo: 'beta__app', ghRepo: 'beta/app', attempts: attemptEvidence(theirs.b.state, KEY) })].map((r) => [r.cost, r.accepted.map((a) => a.head), JSON.stringify(r).includes('mine-')])), j([[2.25, ['c'.repeat(40)], false]]));
+  t('DS-1874 AC3: a query that names no repo is refused', (() => { try { read({ repo: null }); return 'read'; } catch (e) { return e.message; } })(), 'outcomes are read for one repo and one ticket');
+
+  const cli = (...args) => spawnSync(process.execPath, [BIN, 'outcomes', ...args], { cwd: T, encoding: 'utf8', env: { ...process.env, DESK_QUEUE: mine.b.queue, DESK_AUTOPILOT_STATE: mine.b.state, DESK_COST_DIR: dirname(usage), DESK_GH_REPO: 'acme/app', DESK_MERGE_LOG: join(T, 'merges.jsonl') } });
+  write(join(T, 'merges.jsonl'), jsonl(merges));
+  const ran = cli(KEY);
+  t('DS-1874: the command prints the same join', `${ran.status} ${ran.stdout.trim() === JSON.stringify(got, null, 2)}${ran.stderr}`, '0 true');
+  t('DS-1874: and refuses a key that is not one', j([cli('../x').status, cli().status]), j([2, 2]));
+
+  // Rolled back: no launch evidence, and ledger lines as the release before wrote them.
+  const old = U.readUsageLog(usage).map(({ attempt: _a, actual_model: _m, seats: _s, ...l }) => l);
+  const back = read({ attempts: [], entries: old });
+  t('DS-1874: rolled back, every debit is still counted once and the accepted head once, but nothing reads as verified',
+    j([back.cost, back.accepted.map((a) => [a.head, a.attempt, a.held]), back.attempts.every((a) => a.held.includes('no_decision') && a.held.includes('model_unverified'))]),
+    j([2.25, [[HEAD, null, ['no_decision', 'model_unverified', 'no_result']]], true]));
+
+  // A third attempt starts, then the second one's result arrives again.
+  const third = mine.start('fix', '09:40', 'mine-3');
+  mine.stop('mine-2', '09:45');
+  const late = read();
+  t('DS-1874 AC2: a result that arrives after a later start is fenced, and the head is not credited to it',
+    j([rowOf(late, mine.fix).result, rowOf(late, mine.fix).held, late.accepted.map((a) => [a.head, a.attempt])]), j([null, ['stale_result'], [[HEAD, third]]]));
+  t('DS-1874: a started attempt with no ledger line yet leaves the cost unknown, never the sum of the rest', j([late.cost, rowOf(late, third).held]), j([null, ['model_unverified', 'cost_unknown', 'no_result']]));
+  const again = [merge('acme/app', 'merged', HEAD, '09:35', { ticket: KEY }), merge('acme/app', 'merged', HEAD, '10:01', { ticket: KEY })];
+  t('DS-1874 AC1: a merge recorded again after a later start stays with the attempt that had the ticket when it merged', j(read({ merges: again }).accepted.map((a) => [a.at, a.attempt])), j([[at('20', '09:35'), mine.fix]]));
+
+  // The second session is resumed in its own log, whose ledger line is still the one from before.
+  const solo = async (slug, s) => {
+    const o = owner(slug, s);
+    await recordAll({ ...o.b, usage: o.b.usage });
+    const ask = () => U.attemptOutcomes({ repo: slug, ghRepo: slug.replace('__', '/'), ticket: KEY, attempts: attemptEvidence(o.b.state, KEY), entries: U.readUsageLog(o.b.usage), merges: [merge(slug.replace('__', '/'), 'merged', HEAD, '10:00', { ticket: KEY })] });
+    return { ...o, ask };
+  };
+  const res = await solo('gamma__app', 'res');
+  t('DS-1874: each attempt gives the stages its runs started and ended at', j(res.ask().attempts.filter((a) => a.lines.length).map((a) => a.start_stage)), j(['0', 'task']));
+  t('DS-1874: before the resume its cost and result are known', j([res.ask().cost, rowOf(res.ask(), res.fix).held]), j([2, []]));
+  record(res.b, KEY, { at: at('20', '09:50'), session: 'res-2', stage: 'resume' });
+  const going = rowOf(res.ask(), res.fix);
+  t('DS-1874: a session resumed and still going has no cost or result yet', j([res.ask().cost, res.ask().by_kind.fix.usd, going.usd, going.result, going.held]), j([null, null, null, null, ['cost_unknown', 'no_result']]));
+
+  // A fix sent to the first session, live in the cloud, after the second attempt ended.
+  const sent = await solo('delta__app', 'sent');
+  const fixSent = launchAttempt(sent.b.state, { key: KEY }, { kind: 'fix', path: 'cloud', configured: '', drawn: '', effective: 'unobserved', now: () => Date.parse(at('20', '09:40')) });
+  fixSent.end('spawned', { session: 'sent-1' });
+  const s = sent.ask();
+  t('DS-1874: a head merged after a fix sent to an earlier session is that fix\'s, its model unverified', j(s.accepted.map((a) => [a.attempt, a.session, a.held])), j([[fixSent.attempt, 'sent-1', ['model_unverified', 'cost_unknown', 'no_result']]]));
+  t('DS-1874 AC1: and the session\'s run is counted once, under the attempt that started it', j([s.cost, s.attempts.map((a) => a.lines.length)]), j([2, [1, 0, 1, 0]]));
+
+  rmSync(evidencePath(mine.b.state, KEY));
+  t('DS-1874: with the launch evidence gone, starts are still told apart by session', j(read().attempts.map((a) => [a.session, a.held.includes('no_decision')])), j([['mine-1', true], ['mine-2', true], ['mine-3', true]]));
 }
 
 // ---- AC11: no ledger figure reaches a PR body, a commit message or a Jira comment ---------------------
