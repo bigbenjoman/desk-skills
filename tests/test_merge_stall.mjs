@@ -352,6 +352,10 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     `${main}; its sync try was already asked of the pass at 9a85735bc — waiting for it`,
     '#2677 green at 9a85735bc — confirming on the next loop before merging',
   ].map(fronts)), j([[], [], [], [], []]));
+  t('DS-1903 so does one that awaits its gh update, HELD, or a sync try, at the head it moved off', j([
+    '(14:40Z) — HELD for it to land; with no new head 45 minutes after the request, it is asked once more',
+    '— waiting for it',
+  ].map((wait) => fronts(`#2677 BEHIND; update already requested at eeeeeeeee ${wait}`))), j([[], []]));
   const steps = [
     '#2677 its clean review at 1a2b3c4d5 holds at 9a85735bc: only clean merges of main and empty commits came since',
     '#2677 its clean review at 1a2b3c4d5 is carried to 9a85735bc, not reviewed there: its own diff is unchanged, and main\'s range a..b changed none of the files it rests on',
