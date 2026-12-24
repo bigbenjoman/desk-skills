@@ -387,19 +387,19 @@ function LocalAgents({ body, ranked }) {
 // What is wrong now and what to do about it, then what a refresh or a recovery came to. It is there before it has
 // anything to say, so each new line is announced, and only that line.
 const TO = 'font-medium text-foreground underline underline-offset-2';
-function Feed({ notices, said, go, retry }) {
+function Feed({ path, notices, said, go, retry }) {
   return (
     <div aria-live="polite" aria-atomic="false" aria-relevant="additions text" data-feed="" className="text-[13px]">
       {notices.length > 0 && (
         <ul className="m-0 mb-[15px] flex list-none flex-col gap-1.5 rounded-lg bg-needs-bg px-4 py-3.5 text-needs">
           {notices.map(({ id, text, action, retry: again }) => (
             <li key={id} data-notice={id}>{text}
-              {action && <> <a href={action.to} className={TO} onClick={(e) => { e.preventDefault(); go(action.to); }}>{action.label}</a></>}
+              {action && action.to !== path && <> <a href={action.to} className={TO} onClick={(e) => { e.preventDefault(); go(action.to); }}>{action.label}</a></>}
               {again && <> <button type="button" className={TO} onClick={retry}>Try again</button></>}</li>
           ))}
         </ul>
       )}
-      {said.map(([id, text]) => <p key={id} data-said-of={id} className="m-0 mb-[15px] rounded-lg bg-subtle px-4 py-3.5">{text}</p>)}
+      {said.length > 0 && <div className="mb-[15px] flex flex-col gap-1.5 rounded-lg bg-subtle px-4 py-3.5">{said.map(([id, text]) => <p key={id} data-said-of={id} className="m-0">{text}</p>)}</div>}
     </div>
   );
 }
@@ -482,22 +482,22 @@ export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
     await Promise.all(urls.map(readAgain));
     setRefreshing(false);
     const when = readText(new Date().toISOString());
-    setRefreshed(urls.some(readFailed) ? `Refresh failed on ${when}. Anything shown is the last good copy.` : `Refresh complete. Desk’s saved catalogue was read on ${when}.`);
+    setRefreshed(urls.some(readFailed) ? `Refresh failed on ${when}.` : `Refresh complete. Desk’s saved catalogue was read on ${when}.`);
   };
   return (
     <main aria-label="Models" className="flex min-h-full flex-col px-4 pt-5 pb-6 min-[1200px]:px-6">
       <header className="flex flex-wrap items-center gap-2.5">
         <h1 className="m-0 text-2xl leading-[34px] font-semibold tracking-tight">Models</h1>
         <a href={REGISTRY} data-scores-read="" title="Where these figures come from" aria-current={view === 'sources' ? 'page' : undefined} onClick={link(REGISTRY)}
-          className="ml-auto text-xs text-muted-fg tabular-nums underline-offset-2 hover:underline">{at ? `Scores read ${readText(at)}` : 'Sources'}</a>
+          className="ml-auto text-[13px] font-medium text-focus tabular-nums no-underline underline-offset-2 hover:underline">{at ? `Scores read ${readText(at)}` : 'Sources'}</a>
         {/* A read that gave nothing is the panel's to say (Feed), so the stamp never says it a second time. */}
         {!kept && <span className="text-xs text-muted-fg"><ResourceStamp url={url} aged={false} className="w-auto! max-w-none!" /></span>}
         <button type="button" data-place="refresh" aria-disabled={refreshing || undefined} onClick={refresh} className={`${BTN} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}</button>
       </header>
       <nav aria-label="Models pages" className="mt-1.5 mb-[18px] flex gap-6 border-b border-border text-[13px]">
-        <a href="/models" aria-current="page" onClick={link('/models')} className="-mb-px border-b-2 border-primary py-2.5 font-medium text-focus no-underline">Catalogue</a>
+        <a href="/models" aria-current={view === 'sources' ? 'true' : 'page'} onClick={link('/models')} className="-mb-px border-b-2 border-primary py-2.5 font-medium text-focus no-underline">Catalogue</a>
       </nav>
-      <Feed notices={[kept, ...ofSources, ...ofModels].filter(Boolean)} said={[['refresh', refreshed], ['recovered', recovered]].filter(([, text]) => text)} go={go} retry={refresh} />
+      <Feed path={path} notices={[kept, ...ofSources, ...(view === 'sources' ? [] : ofModels)].filter(Boolean)} said={[['refresh', refreshed], ['recovered', recovered]].filter(([, text]) => text)} go={go} retry={refresh} />
       {view !== 'sources' && (
         <nav aria-label="Catalogue view" className={`${GROUP} mb-4 self-start`}>
           {VIEWS.map(([id, to, label]) => <a key={id} href={to} aria-current={view === id ? 'page' : undefined} onClick={link(to)} className={chosen(view === id)}>{label}</a>)}

@@ -460,7 +460,7 @@ describe('DS-1890 AC1 the last good copy', () => {
     await waitFor(() => expect(notices().kept).toMatch(/^Offline\. Showing the last good copy, read .* UTC\. Reconnect to check availability\. Try again$/));
     expect(names()).toHaveLength(3);
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    await waitFor(() => expect(live().textContent).toMatch(/Refresh failed on .* UTC\. Anything shown is the last good copy\./));
+    await waitFor(() => expect(live().textContent).toMatch(/Refresh failed on .* UTC\.$/));
   });
 });
 
