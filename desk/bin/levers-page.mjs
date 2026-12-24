@@ -973,7 +973,7 @@ function trendsBody(s) {
   const head = `<div class="thead">${rangeControl(true)}<span class="note">One choice drives every chart.${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
     + '<div class="legend lrow"><span><i class="sw"></i>Now</span><span><i class="sw before"></i>Before levers</span><span><span class="mk lev">1</span>A lever changed</span><span><span class="mk">1</span>Another change</span><span><span class="mk lev">2 +1</span>Several in one week or month</span><span><i class="sw sofar"></i>So far</span><span><i class="sw nodata"></i>No data</span></div>';
   const list = RANGES.map(([k]) => rangeView(k, marks[k]?.length ? `<section class="card mlist">${markList(marks[k], k, tz)}</section>` : '')).join('');
-  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.idle_work ? idleCard(s.idle_work) : ''}${s.hold_hours ?holdCards(s.hold_hours) : ''}${s.quota ? quotaCards(s.quota) : ''}`;
+  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.idle_work ? idleCard(s.idle_work) : ''}${s.hold_hours ? holdCards(s.hold_hours) : ''}${s.quota ? quotaCards(s.quota) : ''}`;
 }
 
 // ---- hold hours, your minutes and other subscriptions' allowance (hold-hours.mjs), on this computer only ----

@@ -13,7 +13,7 @@ const SLOT_MS = 30 * 60_000;
 // The finished weeks shown beside the one in progress, as many as the charts' weekly points.
 const FINISHED_WEEKS = 6;
 const NO_PASSES = 'no pass ran in it';
-const NO_INTERVALS ='no stuck time was recorded by then';
+const NO_INTERVALS = 'no stuck time was recorded by then';
 const ms = (iso) => Date.parse(iso ?? '');
 
 // Each finished slot a pass ran in, oldest first: [{ start, at, workers }], `at` its last pass and
