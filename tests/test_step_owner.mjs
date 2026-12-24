@@ -290,6 +290,8 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
       [listed(), listed({ merge_blocked: `${APPROVE} (and 1 more merge hold(s))` })], Array(2).fill([[WORKFLOW, null]]));
     push('c3', [db]);
     t('AC1 once a push leaves only the code owner\'s hold, that ask is the reviewer\'s, on a draft and under the merge driver\'s note', [listed(), listed({ merge_blocked: APPROVE })], Array(2).fill([[WORKFLOW, 'Chris Anthony']]));
+    t('AC1 that ask stays the person\'s while the merge driver\'s note names a hold whose desk check did not run, which the pass\'s read leaves out',
+      listed({ merge_blocked: 'merge hold: apply the migration first — db/**, 1 file(s), e.g. db/m.sql; check `migrated` not run: it also touches a hold no check clears: a code owner must approve it — db/**' }), [[WORKFLOW, null]]);
     t('AC1 with no read of the pass\'s, the ask goes by the merge driver\'s note, else by the hold it was raised under', [listed({ hold_read: null, merge_blocked: APPROVE }), listed({ hold_read: null })], [[[WORKFLOW, 'Chris Anthony']], [[WORKFLOW, null]]]);
   }
   // `on` or not, an ask's own words say whether it needs credentials the person lacks; a choice, and one desk settles, stay theirs.

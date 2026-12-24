@@ -493,18 +493,18 @@ export function heldWait(slug, { hold, t = null, rec = null, ticketless = null, 
 // Ask item `item` of `a` (asks.mjs): handed to whoever takes its step, by its words where it needs credentials
 // the person lacks, and, where it asks for a step on ticket `a.on` (under merge hold `a.hold`, where it is a
 // merge), by that ticket's assignee first, read afresh from the repo's `batches` so an ask follows them. The
-// hold is read afresh too, as a later push can change it: the pass's read first, chosen over every hold on the
-// PR where the merge driver's note names one and counts the rest, and `a.hold`, what it was when asked, last. A
-// choice is the person's answer, and one desk settles itself (`kind`, `settles`) is about this machine, its
-// config or its queue: the words of neither hand it on.
+// hold is read afresh too, as a later push can change it, with `a.hold`, what it was when asked, last. The merge
+// driver's note names one hold and counts the rest, and the pass's read leaves out one a desk check clears, so
+// whichever of the two wants more than an approval is taken. A choice is the person's answer, and one desk
+// settles itself (`kind`, `settles`) is about this machine, its config or its queue: the words of neither hand it on.
 export function handAsk(slug, a, item, batches, triageOf) {
   const text = a.kind || a.settles || a.options?.length ? '' : a.text;
   if (!a.on) return text ? handItem(item, ownerOfStep(slug, { text })) : item;
   const own = batches.filter((b) => b.slug === slug && !b.error);
   const at = own.find((b) => b.q?.tickets?.[a.on]);
   const rec = (at ? [at] : own).map((b) => triageOf(b, a.on)).find(Boolean);
-  const now = at?.q.tickets[a.on], read = now && samePr(now.hold_read?.pr, now.result?.pr) ? now.hold_read.hold : null;
-  const hold = a.hold ? read ?? (now && holdNote(now)) ?? a.hold : null;
+  const now = at?.q.tickets[a.on], held = now ? [holdNote(now), holdNote({ ...now, merge_blocked: null })].filter(Boolean) : [];
+  const hold = a.hold ? held.find((h) => !holdApproval(h)) ?? held[0] ?? a.hold : null;
   const t = { key: a.on, ...now, park: null, merge_blocked: hold };
   return handed({ slug }, t, item, { w: hold ? { code: 'hold', why: parseHoldNote(hold)?.why } : null, assignee: rec?.assignee, text });
 }
