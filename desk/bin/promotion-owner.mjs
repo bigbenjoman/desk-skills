@@ -181,6 +181,13 @@ export const promotionFinished = (p) => !!p?.merged_at || lastPromotionRecorded(
 // The step a sync that conflicted leaves: the conflict-fix worker's merge on the base.
 export const conflictStep = (base, source) => ({ next: `a conflict-fix worker merges ${source} into ${base}`, owned: true });
 
+// The steps of a PR still in draft, but for its checks, which one out of draft may wait on too.
+export const REVIEW_STEP = 'a clean review stands at its head', UNDRAFT_STEP = 'undraft it';
+const GATE_STEP = 'the base gate passes at its head';
+export const draftStep = (next) => [REVIEW_STEP, UNDRAFT_STEP, GATE_STEP].includes(next);
+// Whether owner record `o`'s next step is the merge itself, whoever makes it (mergeStep, epicStep).
+export const mergeIsNext = (o) => !!o.merge || o.gate === 'prod' || /\bmerges it\b/.test(String(o.next ?? ''));
+
 // A feature batch's promotion PR, which the driver owns. A sync the driver saw conflict stays the
 // conflict-fix worker's step while the base still lags, before the pass records the fix, so the step
 // does not flip back to a sync each loop and its since stands until it goes stale.
@@ -194,9 +201,9 @@ function featureStep(s, prev) {
   }
   if (!s.childrenDone) return { next: `children merge into ${base}`, owned: false };
   if (s.pr.isDraft) {
-    if (!s.gatePassed) return { next: 'the base gate passes at its head', owned: true };
+    if (!s.gatePassed) return { next: GATE_STEP, owned: true };
     if (!s.green) return { next: 'its checks go green at its head', owned: true };
-    return { next: 'undraft it', owned: true, act: 'undraft' };
+    return { next: UNDRAFT_STEP, owned: true, act: 'undraft' };
   }
   return s.green ? mergeStep(s) : { next: 'its checks go green at its head', owned: true };
 }
@@ -219,7 +226,7 @@ function mergeStep(s) {
 // An epic PR, which the pass opens, reviews and undrafts, and the driver merges as it merges a child:
 // under "Promotion merge" yes, only on the same grant as a promotion PR.
 function epicStep(s) {
-  if (s.pr.isDraft) return { next: 'a clean review stands at its head', owned: true };
+  if (s.pr.isDraft) return { next: REVIEW_STEP, owned: true };
   if (!s.green) return { next: 'its checks go green at its head', owned: true };
   return s.merge && !covered(s, 'epic').ok ? PROD_GATE : { next: 'the merge driver merges it', owned: true };
 }

@@ -2180,7 +2180,7 @@ function scopeQuestion({ acs, outside }, title) {
 // that puts them to the person: a draft needs none, its undraft record says so (undraft.mjs). null for
 // any other review. Asked once reviewFix has returned null, so never for gaps it sends to a try on
 // their recommendations.
-const PERSON_GAPS = 'review gaps only you can settle: ';
+export const PERSON_GAPS = 'review gaps only you can settle: ';
 // The tagged gaps a stuck reason names, one each: all of a personGapsCall reason, or those a review
 // stuck reason (reviewFix) carries beside what outlasted its tries. [] for any other reason.
 export function personGapsIn(why) {

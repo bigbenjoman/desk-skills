@@ -1192,7 +1192,7 @@ function approverOf(r) {
 }
 // The approval holding an unmerged PR: { cause, names, left }, the red checks asking for it and the others holding the PR beside
 // them; null where no check's error asks for one, or a reason that is not its checks (nor clean approvals alone: approvalOnly) holds it.
-function approvalAsk(t, w) {
+export function approvalAsk(t, w) {
   const held = w.code === 'red' ? w.names : w.code === 'approval' ? []
     : w.code !== 'stuck' ? null : w.stuck.checks.length ? w.stuck.checks.map((c) => c.name) : /^still red/.test(String(w.stuck.why ?? '')) || approvalOnly(t, w.stuck.why) ? [] : null;
   if (!held) return null;
@@ -1223,6 +1223,8 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
     case 'approval': return `${n} waits on a person's approval: ${plainWords(w.text).replace(/: a person approves it before desk merges it$/, '')}. Review and approve it on GitHub; desk then merges it.`;
     case 'merge-ref': return `${n} looks stuck on GitHub: ${plainWords(w.text).replace(/: push a new commit .*$/, '')}. Push a new commit to its branch (an empty one will do) for a fresh merge ref, or open a new PR from it; desk then merges it once it is green.`;
+    // A note the merge driver holds it under (desk-q-merge-holds.mjs blockedNote), whose own words may ask it already.
+    case 'blocked': return `The merge driver holds ${n}: ${plainWords(w.text)}. ${capital(w.step)}; ${thenMerge(r)}.`;
     case 'conflict': return conflictPlain(r, t, n, w.base);
     case 'red': {
       const red = ask ? ask.left : w.names;

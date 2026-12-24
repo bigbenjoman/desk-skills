@@ -48,6 +48,7 @@ import { keysOf as keysIn } from './pass/shared.mjs';
 import { MERGE_ROW, MODE_ROW, PROD_ROW, mergeCovered, mergeOn, ownerMode, prodOff } from './promotion-owner.mjs';
 import { archivePath } from './queue-store.mjs';
 import { approvalCovers } from './standing.mjs';
+import { mergeAsk, prAsk, prWaits } from './unblock-asks.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
 const VERSION = 1;
@@ -112,19 +113,7 @@ function fixAction(fix) {
 
 const mayAct = (authority) => (authority === 'desk-auto' ? 'yes' : authority === 'desk-ask' ? 'ask' : 'no');
 
-const MERGES = 'one round of merges', RELEASES = 'one round of releases';
-// What a PR asks of the person by desk-q's reason for it (prWhy): [the verb, the action two PRs share]. One
-// that waits on its base shares it with those on the same base alone.
-function prAsk(why) {
-  const on = why?.base ? ` on ${why.base}` : '';
-  switch (why?.code) {
-    case 'green': case 'running': return ['merge', MERGES];
-    case 'approval': return ['approve', 'one round of PR approvals'];
-    case 'hold': return ['settle the merge hold of', 'one round of merge holds'];
-    case 'held': case 'skipped': return ['undraft', 'one round of undrafts'];
-    default: return ['settle', why?.code ? `one round of PRs to settle (${why.code}${on})` : null];
-  }
-}
+const RELEASES = 'one round of releases', REQUEUES = 'one round of requeue or drop';
 
 // Who clears root `n` and what they do: { who, authority, action, together }. `together` is the action it
 // can share with other roots of the same person, or null. `prOf(n)` is what is known of a PR node (buildView).
@@ -140,13 +129,13 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
     const to = nodes.get(e.to), together = sharedAction(n, { step: asked === 'step', why: e.why });
     if (to.kind === 'session') return { who: to.key, authority: `session:${to.key}`, action: `take ${n.key} in ${to.key}`, together: null };
     if (n.kind === 'pr') {
-      const [verb, shared] = prAsk(prOf(n).why);
-      return person(to.key, `${verb} ${n.key}`, shared);
+      const { t, why } = prOf(n), ask = prAsk(n.key, t, why);
+      return person(to.key, ask.action, ask.together);
     }
     if (e.why === 'unadmitted') return person(to.key, `admit ${n.key}`, 'one admit');
     if (e.why === 'approval') return person(to.key, `approve ${n.key} yourself`, 'one approval');
-    if (e.why === 'failed') return person(to.key, `requeue or drop ${n.key}`, 'one round of requeue or drop');
-    if (e.why === 'pr-closed') return person(to.key, `say what replaces ${n.key}'s closed PR`, 'one round of closed PRs to replace');
+    // One whose PR was closed unmerged takes the same answer as a failed one (desk-q-model.mjs prNeed `closed`).
+    if (e.why === 'failed' || e.why === 'pr-closed') return person(to.key, `requeue or drop ${n.key}`, REQUEUES);
     if (e.why === 'worktree') return person(to.key, `free ${n.key}'s worktree`, 'one round of worktrees to free');
     if (e.why === 'hold' || e.why === 'stuck') return person(to.key, `let ${n.key} start`, RELEASES);
     if (e.why === 'design') return person(to.key, `have the design of ${n.key} rendered`, 'one round of designs');
@@ -162,13 +151,16 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
   const lands = incoming.some((e) => e.done), onlyAfter = incoming.length > 0 && incoming.every((e) => e.kind === 'merge-after');
   switch (n.kind) {
     case 'pr': {
-      const { routed, held, say } = prOf(n);
+      const { routed, held, say, waits } = prOf(n);
       if (routed) return person(routed.to, `settle the review gaps of ${n.key}`, 'one round of review gaps');
-      const epic = incoming.some((e) => e.kind === 'epic-merge');
+      const label = `${incoming.some((e) => e.kind === 'epic-merge') ? 'epic ' : ''}${n.key}`, w = waits(label);
+      if (w?.by === 'person') return person(me, w.action, w.together);
       const states = [...new Set(incoming.flatMap((e) => (e.kind === 'pr-state' ? e.states : [])))];
       if (states.length) return desk(`clear ${n.key} (${states.join(', ')})`);
-      const action = `merge ${epic ? 'epic ' : ''}${n.key}`;
-      return held || say === 'no' ? person(me, action, MERGES) : desk(action, say === 'yes' ? 'desk-auto' : 'desk-ask');
+      if (w) return desk(w.action);
+      // Nothing recorded stands between it and the merge, so whose it is is the merge grant's to say.
+      const ask = mergeAsk(label);
+      return held || say === 'no' ? person(me, ask.action, ask.together) : desk(ask.action, say === 'yes' ? 'desk-auto' : 'desk-ask');
     }
     case 'epic': return desk(`open the epic PR of ${n.key}`);
     case 'driver': return desk(`restart the merge ${n.key}`);
@@ -188,7 +180,9 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
       // merges after it is let go once Jira has it Done (pass/parks.mjs decideMergeHolds).
       if (n.t?.state === 'done' && n.t.result?.pr == null && onlyAfter) return person(me, `mark ${n.key} Done in Jira`, 'one round of tickets to mark Done');
       if (n.t?.state === 'done' && n.t.result?.pr == null) return person(me, `let the tickets behind ${n.key} start`, RELEASES);
-      return graph.ownerFrom(n.stateDir, n.key).owner === 'person' ? person(me, `clear ${n.key}`, sharedAction(n)) : desk(`finish ${n.key}`);
+      if (graph.ownerFrom(n.stateDir, n.key).owner !== 'person') return desk(`finish ${n.key}`);
+      // One held back, for capacity or until a day, is let start as any other hold the person lifts is.
+      return isHeld(n.t) ? person(me, `let ${n.key} start`, RELEASES) : person(me, `clear ${n.key}`, sharedAction(n));
   }
 }
 
@@ -350,7 +344,8 @@ function chainOf(list, nextOf) {
 
 const prTicket = (b, pr) => Object.values(b.q?.tickets ?? {}).find((t) => t?.result?.pr != null && Number(t.result.pr) === Number(pr)) ?? null;
 
-// Whether desk may merge PR `pr` of batch `b`, by the rules its merge driver reads before a merge: `yes`
+// Who the grant lets merge PR `pr` of batch `b`, once nothing recorded holds it (unblock-asks.mjs prWaits,
+// which clearing asks first: this answers for the grant alone, never whether the PR is ready): `yes`
 // where the config grants it, or the batch's tap covers its head and target; `ask` where one yes would let
 // it; `no` where the person merges. The batch's own promotion or epic PR needs §3b Promotion merge's too
 // (promotion-owner.mjs mergeCovered), at the head and target the driver last recorded.
@@ -449,16 +444,30 @@ export function buildView(batches, { now = Date.now(), slugs = [], person = null
       wait(pr, { to: n.id, kind: 'epic-merge', source: b.queue ?? null, since: n.t.park?.since ?? n.t.updated_at ?? n.t.added_at ?? null, key });
     }
   }
+  // PR node `n`'s batch and ticket, the ticket null for the batch's own PR, and what the queue records it
+  // waits on beside its edges (unblock-asks.mjs), which for the batch's own counts once its children are through.
+  const at = (n) => {
+    const b = batches.find((x) => x.repo === n.repo && (x.batch ?? null) === n.batch), t = b ? prTicket(b, n.pr) : null, own = b && promotionReadiness(b.q);
+    const ours = !t && !!own && Number(own.pr) === Number(n.pr) && !own.open.length;
+    return { b, t, waits: (label) => (t || ours ? prWaits(b, t, label) : null) };
+  };
+  // Beside another wait, such as a merge driver that has stopped, what a PR itself asks is a root too.
+  for (const n of graph.nodes.values()) {
+    if (n.kind !== 'pr' || !n.edges.length || n.clearFirst) continue;
+    const w = at(n).waits(n.key);
+    n.clearFirst = w?.by === 'person' || (!!w && n.edges.some((e) => e.kind === 'merge-after'));
+  }
   const deadOf = new Map(graph.roots.filter((r) => r.dead).map((r) => [r.id, r.dead]));
   const dead = (id) => {
     const off = graph.nodes.get(id).edges?.find((e) => e.kind === 'put-off');
     return deadOf.get(id) ?? (off ? { why: 'put off', by: off.by ?? null, at: off.since ?? null } : null);
   };
-  // PR node `n` as its batch has it: `why` it needs the person, who its review gaps are `routed` to, whether
-  // a §4 Merge hold makes it theirs (`held`), and mergeOf's answer, `say`.
+  // PR node `n` as its batch has it: its ticket `t`, `why` it needs the person, who its review gaps are
+  // `routed` to, what it `waits` on (at), whether a §4 Merge hold makes it theirs (`held`), and mergeOf's
+  // answer, `say`, to who may merge it once it waits on nothing.
   const prOf = (n) => {
-    const b = batches.find((x) => x.repo === n.repo && (x.batch ?? null) === n.batch), t = b && prTicket(b, n.pr);
-    return { why: t ? prWhy?.({ q: b.q, ctx: b.ctx }, t) ?? null : null, routed: routedOpen(t),
+    const { b, t, waits } = at(n);
+    return { t, waits, why: t ? prWhy?.({ q: b.q, ctx: b.ctx }, t) ?? null : null, routed: routedOpen(t),
       held: ownHolds(t).length > 0, say: b ? mergeOf(b, n.pr) : 'no' };
   };
   const all = [...new Set([...slugs, ...batches.map((b) => b.repo)])].filter((s) => s != null);

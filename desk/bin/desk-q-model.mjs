@@ -246,6 +246,7 @@ import {
 } from './desk-q-json.mjs';
 import {
   PERSON_MERGES,
+  blockedNote,
   holdText,
   nowNeedsText,
   ownHolds,
@@ -973,7 +974,10 @@ export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state ==
 // conflict the merge driver and the fix tries take on), `needs` when nothing moves until they act.
 // `segs` is WHAT IT NEEDS after the PR number: the reason, then the command. With `now` null, an
 // unfinished check's age is left out. A `needs` also carries `why`, the reason as a code with what it
-// names, which needs-you words for the person (prWhy).
+// names, which needs-you words for the person (prWhy). A `merging` that is not on its way to a merge but
+// behind something else carries `on`, what that is, for the unblock map (unblock-asks.mjs prWaits):
+// `reviewer`, `outage` and `base-push`, each one needs-you item for the repo or batch rather than the
+// PR's own, and `feedback` and `shadow`, which desk clears.
 export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
   const needs = (why, ...segs) => ({ k: 'needs', why, segs }), merging = (...segs) => ({ k: 'merging', segs });
@@ -981,7 +985,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   if (ps.state === 'CLOSED') return needs({ code: 'closed' }, ['closed unmerged: requeue or drop it', null]);
   // Held at this head by the repo's failing reviewer check (pass.mjs gate_hold): needs-you lists that
   // check once, naming every PR it holds, so the PR itself is not a second item.
-  if (gateHeldAt(t)) return merging(['red only on its review gate', WARN], [' · held by the reviewer check, one item for the repo', null]);
+  if (gateHeldAt(t)) return { ...merging(['red only on its review gate', WARN], [' · held by the reviewer check, one item for the repo', null]), on: 'reviewer' };
   // Its review gaps routed to the person config §4 People gives their step (pass/route-steps.mjs): it
   // waits on them, not on the person, and needs-you lists it for information only.
   if (routedOpen(t)) return { k: 'waiting', segs: [[routedText(routedOpen(t)), null]] };
@@ -1015,7 +1019,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
   const fb = /^review feedback: (.+)$/.exec(String(t.merge_blocked ?? ''));
-  if (fb && triesLeft) return merging([fb[1], WARN], [` · the next pass sends it to a worker, ${tryOf(t, ctx)}`, null]);
+  if (fb && triesLeft) return { ...merging([fb[1], WARN], [` · the next pass sends it to a worker, ${tryOf(t, ctx)}`, null]), on: 'feedback' };
   if (fb) return needs({ code: 'feedback', text: fb[1] }, [fb[1], WARN], [' · resolve or answer it', null]);
   // One GitHub's review decision says needs an approving review, or with a red §4 State check of kind
   // approval, waits on a person's approval before the driver merges it.
@@ -1035,7 +1039,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // Red only on an outside reviewer's gate while that reviewer is down: nothing failed and nothing is
     // rerun, so it waits on the reviewer (one repo-level ask on needs-you), its rerun count untouched.
     const down = waitingOnDown(red, ctx.stateChecks, ctx.outages);
-    if (down) return merging([`waiting on ${down.login} (down${down.since ? ` since ${todayOrDay(Date.parse(down.since), now)}` : ''})`, WARN]);
+    if (down) return { ...merging([`waiting on ${down.login} (down${down.since ? ` since ${todayOrDay(Date.parse(down.since), now)}` : ''})`, WARN]), on: 'outage', login: down.login };
     // Only the merge driver reruns a red check, where the grant runs it and §3 ci-rerun lets it. Without
     // that (ctx.rerunsRun), the pass sends a fix try left at once (fix-tries.mjs fixCall), so the PR waits
     // on that worker, and it is the person's only once the tries are spent (issue-1747, 19:52). After
@@ -1048,6 +1052,10 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     if (rerunsTried(ps, red) >= RERUNS_MAX) return merging([`red after ${RERUNS_MAX} reruns: ${names}`, FAIL], [` · ${triesLeft ? 'a worker repairs it next' : 'no fix tries left'}`, null]);
     return merging([red.length > 2 ? `${checksFailed(red.length)}: ${names}` : `${names} failed`, FAIL], [` · ${rerunStep(ps, red, triesLeft, now)}`, null]);
   }
+  // Any other note the merge driver left (stale checks, design files, or one written since): it holds the
+  // merge until a person acts, so the row never promises one. A red PR's repair comes first (above).
+  const blocked = blockedNote(t.merge_blocked, { behind: ps.mergeState === 'BEHIND', pending: gate.state === 'pending' });
+  if (blocked) return needs({ code: 'blocked', ...blocked }, [blocked.text, WARN], [` · ${blocked.step}`, null]);
   // Not red and nothing running, yet not green: a required check that never reported or was skipped.
   // Nothing reruns or repairs that, so the merge driver never merges it. One the base's own workflow
   // now runs the pass reopens the PR for, once per base head (the batch's reopened_at). One only the
@@ -1064,7 +1072,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     if (ctx.basePush === 'yes' || q?.approved?.base_push === true) return merging([`${base} is behind the default branch`, WARN], [' · the next pass syncs it and reopens this PR so CI runs', null]);
     // A supervisor's pass asks once for the batch (the base-push item), from the pass after it reads this.
     const asks = ctx.basePush === 'ask' && (q?.supervised === true || q?.pass?.by === 'supervisor');
-    if (q?.base_push_ask || asks) return merging([`${base} is behind the default branch`, WARN], [' · waits on the base-push item', null]);
+    if (q?.base_push_ask || asks) return { ...merging([`${base} is behind the default branch`, WARN], [' · waits on the base-push item', null]), on: 'base-push', base };
     const text = `required check "${behind[0]}" ${ps.behind[behind[0]]}`;
     return needs({ code: 'behind', names: behind, base: ps.base ?? null, text }, [text, FAIL], [` · sync ${base}, then reopen it`, null]);
   }
@@ -1104,7 +1112,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     const shadow = ctx.shadowHold?.(ps.pr ?? t.result?.pr);
     if (shadow) {
       const waited = Number.isFinite(Date.parse(shadow.since ?? '')) ? ` ${span(Math.max(0, (now ?? Date.now()) - Date.parse(shadow.since)))}` : '';
-      return merging(all, [` · held${waited} for ${shadow.kind === 'review' ? 'shadow review' : 'a shadow-review P0/P1'}`, WARN]);
+      return { ...merging(all, [` · held${waited} for ${shadow.kind === 'review' ? 'shadow review' : 'a shadow-review P0/P1'}`, WARN]), on: 'shadow' };
     }
     // Its files under §4 Merge holds (ownHolds): the driver leaves the merge to a person, which the row's
     // tail names (prSegs), so it promises no merge by itself.

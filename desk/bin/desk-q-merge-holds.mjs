@@ -22,6 +22,30 @@ export function parseHoldNote(note) {
   };
 }
 
+// What the person does about each merge_blocked note merge-driver.sh queue_note writes, by its prefix, on a
+// ticket's PR or the batch's own (promotion.merge_blocked).
+const NOTE_ACTS = [
+  [/^merge hold:/, 'hold'], [/^approval:/, 'approve'], [/^review feedback:/, 'feedback'], [/^merge ref:/, 'push'],
+  [/^(?:stale checks:|behind )/, 'update'], [/^design files:/, 'designs'], [/^merged-tree check:/, 'tree'],
+  // The one note that is desk's: a merge call that never returned, which GitHub is read again for.
+  [/^merge unconfirmed:/, 'confirm'],
+];
+// Note `note` as { text, act }, or null with none. One whose prefix is not known here still holds the PR, so
+// its act is `settle` and never nothing: a note the driver learns to write is the person's until named.
+export function noteOf(note) {
+  const text = String(note ?? '').trim();
+  return text ? { text, act: NOTE_ACTS.find(([re]) => re.test(text))?.[1] ?? 'settle' } : null;
+}
+const NOTE_STEPS = { update: 'update its branch from its base', designs: 'take those files out of it' };
+// Ticket PR note `note`, once desk-q-model.mjs prNeed has read those it words itself, as { text, act, step },
+// or null where it no longer stands. The driver leaves a note about the branch's age in place after its
+// update: `behind` ends once GitHub no longer reads the PR behind, `stale checks` while new checks run.
+export function blockedNote(note, { behind = false, pending = false } = {}) {
+  const n = noteOf(note);
+  if (!n || n.act === 'confirm' || (n.text.startsWith('behind ') && !behind) || (n.text.startsWith('stale checks:') && pending)) return null;
+  return { ...n, step: NOTE_STEPS[n.act] ?? 'settle it' };
+}
+
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
 export const NOW_NEEDS = 'now needs your merge';
