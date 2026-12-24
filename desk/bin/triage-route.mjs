@@ -112,7 +112,10 @@ export async function triageCall(route, prompt, timeout) {
   return r.message;
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) {
   try {
     const [cmd, route, seconds, prompt] = process.argv.slice(2);
     if (cmd === 'resolve') console.log(JSON.stringify(triageRoute({ allowFull: route === '--after' })));
