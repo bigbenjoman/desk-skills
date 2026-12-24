@@ -656,6 +656,7 @@ import {
 import {
   handToWorker as handMemToWorker,
   memBudget,
+  memLeases,
   memPool,
   reserveForWorker,
 } from './mem-lease.mjs';
@@ -6782,7 +6783,6 @@ function otherQueuePorts() {
 // kind is off, the port is leased to this pass, and leaseToWorker hands it to the worker it spawns.
 const portLeaseLines = new Set();
 const portLeases = new Map();
-const memLeases = new Map();
 let leaseBatch;
 try { leaseBatch = E.batchName(); } catch { leaseBatch = null; }
 async function freePort(own = null, key = own?.key ?? BASE_FIX_KEY) {
@@ -7701,7 +7701,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
-  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session });
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: memLeases.get(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
