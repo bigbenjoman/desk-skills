@@ -98,8 +98,12 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   blocked, or one root has held enough tickets for long enough (the two rows after it) whatever else
   runs, it logs a `would do` line for each root of the unblock map in the standing batch's
   `supervisor.log`, and keeps it in `<repo state>/unblock-ledger.jsonl`, once for the same root, action
-  and question. While a queue of the repo's cannot be read it names that queue instead. It does nothing
-  else, at `on` too;
+  and question. While a queue of the repo's cannot be read it names that queue instead. At `on` it also
+  makes desk's own repairs on every tick, at most 3 (`unblock-acts.mjs`): a stopped merge driver
+  started again (by this tick, straight after the step), a failing check's §4 Health fixes run,
+  placeholder values put back in a waiting ticket's env file, and the put-off register's duplicate lines
+  merged. Each has a ledger line with its result, and one that cleared is on the map as already cleared
+  for 7 days. At `report` it only says them;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
   or a ticket admitted or requeued into this one), a park is answered, or, with anything parked,
   failed or held behind a blocker in no batch, `DESK_IDLE_RECHECK_MS` (30 minutes) passes, or

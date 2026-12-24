@@ -31,6 +31,8 @@
 //   items        a row per blocked ticket: { key, batch, state, what, held_by, root, roots, who_acts }, root
 //                the highest-ranked of roots, and held_by null for one that waits on nothing itself
 //   unexplained  rows no root holds: { key, batch, row, why }
+//   cleared      what desk cleared itself in the last 7 days, newest first, from the unblock pass's ledger
+//                (unblock-ledger.mjs clearedRoots). A kept view's alone: buildView reads no ledger
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,9 +55,10 @@ import { archivePath } from './queue-store.mjs';
 import { approvalCovers } from './standing.mjs';
 import { stepAct } from './step-acts.mjs';
 import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
+import { CLEARED_DAYS, clearedRoots, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
-const VERSION = 2;
+const VERSION = 3;
 const HOUR_MS = 60 * 60 * 1000;
 // A view older than this is built again whatever its files say: a park that ages into Needs you, or a merge
 // driver or session that ends, changes the map and writes no file.
@@ -499,8 +502,10 @@ const unblockDir = () => join(E.HOME, '.desk-autopilot', 'unblock');
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 
 // The files the view is read from, by batch: its queue and archive, and in its state folder what the graph
-// and a ticket's row read (a running ticket's log says its worker finished).
-const stateFiles = (s) => [healthFile(s),intakePath(s), join(s, ADMIT_FILE), notNowPath(s), archiveMarker(s), metricsPath(s)];
+// and a ticket's row read (a running ticket's log says its worker finished). A merge driver that starts
+// writes its lock. The standing batch's folder also holds the repo's driver's lock and the unblock pass's ledger.
+const stateFiles = (s) => [healthFile(s),intakePath(s), join(s, ADMIT_FILE), notNowPath(s), archiveMarker(s), metricsPath(s),
+  join(s, 'merge-driver.lock.d', 'pid'), join(s, E.REPO_DRIVER_LOCK, 'pid'), ledgerFile(s)];
 const STATE_DIRS = ['triage', 'orchestrators', 'logs'];
 function inputFiles(repos) {
   const files = [];
@@ -521,6 +526,11 @@ function inputFiles(repos) {
 // on where the caller runs.
 const fingerprint = (repos, person) => inputsPrint(inputFiles(repos), [fileURLToPath(import.meta.url), person ?? '']);
 
+// Repo `slug`'s cleared list. A ledger that cannot be read lists none.
+function clearedIn(slug, now) {
+  try { return clearedRoots(ledgerLines(ledgerFile(E.batchPaths(slug).state)), { now }); } catch { return []; }
+}
+
 // The view of every configured repo: the kept one while no input has changed and it is under REBUILD_MS old,
 // else one built now and kept. A build another process is making is waited for up to `waitMs`, then made
 // here without being kept.
@@ -532,7 +542,8 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
   };
   const build = (fp) => {
     const { batches, unread } = loadBatches({ slugs: repos.map((r) => r.slug) });
-    return { ...buildView(batches, { now, slugs: repos.map((r) => r.slug), ...options }), fingerprint: fp, unread };
+    const view = buildView(batches, { now, slugs: repos.map((r) => r.slug), ...options });
+    return { ...view, repos: view.repos.map((r) => ({ ...r, cleared: clearedIn(r.slug, now) })), fingerprint: fp, unread };
   };
   let fp = fingerprint(repos, options.person);
   const last = kept(fp);
@@ -551,11 +562,17 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
   } finally { unlock(held); }
 }
 
-// A repo's view as plain lines: its headline, then its path.
+function clearedLine(c) {
+  const freed = [...new Set([...c.freed.startable, ...c.freed.closes])];
+  const at = c.at.slice(0, 16).replace('T', ' '); // cut-ok: a time
+  return `${at} UTC ${c.action}${c.detail ? ` (${c.detail})` : ''}: freed ${freed.length ? `${freed.length} (${freed.join(', ')})` : 'no ticket'}`;
+}
+// A repo's view as plain lines: its headline, then its path, then what desk has cleared.
 export function unblockLines(r) {
   const n = (list, word) => (list.length ? `${word} ${list.length}` : null);
   return [r.headline, ...r.path.map((s) => {
     const does = [n(s.frees.startable, 'lets start'), n(s.frees.closes, 'closes'), n(s.frees.later, 'helps free')].filter(Boolean).join(', ');
     return `${s.step}. ${s.action} (${WHO[s.desk_may_act](s)})${does ? `: ${does}` : ''}${s.after.length ? `, after step ${s.after.join(', ')}` : ''}`;
-  }), ...(r.unexplained.length ? [`Not explained: ${r.unexplained.map((u) => u.key).join(', ')}`] : [])];
+  }), ...(r.unexplained.length ? [`Not explained: ${r.unexplained.map((u) => u.key).join(', ')}`] : []),
+  ...(r.cleared?.length ? [`Already cleared by desk in the last ${CLEARED_DAYS} days:`, ...r.cleared.map(clearedLine)] : [])];
 }

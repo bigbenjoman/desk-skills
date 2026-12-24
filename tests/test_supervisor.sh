@@ -509,6 +509,14 @@ rm -f "$T/unblock-step.json"
 queue true '{}' "$RUNNING" b6
 out=$(tick)
 check "DS-1810 AC2: with a worker running the step still runs, told so" '[ "$(tail -1 "$T/unblock-step.calls")" = "step --busy" ] && [ "$(grep -c " unblock pass:" "$LOG")" = 1 ]'
+# DS-1812: the step asks for the merge driver, which the same tick starts.
+queue true '{}' "$DONE" b7
+was=$(started); out=$(tick)
+check "DS-1812 AC1 control: this tick starts no driver of its own accord" '[ "$(started)" = "$was" ]'
+echo '{"lines":["asked for: restart the merge driver b7"],"driver":true}' > "$T/unblock-step.json"
+out=$(tick)
+check "DS-1812 AC1: a step that asks for the merge driver has the same tick start it, after its line" '[ "$(started)" = $((was + 1)) ] && [ "$(grep -n "unblock pass: asked for: restart the merge driver b7$" "$LOG" | tail -1 | cut -d: -f1)" -lt "$(grep -n "^merge driver: started" "$LOG" | tail -1 | cut -d: -f1)" ]'
+rm -f "$T/unblock-step.json"
 queue true '{}' "$DONE" b2
 
 # ---- DS-269: an idle batch rechecks on a timer, and any answer to a park wakes it -------------------

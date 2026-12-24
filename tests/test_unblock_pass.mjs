@@ -1,5 +1,6 @@
 // suite: unblock pass (DS-1810: what it would do about each root, once each; DS-1130: the item that frees the most, pushed while nothing runs)
 // layer: L2
+// covers: desk/bin/unblock-pass.mjs desk/bin/unblock-acts.mjs desk/bin/unblock-ledger.mjs
 // The CLI runs over fixture queues under a throwaway HOME, DESK_HOME and config root. Nothing touches your
 // real ~/.claude or state.
 import { spawnSync } from 'node:child_process';
@@ -118,6 +119,124 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   queue('Which weight?');
   t('DS-1810 AC4 the thresholds are read from their rows', [run('step'), run('step', '--busy')], [{ lines: [] }, { lines: [] }]);
   t('a command it does not have is a usage error', run('nope').status, 2);
+}
+
+// ---- DS-1812: the repairs it makes itself --------------------------------------------------------
+{
+  const { spawn } = await import('node:child_process');
+  const { MAX_ACTS, takeActs } = await import('../desk/bin/unblock-acts.mjs');
+  const { putOffEntry } = await import('../desk/bin/not-now.mjs');
+  const { unblockLines } = await import('../desk/bin/unblock-view.mjs');
+  const SLUG = 'acme__mill', now = Date.now(), ago = (h) => new Date(now - h * 3600000).toISOString();
+  const queueDir = join(process.env.DESK_HOME, 'repos', SLUG), state = join(process.env.HOME, '.desk-autopilot', SLUG), conf = join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG);
+  const main = join(T, 'mill'), trees = join(T, 'mill-worktrees'), file = join(state, 'unblock-ledger.jsonl');
+  for (const d of [queueDir, state, conf, main, trees]) mkdirSync(d, { recursive: true });
+  const row = (v) => writeFileSync(join(conf, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/mill\` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${main}\` |\n| Worktrees directory | \`${trees}\` |\n\n## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| \`standing-merge\` | \`yes\` |\n\n## 3b. Cost and autonomy\n\n| Field | Your setting |\n|---|---|\n| Unblock pass | \`${v}\` |\n\n## 4. Services\n\n| Field | Value |\n|---|---|\n| Env files | \`.env.local\` |\n| Health fixes | \`database: docker start mill-db\` |\n`);
+  const queue = (tickets, batch = null) => {
+    const dir = batch ? join(queueDir, 'batches', batch) : queueDir;
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(batch ? join(state, 'batches', batch) : state, { recursive: true });
+    writeFileSync(join(dir, 'queue.json'), JSON.stringify({ version: 1, batch: batch ?? 'b1', supervised: true, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, added_at: ago(9), ...v }])) }));
+  };
+  const run = (cmd = 'unblock-pass.mjs', ...args) => {
+    const r = spawnSync(process.execPath, [join(HERE, '..', 'desk', 'bin', cmd), ...args], { cwd: join(T, 'repo'), encoding: 'utf8', env: { ...process.env, DESK_REPO_OVERRIDE: 'acme/mill' } });
+    try { return JSON.parse(r.stdout); } catch { return { status: r.status, out: `${r.stdout}${r.stderr}` }; }
+  };
+  const step = () => run('unblock-pass.mjs', 'step');
+  const ledger = () => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  const did = () => ledger().filter((e) => e.result).map((e) => `${e.result} ${e.root.replace(`:${SLUG}`, '')}`);
+  const cleared = () => run('desk-q.mjs', '--json', 'unblock', SLUG).cleared;
+  const reset = () => { for (const f of [file, join(state, 'health.json'), join(state, 'not-now.jsonl')]) rmSync(f, { force: true }); rmSync(join(queueDir, 'batches'), { recursive: true, force: true }); };
+
+  // A child done on an open PR, a ticket held behind it, and no merge driver.
+  const stopped = { 'D-1': { state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', head: 'abc', at: ago(2) } }, 'D-2': { state: 'parked', held_by: 'D-1', park: { question: 'held by orchestrator: blocked by D-1 — starts once their PRs merge', since: ago(2) } } };
+  queue(stopped);
+  row('report');
+  const said = step();
+  t('DS-1812 AC5 at report a stopped driver is only said: none is asked for, and no line has a result', [said.driver, said.lines?.[0]?.startsWith('would do: restart the merge driver standing'), did()], [undefined, true, []]);
+  rmSync(file, { force: true });
+  row('on');
+  const asked = step();
+  t('DS-1812 AC1 at on, with unmerged children and no live driver, the step asks for the driver', asked.driver, true);
+  t('DS-1812 AC1 and the ledger records it, with what it holds', ledger().filter((e) => e.result).map((e) => [e.result, e.root, e.mode, e.frees.startable]), [['asked', `driver:${SLUG}:standing`, 'on', ['D-2']]]);
+  t('DS-1812 AC3 a driver only asked for is not yet cleared', cleared(), []);
+  // The driver the supervisor started, holding the repo's lock.
+  const driver = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { stdio: 'ignore' }), lock = join(state, 'merge-driver', 'repo.lock.d');
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, 'pid'), `${driver.pid}\n`);
+  t('DS-1812 AC1 once it runs, the next step asks for none', step().driver, undefined);
+  t('DS-1812 AC3 and the next map lists it as already cleared, with what it freed', cleared().map((c) => [c.kind, c.frees, c.freed.startable]), [['driver', 1, ['D-2']]]);
+  t('DS-1812 AC3 the map\'s lines say so too', unblockLines(run('desk-q.mjs', '--json', 'unblock', SLUG)).slice(-2).map((l) => l.replace(/^\S+ \S+ UTC/, '<time>')), ['Already cleared by desk in the last 7 days:', '<time> restart the merge driver standing (the merge driver is running): freed 1 (D-2)']);
+  step();
+  t('DS-1812 a driver cleared once is recorded once', did(), ['asked driver:standing', 'cleared driver:standing']);
+  driver.kill('SIGKILL');
+  rmSync(lock, { recursive: true });
+  step(); step();
+  const third = step();
+  t('DS-1812 a driver that never comes up is asked for twice, then left', [did().filter((x) => x === 'asked driver:standing').length, third.driver], [3, undefined]);
+
+  // A check whose fix a pass has run: health.mjs keeps the run while the streak lasts.
+  reset();
+  queue({ 'H-1': { state: 'queued' } });
+  const health = (rec) => writeFileSync(join(state, 'health.json'), JSON.stringify({ at: ago(0), results: {}, failing: [], holding: [], since: {}, ...rec }));
+  const fixed = { since: ago(1), at: ago(0), command: 'docker start mill-db', ok: true, passed: true, tried: 'desk ran its fix, and the check passed' };
+  health({ fix_runs: { database: fixed } });
+  step(); step();
+  t('DS-1812 AC2 a fix run is recorded once per failure streak', did(), ['cleared health:database']);
+  t('DS-1812 AC3 with the ticket the failing check was holding', cleared().map((c) => [c.kind, c.freed.startable]), [['health', ['H-1']]]);
+  health({ failing: ['database'], holding: ['database'], since: { database: ago(0.5) }, fix_runs: { database: { ...fixed, since: ago(0.5), passed: false } } });
+  step(); step();
+  t('DS-1812 AC2 a new streak is a new line, and a fix that failed is not listed as cleared', [did(), cleared().length], [['cleared health:database', 'failed health:database'], 1]);
+
+  // No pass has read the checks for a while (a batch at rest): the step runs them, and so the fix, itself.
+  const { tierOne } = await import('../desk/bin/unblock-acts.mjs');
+  const { loadBatches } = await import('../desk/bin/wait-graph.mjs');
+  const due = (at, more = {}) => {
+    health({ at, failing: ['database'], holding: ['database'], since: { database: ago(3) }, ...more });
+    return tierOne({ slug: SLUG, view: null, past: [], batches: loadBatches({ slugs: [SLUG] }).batches, fixes: [{ check: 'database', command: 'docker start mill-db' }], rows: { files: [] } }).todo.map((a) => a.entries.map((e) => `${e.root} ${e.frees.startable}`));
+  };
+  t('DS-1812 AC2 a failing check no pass has read for 15 minutes has its fix run by the step', due(ago(1)), [[`health:${SLUG}:database H-1`]]);
+  t('DS-1812 AC2 not while passes still read it, nor where its fix has run this streak', [due(ago(0.1)), due(ago(1), { fix_runs: { database: { ...fixed, passed: false } } })], [[], []]);
+
+  // A register with a duplicate, in four batches at once.
+  reset();
+  const twice = (dir) => writeFileSync(join(dir, 'not-now.jsonl'), [30, 20].map((h) => `${JSON.stringify(putOffEntry({ question: 'which?', ticket: 'P-1', at: ago(h) }))}\n`).join(''));
+  const dirs = [state, ...['B-1', 'B-2', 'B-3'].map((b) => { queue({ [`${b}0`]: { state: 'queued' } }, b); return join(state, 'batches', b); })];
+  queue({ 'P-1': { state: 'parked', park: { question: 'which?', since: ago(30) } } });
+  for (const d of dirs) twice(d);
+  const lines = () => dirs.map((d) => readFileSync(join(d, 'not-now.jsonl'), 'utf8').trim().split('\n').filter((l) => !JSON.parse(l).migrated).length);
+  row('report');
+  const report = step();
+  t('DS-1812 AC5 at report every repair is said and no register is changed', [report.lines?.filter((l) => l.startsWith('would do: merge the duplicate lines')).length, lines(), did()], [4, [2, 2, 2, 2], []]);
+  row('on');
+  const capped = step();
+  t('DS-1812 AC4 with 4 repairs to make, 3 are made', [did().length, lines().filter((n) => n === 1).length, capped.lines?.includes('1 more repair(s) wait for the next tick')], [3, 3, true]);
+  step(); step();
+  t('DS-1812 AC4 the next tick makes the fourth, and none is made or recorded twice', [did().length, lines()], [4, [1, 1, 1, 1]]);
+
+  // What a pass's own repairs did counts towards the 3.
+  const act = (n) => ({ entries: [{ root: `r${n}` }], run: () => ({ result: 'cleared' }) });
+  const took = await takeActs({ records: [{ root: 'done' }], todo: [1, 2, 3].map(act) });
+  t('DS-1812 AC4 a repair already made this tick is one of the 3', [MAX_ACTS, took.entries.map((e) => e.root), took.left], [3, ['done', 'r1', 'r2'], 1]);
+  const threw = await takeActs({ records: [], todo: [{ entries: [{ root: 'r' }], run: () => { throw new Error('disk full'); } }] });
+  t('DS-1812 a repair that throws is recorded as failed', threw.entries, [{ root: 'r', result: 'failed', detail: 'disk full' }]);
+
+  // A worktree's env file from before placeholders were kept.
+  reset();
+  const wt = join(trees, 'E-1'), busyWt = join(trees, 'E-2'), left = '# APP_API_KEY left out by desk: workers hold no keys\n# REAL_API_KEY left out by desk: workers hold no keys\nMODE=dev\n';
+  for (const d of [wt, busyWt]) { mkdirSync(d, { recursive: true }); writeFileSync(join(d, '.env.local'), left); }
+  writeFileSync(join(main, '.env.local'), `APP_API_KEY=dummy\nREAL_API_KEY=${'a1b2c3d4'.repeat(4)}\nMODE=live\n`);
+  queue({ 'E-1': { state: 'parked', worktree: wt, park: { question: 'which?', since: ago(1) } }, 'E-2': { state: 'running', worktree: busyWt } });
+  const env = (d) => readFileSync(join(d, '.env.local'), 'utf8');
+  row('report');
+  step();
+  t('DS-1812 AC5 at report the env file is left as it is', env(wt), left);
+  row('on');
+  step(); step();
+  t('DS-1812 a waiting ticket\'s worktree gets its placeholder back, and never a key', env(wt), left.replace(/^# APP_API_KEY.*$/m, 'APP_API_KEY=dummy'));
+  t('DS-1812 a worktree a worker runs in is left alone', env(busyWt), left);
+  t('DS-1812 it is recorded once, naming the variable and not its value', ledger().filter((e) => e.result).map((e) => [e.key, e.detail]), [['E-1', 'put back APP_API_KEY in .env.local']]);
+  row('off');
 }
 
 // ---- DS-1130: the one item pushed ----------------------------------------------------------------

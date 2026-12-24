@@ -1061,6 +1061,10 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   // needs, so the round starts it for them.
   if (batches.some((b) => { const t = lastTick(b.state); return t?.driver && t.began > start; })) driverWanted = true;
   if (!named && lightWaiting(batches[0].state)) driverWanted = true;
+  // Before the driver's start, so a batch left with none is still on the map it reads, and is recorded.
+  try { if (unblockPass(batches[0].state)) driverWanted = true; } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} unblock pass: the step failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
   startDriver(batches);
   // After the passes, which leave the evidence it reads: before them, the first round after the computer
   // slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence is
@@ -1072,9 +1076,6 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   quotaSnapshot(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
-  }
-  try { unblockPass(batches[0].state); } catch (e) {
-    try { logTo(batches[0].state)([`== ${stamp()} unblock pass: the step failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   try { keepAwake(batches); } catch { /* the next tick tries again */ }
   noteRound(batches[0].state, {
@@ -1725,12 +1726,14 @@ function unblockRun(log, what, args) {
     return null;
   }
 }
-// What the unblock pass would do about the repo's roots, once a tick and after its passes, so it counts
-// this tick's own. What it says for the first time goes in the standing batch's log.
+// What the unblock pass did and would do about the repo's roots, once a tick and after its passes, so it
+// counts this tick's own. What it says for the first time goes in the standing batch's log.
+// -> whether it asks for the repo's merge driver, which this process starts and watches.
 function unblockPass(standing) {
-  if (!firstTime('unblock-pass')) return;
-  const lines = unblockRun(logTo(standing), 'unblock pass', ['step', ...(workersRunning() ? ['--busy'] : [])])?.lines;
+  if (!firstTime('unblock-pass')) return false;
+  const r = unblockRun(logTo(standing), 'unblock pass', ['step', ...(workersRunning() ? ['--busy'] : [])]), lines = r?.lines;
   if (lines?.length) logTo(standing)([`== ${stamp()} unblock pass: ${lines[0]}`, ...lines.slice(1)]);
+  return r?.driver === true;
 }
 
 // While no worker runs in any of the repo's batches, the item that frees the most, waiting 2 hours or
