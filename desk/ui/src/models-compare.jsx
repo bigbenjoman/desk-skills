@@ -8,7 +8,7 @@ import { Unanswered } from './loading.jsx';
 import { costText, creditsOf, effortName, harnessName, indexText, poundText } from './models-catalogue.js';
 import { chartOf, costOf, deskOf, differsText, MAX_PICKED, monthText, paretoOf, perHundred, pickedEffort, pickedModel, PLOT, pointsOf, whyNoCost } from './models-compare.js';
 import { BTN, CELL, chosen, CONTROL, GROUP, Notice, Sites, Sub, Table, Th } from './models-parts.jsx';
-import { readAgain } from './resources.js';
+import { readAgain, readTrusted, readUrl } from './resources.js';
 import { listed } from './words.js';
 
 const FAILED = "desk can't compare these models.";
@@ -132,23 +132,34 @@ function DeskTasks({ body, results }) {
 }
 
 const BASES = [['benchmark', 'Benchmark'], ['desk', 'Accepted Desk tasks']];
-// `picks` are the ticked models still in the catalogue `items`, compared in the catalogue's `order`.
-export function Compare({ picks, items, order, again, get, go }) {
+// A comparison's last answer stays, with when it was read, over a catalogue that can no longer be trusted.
+const readSides = readTrusted(readUrl, (url) => url);
+// What the page reads while it is `on`, held by the screen, whose notices and Refresh cover these reads as they do its
+// own. `picks` are the ticked models still in `owner`'s catalogue `items`, compared in the catalogue's `order`.
+export function useCompared({ on, picks, items, order, owner, again, get }) {
   const [basis, setBasis] = useKept('compare-basis', 'benchmark');
   const [wanted, setVersion] = useKept('compare-version', '');
   const versionOf = useMemo(() => new Map(picks.map((p) => [p, items.find((m) => m.id === pickedModel(p))?.efforts.find((e) => e.effort === pickedEffort(p))?.version ?? null])), [picks, items]);
   const versions = [...new Set(versionOf.values())].filter(Boolean).sort();
   const version = versions.includes(wanted) ? wanted : '';
   const ids = picks.filter((p) => !version || versionOf.get(p) === version);
-  const url = ids.length ? `/api/compare?ids=${ids.map(encodeURIComponent).join(',')}&order=${order}&harness=any` : null;
-  const read = useRead(get, url, again, FAILED, { keep: true });
-  const own = useRead(get, url && basis === 'desk' ? `${url}&basis=desk` : null, again, FAILED);
+  const url = on && ids.length ? `/api/compare?ids=${ids.map(encodeURIComponent).join(',')}&order=${order}&harness=any${owner ? `&owner=${encodeURIComponent(owner)}` : ''}` : null;
+  const ownUrl = url && basis === 'desk' ? `${url}&basis=desk` : null;
+  const sides = useRead(get, url, again, FAILED, { keep: true, read: readSides });
+  const own = useRead(get, ownUrl, again, FAILED, { read: readSides });
+  // The answer before stands in for a new one only while every model in it is still picked.
+  const read = sides?.pending && !sides.body.items.every((i) => picks.includes(i.id)) ? null : sides;
+  return { basis, setBasis, versions, version, setVersion, url, ownUrl, read, own };
+}
+
+export function Compare({ picks, basis, setBasis, versions, version, setVersion, url, ownUrl, read, own, go }) {
   const catalogue = (e) => { e.preventDefault(); go('/models'); };
   if (!picks.length) {
     return <Notice data-state="none-picked" title="No models picked yet" action={<button type="button" className={BTN} onClick={() => go('/models')}>Choose models</button>}>Tick up to {MAX_PICKED} models in the catalogue to see them side by side.</Notice>;
   }
   const waiting = (what) => <p role="status" className="m-0 text-[13px] text-muted-fg">{what}</p>;
-  const failed = read?.error ? [read, url] : basis === 'desk' && own?.error ? [own, `${url}&basis=desk`] : null;
+  const wrong = (r) => r?.error ?? (r?.body?.state === 'unreadable' ? 'Desk can’t read its model catalogue, so it can’t compare these models.' : null);
+  const failed = wrong(read) ? [wrong(read), url] : wrong(own) ? [wrong(own), ownUrl] : null;
   return (
     <>
       <div className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-2 text-[13px]">
@@ -157,7 +168,7 @@ export function Compare({ picks, items, order, again, get, go }) {
         <select aria-label="Comparison basis" value={basis} onChange={(e) => setBasis(e.target.value)} className={`${CONTROL} ml-auto font-medium`}>{BASES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
         <select aria-label="Benchmark version" value={version} onChange={(e) => setVersion(e.target.value)} className={`${CONTROL} font-medium`}><option value="">All versions</option>{versions.map((v) => <option key={v}>{v}</option>)}</select>
       </div>
-      {failed ? <Unanswered error={failed[0].error} retry={() => readAgain(failed[1])} />
+      {failed ? <Unanswered error={failed[0]} retry={() => readAgain(failed[1])} />
         : !read ? waiting('Loading the comparison…')
           : basis === 'benchmark' ? <Benchmark body={read.body} credits={creditsOf(read.body.items.map((i) => i.figures.source))} />
             : own ? <DeskTasks body={read.body} results={own.body} /> : waiting('Reading desk’s own results…')}

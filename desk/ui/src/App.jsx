@@ -132,7 +132,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
     <>
       <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} jumped={jumped} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
         banners={banners} search={() => setPalette(true)} reach={reach} server={server} asOf={asOf} sized={sized}>
-        {down && !browsing ? card : Screen ? <HistoryScreen key={`${screen.id}:${restoreKey}`} entry={entry}><Screen path={path} go={open} snapshot={c.snapshot} sized={sized} get={read} routes={routes} Events={Events} /></HistoryScreen> : (
+        {down && !browsing ? card : Screen ? <HistoryScreen key={`${screen.id}:${restoreKey}`} entry={entry}><Screen path={path} go={open} snapshot={c.snapshot} sized={sized} retry={c.retry} get={read} routes={routes} Events={Events} /></HistoryScreen> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
             <h1 className="text-base font-semibold">Desk</h1>
             {/* The live snapshot's time: a copy kept past its window is the title bar's "◌ As of" (useAsOf). */}
@@ -222,10 +222,10 @@ function useKeptReads(get, outages) {
     } catch (e) {
       const copy = isRead ? kept.current.get(url) : null;
       // Marked as kept, so the store does not save it as a read made now (resources.js KEPT_HEADER).
-      if (copy) return new Response(copy.body, { status: 200, headers: { 'Content-Type': copy.type, [KEPT_HEADER]: '1' } });
+      if (copy) return new Response(copy.body, { status: 200, headers: { 'Content-Type': copy.type, [KEPT_HEADER]: String(copy.at) } });
       throw e;
     }
-    if (isRead && r.status === 200) kept.current.set(url, { body: await r.clone().text(), type: r.headers.get('Content-Type') ?? 'application/json' });
+    if (isRead && r.status === 200) kept.current.set(url, { body: await r.clone().text(), type: r.headers.get('Content-Type') ?? 'application/json', at: Date.now() });
     return r;
   }, [get, outages]);
 }

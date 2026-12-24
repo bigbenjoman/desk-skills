@@ -27,7 +27,7 @@ writeFileSync(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule 
   '| Name | Account | Plan | Model |', '|---|---|---|---|', '| one | a@x.io | Go Plus | - |', ''].join('\n'));
 
 const { publish, migrateLegacy, reverseLegacy } = await import('../desk/bin/models-store.mjs');
-const { importDocument, rollback } = await import('../desk/bin/models-catalogue.mjs');
+const { FEEDS, importDocument, refresh, rollback } = await import('../desk/bin/models-catalogue.mjs');
 const { modelsDir } = await import('../desk/bin/usage-files.mjs');
 const { auditFile } = await import('../desk/bin/model-router-observe.mjs');
 
@@ -122,7 +122,7 @@ const files = () => readdirSync(USAGE, { recursive: true, withFileTypes: true })
 const before = files();
 
 // ---- the guards every other route has
-const EVERY = ['/api/models', `/api/models/${id(PRO)}`, `/api/compare?ids=${id(41)}`, '/api/decisions?of=routing', '/api/performance', '/api/policy'];
+const EVERY = ['/api/models', `/api/models/${id(PRO)}`, `/api/compare?ids=${id(41)}`, '/api/decisions?of=routing', '/api/performance', '/api/policy', '/api/sources'];
 t('each read needs a session', await Promise.all(EVERY.map(async (p) => (await get(p, {})).status)), EVERY.map(() => 401));
 t('and the app\'s Host and Origin', [(await get(EVERY[0], { ...signed, Host: 'evil.example' })).status, (await get(EVERY[0], { ...signed, Origin: 'http://evil.example' })).status], [403, 403]);
 t('and takes no write', (await callPort(PORT, 'POST', '/api/policy', { headers: { ...signed, Origin: ORIGIN }, body: '{}' })).status, 405);
@@ -164,6 +164,7 @@ t('AC1 one measured on an older version has no rank and comes after every one th
 
 t('DS-1885 AC2 a route says which plan covers it, its region and tools, and one on hold is covered by none', [pro.routes[0].plans, pro.routes[0].region, pro.routes[0].tools, balance.items.find((i) => i.release === 'plain').routes[0].plans, pro.prohibited],
   [[{ kind: 'claude', plan: null }], 'eu', ['Bash'], [], false]);
+t('DS-1890 AC2 a route says whether its plan\'s allowance was read, never a zero', [pro, balance.items.find((i) => i.release === 'open'), balance.items.find((i) => i.release === 'plain')].map((i) => i.routes[0].quota), ['read', 'unread', null]);
 t('DS-1885 the model desk starts workers on says at which effort, by the name in force', balance.items.filter((i) => i.desk_default).map((i) => [i.release, i.desk_default]), [['pro', 'medium']]);
 
 // ---- AC5: eight agents on 256 GB
@@ -198,6 +199,13 @@ t('work accepted is missing, not zero', [perf.items[0].accepted, perf.items[0].m
 const pol = await read('/api/policy');
 t('the policy is the shadow router\'s, with lapsed evidence said', [pol.state, pol.mode, pol.items.map((c) => [c.id, c.evidence.expired]), pol.threshold, pol.prohibited], ['current', 'shadow', [['claude/claude-opus-5-5@claude-code:high', true]], 0.6, ['fable']]);
 t('and says when its file was written, not when it was read', pol.asOf, statSync(join(USAGE, 'model-router.json')).mtime.toISOString());
+
+// ---- DS-1890: the sources, before any feed was read. The refreshes that go wrong are at the end.
+const sourced = async () => Object.fromEntries((await read('/api/sources')).items.map((i) => [i.id, i]));
+const first = await sourced();
+t('DS-1890 every source is listed, one never read as missing', Object.values(first).map((i) => [i.id, i.kind, i.status]), [['scores:bench.example', 'scores', 'ok'], ['speeds:bench.example', 'speeds', 'ok'], ['claude', 'models', 'missing'], ['codex', 'models', 'missing'],
+  ['gateway', 'tariffs', 'missing'], ['quota:claude', 'quota', 'ok'], ['quota:opencode-go', 'quota', 'unread'], ['outcomes', 'outcomes', 'ok']]);
+t('DS-1890 AC1 a source gives when it was last read, how long that stands and under what licence', [first['quota:claude'].good_at, first['quota:claude'].until, first['scores:bench.example'].good_at, first['scores:bench.example'].licence, first['quota:opencode-go'].good_at], [AT, LATER, AT, 'CC-BY-4.0', null]);
 
 // ---- AC2: refusals
 for (const [what, path, want] of [
@@ -347,18 +355,65 @@ const list = (...paths) => importDocument('acme', JSON.stringify({ v: 1, source:
   as_of: AT, effective_from: AT, effective_to: LATER, rows: paths.map((path) => ({ path, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1 })) }), { now }).status;
 const usable = async () => { const { routes: [r], runnable } = (await read(`/api/models/${id(OPEN)}`)).items[0]; return [runnable && r.runnable, r.covered, r.held, names(await read('/api/models?runnable=true'))]; };
 t('a route its source lists can be run', [list('opencode-go/glint/open'), await usable()], ['published', [true, true, ['pool_unread'], ['open']]]);
-const priced = async () => (await read(`/api/compare?ids=${at(OPEN, 'high')}&harness=any&order=balance`)).items[0].example;
-const listed = await priced();
+const listed = (await read(`/api/compare?ids=${at(OPEN, 'high')}&harness=any&order=balance`)).items[0].example;
 t('DS-1887 AC1 the example task is priced at the list\'s own prices in pounds, with none and all of its input cached', [Math.round(listed.gbp.at_0 * 1e12), Math.round(listed.gbp.at_100 * 1e12), listed.source], [858000, 858000, { site: 'bench.example', attribution: 'Bench' }]);
 t('and once that list is rolled back it is held and cannot be, though its subscription still covers it', [list('opencode-go/glint/open', 'opencode-go/glint/new'), rollback('acme', 'bench', { now }).rev, await usable()],
   ['published', 1, [false, true, ['pool_unread', 'rolled_back'], []]]);
 reverseLegacy('acme', { now });
 const back = await read(`${deskUrl}&order=quality`);
 t('DS-1887 once the sidecar naming the owner\'s repos is rolled back, no work is counted and no figure given', [back.desk.state, back.items.map((i) => [i.attempts, i.accepted, i.per_task_usd])], ['reversed', [[0, 0, null], [0, 0, null], [0, 0, null]]]);
+
+// ---- DS-1890: feeds that go wrong, a price that moves and a model no longer offered
+writeFileSync(join(modelsDir('acme'), 'sources.json'), JSON.stringify({ v: 1, sources: Object.entries(FEEDS).map(([id, f]) => ({ id, url: f.url, licence: 'Example terms', attribution: 'Example Gateway', rights_until: null })) }));
+const PATH = 'opencode-go/glint/open';
+const answers = (status, body = null, headers = {}) => async () => new Response(body && JSON.stringify(body), { status, headers });
+const listing = (input) => ({ object: 'list', data: [{ id: PATH, object: 'model', name: 'Open', pricing: { input, output: '0.000002' } }] });
+const pull = async (fetch) => { now += 40 * 60_000; await refresh('acme', 'gateway', { clock: () => now, sleep: async () => {}, random: () => 0, fetch }); return (await sourced()).gateway; };
+const good = await pull(answers(200, listing('0.000001')));
+t('DS-1890 a feed read is sound, credited and dated', [good.status, good.attribution, good.site, typeof good.good_at, Date.parse(good.until) > now], ['ok', 'Example Gateway', 'ai-gateway.vercel.sh', 'string', true]);
+const wrong = [];
+for (const [http, body, headers] of [[503], [401], [200, { nothing: 'like it' }], [429, null, { 'retry-after': '900' }]]) { const g = await pull(answers(http, body, headers)); wrong.push([g.status, g.good_at === good.good_at, g.retry_at && Date.parse(g.retry_at) > now - 60_000]); }
+t('DS-1890 AC1 AC3 one offline, refused, corrupted or limited says which, and its last good reading and date stay', wrong, [['offline', true, true], ['refused', true, null], ['failed', true, null], ['limited', true, true]]);
+t('DS-1890 AC3 and once it answers it is sound again, with a new date', await pull(answers(200, listing('0.000001'))).then((g) => [g.status, g.code, g.retry_at, g.good_at > good.good_at]), ['ok', null, null, true]);
+await refresh('acme', 'codex', { clock: () => now, env: { HOME, CODEX_HOME: join(T, 'none') } });
+const { codex, bench } = await sourced();
+t('DS-1890 AC3 a tool\'s own list on this Mac that cannot be read is a failed read, never a provider offline', [codex.status, codex.code, codex.good_at], ['failed', 'list_unreadable', null]);
+t('DS-1890 AC1 a copy put back is dated by when it was read, not when the one it replaced was', [bench.status, bench.code, bench.good_at], ['stale', 'rolled_back', AT]);
+importDocument('acme', JSON.stringify({ v: 1, source: { id: 'ended', provider: 'elsewhere', url: 'https://ended.example/list', licence: 'Example terms', attribution: 'Ended', rights_until: new Date(now + 1).toISOString() },
+  as_of: AT, effective_from: AT, effective_to: null, rows: [{ path: 'glint/ended', currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1 }] }), { now });
+t('DS-1890 AC3 a licence that has ended is what is said, whatever else holds the copy', await sourced().then(({ ended }) => [ended.status, ended.code]), ['refused', 'rights_expired']);
+const pointer = join(modelsDir('acme'), 'catalogue', 'gateway.json'), whole = readFileSync(pointer, 'utf8');
+await pull(answers(503));
+writeFileSync(pointer, '{}');
+const damaged = [(await sourced()).gateway, await pull(answers(200, listing('0.000001')))];
+t('DS-1890 AC1 a damaged copy is said to be one, before and after a refresh is refused over it', damaged.map((g) => [g.status, g.code]), [['failed', 'unreadable'], ['failed', 'unreadable']]);
+writeFileSync(pointer, whole);
+
+const fifth = JSON.parse(JSON.stringify(fourth));
+// A route billed by price, which no plan can cover, and a reading that never said how long it stands.
+fifth.routes.push(route(47, PRO, 'vercel-ai-gateway', PATH, 'high'));
+fifth.windows.push(rec(72, { pool_id: id(52), window: 'weekly', model_ids: null, used: 40, limit: 100, unit: 'percent', resets_at: '2026-12-30T00:00:00Z', observed_at: AT, expires_at: null, missing: { model_ids: 'not_applicable', expires_at: 'not_published' } }));
+await pull(answers(200, listing('0.000003')));
+Object.assign(fifth.models.find((m) => m.id === id(OPEN)), { lifecycle: 'retired', version: 2 });
+t('a fifth, with that model retired, is sound', publish('acme', fifth, { subs, now }), { rev: 5, problems: [] });
+const priced = (await read(`/api/models/${id(PRO)}`)).items[0].routes.find((r) => r.id === id(47));
+t('DS-1890 AC2 a gateway price that moved is dated on its route, though no plan covers it', [priced.covered, Date.parse(priced.price_changed_at) > now - 60_000], [false, true]);
+const undated = (await sourced())['quota:opencode-go'];
+t('DS-1890 a reading that never said how long it stands is stale since no day, not since its next reset', [undated.status, undated.until], ['stale', null]);
+const gone = (await read(`/api/models/${id(OPEN)}`)).items[0];
+t('DS-1890 AC2 a retired model cannot be run, though its subscription covers it', [gone.lifecycle, gone.runnable, gone.routes[0].covered, gone.routes[0].held.includes('model_retired'), names(await read('/api/models?runnable=true'))], ['retired', false, true, true, []]);
+const sideBySide = (await read(`/api/compare?ids=${at(PRO, 'high')},${at(OPEN, 'high')}&harness=any`)).items;
+t('DS-1887 a comparison says a retired model cannot be run, and carries each route\'s quota and moved price as the catalogue does',
+  [sideBySide.map((i) => i.model.runnable), sideBySide[1].routes[0].held.includes('model_retired'), sideBySide[0].routes.find((r) => r.id === id(47)).price_changed_at], [[false, false], true, priced.price_changed_at]);
+
 const current = JSON.parse(readFileSync(join(modelsDir('acme'), 'current.json'), 'utf8'));
 writeFileSync(join(modelsDir('acme'), current.file), '{}');
 const broken = await read('/api/models?runnable=true');
 t('a revision that cannot be trusted gives no model to run, not the one before it', [broken.status, broken.state, broken.rev, broken.stale, broken.items], [200, 'unreadable', null, true, []]);
+const without = await sourced();
+t('DS-1890 AC1 the sources are still listed then, the figures of that revision as failed', [without.scores.status, without.scores.code, without.gateway.status], ['failed', 'unreadable', 'ok']);
+const uncompared = await Promise.all(['', '&basis=desk'].map((b) => read(`/api/compare?ids=${at(PRO, 'high')}${b}`)));
+t('DS-1887 a comparison of either kind says so too, with no figure, never that its models are gone', uncompared.map((r) => [r.status, r.state, r.items]), [[200, 'unreadable', []], [200, 'unreadable', []]]);
 t('and no detail', await refused(`/api/models/${id(PRO)}`), [404, 'not_found']);
 
 server.close();

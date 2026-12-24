@@ -32,20 +32,24 @@ const row = (id, more) => ({ id, attempts: 0, retries: 0, accepted: 0, unverifie
 const HOUR = 3_600_000;
 const DONE = { attempts: 25, retries: 5, accepted: 20, unverified: 1, ms: 10 * HOUR, per_task_usd: { low: 1e6, high: 4e6 }, status: 'estimated', why: [] };
 
+const snap = (rev = 1, scope = 'acme') => ({ models: { v: 1, rev, scope, sources: 'a' } });
+const NO_SOURCES = { v: 1, rev: 1, state: 'current', items: [], next: null, total: 0 };
 async function show(names, results = () => ({ items: [], desk: { state: 'current', month: '2026-11', min_attempts: 20 } })) {
-  const asked = [];
+  const asked = [], server = { state: 'current' };
   const get = vi.fn(async (url) => {
+    if (url.startsWith('/api/sources')) return json(NO_SOURCES);
+    if (server.state !== 'current') return json({ v: 1, rev: null, stale: true, state: server.state, items: [], next: null, total: 0 });
     if (!url.startsWith('/api/compare')) return json(url.includes('view=local') ? { ...catalogue(), items: [], local: { agents: 8, memory_gb: 256, min_tokens_per_second: 20 } } : catalogue());
     const q = new URL(url, 'http://desk').searchParams, ids = q.get('ids').split(',');
-    asked.push({ ids, order: q.get('order'), harness: q.get('harness'), basis: q.get('basis') });
-    return json(q.get('basis') ? results(ids) : compareBody(ids));
+    asked.push({ ids, order: q.get('order'), harness: q.get('harness'), basis: q.get('basis'), owner: q.get('owner') });
+    return json(q.get('basis') ? { state: 'current', ...results(ids) } : compareBody(ids));
   });
-  const go = vi.fn(), at = (path) => <Models path={path} go={go} get={get} snapshot={{ models: { v: 1, rev: 1, scope: 'acme' } }} />;
+  const go = vi.fn(), at = (path, rev, scope) => <Models path={path} go={go} get={get} snapshot={snap(rev, scope)} />;
   const view = render(at('/models'));
   for (const n of names) fireEvent.click(await screen.findByLabelText(`Compare ${n}`));
   view.rerender(at('/models/compare'));
   if (names.length) await screen.findByRole('region', { name: 'Benchmark comparison' });
-  return { asked, go, get };
+  return { asked, go, get, server, again: (path, rev, scope) => view.rerender(at(path, rev, scope)) };
 }
 const metric = (name) => [...document.querySelectorAll('tr[data-metric]')].find((r) => r.dataset.metric === name);
 const cells = (name) => [...metric(name).querySelectorAll('td')].map((c) => c.textContent);
@@ -63,7 +67,7 @@ afterEach(() => { cleanup(); client.clear(); sessionStorage.clear(); });
 describe('AC1 four models on one cost basis', () => {
   it('each has a column at the effort ticked, with its attempts an hour, attempts for £100 and trade-off', async () => {
     const { asked } = await show(four);
-    expect(asked[0]).toEqual({ ids: four.map((n) => `${n}:high`), order: 'balance', harness: 'any', basis: null });
+    expect(asked[0]).toEqual({ ids: four.map((n) => `${n}:high`), order: 'balance', harness: 'any', basis: null, owner: 'acme' });
     expect([...document.querySelectorAll('thead th')].map((h) => h.textContent)).toEqual(['Metric', ...four.map((n) => `${n}High · Claude Code`)]);
     expect(names()).toEqual(['Coding index', 'Minutes / attempt', 'Attempts / h · serial', 'API / attempt', 'Plan / attempt · est.', 'API attempts / £100', 'API for 2 at once', 'Pareto · cost, score, time']);
     expect(cells('Attempts / h · serial')).toEqual(['6.00', '5.00', '3.00', '12.00']);
@@ -204,11 +208,57 @@ describe('AC3 desk’s own results', () => {
     expect(cells('Per £100')).toEqual(['Unavailable']);
     cleanup();
     client.clear();
-    const get = vi.fn(async (url) => (url.startsWith('/api/compare') ? json({ error: { code: 'read', message: 'The catalogue is locked.' } }, 500) : json(catalogue())));
-    const view = render(<Models path="/models" go={() => {}} get={get} snapshot={null} />);
+    const get = vi.fn(async (url) => (url.startsWith('/api/compare') ? json({ error: { code: 'read', message: 'The catalogue is locked.' } }, 500) : json(url.startsWith('/api/sources') ? NO_SOURCES : catalogue())));
+    const view = render(<Models path="/models" go={() => {}} get={get} snapshot={snap()} />);
     fireEvent.click(await screen.findByLabelText('Compare Ace'));
-    view.rerender(<Models path="/models/compare" go={() => {}} get={get} snapshot={null} />);
+    view.rerender(<Models path="/models/compare" go={() => {}} get={get} snapshot={snap()} />);
     expect((await screen.findByRole('alert')).textContent).toBe('The catalogue is locked. Try again');
+  });
+});
+
+describe('with the catalogue gone wrong or read again (DS-1890)', () => {
+  const kept = () => document.querySelector('[data-notice="kept"]')?.textContent ?? null;
+  it('the comparison stays as the last good copy and is said to be one, until the catalogue can be trusted again', async () => {
+    const { server, again } = await show(['Ace', 'Bolt']);
+    expect(kept()).toBeNull();
+    server.state = 'unreadable';
+    again('/models/compare', null);
+    await waitFor(() => expect(kept()).toMatch(/^Refresh failed, because the saved catalogue doesn’t match its own record\. Showing the last good copy/));
+    expect(cells('API / attempt')).toEqual(['£2.00', '£0.50']);
+    expect(screen.queryByRole('alert')).toBeNull();
+    // One never read before has no copy to show, and says why.
+    fireEvent.change(screen.getByLabelText('Comparison basis'), { target: { value: 'desk' } });
+    expect((await screen.findByRole('alert')).textContent).toBe('Desk can’t read its model catalogue, so it can’t compare these models. Try again');
+    server.state = 'current';
+    fireEvent.change(screen.getByLabelText('Comparison basis'), { target: { value: 'benchmark' } });
+    again('/models/compare', 2);
+    await waitFor(() => expect(kept()).toBeNull());
+    expect(document.querySelector('[data-feed]').textContent).toContain('The catalogue is read live again.');
+  });
+
+  it('Refresh reads the comparison shown and desk’s own results again', async () => {
+    const { asked } = await show(['Ace', 'Bolt'], (ids) => ({ items: ids.map((id) => row(id, DONE)), desk: { state: 'current', month: '2026-11', min_attempts: 20 } }));
+    fireEvent.change(screen.getByLabelText('Comparison basis'), { target: { value: 'desk' } });
+    await screen.findByRole('region', { name: 'Accepted Desk tasks' });
+    const before = asked.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('[data-said-of="refresh"]').textContent).toMatch(/^Refresh complete/));
+    expect(asked.slice(before).map((a) => a.basis).sort()).toEqual(['desk', null]);
+  });
+
+  it('another owner’s window asks for its own comparison, and models picked anew never show the ones before', async () => {
+    const { asked, again } = await show(['Ace', 'Bolt']);
+    again('/models');
+    for (const n of ['Ace', 'Bolt', 'Crux']) fireEvent.click(screen.getByLabelText(`Compare ${n}`));
+    again('/models/compare');
+    expect(screen.getByText('Loading the comparison…')).toBeTruthy();
+    await screen.findByRole('region', { name: 'Benchmark comparison' });
+    expect(screen.getAllByRole('columnheader').map((h) => h.textContent).slice(1)).toEqual(['CruxHigh · Claude Code']);
+    again('/models', 1, 'employer');
+    fireEvent.click(await screen.findByLabelText('Compare Dune'));
+    again('/models/compare', 1, 'employer');
+    await screen.findByRole('region', { name: 'Benchmark comparison' });
+    expect(asked.at(-1)).toMatchObject({ ids: ['Dune:high'], owner: 'employer' });
   });
 });
 
@@ -218,6 +268,7 @@ describe('the page by keyboard', () => {
     const main = screen.getByRole('main');
     expect(within(main).getByRole('link', { name: 'Compare' }).getAttribute('aria-current')).toBe('page');
     const stops = [...main.querySelectorAll('a[href], button, select, input, [tabindex="0"]')].map((el) => el.getAttribute('aria-label') ?? el.closest('label')?.textContent.trim() ?? el.textContent);
-    expect(stops).toEqual(['Catalogue', 'Compare', 'Edit selection · up to 4', 'Comparison basis', 'Benchmark version', 'Benchmark comparison', 'Published cost', 'Example task', 'Cache hit', 'Workers']);
+    expect(stops.shift()).toMatch(/^Scores read /);
+    expect(stops).toEqual(['Refresh', 'Catalogue','Compare', 'Edit selection · up to 4', 'Comparison basis', 'Benchmark version', 'Benchmark comparison', 'Published cost', 'Example task', 'Cache hit', 'Workers']);
   });
 });
