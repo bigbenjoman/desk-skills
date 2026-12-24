@@ -96,6 +96,21 @@ const of = (view, key) => view.activities.find((a) => a.key === key);
   t('AC3 a hold no code matches is unknown', nextActivities(other(null, { held: 'something new holds it' }), { now: NOW }).activities.map((a) => [a.state, a.why]), [['unknown', 'hold-unmatched']]);
 }
 
+// ---- a Codex login held after slow starts, met at the pick (no login) and at the preflight (usage_limit)
+{
+  const state = join(root, 'slow'), tickets = ['E-1', 'E-2'].map((key) => ({ key, state: 'triaged' }));
+  const read = (repoSub, slowStart) => {
+    const log = decisionLog({ resume: () => false, handoff: () => false, started: () => false, spawned: () => 0, holds: () => ({}), rooms: () => ({ machine: 2, repo: 2, memory: 4, load: Infinity }), repoSub });
+    log.verdict(tickets[0], { type: 'skip', why: 'no login could start a new session' });
+    log.launched(tickets[1], 'usage_limit');
+    log.write(state, { at: F.at, repo: 'acme__w', batch: null, eligible: tickets, heldBack: [], spawnable: tickets, tickets, slowStart, everyMs: F.every_ms });
+    const line = JSON.parse(readFileSync(decisionsPath(state), 'utf8').trim().split('\n').at(-1));
+    return [line.binding, ...nextActivities(line, { now: NOW }).activities.map((a) => `${a.reason} ${a.state} ${a.next.event}`)];
+  };
+  t('a start a slow-start hold stopped waits for the hold to end, whichever step met it', read({ codex: { name: 'pro' } }, true), ['login-hold', 'login-hold waiting hold-ends', 'login-hold waiting hold-ends']);
+  t('without that hold, or on another vendor, each keeps its own reason', [read({ codex: { name: 'pro' } }, false), read({ go: { name: 'plus' } }, true)].map((r) => r[0]), ['no-login', 'no-login']);
+}
+
 // ---- the other pools and states
 {
   const row = (r) => ({ key: 'D-1', kind: 'new', verdict: 'held', stage: '0', ...r });

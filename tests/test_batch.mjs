@@ -206,6 +206,21 @@ t('DS-312 AC4 a declined plan discards the batch', r.code === 0 && !existsSync(d
 t('DS-312 AC4 and feat/x-5 is gone from origin', onOrigin('feat/x-5'), false);
 t('DS-312 AC4 the standing batch is unchanged', readFileSync(standingQ, 'utf8'), standingBefore);
 
+// Children admitted held until their release while the epic's plan waited: seeding the plan keeps each on
+// that hold, with the plan's own park under it, and seeds the rest.
+g(REPO, 'push', '-q', 'origin', 'main:feat/x-5');
+batch(['start', 'X-5', 'feat/x-5', '--batch', 'X-5']);
+triaged('X-5', ['X-6', 'X-7', 'X-8']);
+const child = (k, more) => { const f = join(namedS('X-5'), 'triage', `${k}.json`); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), ...more })); };
+child('X-8', { size: 'XL' });
+for (const k of ['X-7', 'X-8']) cli('queue.mjs', ['--batch', 'X-5', 'admit', k, '--by', 'ben', '--until-release']);
+r = plan('X-5', ['X-6', 'X-7', 'X-8']);
+const { 'X-6': x6, 'X-7': x7, 'X-8': x8 } = readQ('X-5').tickets;
+t('DS-1865 a plan with children on hold until their release is seeded whole, asking only about the XL one', `${r.code} ${r.out.includes('queue seeded.')} ${x6?.state} ${x7?.branch} ${x8?.branch}`, '11 true triaged feat/X-7 feat/X-8');
+t('DS-1865 each stays on its hold, a park the plan gives it kept under it',
+  [x7, x8].map((x) => `${x?.state} ${x?.park?.kind} ${x?.park?.holder} ${/^size XL/.test(x?.park?.own?.question ?? '')}`).join('; '), 'parked capacity ben false; parked capacity ben true');
+batch(['discard', 'X-5', '--batch', 'X-5']);
+
 // AC1: expanded and planned with --batch, the children are seeded into the epic's queue only.
 g(REPO, 'push', '-q', 'origin', 'main:feat/x-5');
 t('DS-312 AC1 setup: X-5 starts again', batch(['start', 'X-5', 'feat/x-5', '--batch', 'X-5']).code, 0);
@@ -641,6 +656,11 @@ r = run(`const S = await import('${join(BIN, 'batch-state.mjs')}'); const Dc = a
   const q = ${JSON.stringify(p17.question ?? '')};
   console.log(S.leftPark({ state: 'parked', park: { question: q } }), Dc.presort([{ kind: 'parked', lane: 'A', ticket: 'X-17', text: q }]).hand.length)`);
 t('DS-523 AC3 leftPark reads it, and the decider hands it to the person', r.out, 'true 1');
+const onHold = { key: 'X-21', state: 'parked', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true, since: MERGED_AT } };
+writeQ('X-12', { epic: 'X-12', base: 'feat/x-12', promotion: lastRecorded, tickets: { 'X-21': onHold } });
+a = res(archiveMove('X-12', { 9: 'MERGED' }, 'still refused'));
+t('DS-1865 a leftover on hold until its release whose move is refused is handed on, still on that hold',
+  `${Object.values(handed('X-12')).some((e) => e.ticket === 'X-21' && e.text.includes('still refused'))} ${readQ('X-12').tickets['X-21']?.park?.kind} ${(a.lines ?? []).join(' ').includes('could not be parked')}`, 'true capacity false');
 writeQ('X-12', { epic: 'X-12', base: 'feat/x-12', promotion: { pr: 9 }, tickets: { 'X-14': { key: 'X-14', state: 'failed' } } });
 a = res(archiveMove('X-12', { 9: 'CLOSED' }, null));
 t('DS-523 AC3 a closed promotion: its left ticket is handed on, not moved', a.archived === false && !!readQ('X-12').tickets['X-14'] && Object.values(handed('X-12')).some((e) => e.ticket === 'X-14' && e.text.includes('was closed')), true);
@@ -826,6 +846,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'T-14': { key: 'T-14', ...held('S-5') },
     'T-15': { key: 'T-15', state: 'triaged', merge_after: 'S-6' },
     'T-16': { key: 'T-16', state: 'triaged', merge_after: 'S-6' },
+    'T-17': { key: 'T-17', state: 'parked', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true, held_by: 'B-1|OUT-1', held_outside: 'OUT-1' } },
     'P-1': { key: 'P-1', state: 'triaged' },
     'O-1': { key: 'O-1', state: 'triaged', merge_order: 'P-1' },
     'O-2': { key: 'O-2', state: 'triaged', merge_order: 'P-1|B-2' },
@@ -843,7 +864,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const yState = (...p) => join(namedS('Y-1'), ...p);
   mkdirSync(yState('triage'), { recursive: true });
   const onB1 = [{ key: 'B-1', category: 'indeterminate' }];
-  const recs = { 'T-1': { blockers: onB1 }, 'T-4': { blockers: onB1, lane: 'C' }, 'T-8': { blockers: onB1 }, 'T-9': { blockers: [{ key: 'B-2', category: 'done' }] },
+  const recs = { 'T-1': { blockers: onB1 }, 'T-17': { blockers: onB1 }, 'T-4': { blockers: onB1, lane: 'C' }, 'T-8': { blockers: onB1 }, 'T-9': { blockers: [{ key: 'B-2', category: 'done' }] },
     'T-12': { blockers: [{ key: 'S-4', category: 'done' }] }, 'T-13': { blockers: [{ key: 'S-4', category: 'indeterminate' }] },
     'T-14': { blockers: [{ key: 'S-5', category: 'indeterminate' }] },
     'T-15': { blockers: [{ key: 'S-6', category: 'done' }], blocker_needs: { 'S-6': { needs: 'merge', why: 'the rollout flag must land first' } } },
@@ -853,7 +874,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'O-5': { blockers: [{ key: 'P-4', category: 'indeterminate' }], blocker_needs: { 'P-4': { needs: 'build', why: 'it reads the new table' } } },
     'O-6': { blockers: [{ key: 'P-5', category: 'indeterminate' }], blocker_needs: { 'P-5': { needs: 'merge', why: 'both add a line to one list' } } },
     'O-7': { blockers: [{ key: 'P-6', category: 'done' }], blocker_needs: { 'P-6': { needs: 'merge', why: 'both add a line to one list' } } } };
-  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6', 'P-6', 'O-7']) {
+  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'T-17', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6', 'P-6', 'O-7']) {
     writeFileSync(yState('triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Bug', lane: 'A', lane_reason: 'r', summary: 's', branch: `fix/${k}`, files_in_scope: [`f/${k}`], unknowns: [], blockers: [], ...recs[k] }));
   }
   // A record caught mid-rewrite: the move must refuse before writing either queue.
@@ -878,6 +899,13 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-665 AC2 its blocker in no batch is still held outside', String(t1.held_outside).split('|').includes('OUT-1'), true);
   t('DS-665 AC3 its briefing goes with it, answers and all', readFileSync(join(standingS, 'briefings', 'T-1.md'), 'utf8'), readFileSync(yState('briefings', 'T-1.md'), 'utf8'));
   t('DS-665 AC3 an answer no worker has read yet goes with it', readFileSync(join(standingS, 'answers', 'T-1.txt'), 'utf8'), 'use the blue one\n');
+
+  r = moveTo('B-1');
+  t('DS-1865 a ticket on hold until its release still waits behind its blocker, which may not move from under it', r.code !== 0 && r.out.includes('T-17'), true);
+  r = moveTo('T-17');
+  const t17 = sq()['T-17'] ?? {};
+  t('DS-1865 a move takes the hold until release with it, its blockers and holder kept',
+    `${r.code} ${t17.state} ${t17.park?.kind} ${t17.park?.holder} ${t17.park?.held_for} ${t17.park?.held_by} ${t17.park?.held_outside} ${t17.held_by}`, '0 parked capacity ben later B-1|OUT-1 B-1|OUT-1 null');
 
   r = moveTo('T-2');
   const t2 = sq()['T-2'] ?? {};
@@ -1222,6 +1250,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-15': { blockers: [{ key: 'SE-13', category: 'new' }, { key: 'SE-11', category: 'new' }], blocker_needs: { ...needsBuild('SE-13'), ...needsBuild('SE-11') } },
     'SE-16': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-99', category: 'new' }], blocker_needs: needsBuild('SE-21') },
     'SE-17': { blockers: [], files_in_scope: ['src/SE-11.ts'] },
+    'SE-18': { blockers: [{ key: 'SE-21', category: 'new' }], blocker_needs: needsBuild('SE-21'), files_in_scope: ['src/SE-11.ts'] },
     // A cycle a refused move could close: SE-31 is held behind SE-33, which moves and merges after SE-32,
     // and SE-31 and SE-32 share a file.
     'SE-31': { blockers: [{ key: 'SE-33', category: 'new' }], blocker_needs: needsBuild('SE-33'), files_in_scope: ['src/se-shared.ts'] },
@@ -1313,6 +1342,35 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', result: { pr: 77 } } });
   t('DS-1142 a ticket with a PR here stays, held on its blocker in the sibling batch',
     `${'SE-11' in p.there} ${p.here['SE-11']?.held_outside} ${String(p.here['SE-11']?.park?.question).includes('it stays here: it has PR #77 against this batch\'s base')}`, 'false SE-21 true');
+
+  // The same for one on hold until its release: the question waits under the hold, and the release asks it.
+  p = sePlan('yes', ['SE-11'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-11' },
+    'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true } } });
+  const kept = p.here['SE-11']?.park;
+  r = cli('queue.mjs', ['--batch', 'SE-1', 'release', 'SE-11']);
+  const freed = readQ('SE-1').tickets['SE-11'];
+  t('DS-1865 a refused move of a ticket on hold until its release is asked once it is released, never lost',
+    `${kept?.kind} ${kept?.held_by} ${r.code} ${freed?.state} ${String(freed?.park?.question).startsWith('could not join batch SE-2')}`, 'capacity SE-21 0 parked true');
+
+  // Held for capacity while still queued, then planned: released queued, a pass would admit it again and
+  // drop the merge order the plan gave it.
+  p = sePlan('yes', ['SE-41', 'SE-42', 'SE-43'], { 'SE-43': { key: 'SE-43', state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', from: 'queued' } } });
+  r = cli('queue.mjs', ['--batch', 'SE-1', 'release', 'SE-43']);
+  const fromQueued = readQ('SE-1').tickets['SE-43'];
+  t('DS-1865 a ticket held while queued, then planned, is released triaged with the plan\'s merge order',
+    `${p.here['SE-43']?.park?.kind} ${r.code} ${fromQueued?.state} ${fromQueued?.merge_order}`, 'capacity 0 triaged SE-41');
+
+  // Two that share a file, both moves refused: the second refusal writes the first ticket again, its question kept.
+  const later = (key) => ({ key, state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true } });
+  p = sePlan('yes', ['SE-11', 'SE-18'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-11|SE-18' }, 'SE-11': later('SE-11'), 'SE-18': later('SE-18') });
+  t('DS-1865 two tickets on hold until their release that share a file, both moves refused, are chained and stay on hold',
+    ['SE-11', 'SE-18'].map((k) => `${p.here[k]?.park?.kind} ${p.here[k]?.collides_with}`).join('; '), 'capacity SE-18; capacity SE-11');
+  for (const k of ['SE-11', 'SE-18']) {
+    r = cli('queue.mjs', ['--batch', 'SE-1', 'release', k]);
+    const x = readQ('SE-1').tickets[k];
+    t(`DS-1865 ${k}, released after both refusals, is parked on its own refused move`,
+      `${r.code} ${x?.state} ${String(x?.park?.question).startsWith('could not join batch SE-2')} ${String(x?.park?.question).includes(`transfer ${k} `)}`, '0 parked true true');
+  }
 
   // A move refused when the queue is seeded (a ticket outside the plan is held behind it) leaves it held
   // here as at no, what was to go with it stays behind it, and a ticket sharing its files is chained again.

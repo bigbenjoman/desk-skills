@@ -106,7 +106,7 @@ import {
   baseMergesOnly,
   batchConcurrency,
   batchSettled,
-  blockedQuestion,
+  behindRelease,
   blockerThrough,
   capacityHold,
   childDone,
@@ -775,6 +775,10 @@ import {
 } from './pass/deadlines.mjs';
 import { decideDoneWhen } from './pass/done-when.mjs';
 import {
+  driverSaid,
+  driverStarted,
+} from './pass/driver-said.mjs';
+import {
   PACE_HELD,
   decideEligibility,
   decideSlots,
@@ -1190,6 +1194,7 @@ import {
 } from './queue-store.mjs';
 import {
   LOCK_WAIT_MS,
+  heldPark,
   layOrder,
   queueWriter,
 } from './queue-writer.mjs';
@@ -4785,10 +4790,9 @@ const linkLines = [];
         linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`);
         return;
       }
-      const question = blockedQuestion(all);
-      q('park', key, '--kind', 'hold', question);
+      q('park', key, '--kind', 'hold', heldPark(all).question);
       q('set', key, `held_by=${all.join('|')}`, ...outsideSet, ...(dateHeld(t) ? ['held_label=null'] : []));
-      Object.assign(t, { state: 'parked', park: { question, kind: 'hold' }, held_by: all.join('|') });
+      Object.assign(t, { state: 'parked', park: heldPark(all), held_by: all.join('|') });
       linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: HELD behind ${all.join(', ')}`);
     };
     for (const { key } of due) {
@@ -7315,7 +7319,7 @@ function handAway(t, p) {
   // This copy would refuse that admit until it is dropped, unless the admit names this repo as handing it over.
   const admit = `DESK_ADMIT_FROM=${E.currentRepo().slug ?? ''} node intake.mjs admit ${t.key}`;
   if (p.unknown) return park(`${p.why}, so no worker was spawned: which repo does it run in? Admit it in that repo's checkout with ${admit}, then queue.mjs drop ${t.key} here`);
-  const behind = Object.values(queue().tickets).filter((o) => o.key !== t.key && blockersOf(o).includes(t.key)).map((o) => o.key);
+  const behind = Object.values(queue().tickets).filter((o) => o.key !== t.key && [...blockersOf(o), ...behindRelease(o)].includes(t.key)).map((o) => o.key);
   if (behind.length) return park(`${p.why}, so no worker was spawned, but ${behind.join(', ')} ${behind.length === 1 ? 'is' : 'are'} held behind it here: release or drop ${behind.length === 1 ? 'it' : 'them'}, then admit ${t.key} in ${p.ghRepo}'s checkout with ${admit} and queue.mjs drop ${t.key} here`);
   if (DRY) {
     sayWait('rerun', `${t.key}: ${p.why}: would be admitted into ${p.ghRepo} and taken out of this queue (dry run)`);
@@ -10381,20 +10385,7 @@ if (!DRY) {
   }
   log = log.slice(-20000);
   const { prs, prsAt } = driverList(DRIVER_DIR);
-  // What the driver said of each PR in the last loop that logged one, repeats it left out of the log
-  // included (merge-driver.sh said, $SAID/<n>: the loop's number, then its lines), and when; null where
-  // no driver keeps a record here.
-  let said = null;
-  try {
-    for (const d of readdirSync(DRIVER_DIR).filter((n) => n.startsWith('said.'))) {
-      said ??= {};
-      for (const f of readdirSync(join(DRIVER_DIR, d)).filter((n) => /^[0-9]+$/.test(n))) {
-        const p = join(DRIVER_DIR, d, f);
-        const at = statSync(p).mtimeMs;
-        if (!(said[f]?.at >= at)) said[f] = { at, lines: readFileSync(p, 'utf8').split('\n').slice(1).filter(Boolean) };
-      }
-    }
-  } catch { /* what was read stands */ }
+  const said = driverSaid(DRIVER_DIR);
   let r = { seen, stalls: [] };
   // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
   const waits = syncWaits({ tickets: Object.values(qEnd.tickets), holders: slotsFull || slotFull.length ? slotHolders : [],
@@ -10405,7 +10396,7 @@ if (!DRY) {
   for (const w of waits) lines.push(w.line);
   try {
     const now = Date.now();
-    r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, prsAt, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
+    r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, prsAt, base: BASE ?? DEFAULT_BRANCH, said, startedAt: driverStarted(DRIVER_DIR), seen, log, now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
     const stalls = r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr));
     lines.push(...runStalls(CTX, { stalls, seen: r.seen, wake: () => E.wakeMergeDriver(STATE), now }));
   } catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
@@ -10515,7 +10506,7 @@ if (!DRY) {
   // A warning whose line was not written was not given: the next pass gives it.
   collisionRec = { collision_streak: step.streak, collision_warned: step.warn && !wrote.ok ? false : step.warned };
   // The pass's decision record (pass-decisions.mjs): each ticket it considered, with whether it started and the one reason it did not.
-  lines.push(...DEC.write(STATE, { at: PASS_AT, repo: SLUG, batch, eligible, heldBack, spawnable, held, full: running.length >= concurrency, tickets: Object.values(qEnd.tickets), usageHold: USAGE_HOLD ?? CTX.subscriptionHold, fallback: CHAIN_RECORD,
+  lines.push(...DEC.write(STATE, { at: PASS_AT, repo: SLUG, batch, eligible, heldBack, spawnable, held, full: running.length >= concurrency, tickets: Object.values(qEnd.tickets), usageHold: USAGE_HOLD ?? CTX.subscriptionHold, slowStart: CTX.slowStartWait, fallback: CHAIN_RECORD,
     loopStop: softStop ? 'soft-deadline' : baseHold ? 'base' : usageStop && !CHAIN ? 'usage' : envStop ? 'environment' : null, outside: CHAIN ? 'usage' : PACED ? 'pacing' : null, everyMs: PASS_BY === 'supervisor' ? (Number(installedInterval(E.repoSlug())) || DEFAULT_PASS_INTERVAL_S) * 1000 : null }));
   // The time stuck by cause (stuck-time.mjs stuckStep): each parked ticket's park, and each ticket a hold
   // kept waiting this pass (the spawn hold counted above on the eligible tickets left unspawned, a

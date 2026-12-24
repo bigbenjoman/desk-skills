@@ -2359,6 +2359,9 @@ t('DS-280 AC2 two red before any rerun: Merging, leading with the checks, never 
   `${/M-2 +▸ merging +\S+ +#902 · Backend tests, Lint failed · rerun/.test(row280('M-2'))} ${rail279('M-2', r280)}`, 'true Moves without you: PR #902, Backend tests, Lint failed · rerun 1 of 2 next.');
 t('DS-280 AC3 both reruns spent and no fix try yet: Merging, a worker repairs it next',
   `${/M-3 +▸ merging +\S+ +#903 · red after 2 reruns: Lint · a worker/.test(row280('M-3'))} ${rail279('M-3', r280)}`, 'true Moves without you: PR #903, red after 2 reruns: Lint · a worker repairs it next.');
+const fixedRed280 = (head) => Q.needText(r280, { t: { ...ds280['M-2'], pr_status: { ...ds280['M-2'].pr_status, head: 'a'.repeat(40) }, no_rerun: { head, checks: ['Backend tests', 'Lint'] } }, k: 'merging', pr: true });
+t('DS-1934 one the driver found no rerun can change names the worker, not a rerun to come', fixedRed280('a'.repeat(40)), '#902 · 2 checks failed · a worker repairs it next, try 1 of 2');
+t('DS-1934 a record of an older head counts for nothing', fixedRed280('b'.repeat(40)), '#902 · Backend tests, Lint failed · rerun 1 of 2 next');
 t('DS-280 more than two red checks lead with the count and the first', Q.needText(r280, { t: { ...ds280['M-2'], pr_status: { ...ds280['M-2'].pr_status, checks: [lint, backend, { ...red, name: 'e2e' }] } }, k: 'merging', pr: true }),
   '#902 · 3 checks failed: Lint +2 · rerun 1 of 2 next');
 t('DS-280 AC4 (issue-1419 AC2) WAITING says how long a PR has been in Merging, and STARTS that it started', `${wait280('M-4')} | ${cells280('M-4')[1]}`, '2h 5m | started');

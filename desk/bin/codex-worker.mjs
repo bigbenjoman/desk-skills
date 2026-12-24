@@ -21,11 +21,11 @@
 // never by codex's reply: an edit in the worktree and each toolchain probe must succeed, and a write to a
 // sibling worktree, an outbound call and a write into the worktree's git metadata must fail. It prints
 // spawn-worker.sh's [preflight] lines, so pass.mjs reads it as any preflight: `[preflight] pass`, else a
-// FAIL line naming each check that did not hold, or `[preflight] usage-limit: <why>`.
+// FAIL line naming each check that did not hold, or `[preflight] usage-limit: <why>` or `[preflight] held: <why>`.
 //
 // The run ends in one of three ways, each written to the worker log it is appended to: a patch waits
-// for the supervisor (AUTOPILOT_PARK, with the park file naming it); the subscription is at its limit or
-// signed out, and the ticket waits for it, never moved to another (AUTOPILOT_PARK); or codex failed,
+// for the supervisor (AUTOPILOT_PARK, with the park file naming it); the subscription is at its limit,
+// held after slow starts or signed out, and the ticket waits for it, never moved to another (AUTOPILOT_PARK); or codex failed,
 // said on a `[codex-worker] FAILED` line, exit 1. Codex's final message is kept beside the log, as
 // `<KEY>.codex-final.md`. However it ends, the tokens and dollars it used go to the log first, as a
 // desk_codex_usage event (runUsage), for the usage ledger.
@@ -37,6 +37,7 @@ import { spawnAsync } from './build-memo.mjs';
 import { readRegistry, readRegistryAsync } from './claude-logins.mjs';
 import { HOLD, routeGuard, nativeModel } from './worker-policy.mjs';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
+import { slowWhy } from './codex-holds.mjs';
 import { codexReading } from './codex-usage.mjs';
 import { notListed, readCatalog } from './codex-catalog.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
@@ -78,9 +79,11 @@ const SIGNIN_TEXT = /not logged in|log ?in again|codex login|401|unauthori[sz]ed
 
 // How a codex call ended. `state()` is the login's sign-in state and `until()` when its limit lifts (epoch
 // seconds or null), each read only once codex has failed.
-//   -> { kind: 'patch' | 'limit' | 'signed-out' | 'failed', why }
+//   -> { kind: 'patch' | 'limit' | 'held' | 'signed-out' | 'failed', why }: `held`, the login is held after
+//      slow starts (codex-holds.mjs), so codex never ran; `until` (epoch ms) when that lifts
 export function outcome(r, { label, signIn, state, until, now = Date.now(), timeout, moved = null }) {
   if (r.error === HOLD) return { kind: 'failed', why: HOLD };
+  if (r.heldUntil) return { kind: 'held', why: `${label} ${slowWhy(r.heldUntil)}`, until: r.heldUntil };
   const v = codexVerdict(r, timeout);
   if (r.error) return { kind: 'failed', why: v.why };
   if (moved) return { kind: 'failed', why: `the worktree's git state changed while codex ran (${moved}), which its sandbox should have refused` };
@@ -171,6 +174,7 @@ async function preflight(o, say = (l) => console.log(l)) {
     const end = r.code === 0 && !r.timedOut && !r.error ? null : outcome({ ...r, message: r.message || 'x' }, { label, signIn: signInCommand(sub), timeout: PREFLIGHT_TIMEOUT_S,
       state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
     if (end?.kind === 'limit') { say(`[preflight] usage-limit: ${end.why}`); return fail(`  LIMIT  FAIL (${end.why}; it never moves to another subscription)`); }
+    if (end?.kind === 'held') { say(`[preflight] held: ${end.why}`); return fail(`  HELD   FAIL (${end.why}; it never moves to another subscription)`); }
     if (end?.kind === 'signed-out') { say(`[preflight] signed-out: ${end.why}`); return fail(`  SIGNIN FAIL (${end.why}; it never moves to another subscription)`); }
     if (end) return fail(`  CODEX  FAIL (${end.why})`);
     const rows = preflightVerdict(plan);
@@ -260,7 +264,7 @@ export function parkQuestion(key, end, { wt, final }) {
 }
 
 // How a run ended, for its exit record: `timeout` when codex ran past its ceiling and codexExec ended its
-// process group, else the outcome's kind (patch, limit, signed-out, failed).
+// process group, else the outcome's kind (patch, limit, held, signed-out, failed).
 export const exitReason = (r, end) => (r.timedOut ? 'timeout' : end.kind);
 
 // A build that failed, said, and closed with a result event (is_error, subtype codex_failed): the pass
@@ -363,7 +367,8 @@ async function run(o) {
   const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });
   writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);
-  console.log(markerLine(`AUTOPILOT_PARK: ${question}`));
+  // A hold lifts by itself, so a pass starts the build again then; nobody has to answer.
+  console.log(markerLine(`AUTOPILOT_PARK: ${question}${end.kind === 'held' ? `\nAUTOPILOT_PARK_CLEARS_WHEN: after ${new Date(end.until).toISOString()}` : ''}`));
   return 0;
 }
 
