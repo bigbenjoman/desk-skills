@@ -205,10 +205,11 @@ export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm
     return () => back?.focus?.();
   }, []);
   const ok = typed === word;
+  const blocked = useWritesBlocked();
   const key = (e) => {
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
-    if (e.key === 'Enter' && e.target?.tagName === 'INPUT') { e.preventDefault(); if (ok) onConfirm(typed); return; }
+    if (e.key === 'Enter' && e.target?.tagName === 'INPUT') { e.preventDefault(); if (ok && !blocked) onConfirm(typed); return; }
     if (e.key !== 'Tab') return;
     const all = [...(box.current?.querySelectorAll('button:not(:disabled), input') ?? [])];
     const i = all.indexOf(document.activeElement);
