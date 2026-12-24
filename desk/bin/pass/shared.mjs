@@ -607,8 +607,9 @@ export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?
 // Whether a ticket would start on a triage that did not finish (`unfinished(key)`, batch-state.mjs
 // triageUnfinished), so on a record nobody verified. Read where a worker is about to start, whatever
 // released the ticket. Work begun on a triage that finished carries on: a session resuming or handed on, or
-// a try on the ticket's own open PR.
-export const unverifiedStart = (t, unfinished) => !toResume(t) && !toHandoff(t) && !onOpenPr(t) && unfinished(t.key);
+// a try on the ticket's own open PR. One sent back to start over (queue.mjs requeue --fresh, requeued_fresh)
+// is a new start, whatever PR it has open.
+export const unverifiedStart = (t, unfinished) => !toResume(t) && !toHandoff(t) && (!onOpenPr(t) || !!t.requeued_fresh) && unfinished(t.key);
 // A new start moved to the front of the spawn order: queue.mjs front, or a requeue, marks it `fronted`
 // until it starts (queue-writer.mjs toFront), and nothing of its own record holds it. A person's placing
 // alone (`move`, `order --placed`) does not mark it, as that can put a ticket anywhere in the order.

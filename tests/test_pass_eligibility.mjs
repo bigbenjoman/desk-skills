@@ -155,6 +155,11 @@ function slots(s) {
   t('DS-1864 AC3 only a ticket with a finished triage, or work begun on one, may start', j(keys(e.spawnable).sort()), j(['B', 'H', 'O', 'R']));
   t('DS-1864 AC3 and the report names each held one and what clears it', j(e.lines),
     j(['not spawning A, C, W: the last triage of each did not finish, so its record is unverified; run triage.sh <TICKET> until it finishes']));
+  // Sent back with requeue --fresh while its own PR is open, then a re-triage fails: a restart, not a try on that PR.
+  const fresh = byKey(triaged('F', { ...pr('OPEN'), requeued_fresh: true }), triaged('O', { ...pr('OPEN'), requeued_fresh: null }));
+  const spawnable = (unfinished) => j(keys(eligibility(snap(fresh), { unverified: (a) => unverifiedStart(fresh[a.key], () => unfinished) }).spawnable));
+  t('DS-1864 AC3 a ticket requeued --fresh on its own open PR is held once a re-triage fails', spawnable(true), j(['O']));
+  t('DS-1864 AC3 and starts again once its triage finishes', spawnable(false), j(['F', 'O']));
 }
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'), triaged('C'))), { finished: (a) => a.key !== 'B' });
