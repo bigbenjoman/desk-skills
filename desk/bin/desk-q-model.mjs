@@ -55,6 +55,7 @@ import {
   mergeAfterKinds,
   repoBatchKeys,
 } from './batches.mjs';
+import { billRows } from './bills-rows.mjs';
 import {
   CAP_HOLDS,
   LIVE_MS,
@@ -75,7 +76,6 @@ import {
   stoppedAt,
   weighedGB,
 } from './borrow.mjs';
-import { billRows } from './bills-rows.mjs';
 import {
   askedKeys,
   buildObjects,

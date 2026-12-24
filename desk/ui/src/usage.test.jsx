@@ -744,7 +744,7 @@ describe('DS-1884 a subscription\'s page', () => {
     expect((await screen.findByRole('alert')).textContent).toContain("desk couldn't read this subscription: #1 changed while it was read. Read it again.");
     expect(screen.queryByRole('heading', { name: /There is no subscription/ })).toBe(null);
     out = false;
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('heading', { name: '#1 Claude Ultra' })).toBeTruthy();
     cleanup();
     accountPage(() => { throw new TypeError('fetch failed'); });
