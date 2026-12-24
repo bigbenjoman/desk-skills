@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAUSES, causedReport, listOf, reportAction, yoursText, unknownFindings } from '../desk/bin/pass/causes.mjs';
 import { decideReportLines } from '../desk/bin/pass/report.mjs';
-import { passSource } from './static_checks.mjs';
+import { passSource } from './pass_source.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };

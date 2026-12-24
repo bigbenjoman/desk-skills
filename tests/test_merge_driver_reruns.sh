@@ -295,5 +295,56 @@ check "DS-583 AC5: a clean verdict another account posted at the head after the 
 vsloop
 check "DS-583 AC6: red again after its one rerun at that head, it is not rerun a second time" '! grep -q "run rerun" "$T/gh.log" && echo "$out" | grep -qF "#1583 \"🔐 Review gate\" was rerun once at d58300000 for the review its run started before, and is red again — not rerunning it a second time" && [ "$(qf T-583 .merge_blocked)" = null ]'
 
+# ---- DS-1934: a red no rerun can change is not rerun ------------------------------------------------
+# The jobs are those of PR #2982's failed run (51587452330), as GitHub gave them on 24 December 2026, less the steps
+# that say nothing here; the workflow and the list of steps are this repo's own, the list read at origin/main.
+sed -e 's/| `ci-rerun` | Rerun CI | `yes` | `no` |/| `ci-rerun` | Rerun CI | `yes` | `yes` |/' -e 's/| Required checks | `test` |/| Required checks | `tests` |/' "$T/config.md" > "$T/config-fixed.md"
+mkdir -p "$T/repo/.github"; cp "$SRC/.github/desk-ci.yml" "$T/repo/.github/desk-ci.yml"
+git -C "$T/repo" add -A; git -C "$T/repo" commit -q -m ci; git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
+JOBS="$S/fixtures/ds-1934-run-jobs.json"
+sha1934(){ printf 'e%s%s' "$1" 00000000000000000000000000000000000; }   # sha1934 <four digits>: that PR's head
+jq -n --arg a "$(sha1934 2934)" --arg b "$(sha1934 2935)" --arg c "$(sha1934 2936)" --arg d "$(sha1934 2937)" --arg e "$(sha1934 2938)" '
+  def pr($n; $s; $red): { ($n): { head: ("fix/T-" + $n), base: "main", sha: $s, state: "open", draft: false, checks: [$red[] | [., "FAILURE", ($n + "0" | tonumber)]] } };
+  pr("2934"; $a; ["plan", "tests"]) + pr("2935"; $b; ["plan", "tests"]) + pr("2936"; $c; ["plan", "types", "tests"]) + pr("2937"; $d; ["plan", "tests"]) + pr("2938"; $e; ["plan", "tests"])' > "$T/prs.json"
+# 2934 as recorded; 2935 failed at checkout; 2936 with the type check red too; 2937 killed by the runner in the listed
+# step; 2938 a shard cancelled. "-H" is the fake gh's name for a raw file read: the one workflow file listed.
+jq -n --slurpfile j "$JOBS" --rawfile wf "$SRC/.github/workflows/tests.yml" --arg a "$(sha1934 2934)" '
+  def jobs($n): "repos/acme/widgets/actions/runs/" + $n + "0/jobs?filter=latest&per_page=100";
+  def step($name; $c): (.jobs[] | select(.name == "plan") | .steps[] | select(.name == $name) | .conclusion) = $c;
+  $j[0] as $r | {
+    (jobs("2934")): $r,
+    (jobs("2935")): ($r | step("Run actions/checkout@v4"; "failure") | step("The script line counts do not rise"; "skipped")),
+    (jobs("2936")): ($r | (.jobs[] | select(.name == "types")) |= (.conclusion = "failure" | .steps[1].conclusion = "failure")),
+    (jobs("2937")): ($r | (.jobs[] | select(.name == "plan") | .id) = 29370001),
+    (jobs("2938")): ($r | (.jobs[] | select(.name | startswith("shard")) | .conclusion) = "cancelled"),
+    "-H": $wf }
+  + ([["2934","2935","2936","2937","2938"][] | { ("repos/acme/widgets/contents/.github/workflows?ref=e" + . + $a[5:]): "1111111111111111111111111111111111111111 .github/workflows/tests.yml" }] | add)' > "$T/api-out.json"
+echo '{ "29370001": "Process completed with exit code 137." }' > "$T/annotations.json"
+q init merge-fixed-red
+for n in 2934 2935 2936 2937 2938; do q add "T-$n" Bug A; q set "T-$n" "branch=fix/T-$n" state=done "result.pr=$n"; done
+frloop(){ out=$(DESK_CONFIG="$T/config-fixed.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$1" 2>&1); rc=$?; }
+: > "$T/gh.log"; frloop "T-2934 T-2935 T-2936 T-2937 T-2938"
+check "DS-1934 AC3: a PR red only on a listed plan step and the tests job reporting it is not rerun, and starts no cooldown" \
+  '[ $rc -eq 0 ] && ! grep -q "run rerun.*29340" "$T/gh.log" && [ ! -e "$SD/cooldown-2934" ] && [ ! -e "$SD/reruns-2934-$(sha1934 2934)" ]'
+check "DS-1934 AC3: it is recorded on its ticket at that head, for the pass to send its fix try" \
+  '[ "$(qf T-2934 .no_rerun | jq -c .)" = "{\"head\":\"$(sha1934 2934)\",\"checks\":[\"tests\",\"plan\"]}" ]'
+check "DS-1934 AC3: and the log says why" \
+  'echo "$out" | grep -qF "#2934 red at e29340000 on what a rerun cannot change: \"tests\" reports plan, \"plan\" failed at \"The script line counts do not rise\" — not rerunning; the next pass sends it to a fix worker, or reports it stuck"'
+check "DS-1934 AC4: a plan job that failed at checkout is rerun as before" 'grep -q "run rerun 29350 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2935 .no_rerun)" = null ]'
+check "DS-1934: with another job red beside it, it is rerun as before" 'grep -q "run rerun 29360 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2936 .no_rerun)" = null ]'
+check "DS-1934: a listed step the runner killed (exit 137) is rerun" 'grep -q "run rerun 29370 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2937 .no_rerun)" = null ]'
+check "DS-1934: with a job of the run cancelled, it is rerun" 'grep -q "run rerun 29380 --repo acme/widgets --failed" "$T/gh.log"'
+: > "$T/gh.log"; frloop T-2934
+check "DS-1934: a loop later it is still not rerun, and its run's jobs are not asked for again" '! grep -q "run rerun\|actions/runs/29340/jobs" "$T/gh.log" && [ "$(qf T-2934 .no_rerun.head)" = "$(sha1934 2934)" ]'
+# The same head run again by hand, and failing at checkout this time.
+jq '."2934".checks |= map(.[2] = 29350)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+: > "$T/gh.log"; frloop T-2934
+check "DS-1934: red another way at the same head, the record is cleared and it is rerun" 'grep -q "run rerun 29350 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2934 .no_rerun)" = null ]'
+# A base whose desk-ci.yml lists no step, and one with no such file.
+jq '."2934".checks |= map(.[2] = 29340)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rm -f "$SD/cooldown-2934"
+git -C "$T/repo" rm -q .github/desk-ci.yml; git -C "$T/repo" commit -q -m none; git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
+: > "$T/gh.log"; frloop T-2934
+check "DS-1934: a repo that lists no step is rerun as before, with no read of its jobs" 'grep -q "run rerun 29340 --repo acme/widgets --failed" "$T/gh.log" && ! grep -q "actions/runs/29340/jobs" "$T/gh.log"'
+rm -f "$T/api-out.json" "$T/annotations.json"
 
 finish merge_driver_reruns
