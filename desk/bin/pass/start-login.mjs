@@ -312,13 +312,17 @@ export function limitPreflight(ctx, key, pick, run) {
   // So does a start the fallback order sent to OpenCode Go: its limit is Go's, never Claude's.
   if (pre.limit && pick.go) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`) };
   if (pre.limit && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.codex.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`) };
-  if (pre.heldWhy && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits: ${pre.heldWhy}; it never moves to another subscription`, 'timer') };
+  const held = heldWait(ctx, pre, pick);
+  if (held) return { pre, pick, wait: held };
   // One its preflight found signed out waits for a sign-in, as codexPick's does, the person told.
   if (pre.signedOutWhy && pick.codex) { noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`); return { pre, pick, wait: null, noLogin: true }; }
   if (!pre.limit) return { pre, pick, wait: null };
   preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails);
   return { pre, pick, wait: `its preflight was refused at ${limitName(pre.limitDetails?.type)} on login ${pick.login.name}` };
 }
+// A Codex start whose preflight met a hold after slow starts, begun since codexPick read none: new work
+// waits for it to lift, with nothing failed.   -> why it waits, or null
+export const heldWait = (ctx, pre, pick) => (pre.heldWhy && pick?.codex ? subscriptionWait(ctx, `new work waits: ${pre.heldWhy}; it never moves to another subscription`, 'timer') : null);
 // A preflight not run, as preflight's result.
 const NOT_RUN = Object.freeze({ failure: null, cost: Object.freeze({ usd: null, turns: null, skipped: true }), limit: false, drawnOnly: false });
 // A start uses the gate's OpenCode check before its preflight, or the current ledger where that
