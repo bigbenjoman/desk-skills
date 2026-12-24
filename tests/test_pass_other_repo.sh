@@ -108,6 +108,8 @@ rec SV-3006 '["src/y.js"]' "$(scope 'Run it in a studia-web batch' engineering)"
 rec SV-3007 '["studia-web: apps/portal/d.ts"]'; q set SV-3007 draft_pr=12
 rec SV-3008 '["studia-web: apps/portal/e.ts"]'
 rec SV-3009 '["src/z.js"]'; q set SV-3009 state=parked held_by=SV-3008
+rec SV-3011 '["studia-web: apps/portal/g.ts"]'
+rec SV-3012 '["src/w.js"]'; q set SV-3012 state=parked 'park={"question":"held for capacity: later","kind":"capacity","held_for":"later","from":"triaged","until_release":true,"held_by":"SV-3011"}'
 
 out=$(node "$B/pass.mjs" 2>&1)
 check "AC1: files all in another configured repo: no worker, admitted there, out of this queue" \
@@ -134,6 +136,8 @@ check "a path with a colon note is this repo's file, so it spawns" 'spawned SV-3
 check "a scope call that keeps it in this repo spawns" 'spawned SV-3005 && ! admitted SV-3005'
 check "a call outside the scope category spawns" 'spawned SV-3006 && ! admitted SV-3006'
 check "a ticket with a PR in this repo already stays here" 'spawned SV-3007 && ! admitted SV-3007'
+check "DS-1865 nor is one that a ticket on hold until its release waits behind: parked naming it" \
+  '! spawned SV-3011 && ! admitted SV-3011 && qg SV-3011 .park.question | grep -qF "but SV-3012 is held behind it here"'
 check "a ticket another is held behind here: no worker, nothing admitted, parked naming the one held" \
   '! spawned SV-3008 && ! admitted SV-3008 && [ "$(qg SV-3008 .state)" = parked ] && qg SV-3008 .park.question | grep -qF "but SV-3009 is held behind it here: release or drop it, then admit SV-3008 in acme/studia-web'"'"'s checkout with DESK_ADMIT_FROM=acme__zendesk node intake.mjs admit SV-3008 and queue.mjs drop SV-3008 here"'
 

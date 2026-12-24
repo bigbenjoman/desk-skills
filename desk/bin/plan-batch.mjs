@@ -789,8 +789,8 @@ const collidesWith = (t) => collisions.flatMap((c) => (c.a === t ? [c.b] : c.b =
 // desk-jira lint's blocking findings (ticket-facts.mjs): each is something a worker would park on.
 const lintBlocking = (r) => (r.lint ?? []).filter((f) => f.severity === 'blocking');
 
-// Admits `r` into the repo its Jira Repository names (desk-env.mjs admitInRepo).
-const handOver = (r) => admitInRepo(elsewhere(r), r.ticket, { by: 'plan-batch' });
+// Admits `r` into the repo its Jira Repository names (desk-env.mjs admitInRepo), with `untilRelease` held there too.
+const handOver = (r, untilRelease) => admitInRepo(elsewhere(r), r.ticket, { by: 'plan-batch', untilRelease });
 
 // Config §3b "Worker location". At cloud, each admitted ticket that needs nothing on this computer can
 // run in a cloud session (cloud-worker.mjs placement), and the plan says which can, and why a ticket
@@ -1136,7 +1136,8 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
         if (nowHeld) execFileSync('node', [QUEUE, 'park', k, parkOf(byKey[k])], { stdio: 'ignore' });
       }
       const holding = held(t) ? `; held meanwhile by ${heldBy(t)}` : '';
-      if (!onHold(t)) execFileSync('node', [QUEUE, 'park', t, `could not join ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here${holding}`], { stdio: 'ignore' });
+      const question = `could not join ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here${holding}`;
+      execFileSync('node', [QUEUE, ...(onHold(t) ? ['set', t, `park.own=${JSON.stringify(newPark(question))}`] : ['park', t, question])], { stdio: 'ignore' });
       handFailed.push({ ticket: t, why: 'question', detail: `${t} was not moved into ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here` });
     }
   }
@@ -1154,7 +1155,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
   if (takenOut.length) say(`taken out of this queue, since each runs in another repo: ${takenOut.join(', ')}`);
   if (handed.length) say(`\nELSEWHERE — ${handed.length} ticket(s) admitted into the repo their Jira Repository names, not this queue:`);
   for (const r of handed) {
-    const h = handOver(r);
+    const h = handOver(r, onHold(r.ticket));
     if (h.ok) say(`  ${r.ticket} → ${elsewhere(r).ghRepo}: ${h.line}`);
     else {
       say(`  ${r.ticket} → ${elsewhere(r).ghRepo}: NOT ADMITTED (${h.why}). Admit it there: ${h.cmd}`);

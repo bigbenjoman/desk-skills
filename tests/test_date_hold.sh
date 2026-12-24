@@ -164,5 +164,16 @@ check "DS-1865 AC2 negative control: one held behind that blocker alone has star
 q release R-2
 node "$B/pass.mjs" >/dev/null 2>&1
 check "DS-1865 AC2 its own release starts it" '[ "$(field R-2 state)" = "\"running\"" ] && [ "$(field R-2 held_by)" = null ]'
+# The person's step it waits on, Done and dropped from the batch, never merges: from then on it holds from outside
+# the batch, which a pass lifts once Jira has the step Done.
+story R-5; story R-6 R-5
+q admit R-5 --by ben
+q admit R-6 --by ben --hold R-5 --until-release
+q set R-5 state=parked 'park={"question":"the person'"'"'s step: labelled ben-step (config §4 Person-step labels), so no worker can do it","kind":"person-step"}'
+out=$(node "$B/queue.mjs" drop R-5 2>&1)
+check "DS-1865 a person's step dropped is kept in the hold as a blocker outside the batch" \
+  'grep -q "^dropped R-5 from the batch; R-6 is held behind it outside the batch" <<< "$out" && [ "$(field R-6 park.kind)" = "\"capacity\"" ] && [ "$(field R-6 park.held_outside)" = "\"R-5\"" ]'
+q release R-6
+check "DS-1865 so its release leaves it on a hold a pass can lift" '[ "$(field R-6 park.kind)" = "\"hold\"" ] && [ "$(field R-6 held_by)" = "\"R-5\"" ] && [ "$(field R-6 held_outside)" = "\"R-5\"" ]'
 
 echo "$PASS checks passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

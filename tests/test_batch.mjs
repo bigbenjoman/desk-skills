@@ -212,12 +212,12 @@ g(REPO, 'push', '-q', 'origin', 'main:feat/x-5');
 batch(['start', 'X-5', 'feat/x-5', '--batch', 'X-5']);
 triaged('X-5', ['X-6', 'X-7', 'X-8']);
 const child = (k, more) => { const f = join(namedS('X-5'), 'triage', `${k}.json`); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), ...more })); };
-child('X-7', { blockers: [{ key: 'X-6', category: 'new', type: 'Task', summary: 's' }] });
+child('X-7', { blockers: [{ key: 'X-6', category: 'new', type: 'Task', summary: 's' }], blocker_needs: { 'X-6': { needs: 'build', why: 'it calls what that adds' } } });
 child('X-8', { size: 'XL' });
 for (const k of ['X-7', 'X-8']) cli('queue.mjs', ['--batch', 'X-5', 'admit', k, '--by', 'ben', '--until-release']);
 r = plan('X-5', ['X-6', 'X-7', 'X-8']);
 const { 'X-6': x6, 'X-7': x7, 'X-8': x8 } = readQ('X-5').tickets;
-t('DS-1865 a plan with children on hold until their release is seeded whole', `${r.code} ${x6?.state} ${x7?.branch} ${x8?.branch}`, '0 triaged feat/X-7 feat/X-8');
+t('DS-1865 a plan with children on hold until their release is seeded whole, asking only about the XL one', `${r.code} ${r.out.includes('queue seeded.')} ${x6?.state} ${x7?.branch} ${x8?.branch}`, '11 true triaged feat/X-7 feat/X-8');
 t('DS-1865 each stays on its hold, the blockers and park the plan gives it kept under it',
   [x7, x8].map((x) => `${x?.state} ${x?.park?.kind} ${x?.park?.holder} ${x?.park?.held_by} ${x?.held_by} ${/^size XL/.test(x?.park?.own?.question ?? '')}`).join('; '), 'parked capacity ben X-6 null false; parked capacity ben null null true');
 batch(['discard', 'X-5', '--batch', 'X-5']);
@@ -1278,6 +1278,15 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', result: { pr: 77 } } });
   t('DS-1142 a ticket with a PR here stays, held on its blocker in the sibling batch',
     `${'SE-11' in p.there} ${p.here['SE-11']?.held_outside} ${String(p.here['SE-11']?.park?.question).includes('it stays here: it has PR #77 against this batch\'s base')}`, 'false SE-21 true');
+
+  // The same for one on hold until its release: the question waits under the hold, and the release asks it.
+  p = sePlan('yes', ['SE-11'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-11' },
+    'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true } } });
+  const kept = p.here['SE-11']?.park;
+  r = cli('queue.mjs', ['--batch', 'SE-1', 'release', 'SE-11']);
+  const freed = readQ('SE-1').tickets['SE-11'];
+  t('DS-1865 a refused move of a ticket on hold until its release is asked once it is released, never lost',
+    `${kept?.kind} ${kept?.held_by} ${r.code} ${freed?.state} ${String(freed?.park?.question).startsWith('could not join batch SE-2')}`, 'capacity SE-21 0 parked true');
 
   // A move refused when the queue is seeded (a ticket outside the plan is held behind it) leaves it held
   // here as at no, what was to go with it stays behind it, and a ticket sharing its files is chained again.
