@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: supervisor capacity checks (a held pool looked at again with no worker running)
 # layer: L2
-# budget: 140 (46 CPU s measured on an M5 Pro, times three for a CI runner)
+# budget: 140 DS-1868 (46 CPU s measured on an M5 Pro, times three for a CI runner)
 # supervisor.mjs over one batch (supervisor_setup.sh) whose one ticket waits for OpenCode Go. The fake pass
 # reads the pool through the real start gate (go-usage.mjs goStartGate) with $T/go.json as OpenCode's
 # answer, writes the real decision line, and starts work only where the gate lets it: $T/events holds each
