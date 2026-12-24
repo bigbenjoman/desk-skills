@@ -220,28 +220,25 @@ describe('AC3 the table by keyboard', () => {
     expect(within(region).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Hide efforts for Pro 5']);
   });
 
-  it('a picked row stays picked through another order and choice, up to four, and Compare shows the picked alone', async () => {
+  it('a picked row stays picked through another order and choice, a fifth is refused with why, and Compare opens', async () => {
     const items = ['A', 'B', 'C', 'D', 'E'].map((id, i) => model(id, [effort('high', 50 - i, 1, 10, 90 - i)], { rank: i + 1 }));
-    await show('/models', { ranked: (order) => rankedBody(order, items) });
+    const { go } = await show('/models', { ranked: (order) => rankedBody(order, items) });
     const box = (id) => screen.getByLabelText(`Compare ${id}`);
+    const refused = () => document.querySelector('[data-refused]').textContent;
     expect(screen.getByRole('button', { name: 'Compare (0)' }).disabled).toBe(true);
     for (const id of ['A', 'C', 'D', 'E']) fireEvent.click(box(id));
-    expect(box('B').disabled).toBe(true);
+    expect(refused()).toBe('');
+    fireEvent.click(box('B'));
+    expect([box('B').checked, refused()]).toEqual([false, 'You can compare up to 4 models. Untick one to add B.']);
     box('C').focus();
     fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
     await waitFor(() => expect(document.querySelector('[data-weights]').textContent).toContain('time 60%'));
     expect(box('C').checked).toBe(true);
     expect(document.activeElement).toBe(box('C'));
     fireEvent.click(box('E'));
+    expect(refused()).toBe('');
     fireEvent.click(screen.getByRole('button', { name: 'Compare (3)' }));
-    expect(names()).toEqual(['A', 'C', 'D']);
-    fireEvent.click(screen.getByRole('button', { name: 'Compare (3)' }));
-    expect(names()).toHaveLength(5);
-    // Untick the last while comparing, and the next tick starts over with every row still there.
-    fireEvent.click(screen.getByRole('button', { name: 'Compare (3)' }));
-    for (const id of ['A', 'C', 'D']) fireEvent.click(box(id));
-    expect(names()).toHaveLength(5);
-    fireEvent.click(box('B'));
+    expect(go).toHaveBeenCalledWith('/models/compare');
     expect(names()).toHaveLength(5);
   });
 });
@@ -343,6 +340,11 @@ describe('AC7 eight agents on one Mac', () => {
   it('a run that does not say how many agents it had shows its total alone, and never a speed for each', async () => {
     await show('/models/local', { local: () => localBody([open('Loose', 30, run('not_tested', { tested_agents: null, tokens_per_second_each: null }))]) });
     expect(cells(rowOf('Loose')).slice(3)).toEqual(['195Agents not given', '–', 'Not tested at 8']);
+  });
+
+  it('a run with its memory known that names no build says its details are not given', async () => {
+    await show('/models/local', { local: () => localBody([open('Unnamed', 30, run('not_tested', { build: null }))]) });
+    expect(cells(rowOf('Unnamed')).slice(4)).toEqual(['24', 'Details not given']);
   });
 
   it('its coding indexes are credited from its own read, whatever became of the ranked one', async () => {
@@ -474,7 +476,7 @@ describe('DS-1890 AC1 the last good copy', () => {
     rerender(at('/models', null));
     await waitFor(() => expect(notices().kept).toMatch(/^Refresh failed/));
     fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
-    await waitFor(() => expect(client.getQueryCache().getAll().some((q) => q.queryKey[0].includes('order=speed') && q.state.data?.kept)).toBe(true));
+    await waitFor(() => expect(client.getQueryCache().getAll().some((q) => q.queryKey[0]?.includes('order=speed') && q.state.data?.kept)).toBe(true));
     expect(names()).toHaveLength(3);
     // The rows are the balance's, and are said to be.
     expect(screen.getByRole('button', { name: 'Balanced' }).getAttribute('aria-pressed')).toBe('true');
@@ -498,7 +500,7 @@ describe('DS-1890 AC1 the last good copy', () => {
     await waitFor(() => expect(names()).toHaveLength(3));
     fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
     await waitFor(() => expect(document.querySelector('[data-weights]').textContent).toContain('time 60%'));
-    client.removeQueries({ predicate: (q) => q.queryKey[0].includes('order=balance') });
+    client.removeQueries({ predicate: (q) => q.queryKey[0]?.includes('order=balance') });
     down = true;
     rerender(at('/models/efforts'));
     await screen.findByText(/This copy was ranked another way/);
