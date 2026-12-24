@@ -2,6 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideBaseMoves, unblockModes, outsideWaits, moveCommand, BASE_MOVE } from '../desk/bin/pass/unblock.mjs';
+import { baseMoveHandlers } from '../desk/bin/pass/unblock-run.mjs';
 import { decideOutsideHolds } from '../desk/bin/pass/parks.mjs';
 import { anyRule } from '../desk/bin/pass/reconcile.mjs';
 import { HELD_PREFIX, IDLE_RECHECK_MS } from '../desk/bin/batch-state.mjs';
@@ -141,6 +142,16 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   t('DS-1931 AC4 with the other base only on main so far, it stays', pass(A, later, { 'X-1': [A], 'X-2': [B, 'main'] }).of('transfer').length, 0);
   const landed = pass(A, { ...named, held_by: 'X-1', held_outside: null }, code);
   t('DS-1931 once the split blocker has landed, a hold that stays no longer names a branch', j(fieldsOf(landed)), j([`park.question=${HELD_PREFIX}: blocked by X-1 — starts once their PRs merge`, 'base_move=null']));
+}
+
+// ---- the pass's own handlers ----
+{
+  const ran = [];
+  const { transfer, ...reads } = baseMoveHandlers({ slug: 'acme__app', queueFile: '/q.json', repoDefault: 'main', qTry: (args) => { ran.push(args.join(' ')); return { ok: true, out: 'moved' }; } });
+  const r = transfer({ key: 'T-9', to: 'E-2', retarget: true });
+  transfer({ key: 'T-9', to: 'standing' });
+  t('a move is one queue.mjs transfer, retargeting a PR only when asked', j([ran, r]), j([['transfer T-9 E-2 --retarget', 'transfer T-9 standing'], { ok: true, out: 'moved' }]));
+  t('and each other action it adds is a read the decision yields', j(Object.keys(reads).sort()), j(['on-base', 'running', 'unpromoted']));
 }
 
 // ---- AC1 a built ticket's PR goes with it, retargeted ----

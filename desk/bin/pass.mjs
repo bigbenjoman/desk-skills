@@ -166,11 +166,9 @@ import {
 } from './batch-state.mjs';
 import {
   epicMerged,
-  finishedOnRecord,
   lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
-  otherRunningBatches,
   repoBatchKeys,
   repoTickets,
   viewPrsBy,
@@ -1070,6 +1068,7 @@ import {
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import { triageBrief } from './pass/triage-brief.mjs';
+import { baseMoveHandlers } from './pass/unblock-run.mjs';
 import {
   decideBaseMoves,
   unblockModes,
@@ -8231,8 +8230,8 @@ runSteps({
 });
 
 PASS_CLOCK.mark('blockers on another batch\'s base'); // ------------------------------------
-// The decision is pass/unblock.mjs decideBaseMoves, under config §3b "Auto-unblock"; a move is
-// queue.mjs transfer, and the batches it may move into are those running as their queues record them.
+// The decision is pass/unblock.mjs decideBaseMoves, under config §3b "Auto-unblock", and its handlers
+// pass/unblock-run.mjs.
 const UNBLOCK_MODES = unblockModes((id) => E.configValue(id));
 if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
   let unblockBatch = null;
@@ -8242,13 +8241,7 @@ if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
     snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), modes: UNBLOCK_MODES, logins: E.verdictLogins(),
       queueBin: join(SHOWN_BIN, 'queue.mjs'), batch: unblockBatch }),
     decide: decideBaseMoves,
-    handlers: {
-      ...EPIC_HANDLERS,
-      unpromoted: (a) => unpromotedBase(a.key, a.into),
-      'on-base': (a) => blockerTruth(a.key, a.base, REPO_DEFAULT).onBase,
-      running: () => otherRunningBatches(REPO_SLUG, QUEUE_FILE, () => REPO_DEFAULT, finishedOnRecord).map((b) => ({ name: b.name ?? null, base: b.base })),
-      transfer: (a) => qTry(['transfer', a.key, a.to, ...(a.retarget ? ['--retarget'] : [])]),
-    },
+    handlers: { ...EPIC_HANDLERS, ...baseMoveHandlers({ slug: REPO_SLUG, queueFile: QUEUE_FILE, repoDefault: REPO_DEFAULT, qTry }) },
     report,
   });
 }
