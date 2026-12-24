@@ -1,6 +1,6 @@
 // suite: every line, ask, push and needs-you item that puts a step to the person reads whose step it is, or says here why it is always theirs
 // layer: L2
-// covers: desk/bin/step-owner.mjs desk/bin/pass/causes.mjs desk/bin/asks.mjs
+// covers: desk/bin/step-owner.mjs desk/bin/pass/causes.mjs desk/bin/asks.mjs desk/bin/desk-q-owner.mjs desk/bin/step-label.mjs
 // Whose step it is (step-owner.mjs) is asked where each line, ask, push and item is made, so one that does not
 // ask puts another person's step to the person and nothing else notices. This reads the source for every such
 // place. Each either asks (ASKS) or is listed below with why it is the person's whoever has the ticket. A new
@@ -37,6 +37,12 @@ const HANDS = /\bSO\.hand(?:Item|Ask|ed)\(/;
 const itemMakers = (text) => text.split(/^(?=(?:export )?(?:async )?(?:const|function) \w)/m)
   .map((x) => ({ name: /^(?:export )?(?:async )?(?:const|function) (\w+)/.exec(x)?.[1], x }))
   .filter(({ name, x }) => name && /\{ kind: (?:'|[A-Z_]+\b)/.test(x) && !HANDS.test(x)).map(({ name }) => ({ l: `function ${name}(`, n: name }));
+
+// A line of code whose words put something to the person ("for you", "the person's step"), but not one that
+// names an owner it looked up. A comment, whole or at a line's end, says nothing to anyone.
+const PUTS = /\bfor (?:you|the person)\b|\byours\b|\bneeds? your?\b|\bwait(?:s|ing)? (?:on|for) (?:you|the person)\b|\b(?:the person's|your) (?:own |input )?(?:step|merge)\b|\bis the person's\b|\bto the person\b|\bthe person (?:pushes|merges|approves|answers|takes)\b/i;
+const NAMES = /\b(?:who|whose|owner|other)\b|\bownedCause\b/;
+const wordLines = (text) => text.split('\n').map((l, i) => ({ n: i + 1, l: l.replace(/(?:^|\s)(?:\/\/|#) .*$/, '') })).filter(({ l }) => PUTS.test(l) && !NAMES.test(l));
 
 // The places in `files` ({ path: text }) `find` gives that `known` ({ path: [[words, why]] }) does not list, and
 // the entries of `known` that match none.
@@ -132,6 +138,29 @@ const ITEMS = {
     ['ciRedItems(', 'an issue assigned to the person'], ['ticketlessItems(', 'a PR no ticket owns, under the person\'s account'], ['othersPrItems(', 'for information: no step'], ['cloudItems(', MACHINE], ['routedItems(', 'names who it was routed to'],
     ['stalledItems(', QUEUE], ['repoStalledItems(', QUEUE], ['personHoldItems(', MACHINE], ['deadRootItems(', QUEUE],
   ],
+  'desk-q-owner.mjs': [['stalledItem(', QUEUE]],
+};
+const WORDED = ['answer.mjs', 'batch-state.mjs', 'codex-attempt.mjs', 'intake.mjs', 'merge-driver.sh', 'new-holds.mjs', 'plan-batch.mjs', 'queue.mjs', 'recorded-answers.mjs', 'step-label.mjs', 'supervisor.mjs', 'undraft.mjs'];
+const TOTAL = 'heads or counts a list each of whose lines was looked up';
+const WORKER = 'words to a worker, not the person';
+const BATCH_PR = 'the promotion or epic PR, which no ticket\'s assignee has';
+const PLAN = 'a plan of the person\'s own tickets: one assigned to someone else is left out of it';
+const WORDS = {
+  'pass.mjs': [['Change no acceptance spec you do not own', WORKER], ["'leave the gap to the person'", GAP], ['waits on the person accepting review gaps', GAP], ['listed under Taken for you', TOTAL], ['PROMOTION PR: #${n} is red: ', BATCH_PR]],
+  'pass/base-gate.mjs': [['Promotion PR #${g.pr} is ready for review', BATCH_PR]],
+  'pass/causes.mjs': [['yoursText = ', HERE], ['(yours: its cause', HERE], ['a pass report line was said with the cause', HERE]],
+  'pass/promotion-pr.mjs': [['no merge driver merges it', BATCH_PR]],
+  'pass/reconcile.mjs': [['|yours`, key: t.key', 'an id, which nothing shows']],
+  'pass/report.mjs': [['WAITING ON YOU:', TOTAL], ['waiting, nothing for you to do', TOTAL], ['item(s) need you', TOTAL], ["const urgent = id !== 'epic'", BATCH_PR], ['NOTIFY: nothing needs you', TOTAL], ['to archive its cloud PR', MACHINE]],
+  'pass/route-steps.mjs': [['left parked for you', 'a ticket just read as assigned to the person (`mine`)'], ['its gaps are yours again', 'a ticket just assigned back to the person']],
+  'pass/start-basefix.mjs': [['it goes to the person', BASE]],
+  'pass/start-local.mjs': [['Your merge is held, not your build', WORKER]],
+  'pass/ticketless-prs.mjs': [['no ticket owns it', 'a PR no ticket owns, under the person\'s account']],
+  'merge-driver.sh': [["for the person's instruction", 'an instruction the person gave'], ["the person's merge or leave on ask", 'a Dependabot PR no ticket owns']],
+  'plan-batch.mjs': [['your input step: the build reads', PLAN], ['NOT YOURS', PLAN], ['  ! your step: ', PLAN], ['YOUR STEPS (', PLAN]],
+  'queue.mjs': [["closing someone else's PR is yours", 'closing another author\'s PR, which the person approves'], ['it is yours to approve', 'closing another author\'s PR, which the person approves'], ['with no ticket, no worker takes it', 'a PR no ticket owns, under the person\'s account']],
+  'recorded-answers.mjs': [['never takes for you', 'why desk takes no default, on an answer the person gave']],
+  'supervisor.mjs': [['green PRs wait for you', TOTAL]],
 };
 
 // ---- the checks -------------------------------------------------------------------------------------
@@ -143,7 +172,10 @@ for (const [what, files, find, known] of [
   ['pass line', passFiles, saidLines, LINES],
   ['ask', read(mjs('')), askLines, ASKS],
   ['push', passFiles, pushLines, PUSHES],
-  ['needs-you item', read(mjs('').filter((f) => f.startsWith('needs-you'))), itemMakers, ITEMS],
+  ['needs-you item', read([...mjs('').filter((f) => f.startsWith('needs-you')), 'desk-q-owner.mjs']), itemMakers, ITEMS],
+  // One class of site a file: the pass's report, the supervisor's log, the merge driver's, and the lines the
+  // Queue's head, the digest, a plan, an intake and a queue command print.
+  ['line that says in words it is', { ...passFiles, ...read(WORDED) }, wordLines, WORDS],
 ]) {
   const { missing, gone } = unlisted(files, find, known);
   t(`DS-1861 AC2 every ${what} put to the person reads whose step it is, or is listed as always theirs`, missing, []);
@@ -158,6 +190,11 @@ t('DS-1861 AC4 a line on a ticket said with a fixed cause fails, and one that lo
 t('DS-1861 AC4 so does an ask that names no ticket, a push, and an item handed to no one',
   [one(askLines, 'addAsk(dir, `close ${key}`, now);'), one(askLines, 'addAsk(dir, text, now, { on: key });'), one(pushLines, "acts.push({ type: 'push', push: p });"), one(itemMakers, "function xItem(t) {\n  return { kind: 'x', need };\n}\n"), one(itemMakers, "function xItem(t) {\n  return SO.handItem({ kind: 'x', need }, o);\n}\n")],
   [[1, 0], [0, 0], [1, 0], [1, 0], [0, 0]]);
+t('DS-1861 AC2 a line that says a ticket is the person\'s fails, in each class of site the reviews found one',
+  ["report.clears.push(`${t.key}: recorded as none, for the person: ${why}`);", "yield say(t.key, 'clears', `${t.key}: left for the person`);", "`Reply ${UNDO} to put it back as yours.`", "isHeld(t) ? 'held' : 'parked for you';",
+    'log "#$1 looks wedged; the person pushes a new commit"', "log \"#$n HELD until the person's step $steps is Done\""].map((l) => one(wordLines, l)[0]), Array(6).fill(1));
+t('DS-1861 AC2 one that names an owner it looked up does not, nor a comment',
+  ["`parked for ${owner(t) ?? 'you'}: yours`", "whose ? `as ${whose.who}'s` : 'for you'", '  # left for the person', 'const x = 1; // it is yours'].map((l) => one(wordLines, l)[0]), [0, 0, 0, 0]);
 t('DS-1861 AC4 a listed place passes, and its entry fails once the place is gone', [one(saidLines, "sayWait('step', 'config');", { 'x.mjs': [["'config'", 'x']] }), one(saidLines, '', { 'x.mjs': [["'config'", 'x']] })], [[0, 0], [0, 1]]);
 
 console.log(fails ?`\n${fails} check(s) did not pass` : '\nall passed');

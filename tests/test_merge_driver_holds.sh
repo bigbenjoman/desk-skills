@@ -229,7 +229,8 @@ q add T-61 Story A; q set T-61 branch=fix/T-61 state=done result.pr=161 merge_af
 : > "$T/merges.log"
 sloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-61 2>&1); rc=$?; }
 confirmed 161; sloop
-check "DS-407 AC2: a clean, green PR whose ticket waits on the person's step is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#161 green at f11111111, HELD until the person.s step KAN-729 is Done in Jira"'
+check "DS-407 AC2: a clean, green PR whose ticket waits on the person's step is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#161 green at f11111111, HELD until step KAN-729 is Done in Jira"'
+check "DS-1861 AC2: and neither that line nor its turn says whose step it is, which the driver has not read" '! echo "$out" | grep "#161 " | grep -qE "the person|your "'
 check "DS-407 AC2: and it is not left for a person to merge by hand"     '[ "$(qf T-61 .merge_blocked)" = null ]'
 # DS-1221 AC1: a merge_after key that is a ticket of the batch still holds the merge, worded as merge order.
 q add T-60 Story A; q set T-61 merge_after=T-60

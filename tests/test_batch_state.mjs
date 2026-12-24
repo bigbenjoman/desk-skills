@@ -107,9 +107,11 @@ try {
     H: { key: 'H', state: 'parked', park, held_by: 'C' }, P: { key: 'P', state: 'parked', park: { question: 'which colour?' } }, D: { key: 'D', state: 'triaged', deferred: true } });
   t('AC3 each holding child is named with why', epicHoldersText(epicHolders(q6)),
     'A (PR #9 not merged into feat/E), C (not started), R (running), H (held behind C), P (parked for you)');
+  t('DS-1861 AC2 a parked child whose step is someone else\'s is parked for them, by name', epicHoldersText(epicHolders(q6, (x) => (x.key === 'P' ? 'Chris Anthony' : null))).split('), ').at(-1),
+    'P (parked for Chris Anthony)');
   const { epicHoldHead } = await import('../desk/bin/desk-q-model.mjs');
   t('desk-q shows no line for a batch that is no epic batch', epicHoldHead({ batch: 'E', q: { epic: 'E', feature: true, base: 'feat/E', tickets: q6.tickets } }), []);
-  t('AC3 desk-q names each holding child of a repo\'s epic batch, and why', epicHoldHead({ batches: [{ batch: null, q: { tickets: {} } }, { batch: 'E', q: q6 }] }),
+  t('AC3 desk-q names each holding child of a repo\'s epic batch, and why', epicHoldHead({ batches: [{ batch: null, q: { tickets: {} } }, { batch: 'E', slug: 'acme__none', stateDir: join(scratch('epic-hold-'), 'state'), q: q6 }] }),
     ['batch E: epic PR held by A (PR #9 not merged into feat/E), C (not started), R (running), H (held behind C), P (parked for you)']);
   t('desk-q shows no line for an epic PR nothing holds', epicHoldHead({ batch: 'E', q: q1 }), []);
 }

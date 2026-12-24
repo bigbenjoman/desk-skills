@@ -376,7 +376,7 @@ import {
   worktreeBusy,
   worktreeBusyText,
 } from './desk-q-model.mjs';
-import { personsOwn } from './desk-q-owner.mjs';
+import * as OW from './desk-q-owner.mjs';
 import {
   PRODUCTION_BROKEN,
   answer,
@@ -654,13 +654,13 @@ const parkText = (r, t) => String(t.park?.question ?? openQuestion(r.stateDir, t
 // stay in the raw park.question the classifiers read and in the worker log (park-words.mjs).
 const parkNeed = (q) => one(parkWords(q));
 // Each action's reason is plain words too: no lane letters, grant ids or queue verbs.
-const SESSION_WHY = "it needs a plan or design agreed with you first, which a worker can't do, so it needs you";
+const SESSION_WHY = "it needs a plan or design agreed with a person first, which a worker can't do";
 // An item queued for the next interactive session (its `queued`), never pushed: a browser read a worker
 // parked, or the artifacts item's design snapshots.
 const QUEUED_READ = 'browser-read';
 const QUEUED_WORDS = 'queued for your next interactive session, a browser read no worker can do';
 // Why a session park is one: a step no worker is ever allowed, or its lane.
-const sessionWhy = (q) => { const s = neverStep(q); return s ? `a worker can't ${s === '.claude/ write' ? 'write under .claude/' : `run ${s} commands`}, so it needs you` : SESSION_WHY; };
+const sessionWhy = (q) => { const s = neverStep(q); return s ? `a worker can't ${s === '.claude/ write' ? 'write under .claude/' : `run ${s} commands`}, so it needs a person` : SESSION_WHY; };
 // Once the person has done a lane C or D park's step, resume hands it back to a worker that starts at
 // self-review (queue.mjs handback), or, parked before anything was built, to one that starts from the
 // beginning. Offered only where that worker has somewhere to start, the worktree and branch the queue
@@ -1185,7 +1185,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'gate': return `${n} is not green: ${plainWords(w.text ?? 'a required check did not pass')}. Fix that check, or §4 Required checks if it should not be required; ${thenMerge(r)}.`;
     case 'green': return `${n} has ${w.checks === 1 ? 'its check' : `all ${w.checks} checks`} green${w.advisory ? ` (${w.advisory} advisory failed, which holds nothing)` : ''}, and desk may not merge in this repo. Merge it on GitHub; the ticket is then done.`;
     case 'running': return `${n}${w.checks ? `'s checks are still running (${w.done} of ${w.checks} done)` : ' has no checks reported yet'}, and desk may not merge in this repo. Merge it on GitHub once its checks are green; the ticket is then done.`;
-    default: return `${n} is waiting on you. Settle it on GitHub; the next pass then picks it up.`;
+    default: return `${n} is waiting on a person. Settle it on GitHub; the next pass then picks it up.`;
   }
 }
 
@@ -2194,7 +2194,7 @@ export function itemOwner(r, key) {
   const named = (i) => (i && forInfo(i) ? i.owner ?? 'someone else' : null);
   try {
     const t = r.q?.tickets?.[key], w = t && prWhy(r, t);
-    if (t) return personsOwn(t) ? null : named(w ?SO.handed(r, t, { need: '', actions: [] }, { w, assignee: triageOf(r, key)?.assignee }) : handedPark(r, t));
+    if (t) return OW.personsOwn(r, t) ? null : named(w ?SO.handed(r, t, { need: '', actions: [] }, { w, assignee: triageOf(r, key)?.assignee }) : handedPark(r, t));
     if (key.startsWith(STEP)) return stepTaker(r, key.slice(STEP.length));
     const item = ownedItems(r, key).find((x) => x.t.key === key)?.item;
     // A stuck PR waiting on nothing but its approval has no item of its own: its ticket's says whose it is.
@@ -2922,7 +2922,7 @@ const stuckItems = (batches, now) => stuckPrItems(batches, triageOf, now).flatMa
 });
 const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
-const handedPark = (r, t) => (personsOwn(t) ? {} : SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) }));
+const handedPark = (r, t) => (OW.personsOwn(r, t) ? {} : SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) }));
 export const theirTicket = (r, t) => forInfo(handedPark(r, t));
 // Who takes the step of row x, where it is another person's, and its need, for desk-q-owner.mjs, or null.
 export const handedTo = (r, x) => { const i = itemOf(r, x); return forInfo(i) ? { who: i.owner ?? 'someone else', need: i.need } : null; };
@@ -3120,7 +3120,7 @@ function itemFor(r, x, reads, finds) {
     const queued = browserRead(parkText(r, t)) ? { queued: QUEUED_READ, need: `${QUEUED_WORDS}: ${need}` } : {};
     if (sessionPark(parkText(r, t))) return { kind: 'session', need, note, ...queued, actions: withDrop(r, t, [['open', sessionWhy(parkText(r, t))], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
     if (needsSession(t)) return { kind: 'session', need, note, ...queued, actions: withDrop(r, t, [['open', SESSION_WHY], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
-    if (triagePark(t)) return { kind: 'session', need, note, actions: withDrop(r, t, [['open', "it needs splitting or its ticket links fixing, which a worker can't do, so it needs you"], SESSION_DONE, ['not-now']]) };
+    if (triagePark(t)) return { kind: 'session', need, note, actions: withDrop(r, t, [['open', "it needs splitting or its ticket links fixing, which a worker can't do, so it needs a person"], SESSION_DONE, ['not-now']]) };
     // A browser read waits here for the next interactive session to take, and is never pushed (digest
     // openQuestions, question-arms duePushes); a design snapshot's is grouped as the artifacts item (collect).
     if (browserRead(parkText(r, t))) return { kind: 'parked', queued: QUEUED_READ, need: `${QUEUED_WORDS}: ${need}`, note,
@@ -3143,7 +3143,7 @@ function itemFor(r, x, reads, finds) {
       why_you: 'admitting a ticket is yours: no pass admits one, so only you drop it and admit it again with /desk-admit',
       actions: [['drop', `takes it out of this batch; then /desk-admit ${t.key} triages it afresh and admits it behind its blockers`], ['not-now']] };
   }
-  // Its questions as the digest page words them, so a put-off entry keys to the same text.
+  const stalled = OW.stalledItem(r, t); if (stalled) return stalled; // else its questions, as the digest page words them, so a put-off entry keys to the same text
   const need = one(openQuestions({ ...digestList(r)[0], triage: (k) => triageOf(r, k) }).find((q) => q.ticket === t.key && q.kind === 'triage')?.text) || `${t.open_questions} triage question(s) open`;
   return { kind: 'triage', need, actions: [['answer', 'answering clears its questions, so the next pass can start it'], ['not-now']] };
 }
@@ -3753,8 +3753,8 @@ function movedOn(r, ticket, verb, text, now) {
   const spent = !t || !!t.merged_at || prStatusOf(t)?.state === 'MERGED' || (t.state === 'done' && t.result?.pr == null);
   if (spent || !['answer', 'resume'].includes(verb) || !text.trim()) return { ok: false, line: `${r.name} ${ticket}: desk-q does not count it as needing you, so nothing was recorded.` };
   try { saveAnswer(r.stateDir, ticket, text.trim(), new Date(now).toISOString()); }
-  catch (e) { return { ok: false, line: `${r.name} ${ticket}: no longer waiting on you, and your answer was not saved: ${one(e.message)}` }; }
-  return { ok: true, line: `${r.name} ${ticket}: no longer waiting on you; your answer is saved in its briefing for its next worker.${namedFixturesText(r, ticket, text)}` };
+  catch (e) { return { ok: false, line: `${r.name} ${ticket}: no longer waiting on an answer, and yours was not saved: ${one(e.message)}` }; }
+  return { ok: true, line: `${r.name} ${ticket}: no longer waiting on an answer; yours is saved in its briefing for its next worker.${namedFixturesText(r, ticket, text)}` };
 }
 
 // An answer or resume on a park a pass settles by its clears-when (settlesByScript), which desk-q lists
@@ -3989,7 +3989,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
       // The pass undrafts it itself only as undraftCall's undraft-class gate allows; otherwise it comes back as the person's undraft.
       const perm = repoClassPerm(r.slug, 'undraft');
       const next = perm === 'yes' || (perm === 'ask' && r.q?.approved?.undraft === true) ? 'the next pass takes it out of draft'
-        : `config §3 ${repoClassKey(r.slug, 'undraft')} is "${perm}", so the next pass leaves undrafting #${pr} to you`;
+        : `config §3 ${repoClassKey(r.slug, 'undraft')} is "${perm}", so #${pr} waits for a person to undraft it`;
       return say(true, `GitHub shows no screenshot cell left in PR #${pr}'s body, so it is off your list; ${next}.`);
     }
     const check = { at: new Date(now).toISOString(), state: v.state, draft: v.isDraft === true, head: v.headRefOid ?? null, ...(cells ? { cells } : {}) };
@@ -4584,7 +4584,7 @@ function askFlags(args) {
 export function askStatus({ word, id, now = Date.now(), repos = loadRepos(now, word) }) {
   const r = standingOf(repos, batchesNamed(repos, word).named);
   const open = readAsks(r.stateDir).find((a) => a.id === id);
-  if (open) return { ok: true, line: `${r.repo} ${ASK}${id}: open${open.recommended ? `; it ${deadlineText(open, new Date(now)) ?? 'waits for the person'}` : ''}` };
+  if (open) return { ok: true, line: `${r.repo} ${ASK}${id}: open${open.recommended ? `; it ${deadlineText(open, new Date(now)) ?? 'waits for an answer'}` : ''}` };
   const a = answerOf(r.stateDir, id);
   if (!a) return { ok: true, line: `${r.repo} ${ASK}${id}: not open, and no choice is recorded (done, or never asked)` };
   // A default the person overrode from the check-in digest (digest.mjs override) stands as their choice.

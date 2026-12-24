@@ -694,7 +694,7 @@ export const passedOverLine = (t, taker, why) =>
 // found full was that hold's doing, so the hold is named, with its own end where it gives one, not
 // "waits for a local slot" (pass.mjs REPAIR_HELD, a red base's repair).
 export const frontHeldWhy = (v, spawnHeld = null) => (v?.type === 'skip' ? (v.full && spawnHeld ? spawnHeld : v.why)
-  : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question for you'
+  : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question'
   : v?.type === 'hand-away' ? 'it was handed to the repo its code is in'
   : v?.type === 'record-done' ? 'it was recorded done, shipped outside its worker' : null);
 // What a pass writes of a fronted start's waits, once its spawn loop is done: `started` its worker runs,

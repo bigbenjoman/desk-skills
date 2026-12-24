@@ -645,7 +645,7 @@ const slotWaitText = handoffWaitText;
 // Why no pass respawns a pending handoff, as { text, requeue }, or null when one will. Its worker
 // printed AUTOPILOT_DONE (pass.mjs alreadyFinished), which a requeue clears; or it is linked in Jira as
 // blocked by a ticket held behind it (pass/eligibility.mjs inCycle), which needs-you asks about.
-function stalledHandoff(t, ctx) {
+export function stalledHandoff(t, ctx) {
   if (t?.state !== 'triaged' || !toHandoff(t)) return null;
   const to = `handed off to Stage ${t.handoff_stage ?? '?'}`;
   if (ctx?.printedDone?.(t.key) === true) return { text: `stalled: its worker printed AUTOPILOT_DONE, then ${to}, and no pass respawns a ticket whose worker printed DONE`, requeue: true };
@@ -941,7 +941,7 @@ export { parseHoldNote };
 // batchMerges): its merge driver, or the session relaying the batch's merge lines.
 export const BATCH_MERGES = 'waits on whoever merges for the batch';
 // Where §4 Merge holds is set, no driver has read the PR's files against it, so a hold may make it the person's.
-export const HOLD_CAVEAT = ', or on you where a merge hold covers its files';
+export const HOLD_CAVEAT = ', or on a person where a merge hold covers its files';
 export const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD_CAVEAT : ''}`;
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
@@ -5688,7 +5688,7 @@ function stagesHead(r) {
 // batch whose epic PR waits on any.
 export function epicHoldHead(r) {
   return (r.batches ?? [r]).flatMap((b) => {
-    const hs = epicBatch(b.q) ? epicHolders(b.q) : [];
+    const hs = epicBatch(b.q) ? epicHolders(b.q, (t) => OW.needsOwner(b, t)) : [];
     return hs.length ? [`${b.batch ? `batch ${b.batch}: ` : ''}epic PR held by ${epicHoldersText(hs)}`] : [];
   });
 }

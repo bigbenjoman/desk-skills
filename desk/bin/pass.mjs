@@ -2321,7 +2321,7 @@ function keepLinks(t, needs, pr) {
   const add = needs.map((why) => ({ step: CT.cutText(`${LINK_STEP}${why}`, FOLLOW_ON_MAX), row: 'jira-edit' }))
     .filter((s) => !have.some((h) => h?.step === s.step));
   if (add.length) q('set', t.key, `follow_on=${JSON.stringify([...have, ...add])}`);
-  report.advanced.push(`${t.key}: ${linksLine(needs)}. Kept as follow-on steps, listed for you once ${pr ? `PR #${pr}` : 'its PR'} merges`);
+  report.advanced.push(`${t.key}: ${linksLine(needs)}. Kept as follow-on steps, listed in needs-you once ${pr ? `PR #${pr}` : 'its PR'} merges`);
 }
 
 // A worker's park against the "not now" register: the inputs the question depends on, from the
@@ -2381,7 +2381,7 @@ function clearsWhenOf(t, log, question) {
   };
   const circular = parsed.ok ? ownDraftWhy(parsed.cond, t, own) : null;
   if (circular) {
-    report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${circular}`);
+    report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, to wait for an answer: ${circular}`);
     return { kind: 'none' };
   }
   if (parsed.ok && parsed.cond.kind === 'checks-pass') {
@@ -2389,7 +2389,7 @@ function clearsWhenOf(t, log, question) {
     try { checks = headOf(parsed.cond.pr)?.checks ?? null; } catch { /* unread: nothing is refused */ }
     const bad = checksWhy(parsed.cond, { checks, preMerge: parseOperatorChecks(E.configValues('pre-merge-steps')).checks });
     if (bad?.person) {
-      report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${bad.why}`);
+      report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, to wait for an answer: ${bad.why}`);
       return { kind: 'none' };
     }
     if (bad) parsed = { ok: false, why: bad.why };
@@ -2415,7 +2415,7 @@ function clearsWhenOf(t, log, question) {
   const onGitHub = wait?.cond.kind === 'after' && githubWait(question);
   const timer = onGitHub ? { ...wait.cond, github_wait: step } : wait?.cond ?? null;
   if (onGitHub && step > SERVER_BACKOFF_STEPS) {
-    report.clears.push(`${t.key}: its park waits only on GitHub again, after ${step - 1} timers in a row on it: the ${SERVER_BACKOFF_STEPS} backoffs are spent, so it is the person's`);
+    report.clears.push(`${t.key}: its park waits only on GitHub again, after ${step - 1} timers in a row on it: the ${SERVER_BACKOFF_STEPS} backoffs are spent, so it waits for an answer`);
     return { kind: 'none' };
   } else if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
     const backoff = wait.why ? `; no reset used (${wait.why}), so it backs off ${serverDelay(step) / 60000} minutes, step ${step} of ${SERVER_BACKOFF_STEPS}` : '';
@@ -3202,7 +3202,7 @@ for (const t of Object.values(queue().tickets)) {
   const done = actionRecord(HOST_DIR, t.key, c.head, c.handler);
   if (done) {
     // Desk handles a request once per head: a ran, refused or asked one is the person's from then on.
-    const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'put to you' : done.outcome}, without running,`;
+    const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'asked about' : done.outcome}, without running,`;
     toPerson(`host action ${c.handler} ${how} at ${String(c.head).slice(0, 9)}`);
     continue;
   }
@@ -9610,7 +9610,7 @@ if (onEpic.length) {
 }
 for (const t of Object.values(qNow.tickets).filter((r) => spinePark(r) === 'approval')) {
   sayWait(whoseStep(t, 'answer'), `${t.key}: SPINE APPROVAL — PR #${t.result?.pr ?? '?'} lands a strict expected-fail spec per criterion and stays draft. ` +
-    `Review them read-only first (node ${join(SHOWN_BIN, 'spine-review.mjs')} brief ${t.key}), then put one question per spec to the person (spine-review.mjs questions ${t.key} <reply>): approved, node ${join(SHOWN_BIN, 'queue.mjs')} approve ${t.key}; rejected, node ${join(SHOWN_BIN, 'queue.mjs')} reject ${t.key} "<their note>"`);
+    `Review them read-only first (node ${join(SHOWN_BIN, 'spine-review.mjs')} brief ${t.key}), then ask one question per spec (spine-review.mjs questions ${t.key} <reply>): approved, node ${join(SHOWN_BIN, 'queue.mjs')} approve ${t.key}; rejected, node ${join(SHOWN_BIN, 'queue.mjs')} reject ${t.key} "<their note>"`);
 }
 for (const t of Object.values(qNow.tickets).filter((r) => spinePark(r) === 'specs')) {
   sayWait(whoseStep(t), `${t.key}: SPINE SPECS — ${(t.spine_check?.problems ?? []).join('; ') || 'the check failed'}. No approval is offered: ` +
@@ -9789,7 +9789,7 @@ const parkNotes = new Map();
     const [owner, ...rest] = w.path;
     const holds = w.path.slice(0, -1).map((k, i) => `${k} is held behind ${rest[i]}`);
     sayWait('step', `${w.park}: CYCLE — ${andList([w.park, ...w.path.slice(0, -1)])} wait on each other: ${w.park} is parked until PR #${w.pr} (${owner}) merges, and ${andList(holds)}` +
-      `${conflict ? `. ${conflict}` : ''}. Neither moves until you answer ${w.park}'s park or release ${owner} (${E.releaseCommand(owner)})`);
+      `${conflict ? `. ${conflict}` : ''}. Neither moves until ${w.park}'s park is answered or you release ${owner} (${E.releaseCommand(owner)})`);
   }
   // A park on another repo's PR merging (prParkWaits reads only this repo's) is noted once that PR
   // is closed unmerged, through the read the park check already made. A read that fails leaves it

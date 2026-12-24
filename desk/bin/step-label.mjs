@@ -64,7 +64,7 @@ export function stepLabel(question, steps) {
 // The step is in its question, so each step of a ticket is its own decision, whichever session parked it.
 export function relabelCall(label, was, step) {
   return {
-    question: `Its park "${squash(step)}" names \`${label.cmd}\` (config §4 ${label.row}), a command desk runs on this computer, so it was relabelled ${label.kind} from ${was}: desk's own step. Reply ${UNDO} to put it back as yours.`,
+    question: `Its park "${squash(step)}" names \`${label.cmd}\` (config §4 ${label.row}), a command desk runs on this computer, so it was relabelled ${label.kind} from ${was}: desk's own step. Reply ${UNDO} to put that label back.`,
     options: [label.kind, UNDO],
     chose: label.kind,
     category: 'engineering',

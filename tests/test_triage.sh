@@ -378,7 +378,7 @@ out=$(DESK_CONFIG="$T/config-holds.md" STUB_LANE=B STUB_EXTRA=',"lane_reason":"s
 check "issue-1530 AC1: a planned file under a merge hold puts merge_holds on the record, naming the path and why" \
   '[ $rc -eq 0 ] && [ "$(lc -c .merge_holds)" = "[{\"glob\":\".github/**\",\"why\":\"workflow change\",\"files\":[\".github/workflows/ci.yml\"]}]" ]'
 check "issue-1530 AC1: triage says the PR will need the person's merge" \
-  '[[ "$out" == *"[triage] fix-thing  needs your merge: .github/workflows/ci.yml"* ]]'
+  '[[ "$out" == *"[triage] fix-thing  needs a person'\''s merge: .github/workflows/ci.yml"* ]]'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 out=$(DESK_CONFIG="$T/config-holds.md" STUB_LANE=B STUB_EXTRA=',"lane_reason":"size S","files_in_scope":["widgets: .github/workflows/ci.yml","otherrepo: .github/workflows/x.yml"]' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "issue-1530 AC1: an entry prefixed with this repo's name is matched without it, and another repo's is not matched" \

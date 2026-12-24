@@ -808,7 +808,7 @@ const laneSize = (rec) => `lane ${rec.lane ?? '?'}${rec.size ? `, size ${rec.siz
 // `refused`, blockers this call did not admit, are named as such.
 const heldText = ({ held = [], outside = [], merge = [], gates = [], free = [], onBase = [], base = null }, refused = new Set()) => {
   const steps = merge.filter((k) => !gates.includes(k));
-  const done = (ks) => `${ks.join(', ')}${ks === steps ? ` (${ks.length === 1 ? "the person's step" : "the person's steps"})` : ''} ${ks.length === 1 ? 'is' : 'are'} Done`;
+  const done = (ks) => `${ks.join(', ')}${ks === steps ? ` (${ks.length === 1 ? "a person's step" : 'steps a person takes'})` : ''} ${ks.length === 1 ? 'is' : 'are'} Done`;
   return `${held.length ? `, held behind ${held.join(', ')}` : ''}${outside.length
     ? `, waiting for ${outside.map((k) => (refused.has(k) ? `${k} (not admitted in this call)` : k)).join(', ')}, outside the batch, until ${outside.length === 1 ? 'it is' : 'each is'} Done and on ${base ?? 'its base'}` : ''}${steps.length
     ? `, built now and merged only once ${done(steps)}` : ''}${gates.length

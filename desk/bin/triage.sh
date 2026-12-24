@@ -921,7 +921,7 @@ if (held.length) d.merge_holds = held;
 else if (!('merge_holds' in d)) process.exit(0);
 else delete d.merge_holds;
 writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
-if (held.length) console.log(`[triage] ${d.ticket}  needs your merge: ${held.flatMap((h) => h.files).join(', ')}`);
+if (held.length) console.log(`[triage] ${d.ticket}  needs a person's merge: ${held.flatMap((h) => h.files).join(', ')}`);
 HOLDS_END
 
 record_calls || { echo "FAIL: could not record $TICKET's model calls in $OUT" >&2; exit 1; }

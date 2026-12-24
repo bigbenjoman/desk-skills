@@ -47,7 +47,7 @@ const types = (as) => as.map((a) => a.type);
 const applied = (as) => as.filter((a) => a.type === 'apply');
 const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) => a.line);
 // What a review try the live read found a verdict for says (liveReviewHold), after the PR's lead.
-const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass is put to the person`;
+const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass goes to needs-you`;
 
 // AC1: a ready PR in conflict with its base and no fix try yet gets one fix-worker action.
 {

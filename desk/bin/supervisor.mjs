@@ -2001,7 +2001,7 @@ function restatedNone(items) {
     (r.status === 0 ? done : failed).push(r.status === 0 ? key : `${key} (${`${r.stderr ?? ''}`.trim().split('\n').pop()})`);
   }
   return [
-    ...(done.length ? [`decider: unreadable clears-when recorded as none, for the person: ${done.join(', ')}`] : []),
+    ...(done.length ? [`decider: unreadable clears-when recorded as none, to wait for an answer: ${done.join(', ')}`] : []),
     ...(failed.length ? [`decider: an unreadable clears-when could not be recorded as none: ${failed.join(', ')}`] : []),
   ];
 }

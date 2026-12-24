@@ -57,6 +57,7 @@ const tickets = {
 // Lines about a ticket from elsewhere: one held behind H-2, one behind a draft of Chris's that the person put
 // back, one behind a ticket of Chris's whose worktree is in use, and three of Chris's a session has claimed.
 const claimed = (session, more = {}) => ({ state: 'parked', lane: 'A', ...more, park: { question: 'lane C: agree the plan', since: minsAgo(30), claim: { session, at: minsAgo(5) } } });
+const stalled = (more = {}) => ({ state: 'triaged', lane: 'A', open_questions: 0, handoff: 'pending', handoff_stage: '7', ...more });
 Object.assign(tickets, {
   'H-3': heldBy('H-2'), 'D-1': green(33, { undraft: { call: 'held', pr: 33 } }), 'H-4': heldBy('D-1'),
   'W-1': { state: 'triaged', lane: 'A', open_questions: 0, worktree_busy: { why: 'its worktree has uncommitted changes' } }, 'H-5': heldBy('W-1'),
@@ -68,9 +69,13 @@ Object.assign(tickets, {
   // On Chris's tickets, but the person's: a stopped worker, and a hold on a ticket outside the batch.
   'F-1': { state: 'failed', lane: 'A', failed: { why: 'its worker gave up' } },
   'O-1': { state: 'triaged', lane: 'A', open_questions: 1, outside_blockers: [{ key: 'EXT-1', category: 'new' }] },
+  // Two handoffs no pass respawns, as their last worker's log says it is done (one Chris's, one the person's), a
+  // ticket held behind Chris's, the same of Chris's with a question open, and one of theirs in a blocker cycle.
+  'G-1': stalled(), 'G-2': stalled(), 'H-7': heldBy('G-1'), 'G-3': stalled({ open_questions: 1 }),
+  'Y-1': stalled({ cycle_link: 'Y-2' }), 'Y-2': heldBy('Y-1'),
 });
 tickets['D-1'].pr_status.isDraft = true;
-const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'F-1', 'O-1'];
+const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'F-1', 'O-1', 'G-1', 'Y-1'];
 const STATE = join(HOME, '.desk-autopilot', SLUG), QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 write(QUEUE, JSON.stringify({ version: 1, batch: 'own', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { key: k, added_at: minsAgo(600), ...x }])) }));
 write(join(STATE, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'own', pid: 1, at: minsAgo(60) }));
@@ -81,6 +86,7 @@ for (const k of Object.keys(tickets)) {
 // Merges enough for the dated views to list tickets at all.
 write(join(STATE, 'eta-history.jsonl'), Array.from({ length: 12 }, (_, i) => `${JSON.stringify({ key: `D-${i}`, size: 'M', spawned_at: minsAgo((i + 1) * 60 + 180), merged_at: minsAgo((i + 1) * 60), hours: 3 })}\n`).join(''));
 for (const k of ['C-1', 'M-1']) write(join(STATE, 'logs', `${k}.log`), 'one line\n');
+for (const k of ['G-1', 'G-2', 'G-3']) write(join(STATE, 'logs', `${k}.log`), `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'AUTOPILOT_DONE: pr=61 jira=In Review' }] } })}\n`);
 
 write(join(HOME, '.claude', 'projects', 'own', 'sess-3.jsonl'), '{}\n');
 const { addClaim } = await import(join(BIN, 'not-now.mjs'));
@@ -151,6 +157,18 @@ const needy = [...r.rows, ...r.prs].filter((x) => Q.groupOf(x.k) === 'needs');
 t('DS-1861 AC2 a pass\'s line about a ticket names the owner its item has', needy.map((x) => [x.t.key, N.itemOwner(batch, x.t.key)]).filter(([, who]) => who).map(([k]) => k).sort(), needy.filter((x) => takerOf(r, x)).map((x) => x.t.key).sort());
 t('DS-1861 AC2 and leaves out of the person\'s parks and questions those alone', needy.filter((x) => !x.pr && N.theirTicket(batch, x.t)).map((x) => x.t.key).sort(), needy.filter((x) => !x.pr && takerOf(r, x)).map((x) => x.t.key).sort());
 t('DS-1861 AC2 a stopped worker, a hold on outside tickets, a worktree in use and a draft put back are the person\'s on anyone\'s ticket', ['F-1', 'O-1', 'W-1', 'D-1'].map((k) => [needy.some((x) => x.t.key === k), N.itemOwner(batch, k)]), Array(4).fill([true, null]));
+// A handoff no pass respawns waits on a requeue, a command on the person's own queue, whoever has the ticket.
+const itemOn = (key) => N.collect({ repos, now: NOW }).items.find((i) => i.t.key === key) ?? {};
+t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s ticket, its requeue recommended', ['G-1', 'G-2'].map((k) => [itemOn(k).kind, !!itemOn(k).fyi, itemOn(k).actions?.[0][0], /printed AUTOPILOT_DONE/.test(itemOn(k).need)]),
+  Array(2).fill(['handoff', false, 'requeue', true]));
+t('DS-1861 AC2 so is one its blocker cycle holds, with nothing to requeue', [itemOn('Y-1').kind, !!itemOn('Y-1').fyi, itemOn('Y-1').actions?.[0][0]], ['handoff', false, 'done']);
+t('DS-1861 AC2 every lookup agrees, a pass\'s with no screen read among them', ['G-1', 'Y-1'].map((k) => [page(k).owner, page(k).in_inbox, N.itemOwner(batch, k), N.theirTicket(batch, r.q.tickets[k])]), Array(2).fill([null, true, null, false]));
+t('DS-1861 AC2 its page gives the requeue, and a ticket held behind it names the person', [screenOf('G-1').includes('queue.mjs requeue G-1'), said(screenOf('G-1')), rowText('H-7')], [true, [true, false], 'behind G-1, which needs you']);
+t('DS-1861 AC2 with a question open on it, that comes first and is its assignee\'s', [itemOn('G-3').kind, !!itemOn('G-3').fyi, page('G-3').owner, N.itemOwner(batch, 'G-3')], ['triage', true, 'Chris Anthony', 'Chris Anthony']);
+{
+  const head = Q.epicHoldHead({ ...r, batches: undefined, q: { ...r.q, epic: 'E-1', base: 'feat/E-1' } })[0] ?? '';
+  t('DS-1861 AC2 the Queue\'s line on what holds the epic PR says whom each park is for', ['C-1', 'M-1'].map((k) => new RegExp(`\\b${k} \\((.+?)\\)`).exec(head)?.[1]), ['parked for Chris Anthony', 'parked for you']);
+}
 t('DS-1861 AC2 refusing a claim says whom the ticket needs', ['P-1', 'P-2'].map((k) => / needs (.+?) for a reason a claim does not settle/.exec(N.claim({ word: 'own', item: k, session: 'sess-3' }).line)?.[1]), ['Chris Anthony', 'you']);
 {
   // The orchestrator's status table, which each pass report ends with.

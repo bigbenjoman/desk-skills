@@ -61,6 +61,7 @@ t('AC1 the relabel is a decision the log takes', parseDecision(JSON.stringify(ca
 t('AC1 its options are the new label and undo, and it chose the label', [call.options, call.chose], [['host', UNDO], 'host']);
 t('AC1 its line names the command, its row, the old label and the undo reply',
   /`\.\/scripts\/ensure-flows-image\.sh` \(config §4 Check builds\).*relabelled host from question.*Reply undo/.test(call.question), true);
+t('DS-1861 AC2 the line, which the digest shows for anyone\'s ticket, says whose the park is to no one', /\byours?\b|\bthe person\b/.test(call.question), false);
 const id = (step, run = null) => decisionEntry({ decision: relabelCall(hit, 'question', step), ticket: 'KAN-1', run, repo: 'o/r', pr: null, source: 'pass' }).id;
 t('AC1 each step of a ticket is its own decision', id(STEP) === id(`${STEP} again`), false);
 

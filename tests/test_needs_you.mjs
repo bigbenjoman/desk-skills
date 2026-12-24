@@ -558,7 +558,7 @@ t('DS-1015 AC3 needs-you shows the PR as desk-q\'s Merging row does, outside the
 put('holds1015', { port: 3730, beat: 1, merge: 'yes', holds: ['backend/**: build the images first'], tickets: { 'G-1': green1015 } });
 t('DS-1015 a granted batch with merge holds and no merge driver says a hold covering its files makes the PR the person\'s',
   N.listText(N.collect({ word: 'holds1015' })),
-  'Nothing needs you in holds1015. Moves without you: PR #71 (G-1), 1 check passed · waits on whoever merges for the batch, or on you where a merge hold covers its files.');
+  'Nothing needs you in holds1015. Moves without you: PR #71 (G-1), 1 check passed · waits on whoever merges for the batch, or on a person where a merge hold covers its files.');
 const rq1 = N.record({ word: 'eta', ticket: 'E-1', action: 'requeue' });
 t('DS-279 requeue sends a stopped worker\'s ticket back, under the supervisor', `${rq1.ok} ${queueOf('eta').tickets['E-1'].state !== 'failed'} ${N.collect({ word: 'eta' }).items.some((i) => i.t.key === 'E-1')}`, 'true true false');
 // DS-554: a failed ticket's item quotes the reason the pass recorded on it, and one with none says so.
@@ -963,7 +963,7 @@ const kappa = Object.fromEntries(N.collect({ word: 'kappa' }).items.map((i) => [
 const firstOf = (k) => `${kappa[k]?.actions[0][0]} (${kappa[k]?.actions[0][1]})`;
 const offers = (k) => kappa[k]?.actions.map((a) => a[0]).join();
 // DS-806 AC2: each reason in plain words, with no lane letter.
-const SESSION_REASON = "it needs a plan or design agreed with you first, which a worker can't do, so it needs you";
+const SESSION_REASON = "it needs a plan or design agreed with a person first, which a worker can't do";
 t('DS-322 AC1 a park naming lane C offers open, not resume', `${firstOf('K-1')} ${offers('K-1')}`, `open (${SESSION_REASON}) open,done,drop,not-now`);
 t('DS-322 AC1 a lane D park without a saved canvas offers open, not resume', `${firstOf('K-2')} ${offers('K-2')}`, `open (${SESSION_REASON}) open,done,drop,not-now`);
 t('DS-322 AC1 a park opening "lane C" on a lane A ticket gives the session reason (DS-806: in plain words)', firstOf('K-8'), `open (${SESSION_REASON})`);
@@ -2119,12 +2119,12 @@ const EVC = '_drag e-after.png_\n\n```evidence\ne-after.png | after | /x | 1280\
 put('tau', { port: 5310, beat: 1, supervised: true, merge: 'yes', prReady: 'no', evidence: 'pr-evidence.yml', tickets: {
   'U-1': shotDraft(181, noStart(181)),
   'U-2': shotDraft(182, noStart(182)),
-  'U-3': { ...shotDraft(183, '1 screenshot cell(s) left: u.png, whose files are saved, but config §3 pr-images leaves their upload to you'), images_reported: true },
+  'U-3': { ...shotDraft(183, '1 screenshot cell(s) left: u.png, whose files are saved, but config §3 pr-images leaves their upload to a person'), images_reported: true },
 } });
 onGitHub(181, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h'.repeat(40), body: 'all in' });
 const tau1 = N.record({ word: 'tau', ticket: 'U-1', action: 'done' });
 t('DS-492 AC4 an evidence workflow that could not start is a screenshot item too, and done with no cell left is accepted', tau1.ok, true);
-t('DS-492 AC4 with §3 pr-ready not yes, done says the undraft is the person\'s, not the next pass\'s', tau1.line.endsWith('so it is off your list; config §3 pr-ready is "no", so the next pass leaves undrafting #181 to you.'), true);
+t('DS-492 AC4 with §3 pr-ready not yes, done says the undraft is the person\'s, not the next pass\'s', tau1.line.endsWith('so it is off your list; config §3 pr-ready is "no", so #181 waits for a person to undraft it.'), true);
 onGitHub(182, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h'.repeat(40), body: EVC });
 t('DS-492 AC5 a cell the evidence workflow fills: done names the workflow', N.record({ word: 'tau', ticket: 'U-2', action: 'done' }).line.endsWith('e-after.png: `pr-evidence.yml` takes it at the next pass.'), true);
 const stateTau = loadRepos().find((x) => x.slug === 'acme__tau').stateDir;
@@ -2136,7 +2136,7 @@ t('DS-492 AC5 once it ran and left the cell, done says so', N.record({ word: 'ta
 mkdirSync(join(stateTau, 'images', 'U-3'), { recursive: true });
 writeFileSync(join(stateTau, 'images', 'U-3', 'u.png'), '');
 onGitHub(183, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h'.repeat(40), body: '_drag u.png_' });
-t('DS-492 AC5 a file whose upload waits for approval: done says so', N.record({ word: 'tau', ticket: 'U-3', action: 'done' }).line.endsWith('u.png: its file is saved, and config §3 pr-images leaves its upload to you.'), true);
+t('DS-492 AC5 a file whose upload waits for approval: done says so', N.record({ word: 'tau', ticket: 'U-3', action: 'done' }).line.endsWith('u.png: its file is saved, and config §3 pr-images leaves its upload to a person.'), true);
 
 // ---- DS-429: an upload that crashed on every try names the crash and its saved output.
 // The why is the one the pass's undraft step records (undraft.mjs cellCall), not a copy of its wording.
@@ -2326,7 +2326,7 @@ const grT2 = queueOf('grantee').tickets['GR-2'];
 t('DS-390 AC5 an answer that approves nothing records no grant', `${gr2.ok} ${grT2.state} ${grT2.grant ?? null}`, 'true triaged null');
 const grI3 = N.collect({ word: 'grantee' }).items.find((i) => i.t.key === 'GR-3');
 t('DS-390 AC3 a park on a step no worker is allowed is a session item, offering open, done, drop and not-now, never resume',
-  `${grI3?.kind} ${grI3?.actions.map((a) => a[0]).join()} ${grI3?.actions[0][1]}`, "session open,done,drop,not-now a worker can't run aws commands, so it needs you");
+  `${grI3?.kind} ${grI3?.actions.map((a) => a[0]).join()} ${grI3?.actions[0][1]}`, "session open,done,drop,not-now a worker can't run aws commands, so it needs a person");
 const gr3 = N.record({ word: 'grantee', ticket: 'GR-3', action: 'resume', text: 'Yes, read it yourself' });
 t('DS-390 AC3 an answer approving it is not requeued to a worker', `${gr3.ok} ${queueOf('grantee').tickets['GR-3'].state} ${queueOf('grantee').tickets['GR-3'].grant ?? null}`, 'false parked null');
 t('DS-390 AC3 open names the session and says why', /not requeued \(a step no worker is allowed\).*\/desk-ticket GR-3/.test(N.record({ word: 'grantee', ticket: 'GR-3', action: 'open' }).line), true);
@@ -4760,7 +4760,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('#1540 a parked fix try waiting on a merge names that wait, not a worker repairing it', `${groupOf1540('F-2')} ${waitRow.includes('waiting on PR #995 merged')} ${/repairs it/.test(waitRow)}`, 'Waiting true false');
   const rec = N.record({ word: 'i1540', ticket: 'F-1', action: 'resume', text: 'signed off, carry on' });
   t('#1540 a parked fix try that only mentions an approval in passing still waits', `${N.collect({ word: 'i1540' }).items.some((i) => i.t.key === 'F-3')} ${groupOf1540('F-3')}`, 'false Waiting');
-  t('#1540 AC3 a resume on it answers the park, not "no longer waiting on you"', `${rec.ok} ${/no longer waiting on you/.test(rec.line)} ${queueOf('i1540').tickets['F-1'].state}`, 'true false triaged');
+  t('#1540 AC3 a resume on it answers the park, not "no longer waiting on an answer"', `${rec.ok} ${/no longer waiting on an answer/.test(rec.line)} ${queueOf('i1540').tickets['F-1'].state}`, 'true false triaged');
 }
 
 // A ticket held behind `by`, and the keys needs-you lists for batch `name`, for the blocks below.
@@ -5054,7 +5054,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const m1 = N.record({ word: 'moved', ticket: 'M-1', action: 'answer', text: 'keep the gap as it is' });
   t('DS-601 AC1 an answer for a ticket no longer listed is saved in its briefing, and the reply says so',
     `${m1.ok} ${m1.line} ${brief('M-1').includes('## Answer from the user') && brief('M-1').includes('keep the gap as it is')}`,
-    'true moved M-1: no longer waiting on you; your answer is saved in its briefing for its next worker. true');
+    'true moved M-1: no longer waiting on an answer; yours is saved in its briefing for its next worker. true');
   t('DS-601 AC1 a running worker gets no mailbox answer for a park it has not made', existsSync(join(dir, 'answers', 'M-1.txt')), false);
   const m2 = N.record({ word: 'moved', ticket: 'M-2', action: 'resume', text: 'use the short copy' });
   t('DS-601 AC2 a resume with text is saved the same way, and its queue entry is unchanged, grant included',
@@ -5081,14 +5081,14 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const r1 = N.record({ word: 'cw', ticket: 'W-1', action: 'resume', text: 'signed off: approved_by Avi' });
   t('issue-1724 AC1 a resume on a clears-when park goes through answer.mjs and requeues it',
     `${r1.ok} ${st('W-1').state} ${st('W-1').park} ${answers().length - before} ${answers().at(-1)?.args?.[0]}`, 'true triaged null 1 W-1');
-  t('issue-1724 AC3 its line says it was requeued, not "no longer waiting on you"',
-    `${/answer recorded and requeued/.test(r1.line)} ${/no longer waiting on you/.test(r1.line)}`, 'true false');
+  t('issue-1724 AC3 its line says it was requeued, not "no longer waiting on an answer"',
+    `${/answer recorded and requeued/.test(r1.line)} ${/no longer waiting on an answer/.test(r1.line)}`, 'true false');
   const r2 = N.record({ word: 'cw', ticket: 'W-2', action: 'answer', text: 'yes, sign it off' });
   t('issue-1724 AC1 an answer is recorded and requeued the same way', `${r2.ok} ${st('W-2').state}`, 'true triaged');
   const r3 = N.record({ word: 'cw', ticket: 'W-3', action: 'answer', text: 'not now' });
   t('issue-1724 a not-now is no answer: it stays parked on its check', `${r3.ok && /requeued/.test(r3.line)} ${st('W-3').state}`, 'false parked');
-  t('issue-1724 AC3 its line says it stays parked on its check, not "no longer waiting on you"',
-    `${/stays parked on .*Backend tests/.test(r3.line)} ${/no longer waiting on you/.test(r3.line)}`, 'true false');
+  t('issue-1724 AC3 its line says it stays parked on its check, not "no longer waiting on an answer"',
+    `${/stays parked on .*Backend tests/.test(r3.line)} ${/no longer waiting on an answer/.test(r3.line)}`, 'true false');
 }
 
 // ---- DS-1458: a park routed to another person waits on them, listed for information in no count; a

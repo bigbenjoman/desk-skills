@@ -484,7 +484,7 @@ r KAN-454 A '[]' '"labels":["frontend"]'
 node "$B/queue.mjs" init s568 >/dev/null
 out=$(AUTOPILOT_WRITE_QUEUE=1 node "$B/plan-batch.mjs" KAN-451 KAN-452 KAN-453 KAN-454 2>&1); rc=$?
 check "DS-568 AC1: plan-batch parks a ticket labelled as the person's step, whatever its lane, and lists it for the person" \
-  '[ $rc -eq 11 ] && [ "$(qg KAN-451 .state)" = parked ] && [[ "$(qg KAN-451 .park.question)" == "the person'\''s step: labelled Ben-Step"* ]] && printf "%s" "$out" | grep -q "^YOUR STEPS (1)" && printf "%s" "$out" | grep -q "^KAN-451  lane C .*PARK (the person"'
+  '[ $rc -eq 11 ] && [ "$(qg KAN-451 .state)" = parked ] && [[ "$(qg KAN-451 .park.question)" == "a person'\''s step: labelled Ben-Step"* ]] && printf "%s" "$out" | grep -q "^YOUR STEPS (1)" && printf "%s" "$out" | grep -q "^KAN-451  lane C .*PARK (a person"'
 check "DS-568 AC2: plan-batch builds a ticket blocked by it now, merging it after, with no question" \
   '[ "$(qg KAN-452 .state)" = triaged ] && [ "$(qg KAN-452 .held_by)" = null ] && [ "$(qg KAN-452 .merge_after)" = KAN-451 ] && [ "$(qg KAN-452 .open_questions)" = 0 ]'
 check "DS-568 AC2: a blocker in no batch carrying the label is a person'\''s step too" \
@@ -502,7 +502,7 @@ out=$(AUTOPILOT_WRITE_QUEUE=1 node "$B/plan-batch.mjs" KAN-455 KAN-456 KAN-457 K
 check "DS-687 AC6: a step in the batch that triage calls needed to build is not merged after, and is asked about" \
   '[ "$(qg KAN-458 .merge_after)" = null ] && printf "%s" "$out" | grep -q "\[KAN-458\] KAN-458 is blocked by KAN-455, which this batch will not build (your step, which triage found it needs to build: the build reads its images)"'
 check "DS-568 AC1: a lane A ticket labelled as the person's step parks on the label, and the one it blocks merges after it" \
-  '[[ "$(qg KAN-455 .park.question)" == "the person'\''s step: labelled operator-task"* ]] && [ "$(qg KAN-456 .held_by)" = null ] && [ "$(qg KAN-456 .merge_after)" = KAN-455 ]'
+  '[[ "$(qg KAN-455 .park.question)" == "a person'\''s step: labelled operator-task"* ]] && [ "$(qg KAN-456 .held_by)" = null ] && [ "$(qg KAN-456 .merge_after)" = KAN-455 ]'
 check "DS-568 AC2: a step inherited from a container story is asked about, never a merge hold the pass would lift" \
   '[ "$(qg KAN-457 .merge_after)" = null ] && [ "$(qg KAN-457 .open_questions)" = 1 ] && printf "%s" "$out" | grep -q "\[KAN-457\] KAN-457 is blocked by KAN-455, which this batch will not build (your step)"'
 rm -f "$T/state/expansion.json"
@@ -534,7 +534,7 @@ check "DS-682 AC7: a ben_steps entry naming the blocker's key is a merge gate, w
 check "DS-682 AC7: a step word inside a blocker's summary is not a merge gate" '[ "$(qg KAN-464 .merge_after)" = null ]'
 check "DS-682 AC7: a Task whose summary says apply is a merge gate, as intake reads it" '[ "$(qg KAN-467 .state)" = triaged ] && [ "$(qg KAN-467 .merge_after)" = KAN-995 ]'
 check "DS-682 AC9: plan-batch parks a ticket carrying an input label as the person's step, and lists it" \
-  '[[ "$(qg KAN-465 .park.question)" == "the person'\''s step: labelled ben-input (config §4 Person-input labels)"* ]] && printf "%s" "$out" | grep -q "^  KAN-465: labelled ben-input$"'
+  '[[ "$(qg KAN-465 .park.question)" == "a person'\''s step: labelled ben-input (config §4 Person-input labels)"* ]] && printf "%s" "$out" | grep -q "^  KAN-465: labelled ben-input$"'
 check "DS-682: a ticket blocked by an input step in the batch is not merged after it, and is asked about" \
   '[ "$(qg KAN-466 .merge_after)" = null ] && printf "%s" "$out" | grep -q "\[KAN-466\] KAN-466 is blocked by KAN-465, which this batch will not build (your input step"'
 mkcfg "http://127.0.0.1:$PORT" yes
@@ -557,7 +557,7 @@ check "plan: a blocking lint finding is shown under its ticket, an advisory one 
 check "DS-242 AC4: a step only the person can take is shown with its proposed blocker, and the ticket keeps lane A" \
   'printf "%s\n" "$out" | grep -qxF "  ! your step: apply the migration to production — proposed blocker: apply migration 0042 to production, unblocking KAN-303" && printf "%s" "$out" | grep -q "^KAN-303  lane A "'
 check "issue-1530 AC1: a planned file under a merge hold is shown under its ticket, naming the path and that the merge is the person's" \
-  'printf "%s\n" "$out" | grep -qxF "  ! needs your merge: .github/workflows/ci.yml — its PR touches \`.github/**\` (workflow change), so the merge driver leaves the merge to you" && [ "$(printf "%s\n" "$out" | grep -c "needs your merge")" = 1 ]'
+  'printf "%s\n" "$out" | grep -qxF "  ! needs a person'\''s merge: .github/workflows/ci.yml — its PR touches \`.github/**\` (workflow change), so the merge driver does not merge it" && [ "$(printf "%s\n" "$out" | grep -c "s merge: ")" = 1 ]'
 check "plan: the LINT section lists the ticket before spawning" 'printf "%s\n" "$out" | grep -A1 "^LINT — 1 ticket" | grep -qxF "  KAN-303: 1 blocking finding(s)"'
 check "inconclusive challenge: parked, park question says unchecked, no open answers to block a re-lane" \
   '[ "$(qg KAN-301 .state)" = parked ] && [[ "$(qg KAN-301 .park.question)" == "lane C UNCHECKED"* ]] && [ "$(qg KAN-301 .open_questions)" = 0 ] && [[ "$(qg KAN-302 .park.question)" == "lane C —"* ]] && [ "$(qg KAN-303 .state)" = triaged ]'

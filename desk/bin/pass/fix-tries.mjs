@@ -609,7 +609,7 @@ function* liveReviewHold(t, p, c, reads, findings) {
   const rf = fb.review ? yield* findings(fb) : null;
   // Never a review try from the live read's own route: the head has its verdict.
   if (rf && rf.fix?.kind !== 'rereview') return rf;
-  return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass is put to the person` };
+  return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass goes to needs-you` };
 }
 // Whether merges from the base alone moved a ready PR's head since its last clean verdict,
 // read once and only when asked: no unclean review at the head (fb.review), a clean verdict for an older

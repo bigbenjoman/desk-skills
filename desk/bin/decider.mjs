@@ -556,7 +556,7 @@ export function takeGaps(state, take, { record, repo = null, now = new Date() })
     if (was?.applied) {
       // Requeued, or its worker on the PR still running: the answer has not been carried out yet.
       if (waiting) continue;
-      hand.push({ item, why: `its review gap's recommendation ("${was.answer}") was taken once already on PR #${call.pr}, and a pass still lists a gap on it: a call is taken once, so it is the person's` });
+      hand.push({ item, why: `its review gap's recommendation ("${was.answer}") was taken once already on PR #${call.pr}, and a pass still lists a gap on it: a call is taken once, so it goes to a person` });
       continue;
     }
     const log = () => appendDecisions([decisionEntry({ decision: gapDecision(call), ticket: item.ticket, run: 'decider', repo, pr: call.pr, source: 'decider', at: now.toISOString() })], state);

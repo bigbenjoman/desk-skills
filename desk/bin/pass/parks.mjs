@@ -136,7 +136,7 @@ export function decideLapsedRestates(s) {
   if (s.dry || s.usageHold) return [];
   return Object.values(s.tickets).filter((x) => x.state === 'parked' && restateLapsed(x.park?.clears_when, s.passAt)).flatMap((t) => [
     set(t.key, `park.clears_when=${JSON.stringify({ kind: 'none' })}`),
-    say(t.key, 'clears', `${t.key}: unreadable clears-when "${t.park.clears_when.text}" not restated within ${RESTATE_MS / 60000} minutes: recorded as none, for the person`),
+    say(t.key, 'clears', `${t.key}: unreadable clears-when "${t.park.clears_when.text}" not restated within ${RESTATE_MS / 60000} minutes: recorded as none, to wait for an answer`),
   ]);
 }
 
@@ -217,7 +217,7 @@ function* settleClear(t, s) {
   // to the person with why (park.stale).
   if (r.never) {
     yield set(t.key, `park.clears_when=${JSON.stringify({ kind: 'none' })}`, `park.stale=${r.never}`);
-    yield say(t.key, 'clears', `${t.key}: "${cond}" can never hold (${r.never}): recorded as none, for the person`);
+    yield say(t.key, 'clears', `${t.key}: "${cond}" can never hold (${r.never}): recorded as none, to wait for an answer`);
     return;
   }
   // A condition that says how far it has got (an Actions run in progress) is reported as waited on.
@@ -338,7 +338,7 @@ export function* decideDbParks(s) {
             : null;
     if (why) {
       if (!s.dry) yield record(false, why);
-      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${why}: left for the person`);
+      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${why}: left parked, to wait for an answer`);
       continue;
     }
     const r = yield { type: 'db-exists', key: t.key, names };
@@ -353,13 +353,13 @@ export function* decideDbParks(s) {
         continue;
       }
       if (!s.dry) yield record(false, `${what}, ${tries} passes in a row`);
-      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}, ${tries} passes in a row: left for the person`);
+      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}, ${tries} passes in a row: left parked, to wait for an answer`);
       continue;
     }
     if (r.missing.length) {
       const what = `${r.missing.join(', ')} is not in the container ${s.container}`;
       if (!s.dry) yield record(false, what);
-      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}: left for the person`);
+      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}: left parked, to wait for an answer`);
       continue;
     }
     const what = `its per-ticket database ${names.join(', ')} exists in the container ${s.container}, and its worktree's §4 Database URL variables point at it`;
@@ -413,7 +413,7 @@ export function decidePersonInputs(s) {
     const rec = s.triage[t.key] ?? null;
     const inputs = keysOf(t.merge_after).filter((p) => outsideStepOf(s, rec, p) === 'build');
     if (!inputs.length) continue;
-    const line = `person-step hold: ${t.key}: ${inputs.join(', ')} now labelled as your input (config §4 Person-input labels), so the build waits for ${inputs.length === 1 ? 'it' : 'them'}: HELD again`;
+    const line = `person-step hold: ${t.key}: ${inputs.join(', ')} now labelled as a person's input (config §4 Person-input labels), so the build waits for ${inputs.length === 1 ? 'it' : 'them'}: HELD again`;
     if (s.dry) { out.push(dateLine(`${line} (dry run)`)); continue; }
     const by = [...new Set([...blockersOf(t), ...inputs])];
     const outside = [...new Set([...keysOf(t.held_outside), ...inputs])];
@@ -677,7 +677,7 @@ function* personKept(t, keys, s) {
     const o = yield { type: 'edge-owner', key: t.key, blocker: p };
     if (o && !personMoves(o)) continue;
     if (mode === 'on') kept.add(p);
-    else yield epicLine(`outside hold (shadow wait-graph-dead-roots): would keep ${t.key} held behind ${p}: ${o ? 'it is yours to move next in the wait graph' : 'who moves it next could not be read from the wait graph'}`);
+    else yield epicLine(`outside hold (shadow wait-graph-dead-roots): would keep ${t.key} held behind ${p}: ${o ? 'a person moves it next in the wait graph' : 'who moves it next could not be read from the wait graph'}`);
   }
   return kept;
 }

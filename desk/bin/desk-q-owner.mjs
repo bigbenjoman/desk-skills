@@ -12,26 +12,45 @@ import {
   outsideOf,
   prRow,
   shownState,
+  stalledHandoff,
   worktreeBusy,
 } from './desk-q-model.mjs';
+import { requeueStage } from './handoff.mjs';
+import { workerSaidDone } from './harvest.mjs';
 import { handedTo } from './needs-you.mjs';
 
 // Who but the person takes the step of row `x` ({ t, k, pr }) of batch `r`: { who, need }, `need` the Queue's
 // words for it, or null where the step is the person's or nobody's.
 export const takerOf = (r, x) => (x && groupOf(x.k) === 'needs' ? handedTo(x.b ?? r, x) : null);
 
-// Whether what ticket `t` waits on is the person's whoever it is assigned to, as its needs-you item's kind is
-// none of step-owner.mjs HANDED_KINDS: a draft they put back, a worker that stopped, a ticket never admitted, a
-// worktree in use, a hold, and a question on blockers outside the batch.
-export const personsOwn = (t) => (prRow(t) ? heldDraft(t) : ['failed', 'queued'].includes(t.state) || !!worktreeBusy(t) || (isHeld(t) && !heldAsks(t))
-  || (outsideOf(t).length > 0 && (t.open_questions ?? 0) > 0));
+// Why no pass respawns ticket `t`'s handoff, with no question open on it: { text, requeue }
+// (desk-q-model.mjs stalledHandoff), or null. A pass gives `r` with no holdContext, so its log is read here.
+function stalledOf(r, t) {
+  if ((t.open_questions ?? 0) > 0) return null;
+  return stalledHandoff(t, r.ctx ?? { printedDone: (key) => !!r.stateDir && workerSaidDone(r.stateDir, key) === true });
+}
+// That ticket's needs-you item, or null. Its kind is not one step-owner.mjs hands on: a requeue is a command on
+// the person's own queue, and which of two linked tickets comes first is asked by their link's item.
+export function stalledItem(r, t) {
+  const s = stalledOf(r, t);
+  if (!s) return null;
+  return { kind: 'handoff', need: s.text, actions: [s.requeue
+    ? ['requeue', `no pass starts it again by itself; requeue sends it to a new worker at Stage ${requeueStage(t)?.stage ?? '?'}`]
+    : ['done', "once its link's own item is settled, the next pass can start it, and drops this item"], ['not-now']] };
+}
+
+// Whether what ticket `t` of batch `r` waits on is the person's whoever it is assigned to, as its needs-you item's
+// kind is none of step-owner.mjs HANDED_KINDS: a draft they put back, a worker that stopped, a handoff no pass
+// respawns, a ticket never admitted, a worktree in use, a hold, and a question on blockers outside the batch.
+export const personsOwn = (r, t) => (prRow(t) ? heldDraft(t) : ['failed', 'queued'].includes(t.state) || !!worktreeBusy(t) || (isHeld(t) && !heldAsks(t))
+  || !!stalledOf(r, t) || (outsideOf(t).length > 0 && (t.open_questions ?? 0) > 0));
 
 // Who but the person takes ticket `t` of batch `r`, by name, or null, on lines about it from elsewhere (a ticket held behind it, a
 // claim on it, its PR as GitHub has it now), where it needs someone or will once its claim ends. One that is
 // the person's own builds no item: a held one's reads every blocker's, down the whole chain.
 export function needsOwner(r, t) {
   const pr = prRow(t);
-  if (personsOwn(t) || !(pr || ['parked', 'triaged'].includes(t.state))) return null;
+  if (personsOwn(r, t) || !(pr || ['parked', 'triaged'].includes(t.state))) return null;
   return handedTo(r, { t, k: 'needs', ...(pr ? { pr } : {}) })?.who ?? null;
 }
 

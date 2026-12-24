@@ -51,7 +51,7 @@ export function neverApplies(park, answer = '') {
   const cap = park?.capability;
   if (cap === AC_CHANGE) return 'it proposes changing the ticket\'s acceptance criteria';
   if (cap && cap !== NO_CAPABILITY) return `it names the capability ${cap}, which only you exercise`;
-  if (park?.gate?.asked) return `the ask gate puts it to you${park.gate.why ? ` (${park.gate.why})` : ''}`;
+  if (park?.gate?.asked) return `the ask gate asks it afresh${park.gate.why ? ` (${park.gate.why})` : ''}`;
   const cat = ASK_CATEGORIES.includes(park?.recommends?.category) ? park.recommends.category : askCategoryIn(`${q} ${answer}`);
   if (cat) return `it is in the ${cat} ask category, which is never answered by default`;
   const d = parseDecision(JSON.stringify(park?.recommends ?? null));

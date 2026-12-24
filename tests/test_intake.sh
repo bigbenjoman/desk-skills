@@ -346,7 +346,7 @@ rec P-5 A '"blockers":[{"key":"OUT-8","category":"new","type":"Story","summary":
 search P-4 P-5; intake >/dev/null
 search P-1 P-2 P-3; out=$(intake)
 check "DS-407 AC1: a ticket blocked only by the person's step in no batch is admitted runnable, its merge held" '[ "$(qget tickets.P-1.state)" = triaged ] && [ "$(qget tickets.P-1.held_by)" = null ] && [ "$(qget tickets.P-1.held_outside)" = undefined ] && [ "$(qget tickets.P-1.merge_after)" = OPS-1 ]'
-check "DS-407 AC1: the report says it is built now and merged once the step is Done" 'grep -q "admitted P-1 by intake into batch b1 (lane A, size S), built now and merged only once OPS-1 (the person.s step) is Done" <<< "$out"'
+check "DS-407 AC1: the report says it is built now and merged once the step is Done" 'grep -q "admitted P-1 by intake into batch b1 (lane A, size S), built now and merged only once OPS-1 (a person.s step) is Done" <<< "$out"'
 check "DS-407 AC1: a blocker naming one of the ticket'\''s ben_steps is a person'\''s step too" '[ "$(qget tickets.P-2.state)" = triaged ] && [ "$(qget tickets.P-2.merge_after)" = OPS-2 ]'
 check "DS-407 AC4: an ordinary dev ticket in no batch still holds the build, as DS-391 has it" '[ "$(qget tickets.P-3.state)" = parked ] && [ "$(qget tickets.P-3.held_outside)" = OUT-7 ] && [ "$(qget tickets.P-3.merge_after)" = undefined ]'
 check "DS-682 AC4: a blocker whose key the ticket'\''s ben_steps names is a merge-only gate" '[ "$(qget tickets.P-4.state)" = triaged ] && [ "$(qget tickets.P-4.merge_after)" = OPS-4 ]'
@@ -388,7 +388,7 @@ search N-7 N-8; out=$(intake)
 check "DS-687 AC6: a step that holds the merge, called needed to build, is a full hold" \
   '[ "$(qget tickets.N-7.state)" = parked ] && [ "$(qget tickets.N-7.held_outside)" = OPS-21 ] && [ "$(qget tickets.N-7.merge_after)" = undefined ]'
 check "DS-687 AC6: a step that holds the merge, called not needed, is still a merge-only gate" \
-  '[ "$(qget tickets.N-8.state)" = triaged ] && [ "$(qget tickets.N-8.merge_after)" = OPS-22 ] && grep -q "admitted N-8 .*merged only once OPS-22 (the person.s step) is Done" <<< "$out"'
+  '[ "$(qget tickets.N-8.state)" = triaged ] && [ "$(qget tickets.N-8.merge_after)" = OPS-22 ] && grep -q "admitted N-8 .*merged only once OPS-22 (a person.s step) is Done" <<< "$out"'
 
 # DS-568: a ticket carrying one of §4 Person-step labels is admitted parked as the person's step, so no
 # worker spawns, and a ticket it blocks, in the batch or out of it, is built now and merged after it.
@@ -399,8 +399,8 @@ rec S-2 A '"files_in_scope":["infra/images.sh"],"blockers":[{"key":"S-1","catego
 rec S-3 A '"blockers":[{"key":"OPS-9","category":"new","type":"Story","summary":"Create the Vercel project","labels":["Operator-Task"]}]'
 search S-2 S-1 S-3; out=$(intake)
 check "DS-568 AC1: a ticket labelled as the person's step is admitted parked on it, held by nothing" \
-  '[ "$(qget tickets.S-1.state)" = parked ] && [[ "$(qget tickets.S-1.park.question)" == "the person'\''s step: labelled ben-step"* ]] && [ "$(qget tickets.S-1.held_by)" = null ] && [ "$(qget tickets.S-1.held_outside)" = undefined ]'
-check "DS-568 AC1: the report names its park" 'grep -q "admitted S-1 by intake into batch b1 (lane A, size S), parked: the person.s step: labelled ben-step" <<< "$out"'
+  '[ "$(qget tickets.S-1.state)" = parked ] && [[ "$(qget tickets.S-1.park.question)" == "a person'\''s step: labelled ben-step"* ]] && [ "$(qget tickets.S-1.held_by)" = null ] && [ "$(qget tickets.S-1.held_outside)" = undefined ]'
+check "DS-568 AC1: the report names its park" 'grep -q "admitted S-1 by intake into batch b1 (lane A, size S), parked: a person.s step: labelled ben-step" <<< "$out"'
 out=$(cd "$T/repo" && node "$T/bin/queue.mjs" requeue S-1 2>&1); rc=$?
 check "DS-568 AC1: requeue refuses it, so no worker spawns" '[ $rc -ne 0 ] && grep -q "S-1 is the person.s own step" <<< "$out" && [ "$(qget tickets.S-1.state)" = parked ]'
 check "DS-568 AC2: a ticket blocked by it in the batch is built now and merged after it" \

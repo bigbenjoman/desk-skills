@@ -67,7 +67,7 @@ export { MASTER_ROW, RULES, KEYED_WAITS, ruleModes, modesUnder, anyRule, keysNam
 // <OPTION> the option its settle would have taken.
 export const RECOMMENDS = Object.freeze({
   'reconcile-done-merged': 'record it done: its own PR merged and it is Done in Jira',
-  'reconcile-person-step': 'drop it from the batch and clear its not-now: your step is Done in Jira',
+  'reconcile-person-step': 'drop it from the batch and clear its not-now: the step is Done in Jira',
   'reconcile-landed-hold': 'release its hold: every blocker it waits on is on the base',
   'reconcile-typed-clears': 'restate its clears-when as <OPTION>, the one ticket it waits on, or as none',
   'reconcile-retry': 'read its log, then finish it by hand or drop it; requeue it (queue.mjs requeue <KEY>) only once the failure is understood',
@@ -156,16 +156,16 @@ function* doneMerged(t, s) {
 function* openPrDone(t, n, s) {
   const line = openPrLine(t.key, n);
   if (s.modes['reconcile-done-merged'] === 'on') yield stepWait(t.key, line);
-  else yield* noteOnce(s, 'reconcile-done-merged', `${t.key}|open|${n}`, t.key, `would put to you: ${line}`);
+  else yield* noteOnce(s, 'reconcile-done-merged', `${t.key}|open|${n}`, t.key, `would ask about it: ${line}`);
 }
 
 // A person's step in this batch, marked Done in Jira, is dropped with what was put off about it.
 function* personStepTicket(t, s) {
   if (!personStepPark(t) || claimed(t) || (yield { type: 'tracker', key: t.key }) !== 'done') return false;
   return yield* settle(s, 'reconcile-person-step', {
-    id: `${t.key}|drop`, key: t.key, verb: 'drop', question: `${t.key} is your own step and is Done in Jira: drop it from the batch and clear its not-now?`,
+    id: `${t.key}|drop`, key: t.key, verb: 'drop', question: `${t.key} is a person's step and is Done in Jira: drop it from the batch and clear its not-now?`,
     option: 'drop it and clear its not-now', category: 'tracker',
-    would: 'would drop it, your step being Done in Jira, and clear its not-now', did: 'your step is Done in Jira: dropped from the batch, its not-now cleared',
+    would: 'would drop it, the step being Done in Jira, and clear its not-now', did: 'the step is Done in Jira: dropped from the batch, its not-now cleared',
   });
 }
 // A step in no batch (needs-you's `step:<KEY>` item) put off, and since marked Done: the put-off goes.
@@ -175,7 +175,7 @@ function* personStepPutOffs(s) {
     if (s.tickets[key] || (yield { type: 'tracker', key }) !== 'done') continue;
     yield* settle(s, 'reconcile-person-step', {
       id: `${e.ticket}|${questionKey(e.question)}`, key: e.ticket, verb: 'clear-put-off', putOff: { ticket: e.ticket, cause: e.cause, subject: e.subject, question: e.question }, dir: e.dir, category: 'tracker',
-      question: `Your step ${key} is Done in Jira: clear its not-now?`, option: 'clear its not-now',
+      question: `Step ${key} is Done in Jira: clear its not-now?`, option: 'clear its not-now',
       would: `would clear its not-now, ${key} being Done in Jira`, did: `${key} is Done in Jira: its not-now cleared`,
     });
   }
@@ -210,7 +210,7 @@ function* personEdge(t, by, s, rule) {
   for (const p of by) {
     const o = yield { type: 'edge-owner', key: t.key, blocker: p };
     if (o && !personMoves(o)) continue;
-    const line = o ? `${p} is yours to move next in the wait graph, so the pass never releases ${t.key} from it`
+    const line = o ? `a person moves ${p} next in the wait graph, so the pass never releases ${t.key} from it`
       : `who moves ${p} next could not be read from the wait graph, so ${t.key} is not released from it this pass`;
     yield* noteOnce(s, rule, `${t.key}|person-edge|${p}|${mode}`, t.key, mode === 'on' ? `hold kept: ${line}` : `(shadow ${DEAD_ROOTS_ROW}) would keep the hold: ${line}`);
     if (mode === 'on') return true;
