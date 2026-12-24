@@ -13,11 +13,12 @@ import { useNow } from './usage-figures.js';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
-import { useKept } from './kept.js';
+import { keep, keptList, useKept } from './kept.js';
+import { useWritesBlocked } from './connection.jsx';
 import { ticketPath } from './routes.js';
 import { client, INBOX_KEY, rememberAnswer, ticketUrl, useSaved } from './resources.js';
 import { usePreload } from './preload.js';
-import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
+import { AnswerHelp, Blank, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
 export const KIND_TIPS = {
@@ -187,24 +188,60 @@ const Bar = ({ w = '100%', h = 12 }) => <Hold className="block" style={{ width: 
 // untitled static text, so each row is a named button that computer use and VoiceOver can press.
 const rowName = (item) => `${item.ticket ?? item.key}: ${String(item.question ?? '').split('\n')[0]}`;
 
-// One row: ◆ · key · PR · kind · need · repo · held behind · waited.
-function Row({ item, on, compact, showRepo, select, rowRef, indent = false }) {
-  const h = hoursOf(item);
+// A card's heading and the text under it: the question's first sentence where it is a short one, else its
+// first line. Together they are the whole question.
+export function headline(question) {
+  const text = String(question ?? '').trim();
+  const [, head, rest] = /^([^\n]{12,90}?[.?!])\s+(\S[\s\S]*)$/.exec(text) ?? /^([^\n]*)\n\s*([\s\S]*)$/.exec(text) ?? [null, text, ''];
+  return { head, rest };
+}
+
+// The items marked read, by question (questionKey), kept on this computer only: a mark changes nothing in
+// needs-you, so the item stays listed and still waits. The newest READ_MAX are kept.
+const READ = 'desk:inbox-read';
+const READ_MAX = 500;
+function useReadMarks() {
+  const [read, setRead] = useState(() => new Set(keptList(READ)));
+  const toggle = (item) => {
+    const next = new Set(read);
+    if (!next.delete(questionKey(item))) next.add(questionKey(item));
+    keep('localStorage', READ, JSON.stringify([...next].slice(-READ_MAX)));
+    setRead(next);
+  };
+  return [(item) => read.has(questionKey(item)), toggle];
+}
+
+// One item's card: New or Read · repo · key · PR · kind · held behind · waited, its question, and the ways
+// on from it. The card's text is one button, which opens the item; its own buttons follow it.
+function Card({ item, on, read, toggleRead, select, converse, health, rowRef }) {
+  const { head, rest } = headline(item.question);
+  const key = item.ticket ?? item.key;
+  const broken = item.production_broken;
   return (
-    <li className="flex shrink-0 flex-col">
+    <li data-card={item.id} className={`relative flex shrink-0 flex-col rounded-lg border ${broken ? 'border-fail-bd bg-fail-bg' : on ? 'border-foreground bg-background' : 'border-border bg-background'}
+      ${on ? 'shadow-[0_0_0_1px_var(--foreground)]' : ''}`}>
       <div role="button" aria-label={rowName(item)} aria-current={on || undefined} ref={rowRef} tabIndex={on ? 0 : -1} data-item={item.id} onClick={select}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); } }}
-        className={`relative flex cursor-default items-center gap-2 border-b border-faint pr-3.5 ${indent ? 'pl-[46px]' : 'pl-[22px]'} text-[13px] outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] ${compact ? 'h-8' : 'h-9'}
-          ${item.production_broken ? 'bg-fail-bg after:absolute after:inset-y-0 after:left-0 after:w-[3px] after:bg-fail' : on ? 'bg-muted' : 'hover:bg-muted/55'}
-          ${on && !item.production_broken ? 'before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground' : ''}`}>
-        <span aria-hidden="true" className={`w-3 text-center ${item.production_broken ? 'font-semibold text-fail' : 'text-needs'}`}>{item.production_broken ? '!' : '◆'}</span>
-        <span className="shrink-0 font-mono text-[12.5px] font-medium">{item.ticket ?? item.key}</span>
-        {item.pr != null && <span className="shrink-0 font-mono text-xs text-muted-fg">#{item.pr}</span>}
-        {!compact && <Kind kind={item.kind} />}
-        <span className={`min-w-0 flex-1 truncate ${item.production_broken ? 'font-medium' : ''}`}>{item.question}</span>
-        {showRepo && !compact && <span className="shrink-0 text-xs text-muted-fg" data-repo="">{item.repo}</span>}
-        {item.behind > 0 && !compact && <span className="shrink-0 font-mono text-[11.5px] font-medium text-muted-fg" title={`${item.behind} held behind it`}>⧗ {item.behind}</span>}
-        <span data-waited="" className={`w-[62px] shrink-0 text-right font-mono text-xs font-medium tabular-nums ${ageTone(h)}`}>{waitedText(item)}</span>
+        className={`flex cursor-default flex-col gap-2 rounded-lg px-4 pt-3.5 pb-3 outline-none after:pointer-events-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:shadow-[inset_0_0_0_2px_var(--focus)] ${broken ? 'bg-fail-bg' : ''}`}>
+        <span className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 pr-30 text-[13px] font-medium">
+          {broken && <span aria-hidden="true" className="font-semibold text-fail">!</span>}
+          <span data-read={read ? 'read' : 'new'} className="inline-flex h-5.5 items-center rounded border border-border bg-subtle px-1.5 text-xs font-medium text-muted-fg">{read ? 'Read' : 'New'}</span>
+          <span data-repo="">{item.repo}</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono text-[12.5px]">{key}</span>
+          {item.pr != null && <span className="font-mono text-xs text-muted-fg">#{item.pr}</span>}
+          <Kind kind={item.kind} />
+          {item.behind > 0 && <span className="font-mono text-xs text-muted-fg" title={`${item.behind} held behind it`}>⧗ {item.behind}</span>}
+          <span data-waited="" title="How long it has waited" className={`font-mono text-xs tabular-nums ${ageTone(hoursOf(item))}`}>{waitedText(item)}</span>
+        </span>
+        <span className="line-clamp-2 text-[17px] leading-6 font-semibold tracking-tight break-words">{head}</span>
+        {rest && <span className="line-clamp-2 text-[13px] leading-5 break-words text-muted-fg">{rest}</span>}
+      </div>
+      <Button variant="outline" className="absolute top-3.5 right-4" aria-label={`Mark as ${read ? 'unread' : 'read'}: ${key}`} onClick={toggleRead}>Mark as {read ? 'unread' : 'read'}</Button>
+      <div className="flex flex-wrap items-center gap-2 px-4 pb-3.5">
+        <Button variant="primary" aria-label={`Review ${item.ticket ? 'ticket' : 'item'}: ${key}`} onClick={select}>Review {item.ticket ? 'ticket' : 'item'}</Button>
+        {converse && <Button variant="outline" aria-label={`Open conversation: ${key}`} onClick={converse}>Open conversation</Button>}
+        {health && <Button variant="ghost" className="ml-auto px-0! hover:bg-transparent! hover:underline" aria-label={`Health →: ${key}`} onClick={health}>Health →</Button>}
       </div>
     </li>
   );
@@ -229,6 +266,22 @@ function Select({ label, value, onChange, options }) {
         {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
       </select>
     </label>
+  );
+}
+
+// The Inbox's tabs: every item, then one repo's, each with how many it holds. `repos` is [name, count].
+function RepoTabs({ value, onChange, repos }) {
+  const tab = (name, label, n) => (
+    <button key={name} type="button" data-place={`filter-repo-${name}`} aria-current={value === name || undefined} onClick={() => onChange(name)}
+      className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 py-2.5 text-[13px] font-medium focus-visible:-outline-offset-2 ${value === name ? 'border-primary text-foreground' : 'border-transparent text-muted-fg hover:text-foreground'}`}>
+      {label}{n != null && <> <span className="font-normal text-muted-fg tabular-nums">{n}</span></>}
+    </button>
+  );
+  return (
+    <nav aria-label="Repos" className="flex gap-6 overflow-x-auto border-b border-border whitespace-nowrap">
+      {tab('', 'All items')}
+      {repos.map(([name, n]) => tab(name, name, n))}
+    </nav>
   );
 }
 
@@ -514,6 +567,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
   const [asking, setAsking] = useState(null);
   const [focusOptions, setFocusOptions] = useState(false);
   const [seen, setSeen] = useState(() => typeof IntersectionObserver === 'undefined');
+  const blocked = useWritesBlocked();
   const field = useRef(null);
   const question = useRef(null);
   const article = useRef(null);
@@ -551,7 +605,9 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
   const typed = o?.needs_text ? text : '';
   const command = gate ? null : o?.run === 'record' ? recordCommand(item, o.action, typed) : null;
   const unfound = `Desk can't find ${item.repo} among its repos, so it can't record this.`;
-  const why = gate ? (!repo?.slug ? unfound : null)
+  // The keyboard's answer stops where the buttons do: writes are off for all but opening the PR.
+  const why = blocked && (gate || o?.run !== 'open') ? blocked
+    : gate ? (!repo?.slug ? unfound : null)
     : !o ? 'Choose an answer first.'
       : o.needs_text && !text.trim() ? 'Say what to do first.'
         : o.run === 'record' && !recordsHere(item, o.action) ? COPY_ONLY
@@ -612,7 +668,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
   return (
     <article ref={article} aria-label={`${item.key} detail`} className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-col gap-1.5 border-b border-border px-5 pt-3.5 pb-3">
-        <div className="flex items-center gap-2 text-[12.5px] whitespace-nowrap text-muted-fg">
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px] whitespace-nowrap text-muted-fg">
           <span className={`font-mono text-[13px] font-semibold ${item.production_broken ? 'text-fail' : 'text-needs'}`}>
             {item.production_broken ? '!' : '◆'} {ticket ? <TicketLink ticket={ticket} browse={repo?.jira_browse ?? null} open={openTicket} /> : item.key}
           </span>
@@ -784,7 +840,9 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
   const options = groupOptions(list).map((o, i) => ({ ...o, n: i + 1 }));
   const o = options.find((x) => x.id === chosen) ?? null;
   const picked = members.filter((m) => !out.has(m.id));
-  const why = !o ? 'Choose an answer first.'
+  const blocked = useWritesBlocked();
+  const why = blocked ? blocked
+    : !o ? 'Choose an answer first.'
     : !picked.length ? 'Check at least one to answer.'
       : o.needs_text && !text.trim() ? 'Say what to do first.'
         : !repo?.slug ? `Desk can't find ${list[0].repo} among its repos, so it can't record this.` : null;
@@ -885,14 +943,14 @@ function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
   const line = `${need} · ${members.length} ${noun(members)}${showRepo ? ` · ${members[0].repo}` : ''} · oldest ${waitedText(oldest)}`;
   return (
     <li data-group={cause} className="flex shrink-0 flex-col">
-      <div role="group" aria-label={line} className="flex flex-col">
-        <div className="flex h-9 items-center gap-2 border-b border-faint pr-3.5 pl-[22px] text-[13px]">
+      <div role="group" aria-label={line} className="flex flex-col gap-3.5">
+        <div className="flex min-h-11 items-center gap-2 rounded-lg border border-border bg-subtle py-1.5 pr-4 pl-4 text-[13px]">
           <button type="button" aria-expanded={open} onClick={toggle} aria-label={`${open ? 'Collapse' : 'Expand'} the group: ${need}`}
             className="flex w-3 items-center justify-center text-muted-fg">{open ? '▼' : '▶'}</button>
           <span className="min-w-0 flex-1 truncate font-medium">{line}</span>
           <Button variant="secondary" onClick={apply} aria-label={`Apply to all ${members.length}: ${need}`}>Apply to all {members.length}</Button>
         </div>
-        {open && <ul className="flex flex-col">{children}</ul>}
+        {open && <ul data-members="" className="flex flex-col gap-3.5 pl-5">{children}</ul>}
       </div>
     </li>
   );
@@ -995,6 +1053,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // The Start sheet, open as a panel beside the open item's detail (o).
   const [starting, setStarting] = useState(false);
   const compact = useWidth() < COMPACT_BELOW;
+  const [isRead, toggleRead] = useReadMarks();
+  const blocked = useWritesBlocked();
   const busy = useRef(false);
   const lastSettle = useRef(-Infinity);
   const rows = useRef(new Map());
@@ -1160,6 +1220,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const next = visible[at < 0 ? (by > 0 ? 0 : visible.length - 1) : Math.min(visible.length - 1, Math.max(0, at + by))];
     select(next.id, true);
   };
+  // The item opened stays in view as its detail takes room beside the list and the cards re-wrap. Not as the
+  // screen mounts: history puts back the scroll it was left at.
+  const drawnSel = useRef(sel);
+  useEffect(() => {
+    if (drawnSel.current === sel) return;
+    drawnSel.current = sel;
+    rows.current.get(sel)?.scrollIntoView?.({ block: 'nearest' });
+  }, [sel]);
   // Apply to all: the group's detail, its member list first; a finished apply of it starts over.
   const openGroup = (cause) => {
     setGroupRun((g) => (g && g.cause === cause && g.phase !== 'busy' ? null : g));
@@ -1177,7 +1245,9 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const next = nextOf(item.id);
     setResults((r) => ({ ...r, [item.id]: { phase: 'busy', ...busy, item } }));
     let res;
-    try {
+    // e puts an item off with no button to be disabled, so a write that is off stops here too.
+    if (blocked) res = { phase: 'failed', out: '', message: blocked };
+    else try {
       const r = await get(`/api/repos/${encodeURIComponent(slug)}/${route}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body instanceof Promise ? await body : body),
       });
@@ -1270,8 +1340,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (!t || t.undoing || t.error || t.note) return;
     setToast({ ...t, undoing: true });
     const slug = repoOf(snapshot, t.item.repo)?.slug;
-    let failed = null;
-    try {
+    let failed = blocked;
+    if (!failed) try {
       const r = await get(`${ticketUrl(slug, t.item.key)}/undo-not-now`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
       });
@@ -1309,12 +1379,11 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const count = (f) => items.filter(f).length;
   const filters = (
     <>
-      <Select label="Repo" value={repoF} onChange={setRepoF} options={[['', 'All repos'], ...repoNames.map((n) => [n, `${n} ${count((i) => i.repo === n)}`])]} />
       <Select label="Kind" value={kindF} onChange={setKindF} options={[['', 'All kinds'], ...[...new Set(items.map((i) => i.kind))].map((k) => [k, `${k} ${count((i) => i.kind === k)}`])]} />
       <Select label="Sort" value={sort} onChange={setSort} options={Object.entries(SORTS)} />
     </>
   );
-  const active = [repoF && ['repo', repoF, () => setRepoF('')], kindF && ['kind', kindF, () => setKindF('')], sort !== 'oldest' && ['sort', SORTS[sort], () => setSort('oldest')]].filter(Boolean);
+  const active = [kindF && ['kind', kindF, () => setKindF('')], sort !== 'oldest' && ['sort', SORTS[sort], () => setSort('oldest')]].filter(Boolean);
   const clear = () => { setRepoF(''); setKindF(''); setSort('oldest'); };
   const oldest = items.reduce((m, i) => (!m || hoursOf(i) > hoursOf(m) ? i : m), null);
   const current = items.find((i) => i.id === sel) ?? results[sel]?.item ?? null;
@@ -1322,12 +1391,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // Open conversation (o) opens the Start sheet on the open item, beside its detail, once the
   // Conversations route exists; it follows the item j and k open, and closes with Keep reading or Esc.
   const currentSlug = current ? repoOf(snapshot, current.repo)?.slug ?? null : null;
-  const converse = routes.conversations && currentSlug && startsOn(current.ticket) ? () => setStarting(true) : null;
+  const converses = (i) => !!(routes.conversations && repoOf(snapshot, i.repo)?.slug && startsOn(i.ticket));
+  const converse = current && converses(current) ? () => setStarting(true) : null;
   const panel = starting && converse ? current : null;
   useEffect(() => { if (!converse && starting) setStarting(false); }, [converse, starting]);
 
-  const rowOf = (i, indent = false) => (
-    <Row key={i.id} item={i} on={i.id === sel} compact={compact} showRepo={!repoF} select={() => select(i.id)} indent={indent}
+  const rowOf = (i) => (
+    <Card key={i.id} item={i} on={i.id === sel} read={isRead(i)} toggleRead={() => toggleRead(i)} select={() => select(i.id)}
+      converse={converses(i) ? () => { select(i.id); setStarting(true); } : null} health={routes.health ? () => go?.('/health') : null}
       rowRef={(el) => { if (el) rows.current.set(i.id, el); else rows.current.delete(i.id); }} />
   );
   // The rest of the list, each group drawn once, at its first member's place.
@@ -1338,7 +1409,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const open = isOpen(i.cause);
     return [<GroupRow key={GROUP + i.cause} cause={i.cause} members={members} open={open} showRepo={!repoF}
       toggle={() => setFolded((f) => ({ ...f, [i.cause]: !open }))} apply={() => openGroup(i.cause)}>
-      {open ? members.map((m) => rowOf(m, true)) : null}
+      {open ? members.map(rowOf) : null}
     </GroupRow>];
   });
   const groupCause = sel?.startsWith(GROUP) ? sel.slice(GROUP.length) : null;
@@ -1348,12 +1419,20 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const groupRunOf = groupCause && groupRun?.cause === groupCause ? groupRun : null;
   const lateIds = Object.entries(results).filter(([id, r]) => r.late && id !== sel).map(([id]) => id);
 
+  const readList = () => { if (!data) setFailed(false); load(false); };
+  // Beside the list only while there is something to show in it: at rest the cards have the whole width.
+  const detailed = !data ? !failed && (!!sel || /^\/inbox\/(?!repo\/)/.test(path))
+    : !!(current || gone || groupRunOf || (groupCause && groupMembers.length));
+  const pad = compact ? 'px-4' : 'px-6';
+
   let list;
   if (!data && !failed) {
-    list = <ul aria-busy="true" aria-label="Loading the needs-you list" data-skeleton="list" className="flex flex-col">
-      {Array.from({ length: 8 }, (_, n) => <li key={n} className="flex h-9 items-center gap-2 border-b border-faint pr-3.5 pl-[22px]"><Bar w="12px" /><Bar w="64px" /><Bar w={`${30 + ((n * 17) % 40)}%`} /><span className="flex-1" /><Bar w="44px" /></li>)}
+    list = <ul aria-busy="true" aria-label="Loading the needs-you list" data-skeleton="list" className={`flex flex-col gap-3.5 pb-6 ${pad}`}>
+      {Array.from({ length: 4 }, (_, n) => <li key={n} className="flex h-40 shrink-0 flex-col gap-4 rounded-lg border border-border p-4"><Bar w="220px" /><Bar w={`${40 + ((n * 17) % 40)}%`} h={18} /><Bar w="70%" /><Bar w="190px" h={28} /></li>)}
     </ul>;
-  } else if (data && !items.length) {
+  } else if (!data) {
+    list = <Blank alert title="The Inbox couldn't be read" action="Try again" onAction={readList}>Desk couldn't read needs-you's list, so anything waiting on you isn't shown. The server log says why.</Blank>;
+  } else if (!items.length) {
     list = (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 p-10 text-center" data-empty="">
         <span aria-hidden="true" className="text-[28px] text-done">✓</span>
@@ -1369,7 +1448,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         )}
       </div>
     );
-  } else if (data && !shown.length) {
+  } else if (!shown.length) {
     const others = items.length;
     list = (
       <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-10 text-center" data-filtered-empty="">
@@ -1380,8 +1459,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     );
   } else {
     list = (
-      <ul aria-label="Needs you" className="flex flex-col" onMouseEnter={() => setPointer(true)} onMouseLeave={() => setPointer(false)}>
-        {broken.length > 0 && <li role="presentation" className="flex h-[30px] items-center gap-2 pr-3.5 pl-[22px] text-xs font-medium text-fail"><span aria-hidden="true">!</span>Production broken · {broken.length}</li>}
+      <ul aria-label="Needs you" className={`flex flex-col gap-3.5 pb-5 ${pad}`} onMouseEnter={() => setPointer(true)} onMouseLeave={() => setPointer(false)}>
+        {broken.length > 0 && <li role="presentation" className="flex items-center gap-2 text-xs font-medium text-fail"><span aria-hidden="true">!</span>Production broken · {broken.length}</li>}
         {broken.map((i) => rowOf(i))}
         {restRows}
       </ul>
@@ -1390,8 +1469,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
 
   return (
     <main className="flex h-full min-h-0 flex-col" aria-label="Inbox">
-      <div className="flex min-h-14 shrink-0 items-center gap-3 border-b border-border px-5">
-        <h1 className="text-lg leading-6 font-semibold tracking-tight whitespace-nowrap">Inbox</h1>
+      <div className={`flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 pt-4 pb-2 ${pad}`}>
+        <h1 className="text-2xl font-bold tracking-tight whitespace-nowrap">Inbox</h1>
         {items.length > 0 && <span className="text-[13px] whitespace-nowrap text-muted-fg tabular-nums">{items.length} need{items.length === 1 ? 's' : ''} you · oldest {waitedText(oldest)}</span>}
         <span className="flex-1" />
         {data && items.length > 0 && (compact
@@ -1399,20 +1478,23 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
           : filters)}
         <Stamp data={data} checking={checking} check={() => load(true)} pending={!readHere} kept={!!keptCopy} retry={() => load(false)} />
       </div>
-      {compact && filtersOpen && <div className="flex shrink-0 flex-wrap gap-2 border-b border-border px-5 py-2" data-filters="">{filters}</div>}
+      {compact && filtersOpen && <div className={`flex shrink-0 flex-wrap gap-2 py-2 ${pad}`} data-filters="">{filters}</div>}
+      {(data ? items.length > 0 : !failed) && (
+        <div className={`mb-4.5 shrink-0 ${pad}`}><RepoTabs value={repoF} onChange={setRepoF} repos={repoNames.map((n) => [n, data ? count((i) => i.repo === n) : null])} /></div>
+      )}
       {active.length > 0 && (
-        <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-5 py-2 text-xs">
+        <div className={`-mt-2 flex shrink-0 items-center gap-1.5 pb-3 text-xs ${pad}`}>
           <span className="mr-1 text-muted-fg">Showing</span>
           {active.map(([id, label, off]) => (
             <button key={id} type="button" onClick={off} aria-label={`Remove the ${label} filter`} className="inline-flex h-6 items-center gap-1 rounded-full border border-border px-2 font-medium">{label} ×</button>
           ))}
         </div>
       )}
-      {(failed || (gh && !gh.ok)) && (
-        <div className="shrink-0 px-5 py-3">
+      {data && (failed || (gh && !gh.ok)) && (
+        <div className={`shrink-0 pb-3.5 ${pad}`}>
           {failed ? (
-            <Alert action={<Button variant="outline" onClick={() => load(false)}>Try again</Button>}>
-              {data ? "Showing the last list. Desk couldn't read needs-you's list again; see the server log." : "Desk couldn't read needs-you's list; see the server log."}
+            <Alert action={<Button variant="outline" onClick={readList}>Try again</Button>}>
+              Showing the last list. Desk couldn't read needs-you's list again; see the server log.
             </Alert>
           ) : gh.reason === 'signin' ? (
             <Alert>
@@ -1430,13 +1512,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       <div className="flex min-h-0 flex-1">
         {/* The Start sheet takes the list's room, so the item's question stays in view beside it. */}
         {!panel && (
-        <div className={`flex min-h-0 flex-col overflow-auto ${compact ? 'w-100 shrink-0' : 'min-w-110 flex-1'}`} data-list="">
+        <div className={`flex min-h-0 flex-col overflow-auto ${!detailed ? 'min-w-0 flex-1' : compact ? 'w-100 shrink-0' : 'min-w-110 flex-1'}`} data-list="">
           {list}
-          {data?.put_off > 0 && <p className="flex h-[30px] shrink-0 items-center gap-2 pr-3.5 pl-[22px] text-xs font-medium text-muted-fg">Put off · {data.put_off} <span className="font-normal">left out until they change</span></p>}
+          {shown.length > 0 && !detailed && <p className={`shrink-0 pb-4 text-[13px] text-muted-fg ${pad}`}>Choose an item to read its question, or press <Kbd>j</Kbd> to open the first.</p>}
+          {data?.put_off > 0 && <p className={`flex shrink-0 items-center gap-2 pb-4 text-xs font-medium text-muted-fg ${pad}`}>Put off · {data.put_off} <span className="font-normal">left out until they change</span></p>}
         </div>
         )}
-        {(!data || items.length > 0 || current || gone || groupRunOf) && (
-          <div className={`flex min-h-0 flex-col overflow-hidden ${panel ? 'min-w-0 flex-1' : `border-l border-border ${compact ? 'min-w-142 flex-1' : 'w-130 shrink-0'}`}`} data-detail="">
+        {detailed && (
+          <div className={`flex min-h-0 flex-col overflow-hidden border-t border-border ${panel ? 'min-w-0 flex-1' : `border-l ${compact ? 'min-w-0 flex-1' : 'w-130 shrink-0'}`}`} data-detail="">
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
@@ -1448,11 +1531,10 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
                 next={results[current.id]?.next ?? null}
                 nextPass={data.next_pass_at} nextCheckin={data.next_checkin_at} converse={converse}
                 openTicket={routes.ticket && current.ticket ? () => go(ticketPath(current.repo, current.ticket)) : null} />
-                : gone ? <Gone gone={gone} next={gone.next && items.some((i) => i.id === gone.next.id) ? gone.next : (items[0] ?? null)} step={step} />
-                  : <p className="m-auto max-w-[36ch] text-center text-[13px] text-muted-fg">Choose an item to read its question, or press <Kbd>j</Kbd> to open the first.</p>}
+                : <Gone gone={gone} next={gone.next && items.some((i) => i.id === gone.next.id) ? gone.next : (items[0] ?? null)} step={step} />}
           </div>
         )}
-        {panel && <StartPanel key={`${currentSlug}/${panel.ticket ?? ''}`} slug={currentSlug} ticket={panel.ticket ?? undefined} kind={panel.kind} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(false)} />}
+        {panel && <StartPanel key={`${currentSlug}/${panel.ticket ?? ''}`} item={panel.id} slug={currentSlug} ticket={panel.ticket ?? undefined} kind={panel.kind} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(false)} />}
       </div>
       {toast && <PutOff key={toast.id + (toast.error ? ':error' : '')} toast={toast} undo={undo} />}
       <LateFailures ids={lateIds} review={() => select(lateIds[0], true)} />

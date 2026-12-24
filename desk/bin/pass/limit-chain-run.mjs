@@ -16,6 +16,7 @@ import {
   chainRecord,
   chainTakes,
   decideChain,
+  stageWait,
   walkChain,
 } from './limit-chain.mjs';
 import {
@@ -99,6 +100,10 @@ export function chainAfter(before, { usageHold, dry, report }) {
 // resumes at a later stage in its kept worktree under `worktrees`.
 export const chainFacts = (t, worktrees) => ({ resume: toResume(t), handoff: toHandoff(t), fixing: !!(t.fix && !t.fix.finished),
   pr: t.result?.pr != null || t.draft_pr != null, later: existsSync(join(worktrees, t.key)) && resumedStage(t) != null });
+
+// What of ticket `t`'s stage keeps it off the order (stageWait), for the pass's decision record: null where
+// the order names no vendor (`chain`).
+export const recordedWait = (t, { chain, worktrees }) => (chain ? stageWait(chain.vendor, t, chainFacts(t, worktrees)) : null);
 
 // The order's move marker (login_moved.to) is spent once the Go start it was for is running: a later
 // handoff of that ticket waits for Claude. A start deferred or refused keeps it for the next pass.

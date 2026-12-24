@@ -18,6 +18,7 @@ import {
   chainApplies,
   chainTakes,
   decideChain,
+  stageWait,
   walkChain,
 } from '../desk/bin/pass/limit-chain.mjs';
 import {
@@ -145,6 +146,8 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('AC5 Codex never for a paused move, even one with nothing handed on', chainTakes(cxChain, { login_moved: { stage: '4', to: 'go' } }, fresh), false);
   t('an older move between Claude logins gives Go no handoff', chainTakes(goChain, { login_moved: { stage: '4' } }, { ...fresh, handoff: true }), false);
   t('nothing is taken with no chain', chainTakes(null, {}, fresh), false);
+  t('DS-1867 what of each kind keeps it off the order is named, by the rule that refused it', j([stageWait('go', {}, fresh), ...['resume', 'fixing', 'handoff', 'later', 'pr'].map((k) => stageWait('go', {}, { ...fresh, [k]: true })),
+    stageWait('codex', { login_moved: { to: 'go' } }, fresh)]), j([null, 'resume', 'fix', 'handoff', 'later-stage', 'open-pr', 'go-only']));
 }
 
 // The pick: the vendor's own subscription, with its model and key; reviews and supervisor-side work
