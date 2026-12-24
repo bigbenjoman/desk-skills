@@ -61,6 +61,7 @@ export const RECOVER_MS = 5 * 60_000;
 const KEEP_ENDED_MS = 7 * 24 * 60 * 60_000;
 const LOCK_WAIT_MS = 10_000;
 const LOCAL_GIT_MS = 10_000;
+const ORIGIN_MS = 20_000;
 const PRIVATE = { mode: 0o600, sync: true };
 
 export class ClaimStoreError extends Error {}
@@ -326,7 +327,7 @@ const GIT = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 function git(c, ...args) {
   const why = quarantined(c.repo_dir);
   if (why) throw new Error(`git not run: ${why}`);
-  return String(execGit('git', ['-C', c.worktree, ...args], { ...GIT, ...(args[0] === 'ls-remote' ? {} : { timeout: LOCAL_GIT_MS }), env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).trim();
+  return String(execGit('git', ['-C', c.worktree, ...args], { ...GIT, alone: true, timeout: args[0] === 'ls-remote' ? ORIGIN_MS : LOCAL_GIT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).trim();
 }
 const branchHead = (c) => git(c, 'rev-parse', '--verify', `refs/heads/${c.branch}^{commit}`);
 const attempt = (fn) => { try { return fn(); } catch { return 'unknown'; } };

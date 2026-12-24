@@ -16,6 +16,7 @@ mkdirSync(join(T, 'home'));
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'run-claims.mjs');
 const { acknowledge, claimOn, evidenceOf, finish, readClaims, recover, release, renew, reserve, run, runningOf, settle } = await import(BIN);
 const { lock, lockPid, unlock } = await import('../desk/bin/dir-lock.mjs');
+const { markRemoteHung } = await import('../desk/bin/remote-git.mjs');
 const { ledgerPaths } = await import('../desk/bin/ticket-ledger.mjs');
 const { processRows, runGroup } = await import('../desk/bin/worker-stop.mjs');
 
@@ -210,6 +211,8 @@ for (const [name, ack, evidence, why] of [
   t('AC2 no git runs for a claim whose own repo is under a git stop: nothing is known of it', read({ repo_dir: stopped }), { ...GONE, worktree: 'unknown', remote: 'unknown' });
   git(wt, 'push', '-q', 'origin', `${first}:refs/heads/feat/T-1`);
   t('AC2 origin behind the claimed head has not moved', read().remote, 'still');
+  markRemoteHung('another repository\'s origin hung');
+  t('AC2 one repo\'s origin that hung keeps no other repo\'s claim from being read', read().remote, 'still');
   git(wt, 'push', '-q', '-f', 'origin', `${git(wt, 'commit-tree', `${head}^{tree}`, '-p', head, '-m', 'theirs')}:refs/heads/feat/T-1`);
   t('AC2 origin past the claimed head has', read().remote, 'moved');
   git(wt, 'remote', 'set-url', 'origin', join(T, 'nowhere.git'));

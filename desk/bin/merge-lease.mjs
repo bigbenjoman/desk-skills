@@ -94,7 +94,7 @@ export function take({ pr, sha, repo, base, branch = null, by, pid, ttl, wait, e
   let writer;
   try { writer = claimOn({ repo, pr, sha, branch }, { dir }); } catch (e) {
     if (!(e instanceof ClaimStoreError)) throw e;
-    free(); return out(EXIT_UNREADABLE, null, [...lines, `${e.message}: not merging`]);
+    free(); return out(EXIT_UNREADABLE, null, [...lines, `${e.message}: not merging until a person has put that file right (never an empty one, which would free every held claim)`]);
   }
   if (writer) { free(); return out(EXIT_REFUSED, null, [...lines, `NOT merged: claim ${tokenOf(writer)} (${writer.ticket} ${writer.activity}, ${writer.state}) still holds ${writer.branch}`]); }
   if (mode === 'off') return out(EXIT_OK, null, []);

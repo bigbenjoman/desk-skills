@@ -133,7 +133,8 @@ another desk path already merged or armed. `desk-env lease mode merge` says how:
     head, or a run's claim still holds its branch. Do not merge or arm it; report the line, which names that path.
   - **Exit 4**: the lease store (or the ledger, or the claims) cannot be read. Do not merge or arm; report that
     merges wait for the lease store, and that a person moves it aside with
-    `desk-env lease reset --reason <why>`.
+    `desk-env lease reset --reason <why>`. Where the line names the claims instead, that command does
+    nothing for them: report the file it names, which a person puts right.
   - **Exit 75**: it gave up waiting. Do not merge; report who held the lease, and try again later.
 
 Where the repo does not allow auto-merge, undrafting is the same and the merge is yours to make on
