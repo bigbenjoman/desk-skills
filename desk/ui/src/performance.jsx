@@ -154,7 +154,7 @@ function Results({ body, go }) {
 function TooFew({ cohort, narrowed, clear }) {
   return (
     <div role="status" data-state="too-few" className="flex flex-wrap items-center gap-x-3 gap-y-2.5 rounded-lg border border-border bg-subtle px-4 py-3.5 text-[13px]">
-      <span>Not enough evidence · {cohort.attempts ? plural(cohort.attempts, 'attempt') : 'No matching attempts'}. At least {cohort.needed} attempts are required. {uncounted(cohort)} {narrowed ? 'Choose fewer filters or another month.' : 'Choose another month.'}</span>
+      <span>Not enough evidence · {cohort.attempts ? plural(cohort.attempts, 'attempt') : 'No matching attempts'}. At least {cohort.needed} attempts are required. {uncounted(cohort)} {narrowed ? 'Choose fewer filters or another month.' : 'Choose another month or activity.'}</span>
       {narrowed && <button type="button" className={BTN} onClick={clear}>Clear filters</button>}
     </div>
   );

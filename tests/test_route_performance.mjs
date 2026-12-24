@@ -1,10 +1,18 @@
 // suite: route performance (what an attempt is, who an acceptance is credited to, and each plan's share of its cost)
-// layer: L1
+// layer: L2
 // covers: desk/bin/route-performance.mjs desk/bin/quantile.mjs
-// Made-up attemptOutcomes answers and ledger lines; the records on disk are read in test_desk_ui_models.mjs.
-import { cohortOf, planShares, ticketAttempts } from '../desk/bin/route-performance.mjs';
-import { windowPoints } from '../desk/bin/usage-ledger.mjs';
-import { wilson } from '../desk/bin/quantile.mjs';
+// Made-up attemptOutcomes answers and ledger lines, then a large made-up ledger on a throwaway HOME. What the
+// other records on disk say is read in test_desk_ui_models.mjs.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
+
+const HOME = scratch('route-performance-');
+Object.assign(process.env, { HOME, DESK_HOME: join(HOME, 'deskhome'), DESK_CONFIG_ROOT: join(HOME, 'config'), DESK_MACHINE: join(HOME, 'machine.md'), DESK_USAGE_DIR: join(HOME, 'usage'), DESK_COST_DIR: join(HOME, 'costs'),
+  DESK_MERGE_LOG: join(HOME, 'merges.jsonl'), DESK_BILLING: join(HOME, 'billing.md') });
+const { cohortOf, planShares, readPerformance, ticketAttempts } = await import('../desk/bin/route-performance.mjs');
+const { windowPoints } = await import('../desk/bin/usage-ledger.mjs');
+const { wilson } = await import('../desk/bin/quantile.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -53,5 +61,19 @@ t('AC1 each run carries its part of the fee by the points it used, and an attemp
 t('and every owner\'s runs together carry no more than the fee', first.high + second.high + theirs.high <= 200_000_000, true);
 t('a month still going, a run with no reading and a run of another month each say why', [shares({ now: Date.parse('2026-11-20T00:00:00Z') })(of([lines[0]])), shares()(of([line(9, { ended_at: '2026-12-01T01:00:00Z' })]))], [{ why: ['month_not_over'] }, { why: ['other_month'] }]);
 
-console.log(fails ? `${fails} FAILED` : 'all route performance checks passed');
+// ---- a busy ledger: 9,000 runs of two owners over three months, 3,000 of them in the month read
+mkdirSync(join(HOME, 'costs'), { recursive: true });
+const iso = (ms) => new Date(ms).toISOString();
+const busy = Array.from({ length: 9_000 }, (_, i) => {
+  const from = Date.UTC(2026, 8 + Math.floor(i / 3_000), 2) + (i % 3_000) * 720_000;
+  return line(i, { v: 1, id: `b${i}`, run: `b${i}`, session: `b${i}`, repo: i % 2 ? 'acme__web' : 'employer__app', ticket: `T-${Math.floor(i / 4)}`, login: `login-${i % 4}`, account: `a${i % 4}@x.io`, batch: null, started_at: iso(from), ended_at: iso(from + 3_600_000), ...used(0, 5) });
+});
+writeFileSync(join(HOME, 'costs', 'usage.jsonl'), `${busy.map((l) => JSON.stringify(l)).join('\n')}\n`);
+const began = performance.now();
+const month = readPerformance({ repos: ['acme__web'], now: Date.parse('2026-12-20T00:00:00Z') });
+const took = Math.round(performance.now() - began);
+t('a month of 3,000 runs among 9,000 is read in seconds, and holds one owner\'s alone', [took < 8_000 ? 'in time' : `${took} ms`, month.month, month.months, month.attempts.length > 0, month.attempts.some((a) => a.repo !== 'acme__web')], ['in time', '2026-11', ['2026-11', '2026-10', '2026-09'], true, false]);
+console.log(`     read in ${took} ms`);
+
+console.log(fails ?`${fails} FAILED` : 'all route performance checks passed');
 process.exit(fails ? 1 : 0);
