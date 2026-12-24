@@ -2194,7 +2194,7 @@ export function itemOwner(r, key) {
   const named = (i) => (i && forInfo(i) ? i.owner ?? 'someone else' : null);
   try {
     const t = r.q?.tickets?.[key], w = t && prWhy(r, t);
-    if (t) return heldDraft(t) || worktreeBusy(t) || (isHeld(t) && !heldAsks(t)) ? null : named(w ?SO.handed(r, t, { need: '', actions: [] }, { w, assignee: triageOf(r, key)?.assignee }) : handedPark(r, t));
+    if (t) return heldDraft(t) || worktreeBusy(t) || (isHeld(t) && !heldAsks(t)) ? null : named(w ? SO.handed(r, t, { need: '', actions: [] }, { w, assignee: triageOf(r, key)?.assignee }) : handedPark(r, t));
     if (key.startsWith(STEP)) return stepTaker(r, key.slice(STEP.length));
     const item = ownedItems(r, key).find((x) => x.t.key === key)?.item;
     // A stuck PR waiting on nothing but its approval has no item of its own: its ticket's says whose it is.

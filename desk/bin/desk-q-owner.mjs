@@ -28,7 +28,7 @@ export function needsOwner(r, t) {
   return handedTo(r, { t, k: 'needs', ...(pr ? { pr } : {}) })?.who ?? null;
 }
 
-export const waitingOn =(who) => `waiting on ${who}`;
+export const waitingOn = (who) => `waiting on ${who}`;
 
 // Row `x` as a screen draws its state: { k, label, sgr, who }, `k` the key its colour and key line go by. One
 // whose step is someone else's reads as waiting, on them by name.
