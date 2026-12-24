@@ -838,6 +838,9 @@ function blockerHold(q, key, b, ctx, seen) {
     // Its code merged into another branch, raised in needs-you to promote or start without it.
     const u = unpromotedHolds(q.tickets[key]).find(([k]) => k === b)?.[1];
     if (u) return { k: 'waiting', name: b, text: `behind ${b}, outside this batch: Done, its code on ${u.branch} with ${promotionWords(u)}, asked whether to promote it` };
+    // Its code is on another batch's base while the ticket's other blockers keep it here (pass/unblock.mjs).
+    const on = q.tickets[key].base_move?.split?.[b];
+    if (on) return { k: 'waiting', name: b, text: `behind ${b}, outside this batch: merged into ${on}, still to reach ${ctx.base}` };
     return { k: 'waiting', name: b, text: ctx.blockerCategory?.(key, b) === 'done' ?`behind ${b}, outside this batch: Done, waiting for its code to reach ${ctx.base}`
       : `behind ${b}, outside this batch, until it is Done and on ${ctx.base}` };
   }
@@ -6152,7 +6155,7 @@ function ticketParts(r, key, { width = null, columns = null, jiraUrl = null, now
   const held = blockersOf(t).filter((b) => !away.includes(b));
   const jiraCat = (b) => r.ctx.blockerCategory(t.key, b);
   const outside = [...outsideOf(t), ...away.filter((b) => !outsideOf(t).some((o) => o.key === b))
-    .map((b) => ({ key: b, category: jiraCat(b) === 'done' ? `Done, not yet on ${r.ctx.base}` : jiraCat(b) ?? 'outside this batch' }))];
+    .map((b) => ({ key: b, category: t.base_move?.split?.[b] ? `merged into ${t.base_move.split[b]}, not yet on ${r.ctx.base}` : jiraCat(b) === 'done' ? `Done, not yet on ${r.ctx.base}` : jiraCat(b) ?? 'outside this batch' }))];
   if (held.length || outside.length) {
     const unmerged = unmergedBlockers(r.q, t).filter((b) => !away.includes(b));
     const merged = held.filter((b) => !unmerged.includes(b));

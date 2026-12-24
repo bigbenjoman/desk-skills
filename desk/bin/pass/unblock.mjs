@@ -16,17 +16,24 @@
 // base's own commits among them, with a note to rebase it first. A child of a feature batch's own epic
 // stays in that batch: the move it would make is named in the report, every pass, and not made.
 //
+// A ticket whose blockers' code is split over two bases stays where it is: two blockers on two other
+// bases, or one on another base and one on this base that the other lacks. So a move only goes to a base
+// holding every blocker this one holds and one more, and no later pass moves the ticket back. Its hold
+// then names each blocker still to come and the branch it has to reach (base_move.split, {BLOCKER: the
+// branch it is on}, which desk-q reads too), until no blocker is split so.
+//
 // Whether a blocker merged elsewhere reads GitHub, so a ticket's blockers are read at most once every
 // IDLE_RECHECK_MS (base_move.read), as the outside holds are, and each blocker once a pass.
 //
 // A generator (run-phase.mjs runSteps), pure: it yields each read and write as an action. Actions ("->"
 // is what the handler returns):
 //   unpromoted {key, into}       -> intake.mjs unpromotedBase(key, into): {branch, state, ...}, or null
+//   on-base {key, base}          -> whether key's code is on branch base (intake.mjs blockerTruth onBase), null unread
 //   running {}                   -> the repo's other running batches, [{name, base}], name null for standing
 //   transfer {key, to, retarget} -> queue.mjs transfer's {ok, out}
 //   epic-line {line}             a line of the report's epic list
 // beside the shared `set` and `report`.
-import { holdsKept, stoppedHold, capacityHold, IDLE_RECHECK_MS } from '../batch-state.mjs';
+import { holdsKept, stoppedHold, capacityHold, parkKind, HELD_PREFIX, IDLE_RECHECK_MS } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
@@ -57,6 +64,16 @@ export function outsideWaits(t, rec, tickets) {
 export const moveCommand = (queueBin, batch, key, to, retarget) =>
   `node ${queueBin}${batch ? ` --batch ${batch}` : ''} transfer ${key} ${to ?? 'standing'}${retarget ? ' --retarget' : ''}`;
 
+// Each blocker of `split` ({BLOCKER: the branch it is on}), and the branch `base` it still has to reach.
+const reachWords = (split, base) => Object.entries(split).map(([p, on]) => `${p} is merged into ${on} and still has to reach ${base}`).join('; ');
+// Ticket `t`'s hold worded for `split`, or as any hold on its blockers where nothing is split (null).
+const holdWords = (t, split, base) => `${HELD_PREFIX}: blocked by ${blockersOf(t).join(', ')} — ${split ? reachWords(split, base) : 'starts once their PRs merge'}`;
+// The write that words ticket `t`'s hold so, where it is a hold on blockers that does not read so already.
+function* nameHold(t, split, base) {
+  const question = holdWords(t, split, base);
+  if (t.state === 'parked' && parkKind(t) === 'hold' && blockersOf(t).length && t.park.question !== question) yield set(t.key, `park.question=${question}`);
+}
+
 // The snapshot: tickets, epic (this batch's epic, if a feature batch), triage (each ticket's record),
 // defaultBranch (this batch's base), repoDefault (the repo's default branch), modes
 // (unblockModes), now (in ms), dry, logins (E.verdictLogins), queueBin, batch (this batch's name, null
@@ -68,6 +85,29 @@ export function* decideBaseMoves(s) {
   const where = (b) => (b.name ? `batch ${b.name}` : 'the standing batch');
   const asked = new Map();
   let running;
+  const placed = new Map();
+  function* onBase(key, base) {
+    const k = `${key}\t${base}`;
+    if (!placed.has(k)) placed.set(k, yield { type: 'on-base', key, base });
+    return placed.get(k);
+  }
+  // The linked blockers of a ticket (its triage record `rec`) beside `waits` whose code is on this base and
+  // not on `branch`: a move there would leave it behind. Null when one could not be read. The default
+  // branch reaches every base by its sync, so nothing on it is left behind.
+  function* onlyHere(rec, waits, branch) {
+    if (s.defaultBranch === s.repoDefault) return [];
+    const only = [];
+    let unread = false;
+    for (const b of Array.isArray(rec?.blockers) ? rec.blockers : []) {
+      if (!b?.key || waits.includes(b.key) || closedUnlanded(b) || isEpic({ name: b.type })) continue;
+      const here = yield* onBase(b.key, s.defaultBranch);
+      if (here === false) continue;
+      const there = here ? yield* onBase(b.key, branch) : null;
+      if (there === false) only.push(b.key);
+      else if (there !== true) unread = true;
+    }
+    return only.length || !unread ? only : null;
+  }
   for (const t of Object.values(s.tickets)) {
     // A child of this feature batch's epic stays in it: a move it would make is named in the report,
     // never made.
@@ -75,29 +115,48 @@ export function* decideBaseMoves(s) {
     // A condition the person set (hold --until) does not go with a move: it stays here under it.
     if (t.held_until) continue;
     const waits = outsideWaits(t, s.triage[t.key] ?? null, s.tickets);
-    if (!waits.length) continue;
+    const kept = t.base_move;
+    if (!waits.length) {
+      // The last blocker to come has landed here: the hold no longer names a branch to reach.
+      if (kept?.split && !shadow) { yield* nameHold(t, null, s.defaultBranch); yield set(t.key, 'base_move=null'); }
+      continue;
+    }
     // Read within the interval, the blocker and branch it found stand, if it still waits on exactly the
     // blockers that read covered: one added since may sit on another base, which the read never weighed.
-    const kept = t.base_move;
     const same = Array.isArray(kept?.waits) && kept.waits.length === waits.length && waits.every((k) => kept.waits.includes(k));
     let found = null;
+    let split = null;
     if (kept?.read && same && s.now - Date.parse(kept.read) < IDLE_RECHECK_MS) {
-      if (!kept.blocker || !waits.includes(kept.blocker)) continue;
-      found = { blocker: kept.blocker, branch: kept.branch };
+      split = kept.split ?? null;
+      if (kept.blocker && waits.includes(kept.blocker)) found = { blocker: kept.blocker, branch: kept.branch };
     } else {
       const elsewhere = new Map();
+      const on = {};
       for (const p of waits) {
         if (!asked.has(p)) asked.set(p, yield { type: 'unpromoted', key: p, into: s.defaultBranch });
         const u = asked.get(p);
         // A branch already promoted into this base brings the code here: the outside holds lift it. So
         // does the repo's default branch, which a feature base syncs from.
         const synced = u?.branch === s.repoDefault && s.defaultBranch !== s.repoDefault;
-        if (u?.branch && u.state !== 'merged' && !synced && !elsewhere.has(u.branch)) elsewhere.set(u.branch, p);
+        if (!u?.branch || u.state === 'merged' || synced) continue;
+        on[p] = u.branch;
+        if (!elsewhere.has(u.branch)) elsewhere.set(u.branch, p);
       }
-      // Blockers on two other bases: no one batch has them all, and a move to either would move it back.
-      if (elsewhere.size === 1) { const [[branch, blocker]] = elsewhere; found = { blocker, branch }; }
-      if (!s.dry) yield set(t.key, `base_move=${JSON.stringify({ read: new Date(s.now).toISOString(), waits, ...(found ?? {}) })}`);
+      // Blockers on two bases, two others or this one and another: no one batch has them all, and a move
+      // to either would move it back.
+      let only = [];
+      if (elsewhere.size === 1) {
+        const [[branch, blocker]] = elsewhere;
+        only = yield* onlyHere(s.triage[t.key], waits, branch);
+        if (only?.length === 0) found = { blocker, branch };
+      }
+      if (elsewhere.size > 1 || only?.length) {
+        split = on;
+        yield epicLine(`base move: ${t.key}: stays in this batch: ${reachWords(split, s.defaultBranch)}${only?.length ? `; ${only.join(', ')} ${only.length === 1 ? 'is' : 'are'} on ${s.defaultBranch} and not on ${[...elsewhere.keys()][0]}` : ''}`);
+      }
+      if (!s.dry) yield set(t.key, `base_move=${JSON.stringify({ read: new Date(s.now).toISOString(), waits, ...(found ?? {}), ...(split ? { split } : {}) })}`);
     }
+    if (!shadow && (split || kept?.split)) yield* nameHold(t, split, s.defaultBranch);
     if (!found) continue;
     running ??= (yield { type: 'running' }) ?? [];
     const dest = running.find((b) => b.base === found.branch);
