@@ -631,18 +631,14 @@ import { reclaimOrphans } from './lock-orphans.mjs';
 import {
   checkLogin as checkLoginNow,
   loginEnv,
-  loginUnusable,
   readSubscriptions,
   repoSubscription,
   retiredFallbacks,
   sameAccount,
-  signInCommand,
   subTitle,
   untrustedRepos,
 } from './logins.mjs';
-import {
-  SPEND_CEILING_KEY,
-} from './machine.mjs';
+import { SPEND_CEILING_KEY } from './machine.mjs';
 import { mainFirstMode } from './main-first.mjs';
 import {
   DRAIN_ROW,
@@ -1381,12 +1377,13 @@ import {
   limitName,
 } from './usage-limit.mjs';
 import {
-  fullWindow,
   newestReading,
   paceAt,
   usagePace,
 } from './usage-pace.mjs';
 import {
+  heldLimit,
+  loginLimit,
   loginProbeLog,
   noReadingProbeDue,
   noteLimit,
@@ -1846,8 +1843,8 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 // A new session starts on the repo's subscription: DESK_SUBSCRIPTION, else config §3b Subscription,
 // else this computer's Claude default (logins.mjs repoSubscription), read once a pass, so a default
 // changed since reaches the next new session. A resumed one stays on the login it started on, because
-// its session lives in that login's folder; one paused at a limit on a login other than the one new
-// sessions start on is moved to a fresh session instead (pass/advance.mjs decideUsageLimit). With no subscriptions file and
+// its session lives in that login's folder, and one paused at a limit there waits for its reset
+// (pass/advance.mjs decideUsageLimit). With no subscriptions file and
 // the repo following the default, a worker inherits the pass's login and nothing is checked.
 const SUBS = readSubscriptions(E.subscriptionsPath());
 const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS, {});
@@ -1972,7 +1969,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // What pass/start-cloud.mjs reads off the context besides, each read at the call, as this pass declares
 // some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  PASS_AT, sh, leverFor, cloudLoginPast, lateCloudPush,
+  PASS_AT, sh, leverFor, cloudLoginPast, cloudLoginHold, lateCloudPush,
   cloudEtaOf: (t) => cloudEtaOf(CTX, t),
   get REPO_LOGIN() { return REPO_LOGIN; },
   get cloudEnv() { return cloudEnv; },
@@ -2571,16 +2568,19 @@ const cloudEnv = (c) => (c.login && 'config_dir' in c.login ? loginEnv({ tool: '
 const cloudLoginOf = (c) => (c.login && 'config_dir' in c.login ? loginOf(c.login.config_dir) : OWN_LOGIN);
 // " on login <name> (<email>)": the account a message to cloud session `c` went on, for its report line.
 const cloudOn = (c) => ` on login ${c.login?.name ?? cloudLoginOf(c).name}${c.login?.email ? ` (${c.login.email})` : ''}`;
-// Why a fix try is not sent to cloud session `c`, or null (issue-1965): its login is not the one new work
-// starts on (REPO_LOGIN), and its newest reading has it at a limit. A message there would run on a login
-// new work has moved off, at its limit. Another login with no reading is not held, and with no login for
-// new work (REPO_LOGIN null) nothing is: no new writer could take the try.
-function cloudLoginPast(c) {
+// Why cloud session `c` waits rather than being sent a fix try or handed to a new writer, or null
+// (issue-1965): its login is not the one new work starts on (REPO_LOGIN), and is at a limit by a week of
+// readings, or by the reset a pass kept on its record, unless a recent reading shows that limit gone
+// (usage-probe.mjs heldLimit). Another login with neither is not held, and with no login for new work
+// (REPO_LOGIN null) nothing is. cloudLoginHold gives the same answer with the reset it waits for:
+//   -> { why, until: ISO time of that reset } | null
+function cloudLoginHold(c) {
   const login = cloudLoginOf(c);
   if (!login || !REPO_LOGIN || sameLogin(REPO_LOGIN, login)) return null;
-  const w = fullWindow(loginReading(login), Date.now());
-  return w ? `login ${login.name} is at ${limitName(w.type)}${untilText(w)}` : null;
+  const w = heldLimit({ login, kept: [c.held_until, c.unfinished?.held_until, c.fix?.held_until] });
+  return w ? { why: `login ${login.name} is at ${limitName(w.type)}${untilText(w)}`, until: new Date(w.resetsAt * 1000).toISOString() } : null;
 }
+function cloudLoginPast(c) { return cloudLoginHold(c)?.why ?? null; }
 
 // Deletes `branch` on origin, pinned to `sha`, where config §3 branch-delete is `yes`.
 //   -> null once deleted, else a clause saying it was left or why deleting it failed
@@ -2942,9 +2942,6 @@ PASS_CLOCK.mark('the usage limit'); // -----------------------------------------
 // workers it found paused hold the batch while they are still running, and so does a preflight the
 // limit refused (the queue's usage_hold), until the limit lifts.
 let USAGE_HOLD = null;
-// Why the login new sessions start on can take no fresh session (loginUnusable), else false: read once,
-// the first time a paused worker would move onto it.
-let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
 const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, holdLogin: storedHoldLogin, lifted, checkLogin, stored: fableOnly(queue().usage_hold) ? null : queue().usage_hold, pausedHere: usageHolds.some((h) => !fableOnly(h.limit) && onRepoLogin(h.login)) });
@@ -2956,26 +2953,18 @@ runSteps({
     const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, modelLimits: CTX.modelLimits, moves: false, retired: [], stored, preLogin, repoLogin: REPO_LOGIN,
+    return { tickets, holds: [...usageHolds], waiting, modelLimits: CTX.modelLimits, stored, preLogin, repoLogin: REPO_LOGIN,
       chainGo: CHAIN_IN.walk?.pick?.vendor === 'go' ? CHAIN_IN.walk.pick.label : null, claudeStill: !!CHAIN_IN.still, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
     ...PHASE_HANDLERS,
     'resume-model': (a) => WM.resumeOnModel(CTX, queue().tickets[a.key], a.model, a.limit),
-    // queue.mjs requeue's own path for a paused worker: its process ended if it still runs, its worktree
-    // committed, and the ticket queued for a fresh session from its handoff stage.
+    // queue.mjs requeue's own path for a paused worker the fallback order moves to OpenCode Go: its
+    // process ended if it still runs, its worktree committed, and the ticket queued for a fresh session
+    // from its handoff stage. Never onto another Claude login.
     'move-login': (a) => {
-      if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session (dry run)`); return null; }
-      // A login new sessions cannot start on (signed out, or signed in to another account than the one
-      // it is pinned to, as repoLogin() refuses it) takes no fresh session: the worker keeps its own, to
-      // resume once its limit lifts. A move to Go (the fallback order) starts nothing on Claude.
-      const no = a.to === 'go' ? false : (repoUnusable ??= (INHERITS ? null : loginUnusable(REPO_LOGIN, checkLogin(REPO_LOGIN))) ?? false);
-      if (no) {
-        const why = no.kind === 'signed out' ? `is signed out. Sign it in, in another terminal: ${signInCommand(REPO_LOGIN)}` : `is signed in to ${no.live} instead of ${REPO_LOGIN.account}`;
-        sayWait('usage-reset', `${a.key}: not moved off login ${a.from.name ?? a.from.dir}, as login ${REPO_LOGIN.name}, where new sessions start, ${why}; it waits on its own login`);
-        return null;
-      }
+      if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session on OpenCode Go (dry run)`); return null; }
       return requeueMoved(a, { qRun, report, noteLimit });
     },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },
@@ -6453,7 +6442,6 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
       landed: (a) => baseHolds(a.sha),
       'end-try': (a) => {
-        if (a.left && !DRY) noteLimit(a.left.login, a.left.limit);
         const sid = bf?.running;
         endTry(a.outcome, a.path, a.extra);
         recordBaseStopRow(BASE_FIX_KEY, sid, { outcome: a.outcome, extra: a.extra, reaped: a.reaped === true });
@@ -6462,6 +6450,9 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'stop-row': (a) => { recordBaseStopRow(BASE_FIX_KEY, bf?.running, { resume: a.resume }); },
       'fix-login': (a) => loginOf(loginDirOf({ key: BASE_FIX_KEY, login: a.login })),
       lifted: (a) => { WM.rememberModelLimit(CTX, a.limit, a.login); return lifted(a.limit, a.login); },
+      // The login's own limit, or Opus's weekly one where that leaves the try's model nothing to run on.
+      'login-limit': (a) => loginLimit({ login: a.login })
+        ?? (WM.workerModel(bf?.model, CTX.modelLimits, a.login) ? null : WM.modelCap('opus', CTX.modelLimits, a.login)),
       'usage-hold': (a) => { WM.rememberModelLimit(CTX, a.hold, a.hold.login); USAGE_HOLD = a.hold; },
       'usage-stop': () => { usageStop = true; },
       'origin-sha': (a) => sh('git', ['-C', MAIN, 'rev-parse', '--verify', '-q', `origin/${a.branch}`], { tolerant: true }) || null,

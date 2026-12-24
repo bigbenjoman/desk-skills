@@ -53,10 +53,6 @@ import {
   copyFixtures,
   worktreeHead,
 } from '../live-read.mjs';
-import {
-  offRetiredFallback,
-  retiredFallbacks,
-} from '../logins.mjs';
 import { memLeases } from '../mem-lease.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
@@ -131,15 +127,6 @@ export async function resumeKilled(ctx, t) {
   if (!t.worktree || !existsSync(t.worktree)) return fail(`its worktree ${t.worktree ?? '(none recorded)'} is gone. Requeue it for a fresh worker with queue.mjs requeue ${t.key}`);
   const loginDir = loginDirOf(t);
   const login = loginOf(loginDir);
-  // A session an older desk started on a Claude fallback login is never resumed there, unless that login
-  // is this repo's subscription. The usage-limit step requeues one paused at a limit as a fresh session; any other parks.
-  if (offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), t, login, ctx.REPO_LOGIN)) {
-    const line = `${ended}: its session lives on login ${login.name}, which desk used as a Claude fallback and no longer uses, so it was not resumed. Requeue it with queue.mjs requeue ${t.key}, which starts a fresh session on this repo's subscription`;
-    q('set', t.key, 'resume=null');
-    q('park', t.key, line);
-    report.parked.push(`${t.key}: ${line}`);
-    return undefined;
-  }
   // A session started on an OpenCode Go subscription (start-login.mjs goPick) resumes on that
   // subscription's key file and model, whatever the repo codes on now, and needs no Claude sign-in.
   const go = t.login?.go ?? null;

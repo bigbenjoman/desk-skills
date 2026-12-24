@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { WINDOWS, WINDOW_LABELS, fullWindow, newestReading, stateDirs, usageDir, probeLog, windowUse } from './usage-pace.mjs';
+import { WEEK_MS, WINDOWS, WINDOW_LABELS, fullWindow, newestReading, stateDirs, usageDir, probeLog, windowUse } from './usage-pace.mjs';
 import { tryBorrowLock } from './borrow.mjs';
 import { sleepSync } from './dir-lock.mjs';
 import { apiRefusal, limitName, resetText, usageLimit } from './usage-limit.mjs';
@@ -54,9 +54,10 @@ export const lastProbeAt = (dir = usageDir(), login = null) => {
 
 // A login's newest reading of both windows, the default's with none named: its worker logs in every
 // repo and its last probe's output, the same sources a pass's pacing reads.
+// `recent` widens the window of logs it reads (newestReading's).
 //   -> { five_hour, seven_day, at, none }
-export const readUsage = ({ dir = usageDir(), dirs = stateDirs({ self: dir }), login = null, now = Date.now() } = {}) =>
-  newestReading({ dirs, files: [loginProbeLog(dir, login)], login: asLogin(login), now });
+export const readUsage = ({ dir = usageDir(), dirs = stateDirs({ self: dir }), login = null, now = Date.now(), recent = undefined } = {}) =>
+  newestReading({ dirs, files: [loginProbeLog(dir, login)], login: asLogin(login), now, recent });
 
 // A login's newest reading from its own probe's output alone, which is what its next probe is judged on.
 export const readLoginUsage = ({ login, dir = usageDir(), now = Date.now() }) =>
@@ -168,15 +169,40 @@ export function probeHeld({ dir = usageDir(), login = null, claude = 'claude', e
       return { why: `login ${loginName(login)} is marked signed out (${mark.why ?? 'its probe was refused'}, ${mark.at ?? 'time not recorded'}), so it is not probed until it is signed in again`, limit: null, refused: { status: null, why: mark.why ?? 'signed out' } };
     }
   }
+  const limit = loginLimit({ dir, login, now, reading: readLoginUsage({ login, dir, now }) });
+  return limit ? { why: `login ${loginName(login)} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, so it is not probed before then`, limit, refused: null } : null;
+}
+
+// The usage limit a login is at now, with the latest reset its sources name: its last probe's
+// rejection, the limit the pass noted for it (noteLimit), or a window of `reading` at 100% (unless
+// given, the newest reading of its worker logs and probe from the last week: use only grows inside a
+// window, so a full one with its reset ahead is still full however old the log), each only with its
+// reset still ahead. logins.mjs setDefault reads it to refuse moving the Claude default off a login at
+// its limit.
+//   -> { type, resetsAt } | null
+export function loginLimit({ dir = usageDir(), login = null, now = Date.now(), reading = undefined } = {}) {
   let last = null;
   try { last = probeAnswer(readFileSync(loginProbeLog(dir, login), 'utf8'), null).limit; } catch { /* no probe log yet */ }
   let noted = null;
   try { noted = JSON.parse(readFileSync(untilNote(dir, login), 'utf8')); } catch { /* none noted */ }
-  const w = fullWindow(readLoginUsage({ login, dir, now }), now);
-  const limit = [last, noted].map((l) => (l?.resetsAt != null && l.resetsAt * 1000 > now ? { type: l.type, resetsAt: l.resetsAt } : null))
+  const w = fullWindow(reading === undefined ? readUsage({ dir, login, now, recent: WEEK_MS }) : reading, now);
+  return [last, noted].map((l) => (l?.resetsAt != null && l.resetsAt * 1000 > now ? { type: l.type, resetsAt: l.resetsAt } : null))
     .concat(w ? { type: w.type, resetsAt: w.resetsAt } : null)
     .filter(Boolean).reduce((a, b) => (a && a.resetsAt >= b.resetsAt ? a : b), null);
-  return limit ? { why: `login ${loginName(login)} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, so it is not probed before then`, limit, refused: null } : null;
+}
+
+// loginLimit for work a pass already holds for this login: `kept` is the resets (ISO times) recorded on
+// that work. A capped login that new work has left writes no new log, so with no limit read, a kept reset
+// still ahead holds until then. A reading from the last RECENT_MS with no window full releases it: that
+// limit lifted early. No reading, or only an older one, says nothing of it.
+//   -> { type, resetsAt } | null
+export function heldLimit({ dir = usageDir(), login = null, now = Date.now(), kept = [] } = {}) {
+  const limit = loginLimit({ dir, login, now });
+  if (limit) return limit;
+  const until = Math.max(...kept.map((at) => Date.parse(at ?? '')).filter((ms) => ms > now));
+  if (!Number.isFinite(until)) return null;
+  const recent = readUsage({ dir, login, now });
+  return recent.five_hour || recent.seven_day ? null : { type: 'unknown', resetsAt: Math.round(until / 1000) };
 }
 
 // The probe's environment: the caller's without ANTHROPIC_API_KEY, in the login's folder when given one,

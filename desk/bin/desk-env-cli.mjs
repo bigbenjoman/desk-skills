@@ -1170,6 +1170,10 @@ try {
       const path = machineProfilePath();
       if (sub === 'get' || sub === 'why') {
         const k = String(key ?? '').toLowerCase();
+        // A row desk no longer reads has no value, whatever the profile holds: `why` says why.
+        const gone = M.removedLine(k);
+        if (gone && sub === 'why') { console.log(gone); break; }
+        if (gone) { console.error(gone); process.exit(3); }
         const v = sub === 'get' ? machineValue(k) : machineWhy(k);
         if (v == null) process.exit(3);
         console.log(v);
@@ -1274,6 +1278,12 @@ try {
             rows.push({ key: k, value: v, why: M.overrideWhy(reason) });
             continue;
           }
+          // A row desk no longer reads is only ever taken out: `<key>=`.
+          if (i > 0 && M.removedLine(k)) {
+            if (v !== '') { console.error(`nothing written: ${M.removedLine(k)}`); process.exit(1); }
+            rows.push({ key: k, value: null });
+            continue;
+          }
           // `load-limit-per-core=` takes the row off again: no number means no limit.
           if (i > 0 && k === M.LOAD_LIMIT_KEY && v === '') { rows.push({ key: k, value: null }); continue; }
           const bad = i > 0 ? M.benchSettingError(k, v) : `"${pair}" is not <key>=<value>`;
@@ -1299,6 +1309,9 @@ try {
         const problems = M.profileProblems(profile, { olderWaiters });
         if (problems.length) console.log(`\nrows in ${path} it cannot read (desk-env machine set <key>=<value> rewrites one):`);
         for (const p of problems) console.log(`  ${p}`);
+        const gone = M.removedRows(profile);
+        if (gone.length) console.log(`\nrows in ${path} desk no longer reads:`);
+        for (const g of gone) console.log(`  ${g}`);
         // Listed before the no-sizes stop: `machine set` can start a profile holding only an override.
         const ovr = M.sizingOverrides(profile, proposal);
         if (ovr.length) console.log('\noverrides kept (a re-write keeps them; desk-env machine write --drop-override <key> drops one):');
@@ -1453,7 +1466,9 @@ try {
       }
       if (sub === 'default' && rest.length === 2) {
         const [tool, who] = rest;
-        const r = L.setDefault(subs, { tool, who });
+        // The Claude default at a usage limit stays the default until it resets.
+        const { loginLimit } = await import('./usage-probe.mjs');
+        const r = L.setDefault(subs, { tool, who, limitOf: (login) => loginLimit({ login }) });
         console.log(writeWithBackup(path, r.text));
         console.log(`${tool} ${r.login.name}: default${r.was ? `; ${r.was.name}: unused` : ''}`);
         break;
@@ -1560,7 +1575,9 @@ try {
         const target = said(() => L.subscriptionAt(read, rest[1]));
         const why = L.takeRefusal(target, role);
         if (why) throw nothing(why);
-        const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target) : L.setReviewsDefault(read, target)));
+        // The Claude default at a usage limit stays the default until it resets.
+        const { loginLimit } = await import('./usage-probe.mjs');
+        const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target, { limitOf: (login) => loginLimit({ login }) }) : L.setReviewsDefault(read, target)));
         console.log(writeWithBackup(path, r.text));
         const was = r.was && L.numbered(read).find((s) => s.tool === r.was.tool && s.dir === r.was.dir);
         console.log(`${role}: ${L.subLabel(target)} is the default${was ? `; ${L.subLabel(was)} no longer is` : ''}`);

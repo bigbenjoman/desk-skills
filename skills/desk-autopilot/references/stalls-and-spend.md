@@ -529,8 +529,9 @@ ticket) the pass ends it: it runs `claude archive <id>` where `claude --help` li
 sends it no message, since a session with nothing left to do needs no stop and a message would run on
 the login it started on, which new work may have moved off at its limit. Either way it records it as
 ended in the repo's `cloud-archived.json` with its branch's head on origin then. A fix try for a live
-session whose login is not the one new work starts on, and is at its limit, is not sent to it: the session is recorded abandoned, and the try goes to
-a new writer once it is archived. A try held only on that archive for more than 30 minutes (from the
+session whose login is not the one new work starts on, and is at its limit, is not sent to it until
+that login's reset: the try stays queued for its own session, never handed to a writer on another
+Claude login. A try held only on that archive for more than 30 minutes (from the
 later of the session's abandon and the try's queueing) runs on this computer once a local slot is free,
 and the pass says so in one line; the session stays on needs-you's archive list, no longer as the
 person's step. One that may go only to the cloud (cloud-able while you're using this computer) keeps
@@ -571,7 +572,10 @@ idle with no PR and no branch on origin, §3b "Nudge an idle cloud session after
 nudge, its session is recorded abandoned and listed for archiving, as `queue.mjs stop` does, and its
 ticket is parked as a **stuck cloud start** with its session link, which puts it on needs-you;
 `queue.mjs requeue <KEY>` starts it again in a new session. A session not named idle is left alone,
-and the supervisor's passes name none.
+and the supervisor's passes name none. While a session with no PR has its login at a usage limit (and
+new work runs on another), it is neither nudged, retried, parked nor called stuck: it waits for that
+reset (`cloud.held_until`), and each of those waits then runs in full from it. A kept reset holds until
+it passes, unless a reading under six hours old shows that login under its limit.
 
 **The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
 computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held
