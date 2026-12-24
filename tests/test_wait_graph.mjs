@@ -756,6 +756,8 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
       j([capped({ 'B-1': { state: 'running' } }), capped({ 'B-1': { state: 'running' }, 'B-2': { state: 'running' } }), capped({ 'B-1': { state: 'running' }, 'B-2': { state: 'triaged' } })]), j([true, false, false]));
     t('DS-1806 AC5 a finished worker and a ticket that needs someone before it can start keep no slot busy',
       capped({ 'B-1': { state: 'running' }, 'B-2': { state: 'running' }, 'B-3': { state: 'triaged', open_questions: 1 } }, { ctx: { ...NOBODY, finished: (k) => k === 'B-2' } }), true);
+    t('nor does a triaged ticket the pass will not start, as its last triage did not finish',
+      j([capped({ 'B-1': { state: 'running' }, 'B-2': { state: 'triaged' } }, { unfinished: (k) => k === 'B-2' }), capped({ 'B-1': { state: 'running' }, 'B-2': { state: 'running' } }, { unfinished: () => true })]), j([true, false]));
 
     // The pass's own free-slot admit (candidate-admit.json) refuses candidates too, with or without intake.
     const LATER = '2026-12-20T09:30:00.000Z', EARLIER = '2026-12-20T08:30:00.000Z';
@@ -830,7 +832,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
 // ---- DS-1892: edges name the version they were read at and what an approval on them covers; readiness is
 // recomputed only where something changed; cycles and ambiguous keys go to a person with their evidence
 {
-  const { landedIn, readiness, tipIn } = await import('../desk/bin/wait-graph.mjs');
+  const { landedIn, onDisk, readiness, tipIn } = await import('../desk/bin/wait-graph.mjs');
   const AT = '2026-12-01T10:00:00Z';
   const OLD = 'a'.repeat(40), NEW = 'b'.repeat(40), HEAD = 'c'.repeat(40);
   const merged = (pr, sha = OLD) => ({ state: 'done', result: { pr }, merged_at: AT, pr_status: { pr, state: 'MERGED', merge_commit: sha } });
@@ -948,6 +950,13 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     })]));
     t('DS-1892 a deferred child no pass starts here is not ready', why(r, '/s/h\tH-7'), j(['state deferred']));
     t('DS-1892 only a triaged ticket with nothing open is ready', ready(r), j(['H-6']));
+    // A ticket whose last triage did not finish, which the pass starts only on its own open PR.
+    const dir = join(T, 'unfinished');
+    mkdirSync(join(dir, 'triage'), { recursive: true });
+    for (const k of ['U-1', 'U-3']) writeFileSync(join(dir, 'triage', `${k}.earlier.json`), '{}');
+    const disk = onDisk('acme__app', null, dir, queue({ 'U-1': todo(), 'U-2': todo(), 'U-3': todo({ draft_pr: 5 }) }));
+    const u = readiness(buildGraph([disk]));
+    t('one whose last triage did not finish is not ready, but for a try on its own open PR', j([ready(u), why(u, `${dir}\tU-1`)]), j([j(['U-2', 'U-3']), j(['state triage unfinished'])]));
     t('DS-1892 an open question and a cycle in Jira\'s links are listed for a person', j(r.reviews.map((x) => `${x.id.split('\t')[1]} ${x.why}`)),
       j(['H-3 open question', 'H-4 linked in Jira as blocked by one held behind it']));
   }

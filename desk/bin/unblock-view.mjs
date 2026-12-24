@@ -34,7 +34,7 @@
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isHeld, openUnknowns, personStepPark, promotedAt, promotionHolds, promotionReadiness, routedOpen } from './batch-state.mjs';
+import { isHeld, openUnknowns, personStepPark, promotedAt, promotionHolds, promotionReadiness, routedOpen, unfinishedPark } from './batch-state.mjs';
 import { archiveMarker, listBatches } from './batches.mjs';
 import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
@@ -140,6 +140,8 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
     // A relayed approval waits on the session it came through too, but only the person's own word counts.
     const e = acts.find((x) => nodes.get(x.to).kind === 'person') ?? acts[0];
     const to = nodes.get(e.to);
+    // No answer or session frees one whose last triage did not finish: needs-you offers only its drop.
+    if (unfinishedPark(n.t)) return person(to.kind === 'person' ? to.key : me, `drop ${n.key}, then /desk-admit it to triage it afresh`, 'retriage');
     if (to.kind === 'session') return { who: to.key, authority: `session:${to.key}`, action: `take ${n.key} in ${to.key}` };
     if (n.kind === 'pr') {
       const { t, why } = prOf(n), { action, ...act } = prAsk(n.key, t, why);

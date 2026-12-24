@@ -36,6 +36,7 @@ import {
   readQueueSeen,
   readTriageSeen,
   settlesByScript,
+  triageUnfinished,
 } from './batch-state.mjs';
 import { fixTriesLeft, prInConflict, repoGate, reviewTriesSpent } from './fix-tries.mjs';
 import { evaluateGate } from './gate.mjs';
@@ -50,7 +51,7 @@ import { DESK_STEP_KINDS } from './step-label.mjs';
 import { beatSeen, liveBeat, repoCap } from './borrow.mjs';
 import { NOBODY, groupOf, heldAsks, holdContext, keysOf, liveSessions, prRow, prWhy, shownState, worktreeBusy } from './desk-q-model.mjs';
 import { passLineSeen } from './desk-q-seen.mjs';
-import { readyToStart } from './pass/shared.mjs';
+import { readyToStart, unverifiedStart } from './pass/shared.mjs';
 import { prMergeRead } from './post-merge.mjs';
 import { rowPutOff } from './needs-you.mjs';
 import { ADMIT_FILE, admitCandidatesOn, slotCandidatesOn } from './candidates.mjs';
@@ -68,7 +69,8 @@ const TRACKER_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 const OUTSIDE = '';
 const idOf = (batch, key) => `${batch}\t${key}`;
 
-// batches: [{ repo, batch, stateDir, q, register?: Map of not-now entries, triage?: (key) => record | null }].
+// batches: [{ repo, batch, stateDir, q, register?: Map of not-now entries, triage?: (key) => record | null,
+// unfinished?: (key) => whether its last triage did not finish (batch-state.mjs triageUnfinished) }].
 // `person`: the person's name as the tracker shows it, so an outside root assigned to them is theirs.
 // `prWhy(r, t)`: why a done ticket's open PR needs the person, or null (desk-q-model.mjs prWhy).
 // -> { nodes: Map(id -> node), edges: [typed edge] (typedEdges), roots: [root], edgeRoots: [root of the
@@ -438,9 +440,12 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
 }
 
 // States a ticket waits for a worker in, and those that keep a repo's slot busy, unless its row says its
-// worker has finished or gone, or that it needs someone before it can start.
+// worker has finished or gone, or that it needs someone before it can start, or no pass starts it
+// (triageHolds).
 const READY = ['queued', 'triaged'];
 const BUSY = [...READY, 'running'];
+// Whether the pass will not start triaged ticket `t` of batch `b`, as its last triage did not finish.
+const triageHolds = (t, b) => t.state === 'triaged' && unverifiedStart(t, (key) => b?.unfinished?.(key) === true);
 
 // The edges to whoever or whatever holds a ticket other than another ticket or PR: design, condition,
 // person, session, put-off, relay, health and backlog (typedEdges lists each).
@@ -463,7 +468,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     const k = rows ? rowKey(n) : null, needs = groupOf(k) === 'needs';
     const off = offOf(n, k);
     n.row = needs ? (off ? 'Put off' : 'Needs you') : groupOf(k) === 'waiting' ? 'Waiting' : null;
-    if (needs || k === 'finishing') vacant.add(n.id);
+    if (needs || k === 'finishing' || triageHolds(t, b)) vacant.add(n.id);
     const why = () => (needs ? needsWhy(t, k) : t.state);
     const putOff = (from, at, asks) => add(from, { to: personNode(off.by ?? meOf(b)).id, kind: 'put-off', source: b?.registerFile ?? src, since: off.at ?? at, by: off.by, why: asks, about: n });
     if (t.state === 'parked' && designHold(q)) {
@@ -815,10 +820,12 @@ function factsOf(n, nodes, named, was, { onBase, tipOf }) {
   for (const key of keysOf(t.cycle_link)) waits.push({ kind: 'review', why: 'linked in Jira as blocked by one held behind it', key });
   if ((t.open_questions ?? 0) > 0) waits.push({ kind: 'review', why: 'open question' });
   // One held behind blockers alone is triaged once they let it go. What else keeps a triaged one from
-  // starting is readyToStart's to say: with no question and no cycle, a deferred child's move.
+  // starting is readyToStart's to say (with no question and no cycle, a deferred child's move), then
+  // unverifiedStart's.
   const next = isHeld(t) && held.size ? { ...t, state: 'triaged' } : t;
   if (next.state !== 'triaged') waits.push({ kind: 'state', why: t.state ?? null });
   else if (!readyToStart({ ...next, open_questions: 0, cycle_link: null })) waits.push({ kind: 'state', why: 'deferred' });
+  else if (triageHolds(next, b)) waits.push({ kind: 'state', why: 'triage unfinished' });
   const size = String(rec?.size ?? '').trim().toUpperCase();
   return { waits, deps, links: [...links].sort(), since: t.added_at ?? null, hours: FALLBACK_SLOT_HOURS[size] ?? FALLBACK_SLOT_HOURS.unknown };
 }
@@ -1156,7 +1163,7 @@ export function onDisk(repo, batch, stateDir, q, { queue = null } = {}) {
     return listing;
   };
   return { repo, batch, stateDir, q, queue, queueAt: mtime(queue), driver: driverState(repo, stateDir, q, { batch, queue }), gate: repoGate(repo),
-    register: reg.ok ? reg.entries : new Map(), registerFile: notNowPath(stateDir), triage,
+    register: reg.ok ? reg.entries : new Map(), registerFile: notNowPath(stateDir), triage, unfinished: (key) => triageUnfinished(stateDir, key),
     people: repo ? peopleRows((id) => E.repoConfigValue(repo, id)) : {}, me,
     health: json(healthFile), healthFile, intake: intakeQuery(row('intake-query')) ? json(intakeFile) : null, intakeFile,
     admit: slotCandidatesOn(row('slot-candidates')) && admitCandidatesOn(row('admit-candidates')) ? json(admitFile) : null, admitFile,

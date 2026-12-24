@@ -35,6 +35,7 @@ const ACTS = {
   'approve-ticket': 'one approval',
   drop: 'one round of requeue or drop',
   requeue: 'one round of requeues',
+  retriage: 'one round of tickets to drop and triage afresh',
   release: 'one round of releases',
   worktree: 'one round of worktrees to free',
   design: 'one round of designs',

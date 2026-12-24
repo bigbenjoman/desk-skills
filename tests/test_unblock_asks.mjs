@@ -17,6 +17,7 @@ const { NOBODY, prNeed, prWhy, segText } = await import('../desk/bin/desk-q-mode
 const { noteOf } = await import('../desk/bin/desk-q-merge-holds.mjs');
 const { mergeAsk, prAsk, prWaits } = await import('../desk/bin/unblock-asks.mjs');
 const { isAct } = await import('../desk/bin/step-acts.mjs');
+const { unfinishedParkText } = await import('../desk/bin/batch-state.mjs');
 const { buildCall, cellCall, mergePark, unbuiltCall } = await import('../desk/bin/undraft.mjs');
 const { adoptedCall, builtStuck, captureTry, draftChecksFix, driverReviewTry, fixCall, formatSyncFix } = await import('../desk/bin/fix-tries.mjs');
 const { newPark, parkArgs } = await import('../desk/bin/queue-writer.mjs');
@@ -213,6 +214,8 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC3 (ticket 2) undrafting a parked ticket\'s PR is one step with a draft theirs to undraft', view(batch({ 'M-1': parked(ask.act, ask.question), 'D-1': pr(1, ...clean(1)), 'H-1': held('M-1'), 'H-2': held('D-1') })).path.map((s) => s.action), ['one round of undrafts: M-1, #1']);
   const others = { 'S-1': parked('spine', 'spine specs ready: approve it'), 'S-2': parked('spine', 'spine specs ready: approve it too'), 'L-1': parked('links', 'run desk-jira link A-1'), 'L-2': parked('links', 'run desk-jira link B-1') };
   t('AC3 spines parked for approval are one step, and so are tickets parked on links to make', view(batch(others)).path.map((s) => s.action).sort(), ['one round of links to make: L-1, L-2', 'one round of specs to approve: S-1, S-2']);
+  const untriaged = (key, lane) => ({ lane, state: 'parked', park: { question: unfinishedParkText(key), since: '2026-12-20T10:00:00.000Z' } });
+  t('tickets whose last triage did not finish are one step, to drop and triage afresh, whatever their lane', view(batch({ 'T-1': untriaged('T-1', 'A'), 'T-2': untriaged('T-2', 'C') })).path.map((s) => [s.action, s.who]), [['one round of tickets to drop and triage afresh: T-1, T-2', 'Sam Person']]);
   t('and alone it says so',view(batch({ 'M-1': parked(ask.act, ask.question) })).path.map((s) => s.action), ['undraft and merge the PR of M-1']);
   const closed = pr(1, {}, { state: 'CLOSED' });
   t('AC3 a failed ticket and one whose PR was closed unmerged are one step', view(batch({ 'F-1': { state: 'failed' }, 'D-1': closed })).path.map((s) => [s.action.split(':')[0], [...s.items].sort()]), [['one round of requeue or drop', ['D-1', 'F-1']]]);
