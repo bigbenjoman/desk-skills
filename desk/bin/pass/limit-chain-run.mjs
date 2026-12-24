@@ -1,6 +1,7 @@
 // pass.mjs's side of the fallback order (pass/limit-chain.mjs): what it reads before the usage-limit
 // step, what it decides and records after it, and which tickets the order takes. Kept here, not in
 // pass.mjs, so pass.mjs does not grow.
+import { slowHold, slowWhy } from '../codex-holds.mjs';
 import { codexReading } from '../codex-usage.mjs';
 import * as E from '../desk-env.mjs';
 import {
@@ -73,7 +74,8 @@ export async function chainBefore({ subs, repoSub, repoGo = null, repoLogin, hol
 // walked only with its credit read as used up and the setting on. The pin's own subscription, where the
 // order names Token Pass, is not asked again. A vendor counts as usable only where its worker could
 // start: an endpoint model the repo's config §3 names and whose allowance reads, a Codex login the worker
-// policy has not held, with a model it can fix.   -> { gate, fallback, walk } | null for any other repo
+// policy has not held, nor slow starts (codex-holds.mjs), with a model it can fix.
+//   -> { gate, fallback, walk } | null for any other repo
 async function pinBefore({ subs, repoSub, repoGo, checkLogin }) {
   if (!repoGo || !pinnedToTokenPass(repoSub)) return null;
   const fallback = E.vendorFallback();
@@ -87,6 +89,8 @@ async function pinBefore({ subs, repoSub, repoGo, checkLogin }) {
     const s = codexState(sub, checkLogin);
     if (s.unusable) return s;
     if (!routeGuard({ CODEX_HOME: sub.dir })) return { ...s, unusable: 'is held, as it ran a model desk did not ask for' };
+    const slow = slowHold(sub.dir);
+    if (slow) return { ...s, unusable: slowWhy(slow) };
     return nativeModel(sub.dir) ? s : { ...s, unusable: 'has no model desk can fix a worker to' };
   };
   const walk = repoGo.spent && fallback.on ? await walkChain({ fallback, subs, endpointGate, codexState: codex }) : null;

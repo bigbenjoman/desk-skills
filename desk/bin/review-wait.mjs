@@ -1,8 +1,9 @@
 // A review that waits for its repo's reviews subscription (DS-1278 AC5): desk-codex exits 76 when that
-// subscription is at its limit or signed out, since desk reviews the PR on no other, and prints the
-// question its worker parks with. That question is the typed cause the pass report, desk-q and the
-// stuck-time report read, naming the subscription and, at a limit, when it resets. A leaf module, so
-// desk-codex can print the question without loading the queue code.
+// subscription is at its limit, signed out or held after slow starts (codex-holds.mjs), since desk
+// reviews the PR on no other, and prints the question its worker parks with. That question is the typed
+// cause the pass report, desk-q and the stuck-time report read, naming the subscription and, at a limit
+// or in a hold, when it lifts. A leaf module, so desk-codex can print the question without loading the
+// queue code.
 //
 //   review waits for subscription #4 Codex Pro: the Codex default, codex-2, is at its limit until 2026-12-03T16:10:00.000Z
 //
@@ -30,6 +31,6 @@ export function reviewWaitOf(park) {
 // The words a row or report line gives it: the subscription, why it waits, and that nothing moves it.
 export function reviewWaitText(w, { pr = null, clock = (iso) => iso } = {}) {
   const on = `${pr ? `PR #${pr}'s ` : ''}review waits for subscription ${w.subscription}`;
-  const why = w.until ? `at its limit until ${clock(w.until)}` : /\b(not signed in|signed out)\b/.test(w.why) ? 'signed out: sign it in (desk-env logins check)' : w.why.replace(/^.*?, (?=is |has |could |answered )/, '');
+  const why = w.until ? `${/\bis held until\b/.test(w.why) ? 'held after slow starts' : 'at its limit'} until ${clock(w.until)}` : /\b(not signed in|signed out)\b/.test(w.why) ? 'signed out: sign it in (desk-env logins check)' : w.why.replace(/^.*?, (?=is |has |could |answered )/, '');
   return `${on}, ${why}; desk reviews it on no other subscription${w.until ? ', and a pass requeues it at the reset' : ''}`;
 }

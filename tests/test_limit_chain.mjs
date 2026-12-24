@@ -2,6 +2,7 @@
 // layer: L1
 // covers: desk/bin/pass/limit-chain.mjs desk/bin/pass/limit-chain-run.mjs desk/bin/fallback-state.mjs
 import { TP_KIND } from './endpoint-test-row.mjs';
+import { SLOW_STARTS, startSilent } from '../desk/bin/codex-holds.mjs';
 import { forgetMachineProfile } from '../desk/bin/desk-env.mjs';
 import {
   readFallbackState,
@@ -236,8 +237,14 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   writeFileSync(join(heldCodex.dir, '.desk-model-mismatch'), 'x\n');
   writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `codex` | x |\n');
   forgetMachineProfile();
-  const heldWalk = (await chainBefore({ subs: { ...subs, logins: [claudeRow, heldCodex] }, repoSub: tpPin, repoGo: spent, repoLogin: null, holdLogin: () => null, lifted: () => true, checkLogin: () => ({ state: 'signed in' }), stored: null, pausedHere: false, reading: () => null })).pin.walk;
+  const walkOn = async (login) => (await chainBefore({ subs: { ...subs, logins: [claudeRow, login] }, repoSub: tpPin, repoGo: spent, repoLogin: null, holdLogin: () => null, lifted: () => true, checkLogin: () => ({ state: 'signed in' }), stored: null, pausedHere: false, reading: () => null })).pin.walk;
+  const heldWalk = await walkOn(heldCodex);
   t('AC3 a Codex login the worker policy holds is passed over, said with why', j([heldWalk.pick, / is held, as it ran a model desk did not ask for$/.test(heldWalk.skipped[0].why)]), j([null, true]));
+  const slowCodex = { ...codexRow, dir: join(dir, 'cx-slow') };
+  mkdirSync(slowCodex.dir);
+  for (let i = 0; i < SLOW_STARTS; i++) startSilent(slowCodex.dir);
+  const slowWalk = await walkOn(slowCodex);
+  t('AC3 so is one held after slow starts', j([slowWalk.pick, / is held until .* reported no model or provider as they started$/.test(slowWalk.skipped[0].why)]), j([null, true]));
 
   // The record, which the worker policy reads: a move is made only once it is written.
   const path = join(dir, 'fallback-state.json');
@@ -280,6 +287,10 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   }
   const fullNow = { ...ctx, noLoginWhy: null, codexUntil: () => Math.floor(Date.now() / 1000) + 3600 };
   t('AC4 and a Codex login full since the order was walked', j([movedStart(fullNow, next.chain, { key: 'A-1', state: 'triaged' }, dir), fullNow.noLoginWhy.endsWith(again)]), j([null, true]));
+  const slowNow = { ...ctx, noLoginWhy: null };
+  t('AC4 and one held after slow starts since then', j([movedStart(slowNow, { ...next.chain, sub: slowCodex }, { key: 'A-1', state: 'triaged' }, dir), slowNow.noLoginWhy.endsWith(again)]), j([null, true]));
+  const met = limitPreflight({ ...ctx, noLoginWhy: null }, 'A-1', codexStart, () => ({ failure: 'x', limit: false, heldWhy: '#4 Codex is held until 14:00', cost: {} }));
+  t('AC4 so does a preflight that meets that hold', met.wait?.endsWith(`new work waits: #4 Codex is held until 14:00${again}`), true);
 }
 
 // pass.mjs's side: the decision after the usage-limit step, and the marker spent on a real start.

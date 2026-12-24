@@ -123,6 +123,16 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC2 and nothing ran', `${rec.calls.length} ${ctx.attempts}`, '0 0');
 }
 
+// A Codex repo's try whose preflight meets a hold after slow starts waits for it to lift, spending no try.
+{
+  const { state, wt } = dirs();
+  const { ctx, rec } = baseCtx(state, { inherits: false, repoSub: { codex: { tool: 'codex', name: 'pro', dir: join(state, 'codex') } }, codexUntil: () => null, nativeModel: () => 'gpt-6.2-sol',
+    envOutage: () => false, shOut: () => ({ ok: false, out: '[preflight] K\n[preflight] held: Codex pro is held until 2026-12-24T12:10:00.000Z: x\n  HELD   FAIL (x)' }) });
+  await spawnBaseFix(ctx, { wt, fix: mergeFix });
+  t('DS-1936 AC2 a base fix try that meets a hold after slow starts waits, and none has failed',
+    j([ctx.bf?.start?.failed, ctx.bf?.tries, ctx.report.failed.length, rec.waits.map((w) => w[0])]), j([0, [], 0, ['timer']]));
+}
+
 // AC2: a dry run says what it would start and records nothing.
 {
   const { state, wt } = dirs();
