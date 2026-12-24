@@ -714,7 +714,7 @@ check "DS-1344 AC6 one more after a GitHub timer backs off the next step, 15 min
 check "DS-1344 AC6 a GitHub park after another kind of timer starts the backoffs at the first step" \
   '[ "$(mins TW-12 5)" = true ] && [ "$(field TW-12 park.clears_when.github_wait)" = 1 ] && grep -qF "step 1 of 3" <<< "$(grep -F "TW-12: " <<< "$out")"'
 check "DS-1344 AC6 once the backoffs are spent it is the person's, an unreadable clears-when too, and the report says so" \
-  '[ "$(field TW-11 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "TW-11: its park waits only on GitHub again, after 3 timers in a row on it: the 3 backoffs are spent, so it is the person'"'"'s" <<< "$out" && ! grep -q "TW-11: unreadable clears-when" <<< "$out"'
+  '[ "$(field TW-11 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "TW-11: its park waits only on GitHub again, after 3 timers in a row on it: the 3 backoffs are spent, so it waits for an answer" <<< "$out" && ! grep -q "TW-11: unreadable clears-when" <<< "$out"'
 check "DS-1344 AC4 the timer parks settle by script, so none reaches NOTIFY, needs-you or the decider; the spent one does" \
   '[ "$(tail -1 <<< "$r")" = "true,true,true,false|TW-11" ] && ! grep -E "NOTIFY:.*TW-(8|9|10)\b" <<< "$out"'
 check "DS-496 AC2 the pass makes the push, requeues, and tells the next worker" \

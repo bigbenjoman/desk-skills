@@ -402,7 +402,7 @@ check "DS-568 AC1: a ticket labelled as the person's step is admitted parked on 
   '[ "$(qget tickets.S-1.state)" = parked ] && [[ "$(qget tickets.S-1.park.question)" == "a person'\''s step: labelled ben-step"* ]] && [ "$(qget tickets.S-1.held_by)" = null ] && [ "$(qget tickets.S-1.held_outside)" = undefined ]'
 check "DS-568 AC1: the report names its park" 'grep -q "admitted S-1 by intake into batch b1 (lane A, size S), parked: a person.s step: labelled ben-step" <<< "$out"'
 out=$(cd "$T/repo" && node "$T/bin/queue.mjs" requeue S-1 2>&1); rc=$?
-check "DS-568 AC1: requeue refuses it, so no worker spawns" '[ $rc -ne 0 ] && grep -q "S-1 is the person.s own step" <<< "$out" && [ "$(qget tickets.S-1.state)" = parked ]'
+check "DS-568 AC1: requeue refuses it, so no worker spawns" '[ $rc -ne 0 ] && grep -q "S-1 is a person.s own step" <<< "$out" && [ "$(qget tickets.S-1.state)" = parked ]'
 check "DS-568 AC2: a ticket blocked by it in the batch is built now and merged after it" \
   '[ "$(qget tickets.S-2.state)" = triaged ] && [ "$(qget tickets.S-2.held_by)" = null ] && [ "$(qget tickets.S-2.merge_after)" = S-1 ]'
 check "DS-568 AC2: sharing a file with the step holds nothing, since no worker ever merges the step" \
@@ -420,7 +420,7 @@ check "DS-687 AC6: a step in the batch that triage calls needed to build holds t
 rec S-6 C '"labels":["ben-step"],"unknowns":["which region?"]'
 search S-6; out=$(intake)
 check "DS-568 AC1: whatever its lane or open questions, it is admitted parked as the person'\''s step, not handed on" \
-  '[ "$(qget tickets.S-6.state)" = parked ] && [[ "$(qget tickets.S-6.park.question)" == "the person'\''s step: "* ]]'
+  '[ "$(qget tickets.S-6.state)" = parked ] && [[ "$(qget tickets.S-6.park.question)" == "a person'\''s step:"* ]]'
 config yes; steprow '`none`'
 rec S-4 A '"labels":["ben-step"]'
 rec S-5 A '"blockers":[{"key":"OPS-8","category":"new","type":"Story","summary":"Create the Vercel project","labels":["ben-step"]}]'
@@ -442,7 +442,7 @@ check "DS-682 AC1: a blocker in no batch labelled as the person's step is a merg
 check "DS-682 AC2: a blocker in no batch labelled as an input holds the build" '[ "$(qget tickets.I-2.state)" = parked ] && [ "$(qget tickets.I-2.held_outside)" = OPS-12 ] && [ "$(qget tickets.I-2.merge_after)" = undefined ]'
 check "DS-682 AC3: labelled both, the input label wins and it holds the build" '[ "$(qget tickets.I-3.state)" = parked ] && [ "$(qget tickets.I-3.held_outside)" = OPS-13 ] && [ "$(qget tickets.I-3.merge_after)" = undefined ]'
 check "DS-682 AC9: a ticket carrying an input label is parked as the person's step, whatever its questions" \
-  '[ "$(qget tickets.I-4.state)" = parked ] && [[ "$(qget tickets.I-4.park.question)" == "the person'\''s step: labelled ben-input (config §4 Person-input labels)"* ]] && [ "$(qget tickets.I-4.held_by)" = null ]'
+  '[ "$(qget tickets.I-4.state)" = parked ] && [[ "$(qget tickets.I-4.park.question)" == "a person'\''s step:labelled ben-input (config §4 Person-input labels)"* ]] && [ "$(qget tickets.I-4.held_by)" = null ]'
 check "DS-682 AC2: an input step in the batch holds the build of a ticket it blocks" '[ "$(qget tickets.I-5.state)" = parked ] && [ "$(qget tickets.I-5.held_by)" = I-4 ] && [ "$(qget tickets.I-5.merge_after)" = undefined ]'
 out=$(cd "$T/repo" && node "$T/bin/queue.mjs" admit I-2 --hold-merge I-4 2>&1); rc=$?
 check "DS-682 AC2: an input step in the batch cannot be made a merge gate by hand" '[ $rc -ne 0 ] && grep -q "I-4 is in this batch: hold I-2 behind it with --hold" <<< "$out"'
@@ -694,7 +694,7 @@ steprow '`ben-step`'
 rec H-11 A "$(design https://claude.ai/artifact/H11 null),\"labels\":[\"ben-step\"]"
 out=$(admit H-11 --by ben); rc=$?
 check "DS-568 AC1: /desk-admit admits the person's step parked on it, though its canvas has no snapshot: no worker reads it" \
-  '! grep -q "not admitted H-11" <<< "$out" && [ "$(qget tickets.H-11.state)" = parked ] && [[ "$(qget tickets.H-11.park.question)" == "the person'\''s step: "* ]]'
+  '! grep -q "not admitted H-11" <<< "$out" && [ "$(qget tickets.H-11.state)" = parked ] && [[ "$(qget tickets.H-11.park.question)" == "a person'\''s step:"* ]]'
 # Without autopilot-workers yes, a session plans an epic with the person.
 config ask '`none`'
 rec H-6 A '"type":"Epic"'
