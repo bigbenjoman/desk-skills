@@ -2,6 +2,7 @@
 // (screen-spec §6.7), the Usage tab's tokens by day and top tickets (§11.1) and the Bills tab (§11.2).
 // The figures are token-log.mjs's and desk-q-model.mjs billsJson's; this file only words and draws them.
 import { useRef, useState } from 'react';
+import { BoardTable, CELL, GUTTER, ROW, Summary } from './boards.jsx';
 import { Field, Hold, PaneHead, ResourceStamp, Unanswered } from './loading.jsx';
 import { useRead } from './fetch-json.js';
 import { TicketLink } from './frame.jsx';
@@ -423,27 +424,45 @@ function triedLine(tried, label) {
   return `${at}${label} still didn't answer${why}, so the figures below are the last good ones.`;
 }
 
-// The Bills tab: this month's charges as desk-q's Costs screen has them, which supplier's figures are
-// old with Try again on each, and the rows charged $0.00 folded into one that lists them when pressed.
+// A bill nobody has read: never $0.00, and never a share worked out without it.
+const UnknownBill = () => <span data-unknown="" className="text-muted-fg">Unknown</span>;
+const BILL_COLS = [{ name: 'Cost centre', w: 24 }, { name: 'Share', w: 12 }, { name: 'Charged', w: 18 }, { name: 'Notes', w: 46 }];
+
+// The Bills tab (approved board v3 `usage/bills`): this month's charges as desk-q's Costs screen has them, in the
+// currency they are billed in, which supplier's figures are old with Try again on each, and the rows charged
+// $0.00 folded into one that lists them when pressed.
 export function BillsTab({ read, get = null, refresh = () => {} }) {
   const [tries, tryAgain] = useTryAgain(get, refresh, read);
   const [zeros, setZeros] = useState(false);
-  if (!read) return <div className="flex max-w-[900px] flex-col p-5"><Hold className="h-40 w-full" /></div>;
+  const alone = `flex flex-col gap-4 py-4.5 ${GUTTER}`;
+  if (!read) return <div className={alone}><Hold className="h-40 w-full" /></div>;
   const b = read.infra;
-  if (!b) return <Unanswered className="m-5" error={read.error ?? UNREADABLE} retry={refresh} />;
-  if (b.state !== 'ok') return <p className="p-5 text-[13px] text-muted-fg" data-bills-state={b.state}>{b.text}</p>;
-  const cut = b.header.indexOf(' in ');
+  if (!b) return <div className={alone}><Unanswered error={read.error ?? UNREADABLE} retry={refresh} /></div>;
+  if (b.state !== 'ok') {
+    return (
+      <div className={alone} data-bills-state={b.state}>
+        <h2 className="m-0 text-[17px] font-semibold tracking-tight">Bills</h2>
+        {b.state === 'unread' && <Summary items={[{ id: 'total', label: 'Charged', value: <UnknownBill /> }]} data-bills-summary="" />}
+        <p className="m-0 text-[13px] text-muted-fg">{b.text}</p>
+      </div>
+    );
+  }
   const labelOf = (s) => b.suppliers?.find((x) => x.supplier === s)?.label ?? s;
   const staleNow = new Set(b.stale.map((s) => s.supplier));
   // A try whose supplier is no longer stale: its new figures where it read, else why it did not.
   const settled = Object.entries(tries).filter(([s, t]) => t.phase !== 'busy' && !staleNow.has(s));
   const zero = b.rows.filter((r) => r.total === 0 && r.name !== 'shared');
   const rows = zeros ? b.rows : b.rows.filter((r) => !zero.includes(r));
+  // A share is of the whole month's charge, so with one bill unread no share can be told, and the total is a floor.
+  const unread = b.rows.filter((r) => r.unread || (r.total == null && !r.free)).length;
+  const share = (r) => (r.free ? '–' : unread || r.total == null ? <UnknownBill /> : b.total > 0 ? `${Math.round((r.total / b.total) * 100)}%` : '0%');
+  const figures = [{ id: 'total', label: unread ? 'Charged so far' : 'Charged', sub: unread ? `${plural(unread, 'bill')} not read` : null, value: usd(b.total) },
+    ...(b.suppliers ?? []).map((s) => ({ id: s.supplier, label: s.label, value: s.total == null ? <UnknownBill /> : usd(s.total) }))];
   return (
-    <div className="flex max-w-[900px] flex-col gap-3 p-5">
-      <h2 key={b.header} className="m-0 flex flex-wrap items-baseline gap-x-1 text-[13px] font-normal text-muted-fg" data-bills-header="">
-        <span className="text-[22px] font-semibold tracking-tight text-foreground tabular-nums">{b.header.slice(0, cut)}</span>{b.header.slice(cut)}
-      </h2>
+    <div className={`flex flex-col gap-4 py-4.5 ${GUTTER}`}>
+      <h2 className="m-0 text-[17px] font-semibold tracking-tight" data-bills-header="">{`Bills${b.month ? ` · ${b.month}` : ''}`}</h2>
+      {/* Drawn afresh with new figures, so none is seen to move. */}
+      <Summary key={b.header} items={figures} data-bills-summary="" />
       {settled.map(([s, t]) => (t.phase === 'done' && t.result === 'read' && t.at ? (
         <p key={s} role="status" data-refreshed={s} className="m-0 inline-flex items-center gap-1.5 text-[12.5px] text-muted-fg">
           <span className="text-done"><Icon name="circle-check" size={13} /></span>{`${labelOf(s)} read at ${clock(t.at)}. The figures below are its new ones.`}
@@ -469,27 +488,23 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
           </div>
         );
       })}
-      <div className="overflow-hidden rounded-lg border border-border">
-        <table className="w-full text-[13px]">
-          <thead className="bg-subtle text-left text-xs text-muted-fg">
-            <tr className="h-9"><th className="w-[200px] px-3 font-medium">Repo</th><th className="w-[120px] px-3 text-right font-medium">Charged</th><th className="px-3 font-medium">Notes</th></tr>
-          </thead>
-          <tbody>
-            {/* By charge, highest first: a row whose place changes is drawn afresh there. */}
-            {rows.map((r, i) => (
-              <tr key={`${i} ${r.name}`} data-bill={r.name} className="h-9 border-t border-border">
-                <td className="px-3">{r.name}</td>
-                <td key={`charged ${r.total}`} className={`px-3 text-right tabular-nums ${r.total == null ? 'text-muted-fg' : ''}`}>{r.total == null ? '–' : usd(r.total)}</td>
-                <td className={`px-3 ${r.stale ? 'text-needs' : 'text-muted-fg'}`}>{r.note ?? ''}</td>
-              </tr>
-            ))}
-            <tr className="h-9 border-t border-border font-semibold" data-bill="total">
-              <td className="px-3">total</td><td key={b.total} className="px-3 text-right tabular-nums">{usd(b.total)}</td>
-              <td className="px-3 font-normal text-muted-fg">{b.total_note ?? ''}</td>
+      <BoardTable label="Bills by cost centre" cols={BILL_COLS}>
+        <tbody>
+          {/* By charge, highest first: a row whose place changes is drawn afresh there. */}
+          {rows.map((r, i) => (
+            <tr key={`${i} ${r.name}`} data-bill={r.name} className={ROW}>
+              <td className={`${CELL} truncate`} title={r.name}>{r.name}</td>
+              <td key={`share ${b.total} ${r.total}`} className={`${CELL} tabular-nums`}>{share(r)}</td>
+              <td key={`charged ${r.total}`} className={`${CELL} tabular-nums`}>{r.free ? 'Free plan' : r.total == null ? <UnknownBill /> : `${usd(r.total)}${r.unread ? ' so far' : ''}`}</td>
+              <td className={`${CELL} ${r.stale ? 'text-needs' : 'text-muted-fg'}`}>{r.note ?? ''}</td>
             </tr>
-          </tbody>
-        </table>
-      </div>
+          ))}
+          <tr className={`${ROW} font-semibold`} data-bill="total">
+            <td className={CELL}>{unread ? 'Total so far' : 'Total'}</td><td className={CELL} /><td key={b.total} className={`${CELL} tabular-nums`}>{usd(b.total)}</td>
+            <td className={`${CELL} font-normal text-muted-fg`}>{b.total_note ?? ''}</td>
+          </tr>
+        </tbody>
+      </BoardTable>
       {zero.length > 0 && (
         <button type="button" aria-expanded={zeros} onClick={() => setZeros((z) => !z)} data-zeros="" data-place="zeros"
           className="inline-flex items-center gap-1 self-start text-[12.5px] text-muted-fg hover:text-foreground">

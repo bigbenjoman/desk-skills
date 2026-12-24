@@ -505,6 +505,23 @@ function sources(s, cw, owner, now) {
   return { items, from: { rev: hash(items), asOf: newest(items.map((i) => i.good_at)), state: 'current', stale: false } };
 }
 
+// ---- one subscription's routes, for GET /api/subscriptions/<n> ------------------------------------------
+// The routes that draw on the allowance of subscription `kind` `name`, by its login's own entitlements or another
+// login's on the same account: each once, by model then effort. None says what is left of the allowance, which is
+// the subscription's own and is read once.  -> { routes_state, routes }
+export function planRoutes(kind, name, now = Date.now()) {
+  const { owner, state } = sessionOwner();
+  if (!owner) return { routes_state: state, routes: [] };
+  let s;
+  try { s = readModels(owner, { now }); } catch (e) { console.error(`desk-ui: models: ${e.message}`); return { routes_state: 'unreadable', routes: [] }; }
+  if (s.why) console.error(`desk-ui: models: ${s.why}`);
+  const pools = new Set(s.pools.filter((p) => p.subscriptions.includes(`${kind} ${name}`)).map((p) => p.id));
+  // Judged on this allowance alone, whatever else covers the route.
+  const routes = s.routes.map((r) => ({ ...r, entitlements: r.entitlements.filter((e) => pools.has(e.pool_id)) })).filter((r) => r.entitlements.length).sort((a, b) => byText(a.model.release, b.model.release) || byEffort(a, b) || byText(a.id, b.id));
+  return { routes_state: s.state, routes: routes.map((r) => ({ id: r.id, release: r.model.release, publisher: r.model.publisher, effort: r.effort, harness: r.harness, path: r.path,
+    state: isFable(r.model.release) ? 'prohibited' : retired(r) ? 'retired' : canRun(r) ? 'ready' : 'held' })) };
+}
+
 // ---- the read ------------------------------------------------------------------------------------------
 // Answers GET `path`?`query` at `now`.  -> { body } | { refuse: [status, code, message] }
 export async function modelsRead(path, query, now = Date.now()) {

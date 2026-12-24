@@ -108,6 +108,7 @@ const TOP = [
 const WINDOW = (days, repo) => ({ empty: false, repo, days, since: '', until: '', top: TOP,
   total: { tokens: tokens(9000000, 800000, 400000, 100000), total: 10300000, usd: 27.6, ms: 0, rounds: 4, unknown: 1 }, by_day: DAYS(days, { 2: R1, 5: R2 }) });
 const BILLS = { state: 'ok', header: 'Charged $676.23 in November, 1-14 · AWS $441.24 · Vercel $234.99', total: 676.23, month: 'November, 1-14',
+  suppliers: [{ supplier: 'aws', label: 'AWS', total: 441.24 }, { supplier: 'vercel', label: 'Vercel', total: 234.99 }],
   rows: [{ name: 'default', total: 441.24, note: 'AWS only, no repo in desk', stale: false },
     { name: 'studia-web', total: 109.6, note: '◌ Vercel last read 12 Nov, 3 days ago', stale: true },
     { name: 'shared', total: 106.45, note: 'Vercel Pro plan $87.10 · Additional Team Seats $19.35', stale: false }],
@@ -315,14 +316,36 @@ describe('Usage: tokens by day and top tickets', () => {
   });
 });
 
+const figures = () => [...document.querySelectorAll('[data-bills-summary] [data-figure]')].map((f) => [...f.children].map((c) => c.textContent));
+const billRows = () => [...document.querySelectorAll('[data-bill]')].map((r) => [...r.cells].map((c) => c.textContent));
+
 describe('the Bills tab', () => {
   it('AC7: the header reads the month\'s charge and each supplier\'s', async () => {
     openUsage({ path: '/usage/bills' });
-    const head = await screen.findByText(/Charged \$676\.23/);
-    expect(head.closest('[data-bills-header]').textContent).toBe('Charged $676.23 in November, 1-14 · AWS $441.24 · Vercel $234.99');
-    expect([...document.querySelectorAll('[data-bill]')].map((r) => [...r.cells].map((c) => c.textContent))).toEqual([
-      ['default', '$441.24', 'AWS only, no repo in desk'], ['studia-web', '$109.60', '◌ Vercel last read 12 Nov, 3 days ago'],
-      ['shared', '$106.45', 'Vercel Pro plan $87.10 · Additional Team Seats $19.35'], ['total', '$676.23', 'includes 14 bills from 3 days ago']]);
+    expect(await screen.findByRole('heading', { name: 'Bills · November, 1-14' })).toBeTruthy();
+    expect(figures()).toEqual([['Charged', '$676.23'], ['AWS', '$441.24'], ['Vercel', '$234.99']]);
+    expect(billRows()).toEqual([
+      ['default', '65%', '$441.24', 'AWS only, no repo in desk'], ['studia-web', '16%', '$109.60', '◌ Vercel last read 12 Nov, 3 days ago'],
+      ['shared', '16%', '$106.45', 'Vercel Pro plan $87.10 · Additional Team Seats $19.35'], ['Total', '', '$676.23', 'includes 14 bills from 3 days ago']]);
+  });
+
+  it('DS-1884 AC2: an unread bill keeps its amount and every share unknown, and the total says it is short', async () => {
+    const rows = [...BILLS.rows, { name: 'pranicuk', total: null, note: "◌ can't read: billed to GitHub account x", stale: false, unread: true },
+      { name: 'half', total: 5, note: "◌ can't read: billed to GitHub account y", stale: false, unread: true }, { name: 'neon-only', total: null, note: 'Neon on the free plan', stale: false, free: true }];
+    openUsage({ path: '/usage/bills', bills: () => ({ ...BILLS, rows }) });
+    await screen.findByRole('heading', { name: /^Bills/ });
+    expect(figures()[0]).toEqual(['Charged so far2 bills not read', '$676.23']);
+    const by = Object.fromEntries(billRows().map(([name, ...r]) => [name, r.slice(0, 2)]));
+    expect(by).toEqual({ default: ['Unknown', '$441.24'], 'studia-web': ['Unknown', '$109.60'], shared: ['Unknown', '$106.45'], pranicuk: ['Unknown', 'Unknown'],
+      half: ['Unknown', '$5.00 so far'], 'neon-only': ['–', 'Free plan'], 'Total so far': ['', '$676.23'] });
+    expect(document.body.textContent).not.toContain('$0.00');
+  });
+
+  it('DS-1884 AC2: with no bill read at all the charge is unknown, never $0.00', async () => {
+    openUsage({ path: '/usage/bills', bills: () => ({ state: 'unread', text: 'No cost reading yet. desk-q reads them in the background.' }) });
+    await screen.findByText(/^No cost reading yet/);
+    expect(figures()).toEqual([['Charged', 'Unknown']]);
+    expect(document.body.textContent).not.toMatch(/\$|£/);
   });
 
   it('AC8: a supplier that stopped answering says since when', async () => {
@@ -332,7 +355,7 @@ describe('the Bills tab', () => {
 
   it('the tabs move between Usage and Bills', async () => {
     const { go } = openUsage({ path: '/usage/bills' });
-    await screen.findByText(/Charged \$/);
+    await screen.findByRole('heading', { name: /^Bills/ });
     expect(screen.getByRole('button', { name: 'Bills' }).getAttribute('aria-current')).toBe('page');
     fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
     expect(go).toHaveBeenCalledWith('/usage');
@@ -405,7 +428,7 @@ describe('the Bills tab: Try again and the $0.00 rows', () => {
     const done = await screen.findByText(/Vercel read at/);
     expect(done.textContent).toBe(`Vercel read at ${new Date('2026-11-15T10:12:00Z').toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}. The figures below are its new ones.`);
     expect(document.querySelector('[data-stale]')).toBeNull();
-    expect([...document.querySelector('[data-bill="studia-web"]').cells].map((c) => c.textContent)).toEqual(['studia-web', '$112.40', '']);
+    expect([...document.querySelector('[data-bill="studia-web"]').cells].map((c) => c.textContent)).toEqual(['studia-web', '17%', '$112.40', '']);
   });
 
   it('AC7: with Vercel still not answering, the alert stays with the attempt\'s time and the last good figures stay', async () => {
@@ -415,7 +438,7 @@ describe('the Bills tab: Try again and the $0.00 rows', () => {
     const line = await screen.findByText(/Tried again at/);
     expect(line.textContent).toBe(`Tried again at ${new Date('2026-11-15T10:12:00Z').toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}. Vercel still didn't answer (HTTP 503), so the figures below are the last good ones.`);
     expect(document.querySelector('[data-stale="vercel"]')).toBeTruthy();
-    expect([...document.querySelector('[data-bill="studia-web"]').cells][1].textContent).toBe('$109.60');
+    expect([...document.querySelector('[data-bill="studia-web"]').cells][2].textContent).toBe('$109.60');
   });
 
   it('AC7: the stale alert keeps the last attempt\'s time when the tab is opened again', async () => {
@@ -444,7 +467,7 @@ describe('the Bills tab: Try again and the $0.00 rows', () => {
     const toggle = await screen.findByRole('button', { name: 'Show 11 projects at $0.00' });
     expect(document.querySelector('[data-bill="idle-1"]')).toBeNull();
     fireEvent.click(toggle);
-    expect([...document.querySelectorAll('[data-bill^="idle-"]')].map((r) => r.cells[1].textContent)).toEqual(Array(11).fill('$0.00'));
+    expect([...document.querySelectorAll('[data-bill^="idle-"]')].map((r) => r.cells[2].textContent)).toEqual(Array(11).fill('$0.00'));
     expect(screen.getByRole('button', { name: 'Hide 11 projects at $0.00' }).getAttribute('aria-expanded')).toBe('true');
   });
 

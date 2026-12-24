@@ -97,7 +97,11 @@
 // --json, each row with its usage (reading, workers, limit), each repo's coding and reviews, and
 // `bench`, the run that benches a Go model (desk-q-model benchCommand);
 // GET /api/subscriptions/<n> is one row, an OpenCode Go one with `key` ({state, label}: checkGoKey's
-// state, and waiting for key, ready, key refused or key not checked) and `key_file`; GET
+// state, and waiting for key, ready, key refused or key not checked) and `key_file`, each with `shared_with`,
+// the other numbers on its account, and the `routes` that draw on it (desk-ui-models.mjs planRoutes). `pool` is
+// the first number on a row's account, so rows that share one allowance share it. A row of another owner's
+// (subscription-owners.mjs) has its number and kind, `restricted` and nothing else, and reading or
+// writing it by number is 403 `restricted`. GET
 // /api/subscriptions/<n>/models is desk-env subscription models <n> --json. A read desk-env refuses is 409
 // with its text, an unknown number 404. A write naming a subscription by number also names it as read,
 // {kind, name}, and changes nothing (409) once that number is another subscription's.
@@ -280,7 +284,8 @@ import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
 import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, oldCode, readInstalled, runningVersion } from './installed.mjs';
-import { claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
+import * as Owners from './subscription-owners.mjs';
+import { claudeAccount, goKeysFolder, loginEnv, numbered, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
@@ -1192,13 +1197,19 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it.
     const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
       ...(s.kind === 'opencode-go' ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
-    const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? gone(s)) }));
+    const owners = Owners.subscriptionOwners({ now: clock() });
+    const rows = json.subscriptions.map((s) => (owners.restricted(s.kind, s.name) ? Owners.restrictedRow(s)
+      : { ...s, ...(use.get(s.n) ?? gone(s)), pool: owners.pool(s.kind, s.name) ?? s.n }));
+    // A limit met on one login is met on every login of its account.
+    for (const r of rows) r.limit ??= rows.find((x) => x.pool === r.pool && x.limit)?.limit ?? null;
     return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos, bench: Q.benchCommand() }, goSubs, checks };
   }
   // desk-env's refusal of a read (exit 1 or 4: its text, 409), or a failure (500).
   const deskRefusal = (ran) => (SUB_STATUS[ran.exit] === 409 ? [409, 'subscription', (ran.stderr || ran.stdout).trim()]
     : (console.error(`desk-ui: desk-env exited ${ran.exit}: ${cutText(ran.stderr.trim(), 300)}`), [500, 'read', "Could not run desk's command; see the server log."]));
   const numberOf = (res, part) => { if (SUB_N.test(part)) return part; refuse(res, 404, 'subscription', `There is no subscription #${cutText(String(part), 20)}.`); return null; };
+  // The refusal of another owner's subscription, number `n` (subscription-owners.mjs).
+  const notYours = (n) => [403, 'restricted', `Subscription #${n} ${Owners.RESTRICTED_WHY}`];
   // The subscription a write names by number, as its body names it read: { kind, name }, or null.
   const whoOf = (body) => (typeof body.kind === 'string' && typeof body.name === 'string' && body.kind.length <= 100 && body.name.length <= 100 ? { kind: body.kind, name: body.name } : null);
   const WHO_SAID = "kind and name are the subscription's, as GET /api/subscriptions lists it at that number.";
@@ -1210,8 +1221,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const { ran, json } = await deskEnvJson(['subscription', 'list', '--json']);
     if (!json) return { refuse: deskRefusal(ran) };
     const s = json.subscriptions.find((x) => x.n === Number(n));
+    const owners = Owners.subscriptionOwners({ now: clock() });
+    if (s && owners.restricted(s.kind, s.name)) return { refuse: notYours(n) };
     if (s && (s.kind !== who.kind || s.name !== who.name)) return { refuse: [409, 'changed', `The subscriptions changed: #${n} is now ${s.kind} ${s.name}, not ${who.kind} ${who.name}, so nothing was changed. Read them again.`] };
-    return { ran: await deskEnvRun(path, args), list: json };
+    return { ran: await deskEnvRun(path, args), list: json, owners };
   });
   // byNumber, answering its refusal or failure itself.   -> { ran, list } | null when answered
   async function runByNumber(res, path, n, who, args) {
@@ -1221,6 +1234,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return done;
   }
 
+  const planRoutes = offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'planRoutes');
   // GET /api/subscriptions and GET /api/subscriptions/<n>. One OpenCode Go subscription carries `key`,
   // its key as OpenCode judges it now (go-usage.mjs checkGoKey), and `key_file`.
   async function subscriptionsGet(res, part) {
@@ -1232,6 +1246,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!n) return send(res, 200, r.body);
     const row = r.body.subscriptions.find((s) => s.n === Number(n));
     if (!row) return refuse(res, 404, 'subscription', `There is no subscription #${n}: the subscriptions are #1 to #${r.body.subscriptions.length}.`);
+    if (row.restricted) return refuse(res, ...notYours(n));
+    const shared = r.body.subscriptions.filter((s) => s.pool === row.pool && s.n !== row.n).map((s) => s.n);
+    let drawn;
+    try { drawn = await planRoutes(row.kind, row.name, clock()); } catch (e) { console.error(`desk-ui: routes: ${e.message}`); drawn = { routes_state: 'unreadable', routes: [] }; }
+    Object.assign(row, { shared_with: shared, ...drawn });
     if (row.kind !== 'opencode-go') return send(res, 200, row);
     const sub = r.goSubs.find((s) => s.n === row.n && s.name === row.name);
     if (!sub) return refuse(res, 409, 'subscription', `#${n} changed while it was read. Read it again.`);
@@ -1246,6 +1265,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const n = numberOf(res, part);
     if (!n) return;
     let r;
+    try {
+      const subs = readSubscriptions(E.subscriptionsPath()), s = numbered(subs).find((x) => x.n === Number(n));
+      if (s && Owners.subscriptionOwners({ subs, now: clock() }).restricted(s.tool, s.name)) return refuse(res, ...notYours(n));
+    } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     try { r = await deskEnvJson(['subscription', 'models', n, '--json']); } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     return r.json ? send(res, 200, r.json) : refuse(res, ...deskRefusal(r.ran));
   }
@@ -1287,7 +1310,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!done) return;
     const old = done.list.subscriptions.find((s) => s[role] === 'default' && s.n !== Number(n)) ?? null;
     let was = null;
-    if (done.ran.exit === 0 && old) {
+    if (done.ran.exit === 0 && old && !done.owners.restricted(old.kind, old.name)) {
       let workers = null;
       if (role === 'coding') try {
         const { Q, all } = await loadAll();
@@ -1381,6 +1404,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (op === 'set' ? !(typeof rule === 'string' && LOGIN_RULES.has(rule)) : rule !== undefined) {
       return refuse(res, 400, 'rule', op === 'set' ? 'rule is unused or off.' : `Only set takes a rule, not ${op}.`);
     }
+    let shut;
+    try { shut = Owners.subscriptionOwners({ now: clock() }).restricted(tool, name); } catch (e) { console.error(`desk-ui: logins: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    if (shut) return refuse(res, 403, 'restricted', `This subscription ${Owners.RESTRICTED_WHY}`);
     return runDeskEnv(res, path, ['logins', op, tool, name, ...(op === 'set' ? [rule] : [])]);
   }
 

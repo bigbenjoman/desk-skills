@@ -1,6 +1,6 @@
 // suite: desk-ui Usage & costs figures and the server's usage probe loop
 // layer: L2
-// covers: desk/bin/desk-ui-probes.mjs desk/bin/desk-q-model.mjs desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs desk/bin/desk-q.mjs
+// covers: desk/bin/desk-ui-probes.mjs desk/bin/desk-q-model.mjs desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs desk/bin/desk-q.mjs desk/bin/subscription-owners.mjs desk/bin/models-owner.mjs desk/bin/desk-ui-models.mjs
 // desk-q-model's subscriptionsJson against a subscriptions file, each Claude login's .claude.json and
 // probe log and each repo's Subscription row, on a fixed clock under a throwaway HOME; the probe loop's
 // heartbeat and rounds with a stub probe; and desk-q's screen leaving its probes to a fresh heartbeat
@@ -447,6 +447,75 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   ]) {
     const r = await api(method, path, body);
     t(`DS-1284 ${name} is refused by the server and changes nothing`, [r.status, r.json?.error?.code, snapOf() === snap], [status, code, true]);
+  }
+
+  // ---- DS-1884: a subscription's page, and another owner's subscription. Two made-up owners' Models snapshots:
+  // acme's two routes draw on #1 claude personal, and employer's one on #2 claude work and one on #4 codex cx1.
+  {
+    const { publish } = await import(join(BIN, 'models-store.mjs'));
+    const { modelsDir } = await import(join(BIN, 'usage-files.mjs'));
+    const iso = (ms) => new Date(ms).toISOString();
+    const AT = iso(FIXED - MIN), LATER = iso(FIXED + 24 * 60 * MIN);
+    const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const made = (owner) => {
+      const rec = (n, fields) => ({ id: id(n), version: 1, owner, captured_at: AT, ...fields });
+      return {
+        model: (n, release) => rec(n, { publisher: 'glint', release, weight_licence: 'MIT', lifecycle: 'active' }),
+        route: (n, m, provider, path, effort) => rec(n, { model_id: id(m), provider, path, harness: provider === 'openai' ? 'codex' : 'claude', harness_version: '1', effort, tools: ['Bash'], context: 200000, region: 'eu' }),
+        pool: (n, provider) => rec(n, { provider }),
+        draws: (n, r, pool, kind, name) => rec(n, { route_id: id(r), pool_id: id(pool), subscription: { kind, name }, source: 'subscriptions file', status: 'active', observed_at: AT, expires_at: LATER }),
+      };
+    };
+    const a = made('acme'), e = made('employer');
+    const none = { aliases: [], windows: [], observations: [] };
+    const found = [
+      publish('acme', { v: 1, owner: 'acme', ...none, models: [a.model(1, 'pro')], routes: [a.route(11, 1, 'anthropic', 'glint/pro', 'high'), a.route(12, 1, 'anthropic', 'glint/pro', 'low')],
+        pools: [a.pool(21, 'anthropic')], entitlements: [a.draws(31, 11, 21, 'claude', 'personal'), a.draws(32, 12, 21, 'claude', 'personal')] }, { now: FIXED }),
+      publish('employer', { v: 1, owner: 'employer', ...none, models: [e.model(2, 'secret-model')], routes: [e.route(13, 2, 'anthropic', 'secret/path', 'high'), e.route(14, 2, 'openai', 'secret/codex', 'high')],
+        pools: [e.pool(22, 'anthropic'), e.pool(23, 'openai')], entitlements: [e.draws(33, 13, 22, 'claude', 'work'), e.draws(34, 14, 23, 'codex', 'cx1')] }, { now: FIXED }),
+    ];
+    t('DS-1884 the made-up snapshots are sound', found.map((x) => x.problems), [[], []]);
+    const ownerFile = join(env.DESK_CONFIG_ROOT, 'models-owner');
+    writeFileSync(ownerFile, 'acme\n');
+    // #3 is signed in to #1's account, so the two are one allowance.
+    account(join(SPARE, '.claude.json'), 'ben@studia.example', 'Pro');
+
+    const one = await api('GET', '/api/subscriptions/1');
+    t('DS-1884 AC1 one subscription gives its allowance once, the logins that share it and the routes that draw on it',
+      [one.status, one.json.pool, one.json.shared_with, one.json.routes_state, one.json.routes.map((r) => [r.release, r.effort, r.path, r.state]), one.json.reading.seven_day.pct],
+      [200, 1, [3], 'current', [['pro', 'low', 'glint/pro', 'ready'], ['pro', 'high', 'glint/pro', 'ready']], 88]);
+    t('DS-1884 AC1 and no route repeats what is left of it', one.json.routes.some((r) => /pct|used|window|reading/.test(JSON.stringify(r))), false);
+
+    const hidden = /ops@studia|logins\/work|codex-logins\/cx1|secret|"work"|"cx1"/;
+    const listed_ = await list();
+    t('DS-1884 AC3 another owner\'s are listed by number and kind alone', listed_.subscriptions.filter((r) => r.restricted), [[2, 'claude', null, 'Claude'], [4, 'codex', 'default', 'Codex']].map(([n, kind, reviews, plan_label]) => ({ n, kind, name: null, account: null, plan: null, model: null,
+      coding: null, reviews, coding_repos: [], reviews_repos: [], restricted: true, reading: null, workers: null, limit: null, unusable: null, plan_label, model_label: 'n/a', pool: n })));
+    t('DS-1884 AC3 and nothing else in the list names them', hidden.test(JSON.stringify(listed_)), false);
+    t('DS-1884 one no snapshot names is not restricted, so a login just added can be used', listed_.subscriptions.filter((r) => !r.restricted).map((r) => r.n), [1, 3, 5, 6, 7, 8]);
+    const kept = snapOf();
+    for (const [name, method, path, body] of [
+      ['its detail', 'GET', '/api/subscriptions/2'], ['a Codex one\'s detail', 'GET', '/api/subscriptions/4'], ['its models', 'GET', '/api/subscriptions/2/models'],
+      ['making it a default', 'POST', '/api/subscriptions/2/role', { role: 'reviews', kind: 'claude', name: 'work' }], ['a write that guesses its name', 'POST', '/api/subscriptions/2/role', { role: 'reviews', kind: 'claude', name: 'guess' }],
+      ['pinning a repo to it', 'PUT', '/api/repos/ai-agents/coding', { subscription: 2, kind: 'claude', name: 'work' }], ['turning it off', 'POST', '/api/logins', { op: 'set', tool: 'claude', name: 'work', rule: 'off' }],
+    ]) {
+      const r = await api(method, path, body);
+      t(`DS-1884 AC3 ${name} is refused, naming none of its fields, and changes nothing`, [r.status, r.json?.error?.code, Object.keys(r.json ?? {}), hidden.test(JSON.stringify(r.json)), snapOf() === kept], [403, 'restricted', ['error'], false, true]);
+    }
+    const drawn = async () => (await E.buildModel(FIXED)).body.subscriptions;
+    const mine = await drawn();
+    t('DS-1884 AC3 the snapshot every window gets leaves them out, and the account a repo on one names', [mine.claude.map((x) => x.name), mine.codex.map((x) => x.name), hidden.test(JSON.stringify(mine))], [['personal', 'spare'], ['cx2'], false]);
+
+    writeFileSync(ownerFile, 'employer\n');
+    t('DS-1884 read for the other owner, it is the first\'s that are restricted, logins on its account with it', (await list()).subscriptions.filter((r) => r.restricted).map((r) => r.n), [1, 3]);
+    rmSync(ownerFile);
+    t('DS-1884 with two owners and none named, neither\'s are shown', (await list()).subscriptions.filter((r) => r.restricted).map((r) => r.n), [1, 2, 3, 4]);
+    writeFileSync(ownerFile, 'acme\n');
+    const pointer = join(modelsDir('employer'), 'current.json'), was = readFileSync(pointer, 'utf8');
+    writeFileSync(pointer, '{');
+    t('DS-1884 where another owner\'s snapshot cannot be read, all but the session\'s own stay restricted', (await list()).subscriptions.filter((r) => !r.restricted).map((r) => r.n), [1, 3]);
+    writeFileSync(pointer, was);
+    rmSync(modelsDir('employer'), { recursive: true });
+    t('DS-1884 control: with one owner here every subscription is its own', [(await list()).subscriptions.some((r) => r.restricted), (await api('GET', '/api/subscriptions/2')).status, (await drawn()).claude.length], [false, 200, 3]);
   }
   srv.close(); opencode.close();
   for (const k of ['DESK_OPENCODE_USAGE_URL', 'DESK_OPENCODE_MODELS_URL']) delete process.env[k];

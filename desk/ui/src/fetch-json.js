@@ -4,8 +4,8 @@ import { useMoved } from './connection.jsx';
 import { readAgain, useResource } from './resources.js';
 
 // GET `url`'s JSON, read again when `deps` change or on refresh(), none while `url` is null: [read,
-// refresh, kept], read null until the first answer for this url. A refused read is failed(its message,
-// else ''), and no answer is the body held for this url, else failed(null). The answer the window
+// refresh, kept], read null until the first answer for this url. A refused read is failed(its message
+// else '', its code), and no answer is the body held for this url, else failed(null). The answer the window
 // already holds (resources.js), a saved one included, is drawn until the server's replaces it. With
 // `keep`, the answer for the url before stays while the new url is read, and `kept` is true meanwhile.
 export function useRead(get, url, failed, deps, { keep = false } = {}) {
@@ -13,7 +13,7 @@ export function useRead(get, url, failed, deps, { keep = false } = {}) {
   const { data, isError, isPlaceholderData } = useResource(get, url, again, { keep });
   const read = useMemo(() => {
     if (!url) return null;
-    const answer = (d) => (d.ok ? d.body : failed(String(d.error ?? '')));
+    const answer = (d) => (d.ok ? d.body : failed(String(d.error ?? ''), d.code ?? null));
     if (isError) return data?.ok ? data.body : failed(null);
     return data ? answer(data) : null;
   }, [url, data, isError]);

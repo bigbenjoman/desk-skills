@@ -1,12 +1,11 @@
-// Usage & costs' subscription writes (screen-spec §11.4): a repo's subscription picked from its menu, a
-// Claude subscription made the default, turned off or back on, or removed, and a new one added by its
-// sign-in in Terminal. Each runs desk's own desk-env command through the server (POST /api/logins,
-// POST /api/repos/<slug>/subscription), and a refusal shows desk's text as written. The cards and the
-// repo table redraw from the change stream, which the server tells at once after a write that took.
+// Usage & costs' subscription writes (screen-spec §11.4): a Claude subscription made the default, turned off
+// or back on, or removed, from its own page (account.jsx), and a new one added by its sign-in in Terminal.
+// Each runs desk's own desk-env command through the server (POST /api/logins), and a refusal shows desk's text
+// as written. The page redraws from the change stream, which the server tells at once after a write that took.
 import { useEffect, useRef, useState } from 'react';
 import { Hold } from './loading.jsx';
 import { Icon } from './icons.jsx';
-import { Button, clock, Command, WriteButton } from './system.jsx';
+import { Button, Command, WriteButton } from './system.jsx';
 import { defaultSub } from './usage-figures.js';
 import { listed } from './words.js';
 
@@ -32,8 +31,6 @@ async function postJson(get, url, body, method = 'POST') {
 
 // The command line each write runs, as the screen shows it under the result.
 const loginCommand = (op, name, rule) => `desk-env logins ${op} claude ${name}${rule ? ` ${rule}` : ''}`;
-const subscriptionCommand = (slug, to) => `desk-env subscription set ${slug} ${to}`;
-
 function Ran({ command, refused = false }) {
   return <div className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={command} data-ran="">{`Ran: ${command}${refused ? ' · refused' : ''}`}</div>;
 }
@@ -47,7 +44,7 @@ export function Refusal({ title, children }) {
   );
 }
 
-// ---- a subscription card's actions ----
+// ---- a subscription's actions ----
 
 // desk's refusal to take away a subscription repos run on (logins.mjs pinnedOn).
 const PINNED_ON = /\bruns? on claude \S+, by (?:their|its) config's Subscription row\b/;
@@ -92,7 +89,7 @@ function defaultBody(s, subs) {
   ].filter(Boolean).join(' ');
 }
 
-// Make default · Turn off (Set to unused while off) · Remove…, under a Claude card. `write(op, rule)`
+// Make default · Turn off (Set to unused while off) · Remove…, on a Claude subscription's page. `write(body)`
 // runs one and answers with its result. The default set off is turned back on by making it the default
 // again, as desk refuses any other rule for the default.
 // The width of "Set to unused", the longest of the three.
@@ -163,96 +160,6 @@ function CardResult({ s, res }) {
       <Ran command={res.command} refused={res.phase === 'refused'} />
     </div>
   );
-}
-
-// ---- a repo's subscription menu ----
-
-const ADD = 'add';
-// The option value for a repo's subscription: the default, a pin by email, or the account it is pinned to
-// that no subscription here has, which is shown and not offered.
-const valueOf = (r) => (r.source === 'default' ? 'default' : r.known ? `pin:${r.email}` : 'here');
-
-// The repo's "Runs on" cell as a menu: the visible cell is the screen's own (`children`), with the menu
-// laid over it, so picking an option is one click and the cell reads as it always has. The ▾ sits at the
-// cell's right edge, where a longer or shorter account leaves it.
-export function RepoMenu({ r, subs, pick, onAdd, children }) {
-  const def = defaultSub(subs);
-  const pct = (s) => (s.reading?.seven_day ? `${s.reading.seven_day.pct}%` : '—');
-  const usable = (subs.claude ?? []).filter((s) => s.email && !s.off);
-  const off = (subs.claude ?? []).filter((s) => s.email && s.off);
-  const value = valueOf(r);
-  return (
-    <span className="relative flex items-center gap-1" data-repo-menu="">
-      <span className="min-w-0">{children}</span>
-      <span aria-hidden="true" className="ml-auto shrink-0 text-muted-fg">▾</span>
-      <select aria-label={`Subscription for ${r.name}`} value={value} disabled={r.unread}
-        className="absolute inset-0 w-full cursor-pointer opacity-0 disabled:cursor-default"
-        onChange={(e) => { const v = e.target.value; if (v === ADD) onAdd(); else if (v !== value) pick(v === 'default' ? 'default' : v.slice(4)); }}>
-        <option value="default">{`This computer's default${def ? ` (${def.email ?? def.label})` : ''}`}</option>
-        {usable.filter((s) => !s.is_default).map((s) => <option key={s.name} value={`pin:${s.email}`}>{`Pin to ${s.email} · ${s.name} · 7d ${pct(s)}`}</option>)}
-        {off.map((s) => <option key={s.name} value={`pin:${s.email}`}>{`${s.email} · ${s.name} · off`}</option>)}
-        {value === 'here' && <option value="here" disabled>{r.email}</option>}
-        <option value={ADD}>Add subscription…</option>
-      </select>
-    </span>
-  );
-}
-
-// What a pick says once it ran: the repo now on its subscription from its next pass, with Undo ⌘Z
-// (`undo`, absent for an undo's own result); or desk's refusal as written.
-export function PickResult({ res, undo }) {
-  if (res.phase === 'busy') return <p className="text-[12.5px] text-muted-fg" role="status">{`Running: ${res.command}`}</p>;
-  if (res.phase !== 'done') {
-    return (
-      <div className="flex flex-col gap-1.5">
-        <Refusal title={`Couldn't change ${res.repo}'s subscription`}>{res.message}</Refusal>
-        <Ran command={res.command} refused={res.phase === 'refused'} />
-      </div>
-    );
-  }
-  const next = res.body?.next_pass_at ? ` (${clock(res.body.next_pass_at)})` : '';
-  const on = res.to === 'default' ? "this computer's default" : res.to;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div role="status" className="flex items-center gap-2.5 rounded-md border border-done-bd bg-done-bg px-3 py-2 text-[13px]">
-        <span aria-hidden="true" className="font-semibold text-done">✓</span>
-        <span className="flex-1">{`${res.repo} now runs on ${on} from its next pass${next}.`}</span>
-        {undo && <Button variant="outline" onClick={undo}>Undo <kbd className="ml-1.5 font-sans text-muted-fg">⌘Z</kbd></Button>}
-      </div>
-      <Ran command={res.command} />
-    </div>
-  );
-}
-
-// Picks for every repo: `pick(r, to, undoing)` runs one; `results` by repo slug; ⌘Z undoes the last
-// pick that took while its result shows, so only while `shown` (the repo table is on screen).
-export function useRepoPicks(get, shown = true) {
-  const [results, setResults] = useState({});
-  const [last, setLast] = useState(null); // slug of the pick ⌘Z undoes
-  const pick = async (r, to, undoing = false) => {
-    const prev = r.source === 'default' ? 'default' : r.email;
-    const command = subscriptionCommand(r.slug, to);
-    setResults((x) => ({ ...x, [r.slug]: { phase: 'busy', repo: r.name, to, command } }));
-    const res = await postJson(get, `/api/repos/${encodeURIComponent(r.slug)}/subscription`, { to });
-    setResults((x) => ({ ...x, [r.slug]: { ...res, repo: r.name, to, prev, command, undoing } }));
-    setLast(res.phase === 'done' && !undoing ? r.slug : null);
-  };
-  const undo = (slug) => {
-    const res = results[slug];
-    if (!res || res.phase !== 'done' || res.undoing || !res.prev) return;
-    pick({ slug, name: res.repo, source: res.to === 'default' ? 'default' : 'row', email: res.to }, res.prev, true);
-  };
-  useEffect(() => {
-    if (!last || !shown) return undefined;
-    const key = (e) => {
-      // A select has no undo of its own, and the repo's menu keeps focus after a pick.
-      const typing = /^(INPUT|TEXTAREA)$/.test(e.target?.tagName ?? '') || e.target?.isContentEditable;
-      if (e.key === 'z' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !typing) { e.preventDefault(); undo(last); }
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  });
-  return { results, pick, undo };
 }
 
 // ---- adding a subscription ----

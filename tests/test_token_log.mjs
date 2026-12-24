@@ -203,6 +203,7 @@ t('with no failed reading recorded it says when the figure was last read, not th
 t('the rows are Costs\' rows, a stale one marked', bills.rows.filter((r) => ['forewatt', 'fansurge', 'shared', 'pranicuk'].includes(r.name)).map((r) => [r.name, r.total, r.note, r.stale]), [
   ['forewatt', 119.42, '◌ AWS last read 25 Oct, 2 days ago', true], ['fansurge', 55.19, 'AWS only, no repo in desk', false],
   ['pranicuk', null, "◌ can't read: billed to GitHub account pranichealinguk", false], ['shared', 19.61, 'Vercel Pro plan $17.05 · GitHub storage $2.56', false]]);
+t('DS-1884 AC2 a bill nobody can read is marked unread with no amount, and a read one is not', bills.rows.filter((r) => ['forewatt', 'pranicuk'].includes(r.name)).map((r) => [r.name, r.total, r.unread ?? false]), [['forewatt', 119.42, false], ['pranicuk', null, true]]);
 t('the total says how many bills are old', [bills.total, bills.total_note], [899.97, 'includes 1 bill from 2 days ago']);
 // The Bills tab folds the rows charged $0.00, `shared` aside (costs.jsx BillsTab; its fold is costs.test.jsx's AC8).
 // No October project totals $0.00: yield-index's GitHub and AWS charges are $0.00 but Vercel charged it $0.48.

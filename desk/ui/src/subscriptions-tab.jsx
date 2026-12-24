@@ -1,48 +1,48 @@
-// Usage & costs' Subscriptions tab (/usage/subscriptions): every subscription in one table numbered as
-// desk-q numbers it, with a row menu that makes one the coding or reviews default (a toast says what
-// moved, with Undo for 10 s), a repo table whose menus pin either role, and a banner while the coding
-// default is at a limit; a Go row's Model select, the Add subscription dialog (add-subscription.jsx), and
-// where new coding work goes when Claude is full (fallback-order.jsx).
+// Usage & costs' Subscriptions tab (/usage/subscriptions, approved board v3 `usage`): every subscription in
+// one table numbered as desk-q numbers it, each opening its own page (account.jsx), with a row menu that makes
+// one the coding or reviews default (a toast says what moved, with Undo for 10 s), a repo table whose menus
+// pin either role, and a banner while the coding default is at a limit; a Go row's Model select, the Add
+// subscription dialog (add-subscription.jsx), and where new coding work goes when Claude is full
+// (fallback-order.jsx). Every control on a subscription is here or on its page, and on no other tab. Another
+// owner's has its number, its kind and no control.
 // It reads GET /api/subscriptions and writes through POST /api/subscriptions/<n>/role,
 // PUT /api/subscriptions/<n>/model and PUT /api/repos/<slug>/coding|reviews, which run desk-env. Which
 // repos wait on a limit comes from the snapshot's `subscriptions` (desk-q-model subscriptionsJson).
 import { useEffect, useRef, useState } from 'react';
 import { AddSubscription } from './add-subscription.jsx';
+import { BoardTable, CELL, GUTTER, ROW, Tag, TextLink } from './boards.jsx';
 import { activeVendor, codesOnLine, codesOnNote, FallbackOrder, FallbackVerdict, holdOf, useChain, vendorOfKind } from './fallback-order.jsx';
 import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { postJson } from './subscription-writes.jsx';
 import { Badge, Button, Toast, WriteButton } from './system.jsx';
-import { resetOf, running, tagOf, windowWord } from './usage-figures.js';
+import { allowanceOf, HARNESS, nextCheck, resetOf, running, tagOf, windowsOf, windowWord } from './usage-figures.js';
 import { plural, listed } from './words.js';
 
 const UNDO_MS = 10_000;
 
-const nameOf = (s) => s.account ?? s.name;
+export const nameOf = (s) => (s.restricted ? 'Another owner’s' : s.account ?? s.name);
 const who = (s) => ({ kind: s.kind, name: s.name });
+export const LIST = '/api/subscriptions';
+export const accountPath =(n) => `/usage/subscriptions/${n}`;
 
-const WINDOWS = [['5 hour', 'five_hour'], ['7 day', 'seven_day'], ['Month', 'monthly']];
-
-// The role a row holds, as a badge: all repos where it is the default, "n repos" where repos pin it, else a dash.
-function RoleCell({ s, role }) {
-  if (s[role] === 'default') return <Badge tone="done" data-role={role}>All repos</Badge>;
-  const pins = s[`${role}_repos`] ?? [];
-  return pins.length ? <Badge tone="outline" data-role={role}>{plural(pins.length, 'repo')}</Badge> : <span className="text-muted-fg">—</span>;
+// What runs on a row: "Coding: all repos · Reviews: 1 repo · 6 workers", or that nothing does.
+export function workOf(s) {
+  const role = (label, k) => (s[k] === 'default' ? `${label}: all repos` : s[`${k}_repos`]?.length ? `${label}: ${plural(s[`${k}_repos`].length, 'repo')}` : null);
+  const n = running(s.workers);
+  return [role('Coding', 'coding'), role('Reviews', 'reviews'), n ? plural(n, 'worker') : null].filter(Boolean).join(' · ') || 'Unused';
 }
 
-function LimitCell({ s, k, now }) {
-  const r = s.reading;
-  const w = r?.[k] ?? null;
-  if (!w) return <td className="px-2 text-muted-fg">{r?.none?.includes(k) ? 'n/a' : 'no data'}</td>;
-  return (
-    // Drawn afresh as its reading changes: the reset follows a share of one to three digits.
-    <td key={`${w.pct} ${w.resets_at}`} className="px-2 whitespace-nowrap tabular-nums" data-window={k}>
-      <b className={`font-semibold ${w.pct >= 90 || s.limit?.type === k ? 'text-needs' : ''}`}>{`${w.pct}%`}</b>
-      {w.resets_at != null && <>{' '}<span className="ml-1 text-muted-fg">{resetOf(w.resets_at, now)}</span></>}
-    </td>
-  );
+// The line under a row's allowance: each window it has, with one nobody has read said so, and nothing where none
+// is read, as the state says that. A login on an account listed above gives no figures again: they are one allowance.
+function figuresOf(s) {
+  if (s.restricted || s.unusable) return null;
+  if (s.pool != null && s.pool !== s.n) return `Shared with #${s.pool}`;
+  const windows = windowsOf(s);
+  return windows.some(({ w }) => w) ? windows.map(({ short, w }) => `${short} ${w ? `${w.pct}%` : 'unknown'}`).join(' · ') : null;
 }
+const UNDER = 'block truncate text-xs leading-[17px] text-muted-fg tabular-nums';
 
 // A menu laid under its button, or over it where there is more room above: fixed to the window, so a
 // table's own scroll box never cuts it off, and never past the window's edge: its text wraps, whatever the
@@ -167,26 +167,27 @@ function ModelMenu({ s, get, choose, bench }) {
   );
 }
 
-function SubRow({ s, rows, now, use, get, choose, bench }) {
+// Every cell is two lines tall at most, each cut to its column, so a newer reading moves no row.
+const COLS = [{ name: 'Plan', w: 27 }, { name: 'Scope', w: 30 }, { name: 'Allowance', w: 22 }, { name: 'Next check', w: 16 }, { name: 'Actions', w: 5, hidden: true }];
+function SubRow({ s, rows, now, use, get, choose, bench, open }) {
+  const state = allowanceOf(s), figures = figuresOf(s), work = workOf(s), next = nextCheck(s, now);
   return (
-    <tr className="h-11 border-t border-border" data-sub-row={s.n}>
-      <td className="px-2 text-muted-fg tabular-nums">{s.n}</td>
-      <td className="px-2 font-medium" title={nameOf(s)}><span className="line-clamp-2 wrap-anywhere">{nameOf(s)}</span></td>
-      <td className="px-2">{s.plan_label}</td>
-      <td className="truncate px-2 text-muted-fg" data-model="">{s.kind === GO ? <ModelMenu s={s} get={get} choose={choose} bench={bench} /> : s.model_label}</td>
-      <td className="px-2"><RoleCell s={s} role="coding" /></td>
-      <td className="px-2"><RoleCell s={s} role="reviews" /></td>
-      {s.unusable ? (
-        <td colSpan={4} className="px-2" data-unusable="">
-          <span className="inline-flex items-center gap-3"><Badge tone="fail">{s.unusable.label}</Badge><span className="text-muted-fg">desk won't use it until you sign it back in</span></span>
-        </td>
-      ) : (
-        <>
-          {WINDOWS.map(([, k]) => <LimitCell key={k} s={s} k={k} now={now} />)}
-          <td className="px-2 tabular-nums">{running(s.workers) || ''}</td>
-        </>
-      )}
-      <td className="w-10 px-2 text-right"><RowMenu s={s} rows={rows} use={use} /></td>
+    <tr className={`${ROW} h-15`} data-sub-row={s.n}>
+      <td className={CELL}>
+        <TextLink data-place={`sub-${s.n}`} className="block max-w-full truncate" title={tagOf(s)} onClick={() => open(s.n)}>{tagOf(s)}</TextLink>
+        <span className={UNDER} title={nameOf(s)}>{nameOf(s)}</span>
+      </td>
+      <td className={CELL}>
+        <span className="flex items-center gap-2" data-scope="">{HARNESS[s.kind] ?? s.kind}
+          {s.kind === GO && !s.restricted && <span className="min-w-0 flex-1"><ModelMenu s={s} get={get} choose={choose} bench={bench} /></span>}</span>
+        {!s.restricted && <span className={UNDER} title={work} data-work="">{work}</span>}
+      </td>
+      <td className={CELL}>
+        <Tag key={state.word} tone={state.tone} data-allowance="">{state.word}</Tag>
+        {figures && <span key={figures} className={UNDER} title={figures} data-figures="">{figures}</span>}
+      </td>
+      <td className={`${CELL} truncate`} title={next}><span key={next} data-next="">{next}</span></td>
+      <td className={`${CELL} text-right`}>{!s.restricted && <RowMenu s={s} rows={rows} use={use} />}</td>
     </tr>
   );
 }
@@ -215,8 +216,8 @@ function PinMenu({ repo, role, rows, pin }) {
       <div className="my-1 border-t border-border" />
       {rows.map((s) => {
         const w = s.reading?.seven_day ?? s.reading?.monthly ?? s.reading?.five_hour ?? null;
-        const hint = s.unusable ? s.unusable.label.toLowerCase() : w ? `${s.reading?.seven_day ? '7d ' : s.reading?.monthly ? 'month ' : '5h '}${w.pct}%` : 'no data';
-        return <Item key={s.n} disabled={!!s.unusable} checked={pinned && s.n === repo[role]} hint={hint} onClick={() => pin(repo, role, s)}>{`Pin to ${tagOf(s)}`}</Item>;
+        const hint = s.restricted ? 'another owner’s' : s.unusable ? s.unusable.label.toLowerCase() : w ? `${s.reading?.seven_day ? '7d ' : s.reading?.monthly ? 'month ' : '5h '}${w.pct}%` : 'no data';
+        return <Item key={s.n} disabled={!!s.unusable || !!s.restricted} checked={pinned && s.n === repo[role]} hint={hint} onClick={() => pin(repo, role, s)}>{`Pin to ${tagOf(s)}`}</Item>;
       })}
     </Menu></span>
   );
@@ -243,7 +244,7 @@ function LimitBanner({ rows, subs, chain, now, use, onPin }) {
     ? `${waits}${ready ? `, with ${plural(ready, 'ticket')} ready` : ''}. desk won't move ${waiting.length === 1 ? 'it' : 'them'} to another subscription.`
     : `No repo is waiting on it${until ? `; it lifts ${resetOf(cs.limit.at, now)}` : ''}.`;
   const full = `${tagOf(cs)} has used its ${kind ? `${kind} ` : ''}allowance.`;
-  const other = rows.find((x) => x.kind === 'opencode-go' && x.n !== cs.n && !x.limit && !x.unusable);
+  const other = rows.find((x) => x.kind === 'opencode-go' && x.n !== cs.n && !x.limit && !x.unusable && !x.restricted);
   return (
     <div role="alert" data-limit-banner={cs.n} className="flex items-center gap-3 border-b border-needs-bd bg-needs-bg px-5 py-3 text-[13px]">
       <span className="text-needs"><Icon name="triangle-alert" size={15} /></span>
@@ -266,22 +267,50 @@ function codesOnOf(snapshot, repo, rows) {
   return vendorOfKind(rows.find((x) => x.n === repo.coding)?.kind);
 }
 
+// Why a repo's coding cannot start, or null: nothing here is what it codes on, or that is off. `on` is the
+// row it codes on, `sr` the snapshot's word on its account.
+function cannotStart(name, repo, on, sr) {
+  const stop = `so ${name} can't start work.`;
+  if (sr?.unread) return null;
+  if (on) return on.rule === 'off' ? `${tagOf(on)} is off, ${stop} Turn it back on from its page, or pick another subscription for it.` : null;
+  if (sr?.off) return `The subscription on this computer signed in to ${sr.email}, ${sr.off}, is off, ${stop} Turn ${sr.off} back on, or pick another subscription for it.`;
+  if (repo.coding_pinned) return `No subscription on this computer is signed in to ${sr?.email ?? 'the account it is pinned to'}, ${stop} Pick another subscription for it, or add one signed in to that account.`;
+  return `This computer has no coding default, ${stop} Set one, or pick another subscription for it.`;
+}
+
 // A refused read keeps desk's text; no answer at all is the server down.
 const failed = (message) => (message === null ? { down: true } : { why: message || 'See the server log.' });
 
-// `sized` is whether the snapshot is in, or known not to be coming (App.jsx). The limit banner, the fallback
-// card and When Claude is full are drawn from it, so what sits under them waits for it.
-export function SubscriptionsTab({ get, snapshot, sized = snapshot != null, now }) {
-  const subs = snapshot?.subscriptions ?? null;
-  // Read again when the server's usage reading moves, and on the screen's 30 s tick, once the read before
-  // has answered: a read slower than those would otherwise be replaced each time and never shown.
+// `url` read again when the server's usage reading moves, and on the screen's 30 s tick, once the read before
+// has answered: a read slower than those would otherwise be replaced each time and never shown. None while
+// `url` is null.  -> [answer, reload]
+export function useSubscriptions(get, url, subs, now) {
   const [asked, setAsked] = useState({ subs, now, over: null });
-  const [answer, reload] = useRead(get, '/api/subscriptions', failed, [asked]);
+  const [answer, reload] = useRead(get, url, failed, [asked]);
   useEffect(() => {
     if (answer !== asked.over && (asked.subs !== subs || asked.now !== now)) setAsked({ subs, now, over: answer });
   }, [answer, asked, subs, now]);
+  return [answer, reload];
+}
+
+// Why the list `answer` cannot be shown, with Try again.
+export function SubsUnread({ answer, reload }) {
+  if (answer.down) return <span data-server-down=""><Unanswered error="Desk's server didn't answer, so the subscriptions can't be read. Your queues are safe: workers keep running without it." retry={reload} /></span>;
+  return <span data-subs-error=""><Unanswered error={`desk couldn't read this computer's subscriptions: ${answer.why ?? 'See the server log.'}`} retry={reload} /></span>;
+}
+
+const PANE = `${GUTTER} py-4.5`;
+
+// `sized` is whether the snapshot is in, or known not to be coming (App.jsx). The limit banner, the fallback
+// card and When Claude is full are drawn from it, so what sits under them waits for it. `note` is what a
+// subscription's own page did as it closed, said here in the toast.
+export function SubscriptionsTab({ get, snapshot, sized = snapshot != null, now, go = () => {}, models = false, note = null, noted = () => {} }) {
+  const subs = snapshot?.subscriptions ?? null;
+  // Read here, beside its stamp: a stamp drawn again without its reader leaves the read nothing to run on a reload.
+  const [answer, reload] = useSubscriptions(get, LIST, subs, now);
   const [chain, setChain] = useChain(snapshot);
-  const [toast, setToast] = useState(null);
+  const [toast, setToast] = useState(note && { text: note, id: 0 });
+  useEffect(() => { if (note) noted(); }, []);
   const [adding, setAdding] = useState(false);
   const said = useRef(0);
   const say = (t) => setToast(t ? { ...t, id: ++said.current } : null);
@@ -311,12 +340,15 @@ export function SubscriptionsTab({ get, snapshot, sized = snapshot != null, now 
     say({ text, onUndo });
   };
   // Pin `repo`'s `role` to `to` (a subscription row), or back to the default.
-  const pin = async (repo, role, to) => {
+  // Undo puts back the pin, or the default, it had: none where that was a subscription no longer listed.
+  const pin = async (repo, role, to, undoing = false) => {
+    const was = repo[`${role}_pinned`] ? rows.find((x) => x.n === repo[role] && !x.restricted) ?? null : 'default';
     const body = to === 'default' ? { subscription: 'default' } : { subscription: to.n, ...who(to) };
     const r = await postJson(get, `/api/repos/${encodeURIComponent(repo.slug)}/${role}`, body, 'PUT');
     reload();
     if (r.phase !== 'done') { say({ failed: true, text: `Couldn't pin ${nameOfRepo(repo)}: ${r.message}` }); return; }
-    say({ text: `${nameOfRepo(repo)} ${role === 'coding' ? 'codes' : 'is reviewed'} on ${to === 'default' ? 'the default again' : tagOf(to)}.` });
+    say({ text: `${nameOfRepo(repo)} ${role === 'coding' ? 'codes' : 'is reviewed'} on ${to === 'default' ? 'the default again' : tagOf(to)}.`,
+      onUndo: was && !undoing ? () => { setToast(null); pin(repo, role, was, true); } : null });
   };
   // Go subscription `s` codes with `model` from new work on: workers running finish on the one they began
   // with.
@@ -332,21 +364,8 @@ export function SubscriptionsTab({ get, snapshot, sized = snapshot != null, now 
   const closeAdd = () => { setAdding(false); reload(); };
   const added = (name) => { closeAdd(); say({ text: `${name} is added, unused for coding and reviews.` }); };
 
-  if (answer?.down) {
-    return (
-      <div className="max-w-[1180px] p-5">
-        <span data-server-down=""><Unanswered error="Desk's server didn't answer, so the subscriptions can't be read. Your queues are safe: workers keep running without it." retry={reload} /></span>
-      </div>
-    );
-  }
-  if (!read || !sized) {
-    return (
-      <div className="max-w-[1180px] p-5">
-        {answer && !read ? <span data-subs-error=""><Unanswered error={`desk couldn't read this computer's subscriptions: ${answer.why ?? 'See the server log.'}`} retry={reload} /></span>
-          : <Hold className="h-9 w-full" />}
-      </div>
-    );
-  }
+  if (!read || !sized) return <div className={PANE}>{answer && !read ? <SubsUnread answer={answer} reload={reload} /> : <Hold className="h-9 w-full" />}</div>;
+  const hidden = rows.filter((s) => s.restricted).length;
   const coding = roleLine(rows, 'coding');
   const reviews = roleLine(rows, 'reviews');
   const workers = rows.reduce((n, s) => n + running(s.workers), 0);
@@ -356,34 +375,25 @@ export function SubscriptionsTab({ get, snapshot, sized = snapshot != null, now 
       <LimitBanner rows={rows} subs={subs} chain={chain} now={now} use={use}
         onPin={() => document.getElementById('repos-pins')?.scrollIntoView?.({ block: 'start' })} />
       {/* Drawn with no snapshot to go by, it is drawn afresh once one brings the parts above. */}
-      <div key={snapshot ? 'under' : 'early'} data-subs-body="" className="flex max-w-[1180px] flex-col gap-6 p-5">
+      <div key={snapshot ? 'under' : 'early'} data-subs-body="" className={`flex flex-col gap-6 ${PANE}`}>
         {read.errors?.length > 0 && (
           <p role="alert" className="rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">{`desk couldn't read all of the subscriptions file: ${read.errors.join('; ')}`}</p>
         )}
         <FallbackVerdict chain={chain} rows={rows} now={now} onOrder={() => document.getElementById('fallback-title')?.scrollIntoView?.({ block: 'start' })} />
         <section aria-labelledby="subs-title" className="flex flex-col gap-3">
           <div className="flex items-baseline gap-3">
-            <h2 id="subs-title" className="text-[15px] font-semibold tracking-tight">Subscriptions</h2>
+            <h2 id="subs-title" className="text-[17px] font-semibold tracking-tight">Subscriptions</h2>
             {/* One line, whatever joins it. The read stamp takes only the room the text leaves, so the text is cut
                 just where the two do not fit. */}
             <span className="min-w-0 truncate text-[13px] text-muted-fg" title={roles} data-roles="">{roles}</span>
-            <ResourceStamp key={roles} className="flex-[1_0_0%]!" url="/api/subscriptions" />
+            <ResourceStamp key={roles} className="flex-[1_0_0%]!" url={LIST} />
             <Button variant="outline" className="ml-auto" onClick={() => setAdding(true)}>+ Add subscription</Button>
           </div>
-          <div className="overflow-x-auto rounded-lg border border-border">
-            {/* Fixed columns, each as wide as its longest figure ("100% Wed 23:58", "kimi-k3.1-pro" in its select), so a
-                newer reading moves none. Together they fit the app's default window; an account takes two lines. */}
-            <table className="w-full min-w-[1000px] table-fixed text-[13px]">
-              <colgroup>{['w-8', '', 'w-18', 'w-34', 'w-21', 'w-21', 'w-31', 'w-31', 'w-31', 'w-16', 'w-10'].map((w, i) => <col key={i} className={w} />)}</colgroup>
-              <thead className="bg-subtle text-left text-xs text-muted-fg">
-                <tr className="h-9">
-                  {['#', 'Subscription', 'Plan', 'Model', 'Coding', 'Reviews', '5 hour', '7 day', 'Month', 'Workers'].map((h) => <th key={h} className="px-2 font-medium">{h}</th>)}
-                  <th className="w-10"><span className="sr-only">Actions</span></th>
-                </tr>
-              </thead>
-              <tbody>{rows.map((s) => <SubRow key={s.n} s={s} rows={rows} now={now} use={use} get={get} choose={choose} bench={bench} />)}</tbody>
-            </table>
-          </div>
+          <p className="m-0 text-[13px] text-muted-fg">{`Plans are changed here. Open one to see its limits and the routes that share them.${hidden ? ` ${hidden === 1 ? 'One belongs' : `${hidden} belong`} to another owner, so ${hidden === 1 ? 'its' : 'their'} figures stay hidden.` : ''}`}</p>
+          <BoardTable label="Subscriptions" cols={COLS}>
+            <tbody>{rows.map((s) => <SubRow key={s.n} s={s} rows={rows} now={now} use={use} get={get} choose={choose} bench={bench} open={(n) => go(accountPath(n))} />)}</tbody>
+          </BoardTable>
+          {models && <TextLink className="self-start text-[13px]" onClick={() => go('/models')}>View my models →</TextLink>}
           {rows.some((s) => s.kind === GO) && (
             <p className="text-[12.5px] text-muted-fg">Go and Go Plus can run any model OpenCode Go offers; the list comes from OpenCode for this account. desk runs a model on tickets only once it has passed the bench, so the others are listed but can't be chosen. Running workers finish on the model they started with.</p>
           )}
@@ -410,7 +420,8 @@ export function SubscriptionsTab({ get, snapshot, sized = snapshot != null, now 
                   const waits = (subs?.waiting ?? []).find((w) => w.repos.some((x) => x.name === name));
                   const codesOn = codesOnOf(snapshot, r, rows);
                   const line = codesOnLine({ chain, rows, repo: r, codesOn, now });
-                  return (
+                  const cannot = cannotStart(name, r, rows.find((x) => x.n === r.coding), sr);
+                  return [
                     <tr key={r.slug} className="h-11 border-t border-border" data-repo-row={name}>
                       <td className="truncate px-3 font-medium" title={name}>{name}</td>
                       <td className="px-3">
@@ -430,8 +441,13 @@ export function SubscriptionsTab({ get, snapshot, sized = snapshot != null, now 
                       </td>
                       <td key={`workers ${sr?.workers}`} className="px-3 text-right tabular-nums">{sr?.workers ?? 0}</td>
                       <td key={`ready ${sr?.ready}`} className="px-3 text-right tabular-nums">{sr?.ready ?? 0}</td>
-                    </tr>
-                  );
+                    </tr>,
+                    cannot && (
+                      <tr key={`${r.slug} cannot`} className="border-t border-border">
+                        <td colSpan={5} className="px-3 py-2.5"><p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-cannot={name}>{cannot}</p></td>
+                      </tr>
+                    ),
+                  ];
                 })}
               </tbody>
             </table>

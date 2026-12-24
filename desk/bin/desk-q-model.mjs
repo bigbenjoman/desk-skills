@@ -2804,7 +2804,8 @@ function costsParts(repos, { now = Date.now(), costs = readCosts(costsPath()), c
 
 // The desk app's Bills tab (screen-spec §11.2): the figures Costs above shows, from the same reading,
 // as words. `header` is Costs' charged line, `rows` its table with each row's tag as `note` (`stale`
-// where it is a figure not read today), and `stale` one sentence per supplier with figures not read
+// where it is a figure not read today, `unread` where a bill of it is in no reading, so its `total` is null or
+// short, and `free` where there is nothing to bill), and `stale` one sentence per supplier with figures not read
 // today, oldest first: "hasn't answered" only where a reading failed since its last good one, with
 // that failure's time, and "up to" where its figures' ages differ. `state` is `ok`, or `none` / `unread` with `text` saying why
 // there is no figure.
@@ -2817,7 +2818,8 @@ export function billsJson({ now = Date.now(), costs = readCosts(costsPath()), ca
   const header = `Charged ${usd(c.total)} in ${month}${c.suppliers.map((s) => ` · ${SUPPLIER_LABEL[s.supplier]} ${usd(s.total)}`).join('')}`;
   const rows = c.names.map((x) => {
     const tag = costTag(x, { now, suppliersOf, repoless });
-    return { name: x.name, total: x.total, note: tag?.[0] ?? null, stale: staleReads(x, now).length > 0 };
+    const free = x.total == null && !x.cantRead && (x.free || x.freePlan);
+    return { name: x.name, total: x.total, note: tag?.[0] ?? null, stale: staleReads(x, now).length > 0, ...(free ? { free } : x.total == null || x.cantRead ? { unread: true } : {}) };
   });
   if (c.shared != null) rows.push({ name: 'shared', total: c.shared, note: m.sharedNote, stale: false });
   const reads = staleFigures(c, now);
