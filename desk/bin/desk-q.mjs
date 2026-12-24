@@ -739,7 +739,7 @@ export function interactive({
     }
     if (view.kind === 'repo') {
       const rp = repoPlace(repos, view.slug);
-      const mid = `${VIEW_KEYS} · w why nothing is running · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}`;
+      const mid = `${VIEW_KEYS} · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}w why nothing is running · `;
       return { badge: badge([rp]), ...repoParts(rp, { now, width: w, checkin, pinUsage: true, mapAt: leversAt }), ...claude(rp.q && !rp.error ? [rp] : null),
         keys: `↑↓ select · enter open · ${mid}${RESOLVE_KEY} · ${cmdKeys}`, needsKeys: `enter resolve · ↑↓ select · ${mid}${cmdKeys}` };
     }

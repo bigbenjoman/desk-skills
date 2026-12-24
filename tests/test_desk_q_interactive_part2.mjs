@@ -355,6 +355,7 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   built(20);
   await q.press('w');
   t('DS-1808 AC6 an old map is rebuilt first', `${q.opened.length} ${calls.length} ${q.frame().some((l) => l.startsWith('Opened the unblock map of voicepa in your browser. Built just now.'))}`, '2 1 true');
+  q.output.rows = 200; // tall enough for the whole list
   await q.press('?');
   t('DS-1808 AC6 the key list names w', q.frame().some((l) => /^ *w +on a repo's own screen, see why nothing is running/.test(l)), true);
   q.ui.finish(0);

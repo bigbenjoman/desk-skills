@@ -5775,7 +5775,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const head = [
     ...(title ? [`desk-q › ${r.name} · ${clock(now)}`] : []),
     ...(ep ? [`${ep.key} · ${ep.summary} · ${ep.done} of ${ep.total} children done`] : []),
-    countsLine(r, now, nc), unblockLine([r.slug], now, width, { origin: mapAt }), ...Health.healthHead(r.batches ?? [r], now, { width, named: false }),
+    countsLine(r, now, nc), ...Health.healthHead(r.batches ?? [r], now, { width, named: false }),
     ...personHead(r),
     ...capHead(), ...cloudCapHead(r),
     ...passHead(r, now),
@@ -5786,7 +5786,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...admitHead(r, now),
     ...tookHead(r, now),
     ...(r.unreadable ?? []).map(unreadableText),
-    ...((p) => (p ? [uploadPauseText(p)] : []))(uploadPause()),
+    ...((p) => (p ? [uploadPauseText(p)] : []))(uploadPause()), unblockLine([r.slug], now, width, { origin: mapAt }),
     ...(pinUsage ? [] : usageLines(usage ?? usageOf([r], now), { now, solid: solidBars(width) })),
   ];
   // No header line wraps. A sentence (a stopped loop, how to resume, a supervisor's log line, an upload

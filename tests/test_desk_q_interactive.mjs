@@ -604,7 +604,7 @@ const want10 = {
   'every epics': { yes: ['←→ or 1–7 view', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos'] },
   'every costs': { yes: ['←→ or 1–7 view', '↑↓ select', 'enter open'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
   'repo costs': { yes: ['←→ or 1–7 view', '↑↓ select', 'o open the bill', 'esc back'], no: ['enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
-  'repo queue': { yes: ['←→ or 1–7 view', 'shift+↑↓ move', 't top', '+ − workers', 'esc back'], no: ['z scale', 'a all repos'] },
+  'repo queue': { yes: ['←→ or 1–7 view', 'shift+↑↓ move', 't top', '+ − workers', 'w why nothing is running', 'esc back'], no: ['z scale', 'a all repos'] },
   'repo timeline': { yes: ['←→ or 1–7 view', 'z scale', 'esc back'], no: ['shift+↑↓', 't top', '+ −', 'a all repos'] },
   'repo days': { yes: ['←→ or 1–7 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
   'repo epics': { yes: ['←→ or 1–7 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
