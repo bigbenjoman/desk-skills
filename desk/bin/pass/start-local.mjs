@@ -82,7 +82,7 @@ import { parseVerdict } from '../undraft.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
-import { writerHeld } from '../worker-stop.mjs';
+import { lastWriterHeld, writerHeld, writerRecord } from '../worker-stop.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
@@ -109,9 +109,14 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
+const pidFileOf = (ctx, t) => join(ctx.state, 'workers', `${t.key}.pid`);
 // Why ticket `t`'s last session is not known to have ended, or null (worker-stop.mjs writerHeld).
 // `ctx.processRows` stands in for the process table.
-const lastWriter = (ctx, t, opts = {}) => writerHeld(t.session_id, { pidFile: join(ctx.state, 'workers', `${t.key}.pid`), bootMs: ctx.bootMs ?? null, rows: ctx.processRows, ...opts });
+const lastWriter = (ctx, t, opts = {}) => writerHeld(t.session_id, { pidFile: pidFileOf(ctx, t), bootMs: ctx.bootMs ?? null, rows: ctx.processRows, ...opts });
+// The same for a checkpoint, strictly: its session, whose pid record an earlier start from a checkpoint
+// kept where that start's session wrote over the file, and then the session the file names now.
+const checkpointWriter = (ctx, t, users) => lastWriter(ctx, t, { kept: t.checkpoint_from?.writer, strict: true, users })
+  ?? lastWriterHeld(join(ctx.state, 'workers'), t.key, null, { bootMs: ctx.bootMs ?? null, rows: ctx.processRows });
 
 // A killed worker resumes in its own session, worktree, branch and log, through spawn-worker.sh and
 // so inside the worker sandbox, with AUTOPILOT_RESUME as its next prompt. Its briefing is the one it
@@ -525,7 +530,7 @@ export async function startFromCheckpoint(ctx, t, pick) {
   const { state: STATE, E, q, report, sayWait } = ctx;
   const usersOf = ctx.worktreeUsers ?? ((wt) => dirUsers(wt, [process.pid, process.ppid], processCwds({ fresh: true })));
   const refusal = () => (pick.codex ? 'a Codex worker starts only a build from Stage 0'
-    : checkpointRefusal(t, { owner: E.configValue('github-handle'), to: recipientOf(pick), held: lastWriter(ctx, t, { strict: true, users: usersOf(t.worktree) }) }));
+    : checkpointRefusal(t, { owner: E.configValue('github-handle'), to: recipientOf(pick), held: checkpointWriter(ctx, t, usersOf(t.worktree)) }));
   // Whether the queue still holds this checkpoint for this session: one spent, replaced or unread is not `t`'s to use or park.
   const current = () => {
     const row = E.readQueueOrNull()?.tickets?.[t.key];
@@ -546,7 +551,7 @@ export async function startFromCheckpoint(ctx, t, pick) {
   const briefPath = writeBrief(ctx, { key: t.key, merge_after: t.merge_after ?? null, database: t.database ?? null }, t.worktree, renderCheckpoint(t));
   const started = await startSession(ctx, t, pick, { path: 'checkpoint', stage, briefPath, outageStage: stage, what: 'the checkpoint',
     fail: (cause) => parkIt(`the new session could not be spawned: ${cause}`, heldAgain(takenOver(t))),
-    sets: (sid) => ['checkpoint=null', `checkpoint_from=${JSON.stringify(takenOver(t, sid))}`],
+    sets: (sid) => ['checkpoint=null', `checkpoint_from=${JSON.stringify(takenOver(t, sid, writerRecord(pidFileOf(ctx, t), t.session_id, t.checkpoint_from?.writer)))}`],
     guard: () => {
       if (!current()) return spent;
       const now = refusal();

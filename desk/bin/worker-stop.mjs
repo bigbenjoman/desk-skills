@@ -47,6 +47,15 @@ export const readPid = (file) => {
   } catch { return null; }
 };
 
+// Session `sid`'s pid record, { pid, session, at }, `at` when it was written (ms, null unread): the pid
+// file's while it names `sid`, else `kept`, the same record read before another session wrote the file.
+export function writerRecord(pidFile, sid, kept = null) {
+  const rec = readPid(pidFile);
+  if (rec?.session !== sid) return kept?.session === sid ? kept : null;
+  const at = writtenAt(pidFile);
+  return { ...rec, at: Number.isFinite(at) ? at : null };
+}
+
 // Why session `sid`'s writer is not known to have ended, or null where it has: a second writer may start
 // on its branch only on null. It has not ended while a process still runs the session, or while one is
 // left in the group its wrapper led (`pidFile`), whose parent is gone and whose command line names no
@@ -54,20 +63,20 @@ export const readPid = (file) => {
 // number may be another's now. So it is where a process holds the wrapper's own pid without running the
 // session: a pid is given out again only once no group has its number. An unread process table is never taken as an end. With `strict`, neither
 // is a session no pid file names, nor one whose worktree processes work in: `users` is those
-// (suite-wait.mjs dirUsers), null where they could not be read.
-export function writerHeld(sid, { pidFile, rows = processRows, bootMs = null, strict = false, users = null }) {
+// (suite-wait.mjs dirUsers), null where they could not be read. `kept` is a record of `sid` read earlier
+// (writerRecord), for one whose pid file a later session has written over.
+export function writerHeld(sid, { pidFile, kept = null, rows = processRows, bootMs = null, strict = false, users = null }) {
   let table;
   try { table = rows(); } catch (e) { return `the process table could not be read (${e.message})`; }
   const running = targetPids(workerProcs(sid, table), table);
   if (running.length) return `pid ${running.join(', ')} still runs session ${sid}`;
-  const rec = readPid(pidFile);
-  const recorded = rec?.session === sid;
-  if (recorded && (bootMs == null || writtenAt(pidFile) >= bootMs) && !table.some((r) => r.pid === rec.pid)) {
+  const rec = writerRecord(pidFile, sid, kept);
+  if (rec && (bootMs == null || (rec.at ?? Infinity) >= bootMs) && !table.some((r) => r.pid === rec.pid)) {
     const left = table.filter((r) => r.pgid === rec.pid).map((r) => r.pid);
     if (left.length) return `pid ${left.join(', ')} is left in process group ${rec.pid}, which session ${sid} ran in`;
   }
   if (!strict) return null;
-  if (!recorded) return `no record names the process group session ${sid} ran in`;
+  if (!rec) return `no record names the process group session ${sid} ran in`;
   if (!users) return 'the processes working in its worktree could not be read';
   return users.length ? `pid ${users.map((u) => u.pid).join(', ')} works in its worktree` : null;
 }

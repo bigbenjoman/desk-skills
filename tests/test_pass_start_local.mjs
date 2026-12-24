@@ -1,5 +1,6 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
 // layer: L2
+import { heldAgain, takeoverOf } from '../desk/bin/codex-attempt.mjs';
 import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
@@ -596,7 +597,38 @@ for (const [what, out, extra] of [
   await startFromCheckpoint(own.ctx, own.tk, pick);
   t('DS-1870 desk\'s own untracked files do not refuse it', own.rec.spawns.length, 1);
   // A start that fails, before or after it was recorded running, leaves the interrupted build held and parked.
-  t('DS-1870 AC3 the running record names the build it took over', own.rec.running[0][1].includes(`checkpoint_from=${j({ by: 'sid-new', session: 'sid-gone', login: own.tk.login })}`), true);
+  const fields = (sets) => Object.fromEntries(sets.map((f) => { const [, k, v] = /^([^=]+)=(.*)$/s.exec(f); try { return [k, JSON.parse(v)]; } catch { return [k, v]; } }));
+  const { writer, ...from } = fields(own.rec.running[0][1]).checkpoint_from;
+  t('DS-1870 AC3 the running record names the build it took over, and keeps its pid record', j([from, writer.pid, writer.session, writer.at > 0]), j([{ by: 'sid-new', session: 'sid-gone', login: own.tk.login }, 4200, 'sid-gone', true]));
+  // The new session's wrapper writes over the pid file, then claude refuses to start: the build is held
+  // again as pass/advance.mjs holds it, and a second approval starts one session, twice over.
+  const refusedOnce = async (edit = () => {}) => {
+    const c = setup();
+    const refuse = async (n) => {
+      await startFromCheckpoint(c.ctx, c.tk, pick);
+      const row = Object.assign(c.queue.tickets['DS-40'], fields(c.rec.running[n][1]));
+      writeFileSync(join(c.state, 'workers', 'DS-40.pid'), `${4300 + n} sid-new\n`);
+      Object.assign(row, fields(heldAgain(takeoverOf(row))), { state: 'triaged', checkpoint: structuredClone(own.tk.checkpoint) });
+      Object.assign(row.checkpoint, { head: c.cpHead, base: c.base });
+      c.tk = structuredClone(row);
+    };
+    await refuse(0);
+    edit(c);
+    return { c, refuse };
+  };
+  const again = await refusedOnce();
+  await again.refuse(1);
+  await startFromCheckpoint(again.c.ctx, again.c.tk, pick);
+  t('DS-1870 AC3 after a refused start each new approval starts one session', j([again.c.rec.spawns.length, again.c.rec.q.filter((a) => a[0] === 'park')]), j([3, []]));
+  for (const [what, says, edit] of [
+    ['a process left in the refused session\'s group', 'is left in process group 4300', (c) => { c.ctx.processRows = () => [{ pid: 4301, ppid: 1, pgid: 4300, args: 'node x' }]; }],
+    ['a process left in the interrupted session\'s group', 'is left in process group 4200', (c) => { c.ctx.processRows = () => [{ pid: 4201, ppid: 1, pgid: 4200, args: 'node x' }]; }],
+    ['a kept record of another session', 'no record names the process group', (c) => { c.tk.checkpoint_from.writer.session = 'sid-x'; }],
+  ]) {
+    const { c } = await refusedOnce(edit);
+    await startFromCheckpoint(c.ctx, c.tk, pick);
+    t(`DS-1870 AC1 after a refused start, ${what} still refuses a new approval`, j([c.rec.spawns.length, c.rec.q.find((a) => a[0] === 'park')?.[2].includes(says)]), j([1, true]));
+  }
   for (const [what, extra] of [
     ['a refused spawn', { spawnRefusal: () => 'no room' }],
     ['a failed preflight', { envOutage: () => false, preflightStart: () => ({ failure: 'FAIL x', cost: { usd: 0, turns: 0, skipped: false }, limit: false }) }],
@@ -605,7 +637,7 @@ for (const [what, out, extra] of [
     Object.assign(c.ctx, extra);
     await startFromCheckpoint(c.ctx, c.tk, pick);
     t(`DS-1870 AC3 ${what} parks, its interrupted build held again, never failed or triaged`, j([c.rec.q[0], c.rec.q[1]?.slice(0, 2), c.rec.failed]),
-      j([['set', 'DS-40', 'session_id=sid-gone', `login=${j(c.tk.login)}`, 'checkpoint=null', 'checkpoint_from=null', 'handoff=null', 'resume=null', 'port=null'], ['park', 'DS-40'], []]));
+      j([['set', 'DS-40', 'session_id=sid-gone', `login=${j(c.tk.login)}`, 'checkpoint=null', 'handoff=null', 'resume=null', 'port=null'], ['park', 'DS-40'], []]));
   }
 }
 
