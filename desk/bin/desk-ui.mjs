@@ -80,8 +80,6 @@
 // Subscription writes (Usage & costs, screen-spec §11.4) run desk-env, one at a time across the machine;
 // desk-env's refusal (exit 1 or 4, nothing changed) is 409 with its text as written. One that took tells
 // the change stream at once.
-//   POST /api/repos/<slug>/subscription {to}      desk-env subscription set <slug> <default|email>; the body
-//                                 adds next_pass_at, the repo's next pass (when its new workers move)
 //   POST /api/logins {op, tool, name, rule?}       desk-env logins set <tool> <name> <unused|off>,
 //                                 logins default <tool> <name> or logins remove <tool> <name>
 //   POST /api/logins {op: 'add', tool: 'claude'}   opens Terminal on the next login folder's sign-in
@@ -101,7 +99,7 @@
 // the other numbers on its account, and the `routes` that draw on it (desk-ui-models.mjs planRoutes). `pool` is
 // the first number on a row's account, so rows that share one allowance share it. A row of another owner's
 // (subscription-owners.mjs) has its number and kind, `restricted` and nothing else, and reading or
-// writing it by number is 403 `restricted`. GET
+// writing it by number is 403 `restricted`; a write's output that names one is left out (ownWords). GET
 // /api/subscriptions/<n>/models is desk-env subscription models <n> --json. A read desk-env refuses is 409
 // with its text, an unknown number 404. A write naming a subscription by number also names it as read,
 // {kind, name}, and changes nothing (409) once that number is another subscription's.
@@ -400,12 +398,10 @@ const SUPERVISOR_FIELDS = new Set(['on', 'confirm']);
 // queue.mjs's refusal when another process held the queue's lock past its wait (queue.mjs lock()).
 const LOCK_HELD = /\bthe queue is locked by pid\b/;
 const SUB_STATUS = { 0: 200, 1: 409, 4: 409 };
-const SUB_FIELDS = new Set(['to']);
 const LOGIN_FIELDS = new Set(['op', 'tool', 'name', 'rule']);
 // The rules Desk sets: off, and unused to turn one back on. The default has its own op.
 const LOGIN_RULES = new Set(['unused', 'off']);
 const LOGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const SUB_EMAIL = /^[^\s@-][^\s@]{0,99}@[^\s@]{1,100}$/;
 // Every subscription write runs in this one lane: a pin and a turn off of the same subscription must not
 // pass each other, as desk refuses one against the other.
 const SUBS_LANE = ':subscriptions';
@@ -1133,29 +1129,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (ran.exit === 0) try { json = JSON.parse(ran.stdout); } catch { /* not JSON */ }
     return { ran, json };
   };
-  async function runDeskEnv(res, path, args, more = {}) {
-    let ran;
-    try { ran = await deskEnvWrite(path, args); } catch (e) { console.error(`desk-ui: ${args.slice(0, 2).join(' ')}: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
-    return send(res, SUB_STATUS[ran.exit] ?? 500, { ...ran, ...more });
-  }
-
-  // POST /api/repos/<slug>/subscription {to}: desk-env subscription set <slug> <default|email>. The
-  // answer carries the repo's next pass, which is when its new workers start on the subscription.
-  async function setSubscription(req, res, path, slugPart, query) {
-    const body = await jsonOnly(req, res, query, SUB_FIELDS);
-    if (!body) return;
-    let slug;
-    try { slug = decodeURIComponent(slugPart); } catch { return refuse(res, 400, 'repo', 'That is not a configured repo.'); }
-    const { to } = body;
-    if (typeof to !== 'string' || !(to === 'default' || SUB_EMAIL.test(to))) return refuse(res, 400, 'to', "to is default or a subscription's email.");
-    let next;
-    try {
-      const { all } = await loadAll();
-      const own = all.filter((r) => r.slug === slug);
-      if (!own.length) return refuse(res, 400, 'repo', 'That is not a configured repo.');
-      next = nextPassAt(own, clock());
-    } catch (e) { console.error(`desk-ui: subscription: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
-    return runDeskEnv(res, path, ['subscription', 'set', slug, to], { next_pass_at: next });
+  // `owners` is read before the write, which can take a subscription out of the file.
+  async function runDeskEnv(res, path, args) {
+    let ran, owners;
+    try { owners = Owners.subscriptionOwners({ now: clock() }); ran = await deskEnvWrite(path, args); } catch (e) { console.error(`desk-ui: ${args.slice(0, 2).join(' ')}: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    return send(res, SUB_STATUS[ran.exit] ?? 500, Owners.ownWords(ran, owners));
   }
 
   // ---- every subscription, numbered (Usage & costs' Subscriptions tab) ----
@@ -1224,7 +1202,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const owners = Owners.subscriptionOwners({ now: clock() });
     if (s && owners.restricted(s.kind, s.name)) return { refuse: notYours(n) };
     if (s && (s.kind !== who.kind || s.name !== who.name)) return { refuse: [409, 'changed', `The subscriptions changed: #${n} is now ${s.kind} ${s.name}, not ${who.kind} ${who.name}, so nothing was changed. Read them again.`] };
-    return { ran: await deskEnvRun(path, args), list: json, owners };
+    return { ran: Owners.ownWords(await deskEnvRun(path, args), owners), list: json, owners };
   });
   // byNumber, answering its refusal or failure itself.   -> { ran, list } | null when answered
   async function runByNumber(res, path, n, who, args) {
@@ -2671,8 +2649,6 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
         return (qw[2] === 'move' ? moveTicket : qw[2] === 'workers' ? setWorkers : setSupervisor)(req, res, path, qw[1], query);
       }
-      const sb = path.match(/^\/api\/repos\/([^/]+)\/subscription$/);
-      if (sb) return method === 'POST' ? setSubscription(req, res, path, sb[1], query) : refuse(res, 405, 'method', 'POST only.');
       const rp = path.match(/^\/api\/repos\/([^/]+)\/(coding|reviews)$/);
       if (rp) return method === 'PUT' ? setRepoPin(req, res, path, rp[1], rp[2], query) : refuse(res, 405, 'method', 'PUT only.');
       if (path === '/api/subscriptions') {

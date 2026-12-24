@@ -143,7 +143,6 @@ function CardResult({ s, res }) {
         {res.action === 'unused' && <p className="text-[12.5px]">{`✓ ${s.name} is unused: desk can pick it again.`}</p>}
         {res.action === 'on' && <p className="text-[12.5px]">{`✓ ${s.name} is on again as the default Claude subscription. New workers start on it from the next pass.`}</p>}
         {res.action === 'default' && <p className="text-[12.5px]">{`✓ ${s.name} is the default Claude subscription. New workers start on it from the next pass. Running and resumed workers stay on their current subscription.`}</p>}
-        {res.action === 'remove' && <p className="text-[12.5px]">{`✓ ${s.name} is out of desk's list. Its folder and sign-in stay on this computer.`}</p>}
         <Ran command={res.command} />
       </div>
     );

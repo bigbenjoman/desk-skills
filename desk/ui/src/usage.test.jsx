@@ -115,6 +115,19 @@ describe('Usage & costs', () => {
     expect(document.querySelector('[data-window^="2 "]')).toBe(null);
   });
 
+  it('DS-1884 a shared allowance is judged by the login in use, not one that is off or signed out', async () => {
+    const limit = { type: 'seven_day', at: RESET };
+    for (const first of [{ rule: 'off' }, { unusable: { label: 'Signed out', why: 'is signed out' } }]) {
+      const rows = apiRows().map((r) => ({ ...r, pool: r.n === 2 ? 1 : r.n }));
+      rows[1] = { ...rows[1], reading: rows[0].reading, limit, unusable: null, rule: 'unused' };
+      rows[0] = { ...rows[0], limit, ...first };
+      await usageTab(serveSubs({ rows }));
+      expect(window_('2 seven_day')[3]).toMatch(/^Hold until /);
+      expect(document.querySelector('[data-window^="1 "]')).toBe(null);
+      cleanup();
+    }
+  });
+
   it('DS-1884 the Usage tab holds no control on a subscription: an account opens its page', async () => {
     const go = vi.fn();
     await usageTab(serveSubs(), subscriptions(), { go });
@@ -709,6 +722,17 @@ describe('DS-1884 a subscription\'s page', () => {
     p.rerender(p.at(subscriptions()));
     await screen.findByRole('heading', { name: '#1 is another subscription now' });
     expect(document.querySelector('[data-window]')).toBe(null);
+  });
+
+  it('a number opened again after a renumbering shows the subscription it is now, not a warning', async () => {
+    let row_ = apiRows()[0];
+    const p = accountPage(() => jsonOf({ ...row_, shared_with: [], routes: [] }));
+    await screen.findByRole('heading', { name: '#1 Claude Ultra' });
+    p.unmount();
+    row_ = { ...apiRows()[5], n: 1 };
+    render(p.at());
+    expect(await screen.findByRole('heading', { name: '#1 Go Plus' })).toBeTruthy();
+    expect(screen.queryByText(/another subscription now/)).toBe(null);
   });
 
   it('a number nobody has, a server that is down and a plan with no route each say so', async () => {

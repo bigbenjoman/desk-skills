@@ -57,6 +57,7 @@ import { addMonths } from './day-keys.mjs';
 import * as E from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
 import { LOCAL, localVerdict, sourceOf } from './local-inference.mjs';
+import { readSubscriptions, subscriptionPools } from './logins.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
 import { isFable, iso, over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
@@ -513,9 +514,11 @@ export function planRoutes(kind, name, now = Date.now()) {
   const { owner, state } = sessionOwner();
   if (!owner) return { routes_state: state, routes: [] };
   let s;
-  try { s = readModels(owner, { now }); } catch (e) { console.error(`desk-ui: models: ${e.message}`); return { routes_state: 'unreadable', routes: [] }; }
+  let subs;
+  try { subs = readSubscriptions(E.subscriptionsPath()); s = readModels(owner, { subs, now }); } catch (e) { console.error(`desk-ui: models: ${e.message}`); return { routes_state: 'unreadable', routes: [] }; }
   if (s.why) console.error(`desk-ui: models: ${s.why}`);
-  const pools = new Set(s.pools.filter((p) => p.subscriptions.includes(`${kind} ${name}`)).map((p) => p.id));
+  const names = new Set((subscriptionPools(subs).find((p) => p.kind === kind && p.names.includes(name))?.names ?? [name]).map((n) => `${kind} ${n}`));
+  const pools = new Set(s.pools.filter((p) => p.subscriptions.some((x) => names.has(x))).map((p) => p.id));
   // Judged on this allowance alone, whatever else covers the route.
   const routes = s.routes.map((r) => ({ ...r, entitlements: r.entitlements.filter((e) => pools.has(e.pool_id)) })).filter((r) => r.entitlements.length).sort((a, b) => byText(a.model.release, b.model.release) || byEffort(a, b) || byText(a.id, b.id));
   return { routes_state: s.state, routes: routes.map((r) => ({ id: r.id, release: r.model.release, publisher: r.model.publisher, effort: r.effort, harness: r.harness, path: r.path,

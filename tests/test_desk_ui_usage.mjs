@@ -119,7 +119,7 @@ claudeReading('personal', [0.32, at(26, 13, 10)], [1, at(1 + 30, 8, 0)]);
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('AC6 the default at its limit carries the limit and its reset', byEmail(s.claude, 'ben@studia.example').limit, { type: 'seven_day', at: at(31, 8, 0) * 1000 });
 t('AC3 desk-skills waits for ben@studia.example with its ready tickets, until the reset',
-  s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
+  s.waiting, [{ email: 'ben@studia.example', kind: 'claude', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
 
 // ---- DS-1724: the same limit with spare stored as Claude's fallback by an older desk. Desk never moves
 // work to a second Claude login, so spare is unused and desk-skills waits for the default, even with a
@@ -133,7 +133,7 @@ s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('DS-1724 a retired fallback reads Unused, never Fallback', byEmail(s.claude, 'ben@personal.example').badge, 'Unused');
 t('DS-1724 (f) the snapshot carries no fallback, is_fallback or on_fallback key', [s, ...s.claude, ...s.repos].some((o) => ['fallback', 'is_fallback', 'on_fallback'].some((k) => k in o)), false);
 t('DS-1724 desk-skills waits for the default, whatever an older switch record says', s.waiting,
-  [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
+  [{ email: 'ben@studia.example', kind: 'claude', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
 queue('studia__desk-skills', 3);
 const settingsRows = S.subscriptionsView(Q.usageViewJson(Q.loadRepos(FIXED), { now: FIXED }).logins).rows;
 t('DS-1724 Settings badges it Unused too', settingsRows.find((r) => r.email === 'ben@personal.example')?.badge, 'Unused');
@@ -503,8 +503,20 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       const r = await api(method, path, body);
       t(`DS-1884 AC3 ${name} is refused, naming none of its fields, and changes nothing`, [r.status, r.json?.error?.code, Object.keys(r.json ?? {}), hidden.test(JSON.stringify(r.json)), snapOf() === kept], [403, 'restricted', ['error'], false, true]);
     }
+    t('DS-1884 AC1 a login that shares the account lists the same routes, though the snapshot names only the other', (await api('GET', '/api/subscriptions/3')).json?.routes?.map((r) => [r.release, r.effort]), [['pro', 'low'], ['pro', 'high']]);
     const drawn = async () => (await E.buildModel(FIXED)).body.subscriptions;
     const mine = await drawn();
+    t('DS-1884 AC3 its figures as a role\'s default are left out of the usage lines', (await E.buildModel(FIXED)).body.usage.defaults.map((d) => d.n), [6]);
+    const O = await import(join(BIN, 'subscription-owners.mjs'));
+    const owners = O.subscriptionOwners({ now: FIXED });
+    const onIt = { slug: 'x', name: 'x', source: 'row', known: false, on: null, off: null };
+    const cut = O.ownOnly({ claude: [], codex: [], default_email: null, repos: [{ ...onIt, email: 'ops@studia.example', off: 'ops@studia.example' }, { ...onIt, email: 'cx1' }, { ...onIt, email: 'ben@studia.example' }],
+      waiting: [{ kind: 'claude', name: 'work' }, { kind: 'claude', name: 'personal' }] }, owners);
+    t('DS-1884 AC3 a repo pinned to one that is off, or to a Codex one, names no account, and a wait on one is left out', [cut.repos.map((r) => [r.email, r.off]), cut.waiting.map((w) => w.name)],
+      [[[null, null], [null, null], ['ben@studia.example', null]], ['personal']]);
+    const took = await api('POST', '/api/subscriptions/6/role', { role: 'reviews', ...GMAIL });
+    t('DS-1884 AC3 a write that replaces it as the default does not name it', [took.status, took.json?.was, hidden.test(JSON.stringify(took.json)), /cx1/.test(took.json?.stdout ?? '')], [200, null, false, false]);
+    t('DS-1884 control: a write naming only your own keeps desk-env\'s words', O.ownWords({ exit: 0, stdout: '#1 claude personal workers\n', stderr: '' }, owners).stdout, '#1 claude personal workers\n');
     t('DS-1884 AC3 the snapshot every window gets leaves them out, and the account a repo on one names', [mine.claude.map((x) => x.name), mine.codex.map((x) => x.name), hidden.test(JSON.stringify(mine))], [['personal', 'spare'], ['cx2'], false]);
 
     writeFileSync(ownerFile, 'employer\n');

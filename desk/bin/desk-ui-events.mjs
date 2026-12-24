@@ -101,10 +101,16 @@ function readAll(Q, H, now, memory, Owners) {
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
   // An unreadable subscriptions file blanks only the Usage & costs figures, never every screen.
+  // With another owner here, it blanks the usage lines too, as whose they are cannot be told.
   try {
     const subs = Q.subscriptionsJson(repos, { now });
-    body.subscriptions = Owners ? Owners.ownOnly(subs, Owners.subscriptionOwners({ now })) : subs;
-  } catch (e) { body.subscriptions = { error: e.message }; }
+    const owners = Owners?.subscriptionOwners({ now });
+    body.subscriptions = owners ? Owners.ownOnly(subs, owners) : subs;
+    if (owners) body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default)?.name, owners);
+  } catch (e) {
+    body.subscriptions = { error: e.message };
+    if (Owners) body.usage = Owners.ownUsage(body.usage, null, null);
+  }
   const tickets = {};
   for (const s of body.repos ?? []) {
     const r = s.error ? null : Q.repoPlace(repos, s.id);

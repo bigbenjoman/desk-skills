@@ -28,11 +28,13 @@ export const windowsOf = (s) => WINDOWS.filter(([k]) => s.reading && !s.reading.
 const readOf = (s) => windowsOf(s).filter((x) => x.w);
 
 // The rows grouped by the allowance they draw on (`pool`, the first number on an account), each group
-// { s, all }: `s` is the row whose reading stands for it, one at a limit first, then one with a reading.
+// { s, all }: `s` is the row whose reading stands for it, one desk can use before one off or signed out, and of
+// those one at a limit first, then one with a reading.
 export function byPool(rows) {
   const groups = new Map();
   for (const s of rows) groups.set(s.pool ?? s.n, [...(groups.get(s.pool ?? s.n) ?? []), s]);
-  return [...groups.values()].map((all) => ({ s: all.find((x) => x.limit) ?? all.find((x) => !x.unusable && readOf(x).length) ?? all.find((x) => !x.unusable) ?? all[0], all }));
+  const best = (xs) => xs.find((x) => x.limit) ?? xs.find((x) => readOf(x).length) ?? xs[0];
+  return [...groups.values()].map((all) => ({ s: best(all.filter((x) => !x.unusable && x.rule !== 'off')) ?? best(all), all }));
 }
 
 // What is left of a row's allowance, in a word: a state desk knows, never a guess at one it has not read.
@@ -106,9 +108,6 @@ export function level(pct, limited) {
   if (pct >= 70) return { word: 'Watch', tone: 'needs' };
   return { word: 'Fine', tone: 'done' };
 }
-
-// The subscription's limit on its 7-day window, or null.
-export const weekLimit = (s) => (s?.limit?.type === 'seven_day' ? s.limit : null);
 
 // The probe stamp: "Checked 10:05 · next 10:10", or stale once the reading is over two intervals old.
 export function probeStamp(subs, now) {

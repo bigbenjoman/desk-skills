@@ -5,7 +5,7 @@ import { useEffect, useRef } from 'react';
 import { BoardTable, CELL, GUTTER, ROW, Tag, TextLink } from './boards.jsx';
 import { useRead } from './fetch-json.js';
 import { Hold, Unanswered } from './loading.jsx';
-import { effortName } from './models-catalogue.js';
+import { harnessName, nameAt } from './models-catalogue.js';
 import { nameOf, workOf } from './subscriptions-tab.jsx';
 import { CardActions } from './subscription-writes.jsx';
 import { WindowRows, WINDOW_COLS } from './allowance-windows.jsx';
@@ -13,7 +13,6 @@ import { allowanceOf, HARNESS, tagOf } from './usage-figures.js';
 import { listed, plural } from './words.js';
 
 const LIST = '/usage/subscriptions';
-const HARNESS_OF = { claude: HARNESS.claude, codex: HARNESS.codex, opencode: 'OpenCode' };
 const STATE = { ready: ['Ready', 'good'], held: ['Held', 'warn'], retired: ['Retired', 'neutral'], prohibited: ['Never used', 'neutral'] };
 const ROUTE_COLS = [{ name: 'Model', w: 30 }, { name: 'Runs in', w: 18 }, { name: 'Invocation path', w: 36 }, { name: 'State', w: 16 }];
 // Why there are no routes to list, by the Models snapshot's state.
@@ -59,11 +58,11 @@ function Account({ s, subs, now, write, go, models }) {
           <BoardTable label="Routes on this plan" cols={ROUTE_COLS}>
             <tbody>{routes.map((r) => {
               const [word, tone] = STATE[r.state] ?? STATE.held;
-              const name = r.effort == null ? r.release : `${r.release} · ${effortName(r.effort)}`;
+              const name = nameAt(r, r);
               return (
                 <tr key={r.id} className={ROW} data-route={r.id}>
                   <td className={`${CELL} truncate font-medium`} title={name}>{name}</td>
-                  <td className={`${CELL} truncate`}>{HARNESS_OF[r.harness] ?? r.harness}</td>
+                  <td className={`${CELL} truncate`}>{harnessName(r.harness)}</td>
                   <td className={`${CELL} font-mono text-xs break-all`}>{r.path}</td>
                   <td className={CELL}><Tag tone={tone}>{word}</Tag></td>
                 </tr>
@@ -85,12 +84,13 @@ function Account({ s, subs, now, write, go, models }) {
 
 // `n` is the number in the path, and `write` runs one POST /api/logins body.
 export function AccountPage({ n, get, subs, now, write, go, models }) {
-  const [answer, reload] = useRead(get, `/api/subscriptions/${n}`, failed, [subs]);
+  const [answer, reload, , fresh] = useRead(get, `/api/subscriptions/${n}`, failed, [subs]);
   const row = answer && answer.n != null ? answer : null;
   // The subscription this page opened on: numbers follow the file's order, so one removed gives its number to the next.
+  // The answer the window held may be the one before a renumbering, so only the server's says which it is.
   const opened = useRef(null);
-  if (row && opened.current == null) opened.current = `${row.kind} ${row.name}`;
-  const moved = row && opened.current !== `${row.kind} ${row.name}`;
+  if (row && fresh && opened.current == null) opened.current = `${row.kind} ${row.name}`;
+  const moved = row && opened.current != null && opened.current !== `${row.kind} ${row.name}`;
   // Whoever opened the page by a link in the table is put at its title, once it has one.
   const box = useRef(null);
   const ready = !!answer;

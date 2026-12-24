@@ -457,7 +457,7 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
   const unread = b.rows.filter((r) => r.unread || (r.total == null && !r.free)).length;
   const share = (r) => (r.free ? '–' : unread || r.total == null ? <UnknownBill /> : b.total > 0 ? `${Math.round((r.total / b.total) * 100)}%` : '0%');
   const figures = [{ id: 'total', label: unread ? 'Charged so far' : 'Charged', sub: unread ? `${plural(unread, 'bill')} not read` : null, value: usd(b.total) },
-    ...(b.suppliers ?? []).map((s) => ({ id: s.supplier, label: s.label, value: s.total == null ? <UnknownBill /> : usd(s.total) }))];
+    ...(b.suppliers ?? []).map((s) => ({ id: s.supplier, label: s.label, sub: s.unread && s.total != null ? 'So far' : null, value: s.total == null ? <UnknownBill /> : usd(s.total) }))];
   return (
     <div className={`flex flex-col gap-4 py-4.5 ${GUTTER}`}>
       <h2 className="m-0 text-[17px] font-semibold tracking-tight" data-bills-header="">{`Bills${b.month ? ` · ${b.month}` : ''}`}</h2>
