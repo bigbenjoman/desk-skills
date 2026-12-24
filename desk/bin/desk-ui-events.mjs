@@ -106,7 +106,7 @@ function readAll(Q, H, now, memory, Owners) {
     const subs = Q.subscriptionsJson(repos, { now });
     const owners = Owners?.subscriptionOwners({ now });
     body.subscriptions = owners ? Owners.ownOnly(subs, owners) : subs;
-    if (owners) body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default)?.name, owners);
+    if (owners) body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default), owners);
   } catch (e) {
     body.subscriptions = { error: e.message };
     if (Owners) body.usage = Owners.ownUsage(body.usage, null, null);

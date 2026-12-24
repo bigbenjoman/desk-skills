@@ -268,6 +268,16 @@ for (const team of Object.values(noShared.vercel.teams)) team.lines = team.lines
 t('DS-1884 AC2 and with nothing else shared, there is still a shared row, with no amount', sharedOf(Q.billsJson({ now: FIXED, cache: noShared })), [{ name: 'shared', total: null, note: '◌ GitHub shared bill not read', unread: true }, true]);
 noShared.github.shared.bigbenjoman = { ...october().github.shared.bigbenjoman, failed: { at: FIXED, why: 'HTTP 502' } };
 t('DS-1884 control: with this month\'s shared charge kept from an earlier reading it is not unread', sharedOf(Q.billsJson({ now: FIXED, cache: noShared }))[0], { name: 'shared', total: 2.56, note: 'GitHub storage $2.56' });
+// A name whose GitHub bill cannot be read, on a Neon org whose use was read but holds a unit with no price.
+const onNeon = (name, project, prices) => ({ supplier: 'neon', key: `org-x/${project}`, name, repo: null, orgId: 'org-x', plan: 'scale', fee: 5, prices, project });
+const neonBills = (prices) => {
+  const cache = october(), compute = { compute_unit_seconds: 7200 }, period = cache.github.period;
+  cache.neon = { at: FIXED, period, orgs: { 'org-x': { at: FIXED, period, usage: { p1: compute, p2: compute }, cantRead: null, failed: null } } };
+  return Q.billsJson({ now: FIXED, cache, costs: { exists, budget, entries: [...readCosts(join(FIX, 'costs.md')).entries, onNeon('pranicuk', 'p1', prices), onNeon('forewatt', 'p2', { compute: 0.14 })] } });
+};
+const neonSum = (b) => [b.suppliers.find((s) => s.supplier === 'neon'), b.rows.find((r) => r.name === 'pranicuk').unread ?? false, b.rows.find((r) => r.name === 'shared').unread ?? false];
+t('DS-1884 AC2 Neon\'s sum is marked short where a name\'s use has no price, though its GitHub bill cannot be read either', neonSum(neonBills({ storage: 0.35 })), [{ supplier: 'neon', label: 'Neon', total: 5.28, unread: true }, true, false]);
+t('DS-1884 control: with every unit priced Neon\'s sum is whole', neonSum(neonBills({ compute: 0.14 })), [{ supplier: 'neon', label: 'Neon', total: 5.56 }, true, false]);
 t('the total says how many bills are old',[bills.total, bills.total_note], [899.97, 'includes 1 bill from 2 days ago']);
 // The Bills tab folds the rows charged $0.00, `shared` aside (costs.jsx BillsTab; its fold is costs.test.jsx's AC8).
 // No October project totals $0.00: yield-index's GitHub and AWS charges are $0.00 but Vercel charged it $0.48.

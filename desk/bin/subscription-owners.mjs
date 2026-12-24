@@ -6,10 +6,15 @@
 // as they spend one allowance. One no snapshot names is not restricted, as a login just added is in none yet.
 // Where another owner's snapshot cannot be read, whose the rest are cannot be told, so every one the session's
 // own snapshot does not name is restricted.
+// A login the file does not list (its row cannot be read, or was deleted or removed) is judged by its folder and
+// account too, as desk finds a signed-in folder again under the folder's own name, which its row need not have had.
+// While another owner's snapshot names a login of that kind the file no longer places, any found folder may be it.
 import * as E from './desk-env.mjs';
-import { statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { defaultLogin, KIND_LABEL, loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, subscriptionPools } from './logins.mjs';
+import { claudeLogins } from './claude-logins.mjs';
+import { codexLogins } from './codex-usage.mjs';
+import { defaultLogin, GO, goKeyPath, goRow, KIND_LABEL, login, loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, sameAccount, subscriptionPools } from './logins.mjs';
 import { othersHere, sessionOwner } from './models-owner.mjs';
 import { readModels } from './models-store.mjs';
 
@@ -32,7 +37,8 @@ function sameFolder(a, b) {
 
 // What a line of text can call subscription `s`: its name, its label and each account it is recorded on. One an
 // owner's snapshot names and the file does not list (its row cannot be read, say) has no folder, and only its name.
-const wordsOf = (s) => (!s.dir ? [s.name] : [s.name, s.account, loginAccount(s).email, s.tool === 'codex' ? loginLabelOf(s) : null]).filter(Boolean).map((w) => w.toLowerCase());
+// `default` is desk's own word, not a name, for a tool's own folder the file does not list.
+const wordsOf = (s) => (!s.dir ? [s.name] : [s.name === 'default' && s.source !== 'file' ? null : s.name, s.account, loginAccount(s).email, s.tool === 'codex' ? loginLabelOf(s) : null]).filter(Boolean).map((w) => w.toLowerCase());
 // Whether a text names one of `theirs`: by kind and name, or by a word that is not also one of `mine`'s. With
 // `shared`, also by a word that is, unless mine's kind comes before it (`codex work`, `codex login "work"`).
 function namesAny(theirs, mine, { shared = false } = {}) {
@@ -61,10 +67,15 @@ const FILE_ERROR = /\bline \d+: [^\n]*/g;
 const quotesRow = (e) => /"|\b(?:claude|codex|opencode-go) (?!or\b)[\w.-]/.test(e);
 const withKinds = (e) => e.replaceAll('OpenCode Go row for ', 'opencode-go ');
 
+// The login of `kind` in folder `dir` (an OpenCode Go one's key file) under a name the file does not list.
+const unfiled = (kind, name, dir) => (kind === GO ? goRow({ name, dir, source: 'found' }) : login({ tool: kind, name, folder: dir, rule: null, source: 'found' }));
+
 // Each listed subscription's allowance and whether it is another owner's.
-//   -> { restricted(kind, name), reaches(kind, name): whether a desk-env logins command given `name` acts on a
-//        restricted one, numbered(n): whether subscription #n is, pool(kind, name): the number of the
-//        first login on its account, names(text): whether a text names a restricted one, mayName(text): whether it
+//   -> { restricted(kind, name): of a listed one, hides(kind, name, folder): of one desk shows, listed or found by
+//        its folder (`folder` as its row gives it, or none), reaches(kind, name): whether a desk-env command given
+//        `name` acts on a restricted one, numbered(n): whether subscription #n is, or for no number whether a found
+//        one is, pool(kind, name): the number of the first login on its account, names(text): whether a text names
+//        a restricted one, or while whose every login is cannot be told, none of yours, mayName(text): whether it
 //        could name one, by a word a login of yours of another kind has too, or by quoting a row of the file that
 //        cannot be read and is not known to be yours }
 export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
@@ -76,10 +87,10 @@ export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPat
   const listed = new Set(all.map((s) => keyOf(s.tool, s.name)));
   const alone = !!others && !others.length;
   const known = (!alone && owner && namedBy(owner, subs, now)) || new Set();
-  let unlisted = [];
+  let unlisted = [], untold = false;
   if (!alone) {
     const theirs = (others ?? []).map((o) => namedBy(o, subs, now));
-    const untold = !others || theirs.includes(null);
+    untold = !others || theirs.includes(null);
     for (const { kind, names } of pools) {
       const keys = names.map((n) => keyOf(kind, n));
       if (keys.some((k) => known.has(k))) continue;
@@ -91,17 +102,48 @@ export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPat
   const isShut = (s) => shut.has(keyOf(s.tool, s.name));
   const at = new Map(all.map((s) => [keyOf(s.tool, s.name), s.n]));
   const first = new Map(pools.flatMap(({ kind, names }) => names.map((n) => [keyOf(kind, n), Math.min(...names.map((x) => at.get(keyOf(kind, x))))])));
+  // The kinds another owner's snapshot names a login of that the file neither lists nor removed.
+  const unplaced = new Set(unlisted.filter((u) => !subs.removed.some((r) => r.tool === u.tool && r.name === u.name)).map((u) => u.tool));
+  const namedTheirs = (kind, name) => unlisted.some((u) => u.tool === kind && u.name.toLowerCase() === name.toLowerCase());
+  let held = all.filter(isShut);
+  // Whether login `s`, which no row of the file lists, is or may be another owner's. `named` where its name is one
+  // the file gave it: a found folder's name is only the folder's, so it does not prove whose it is.
+  const mayBeTheirs = (s, named = false) => {
+    if (alone) return false;
+    if (held.some((o) => o.tool === s.tool && sameFolder(o.dir, s.dir))) return true;
+    if (known.has(keyOf(s.tool, s.name)) && (named || s.name === 'default' || !unplaced.has(s.tool))) return false;
+    if (held.some((o) => o.tool === s.tool && sameAccount(o, s))) return true;
+    if (all.some((o) => o.tool === s.tool && known.has(keyOf(o.tool, o.name)) && sameAccount(o, s))) return false;
+    return untold || namedTheirs(s.tool, s.name) || (!named && unplaced.has(s.tool));
+  };
+  // A tool the file lists no login of has its own folder's numbered (logins.mjs parseSubscriptions).
+  for (const s of all) if (s.source === 'default' && mayBeTheirs(s)) shut.add(keyOf(s.tool, s.name));
   const [theirs, mine] = [all.filter(isShut), all.filter((s) => !isShut(s))];
+  const removed = subs.removed.map((r) => unfiled(r.tool, r.name, r.dir));
+  held = [...theirs, ...removed.filter((r) => mayBeTheirs(r, true))];
+  const found = alone ? [] : [...claudeLogins(), ...codexLogins()].filter((l) => !all.some((s) => s.tool === l.tool && s.dir === l.dir));
+  const foundTheirs = found.filter((l) => mayBeTheirs(l)), foundMine = found.filter((l) => !foundTheirs.includes(l));
+  const hides = (kind, name, folder = null) => {
+    const is = (s) => s.tool === kind && s.name === name && (folder === null || s.folder === folder);
+    return !alone && ([...theirs, ...foundTheirs].some(is) || ![...mine, ...foundMine].some(is));
+  };
   // A name the file does not list is a removed login's, its folder's, or `default`, the tool's own (logins.mjs writeRule).
-  const reaches = (kind, name) => shut.has(keyOf(kind, name)) || (!listed.has(keyOf(kind, name))
-    && [...subs.removed.filter((r) => r.tool === kind && r.name === name).map((r) => r.dir), join(loginsFolder(kind), name), ...(name === 'default' ? [defaultLogin(kind).dir] : [])]
-      .some((dir) => theirs.some((s) => s.tool === kind && sameFolder(s.dir, dir))));
-  const named = namesAny([...theirs, ...unlisted], mine, { shared: true });
+  const reaches = (kind, name) => {
+    if (shut.has(keyOf(kind, name))) return true;
+    if (alone || listed.has(keyOf(kind, name))) return false;
+    if (namedTheirs(kind, name)) return true;
+    const gone = removed.filter((r) => r.tool === kind && r.name === name);
+    const dirs = [kind === GO ? goKeyPath(name) : join(loginsFolder(kind), name), ...(kind !== GO && name === 'default' ? [defaultLogin(kind).dir] : [])];
+    return gone.some((r) => mayBeTheirs(r, true)) || dirs.some((dir) => existsSync(dir) && !gone.some((r) => r.dir === dir) && mayBeTheirs(unfiled(kind, name, dir)));
+  };
+  const named = namesAny([...held, ...foundTheirs, ...unlisted], [...mine, ...foundMine], { shared: true });
+  const namesTheirs = namesAny([...held, ...foundTheirs, ...unlisted], [...mine, ...foundMine]), namesMine = namesAny([...mine, ...foundMine], []);
+  const names = (text) => text != null && (namesTheirs(text) || ((untold || unplaced.size > 0) && !namesMine(text)));
   const yours = [...new Set([...known, ...mine.map((s) => keyOf(s.tool, s.name))])];
   const isYours = (e) => yours.some((k) => ` ${withKinds(e)} `.split(k).slice(1).some((rest) => /^(?:[\s:,;]|$)/.test(rest)));
   const mayName = (text) => named(text) || (!alone && (String(text ?? '').match(FILE_ERROR) ?? []).some((e) => quotesRow(withKinds(e)) && !isYours(e)));
-  return { restricted: (kind, name) => shut.has(keyOf(kind, name)), reaches, numbered: (n) => theirs.some((s) => s.n === n),
-    pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names: namesAny(theirs, mine), mayName };
+  return { restricted: (kind, name) => shut.has(keyOf(kind, name)), hides, reaches, numbered: (n) => (n == null ? foundTheirs.length > 0 : theirs.some((s) => s.n === n)),
+    pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names, mayName };
 }
 
 // The subscriptions file's errors as this owner may read them: one that may name another owner's subscription
@@ -126,18 +168,18 @@ export function ownWords(ran, owners) {
 // The snapshot's `subscriptions` (desk-q-json subscriptionsJson) without another owner's: their rows, the waits on
 // them, and the account each repo on one names, whether it runs there or cannot (off, or a Codex or Go one).
 export function ownOnly(json, owners) {
-  const own = (kind) => json[kind].filter((s) => !owners.restricted(kind, s.name));
+  const own = (kind) => json[kind].filter((s) => !owners.hides(kind, s.name, s.folder));
   const claude = own('claude');
-  const shut = (r) => (r.on != null && owners.restricted('claude', r.on)) || owners.names(r.email) || owners.names(r.off);
+  const shut = (r) => (r.on != null && owners.hides('claude', r.on)) || owners.names(r.email) || owners.names(r.off);
   return { ...json, claude, codex: own('codex'), default_email: claude.some((s) => s.is_default && !s.off) ? json.default_email : null,
-    repos: json.repos.map((r) => (shut(r) ? { ...r, email: null, on: null, off: null } : r)), waiting: json.waiting.filter((w) => !owners.restricted(w.kind, w.name)) };
+    repos: json.repos.map((r) => (shut(r) ? { ...r, email: null, on: null, off: null } : r)), waiting: json.waiting.filter((w) => !owners.hides(w.kind, w.name)) };
 }
 
 // The snapshot's `usage` (desk-q-json usageJson) without another owner's: their rows of `defaults`, and the Claude
-// default's reading where that is theirs. `claude` is the default's name, null where it cannot be told, when
-// nothing is shown.
+// default's reading where that is theirs. `claude` is the default's row of `subscriptions`, null where it cannot be
+// told, when nothing is shown.
 export function ownUsage(usage, claude, owners) {
   if (!usage) return usage;
-  const hide = !owners || claude === null || (claude !== undefined && owners.restricted('claude', claude));
+  const hide = !owners || claude === null || (claude !== undefined && owners.hides('claude', claude.name, claude.folder));
   return { ...usage, defaults: owners ? usage.defaults.filter((d) => !owners.numbered(d.n)) : [], ...(hide ? { reading: { five_hour: null, seven_day: null, at: null, none: [] }, pct: null } : {}) };
 }

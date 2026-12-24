@@ -5,7 +5,7 @@
 // probe log and each repo's Subscription row, on a fixed clock under a throwaway HOME; the probe loop's
 // heartbeat and rounds with a stub probe; and desk-q's screen leaving its probes to a fresh heartbeat
 // and making them itself with the heartbeat stale or gone.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -531,13 +531,53 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       const r = await api('POST', path, body), said = JSON.stringify(r.json);
       t(`DS-1884 AC3 nor does ${name}, refused for them, which still names your own row`, [r.status, /secret|cx1|cx2|claude work/.test(said), /claude personal: fee/.test(said), said.includes(HIDDEN)], [409, false, true, true]);
     }
+    // While a row of another owner's cannot be read, or is gone, desk finds its signed-in folder again by the folder's name.
+    const O = await import(join(BIN, 'subscription-owners.mjs'));
+    const shown = async () => { const { subscriptions: x, usage } = (await E.buildModel(FIXED)).body; return { names: x.claude.map((c) => c.name), leaks: /ops@studia|theirs|claude-logins\/work|"work"/.test(JSON.stringify([x, usage])) }; };
+    const workRow = kept.split('\n').find((l) => l.startsWith('| `claude` | `work` |'));
+    const without = kept.replace(`${workRow}\n`, '');
+    t('DS-1884 AC3 the snapshot leaves out a login of theirs whose row cannot be read', await shown(), { names: ['personal', 'spare'], leaks: false });
+    const THEIRS = join(H, '.claude-logins', 'theirs');
+    writeFileSync(env.DESK_SUBSCRIPTIONS, without);
+    t('DS-1884 AC3 and one whose row was deleted by hand', await shown(), { names: ['personal', 'spare'], leaks: false });
+    renameSync(WORK, THEIRS);
+    for (const [how, text] of [['cannot be read', broken.replace('claude-logins/work`', 'claude-logins/theirs`')], ['is gone', without]]) {
+      writeFileSync(env.DESK_SUBSCRIPTIONS, text);
+      t(`DS-1884 AC3 and one whose folder has a name of its own, where its row ${how}`, await shown(), { names: ['personal', 'spare'], leaks: false });
+    }
+    t('DS-1884 AC3 a usage line of a login with no number is left out while a found one is theirs', O.subscriptionOwners({ now: FIXED }).numbered(null), true);
+    t('DS-1884 AC3 nor can a write by that folder\'s name list it', (await api('POST', '/api/logins', { op: 'default', tool: 'claude', name: 'theirs' })).status, 403);
+    renameSync(THEIRS, WORK);
+    const spareRow = kept.split('\n').find((l) => l.startsWith('| `claude` | `spare` |'));
+    writeFileSync(env.DESK_SUBSCRIPTIONS, kept.replace(`${spareRow}\n`, ''));
+    t('DS-1884 control: one of yours found again is still shown', await shown(), { names: ['personal', 'spare'], leaks: false });
+
+    // A login another owner removed, which their snapshot still names: a write by its name would list it again.
+    const removedTable = (name) => `\n## Removed\n\n| Tool | Name | Folder | Removed |\n|---|---|---|---|\n| \`claude\` | \`${name}\` | \`~/.claude-logins/${name}\` | \`2026-11-20\` |\n`;
+    writeFileSync(env.DESK_SUBSCRIPTIONS, without + removedTable('work'));
+    const gone = snapOf();
+    for (const body of [{ op: 'default' }, { op: 'set', rule: 'unused' }, { op: 'remove' }]) {
+      const r = await api('POST', '/api/logins', { tool: 'claude', name: 'work', ...body });
+      t(`DS-1884 AC3 logins ${body.op} on a login another owner removed is refused, and changes nothing`, [r.status, r.json?.error?.code, snapOf() === gone], [403, 'restricted', true]);
+    }
+    const employerPointer = join(modelsDir('employer'), 'current.json'), pointed = readFileSync(employerPointer, 'utf8');
+    const putBack = () => api('POST', '/api/logins', { op: 'set', tool: 'claude', name: 'old', rule: 'unused' });
+    mkdirSync(join(H, '.claude-logins', 'old'), { recursive: true });
+    key('gone-go', 'good-key\n');
+    writeFileSync(env.DESK_SUBSCRIPTIONS, kept + removedTable('old'));
+    writeFileSync(employerPointer, '{');
+    t('DS-1884 AC3 where their snapshot cannot be read, a removed login yours does not name is refused', (await putBack()).status, 403);
+    t('DS-1884 AC3 and so is an OpenCode Go name whose key file is already there', (await api('POST', '/api/subscriptions', { kind: 'opencode-go', name: 'gone-go' })).json?.error?.code, 'restricted');
+    writeFileSync(employerPointer, pointed);
+    t('DS-1884 control: a removed login no snapshot names is put back', [(await putBack()).status, /^\| `claude` \| `old` \|.*`unused` \|$/m.test(snapOf())], [200, true]);
+    rmSync(join(H, '.claude-logins', 'old'), { recursive: true });
+    rmSync(join(keys, 'gone-go.key'));
     writeFileSync(env.DESK_SUBSCRIPTIONS, kept);
     t('DS-1884 AC1 a login that shares the account lists the same routes, though the snapshot names only the other', (await api('GET', '/api/subscriptions/3')).json?.routes?.map((r) => [r.release, r.effort]), [['pro', 'low'], ['pro', 'high']]);
     const drawn = async () => (await E.buildModel(FIXED)).body.subscriptions;
     const mine = await drawn();
     t('DS-1884 AC3 its figures as a role\'s default are left out of the usage lines', (await E.buildModel(FIXED)).body.usage.defaults.map((d) => d.n), [6]);
-    const O = await import(join(BIN, 'subscription-owners.mjs'));
-    const owners = O.subscriptionOwners({ now: FIXED });
+    const owners =O.subscriptionOwners({ now: FIXED });
     const onIt = { slug: 'x', name: 'x', source: 'row', known: false, on: null, off: null };
     const cut = O.ownOnly({ claude: [], codex: [], default_email: null, repos: [{ ...onIt, email: 'ops@studia.example', off: 'ops@studia.example' }, { ...onIt, email: 'cx1' }, { ...onIt, email: 'ben@studia.example' }],
       waiting: [{ kind: 'claude', name: 'work' }, { kind: 'claude', name: 'personal' }] }, owners);

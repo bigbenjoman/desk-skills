@@ -1265,7 +1265,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (kind !== 'opencode-go') return refuse(res, 400, 'kind', 'kind is opencode-go: a Claude subscription is added by signing it in (POST /api/logins), and so is a Codex one.');
     if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
     let ran;
-    try { const owners = Owners.subscriptionOwners({ now: clock() }); ran = Owners.ownWords(await deskEnvWrite(path, ['subscription', 'add', kind, name]), owners); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    try { const owners = Owners.subscriptionOwners({ now: clock() }); if (owners.reaches(kind, name)) return refuse(res, 403, 'restricted', `This subscription ${Owners.RESTRICTED_WHY}`); ran = Owners.ownWords(await deskEnvWrite(path, ['subscription', 'add', kind, name]), owners); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     let more = {};
     if (ran.exit === 0) {
       try { mkdirSync(goKeysFolder(), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: add: ${e.message}`); }
@@ -1451,7 +1451,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     }
     if (l.sameAs) {
       end();
-      const theirs = owners.restricted(a.tool, l.sameAs);
+      const theirs = owners.hides(a.tool, l.sameAs);
       return send(res, 200, { ...base, state: 'failed', why: 'same', email: theirs ? null : l.liveEmail ?? l.email, same_as: theirs ? null : l.sameAs });
     }
     const { addWrite } = await import('./logins.mjs');

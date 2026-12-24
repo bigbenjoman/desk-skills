@@ -19,12 +19,15 @@ function readFor(cache, month) {
   const { github, vercel, aws, neon } = cache ?? {};
   const now = (period) => period?.year === month.year && period?.month === month.month;
   const inOrg = (o) => !!o?.usage && !o.cantRead && now(o.period);
+  const org = (e) => now(neon?.period) && (e.plan === 'free' || inOrg(neon.orgs?.[e.orgId]));
   return {
     github: (e) => now(github?.period) && typeof github.repos?.[e.key]?.total === 'number',
     account: (name) => now(github?.period) && typeof github.shared?.[name]?.total === 'number',
     vercel: (e) => now(vercel?.period) && !!vercel.teams?.[e.teamId]?.lines,
     aws: (e) => { const p = holderOf(aws?.profiles ?? {}, e.key); return !!p?.lines && now(p.period); },
-    neon: (e) => now(neon?.period) && (e.plan === 'free' || inOrg(neon.orgs?.[e.orgId])),
+    // An org's use can be read and a name on it still have no figure, as a unit has no price (cost-cache.mjs neonCharges).
+    neon: (e) => org(e) && typeof neon.names?.[e.name]?.total === 'number',
+    org,
   };
 }
 
@@ -35,7 +38,7 @@ function sharedLacks(entries, read) {
   const lacks = {
     github: of('github').some((e) => e.readable !== false && !read.account(e.account)),
     vercel: of('vercel').some((e) => severalNames(of('vercel'), e, 'teamId') && !read.vercel(e)),
-    neon: of('neon').some((e) => e.fee > 0 && severalNames(of('neon'), e, 'orgId') && !read.neon(e)),
+    neon: of('neon').some((e) => e.fee > 0 && severalNames(of('neon'), e, 'orgId') && !read.org(e)),
   };
   return SUPPLIERS.filter((s) => lacks[s]);
 }
