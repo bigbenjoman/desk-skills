@@ -68,10 +68,14 @@ function reasonOf(a, next, tries) {
   return REWORK[KIND_CAUSE[fix?.kind]] ?? 'again';
 }
 
+// What is known of an attempt with no ledger line: that it has a cost and a time, and not what they are.
+const UNREAD = { run: null, runs: [], all_runs: false, usd: null, elapsed_ms: null, active_ms: null };
+
 // The attempts of one ticket, oldest first, from its attemptOutcomes answer `outcome`, its ledger lines `lines`
-// and its queue entries' fix tries. One whose session has no ledger line yet is still running and is left out. One sent
-// to a session whose run is an earlier attempt's has no `runs` of its own, so its cost and times are not known.
-// `run` is the line that names its route, and `retry` whether the ticket had an attempt of its activity before it.
+// and its queue entries' fix tries. One with no ledger line names no route and is left out, but stays, as UNREAD, in the
+// `before` of an acceptance it led to. One sent to a session whose run is an earlier attempt's has no `runs` of its own,
+// so its cost and times are not known. `run` is the line that names its route, `retry` whether the ticket had an attempt
+// of its activity before it, and `all_runs` whether `runs` hold every start it had: else they are only part of its cost.
 export function ticketAttempts({ outcome, lines, tries = [], size = null }) {
   const byId = new Map(lines.map((l) => [l.id, l]));
   const groups = [];
@@ -100,23 +104,24 @@ export function ticketAttempts({ outcome, lines, tries = [], size = null }) {
     g.runs = g.rows.flatMap((r) => r.lines).map((id) => byId.get(id)).filter(Boolean);
     g.named = g.runs.length ? g.runs : lines.filter((l) => l.session != null && l.session === g.rows[0].session).slice(-1);
   }
-  const attempts = groups.filter((g) => g.named.length).map(({ activity, rows, runs, named, outcome: ended, retry, ledTo }) => {
+  const attempts = groups.map(({ activity, rows, runs, named, outcome: ended, retry, ledTo }) => {
+    if (!named.length) return { ...UNREAD, activity, outcome: ended };
     const [first] = named, last = named.at(-1), took = timeOf(endOf(last)) - timeOf(first.started_at);
     const codex = first.runner === 'codex', whole = rows.every((r) => Number.isFinite(r.usd));
     // A cloud run's `ms` is its time from start to end, idle waits and all, so its active time is not known.
     const timed = runs.length > 0 && runs.every((l) => l.location !== 'cloud' && Number.isFinite(l.ms));
-    return { repo: outcome.repo, ticket: outcome.ticket, activity, size, outcome: ended, retry, month: monthOfLine(ledTo.named.at(-1) ?? last), ended_at: endOf(last), run: first, runs,
+    return { repo: outcome.repo, ticket: outcome.ticket, activity, size, outcome: ended, retry, month: monthOfLine(ledTo.named.at(-1) ?? last), ended_at: endOf(last), run: first, runs, all_runs: runs.length > 0 && rows.every((r) => r.in_ledger),
       host: named.some((l) => l.location === 'cloud') ? 'cloud' : 'mac', harness: codex ? 'codex' : 'claude', provider: PROVIDER_OF[first.runner ?? 'claude'] ?? first.runner,
       model: first.actual_model ?? first.model ?? null, effort: first.effort ?? null,
       elapsed_ms: runs.length && took >= 0 ? took : null, active_ms: timed ? sum(runs.map((l) => l.ms)) : null,
       usd: runs.length && whole ? micro(sum(runs.map(runUsd))) : null };
   });
-  return attempts.map((a, i) => ({ ...a, before: a.outcome === 'accepted' ? attempts.slice(0, i).filter((b) => b.activity === a.activity && b.outcome === 'unverified') : [] }));
+  return attempts.map((a, i) => ({ ...a, before: a.outcome === 'accepted' ? attempts.slice(0, i).filter((b) => b.activity === a.activity && b.outcome === 'unverified') : [] })).filter((a) => a.run);
 }
 
 // ---- what a plan charges a run -------------------------------------------------------------------------
 // (attempt) -> { low, high } in millionths of a dollar, or { why }: its runs' share of the plan fees of the month each
-// ended in. `lines` is every run on this computer whoever owns it, since a fee is split once between them all.
+// ended in, unknown where a start of it has no run, never the share of the rest. `lines` is every run on this computer whoever owns it, since a fee is split once between them all.
 export function planShares({ now, lines, pointsOf, snapshots, billing }) {
   const kept = new Map(), months = new Map();
   const points = (l) => { if (!kept.has(l.id)) kept.set(l.id, pointsOf(l)); return kept.get(l.id); };
@@ -131,7 +136,7 @@ export function planShares({ now, lines, pointsOf, snapshots, billing }) {
     return months.get(month);
   };
   return (a) => {
-    if (!a.runs.length || !a.runs.every(monthOfLine)) return { why: ['run_use_unread'] };
+    if (!a.all_runs || !a.runs.every(monthOfLine)) return { why: ['run_use_unread'] };
     const parts = a.runs.flatMap((l) => [...spendsOf(l, points(l))].map(([pool, p]) => ({ rate: ratesOf(monthOfLine(l)).get(pool) ?? { why: ['pool_unknown'] }, points: p.seven_day })));
     const why = [...new Set(parts.flatMap(({ rate, points: p }) => rate.why ?? (Number.isFinite(p) ? [] : ['run_use_unread'])))].sort();
     return why.length ? { why } : { low: Math.round(sum(parts.map((x) => x.rate.low * x.points))), high: Math.round(sum(parts.map((x) => x.rate.high * x.points))) };

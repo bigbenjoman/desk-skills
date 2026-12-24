@@ -740,7 +740,7 @@ function acceptedHeads(events, { ghRepo, ticket, prs }) {
 //              ticket when it merged
 //   attempts   `held` says why one may not be counted as verified work, empty only where nothing is missing:
 //              not_started, no_decision (no launch evidence), model_unverified, cost_unknown, superseded,
-//              stale_result, no_result
+//              stale_result, no_result. `in_ledger` is whether its `lines` hold every one of its starts
 export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls = [], merges = [] }) {
   if (!repo || !ghRepo || !ticket) throw new Error('outcomes are read for one repo and one ticket');
   const own = (l) => l.repo === repo && l.ticket === ticket;
@@ -761,7 +761,8 @@ export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls
     if (a.session) taken.add(a.session);
     const actual = a.actual_model ?? its.map((l) => l.actual_model).find(Boolean) ?? null;
     // A start no run holds, such as a resume still going, has a cost not known yet.
-    const usd = startsOf(a).every((s) => its.some((l) => holdsStart(l, s))) ? known(its.map(runUsd)) : null;
+    const in_ledger = startsOf(a).every((s) => its.some((l) => holdsStart(l, s)));
+    const usd = in_ledger ? known(its.map(runUsd)) : null;
     const fence = a.fence ?? null;
     const held = !a.started ? ['not_started'] : [
       ...(a.decision ? [] : ['no_decision']), ...(actual ? [] : ['model_unverified']), ...(usd == null ? ['cost_unknown'] : []),
@@ -775,7 +776,7 @@ export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls
       launch_ms: a.elapsed_ms ?? null, started_at: its[0]?.started_at ?? null, ended_at: its.at(-1)?.ended_at ?? null, ms: known(its.map((l) => l.ms)),
       usd, tokens: its.length && its.every((l) => l.tokens) ? its.reduce((sum, l) => { addTokens(sum, l.tokens); return sum; }, zero()) : null,
       seats: its.flatMap((l) => l.seats ?? []).map(({ review, role, input, output }) => ({ review, role, input, output })),
-      result: a.result ? { class: a.result.class, at: a.result.at, cut: a.result.cut ?? null } : null, held, lines: its.map((l) => l.id),
+      result: a.result ? { class: a.result.class, at: a.result.at, cut: a.result.cut ?? null } : null, held, lines: its.map((l) => l.id), in_ledger,
     };
   }).sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
   const started = rows.filter((r) => !r.held.includes('not_started'));

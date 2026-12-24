@@ -578,6 +578,7 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   record(res.b, KEY, { at: at('20', '09:50'), session: 'res-2', stage: 'resume' });
   const going = rowOf(res.ask(), res.fix);
   t('DS-1874: a session resumed and still going has no cost or result yet', j([res.ask().cost, res.ask().by_kind.fix.usd, going.usd, going.result, going.held]), j([null, null, null, null, ['cost_unknown', 'no_result']]));
+  t('DS-1888: and says its one line does not hold every start it had, where the attempt before it does', j([going.lines.length, going.in_ledger, rowOf(res.ask(), res.first).in_ledger]), j([1, false, true]));
 
   // A fix sent to the first session, live in the cloud, after the second attempt ended.
   const sent = await solo('delta__app', 'sent');

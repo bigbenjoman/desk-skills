@@ -19,7 +19,7 @@ const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.s
 
 const at = (h, d = 10) => `2026-11-${d}T${String(h).padStart(2, '0')}:00:00Z`;
 // One start `n` of a ticket, an hour long from `n` o'clock, and its ledger line.
-const start = (n, more = {}) => ({ session: `s${n}`, at: at(n), kind: 'fresh', path: 'main', start_stage: '0', usd: 1, result: { class: 'done', at: at(n + 1), cut: null }, held: [], lines: [`l${n}`], ...more });
+const start = (n, more = {}) => ({ session: `s${n}`, at: at(n), kind: 'fresh', path: 'main', start_stage: '0', usd: 1, result: { class: 'done', at: at(n + 1), cut: null }, held: [], lines: [`l${n}`], in_ledger: !more.lines || more.lines.length > 0, ...more });
 const line = (n, more = {}) => ({ id: `l${n}`, repo: 'acme__web', ticket: 'WEB-1', session: `s${n}`, run: `s${n}`, runner: 'claude', login: 'plan', model: 'pro', actual_model: 'pro', effort: 'high', started_at: at(n), ended_at: at(n + 1), ms: 1_800_000, usd: 1, ...more });
 const merge = (n) => ({ pr: 7, head: 'c'.repeat(40), at: at(n) });
 const ticket = (starts, { accepted = [], tries = [], lines = starts.map((_, i) => line(i + 1)) } = {}) => ticketAttempts({ outcome: { repo: 'acme__web', ticket: 'WEB-1', attempts: starts, accepted }, lines, tries });
@@ -78,12 +78,19 @@ const snap = (d, h, u, resets) => ({ v: 1, day: `2026-${d}`, at: `2026-${d}T${h}
 const shares = (o = {}) => planShares({ now: Date.parse('2026-12-02T00:00:00Z'), lines, pointsOf: (l) => ({ five_hour: null, seven_day: windowPoints(l) }),
   snapshots: [snap('11-01', '00:00', 0, '11-08'), snap('11-07', '23:00', 60, '11-08'), snap('11-15', '00:30', 0, '11-22'), snap('11-21', '00:00', 40, '11-22'), snap('12-01', '00:00', 0, '12-06')],
   billing: { rows: [{ kind: 'claude', name: 'plan', month: '2026-11', fee: 200, overage: 0 }], errors: [] }, ...o });
-const of = (runs) => ({ runs });
+const of = (runs) => ({ runs, all_runs: runs.length > 0 });
 const [first, second, theirs] = lines.map((l) => shares()(of([l])));
 t('AC1 each run carries its part of the fee by the points it used, and an attempt the sum of its runs', [Math.abs(first.low - 3 * second.low) <= 2, Math.abs(shares()(of(lines.slice(0, 2))).high - first.high - second.high) <= 2, first.low < first.high], [true, true, true]);
 t('and every owner\'s runs together carry no more than the fee', first.high + second.high + theirs.high <= 200_000_000, true);
 t('a month still going, and an attempt with no run of its own, each say why', [shares({ now: Date.parse('2026-11-20T00:00:00Z') })(of([lines[0]])), shares()(of([]))], [{ why: ['month_not_over'] }, { why: ['run_use_unread'] }]);
-const december = { ...line(6, used(0, 30)), started_at: '2026-12-03T01:00:00Z', ended_at: '2026-12-03T02:00:00Z' };
+// A start with no ledger line, as a killed session's: `gone` in a session of its own, or a resume of session 1 its line does not hold.
+const gone = { lines: [], usd: null, held: ['model_unverified', 'cost_unknown'], result: { class: 'killed', at: at(3), cut: null } };
+const partly = [[start(1), start(2, { kind: 'resumed', ...gone })], [start(1, { in_ledger: false, usd: null, held: ['cost_unknown'] })]].map((starts) => ticket(starts, { accepted: [merge(5)], lines: [lines[0]] })[0]);
+t('AC1 an attempt with a start no run holds has no share, and says so, never the share of its other runs', partly.map((a) => [a.runs.length, a.usd, shares()(a)]), [[1, null, { why: ['run_use_unread'] }], [1, null, { why: ['run_use_unread'] }]]);
+const unseen = ticket([start(1, gone), start(2, { kind: 'restarted' })], { accepted: [merge(5)], lines: [lines[1]] });
+const [heir] = unseen.map((a) => ({ ...a, plan: shares()(a), before: a.before.map((b) => ({ ...b, plan: shares()(b) })) })), { result: led } = cohortOf([...many(19, 'accepted'), heir]);
+t('AC1 and an attempt with no line at all is not listed, but the acceptance it led to says its spend and time are missing', [ended(unseen), heir.plan.low > 0, led.spend, led.elapsed_ms.missing, led.plan_why], [[['build', 'accepted']], true, { api: { value: 10_500_000, missing: 1 }, plan: null }, 1, ['run_use_unread']]);
+const december ={ ...line(6, used(0, 30)), started_at: '2026-12-03T01:00:00Z', ended_at: '2026-12-03T02:00:00Z' };
 const both = shares({ now: Date.parse('2027-01-02T00:00:00Z'), lines: [...lines, december], snapshots: [snap('11-01', '00:00', 0, '11-08'), snap('11-07', '23:00', 60, '11-08'), snap('12-01', '00:00', 0, '12-08'), snap('12-07', '23:00', 30, '12-08')],
   billing: { rows: ['2026-11', '2026-12'].map((month) => ({ kind: 'claude', name: 'plan', month, fee: 200, overage: 0 })), errors: [] } });
 t('AC1 an attempt with runs in two months takes each one\'s part of its own month\'s fee', [both(of([lines[0]])), both(of([december]))].reduce((n, x) => n + x.high, 0) - both(of([lines[0], december])).high, 0);
