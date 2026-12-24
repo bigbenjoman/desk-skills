@@ -1,5 +1,6 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
 // layer: L2
+import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
   resumeKilled,
@@ -16,6 +17,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -146,7 +148,7 @@ const spawnCtx = (state, extra = {}) => {
       return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' };
     },
     freePort: async () => 3238,
-    memHeld: () => null,
+    memHeld: (key) => { memLeases.set(key, 'lease-local'); return null; },
     logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
     leaseToWorker: (key, port) => rec.leases.push([key, port]),
     markFailed: (key, why) => rec.failed.push([key, why]),
@@ -192,6 +194,25 @@ const spawnCtx = (state, extra = {}) => {
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned),
     j(['DS-5 resumed after it was killed (1 of 2) — reboot or crash; session sid-old port=3238; preflight $0.01, 1 turn(s)']));
   t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
+}
+
+// Each way a resume ends logs its preflight as a resume's, so the log of the session it carries on is
+// never moved aside (worker-cost.mjs logPreflight).
+for (const [what, out, extra] of [
+  ['that starts', null, {}],
+  ['held for memory', null, { memHeld: () => 'memory is short' }],
+  ['whose preflight fails', '[preflight] cost=0.01 turns=1\n  W_IN   ?        FAIL (wanted OK)', {}],
+  ['refused at the usage limit', '[preflight] cost=0.01 turns=1\n[preflight] usage-limit: weekly', { onRepoLogin: () => false }],
+]) {
+  const { state, wt } = dirs();
+  const loginDir = join(T, 'login');
+  const how = [];
+  const { ctx } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
+    logPreflight: (key, cost, opts) => { how.push([key, opts]); return 0; }, ...extra });
+  const shOut = ctx.shOut;
+  if (out) ctx.shOut = (cmd, args, opts) => (args.includes('preflight') ? { ok: false, out } : shOut(cmd, args, opts));
+  await resumeKilled(ctx, { key: 'DS-9', worktree: wt, branch: 'fix/DS-9', session_id: 'sid-9', model: 'opus', resume: 'killed', resumes: 0 });
+  t(`a resume ${what} logs its preflight as a resume's`, j(how), j([['DS-9', { resume: true }]]));
 }
 
 // A session paused on Fable resumes on Opus without changing its session or login.
@@ -246,6 +267,12 @@ const spawnCtx = (state, extra = {}) => {
     t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
       j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
     t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
+    unlinkSync(keyFile);
+    ctx.goFullWhy = () => '#1 Go Plus is no key (missing)';
+    ctx.heldBy = () => { throw new Error('a missing key must not record an intentional hold'); };
+    await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resumes: 0,
+      login: { name: 'own', config_dir: loginDir, email: null, go } });
+    t('DS-1855 a missing resume key waits without an intentional hold', ctx.loginHeld ?? null, null);
   } finally {
     if (meter.exitCode == null) meter.kill();
     await meterExit;
@@ -318,6 +345,7 @@ const spawnCtx = (state, extra = {}) => {
   const lines = launchLines(state, 'DS-7');
   t('DS-1831 AC1 a handoff start records one launch line, naming the handoff path', j(lines.map((l) => [l.path, l.kind, l.outcome, l.session, l.routes, l.fallback])),
     j([['handoff', 'resumed', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
+  t('DS-1874 its launch line names the memory lease reserved for it', lines[0]?.reservation, 'lease-local');
   t('DS-1831 AC1 and the worker is given its attempt', rec.spawns[0].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
 }
 

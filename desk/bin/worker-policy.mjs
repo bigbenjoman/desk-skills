@@ -1,7 +1,7 @@
 // Only qualified local Claude, Codex and fixed-model Go routes may launch.
 // Unverified adapters, including cloud, remain held regardless of quota.
 import { readCatalog } from './codex-catalog.mjs';
-import { claudeModel } from './claude-policy.mjs';
+import { claudeModel, ownModelVar } from './claude-policy.mjs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -69,8 +69,9 @@ export function workerHold(env, route = configuredRoute(), modelOf = nativeModel
   return inheritedHold(env);
 }
 
+// A Claude worker's review call inherits the variables fixedClaude set on that worker, which name no other model.
 function inheritedHold(env) {
-  return Object.keys(env).some((k) => env[k] && /^(?:ANTHROPIC_.*(?:MODEL|BASE_URL)|CLAUDE_CODE_.*MODEL|OPENAI_(?:BASE_URL|API_BASE|MODEL)|CODEX_.*(?:MODEL|PROVIDER|BASE_URL|CONFIG))$/i.test(k)) ? HOLD : null;
+  return Object.keys(env).some((k) => env[k] && !ownModelVar(k, env[k]) && /^(?:ANTHROPIC_.*(?:MODEL|BASE_URL)|CLAUDE_CODE_.*MODEL|OPENAI_(?:BASE_URL|API_BASE|MODEL)|CODEX_.*(?:MODEL|PROVIDER|BASE_URL|CONFIG))$/i.test(k)) ? HOLD : null;
 }
 
 // The CLI reports its effective MCP configuration without starting a model or a server. A

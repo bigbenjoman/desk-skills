@@ -290,6 +290,19 @@ describe('Levers', () => {
     expect(missing).toEqual([]);
   });
 
+  it('DS-1851 AC2: the header keeps to one line, and what a narrow window cuts is whole in its tooltip', async () => {
+    // jsdom does no layout, so the rules are read as written: the window's own, after the static page's.
+    const css = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8').split("/* The window's own")[1];
+    for (const rule of ['.ph{flex-wrap:nowrap}', '.ph .sub{min-width:0;overflow:hidden;', '.ph .end{flex:none;']) expect(css).toContain(rule);
+    await open('/levers');
+    expect(document.querySelector('.ph .sub').title).toBe(answer('overview').json.sub);
+    cleanup();
+    await open('/levers/preflight');
+    const badges = document.querySelector('.crumb .bs');
+    expect(badges.title).toBe([...badges.querySelectorAll('.badge')].map((b) => b.textContent).join(', '));
+    expect(badges.title).toMatch(/^Kept/);
+  });
+
   it('old data is drawn at full contrast with the stylesheet loaded', async () => {
     const sheet = document.createElement('style');
     sheet.textContent = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8');

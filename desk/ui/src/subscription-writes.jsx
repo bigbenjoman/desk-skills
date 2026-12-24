@@ -95,6 +95,9 @@ function defaultBody(s, subs) {
 // Make default · Turn off (Set to unused while off) · Remove…, under a Claude card. `write(op, rule)`
 // runs one and answers with its result. The default set off is turned back on by making it the default
 // again, as desk refuses any other rule for the default.
+// The width of "Set to unused", the longest of the three.
+const ONE_WIDTH = 'min-w-28 justify-center';
+
 export function CardActions({ s, subs, write }) {
   const [asking, setAsking] = useState(null); // 'default' | 'remove'
   const [res, setRes] = useState(null); // { action, phase, message, command }
@@ -110,12 +113,16 @@ export function CardActions({ s, subs, write }) {
   };
   return (
     <div className="flex flex-col gap-2.5" data-card-actions={s.name}>
-      <div className="flex flex-wrap gap-2">
-        {!s.is_default && <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('default')}>Make default</WriteButton>}
-        {s.off && s.is_default ? <WriteButton variant="outline" disabled={busy} onClick={() => go('on')}>Turn on</WriteButton>
-          : s.off ? <WriteButton variant="outline" disabled={busy} onClick={() => go('unused')}>Set to unused</WriteButton>
-          : <WriteButton variant="outline" disabled={busy} onClick={() => go('off')}>Turn off</WriteButton>}
-        <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('remove')}>Remove…</WriteButton>
+      {/* The middle button is as wide whatever it says, and a card too narrow for three on a line keeps two
+          lines, so a subscription turned off or on elsewhere moves nothing. */}
+      <div className="@container">
+        <div className="flex flex-wrap content-start gap-2 @max-[20rem]:min-h-16" data-actions="">
+          {!s.is_default && <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('default')}>Make default</WriteButton>}
+          {s.off && s.is_default ? <WriteButton variant="outline" className={ONE_WIDTH} disabled={busy} onClick={() => go('on')}>Turn on</WriteButton>
+            : s.off ? <WriteButton variant="outline" className={ONE_WIDTH} disabled={busy} onClick={() => go('unused')}>Set to unused</WriteButton>
+            : <WriteButton variant="outline" className={ONE_WIDTH} disabled={busy} onClick={() => go('off')}>Turn off</WriteButton>}
+          <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('remove')}>Remove…</WriteButton>
+        </div>
       </div>
       {asking === 'default' && (
         <Confirm title={`Make ${s.name} the default Claude subscription?`} body={defaultBody(s, subs)} runs={loginCommand('default', s.name)}
@@ -166,7 +173,8 @@ const ADD = 'add';
 const valueOf = (r) => (r.source === 'default' ? 'default' : r.known ? `pin:${r.email}` : 'here');
 
 // The repo's "Runs on" cell as a menu: the visible cell is the screen's own (`children`), with the menu
-// laid over it, so picking an option is one click and the cell reads as it always has.
+// laid over it, so picking an option is one click and the cell reads as it always has. The ▾ sits at the
+// cell's right edge, where a longer or shorter account leaves it.
 export function RepoMenu({ r, subs, pick, onAdd, children }) {
   const def = defaultSub(subs);
   const pct = (s) => (s.reading?.seven_day ? `${s.reading.seven_day.pct}%` : '—');
@@ -174,9 +182,9 @@ export function RepoMenu({ r, subs, pick, onAdd, children }) {
   const off = (subs.claude ?? []).filter((s) => s.email && s.off);
   const value = valueOf(r);
   return (
-    <span className="relative inline-flex items-center gap-1">
-      {children}
-      <span aria-hidden="true" className="text-muted-fg">▾</span>
+    <span className="relative flex items-center gap-1" data-repo-menu="">
+      <span className="min-w-0">{children}</span>
+      <span aria-hidden="true" className="ml-auto shrink-0 text-muted-fg">▾</span>
       <select aria-label={`Subscription for ${r.name}`} value={value} disabled={r.unread}
         className="absolute inset-0 w-full cursor-pointer opacity-0 disabled:cursor-default"
         onChange={(e) => { const v = e.target.value; if (v === ADD) onAdd(); else if (v !== value) pick(v === 'default' ? 'default' : v.slice(4)); }}>

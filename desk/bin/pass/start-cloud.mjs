@@ -223,8 +223,8 @@ export function repoCloudGap(repoSub, repoGo) {
 function noOwnEnvironment(ctx, env) {
   if (!env?.id) return NO_OWN_ENV;
   if (ctx.cloudEnvRefused) return ctx.cloudEnvRefused;
-  if (!ctx.cloudEnvShared) { try { ctx.cloudEnvShared = ctx.E.cloudEnvSharers(env.id, { self: ctx.GH_REPO }); } catch { ctx.cloudEnvShared = []; } }
-  if (ctx.cloudEnvShared.length) return `cloud environment ${env.id} is ${ctx.cloudEnvShared.join(' and ')}'s too (config §3b "Cloud environment"), and each repo needs one of its own`;
+  if (!ctx.cloudEnvShared) { try { ctx.cloudEnvShared = ctx.E.cloudEnvSharers(env.ids, { self: ctx.GH_REPO }); } catch { ctx.cloudEnvShared = []; } }
+  if (ctx.cloudEnvShared.length) return `cloud environment ${env.ids.join(' or ')} is ${ctx.cloudEnvShared.join(' and ')}'s too (config §3b "Cloud environment"), and each repo needs one of its own`;
   ctx.cliNamesEnv ??= cliNamesEnvironment();
   return ctx.cliNamesEnv ? null : CLOUD_NO_ENV_FLAG;
 }
@@ -351,7 +351,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs): no init event of a
   // cloud session reaches this computer, so the model it ran on is unobserved.
   const launch = launchAttempt(STATE, t, { kind: f ? 'fix' : handoff ? 'resumed' : 'fresh', path: 'cloud', configured: '', drawn: '', effective: UNOBSERVED });
-  const s = startCloud(prompt, { name, env, cwd: MAIN, mode, environment: cloudEnvRow.id });
+  const s = startCloud(prompt, { name, env, cwd: MAIN, mode, environment: cloudEnvRow.ids });
   launch.end(s.error ? 'spawn_refused' : 'spawned', { pick, session: s.error ? null : s.session });
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
@@ -489,7 +489,7 @@ export function listForArchive(ctx, t, at = new Date().toISOString()) {
 // the try to a new cloud session, or to a local worker as placement says. Any other failed send leaves
 // the try queued for the next pass to send again.
 export function sendCloudFix(ctx, t) {
-  const { dry: DRY, REPO_LOGIN, q, report, sayWait, recordRunning, keepMergedPr, cloudEnv, cloudOn, cloudLoginPast, cloudEtaOf, fixStarted, runningKeys, cloudKeys, actedOn } = ctx;
+  const { dry: DRY, state: STATE, REPO_LOGIN, q, report, sayWait, recordRunning, keepMergedPr, cloudEnv, cloudOn, cloudLoginPast, cloudEtaOf, fixStarted, runningKeys, cloudKeys, actedOn } = ctx;
   const c = t.cloud ?? {};
   const f = t.fix;
   const where = c.url ?? c.session;
@@ -535,9 +535,11 @@ export function sendCloudFix(ctx, t) {
   const relay = cloudRelay(ctx, t, c.relayed ?? null, at);
   if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, desk: desk.commit, fix: cloudFixOut(f, at, head.head), relayed: relay.relayed })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
     `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
+  const launch = launchAttempt(STATE, t, { kind: 'fix', path: 'cloud', configured: '', drawn: '', effective: UNOBSERVED });
   // There, the session is told again to lease against the head read now and claim its pushes, so a later
   // try's push is not taken for that one's.
   const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), relay, lease: claim ? head.head : null, claim, desk: behind ? desk.commit : null }), { env: cloudEnv(c) });
+  launch.end(sent.error ? 'spawn_refused' : 'spawned', { session: sent.error ? null : c.session });
   if (sent.error) {
     // Back to queued as it was, its try unstarted.
     const back = ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`];

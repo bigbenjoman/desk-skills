@@ -139,6 +139,9 @@ echo ok > "$HOME/last"
   rmSync(calls);
   assert.equal((await run(FIXED_MODEL, {}, ['model="fable"'])).error, HOLD);
   assert.equal((await run(FIXED_MODEL, { OPENAI_BASE_URL: 'override' })).error, HOLD);
+  for (const extra of [{ ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2' }, { CLAUDE_CODE_SUBAGENT_MODEL: 'fable' }, { CLAUDE_CODE_SUBAGENT_MODEL: 'claude-opus-5-5' }, { ANTHROPIC_DEFAULT_OPUS_MODEL: 'opus' }]) {
+    assert.equal((await run(FIXED_MODEL, extra)).error, HOLD);
+  }
   assert.ok(!existsSync(calls));
   const login = { dir };
   const refusal = JSON.stringify({ type: 'result', api_error_status: 429, api_error_params: { limit_kind: 'model', limit_model: 'Fable' } });
@@ -164,10 +167,14 @@ echo ok > "$HOME/last"
   assert.match(readFileSync(calls, 'utf8'), /mcp_servers\.aws-mcp\.enabled=false/);
   assert.match(readFileSync(calls, 'utf8'), /-m gpt-6\.2-sol /);
   assert.equal((await run(FIXED_MODEL, { TOOL_TEXT: 'yes' })).message.trim(), 'ok');
+  // A review a Claude worker starts inherits what fixedClaude set on the worker.
+  const { ANTHROPIC_DEFAULT_FABLE_MODEL, CLAUDE_CODE_SUBAGENT_MODEL } = claude.env;
+  assert.ok(ANTHROPIC_DEFAULT_FABLE_MODEL && CLAUDE_CODE_SUBAGENT_MODEL);
+  assert.equal((await run(FIXED_MODEL, { ANTHROPIC_DEFAULT_FABLE_MODEL, CLAUDE_CODE_SUBAGENT_MODEL })).message.trim(), 'ok');
   assert.ok(!existsSync(join(dir, '.desk-model-mismatch')));
   assert.equal((await run(FIXED_MODEL, { OBSERVED: 'drift' })).error, HOLD);
   assert.equal((await run(FIXED_MODEL)).error, HOLD);
-  assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 3);
+  assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 4);
   assert.ok(existsSync(join(dir, '.desk-model-mismatch')));
   await new Promise((resolve) => setTimeout(resolve, 2100));
   assert.ok(!existsSync(join(dir, 'orphan')));

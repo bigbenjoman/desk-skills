@@ -1,14 +1,16 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
+import { fontsReady } from './loading.jsx';
 import { restoreSaved } from './resources.js';
 import { TrayApp } from './tray.jsx';
 import './theme.css';
 
 // Desk.app's menu-bar popover loads the same page as /?view=tray (tray.jsx). Both draw their first frame
-// from what an earlier window saved (resources.js), so that copy is restored before they render.
+// from what an earlier window saved (resources.js), so that copy is restored before they render, and in
+// the window's own fonts, so no line re-flows once they load.
 const tray = new URLSearchParams(window.location.search).get('view') === 'tray';
-restoreSaved().finally(() => {
+Promise.allSettled([restoreSaved(), fontsReady()]).then(() => {
   createRoot(document.getElementById('root')).render(<StrictMode>{tray ? <TrayApp /> : <App />}</StrictMode>);
   requestAnimationFrame(() => performance.mark('desk:first-frame'));
 });

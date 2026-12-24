@@ -87,7 +87,7 @@ let n = 0;
 const stateDir = () => { const s = join(T, `state-${++n}`); mkdirSync(join(s, 'tickets'), { recursive: true }); return s; };
 
 // The repo's own environment, as config §3b "Cloud environment" names it (DS-1480).
-const OWN_ENV = { name: 'widgets', id: 'env_01Widgets', db: false, browser: false, services: [] };
+const OWN_ENV = { name: 'widgets', id: 'env_01Widgets', ids: ['env_01Widgets'], db: false, browser: false, services: [] };
 const RULES = { author: { name: 'Ada Lovelace', email: 'ada@example.com' }, prTitle: 'type(scope): description', prBody: null, mergeMethod: 'squash', noAttribution: false };
 // The context pass.mjs builds, with every process and queue write stubbed and recorded but the fake claude.
 const cloudCtx = (state, extra = {}) => {
@@ -202,6 +202,12 @@ const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 
   t('DS-1480 AC3 an environment another repo at cloud names too keeps the ticket here, naming that repo', at(rec.q),
     localPlace('K-8', 'cloud environment env_01Widgets is acme/api\'s too (config §3b "Cloud environment"), and each repo needs one of its own'));
   t('DS-1480 AC3 and starts no session', calls().length, 0);
+}
+{
+  const asked = [];
+  const { ctx, rec } = cloudCtx(stateDir(), { E: { ...cloudCtx('').ctx.E, cloudEnvironment: () => ({ ...OWN_ENV, ids: ['env_01Widgets', 'env_01Copy'] }), cloudEnvSharers: (ids) => { asked.push(ids); return ['acme/api']; } } });
+  spawnCloud(ctx, { key: 'K-8', branch: 'task/K-8-x' }, pick);
+  t('DS-1916 every id the row names is checked against the other repos, and named', `${j(asked)} ${rec.q[0].at(-1).includes('cloud environment env_01Widgets or env_01Copy is acme/api\'s too')}`, `${j([['env_01Widgets', 'env_01Copy']])} true`);
 }
 // Explicit environments do not qualify a blocked adapter or trigger a second route.
 {
