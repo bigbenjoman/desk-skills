@@ -26,7 +26,7 @@ writeFileSync(join(CONFIG, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
 writeFileSync(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | default | ~/.claude | default |', '| opencode-go | one | ~/k/one.key | unused |', '',
   '| Name | Account | Plan | Model |', '|---|---|---|---|', '| one | a@x.io | Go Plus | - |', ''].join('\n'));
 
-const { publish, migrateLegacy } = await import('../desk/bin/models-store.mjs');
+const { publish, migrateLegacy, reverseLegacy } = await import('../desk/bin/models-store.mjs');
 const { FEEDS, importDocument, refresh, rollback } = await import('../desk/bin/models-catalogue.mjs');
 const { modelsDir } = await import('../desk/bin/usage-files.mjs');
 const { auditFile } = await import('../desk/bin/model-router-observe.mjs');
@@ -234,6 +234,83 @@ const every = (await Promise.all([...EVERY, '/api/models?order=cost', '/api/mode
 t('no answer holds another owner\'s facts, a session, an approval, a dollar figure of the ledger or a path here', ['secret', '7391', HOME, T, 'a@x.io'].filter((s) => every.includes(s)), []);
 t('no read wrote a file or started a model', [files().length === before.length && JSON.stringify(files()) === JSON.stringify(before), existsSync(CALLS)], [true, false]);
 
+// ---- DS-1887: models side by side, each at one effort
+const at = (m, effort) => `${id(m)}:${effort}`;
+const four = await read(`/api/compare?ids=${[at(PRO, 'high'), at(PRO, 'medium'), at(OPEN, 'high'), at(FAR, 'high')].join(',')}&order=balance&harness=any`);
+t('DS-1887 four models at an effort compare, one with no route here too, on one version and currency', [four.items.map((i) => [i.model.release, i.effort, i.figures.coding_index, i.model.runnable]), four.differs, four.fx.USD.gbp],
+  [[['pro', 'high', 60, true], ['pro', 'medium', 50, true], ['open', 'high', 40, true], ['far', 'high', 90, false]], [], 0.78]);
+t('DS-1887 one with no list price says so, and is given none', [four.example, four.items[0].example], [{ input: 1000000, output: 100000 }, { gbp: null, why: 'no_price', path: null, source: null, as_of: null }]);
+t('DS-1887 AC2 a mismatch is named, whatever the harness', (await read(`/api/compare?ids=${at(PRO, 'high')},${at(OLD, 'high')}&harness=any`)).differs, ['version']);
+for (const [what, path, want] of [
+  ['AC2 a fifth', `/api/compare?ids=${['high', 'medium', 'low', 'max', 'xhigh'].map((e) => at(PRO, e)).join(',')}`, [400, 'filter']], ['one twice', `/api/compare?ids=${at(PRO, 'high')},${at(PRO, 'high')}`, [400, 'filter']],
+  ['an effort that is no name', `/api/compare?ids=${id(PRO)}:a/b`, [400, 'filter']], ['another owner\'s model', `/api/compare?ids=${at(901, 'high')}`, [404, 'not_found']],
+  ['another owner\'s model\'s results', `/api/compare?ids=${at(901, 'high')}&basis=desk`, [404, 'not_found']], ['a route\'s own results', `/api/compare?ids=${id(41)}&basis=desk`, [400, 'filter']],
+]) t(`DS-1887 ${what} is refused`, await refused(path), want);
+
+// November's work: 21 tickets run on pro at medium, 15 merged and one more with no launch evidence, three on open at
+// high, one run on both, and one of another owner's repo.
+const { launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
+const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
+const { batchPaths } = await import('../desk/bin/desk-env.mjs');
+const { BENCH_ONLY_PROFILE, setSizingRows } = await import('../desk/bin/machine.mjs');
+const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
+const HALF = 1_800_000, NOV = Date.parse('2026-11-10T00:00:00Z');
+const lines = [], merges = [];
+function work(key, hour, path, runner, effort, { repo = 'acme__web', merged = false, evidence = true, told = path } = {}) {
+  const started = NOV + hour * 2 * HALF, session = `${key}-${hour}`, { state } = batchPaths(repo), utc = (n) => new Date(n).toISOString();
+  lines.push({ v: 1, id: session, repo, ticket: key, run: session, session, started_at: utc(started), ended_at: utc(started + HALF), start: 'fresh', runner, login: 'default', model: told, actual_model: told, effort, usd: 7391.25, ms: HALF,
+    windows: { readings: 2, start: { seven_day: { utilization: 0.1, resetsAt: 1795500000 } }, end: { seven_day: { utilization: 0.12, resetsAt: 1795500000 } } } });
+  if (evidence) {
+    const a = launchAttempt(state, { key }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now: () => started });
+    a.end('spawned', { preflight: 'opus', session });
+    put(join(state, 'workers', `${key}.runs.jsonl`), `${JSON.stringify({ at: utc(started), ticket: key, session, attempt: a.attempt, runner, effort })}\n`);
+    writeStopRow(join(state, 'workers', `${key}.exit.json`), session, { class: 'done', at: utc(started + HALF) });
+  }
+  if (merged) merges.push({ at: utc(started + 2 * HALF), repo: repo.replace('__', '/'), pr: String(100 + hour), sha: 'd'.repeat(40), by: 'merger', event: 'merged', ticket: key });
+}
+for (const slug of ['acme__web', 'employer__app']) put(join(CONFIG, 'repos', slug, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`${slug.replace('__', '/')}\` |\n| Default branch | \`main\` |\n`);
+for (let i = 0; i < 21; i++) work(`WEB-${10 + i}`, i, 'glint/pro', 'claude', 'medium', { merged: i < 16, evidence: i !== 15 });
+for (let i = 0; i < 3; i++) work(`WEB-${40 + i}`, 30 + i, 'opencode-go/glint/open', 'opencode-go', 'high', { merged: true, told: 'glint/open' });
+work('WEB-50', 40, 'glint/pro', 'claude', 'medium', { merged: true });
+work('WEB-50', 41, 'glint/pro', 'claude', 'high');
+work('APP-1', 42, 'glint/pro', 'claude', 'medium', { repo: 'employer__app', merged: true });
+writeFileSync(ledger, `${readFileSync(ledger, 'utf8')}${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+Object.assign(process.env, { DESK_MERGE_LOG: join(T, 'merges.jsonl'), DESK_BILLING: join(T, 'billing.md') });
+put(join(T, 'merges.jsonl'), `${merges.map((m) => JSON.stringify(m)).join('\n')}\n`);
+put(join(T, 'billing.md'), '| Tool | Name | Month | Fee (USD) | Overage (USD) |\n|---|---|---|---|---|\n| claude | default | 2026-11 | 200 | 0 |\n');
+const reading = (day, used, resets_at) => JSON.stringify({ v: 1, day: day.slice(0, 10), at: day, kind: 'claude', name: 'default', read_at: day, windows: { seven_day: { used, resets_at } }, why: null }); // cut-ok: an ISO time's date
+put(join(USAGE, 'quota-snapshots.jsonl'), `${[reading('2026-11-01T00:00:00Z', 0, '2026-11-08T00:00:00Z'), reading('2026-11-07T23:00:00Z', 60, '2026-11-08T00:00:00Z'), reading('2026-11-15T00:30:00Z', 0, '2026-11-22T00:00:00Z'),
+  reading('2026-11-21T00:00:00Z', 40, '2026-11-22T00:00:00Z'), reading('2026-12-01T00:00:00Z', 0, '2026-12-06T00:00:00Z')].join('\n')}\n`);
+const deskUrl = `/api/compare?ids=${at(PRO, 'medium')},${at(OPEN, 'high')},${at(PRO, 'low')}&basis=desk`;
+const results = await read(deskUrl), [mine, thin, idle] = results.items;
+t('DS-1887 desk\'s own results are the last whole month\'s, of the tickets one model alone ran', [results.desk, [mine.attempts, mine.accepted, mine.unverified, mine.ms / HALF]], [{ state: 'current', month: '2026-11', min_attempts: 20 }, [21, 15, 1, 21]]);
+t('DS-1887 and a verified task has a cost, as a range where some plan use went unread', [mine.status, mine.per_task_usd.low > 0, mine.per_task_usd.high > mine.per_task_usd.low, mine.per_task_usd.high <= 200e6 / 15], ['estimated', true, true, true]);
+t('DS-1887 AC3 under twenty attempts gives its counts and no rate', [thin.attempts, thin.accepted, thin.ms, thin.per_task_usd, thin.why], [3, 3, null, null, ['too_few_attempts']]);
+t('DS-1887 AC3 one nothing ran on has none, not a cost of zero', [idle.attempts, idle.per_task_usd, idle.why], [0, null, ['no_attempts']]);
+const states = [], logged = [], toLog = process.stderr.write;
+process.stderr.write = (text) => { logged.push(String(text)); return true; };
+for (const value of ['a@x.io until soon', 'off']) {
+  put(process.env.DESK_MACHINE, setSizingRows(BENCH_ONLY_PROFILE, [{ key: 'shared-accounts', value, why: 'a test' }]));
+  states.push((await read(deskUrl)).desk.state);
+}
+process.stderr.write = toLog;
+t('DS-1887 the server\'s log says where to read why, and names no account', [logged.join('').includes('plan-cost 2026-11 says why'), logged.join('').includes('a@x.io')], [true, false]);
+t('DS-1887 the machine profile is read again each time: a row it cannot read stops the figures, and mending it brings them back', states, ['unreadable', 'current']);
+put(join(T, 'merges.jsonl'), '');
+const unproven = (await read(`${deskUrl}&order=cost`)).items[0];
+t('DS-1887 AC3 with nothing merged the attempts stand and no task is verified', [unproven.attempts, unproven.accepted, unproven.per_task_usd, unproven.why], [21, 0, null, ['no_accepted_task']]);
+const unmatchedUrl = `/api/compare?ids=${at(PRO, 'high')},${at(OLD, 'high')},${at(PRO, 'low')}&basis=desk`;
+const alsoRan = (n, path, effort, more = {}) => writeFileSync(ledger, `${readFileSync(ledger, 'utf8')}${JSON.stringify({ ...lines[0], ...more, id: `also-${n}`, run: `also-${n}`, session: `also-${n}`, ticket: `WEB-6${n}`, runner: 'opencode-go', model: path, actual_model: path, effort })}\n`);
+alsoRan(1, 'glint/old', 'default');
+// One run read in November and again once it went on into December: it is December's alone.
+alsoRan(3, 'glint/pro', 'low');
+alsoRan(3, 'glint/pro', 'low', { ended_at: '2026-12-01T01:00:00Z' });
+const whyNot = async (url) => (await read(url)).items.map((i) => [i.attempts, i.accepted, i.why]);
+t('DS-1887 AC3 a model that ran only beside another, or at an effort nobody recorded, has unknown counts and says which', await whyNot(unmatchedUrl), [[null, null, ['runs_mixed']], [null, null, ['effort_not_recorded']], [0, 0, ['no_attempts']]]);
+alsoRan(2, 'unheard-of', 'high');
+t('DS-1887 AC3 and once a run matches no model, none is said to have had no attempts', (await whyNot(`${unmatchedUrl}&order=cost`))[2], [null, null, ['runs_unidentified']]);
+t('DS-1887 its answer holds no run\'s own cost, no ticket and no other owner', ['7391', 'WEB-', 'employer', 'default'].filter((x) => JSON.stringify(results).includes(x)), []);
+
 // ---- AC2, AC3: another revision, then one that cannot be trusted
 const second = structuredClone(snapshot);
 Object.assign(second.models[0], { lifecycle: 'deprecated', version: 2 });
@@ -291,8 +368,13 @@ const list = (...paths) => importDocument('acme', JSON.stringify({ v: 1, source:
   as_of: AT, effective_from: AT, effective_to: LATER, rows: paths.map((path) => ({ path, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1 })) }), { now }).status;
 const usable = async () => { const { routes: [r], runnable } = (await read(`/api/models/${id(OPEN)}`)).items[0]; return [runnable && r.runnable, r.covered, r.held, names(await read('/api/models?runnable=true'))]; };
 t('a route its source lists can be run', [list('opencode-go/glint/open'), await usable()], ['published', [true, true, ['pool_unread'], ['open']]]);
+const listed = (await read(`/api/compare?ids=${at(OPEN, 'high')}&harness=any&order=balance`)).items[0].example;
+t('DS-1887 AC1 the example task is priced at the list\'s own prices in pounds, with none and all of its input cached', [Math.round(listed.gbp.at_0 * 1e12), Math.round(listed.gbp.at_100 * 1e12), listed.source], [858000, 858000, { site: 'bench.example', attribution: 'Bench' }]);
 t('and once that list is rolled back it is held and cannot be, though its subscription still covers it', [list('opencode-go/glint/open', 'opencode-go/glint/new'), rollback('acme', 'bench', { now }).rev, await usable()],
   ['published', 1, [false, true, ['pool_unread', 'rolled_back'], []]]);
+reverseLegacy('acme', { now });
+const back = await read(`${deskUrl}&order=quality`);
+t('DS-1887 once the sidecar naming the owner\'s repos is rolled back, no work is counted and no figure given', [back.desk.state, back.items.map((i) => [i.attempts, i.accepted, i.per_task_usd])], ['reversed', [[0, 0, null], [0, 0, null], [0, 0, null]]]);
 
 // ---- DS-1890: feeds that go wrong, a price that moves and a model no longer offered
 writeFileSync(join(modelsDir('acme'), 'sources.json'), JSON.stringify({ v: 1, sources: Object.entries(FEEDS).map(([id, f]) => ({ id, url: f.url, licence: 'Example terms', attribution: 'Example Gateway', rights_until: null })) }));
@@ -333,6 +415,9 @@ const undated = (await sourced())['quota:opencode-go'];
 t('DS-1890 a reading that never said how long it stands is stale since no day, not since its next reset', [undated.status, undated.until], ['stale', null]);
 const gone = (await read(`/api/models/${id(OPEN)}`)).items[0];
 t('DS-1890 AC2 a retired model cannot be run, though its subscription covers it', [gone.lifecycle, gone.runnable, gone.routes[0].covered, gone.routes[0].held.includes('model_retired'), names(await read('/api/models?runnable=true'))], ['retired', false, true, true, []]);
+const sideBySide = (await read(`/api/compare?ids=${at(PRO, 'high')},${at(OPEN, 'high')}&harness=any`)).items;
+t('DS-1887 a comparison says a retired model cannot be run, and carries each route\'s quota and moved price as the catalogue does',
+  [sideBySide.map((i) => i.model.runnable), sideBySide[1].routes[0].held.includes('model_retired'), sideBySide[0].routes.find((r) => r.id === id(47)).price_changed_at], [[false, false], true, priced.price_changed_at]);
 
 const current = JSON.parse(readFileSync(join(modelsDir('acme'), 'current.json'), 'utf8'));
 writeFileSync(join(modelsDir('acme'), current.file), '{}');
@@ -340,6 +425,8 @@ const broken = await read('/api/models?runnable=true');
 t('a revision that cannot be trusted gives no model to run, not the one before it', [broken.status, broken.state, broken.rev, broken.stale, broken.items], [200, 'unreadable', null, true, []]);
 const without = await sourced();
 t('DS-1890 AC1 the sources are still listed then, the figures of that revision as failed', [without.scores.status, without.scores.code, without.gateway.status], ['failed', 'unreadable', 'ok']);
+const uncompared = await Promise.all(['', '&basis=desk'].map((b) => read(`/api/compare?ids=${at(PRO, 'high')}${b}`)));
+t('DS-1887 a comparison of either kind says so too, with no figure, never that its models are gone', uncompared.map((r) => [r.status, r.state, r.items]), [[200, 'unreadable', []], [200, 'unreadable', []]]);
 t('and no detail', await refused(`/api/models/${id(PRO)}`), [404, 'not_found']);
 
 server.close();
