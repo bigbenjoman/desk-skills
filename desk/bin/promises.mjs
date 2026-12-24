@@ -267,6 +267,12 @@ export const FLOWS = Object.freeze([
   // The record job fails the run when it cannot record, so a green main push run is one whose job recorded.
   { id: 'ci-record', what: 'each push to main runs the record job, which opens or comments the ci-slow and ci-flaky issues', source: 'docs/guide/development.md "its `record` job opens or comments one issue labelled `ci-slow`"',
     window: '2d', evidence: { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push', conclusion: 'success' } },
+  // Due once an install is recorded: the check then runs hourly until the release is judged, and not while a
+  // pin holds. 3h allows the hour since the check before and a maintenance window's drain.
+  { id: 'release-watch-check', what: 'the release watch\'s check starts in the background after each recorded release, at most once an hour', source: 'docs/guide/autopilot.md "The check runs at most once an hour, in the background, so no pass waits for it"',
+    window: '3h', evidence: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^== \\S+Z release check$', words: 'release check started in release-check.log' },
+    trigger: { kind: 'file', path: '<autopilot>/maintenance/releases.jsonl', words: 'a release recorded in releases.jsonl' },
+    when: { ...SUPERVISED, last: [['<autopilot>/maintenance/release-watch.json', 'pinned.commit', null]] } },
   { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md "A trip pins the previous release"',
     window: '1h', evidence: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^release watch: raised a needs-you item: ' },
     trigger: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },

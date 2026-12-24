@@ -122,9 +122,9 @@ looks at fix tries per ticket, parked hours per ticket, post-merge reverts, and 
 the previous release never parked in, each repo against its own tickets on the previous release.
 The trips are the lever registry's: a post-merge revert trips at once. Fix tries and parked hours
 trip past their guardrail margin, and a new error class trips too, but each of those three only in a
-repo with 10 tickets on both releases; a repo with fewer is not judged. The check runs at most once an
-hour, in the background, so no pass waits for it to read the worker logs. It keeps what it read of each
-ticket and reads a log again only once it changes, writes what it found to
+repo with 10 tickets on both releases; a repo with fewer is not judged.
+The check runs at most once an hour, in the background, so no pass waits for it to read the worker logs.
+It keeps what it read of each ticket and reads a log again only once it changes, writes what it found to
 `~/.desk-autopilot/maintenance/release-check.log`, and is stopped after an hour; the next one carries on.
 A trip pins the previous release (install.sh keeps the release before
 each one not yet judged, past the newest three) and opens one revert PR for every merge between the two releases. It also raises one
