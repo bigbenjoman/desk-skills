@@ -8,7 +8,8 @@
 // own snapshot does not name is restricted.
 // A login the file does not list (its row cannot be read, or was deleted or removed) is judged by its folder and
 // account too, as desk finds a signed-in folder again under the folder's own name, which its row need not have had.
-// While another owner's snapshot names a login of that kind the file no longer places, any found folder may be it.
+// While another owner's snapshot names a login of that kind the file no longer places, any login of that kind your
+// own snapshot does not name may be it, listed or found, as any write lists the ones desk found.
 import * as E from './desk-env.mjs';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -121,12 +122,15 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
     if (all.some((o) => o !== s && o.tool === s.tool && known.has(keyOf(o.tool, o.name)) && sameAccount(o, s))) return false;
     return untold || namedTheirs(s.tool, s.name) || (!named && unplaced.has(s.tool));
   };
-  // A tool the file lists no login of has its own folder's numbered (logins.mjs parseSubscriptions).
-  for (const s of all) if (['default', 'bench'].includes(s.source) && mayBeTheirs(s)) shut.add(keyOf(s.tool, s.name));
-  // Any write of the file keeps the bench's row in it, under that same name, so a listed row at the bench's key file
-  // is another owner's too while theirs has no row, unless your own snapshot names it.
+  // A login desk finds itself (a tool's own folder, one under its logins folder, the bench's Go key) is saved by a
+  // write as a row like any other, so a row's source never says whose it is. A numbered login your snapshot does not
+  // name is judged as a found one is, with every login on its account. Of OpenCode Go, desk finds the bench's key alone.
   const benchDir = benchKey && withBenchGo({ removed: [] }, benchKey).go[0].dir;
-  for (const s of all) if (benchDir && s.tool === GO && s.source === 'file' && unplaced.has(GO) && !known.has(keyOf(GO, s.name)) && sameFolder(s.dir, benchDir)) shut.add(keyOf(GO, s.name));
+  const findable = (s) => s.tool !== GO || (!!benchDir && sameFolder(s.dir, benchDir));
+  for (const s of all) {
+    if (!findable(s) || (s.source === 'file' && known.has(keyOf(s.tool, s.name))) || !mayBeTheirs(s)) continue;
+    for (const name of pools.find((p) => p.kind === s.tool && p.names.includes(s.name)).names) shut.add(keyOf(s.tool, name));
+  }
   const [theirs, mine] = [all.filter(isShut), all.filter((s) => !isShut(s))];
   const removed = subs.removed.map((r) => unfiled(r.tool, r.name, r.dir));
   held = [...theirs, ...removed.filter((r) => mayBeTheirs(r, true))];

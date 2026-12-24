@@ -651,6 +651,33 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     rmSync(join(keys, 'theirs-go.key'));
     writeFileSync(env.DESK_SUBSCRIPTIONS, beforeGo);
 
+    // A Claude or Codex login of theirs whose row was deleted, which desk finds in the tool's own folder and any write
+    // then lists as `default`: theirs before that write, and after it. A read is such a write
+    // while a repo's config pins an account and the Repos table has no row for it, so each repo has one here.
+    const repoRows = Q.loadRepos(FIXED).map((r) => `| \`${r.slug}\` | \`-\` | \`-\` |`).join('\n');
+    const goLine = `| \`opencode-go\` | \`gmail\` | \`${join(keys, 'gmail.key')}\` | \`unused\` |`;
+    for (const [kind, other] of [['codex', '| `claude` | `personal` | `~/.claude-logins/personal` | `default` |'], ['claude', '| `codex` | `cx1` | `~/.codex-logins/cx1` | `default` |']]) {
+      const own = join(H, `.${kind}`), had = existsSync(own);
+      mkdirSync(own, { recursive: true });
+      writeFileSync(env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n${other}\n${goLine}\n\n| Repo | Coding | Reviews |\n|---|---|---|\n${repoRows}\n`);
+      for (const when of ['before a write', 'once a write to yours has listed it']) {
+        const rowOf = (await list()).subscriptions.find((s) => s.kind === kind), at = `/api/subscriptions/${rowOf?.n}`;
+        t(`DS-1884 AC3 another owner's ${kind} login in the tool's own folder is restricted ${when}`, [rowOf?.restricted, rowOf?.name, snapOf().includes(`| \`${kind}\` | \`default\` |`)], [true, null, when !== 'before a write']);
+        t(`DS-1884 AC3 and its detail and making it a default are refused ${when}`, [(await api('GET', at)).status, (await api('POST', `${at}/role`, { role: 'reviews', kind, name: 'default' })).status], [403, 403]);
+        if (kind === 'claude') t(`DS-1884 AC3 and so is a login write by its name ${when}`, (await api('POST', '/api/logins', { op: 'default', tool: 'claude', name: 'default' })).status, 403);
+        t(`DS-1884 AC3 and the snapshot leaves it out ${when}`, (await drawn())[kind].some((x) => x.name === 'default'), false);
+        if (when === 'before a write') t(`DS-1884 control: a write to yours is taken beside a ${kind} login of theirs`, (await api('PUT', '/api/subscriptions/2/model', { model: 'opencode-go/kimi-k3.1-pro', ...GMAIL })).status, 200);
+      }
+      if (!had) rmSync(own, { recursive: true });
+    }
+    // And one found under the logins folder, which pinning the accounts lists under its folder's name.
+    writeFileSync(env.DESK_SUBSCRIPTIONS, beforeGo.replace('| `work` | `~/.claude-logins/work`', '| `theirs` | `~/.claude-logins/theirs`'));
+    renameSync(WORK, THEIRS);
+    t('DS-1884 AC3 one listed under its folder\'s name is restricted too, and yours are not', (await list()).subscriptions.filter((r) => r.restricted).map((r) => r.n), [2, 4]);
+    t('DS-1884 AC3 and the snapshot leaves it out', await shown(), { names: ['personal', 'spare'], leaks: false });
+    renameSync(THEIRS, WORK);
+    writeFileSync(env.DESK_SUBSCRIPTIONS, beforeGo);
+
     rmSync(modelsDir('employer'), { recursive: true });
     t('DS-1884 control: with one owner here every subscription is its own', [(await list()).subscriptions.some((r) => r.restricted), (await api('GET', '/api/subscriptions/2')).status, await drawn().then((x) => [x.claude.length, x.codex.length])], [false, 200, [3, 2]]);
   }
