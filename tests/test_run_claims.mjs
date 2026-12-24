@@ -322,11 +322,12 @@ for (const [name, ack, evidence, why] of [
 
   // A runner killed outright leaves its command running: the claim is held, and is not freed until it is gone.
   const two = live(other(2));
-  const child = spawn(process.execPath, [BIN, 'run', two.token, '--', process.execPath, '-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', env });
+  const begun = join(T, 'begun');
+  const child = spawn(process.execPath, [BIN, 'run', two.token, '--', '/bin/sh', '-c', 'touch "$0"; exec sleep 600', begun], { stdio: 'ignore', env });
   const seen = () => claims(root).find((c) => c.ticket === 'T-2');
-  // Killed only once it has let go of the locks it recorded the group under.
-  const up = await until(() => seen().group && !existsSync(join(root, 'claims', '.lock')));
-  t('a runner records its command\'s group', up, true);
+  // Killed only once its command is past the gate: a runner that dies before then has started nothing.
+  const up = await until(() => existsSync(begun) && seen().group && !existsSync(join(root, 'claims', '.lock')));
+  t('a runner records its command\'s group before the command starts', up, true);
   const group = seen().group;
   // Reaped before anything below blocks: until then it counts as alive, and so does a lock it died holding.
   const reaped = new Promise((r) => { child.on('exit', r); });
