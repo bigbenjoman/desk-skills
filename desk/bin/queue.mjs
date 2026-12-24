@@ -158,6 +158,7 @@ import {
   ticketKind,
   ticketedKind,
   verdictLogins,
+  wakeBatch,
   wakeMergeDriver,
   workerLocalShare,
   workerLocation,
@@ -2625,9 +2626,11 @@ switch (cmd) {
     save(q);
     console.log(`${key} merged at ${t.merged_at}`);
     for (const o of doneBy) console.log(`${o.key} merged at ${o.merged_at}: done by PR #${pr}`);
+    const freed = Object.values(q.tickets).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).includes(key));
+    // A tick starts for what it unblocks, rather than at the next interval; with no supervisor here, none does.
+    if (freed.length) { try { wakeBatch(repoSlug(), freed[0].key, 'unblocked'); } catch { /* the interval's tick passes it */ } }
     if (revived) {
       // What waits on it now: the merge driver releases each on its next loop (woken here), the pass where none runs.
-      const freed = Object.values(q.tickets).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).includes(key));
       const ready = freed.filter((x) => !unmergedBlockers(q, x, blockersOf(x)).length && !x.held_outside).map((x) => x.key);
       if (freed.length) {
         wakeMergeDriver(stateDir());
