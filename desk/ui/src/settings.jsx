@@ -33,16 +33,17 @@ function Skeleton({ rows = 3 }) {
 function Header({ title, sub, url }) {
   return (
     <header className="flex flex-col gap-0.5 pb-4">
-      <h1 className="text-base font-semibold tracking-tight">{title}</h1>{url && <ResourceStamp url={url} />}
+      <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>{url && <ResourceStamp url={url} />}
       {sub && <p className="text-[13px] text-muted-fg">{sub}</p>}
     </header>
   );
 }
+const GROUP_TITLE = 'pb-2 text-[17px] leading-6 font-semibold tracking-tight';
 function Group({ title, children }) {
   return (
     <section aria-label={title} className="flex flex-col pb-5">
-      <h2 className="pb-1.5 text-xs font-medium text-muted-fg">{title}</h2>
-      <div className="flex flex-col divide-y divide-border rounded-lg border border-border">{children}</div>
+      <h2 className={GROUP_TITLE}>{title}</h2>
+      <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-subtle">{children}</div>
     </section>
   );
 }
@@ -50,19 +51,29 @@ const Note = ({ children, tone = 'muted' }) => (
   <p role={tone === 'fail' ? 'alert' : undefined} className={`rounded-md border px-3 py-2 text-[13px] ${tone === 'fail' ? 'border-fail-bd bg-fail-bg' : 'border-border bg-subtle'}`}>{children}</p>
 );
 
-// Which control last saved: its id shows `Saved` for 2 s once the file has it. -> [savedId, save(id, ok-promise)]
+// What the last change came to: { id, ok }, the control's id with `Saved` for 2 s once the file has it, or
+// `Not saved` until the next change where it was refused. -> [result, save(id, ok-promise)]
 function useSaved() {
   const [saved, setSaved] = useState(null);
   const timer = useRef(null);
+  const last = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
   const save = async (id, pending) => {
     clearTimeout(timer.current);
     setSaved(null);
-    if (await pending) { setSaved(id); timer.current = setTimeout(() => setSaved(null), SAVED_MS); }
+    const n = ++last.current;
+    const ok = !!(await pending);
+    if (n !== last.current) return; // a later change says its own
+    setSaved({ id, ok });
+    if (ok) timer.current = setTimeout(() => setSaved(null), SAVED_MS);
   };
   return [saved, save];
 }
-const Saved = ({ on, className = 'ml-auto shrink-0' }) => (on ? <span role="status" className={`${className} flex items-center gap-1 text-[12.5px] text-done`}><span aria-hidden="true">✓</span>Saved</span> : null);
+function Saved({ of, id, className = 'ml-auto shrink-0' }) {
+  if (of?.id !== id) return null;
+  return of.ok ? <span role="status" className={`${className} flex items-center gap-1 text-[12.5px] text-done`}><span aria-hidden="true">✓</span>Saved</span>
+    : <span role="alert" className={`${className} flex items-center gap-1 text-[12.5px] text-fail`}><span aria-hidden="true">✕</span>Not saved. Try again.</span>;
+}
 
 // ---- App ------------------------------------------------------------------------------------------
 
@@ -80,11 +91,11 @@ function Choice({ label, value, options, onPick, names = {} }) {
             className={`h-7 rounded-[5px] px-3 text-[13px] ${o === value ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{names[o] ?? cap(o)}</button>
         ))}
       </div>
-      <Saved on={saved === label} className="" />
+      <Saved of={saved} id={label} className="" />
     </div>
   );
 }
-function AppSection() {
+function AppSection({ go }) {
   const { prefs, setPref } = usePrefsContext();
   return (
     <>
@@ -101,6 +112,11 @@ function AppSection() {
         <Choice label="Default place for conversations" value={prefs.conversations} options={PLACES} names={{ iterm: 'iTerm' }}
           onPick={(v) => setPref('conversations', v)} />
       </Group>
+      <section aria-label="Worker restrictions" className="pb-5">
+        <h2 className={GROUP_TITLE}>Worker restrictions</h2>
+        <p className="pb-2 text-[13px] text-muted-fg">Fable is excluded across all worker routes. Nothing in this window can change that.</p>
+        <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }} className="text-[13px] font-medium text-focus hover:underline">View controls <span aria-hidden="true">→</span></a>
+      </section>
     </>
   );
 }
@@ -148,12 +164,12 @@ function NotificationsSection({ repos, held, counted }) {
           const on = t.locked || !n.off.includes(t.kind);
           return (
             <div key={t.kind} data-kind={t.kind} className="flex items-start gap-3 px-4 py-2.5">
-              <Switch on={on} locked={t.locked} label={t.label} onFlip={() => change(`tell:${t.kind}`, { off: flip(n.off, t.kind) })} />
+              <Switch on={on} locked={t.locked} label={t.label} note={t.note && `tell-${t.kind}`} onFlip={() => change(`tell:${t.kind}`, { off: flip(n.off, t.kind) })} />
               <span className="flex min-w-0 flex-col">
                 <span className="text-[13.5px]">{t.label}</span>
-                {t.note && <span className="text-[12.5px] text-muted-fg">{t.note}</span>}
+                {t.note && <span id={`tell-${t.kind}`} className="text-[12.5px] text-muted-fg">{t.note}</span>}
               </span>
-              <Saved on={saved === `tell:${t.kind}`} />
+              <Saved of={saved} id={`tell:${t.kind}`} />
             </div>
           );
         })}
@@ -172,7 +188,7 @@ function NotificationsSection({ repos, held, counted }) {
               <Hour label="Quiet until" value={n.quiet.to} onPick={(v) => change('quiet', { quiet: { ...n.quiet, to: v } })} />
             </span>
           )}
-          <Saved on={saved === 'quiet'} />
+          <Saved of={saved} id="quiet" />
         </div>
       </Group>
       {(counted || held > 0) && <Group title="Mute a repo">
@@ -182,18 +198,18 @@ function NotificationsSection({ repos, held, counted }) {
           <div key={r.slug} data-mute={r.slug} className="flex items-center gap-3 px-4 py-2.5">
             <Switch on={n.muted.includes(r.slug)} label={`Mute ${r.name}`} onFlip={() => change(`mute:${r.slug}`, { muted: flip(n.muted, r.slug) })} />
             <span className="text-[13.5px]">{r.name}</span>
-            <Saved on={saved === `mute:${r.slug}`} />
+            <Saved of={saved} id={`mute:${r.slug}`} />
           </div>
         ))}
       </Group>}
       {counted && <Fragment key={repos.length}><p className="-mt-3 pb-5 text-[12.5px] text-muted-fg">A muted repo sends no notifications, except when production breaks.</p>
       <section aria-label="Who sends notifications" className="flex flex-col gap-2 pb-5">
-        <h2 id="notify-sender" className="flex items-center text-xs font-medium text-muted-fg">Who sends notifications<Saved on={saved === 'sender'} /></h2>
+        <div className="flex items-center"><h2 id="notify-sender" className="text-[17px] leading-6 font-semibold tracking-tight">Who sends notifications</h2><Saved of={saved} id="sender" /></div>
         <div role="radiogroup" aria-labelledby="notify-sender" className="flex flex-col gap-2">
           {SENDERS.map((s) => (
             <button key={s.id} type="button" role="radio" aria-checked={n.sender === s.id}
               onClick={() => { if (n.sender !== s.id) change('sender', { sender: s.id }); }}
-              className={`flex items-start gap-3 rounded-lg border px-3 py-2 text-left ${n.sender === s.id ? 'border-foreground' : 'border-border hover:bg-subtle'}`}>
+              className={`flex items-start gap-3 rounded-lg border bg-subtle px-3 py-2 text-left ${n.sender === s.id ? 'border-foreground' : 'border-border hover:bg-muted'}`}>
               <span aria-hidden="true" className={`mt-0.5 size-4 shrink-0 rounded-full border ${n.sender === s.id ? 'border-4 border-foreground' : 'border-input'}`} />
               <span className="flex flex-col">
                 <span className="flex items-center gap-2 text-[13.5px] font-medium">{s.label}
@@ -375,7 +391,7 @@ export function Settings({ path, go, get, routes, snapshot = null }) {
       <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
         <div className="max-w-160">
           {s.id === 'notifications' && <NotificationsSection repos={repos} held={held} counted={counted} />}
-          {s.id === 'app' && <AppSection />}
+          {s.id === 'app' && <AppSection go={go} />}
           {s.id === 'subscriptions' && <SubscriptionsSection get={get} go={go} routes={routes} />}
           {s.id === 'repo' && <RepoSection key={repo.slug} get={get} slug={repo.slug} name={repo.name} />}
           {s.id === 'install' && <InstallSection get={get} />}

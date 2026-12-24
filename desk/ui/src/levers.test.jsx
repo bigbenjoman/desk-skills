@@ -90,6 +90,26 @@ describe('Levers', () => {
     expect(document.querySelector('.utabs a[aria-current="page"]').textContent).toMatch(/^Levers/);
   });
 
+  it('DS-1883 AC1 a lever that is off shows its mode in each repo when it opens, apart from what was measured, and changes nothing', async () => {
+    const { get } = await open('/levers/effort');
+    const sections = [...body().querySelectorAll('h2')].map((h) => h.textContent);
+    expect(sections.indexOf('Mode')).toBeGreaterThan(-1);
+    expect(sections.indexOf('Mode')).toBeLessThan(sections.indexOf('Measured results'));
+    const modes = [...within(body()).getByRole('region', { name: 'Mode' }).querySelectorAll('tr[data-mode]')];
+    expect(modes.map((r) => r.getAttribute('data-mode')).sort()).toEqual(['ai-agents', 'desk-skills', 'studia-web']);
+    for (const r of modes) expect(r.querySelector('.badge').textContent).toMatch(/^Off/);
+    expect(within(body()).getByRole('region', { name: 'Measured results' }).textContent).toContain('Nothing measured yet.');
+    expect(get.mock.calls.filter(([, o]) => o?.method && o.method !== 'GET')).toEqual([]);
+  });
+
+  it('DS-1883 a tested lever keeps its figures out of its mode', async () => {
+    await open('/levers/preflight');
+    const mode = within(body()).getByRole('region', { name: 'Mode' });
+    expect(mode.querySelector('[data-mode="desk-skills"] .badge').textContent).toBe('Kept');
+    expect(mode.textContent).not.toMatch(/\$/);
+    expect(within(body()).getByRole('region', { name: 'Measured results' }).textContent).toMatch(/Cost per ticket\$16\.80 on/);
+  });
+
   it('AC14 one range drives every chart, and the choice is kept for the next visit', async () => {
     await open('/levers/trends');
     const shown = () => [...body().querySelectorAll('[data-range-view]')].filter((v) => !v.hidden).map((v) => v.getAttribute('data-range-view'));
@@ -250,6 +270,30 @@ describe('Levers', () => {
     await waitFor(() => expect(document.querySelector('[data-banner="failed"]')).toBeTruthy());
     expect(document.querySelector('[data-banner="failed"] span').textContent).toBe('Couldn’t rebuild Levers. Showing the last good build, from 08:07.');
     expect(document.querySelector('[data-banner="failed"] pre').textContent).toBe('levers-view: another Levers build held the lock');
+  });
+
+  it('DS-1883 AC3 after a refresh that failed, coming back to the page never reads as a new build', async () => {
+    // The command fails, or it ends well and the page then can't be read again.
+    for (const [exit, status] of [[1, 500], [0, 200]]) {
+      let ran = false;
+      const get = server({
+        '/api/levers/rebuild': () => { ran = true; return json({ exit, stdout: '', stderr: exit ? 'levers-view: no room' : '' }, status); },
+        '/api/levers/overview': () => { if (ran) throw new Error('down'); return json(answer('overview', '@stale').json); },
+      });
+      client.clear();
+      const view = await open('/levers', get);
+      fireEvent.click(within(document.querySelector('[data-banner]')).getByRole('button', { name: 'Rebuild' }));
+      const still = async () => {
+        await waitFor(() => expect(document.querySelector('.ph .end').textContent).toMatch(/did not answer/));
+        expect(document.querySelector('[data-banner]').getAttribute('data-banner')).toMatch(/^(failed|stale)$/);
+        expect(document.querySelector('main.lv').textContent).not.toMatch(/Rebuilding|Rebuilt|min ago/);
+      };
+      await still();
+      view.unmount();
+      await open('/levers', get);
+      await still();
+      cleanup();
+    }
   });
 
   it('DS-712 AC11 a keep desk made has its undo on Changes, which runs levers undo and shows its output', async () => {

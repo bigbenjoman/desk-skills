@@ -627,7 +627,7 @@ function leversBody(s, view) {
   }).join('');
   const stale = s.board?.state === 'stale' && s.board.age ? `<div role="status" class="inote warn-note"><span>No new results for ${esc(String(s.board.age.words).replace(/ ago$/, ''))}. These are from ${esc(since(s.board.age.as_of, tz))}.</span></div>` : '';
   return `${notes(s.status, s.board)}${stale}${enrolNote(s.not_enrolled ?? [], view.repos ?? [])}`
-    + '<div class="tbox"><table class="ltable"><thead><tr><th scope="col" class="c-lever">Lever</th><th scope="col" class="c-status">Status</th><th scope="col" class="c-tix">Tickets so far</th><th scope="col">What desk sees so far</th><th scope="col" class="c-chev"><span class="sr">Open</span></th></tr></thead>'
+    + '<div class="tbox"><table class="ltable"><thead><tr><th scope="col" class="c-lever">Lever</th><th scope="col" class="c-status">Mode</th><th scope="col" class="c-tix">Tickets so far</th><th scope="col">What desk sees so far</th><th scope="col" class="c-chev"><span class="sr">Open</span></th></tr></thead>'
     + `<tbody>${groups}</tbody></table></div>`;
 }
 
@@ -870,11 +870,34 @@ function leverStats(c, text = false) {
   return st.length ? `<div class="stats">${st.join('')}</div>` : '';
 }
 
+// A lever's mode in one repo: [the badge's class, its word, what the mode does to that repo's tickets].
+function modeWords(c, tz) {
+  if (c.state === 'error') return ['b-grey', 'Couldn’t read', `${basename(c.error?.file) || 'Its record'}${c.error?.line ? ` line ${c.error.line}` : ''} can’t be read, so desk can’t say which mode it is in.`];
+  if (TESTING_STATES.includes(c.state)) return ['b-run', 'Being tested', 'On for some new tickets and off for the rest, drawn at random.'];
+  if (KEPT.includes(c.state)) return ['b-done', 'Kept', 'On after its test. A few tickets may still run without it, to compare.'];
+  if (c.state === 'pinned') return ['b-out', 'On by hand', 'On for every ticket, because the repo’s levers row names it.'];
+  if (c.state === 'eligible' || c.state === 'ineligible') return ['b-grey', `Off · ${c.status}`, sentence(cap(c.note ?? c.why ?? c.status))];
+  const d = offDate(c, tz);
+  return ['b-grey', d ? `Off · ${d}` : 'Off', c.reason ? sentence(cap(c.reason)) : c.sample ? 'Not being tested now.' : 'Never tested here.'];
+}
+
+// The lever's mode in every repo, apart from what was measured, so a lever that is off says so before any figure.
+function modeSection(s, tz) {
+  const row = (repo, [cls, word, does], more = []) => `<tr data-mode="${esc(repo)}"><th scope="row">${esc(repo)}</th><td><span class="badge ${cls}">${esc(word)}</span></td><td>${esc([does, ...more.filter(Boolean).map((x) => sentence(cap(x)))].join(' '))}</td></tr>`;
+  const rows = [...(s.cells ?? []).map((c) => row(c.repo, modeWords(c, tz), [c.share_only, c.held?.why])),
+    ...(s.not_enrolled ?? []).map((n) => row(n.repo, ['b-grey', 'Off', 'This repo’s levers row is none or isn’t set, so desk tests nothing here.']))];
+  if (!rows.length) return '';
+  return '<section aria-labelledby="md"><div class="sec-h"><h2 id="md">Mode</h2><span class="sub">opening this page changes nothing</span></div>'
+    + `<div class="tbox"><table class="dtable"><thead><tr><th scope="col">Repo</th><th scope="col">Mode now</th><th scope="col">Effect</th></tr></thead><tbody>${rows.join('')}</tbody></table></div></section>`;
+}
+
 function leverBody(s, view) {
   const tz = s.tz;
   const waiting = s.waiting ?? [];
   const r = leverRow({ lever: s.lever, layer: s.layer, min: s.min, cells: (s.cells ?? []).map((c) => ({ ...c, ...(c.sample ?? {}) })) }, waiting);
-  const intro = `<section class="verdict" aria-labelledby="vh">${WHAT[s.lever] ? `<p class="lead">${esc(WHAT[s.lever])}</p>` : ''}<h2 id="vh">${esc(leverHeadline(s, r))}</h2>${leverStats(r.main, REGISTRY[s.lever]?.model === 'text')}</section>`;
+  const intro = `<section class="verdict" aria-labelledby="vh">${WHAT[s.lever] ? `<p class="lead">${esc(WHAT[s.lever])}</p>` : ''}<h2 id="vh">${esc(leverHeadline(s, r))}</h2></section>`;
+  const stats = leverStats(r.main, REGISTRY[s.lever]?.model === 'text');
+  const measured = `<section aria-labelledby="mr"><div class="sec-h"><h2 id="mr">Measured results</h2>${stats && r.main?.repo ? `<span class="sub">in ${esc(r.main.repo)}</span>` : ''}</div>${stats ? `<div class="verdict">${stats}</div>` : '<p class="note">Nothing measured yet.</p>'}</section>`;
   const decide = waiting.map((a) => decisionPanel(s.lever, s.layer, a)).join('');
   const sampledCells = (s.cells ?? []).filter((c) => c.sample);
   const started = (repo) => (s.changes ?? []).filter((e) => e.repo === repo && e.kind === 'transition' && e.to === 'trial').map((e) => e.at).sort()[0];
@@ -886,7 +909,7 @@ function leverBody(s, view) {
   const history = (s.changes ?? []).length
     ? `<section aria-labelledby="hi"><div class="sec-h"><h2 id="hi">History</h2><a class="lnk end" href="changes.html">Every change</a></div><div class="card list">${[...s.changes].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, HISTORY_ROWS).map((e) => `<div class="hrow"><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(clip(changeWhat(e)))}${e.wording ?? e.reason ? `<span class="note"> · ${esc(clip(cap(e.wording ?? e.reason)))}</span>` : ''}</span></div>`).join('')}${s.changes.length > HISTORY_ROWS ? `<div class="hrow"><span class="t note">and ${plural(s.changes.length - HISTORY_ROWS, 'earlier change')}, on Changes</span></div>` : ''}</div></section>`
     : '';
-  return `${notes(s.board)}${intro}${decide}${tickets}${checksTable(s.guardrails ?? [])}${armTables(s.lever, view)}${history}`;
+  return `${notes(s.board)}${intro}${modeSection(s, tz)}${decide}${measured}${tickets}${checksTable(s.guardrails ?? [])}${armTables(s.lever, view)}${history}`;
 }
 
 // ---- trends -----------------------------------------------------------------------------------------------

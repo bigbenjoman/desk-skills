@@ -531,6 +531,11 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
   const twice = P.renderPages(tripState({ reverts: [{ v: 1, repo: DS, lever: TL, id: 'r0', at: '2026-11-22T08:00:00.000Z', kind: 'trip', from: 'trial', to: 'reverted', actor: 'trip', reason_code: 'own_step_error' },
     { v: 1, repo: DS, lever: TL, id: 'r1', at: '2026-11-23T08:00:00.000Z', kind: 'override', from: 'reverted', to: 'trial', actor: 'ben', reason_code: 'ben_override' }] }))[`lever-${TL}.html`];
   t('decision: frozen after a second revert says so', twice.includes('desk has turned it off 2 times. If desk turns it off again, it stays off until you turn it back on.'), true);
+  // DS-1883: the mode is its own section, before any measured figure.
+  const modeOf = (page) => page.split('aria-labelledby="md"')[1]?.split('</section>')[0] ?? '';
+  const badges = (page) => [...modeOf(page).matchAll(/<tr data-mode="([^"]+)"><th scope="row">[^<]+<\/th><td><span class="badge [^"]+">([^<]+)</g)].map((m) => `${m[1]}: ${m[2]}`);
+  t('DS-1883 AC1 a lever desk turned off reads Off with its day', badges(h).some((b) => /^desk-skills: Off · \d+ \w+$/.test(b)), true);
+  t('DS-1883 the mode comes before the measured results, and holds no cost', `${h.indexOf('id="md"') < h.indexOf('id="mr"')} ${/\$/.test(modeOf(h))}`, 'true false');
   const never = pSix['lever-codex.html'];
   t('decision: an item with no revert behind it asks without saying desk turned it off', never.includes('codex in desk-skills needs your decision.') && !never.includes('If desk turns it off again'), true);
 }
