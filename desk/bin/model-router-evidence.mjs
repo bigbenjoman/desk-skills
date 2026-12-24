@@ -160,12 +160,13 @@ export function classify(line, inits) {
 }
 
 // `key`'s launch evidence: each recorded attempt classified, and each start runs.jsonl holds that no
-// attempt names, with only what its init confirms.
-export function launchEvidence(state, key) {
+// attempt names, with only what its init confirms. `records` is spawnRecords(state), for a caller that
+// reads many tickets to read once.
+export function launchEvidence(state, key, records = spawnRecords(state)) {
   const inits = initModels(state, key);
   const launches = launchLines(state, key).map((l) => classify(l, inits));
   const seen = new Set(launches.map((l) => l.session).filter(Boolean));
-  const historical = spawnRecords(state).filter((r) => r.ticket === key && !seen.has(r.session)).map((r) => {
+  const historical = records.filter((r) => r.ticket === key && !seen.has(r.session)).map((r) => {
     const init = inits.get(r.session);
     return { session: r.session, at: r.at ?? null, fresh_local: UNKNOWN, configured: UNKNOWN, drawn: UNKNOWN, preflight: UNKNOWN,
       effective: init ?? UNKNOWN, init: init === undefined ? UNKNOWN : 'confirmed' };
@@ -173,10 +174,24 @@ export function launchEvidence(state, key) {
   return { launches, historical };
 }
 
+// What cut a session short that was not its own work, from its stop row (stop-row.mjs stopRowOf), or null:
+//   usage_limit  it exited at a usage limit
+//   machine      stopped for a maintenance window or a planned reboot
+//   outage       its start was refused after it was recorded running, so it went back to wait
+//   died         its process ended with no marker and nothing of desk's ended it
+// A session desk ended itself (`reaped`: hung, or stopped by a person) has none.
+export function stopCause(row) {
+  const act = row?.host_action;
+  if (act === 'resume-usage') return 'usage_limit';
+  if (act === 'resume-maintenance' || act === 'resume-reboot') return 'machine';
+  if (row?.class === 'killed') return row.reaped ? null : 'died';
+  return row?.class === 'failed' && /^(requeue$|start-stage-)/.test(act ?? '') ? 'outage' : null;
+}
+
 // How each session of `key` ended, from its stop rows (worker-stop.mjs writeStopRow): the last row a
-// session left, however many it did.  -> Map session -> { class, at }
+// session left, however many it did.  -> Map session -> { class, at, cut (stopCause) }
 function stopResults(state, key) {
-  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, at: d.at ?? null }]));
+  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, at: d.at ?? null, cut: stopCause(d) }]));
 }
 
 // `key`'s attempts, oldest first, each once: its launch evidence, the model its init event proved (null
@@ -186,11 +201,11 @@ function stopResults(state, key) {
 //           its result came after that start
 // `started` is whether a session was started for it, and `starts` when each start of that session was
 // recorded, resumes included: one started again since it last stopped has no result yet. A start with no
-// launch line has a null attempt and `decision` false.
-export function attemptEvidence(state, key) {
-  const { launches, historical } = launchEvidence(state, key);
+// launch line has a null attempt and `decision` false. `spawns` is spawnRecords(state), as for launchEvidence.
+export function attemptEvidence(state, key, spawns = spawnRecords(state)) {
+  const { launches, historical } = launchEvidence(state, key, spawns);
   const results = stopResults(state, key);
-  const records = Map.groupBy(spawnRecords(state).filter((r) => r.ticket === key), (r) => r.session);
+  const records = Map.groupBy(spawns.filter((r) => r.ticket === key), (r) => r.session);
   const once = (rows, id) => [...new Map(rows.map((r) => [r[id], r]).reverse()).values()];
   const all = [
     ...once(launches, 'attempt').map((l) => ({ ...l, decision: true, started: l.outcome === 'spawned' })),
