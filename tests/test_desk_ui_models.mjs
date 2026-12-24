@@ -300,8 +300,11 @@ put(join(T, 'merges.jsonl'), '');
 const unproven = (await read(`${deskUrl}&order=cost`)).items[0];
 t('DS-1887 AC3 with nothing merged the attempts stand and no task is verified', [unproven.attempts, unproven.accepted, unproven.per_task_usd, unproven.why], [21, 0, null, ['no_accepted_task']]);
 const unmatchedUrl = `/api/compare?ids=${at(PRO, 'high')},${at(OLD, 'high')},${at(PRO, 'low')}&basis=desk`;
-const alsoRan = (n, path, effort) => writeFileSync(ledger, `${readFileSync(ledger, 'utf8')}${JSON.stringify({ ...lines[0], id: `also-${n}`, run: `also-${n}`, session: `also-${n}`, ticket: `WEB-6${n}`, runner: 'opencode-go', model: path, actual_model: path, effort })}\n`);
+const alsoRan = (n, path, effort, more = {}) => writeFileSync(ledger, `${readFileSync(ledger, 'utf8')}${JSON.stringify({ ...lines[0], ...more, id: `also-${n}`, run: `also-${n}`, session: `also-${n}`, ticket: `WEB-6${n}`, runner: 'opencode-go', model: path, actual_model: path, effort })}\n`);
 alsoRan(1, 'glint/old', 'default');
+// One run read in November and again once it went on into December: it is December's alone.
+alsoRan(3, 'glint/pro', 'low');
+alsoRan(3, 'glint/pro', 'low', { ended_at: '2026-12-01T01:00:00Z' });
 const whyNot = async (url) => (await read(url)).items.map((i) => [i.attempts, i.accepted, i.why]);
 t('DS-1887 AC3 a model that ran only beside another, or at an effort nobody recorded, has unknown counts and says which', await whyNot(unmatchedUrl), [[null, null, ['runs_mixed']], [null, null, ['effort_not_recorded']], [0, 0, ['no_attempts']]]);
 alsoRan(2, 'unheard-of', 'high');

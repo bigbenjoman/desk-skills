@@ -393,9 +393,9 @@ async function deskResults(s, cw, ids, now) {
   const answer = (state, of = () => none) => ({ items: ids.map((id) => ({ id, ...of(id) })), more: { desk: { state, month, min_attempts: MIN_RUNS } } });
   if (cw.state !== 'applied') return answer(cw.state);
   E.forgetReads(); // this thread outlives edits to the machine profile, which names the shared accounts
-  const { readPlanCosts, readUsageLog } = await import('./usage-ledger.mjs');
+  const { readLines, readPlanCosts, readUsageLog } = await import('./usage-ledger.mjs');
   const repos = new Set(reposOf(cw)), ran = new Map(), seen = [], keyOf = (repo, ticket) => `${repo}\0${ticket}`;
-  for (const l of readUsageLog()) {
+  for (const l of readLines(readUsageLog())) { // each run's latest reading, the one planCosts counts
     if (!repos.has(l.repo)) continue;
     const name = l.actual_model ?? l.model, idOf = (model) => legacyIdentity({ model, runner: l.runner, effort: l.effort, at: l.started_at }, s).model_id;
     // A session on a provider's endpoint is told only the part of its model's path after the provider.
