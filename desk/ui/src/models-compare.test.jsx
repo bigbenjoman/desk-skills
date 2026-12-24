@@ -274,6 +274,6 @@ describe('the page by keyboard', () => {
     expect(within(main).getByRole('link', { name: 'Compare' }).getAttribute('aria-current')).toBe('page');
     const stops = [...main.querySelectorAll('a[href], button, select, input, [tabindex="0"]')].map((el) => el.getAttribute('aria-label') ?? el.closest('label')?.textContent.trim() ?? el.textContent);
     expect(stops.shift()).toMatch(/^Scores read /);
-    expect(stops).toEqual(['Refresh', 'Catalogue','Compare', 'Edit selection · up to 4', 'Comparison basis', 'Benchmark version', 'Benchmark comparison', 'Published cost', 'Example task', 'Cache hit', 'Workers']);
+    expect(stops).toEqual(['Refresh', 'Catalogue', 'Compare', 'My performance', 'Edit selection · up to 4', 'Comparison basis', 'Benchmark version', 'Benchmark comparison', 'Published cost', 'Example task', 'Cache hit', 'Workers']);
   });
 });
