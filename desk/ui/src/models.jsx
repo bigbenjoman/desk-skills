@@ -3,8 +3,8 @@
 // models-compare.jsx), and where its figures come from, the source registry (/models/sources, board v3 `sources`).
 // Read from GET /api/models and GET /api/sources, again whenever the change stream says another revision is in force or
 // a source was read. The server ranks and judges; the window only chooses among its rows (models-catalogue.js), so a
-// model with no rank never gets one here. A tab of a screen Desk does not have yet (Routing & capacity, My
-// performance) is not drawn.
+// model with no rank never gets one here. A row's name opens its routes (models-route.jsx). A tab of a screen Desk does
+// not have yet (Routing & capacity, My performance) is not drawn.
 //
 // What is wrong with a source, a plan's quota or a route is said over every view (Feed), with what to do next. Refresh
 // reads again what Desk has saved and nothing else: no read here asks a provider, runs a model or changes a subscription.
@@ -19,7 +19,8 @@ import {
 } from './models-catalogue.js';
 import { Compare, useCompared } from './models-compare.jsx';
 import { MAX_PICKED, pickOf as tickOf, pickedModel } from './models-compare.js';
-import { BTN, CELL, chosen, CONTROL, GROUP, Notice, Site, Sites, Sub, Table, Th } from './models-parts.jsx';
+import { BTN, CELL, chosen, CONTROL, GROUP, Notice, Site, Sites, Sub, Table, Tag, Th } from './models-parts.jsx';
+import { RouteDrawer } from './models-route.jsx';
 import { ageText, beforeCommand, commandOf, keptNotice, limitNotices, methodOf, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
 import { readAgain, readFailed, readPages, readTrusted } from './resources.js';
 import { Button, useDialog } from './system.jsx';
@@ -39,8 +40,6 @@ const readList = readTrusted(readPages, (url) => url.replace(/([?&]order=)[^&]*/
 // The rows drawn at first, and added by Show more: a search over thousands never draws them all.
 const ROWS = 40;
 
-const TAG = { good: 'bg-done-bg text-done', warn: 'bg-needs-bg text-needs', plain: 'bg-subtle text-muted-fg', none: 'text-muted-fg' };
-const Tag = ({ word, tone }) => <span data-verdict="" className={`inline-block rounded-[5px] px-[7px] py-0.5 text-xs leading-[17px] font-medium whitespace-nowrap ${TAG[tone]}`}>{word}</span>;
 const FIGURE = `${CELL} text-right text-[15px]`;
 
 function Bar({ parts, className = '' }) {
@@ -119,19 +118,24 @@ function Figures({ e, fx, strong = false }) {
 }
 
 // Drawn again only when something of its own changes, so a keystroke draws the rows it brings in and no others.
-const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, isPick, picked, full, onPick, open, onOpen }) {
+// `shown` is the row of these whose route drawer was last opened (rowKey), and onShow(m, key, effort) opens one's.
+const rowKey = (id, effort) => (effort === undefined ? id : `${id}:${effort ?? ''}`);
+const SHOWN = 'bg-muted *:first:shadow-[inset_3px_0_0_var(--primary)]';
+const NAME = 'cursor-pointer rounded-sm text-left hover:underline focus-visible:outline-offset-0';
+const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, isPick, picked, full, onPick, open, onOpen, shown, onShow }) {
   const { on, note } = runsOn(m, best);
   const brief = localBrief(m, local);
   const several = efforts.length > 1;
-  const tint = isPick ? 'bg-pick' : 'bg-background';
+  const name = nameAt(m, best?.measured ? best : null), isShown = shown === rowKey(m.id);
+  const tint = isShown ? SHOWN : isPick ? 'bg-pick' : 'bg-background';
   return (
     <>
-      <tr data-row={m.id} data-picked={picked ? '' : undefined} className={tint}>
+      <tr data-row={m.id} data-picked={picked ? '' : undefined} aria-current={isShown || undefined} className={tint}>
         <th scope="row" className={`${CELL} text-left font-normal`}>
           <div className="flex items-center gap-2.5">
             <input type="checkbox" checked={picked} onChange={() => onPick(m, best)} aria-label={`Compare ${m.release}`}
               title={!picked && full ? `Up to ${MAX_PICKED} models can be compared` : undefined} className="m-0 size-4 shrink-0 accent-focus" />
-            <div className="min-w-0 flex-1"><div className="font-semibold">{nameAt(m, best?.measured ? best : null)}</div><Sub>{m.publisher}{m.desk_default && m.desk_default === best?.effort ? ' · Desk default' : ''}</Sub></div>
+            <div className="min-w-0 flex-1"><button type="button" aria-haspopup="dialog" aria-label={`${name}, route details`} onClick={() => onShow(m, rowKey(m.id), best?.effort ?? null)} className={`${NAME} font-semibold`}>{name}</button><Sub>{m.publisher}{m.desk_default && m.desk_default === best?.effort ? ' · Desk default' : ''}</Sub></div>
             {several && (
               <button type="button" onClick={() => onOpen(m.id)} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} efforts for ${m.release}`}
                 className="min-h-7 shrink-0 rounded-md border border-border bg-background px-[9px] text-xs text-foreground hover:bg-muted">{open ? 'Hide efforts' : `${efforts.length} efforts`}</button>
@@ -145,8 +149,8 @@ const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, isPick,
         <td className={CELL} data-local=""><Tag word={brief.word} tone={brief.tone} />{brief.note && <Sub>{brief.note}</Sub>}</td>
       </tr>
       {several && open && efforts.filter((e) => e !== best).sort(byEffort).map((e) => (
-        <tr key={e.effort} data-effort={e.effort ?? ''} className="bg-subtle">
-          <th scope="row" className={`${CELL} pl-9 text-left font-normal`}><span className="sr-only">{m.release} at </span>{effortName(e.effort)}</th>
+        <tr key={e.effort} data-effort={e.effort ?? ''} aria-current={shown === rowKey(m.id, e.effort) || undefined} className={shown === rowKey(m.id, e.effort) ? SHOWN : 'bg-subtle'}>
+          <th scope="row" className={`${CELL} pl-9 text-left font-normal`}><button type="button" aria-haspopup="dialog" onClick={() => onShow(m, rowKey(m.id, e.effort), e.effort)} className={NAME}><span className="sr-only">{m.release} at </span>{effortName(e.effort)}<span className="sr-only">, route details</span></button></th>
           <td className={CELL}><Score e={e} /></td>
           <Figures e={e} fx={fx} />
           <td className={CELL} /><td className={CELL} />
@@ -191,7 +195,7 @@ function FilterPanel({ items, filters, now, onApply, onClose }) {
 }
 
 // `localWhy` is why the local results are not to hand, null once they are; `held` the ticks of models still here.
-function Ranked({ body, local, localWhy, now, order, setOrder, held, setPicked, go }) {
+function Ranked({ body, local, localWhy, now, order, setOrder, held, setPicked, go, drawer }) {
   const { items, fx, ranking } = body;
   const [scope, setScope] = useKept('models-scope', 'mine');
   const [query, setQuery] = useKept('models-query', '');
@@ -201,6 +205,11 @@ function Ranked({ body, local, localWhy, now, order, setOrder, held, setPicked, 
   // The model whose efforts are open: null for the pick's until one is chosen, '' for none.
   const [opened, setOpened] = useKept('models-open', null);
   const [panel, setPanel] = useState(false);
+  // The row whose routes were last shown, { id, key, effort }: it stays marked once the drawer over it is closed.
+  const [routed, setRouted] = useKept('models-routed', null);
+  const [showing, setShowing] = useState(false);
+  const show = useCallback((m, key, effort) => { setRouted({ id: m.id, key, effort }); setShowing(true); }, []);
+  const routedModel = showing ? items.find((m) => m.id === routed?.id) : null;
   const [most, setMost] = useState(ROWS);
   useEffect(() => { setMost(ROWS); }, [scope, query, filters, order]);
   const ticked = useMemo(() => new Set(held.map(pickedModel)), [held]);
@@ -243,7 +252,7 @@ function Ranked({ body, local, localWhy, now, order, setOrder, held, setPicked, 
           </tr></thead>
           <tbody>{rows.slice(0, most).map(({ m, best, efforts }) => (
             <ModelRows key={m.id} m={m} best={best} efforts={efforts} fx={fx} local={local.get(m.id)} isPick={m === pick} picked={ticked.has(m.id)} full={held.length >= MAX_PICKED}
-              onPick={toggle} open={open === m.id} onOpen={unfold} />
+              onPick={toggle} open={open === m.id} onOpen={unfold} shown={routed?.id === m.id ? routed.key : null} onShow={show} />
           ))}</tbody>
         </Table>
       ) : among.length > 0
@@ -254,6 +263,7 @@ function Ranked({ body, local, localWhy, now, order, setOrder, held, setPicked, 
       {rows.length > most && <button type="button" data-place="more" className={`${BTN} mt-3 self-start`} onClick={() => setMost(most + ROWS)}>Show {Math.min(ROWS, rows.length - most)} more of {rows.length}</button>}
       <Credit body={body}>Desk never runs Fable. Closed means the weights aren’t released.</Credit>
       {panel && <FilterPanel items={items} filters={filters} now={now} onClose={() => setPanel(false)} onApply={(f) => { setFilters(f); setPanel(false); }} />}
+      {routedModel && <RouteDrawer {...drawer} m={routedModel} effort={routed.effort} order={ranking.order} fx={fx} go={go} onClose={() => setShowing(false)} />}
     </>
   );
 }
@@ -513,7 +523,7 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       {read?.body && !none && (view === 'sources' ? <Registry items={read.body.items} owner={owner} now={now} /> : view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body?.ranking?.order === 'balance' ? ranked.body : null} />
         : view === 'efforts' ? <EffortLevels body={read.body} local={localOf} kept={!!read.unanswered} />
           : view === 'compare' ? <Compare picks={held} {...compared} go={go} />
-            : <Ranked body={read.body} held={held} setPicked={setPicked} go={go} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={read.unanswered ? read.body.ranking.order : order} setOrder={setOrder} />)}
+            : <Ranked body={read.body} held={held} setPicked={setPicked} go={go} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={read.unanswered ? read.body.ranking.order : order} setOrder={setOrder} drawer={{ owner, again, get }} />)}
     </main>
   );
 }

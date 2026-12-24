@@ -182,6 +182,8 @@ t('AC5 a speed nobody measured stays missing', figures('untested'), [159, null, 
 const one = (await read(`/api/models/${id(PRO)}`)).items[0];
 t('a model\'s detail holds its routes, aliases, pools and evidence', [one.routes.map((r) => r.effort), one.aliases.map((a) => a.name), one.pools.map((p) => p.windows[0].used), one.observations.length], [['high', 'medium', 'low'], ['pro-latest', 'opus'], [40], 6]);
 t('its evidence names the site it came from, and no address', [one.observations[0].source.site, JSON.stringify(one).includes('https://')], ['bench.example', false]);
+t('DS-1886 AC1 each route keeps its whole path, where its access was read, its last start, and that no source lists or prices it', one.routes.map((r) => [r.path, r.entitlements[0].source, r.last_start, r.listings, r.list_price]),
+  [['glint/pro', 'subscriptions file', '2026-12-21T00:00:00Z', [], null], ['glint/pro', 'subscriptions file', null, [], null], ['glint/pro', 'subscriptions file', null, [], null]]);
 const two = await read(`/api/compare?ids=${id(44)},${id(42)},${id(43)}`);
 t('routes compare in the order asked for, one not measured saying so', [two.items.map((i) => [i.model.release, i.effort, i.figures.coding_index]), two.differs, two.unmeasured], [[['open', 'high', 40], ['pro', 'medium', 50], ['pro', 'low', null]], [], [id(43)]]);
 t('ones measured on two benchmark versions say they differ', (await read(`/api/compare?ids=${id(41)},${id(46)}`)).differs, ['version']);
@@ -372,6 +374,8 @@ const listed = (await read(`/api/compare?ids=${at(OPEN, 'high')}&harness=any&ord
 t('DS-1887 AC1 the example task is priced at the list\'s own prices in pounds, with none and all of its input cached', [Math.round(listed.gbp.at_0 * 1e12), Math.round(listed.gbp.at_100 * 1e12), listed.source], [858000, 858000, { site: 'bench.example', attribution: 'Bench' }]);
 t('and once that list is rolled back it is held and cannot be, though its subscription still covers it', [list('opencode-go/glint/open', 'opencode-go/glint/new'), rollback('acme', 'bench', { now }).rev, await usable()],
   ['published', 1, [false, true, ['pool_unread', 'rolled_back'], []]]);
+t('DS-1886 AC2 its detail then gives the listing and its prices as held, with whose they are', (await read(`/api/models/${id(OPEN)}`)).items[0].routes[0].listings, [{ id: 'bench', as_of: AT, held: ['rolled_back'],
+  source: { site: 'bench.example', licence: 'CC-BY-4.0', attribution: 'Bench' }, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1, missing: {} }]);
 reverseLegacy('acme', { now });
 const back = await read(`${deskUrl}&order=quality`);
 t('DS-1887 once the sidecar naming the owner\'s repos is rolled back, no work is counted and no figure given', [back.desk.state, back.items.map((i) => [i.attempts, i.accepted, i.per_task_usd])], ['reversed', [[0, 0, null], [0, 0, null], [0, 0, null]]]);

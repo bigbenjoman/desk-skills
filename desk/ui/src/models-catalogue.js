@@ -44,6 +44,7 @@ export const PLAN = { claude: 'Claude plan', codex: 'Codex plan', 'opencode-go':
 const PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
 const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 export const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
+export const providerName = (p) => PROVIDER[p] ?? p;
 const uniq = (xs) => [...new Set(xs)];
 export const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
 // The routes its plan, a search and the filters go by: those that can be run where one can, so a model that can be
@@ -112,7 +113,7 @@ const FRESH = [`Read in the last ${OLD_DAYS} days`, 'Older'];
 // effort, meets every one chosen: a plan and a region on two different routes are not a way to run it.
 export const FIELDS = [
   { id: 'state', label: 'Availability', of: (m) => [availability(m)] },
-  { id: 'provider', label: 'Provider', route: (r) => [PROVIDER[r.provider] ?? r.provider] },
+  { id: 'provider', label: 'Provider', route: (r) => [providerName(r.provider)] },
   { id: 'plan', label: 'Subscription', route: (r) => r.plans.map((p) => `${PLAN[p.kind] ?? p.kind}${p.plan ? ` · ${p.plan}` : ''}`) },
   { id: 'licence', label: 'Weight licence', of: (m) => [m.weights === 'closed' ? 'Closed weights' : m.weight_licence ?? NONE] },
   { id: 'effort', label: 'Effort', effort: (e) => [effortName(e.effort)] },

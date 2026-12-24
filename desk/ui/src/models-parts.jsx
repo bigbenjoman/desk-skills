@@ -1,4 +1,4 @@
-// What the Models screen's pages share (models.jsx, models-compare.jsx): their controls, table, credits and notices.
+// What the Models screen's pages share (models.jsx, models-compare.jsx, models-route.jsx): their controls, table, credits and notices.
 import { linkOf } from './models-catalogue.js';
 
 export const CONTROL = 'h-[33px] rounded-md border border-border bg-background px-2.5 text-[13px] text-foreground';
@@ -7,6 +7,8 @@ export const GROUP = 'flex flex-wrap gap-1 rounded-lg border border-border bg-su
 const CHOICE = 'inline-flex min-h-[31px] items-center rounded-md px-3 text-[13px] font-medium no-underline';
 export const chosen = (on) => `${CHOICE} ${on ? 'bg-primary text-primary-fg' : 'text-foreground hover:bg-muted'}`;
 export const Sub = ({ children }) => <span className="block text-xs leading-[17px] font-normal text-muted-fg">{children}</span>;
+const TAG = { good: 'bg-done-bg text-done', warn: 'bg-needs-bg text-needs', plain: 'bg-subtle text-muted-fg', none: 'text-muted-fg' };
+export const Tag = ({ word, tone }) => <span data-verdict="" className={`inline-block rounded-[5px] px-[7px] py-0.5 text-xs leading-[17px] font-medium whitespace-nowrap ${TAG[tone]}`}>{word}</span>;
 
 // It scrolls inside itself, both ways, so its header stays in sight at any width; a focused row is kept clear of
 // that header.

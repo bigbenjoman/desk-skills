@@ -43,6 +43,8 @@
 //
 // A route says what its plan's allowance was last read as (`quota`: `read`, `stale` or `unread`, null where no plan
 // covers it) and when its price last moved, for REPRICED_MS. One of a retired model can never be run.
+// In a model's detail it also has `listings`, what each source that lists its path says of it (listingsOf), `list_price`,
+// what desk's own undated list charges for it (worker-cost.mjs listPrices), and `last_start`, null where none is known.
 //
 // A source is { id, kind, status, code, good_at, until, retry_at, attribution, licence, site }, with `plan`, `of` and
 // `short` (how many of its `of` accounts are at that status) on a quota's. `kind` is `scores`, `speeds`, `models`,
@@ -323,17 +325,25 @@ function catalogue(s, { order, view, harness, provider, weights, runnable, lifec
 const evidenceOf = (o) => ({ id: o.id, route_id: o.route_id, metric: o.metric, version: o.metric_version, value: o.value, unit: o.unit, currency: o.currency, token_class: o.token_class, tier: o.tier,
   basis: o.basis ?? 'unstated', harness: o.harness, harness_version: o.harness_version ?? null, effort: o.effort, as_of: o.as_of, read_at: o.captured_at,
   source: { ...sourceOf(o), sha256: o.source.sha256, rights_until: o.source.rights_until ?? null }, ...(o.run ? { run: o.run } : {}), missing: o.missing ?? {} });
-const entitlementOf = (e) => ({ id: e.id, pool_id: e.pool_id, kind: e.subscription.kind, plan: e.plan, status: e.status, observed_at: e.observed_at, expires_at: e.expires_at, held: e.held });
+const entitlementOf = (e) => ({ id: e.id, pool_id: e.pool_id, kind: e.subscription.kind, plan: e.plan, source: e.source, status: e.status, observed_at: e.observed_at, expires_at: e.expires_at, held: e.held });
 const poolOf = (p) => ({ id: p.id, provider: p.provider, routes: p.routes, windows: p.windows.map((w) => ({ window: w.window, model_ids: w.model_ids, used: w.used, limit: w.limit, unit: w.unit,
   resets_at: w.resets_at, observed_at: w.observed_at, stale: w.stale, missing: w.missing ?? {} })) });
 const routeFull = (r, now) => ({ ...routeLine(r, now), harness_version: r.harness_version, context: r.context, missing: r.missing ?? {}, entitlements: r.entitlements.map(entitlementOf) });
 
-function oneModel(s, id, now) {
+// What each source of `feeds` (models-catalogue.mjs readCatalogue) that lists route `r`'s path says of it, its prices
+// in millionths of `currency` per million tokens, null with why in `missing`.
+const listingsOf = (r, feeds) => feeds.filter((f) => f.state === 'current' && f.provider === r.provider).flatMap((f) => f.rows.filter((row) => row.path === r.path).map((row) => ({
+  id: f.id, as_of: f.as_of, held: row.held, source: { site: site(f.source.url), licence: f.source.licence, attribution: f.source.attribution },
+  currency: row.currency, input: row.input, output: row.output, cache_read: row.cache_read, cache_write: row.cache_write, missing: row.missing ?? {} })));
+
+function oneModel(s, id, feeds, cw, now) {
   const m = s.models.find((x) => x.id === id);
   if (!m) throw notFound();
   const routes = s.routes.filter((r) => r.model_id === id), mine = new Set(routes.map((r) => r.id));
+  const started = Map.groupBy(cw.state === 'applied' ? cw.body.entries.filter((e) => mine.has(e.route_id)) : [], (e) => e.route_id);
+  const extra = (r) => ({ listings: listingsOf(r, feeds), list_price: listPrices(r.path), last_start: newest((started.get(r.id) ?? []).map((e) => e.legacy.at)) });
   return { ...modelLine(m, routes), missing: m.missing ?? {}, aliases: s.aliases.filter((a) => a.model_id === id).map((a) => ({ name: a.name, from: a.from, to: a.to })),
-    routes: routes.map((r) => routeFull(r, now)), pools: s.pools.filter((p) => p.routes.some((r) => mine.has(r))).map(poolOf), observations: s.observations.filter((o) => o.model_id === id).sort(newer).map(evidenceOf) };
+    routes: routes.map((r) => ({ ...routeFull(r, now), ...extra(r) })), pools: s.pools.filter((p) => p.routes.some((r) => mine.has(r))).map(poolOf), observations: s.observations.filter((o) => o.model_id === id).sort(newer).map(evidenceOf) };
 }
 
 // What an EXAMPLE task costs in pounds on the first of `routes` with a list price, with none and with all of its
@@ -536,7 +546,7 @@ export async function modelsRead(path, query, now = Date.now()) {
     if (s.why) console.error(`desk-ui: models: ${s.why}`);
     const from = { rev: s.state === 'current' ? s.rev : null, asOf: s.at, state: s.state, ...(s.state === 'current' ? {} : { stale: true }) };
     if (read === 'models') { const c = catalogue(s, params, now); return { body: page(read, params, c.items, from, now, c.more) }; }
-    if (read === 'model') return { body: page(read, params, [oneModel(s, id, now)], from, now) };
+    if (read === 'model') return { body: page(read, params, [oneModel(s, id, owner ? readCatalogue(owner, { now }) : [], owner ? readCrosswalk(owner) : { state }, now)], from, now) };
     if (read === 'compare') {
       if (!params.ids) throw new Refused(400, 'filter', `ids names 1 to ${MAX_COMPARE} routes or models.`);
       const ids = params.ids.split(',');
