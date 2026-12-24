@@ -11,7 +11,7 @@ import { useRead } from './fetch-json.js';
 import { readAgain, ticketUrl } from './resources.js';
 import { usePreload } from './preload.js';
 import { Icon } from './icons.jsx';
-import { BTN, LINK as BOARD_LINK, TABLE, TABLE_BOX, Tag, TD, TH, TITLE } from './board.jsx';
+import { BTN, LINK as BOARD_LINK, TABLE, TABLE_BOX, Tag, TD, TH, TITLE } from './boards.jsx';
 import { TicketLink, typing } from './frame.jsx';
 import { inboxItemPath, ticketAt, ticketPath, workerPath } from './routes.js';
 import { useKept } from './kept.js';
@@ -42,7 +42,14 @@ export function stageOf(t) {
   return label == null || label === '' ? null : /^\d+$/.test(label) ? `Stage ${label}` : capital(stageName(label));
 }
 
-export const capital = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+const capital = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+// A ticket's state as a tag: green for one that can go or is done, amber for one held on the person, red for
+// one that failed, plain otherwise.
+export const TAG_TONE = { ready: 'good', done: 'good', needs: 'warn', fail: 'fail' };
+export function StateTag({ t, ...data }) {
+  const [, word, tone] = stateOf(t);
+  return <Tag tone={TAG_TONE[tone]} {...data}>{capital(word)}</Tag>;
+}
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
 const stageText = (s) => (s ? `stage ${stageName(s.label)}${s.at ? ` since ${clock(s.at)}` : ''}` : 'stage not reported yet');
 
@@ -94,7 +101,7 @@ function Header({ t, tab, go, base, api, answer, converse, queue = null }) {
   // The open tab's own read is stamped at the tab strip's end, its section header.
   const stamp = !api ? null : tab === 'pr' ? (t.pr || t.unread) && <ResourceStamp url={`${api}/pr`} source="GitHub" />
     : tab === 'jira' ? <ResourceStamp url={`${api}/jira`} source="Jira" /> : null;
-  const [, word, tone] = stateOf(t);
+  const tone = stateOf(t)[2];
   const meta = [t.type, t.size && `size ${t.size}`, t.lane && t.lane !== '?' && `lane ${t.lane}`, t.pos != null && t.places != null && `position ${t.pos} of ${t.places}`].filter(Boolean).join(' · ');
   const tabs = [['overview', 'Overview', base], ['live', 'Live', `${base}/live`], ['pr', 'PR & CI', `${base}/pr`], ['jira', 'Jira', `${base}/jira`], ['cost', 'Cost', `${base}/cost`]];
   return (
@@ -111,7 +118,7 @@ function Header({ t, tab, go, base, api, answer, converse, queue = null }) {
       {/* As tall as its buttons whether or not they are drawn yet. */}
       <div data-key-row="" className="flex min-h-8 flex-wrap items-center gap-2.5">
         {(t.title || t.unread) && <h2 className="m-0 max-w-[110ch] min-w-0 text-[17px] leading-6 font-semibold tracking-tight">{t.unread ? <Hold pending={t.pending} className="h-5 w-96">—</Hold> : t.title}</h2>}
-        {t.unread ? <Hold pending={t.pending} className="h-5 w-16">—</Hold> : <Tag word={capital(word)} tone={tone} data-state={t.state} />}
+        {t.unread ? <Hold pending={t.pending} className="h-5 w-16">—</Hold> : <StateTag t={t} data-state={t.state} />}
         <span className="ml-auto flex shrink-0 gap-2">
           {t.unread && <Hold pending={t.pending} className="h-8 w-32" />}
           {answer && tone === 'needs' && <button type="button" className={BTN} onClick={answer}>Answer in Inbox</button>}
@@ -134,7 +141,6 @@ function Header({ t, tab, go, base, api, answer, converse, queue = null }) {
 // Where the ticket stands, the Overview's first row: its Queue, stage and status, and whether it moves
 // without the person (stateLine).
 function Standing({ t, queue }) {
-  const [, word, tone] = stateOf(t);
   const line = stateLine(t);
   const held = (w, text) => (t.unread ? <Hold pending={t.pending} className={`h-5 ${w}`}>—</Hold> : text);
   return (
@@ -145,7 +151,7 @@ function Standing({ t, queue }) {
           <tr className="align-top">
             <td className={`${TD} whitespace-nowrap`}>{queue ? <button type="button" className={BOARD_LINK} onClick={queue}>{t.repo}</button> : t.repo}</td>
             <td className={`${TD} whitespace-nowrap`} data-stage="">{held('w-20', stageOf(t) ?? '–')}</td>
-            <td className={TD}>{held('w-16', <Tag word={capital(word)} tone={tone} />)}</td>
+            <td className={TD}>{held('w-16', <StateTag t={t} />)}</td>
             <td className={`${TD} w-[60%]`}><p data-state-line="" className="m-0 leading-5">{held('w-64', <><b className="font-semibold">{line.lead}</b>{line.rest ? ` ${line.rest}` : ''}</>)}</p></td>
           </tr>
         </tbody>

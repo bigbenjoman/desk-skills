@@ -5,7 +5,7 @@
 // live snapshot's until it answers. Under the table, merge time by stage and time parked by cause, each a
 // fold closed on its headline (GET /api/levers/ops).
 import { useId } from 'react';
-import { LINK, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TH, TITLE } from './board.jsx';
+import { Callout, LINK, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TH, TITLE } from './boards.jsx';
 import { Hold, ResourceStamp } from './loading.jsx';
 import { fullName, TicketLink } from './frame.jsx';
 import { useKept } from './kept.js';
@@ -23,7 +23,7 @@ const ownerOf = (slug) => (slug.includes('__') ? slug.slice(0, slug.indexOf('__'
 // A repo's name over its owner, as two lines.
 const Name = ({ r, open = null, muted = false }) => (
   <>
-    {open ? <button type="button" onClick={(e) => { e.stopPropagation(); open(); }} title={fullName(r.slug)} className={muted ? 'rounded-sm text-left hover:underline' : `${LINK} text-left`}>{r.name}</button> : <span className="font-medium">{r.name}</span>}
+    {open ? <button type="button" onClick={(e) => { e.stopPropagation(); open(); }} title={fullName(r.slug)} className={muted ? 'rounded-sm text-left hover:underline' : LINK}>{r.name}</button> : <span className="font-medium">{r.name}</span>}
     {ownerOf(r.slug) && <span className={SMALL}>{ownerOf(r.slug)}</span>}
   </>
 );
@@ -232,16 +232,18 @@ export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }
         { id: 'needs_you', label: 'Needs you', value: needs },
       ]} />
       {readyIn > 0 && (
-        <p data-callout-ready="" className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg bg-sidebar-accent px-4 py-3.5 text-[13px]">
-          <b className="font-semibold">{sum('ready')} ready {readyIn === 1 ? 'in one queue' : `across ${readyIn} queues`}</b>
-          <span>Confirm the route and available slots before starting.</span>
-          {routes.inbox && needs > 0 && <button type="button" className={`${LINK} ml-auto`} onClick={() => go('/inbox')}>Inspect holds<span aria-hidden="true"> →</span></button>}
-        </p>
+        <Callout tone="plain" data-callout-ready="">
+          <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <b className="font-semibold">{sum('ready')} ready {readyIn === 1 ? 'in one queue' : `across ${readyIn} queues`}</b>
+            <span>Confirm the route and available slots before starting.</span>
+            {routes.inbox && needs > 0 && <button type="button" className={`${LINK} ml-auto`} onClick={() => go('/inbox')}>Inspect holds<span aria-hidden="true"> →</span></button>}
+          </p>
+        </Callout>
       )}
       {read?.error && <p role="alert" className="m-0 rounded-lg border border-fail-bd bg-fail-bg px-4 py-2 text-[13px]">{read.error}{snapshot?.repos ? ' The table shows the last snapshot.' : ''}</p>}
       <div className="mt-2 flex items-center gap-2.5">
         <Search label="Search repositories" value={find} onChange={setFind} />
-        {!unread && <span className="ml-auto"><Results n={results} /></span>}
+        {!unread && <Results n={results} />}
       </div>
       {unread ? !read && <Hold className="h-24 w-full" /> : n > 0 && !results ? <NoMatches clear={() => setFind('')} /> : (
         <div className={TABLE_BOX}>

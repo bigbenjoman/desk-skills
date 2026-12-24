@@ -8,7 +8,7 @@
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BTN, FIELD, LINK, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, Tag, TD, TH, TITLE } from './board.jsx';
+import { BTN, FIELD, LINK, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TH, TITLE } from './boards.jsx';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
@@ -16,7 +16,7 @@ import { useMoved, useRead } from './connection.jsx';
 import { place, queueUrl, readAgain, savedBody, useResource } from './resources.js';
 import { useHoverPreload } from './preload.js';
 import { inboxRepoPath, queueName, ticketPath, workerPath } from './routes.js';
-import { capital, stageOf, STATE, stateOf, TEXT } from './ticket.jsx';
+import { stageOf, STATE, StateTag, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
 import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers } from './queue-writes.jsx';
 
@@ -69,17 +69,12 @@ function Need({ x, known, open, browse }) {
 const stopping = (e) => e.stopPropagation();
 const TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
-function State({ x }) {
-  const [, word, tone] = stateOf(x);
-  return <Tag word={capital(word)} tone={tone} data-state={x.state} />;
-}
-
 // Where a row is in its work: a running ticket's stage opens its worker, where that screen exists.
 function Stage({ x, worker }) {
   const stage = x.kind ? null : stageOf(x);
   if (!stage) return <span className="text-muted-fg">–</span>;
   if (x.state !== 'running' || !worker) return stage;
-  return <button type="button" data-place="stage" title={`Open ${x.key}'s worker`} className={`${LINK} text-left`} onClick={(e) => { e.stopPropagation(); worker(x.key); }}>{stage}</button>;
+  return <button type="button" data-place="stage" title={`Open ${x.key}'s worker`} className={LINK} onClick={(e) => { e.stopPropagation(); worker(x.key); }}>{stage}</button>;
 }
 
 // A row's key: a ticket's is its link by the link rule, an item about no ticket plain text.
@@ -229,7 +224,7 @@ function List({ id, q, rows: listed, narrow, name, open, known, page, worker, mo
       {/* The key's own click (⌘-click opens Jira) stays its own, not the row's too. */}
       <td className={`${TD} whitespace-nowrap [&_a]:text-focus`}><span data-key="" onClick={stopping}><Key x={x} browse={q.jira_browse} open={click} /></span></td>
       <td className={`${TD} w-[22%] min-w-40 min-[1200px]:w-[28%]`}><span className="line-clamp-2" title={x.title ?? ''}>{x.title ?? ''}</span></td>
-      <td className={TD}><State x={x} /></td>
+      <td className={TD}><StateTag t={x} data-state={x.state} /></td>
       <td className={`${TD} whitespace-nowrap`}><Stage x={x} worker={worker} /></td>
       <td className={`${TD} max-w-[44ch]`} data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
       <td className={`${TD} whitespace-nowrap tabular-nums`}>{x.starts}</td>
@@ -325,7 +320,7 @@ function Header({ q, readAt, name, view, setView, narrowing, setNarrowing, resul
       <Summary data-counts="" unread={q.unread} pending={q.pending} items={COUNTED.map(({ label, figure }) => ({ id: figure, label, value: f[figure] ?? 0 }))} />
       <div className="flex min-h-8 flex-wrap items-start gap-2.5">
         <Search label="Find a ticket" value={narrowing.find} onChange={(find) => setNarrowing((n) => ({ ...n, find }))} />
-        <select aria-label="Filter by status" value={narrowing.only} onChange={(e) => setNarrowing((n) => ({ ...n, only: e.target.value }))} className={`${FIELD} font-medium`}>
+        <select aria-label="Filter by status" value={narrowing.only} onChange={(e) => setNarrowing((n) => ({ ...n, only: e.target.value }))} className={`${FIELD} px-2.5 font-medium`}>
           <option value="">All</option>
           {COUNTED.map(({ id: g, label }) => <option key={g} value={g}>{label}</option>)}
         </select>
