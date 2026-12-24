@@ -210,10 +210,10 @@ check "DS-1905 AC1 a review try whose head got a verdict while it was queued spa
   '! grep -qx FT-20 "$T/ft-spawns" && [ ! -e "$T/state-ftr/briefings/FT-20.md" ] && [ "$(field FT-20 state)" = "\"done\"" ] && [ "$(field FT-20 result.pr)" = 920 ] && [ "$(field FT-20 fix.no_worker)" = true ] && [ "$(field FT-20 fix_tries | jq length)" = 0 ] && echo "$out" | grep -qF "on PR #920 was not spawned, a review verdict is posted at PR #920'"'"'s head aaaaaaaaa since the try was queued: the try is finished and the ticket done on its PR again"'
 check "DS-1905 a verdict for an older head, or by a login that does not count, leaves the review try to spawn" \
   'grep -qx FT-21 "$T/ft-spawns" && grep -qx FT-22 "$T/ft-spawns" && [ "$(field FT-21 fix.finished)" = null ] && [ "$(field FT-22 fix.finished)" = null ]'
+# A pass starts two workers at once here, so FT-23 and FT-24 are read by the next one.
+q set FT-21 state=done; q set FT-22 state=done; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1905 AC1 a review try whose worker started, and was requeued with a verdict at its head, is not spawned again, and stays a try made" \
   '! grep -qx FT-23 "$T/ft-spawns" && [ ! -e "$T/state-ftr/briefings/FT-23.md" ] && [ "$(field FT-23 state)" = "\"done\"" ] && [ "$(field FT-23 fix.finished)" != null ] && [ "$(field FT-23 fix.no_worker)" = null ] && [ "$(field FT-23 fix_tries | jq length)" = 1 ] && echo "$out" | grep -qF "on PR #923 was not spawned again, a review verdict is posted at PR #923"'
-# A pass starts two workers at once here, so FT-24 gets the next one.
-q set FT-21 state=done; q set FT-22 state=done; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1905 a try of another kind is not ended by a verdict at the head" \
   'grep -qx FT-24 "$T/ft-spawns" && [ "$(field FT-24 fix.finished)" = null ]'
 q set-batch concurrency=1; for k in 21 22 23 24; do q set "FT-$k" state=done; done
