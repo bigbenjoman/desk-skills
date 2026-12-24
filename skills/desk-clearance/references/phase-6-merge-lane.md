@@ -40,9 +40,10 @@ Before each merge, from freshly derived state:
    driver takes, with the ticket ledger checked inside it. `desk-env lease mode merge` says how: `off`
    merges as before, with no lease and no ledger check; `shadow` takes the lease without waiting, and
    the lease log records a would-refuse naming you and any holder; `on` waits for it. Unstacked, take
-   it before the claim exactly as `desk-ticket` Stage 7 says (`merge-lease.mjs take … --owner claude`,
-   and what each exit means: 3 is a merge or arming another desk path made, which you report and do
-   not merge; 4 is an unreadable lease store, where merges wait and you report
+   it before the claim, in every mode, exactly as `desk-ticket` Stage 7 says (`merge-lease.mjs take … --owner claude`,
+   and what each exit means: 3 is a merge or arming another desk path made, or a run's claim still
+   holding the PR's branch (refused with `off` too), which you report and do
+   not merge; 4 is an unreadable lease store or claims, where merges wait and you report
    `desk-env lease reset --reason <why>`). Then claim, merge, record, and, with the kind not `off`,
    record the merge in the ledger before releasing the lease, where a batch holds the PR's ticket:
    `node ~/.claude/desk/bin/queue.mjs merged <TICKET> --pr <n> --head <branch> --head-sha <head>

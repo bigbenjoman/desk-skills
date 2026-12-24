@@ -246,7 +246,7 @@ function holdLease(dir, mode, label) {
   t('AC8 Stage 7: an unreadable store does not merge and names the reset command', has('**Exit 4**') && has('merges wait for the lease store') && has('desk-env lease reset --reason <why>'), true);
   t('Stage 7: the release names the owner the take printed, on every path out of the hold', has('leases.mjs release <lease> --pid <owner>') && has('Release it on every other path out of the hold too: a refused claim'), true);
   const open = read('skills/desk-pr/references/opening.md');
-  t('AC3 desk-pr: arming takes the lease and the ledger check, released once the arming call returns', open.includes('merge-lease.mjs take … --owner claude') && open.includes('released once the arming call returns') && open.includes('With it `off`, arm or merge as before.'), true);
+  t('AC3 desk-pr: arming takes the lease and the ledger check, released once the arming call returns', open.includes('merge-lease.mjs take … --owner claude') && open.includes('released once the arming call returns') && open.includes('With it `off`, the same `take` runs first, takes no lease, and still refuses a PR whose branch a run\'s claim holds; then arm or merge as before.'), true);
   const lane = read('skills/desk-clearance/references/phase-6-merge-lane.md');
   t('AC4 clearance: the lane records its merge in the ledger before releasing', lane.includes('record the merge in the ledger before releasing the lease') && lane.includes('queue.mjs merged <TICKET> --pr <n> --head <branch> --head-sha <head> --base <base> --by "session <your session name>"'), true);
   t('AC4 clearance: every flag the quoted queue.mjs merged passes is one it takes', takes(quoted(lane, 'queue.mjs merged'), new Set(QUEUE_COMMANDS.merged)), true);
