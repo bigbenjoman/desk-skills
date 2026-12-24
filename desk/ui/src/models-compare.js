@@ -1,7 +1,7 @@
 // What the Models Compare page says of GET /api/compare's answer (desk-ui-models.mjs): each model's cost on the one
 // basis chosen, which is a trade-off and which is beaten, where each sits on the chart, and what desk's own work on
 // it came to. Nothing here fills a figure the server does not know.
-import { poundsOf } from './models-catalogue.js';
+import { poundsOf, poundText } from './models-catalogue.js';
 
 export const MAX_PICKED = 4;
 // A pick is a model at the effort its row showed when it was ticked, by the id the server compares it by.
@@ -10,7 +10,6 @@ export const pickedModel = (pick) => pick.slice(0, pick.lastIndexOf(':'));
 export const pickedEffort = (pick) => pick.slice(pick.lastIndexOf(':') + 1) || null;
 
 // ---- one cost, on one basis -----------------------------------------------------------------------------
-export const poundText = (n) => (n > 0 && n < 0.01 ? 'Under £0.01' : `£${n.toFixed(2)}`);
 // `cost` is { basis: 'published' }, a result's own API cost, or { basis: 'example', cache }, the example task's with
 // `cache` percent of its input read from the cache. Both are in pounds at the same rate.
 export function costOf(item, cost, fx) {
@@ -20,7 +19,7 @@ export function costOf(item, cost, fx) {
 }
 const NO_EXAMPLE = { no_price: 'No list price', no_cache_price: 'No cache price', no_fx: 'No exchange rate' };
 export const whyNoCost = (item, cost) => (cost.basis === 'published' ? (item.figures.cost_micro == null ? 'No API price' : NO_EXAMPLE.no_fx) :NO_EXAMPLE[item.example?.why] ?? NO_EXAMPLE.no_price);
-export const perHundred = (gbp) => (gbp > 0 ? Math.floor(100 / gbp + 1e-9).toLocaleString('en-GB') : null);
+export const perHundred = (gbp) => (gbp > 0 ? Math.floor(100 / gbp + 1e-9).toLocaleString('en-GB') : 'No charge');
 
 // ---- the trade-off --------------------------------------------------------------------------------------
 export const pointsOf = (items, cost, fx) => items.map((i) => ({ id: i.id, name: i.model.release, index: i.figures.coding_index, minutes: i.figures.time_s == null ? null : i.figures.time_s / 60, gbp: costOf(i, cost, fx) }));
@@ -58,9 +57,9 @@ const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h 
 // Where each whole point goes in PLOT, its circle by its minutes and its name where it covers no other's.
 //   -> null with none, else { points: [{ …point, cx, cy, r, label: { x, y } }], x: [least, most], y: [least, most], left_out: [name] }
 export function chartOf(points) {
-  const able = points.filter((p) => whole(p) && p.gbp > 0);
+  const able = points.filter(whole);
   if (!able.length) return null;
-  const top = niceTop(Math.max(...able.map((p) => p.gbp)) * 1.05), slowest = Math.max(...able.map((p) => p.minutes));
+  const top = niceTop(Math.max(...able.map((p) => p.gbp)) * 1.05 || 1), slowest = Math.max(...able.map((p) => p.minutes));
   const y = [Math.max(0, Math.floor((Math.min(...able.map((p) => p.index)) - 10) / 5) * 5), Math.ceil((Math.max(...able.map((p) => p.index)) + 5) / 5) * 5];
   const placed = able.map((p) => ({ ...p, cx: PLOT.left + ((PLOT.right - PLOT.left) * p.gbp) / top, cy: PLOT.bottom - ((PLOT.bottom - PLOT.top) * (p.index - y[0])) / (y[1] - y[0]), r: 4 + 9 * Math.sqrt(p.minutes / slowest) }))
     .sort((a, b) => a.cx - b.cx);
@@ -86,12 +85,13 @@ const range = (low, high) => (low === high ? low : `${low} to ${high}`);
 // What one model's row `r` of the server's results says, each figure { text } or, where it cannot be known, { why }.
 export function deskOf(r, min, fx) {
   const why = { why: reasonOf(r.why, min) }, few = r.why.some((c) => ['no_attempts', 'too_few_attempts'].includes(c));
-  const usd = r.per_task_usd, rate = fx?.USD?.gbp, [low, high] = usd && rate ? [usd.low, usd.high].map((n) => (n / 1e6) * rate) : [null, null];
+  const usd = r.per_task_usd, rate = fx?.USD?.gbp;
+  const priced = (text) => (!usd ? why : rate ? { text: text(...[usd.low, usd.high].map((n) => (n / 1e6) * rate)) } : { why: NO_EXAMPLE.no_fx });
   return {
     accepted: r.attempts ? { text: `${r.accepted} / ${r.attempts}`, note: r.unverified ? `${r.unverified} more merged, not verified` : '' } : why,
     per_hour: few ? why : !r.accepted ? { why: REASONS.no_accepted_task } : r.ms > 0 ? { text: (r.accepted / (r.ms / 3_600_000)).toFixed(2) } : { why: 'Run time not recorded' },
-    each: low > 0 ? { text: range(poundText(low), poundText(high)) } : usd ? { why: NO_EXAMPLE.no_fx } : why,
-    per_100: low > 0 ? { text: range(perHundred(high), perHundred(low)) } : usd ? { why: NO_EXAMPLE.no_fx } : why,
+    each: priced((low, high) => range(poundText(low), poundText(high))),
+    per_100: priced((low, high) => (high > 0 && !(low > 0) ? `${perHundred(high)} or more` : range(perHundred(high), perHundred(low)))),
   };
 }
 export const monthText = (month) => new Date(`${month}-01T00:00:00Z`).toLocaleString('en-GB', { timeZone: 'UTC', month: 'long', year: 'numeric' });

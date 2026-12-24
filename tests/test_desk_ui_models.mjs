@@ -244,6 +244,7 @@ for (const [what, path, want] of [
 const { launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
 const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
 const { batchPaths } = await import('../desk/bin/desk-env.mjs');
+const { BENCH_ONLY_PROFILE, setSizingRows } = await import('../desk/bin/machine.mjs');
 const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
 const HALF = 1_800_000, NOV = Date.parse('2026-11-10T00:00:00Z');
 const lines = [], merges = [];
@@ -278,6 +279,12 @@ t('DS-1887 desk\'s own results are the last whole month\'s, of the tickets one m
 t('DS-1887 and a verified task has a cost, as a range where some plan use went unread', [mine.status, mine.per_task_usd.low > 0, mine.per_task_usd.high > mine.per_task_usd.low, mine.per_task_usd.high <= 200e6 / 15], ['estimated', true, true, true]);
 t('DS-1887 AC3 under twenty attempts gives its counts and no rate', [thin.attempts, thin.accepted, thin.ms, thin.per_task_usd, thin.why], [3, 3, null, null, ['too_few_attempts']]);
 t('DS-1887 AC3 one nothing ran on has none, not a cost of zero', [idle.attempts, idle.per_task_usd, idle.why], [0, null, ['no_attempts']]);
+const states = [];
+for (const value of ['a@x.io until soon', 'off']) {
+  put(process.env.DESK_MACHINE, setSizingRows(BENCH_ONLY_PROFILE, [{ key: 'shared-accounts', value, why: 'a test' }]));
+  states.push((await read(deskUrl)).desk.state);
+}
+t('DS-1887 the machine profile is read again each time: a row it cannot read stops the figures, and mending it brings them back', states, ['unreadable', 'current']);
 put(join(T, 'merges.jsonl'), '');
 const unproven = (await read(`${deskUrl}&order=cost`)).items[0];
 t('DS-1887 AC3 with nothing merged the attempts stand and no task is verified', [unproven.attempts, unproven.accepted, unproven.per_task_usd, unproven.why], [21, 0, null, ['no_accepted_task']]);

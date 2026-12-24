@@ -5,8 +5,8 @@ import { useMemo } from 'react';
 import { useRead } from './connection.jsx';
 import { useKept } from './kept.js';
 import { Unanswered } from './loading.jsx';
-import { costText, creditsOf, effortName, harnessName, indexText } from './models-catalogue.js';
-import { chartOf, costOf, deskOf, differsText, MAX_PICKED, monthText, paretoOf, perHundred, pickedEffort, pickedModel, PLOT, pointsOf, poundText, whyNoCost } from './models-compare.js';
+import { costText, creditsOf, effortName, harnessName, indexText, poundText } from './models-catalogue.js';
+import { chartOf, costOf, deskOf, differsText, MAX_PICKED, monthText, paretoOf, perHundred, pickedEffort, pickedModel, PLOT, pointsOf, whyNoCost } from './models-compare.js';
 import { BTN, CELL, chosen, CONTROL, GROUP, Notice, Sites, Sub, Table, Th } from './models-parts.jsx';
 import { readAgain } from './resources.js';
 import { listed } from './words.js';
@@ -59,7 +59,7 @@ function CachePanel({ items, example, cost, setCost, cache, setCache, workers, s
   return (
     <section aria-labelledby="compare-cache" data-cache="" className="mt-4 rounded-lg border border-border bg-subtle px-4 py-3.5 text-[13px]">
       <h3 id="compare-cache" className="m-0 mb-2 text-sm font-semibold">Cache sensitivity · example task</h3>
-      <p className="m-0 mb-3 text-muted-fg">{tokens(example.input)} input · {tokens(example.output)} output · each model’s list price. No cache writes. Independent of published costs.</p>
+      <p className="m-0 mb-3 text-muted-fg">{tokens(example.input)} input · {tokens(example.output)} output · each model’s standard list price, with no request long enough for a higher one. No cache writes. Independent of published costs.</p>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
         <div role="group" aria-label="Cost shown" className={GROUP}>
           {[['published', 'Published cost'], ['example', 'Example task']].map(([id, label]) => <button key={id} type="button" aria-pressed={cost === id} onClick={() => setCost(id)} className={chosen(cost === id)}>{label}</button>)}
@@ -103,7 +103,7 @@ function Benchmark({ body, credits }) {
       <Side items={items} label="Benchmark comparison" rows={rows} versions={differs.includes('version')} />
       <p data-basis="" className="mt-3 mb-0 text-xs leading-[17px] text-muted-fg">
         {credits.length > 0 && <>Coding index, time and published cost from <Sites credits={credits} />. </>}
-        {shown ? `Cost is an example task at list prices${priced.length ? ` from ${listed(priced)}` : ''}, ${cache}% of its input read from the cache` : 'Cost is the published API price of one benchmark attempt'}
+        {shown ? `Cost is an example task at standard list prices${priced.length ? ` from ${listed(priced)}` : ''}, ${cache}% of its input read from the cache` : 'Cost is the published API price of one benchmark attempt'}
         {rate ? `, at 1 USD = £${rate.gbp}` : ''}. Desk has no reading of what one attempt takes from a plan. An attempt is not a verified task.
         {caveat && ' * The source marks this cost with a caveat.'}
       </p>
@@ -113,7 +113,7 @@ function Benchmark({ body, credits }) {
   );
 }
 
-const NO_RESULTS = { unreadable: 'Desk couldn’t read its own records of what ran.', owner_unset: 'Desk doesn’t know whose work to read.' };
+const NO_RESULTS = { unreadable: 'Desk couldn’t read its own records of what ran.' };
 function DeskTasks({ body, results }) {
   const { items, fx } = body, { state, month, min_attempts: min } = results.desk;
   const of = new Map(results.items.map((r) => [r.id, deskOf(r, min, fx)]));

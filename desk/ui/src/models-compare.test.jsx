@@ -17,7 +17,7 @@ const priced = (at_0, at_100) => ({ gbp: { at_0, at_100 }, why: null, path: 'x',
 const ALL = {
   Ace: { figures: figures(60, 4, 10), example: priced(2, 1) }, Bolt: { figures: figures(50, 1, 12), example: priced(1.4, 0.6) },
   Crux: { figures: figures(45, 2, 20), example: priced(3, 2.5) }, Dune: { figures: figures(40, 3, 5), example: priced(0.5, 0.1) },
-  Aged: { figures: figures(70, 1, 1, { version: '1.0' }), example: priced(1, 1) }, Bare: { figures: { ...figures(null, null, null), measured: false, harness: null, version: null, source: null }, example: { gbp: null, why: 'no_price', path: null, source: null, as_of: null } },
+  Free: { figures: figures(30, 0, 30), example: priced(0, 0) }, Aged: { figures: figures(70, 1, 1, { version: '1.0' }), example: priced(1, 1) }, Bare: { figures: { ...figures(null, null, null), measured: false, harness: null, version: null, source: null }, example: { gbp: null, why: 'no_price', path: null, source: null, as_of: null } },
 };
 const catalogue = () => ({ v: 1, rev: 1, asOf: AT, stale: false, state: 'current', next: null, total: 6, fx: FX,
   ranking: { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, version: '2.1', currency: 'USD', scores_read_at: AT, sources: ['bench.example'] },
@@ -85,7 +85,7 @@ describe('AC1 four models on one cost basis', () => {
       expect(charted()).toEqual(Object.fromEntries(four.map((n, i) => [n, each[i]])));
     }
     expect(screen.getByRole('img').getAttribute('aria-label')).toContain('Bolt: £0.60, coding index 50, 12.0 minutes');
-    expect(document.querySelector('[data-basis]').textContent).toContain('an example task at list prices from Example Prices, 100% of its input read from the cache, at 1 USD = £0.5.');
+    expect(document.querySelector('[data-basis]').textContent).toContain('an example task at standard list prices from Example Prices, 100% of its input read from the cache, at 1 USD = £0.5.');
     fireEvent.click(screen.getByRole('button', { name: 'Published cost' }));
     expect(cells('API / attempt')).toEqual(['£2.00', '£0.50', '£1.00', '£1.50']);
     expect(charted().Bolt).toBe(0.5);
@@ -105,6 +105,13 @@ describe('AC1 four models on one cost basis', () => {
     expect(document.querySelector('figcaption').textContent).toBe('Not on the chart, for want of a score, cost or time: Bare.');
     fireEvent.click(screen.getByRole('button', { name: 'Example task' }));
     expect(cells('API / example task · 50% cache')[2]).toBe('No list price');
+  });
+
+  it('one that costs nothing says so, and is on the chart at £0, alone or beside another', async () => {
+    await show(['Ace', 'Free']);
+    expect(['API / attempt', 'API attempts / £100'].map((m) => cells(m)[1])).toEqual(['£0.00', 'No charge']);
+    expect([charted(), document.querySelector('figcaption')]).toEqual([{ Ace: 2, Free: 0 }, null]);
+    expect(chartOf([{ id: 'f', name: 'Free', index: 30, minutes: 30, gbp: 0 }])).toMatchObject({ x: [0, 1], points: [{ cx: PLOT.left }] });
   });
 });
 
@@ -181,6 +188,13 @@ describe('AC3 desk’s own results', () => {
     expect([few.accepted.text, few.per_hour.why, few.each.why]).toEqual(['3 / 3', 'Under 20 attempts', 'Under 20 attempts']);
     const unpaid = deskOf(row('x', { ...DONE, per_task_usd: null, why: ['fee_not_entered'] }), 20, FX);
     expect([unpaid.per_hour.text, unpaid.each.why, unpaid.per_100.why]).toEqual(['2.00', 'Plan fee not entered', 'Plan fee not entered']);
+  });
+
+  it('a cost of nothing is £0.00 with no number for £100, and only a missing rate is called one', () => {
+    const said = (low, high, fx = FX) => { const d = deskOf(row('x', { ...DONE, per_task_usd: { low, high } }), 20, fx); return [d.each, d.per_100].map((c) => c.text ?? c.why); };
+    expect(said(0, 0)).toEqual(['£0.00', 'No charge']);
+    expect(said(0, 4e6)).toEqual(['£0.00 to £2.00', '50 or more']);
+    expect(said(2e6, 2e6, {})).toEqual(['No exchange rate', 'No exchange rate']);
   });
 
   it('where desk’s records cannot be matched it says so, and a refused read offers another try', async () => {

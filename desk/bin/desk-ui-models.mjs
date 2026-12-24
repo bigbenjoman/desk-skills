@@ -69,7 +69,8 @@ const FX = { USD: { gbp: 0.78, as_of: '2026-12-23' } };
 // The name desk starts a worker on where a repo's config names no other.
 const DEFAULT_MODEL = 'opus';
 const LOCAL = { agents: 8, memory_gb: 256, min_tokens_per_second: 20 };
-// The task a cache assumption is priced on: one size for every model, with no cache writes.
+// The task a cache assumption is priced on: one size for every model, with no cache writes, its input sent over
+// requests each short enough for a model's standard price, never the higher one some charge for a long prompt.
 const EXAMPLE = { input: 1_000_000, output: 100_000 };
 // The runs a model's own results need before a rate is given from them.
 const MIN_RUNS = 20;
@@ -367,6 +368,7 @@ async function deskResults(s, cw, ids, now) {
   const none = { attempts: 0, retries: 0, accepted: 0, unverified: 0, ms: null, per_task_usd: null, status: 'insufficient_evidence', why: ['no_attempts'] };
   const answer = (state, of = () => none) => ({ items: ids.map((id) => ({ id, ...of(id) })), more: { desk: { state, month, min_attempts: MIN_RUNS } } });
   if (cw.state !== 'applied') return answer(cw.state);
+  E.forgetReads(); // this thread outlives edits to the machine profile, which names the shared accounts
   const { readPlanCosts, readUsageLog } = await import('./usage-ledger.mjs');
   const repos = new Set(reposOf(cw)), ran = new Map(), keyOf = (repo, ticket) => `${repo}\0${ticket}`;
   for (const l of readUsageLog()) {
@@ -452,7 +454,7 @@ export async function modelsRead(path, query, now = Date.now()) {
       if (params.basis && !ids.every(variantOf)) throw new Refused(400, 'filter', 'Desk’s own results are of models at an effort, never of a route.');
       const c = compared(s, ids, params, owner ? readCatalogue(owner, { now }) : [], now);
       if (!params.basis) return { body: page(read, params, c.items, from, now, c.more) };
-      const own = await deskResults(s, owner ? readCrosswalk(owner) : { state }, ids, now);
+      const own = await deskResults(s, readCrosswalk(owner), ids, now);
       return { body: page(read, params, own.items, from, now, own.more) };
     }
     const cw = owner ? readCrosswalk(owner) : { state };
