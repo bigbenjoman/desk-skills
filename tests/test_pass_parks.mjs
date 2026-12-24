@@ -627,7 +627,19 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   t('and the gate not landed still holds the merge', j([sets(as), lines(as, 'epic-line')]), j([['merge_after=G-2'], ['merge hold: A: P-1 Done; still merges only after G-2']]));
   const free = drive(decideMergeHolds, s, { 'landed-here': true });
   t('both lifted frees the merge', lines(free, 'epic-line')[0], 'merge hold: A: P-1, G-2 Done; free to merge');
-  t('a merged ticket waits on nothing', j(drive(decideMergeHolds, { ...s, tickets: byKey({ ...tk, merged_at: 'x' }) })), '[]');
+  const closed = { ...rec, blockers: [rec.blockers[0], { ...rec.blockers[1], resolution: 'Won\'t Do' }] };
+  const never = drive(decideMergeHolds, { ...s, triage: { A: closed } }, { 'landed-here': () => { throw new Error('asked'); } });
+  t('a gate closed without shipping is not asked and still holds', j(sets(never)), '["merge_after=G-2"]');
+  const cut = drive(decideMergeHolds, { ...s, triage: { A: { ...rec, blockers: [] } } }, { 'landed-here': () => { throw new Error('asked'); } });
+  t('keys no longer linked are lifted with no read', j([sets(cut), lines(cut, 'epic-line')]), j([['merge_after=null'], ['merge hold: A: P-1, G-2 no longer linked as a blocker; free to merge']]));
+  t('a record whose blockers were not read lifts nothing', j(drive(decideMergeHolds, { ...s, triage: { A: {} } })), '[]');
+  const merged = { ...tk, state: 'done', merged_at: '2026-12-19T08:00:00.000Z', result: { pr: 7 }, pr_status: { pr: 7, state: 'MERGED' } };
+  t('a merged ticket waits on nothing', j(drive(decideMergeHolds, { ...s, tickets: byKey(merged) })), '[]');
+  // Requeued since it merged, its merge_after kept: the merge driver holds its new PR by it.
+  const again = { ...merged, result: { pr: 12 }, pr_status: { pr: 12, state: 'OPEN', at: '2026-12-20T08:00:00.000Z' } };
+  t('one requeued since is lifted for its new PR, open or still being built', j([again, { ...again, state: 'running' }].map((x) => sets(drive(decideMergeHolds, { ...s, tickets: byKey(x) }, { 'landed-here': true })))), j([['merge_after=null'], ['merge_after=null']]));
+  const reads = (x) => drive(decideOutsideBlockers, { ...s, tickets: byKey(x), epic: null, onJira: true, trackerKeys: new Set(['A']), now: NOW }, { 'read-blockers': { unread: [], why: '' }, triage: { A: rec } }).filter((a) => a.type === 'read-blockers').map((a) => a.keys);
+  t('and its blockers are read from Jira again, which a merged one\'s are not', j([reads(again), reads(merged)]), j([[['A']], []]));
 }
 
 // ---- merge-order holds ----

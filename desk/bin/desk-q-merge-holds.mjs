@@ -22,6 +22,49 @@ export function parseHoldNote(note) {
   };
 }
 
+// The driver's note on a red §4 Required check it may not waive (merge-driver.sh waivable).
+export const RED_NOTE = /^red on required check /;
+// What the person does about each merge_blocked note merge-driver.sh queue_note writes (its step-acts.mjs
+// code), by its prefix, on a ticket's PR or the batch's own (promotion.merge_blocked).
+const NOTE_ACTS = [
+  [RED_NOTE, 'checks'],
+  [/^merge hold:/, 'hold'], [/^approval:/, 'approve'], [/^review feedback:/, 'feedback'], [/^merge ref:/, 'push'],
+  [/^(?:stale checks:|behind )/, 'update'], [/^design files:/, 'designs'], [/^merged-tree check:/, 'tree'],
+  // The one note that is desk's: a merge call that never returned, which GitHub is read again for.
+  [/^merge unconfirmed:/, 'confirm'],
+];
+// Note `note` as { text, act }, or null with none. One whose prefix is not known here still holds the PR, so
+// its act is `look` and never nothing: a note the driver learns to write is the person's until named.
+export function noteOf(note) {
+  const text = String(note ?? '').trim();
+  return text ? { text, act: NOTE_ACTS.find(([re]) => re.test(text))?.[1] ?? 'look' } : null;
+}
+const NOTE_STEPS = { update: 'update its branch from its base', designs: 'take those files out of it' };
+// Ticket PR note `note`, once desk-q-model.mjs prNeed has read those it words itself, as { text, act, step },
+// or null where it no longer stands: prNeed asks only of a PR with nothing red, which ends a red check's
+// note, and a note can outlast what it says until the driver next looks. `behind` ends once GitHub
+// reads the PR as something else (no answer yet ends nothing), `stale checks` while new checks run.
+export function blockedNote(note, { behind = false, pending = false } = {}) {
+  const n = noteOf(note);
+  if (!n || n.act === 'confirm' || RED_NOTE.test(n.text) || (n.text.startsWith('behind ') && !behind) || (n.text.startsWith('stale checks:') && pending)) return null;
+  return { ...n, step: NOTE_STEPS[n.act] ?? 'settle it' };
+}
+
+// A held head's check state (DS-1503), from desk-q-model.mjs prNeed's own read of its checks (evaluateGate, as
+// the fix tries read them), so the hold and the red route never disagree on what is red: { state, names, text }
+// with state `green` (every required check passed), `failing` (names: the red checks), `running` (names:
+// those still to finish) or `missing` (text: why it is not green, a required check that never reported).
+export function heldChecks(gate) {
+  const red = [...new Set(gate.failing.map((f) => f.name))];
+  if (red.length) return { state: 'failing', names: red, text: null };
+  if (gate.state === 'pass') return { state: 'green', names: [], text: null };
+  if (gate.state === 'pending') return { state: 'running', names: [...new Set(gate.pending.map((f) => f.name ?? f))], text: null };
+  return { state: 'missing', names: [], text: gate.reasons[0] ?? 'checks not green' };
+}
+// heldChecks' state in a few words: `green`, `failing: a, b`, `running` or `not green: <why>`.
+export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state === 'failing' ? `failing: ${c.names.join(', ')}`
+  : c.state === 'running' ? 'running' : `not green: ${c.text}`);
+
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
 export const NOW_NEEDS = 'now needs your merge';

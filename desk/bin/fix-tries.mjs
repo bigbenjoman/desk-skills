@@ -209,13 +209,16 @@ function splitFailing(failing, ctx) {
 // and stale-base.mjs hands staleCall, so the merge driver decides on the same checks.
 export const workerChecks = (failing, ctx) => splitFailing(failing, ctx).mine;
 
+// Every `stuck` call carries `act`, what the person does about it as its code (step-acts.mjs), which the
+// unblock map joins steps by. This is the code of a try no worker takes, by its kind.
+const TRY_ACTS = { checks: 'checks', renames: 'checks', conflict: 'conflict', sync: 'update', feedback: 'feedback', rereview: 'review', capture: 'shots', protected: 'approve' };
 // A try for an adopted PR (queue.mjs adopt) with no ticket (`ticketless`, desk-env.mjs
 // adoptedTicketless): no worker takes one, so the call is the person's instead, naming what the try was
 // for. One adopted with its ticket keeps the call, as any batch PR does, and so does any other call.
 export function adoptedCall(pr, c, ticketless) {
   if (!ticketless || c?.call !== 'requeue') return c;
   const items = [...(c.fix?.findings ?? []).map((f) => `${f.sev}: ${String(f.text ?? '').replace(/^-\s*/, '')}`), ...(c.fix?.gaps ?? []).map(String)];
-  return { call: 'stuck', why: `PR #${pr} was adopted with no ticket, so no worker takes its fix try and it needs you: ${c.fix?.what ?? 'what its fix try was for'}${items.length ? ` — ${items.join('; ')}` : ''}. Fix it on the PR itself, and the merge driver merges it once it is green` };
+  return { call: 'stuck', act: c.fix?.check ? 'tree' : TRY_ACTS[c.fix?.kind] ?? 'settle', why: `PR #${pr} was adopted with no ticket, so no worker takes its fix try and it needs you: ${c.fix?.what ?? 'what its fix try was for'}${items.length ? ` — ${items.join('; ')}` : ''}. Fix it on the PR itself, and the merge driver merges it once it is green` };
 }
 
 // A stuck reason's text: `lead` and the checks a worker could not fix, each with the step it failed at
@@ -233,7 +236,7 @@ function checksStuck(lead, mine, notMine, ctx) {
     const step = f.step ?? stepsOf(f, ctx)[0];
     return { name: f.name, ...(step ? { step } : f.unread ? { unread: true } : {}), ...(f.lines?.length ? { error: f.lines[0] } : {}), ...(f.command ? { command: f.command } : {}) };
   });
-  return { call: 'stuck', why: stuckWhy({ lead, checks }), lead, checks };
+  return { call: 'stuck', act: 'checks', why: stuckWhy({ lead, checks }), lead, checks };
 }
 const operatorStuck = (notMine, ctx) => checksStuck(null, [], notMine, ctx);
 // A red-checks fix: each check a worker fixes with its run, and those it leaves to a person. Read
@@ -773,7 +776,7 @@ function conflictEscalation(t, done, { pr, head, fix, now, stuck }) {
   if (!budgetOn(t)) return null;
   const s = conflictStall(done, { ...now, head });
   if (!s) return null;
-  if (s.park) return { call: 'stuck', why: `${stuck}; ${budgetText({ lead: `progress budget: ${s.park}`, report: budgetReport(done, null) })}` };
+  if (s.park) return { call: 'stuck', act: 'conflict', why: `${stuck}; ${budgetText({ lead: `progress budget: ${s.park}`, report: budgetReport(done, null) })}` };
   return budgetTry({ call: 'requeue', fix: { pr, head, ...withStep(fix, 'rebuild') } }, done, null);
 }
 // The budget's call on a PR still in conflict at `now` ({ head, base_sha, merge_base }): null where the
@@ -1147,7 +1150,7 @@ export function resumeConflict(t, s, { base, files, notes, baseAt = null }) {
   // Under the budget a stalled conflict try is followed by its rebuild here too (conflictEscalation).
   const esc = conflictEscalation(t, done, { pr: s.pr, head: s.head, fix, now, stuck: `${why}, and it is ${stillInConflict(t, done, base, null, now)}` });
   if (esc) return { ...esc, why: esc.call === 'stuck' ? esc.why : why, noted };
-  if (conflictSpent(done, s.head, now)) return { call: 'stuck', why: `${why}, and it is ${stillInConflict(t, done, base, null, now)}${budgetNamed(t, done)}`, noted };
+  if (conflictSpent(done, s.head, now)) return { call: 'stuck', act: 'conflict', why: `${why}, and it is ${stillInConflict(t, done, base, null, now)}${budgetNamed(t, done)}`, noted };
   return { ...nextConflictTry(done, s.pr, s.head, fix, now), why, noted };
 }
 // A merged-tree failure goes the conflict's way, as a base's does (base-fix.mjs), with the check's output.
@@ -1236,7 +1239,7 @@ export function fixCall(t, s, ctx) {
       const others = rest.filter((x) => !keyed.some(([n]) => n === x.name));
       const bare = [...new Set(others.filter((x) => !x.kind).map((x) => `"${x.name}"`))];
       const kinded = [...new Map(others.filter((x) => x.kind).map((x) => [x.name, `red on "${x.name}", ${stateClears(x.kind)}`])).values()];
-      return withWaiver({ call: 'stuck', why: [...read.hit.map((f) => `red on "${f.name}", ${readClears(f, read.note)}`), ...keyed.map(([n, w]) => `red on "${n}", ${w}`), ...kinded,
+      return withWaiver({ call: 'stuck', act: 'checks', why: [...read.hit.map((f) => `red on "${f.name}", ${readClears(f, read.note)}`), ...keyed.map(([n, w]) => `red on "${n}", ${w}`), ...kinded,
         ...(bare.length ? [`red on ${bare.join(', ')}, a §4 State check: it reads the PR's state, not its code, so no rerun or fix try turns it green; a person clears what it reads`] : [])].join('; ') }, keyed.map(([n]) => n));
     }
     if (ctx.waived?.(mine.map((f) => f.name))) return null;
@@ -1283,7 +1286,7 @@ export function fixCall(t, s, ctx) {
   if (conflict) {
     const esc = !tree && conflictEscalation(t, done, { pr: s.pr, head: s.head, fix, now, stuck: stillInConflict(t, done, ctx.base, undefined, now, fix.files, fix.check) });
     if (esc) return esc;
-    return conflictSpent(done, s.head, now) ? { call: 'stuck', why: `${stillInConflict(t, done, ctx.base, undefined, now, fix.files, fix.check)}${budgetNamed(t, done)}` } : nextConflictTry(done, s.pr, s.head, fix, now);
+    return conflictSpent(done, s.head, now) ? { call: 'stuck', act: tree ? 'tree' : 'conflict', why: `${stillInConflict(t, done, ctx.base, undefined, now, fix.files, fix.check)}${budgetNamed(t, done)}` } : nextConflictTry(done, s.pr, s.head, fix, now);
   }
   // A try beside a check the pass builds tells its worker to leave that check red. With no try left the
   // head is final, so its build runs beside the stuck answer (besideStuck).
@@ -1619,7 +1622,7 @@ function buildRead(failing, ctx, gate) {
 // checks already stuck beside them (`others`) follow. pass.mjs records a build that could not start here too.
 export function builtStuck(lead, names, each, others = []) {
   const checks = [...names.map((name) => ({ name, ...each })), ...others];
-  return { call: 'stuck', why: stuckWhy({ lead, checks }), lead, checks };
+  return { call: 'stuck', act: 'checks', why: stuckWhy({ lead, checks }), lead, checks };
 }
 // A ready PR whose only red checks a worker would take are ones the pass builds: the draft's path out
 // of draft too. Its build starts, or its checks re-run once the build succeeded; a build that failed at
@@ -1922,7 +1925,7 @@ export function reviewFix(t, review, opts = {}) {
   // the PR (diagnosisFix): once per PR, and after it the PR is stuck as before, saying it ran.
   const diagnosed = diagnosedIn(done);
   const stuckAfter = (why, left, found) => (diagnosed
-    ? { call: 'stuck', why: `${why}${diagnosed.head ? ` (after the diagnosis try at ${String(diagnosed.head).slice(0, 12)})` : ' (after the diagnosis try)'}${lastSaid(t, 'diagnosis')}` }
+    ? { call: 'stuck', act: 'settle', why: `${why}${diagnosed.head ? ` (after the diagnosis try at ${String(diagnosed.head).slice(0, 12)})` : ' (after the diagnosis try)'}${lastSaid(t, 'diagnosis')}` }
     : diagnosisFix(review, { why, left, findings: withChecks(found, checks), verdict: v }));
   // Under the progress budget its tries are the budget's, not REVIEW_TRIES_CEILING's or FIX_TRIES_MAX's.
   const budget = budgetOn(t);
@@ -1948,7 +1951,7 @@ export function reviewFix(t, review, opts = {}) {
         ? after.replace(/: /, ', the most review fix tries a PR may make: ') : after;
     const why = `${lead}${left.length ? ` — ${left.join('; ')}` : ''}`;
     // Withdrawn, or blind at this head, it was settled outside a try or no try quoted it: no diagnosis.
-    const c = pulled || blind ? { call: 'stuck', why } : stuckAfter(why, left, read);
+    const c = pulled || blind ? { call: 'stuck', act: 'settle', why } : stuckAfter(why, left, read);
     return judged ? withListed(c, read) : c;
   }
   const findings = readFindings();
@@ -1956,7 +1959,7 @@ export function reviewFix(t, review, opts = {}) {
   if (counts ? !findings.length : !gaps.length && !taken.length) return none;
   // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
-  if (wide) return { call: 'stuck', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
+  if (wide) return { call: 'stuck', act: 'settle', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
   const upheld = upheldDispute(t);
   const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head, budget, upheld);
   // The person's gaps are named, never counted: only the P0/P1 findings are the review's state.
@@ -1975,7 +1978,7 @@ export function reviewFix(t, review, opts = {}) {
       const left = [...items.map((x) => x.item), ...personGaps];
       const why = `${after}; ${budgetText(b)} — ${left.join('; ')}`;
       // A spent budget is the try cap here: once a review fix try ran, the diagnosis try goes first.
-      return withListed(done.some(isReviewTry) ? stuckAfter(why, left, findings) : { call: 'stuck', why }, findings);
+      return withListed(done.some(isReviewTry) ? stuckAfter(why, left, findings) : { call: 'stuck', act: 'settle', why }, findings);
     }
   }
   // `listed`: the findings read, inline ones included, which judgeDisputes matches a dispute against.
@@ -2180,7 +2183,7 @@ function scopeQuestion({ acs, outside }, title) {
 // that puts them to the person: a draft needs none, its undraft record says so (undraft.mjs). null for
 // any other review. Asked once reviewFix has returned null, so never for gaps it sends to a try on
 // their recommendations.
-const PERSON_GAPS = 'review gaps only you can settle: ';
+const PERSON_GAPS ='review gaps only you can settle: ';
 // The tagged gaps a stuck reason names, one each: all of a personGapsCall reason, or those a review
 // stuck reason (reviewFix) carries beside what outlasted its tries. [] for any other reason.
 export function personGapsIn(why) {
@@ -2195,7 +2198,7 @@ export function personGapsCall(review, opts = {}) {
   // A deferred P2 earns no try either (reviewFix), so it does not keep the gaps from the person.
   if (opts.judgement !== 'yes' || !open || reviewCounts(v) || (Number(v?.p2) > 0 && !(Number(v?.deferred) > 0))) return null;
   const person = reviewGaps(review.body).filter((g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled)).map(personLabel(opts.workerMay));
-  return person.length && open <= person.length ? { call: 'stuck', why: `${PERSON_GAPS}${person.map((g) => personGapText(g, opts.workerMay)).join('; ')}` } : null;
+  return person.length && open <= person.length ? { call: 'stuck', act: 'settle', why: `${PERSON_GAPS}${person.map((g) => personGapText(g, opts.workerMay)).join('; ')}` } : null;
 }
 
 // The person's call on a PR's review gaps (desk-needs-you), as the fix it sends back: not one of the
@@ -2494,14 +2497,14 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const done = t.fix_tries ?? [];
   // Changes requested with every thread resolved is the reviewer's to clear: no worker can.
   if (!left.length && done.some((x) => x.kind === 'feedback' && !x.refunded)) {
-    return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
+    return { call: 'stuck', act: 'feedback', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
   }
   if (spent(done, fixedAt(done, head))) {
     // The body's own text is never named by its label alone (`what` already names the body): where it
     // lists findings they say what it holds, and where it lists none it is quoted, cut.
     const listed = left.some((x) => !x.id && !x.whole);
     const named = left.flatMap((x) => (!x.whole ? [x.text] : listed ? [] : [bodyQuote(x.text) || `${external?.login ? `${external.login}'s` : 'the'} review body`])).join('; ');
-    return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
+    return { call: 'stuck', act: 'feedback', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
   }
   return nextTry(done, pr, head, { kind: 'feedback', what: `review feedback: ${what}`, decision: decision ?? null, threads: left.map(({ id, text, last, body, whole, open_only }) => ({ id, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}), ...(last?.at ? { last_at: last.at } : {}) })), ...(external ? { external } : {}) });
 }
@@ -2606,12 +2609,12 @@ export const MERGE_ONLY = 'head moved by a merge from main only';
 const reviewTries = (n) => `${n} review ${n === 1 ? 'try' : 'tries'}`;
 export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, targeted = null, mergeOnly = false }) {
   if (!head) return null;
-  if (verdictAt(t, pr, head)) return { call: 'stuck', why: `${verdictStands(pr, head)}, yet ${why}` };
+  if (verdictAt(t, pr, head)) return { call: 'stuck', act: 'review', why: `${verdictStands(pr, head)}, yet ${why}` };
   const done = t.fix_tries ?? [];
   const here = reviewTriesAt(done, head).length;
   const of = t.adopted ? ADOPTED_REVIEW_TRIES : REVIEW_TRIES_PER_HEAD;
   if (here >= of) {
-    return { call: 'stuck', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
+    return { call: 'stuck', act: 'review', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
   }
   const last = done.at(-1)?.head;
   const moved = !mergeOnly && !here && last && last !== head && baseMerge?.(last);
@@ -2875,14 +2878,14 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   // A thread the pass resolved this pass (ctx.resolvedNow) is read open still in the payload it read first.
   const threads = r.threads.filter((x) => !(ctx.resolvedNow ?? []).includes(x.id));
   const carried = body.length && !threads.length ? carriedAnswered(r, ctx) : null;
-  if (carried) return { call: 'stuck', why: `its "${f.name}" check reads ${f.login}'s review at the head, which carries its review of ${r.prior.head.slice(0, 12)} forward through a merge from the base alone, with the same findings, and ${carried} posted after that review already answers them: ask ${f.login} for a fresh review of the head rather than spend a fix try` };
+  if (carried) return { call: 'stuck', act: 'review', why: `its "${f.name}" check reads ${f.login}'s review at the head, which carries its review of ${r.prior.head.slice(0, 12)} forward through a merge from the base alone, with the same findings, and ${carried} posted after that review already answers them: ask ${f.login} for a fresh review of the head rather than spend a fix try` };
   const c = feedbackFix(t, { pr: s.pr, head: s.head, decision: r.state, threads: [...threads, ...body], external: { login: f.login, check: f.name } });
   if (c) return c;
   // Red with nothing of theirs to work, on an error line asking a person's approval for protected files:
   // that approval is what it waits on, which needs-you asks for (approvalAsk reads the check's line).
   const asks = (s.checks ?? []).find((x) => x.name === f.name && checkLines(x).some((l) => approvalFiles(l)));
-  if (asks) return { call: 'stuck', why: `still red: its "${f.name}" check asks a person's approval for protected files, and ${f.login} reviewed the head with nothing to work` };
-  return { call: 'stuck', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
+  if (asks) return { call: 'stuck', act: 'approve', why: `still red: its "${f.name}" check asks a person's approval for protected files, and ${f.login} reviewed the head with nothing to work` };
+  return { call: 'stuck', act: 'checks', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
 }
 // Whether an outside reviewer's review at the head (externalReview's read, r) is its verdict carried
 // forward and already answered: its review just before (r.prior) lists the same open findings, merges
@@ -2909,7 +2912,7 @@ export function driverReviewTry(t, s, ctx) {
   if (externalPassed(s.checks, ctx.stateChecks)) return null;
   const at = ctx.atHead?.();
   if (!at || at.clean) return null;
-  if (at.settle || at.person) return { call: 'stuck', why: at.why };
+  if (at.settle || at.person) return { call: 'stuck', act: 'settle', why: at.why };
   const c = reviewTry(t, { pr: s.pr, head: s.head, why: at.why, base: ctx.base, baseMerge: ctx.baseMerge, targeted: at.targeted, mergeOnly: !!ctx.mergeOnly?.() });
   // A head a ready review fix or diagnosis try pushed CI-first (ciReviewOwed) is reviewed whether or not a
   // merge driver waits on its verdict, so the brief says that, not that the driver holds it.
@@ -3147,7 +3150,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
     if (c?.call === 'stuck' && read.call) return read.call;
     if (c?.call !== 'stuck' || !state.length || !Array.isArray(c.checks)) return withWaiver(c, keyed);
     const kept = c.checks.filter((x) => !state.some((s) => s.name === x.name));
-    return withWaiver(kept.length ? { ...c, checks: kept } : { call: 'stuck', why: c.why }, keyed);
+    return withWaiver(kept.length ? { ...c, checks: kept } : { call: 'stuck', act: c.act, why: c.why }, keyed);
   };
   const refresh = staleBase(t, head, mine, ctx);
   if (refresh) return formatRoute(t, { pr, head, draft: true }, ctx, refresh);
@@ -3190,7 +3193,7 @@ export function conflictFix(t, { pr, head, base, files, baseAt }) {
   const now = baseAt ? { head, ...baseAt } : undefined;
   const esc = conflictEscalation(t, done, { pr, head, fix: conflictTry(base, files, true, baseAt), now, stuck: stillInConflict(t, done, base, files, now) });
   if (esc) return esc;
-  return conflictSpent(done, head, now) ? { call: 'stuck', why: `${stillInConflict(t, done, base, files, now)}${budgetNamed(t, done)}` } : nextConflictTry(done, pr, head, conflictTry(base, files, true, baseAt), now);
+  return conflictSpent(done, head, now) ? { call: 'stuck', act: 'conflict', why: `${stillInConflict(t, done, base, files, now)}${budgetNamed(t, done)}` } : nextConflictTry(done, pr, head, conflictTry(base, files, true, baseAt), now);
 }
 
 // A draft whose §4 Check builds build failed at a head behind its base (undraft.mjs `sync`) goes to a
@@ -3202,7 +3205,7 @@ export function syncFix(t, { pr, head, base, why, draft = true }) {
   if (!head) return null;
   const done = t.fix_tries ?? [];
   const lead = `still behind ${base} with its check build failing after ${tries(done.length)}`;
-  if (spent(done, fixedAt(done, head))) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
+  if (spent(done, fixedAt(done, head))) return { call: 'stuck', act: 'checks', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
   return nextTry(done, pr, head, { kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, its check build failed`, base, build: why });
 }
 // Where a base merge has fixes to run (ctx.formatBase: §4 Format, or §4 Codegen for a check §4 "Checks a
@@ -3221,7 +3224,7 @@ export function formatSyncFix(t, { pr, head, base, why, draft = false, red = fal
   const done = t.fix_tries ?? [];
   const lead = `still behind ${base} after a try at ${String(head).slice(0, 9)} that did not move it`;
   const tried = red ? done.some((x) => x.head === head && x.kind === 'sync' && x.extra && !x.withdrawn && !x.refunded) : fixedAt(done, head);
-  if (tried) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
+  if (tried) return { call: 'stuck', act: 'update', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
   const what = red ? 'merged by a worker before its red checks are fixed' : 'merged by a worker so §4 Format runs on the merge';
   return { call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, ${what}`, base, format: red ? format : true, ...(red ? { red: true } : {}), behind: why } };
 }
@@ -3276,7 +3279,7 @@ export function captureTry(t, { pr, head, files }) {
     const summary = String(t.result?.summary ?? '');
     const last = t.fix?.kind === 'capture' && workerFinished(t.fix) ? String(t.result?.done?.said ||/\bsaid=(.*)$/.exec(summary)?.[1]?.trim() || summary) : '';
     const said = last ? `; the capture try said: ${last}` : '';
-    return { call: 'stuck', why: `${files.length} screenshot(s) still not taken after a capture try: ${files.join(', ')}${said}` };
+    return { call: 'stuck', act: 'shots', why: `${files.length} screenshot(s) still not taken after a capture try: ${files.join(', ')}${said}` };
   }
   return { call: 'requeue', fix: { try: 1, of: 1, pr, head: head ?? null, kind: 'capture', what: `take ${files.length} screenshot(s) never taken: ${files.join(', ')}`, files } };
 }

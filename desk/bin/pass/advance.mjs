@@ -205,7 +205,7 @@ export function logMarkers(h, t) {
 // An environment park: the worker parked or stopped (`verb`) when the computer could not run commands.
 function* hostPark(t, fault, verb) {
   const question = `environment: ${fault} — this computer could not run commands when its worker ${verb}, so nothing about the ticket changed. Free the space, then requeue it with queue.mjs requeue ${t.key}`;
-  yield { type: 'park', key: t.key, question, cause: 'machine' };
+  yield { type: 'park', key: t.key, act: 'requeue', question, cause: 'machine' };
   yield say(t.key, 'parked', `${t.key}: ${question}`);
 }
 
@@ -232,7 +232,7 @@ function* stoppedShort(t, { stage, pr, said, at, unread }) {
     : again ? `${why}: not recorded done, and not sent back again, as the worker sent back to Stage ${from} stopped short there too. Read its log, then requeue it to resume at Stage ${from} (queue.mjs requeue ${t.key}), or finish it from its worktree`
       : `${why}: not recorded done. Resume it at Stage ${from}, and carry on from there through Stage ${PR_STAGE} and the stages after it, finishing only once its PR's review is posted`;
   yield { type: 'decisions', key: t.key, pr: null };
-  yield { type: 'park', key: t.key, question };
+  yield { type: 'park', key: t.key, act: 'requeue', question };
   yield set(t.key, `last_round=${JSON.stringify({ stage, question, at })}`);
   if (from && !again && (yield { type: 'send-back', key: t.key, stage: from, line: `${t.key}: ${why}: sent back to a worker that resumes at Stage ${from}` })) return;
   yield say(t.key, 'parked', `${t.key}: ${question}`);
@@ -240,7 +240,7 @@ function* stoppedShort(t, { stage, pr, said, at, unread }) {
 
 // A wedged worker's park, once the pass has stopped it: `why` says what read as wedged.
 function* wedgedPark(t, why) {
-  yield { type: 'park', key: t.key, question: `wedged — ${why}, worker stopped (session ${t.session_id}). Requeue it with queue.mjs requeue ${t.key} (desk-autopilot's orchestrator-recovery.md); never resume the session by hand, which would run it without the worker sandbox` };
+  yield { type: 'park', key: t.key, act: 'requeue', question: `wedged — ${why}, worker stopped (session ${t.session_id}). Requeue it with queue.mjs requeue ${t.key} (desk-autopilot's orchestrator-recovery.md); never resume the session by hand, which would run it without the worker sandbox` };
   yield say(t.key, 'stalled', `${t.key}: ${why} — stopped and parked, slot freed`);
 }
 
@@ -564,7 +564,7 @@ export function* decideAdvance(s) {
     // label it had beside it (park.relabel), which an undo in the digest puts back. A merge question is theirs.
     const label = wedged || merging?.call === 'ask' ? null : yield { type: 'step-label', key: t.key, question };
     // `from`: the worker's own question, which its park file is on (the `lacks` it may give).
-    yield { type: 'park', key: t.key, question: asked, from: question, ...(label ? { kind: label.kind } : {}) };
+    yield { type: 'park', key: t.key, question: asked, from: question, ...(label ? { kind: label.kind } : {}), ...(merging?.call === 'ask' && merging.act ? { act: merging.act } : {}) };
     if (label) yield set(t.key, `park.relabel=${JSON.stringify({ id: label.id, was: label.was })}`);
     // The park and the round a requeue's fresh spawn may resume (resumeRound) are both dated by the
     // log's last write, when the worker parked, not by this pass: an answer given after the worker
@@ -644,7 +644,7 @@ export function* decideAdvance(s) {
     if (foreign && !marked) pr = null;
     else if (foreign) {
       yield { type: 'decisions', key: t.key, pr: null };
-      yield { type: 'park', key: t.key, question: foreignQuestion(pr, foreign) };
+      yield { type: 'park', key: t.key, act: 'drop', question: foreignQuestion(pr, foreign) };
       yield say(t.key, 'parked', `${t.key}: its worker reported PR #${pr}, which is not its own (${foreign}): parked, not recorded done`);
       return;
     }
@@ -678,7 +678,7 @@ export function* decideAdvance(s) {
       if (conflict) {
         const question = `${STAGE7_CONFLICT} PR #${pr} conflicts with ${conflict.base}, and its Stage 7 session finished without bringing ${conflict.base} in (it said: ${done.trim()}): not recorded done. It goes to a conflict fix try, which merges ${conflict.base} in, resolves the conflict, runs the targeted suites and pushes`;
         yield { type: 'decisions', key: t.key, pr: null };
-        yield { type: 'park', key: t.key, question };
+        yield { type: 'park', key: t.key, act: 'conflict', question };
         yield set(t.key, `last_round=${JSON.stringify({ stage: stage ?? t.stage ?? null, question, at: new Date(log.mtimeMs).toISOString() })}`);
         yield say(t.key, 'parked', `${t.key}: ${question}`);
         return;
@@ -746,7 +746,7 @@ export function* decideAdvance(s) {
           : `its worktree ${where} holds no uncommitted work, but may hold unpushed commits on ${t.branch}`;
       const why = `stopped at ${ceiling} again after its one resume with $${BUDGET_RESUME_USD} more, and ${left}. Commit and push it by hand, or raise the budget and requeue it with queue.mjs requeue ${t.key}`;
       yield { type: 'decisions', key: t.key, pr: null };
-      yield { type: 'park', key: t.key, question: why };
+      yield { type: 'park', key: t.key, act: 'requeue', question: why };
       yield say(t.key, 'parked', `${t.key}: ${why}`);
       return;
     }
@@ -829,13 +829,13 @@ export function* decideAdvance(s) {
         const why = held === 'renames'
           ? `its worker ended with no marker, so the migrations PR #${pr} names may not be updated to their base's new names (${(t.fix.renames ?? []).map((r) => `${r.old} → ${r.new}`).join(', ') || 'see its fix'}), and the PR stays held from merging. Requeue it for a new worker on the same renames — check ${log.path}`
           : `its worker ended with no marker, so your instruction on PR #${pr} may not be carried out, and the PR stays held from merging. Requeue it for a new worker on the same instruction — check ${log.path}`;
-        yield { type: 'park', key: t.key, question: why };
+        yield { type: 'park', key: t.key, act: 'requeue', question: why };
         yield say(t.key, 'parked', `${t.key}: ${why}`);
       } else if (stop?.fail) {
         const code = yield { type: 'exit-code', key: t.key };
         yield { type: 'fail', key: t.key, why: `killed before it finished (${killed}), with no marker and no open PR on ${t.branch} (${workerEnd(log.text)}, ${exitText(code)}). ${stop.fail}`, tail: ` — check ${log.path}`, killed: true };
       } else if (stop?.park) {
-        yield { type: 'park', key: t.key, question: stop.park, killed: true };
+        yield { type: 'park', key: t.key, act: 'requeue', question: stop.park, killed: true };
         yield say(t.key, 'parked', `${t.key}: ${stop.park}`);
       } else if (hostFault(log.text)) {
         // Stopped when the computer could not run commands: the host's fault, not the ticket's.

@@ -191,7 +191,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
     const second = pass(reviewed, clean, clean);
     const c = applied(second.as)[0]?.call;
     t(`DS-1668 F1 ${route}: on the second pass it is the person's, not another wait`, j([c, lines(second.as), second.as.some((a) => a.type === 'feedback' && a.fresh)]),
-      j([{ call: 'stuck', why: `a review verdict is posted at PR #697's head ${HEAD.slice(0, 12)}, and a head is reviewed once, so no review runs there again, yet ${yet}` }, [], false]));
+      j([{ call: 'stuck', act: 'review', why: `a review verdict is posted at PR #697's head ${HEAD.slice(0, 12)}, and a head is reviewed once, so no review runs there again, yet ${yet}` }, [], false]));
     const lag = applied(pass(reviewed, kept, clean).as)[0]?.call;
     t(`DS-1668 F1 ${route}: so it is where the kept read still lags`, lag?.call, 'stuck');
     const found = pass(tk(), kept, { ...clean, verdict: null, review: P1 });

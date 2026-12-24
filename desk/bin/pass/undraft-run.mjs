@@ -148,7 +148,7 @@ export function startCheckBuild(ctx, t, n, head, c, rec, ready = false) {
   const why = `its check build \`${c.command}\` could not start: ${failed}`;
   const action = `run \`${c.command}\` at the head of #${n}, then re-run ${c.checks.map((x) => `"${x}"`).join(', ')}`;
   if (!ready) ctx.sayWait('step', `${t.key}: DRAFT — PR #${n} stays draft: ${why}. ${action[0].toUpperCase()}${action.slice(1)}`);
-  return { ...rec, call: 'person', why, action, lead: `its check build \`${c.command}\` could not start: ${failed}` };
+  return { ...rec, call: 'person', act: 'checks', why, action, lead: `its check build \`${c.command}\` could not start: ${failed}` };
 }
 // A draft whose screenshot cells §4 Evidence workflow fills gets that workflow, on the default branch,
 // once per head (evidence.mjs). Where it cannot start, the cells are the person's.
@@ -164,7 +164,7 @@ export function startEvidence(ctx, t, n, head, c, rec) {
   const why = `its evidence workflow \`${c.workflow}\` could not start: ${r.out.split('\n').pop()}`;
   const action = `run \`gh workflow run ${c.workflow} -f pr=${n}\``;
   ctx.sayWait('step', `${t.key}: DRAFT — PR #${n} stays draft: ${why}. ${action[0].toUpperCase()}${action.slice(1)}`);
-  return { ...rec, call: 'person', why, action };
+  return { ...rec, call: 'person', act: 'shots', why, action };
 }
 // Drafts whose evidence run failed, or filled no cell: decided in pass/evidence-failures.mjs, once every
 // draft is read, so one failure is one fix. Each run's failed log is read into the snapshot (once a
@@ -287,7 +287,7 @@ export function rerunBuilt(ctx, t, n, head, c, rec, ready = false) {
   const why = `its check build ran at ${String(head).slice(0, 9)}, but the re-run of ${checks} was refused: ${refused.join('; ')}`;
   const action = `re-run ${checks} on #${n}`;
   if (!ready) ctx.sayWait('step', `${t.key}: DRAFT — PR #${n} stays draft: ${why}. ${action[0].toUpperCase()}${action.slice(1)}`);
-  return { ...rec, call: 'person', why, action, lead: `its check build ran, but the re-run was refused: ${refused.join('; ')}` };
+  return { ...rec, call: 'person', act: 'checks', why, action, lead: `its check build ran, but the re-run was refused: ${refused.join('; ')}` };
 }
 
 // A draft's cancelled or timed-out runs, re-run by the merge driver's own rerun (rerun.sh), so the

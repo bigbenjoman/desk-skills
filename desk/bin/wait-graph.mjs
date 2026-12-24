@@ -137,7 +137,7 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
     }
     n.conds = [...new Set(to)].filter((id) => id !== n.id && !blockerThrough(nodes.get(id).t));
   }
-  const edges = typedEdges(nodes, batches, { person, prWhy, rows });
+  const { edges, standIn, promotion } = typedEdges(nodes, batches, { person, prWhy, rows });
   // Every ticket `key` may mean from the batch at `stateDir`: the one resolveKey gives and, where the batch
   // has none of its own, any other batch's of that key.
   const named = (stateDir, key) => {
@@ -219,6 +219,18 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
         return dead ? [{ ...rootOf(n, batches, person, prWhy), dead }] : [];
       });
     },
+    // What a wait of ticket node `n` on `key` ends at, as its holds are resolved: { to, kind: 'on-base' for
+    // the epic, or the feature batch's open promotion PR, that takes the key to `n`'s base, else 'blocks' for
+    // its own node, blocker: that own node, whichever it ends at }. The node is made where
+    // no hold named it, and `n` is kept on it as one that waits for it (`seenFrom`).
+    waitOn: (n, key) => {
+      const m = nodes.get(resolveKey(n.stateDir, key));
+      m.kind ??= m.outside ? 'outside' : 'ticket';
+      m.edges ??= [];
+      if (!(m.seenFrom ??= []).includes(n)) m.seenFrom.push(n);
+      const pr = promotion(n, m), { to, kind } = pr ? { to: pr.id, kind: 'on-base' } : standIn(n, m);
+      return { to, kind, blocker: m };
+    },
     // Whether following waits from `from` in queue `q`'s batch reaches `key` there.
     reaches: (q, from, key) => {
       if (from === key) return true;
@@ -271,8 +283,9 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 //               ticket whose PR was closed unmerged waits on them itself
 //   session     such a ticket whose step only an interactive session takes (needsSession)
 //   put-off     a row or PR that is put off, whatever its kind (offOf), waits on the owner the put-off
-//               names (`by`), else the person, in place of its person or session edge; its source is
-//               the not-now register. A design park put off keeps its design edge beside it
+//               names (`by`), else the person, in place of its person or session edge, whose `why` it
+//               keeps; its source is the not-now register. A design park put off keeps its design edge
+//               beside it (`why` design)
 //   relay       a ticket approved (`approved`) where the approval only came relayed from another session
 //               (`approved_relayed_from`) waits on that session, and on the person for their own
 //   health      each ready ticket (queued or triaged) of a repo waits on each check holding new spawns
@@ -334,7 +347,9 @@ const revisionOf = (n) => (n?.t ? commitsOf(n)[0] ?? ownStatus(n.t)?.head ?? n.t
 // What a word on an edge of ticket node `n` covers.
 const scopeOf = ({ t, b }) => ({ ticket: t.key ?? null, repo: b?.repo ?? null, base: b?.q?.base ?? null, head: ownStatus(t)?.head ?? null });
 
-// Adds the typed nodes to `nodes` and every node's `edges`; returns every edge, in a stable order.
+// Adds the typed nodes to `nodes` and every node's `edges`; returns { edges: every edge, in a stable order,
+// standIn(n, m): what ticket node `n`'s hold on node `m` waits on, as { to, kind, since?, revision? },
+// promotion(n, m): the feature batch's open promotion PR that takes `m` to `n`'s base, or null }.
 // `about` is the ticket node an edge from its PR is about.
 function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true } = {}) {
   const tickets = [...nodes.values()];
@@ -371,20 +386,29 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
   const epics = batches.filter((b) => epicBatch(b.q));
   // The epic batch whose epic key `key` is, as seen from a ticket of repo `repo`.
   const epicOfKey = (key, repo) => epics.find((b) => b.q.epic === key && (b.repo === repo || TRACKER_KEY.test(key)));
-  // Whether held ticket `n`'s blocker `m` is through in an epic batch whose epic PR has not yet taken it
-  // to the base `n` waits for it on.
-  const offBase = (n, m) => !m.outside && m.stateDir !== n.stateDir && epicBatch(m.b?.q) && childDone(m.t) && !!m.t.merged_at
-    && promotedAt(m.b.q, m.t) == null && m.b.q.base !== n.b?.q?.base;
+  // Whether held ticket `n`'s blocker `m` is through in another batch whose epic or promotion PR has not
+  // yet taken it to the base `n` waits for it on.
+  const unpromoted = (n, m) => !m.outside && m.stateDir !== n.stateDir && childDone(m.t) && !!m.t.merged_at
+    && promotedAt(m.b?.q, m.t) == null && m.b?.q?.base !== n.b?.q?.base;
+  const offBase = (n, m) => epicBatch(m.b?.q) && unpromoted(n, m);
+  // The open promotion PR's node that takes `m` there from a feature batch's base, or null.
+  const promotion = (n, m) => {
+    const p = m.b?.q?.feature === true && unpromoted(n, m) ? openPromotion(m.b.q) : null;
+    return p ? prNode(m.b, p.pr) : null;
+  };
+  const standIn = (n, m) => {
+    const e = epicOfKey(m.key, n.repo);
+    if (e) return { to: epicNode(e).id, kind: 'on-base' };
+    return offBase(n, m) ? { to: epicNode(m.b).id, kind: 'on-base', since: m.t.merged_at, revision: revisionOf(m) } : { to: m.id, kind: 'blocks' };
+  };
   const prsOf = new Map();
   for (const n of tickets) {
     if (n.outside) continue;
     const t = n.t, src = qSource(n.b);
     for (const w of n.waits) {
       const m = nodes.get(w);
-      const e = epicOfKey(m.key, n.repo);
-      if (e) add(n, { to: epicNode(e).id, kind: 'on-base', source: src, since: startOf(t, n.b), key: m.key });
-      else if (offBase(n, m)) add(n, { to: epicNode(m.b).id, kind: 'on-base', source: src, since: m.t.merged_at, key: m.key, revision: revisionOf(m) });
-      else add(n, { to: w, kind: 'blocks', source: src, since: startOf(t, n.b), key: m.key });
+      const { to, kind, since = startOf(t, n.b), revision } = standIn(n, m);
+      add(n, { to, kind, source: src, since, key: m.key, revision });
     }
     const c = t?.state === 'parked' ? t.park?.clears_when : null;
     if (t?.promotion_wait != null && epicBatch(n.b?.q) && c?.kind === 'commit-on' && String(c.sha) === String(t.promotion_wait)) {
@@ -410,7 +434,7 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
     for (const pr of prs) add(pr, { to: driver.id, kind: 'driver', source: d.source ?? null, since: d.since ?? null, state: d.state });
   }
   holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows });
-  return all.sort((a, b) => a.from.localeCompare(b.from) || a.kind.localeCompare(b.kind) || a.to.localeCompare(b.to));
+  return { edges: all.sort((a, b) => a.from.localeCompare(b.from) || a.kind.localeCompare(b.kind) || a.to.localeCompare(b.to)), standIn, promotion };
 }
 
 // States a ticket waits for a worker in, and those that keep a repo's slot busy, unless its row says its
@@ -440,13 +464,14 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     const off = offOf(n, k);
     n.row = needs ? (off ? 'Put off' : 'Needs you') : groupOf(k) === 'waiting' ? 'Waiting' : null;
     if (needs || k === 'finishing') vacant.add(n.id);
-    const putOff = (from, at) => add(from, { to: personNode(off.by ?? meOf(b)).id, kind: 'put-off', source: b?.registerFile ?? src, since: off.at ?? at, by: off.by, about: n });
+    const why = () => (needs ? needsWhy(t, k) : t.state);
+    const putOff = (from, at, asks) => add(from, { to: personNode(off.by ?? meOf(b)).id, kind: 'put-off', source: b?.registerFile ?? src, since: off.at ?? at, by: off.by, why: asks, about: n });
     if (t.state === 'parked' && designHold(q)) {
       const urls = designParkUrls(q) ?? [];
       const d = typed(`design:${n.repo ?? ''}`, { kind: 'design', key: `designs${n.repo ? ` ${n.repo}` : ''}`, repo: n.repo ?? null, batch: null, actor: 'session', urls: [] });
       for (const u of urls) if (!d.urls.includes(u)) d.urls.push(u);
       add(n, { to: d.id, kind: 'design', source: src, since, urls });
-      if (off) putOff(n, since);
+      if (off) putOff(n, since, 'design');
       continue;
     }
     for (const c of n.conds ?? []) add(n, { to: c, kind: 'condition', source: src, since, condition: t.park?.clears_when?.kind ?? null });
@@ -461,7 +486,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     // An open PR waits on the person itself, by the same context desk-q reads it with.
     if (t.state === 'done' && ps?.state === 'OPEN') {
       const pr = prNode(b, t.result.pr), at = ps.head_at ?? ps.at ?? b?.queueAt ?? null;
-      if (off) putOff(pr, at);
+      if (off) putOff(pr, at, 'pr');
       else if (prWhy?.({ q: b?.q, ctx: b?.ctx }, t)) add(pr, { to: personNode(meOf(b)).id, kind: 'person', source: src, since: at, role: 'you', why: 'pr', about: n });
       continue;
     }
@@ -469,7 +494,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     // row does only with nothing else to wait on, as a held one with nothing left is the pass's to
     // release and one with waits is explained by them.
     if (!needs && (!['parked', 'failed'].includes(t.state) || n.edges.length || n.waits.length || isHeld(t))) continue;
-    if (off) { putOff(n, since); continue; }
+    if (off) { putOff(n, since, why()); continue; }
     if (!needs && ownerOf(n, batches, person, prWhy) !== 'person') continue;
     if (n.edges.some((e) => e.kind === 'person')) continue;
     if (t.state === 'parked' && needsSession(t)) {
@@ -477,7 +502,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
       continue;
     }
     const a = actor(n);
-    add(n, { to: personNode(a.name).id, kind: 'person', source: src, since, role: a.role, why: needs ? needsWhy(t, k) : t.state });
+    add(n, { to: personNode(a.name).id, kind: 'person', source: src, since, role: a.role, why: why() });
   }
 
   const byRepo = new Map();
@@ -949,7 +974,7 @@ function rootOf(n, batches, person, prWhy) {
 // recorded it ('person' where that is `person`, 'unassigned', or 'unknown' where no record read it).
 function ownerOf(n, batches, person, prWhy) {
   if (n.outside) {
-    const a = blockerEntries(n, batches).map((e) => e.assignee).find((x) => x !== undefined);
+    const a = blockerEntries(n).map((e) => e.assignee).find((x) => x !== undefined);
     if (a === undefined) return 'unknown';
     if (a === null) return 'unassigned';
     return person && a === person ? 'person' : a;
@@ -961,8 +986,8 @@ function ownerOf(n, batches, person, prWhy) {
   return DESK_KINDS.includes(parkKind(t)) || settlesByScript(t) || restating(t.park?.clears_when) ? 'desk' : 'person';
 }
 
-// The triage records' entries for an outside node's key, from each ticket held behind it.
-const blockerEntries = (n, batches) => (n.seenFrom ?? []).flatMap((h) => {
+// The triage records' entries for a node's key, from each ticket known to wait for it (`seenFrom`).
+export const blockerEntries = (n) => (n.seenFrom ?? []).flatMap((h) => {
   const rec = h.b.triage?.(h.key);
   return (Array.isArray(rec?.blockers) ? rec.blockers : []).filter((e) => e?.key === n.key);
 });
@@ -977,7 +1002,7 @@ const nearBatches = (n, batches) => [...new Set([n.b, ...batches.filter((b) => T
 // pass reads it (pass.mjs putOff).
 function deadOf(n, batches, extra = []) {
   const own = nearBatches(n, batches).map((b) => b.triage?.(n.key)).find(Boolean);
-  const entries = [...blockerEntries(n, batches), ...extra];
+  const entries = [...blockerEntries(n), ...extra];
   const list = (x) => (Array.isArray(x) ? x : []);
   const labels = [...list(own?.labels), ...entries.flatMap((e) => list(e.labels))].map(String);
   const prio = [own?.priority, ...entries.map((e) => e.priority)].find((p) => p != null);

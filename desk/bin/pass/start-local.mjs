@@ -127,7 +127,7 @@ export async function resumeKilled(ctx, t) {
   if (stop?.fail) return fail(stop.fail);
   if (stop?.park) {
     q('set', t.key, 'resume=null');
-    q('park', t.key, stop.park);
+    q('park', t.key, '--act', 'requeue', stop.park);
     report.parked.push(`${t.key}: ${stop.park}`);
     return 'parked';
   }
@@ -139,7 +139,7 @@ export async function resumeKilled(ctx, t) {
   if (offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), t, login, ctx.REPO_LOGIN)) {
     const line = `${ended}: its session lives on login ${login.name}, which desk used as a Claude fallback and no longer uses, so it was not resumed. Requeue it with queue.mjs requeue ${t.key}, which starts a fresh session on this repo's subscription`;
     q('set', t.key, 'resume=null');
-    q('park', t.key, line);
+    q('park', t.key, '--act', 'requeue', line);
     report.parked.push(`${t.key}: ${line}`);
     return 'parked';
   }
@@ -150,7 +150,7 @@ export async function resumeKilled(ctx, t) {
   if (signedOutWhy) {
     const line = `${ended}: ${signedOutWhy}. Then requeue it with queue.mjs requeue ${t.key}, which starts a fresh session`;
     q('set', t.key, 'resume=null');
-    q('park', t.key, line);
+    q('park', t.key, '--act', 'signin', line);
     report.parked.push(`${t.key}: ${line}`);
     return 'parked';
   }
@@ -476,7 +476,7 @@ export function decisionsRestart(ctx, t, { resumable = true } = {}) {
 export async function spawnHandoff(ctx, t, pick) {
   const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, recordUnlessTalk, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
   // Each way out returns how it ended (pass-decisions.mjs launchOutcome), as resumeKilled's do.
-  const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); return 'parked'; };
+  const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, '--act', 'requeue', why); report.parked.push(`${t.key}: ${why}`); return 'parked'; };
   const { stage: handedTo, refused } = handoffStart(t);
   if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return `rebuild landing waits: ${refused.wait}`; }
   if (refused) return parkIt(refused);
