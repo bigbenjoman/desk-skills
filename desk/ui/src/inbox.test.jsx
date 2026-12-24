@@ -151,6 +151,43 @@ describe('viewing put-off items (DS-1847)', () => {
     expect(screen.getByRole('button', { name: 'Put off · 3' })).toBeTruthy();
   });
 
+  it('AC7 a bring-back refused once another item is open is a notice whose Review opens the item with the server sentence', async () => {
+    const s = await open({ list: list() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row(off[0].key));
+    let answer;
+    s.write = new Promise((r) => { answer = r; });
+    fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+    fireEvent.click(row(off[1].key));
+    await act(async () => { answer(json({ error: { code: 'bring-back', message: 'Nothing is put off for DS-800.' } }, 400)); });
+    expect(screen.getByRole('article', { name: 'DS-801 detail' }).querySelector('[role="alert"]')).toBeNull();
+    fireEvent.click(within(document.querySelector('[data-late-failure]')).getByRole('button', { name: 'Review' }));
+    expect(within(screen.getByRole('article', { name: 'DS-800 detail' })).getByRole('alert').textContent).toContain('Nothing is put off for DS-800.');
+    // Asked again by itself since, its own detail says nothing of the refused bring-back.
+    s.list = listOf([off[0]], { put_off: 2, put_off_items: off.slice(1) });
+    key('r');
+    await screen.findByRole('button', { name: 'Put off · 2' });
+    expect(screen.getByRole('article', { name: 'DS-800 detail' }).querySelector('[data-outcome]')).toBeNull();
+  });
+
+  it('bringing back an item just put off with E takes its toast and Undo away', async () => {
+    const live = item('DS-700', 'desk-skills', 1);
+    const s = await open({ list: listOf([live], { put_off: 3, put_off_items: off }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row('DS-700'));
+    s.list = listOf([], { put_off: 4, put_off_items: [{ ...live, put_off_at: '2026-12-21T10:00:00Z', until: '2026-12-28T17:00:00Z', entry_key: 'live' }, ...off] });
+    key('e');
+    await waitFor(() => expect(document.querySelector('[data-toast]')).toBeTruthy());
+    key('r');
+    await screen.findByRole('button', { name: 'Put off · 4' });
+    fireEvent.click(row('DS-700'));
+    s.list = listOf([live], { put_off: 3, put_off_items: off });
+    key('e');
+    await screen.findByRole('button', { name: 'Put off · 3' });
+    expect(s.posts.map((p) => p.url.split('/').at(-1))).toEqual(['record', 'bring-back']);
+    expect(document.querySelector('[data-toast]')).toBeNull();
+  });
+
   it('AC5 of two batches\' items put off under one key, brings back the one selected', async () => {
     const push = (batch, n) => item('base-push', 'desk-skills', 1, { id: `${batch}:base-push:base-push`, ticket: null, kind: 'base-push', batch,
       question: `${batch} is behind main`, put_off_at: `2026-12-2${n}T10:00:00Z`, until: '2026-12-28T17:00:00Z', entry_key: 'same' });

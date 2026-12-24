@@ -70,8 +70,8 @@
 //                                 the last UNDO_MS; none is 400 and runs nothing
 //   POST /api/repos/<slug>/tickets/<KEY>/bring-back {batch?, entry_key?}  not-now.mjs clear --key <entry> for the
 //                                 item the Inbox lists as put off under <KEY> (put_off_items), however long ago:
-//                                 asked again from now on. `batch` and `entry_key`, the item's own, pick it where
-//                                 batches share a key; none is 400 and runs nothing
+//                                 asked again from now on. `batch` and `entry_key`, the item's own as the list
+//                                 gives them, find its entry in the register; none is 400 and runs nothing
 //   POST /api/repos/<slug>/levers {op, lever, choice?}  levers.mjs decide <repo> <lever> <choice> (op decide)
 //                                 or levers.mjs undo <repo> <lever> (op undo); levers' refusal (exit 2,
 //                                 nothing written) is 409. One that took tells the change stream at once
@@ -112,7 +112,8 @@
 //                                 body adds its number `n` and `key_file`, where its key goes
 // <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record,
 // undo-not-now and bring-back <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which
-// needs-you must list for the repo (bring-back: among its put_off_items); for answer it is a ticket key.
+// needs-you must list for the repo (bring-back with no entry_key: among its put_off_items); for answer it is
+// a ticket key.
 // DESK_UI_TEST_BIN names the folder those commands run from, read only under a test HOME.
 //
 // The ticket page: GET /api/repos/<slug>/tickets/<KEY> is desk-q-model.mjs ticketPageJson, from the batch
@@ -926,52 +927,58 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const clearEntry = (entryKey, stateDir) => ({ args: ['clear', '--key', entryKey], shown: ['clear', '--key', entryKey],
     at: { env: { ...E.otherRepoEnv(), DESK_AUTOPILOT_STATE: stateDir } } });
 
-  // The newest not-now entry for the key across those registers, put off in the last UNDO_MS.
-  async function planUndo(batches, repo, key) {
+  // The newest entry for the key, in the registers in `dirs`, that still puts it off and that `takes`
+  // takes, given the entry and its age: { e, stateDir }, or null.
+  async function newestPutOff(dirs, key, takes) {
     const { readRegister, expired } = await import('./not-now.mjs');
     const now = clock();
     let best = null;
-    for (const dir of registerDirs(batches)) {
+    for (const dir of dirs) {
       const reg = readRegister(dir);
       if (!reg.ok) continue;
       for (const e of reg.entries.values()) {
         const at = Date.parse(e.at);
-        if (e.ticket !== key || e.dismissed || e.claim || expired(e, now) || !(now - at <= UNDO_MS)) continue;
+        if (e.ticket !== key || e.dismissed || e.claim || expired(e, now) || !takes(e, now - at)) continue;
         if (!best || at > best.at) best = { at, e, stateDir: dir };
       }
     }
+    return best;
+  }
+
+  // The newest not-now entry for the key across the repo's registers, put off in the last UNDO_MS.
+  async function planUndo(batches, repo, key) {
+    const best = await newestPutOff(registerDirs(batches), key, (_e, age) => age <= UNDO_MS);
     if (!best) return { refuse: [400, 'undo', `${repo} ${key} has nothing put off in the last ${UNDO_MS / 60000} minutes to take back.`] };
     return clearEntry(best.e.key, best.stateDir);
   }
 
-  // The item needs-you lists as put off for the key (its put_off_items, read as planRecord reads an
-  // item): its entry is cleared, however old. `batch` and `entry_key`, where sent, are the item's own as
-  // the list names them, since two batches can put off one key (base-push) and each is its own item;
-  // without them, the one put off last. An entry the list no longer counts as put off (ended, dropped, or
-  // asked again since its inputs changed) is not one, so a key with no such item is refused.
-  // An item kept in desk's home (macos-wait, a sign-in) is the machine's, listed under whichever repo is
-  // its home now, which moves as repos pass: where this repo's list no longer has it, the list of every
-  // repo is read for it, and only an entry in desk's home is taken from that, whatever batch names it.
+  // The register entry that puts the item off is cleared, however old. The Inbox sends the item's `batch`
+  // and `entry_key` as its list gives them, and they find the entry in the register itself. The item is
+  // never looked for in a second list: one read for this repo alone can name it by another batch, or read
+  // another batch's record of it, and so not hold what the Inbox shows. Two batches can put off one key
+  // (base-push), each its own item, so `batch` says whose register it is: a named batch's own, or, where it
+  // is the repo's name (needs-you-put-off.mjs offBatch), the standing batch's or desk's home. An entry that
+  // has ended or was dropped is refused.
+  // With no `entry_key`, it is the item put off last of those this repo's list has under the key, so a key
+  // whose item is asked again, its old entry left behind, is refused.
   async function planBringBack(batches, repo, key, { batch, entry_key: entry }) {
-    const { readRegister } = await import('./not-now.mjs');
-    // The put-off items of the list `word` names (every repo's with none) that `mine` takes, each with the
-    // one of `dirs` whose register holds its entry, the one put off last first.
-    const putOffIn = async (word, dirs, mine) => {
-      const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', '--item', key, ...word], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
-      let off;
-      try { off = JSON.parse(listed.stdout).put_off_items.filter((i) => i.key === key && i.entry_key && (entry === undefined || i.entry_key === entry) && mine(i)); } catch { off = null; }
-      if (listed.exit !== 0 || !off) throw new Error(`needs-you list ${word.join(' ')} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
-      const held = (row) => dirs.find((dir) => { const reg = readRegister(dir); return reg.ok && reg.entries.get(row.entry_key)?.at === row.put_off_at; });
-      return off.map((row) => ({ row, stateDir: held(row) })).filter((x) => x.stateDir)
-        .sort((a, b) => Date.parse(b.row.put_off_at) - Date.parse(a.row.put_off_at));
-    };
-    let [best] = await putOffIn([repo], registerDirs(batches), (i) => batch === undefined || i.batch === batch);
-    if (!best) {
-      const home = readRegister(E.deskHome());
-      if (home.ok && [...home.entries.values()].some((e) => e.ticket === key)) [best] = await putOffIn([], [E.deskHome()], () => true);
+    const none = { refuse: [400, 'bring-back', `Nothing is put off for ${key} in ${repo}, so there is nothing to bring back.`] };
+    if (entry !== undefined) {
+      const { standingDir } = await import('./needs-you-shared.mjs');
+      const named = batches.find((b) => b.batch != null && b.word === batch);
+      const dirs = batch === undefined ? registerDirs(batches) : named ? [named.stateDir] : batch === repo ? [standingDir(batches[0]), E.deskHome()] : [];
+      const best = await newestPutOff(dirs, key, (e) => e.key === entry);
+      return best ? { ...clearEntry(entry, best.stateDir), relist: true } : none;
     }
-    if (!best) return { refuse: [400, 'bring-back', `Nothing is put off for ${key} in ${repo}, so there is nothing to bring back.`] };
-    return { ...clearEntry(best.row.entry_key, best.stateDir), relist: true };
+    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', '--item', key, repo], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    let off;
+    try { off = JSON.parse(listed.stdout).put_off_items.filter((i) => i.key === key && i.entry_key && (batch === undefined || i.batch === batch)); } catch { off = null; }
+    if (listed.exit !== 0 || !off) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
+    const { readRegister } = await import('./not-now.mjs');
+    const held = (row) => registerDirs(batches).find((dir) => { const reg = readRegister(dir); return reg.ok && reg.entries.get(row.entry_key)?.at === row.put_off_at; });
+    const [best] = off.map((row) => ({ row, stateDir: held(row) })).filter((x) => x.stateDir)
+      .sort((a, b) => Date.parse(b.row.put_off_at) - Date.parse(a.row.put_off_at));
+    return best ? { ...clearEntry(best.row.entry_key, best.stateDir), relist: true } : none;
   }
 
   async function write(req, res, path, kind, slugPart, keyPart) {

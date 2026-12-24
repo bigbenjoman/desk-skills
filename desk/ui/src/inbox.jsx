@@ -1010,7 +1010,6 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const keptCopy = data && client.getQueryData([INBOX_KEY])?.kept;
   const [results, setResults] = useState({});
   const [offOpen, setOffOpen] = useState(false);
-  const [bringResult, setBringResult] = useState({});
   const offItems = data?.put_off_items ?? [];
   const [toast, setToast] = useState(null);
   const [gone, setGone] = useState(null);
@@ -1302,26 +1301,20 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (res.already === 'settled') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS, note: `${key} was already settled elsewhere, so there was nothing to put off.` });
     else if (res.phase === 'done' || res.phase === 'kept') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS });
   };
+  // Two batches can each put off one key, so the item's own batch and entry say which. The result is marked
+  // `bringing`: it is for the put-off detail alone, never an answer to the item's question.
   const bringBack = async (item) => {
-    if (bringResult[item.id]?.phase === 'busy') return;
-    setBringResult((r) => ({ ...r, [item.id]: { phase: 'busy' } }));
-    const slug = repoOf(snapshot, item.repo)?.slug;
-    let res;
-    try {
-      res = await resultOf(await get(`/api/repos/${encodeURIComponent(slug)}/${ticketRoute(item, 'bring-back')}`, {
-        // Two batches can each put off one key, so the item's own batch and entry say which.
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ batch: item.batch, entry_key: item.entry_key }),
-      }));
-    } catch { res = { phase: 'failed', message: "Desk couldn't reach its server." }; }
-    setBringResult((r) => ({ ...r, [item.id]: res }));
-    if (res.phase === 'done') {
-      setResults((r) => { const { [item.id]: _, ...rest } = r; return rest; });
-      await load(false);
-    }
+    if (results[item.id]?.phase === 'busy') return;
+    const res = await post(item, ticketRoute(item, 'bring-back'), { batch: item.batch, entry_key: item.entry_key }, { bringing: true }, 'brought back');
+    if (res.phase !== 'done') return;
+    setResults((r) => { const { [item.id]: _, ...rest } = r; return rest; });
+    // The toast from putting it off has nothing left to undo.
+    setToast((t) => (t?.id === item.id ? null : t));
+    await load(false);
   };
   const undo = async () => {
     const t = toast;
-    if (!t || t.undoing || t.error || t.note) return;
+    if (!t || t.undoing || t.error || t.note || results[t.id]?.phase === 'busy') return;
     setToast({ ...t, undoing: true });
     const slug = repoOf(snapshot, t.item.repo)?.slug;
     let failed = null;
@@ -1503,11 +1496,11 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
-              : current && offItems.some((i) => i.id === current.id) ? <PutOffDetail key={current.id} item={current} result={bringResult[current.id] ?? null} bringBack={bringBack} />
+              : current && offItems.some((i) => i.id === current.id) ? <PutOffDetail key={current.id} item={current} result={results[current.id]?.bringing ? results[current.id] : null} bringBack={bringBack} />
               : current?.kind === 'lever' && current.choices ? <LeverDetail key={current.id} item={current} result={results[current.id] ?? null}
                 decide={decideLever} undo={undoLever} go={go} />
               : current ? <Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step}
-                result={results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
+                result={results[current.id]?.bringing ? null : results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
                 greens={items.filter((i) => i.batch === current.batch && i.cause === current.cause && current.cause != null).length}
                 next={results[current.id]?.next ?? null}
                 nextPass={data.next_pass_at} nextCheckin={data.next_checkin_at} converse={converse}

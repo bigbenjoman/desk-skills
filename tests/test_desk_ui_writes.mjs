@@ -354,10 +354,18 @@ const before1847 = calls().length;
 t('DS-1847 a batch or an entry with nothing put off is 400, and so is one that is not text; nothing runs',
   [(await bringBack('base-push', { batch: 'desk-skills:nope', entry_key: newer.key })).json?.error?.code, (await bringBack('base-push', { batch: 'desk-skills', entry_key: 'nope' })).json?.error?.code,
     (await bringBack('base-push', { batch: ['desk-skills'] })).json?.error?.code, calls().length - before1847], ['bring-back', 'bring-back', 'body', 0]);
+// The entry is read from the register, so one there that no longer puts the item off is refused too.
+putOff(E1_STATE, [{ ...older, dismissed: true }]);
+putOff(DS_STATE, [{ ...newer, deadline: ago(days(1)) }]);
+for (const [what, key, batch] of [['dropped', 'base-push', 'desk-skills:E-1'], ['past its deadline', 'base-push', 'desk-skills']]) {
+  t(`DS-1847 an entry ${what} is 400, running nothing`, [(await bringBack(key, { batch, entry_key: newer.key })).json?.error?.code, calls().length - before1847], ['bring-back', 0]);
+}
+putOff(DS_STATE, [newer]);
+t('DS-1847 an entry sent with another item\'s key is 400, running nothing', [(await bringBack('base-sync', { batch: 'desk-skills', entry_key: newer.key })).json?.error?.code, calls().length - before1847], ['bring-back', 0]);
 putOff(DS_STATE, []);
 putOff(E1_STATE, []);
 // DS-1847: both batches record one failing health check, a hold that is the repo's, and E-1 passed last,
-// so the Inbox's list of every repo reads E-1 first and the route's list of this repo the standing batch.
+// so a list of every repo, the Inbox's, reads E-1 first and a list of this repo the standing batch.
 {
   const needsYou = (...args) => spawnSync('node', [join(dirname(BIN), 'needs-you.mjs'), ...args], { env, encoding: 'utf8' });
   const offRows = (...word) => JSON.parse(needsYou('list', '--json', ...(word.length ? ['--no-settle'] : ['--mirror']), ...word).stdout).put_off_items.filter((i) => i.key === 'repo-stalled');
@@ -473,6 +481,16 @@ putOff(E1_STATE, []);
   await bothWays('the standing batch quiet and E-1 live', 'desk-skills:E-1');
   passed(DS_STATE, DS_QUEUE, 'w', 5 * 60_000);
   await bothWays('both live and E-1 passed last', 'desk-skills');
+  // The standing batch stopped while the PR waited on a reviewer, and only E-1's record has the answer: this
+  // repo's own list reads the old record, so has nothing put off for it, while the Inbox's list has it.
+  const waited = JSON.parse(recording('w', 'fix: an older title'));
+  waited.ticketless_prs[0].waiting_on = ['carol'];
+  writeFileSync(DS_QUEUE, JSON.stringify(waited));
+  rmSync(join(DS_STATE, 'orchestrators', 'q.json'));
+  t(`DS-1847 ${PR}: this repo's own list has it waiting on its reviewer, not put off`, JSON.parse(needsYou('list', '--json', '--no-settle', '--item', PR, 'desk-skills').stdout).put_off_items, []);
+  await bothWays('the stopped standing batch\'s record still waiting on a reviewer', 'desk-skills:E-1');
+  writeFileSync(DS_QUEUE, recording('w', 'fix: an older title'));
+  passed(DS_STATE, DS_QUEUE, 'w', 5 * 60_000);
   // One put off before it was keyed on words the batches share, on the item's whole question.
   putOff(DS_STATE, []);
   const whole = listed().items.find((i) => i.key === PR)?.question;
