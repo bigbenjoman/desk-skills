@@ -54,7 +54,7 @@ const world = (list) => {
       live.push(args.slice(0, 3).join(' '));
       let out;
       if (args[1] === 'view') {
-        const p = gh.prs[args[2]], all = { state: p.state, isDraft: false, headRefOid: `h${p.updated}`, mergedAt: null, reviews: [], comments: [], body: '', statusCheckRollup: [], mergeCommit: null, commits: [] };
+        const p = gh.prs[args[2]], all = { state: p.state, isDraft: false, headRefOid: `h${p.updated}`, mergedAt: p.mergedAt ?? null, reviews: [], comments: [], body: '', statusCheckRollup: [], mergeCommit: null, commits: [] };
         out = args.includes('--jq') ? p.state : JSON.stringify(Object.fromEntries(args[6].split(',').map((f) => [f, all[f]])));
       } else out = String(Object.values(gh.prs).find((p) => p.branch === args[args.indexOf('--head') + 1])?.n ?? '');
       kept.after(args, out, opts);
@@ -117,6 +117,16 @@ t('the files are the repo\'s own, and none without a cache directory or a repo',
   w.gh.down = true;
   w.pass().read(view(1, 'state,mergeCommit,statusCheckRollup'));
   t('a merged PR is read once for good, whatever is said on it after', w.took(), ['pr view 1']);
+}
+{
+  const w = world([pr(1)]);
+  w.pass().read(view(1, 'state,mergedAt'));
+  const p = w.pass();
+  p.changes.mark();
+  w.gh.touch(1, { state: 'MERGED', mergedAt: '2026-12-20T10:05:00Z' });
+  p.read(view(1, 'state,headRefOid'));
+  t('a PR merged between the change read and a read of another field keeps nothing read while it was open',
+    w.pass().read(view(1, 'state,mergedAt')), JSON.stringify({ state: 'MERGED', mergedAt: '2026-12-20T10:05:00Z' }));
 }
 {
   const w = world([pr(1), pr(2)]);

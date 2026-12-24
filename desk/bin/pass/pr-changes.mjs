@@ -183,8 +183,10 @@ export function keptReads({ repo, path, changes, branchOf = () => null, written 
         if (!v || typeof v !== 'object' || !a.fields.every((f) => f in v)) return;
         // Fields that move without updated_at are kept only once the PR has merged.
         if (v.state !== 'MERGED' && (!a.still || p.mark == null)) return;
-        // A read of more fields of an unchanged PR joins the ones kept, under the older mark.
-        keep(a.key, { mark: p.had?.mark ?? p.mark, v: { ...p.had?.v, ...v } });
+        // A read of more fields of an unchanged PR joins the ones kept, under the older mark. Not where it
+        // has merged since they were kept: they would then stand for good, its null mergedAt among them.
+        const had = v.state === 'MERGED' && p.had?.v.state !== 'MERGED' ? null : p.had;
+        keep(a.key, { mark: had?.mark ?? p.mark, v: { ...had?.v, ...v } });
       }
     },
     written: () => ({ all: own.all, prs: [...own.prs], branches: [...own.branches] }),
