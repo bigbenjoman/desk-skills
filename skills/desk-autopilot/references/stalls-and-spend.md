@@ -278,6 +278,12 @@ once `model-router.json` has an `observe` block naming its activation and retent
 start gets a skip, and so does every start while it is off, before its activation or past its window.
 `--audit [<KEY>]` joins each start with what was recorded, the effective route `unobserved` where no
 init confirmed one.
+Each recorded route also carries its plan's `allowance_price` (`desk/bin/allowance-price.mjs`): the share
+of the API price its allowance is worth, 0 while it would otherwise expire unused and 1 from its reserve
+line, with the window that sets it, or null with the reason where no recent reading gives one. An
+endpoint plan's is always null. The optional `allowance` block in `model-router.json`'s `router` sets the
+reserve lines, the band and the oldest usable reading. It is a record only: no recommendation, start or
+usage hold reads it.
 `node ~/.claude/desk/bin/model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]`
 prints that join as evidence: Jev and control agreement, each recommendation against the drawn and,
 separately, the effective route (one the start did not run is unobserved), counts by workload tier and
