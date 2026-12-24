@@ -210,6 +210,20 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1861 AC2 and where that line does not name the base\'s check, it stays the person\'s, without the red beside it', beside('Chris Anthony', 'rebuild it', ['base tests / plan']),
     j([[], [apart('Chris Anthony', 'rebuild it'), ['step', 'K-2: BASE RED — PR #702: base red: it']]]));
   t('DS-1861 AC2 on the person\'s own ticket both are one line of theirs', beside('Avery Dev', 'rebuild it'), j([[], [['step', 'K-2: BASE RED — PR #702: base red: it. Red beside it and yours to clear now: Flows image · rebuild it']]]));
+  // The red beside it an approval of the person's own PR, which its reviewer has answered: the line says so.
+  {
+    const file = join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__beside', 'config.md');
+    writeFileSync(file, readFileSync(file, 'utf8').replace('| Jira display name |', '| GitHub handle | `acme-dev` |\n| Jira display name |').replace('| Staging owner |', '| Code reviewer | `Chris Anthony (@mousedown)` | `yes` |\n| Staging owner |'));
+    writeFileSync(join(T, 'triage', 'K-2.json'), JSON.stringify({ key: 'K-2', assignee: 'Avery Dev' }));
+    const { ctx, log } = fakeCtx();
+    ctx.E.repoSlug = () => 'acme__beside';
+    const gate = { name: 'gate', command: 'a person clears it' };
+    const answers = [{ by: 'mousedown', state: 'COMMENTED', at: '2026-12-08T11:00:00Z' }];
+    applyFix(ctx, ticket({ approval_asked: { pr: 702, head: HEAD, to: ['mousedown'], at: '2026-12-08T10:00:00Z' }, pr_status: { pr: 702, state: 'OPEN', isDraft: false, head: HEAD, author: 'acme-dev', approvals: [], answers, checks: [{ name: 'gate', error: 'Approval required — 1 protected file(s): `db/a.sql`.' }] } }), 702, HEAD,
+      { call: 'held', class: 'base red', why: 'base red: it. Red beside it and yours to clear now: gate', base_red: { class: 'base red', head: HEAD, checks: ['tests'], cleared: [] }, theirs: ['gate'], beside: { why: 'gate', checks: [gate], base: 'base red: it' } });
+    t('DS-1861 AC1 red beside it on an approval its reviewer answered, the line gives the answer and does not say it is the person\'s to clear', j(log.waits),
+      j([[{ cause: 'step', adds: 'Its approval is not yours to give: @mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again' }, 'K-2: BASE RED — PR #702: base red: it. Red beside it: gate']]));
+  }
   t('DS-1861 AC3 red beside it on a command needing credentials the person lacks, it is that environment\'s owner\'s', beside('Avery Dev', 'run the migrations against staging'), j([['#702 (K-2)'], [apart('Sam Ops', 'run the migrations against staging')]]));
 }
 

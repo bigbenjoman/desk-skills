@@ -362,6 +362,13 @@ t('DS-280 AC8 the page\'s count line says so', page11.includes('; 2 merging PR(s
   const M = repo('acme__m', { 'M-1': held('M-1', 31), 'M-2': held('M-2', 32) });
   for (const [k, assignee] of [['M-1', 'Chris Anthony'], ['M-2', 'Avery Dev']]) writeFileSync(join(M.state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, assignee }));
   const pageM = readFileSync((await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861m'), list: [M], bin: BIN, self: 'acme__m', promote: () => null, checkJira: () => null })).page, 'utf8');
+  // One held for an approval of the person's own PR, whose reviewer requested changes, says so.
+  mkdirSync(join(root, 'cfg', 'repos', 'acme__a'), { recursive: true });
+  writeFileSync(join(root, 'cfg', 'repos', 'acme__a', 'config.md'), '# desk config\n\n## 1. Who you are\n| Field | Value |\n|---|---|\n| GitHub handle | `acme-dev` |\n\n## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | `Chris Anthony (@mousedown)` | `yes` |\n');
+  const own = held('A-1', 41);
+  const A = repo('acme__a', { 'A-1': { ...own, merge_blocked: 'merge hold: a code owner must approve it — `infra/**`', approval_asked: { pr: 41, head: 'a1', to: ['mousedown'], at: '2026-11-26T08:00:00.000Z' }, pr_status: { ...own.pr_status, head: 'a1', author: 'acme-dev', approvals: [], answers: [{ by: 'mousedown', state: 'CHANGES_REQUESTED', at: '2026-11-26T09:00:00Z' }] } } });
+  const pageA = readFileSync((await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861a'), list: [A], bin: BIN, self: 'acme__a', promote: () => null, checkJira: () => null })).page, 'utf8');
+  t('DS-1861 AC1 and one whose reviewer requested changes says what they answered', pageA.includes('It waits first on its approval, which you cannot give, as your account opened it: @mousedown requested changes, so settle them, then ask @mousedown to review it again'), true);
   t('DS-1861 AC2 "Now needs your merge" lists and counts the PR on the person\'s ticket alone', `${pageM.includes('1 PR(s) that now need your merge')} ${pageM.includes('`M-2` [#32]')} ${pageM.includes('`M-1`')}`, 'true true false');
   const { followsOf } = await import('../desk/bin/digest.mjs');
   const check = (key, more) => ({ t: { key: `follow:${key}` }, item: { kind: 'follow', ticket: key, need: `${key} is on main. Check: look.`, ...more } });

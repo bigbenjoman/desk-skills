@@ -5160,6 +5160,8 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   answered('CHANGES_REQUESTED', 30);
   t('DS-1861 AC1 after changes requested it is the person\'s, counted, and says what was answered', `${both()} ${saysAll('Your account opened it, so its approval is not yours to give: @mousedown requested changes, so settle them, then ask @mousedown to review it again.')}`, 'V-1,V-2 |  | 2 true');
   t('DS-1861 AC1 and desk-q\'s ticket page says the same, never to approve it', `${/Needs you: PR #261 .*@mousedown requested\s+changes/s.test(strip(ticketScreen(world('answered1861'), 'V-1', { width: 400 })))}`, 'true');
+  const rowsA = strip(repoScreen(world('answered1861')));
+  t('DS-1861 AC1 nor do its rows, which give the answer', `${rowsA.split('#261 · @mousedown requested changes').length - 1} ${/approve it|then merge it/.test(rowsA)}`, '2 false');
   for (const key of ['V-1', 'V-2']) N.record({ word: 'answered1861', ticket: key, action: 'not-now' });
   t('DS-1861 AC1 put off, it is off the list', both(), ' |  | 0');
   answered('COMMENTED', 20);

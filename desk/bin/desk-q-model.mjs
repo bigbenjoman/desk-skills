@@ -5670,7 +5670,7 @@ const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 export function needsGroups(r, nc = needsCount(r)) {
   const asked = new Set(nc.rows), behind = new Set(nc.stepRows), theirs = nc.fyiRows ?? new Map();
   return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : theirs.has(x) ? FYI : behind.has(x) ? 'waiting' : PUT_OFF),
-    segs: (b, x, now) => (theirs.has(x) ? [[theirs.get(x).need, null]] : needSegs(b, x, now)) };
+    segs: (b, x, now) => { const need = theirs.get(x)?.need ?? nc.answeredRows?.get(x); return need ? [[need, null]] : needSegs(b, x, now); } };
 }
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps

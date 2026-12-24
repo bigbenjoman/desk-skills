@@ -323,7 +323,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     return;
   }
   // Held on a check red on the base that no worker repairs: fixing the base, or reverting, is the person's.
-  if (c.call === 'held') { ctx.sayWait('step', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${apart ? c.beside.base : c.why}`); return; }
+  // Where a reviewer answered the approval red beside it, the line says what they answered (`own.adds`).
+  if (c.call === 'held') { ctx.sayWait(own?.adds ? own : 'step', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${apart ? c.beside.base : own?.adds ? `${c.beside.base}. Red beside it: ${c.beside.why}` : c.why}`); return; }
   if (c.call === 'refresh') { refreshBranch(ctx, t, n, head, c); return; }
   if (c.call === 'wait') { ctx.out.push(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}`); return; }
   if (c.call === 'rerun') {

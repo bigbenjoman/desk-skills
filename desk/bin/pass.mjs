@@ -8752,7 +8752,7 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
     try { return JSON.parse(r.out); } catch { return null; }
   };
   for (const { t, s } of [...drafts, ...undrafted]) {
-    const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, read: () => heldAt(s.pr), ownerOf: (hold) => SO.heldWait(REPO_SLUG, { hold, t, rec: triageRec(t.key) })?.who });
+    const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, read: () => heldAt(s.pr), waitOf: (hold) => SO.heldWait(REPO_SLUG, { hold, t, rec: triageRec(t.key) }) });
     if (!r || DRY) continue;
     const record = writeHoldAsks(STATE, r, (what, e) => askFailed(t, what, e));
     q('set', t.key, `hold_read=${JSON.stringify(record)}`,...(r.changed ? [`new_holds=${JSON.stringify(r.holds)}`] : []));

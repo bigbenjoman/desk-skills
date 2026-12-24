@@ -3281,13 +3281,14 @@ function stampItem(r, x, item, by = null) {
 // Follow items a session can do (forSession) are not in `shown` or `items`: `follows` lists those nobody
 // has taken on and `checking` those a session has claimed (followChecks), desk-q's "For a session".
 // Items for information only (forInfo) are in neither either: `fyi` lists them, and `fyiRows` holds the
-// ticket rows whose step is another person's (step-owner.mjs), each with its item.
+// ticket rows whose step is another person's (step-owner.mjs), each with its item; `answeredRows` what each of
+// `rows` a reviewer has answered shows of it.
 export function needsCount(r) {
   const registers = new Map();
   const register = (b) => { if (!registers.has(b.stateDir)) registers.set(b.stateDir, readRegister(b.stateDir)); return registers.get(b.stateDir); };
   const rows = [], held = [];
   let putOff = 0;
-  const items = [], offItems = [], offRows = [], fyi = [], fyiRows = new Map();
+  const items = [], offItems = [], offRows = [], fyi = [], fyiRows = new Map(), answeredRows = new Map();
   // An item that is no ticket row, by its register entry: put off, dropped (neither listed nor
   // counted), or listed in `into`, `listed` saying so. `dir` is the state folder it is put off in.
   const place = (s, dir, listed = () => {}, into = items) => {
@@ -3305,7 +3306,7 @@ export function needsCount(r) {
     const b = x.b ?? r;
     if (stepHeld(b, x) || noPrHeld(b, x) || planFirstHeld(b, x)) { held.push(x); continue; }
     const j = judged(b, x, register(b));
-    if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else if (forInfo(j.item)) fyiRows.set(x, j.item); else rows.push(x);
+    if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else if (forInfo(j.item)) fyiRows.set(x, j.item); else { rows.push(x); if (j.item.askNext) answeredRows.set(x, `#${x.t.result.pr} · ${j.item.askNext}`); }
   }
   const live = new Set(), liveNoPr = new Set();
   for (const s of stepItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir, () => live.add(s.item.step), forInfo(s.item) ? fyi : items);
@@ -3343,7 +3344,7 @@ export function needsCount(r) {
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own)]) {
     if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
-  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows };
+  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows, answeredRows };
 }
 
 // Every put-off needsCount counts for batch `r` but its plan-first item, which the digest reads from

@@ -41,7 +41,9 @@ t('AC3 the ask recommends keeping the change and leaving the merge to the person
 {
   const owned = scratch('new-holds-owner-');
   const asked = [];
-  const o = newHolds(t1, s('b2'), { ...opts({ head: 'b2', holds: [ci, src] }), ownerOf: (hold) => { asked.push(hold); return 'Chris Anthony'; } });
+  const o = newHolds(t1, s('b2'), { ...opts({ head: 'b2', holds: [ci, src] }), waitOf: (hold) => { asked.push(hold); return { theirs: true, who: 'Chris Anthony' }; } });
+  const answered = newHolds(t1, s('b2'), { ...opts({ head: 'b2', holds: [ci, src] }), waitOf: () => ({ ask: 'its approval: @mousedown requested changes' }) });
+  t('DS-1861 AC1 where a reviewer has answered, the line says what the merge waits on first', answered.line.endsWith('so the merge driver leaves the merge to you. It waits first on its approval: @mousedown requested changes'), true);
   t('DS-1861 AC2 a new hold on another person\'s PR says it needs them, not the person', [o.line, o.ask].map((x) => `${x.includes('now needs Chris Anthony: ') || x.includes('now needs Chris Anthony:')} ${/you\b|your /.test(x)}`).join(), 'true false,true false');
   writeHoldAsks(owned, o);
   t('DS-1861 AC2 its ask keeps the ticket and the hold, for needs-you to list as theirs', J([asked, readAsks(owned).map((a) => [a.on, a.hold])]), J([['merge hold: deploys the stack — `infra/**`'], [['T-1', 'merge hold: deploys the stack — `infra/**`']]]));

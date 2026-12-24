@@ -184,13 +184,13 @@ t('AC1 so is one held by an approval its children carried in, but not beside a c
   };
   const reviewers = [{ name: 'Chris', login: 'mousedown' }];
   const view = (head, reviews) => ({ ...read('acme-dev'), headRefOid: head, reviews });
-  const onTicket = (note, head, reviews, slug = ASKING) => {
-    const x = { key: 'K-70', state: 'done', result: { pr: 70 }, merge_blocked: note, approval_asked: REQUEST, pr_status: statusOfView(view(head, reviews), 70) };
+  const onTicket = (note, head, reviews, slug = ASKING, request = REQUEST) => {
+    const x = { key: 'K-70', state: 'done', result: { pr: 70 }, merge_blocked: note, approval_asked: request, pr_status: statusOfView(view(head, reviews), 70) };
     const i = handed({ slug }, x, { need: 'N.', actions: [['waiting', 'why']] }, { w: note === NOTE ? { code: 'approval', text: NOTE } : { code: 'hold', why: 'a code owner must approve it' } });
     return { who: i.owner ?? null, requests: asked(drive([x], { reviewers })).length, said: i.need, wait: heldWait(slug, { hold: APPROVE, t: x }), advised: i.actions.some(([, why]) => why) };
   };
-  const onBatch = (note, head, reviews, slug = ASKING) => {
-    const q = batchOf(view(head, reviews), { merge_blocked: note, approval_asked: REQUEST }), s = batchPrStep(slug, q);
+  const onBatch = (note, head, reviews, slug = ASKING, request = REQUEST) => {
+    const q = batchOf(view(head, reviews), { merge_blocked: note, approval_asked: request }), s = batchPrStep(slug, q);
     return { who: s.who ?? null, requests: asked(drive([], { batchPr: batchPr(q), reviewers })).length, said: s.said, wait: heldWait(slug, { hold: APPROVE, batch: q }) };
   };
   for (const [what, on] of [['a ticket\'s PR', onTicket], ['the batch\'s own PR', onBatch]]) {
@@ -202,6 +202,14 @@ t('AC1 so is one held by an approval its children carried in, but not beside a c
         t(`AC1 ${what} under ${under}, ${name}: its push`, got.wait.theirs === true || got.wait.ask, who ? true : `its approval, which you cannot give, as your account opened it: ${said.slice(0, -1)}`);
       }
     }
+  }
+  // GitHub can want more than the approval the head has: two, a code owner's, or one from someone with write
+  // access. Nobody is then asked, unless another reviewer has still to answer, so it is not said that someone is.
+  const TWO = { ...REQUEST, to: ['mousedown', 'joni-p'] }, STILL = '@mousedown approved this commit and it still wants an approval, so see on GitHub whose is missing and ask them.';
+  for (const [what, on] of [['a ticket\'s PR', onTicket], ['the batch\'s own PR', onBatch]]) {
+    const got = (request) => { const g = on(NOTE, 'e1', [rv('APPROVED')], ASKING, request); return [g.who, g.requests, g.said.endsWith(STILL)]; };
+    t(`AC1 ${what} approved at its head and still held for an approval is the person's, asked of the approver or of no one`, [got(REQUEST), got(null)], [[null, 0, true], [null, 0, true]]);
+    t(`AC1 ${what} the same, while another reviewer asked has not answered, is still theirs`, got(TWO), ['Chris Anthony', 0, false]);
   }
   // The pass's line on a ticket stuck on the check that asks for that approval: said as the person's, with the answer.
   const stuckOn = (reviews) => { const report = causedReport({ waiting: [], waits: [] }); report.say(prCause(ASKING, { ...gated('acme-dev'), state: 'done', approval_asked: { ...REQUEST, pr: 1 }, pr_status: { ...gated('acme-dev').pr_status, head: 'e1', answers: reviewAnswers(reviews, 'e1') } }, null, red('gate')), 'K-1: STUCK'); return [report.waiting, report.waits]; };

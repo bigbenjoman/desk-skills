@@ -136,27 +136,30 @@ export function reviewAnswers(reviews, head) {
   }
   return [...last.values()].filter((as) => as[0].state !== 'APPROVED').flat();
 }
-// What ended desk's review request on ticket t's PR, or null where it stands, was refused or was never made:
-// { state, by, at }, `by` the logins. A request for changes is named before a comment, and either before the
-// two that desk asks again after. A review in the request's own second, or at a time unread, came after it.
+// How ticket t's reviewers have answered, so that no request of desk's stands, or null where one does, was
+// refused or was never made: { state, by, at }, `by` the logins. A request for changes is named before a comment,
+// and either before the two that desk asks again after. A review in the request's own second, or at a time
+// unread, came after it. APPROVED, last, is an approval of the head on a PR that still wants one (two are
+// needed, or a code owner's), with no one else asked: GitHub waits on nobody, whether or not desk asked them.
 const ASK_AGAIN = ['DISMISSED', 'OUTDATED'];
 function reviewEnd(t) {
-  const was = askedOf(t);
-  if (!was || was.why) return null;
-  const since = (t.pr_status?.answers ?? []).filter((a) => (was.to ?? []).some((l) => same(l, a.by)) && !(Date.parse(a.at) + 1000 <= Date.parse(was.at)));
+  const was = askedOf(t), to = was && !was.why ? was.to ?? [] : [], approved = t.pr_status?.approvals ?? [];
+  const since = (t.pr_status?.answers ?? []).filter((a) => to.some((l) => same(l, a.by)) && !(Date.parse(a.at) + 1000 <= Date.parse(was.at)));
   const state = ['CHANGES_REQUESTED', 'COMMENTED', ...ASK_AGAIN].find((s) => since.some((a) => a.state === s));
   const said = since.filter((a) => a.state === state);
-  return state ? { state, by: said.map((a) => `@${a.by}`), at: said.map((a) => a.at).sort().at(-1) } : null;
+  if (state) return { state, by: said.map((a) => `@${a.by}`), at: said.map((a) => a.at).sort().at(-1) };
+  return approved.length && to.every((l) => approved.some((a) => same(l, a))) ? { state: 'APPROVED', by: approved.map((a) => `@${a}`), at: t.pr_status.head } : null;
 }
 // What the reviewers answered, and with it the person's step where desk asks no one again.
 const ENDS = {
-  CHANGES_REQUESTED: [(who) => `${who} requested changes`, 'settle them, then '],
-  COMMENTED: [(who) => `${who} answered with a comment and no approval`, 'settle what it says, then '],
-  DISMISSED: [(who) => `the review from ${who} was dismissed`, ''],
-  OUTDATED: [(who) => `a push outdated the approval from ${who}`, ''],
+  CHANGES_REQUESTED: [(who) => `${who} requested changes`, (who) => `settle them, then ask ${who} to review it again`],
+  COMMENTED: [(who) => `${who} answered with a comment and no approval`, (who) => `settle what it says, then ask ${who} to review it again`],
+  DISMISSED: [(who) => `the review from ${who} was dismissed`, (who) => `ask ${who} to review it again`],
+  OUTDATED: [(who) => `a push outdated the approval from ${who}`, (who) => `ask ${who} to review it again`],
+  APPROVED: [(who) => `${who} approved this commit and it still wants an approval`, () => 'see on GitHub whose is missing and ask them'],
 };
 const endText = (end) => ENDS[end.state][0](andList(end.by));
-const endStep = (end) => `${endText(end)}, so ${ENDS[end.state][1]}ask ${andList(end.by)} to review it again`;
+const endStep = (end) => `${endText(end)}, so ${ENDS[end.state][1](andList(end.by))}`;
 
 // Whether a review of ticket t's PR is due from the logins `to`, under §3 pr-request-review `yes`: the one
 // rule for the pass step that requests it (pass/ask-approvals.mjs) and for every line saying it will, so

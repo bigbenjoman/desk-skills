@@ -465,9 +465,10 @@ const stalledPrs = (r, now) => stalledOf({ slug: r.slug, stateDir: r.state, queu
 // those whose step is another person's: needs-you names them.
 const newHolds = (r) => {
   const q = readJson(r.queue, null);
-  return newHoldPrs(q).filter(({ ticket }) => {
-    const t = q.tickets[ticket], hold = parseHoldNote(t.merge_blocked) ? t.merge_blocked : 'merge hold: §4 Merge holds';
-    return !heldWait(r.slug, { hold, t, rec: triageOf({ stateDir: r.state }, ticket) })?.theirs;
+  return newHoldPrs(q).flatMap((h) => {
+    const t = q.tickets[h.ticket], hold = parseHoldNote(t.merge_blocked) ? t.merge_blocked : 'merge hold: §4 Merge holds';
+    const wait = heldWait(r.slug, { hold, t, rec: triageOf({ stateDir: r.state }, h.ticket) });
+    return wait?.theirs ? [] : [{ ...h, ...(wait?.ask ? { first: wait.ask } : {}) }];
   });
 };
 
@@ -682,7 +683,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     }
     if (g.held?.length) {
       lines.push('### Now needs your merge', '');
-      for (const h of g.held) lines.push(`- \`${h.ticket}\` ${h.url ? `[#${h.pr}](${h.url})` : `#${h.pr}`}: ${h.text}, changed after it opened under §4 Merge holds`);
+      for (const h of g.held) lines.push(`- \`${h.ticket}\` ${h.url ? `[#${h.pr}](${h.url})` : `#${h.pr}`}: ${h.text}, changed after it opened under §4 Merge holds${h.first ? `. It waits first on ${h.first}` : ''}`);
       lines.push('');
     }
     // Follow steps after everything that needs the person (questions, decisions, merges): each is a check

@@ -9,9 +9,9 @@
 //             those asks, [{ id, files }]), `new_holds` the files held now that the first read did not hold
 //     s       its PR status (pass/pr-status.mjs): state, pr, head, base
 //     read    () -> gate.mjs held's { head, holds: [{ glob, why, files }] }, or null unread
-//     ownerOf (hold) -> the name of who but the person takes the PR's step under merge hold note `hold`, or null
-//             (step-owner.mjs heldWait), whom the line and the ask then name; `hold` is kept on the ask, so
-//             needs-you lists it as that person's step for as long as it is theirs
+//     waitOf  (hold) -> what the PR waits on under merge hold note `hold` where that is not the person's merge
+//             (step-owner.mjs heldWait), or null: the line and the ask name its `who`, and the line gives its
+//             `ask`. `hold` is kept on the ask, so needs-you lists it as whoever's step it then is
 //     record  the next hold_read, but for the id of the ask recorded for `ask`, which the caller adds
 //     holds   the next new_holds: held at this head and not by the first read, so a reverted change
 //             clears it; changed: whether it differs from the ticket's
@@ -34,7 +34,7 @@ export { NOW_NEEDS, nowNeedsText };
 
 const filesOf = (holds) => [...new Set((holds ?? []).flatMap((h) => h.files ?? []))].sort();
 
-export function newHolds(t, s, { defaultBranch, read, ownerOf = () => null }) {
+export function newHolds(t, s, { defaultBranch, read, waitOf = () => null }) {
   if (s?.state !== 'OPEN' || !s.head || s.pr == null) return null;
   // A hold falls only on the merge into the default branch: one into a batch base merges past it.
   if (s.base && defaultBranch && s.base !== defaultBranch) return null;
@@ -64,10 +64,10 @@ export function newHolds(t, s, { defaultBranch, read, ownerOf = () => null }) {
   // so the step is its reviewers' only where every hold wants an approval.
   const notes = under.map((h) => `merge hold: ${h.why} — \`${h.glob}\``);
   const hold = notes.find((n) => !holdApproval(n)) ?? notes[0];
-  const who = ownerOf(hold), needs = who ? `now needs ${who}` : NOW_NEEDS;
+  const wait = waitOf(hold), who = wait?.who, needs = who ? `now needs ${who}` : NOW_NEEDS;
   return {
     record, holds, changed, fresh, drop, key: t.key, hold,
-    line: `${t.key}: PR #${s.pr} ${needs}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves ${who ? `its step to ${who}` : 'the merge to you'}`,
+    line: `${t.key}: PR #${s.pr} ${needs}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves ${who ? `its step to ${who}` : 'the merge to you'}${wait?.ask ? `. It waits first on ${wait.ask}` : ''}`,
     ask: `PR #${s.pr} (${t.key}) ${needs}: a change pushed after it opened touched ${andList(fresh)}, under §4 Merge holds (${why}), so desk will not merge it. Recommended: keep the change${who ? '' : ` and merge #${s.pr} yourself once it is green, then say done`}`,
   };
 }
