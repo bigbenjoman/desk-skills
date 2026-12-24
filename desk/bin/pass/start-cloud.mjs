@@ -489,7 +489,7 @@ export function listForArchive(ctx, t, at = new Date().toISOString()) {
 // the try to a new cloud session, or to a local worker as placement says. Any other failed send leaves
 // the try queued for the next pass to send again.
 export function sendCloudFix(ctx, t) {
-  const { dry: DRY, REPO_LOGIN, q, report, sayWait, recordRunning, keepMergedPr, cloudEnv, cloudOn, cloudLoginPast, cloudEtaOf, fixStarted, runningKeys, cloudKeys, actedOn } = ctx;
+  const { dry: DRY, state: STATE, REPO_LOGIN, q, report, sayWait, recordRunning, keepMergedPr, cloudEnv, cloudOn, cloudLoginPast, cloudEtaOf, fixStarted, runningKeys, cloudKeys, actedOn } = ctx;
   const c = t.cloud ?? {};
   const f = t.fix;
   const where = c.url ?? c.session;
@@ -535,9 +535,11 @@ export function sendCloudFix(ctx, t) {
   const relay = cloudRelay(ctx, t, c.relayed ?? null, at);
   if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, desk: desk.commit, fix: cloudFixOut(f, at, head.head), relayed: relay.relayed })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
     `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
+  const launch = launchAttempt(STATE, t, { kind: 'fix', path: 'cloud', configured: '', drawn: '', effective: UNOBSERVED });
   // There, the session is told again to lease against the head read now and claim its pushes, so a later
   // try's push is not taken for that one's.
   const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), relay, lease: claim ? head.head : null, claim, desk: behind ? desk.commit : null }), { env: cloudEnv(c) });
+  launch.end(sent.error ? 'spawn_refused' : 'spawned', { session: sent.error ? null : c.session });
   if (sent.error) {
     // Back to queued as it was, its try unstarted.
     const back = ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`];
