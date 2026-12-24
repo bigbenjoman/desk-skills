@@ -282,6 +282,23 @@ check "DS-1870 once that process has ended it is requeued on its park" '[ $rc -e
 parkedgone U-14; printf '{"session":"s-U-14","code":0,"at":"x"}\n' > "$T/state/workers/U-14.exit.json"; qp requeue U-14
 check "DS-1870 one that exited by itself on a park no pass recorded is requeued unchecked" '[ $rc -eq 0 ] && [ "$(f U-14 state)" = "\"triaged\"" ]'
 kill -9 "$WCHILD" 2>/dev/null
+# A stop ends the session's own processes, not one orphaned in its dead wrapper's group, and clears the
+# session from the ticket: the requeue still finds that process, through the wrapper's pid file.
+cat > "$T/orphaning.sh" <<'EOF'
+sleep 300 & echo $! > "$1.orphan"
+bash -c 'sleep 300; :' claude --session-id "$2" & echo $! > "$1.session"
+wait
+EOF
+running U-15; perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' bash "$T/orphaning.sh" "$T/U-15" s-U-15 & WPID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/U-15.session" ] && break; sleep 0.2; done
+ORPHAN=$(cat "$T/U-15.orphan"); echo "$WPID s-U-15" > "$T/state/workers/U-15.pid"; kill -9 "$WPID"; wait "$WPID" 2>/dev/null
+q stop U-15; stopped=$rc; before=$(sum); q requeue U-15
+check "DS-1870 AC1 a stopped worker's orphan refuses the requeue, though the stop cleared its session" '[ $stopped -eq 0 ] && gone "$(cat "$T/U-15.session")" && ! gone "$ORPHAN" && [ "$(f U-15 session_id)" = null ] && [ $rc -ne 0 ] && [[ "$out" == *"pid $ORPHAN is left in process group $WPID, which session s-U-15 ran in"* ]] && [ "$(sum)" = "$before" ]'
+# So does a handoff whose new session could not start, which clears the session that handed off.
+q set U-15 state=failed handoff=null spawn_failed=true; before=$(sum); q requeue U-15
+check "DS-1870 AC1 so does the orphan of a session whose handoff failed to start" '[ $rc -ne 0 ] && [[ "$out" == *"pid $ORPHAN is left in process group $WPID"* ]] && [ "$(sum)" = "$before" ]'
+kill -9 "$ORPHAN"; for _ in 1 2 3 4 5 6 7 8 9 10; do gone "$ORPHAN" && break; sleep 0.1; done; q requeue U-15
+check "DS-1870 and once the orphan has ended it is requeued" '[ $rc -eq 0 ] && [ "$(f U-15 state)" = "\"triaged\"" ]'
 # DS-1646: --end-paused builds the fresh session's handoff from the stopped session's transcript, read
 # from its login's projects folder, so it starts again at the stage it stopped in.
 LOGIN="$T/login"; mkdir -p "$LOGIN/projects/-wt-U-10"

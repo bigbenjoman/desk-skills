@@ -1063,6 +1063,7 @@ import {
   conversationHold,
   recordUnlessTalk,
   userHold,
+  writerHold,
 } from './pass/talk-holds.mjs';
 import {
   decideTicketless,
@@ -6482,7 +6483,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         const bytes = (() => { try { return statSync(log).size; } catch { return 0; } })();
         return { raw, text: raw.toString(), recent, bytes };
       },
-      kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
+      kill: ADVANCE_HANDLERS.kill,
       landed: (a) => baseHolds(a.sha),
       'end-try': (a) => {
         const sid = bf?.running;
@@ -7063,6 +7064,9 @@ function holdForTalk(key, talk, cause = 'step') {
 const worktreeHold = (why, cause = 'step') => ({ why, cause });
 const pushCause = (r) => (r.unreached || transientPush(r.out) ? 'rerun' : 'step');
 function busyWorktree(t, { push = false } = {}) {
+  // Whatever starts next, a cloud session included: the last session here must have ended first.
+  const writer = writerHold(t, { state: STATE, bootMs });
+  if (writer) return worktreeHold(writer);
   if (runsInCloud(t)) return null;
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);

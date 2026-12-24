@@ -326,8 +326,9 @@ import {
   isSha,
 } from './ticket-ledger.mjs';
 import {
+  carryWriter,
   endProcs,
-  exitedItself,
+  lastWriterHeld,
   processRows,
   targetPids,
   workerProcs,
@@ -580,14 +581,17 @@ const waitingUsageResume = (t) => t.state === 'triaged' && t.resume === 'usage' 
 // still write to it (worker-stop.mjs writerHeld). One the pass parked or recorded done after it was
 // killed is interrupted too, as is a running one whose park only its log holds yet (exitedPark); only a
 // session that exited by itself on its park or its PR is not. Any other running ticket is requeue's to refuse.
+// One the ticket no longer names (queue.mjs stop, a start that failed) is read from its pid file.
 function refuseHeldWriter(t, key) {
-  if (!t.session_id || runsInCloud(t)) return;
+  if (runsInCloud(t) || (t.state === 'running' && !t.session_id)) return;
   const workers = join(stateDir(), 'workers');
   const paused = t.state === 'running' && pausedGone(t);
   const onPark = t.state === 'running' && !paused && exitedPark?.key === key && exitedPark.session === t.session_id && !!exitedPark.park;
   if (t.state === 'running' && !paused && !onPark) return;
-  if ((onPark || (['parked', 'done'].includes(t.state) && !t.resume)) && exitedItself(join(workers, `${key}.exit.json`), t.session_id)) return;
-  const held = writerHeld(t.session_id, { pidFile: join(workers, `${key}.pid`), bootMs: bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()) });
+  const bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime());
+  const finished = onPark || (['parked', 'done'].includes(t.state) && !t.resume);
+  const held = (t.session_id && !finished ? writerHeld(t.session_id, { pidFile: join(workers, `${key}.pid`), bootMs }) : null)
+    ?? lastWriterHeld(workers, key, t.session_id, { bootMs });
   if (held) throw new Error(`${key}'s last session is not known to have ended: ${held}. End what is left of it, then requeue it again. Nothing was changed`);
 }
 // What a paused worker's worktree keeps when requeue sends it to a fresh session: committed, as stop
@@ -1777,6 +1781,8 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   mkdirSync(join(dest.state, 'triage'), { recursive: true });
   copyFileSync(recFile, join(dest.state, 'triage', `${key}.json`));
   carryAnswers(key, dest.state);
+  // So does the record of its last session, whose processes that batch checks before a new writer starts.
+  carryWriter(join(stateDir(), 'workers'), join(dest.state, 'workers'), key);
   const from = listBatches(repoSlug()).find((b) => resolve(b.queue) === resolve(QUEUE)) ?? { name: q.batch };
   // A pin to this computer is the person's (queue.mjs local), so it goes with the ticket.
   if (t.location === 'local') Object.assign(tq.tickets[key], { location: 'local', ...(t.pinned ? { pinned: t.pinned } : {}) });

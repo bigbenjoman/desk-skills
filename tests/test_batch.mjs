@@ -827,7 +827,10 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const moveTo = (k) => cli('queue.mjs', ['--batch', 'Y-1', 'transfer', k, 'standing']);
   const sq = () => JSON.parse(readFileSync(standingQ, 'utf8')).tickets;
 
+  mkdirSync(yState('workers'), { recursive: true });
+  writeFileSync(yState('workers', 'T-1.pid'), '4100 s-T-1\n');
   r = moveTo('T-1');
+  t('DS-1870 AC1 the record of its last session goes with it', readFileSync(join(standingS, 'workers', 'T-1.pid'), 'utf8'), '4100 s-T-1\n');
   const t1 = sq()['T-1'] ?? {};
   t('DS-665 AC1 a ticket held behind one left in its batch is moved', r.code === 0 && !('T-1' in readQ('Y-1').tickets), true);
   t('DS-665 AC1 it arrives held, its blocker left behind recorded as outside', `${t1.state} ${t1.held_by} ${t1.held_outside} ${String(t1.park?.question).startsWith('held by orchestrator: blocked by B-1, OUT-1')}`, 'parked B-1|OUT-1 B-1|OUT-1 true');
@@ -954,7 +957,10 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     return { ...x, edits: readFileSync(log, 'utf8').trim(), same: both() === was, base: JSON.parse(readFileSync(file, 'utf8')).baseRefName };
   };
 
+  mkdirSync(join(namedS('RT-1'), 'workers'), { recursive: true });
+  writeFileSync(join(namedS('RT-1'), 'workers', 'RT-2.pid'), '4200 s-RT-2\n');
   r = move('RT-2');
+  t('DS-1870 AC1 a ticket moved with its PR takes the record of its last session', readFileSync(join(HOME, '.desk-autopilot', SLUG, 'workers', 'RT-2.pid'), 'utf8'), '4200 s-RT-2\n');
   const moved = JSON.parse(readFileSync(standingQ, 'utf8')).tickets['RT-2'] ?? {};
   t('DS-1138 AC1 a done ticket with a clean worktree moves, its PR retargeted onto that base',
     `${r.code} ${r.edits} ${r.base} ${moved.state} ${moved.pr_status?.base} ${moved.result?.pr} ${'RT-2' in readQ('RT-1').tickets}`, '0 pr edit 51 --repo acme/widgets --base main main done main 51 false');

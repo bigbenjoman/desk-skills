@@ -36,7 +36,7 @@
 //   hold {key, limit, was}         the worker is paused at `limit`, its usage_paused `was`
 //   suite-wait {key, worktree}     -> the suite the worktree runs or waits for, or null
 //   progress {key}                 -> {head (the worktree's HEAD), pushed (origin's branch, or null)}, or null unread
-//   kill {key, pid}                stop the worker's process
+//   kill {key, sid, pid}           stop every process of the worker's session, or `pid` where none is found
 //   session-procs {key, sid}       -> how many processes run session sid (worker-stop.mjs workerProcs), or null unread
 //   step-label {key, question}     -> {kind, was, cmd, row, id} where the park names a step desk runs (step-label.mjs), else null
 //   park {key, question, kind?}    park the ticket, as `kind` where given
@@ -438,7 +438,7 @@ export function* decideAdvance(s) {
       // Free the slot. The worker's session id survives, so it can be resumed later with
       // its context intact; leaving it wedged blocks the whole batch.
       const pid = pidOf();
-      if (pid) yield { type: 'kill', key: t.key, pid };
+      if (pid) yield { type: 'kill', key: t.key, sid: t.session_id, pid };
       wedged = true;
       endWhy = 'its worker was stopped as wedged';
       yield* wedgedPark(t, overCeiling
@@ -516,7 +516,7 @@ export function* decideAdvance(s) {
   if (live && (done || handoff || reboot)) {
     // Finished (or handed off, or stopped for a reboot) but hung: stop the session (it has nothing left to do) and record it below.
     const pid = pidOf();
-    if (pid) yield { type: 'kill', key: t.key, pid };
+    if (pid) yield { type: 'kill', key: t.key, sid: t.session_id, pid };
     const said = done ? 'DONE' : handoff ? 'HANDOFF' : 'REBOOT';
     stopped = pid ? ` (session still live after ${said} — stopped pid ${pid})` : ` (session still live after ${said}, no pid to stop: session ${t.session_id})`;
   } else if (live) {

@@ -53,6 +53,24 @@ check "DS-155 AC4 the briefing holds the key, criteria, branch, lane, verificati
 check "DS-155 AC4 and nothing else: no field the briefing does not hold, and no sibling notes" '! brief H-1 | grep -q "SCRATCH-FIELD" && ! brief H-1 | grep -q "SIBLING-NOTE"'
 check "DS-155 the handoff session's briefing still carries the binding answer" 'brief H-1 | grep -q "use the blue widget"'
 
+# DS-1870 AC1: a session killed just after it printed its handoff leaves a process in its wrapper's group:
+# no new session starts on the branch, and the ticket keeps its handoff and old session, until it has ended.
+handing H-20; hfile H-20 4b "typecheck: pass"; mkdir -p "$T/state-h/workers"
+hlog H-20 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_HANDOFF: 4b')"
+perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' bash -c 'sleep 300 & echo $! > "$0"; wait' "$T/H-20.child" & W20=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/H-20.child" ] && break; sleep 0.2; done
+C20=$(cat "$T/H-20.child"); echo "$W20 old-H-20" > "$T/state-h/workers/H-20.pid"; kill -9 "$W20"; wait "$W20" 2>/dev/null
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1870 AC1 a handoff waits while a process of the session that handed off is left" '! spawned_for H-20 && [ "$(field H-20 handoff)" = "\"pending\"" ] && [ "$(field H-20 session_id)" = "\"old-H-20\"" ] && echo "$out" | grep -qF "H-20: WORKTREE IN USE — its last session may still write to its branch fix/H-20: pid $C20 is left in process group $W20, which session old-H-20 ran in"'
+q set H-20 handoff=null
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1870 AC1 so does any other new session on its branch, as a review try in place of the handoff" '! spawned_for H-20 && [ "$(field H-20 state)" = "\"triaged\"" ]'
+q set H-20 handoff=pending
+kill -9 "$C20"; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$C20" 2>/dev/null || break; sleep 0.1; done
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1870 once it has ended the handoff's session starts" '[ "$(spawned_for H-20 | grep -o "stage=[^ ]*")" = stage=4b ] && [ "$(field H-20 worktree_busy)" = null ]'
+q set H-20 state=done
+
 # AC3: the Stage 4b session finishes Stage 6 and hands off to Stage 7.
 hfile H-1 7 "typecheck: pass" "P2 src/a.js:3 fixed in abc1234 (round 1 at 1111111)"
 hlog H-1 "$(printf 'AUTOPILOT_STAGE: 6/9 hygiene\nAUTOPILOT_HANDOFF: 7')"

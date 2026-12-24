@@ -9,6 +9,7 @@ import {
   startFromCheckpoint,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
+import { writerHold } from '../desk/bin/pass/talk-holds.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
@@ -492,6 +493,19 @@ for (const [what, out, extra] of [
   t('DS-1870 a session whose processes are gone resumes in its own session', j(gone.rec.spawns.map((s) => s.args.at(-1))), j(['preflight', 'sid-30']));
   const rebooted = await run(() => [proc(4100, 1, 4100, 'node other.mjs')], { bootMs: Date.now() + 60_000 });
   t('DS-1870 a group recorded before a restart does not hold the resume', rebooted.rec.spawns.length, 2);
+}
+
+// DS-1870 AC1: any new session on the branch (a handoff, a review try in its place, a requeued round) waits
+// on the pass's worktree hold while the last session is not known to have ended; a resume has its own check.
+{
+  const { state } = dirs();
+  mkdirSync(join(state, 'workers'));
+  writeFileSync(join(state, 'workers', 'DS-31.pid'), '4100 sid-31\n');
+  const rows = () => [{ pid: 4180, ppid: 1, pgid: 4100, args: 'node build.mjs' }];
+  const hold = (over = {}, read = rows) => writerHold({ key: 'DS-31', branch: 'feat/DS-31-x', session_id: 'sid-31', ...over }, { state, bootMs: null, rows: read });
+  const why = 'its last session may still write to its branch feat/DS-31-x: pid 4180 is left in process group 4100, which session sid-31 ran in';
+  t('DS-1870 AC1 a handoff, a review try and a ticket whose session was cleared are all held', j([{ handoff: 'pending' }, { fix: { kind: 'rereview', pr: 3 } }, { session_id: null }, { location: 'cloud', session_id: null }].map((o) => hold(o))), j([why, why, why, why]));
+  t('DS-1870 a ticket with no process left is not held, nor is one waiting to resume', j([hold({}, () => []), hold({ resume: 'pending' })]), j([null, null]));
 }
 
 // DS-1870 AC2, AC3: a new session from an interrupted writer's approved checkpoint. A synthetic one: a scratch

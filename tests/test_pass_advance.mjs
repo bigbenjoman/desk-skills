@@ -292,6 +292,10 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const as = advance(snap(ticket('T-10', { session_id: 'hung-1' }), logOf('T-10', `AUTOPILOT_STAGE: 9/9 cleanup\n${DONE}`, [said(DONE)]), { sessions: [{ sessionId: 'live-1' }, { sessionId: 'hung-1', pid: 4242 }] }));
   t('a DONE log with a live session records the ticket done, and its hung session is stopped',
     j(as.filter((a) => ['kill', 'done'].includes(a.type)).map((a) => a.line ?? a.pid)), j([4242, 'pr=10 jira=none (session still live after DONE — stopped pid 4242)']));
+  const HANDED = 'AUTOPILOT_HANDOFF: 4b';
+  const over = advance(snap(ticket('T-13', { session_id: 'hung-2' }), logOf('T-13', HANDED, [said(HANDED)]), { sessions: [{ sessionId: 'hung-2', pid: 4343 }] }));
+  t('DS-1870 AC1 a session still live after its handoff is stopped whole, by its session, before the next is queued',
+    j(over.filter((a) => ['kill', 'handoff'].includes(a.type)).map((a) => [a.type, a.sid ?? null, a.pid ?? null])), j([['kill', 'hung-2', 4343], ['handoff', null, null]]));
 }
 {
   const p1 = (stage, extra) => snap(ticket('P-1', { session_id: 'live-1', stage: '5/9', log_bytes: 0 }), logOf('P-1', `AUTOPILOT_STAGE: ${stage}`, [said(stage), ...extra]), { sessions: [{ sessionId: 'live-1' }] });

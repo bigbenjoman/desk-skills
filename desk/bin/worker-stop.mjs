@@ -5,8 +5,8 @@
 // stop-row.mjs's) and the wrapper's exit record (recordExit, its `exit` command).
 // And a command run in a group of its own (runGroup), so it can be ended whole.
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, utimesSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleepSync, writeTextAtomic } from './dir-lock.mjs';
 import { readRows, treeTarget } from './lock-orphans.mjs';
@@ -76,6 +76,29 @@ export function writerHeld(sid, { pidFile, rows = processRows, bootMs = null, st
 export function exitedItself(exitFile, sid) {
   const e = readExit(exitFile);
   return e?.session === sid && Number.isInteger(e.code) && e.code < 128;
+}
+// Why the last session that wrote to `key`'s branch is not known to have ended, or null: writerHeld, for
+// one that did not exit by itself. `workers` is the state folder's workers/. Its pid file names the last
+// session that ran, so one the queue no longer names (`sid` null: a stop, a start that failed, a base fix
+// try that ended) is still checked; where `sid` names another, both are.
+export function lastWriterHeld(workers, key, sid, opts = {}) {
+  const pidFile = join(workers, `${key}.pid`);
+  for (const s of new Set([sid, readPid(pidFile)?.session])) {
+    const held = s && !exitedItself(join(workers, `${key}.exit.json`), s) ? writerHeld(s, { pidFile, ...opts }) : null;
+    if (held) return held;
+  }
+  return null;
+}
+// Copies what lastWriterHeld reads of `key` from one state folder's workers/ to another's, for a ticket
+// moved between batches. The times go too: writerHeld tells a group from before a restart by them.
+export function carryWriter(from, to, key) {
+  for (const name of [`${key}.pid`, `${key}.exit.json`]) {
+    if (!existsSync(join(from, name))) continue;
+    const { atime, mtime } = statSync(join(from, name));
+    mkdirSync(to, { recursive: true });
+    copyFileSync(join(from, name), join(to, name));
+    utimesSync(join(to, name), atime, mtime);
+  }
 }
 const writtenAt = (file) => { try { return statSync(file).mtimeMs; } catch { return Infinity; } };
 
