@@ -319,7 +319,8 @@ t('DS-1517 AC3: the figures and the verdict line say how many the person started
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
 const ghBin = join(S, 'bin');
 mkdirSync(ghBin);
-writeFileSync(join(ghBin, 'gh'), '#!/bin/sh\necho "$*" >> "$GH_LOG"\ncase "$1 $2" in\n  "pr create") echo "https://github.com/o/desk-skills/pull/77" ;;\n  "pr view") cat "$GH_VIEW" ;;\n  "pr list") [ -z "$GH_LIST" ] || cat "$GH_LIST" ;;\nesac\n');
+// Its PR list answers only a confirming read, as desk's gh wrapper does where direct background reads are denied.
+writeFileSync(join(ghBin, 'gh'), '#!/bin/sh\necho "$*" >> "$GH_LOG"\ncase "$1 $2" in\n  "pr create") echo "https://github.com/o/desk-skills/pull/77" ;;\n  "pr view") cat "$GH_VIEW" ;;\n  "pr list") [ "$DESK_GH_CONFIRM" = 1 ] || exit 1; [ -z "$GH_LIST" ] || cat "$GH_LIST" ;;\nesac\n');
 chmodSync(join(ghBin, 'gh'), 0o755);
 process.env.PATH = `${ghBin}:${process.env.PATH}`;
 

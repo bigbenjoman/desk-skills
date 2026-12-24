@@ -46,6 +46,7 @@ import { CLASSES, WAITING_CLASSES } from './failure-class.mjs';
 import { isHeld, sleepSync, writeJsonAtomic } from './dir-lock.mjs';
 import { logMemo } from './log-fingerprints.mjs';
 import { gitAnswer } from './git-answers.mjs';
+import { openPrFrom } from './gh-confirm.mjs';
 import { tryBorrowLock } from './borrow.mjs';
 import { addAsk } from './asks.mjs';
 import { allBatches } from './batches.mjs';
@@ -323,9 +324,8 @@ export function openRevertPr({ src, dir, tripped, merges, title, body }) {
   const wt = join(dir, `revert-${short(tripped)}`);
   const git = (...a) => run('git', ['-C', src, ...a]);
   const inWt = (...a) => run('git', ['-C', wt, ...a]);
-  let open = null;
-  try { [open] = JSON.parse(run('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url'], { cwd: src }).out); } catch { /* none read: one is made */ }
-  if (open?.number) return { ok: true, pr: open.number, url: open.url, branch, already: true };
+  const open = openPrFrom(branch, (cmd, args, opts) => run(cmd, args, { ...opts, cwd: src })); // none read: one is made
+  if (open) return { ok: true, pr: open.number, url: open.url, branch, already: true };
   const fetched = git('fetch', '-q', 'origin', 'main');
   if (!fetched.ok) return { ok: false, why: `git fetch failed in ${src}: ${lastLine(fetched.err)}` };
   rmSync(wt, { recursive: true, force: true });
