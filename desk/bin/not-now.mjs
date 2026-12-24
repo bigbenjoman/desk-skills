@@ -20,13 +20,24 @@
 // inputs (refreshInputs), so those bring the question back when they change.
 // An unreadable register reads as empty, so the question is asked as it would be without one.
 // It also holds sessions' claims on needs-you items (addClaim), which `list` leaves out.
-import { readFileSync, appendFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { stateDir, configValue, SAFE_ID } from './desk-env.mjs';
+import {
+  SAFE_ID,
+  configValue,
+  stateDir,
+} from './desk-env.mjs';
 import { withDirLock } from './dir-lock.mjs';
 import { parsedFile } from './parse-cache.mjs';
+import { createHash } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const notNowPath = (state = stateDir()) => join(state, 'not-now.jsonl');
 // Held around every append and the migration's swap, so a line appended while a migration rewrites the

@@ -13,7 +13,11 @@ import {
   holdingOf,
 } from '../needs-you-holds.mjs';
 import { followChecks } from '../needs-you.mjs';
-import { claimsIn, clearClaim, lapseClaim } from '../not-now.mjs';
+import {
+  claimsIn,
+  clearClaim,
+  lapseClaim,
+} from '../not-now.mjs';
 
 // `register` is the pass's not-now register, `q` its queue, `state` its state folder and `hours` the §3b
 // row (undefined where it does not read). A dry run writes nothing. Claims that lapse in one pass are one
