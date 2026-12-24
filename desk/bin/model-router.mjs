@@ -14,7 +14,8 @@
 //                     "evidence": {"verified_at": "<ISO time>", "expires_at": "<ISO time>"}}, ...],
 //     "rules": [{"id": "hard-builds", "when": {"complexity": ["high"], "ambiguity": {"max": 0.5}},
 //                "prefer": "claude/claude-opus-5-5@claude-code:high"}],
-//     "threshold": 0.6}
+//     "threshold": 0.6,
+//     "allowance": {"reserve": 0.65, "band": 0.15}}   (allowance-price.mjs ALLOWANCE_DEFAULTS, each optional)
 // Candidates are in the control's order. A rule's conditions all hold for it to match, `min` and `max`
 // inclusive; rules are tried in order and the first whose route is eligible wins. The threshold gates
 // complexity's confidence, the one answer that carries one; with a threshold set, a missing confidence
@@ -29,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { readQueue, readTriage } from './batch-state.mjs';
 import { endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
 import { armVendor, metered } from './bench-quota.mjs';
+import { allowancePrice, allowanceSettings, codexAllowance, unknownPrice } from './allowance-price.mjs';
 import { stable } from './desk-ci.mjs';
 import { SAFE_ID, queueFile, stateDir, subscriptionsPath } from './desk-env.mjs';
 import { callLogin } from './call-login.mjs';
@@ -98,7 +100,7 @@ function checkRule(r, routes) {
 // A router block checked.  -> { policy, digest } | { invalid: <why> }
 export function checkPolicy(block) {
   if (block === undefined) return { invalid: 'policy_absent' };
-  if (!only(block, ['requirements', 'candidates', 'rules', 'threshold'])) return { invalid: 'policy_fields' };
+  if (!only(block, ['requirements', 'candidates', 'rules', 'threshold', 'allowance'])) return { invalid: 'policy_fields' };
   const q = block.requirements;
   if (!has(q, ['harnesses', 'tools', 'context_tokens', 'data_handling']) || !tokens(q.harnesses) || !tokens(q.tools)
     || !tokens(q.data_handling) || !Number.isInteger(q.context_tokens) || q.context_tokens <= 0) return { invalid: 'requirements' };
@@ -110,7 +112,9 @@ export function checkPolicy(block) {
   const rules = block.rules ?? [];
   if (!Array.isArray(rules) || !rules.every((r) => checkRule(r, routes)) || new Set(rules.map((r) => r.id)).size !== rules.length) return { invalid: 'rules' };
   if (block.threshold !== undefined && !unit(block.threshold)) return { invalid: 'threshold' };
-  const policy = { requirements: q, candidates, rules, threshold: block.threshold ?? null };
+  const allowance = allowanceSettings(block.allowance);
+  if (!allowance) return { invalid: 'allowance' };
+  const policy = { requirements: q, candidates, rules, threshold: block.threshold ?? null, allowance };
   return { policy, digest: digest(policy) };
 }
 
@@ -158,29 +162,35 @@ function codexDefaultReading(now) {
 }
 const resetAt = (s) => new Date(s * 1000).toISOString();
 const someWindow = (r) => !!(r && (r.five_hour || r.seven_day));
-export function subscriptionStanding(c, at, { claude = claudeReading, codex = codexDefaultReading } = {}) {
+// Each standing carries `price`, the plan's allowance priced from the same reading (allowance-price.mjs
+// allowancePrice, under `pricing`, its settings). Nothing here or in eligibility reads it.
+export function subscriptionStanding(c, at, { claude = claudeReading, codex = codexDefaultReading, pricing } = {}) {
   if (c.provider === 'codex') {
     const r = codex(at);
-    if (!someWindow(r?.reading)) return { allowance: 'unread' };
-    return r.until != null && r.until * 1000 > at ? { allowance: 'exhausted', why: `at its limit until ${resetAt(r.until)}` } : { allowance: 'ok' };
+    const price = allowancePrice(codexAllowance(r?.reading), at, pricing);
+    if (!someWindow(r?.reading)) return { allowance: 'unread', price };
+    return r.until != null && r.until * 1000 > at ? { allowance: 'exhausted', why: `at its limit until ${resetAt(r.until)}`, price } : { allowance: 'ok', price };
   }
   const reading = claude(at);
-  if (reading?.missing) return { allowance: 'no_login', why: reading.missing };
-  if (!someWindow(reading)) return { allowance: 'unread' };
+  if (reading?.missing) return { allowance: 'no_login', why: reading.missing, price: unknownPrice('no_login') };
+  const price = allowancePrice(reading, at, pricing);
+  if (!someWindow(reading)) return { allowance: 'unread', price };
   const asOf = Number.isFinite(reading.at) ? { as_of: new Date(reading.at).toISOString() } : {};
   const full = fullWindow(reading, at);
-  return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}`, ...asOf } : { allowance: 'ok', ...asOf };
+  return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}`, ...asOf, price } : { allowance: 'ok', ...asOf, price };
 }
 
 // A candidate's standing read now from local files, with no probe. An endpoint model's through the gate
 // the pass draws endpoint models by (bench-gate.mjs endpointGate, with worker-endpoint.mjs's key-file
 // check): its bench row, key file and allowance ledger. A Claude or Codex route's by subscriptionStanding.
 //   opts: rows (the bench results, read when absent), results, providers, readings ({ claude, codex }:
-//   each `(now) -> reading`, for subscriptionStanding), and the gate's plansOf, ledger, settings and env
-//   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login', bench?: 'passed' | 'unpassed', why? }
-export function readStanding(c, at, { rows = null, results, providers, readings, ...opts } = {}) {
+//   each `(now) -> reading`, for subscriptionStanding), pricing (the policy's allowance settings), and the
+//   gate's plansOf, ledger, settings and env
+//   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login', bench?: 'passed' | 'unpassed', why?,
+//        price?: a Claude or Codex route's }
+export function readStanding(c, at, { rows = null, results, providers, readings, pricing, ...opts } = {}) {
   const lever = leverOf(c);
-  if (!isEndpointModel(lever)) return subscriptionStanding(c, at, readings);
+  if (!isEndpointModel(lever)) return subscriptionStanding(c, at, { ...readings, pricing });
   const endpointWhy = (v) => workerEndpoint(v, { providers }).why ?? null;
   const hold = endpointGate({ rows, results, endpointWhy, ...opts, now: at })(lever);
   if (!hold) return { allowance: 'ok', bench: 'passed' };
@@ -190,8 +200,9 @@ export function readStanding(c, at, { rows = null, results, providers, readings,
 
 // Where a route's eligibility evidence comes from, read with no probe, as of when and until when, and
 // how it stands at the snapshot's time: `absent` with no evidence, `expired` past its expiry,
-// `unverified` verified after the snapshot; its allowance reading `absent` where none was read.
-//   -> { source, verified_at, expires_at, evidence, reading_as_of, reading }
+// `unverified` verified after the snapshot; its allowance reading `absent` where none was read. Its
+// `allowance_price` is allowance-price.mjs allowancePrice's; an endpoint plan's is not worked out.
+//   -> { source, verified_at, expires_at, evidence, reading_as_of, reading, allowance_price }
 function provenanceOf(c, s, at) {
   const e = c.evidence;
   const evidence = !e ? 'absent' : Date.parse(e.verified_at) > at ? 'unverified' : Date.parse(e.expires_at) <= at ? 'expired' : 'current';
@@ -203,6 +214,7 @@ function provenanceOf(c, s, at) {
     verified_at: e?.verified_at ?? null, expires_at: e?.expires_at ?? null, evidence,
     reading_as_of: unread ? null : endpoint ? new Date(at).toISOString() : s.as_of ?? null,
     reading: unread ? 'absent' : 'read',
+    allowance_price: s?.price ?? unknownPrice(endpoint ? 'endpoint_plan' : 'no_reading'),
   };
 }
 
@@ -216,7 +228,7 @@ function provenanceOf(c, s, at) {
 export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(), startedAt = null, standing = readStanding, ...opts } = {}) {
   const at = new Date(now).toISOString();
   const rows = opts.rows ?? (policy.candidates.some((c) => isEndpointModel(leverOf(c))) ? readResults(opts.results) : []);
-  const read = (c) => { try { return standing(c, now, { ...opts, rows }); } catch (e) { return { allowance: 'unusable', why: e.message }; } };
+  const read = (c) => { try { return standing(c, now, { ...opts, rows, pricing: policy.allowance }); } catch (e) { return { allowance: 'unusable', why: e.message }; } };
   const routes = Object.fromEntries(policy.candidates.map((c) => [c.route, read(c)]));
   const provenance = Object.fromEntries(policy.candidates.map((c) => [c.route, provenanceOf(c, routes[c.route], now)]));
   const timing = Number.isFinite(startedAt) ? (now >= startedAt ? 'observational' : 'launch') : null;

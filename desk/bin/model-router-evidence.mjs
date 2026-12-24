@@ -5,9 +5,9 @@
 // A line holds the attempt's id, its ticket and session, the triage record's revision (`inputs_hash`),
 // what kind of start it was and the path that made it, the configured, drawn and preflight-selected
 // models, the outcome, the time from the attempt's start to its outcome, the fallback (`none`, or what it
-// fell back from and why, as codes), and, with a known revision, the pilot's bounded projection
-// (model-router-classify.mjs project) and its version. Nothing else: no ticket text, no path, no reason in
-// words.
+// fell back from and why, as codes), the id of the memory lease it reserved (mem-lease.mjs) where it has
+// one, and, with a known revision, the pilot's bounded projection (model-router-classify.mjs project) and
+// its version. Nothing else: no ticket text, no path, no reason in words.
 //
 // Recording is one stat and one append, best effort: a sink it cannot write, a file past MAX_FILE_BYTES or
 // DESK_LAUNCH_EVIDENCE=off records nothing and changes nothing about the start.
@@ -25,11 +25,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTriage } from './batch-state.mjs';
 import { SAFE_ID, stateDir } from './desk-env.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
 import { PROJECTION_VERSION, project, validProjection } from './model-router-classify.mjs';
 import { MODEL_ID, initModel } from './launched-model.mjs';
 import { spawnRecords } from './phase0-report.mjs';
 import { readLogFile } from './harvest.mjs';
 import { workerLogs } from './worker-cost.mjs';
+import { stopsFile } from './worker-stop.mjs';
 
 export const EVIDENCE_VERSION = 1;
 export const MAX_LINE_BYTES = 2048;
@@ -38,7 +40,7 @@ export const UNKNOWN = 'unknown';
 // `fresh` only for pass.mjs's startsFresh; `restarted` is Stage 0 with a PR, session or login move behind it.
 export const KINDS = Object.freeze(['fresh', 'fix', 'resumed', 'restarted']);
 // `main` is pass.mjs's spawn loop; the rest are pass/start-local.mjs spawnHandoff, pass/holds-run.mjs
-// spawnAudit, pass/start-basefix.mjs spawnBaseFix and pass/start-cloud.mjs spawnCloud.
+// spawnAudit, pass/start-basefix.mjs spawnBaseFix and pass/start-cloud.mjs spawnCloud and sendCloudFix.
 export const PATHS = Object.freeze(['main', 'handoff', 'hold_release', 'base_fix', 'cloud']);
 export const UNOBSERVED = 'unobserved';
 export const NO_FALLBACK = 'none';
@@ -48,6 +50,7 @@ export const OUTCOMES = Object.freeze(['spawned', 'no_login', 'usage_limit', 'pr
 const FALLBACKS = Object.freeze({ model: 'model_rejected', endpoint: 'endpoint_refused', limit: 'usage_limit' });
 
 const REVISION = /^[0-9a-f]{8,64}$/;
+const LEASE_ID = /^[\w:.-]{1,80}$/;
 const model = (m) => (m === '' || m == null ? 'default' : MODEL_ID.test(m) && !m.includes('..') ? m : UNKNOWN);
 
 export const evidencePath = (state, key) => join(state, 'workers', `${key}.launch.jsonl`);
@@ -83,8 +86,9 @@ export function append(state, key, line) {
   } catch { return false; }
 }
 
-// An attempt begun now, for ticket `t`: `end(outcome, { preflight, pre, pick, session })` records it once.
-// Its fallback is the fallback order's where `pick` came from it, else the preflight's, else `none`.
+// An attempt begun now, for ticket `t`: `end(outcome, { preflight, pre, pick, session, reservation })`
+// records it once, `reservation` the id of the memory lease taken for it. Its fallback is the fallback
+// order's where `pick` came from it, else the preflight's, else `none`.
 //   opts: kind (KINDS), path (PATHS), configured (the row's model), drawn (the model the start was set to
 //   try), effective (UNOBSERVED where no init event can name it), on (false records nothing), now (the clock)
 export function launchAttempt(state, t, { kind, path = 'main', configured, drawn, effective = null, on = true, now = Date.now }) {
@@ -93,7 +97,7 @@ export function launchAttempt(state, t, { kind, path = 'main', configured, drawn
   let done = false;
   return {
     attempt,
-    end(outcome, { preflight = undefined, pre = null, pick = null, session = null } = {}) {
+    end(outcome, { preflight = undefined, pre = null, pick = null, session = null, reservation = null } = {}) {
       if (done || !on || !captureOn()) return false;
       done = true;
       try {
@@ -107,6 +111,7 @@ export function launchAttempt(state, t, { kind, path = 'main', configured, drawn
           elapsed_ms: Math.max(0, Math.round(now() - started)),
           fallback: chainFallback(pick) ?? fallbackOf(pre) ?? NO_FALLBACK,
           ...(effective === UNOBSERVED ? { effective_model: UNOBSERVED } : {}),
+          ...(LEASE_ID.test(reservation ?? '') ? { reservation } : {}),
           pilot: c.pilot,
         });
       } catch { return false; }
@@ -150,7 +155,7 @@ export function classify(line, inits) {
     case_revision: line.case_revision ?? null,
     configured: line.routes?.configured ?? UNKNOWN, drawn: line.routes?.drawn ?? UNKNOWN, preflight: line.routes?.preflight ?? UNKNOWN,
     effective: init ?? (line.effective_model === UNOBSERVED ? UNOBSERVED : UNKNOWN), init: init === undefined ? UNKNOWN : 'confirmed',
-    outcome: line.outcome, elapsed_ms: line.elapsed_ms ?? null, fallback: line.fallback ?? UNKNOWN, pilot: line.pilot ?? null,
+    outcome: line.outcome, elapsed_ms: line.elapsed_ms ?? null, fallback: line.fallback ?? UNKNOWN, reservation: line.reservation ?? null, pilot: line.pilot ?? null,
   };
 }
 
@@ -166,6 +171,40 @@ export function launchEvidence(state, key) {
       effective: init ?? UNKNOWN, init: init === undefined ? UNKNOWN : 'confirmed' };
   });
   return { launches, historical };
+}
+
+// How each session of `key` ended, from its stop rows (worker-stop.mjs writeStopRow): the last row a
+// session left, however many it did.  -> Map session -> { class, at }
+function stopResults(state, key) {
+  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, at: d.at ?? null }]));
+}
+
+// `key`'s attempts, oldest first, each once: its launch evidence, the model its init event proved (null
+// where none did), and its result, unless a later start fences it. A session has the ticket only until the
+// next one starts, so a result with no time, or one later than that start, is not taken:
+//   fence   null, `superseded` where a later start came and it left no result, or `stale_result` where
+//           its result came after that start
+// `started` is whether a session was started for it, and `starts` when each start of that session was
+// recorded, resumes included: one started again since it last stopped has no result yet. A start with no
+// launch line has a null attempt and `decision` false.
+export function attemptEvidence(state, key) {
+  const { launches, historical } = launchEvidence(state, key);
+  const results = stopResults(state, key);
+  const records = Map.groupBy(spawnRecords(state).filter((r) => r.ticket === key), (r) => r.session);
+  const once = (rows, id) => [...new Map(rows.map((r) => [r[id], r]).reverse()).values()];
+  const all = [
+    ...once(launches, 'attempt').map((l) => ({ ...l, decision: true, started: l.outcome === 'spawned' })),
+    ...once(historical, 'session').map((h) => ({ ...h, attempt: null, kind: UNKNOWN, decision: false, started: true })),
+  ].sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
+  return all.map((a, i) => {
+    const starts = (records.get(a.session) ?? []).map((r) => r.at ?? null);
+    const next = a.started ? all.slice(i + 1).find((x) => x.started) : null;
+    const last = results.get(a.session) ?? null;
+    const result = last && [a.at, ...starts].some((at) => Date.parse(at) > Date.parse(last.at)) ? null : last;
+    // A result after a fix sent to the same session (pass/start-cloud.mjs sendCloudFix) is that fix's.
+    const fence = !next || Date.parse(result?.at) <= Date.parse(next.at) ? null : result && next.session !== a.session ? 'stale_result' : 'superseded';
+    return { ...a, starts, actual_model: a.init === 'confirmed' && a.effective !== UNKNOWN ? a.effective : null, result: fence ? null : result, fence };
+  });
 }
 
 const isMain = () => {
