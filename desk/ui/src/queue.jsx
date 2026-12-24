@@ -109,8 +109,9 @@ const GROUPS = (name) => [
 const rowKey = (x, i) => (x.kind ? `${x.kind} ${x.key} ${i}` : `ticket ${x.batch ?? ''} ${x.key}`);
 const BOARD = ['needs', 'running', 'ready', 'merging', 'waiting'];
 const COLS = ['#', 'Ticket', 'Work', 'Status', 'Stage', 'Last decision', 'Starts', 'Ships'];
-// The status filter's choices: All, then the groups the header counts.
-const ONLY = [['', 'All'], ['running', 'Running'], ['ready', 'Ready'], ['needs', 'Needs you'], ['merging', 'Merging'], ['waiting', 'Waiting'], ['done', 'Done']];
+// The groups the header counts and the status filter offers, in their order: id, heading and the figure's key.
+const COUNTED = ['running', 'ready', 'needs', 'merging', 'waiting', 'done']
+  .map((g) => ({ id: g, label: GROUPS('').find(([id]) => id === g)[1], figure: g === 'needs' ? 'needs_you' : g }));
 // The rows the search and the status filter leave.
 const narrowed = (rows, { find, only }) => rows.filter((x) => (!only || x.group === only) && matches(find, [x.key, x.title, x.need, x.kind ? null : stageOf(x)]));
 
@@ -150,20 +151,28 @@ const movable = (x) => !x.kind && (x.group === 'ready' || x.group === 'waiting')
 // one included, so a drop on the row at 1 puts the ticket first.
 const dropsOn = (x, from) => from && from.key !== x.key && !x.kind && x.pos != null && (x.batch ?? null) === from.batch;
 
-// Focus on a ticket's row: the row itself where it can be moved, else its key's link.
-const focusRow = (tr) => (tr?.tabIndex >= 0 ? tr : tr?.querySelector('[data-key] a'))?.focus({ preventScroll: true });
+// Focus on a ticket's row or card: the row itself where it can be moved, else its key's link.
+const focusRow = (el) => (el?.tabIndex >= 0 ? el : el?.querySelector('[data-key] a'))?.focus({ preventScroll: true });
+
+// The ticket focused when this Queue was left is focused again as its rows (named by `attr`) are drawn, where
+// it is still listed. Not while something else has focus: a search that matches again draws the rows afresh
+// under the person typing it.
+function useLeftFocus(id, attr) {
+  const box = useRef(null);
+  useLayoutEffect(() => {
+    const k = LEFT.get(id)?.focus, at = document.activeElement;
+    if (!k || (at && at !== document.body)) return;
+    focusRow([...box.current.querySelectorAll(`[${attr}]`)].find((el) => el.getAttribute(attr) === k && !el.dataset.kind));
+  }, [id, attr]);
+  const focused = (e) => { const k = e.target.closest?.(`[${attr}]`)?.getAttribute(attr); if (k) leave(id, { focus: k }); };
+  return [box, focused];
+}
 
 // `rows` are q's that the search and filter leave; `narrow` is whether either is set, which opens every group.
 function List({ id, q, rows: listed, narrow, name, open, known, page, worker, mover, hover }) {
   const [toggled, setToggled] = useState(() => LEFT.get(id)?.toggled ?? {});
   useEffect(() => { leave(id, { toggled }); }, [id, toggled]);
-  // The ticket focused when this Queue was left is focused again as it opens, where it is still listed.
-  const table = useRef(null);
-  useLayoutEffect(() => {
-    const k = LEFT.get(id)?.focus;
-    if (k) focusRow([...table.current.querySelectorAll('[data-row]')].find((el) => el.dataset.row === k && !el.dataset.kind));
-  }, [id]);
-  const focused = (e) => { const k = e.target.closest?.('[data-row]')?.dataset.row; if (k) leave(id, { focus: k }); };
+  const [table, focused] = useLeftFocus(id, 'data-row');
   // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.
   const dragging = useRef(null);
   const by = (g) => listed.filter((x) => x.group === g);
@@ -247,10 +256,11 @@ function List({ id, q, rows: listed, narrow, name, open, known, page, worker, mo
   );
 }
 
-function Board({ q, rows: listed, open, known, page }) {
+function Board({ id, q, rows: listed, open, known, page }) {
+  const [box, focused] = useLeftFocus(id, 'data-card');
   const done = listed.filter((x) => x.group === 'done').length;
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div ref={box} onFocus={focused} className="flex min-w-0 flex-col gap-3">
       <div className="grid grid-cols-5 gap-3" data-board="">
         {BOARD.map((g) => {
           const [, label, state] = GROUPS(q.name).find(([id]) => id === g);
@@ -264,7 +274,7 @@ function Board({ q, rows: listed, open, known, page }) {
               {rows.map((x, i) => (
                 <article key={rowKey(x, i)} data-card={x.key} data-kind={x.kind}className="flex flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-[12.5px]">
                   <span className="flex items-center gap-2">
-                    <Key x={x} browse={q.jira_browse} open={pageOf(x, page)} />
+                    <span data-key=""><Key x={x} browse={q.jira_browse} open={pageOf(x, page)} /></span>
                     {(x.lane || x.size) && <span className="rounded-sm border border-border px-1 text-[11px] text-muted-fg">{[x.lane, x.size].filter(Boolean).join(' · ')}</span>}
                   </span>
                   {x.title && <span className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
@@ -279,8 +289,6 @@ function Board({ q, rows: listed, open, known, page }) {
     </div>
   );
 }
-
-const FIGURES = [['running', 'Running'], ['ready', 'Ready'], ['needs_you', 'Needs you'], ['merging', 'Merging'], ['waiting', 'Waiting'], ['done', 'Done']];
 
 function Header({ q, readAt, name, view, setView, narrowing, setNarrowing, results = null, go, routes, now, get, id, sup, off }) {
   const f = q.figures ?? {};
@@ -314,11 +322,12 @@ function Header({ q, readAt, name, view, setView, narrowing, setNarrowing, resul
           {routes.inbox && q.repo && <button type="button" aria-label="Needs you, in the Inbox" className={BTN} onClick={() => go(inboxRepoPath(q.repo))}>Needs you</button>}
         </span>
       </div>
-      <Summary data-counts="" unread={q.unread} pending={q.pending} items={FIGURES.map(([k, label]) => ({ id: k, label, value: f[k] ?? 0 }))} />
+      <Summary data-counts="" unread={q.unread} pending={q.pending} items={COUNTED.map(({ label, figure }) => ({ id: figure, label, value: f[figure] ?? 0 }))} />
       <div className="flex min-h-8 flex-wrap items-start gap-2.5">
         <Search label="Find a ticket" value={narrowing.find} onChange={(find) => setNarrowing((n) => ({ ...n, find }))} />
         <select aria-label="Filter by status" value={narrowing.only} onChange={(e) => setNarrowing((n) => ({ ...n, only: e.target.value }))} className={`${FIELD} font-medium`}>
-          {ONLY.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+          <option value="">All</option>
+          {COUNTED.map(({ id: g, label }) => <option key={g} value={g}>{label}</option>)}
         </select>
         <span className="inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
         <span className="ml-auto flex items-start gap-4">

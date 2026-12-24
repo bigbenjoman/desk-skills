@@ -1,5 +1,5 @@
-// Two repos' Queues as the server's reader gives them (desk-q-json.mjs queuePageJson), for tests only: every
-// name is made up. The counts and shape are those of the approved boards' two queues: alpha has 3 running, 12
+// Two repos' Queues as GET /api/repos/<id> gives them (desk-q-json.mjs queuePageJson, with its worker controls),
+// for tests only: every name is made up. The counts and shape are those of the approved boards' two queues: alpha has 3 running, 12
 // ready, 1 held on the person, 1 merging and 1 done, and beta 2, 2, 1, 1 and 0.
 const row = (key, group, more) => ({ key, group, state: group, stage: null, pos: null, need: '', holders: [], behind: [], starts: '—', ships: '—',
   title: `${key} work`, lane: 'A', size: 'M', batch: null, ...more });
@@ -17,7 +17,7 @@ function queue(name, prefix, { running, ready, done }) {
   ];
   const slug = `acme__${name}`;
   const figures = { needs_you: 1, running, ready, merging: 1, waiting: 0, done, last_pass: '● supervisor · just now', workers: { running, allowed: 4, cap: 30, ready_no_place: 0 } };
-  return { v: 1, id: slug, slug, name, repo: name, jira_browse: null, error: null, unreadable: [], figures, passes: { live: true, last: null, next: null, run_by: 'supervisor', supervisor_off: false }, rows };
+  return { v: 1, id: slug, slug, name, repo: name, jira_browse: null, error: null, unreadable: [], figures, passes: { live: true, last: null, next: null, run_by: 'supervisor', supervisor_off: false }, rows, controls: { workers: 4, cap: 30, running } };
 }
 
 export const ALPHA = queue('alpha', 'AL', { running: 3, ready: 12, done: 1 });

@@ -38,8 +38,8 @@ export function Tag({ word, tone, ...data }) {
   return <span {...data} className={`inline-block rounded-[5px] border px-1.5 text-xs leading-5 font-medium whitespace-nowrap ${TAG[KIND[tone] ?? 'plain']}`}>{word}</span>;
 }
 
-export function Search({ label, value, onChange, ...rest }) {
-  return <input type="search" aria-label={label} placeholder={label} value={value} onChange={(e) => onChange(e.target.value)} {...rest} className={`${FIELD} w-42 placeholder:text-muted-fg`} />;
+export function Search({ label, value, onChange }) {
+  return <input type="search" aria-label={label} placeholder={label} value={value} onChange={(e) => onChange(e.target.value)} className={`${FIELD} w-42 placeholder:text-muted-fg`} />;
 }
 export const Results = ({ n }) => <span aria-live="polite" data-results="" className="text-xs whitespace-nowrap text-muted-fg tabular-nums">{n} result{n === 1 ? '' : 's'}</span>;
 export function NoMatches({ clear }) {

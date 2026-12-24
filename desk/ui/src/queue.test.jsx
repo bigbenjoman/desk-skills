@@ -328,10 +328,12 @@ describe('two repos\' Queues (DS-1880)', () => {
   it.each([
     ['the server refuses', REFUSED, 'That is not a configured repo or batch.'],
     ['the server does not answer for', undefined, "The server didn't answer."],
-    ['cannot be read by desk', [{ ...BETA, error: 'Unexpected end of JSON input', figures: null, passes: null, rows: [] }], "desk can't read beta's queue: Unexpected end of JSON input"],
+    ['cannot be read by desk', [{ ...BETA, error: 'Unexpected end of JSON input', figures: null, passes: null, controls: null, rows: [] }], "desk can't read beta's queue: Unexpected end of JSON input"],
   ])('AC2 a queue %s shows why, a dash for each count, and nothing of the repo before', async (_, answer, why) => {
     const { to } = mount(bodies({ '/api/repos/acme__beta': answer }));
     await screen.findByText('AL-1 work');
+    const ACTS = ['Needs you, in the Inbox', 'Turn off…', 'More workers'];
+    for (const name of ACTS) expect(screen.getByRole('button', { name })).toBeTruthy();
     to('/repos/acme__beta');
     await title('beta');
     expect((await screen.findByRole('alert')).textContent).toContain(why);
@@ -339,7 +341,7 @@ describe('two repos\' Queues (DS-1880)', () => {
     expect(keys()).toEqual([]);
     expect(document.querySelector('[data-results]')).toBeNull();
     // Nothing of a queue that can't be read may be acted on.
-    for (const name of ['Needs you, in the Inbox', 'Turn off…', 'More workers']) expect(screen.queryByRole('button', { name })).toBeNull();
+    for (const name of ACTS) expect(screen.queryByRole('button', { name })).toBeNull();
     expect(document.body.textContent).not.toMatch(/AL-|alpha/);
   });
 
@@ -375,6 +377,32 @@ describe('two repos\' Queues (DS-1880)', () => {
     mount();
     expect(keys()).toEqual(['AL-10', 'AL-11', 'AL-12', 'AL-13', 'AL-14', 'AL-15']);
     expect(document.activeElement).toBe(document.querySelector('[data-row="AL-12"]'));
+  });
+
+  it('AC3 a ticket opened from the board is focused when its Queue is opened again as a board', async () => {
+    const { go, leave } = mount();
+    await screen.findByText('AL-1 work');
+    press('v');
+    const link = () => within(document.querySelector('[data-card="AL-5"]')).getByRole('link', { name: 'AL-5' });
+    act(() => link().focus());
+    fireEvent.click(link());
+    expect(go).toHaveBeenLastCalledWith('/t/alpha/AL-5');
+    leave();
+    mount();
+    expect(document.activeElement).toBe(link());
+  });
+
+  it('a search that matches again after matching nothing keeps the focus of the person typing it', async () => {
+    mount();
+    await screen.findByText('AL-1 work');
+    act(() => document.querySelector('[data-row="AL-5"]').focus());
+    const search = screen.getByRole('searchbox', { name: 'Find a ticket' });
+    act(() => search.focus());
+    fireEvent.change(search, { target: { value: 'AL-5x' } });
+    expect(document.querySelector('[data-no-matches]')).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'AL-5' } });
+    expect(keys()).toEqual(['AL-5']);
+    expect(document.activeElement).toBe(search);
   });
 
   it('a filter opens a folded group, and one that matches nothing offers to clear it', async () => {
