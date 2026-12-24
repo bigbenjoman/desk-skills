@@ -11,7 +11,8 @@
 //
 // Read only: the pass logs it against its NOTIFY line (compareLine) and each cycle once (reportCycles,
 // which keeps only its own markers), and desk-q's hold view reads its walks (queueGraph). buildGraph is
-// pure; loadBatches reads every batch from disk for it.
+// pure; loadBatches reads every batch from disk for it. readiness computes from it which tickets nothing
+// holds, keeping what it computed before for the parts of the graph that have not changed.
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -30,6 +31,7 @@ import {
   ownPr,
   parkKind,
   promotedAt,
+  promotionPr,
   prStatusOf,
   readQueueSeen,
   readTriageSeen,
@@ -39,15 +41,17 @@ import { fixTriesLeft, prInConflict, repoGate, reviewTriesSpent } from './fix-tr
 import { evaluateGate } from './gate.mjs';
 import { archiveMarker, listBatches, recordedPromotion } from './batches.mjs';
 import { batchSkip } from './driver-sweep.mjs';
-import { describeCond, restating } from './clears-when.mjs';
+import { describeCond, hasCommit, isAncestor, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { lookup, notNowPath, readRegister } from './not-now.mjs';
 import { ownerOf as roleOwner, peopleRows, personName, stepRole } from './route-step.mjs';
-import { strongGroups } from './spawn-order.mjs';
+import { FALLBACK_SLOT_HOURS, strongGroups } from './spawn-order.mjs';
 import { DESK_STEP_KINDS } from './step-label.mjs';
 import { beatSeen, liveBeat, repoCap } from './borrow.mjs';
-import { NOBODY, groupOf, heldAsks, holdContext, liveSessions, prRow, prWhy, shownState, worktreeBusy } from './desk-q-model.mjs';
+import { NOBODY, groupOf, heldAsks, holdContext, keysOf, liveSessions, prRow, prWhy, shownState, worktreeBusy } from './desk-q-model.mjs';
 import { passLineSeen } from './desk-q-seen.mjs';
+import { readyToStart } from './pass/shared.mjs';
+import { prMergeRead } from './post-merge.mjs';
 import { rowPutOff } from './needs-you.mjs';
 import { ADMIT_FILE, admitCandidatesOn, slotCandidatesOn } from './candidates.mjs';
 import { intakeQuery } from './intake.mjs';
@@ -69,7 +73,8 @@ const idOf = (batch, key) => `${batch}\t${key}`;
 // `prWhy(r, t)`: why a done ticket's open PR needs the person, or null (desk-q-model.mjs prWhy).
 // -> { nodes: Map(id -> node), edges: [typed edge] (typedEdges), roots: [root], edgeRoots: [root of the
 // typed edges] (edgeRootsOf), unexplained: [row with no typed edge] (unexplainedOf), cycles: [cycle]
-// (cyclesOf), rootsFrom(q, keys), reaches(q, from, key) }
+// (cyclesOf), ambiguous: [hold on a key that names several tickets] (ambiguousOf), named(stateDir, key),
+// rootsFrom(q, keys), reaches(q, from, key) }
 // `rows: false`: no ticket's desk-q row is read (rowKey), for a graph read only for its walks.
 // A root: { id, key, repo, batch, outside, owner, dead, behind: Set of held node ids, count }. `roots`
 // and the walks read `waits` alone; the typed edges stand beside them.
@@ -84,6 +89,13 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
     }
   }
   const byState = new Map(batches.map((b) => [b.stateDir, b]));
+  // The tickets in other batches that `key` may mean from a batch of repo `repo`: those of its own repo,
+  // else (a tracker key only) of any.
+  const elsewhere = (repo, key) => {
+    const ids = where.get(key) ?? [];
+    const near = ids.filter((id) => nodes.get(id).repo === repo);
+    return near.length || !TRACKER_KEY.test(key) ? near : ids;
+  };
   // A key as seen from the batch at `stateDir`: its own ticket there (an archived one included, which
   // the queue's tickets read through to), else the first batch of its repo holding it live, else (a
   // tracker key only) the first of any repo, else outside: one node per tracker key, one per repo for
@@ -98,8 +110,7 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
       return own;
     }
     const shared = TRACKER_KEY.test(key);
-    const ids = where.get(key) ?? [];
-    const other = ids.find((id) => nodes.get(id).repo === b?.repo) ?? (shared ? ids[0] : undefined);
+    const [other] = elsewhere(b?.repo, key);
     if (other) return other;
     const out = idOf(shared ? OUTSIDE : `${OUTSIDE}${b?.repo ?? ''}\t`, key);
     if (!nodes.has(out)) nodes.set(out, { id: out, key, repo: shared ? null : b?.repo ?? null, outside: true, waits: [], condition: null, seenFrom: [] });
@@ -127,6 +138,12 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
     n.conds = [...new Set(to)].filter((id) => id !== n.id && !blockerThrough(nodes.get(id).t));
   }
   const { edges, standIn, promotion } = typedEdges(nodes, batches, { person, prWhy, rows });
+  // Every ticket `key` may mean from the batch at `stateDir`: the one resolveKey gives and, where the batch
+  // has none of its own, any other batch's of that key.
+  const named = (stateDir, key) => {
+    const id = resolveKey(stateDir, key), n = nodes.get(id);
+    return n.outside || n.stateDir === stateDir ? [id] : elsewhere(byState.get(stateDir)?.repo, key);
+  };
 
   const memo = new Map();
   // The ids a chain of waits from `start` ends at, each id read once, so a dense graph stays linear.
@@ -168,7 +185,7 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
   // Who moves next on node `n`: { owner, outside } (ownerOf).
   const ownerAt = (n) => ({ owner: ownerOf(n, batches, person, prWhy), outside: !!n.outside });
 
-  let cycles = null, edgeRoots = null, unexplained = null;
+  let cycles = null, ambiguous = null, edgeRoots = null, unexplained = null;
   return {
     nodes,
     edges,
@@ -176,6 +193,8 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
     get edgeRoots() { return (edgeRoots ??= edgeRootsOf(nodes)); },
     get unexplained() { return (unexplained ??= unexplainedOf(nodes)); },
     get cycles() { return (cycles ??= cyclesOf(nodes)); },
+    get ambiguous() { return (ambiguous ??= ambiguousOf(nodes, named)); },
+    named,
     // The keys a chain of waits from `keys` in queue `q`'s batch ends at, never `self`.
     rootsFrom: (q, keys, self = null) => {
       const s = stateOfQ(batches, q);
@@ -234,7 +253,14 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 // Beside the waits the walks above read, which they leave as they are, every node gets `edges`: each
 // { from, to, kind, source, since, ... } names what it waits on, why, the file that says so and when the
 // wait began (where the file keeps no time for it, the file's own last write; null only where neither is
-// known, a batch built in memory). The kinds:
+// known, a batch built in memory). Each also has:
+//   revision    the version of what it waits on that it was read at: a ticket's merge commit, else its PR's
+//               head, else its last change; a PR's head; the commit a promotion wait names; for a wait on a
+//               person, a session or a machine hold, when it began; null where none is kept
+//   scope       on an edge someone's word ends (APPROVAL_KINDS), what that word covers: { ticket, repo,
+//               base, head (its PR's, null before one) }, so one given at one head or for one base is not
+//               read as given for another; null on every other edge
+// The kinds:
 //   blocks      a hold on a key, as `waits` has it (`key`)
 //   on-base     a hold that waits for a key to reach the holder's base, which only an epic batch's epic
 //               PR takes there: a sibling merged into an epic base not yet promoted, the epic's own key,
@@ -305,9 +331,26 @@ export function prStates(t, ps, gate = {}) {
   ].filter(Boolean);
 }
 
+// The edges a person's or a session's word ends.
+const APPROVAL_KINDS = ['person', 'session', 'relay', 'put-off', 'design'];
+// The nodes that are work, and so may themselves be waiting; every other kind only holds.
+const WORK_NODES = ['ticket', 'outside', 'epic', 'pr'];
+// The status the last pass read of ticket `t`'s own open round of work, else null.
+const ownStatus = (t) => (ownPr(t) != null && Number(t.pr_status?.pr) === Number(ownPr(t)) ? t.pr_status : null);
+// The commits any one of which on a branch shows ticket node `n`'s merged work is there: its PR's merge
+// commit, and that of the promotion PR that took it on from an epic base. A ticket's merged_at keeps its
+// first merge through a rework, so with a PR of its own the promotion is dated by that PR's merge alone.
+const mergeOf = (t) => (t.result?.pr == null ? t.merged_at : prMergeRead(t, Number(t.result.pr)));
+const commitsOf = (n) => [...new Set([prStatusOf(n.t)?.merge_commit, promotionPr(n.b?.q, { merged_at: mergeOf(n.t) })?.merge_commit].filter(Boolean))];
+// The version of node `n` an edge to it is read at, or null.
+const revisionOf = (n) => (n?.t ? commitsOf(n)[0] ?? ownStatus(n.t)?.head ?? n.t.updated_at ?? n.t.added_at ?? null : null);
+// What a word on an edge of ticket node `n` covers.
+const scopeOf = ({ t, b }) => ({ ticket: t.key ?? null, repo: b?.repo ?? null, base: b?.q?.base ?? null, head: ownStatus(t)?.head ?? null });
+
 // Adds the typed nodes to `nodes` and every node's `edges`; returns { edges: every edge, in a stable order,
-// standIn(n, m): what ticket node `n`'s hold on node `m` waits on, as { to, kind, since? }, promotion(n, m):
-// the feature batch's open promotion PR that takes `m` to `n`'s base, or null }.
+// standIn(n, m): what ticket node `n`'s hold on node `m` waits on, as { to, kind, since?, revision? },
+// promotion(n, m): the feature batch's open promotion PR that takes `m` to `n`'s base, or null }.
+// `about` is the ticket node an edge from its PR is about.
 function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true } = {}) {
   const tickets = [...nodes.values()];
   for (const n of tickets) { n.kind = n.outside ? 'outside' : 'ticket'; n.edges = []; }
@@ -316,7 +359,11 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
     const sig = `${from.id}\n${e.to}\n${e.kind}`;
     if (seen.has(sig)) return;
     seen.add(sig);
-    const edge = { from: from.id, ...e };
+    const { revision, about = from, ...rest } = e;
+    const to = nodes.get(e.to);
+    const edge = { from: from.id, ...rest,
+      revision: revision ?? (WORK_NODES.includes(to?.kind) ? revisionOf(to) : e.since ?? null),
+      scope: APPROVAL_KINDS.includes(e.kind) && about.t ? scopeOf(about) : null };
     from.edges.push(edge);
     all.push(edge);
   };
@@ -352,7 +399,7 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
   const standIn = (n, m) => {
     const e = epicOfKey(m.key, n.repo);
     if (e) return { to: epicNode(e).id, kind: 'on-base' };
-    return offBase(n, m) ? { to: epicNode(m.b).id, kind: 'on-base', since: m.t.merged_at } : { to: m.id, kind: 'blocks' };
+    return offBase(n, m) ? { to: epicNode(m.b).id, kind: 'on-base', since: m.t.merged_at, revision: revisionOf(m) } : { to: m.id, kind: 'blocks' };
   };
   const prsOf = new Map();
   for (const n of tickets) {
@@ -360,17 +407,17 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
     const t = n.t, src = qSource(n.b);
     for (const w of n.waits) {
       const m = nodes.get(w);
-      const { to, kind, since = startOf(t, n.b) } = standIn(n, m);
-      add(n, { to, kind, source: src, since, key: m.key });
+      const { to, kind, since = startOf(t, n.b), revision } = standIn(n, m);
+      add(n, { to, kind, source: src, since, key: m.key, revision });
     }
     const c = t?.state === 'parked' ? t.park?.clears_when : null;
     if (t?.promotion_wait != null && epicBatch(n.b?.q) && c?.kind === 'commit-on' && String(c.sha) === String(t.promotion_wait)) {
-      add(n, { to: epicNode(n.b).id, kind: 'on-base', source: src, since: startOf(t, n.b), sha: String(c.sha) });
+      add(n, { to: epicNode(n.b).id, kind: 'on-base', source: src, since: startOf(t, n.b), sha: String(c.sha), revision: String(c.sha) });
     }
     const ps = prStatusOf(t);
     if (ps?.state === 'OPEN') {
       const pr = prNode(n.b, t.result.pr);
-      add(n, { to: pr.id, kind: 'pr-state', source: src, since: ps.head_at ?? ps.at ?? n.b?.queueAt ?? null, pr: pr.pr, states: prStates(t, ps, n.b?.gate) });
+      add(n, { to: pr.id, kind: 'pr-state', source: src, since: ps.head_at ?? ps.at ?? n.b?.queueAt ?? null, pr: pr.pr, states: prStates(t, ps, n.b?.gate), revision: ps.head ?? null });
       prsOf.set(n.b, [...(prsOf.get(n.b) ?? []), pr]);
     }
   }
@@ -418,7 +465,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     n.row = needs ? (off ? 'Put off' : 'Needs you') : groupOf(k) === 'waiting' ? 'Waiting' : null;
     if (needs || k === 'finishing') vacant.add(n.id);
     const why = () => (needs ? needsWhy(t, k) : t.state);
-    const putOff = (from, at, asks) => add(from, { to: personNode(off.by ?? meOf(b)).id, kind: 'put-off', source: b?.registerFile ?? src, since: off.at ?? at, by: off.by, why: asks });
+    const putOff = (from, at, asks) => add(from, { to: personNode(off.by ?? meOf(b)).id, kind: 'put-off', source: b?.registerFile ?? src, since: off.at ?? at, by: off.by, why: asks, about: n });
     if (t.state === 'parked' && designHold(q)) {
       const urls = designParkUrls(q) ?? [];
       const d = typed(`design:${n.repo ?? ''}`, { kind: 'design', key: `designs${n.repo ? ` ${n.repo}` : ''}`, repo: n.repo ?? null, batch: null, actor: 'session', urls: [] });
@@ -440,7 +487,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     if (t.state === 'done' && ps?.state === 'OPEN') {
       const pr = prNode(b, t.result.pr), at = ps.head_at ?? ps.at ?? b?.queueAt ?? null;
       if (off) putOff(pr, at, 'pr');
-      else if (prWhy?.({ q: b?.q, ctx: b?.ctx }, t)) add(pr, { to: personNode(meOf(b)).id, kind: 'person', source: src, since: at, role: 'you', why: 'pr' });
+      else if (prWhy?.({ q: b?.q, ctx: b?.ctx }, t)) add(pr, { to: personNode(meOf(b)).id, kind: 'person', source: src, since: at, role: 'you', why: 'pr', about: n });
       continue;
     }
     // A Needs-you row waits on whoever acts, whatever else holds it; a parked or failed ticket in another
@@ -591,7 +638,8 @@ function edgeRootsOf(nodes) {
 // Every cycle of waits and condition edges no batch's own plan reports: each strongly connected group of
 // two or more (strongGroups, as plan-batch.mjs parks a batch's hold cycles) that spans two or more batches
 // or goes through a condition edge. A cycle within one batch of holds alone is plan-batch's to park.
-// -> [{ sig, ids (sorted), edges: [{ from, to, cond }] }], each edge within the group.
+// -> [{ sig, ids (sorted), edges: [{ from, to, cond }], witness }], each edge within the group, and
+// `witness` one closed path through it (witnessOf).
 function cyclesOf(nodes) {
   const out = (id) => [...(nodes.get(id)?.waits ?? []), ...(nodes.get(id)?.conds ?? [])];
   const cycles = [];
@@ -603,10 +651,230 @@ function cyclesOf(nodes) {
       ...(nodes.get(from).conds ?? []).filter((to) => inG.has(to)).map((to) => ({ from, to, cond: true })),
     ]);
     if (new Set(ids.map((id) => nodes.get(id).stateDir)).size < 2 && !edges.some((e) => e.cond)) continue;
-    cycles.push({ sig: ids.join('\n'), ids, edges });
+    cycles.push({ sig: ids.join('\n'), ids, edges, witness: witnessOf(ids, out) });
   }
   return cycles;
 }
+
+// The shortest closed path of `next(id)` steps through the first of `ids`, one strongly connected group
+// sorted, as [first, ..., first]: the proof that none of them can clear.
+function witnessOf(ids, next) {
+  const [first] = ids, inG = new Set(ids), from = new Map();
+  for (let edge = [first]; edge.length;) {
+    const then = [];
+    for (const id of edge) {
+      for (const to of [...next(id)].sort()) {
+        if (to === first) {
+          const path = [first];
+          for (let x = id; x !== first; x = from.get(x)) path.unshift(x);
+          return [first, ...path];
+        }
+        if (inG.has(to) && !from.has(to)) { from.set(to, id); then.push(to); }
+      }
+    }
+    edge = then;
+  }
+  return [first];
+}
+
+// Whether tickets `ids`, all of one key, leave it unclear which is meant: two or more, not all through.
+const unclear = (nodes, ids) => ids.length > 1 && !ids.every((id) => blockerThrough(nodes.get(id).t));
+
+// Every hold whose key names tickets in several other batches (unclear): which of them it waits for is a
+// person's to say, and the walks follow the first. -> [{ sig, ids: [holder], key, candidates: [id] }]
+function ambiguousOf(nodes, named) {
+  return [...nodes.values()].filter((n) => !n.outside && n.t && holdsKept(n.t)).flatMap((n) => blockersOf(n.t).flatMap((key) => {
+    const candidates = named(n.stateDir, key);
+    return unclear(nodes, candidates) ? [{ sig: ['ambiguous', n.id, key, ...candidates].join('\n'), ids: [n.id], key, candidates }] : [];
+  }));
+}
+
+// ---- readiness ---------------------------------------------------------------------------------
+// Which tickets nothing holds, computed from the graph alone: no model, process or write. It starts and
+// releases nothing; pass/eligibility.mjs fairOrder orders what it calls ready.
+//
+// A ticket is ready when it is triaged, or held behind blockers alone, and has no open wait. A blocker the
+// queue records merged stays an open wait until `landed` finds its commit on the base as it is now, so a
+// base rewritten or reset since releases nothing. What cannot be read holds too: with no `landed`, every
+// merged blocker does. A ticket already released is still checked against the blockers it had: those its
+// triage record names, and those `prev` remembers. One of those in no batch has no merge commit to look
+// for, so the base must keep the commit it was at when the ticket was first read released (`tip`).
+//
+// Tickets joined by open waits are one component, with a hash (`part`) of everything read about it. One
+// whose hash is as it was in `prev` keeps its entries; only the others are computed.
+//   prev     the last result, or null; it may have been through JSON
+//   landed   ({ repo, base, commits }) -> true, false or null (unread): whether any of the commits is on the
+//            base (null: the repo's default branch) now (landedIn)
+//   tip      ({ repo, base }) -> that base's commit now, or null (unread) (tipIn): what a blocker in no
+//            batch, already let go, is checked by from then on
+// -> { v, entries: { id: entry }, reviews, computed: [ids computed, not kept] }. An entry:
+//   { id, key, repo, batch, ready, since: when it was added, hours: its slot time by size,
+//     path: the hours of the longest chain of tickets waiting on it, its own included,
+//     waits: [{ kind, why, key?, to?, path? }], deps: [{ key, repo, base, commits, tip?, landed }], part }
+// `reviews` lists what a person must settle, each once: { kind: 'cycle', path } with its witness, and
+// { kind: 'review', id, why, key?, to? } (an ambiguous key, a cycle in Jira's links, an open question).
+const READINESS_V = 1;
+export function readiness(graph, { prev = null, landed = null, tip = null } = {}) {
+  const was = prev?.v === READINESS_V ? prev.entries ?? {} : {};
+  const { nodes } = graph;
+  const reads = new Map();
+  // `read(at)`, asked once for each `at`; null where it throws or there is none.
+  const once = (read, at) => {
+    const k = JSON.stringify(at);
+    if (!reads.has(k)) {
+      let r = null;
+      try { r = read?.(at) ?? null; } catch { /* unread */ }
+      reads.set(k, r);
+    }
+    return reads.get(k);
+  };
+  const git = {
+    onBase: ({ repo, base, commits }) => { const r = commits.length ? once(landed, { repo, base, commits }) : null; return typeof r === 'boolean' ? r : null; },
+    tipOf: ({ repo, base }) => once(tip, { repo, base }),
+  };
+  const facts = new Map();
+  for (const n of [...nodes.values()]) if (n.kind === 'ticket' && n.t && n.t.state !== 'done') facts.set(n.id, factsOf(n, nodes, graph.named, was[n.id], git));
+  // An epic waits on the children holding it, so a chain of waits, or a cycle, may run through one.
+  for (const n of nodes.values()) if (n.kind === 'epic') facts.set(n.id, { links: n.edges.map((e) => e.to).filter((to) => facts.has(to)), hours: 0 });
+
+  const entries = {}, computed = [];
+  for (const ids of componentsOf(facts)) {
+    const part = createHash('sha256').update(JSON.stringify(ids.map((id) => [id, facts.get(id)]))).digest('hex');
+    const tickets = ids.filter((id) => facts.get(id).waits);
+    if (tickets.every((id) => was[id]?.part === part)) {
+      for (const id of tickets) entries[id] = was[id];
+      continue;
+    }
+    const { cyclic, path } = chainsOf(ids, facts);
+    for (const id of tickets) {
+      const { waits, deps, since, hours } = facts.get(id), n = nodes.get(id);
+      const all = cyclic.has(id) ? [...waits, { kind: 'cycle', why: 'cycle', path: cyclic.get(id) }] : waits;
+      entries[id] = { id, key: n.key, repo: n.repo ?? null, batch: n.batch ?? null, ready: !all.length, since, hours, path: path.get(id), waits: all, deps, part };
+      computed.push(id);
+    }
+  }
+  const reviews = new Map();
+  for (const e of Object.values(entries)) {
+    for (const { kind, ...w } of e.waits) {
+      if (kind === 'cycle') reviews.set(w.path.join('\n'), { kind, path: w.path });
+      else if (kind === 'review') reviews.set(JSON.stringify([e.id, w]), { kind, id: e.id, ...w });
+    }
+  }
+  return { v: READINESS_V, entries, reviews: [...reviews.values()], computed };
+}
+
+// What readiness reads of unfinished ticket node `n`, `was` its last entry: its open waits, the merged
+// blockers it is checked against (`deps`), and what it waits on that may itself be waiting (`links`).
+function factsOf(n, nodes, named, was, { onBase, tipOf }) {
+  const { t, b } = n;
+  const waits = [], deps = [], links = new Set();
+  const held = new Set(holdsKept(t) ? blockersOf(t) : []);
+  const before = new Map((was?.deps ?? []).map((d) => [d.key, d]));
+  const rec = b.triage?.(n.key);
+  const triaged = (Array.isArray(rec?.blockers) ? rec.blockers : []).map((x) => x?.key).filter(Boolean);
+  for (const key of new Set([...held, ...before.keys(), ...triaged])) {
+    const ids = named(n.stateDir, key), of = ids.map((id) => nodes.get(id));
+    const through = of.every((m) => !m.outside && blockerThrough(m.t));
+    // Let go with no merge commit here to look for: in no batch, and not named by the ticket's own hold.
+    const letGo = of.every((m) => m.outside) && !blockersOf(t).includes(key);
+    // A base's tip kept for one let go (`tip`) never shows that it landed, so it goes once that is not so.
+    const last = before.get(key), kept = last?.tip && !letGo ? undefined : last;
+    if (!held.has(key) && !kept && !through) {
+      // Neither holding it nor merged: triage or a person let it go. One in no batch was let go on the base
+      // as it is now, so that tip is what the base must keep.
+      if (letGo) {
+        const at = { repo: n.repo ?? null, base: b?.q?.base ?? null }, sha = tipOf(at);
+        if (sha) deps.push({ key, ...at, commits: [sha], tip: true, landed: true });
+        else waits.push({ kind: 'blocks', why: 'base not read', key, to: ids });
+      }
+      continue;
+    }
+    if (unclear(nodes, ids)) {
+      waits.push({ kind: 'review', why: 'ambiguous', key, to: ids });
+      ids.forEach((id) => links.add(id));
+      if (kept) deps.push({ ...kept, landed: null });
+      continue;
+    }
+    // One of another repo lands on that repo's default branch, never on its own batch's base alone. A
+    // merged one whose batch has gone since is read by what was kept of it.
+    const read = through ? of.map((m) => ({ key, repo: m.repo ?? null, base: m.repo === n.repo ? b?.q?.base ?? null : null, commits: commitsOf(m) }))
+      : kept && of.every((m) => m.outside) ? [kept] : null;
+    const got = read?.map((d) => ({ ...d, landed: onBase(d) }));
+    if (got) deps.push(...got);
+    // One gone round again since it merged stays a dependency, so its next merge is checked too.
+    else if (kept) deps.push({ ...kept, landed: null });
+    if (got?.every((d) => d.landed)) continue;
+    waits.push({ kind: 'blocks', why: !got ? 'not merged' : got.some((d) => d.landed === false) ? 'not on the base' : 'base not read', key, to: ids });
+    ids.forEach((id) => links.add(id));
+  }
+  for (const e of n.edges) {
+    if (e.kind === 'blocks') continue; // read above, as an on-base edge's key is
+    if (e.kind !== 'on-base' || !e.key) waits.push({ kind: e.kind, why: e.why ?? null, to: [e.to], revision: e.revision, scope: e.scope });
+    if (WORK_NODES.includes(nodes.get(e.to).kind)) links.add(e.to);
+  }
+  for (const key of keysOf(t.cycle_link)) waits.push({ kind: 'review', why: 'linked in Jira as blocked by one held behind it', key });
+  if ((t.open_questions ?? 0) > 0) waits.push({ kind: 'review', why: 'open question' });
+  // One held behind blockers alone is triaged once they let it go. What else keeps a triaged one from
+  // starting is readyToStart's to say: with no question and no cycle, a deferred child's move.
+  const next = isHeld(t) && held.size ? { ...t, state: 'triaged' } : t;
+  if (next.state !== 'triaged') waits.push({ kind: 'state', why: t.state ?? null });
+  else if (!readyToStart({ ...next, open_questions: 0, cycle_link: null })) waits.push({ kind: 'state', why: 'deferred' });
+  const size = String(rec?.size ?? '').trim().toUpperCase();
+  return { waits, deps, links: [...links].sort(), since: t.added_at ?? null, hours: FALLBACK_SLOT_HOURS[size] ?? FALLBACK_SLOT_HOURS.unknown };
+}
+
+// The ids of `facts` grouped by the links joining them, whichever way each points, every group sorted. One
+// linked to and not in `facts` (an outside key, a merged ticket) still joins those that wait on it.
+function componentsOf(facts) {
+  const up = new Map();
+  const top = (id) => { let x = id; while (up.has(x)) x = up.get(x); if (x !== id) up.set(id, x); return x; };
+  for (const [id, f] of facts) for (const to of f.links) { const a = top(id), b = top(to); if (a !== b) up.set(a, b); }
+  const groups = new Map();
+  for (const id of [...facts.keys()].sort()) {
+    const r = top(id);
+    if (!groups.has(r)) groups.set(r, []);
+    groups.get(r).push(id);
+  }
+  return [...groups.values()];
+}
+
+// Within one component: `cyclic`, each id on a cycle to its group's witness path, and `path`, each id to the
+// hours of the longest chain waiting on it, its own included. A chain ends at a cycle, which never clears.
+function chainsOf(ids, facts) {
+  const links = (id) => facts.get(id).links.filter((to) => facts.has(to));
+  const cyclic = new Map();
+  for (const g of [...strongGroups(ids, links), ...ids.filter((id) => links(id).includes(id)).map((id) => [id])]) {
+    const path = witnessOf([...g].sort(), links);
+    for (const id of g) if (!cyclic.has(id)) cyclic.set(id, path);
+  }
+  const behind = new Map(ids.map((id) => [id, []]));
+  for (const id of ids) for (const to of links(id)) behind.get(to).push(id);
+  const path = new Map();
+  const longest = (id) => {
+    if (!path.has(id)) path.set(id, facts.get(id).hours + (cyclic.has(id) ? 0 : Math.max(0, ...behind.get(id).map(longest))));
+    return path.get(id);
+  };
+  ids.forEach(longest);
+  return { cyclic, path };
+}
+
+// readiness's `landed`, over git: `gitOf(repo)` runs git in a clone of the repo, as clears-when.mjs
+// isAncestor takes it, or is null where there is none; `defaultOf(repo)` is its default branch. A base is
+// read as that clone last fetched it. A commit the clone lacks is unread rather than absent, and a git that
+// fails throws, which readiness reads as unread.
+export const landedIn = (gitOf, defaultOf = () => null) => ({ repo, base, commits }) => {
+  const git = gitOf(repo), branch = base ?? defaultOf(repo);
+  if (!git || !branch) return null;
+  const known = commits.filter((sha) => hasCommit(git, sha));
+  if (known.some((sha) => isAncestor(git, sha, `origin/${branch}`))) return true;
+  return known.length === commits.length ? false : null;
+};
+// readiness's `tip`, over the same git.
+export const tipIn = (gitOf, defaultOf = () => null) => ({ repo, base }) => {
+  const git = gitOf(repo), branch = base ?? defaultOf(repo);
+  const r = git && branch ? git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]) : null;
+  return r?.ok && /^[0-9a-f]{40}$/.test(r.out.trim()) ? r.out.trim() : null;
+};
 
 // Where reportCycles records each cycle it has reported, for every batch of every repo on this computer:
 // one pass's report stands for all of them.
@@ -615,20 +883,21 @@ const cyclesDir = () => join(E.HOME, '.desk-autopilot', 'wait-graph', 'cycles');
 // verdict (supervisor.mjs ends a pass at 20 minutes, PASS_TIMEOUT_MS), so the cycle is reported again.
 const CLAIM_MS = 30 * 60 * 1000;
 
-// The pass's report-only lines for cycles not reported before: one per cycle, on the first pass of any
-// batch that sees it, never again while it stands. A marker file per cycle, created exclusively, is the
+// The pass's report-only lines for cycles not reported before, and for ambiguous holds (ambiguousOf), which
+// are read as cycles are here: the marker of one keeps its witness path, of the other the key and the
+// tickets it may mean, for a person to settle. One per cycle, on the first pass of any batch that sees it, never again while it stands. A marker file per cycle, created exclusively, is the
 // claim, so two passes building the graph at once report it once between them; `delivered()`, called
 // once the pass has printed its verdict, makes each claim a report made. With `complete` (every queue
 // read), a marker whose cycle is gone is dropped, so a cycle that forms again is reported again. A `dry`
 // pass lists the cycles with no marker and writes nothing.
 // -> { lines, delivered() }
 export function reportCycles(graph, { dir = cyclesDir(), complete = true, dry = false, now = Date.now() } = {}) {
-  const cycles = graph.cycles;
+  const cycles = [...graph.cycles, ...graph.ambiguous];
   const file = (c) => join(dir, `${createHash('sha256').update(c.sig).digest('hex').slice(0, 24)}.json`); // cut-ok: a hash
   // This pass's own claims carry its token, so it never marks delivered a marker another pass has since
   // dropped (its cycle gone) or taken over.
   const token = `${process.pid}-${randomBytes(6).toString('hex')}`;
-  const record = (c, delivered) => `${JSON.stringify({ ids: c.ids, at: new Date(now).toISOString(), delivered, token })}\n`;
+  const record = (c, delivered) => `${JSON.stringify({ ids: c.ids, ...(c.witness ? { witness: c.witness } : { review: 'ambiguous', key: c.key, candidates: c.candidates }), at: new Date(now).toISOString(), delivered, token })}\n`;
   if (!dry) mkdirSync(dir, { recursive: true });
   const claimed = cycles.filter((c) => (dry ? !existsSync(file(c)) : claim(file(c), record(c, false), now)));
   if (complete && !dry) {
@@ -637,7 +906,7 @@ export function reportCycles(graph, { dir = cyclesDir(), complete = true, dry = 
   }
   const ours = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')).token === token; } catch { return false; } };
   return {
-    lines: claimed.map((c) => cycleLine(graph, c)),
+    lines: claimed.map((c) => (c.witness ? cycleLine(graph, c) : ambiguousLine(graph, c))),
     delivered: () => { if (!dry) for (const c of claimed) if (ours(file(c))) publish(file(c), record(c, true), true); },
   };
 }
@@ -668,11 +937,13 @@ function claim(f, body, now) {
   return publish(f, body);
 }
 
+const placeOf = (graph) => (id) => { const x = graph.nodes.get(id); return `${x.key} (${[x.repo, x.batch].filter(Boolean).join(' ') || 'outside'})`; };
+const ambiguousLine = (graph, c) => `WAIT-GRAPH AMBIGUOUS (report only): ${placeOf(graph)(c.ids[0])} is held behind ${c.key}, which names ${c.candidates.length} tickets: ${c.candidates.map(placeOf(graph)).join(', ')}; a person says which it waits for`;
 function cycleLine(graph, c) {
-  const at = (id) => { const x = graph.nodes.get(id); return `${x.key} (${[x.repo, x.batch].filter(Boolean).join(' ') || 'outside'})`; };
+  const at = placeOf(graph);
   const edge = (e) => `${at(e.from)} waits on ${at(e.to)}${e.cond ? ` (condition: ${describeCond(graph.nodes.get(e.from).condition)})` : ''}`;
   const batches = new Set(c.ids.map((id) => graph.nodes.get(id).stateDir)).size;
-  return `WAIT-GRAPH CYCLE (report only): ${c.ids.length} ticket(s) across ${batches} batch(es) wait on each other, so none can clear: ${c.edges.map(edge).join('; ')}`;
+  return `WAIT-GRAPH CYCLE (report only): ${c.ids.length} ticket(s) across ${batches} batch(es) wait on each other, so none can clear: ${c.edges.map(edge).join('; ')}; witness path: ${c.witness.map((id) => graph.nodes.get(id).key).join(' > ')}`;
 }
 
 // Whether the person moves a node next, from ownerFrom's { owner, outside }: one in a batch that is theirs.

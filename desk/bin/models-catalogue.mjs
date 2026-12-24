@@ -10,8 +10,9 @@
 //                                        { v: 1, sources: [{ id, url, licence, attribution, rights_until }] },
 //                                        `url` the feed's own, `rights_until` null where the licence has no end
 //   catalogue/<source>/<rev>-<hash>.json a revision, never rewritten
-//   catalogue/<source>.json              the revision in force, when it was last confirmed, how long that stands, and
-//                                        every path (`gone`) that another revision has listed and it does not
+//   catalogue/<source>.json              the revision in force, when it was last confirmed, how long that stands,
+//                                        every path (`gone`) that another revision has listed and it does not, and
+//                                        when each path it lists last had a price move (`repriced`)
 //   catalogue/<source>.attempt.json      the last refresh: why it failed, and the time before which none is made
 //
 //   node models-catalogue.mjs refresh <feed> --owner <owner>       reads the feed once more; exit 1 unless it is confirmed
@@ -161,6 +162,13 @@ function goneFrom(was, rows) {
   const paths = new Set(rows.map((r) => r.path));
   return [...new Set([...(was?.body.rows.map((r) => r.path) ?? []), ...(was?.pin.gone ?? [])])].filter((p) => !paths.has(p));
 }
+// When each path `rows` list last had a price move, by path: `at` where one `was` lists has moved now. A price
+// that was not known before has not moved.
+function repricedIn(was, rows, at) {
+  const before = new Map(was?.body.rows.map((r) => [r.path, r]) ?? []);
+  const moved = (r, o) => PRICES.some((f) => o[f] !== null && (o[f] !== r[f] || o.currency !== r.currency));
+  return Object.fromEntries(rows.map((r) => [r.path, before.has(r.path) && moved(r, before.get(r.path)) ? at : was?.pin.repriced?.[r.path]]).filter(([, t]) => t));
+}
 
 // Puts an input that passed every check in force: as the next revision, or, where it says what the one in
 // force says, as that one confirmed again.  -> { status: 'published' | 'unchanged' | 'superseded', rev }
@@ -183,7 +191,7 @@ function accept(owner, usage, { kind, source, sha, raw, as_of, effective_from, e
       const prev = was ? { rev: was.pin.rev, file: was.pin.file, sha256: was.pin.sha256 } : null;
       pin = { rev, ...writePinned(dir, kindOf(id), rev, { v: 1, owner, kind, sha256: sha, ...next, prev }) };
     }
-    writePointer(dir, kindOf(id), { v: 1, owner, ...pin, last: Math.max(pin.rev, was?.pin.last ?? 0), gone: goneFrom(was, rows), etag, checked_at, fresh_until, changed_at: at, rolled_back_at: null });
+    writePointer(dir, kindOf(id), { v: 1, owner, ...pin, last: Math.max(pin.rev, was?.pin.last ?? 0), gone: goneFrom(was, rows), repriced: repricedIn(was, rows, at), etag, checked_at, fresh_until, changed_at: at, rolled_back_at: null });
     attempted(dir, id, started, now);
     return { status: again ? 'unchanged' : 'published', rev: pin.rev, coverage };
   });
@@ -338,7 +346,7 @@ function heldNow(dir, id, { pin, body }, now) {
 // Every source `owner` has tried, its last good rows shown whatever has happened since. `held` says why a
 // row may not be relied on; `failed` is the last refresh's failure, null once one has succeeded.
 //   -> [{ id, state: 'current' | 'absent' | 'unreadable', why?, provider, rev, source, sha256, as_of, effective_from,
-//         effective_to, checked_at, fresh_until, coverage, quarantined, held, failed, rows: [{ …row, held }], gone }]
+//         effective_to, checked_at, fresh_until, coverage, quarantined, held, failed, rows: [{ …row, held }], gone, repriced: { <path>: when } }]
 export function readCatalogue(owner, { usage, now = Date.now() } = {}) {
   const dir = checkedDir(owner, usage), sub = join(dir, SUB);
   if (!existsSync(sub)) return [];
@@ -347,12 +355,12 @@ export function readCatalogue(owner, { usage, now = Date.now() } = {}) {
     const a = attemptNow(dir, id);
     const failed = a?.code ? { at: a.at, code: a.code, http: a.http, retry_at: a.retry_at } : null;
     const got = pinnedNow(dir, kindOf(id), owner);
-    if (got.state !== 'current') return { id, state: got.state, ...(got.why ? { why: got.why } : {}), provider: FEEDS[id]?.provider ?? null, failed, rows: [], gone: [] };
+    if (got.state !== 'current') return { id, state: got.state, ...(got.why ? { why: got.why } : {}), provider: FEEDS[id]?.provider ?? null, failed, rows: [], gone: [], repriced: {} };
     const { pin, body } = got, held = heldNow(dir, id, got, now);
     return { id, state: 'current', provider: body.source.provider, rev: pin.rev, source: body.source, sha256: body.sha256, as_of: body.as_of,
       effective_from: body.effective_from, effective_to: body.effective_to, checked_at: pin.checked_at, fresh_until: pin.fresh_until,
       coverage: body.coverage, quarantined: body.quarantined, held, failed,
-      rows: body.rows.map((r) => ({ ...r, held: [...held, ...(isFable(r.path) ? ['prohibited_model'] : [])] })), gone: pin.gone };
+      rows: body.rows.map((r) => ({ ...r, held: [...held, ...(isFable(r.path) ? ['prohibited_model'] : [])] })), gone: pin.gone, repriced: pin.repriced ?? {} };
   });
 }
 

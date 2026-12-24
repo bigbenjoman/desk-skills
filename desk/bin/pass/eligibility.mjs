@@ -195,6 +195,38 @@ export function* decideEligibility(s) {
   yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced, repairThrough };
 }
 
+// The order ready tickets of several repos would start in, by fair repo share, then age, then critical path,
+// then id. It only orders: no pass starts by it, and every hold and tier above still applies to a start.
+//   entries   wait-graph.mjs readiness's entries (an array, or its `entries`); only ready ones are ordered
+//   share     what the last fairOrder or startTurn returned, or null: { clock: the turn last started, used:
+//             { [repo]: where its last start's turn ended }, turns: { [id]: the turn a ready ticket holds } }
+// A ticket takes a turn when it is first ready: the end of its repo's last one, which lasts its hours, and
+// never before `clock`, so a repo that had nothing ready neither saves up turns nor loses its next one.
+// Tickets ready together take theirs oldest first (one with no known time first of all), then the longest
+// critical path. A turn is kept while the ticket stays ready, so another ticket held or released since
+// moves nothing else, and nothing ready later passes one ahead of it in its repo.
+// -> { order: the entries in order, share }
+export function fairOrder(entries, share = null) {
+  const ready = (Array.isArray(entries) ? entries : Object.values(entries)).filter((e) => e.ready).sort(byAge);
+  const turns = {}, ends = {};
+  const take = (e, turn) => {
+    turns[e.id] = turn;
+    ends[e.repo] = Math.max(ends[e.repo] ?? 0, turn + e.hours);
+  };
+  for (const e of ready) if (share?.turns?.[e.id] != null) take(e, share.turns[e.id]);
+  for (const e of ready) if (turns[e.id] == null) take(e, Math.max(nextTurn(share, e.repo), ends[e.repo] ?? 0));
+  return { order: ready.sort((a, b) => turns[a.id] - turns[b.id] || byAge(a, b)), share: { clock: share?.clock ?? 0, used: { ...share?.used }, turns } };
+}
+const waitingSince = (e) => Date.parse(e.since ?? '') || 0;
+const byAge = (a, b) => waitingSince(a) - waitingSince(b) || b.path - a.path || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const nextTurn = (share, repo) => Math.max(share?.clock ?? 0, share?.used?.[repo] ?? 0);
+// `share` once entry `e` has started. Only a start is charged to its repo, never a place in an order.
+export function startTurn(share, e) {
+  const { [e.id]: held, ...turns } = share?.turns ?? {};
+  const turn = held ?? nextTurn(share, e.repo);
+  return { clock: Math.max(share?.clock ?? 0, turn), used: { ...share?.used, [e.repo]: Math.max(share?.used?.[e.repo] ?? 0, turn + e.hours) }, turns };
+}
+
 // Config §3b Expedite label: with an expedited ticket ready to start on this computer (`s.expedite`,
 // { key, paced }) and the batch's own number (`s.concurrency`) all in use, its base conflict fix
 // included, the batch's number for this pass is one higher, never above the §3b cap (`s.cap`). The

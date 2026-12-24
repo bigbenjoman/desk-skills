@@ -45,10 +45,61 @@ describe('the Repos table', () => {
     open();
     await waitFor(() => expect(rowOf('acme__forewatt')).toBeTruthy());
     expect([...document.querySelectorAll('thead th')].map((th) => th.textContent))
-      .toEqual(['Repo', 'Last pass', 'Run', 'Ready', 'Merging', 'Wait', 'Needs you ↓', 'Done', 'All done by', 'Workers']);
+      .toEqual(['Repo', 'Last pass', 'Run', 'Ready', 'Merging', 'Wait', 'Needs you', 'Done', 'Workers']);
+    expect(screen.getByRole('columnheader', { name: 'Needs you' }).getAttribute('aria-sort')).toBe('descending');
     const cells = (id) => [...rowOf(id).children].map((td) => td.textContent);
-    expect(cells('acme__desk-skills')).toEqual(['acme/desk-skills', '● supervisor · just now', '4', '17', '2', '14', '–', '90', 'no date yet', '4 of 3012 ready, no free slot12 ready, no free slotDS-606 is running and collides with 12 ready tickets, so they wait for it. Raising workers won’t help until DS-606 finishes.']);
-    expect(cells('acme__ai-agents').slice(2, 9)).toEqual(['3', '3', '0', '14', '◆ 6+17 put off', '141', 'Mon 18:32']);
+    expect(cells('acme__desk-skills')).toEqual(['desk-skillsacme', '● supervisor · just now', '4', '17', '2', '14', '–', '90no date yet', '4 of 3012 ready, no free slot12 ready, no free slotDS-606 is running and collides with 12 ready tickets, so they wait for it. Raising workers won’t help until DS-606 finishes.']);
+    expect(cells('acme__ai-agents').slice(2, 8)).toEqual(['3', '3', '0', '14', '◆ 6+17 put off', '141all by Mon 18:32']);
+  });
+
+  it('the totals count every repo listed, and the callout how many queues have tickets ready', async () => {
+    const go = vi.fn();
+    render(<Repos path="/repos" go={go} snapshot={{ at: ago(0), repos: HOME.repos, needs_you: { count: 25 } }} routes={{ inbox: () => null }} get={async () => json(HOME)} />);
+    await waitFor(() => expect(rowOf('acme__forewatt')).toBeTruthy());
+    expect([...document.querySelectorAll('[data-totals] [data-figure]')].map((f) => [f.dataset.figure, f.querySelector('dd').textContent]))
+      .toEqual([['repos', '5'], ['running', '7'], ['ready', '20'], ['needs_you', '25']]);
+    expect(document.querySelector('[data-callout-ready] b').textContent).toBe('20 ready across 2 queues');
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect holds' }));
+    expect(go).toHaveBeenCalledWith('/inbox');
+  });
+
+  it('with nothing ready there is no callout', async () => {
+    open({ ...HOME, repos: [row('desk-skills')] });
+    await waitFor(() => expect(rowOf('acme__forewatt')).toBeTruthy());
+    expect(document.querySelector('[data-callout-ready]')).toBeNull();
+  });
+
+  it('the search finds a repo by its name, its owner or a batch of its, and offers to clear one that finds none', async () => {
+    open();
+    await waitFor(() => expect(rowOf('acme__forewatt')).toBeTruthy());
+    const listed = () => [...document.querySelectorAll('tbody [data-repo]')].map((r) => r.dataset.repo);
+    const find = (value) => fireEvent.change(screen.getByRole('searchbox', { name: 'Search repositories' }), { target: { value } });
+    find('Studia');
+    expect(listed()).toEqual(['acme__studia-web', 'acme__studia-zendesk']);
+    expect(document.querySelector('[data-results]').textContent).toBe('2 results');
+    find('ds-631');
+    expect(listed()).toEqual(['acme__desk-skills', 'acme__desk-skills:DS-631']);
+    find('acme/');
+    expect(document.querySelector('[data-results]').textContent).toBe('5 results');
+    find('nothing');
+    expect(listed()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(document.querySelector('[data-results]').textContent).toBe('5 results');
+  });
+
+  it('with no snapshot and no answer, no figure is given and no repo is said to be missing', async () => {
+    render(<Repos path="/repos" go={vi.fn()} snapshot={null} get={async () => { throw new Error('down'); }} />);
+    expect((await screen.findByRole('alert')).textContent).toBe("The server didn't answer.");
+    expect([...document.querySelectorAll('[data-totals] dd')].map((d) => d.textContent)).toEqual(['—', '—', '—', '—']);
+    expect(document.body.textContent).not.toContain('No repos set up yet');
+  });
+
+  it("a repo's running workers open the Workers screen, not its Queue", async () => {
+    const go = vi.fn();
+    render(<Repos path="/repos" go={go} snapshot={{ at: ago(0), repos: HOME.repos }} routes={{ workers: () => null }} get={async () => json(HOME)} />);
+    fireEvent.click(within(cell('acme__ai-agents', 'workers')).getByRole('button', { name: 'View 3 of 3' }));
+    expect(go.mock.calls).toEqual([['/workers']]);
+    expect(within(cell('acme__studia-zendesk', 'workers')).queryByRole('button')).toBeNull();
   });
 
   it('AC2 sorts by needs-you, most first, then by running, each batch under its repo', async () => {
@@ -98,7 +149,7 @@ describe('the Repos table', () => {
     open();
     await waitFor(() => expect(rowOf('acme__forewatt')).toBeTruthy());
     expect(cell('acme__forewatt', 'last-pass').textContent).toBe('◌ not set up');
-    expect(rowOf('acme__forewatt').firstElementChild.textContent).toBe('acme/forewatt');
+    expect(rowOf('acme__forewatt').firstElementChild.textContent).toBe('forewattacme');
   });
 
   it("AC7 clicking desk-skills' row opens its Queue, and a batch's row its batch's", async () => {
