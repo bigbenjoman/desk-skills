@@ -26,7 +26,8 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { isNone } from './config-schema.mjs';
 import { rulesPath, statePath } from './batch-state.mjs';
-import { deskJira, JIRA_TIMEOUT_MS, ticketText } from './ticket-text.mjs';
+import { SEMANTIC_OPENING } from './prompt-openings.mjs';
+import { deskJira,JIRA_TIMEOUT_MS, ticketText } from './ticket-text.mjs';
 import { startLog } from './triage-log.mjs';
 import { triageCall, triageRoute } from './triage-route.mjs';
 
@@ -51,7 +52,7 @@ export function requestFor({ ticket, kind, text, repo }) {
   return { version: VERSION, ticket, kind, question: QUESTIONS[kind], text, repo };
 }
 
-export const semanticPrompt = (request) => `Read-only semantic check. Read code on the requested base. Return only JSON with verdict (pass, fail or unsure), evidence (array of strings), confidence (0 to 1). Do not edit files or delegate.\n${JSON.stringify(request)}`;
+export const semanticPrompt = (request) => `${SEMANTIC_OPENING}Read code on the requested base. Return only JSON with verdict (pass, fail or unsure), evidence (array of strings), confidence (0 to 1). Do not edit files or delegate.\n${JSON.stringify(request)}`;
 
 // -> {reply} for a reply matching the schema, else {why}. Fields beyond the three are ignored.
 export function parseReply(raw) {
