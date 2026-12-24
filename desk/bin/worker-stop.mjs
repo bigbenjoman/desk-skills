@@ -36,6 +36,40 @@ export function workerProcs(sid, rows, self = process.pid) {
 // processes a stop target covers, so the pids queue.mjs stop records are the ones endProcs signals.
 export const targetPids = (target, rows) => rows.filter((r) => target.groups.includes(r.pgid) || target.pids.includes(r.pid)).map((r) => r.pid);
 
+// A wrapper's pid file ($DESK_STATE/workers/<key>.pid), `<pid> <session id>`: -> { pid, session } or null.
+export const readPid = (file) => {
+  try {
+    const [p, session = null] = readFileSync(file, 'utf8').trim().split(/\s+/);
+    const pid = Number(p);
+    return Number.isInteger(pid) && pid > 1 ? { pid, session } : null;
+  } catch { return null; }
+};
+
+// Why session `sid`'s writer is not known to have ended, or null where it has: a second writer may start
+// on its branch only on null. It has not ended while a process still runs the session, or while one is
+// left in the group its wrapper led (`pidFile`), whose parent is gone and whose command line names no
+// session. A group recorded before this computer last started (`bootMs`) went with the restart, so its
+// number may be another's now. An unread process table is never taken as an end. With `strict`, neither
+// is a session no pid file names, nor one whose worktree processes work in: `users` is those
+// (suite-wait.mjs dirUsers), null where they could not be read.
+export function writerHeld(sid, { pidFile, rows = processRows, bootMs = null, strict = false, users = null }) {
+  let table;
+  try { table = rows(); } catch (e) { return `the process table could not be read (${e.message})`; }
+  const running = targetPids(workerProcs(sid, table), table);
+  if (running.length) return `pid ${running.join(', ')} still runs session ${sid}`;
+  const rec = readPid(pidFile);
+  const recorded = rec?.session === sid;
+  if (recorded && (bootMs == null || writtenAt(pidFile) >= bootMs)) {
+    const left = table.filter((r) => r.pgid === rec.pid || r.pid === rec.pid).map((r) => r.pid);
+    if (left.length) return `pid ${left.join(', ')} is left in process group ${rec.pid}, which session ${sid} ran in`;
+  }
+  if (!strict) return null;
+  if (!recorded) return `no record names the process group session ${sid} ran in`;
+  if (!users) return 'the processes working in its worktree could not be read';
+  return users.length ? `pid ${users.map((u) => u.pid).join(', ')} works in its worktree` : null;
+}
+const writtenAt = (file) => { try { return statSync(file).mtimeMs; } catch { return Infinity; } };
+
 // SIGTERM every group and pid `target` names, wait up to `graceMs` for them to go, then SIGKILL what is
 // left and wait up to `killMs`. -> { ended: [pid], left: [pid] }: those that were signalled and went,
 // and those still alive at the end.

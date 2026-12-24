@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recordExit, stopsFile, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
+import { recordExit, stopsFile, writerHeld, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
 import { baseStopRowOf, logMarkersOf, recordBaseStop, recordSessionStop, stopRowOf } from '../desk/bin/stop-row.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -142,6 +142,23 @@ t('worker-stop.mjs exit merges the code into the session\'s record', j(read()), 
 let rc = 0;
 try { execFileSync('node', [BIN, 'exit', file, 's5', 'x'], { stdio: 'ignore' }); } catch (e) { rc = e.status; }
 t('worker-stop.mjs exit refuses a code that is not a number', rc, 2);
+
+// writerHeld: why a session's writer is not known to have ended, over a made-up process table.
+{
+  const pidFile = join(scratch('worker-stop-held-'), 'P.pid');
+  writeFileSync(pidFile, '500 s-1\n');
+  const p = (pid, ppid, pgid, args) => ({ pid, ppid, pgid, args });
+  const held = (rows, o = {}) => writerHeld('s-1', { pidFile, rows: () => rows, ...o });
+  t('DS-1870 AC1 a process left in the group a dead wrapper led holds it', held([p(501, 1, 500, 'node x')]), 'pid 501 is left in process group 500, which session s-1 ran in');
+  t('DS-1870 AC1 a live wrapper and its child hold it', held([p(500, 1, 500, 'claude --resume s-1'), p(501, 500, 500, 'node x')]), 'pid 500, 501 still runs session s-1');
+  t('DS-1870 AC1 a process table that cannot be read holds it', writerHeld('s-1', { pidFile, rows: () => { throw new Error('no ps'); } }), 'the process table could not be read (no ps)');
+  t('DS-1870 with every process gone it has ended', held([p(7, 1, 7, 'node y')], { strict: true, users: [] }), null);
+  const other = { pidFile: join(dirname(pidFile), 'none.pid') };
+  t('DS-1870 a session no pid file names has ended only where that is enough', j([held([], other), held([], { ...other, strict: true, users: [] })]), j([null, 'no record names the process group session s-1 ran in']));
+  t('DS-1870 strict, worktree users unread or present hold it', j([held([], { strict: true }), held([], { strict: true, users: [{ pid: 9 }] })]), j(['the processes working in its worktree could not be read', 'pid 9 works in its worktree']));
+  const reused = [p(500, 1, 500, 'node other')];
+  t('DS-1870 a group recorded before a restart is another\'s now', j([held(reused, { bootMs: Date.now() + 60_000 }), held(reused, { bootMs: 1000 }) != null]), j([null, true]));
+}
 
 // writtenSince: a handoff briefing written since the session's spawn.
 const since = join(dir, 'A.settings.json');

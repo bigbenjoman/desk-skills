@@ -1946,6 +1946,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
+  get bootMs() { return bootMs; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
   get recordRunning() { return recordRunning; },

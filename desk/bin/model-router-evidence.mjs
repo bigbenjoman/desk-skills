@@ -43,9 +43,10 @@ export const NO_CODE = 'no_code';
 export const KINDS = Object.freeze(['fresh', 'fix', NO_CODE, 'resumed', 'restarted']);
 // The fix-tries.mjs kinds whose brief says to change no code: a review of a head, and missing screenshots.
 const CODELESS = Object.freeze(['rereview', 'capture']);
-// `main` is pass.mjs's spawn loop; the rest are pass/start-local.mjs spawnHandoff, pass/holds-run.mjs
-// spawnAudit, pass/start-basefix.mjs spawnBaseFix and pass/start-cloud.mjs spawnCloud and sendCloudFix.
-export const PATHS = Object.freeze(['main', 'handoff', 'hold_release', 'base_fix', 'cloud']);
+// `main` is pass.mjs's spawn loop; the rest are pass/start-local.mjs spawnHandoff and startFromCheckpoint,
+// pass/holds-run.mjs spawnAudit, pass/start-basefix.mjs spawnBaseFix and pass/start-cloud.mjs spawnCloud
+// and sendCloudFix.
+export const PATHS = Object.freeze(['main', 'handoff', 'checkpoint', 'hold_release', 'base_fix', 'cloud']);
 export const UNOBSERVED = 'unobserved';
 export const NO_FALLBACK = 'none';
 // Whether a read fallback is one: `{ from, reason }`, or an older line's bare reason code; never `none` or `unknown`.

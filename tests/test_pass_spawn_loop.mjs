@@ -183,6 +183,9 @@ const { threw, calls } = withNoIo(() => {
     t('DS-1315 AC8 a resume on a Codex build is a park-ask, saying why', `${r.verdict.type} ${/a Codex build on #4 Codex Pro cannot resume its session/.test(r.verdict.line)}`, 'park-ask true');
     t('DS-1315 AC8 with no slot, login, setup or start: neither Codex nor Claude is launched',
       types(r.actions).filter((x) => ['take-slot', 'take-cloud-slot', 'login', 'setup', 'start', 'place'].includes(x)).length, 0);
+    // DS-1870: with the checkpoint start taken out, or not reached, an approved checkpoint starts nothing.
+    const approved = step(snap(ticket('A', { resume: 'pending', ...codex, checkpoint: { session: 's', approved: { by: 'owner' } } }), { resume: true }), { fresh: false });
+    t('DS-1870 rollback: the spawn loop alone still holds an interrupted build with an approved checkpoint', j([approved.verdict.type, types(approved.actions).includes('start')]), j(['park-ask', false]));
     const claude = step(snap(ticket('A', { resume: 'pending', login: { name: 'a' } }), { resume: true }), { fresh: false });
     t('a Claude worker\'s resume still starts', claude.verdict.how, 'resume');
   }
