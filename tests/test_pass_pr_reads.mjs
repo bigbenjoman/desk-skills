@@ -1,6 +1,6 @@
 // suite: pass-pr-reads (the real pass.mjs's GitHub reads in a supervisor tick)
 // layer: L3
-// covers: desk/bin/pass.mjs desk/bin/pr-status-batch.mjs desk/bin/pr-reads.mjs desk/bin/pass/pr-read.mjs desk/bin/pass/pr-changes.mjs
+// covers: desk/bin/pass.mjs desk/bin/pr-status-batch.mjs desk/bin/pr-reads.mjs desk/bin/pass/pr-read.mjs desk/bin/pass/pr-changes.mjs desk/bin/pass/child-reads.mjs
 // AC4: a pass the supervisor starts, its queue holding N tickets with open PRs (one a draft),
 // against a fake gh that logs every call, with the tick's batched read (pr-status-batch.mjs) named in
 // DESK_PR_TICK, makes no per-PR `gh pr view` and no `gh pr list`: every PR's status, and the draft's
@@ -8,7 +8,7 @@
 // while the tick shows the PR unchanged, so a second pass in a later tick makes no GitHub read at all.
 // Scratch directory only: nothing touches GitHub.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -237,6 +237,83 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   due();
   const three = pass(free);
   t('DS-1915 once the epic\'s last promotion merges, its child is no longer left out for it', [three.ended, listed()], [true, [true, false]]);
+}
+
+// Steps the pass tries again every pass while nothing changes, most in a script it starts: a queued ticket
+// whose admit is refused (a child of a running epic, and one with a failed blocker and a Done one outside
+// the batch), an outside blocker whose triage a usage limit cuts off, a built ticket whose move to its
+// blocker's base is refused, and a parked ticket whose PR body names none of its screenshots.
+{
+  const st = join(W, 'refused');
+  for (const d of ['logs', 'locks', 'triage', 'images/J-34']) mkdirSync(join(st, d), { recursive: true });
+  writeFileSync(join(st, 'eta-history.jsonl'), '');
+  for (const f of readdirSync(BIN)) { try { symlinkSync(join(BIN, f), join(bin, f)); } catch { /* there already */ } }
+  const cfg = join(W, 'config-refused.md');
+  writeFileSync(cfg, `${readFileSync(config, 'utf8')}
+## 1. Who you are\n| Field | Value |\n|---|---|\n| GitHub handle | \`me\` |\n
+## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`autopilot-workers\` | Run detached headless workers | \`yes\` | \`yes\` |\n| \`pr-images\` | Upload PR screenshots | \`yes\` | \`yes\` |\n
+## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Auto-unblock | \`off\` | \`on\` |\n
+## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Jira project | \`J\` |\n| Ticket key pattern | \`J-[0-9]+\` |\n`);
+  const routing = join(process.env.HOME, '.agents', 'skills', 'desk-ticket', 'references', 'desk-ticket-routing.md'); // triage.sh wants it
+  mkdirSync(dirname(routing), { recursive: true });
+  writeFileSync(routing, '');
+  const old = new Date(NOW - 86400000), at = iso(NOW - 86400000);
+  const record = (key, more = {}) => {
+    const f = join(st, 'triage', `${key}.json`);
+    writeFileSync(f, JSON.stringify({ ticket: key, type: 'Bug', lane: 'A', size: 'S', summary: 's', branch: `fix/${key}`, files_in_scope: [], unknowns: [], blockers: [], labels: [], ...more }));
+    utimesSync(f, old, old);
+  };
+  record('J-32', { epic: { key: 'J-30' } });
+  record('J-33', { blockers: [{ key: 'J-40', category: 'new', type: 'Bug' }, { key: 'J-90', category: 'done', type: 'Bug' }] });
+  record('J-35', { blockers: [{ key: 'J-91', category: 'new', type: 'Bug', updated: at }], blocker_needs: { 'J-91': { needs: true, why: 'w' } } });
+  record('J-36', { blockers: [{ key: 'J-92', category: 'new', type: 'Bug', updated: at }], blocker_needs: { 'J-92': { needs: false, why: 'w' } } });
+  const queued = (key) => ({ key, type: 'Bug', lane: '?', state: 'queued', added_at: at });
+  // The checkout does not hold J-36's PR head, so its move is refused once the PR has been read.
+  const ticketsNow = {
+    'J-40': { key: 'J-40', state: 'failed', lane: 'A' },
+    'J-32': queued('J-32'), 'J-33': queued('J-33'),
+    'J-34': { key: 'J-34', state: 'parked', branch: 'b43', draft_pr: 43, park: { question: 'a call for the person', since: at } },
+    'J-35': { key: 'J-35', state: 'parked', held_by: 'J-91', held_outside: 'J-91', outside_blockers: [{ key: 'J-91' }], park: { question: 'held by orchestrator: blocked by J-91', since: at } },
+    'J-36': { key: 'J-36', state: 'done', branch: 'b44', result: { pr: 44 }, merge_after: 'J-92', pr_status: { pr: 44, state: 'OPEN', base: 'main', branch: 'b44', head: 'a'.repeat(40), author: 'me' } },
+  };
+  writeFileSync(join(st, 'images', 'J-34', 'shot.png'), 'x');
+  writeFileSync(join(views, '43.json'), JSON.stringify(view(43)));
+  writeFileSync(join(views, '44.json'), JSON.stringify({ ...view(44), headRefOid: 'a'.repeat(40) }));
+  writeFileSync(join(views, '42.json'), JSON.stringify(view(42)));
+  // J-92's code merged into feat/j30, the base of the running epic batch J-30, whose promotion PR 42 is open.
+  writeFileSync(join(views, '45.json'), JSON.stringify({ ...view(45), title: 'fix: J-92 done', state: 'MERGED', mergedAt: iso(NOW - 7200000), headRefName: 'fix/J-92', baseRefName: 'feat/j30', mergeCommit: { oid: 'c'.repeat(40) } }));
+  const standing = spawnSync(process.execPath, ['--input-type=module', '-e', `const E = await import(${JSON.stringify(join(BIN, 'desk-env.mjs'))}); console.log(E.batchPaths(E.repoSlug()).queue)`],
+    { encoding: 'utf8', cwd: repo, env: { ...gitEnv, DESK_CONFIG: cfg } }).stdout.trim();
+  const epic = join(dirname(standing), 'batches', 'J-30', 'queue.json');
+  mkdirSync(dirname(epic), { recursive: true });
+  writeFileSync(epic, JSON.stringify({ version: 1, batch: 'J-30', epic: 'J-30', base: 'feat/j30', supervised: true, promotion: { pr: 42 }, tickets: { 'J-31': { key: 'J-31', state: 'done', merged_at: iso(NOW - 3600000) }, 'J-37': { key: 'J-37', state: 'triaged' } } }));
+  writeFileSync(join(st, 'J-91.json'), JSON.stringify({ key: 'J-91', fields: { summary: 'Fix J-91', issuetype: { name: 'Bug' }, status: { name: 'To Do', statusCategory: { key: 'new' } }, issuelinks: [], labels: [], updated: at, description: 'The total in src/x.mjs is wrong.' } }));
+  writeFileSync(join(stub, 'desk-jira'), `#!/bin/sh\n[ "$1" = get ] && [ -f '${st}/'"$2.json" ] && exec cat '${st}/'"$2.json"\n[ "$1" = get ] && exit 1\necho '{"issues":[]}'\n`, { mode: 0o755 });
+  // Claude refuses the triage at a usage limit; the session list, the only other call, stays empty.
+  writeFileSync(join(stub, 'claude'), `#!/bin/sh\ncase " $* " in *" -p "*) echo x >> '${st}/triaged'; echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day","resetsAt":1900000000}}'; echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"Claude AI usage limit reached"}'; exit 1 ;; esac\n[ "$1" = auth ] && { echo '{"loggedIn":true,"email":"me@example.com"}'; exit 0; }\necho '[]'\n`, { mode: 0o755 });
+  const refused = { state: st, q: join(st, 'queue.json'), log: join(st, 'gh.log'), config: cfg };
+  writeFileSync(refused.q, JSON.stringify({ version: 1, batch: 'refused', supervised: true, tickets: ticketsNow }));
+  const prReads = (r) => r.calls.filter((l) => /^pr (view|list) /.test(l));
+  const one = pass(refused);
+  const triaged = () => (existsSync(join(st, 'triaged')) ? readFileSync(join(st, 'triaged'), 'utf8').length / 2 : 0);
+  // The steps that ran: both queued admits refused (said once each), the triage cut off, the move refused.
+  const steps = (r) => [/J-91 again once the limit lifts/.test(r.out), /moving it there was refused \(queue: PR #44's head/.test(r.out)];
+  const refusals = ['J-32', 'J-33'].map((k) => JSON.parse(readFileSync(refused.q, 'utf8')).tickets[k].admit_refused);
+  t('DS-1915 the first pass refused both queued admits, the outside blocker at the usage limit and the move',
+    [one.ended, /child of epic J-30, whose feature batch J-30 is running/.test(refusals[0]), /blocked by J-40, which failed in the batch/.test(refusals[1]), steps(one), triaged()], [true, true, true, [true, true], 1]);
+  const viewsOf = (r, n) => prReads(r).filter((l) => l.startsWith(`pr view ${n} `)).length;
+  t('DS-1915 AC2 it and the scripts it started read each PR list once, the open one too',
+    [prReads(one).filter((l) => /^pr list .*--state open --limit/.test(l)).length, new Set(prReads(one)).size === prReads(one).length], [1, true]);
+  t('DS-1915 and read the epic\'s promotion PR and the parked ticket\'s PR once each', [42, 43].map((n) => viewsOf(one, n)), [1, 1]);
+  const two = pass(refused);
+  t('DS-1915 AC1 AC2 the next pass tries each step again, and with no PR changed makes no gh pr view and no gh pr list', [two.ended, steps(two), triaged(), prReads(two)], [true, [true, true], 2, []]);
+  // The promotion merged: a kept read of it no longer stands, and J-32's epic batch is past its last promotion.
+  writeFileSync(join(views, '42.json'), JSON.stringify({ ...view(42), state: 'MERGED', mergedAt: iso(NOW), updatedAt: iso(Date.now() + 3000) }));
+  const epicNow = JSON.parse(readFileSync(epic, 'utf8'));
+  delete epicNow.tickets['J-37'];
+  writeFileSync(epic, JSON.stringify(epicNow));
+  const three = pass(refused);
+  t('DS-1915 once the promotion PR merges, the admit it held back reads that and goes through', [three.ended, viewsOf(three, 42) > 0, JSON.parse(readFileSync(refused.q, 'utf8')).tickets['J-32'].state === 'queued'], [true, true, false]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

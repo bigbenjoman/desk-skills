@@ -200,8 +200,19 @@ export function useTicketBatch(key, env = process.env) {
 // A PR's state: OPEN, MERGED or CLOSED, or null when it cannot be read. A merged or closed one stays so,
 // and is not asked again.
 const shut = new Map();
+// For a script a pass started, the pass's kept PR reads (pass/child-reads.mjs), which answer every PR read
+// here from then on; null for any other script, which reads GitHub itself.
+let passView = null;
+export async function readAsPass() {
+  if (!process.env.DESK_PASS_READS) return null;
+  const { childReads } = await import('./pass/child-reads.mjs');
+  const reads = childReads(E.ghRepo);
+  passView = reads?.view ?? null;
+  return reads;
+}
 // One field of PR `n`, or '' when it cannot be read.
 function prField(n, field) {
+  if (passView) { try { return passView(n, 'state,mergedAt')[field] ?? ''; } catch { return ''; } }
   let repo;
   try { repo = E.ghRepo(); } catch { return ''; }
   const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', field, '--jq', `.${field}`], { encoding: 'utf8' });

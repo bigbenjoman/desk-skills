@@ -280,7 +280,8 @@ export function pumpUploads(ctx) {
     recordUpload(ctx, t, String(r.pr), r.dir, { ok: r.code === 0, code: r.code, out: r.out ?? '', until: r.until ?? null }, r.cells_before ?? null);
   }
 }
-const cellsIn = (ctx, prNo) => { const { body } = ctx.prBody(prNo); return body == null ? null : dragCells(body); };
+// `how`: prBody's; read live after an upload, which changed the body.
+const cellsIn = (ctx, prNo, how) => { const { body } = ctx.prBody(prNo, how); return body == null ? null : dragCells(body); };
 export function uploadShots(ctx, t, prNo, imgDir) {
   const { E, state: STATE, dry: DRY, main: MAIN, GH_REPO, QUEUE_FILE, report, uploadPerm } = ctx;
   if (ctx.uploadedThisPass.has(t.key)) return;
@@ -291,7 +292,7 @@ export function uploadShots(ctx, t, prNo, imgDir) {
     // filled some, so it spends no try (recordUpload), however many paced runs it took.
     const round = t.upload_round ?? null;
     const queued = UQ.readUploadQueue().jobs.find((j) => j.queue === QUEUE_FILE && j.key === t.key && String(j.pr) === String(prNo) && (j.round ?? null) === round);
-    const before = queued && 'cells_before' in queued ? queued.cells_before : cellsIn(ctx, prNo);
+    const before = queued && 'cells_before' in queued ? queued.cells_before : cellsIn(ctx, prNo, { proven: true });
     UQ.enqueue({ queue: QUEUE_FILE, repo: GH_REPO, root: MAIN, key: t.key, round, pr: Number(prNo), dir: imgDir, state: STATE, approved: uploadPerm !== 'yes' && !!process.env.DESK_UPLOAD_APPROVED, cells_before: before, profile: E.browserProfile() });
   } catch (e) {
     uploadFault(ctx, `${t.key}: image upload to PR #${prNo} did not join the machine's upload queue: ${e.message}`, 'a later pass tries again', { key: t.key, pr: Number(prNo) });

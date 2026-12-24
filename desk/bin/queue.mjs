@@ -70,6 +70,7 @@ import {
   mergeAfterKinds,
   otherRunningBatches,
   ownRows,
+  readAsPass,
   settleStarted,
   useTicketBatch,
 } from './batches.mjs';
@@ -678,6 +679,8 @@ let unstarted = null;
 // pr, fetchError }, its own open PR (handoff.mjs openPrOf), whether its head could be fetched, and the
 // queue fields that chose it, checked again under the lock.
 let prePr = null;
+// The kept PR reads of the pass that started this command (batches.mjs readAsPass), or null for any other.
+let asPass = null;
 // Read before the queue lock as well, for `finish`: the PR it names, as GitHub shows it, or { error }.
 let finishPr = null;
 
@@ -1416,7 +1419,8 @@ async function admitRecorded(q, key, { was = null, by = null, holds = [], outsid
   let asked = holds.length + outside.length + mergeAfter.length;
   if (was && !asked && r.blockers?.length) {
     // Loaded here alone: intake.mjs pulls in modules no other queue.mjs command needs.
-    const { holdsFor } = await import('./intake.mjs');
+    const { holdsFor, readThrough } = await import('./intake.mjs');
+    readThrough(asPass);
     const h = holdsFor(r, q.tickets, baseOf(q));
     const behind = heldBehindOf(q, key, { merges: true });
     const against = [...h.failed.map((b) => `blocked by ${b}, which failed in the batch: requeue or drop it`), ...h.ask,
@@ -1558,20 +1562,28 @@ function carriedFrom(head, from, base) {
 // Moves open PR `n` from base `from` to `base`, pinned to head `head`: refused before any change where
 // GitHub reads it closed, at another head or on another base, or where its head carries `from`'s own
 // commits that `base` lacks (carriedFrom); put back on `from`, and refused, where
-// its head moved while it was changed. -> nothing; throws why it was not moved.
+// its head moved while it was changed. A pass tries a refused move again every pass, so there the pass's kept
+// read is checked first, and GitHub only once that one would let it move. -> nothing; throws why it was not moved.
 function retargetPr(n, head, from, base) {
   const repo = ghRepo();
+  const FIELDS = 'state,headRefOid,baseRefName';
   const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const view = () => JSON.parse(gh(['pr', 'view', String(n), '--repo', repo, '--json', 'state,headRefOid,baseRefName']));
+  const view = () => JSON.parse(gh(['pr', 'view', String(n), '--repo', repo, '--json', FIELDS]));
   const short = (sha) => String(sha ?? '?').slice(0, 9);
-  let before;
-  try { before = view(); } catch (e) { throw new Error(`PR #${n} could not be read (${String(e.stderr || e.message).trim().split('\n').pop()}), so its base was not changed. Nothing was moved`); }
-  if (before.state !== 'OPEN') throw new Error(`PR #${n} is ${String(before.state).toLowerCase()} on GitHub, so its base was not changed. Nothing was moved`);
-  if (before.headRefOid !== head) throw new Error(`PR #${n}'s head is ${short(before.headRefOid)} on GitHub, not ${short(head)} as recorded, so its base was not changed. Nothing was moved`);
-  if (before.baseRefName === base) return;
-  if (before.baseRefName !== from) throw new Error(`PR #${n} targets ${before.baseRefName}, not ${from}, so its base was not changed. Nothing was moved`);
-  const carried = carriedFrom(head, from, base);
-  if (carried) throw new Error(`PR #${n}'s head ${short(head)} ${carried}, so its base was not changed. Nothing was moved`);
+  // Whether the PR as `read` gives it is on `base` already; throws where it may not be moved there.
+  const there = (read) => {
+    let before;
+    try { before = read(); } catch (e) { throw new Error(`PR #${n} could not be read (${String(e.stderr || e.message).trim().split('\n').pop()}), so its base was not changed. Nothing was moved`); }
+    if (before.state !== 'OPEN') throw new Error(`PR #${n} is ${String(before.state).toLowerCase()} on GitHub, so its base was not changed. Nothing was moved`);
+    if (before.headRefOid !== head) throw new Error(`PR #${n}'s head is ${short(before.headRefOid)} on GitHub, not ${short(head)} as recorded, so its base was not changed. Nothing was moved`);
+    if (before.baseRefName === base) return true;
+    if (before.baseRefName !== from) throw new Error(`PR #${n} targets ${before.baseRefName}, not ${from}, so its base was not changed. Nothing was moved`);
+    const carried = carriedFrom(head, from, base);
+    if (carried) throw new Error(`PR #${n}'s head ${short(head)} ${carried}, so its base was not changed. Nothing was moved`);
+    return false;
+  };
+  if (asPass) there(() => asPass.view(n, FIELDS));
+  if (there(view)) return;
   try { gh(['pr', 'edit', String(n), '--repo', repo, '--base', base]); } catch (e) { throw new Error(`gh pr edit could not move PR #${n} onto ${base} (${String(e.stderr || e.message).trim().split('\n').pop()}). Nothing was moved`); }
   let after = null;
   try { after = view(); } catch { /* below */ }
@@ -1770,6 +1782,7 @@ const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'loc
 
 try {
 if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueCommand(cmd));
+asPass = await readAsPass();
 // requeue --end-paused ends a paused worker's live process first (endPaused), outside the queue lock.
 if (cmd === 'requeue' && args.includes('--end-paused') && args[0] && existsSync(QUEUE)) endPaused(args[0]);
 if (cmd === 'requeue' && args[0] && existsSync(QUEUE)) {
@@ -1785,7 +1798,7 @@ if (['handback', 'requeue', 'step-done', 'reject'].includes(cmd) && args[0] && e
   const t = readQueue(QUEUE).tickets?.[args[0]];
   if (t?.worktree && existsSync(t.worktree) && (cmd === 'handback' || ownPr(t) != null)) {
     // A requeue moves only to its recorded PR: one found by naming the ticket may be another's.
-    const pr = openPrOf({ key: args[0], pr: ownPr(t), repo: hereRepo(), worktree: t.worktree, naming: cmd === 'handback' });
+    const pr = openPrOf({ key: args[0], pr: ownPr(t), repo: hereRepo(), worktree: t.worktree, naming: cmd === 'handback', view: asPass?.view });
     prePr = { key: args[0], worktree: t.worktree, branch: t.branch, recordedPr: ownPr(t), pr, fetchError: fetchPrHead({ worktree: t.worktree, pr }) };
   }
 }

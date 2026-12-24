@@ -112,11 +112,19 @@ function askOf(repo, args, proven) {
 //   after(args, out, { proven })
 //   wrote(cmd, args)         the pass wrote to GitHub: what that may have changed is read live from here
 //   pushed(branch)           the same for a push made outside the pass's runner; null: any branch
+//   written()                those writes so far, as a script the pass starts takes them (`written`, child-reads.mjs)
 // `branchOf(n)` is the branch PR `n` is from, null where unknown: a push of another leaves its head as read.
-export function keptReads({ repo, path, changes, branchOf = () => null, now = () => Date.now() }) {
+export function keptReads({ repo, path, changes, branchOf = () => null, written = null, now = () => Date.now() }) {
   let cache = null, pending = null;
-  const disk = () => (cache ??= openCache(path, { now: now(), ttl: KEEP_MS }));
-  const own = { all: false, prs: new Set(), branches: new Set() };
+  const open = () => openCache(path, { now: now(), ttl: KEEP_MS });
+  const disk = () => (cache ??= open());
+  // Opened again for each write: a script the pass started may have kept reads of its own meanwhile.
+  const keep = (key, value) => {
+    cache = open();
+    cache.set(key, value, { ttl: KEEP_MS });
+    cache.save();
+  };
+  const own = { all: !!written?.all, prs: new Set(written?.prs), branches: new Set(written?.branches) };
   const mayHavePushed = (n) => { const branch = branchOf(n); return branch == null || own.branches.has(branch); };
   const blind = (a) => own.all || (a.pr != null
     ? own.prs.has(a.pr) || (own.branches.size > 0 && a.fields.some((f) => PUSHED.includes(f)) && mayHavePushed(a.pr))
@@ -126,8 +134,7 @@ export function keptReads({ repo, path, changes, branchOf = () => null, now = ()
   const standsOn = (a, had) => {
     const mark = changes.mark();
     if (!(mark > had.mark)) return;
-    disk().set(a.key, { ...had, mark }, { ttl: KEEP_MS });
-    disk().save();
+    keep(a.key, { ...had, mark });
   };
   const holds = (a, had) => a.fields.every((f) => f in (had?.v ?? {}));
   const unchanged = (a, had) => {
@@ -158,7 +165,7 @@ export function keptReads({ repo, path, changes, branchOf = () => null, now = ()
       if (!a || a.key !== p.key) return;
       if (a.pr == null) {
         if (p.mark == null) return;
-        disk().set(a.key, { mark: p.mark, out }, { ttl: KEEP_MS });
+        keep(a.key, { mark: p.mark, out });
       } else {
         let v = null;
         try { v = a.jq ? { [a.jq]: out } : JSON.parse(out); } catch { return; }
@@ -166,10 +173,10 @@ export function keptReads({ repo, path, changes, branchOf = () => null, now = ()
         // Fields that move without updated_at are kept only once the PR has merged.
         if (v.state !== 'MERGED' && (!a.still || p.mark == null)) return;
         // A read of more fields of an unchanged PR joins the ones kept, under the older mark.
-        disk().set(a.key, { mark: p.had?.mark ?? p.mark, v: { ...p.had?.v, ...v } }, { ttl: KEEP_MS });
+        keep(a.key, { mark: p.had?.mark ?? p.mark, v: { ...p.had?.v, ...v } });
       }
-      disk().save();
     },
+    written: () => ({ all: own.all, prs: [...own.prs], branches: [...own.branches] }),
     wrote(cmd, args) {
       if (cmd === 'git') { pushed(pushedBranch(args)); return; }
       // Runs, workflows, issues and labels are not a PR's own fields.

@@ -858,6 +858,7 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
+import { childEnv } from './pass/child-reads.mjs';
 import { keptIn } from './pass/pr-changes.mjs';
 import { prFacts } from './pass/pr-facts.mjs';
 import {
@@ -1532,7 +1533,7 @@ process.env.PATH = ghCallPath(process.env.PATH);
 const BIN = E.runBin();
 const SHOWN_BIN = E.binDir();
 // The set-up state, queue writers and report sinks every handler reads (pass/ctx.mjs), built once.
-const CTX = passCtx({ state: E.stateDir(), writer: () => QW, run: queueCommand(BIN), flushLines: writeLines });
+const CTX = passCtx({ state: E.stateDir(), writer: () => QW, run: queueCommand(BIN, () => childEnv(KEPT_IN, KEPT)), flushLines: writeLines });
 const { state: STATE, dry: DRY, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec } = CTX;
 // Since when this machine's workers post marked as workers (gh-calls.mjs workerPost): this pass at the
 // latest, as the wrapper put on PATH above is its workers' too. A dry run reads it and keeps none.
@@ -2959,7 +2960,7 @@ PASS_CLOCK.mark('crashed uploads'); // -----------------------------------------
 pumpUploads(CTX);
 runPhase({
   name: 'crashed uploads',
-  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, prBody, STATE),
+  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, (pr) => prBody(pr, { proven: true }), STATE),
   decide: decideCrashedUploads,
   handlers: { ...PHASE_HANDLERS, upload: (a, s) => uploadShots(CTX, s.tickets[a.key], a.pr, a.dir) },
   report,
@@ -4235,7 +4236,7 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [], 
   if (dirty()) return { why: `its worktree ${wt} has uncommitted changes` };
   const own = sh('git', ['-C', wt, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..${t.branch}`], { tolerant: true });
   if (!(Number(own) > 0)) return { why: `its branch ${t.branch} has no commit of its own on ${DEFAULT_BRANCH}` };
-  const open = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'all', '--json', 'number', '-q', '.[0].number'], { keep: false });
+  const open = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'all', '--json', 'number', '-q', '.[0].number'], { proven: true }); // asked every pass its push waits for a slot
   if (!open.ok) return { unlisted: lastLine(open.out) };
   if (/^\d+$/.test(open.out)) {
     if (sha) {
@@ -8112,7 +8113,7 @@ runSteps({
 // (--assign no): an unassigned ticket is admitted unassigned there, and assigned only at `yes`.
 const intakeAdmit = (key, extra = []) => {
   flushQueue();
-  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'pass', '--json', '--assign', 'no', ...extra]);
+  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'pass', '--json', '--assign', 'no', ...extra], { env: { ...process.env, ...childEnv(KEPT_IN, KEPT) } });
   let res = null;
   try { res = JSON.parse(r.out.split('\n').filter((line) => line.startsWith('{')).pop() ?? ''); } catch { /* said below as its output */ }
   const said = (Array.isArray(res?.lines) ? res.lines : r.out.split('\n')).filter((line) => line && !isProgress(line));

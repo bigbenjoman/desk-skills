@@ -101,7 +101,7 @@ import { KEYWORD as CLOSING, JOIN, GAP, REF } from './closing-keywords.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting, runByValue } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
-import { belongsElsewhere, epicMerged, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
+import { belongsElsewhere, epicMerged, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark, readAsPass } from './batches.mjs';
 import { startEpic, clearAbandoned, elapsed, triageDone, triageRun } from './epic-plan.mjs';
 import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
@@ -274,7 +274,8 @@ export function landedOutside(key, rec, { base, via = base, where = null }) {
   return openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(key, base, via, where));
 }
 
-// The reads a pass answers in place of a `gh` each (pass.mjs), or null outside one: { inState(repo, state),
+// The reads a pass answers in place of a `gh` each (pass.mjs, or a script it started: batches.mjs
+// readAsPass), or null outside one: { inState(repo, state),
 // the PRs of `repo` in that state, undefined where it does not hold them, or a throw where they are unread;
 // gh(args), what `gh args` prints, or null where it failed; view(n, fields), this repo's PR n, or a throw }.
 let passReads = null;
@@ -1916,6 +1917,7 @@ if (isMain) {
   const { EXIT, crashShowsPerson, describeCrash } = await import('./batch-state.mjs');
   const [cmd, ...rest] = process.argv.slice(2);
   const json = rest.includes('--json');
+  readThrough(await readAsPass());
   crashShowsPerson((e) => (json ? console.log(JSON.stringify({ ran: false, error: describeCrash(e), lines: [`intake: failed: ${describeCrash(e)}`] })) : console.error(`intake: ${describeCrash(e)}`)));
   if (cmd === 'run') {
     const r = await runIntake({ force: rest.includes('--force') });
