@@ -108,7 +108,8 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const never = ticket('NS', { running_at: OLD, port: 47701 });
   const as = advance(locked(snap(never, null)), { 'session-procs': 0 });
   t('DS-1553 AC1 a start that never came up goes back to triaged with its slot freed', j(sets(as)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true']));
-  t('DS-1553 AC1 and the report says why', lines(as, 'recovered').join(), `NS: its start never came up (running since ${OLD}, with no pid, no worker output in its log, and no process or registry entry for session sid-NS): recorded as an environment start failure, its worker slot freed, and queued to start again`);
+  t('DS-1911 a start that never came up names an outage for its stop row', as.find((a) => a.type === 'set')?.cause, 'outage');
+  t('DS-1553 AC1 and the report says why',lines(as, 'recovered').join(), `NS: its start never came up (running since ${OLD}, with no pid, no worker output in its log, and no process or registry entry for session sid-NS): recorded as an environment start failure, its worker slot freed, and queued to start again`);
   t('DS-1553 its processes are read only once every other sign is missing', j(types(as)), j(['session-procs', 'set', 'report']));
   const handedOff = advance(locked(snap(ticket('NS', { running_at: OLD, handoff_stage: '4b' }), null)), { 'session-procs': 0 });
   t('DS-1553 a handoff that never came up waits for its stage again', j(sets(handedOff)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', 'handoff=pending']));
@@ -568,6 +569,7 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('and never reads as the worker\'s lane', /lane C/.test(q), false);
   const stopped = advance(snap(ticket('H-2'), logOf('H-2', '', [FULL, said('cannot go on'), RESULT])), { 'open-pr': '' });
   t('a stop with no marker after a host fault parks as environment, not failed', `${types(stopped).includes('fail')} ${stopped.find((a) => a.type === 'park')?.question.startsWith('environment: ')}`, 'false true');
+  t('DS-1911 each names the machine as what cut the session short, for its stop row', [lane, stopped].map((as) => as.find((a) => a.type === 'park')?.cause).join(' '), 'machine machine');
   t('a fault park is never read as a build-only park', types(advance(snap(ticket('H-4'), logOf('H-4', 'AUTOPILOT_PARK: waits only on the build check', [FULL, said('AUTOPILOT_PARK: waits only on the build check'), RESULT])), { 'build-park': { pr: 9, head: 'abcdef1234567', checks: ['build'], command: 'make' } })).filter((x) => ['build-park', 'done', 'park'].includes(x)).join(' '), 'park');
   const READ = { type: 'user', message: { content: [{ type: 'tool_result', content: [{ type: 'text', text: "const HOST_FAULT = /ENOSPC|No space left on device/;" }] }] } };
   t('a call that only prints the words, not one that failed on them, is no host fault: the park keeps its question', advance(snap(ticket('H-5'), logOf('H-5', 'AUTOPILOT_PARK: which colour?', [READ, said('No space left on device is what ENOSPC means'), said('AUTOPILOT_PARK: which colour?'), RESULT])), { 'clears-when': null }).find((a) => a.type === 'park')?.question, 'which colour?');
@@ -1037,6 +1039,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const fresh = advance(snap(ticket('DS-7', { log_bytes: pre.length }), refusedLog('DS-7')), { 'exit-code': 1, outage });
   t('DS-1427 AC1 a fresh start claude refused asks whether it is an outage, naming its line', j(asked), j(['DS-7', EIO, null]));
   t('DS-1427 AC1 held, it goes back to triaged with no session, not resumed or failed', j(finishes(fresh).filter((a) => a.type !== 'worker-head').map((a) => (a.type === 'set' ? a.fields : a.type))), j([['state=triaged', 'port=null', 'session_id=null']]));
+  t('DS-1911 and names the outage as what cut the session short, for its stop row', fresh.find((a) => a.type === 'set' && a.fields.includes('state=triaged'))?.cause, 'outage');
   asked = null;
   const handed = advance(snap(ticket('DS-8', { log_bytes: pre.length, handoff_stage: 7, stage: '7' }), refusedLog('DS-8')), { 'exit-code': 1, outage });
   t('DS-1427 AC3 a handoff session held names its stage', j(asked), j(['DS-8', EIO, '7']));
