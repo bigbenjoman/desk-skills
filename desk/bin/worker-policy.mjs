@@ -2,6 +2,7 @@
 // Unverified adapters, including cloud, remain held regardless of quota.
 import { readCatalog } from './codex-catalog.mjs';
 import { claudeModel, ownModelVar } from './claude-policy.mjs';
+import { START_LIMIT_MS, mismatchFile } from './codex-holds.mjs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -38,7 +39,7 @@ export function nativeConfig(home, cwd = process.cwd(), reviewModel = null) {
   if (!isAbsolute(home || '')) return null;
   try {
     const script = fileURLToPath(new URL('./native-worker-config.py', import.meta.url));
-    const cfg = JSON.parse(execFileSync('python3', [script, home, cwd, nativeModelPattern.source, ...(reviewModel ? [reviewModel] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+    const cfg = JSON.parse(execFileSync('python3', [script, home, cwd, nativeModelPattern.source, ...(reviewModel ? [reviewModel] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: START_LIMIT_MS }));
     if (!Array.isArray(cfg.servers) || cfg.servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) return null;
     if (!isFixedNativeModel(cfg.model) || !readCatalog({ CODEX_HOME: home }).models?.includes(cfg.model)) return null;
     return cfg;
@@ -81,7 +82,7 @@ const disabledFeatures = ['--disable', 'multi_agent_v2', '--disable', 'multi_age
 function mcpRestrictions(home, cwd, env) {
   const list = (overrides = []) => {
     const args = ['mcp', 'list', '--json', ...disabledFeatures, ...overrides.flatMap((value) => ['-c', value])];
-    const rows = JSON.parse(execFileSync('codex', args, { cwd, env: { ...env, CODEX_HOME: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+    const rows = JSON.parse(execFileSync('codex', args, { cwd, env: { ...env, CODEX_HOME: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: START_LIMIT_MS }));
     if (!Array.isArray(rows) || rows.some((row) => !/^[A-Za-z0-9_-]+$/.test(row?.name ?? '') || typeof row.enabled !== 'boolean')) throw new Error(HOLD);
     return rows;
   };
@@ -129,15 +130,20 @@ export function fixedExec(args, env, cwd, review = false, profile = null) {
   return ['exec', '--no-subagents', ...disabledFeatures, ...restrictions.flatMap((item) => ['-c', item]), ...args.slice(1)];
 }
 
+// The repo whose call stopped a login, so its needs-you item is listed there; null outside a repo.
+export const ownSlug = () => { try { return E.repoSlug(); } catch { return null; } };
+
+// The one way a login is blocked until a person clears it: a call on it reported another model or provider.
+//   -> null where it is blocked, else a function that blocks it, given the reason
 const quarantined = new Set();
 export function routeGuard(env) {
   const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
   if (!home || !isAbsolute(home) || !existsSync(home)) return null;
-  const path = join(home, '.desk-model-mismatch');
+  const path = mismatchFile(home);
   if (quarantined.has(path) || existsSync(path)) return null;
   return (reason = 'route mismatch') => {
     quarantined.add(path);
-    try { writeFileSync(path, HOLD + '\n' + reason + '\n', { flag: 'wx', mode: 0o600 }); }
+    try { writeFileSync(path, `${HOLD}\n${reason}\n${ownSlug() ?? ''}\n`, { flag: 'wx', mode: 0o600 }); }
     catch { /* still quarantined for this process */ }
   };
 }

@@ -55,6 +55,7 @@ import { writeBrief } from './start-local.mjs';
 import {
   goResumeHitLimit,
   goWaitWhy,
+  heldWait,
   loginVars,
   preflight,
   preflightHitLimit,
@@ -212,6 +213,9 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session, reservation: memLeases.get(key) });
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
   if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails, pick.go, pre.limitWhy); return; }
+  // A hold on its Codex login after slow starts: no try is spent, and it starts once the hold lifts.
+  const held = heldWait(ctx, pre, pick);
+  if (held) { ended('usage_limit'); unstart(); logPreflight(key, pre.cost); waited(held); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
   if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
