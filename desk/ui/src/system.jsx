@@ -243,12 +243,13 @@ export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm
   );
 }
 
-// An on/off switch: `locked` shows it but takes no flip.
-export function Switch({ on, locked = false, label, onFlip }) {
+// An on/off switch: `locked` shows it but takes no flip. It keeps its place in the tab order, so a screen
+// reader reaches it and says it is unavailable, then why: `note` is the id of the words beside it.
+export function Switch({ on, locked = false, label, note, onFlip }) {
   return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} aria-disabled={locked || undefined}
+    <button type="button" role="switch" aria-checked={on} aria-label={label} aria-disabled={locked || undefined} aria-describedby={note}
       onClick={locked ? undefined : onFlip}
-      className={`relative mt-px inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors motion-reduce:transition-none ${on ? 'bg-foreground' : 'bg-muted ring-1 ring-inset ring-border'} ${locked ? 'cursor-not-allowed opacity-60' : ''}`}>
+      className={`relative mt-px inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors motion-reduce:transition-none ${on ? 'bg-focus' : 'bg-muted ring-1 ring-inset ring-border'} ${locked ? 'cursor-not-allowed opacity-60' : ''}`}>
       <span aria-hidden="true" className={`size-4 rounded-full bg-background shadow-sm transition-transform motion-reduce:transition-none ${on ? 'translate-x-4' : ''}`} />
     </button>
   );
