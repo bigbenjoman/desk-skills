@@ -420,6 +420,8 @@ export function crashShowsPerson(report = (e) => console.error(describeCrash(e))
 export const IDLE_RECHECK_MS = Number(process.env.DESK_IDLE_RECHECK_MS) || 30 * 60 * 1000;
 
 export const HELD_PREFIX = 'held by orchestrator';
+// The question a hold on blockers `keys` parks with, `ends` saying what ends it.
+export const blockedQuestion = (keys, ends = 'starts once their PRs merge') => `${HELD_PREFIX}: blocked by ${keys.join(', ')} — ${ends}`;
 // A held ticket whose worker queue.mjs stop ended: held behind no blocker, so only the person starts it.
 export const STOPPED_PREFIX = `${HELD_PREFIX}: stopped by queue.mjs stop`;
 // A ticket held on a condition (queue.mjs hold --until): its question opens `held by orchestrator: held: <reason>`.
