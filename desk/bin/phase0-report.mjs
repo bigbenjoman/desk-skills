@@ -27,7 +27,7 @@ import * as E from './desk-env.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 import { archivedBatches, allBatches } from './batches.mjs';
 import { readLogFile, saidIn, markersIn } from './harvest.mjs';
-import { workerLogs, ticketCost, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
+import { workerLogs, ticketCost, codexUsage, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
 import { readInstalled } from './installed.mjs';
@@ -205,20 +205,21 @@ const addQuota = (into, readings) => {
 // `left*` those no per-ticket figure can count (setSpend);
 // `acc*` only the accepted tickets whose every run did, which is what the per-ticket figure divides.
 const emptyFigures = () => ({
-  tickets: 0, accepted: 0, runs: 0, unknownRuns: 0, input: 0, output: 0, cost: 0, leftInput: 0, leftOutput: 0, leftCost: 0,
+  tickets: 0, accepted: 0, runs: 0, unknownRuns: 0, usdOnly: 0, unpriced: 0, input: 0, output: 0, cost: 0, leftInput: 0, leftOutput: 0, leftCost: 0,
   accKnown: 0, accInput: 0, accOutput: 0, accCost: 0, accHours: [], fixTries: 0, repairs: {},
   parks: 0, answered: 0, denials: {}, reviewRounds: 0, quota: {}, badReadings: 0, starts: 0, spawns: [], ci: {},
 });
 
 // What one queue ticket's logs from `from` show: its spend (`cost` is every run that left a result
-// event plus every preflight), parks, review rounds, denials and readings, and each start as its
+// event or a Codex usage event plus every preflight, `unpriced` the Codex runs that ended with no known
+// dollars), parks, review rounds, denials and readings, and each start as its
 // session (empty when its log names none), the record of that session, or null for none, the desk skill
 // bytes it read and the model its session named. The batch figures and the per-ticket
 // rows both read a ticket through this; spend without a queue row is counted separately.
 function ticketFacts(state, t, from, records) {
   const logs = workerLogs(state, t.key, from);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
-  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
+  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, unpriced: 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
     readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
   // Each session's starts, in log order.
   const bySession = new Map();
@@ -227,7 +228,11 @@ function ticketFacts(state, t, from, records) {
     let text = '';
     try { text = readLogFile(file); } catch { continue; }
     const u = logUsage(text);
-    if (u) for (const k of ['input', 'output', 'cost']) x[k] += u[k];
+    if (u) for (const k of ['input', 'output']) x[k] += u[k];
+    // A Codex run's dollars are its usage event's, as its rework's are (rework.mjs logStarts).
+    const codex = codexUsage(text);
+    x.cost += (codex ? codex.usd : u?.cost) ?? 0;
+    if (u && codex && codex.usd == null) x.unpriced += 1;
     const l = logFacts(text);
     const reads = deskReads(text);
     l.starts.forEach((s, i) => found(s.session ?? '', { read: reads[i].bytes, launched: initModel(s.init) }));
@@ -315,9 +320,9 @@ export function batchFigures({ queue, state, slug, since, answered = {}, spend }
     f.badReadings += x.badReadings;
     f.starts += x.starts.length;
     f.spawns.push(...x.starts.map((s) => s.record).filter(Boolean));
-    // Spend fully recorded: a worker ran here, every run left a result event, and it is not a cloud
-    // worker, which reports none. Anything less leaves the ticket out of the per-ticket figure.
-    if (merged && c && !c.cloud && !c.unknown) {
+    // Spend fully recorded: a worker ran here, every run left a result event and known dollars, and it is
+    // not a cloud worker, which reports none. Anything less leaves the ticket out of the per-ticket figure.
+    if (merged && c && costComplete(x)) {
       f.accKnown += 1;
       f.accInput += x.input;
       f.accOutput += x.output;
@@ -340,6 +345,8 @@ function setSpend(f, { spent, leftOut }) {
   f.cost = spent.usd;
   f.runs = spent.rounds;
   f.unknownRuns = spent.unknown;
+  f.usdOnly = spent.usd_only;
+  f.unpriced = spent.unpriced;
   f.leftInput = leftOut.total - leftOut.tokens.output;
   f.leftOutput = leftOut.tokens.output;
   f.leftCost = leftOut.usd;
@@ -456,7 +463,7 @@ function admittedFacts(state, t, records) {
   x.c ??= ranInCloud(t) && t.cloud ? ticketCost(state, t) : null;
   return x;
 }
-const costComplete = (x) => !x.c || (!x.c.cloud && !x.c.unknown);
+const costComplete = (x) => !x.c || (!x.c.cloud && !x.c.unknown && !x.unpriced);
 
 // One admitted queue ticket's spend as its per-ticket row records it: { cost, cost_complete }.
 export function ticketSpend(state, t) {
@@ -467,7 +474,7 @@ export function ticketSpend(state, t) {
 // One row per ticket in a batch whose `added_at` falls in [since, until) (epoch ms), with every run
 // it made since, runs after `until` included: a row is the ticket's whole outcome. `cost` is what its
 // runs recorded plus its preflights, never an estimate: `cost_complete` is false when a run left no
-// result event or it ran in the cloud. `ciRuns` is failedRuns()'s list, or null when red CI was not
+// result event, a Codex run has no known dollars, or it ran in the cloud. `ciRuns` is failedRuns()'s list, or null when red CI was not
 // read, which leaves `ci_reds` null. -> { rows, carriedIn }: `carriedIn` is each ticket admitted
 // before `since` (or with no readable `added_at`) that spent in the window, with that spend as
 // batchFigures() counts it, so the rows' costs plus these equal the batch's `cost` for a window
@@ -684,14 +691,16 @@ function bytesLine(f) {
   return `instructions loaded at start: ${num(avg('system_bytes') + avg('prompt_bytes'))} bytes on average over ${s.length} start(s) (system prompt ${num(avg('system_bytes'))}, first message ${num(avg('prompt_bytes'))})`;
 }
 
+const exceptDollars = (n) => (n ? `, except the cost of ${n} Codex run(s)` : '');
 export function figureLines(f, { ci, quotaMissing, perStart = false }) {
   if (f.unreadable) return [`queue unreadable: ${f.unreadable}`];
   const lines = [`tickets with work or a merge in the window: ${f.tickets}, accepted (PR merged): ${f.accepted}`];
-  const unknown = f.unknownRuns ? ` (${f.unknownRuns} run(s) with no result event not counted)` : '';
-  lines.push(`spent in the window: ${num(f.input)} input tokens · ${num(f.output)} output tokens · ${usd(f.cost)} API-equivalent${unknown}`);
+  const unknown = f.unknownRuns ? ` (${f.unknownRuns} run(s) with no result event not counted${exceptDollars(f.usdOnly)})` : '';
+  const unpriced = f.unpriced ? ` (${f.unpriced} Codex run(s) with no known cost)` : '';
+  lines.push(`spent in the window: ${num(f.input)} input tokens · ${num(f.output)} output tokens · ${usd(f.cost)} API-equivalent${unknown}${unpriced}`);
   if (f.leftInput || f.leftOutput || f.leftCost) lines.push(`left out of per accepted ticket figures (no queue row or before current admission): ${num(f.leftInput)} input tokens · ${num(f.leftOutput)} output tokens · ${usd(f.leftCost)} API-equivalent`);
   const left = f.accepted - f.accKnown;
-  const leftOut = left ? `; ${left} accepted ticket(s) left out, their spend not fully recorded (a run with no result event, no log in the window, or a cloud worker)` : '';
+  const leftOut = left ? `; ${left} accepted ticket(s) left out, their spend not fully recorded (a run with no result event, a Codex run with no known cost, no log in the window, or a cloud worker)` : '';
   lines.push(!f.accepted ? 'per accepted ticket: no ticket accepted'
     : !f.accKnown ? `per accepted ticket: ${NR}: no accepted ticket has its spend fully recorded${leftOut}`
       : `per accepted ticket: ${num(f.accInput / f.accKnown)} input tokens · ${num(f.accOutput / f.accKnown)} output tokens · ${usd(f.accCost / f.accKnown)} API-equivalent, over ${f.accKnown} of ${f.accepted}${leftOut}`);
@@ -738,9 +747,10 @@ function hostLines(spawns, { rights, now }) {
 export function tokenLogLine(t) {
   if (!t.rounds && !t.preflights) return 'token log, rounds recorded in the window: none';
   const kinds = `${num(t.tokens.cache_read)} cache read · ${num(t.tokens.cache_write)} cache write · ${num(t.tokens.input)} input · ${num(t.tokens.output)} output`;
-  const unknown = t.unknown ? `, ${t.unknown} with no result line not counted` : '';
+  const unknown = t.unknown ? `, ${t.unknown} with no result line not counted${exceptDollars(t.usd_only)}` : '';
+  const unpriced = t.unpriced ? `, ${t.unpriced} Codex round(s) with no known cost` : '';
   const refused = t.preflights ? ` (${usd(t.preflights)} of it preflights that started no worker)` : '';
-  return `token log, rounds recorded in the window: ${num(t.total)} tokens (${kinds}) · ${usd(t.usd)} notional${refused}, over ${t.rounds} round(s)${unknown}`;
+  return `token log, rounds recorded in the window: ${num(t.total)} tokens (${kinds}) · ${usd(t.usd)} notional${refused}, over ${t.rounds} round(s)${unknown}${unpriced}`;
 }
 
 export { archivedBatches, allBatches };

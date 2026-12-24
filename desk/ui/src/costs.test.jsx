@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BillsTab, Budgets, ByCaller, NO_HISTORY, TokensCard, TopTickets, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
+import { BillsTab, Budgets, ByCaller, NO_HISTORY, TokensCard, TopTickets, UNKNOWN_TIP, UNPRICED_TIP, mtok, wall } from './costs.jsx';
 import { json } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Usage } from './usage.jsx';
@@ -65,6 +65,27 @@ describe('the Cost tab', () => {
     const totals = await screen.findByRole('group');
     expect(totals.getAttribute('aria-label')).toBe('Tokens unknown · Notional unknown · Wall unknown');
     expect(document.body.innerHTML).not.toContain('$0.00');
+  });
+
+  it('a Codex round that left a patch keeps its cost in the total, which says so', async () => {
+    openCost({ key: 'DS-606', rounds: [round(1, R1, 2, 6060000), round(2, null, 0.75, null)], total: { ...total([round(1, R1, 2, 6060000), round(2, null, null, null)]), usd: 2.75, usd_only: 1, unpriced: 0 } });
+    expect(within(await screen.findByRole('group')).getByText('$2.75')).toBeTruthy();
+    expect(screen.getByText('1 round of 2 ended without a result line, so the totals leave it out except the cost of 1 Codex round.')).toBeTruthy();
+    cleanup();
+    openCost({ key: 'DS-606', rounds: [round(1, null, 0.75, null)], total: { ...total([round(1, null, null, null)]), usd: 0.75, usd_only: 1, unpriced: 0 } });
+    expect((await screen.findByRole('group')).getAttribute('aria-label')).toBe('Tokens unknown · Notional $0.75 · Wall unknown');
+  });
+
+  it('a Codex round with no known cost never reads $0.00, and a total without it says so', async () => {
+    const failed = round(2, tokens(0, 0, 0, 0), null, 1000);
+    openCost({ key: 'DS-606', rounds: [failed], total: { ...total([failed]), usd_only: 0, unpriced: 1 } });
+    const totals = await screen.findByRole('group');
+    expect(totals.getAttribute('aria-label')).toContain('Notional unknown');
+    expect(within(totals).getByText('unknown').getAttribute('title')).toBe(UNPRICED_TIP);
+    expect(document.body.textContent).not.toContain('$0.00');
+    cleanup();
+    openCost({ key: 'DS-606', rounds: [round(1, R1, 2, 6060000), failed], total: { ...total([round(1, R1, 2, 6060000), failed]), usd_only: 0, unpriced: 1 } });
+    expect(await screen.findByText('1 Codex round of 2 has no known cost, so Notional leaves it out.')).toBeTruthy();
   });
 
   it('a ticket with no round recorded says when one is', async () => {
