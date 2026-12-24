@@ -181,6 +181,7 @@ export const COMMANDS = Object.freeze({
   'model-router-report.mjs': { '': R },
   'model-router-trial.mjs': { prepare: W, run: W, report: W },
   'model-router.mjs': { '': W },
+  'model-trial.mjs': { build: W, run: W, report: W },
   'models-benchmarks.mjs': { import: W, withdraw: W, show: R, compare: R },
   'models-catalogue.mjs': { refresh: W, import: W, rollback: W, show: R },
   'models-store.mjs': { check: R, publish: W, show: R, migrate: W, reverse: W, cost: R },
@@ -375,7 +376,7 @@ export const EXEMPT = Object.freeze({
     'bench-build.mjs', 'bench-pr-text.mjs', 'bench-pr-text.mjs report', 'bench-quota.mjs settle', 'bench-replay.mjs',
     'bench-report.mjs', 'bench-test-output.mjs', 'bench.mjs', 'finder-eval.mjs', 'model-router-classify.mjs', 'model-router-observe.mjs',
     'model-router-paid.mjs run', 'model-router-trial.mjs prepare', 'model-router-trial.mjs run',
-    'model-router-trial.mjs report', 'model-router.mjs', 'quota-calib.mjs run',
+    'model-router-trial.mjs report', 'model-router.mjs', 'model-trial.mjs build', 'model-trial.mjs run', 'model-trial.mjs report', 'quota-calib.mjs run',
   ].map((k) => [k, hereAction('the person measures desk itself on this computer, from its checkout')])),
   'plugin-build.mjs': hereAction("the person builds desk's review plugin on this computer, from its checkout"),
 });

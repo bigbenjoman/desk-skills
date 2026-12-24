@@ -3,6 +3,10 @@
 DS-1836. Written 2026-12-23, before any trial run. The trial only reports: it changes no config row,
 lever or default.
 
+The trial ran on 23 and 24 December, and `report.md` holds its results. The judging and the last section
+below were brought in line afterwards with what was done. The activities, arms and thresholds are as they
+were set before the first run.
+
 ## Where the activity list comes from
 
 The list is quoted from the routing review's cross-host reconciliation,
@@ -115,7 +119,9 @@ needs a check on the 4-bit weights.
 ## Scoring
 
 - Blind: `bench-blind.mjs` shows each answer under a random letter with model names removed.
-- By another vendor: ChatGPT scores every arm but Codex's, and Claude scores Codex's.
+- By another vendor, except for the Codex arms: ChatGPT scored every arm. This plan first had Claude score
+  the Codex arms. On 24 December the person decided to use no Claude judge, so the only scores the Codex
+  arms have come from their own vendor. The report marks those results as unconfirmed and leaves them out of the rule.
 - Recorded for each run: rounds to clean (sessions until the activity's script check passes, at most 3),
   whether the answer matches the record, findings rightly confirmed, and wall-clock seconds.
 
@@ -149,9 +155,11 @@ its reserve. Give the same command again after the reset and it carries on. Then
 ```
 node desk/bin/bench-blind.mjs export --tasks ~/.config/desk/bench/ds-1836/<activity>/tasks.json --out ~/.config/desk/bench/ds-1836/<activity>
 node desk/bin/bench-blind.mjs judge --tasks ~/.config/desk/bench/ds-1836/<activity>/tasks.json --out ~/.config/desk/bench/ds-1836/<activity>
-node desk/bin/bench-blind.mjs judge --judge claude --tasks ~/.config/desk/bench/ds-1836/<activity>/tasks.json --out ~/.config/desk/bench/ds-1836/<activity>
 node desk/bin/bench-blind.mjs join --tasks ~/.config/desk/bench/ds-1836/<activity>/tasks.json --out ~/.config/desk/bench/ds-1836/<activity>
 ```
+
+`judge --judge claude` is the second judge the trial did not use. It would give the Codex arms a score from
+another vendor.
 
 And last:
 
@@ -171,16 +179,22 @@ than triage does, which has not been measured.
 | Claude, 3 arms | At most about $110 at API prices, plan use and not a charge | 360 runs at $0.31, Sonnet and Haiku counted at Opus's cost |
 | Codex, each model | About 16 points of a week | Codex's meter rose 4 points over 30 recorded review calls on 10 and 11 December. Those include whole-branch reviews, so this is probably high |
 | Go Plus, each model | About 4M tokens fresh, 26M from cache, 0.6M output, against that model's own monthly limit | The same token counts |
-| Judging | 120 sheets for ChatGPT and 120 for Claude | One session a sheet. Not estimated in points: no recorded basis |
+| Judging | 120 sheets for ChatGPT | One session a sheet. Not estimated in points: no recorded basis |
 
 At the default cap of 10 points, each Codex model needs about a week and a half of windows, so the whole
 trial spans several weeks unless the cap is raised for it. To start smaller, add
 `--activity refutation`: 24 runs an arm.
 
-## Still to come after the runs
+## What was done after the plan
 
-- The M5 Ultra 256 GB estimate: tokens per second and concurrent sessions, with sources, and one check
-  on a 64 GB Mac with a model that fits.
-- `docs/model-trial/report.md`: keep or candidate for each activity, the gap, which subscription could
-  go, and the payback with and without Studia work.
-- A check that no config row, lever or default changed.
+All of it is in `report.md`:
+
+- 14 models ran on 116 inputs. The set built with 23 triage and 21 admission inputs instead of 24, still over
+  the minimum of 20.
+- ChatGPT scored the first 13 models blind, then all 14 again on new sheets once Kimi had run.
+- The M5 Ultra 256 GB estimate, with its sources, and the check on a 64 GB Mac with a model that fits.
+- Keep or candidate for each activity, the gap, which subscription could go, and the payback with and
+  without Studia work.
+- What changed in desk's config for the trial.
+
+One thing is not done, by the person's decision: a score from another vendor for the Codex arms.

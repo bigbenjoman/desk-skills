@@ -42,11 +42,11 @@ const seen = logForArm(ciLog);
 t('ci: the log an arm sees drops the list of failed files', /failed suites|test_bad/.test(seen), false);
 t('ci: and keeps the failed suite whole and a passed one as its heading', seen.includes('ok   first: 1') && seen.includes('== good suite') && !seen.includes('ok   fine'), true);
 const retried = logForArm(['== flaky suite', '-- first run', 'FAIL once: 1', '-- retry', 'FAIL twice: 2', 'failed suites: test_f.mjs'].join('\n'));
-t('ci: an arm sees no FAIL line its check would not take', !retried.includes('FAIL once') && retried.includes('FAIL twice: 2'), true);
+t('ci: an arm sees no failure line its check would not take', !retried.includes('FAIL once') && retried.includes('FAIL twice: 2'), true);
 const ci = { fails: { lines: ['FAIL second: 2 (want 3)', 'failed suites: test_bad.mjs'], lineSuites: ['the bad suite', null], suites: ['the bad suite', 'test_bad.mjs'] } };
-t('ci: the suite by heading with its FAIL line passes', checkReply('ci-failure', ci, 'Failing suite: the bad suite\nFAIL second: 2 (want 3)\nBecause.').agrees, true);
+t('ci: the suite by heading with its failure line passes', checkReply('ci-failure', ci, 'Failing suite: the bad suite\nFAIL second: 2 (want 3)\nBecause.').agrees, true);
 t('ci: another suite is a wrong answer', checkReply('ci-failure', ci, 'Failing suite: good suite\nFAIL second: 2 (want 3)').agrees, false);
-t('ci: no quoted FAIL line is no answer', /quotes no FAIL line/.test(checkReply('ci-failure', ci, 'Failing suite: the bad suite\nIt broke.').why), true);
+t('ci: no quoted failure line is no answer', /quotes no FAIL line/.test(checkReply('ci-failure', ci, 'Failing suite: the bad suite\nIt broke.').why), true);
 t('pr-text: a missing section is no answer', /lacks the template's ## Testing/.test(checkReply('pr-text', { headings: ['## Summary', '## Testing'] }, '## Summary\nx').why), true);
 t('pr-text: nothing is recorded to compare', checkReply('pr-text', { headings: ['## Summary'] }, '## Summary\nx').agrees, null);
 

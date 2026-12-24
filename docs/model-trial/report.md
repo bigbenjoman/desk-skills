@@ -17,18 +17,20 @@ nothing in desk switches model because of it.
 - **Codex models look strong on CI-failure summaries and admission checks, but this is unconfirmed.** Only
   ChatGPT has scored them, and it is their own vendor.
 
-## Still open
+## Not done, and accepted
 
 | Criterion | What is missing |
 |---|---|
-| AC3 | The Codex arms have no score from another vendor. `plan.md` had Claude score them. The person decided on 24 December to use no Claude judge and leave these results unconfirmed |
+| AC3 | The Codex arms have no score from another vendor. `plan.md` had Claude score them. The person decided on 24 December to use no Claude judge, and accepted that these results stay unconfirmed |
 
 ## Results
 
 A model is a candidate where, against Opus, its usable answers and its matches with the record are each
 no more than one lower, and its mean blind score is no more than 0.25 lower. These limits were set
 before any run. ChatGPT did all the scoring, without seeing which model wrote an answer. 116 inputs went
-to each of 14 models: 1,624 runs, of which 3 failed, all MiMo's.
+to each of 14 models: 1,624 runs, of which 3 failed, all MiMo's. `results.md` in the trial's output folder,
+which is not in this repo, gives each model's rounds to clean, findings rightly confirmed and median
+seconds. It also names the version each arm ran as: Opus, Sonnet and Haiku ran on the newest of their family.
 
 Usable answers / matches with the record / blind score out of 5. **Bold** meets the rule.
 
@@ -140,7 +142,8 @@ The case for the machine would have to come from building tickets, which this tr
 - The hosted open models may run at higher precision than a build that fits in 256 GB.
 - Each run used too little to move a subscription's meter, so the quota column of the raw results reads 0.
 - For the trial, the person allowed GLM-5.3-Flash and MiMo-V2.6-Flash in this repo's config §3
-  `opencode-go` on 23 December. On 24 December they let Kimi run past the bench's own limit, once, through a
+  `opencode-go` on 23 December. The row still names both, so remove them if they were only for the trial.
+  On 24 December they let Kimi run past the bench's own limit, once, through a
   separate plan table, as OpenCode's meter showed 3% used. No other config row, lever or default was changed for it.
 
 ## Sources
