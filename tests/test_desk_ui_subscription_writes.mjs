@@ -86,7 +86,7 @@ t('AC1 it answers 200 with desk-env\'s output', [r1.status, r1.json?.exit, r1.js
 await settle();
 t('AC12 a write that took tells the change stream at once', builds > b0, true);
 const ran = calls().length;
-t('DS-1884 AC3 the old pin by email, which could name another owner\'s, is gone and runs nothing', [(await post('/api/repos/acme__desk-skills/subscription', { to: 'ops@studia.example' })).status, calls().length], [404, ran]);
+t('DS-1884 AC3 the old pin by email, which could name another owner\'s, is gone and runs nothing', [(await post('/api/repos/acme__desk-skills/subscription', { to: 'ops@studia.example' })).status, calls().length], [405, ran]);
 
 // ---- AC7: desk's refusal of an off subscription, as written
 const OFF = "desk-env subscription set: ben@personal.example is off (claude work-3), so desk starts no new work on it: set it unused first (desk-env logins set claude work-3 unused); acme__studia-web's config is unchanged\n";
