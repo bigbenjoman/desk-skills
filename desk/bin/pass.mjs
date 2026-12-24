@@ -395,7 +395,6 @@ import {
   repos as digestRepos,
 } from './digest.mjs';
 import {
-  filePid,
   tryLockFile,
   withDirLock,
   writeJsonAtomic,
@@ -1350,6 +1349,7 @@ import {
   suiteWait,
   usersText,
 } from './suite-wait.mjs';
+import { lockRefusal } from './supervisor-ticks.mjs';
 import { rebuildSweep } from './sweep-redo.mjs';
 import * as TEST_RUNS from './test-runs.mjs';
 import {
@@ -1619,11 +1619,11 @@ const BASE_PUSH = { perm: basePushPerm, key: BASE_PUSH_KEY, ok: mayPushBase };
 // a stale lock from a dead process is taken over, and the lock goes when this pass exits.
 const LOCK = join(STATE, 'orchestrator.lock');
 function claim() {
-  if (tryLockFile(LOCK) === true) return;
-  let since = '?', by = '';
-  try { ({ since = '?', by = '' } = JSON.parse(readFileSync(LOCK, 'utf8'))); } catch { /* still being written */ }
+  const pid = tryLockFile(LOCK);
+  if (pid === true) return;
+  const { message, held } = lockRefusal(LOCK, pid);
   RECORDS = false;
-  refuse(`another orchestrator holds the lock (pid ${filePid(LOCK) ?? '?'}${by ? `, ${by}` : ''}, since ${since}).\nif it is dead, remove ${LOCK}`);
+  process.exit(verdict('error', message, { held }));
 }
 claim();
 
