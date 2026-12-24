@@ -3644,6 +3644,19 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   N.record({ word: 'read1862', ticket: 'follow:R-3', action: 'not-now' });
   NN.addClaim({ item: 'follow:R-3', session: 'sess-b1862', ticket: 'R-3', at: oldest }, state);
   t('DS-1862 AC3 a claimed check that is put off is listed too', claimed('read1862')[0].includes('follow:R-3'), true);
+  // What list --item prints for claimed check `key` first, and list --json's `checking` entry for it.
+  const listed = (key, ...word) => ({ text: N.run(['list', '--no-settle', '--item', key, ...word], { reads: null }).out.split('\n')[0],
+    json: JSON.parse(N.run(['list', '--json', '--no-settle', ...word], { reads: null }).out).checking.find((i) => i.key === key) ?? {} });
+  const off3 = listed('follow:R-3', 'read1862');
+  t('DS-1862 AC1 put off, a claimed check still prints its text, who claimed it and when, in both forms',
+    `${off3.text.includes(`claimed by session sess-b1862 8d ago, at ${oldest}`)} ${off3.text.includes('desk/bin/refunds.mjs')} ${off3.json.session} ${off3.json.claimed_at === oldest} ${!!off3.json.question?.includes('desk/bin/refunds.mjs')}`, 'true true sess-b1862 true true');
+  // A quiet repo, which an unscoped list does not show: its claimed checks are read all the same.
+  put('quiet1862', { port: 4863, beat: 120, tickets: { 'Q-1': merged(64, 'check `node desk/bin/quiet.mjs` prints the quiet total') } });
+  NN.addClaim({ item: 'follow:Q-1', session: 'sess-a1862', ticket: 'Q-1', at: newer }, join(env.HOME, '.desk-autopilot', 'acme__quiet1862'));
+  const q1 = listed('follow:Q-1');
+  t('DS-1862 AC1 with no repo named, a claimed check in a repo the home screen does not show is printed in both forms',
+    `${N.collect().scope.some((r) => r.name === 'quiet1862')} ${/quiet1862\) claimed by session sess-a1862 2d ago/.test(q1.text)} ${q1.text.includes('desk/bin/quiet.mjs')} ${/quiet1862/.test(q1.json.repo)} ${q1.json.session} ${q1.json.claimed_at === newer} ${!!q1.json.question?.includes('desk/bin/quiet.mjs')}`,
+    'false true true true sess-a1862 true true');
   NN.lapseClaim(NN.claimsIn(NN.readRegister(state)).find((c) => c.item === 'follow:R-3'), state);
   t('DS-1862 a put-off check stays put off when a claim on it lapses', N.collect({ word: 'read1862' }).items.some((i) => i.t.key === 'follow:R-3'), false);
   const doneR3 = N.record({ word: 'read1862', ticket: 'follow:R-3', action: 'done' });
