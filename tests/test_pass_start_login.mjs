@@ -298,6 +298,11 @@ const reviewCtx = (limited) => {
   const gone = codexCtx({ pro: { state: 'signed in' } });
   const g = limitPreflight(gone.ctx, 'DS-9', repoLogin(gone.ctx), () => outPre);
   t('DS-1303 AC7 a Codex preflight that finds it signed out waits for a sign-in, telling the person', `${g.noLogin} ${g.wait} ${/#1 Codex is signed out: sign it in/.test(gone.stalls[0] ?? '')}`, 'true null true');
+  // A hold after slow starts that only the preflight met lifts by itself: a wait, never a failure or a stall.
+  const heldPre = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] held: #1 Codex is held until 2026-12-24T12:10:00.000Z: x\n  HELD   FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
+  const heldAt = codexCtx({ pro: { state: 'signed in' } });
+  const h = limitPreflight(heldAt.ctx, 'DS-9', repoLogin(heldAt.ctx), () => heldPre);
+  t('DS-1936 AC2 a Codex preflight that meets a hold after slow starts waits for it to lift', j([/new work waits: #1 Codex is held until 2026-12-24T12:10:00\.000Z/.test(h.wait ?? ''), heldAt.waits.map((w) => w[0]), heldAt.stalls.length]), j([true, ['timer'], 0]));
   const fixGone = codexCtx({ pro: { state: 'signed out' } });
   t('DS-1303 a fix try or handoff on a Codex repo holds while its Codex login is signed out', taskPick(fixGone.ctx) === null, true);
   // DS-1304 AC7: a review fix-up on a Codex-built PR runs as a Codex worker on the repo's subscription.

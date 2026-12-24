@@ -63,14 +63,15 @@ export function execArgs({ sandbox, cd = null, model = null, effort, last, promp
 //      why it did not start (code 127), else null. `profile` is the `-c` items of the permission profile
 //      it runs under in place of a sandbox mode (triage-profile.mjs). A call that reports no model or
 //      provider within `startLimit` is ended and fails, and counts towards the login's slow-start hold
-//      (codex-holds.mjs).
+//      (codex-holds.mjs). A call refused by that hold also has `heldUntil`, when it lifts (epoch ms):
+//      nothing ran, and its caller waits rather than fails.
 export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null, startLimit = START_LIMIT_MS }) {
   const pinned = fixedExec(args, env, cwd, review, profile);
   const quarantine = pinned && routeGuard(env);
   if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD };
   const home = env.CODEX_HOME || join(env.HOME, '.codex');
   const until = takeStart(home, { limit: startLimit });
-  if (until) return { code: 1, timedOut: false, message: '', tail: '', error: `this Codex login ${slowWhy(until)}` };
+  if (until) return { code: 1, timedOut: false, message: '', tail: '', error: `this Codex login ${slowWhy(until)}`, heldUntil: until };
   const since = Date.now();
   const r = await groupExec({ bin: 'codex', args: pinned, env, cwd, timeout, quarantine, startLimit, reported: () => startReported(home) });
   if (!r.error || r.silent) {

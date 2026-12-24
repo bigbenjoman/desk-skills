@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codexExec, execArgs } from '../desk/bin/codex-exec.mjs';
 import { SILENT, SLOW_HOLD_MS, START_LIMIT_MS, loginStop, mismatchFile, slowFile, slowHold, startSilent, takeStart } from '../desk/bin/codex-holds.mjs';
+import { repoLogin } from '../desk/bin/pass/start-login.mjs';
 import { reviewWaitOf, reviewWaitQuestion, reviewWaitText } from '../desk/bin/review-wait.mjs';
 import { HOLD, routeGuard } from '../desk/bin/worker-policy.mjs';
 import { scratch } from './scratch.mjs';
@@ -92,6 +93,9 @@ t('AC2 the third in a row holds the login for 10 minutes', [SLOW_HOLD_MS, lifts 
 let ran = calls();
 r = await call(b, 'ok', 8000);
 t('AC2 a held login starts no call, and says until when', [/^this Codex login is held until \d{4}-.*Z: /.test(r.error), r.message, calls() - ran], [true, '', 0]);
+const waits = [];
+const coding = { repoSub: { codex: { tool: 'codex', name: 'b', dir: b.dir } }, checkLogin: () => ({ state: 'signed in' }), codexUntil: () => null, nativeModel: () => MODEL, sayWait: (cause, line) => waits.push([cause, line]) };
+t('AC2 new coding work on a held login waits for it, and no ticket fails', [repoLogin(coding), waits.length, waits[0]?.[0], /new work waits: Codex b is held until /.test(waits[0]?.[1])], [null, 1, 'timer', true]);
 t('AC2 another login is not held', (await call(a, 'ok', 8000)).message.trim(), 'answer');
 t('AC3 a wrong model read during the hold still blocks the login', typeof routeGuard(b.env), 'function');
 const began = loginStop(b.dir).at;

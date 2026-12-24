@@ -8,7 +8,7 @@ import { deskHome, subscriptionsPath, untrustedByLogin } from './desk-env.mjs';
 import { andList, clock, timeOf } from './desk-q-model.mjs';
 import { sessionFile } from './find-playwright.mjs';
 import { browserSignins } from './health.mjs';
-import { readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
+import { readSubscriptions, repoSubscription, shellWord, untrustedRepos } from './logins.mjs';
 import { finite, one, readable } from './needs-you-shared.mjs';
 import { SIGNIN_CMD, readUploadQueue, waitingPrs } from './upload-queue.mjs';
 import { findDisplay } from './x-display.mjs';
@@ -81,10 +81,9 @@ export function codexStopItems(batches, home = () => null) {
     return r ? [codexStopItem(r, login, stop)] : [];
   });
 }
-const rmCommand = (file) => `rm ${/^[\w./-]+$/.test(file) ? file : `'${file.replace(/'/g, `'\\''`)}'`}`;
 // One login's item, in batch `r`, for what loginStop says stops it.
 export function codexStopItem(r, login, stop) {
-  const rm = rmCommand(stop.file);
+  const rm = `rm ${shellWord(stop.file)}`;
   const words = stop.kind === 'mismatch'
     ? { need: `codex ${login.name} is blocked (${one(stop.reason)}): desk could not match the model or provider a call on it reported to the one asked for, so it refuses every Codex call on that login until you clear it. Check the login's Codex settings, then run: ${rm}`,
       done: 'once the file is removed, the next read finds the login clear and drops this item; until then it stays' }
