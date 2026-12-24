@@ -21,6 +21,22 @@ export const interruptedQuestion = (t) => `${t.key}'s Codex build on ${labelOf(t
   + `Its worktree ${t.worktree ?? '(none recorded)'} is kept as it was for inspection, and it is not resumed, since a Codex session cannot be. `
   + 'Not reached: the check, commit, push, PR, review and Jira steps';
 
+// The park question for an approved checkpoint (checkpoint.mjs) that started no session.
+export const refusedQuestion = (t, why) => `${t.key}'s approved checkpoint was not used: ${why}. No session was started, and its last session is not resumed or moved to another login. `
+  + `Its worktree ${t.worktree ?? '(none recorded)'} and branch ${t.branch ?? '(none recorded)'} are kept as they are. A new approval, at the branch's commit now, is needed to hand its work on. `
+  + 'Not reached: the rest of the build, the PR, review and Jira steps';
+
+// A session started from a checkpoint is recorded with the build it took over, as the ticket's
+// `checkpoint_from`: { by, session, login, writer }, `by` the new session and `writer` the interrupted
+// one's pid record (worker-stop.mjs writerRecord), since the new one's wrapper writes over the pid file.
+// Where the new session never ran, the ticket's fields go back to the interrupted build, held again with
+// its checkpoint spent, so no ordinary start takes its branch. `checkpoint_from` stays: a checkpoint
+// approved after that is still checked against `writer`.
+export const takenOver = (t, by, writer) => ({ by, session: t.session_id, login: t.login, writer });
+export const heldAgain = ({ session, login }) => [`session_id=${session}`, `login=${JSON.stringify(login)}`, 'checkpoint=null', 'handoff=null', 'resume=null', 'port=null'];
+// The record of the build running session of `t` took over, or null where it did not start from a checkpoint.
+export const takeoverOf = (t) => (t?.checkpoint_from && t.checkpoint_from.by === t.session_id ? t.checkpoint_from : null);
+
 // The wait line for a resume asked of a Codex build.
 export const resumeRefusedLine = (t) => `${t.key}: a Codex build on ${labelOf(t)} cannot resume its session (resume=${t.resume}), so it waits for you; `
   + `neither another Codex build nor a Claude worker is started on its worktree ${t.worktree ?? '(none recorded)'}. Requeue it with queue.mjs requeue ${t.key} for a fresh build`;

@@ -5,8 +5,8 @@
 // stop-row.mjs's) and the wrapper's exit record (recordExit, its `exit` command).
 // And a command run in a group of its own (runGroup), so it can be ended whole.
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, utimesSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleepSync, writeTextAtomic } from './dir-lock.mjs';
 import { readRows, treeTarget } from './lock-orphans.mjs';
@@ -37,6 +37,79 @@ export function workerProcs(sid, rows, self = process.pid) {
 // The pids still alive of what `target` names, read from `rows` (processRows): the one rule for which
 // processes a stop target covers, so the pids queue.mjs stop records are the ones endProcs signals.
 export const targetPids = (target, rows) => rows.filter((r) => target.groups.includes(r.pgid) || target.pids.includes(r.pid)).map((r) => r.pid);
+
+// A wrapper's pid file ($DESK_STATE/workers/<key>.pid), `<pid> <session id>`: -> { pid, session } or null.
+export const readPid = (file) => {
+  try {
+    const [p, session = null] = readFileSync(file, 'utf8').trim().split(/\s+/);
+    const pid = Number(p);
+    return Number.isInteger(pid) && pid > 1 ? { pid, session } : null;
+  } catch { return null; }
+};
+
+// Session `sid`'s pid record, { pid, session, at }, `at` when it was written (ms, null unread): the pid
+// file's while it names `sid`, else `kept`, the same record read before another session wrote the file.
+export function writerRecord(pidFile, sid, kept = null) {
+  const rec = readPid(pidFile);
+  if (rec?.session !== sid) return kept?.session === sid ? kept : null;
+  const at = writtenAt(pidFile);
+  return { ...rec, at: Number.isFinite(at) ? at : null };
+}
+
+// Why session `sid`'s writer is not known to have ended, or null where it has: a second writer may start
+// on its branch only on null. It has not ended while a process still runs the session, or while one is
+// left in the group its wrapper led (`pidFile`), whose parent is gone and whose command line names no
+// session. A group recorded before this computer last started (`bootMs`) went with the restart, so its
+// number may be another's now. So it is where a process holds the wrapper's own pid without running the
+// session: a pid is given out again only once no group has its number. An unread process table is never taken as an end. With `strict`, neither
+// is a session no pid file names, nor one whose worktree processes work in: `users` is those
+// (suite-wait.mjs dirUsers), null where they could not be read. `kept` is a record of `sid` read earlier
+// (writerRecord), for one whose pid file a later session has written over.
+export function writerHeld(sid, { pidFile, kept = null, rows = processRows, bootMs = null, strict = false, users = null }) {
+  let table;
+  try { table = rows(); } catch (e) { return `the process table could not be read (${e.message})`; }
+  const running = targetPids(workerProcs(sid, table), table);
+  if (running.length) return `pid ${running.join(', ')} still runs session ${sid}`;
+  const rec = writerRecord(pidFile, sid, kept);
+  if (rec && (bootMs == null || (rec.at ?? Infinity) >= bootMs) && !table.some((r) => r.pid === rec.pid)) {
+    const left = table.filter((r) => r.pgid === rec.pid).map((r) => r.pid);
+    if (left.length) return `pid ${left.join(', ')} is left in process group ${rec.pid}, which session ${sid} ran in`;
+  }
+  if (!strict) return null;
+  if (!rec) return `no record names the process group session ${sid} ran in`;
+  if (!users) return 'the processes working in its worktree could not be read';
+  return users.length ? `pid ${users.map((u) => u.pid).join(', ')} works in its worktree` : null;
+}
+// Whether session `sid` exited by itself: its wrapper recorded an exit code no signal gave. A killed one
+// left no record, or a signal's code.
+export function exitedItself(exitFile, sid) {
+  const e = readExit(exitFile);
+  return e?.session === sid && Number.isInteger(e.code) && e.code < 128;
+}
+// Why the last session that wrote to `key`'s branch is not known to have ended, or null: writerHeld, for
+// one that did not exit by itself. `workers` is the state folder's workers/. Its pid file names the last
+// session that ran, so one the queue no longer names (`sid` null: a stop, a start that failed, a base fix
+// try that ended) is still checked; where `sid` names another, both are.
+export function lastWriterHeld(workers, key, sid, opts = {}) {
+  const pidFile = join(workers, `${key}.pid`);
+  for (const s of new Set([sid, readPid(pidFile)?.session])) {
+    const held = s && !exitedItself(join(workers, `${key}.exit.json`), s) ? writerHeld(s, { pidFile, ...opts }) : null;
+    if (held) return held;
+  }
+  return null;
+}
+// Copies what lastWriterHeld reads of `key` from one state folder's workers/ to another's, for a ticket
+// moved between batches. The times go too: writerHeld tells a group from before a restart by them.
+export function carryWriter(from, to, key) {
+  for (const name of [`${key}.pid`, `${key}.exit.json`]) {
+    if (!existsSync(join(from, name))) continue;
+    const { atime, mtime } = statSync(join(from, name));
+    mkdirSync(to, { recursive: true });
+    copyFileSync(join(from, name), join(to, name));
+    utimesSync(join(to, name), atime, mtime);
+  }
+}
+const writtenAt = (file) => { try { return statSync(file).mtimeMs; } catch { return Infinity; } };
 
 // SIGTERM every group and pid `target` names, wait up to `graceMs` for them to go, then SIGKILL what is
 // left and wait up to `killMs`. -> { ended: [pid], left: [pid] }: those that were signalled and went,

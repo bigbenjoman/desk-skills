@@ -1,6 +1,6 @@
-// A Desk conversation, or a process the pass did not start, holding a worker's worktree: the checks the
-// pass makes before it records a worker running there, and under the claim lock desk-ui takes to put a
-// conversation or a skill in one. pass.mjs and pass/start-local.mjs call these through the context.
+// A Desk conversation, a process the pass did not start, or what is left of a ticket's last session,
+// holding a worker's worktree: the checks the pass makes before it records a worker running there, and
+// under the claim lock desk-ui takes to put a conversation or a skill in one. pass.mjs and pass/start-local.mjs call these through the context.
 import { HOME } from '../desk-env.mjs';
 import { CONVERSATION_HOLD } from '../desk-q-model.mjs';
 import {
@@ -19,6 +19,9 @@ import {
   processCwds,
   usersText,
 } from '../suite-wait.mjs';
+import { lastWriterHeld } from '../worker-stop.mjs';
+import { toResume } from './shared.mjs';
+import { join } from 'node:path';
 
 // The Desk conversation holding worktree `wt` (desk-ui-sessions.mjs heldFolders), as the hold's why, or null.
 export function conversationHold(wt) {
@@ -36,6 +39,13 @@ export function userHold(wt, { fresh = false } = {}) {
   if (hold) return `its worktree ${wt} is held: ${hold.why}`;
   const users = dirUsers(wt, [process.pid, process.ppid], processCwds({ fresh })) ?? [];
   return users.length ? `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start` : null;
+}
+// Ticket `t`'s last session where it is not known to have ended (worker-stop.mjs lastWriterHeld), as the
+// hold's why, or null: every start of a new session on its branch waits on it, here or in the cloud. A
+// session to be resumed is checked as it resumes (start-local.mjs resumeKilled, startFromCheckpoint).
+export function writerHold(t, { state, bootMs, rows }) {
+  const held = toResume(t) ? null : lastWriterHeld(join(state, 'workers'), t.key, t.session_id, { bootMs, rows });
+  return held ? `its last session may still write to its branch ${t.branch ?? '(none recorded)'}: ${held}` : null;
 }
 // Runs `record()`, which records `key`'s worker running in worktree `wt`, unless a Desk conversation
 // holds that worktree now, or a process works in it (a skill desk-ui started in a terminal, which no

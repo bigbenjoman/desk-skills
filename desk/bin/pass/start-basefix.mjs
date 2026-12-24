@@ -35,13 +35,11 @@ import {
 } from '../borrow.mjs';
 import { loginOf } from '../claude-logins.mjs';
 import { recordConflicts } from '../conflict-record.mjs';
-import {
-  handoffPath,
-  workerResumePath,
-} from '../handoff.mjs';
+import { setAsideRound } from '../handoff.mjs';
 import { memLeases } from '../mem-lease.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
+import { lastWriterHeld, writerHeld } from '../worker-stop.mjs';
 import { pressureRead } from './computer-run.mjs';
 import {
   decideSlots,
@@ -69,7 +67,6 @@ import {
 import {
   existsSync,
   mkdirSync,
-  renameSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -137,6 +134,12 @@ export async function sharedRoom(ctx) {
   l.claimSlots({ n: none ? 0 : 1, running: runningIn(queue(), null, { claim: false }), write: qRun, dry });
   return none;
 }
+// What worker-stop.mjs reads a base fix session's processes with; `ctx.processRows` stands in for the process table.
+const writerReads = (ctx) => ({ bootMs: ctx.bootMs ?? null, rows: ctx.processRows });
+// Says that the base stays held, since the last base fix session is not known to have ended (`writer`, the why).
+function heldWriter(ctx, what, writer) {
+  ctx.sayWait('step', `${ctx.BASE_FIX_KEY}: ${what}: its last session is not known to have ended: ${writer}. ${ctx.BASE} stays held and nothing is started on it. End what is left of that session; the next pass looks again`);
+}
 export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const { state: STATE, dry: DRY, main: MAIN, bin: BIN, E, PASS_AT, report, q, flushQueue, fresh, baseLines, BASE, SOURCE, BASE_FIX_KEY,
     lockWhy, BORROW, COUNT_MACHINE, SIBLINGS, LOCK_QUEUE, takeLockRoom, models, tierFor, logPreflight, memHeld, sayWait, freePort, shOut,
@@ -161,6 +164,9 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // first: with room for one, a pass starts the base try or a ticket, not both.
   if (takeLockRoom(['test', 'light'])) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
   if (DRY) { ctx.baseOut.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
+  // The last try's session may still write to the base: no try is spent, and the next pass looks again.
+  const writer = lastWriterHeld(join(STATE, 'workers'), BASE_FIX_KEY, null, writerReads(ctx));
+  if (writer) { heldWriter(ctx, `the next ${tryWhat(fix)} try waits`, writer); waited(`its last session is not known to have ended: ${writer}`); return; }
   // No login to start on: no try is spent, and the next pass looks again.
   const pick = taskPick(ctx);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
@@ -231,7 +237,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   E.rotateRound(key);
   const logBytes = logPreflight(key, pre.cost);
   // Each try is a fresh session: an earlier try's handoff briefing or resume file must not stand in for it.
-  for (const p of [handoffPath(STATE, key), workerResumePath(STATE, key)]) if (existsSync(p)) renameSync(p, `${p}.old`);
+  setAsideRound(STATE, key);
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), key, wt, sid, briefPath], {
     cwd: MAIN,
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_TASK: texts.task(fixCtx), AUTOPILOT_ATTEMPT: launch.attempt },
@@ -266,6 +272,9 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     report.failed.push(`${key}: ${ended}, and ${outcome}`);
   };
   if (!wt) return fail(why ?? 'the base worktree is gone');
+  // As resumeKilled's ticket: resumed only once nothing of the session is left running.
+  const writer = writerHeld(sid, { pidFile: join(STATE, 'workers', `${key}.pid`), ...writerReads(ctx) });
+  if (writer) return heldWriter(ctx, `${ended}, and waits to resume`, writer);
   const loginDir = loginDirOf({ key, login: ctx.bf.login });
   const login = loginOf(loginDir);
   // Ends a Go try spending none (usage_moved), so the next conflict starts a try on the login new work

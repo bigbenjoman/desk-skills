@@ -374,7 +374,7 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   const ended = { ...running, tries: [{ ...running.tries[0], outcome: 'finished: pushed' }], running: null, port: null };
   const fin = sync(snap({ base_fix: running }, { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }),
     { 'fix-log': { raw: Buffer.from(done), text: done, recent: false, bytes: done.length }, 'end-try': ended });
-  t('one that printed DONE is stopped and its try ended', j(fin.filter((a) => ['kill', 'end-try'].includes(a.type))), j([{ type: 'kill', pid: 4321 }, { type: 'end-try', outcome: 'finished: pushed', path: WT, extra: {}, reaped: true }]));
+  t('one that printed DONE is stopped and its try ended', j(fin.filter((a) => ['kill', 'end-try'].includes(a.type))), j([{ type: 'kill', sid: 'sid-fix', pid: 4321 }, { type: 'end-try', outcome: 'finished: pushed', path: WT, extra: {}, reaped: true }]));
   t('DS-1219 AC1 a try that exited on its own ends unreaped, so its stop row reads no kill',
     j(sync(snap({ base_fix: running }), { 'fix-log': { raw: Buffer.from(done), text: done, recent: false, bytes: done.length }, 'end-try': ended }).find((a) => a.type === 'end-try')),
     j({ type: 'end-try', outcome: 'finished: pushed', path: WT, extra: {} }));

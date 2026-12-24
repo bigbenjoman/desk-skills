@@ -21,7 +21,7 @@
 //
 //   node proc-tree.mjs cap   prints the cap the profile gives (0 for off)
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
@@ -29,7 +29,7 @@ import { treeOf as descendants } from './desk-wait.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { WORKER } from './person-use.mjs';
 import { psRows } from './ps-rows.mjs';
-import { startsSession } from './worker-stop.mjs';
+import { readPid, startsSession } from './worker-stop.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -102,15 +102,6 @@ export function overBy(m, s) {
 
 // The park and log text for a tree ended for `over` (overBy).
 export const treeText = (m, over) => `ended by the process-tree watchdog: ${over.join('; ')} (${m.procs} processes, ${gb(m.rssKb)} GB RSS); top commands: ${m.top.map(([c, n]) => `${c} x${n}`).join(', ')}`;
-
-// A wrapper's pid file, `<pid> <session id>`: -> { pid, session } or null.
-const readPid = (file) => {
-  try {
-    const [p, session = null] = readFileSync(file, 'utf8').trim().split(/\s+/);
-    const pid = Number(p);
-    return Number.isInteger(pid) && pid > 1 ? { pid, session } : null;
-  } catch { return null; }
-};
 
 // One tick's watch over `batches` ([{ name, state, queue }]): -> { lines, ended: [key], atCap }.
 // `rows` is the tick's one ps read, `settings` treeSettings', `uid` the user's (as ps prints it),

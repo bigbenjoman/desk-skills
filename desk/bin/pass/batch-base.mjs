@@ -51,7 +51,7 @@
 //   worktree                    -> the base worktree, made where missing, with the env files it lacked
 //                               copied in: { ok, path, made, env: { copied, missing }, why }
 //   fix-log                     -> the running fix try's log: { raw, text, recent, bytes }
-//   kill {pid}                  stop the fix try's worker
+//   kill {sid, pid}             stop the fix try's worker, as pass/advance.mjs's kill does
 //   landed {sha}                -> whether origin's base holds commit sha (a try's push landed)
 //   end-try {outcome, path, extra, reaped}  -> base_fix once its last try ends with `outcome`; `reaped`
 //                               (set only when true) its worker was killed first. The handler writes the
@@ -253,7 +253,7 @@ export function* decideBaseSync(s) {
           : null;
     if (outcome) {
       const pid = (reg.read ? reg.sessions : []).find((a) => a.sessionId === bf.running)?.pid;
-      if (pid && !s.dry) yield { type: 'kill', pid };
+      if (pid && !s.dry) yield { type: 'kill', sid: bf.running, pid };
       const lockWait = said && lockWaitPark(markers);
       // A merge try whose push put the default branch it merged on origin's base settled that conflict,
       // so the next one starts its tries afresh (base-fix.mjs liveTries).
