@@ -773,6 +773,7 @@ describe('DS-1886 the route drawer', () => {
     const wait = (r) => [eligibility(r).word, rationale(r, PRO(), 'balance')];
     expect(wait(at({ runnable: false, held: ['rolled_back'], listings: [listing('claude', { held: ['rolled_back'] })] }))).toEqual(['Held', 'Not recommended: its source’s list was put back to an earlier copy that nothing has confirmed since. Check its source before using it.']);
     expect(wait(at({ held: ['pool_unread'], quota: 'stale' }))).toEqual(['Check quota', 'Recommended once checked: Claude plan · Example plan covers it and Glint lists it, and Medium is this model’s best effort on balance. Check first: the last reading of its plan’s allowance has expired.']);
+    expect(rationale(at({ held: ['pool_unread', 'subscription_off'], quota: 'unread' }), PRO(), 'balance')).toMatch(/ Check first: its plan’s allowance hasn’t been read\.$/);
     expect(wait(at({ runnable: false, held: ['pool_unread', 'model_retired'], quota: 'unread' }))[1]).toBe('Not recommended: its plan’s allowance hasn’t been read; its publisher has retired the model. Match a supported replacement before routing.');
   });
 

@@ -31,7 +31,8 @@ const WHY = {
   model_retired: 'its publisher has retired the model',
   prohibited_model: 'Desk never runs Fable',
 };
-const whyOf = (r) => uniq(r.held.map((code) => (code === 'pool_unread' && r.quota === 'stale' ? 'the last reading of its plan’s allowance has expired' : WHY[code] ?? code.replaceAll('_', ' '))));
+// One that can be run is held by its allowance alone: any other reason is of a second subscription it doesn't need.
+const whyOf = (r) => uniq(r.held.filter((code) => !r.runnable || code === 'pool_unread').map((code) => (code === 'pool_unread' && r.quota === 'stale' ? 'the last reading of its plan’s allowance has expired' : WHY[code] ?? code.replaceAll('_', ' '))));
 const REPLACE = ['model_retired', 'not_listed'], OF_SOURCE = ['rolled_back', 'catalogue_stale', 'catalogue_unreadable', 'rights_missing', 'rights_expired', 'rights_unreadable', 'rights_changed'];
 const nextOf = ({ held }) => (held.includes('prohibited_model') ? '' : held.some((c) => REPLACE.includes(c)) ? ' Match a supported replacement before routing.'
   : held.some((c) => OF_SOURCE.includes(c)) ? ' Check its source before using it.' : ' Check the plan in Usage & costs before using it.');
@@ -86,7 +87,7 @@ const usedText = (w) => (w.used == null ? `not read` : w.unit === 'percent' ? `$
 export function limitsOn(r, id, pools) {
   const mine = pools.filter((p) => r.entitlements.some((e) => e.pool_id === p.id));
   const lines = mine.flatMap((p) => p.windows.filter((w) => w.model_ids === null || w.model_ids.includes(id))
-    .map((w) => `${cap(windowWord(w.window) ?? w.window.replaceAll('_', ' '))}:${usedText(w)}${w.resets_at ? `, resets ${readText(w.resets_at)}` : ''}${w.used != null && w.stale ? '. This reading has expired' : ''}`));
+    .map((w) => `${cap(windowWord(w.window) ?? w.window.replaceAll('_', ' '))}: ${usedText(w)}${w.resets_at ? `, resets ${readText(w.resets_at)}` : ''}${w.used != null && w.stale ? '. This reading has expired' : ''}`));
   const others = new Set(mine.flatMap((p) => p.routes).filter((x) => x !== r.id)).size;
   return { lines, shared: others ? `Shared with ${plural(others, 'other route')}` : null };
 }
@@ -133,7 +134,7 @@ export function behind(e, observations) {
   const same = like.filter((o) => o.value != null && o.harness_version === top?.harness_version && o.route_id === top?.route_id && o.as_of === top?.as_of);
   const said = (xs) => (xs.length ? cap(xs.join(', ')) : null);
   return {
-    components: said(same.filter((o) => o.metric.startsWith('coding_index.')).map((o) => `${o.metric.slice('coding_index.'.length).replaceAll('_', ' ')} ${o.value}${o.unit === 'percent' ? '%' : ''}`)),
+    components: said(same.filter((o) => o.metric.startsWith('coding_index.')).map((o) => `${o.metric.slice('coding_index.'.length).replaceAll('_', ' ')} ${o.unit === 'share' ? `${Math.round(o.value * 100)}%` : `${o.value}${o.unit === 'percent' ? '%' : ''}`}`)),
     tokens: said(same.filter((o) => o.metric === 'tokens_per_task').map((o) => `${TOKEN[o.token_class]} ${tokens(o.value)}`)),
     harness: [harnessName(e.harness) ?? 'Harness not given', top?.harness_version].filter(Boolean).join(' '),
   };
