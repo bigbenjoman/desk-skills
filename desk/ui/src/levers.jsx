@@ -272,7 +272,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       </header>
       <nav className="utabs" aria-label="Levers pages">
         {TABS.map(([k, to, label, wide]) => (
-          <a key={k} href={to} className={k === tab ? 'on' : undefined} aria-current={k === tab ? 'page' : undefined} onClick={(e) => { e.preventDefault(); go(to); }}>
+          <a key={k} href={to} data-place={to} className={k === tab ? 'on' : undefined} aria-current={k === tab ? 'page' : undefined} onClick={(e) => { e.preventDefault(); go(to); }}>
             {label}{wide && <span className="c" style={{ minWidth: wide }}>{count[k] && ` ${count[k]}`}</span>}
           </a>
         ))}

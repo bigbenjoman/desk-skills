@@ -22,18 +22,18 @@ export const queueName = (id) => {
 export const SCREENS = [
   { id: 'inbox', path: '/inbox', label: 'Inbox', key: '1', icon: 'inbox' },
   // /repos is the Repos table; /repos/<id> one repo's or batch's Queue, titled by its name.
-  { id: 'repos', path: '/repos', label: 'Repos', key: '2', icon: 'folder-git-2',
+  { id: 'repos', path: '/repos', label: 'Repos', key: '2', icon: 'folder',
     title: (path) => (path === '/repos' ? 'Repos' : `${queueName(path.slice('/repos/'.length))} · Queue`) },
   { id: 'workers', path: '/workers', label: 'Workers', key: '3', icon: 'cpu', title: (path) => (path.split('/')[3] ? `${decodeURIComponent(path.split('/')[3])} · Live` : 'Workers') },
-  { id: 'conversations', path: '/conversations', label: 'Conversations', key: '4' },
-  { id: 'usage', path: '/usage', label: 'Usage & costs', key: '5' },
+  { id: 'conversations', path: '/conversations', label: 'Conversations', key: '4', icon: 'message-square' },
+  { id: 'usage', path: '/usage', label: 'Usage & costs', key: '5', icon: 'chart-column' },
   // /levers is the Overview; /levers/levers, /levers/trends and /levers/changes[/<n>] its other tabs, and
   // /levers/<lever> one lever's page, titled by its name.
-  { id: 'levers', path: '/levers', label: 'Levers', key: '6',
+  { id: 'levers', path: '/levers', label: 'Levers', key: '6', icon: 'settings-2',
     title: (path) => (leversPage(path).startsWith('lever-') ? leversPage(path).slice(6) : 'Levers') },
-  { id: 'health', path: '/health', label: 'Health', key: '7' },
-  { id: 'decisions', path: '/decisions', label: 'Decisions', key: '8' },
-  { id: 'settings', path: '/settings', label: 'Settings', key: ',' },
+  { id: 'health', path: '/health', label: 'Health', key: '7', icon: 'activity' },
+  { id: 'decisions', path: '/decisions', label: 'Decisions', key: '8', icon: 'square-check' },
+  { id: 'settings', path: '/settings', label: 'Settings', key: ',', icon: 'rings' },
 ];
 
 // The pages a link opens rather than the sidebar: a ticket's is /t/<repo>/<KEY>[/<tab>], titled by its key.
