@@ -962,7 +962,7 @@ export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state ==
 export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
   // Where a reviewer's answer left the step on the person's own PR theirs, it is said in place of why the PR waits; another's step beside theirs is said last.
-  const needs = (why, ...segs) => { const next = ctx.answeredStep?.(t, why), beside = next ? null : ctx.besideStep?.(t, why); return { k: 'needs', why, segs: next ? [[next, WARN]] : beside ? [...(why.code === 'red' ? [segs[0]] : segs), [` · ${beside}`, null]] : segs }; }, merging = (...segs) => ({ k: 'merging', segs });
+  const needs = (why, ...segs) => { const next = ctx.answeredStep?.(t, why), beside = next ? null : ctx.besideStep?.(t, why), mine = next ? [[next, WARN]] : beside && why.code === 'red' ? [segs[0]] : segs; return { k: 'needs', why, segs: beside ? [...mine, [` · ${beside}`, null]] : mine, ...(beside ? { mine, beside } : {}) }; }, merging = (...segs) => ({ k: 'merging', segs });
   if (ps.state === 'CLOSED' && owesReopen(t)) return merging(['closed to start its CI', WARN], [' · the next pass reopens it', null]);
   if (ps.state === 'CLOSED') return needs({ code: 'closed' }, ['closed unmerged: requeue or drop it', null]);
   // Held at this head by the repo's failing reviewer check (pass.mjs gate_hold): needs-you lists that
@@ -6016,8 +6016,8 @@ function blockerRow(r, key, b, kw, now, max = null) {
   const bh = blockerHold(r.q, key, b, r.ctx, new Set([key]));
   const open = { kind: 'ticket', slug: r.id, key: b };
   if (bh.who) return segRow(b, fit([[`  ${LABEL.waiting[0]} ${pad(b, kw)}  `, STATE_SGR.waiting ?? null], [`${bh.name === b ? '' : `${bh.name}: `}${bh.who}'s step, not yours`, null]]), open);
-  const m = bh.you ? prNeed(r.q, bt, r.ctx, null) : null;
-  const text = bh.k === 'needs' ? bh.text : m ? `${bh.name}: ${m.segs[0][0]}${m.segs.length > 1 ? m.segs.at(-1)[0] : ''}` : null;
+  const m = bh.you ? prNeed(r.q, bt, r.ctx, null) : null, mine = m?.mine ?? m?.segs;
+  const text = bh.k === 'needs' ? bh.text : m ? `${bh.name}: ${mine[0][0]}${mine.length > 1 ? mine.at(-1)[0] : ''}${m.beside ? ` · ${m.beside}` : ''}` : null;
   if (text) {
     const at = text.lastIndexOf(': ');
     return segRow(b, fit([[`  ◆ ${pad(b, kw)}  `, YOU_BOLD], [text.slice(0, at + 2), null], [text.slice(at + 2), BOLD]]), open);

@@ -100,7 +100,7 @@ const FOUND = "review not clean after 2 fix tries (2 review): 1 P1, 1 gap — P1
 const found = (pr) => green(pr, { stuck: { why: FOUND, pr, head: HEAD } });
 Object.assign(tickets, {
   'B-1': redOn(51, { stuck: { why: 'still red after 2 fix tries: gate, lint', pr: 51, head: HEAD, checks: [{ name: 'gate' }, { name: 'lint' }] } }),
-  'B-2': redOn(52), 'B-3': redOn(53, { merge_blocked: APPROVE }), 'B-4': found(54), 'B-5': found(55),
+  'B-2': redOn(52), 'B-3': redOn(53, { merge_blocked: APPROVE }), 'B-4': found(54), 'B-5': found(55), 'H-8': heldBy('B-3'),
 });
 tickets['B-5'].pr_status.isDraft = true;
 const BESIDE = { 'B-1': 'clearing "lint"', 'B-2': 'clearing "lint"', 'B-3': 'clearing "lint"', 'B-4': "fixing the review's findings", 'B-5': "fixing the review's findings" };
@@ -209,7 +209,7 @@ t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s tic
   const capital = (s) => s[0].toUpperCase() + s.slice(1), theirsToo = (what) => `${capital(what)} is Chris Anthony's step, not yours: its ticket is assigned to them in Jira`;
   for (const [k, state] of Object.entries({ 'B-1': 'an approval beside a red check, stuck', 'B-2': 'an approval beside a red check, its tries spent', 'B-3': 'a merge hold wanting an approval on a red head',
     'B-4': 'review findings beside a gap', 'B-5': 'review findings beside a gap on a draft no pass has recorded' })) {
-    t(`DS-1861 AC2 ${state}: the item stays the person's, and its need names the assignee for the rest`, [...on(k), itemOn(k).need?.endsWith(` ${theirsToo(BESIDE[k])}.`)], [true, false, null, null, null, true]);
+    t(`DS-1861 AC2 ${state}: the item stays the person's, and its need names the assignee for the rest`, [...on(k), itemOn(k).need?.includes(` ${theirsToo(BESIDE[k])}.`)], [true, false, null, null, null, true]);
     t(`DS-1861 AC2 ${state}: so does desk-q's row`, rowText2(k).endsWith(`${BESIDE[k]} is Chris Anthony's step`), true);
   }
   t('DS-1861 AC2 a red approval beside another check asks the person for the approval alone', rowText2('B-2'), '2 checks failed · approve it; clearing "lint" is Chris Anthony\'s step');
@@ -217,6 +217,9 @@ t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s tic
   const stuckOn = (...names) => ({ why: 'still red', checks: names.map((name) => ({ name })) }), adds = (what) => ({ cause: 'step', adds: theirsToo(what) });
   t('DS-1861 AC2 a STUCK line names the assignee for the other checks, or the findings, and no one where nothing else holds it',
     [line('B-1', stuckOn('gate', 'lint')), line('B-4', { why: FOUND }), line('B-1', stuckOn('gate')), line('A-1', { why: gaps.stuck.why })], [adds(BESIDE['B-1']), adds(BESIDE['B-4']), 'step', 'step']);
+  t('DS-1861 AC2 so does a DRAFT line, from the gaps and findings this pass read',
+    ['p1=1 gaps=1', 'gaps=1'].map((n) => line('A-3', { code: 'draft' }) && prCause(SLUG, { ...r.q.tickets['A-3'], undraft: { why: `its review verdict at ${HEAD.slice(0, 7)} is not clean (${n})` } }, { assignee: 'Chris Anthony' }, { code: 'draft' })), [adds(BESIDE['B-4']), 'step']);
+  t('DS-1861 AC2 a ticket held behind such a PR is told the person\'s action and the assignee\'s step both', /merge hold|only a person merges it/i.test(blockerLine('H-8', 'B-3')) && blockerLine('H-8', 'B-3').includes("take that step; merge it once its checks are green · clearing \"lint\" is Chris Anthony's step"), true);
   t('DS-1861 AC2 on the person\'s own ticket nothing beside it is said to be another\'s', prCause(SLUG, r.q.tickets['B-1'], { assignee: 'Avery Dev' }, stuckOn('gate', 'lint')), 'step');
   t('DS-1861 AC2 a draft\'s STUCK line on tagged gaps is the person\'s before the draft records them', prCause(SLUG, { ...r.q.tickets['A-1'], pr_status: { ...r.q.tickets['A-1'].pr_status, isDraft: true } }, { assignee: 'Chris Anthony' }, { why: gaps.stuck.why }), 'step');
 
@@ -228,7 +231,7 @@ t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s tic
     return slug;
   };
   const forms = { alone: ['Avery Dev (@acme-dev)', 'your approval'], named: ['Avery Dev (@acme-dev), Chris Anthony (@mousedown)', "your or Chris Anthony's approval"], you: ['you, Chris Anthony (@mousedown)', "your or Chris Anthony's approval"],
-    last: ['Chris Anthony (@mousedown) and @acme-dev', "your or Chris Anthony's approval"], others: ['Chris Anthony (@mousedown), Sam Ops (@sam-o)', "Chris Anthony's or Sam Ops's approval"] };
+    last: ['Chris Anthony (@mousedown) and @acme-dev', "your or Chris Anthony's approval"], or: ['Chris Anthony (@mousedown) or Avery Dev (@acme-dev)', "your or Chris Anthony's approval"], slash: ['Chris Anthony (@mousedown) / you', "your or Chris Anthony's approval"], others: ['Chris Anthony (@mousedown), Sam Ops (@sam-o)', "Chris Anthony's or Sam Ops's approval"] };
   const joni = { ...r.q.tickets['A-4'], pr_status: { ...r.q.tickets['A-4'].pr_status, author: 'joni-p' } };
   for (const [field, tag] of [['Code reviewer', 'cr'], ['Product owner', 'po']]) for (const [form, [value, words]] of Object.entries(forms)) {
     const slug = rowRepo(`${tag}-${form}`, { [field]: value });

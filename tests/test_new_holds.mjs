@@ -30,7 +30,7 @@ const src = { glob: 'infra/**', why: 'deploys the stack', files: ['infra/main.tf
 const t1 = { key: 'T-1', hold_read: rec() };
 r = newHolds(t1, s('b2'), opts({ head: 'b2', holds: [ci, src] }));
 t('AC2 a later head holding a new file names only it', r.fresh.join(','), 'infra/main.tf');
-t('AC2 the record keeps the first read\'s files and the file asked about', J(r.record), J(rec({ head: 'b2', asked: ['infra/main.tf'] })));
+t('AC2 the record keeps the first read\'s files, the file asked about and the hold it is under', J(r.record), J(rec({ head: 'b2', asked: ['infra/main.tf'], hold: 'merge hold: deploys the stack — `infra/**`' })));
 t('AC2 new_holds is the new file, and changed', `${J(r.holds)} ${r.changed}`, `${J(['infra/main.tf'])} true`);
 t('AC2 the report line says the PR now needs the person\'s merge and names the path', r.line,
   'T-1: PR #7 now needs your merge: infra/main.tf. A change pushed after the PR opened put it under §4 Merge holds (`infra/**`: deploys the stack), so the merge driver leaves the merge to you');
@@ -56,7 +56,8 @@ const a4 = { id: 4, files: ['infra/main.tf'] };
 const t2 = { ...t1, hold_read: rec({ head: 'b2', asked: ['infra/main.tf'], asks: [a4] }), new_holds: ['infra/main.tf'] };
 r = newHolds(t2, s('c3'), opts({ head: 'c3', holds: [ci, src] }));
 t('AC2 a file already flagged is not flagged again', r.fresh.length + (r.ask ? 1 : 0), 0);
-t('AC2 ... new_holds is unchanged', `${J(r.holds)} ${r.changed}`, `${J(['infra/main.tf'])} false`);
+t('DS-1861 AC1 ... the hold is still kept', r.record.hold, 'merge hold: deploys the stack — `infra/**`');
+t('AC2 ... new_holds is unchanged',`${J(r.holds)} ${r.changed}`, `${J(['infra/main.tf'])} false`);
 t('AC2 ... and its ask is kept, none dropped', `${J(r.record.asks)} ${J(r.drop)}`, `${J([a4])} []`);
 
 // Two later files asked about apart: reverting one drops its ask and keeps the other's.

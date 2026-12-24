@@ -352,8 +352,10 @@ export function* decideUndraft(snap) {
     else if (['cancel', 'build', 'rebuilt', 'evidence'].includes(c.call)) rec = yield act(c.call);
     else if (c.call === 'evidence-failed') { evidenceFailed.push({ t, n, head, c, rec, cells: dragCells(v.body) }); continue; }
     else if (['person', 'findings', 'checks', 'review', 'conflict', 'sync', 'capture'].includes(c.call)) {
-      // Review gaps, as this pass read them (`rec`), are the person's on anyone's ticket (step-owner.mjs onlyMine).
-      yield waiting((draftHasGaps({ pr_status: s, undraft: rec }) ? null : snap.causeOf?.(t)) ?? 'step', `${t.key}: DRAFT — PR #${n} stays draft: ${c.why}${carried}. ${cap(c.action)}`);
+      // Review gaps, as this pass read them (`rec`), are the person's on anyone's ticket (step-owner.mjs onlyMine),
+      // and the line names whose step the findings beside them are.
+      const asRead = { ...t, pr_status: s, undraft: rec };
+      yield waiting((draftHasGaps(asRead) ? snap.causeOf?.(asRead, { code: 'draft' }) : snap.causeOf?.(t)) ?? 'step',`${t.key}: DRAFT — PR #${n} stays draft: ${c.why}${carried}. ${cap(c.action)}`);
       // Left to the person to undraft (§3 pr-ready not yes): the step and the push are kept now, as they
       // would be had desk undrafted it, since the person is told the cells are for after the merge.
       if (c.past && !snap.dry) yield* pastStep(t, n, c.past, false);

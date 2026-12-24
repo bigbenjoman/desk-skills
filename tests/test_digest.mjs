@@ -368,6 +368,11 @@ t('DS-280 AC8 the page\'s count line says so', page11.includes('; 2 merging PR(s
   const own = held('A-1', 41);
   const A = repo('acme__a', { 'A-1': { ...own, merge_blocked: 'merge hold: a code owner must approve it — `infra/**`', approval_asked: { pr: 41, head: 'a1', to: ['mousedown'], at: '2026-11-26T08:00:00.000Z' }, pr_status: { ...own.pr_status, head: 'a1', author: 'acme-dev', approvals: [], answers: [{ by: 'mousedown', state: 'CHANGES_REQUESTED', at: '2026-11-26T09:00:00Z' }] } } });
   const pageA = readFileSync((await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861a'), list: [A], bin: BIN, self: 'acme__a', promote: () => null, checkJira: () => null })).page, 'utf8');
+  // A draft of the person's own that a later push put under a code owner's approval, which the merge driver notes nothing on.
+  const draft = (key, pr, hold) => { const x = held(key, pr); return { ...x, hold_read: { pr, hold }, pr_status: { ...x.pr_status, isDraft: true, author: 'acme-dev', approvals: [] } }; };
+  const D = repo('acme__a', { 'D-1': draft('D-1', 51, 'merge hold: code-owner approval — `infra/**`'), 'D-2': draft('D-2', 52, 'merge hold: apply the migration first — `infra/**`') });
+  const pageD = readFileSync((await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861d'), list: [D], bin: BIN, self: 'acme__a', promote: () => null, checkJira: () => null })).page, 'utf8');
+  t('DS-1861 AC1 a draft whose new hold wants its reviewer\'s approval is not counted as the person\'s merge, and one held for another step is', [pageD.includes('/pull/51'), pageD.includes('/pull/52'), pageD.includes('1 PR(s) that now need your merge')].join(), 'false,true,true');
   t('DS-1861 AC1 and one whose reviewer requested changes says what they answered', pageA.includes('It waits first on its approval, which you cannot give, as your account opened it: @mousedown requested changes, so settle them, then ask @mousedown to review it again'), true);
   t('DS-1861 AC2 "Now needs your merge" lists and counts the PR on the person\'s ticket alone', `${pageM.includes('1 PR(s) that now need your merge')} ${pageM.includes('`M-2` [#32]')} ${pageM.includes('`M-1`')}`, 'true true false');
   const { followsOf } = await import('../desk/bin/digest.mjs');

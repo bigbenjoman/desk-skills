@@ -6,7 +6,9 @@
 //   newHolds(t, s, { defaultBranch, read }) -> null, or { record, holds, changed, fresh, drop, line?, ask? }
 //     t       the queue's ticket: `hold_read` { pr, head, files, asked, asks } is the record of its PR's
 //             reads (files: the first read's; asked: the new files the person was asked about; asks:
-//             those asks, [{ id, files }]), `new_holds` the files held now that the first read did not hold
+//             those asks, [{ id, files }]; hold: the hold those new files are under, as a merge note, for
+//             a draft, which the merge driver notes none on: step-owner.mjs holdNote), `new_holds` the
+//             files held now that the first read did not hold
 //     s       its PR status (pass/pr-status.mjs): state, pr, head, base
 //     read    () -> gate.mjs held's { head, holds: [{ glob, why, files }] }, or null unread
 //     waitOf  (hold) -> what the PR waits on under merge hold note `hold` where that is not the person's merge
@@ -54,16 +56,16 @@ export function newHolds(t, s, { defaultBranch, read, waitOf = () => null }) {
   const gone = stale.flatMap((a) => a.files ?? []);
   const asked = live ? (was.asked ?? []).filter((f) => !gone.includes(f)) : [];
   const fresh = holds.filter((f) => !asked.includes(f));
-  const record = { pr: s.pr, head: r.head, files: own, asked: [...asked, ...fresh], asks: live ? prior.filter((a) => !stale.includes(a)) : [] };
-  const changed = JSON.stringify(holds) !== JSON.stringify(t.new_holds ?? []);
-  if (!fresh.length) return { record, holds, changed, fresh, drop };
-  const under = r.holds.filter((h) => h.files.some((f) => fresh.includes(f)));
-  const why = under.map((h) => `\`${h.glob}\`: ${h.why}`).join('; ');
-  const it = fresh.length === 1 ? 'it' : 'them';
   // As the merge driver notes a hold: one that wants more than the PR's approval before one that does not,
   // so the step is its reviewers' only where every hold wants an approval.
-  const notes = under.map((h) => `merge hold: ${h.why} — \`${h.glob}\``);
-  const hold = notes.find((n) => !holdApproval(n)) ?? notes[0];
+  const over = (files) => r.holds.filter((h) => h.files.some((f) => files.includes(f)));
+  const noteOf = (files) => { const notes = over(files).map((h) => `merge hold: ${h.why} — \`${h.glob}\``); return notes.find((n) => !holdApproval(n)) ?? notes[0]; };
+  const record = { pr: s.pr, head: r.head, files: own, asked: [...asked, ...fresh], asks: live ? prior.filter((a) => !stale.includes(a)) : [], ...(holds.length ? { hold: noteOf(holds) } : {}) };
+  const changed = JSON.stringify(holds) !== JSON.stringify(t.new_holds ?? []);
+  if (!fresh.length) return { record, holds, changed, fresh, drop };
+  const why = over(fresh).map((h) => `\`${h.glob}\`: ${h.why}`).join('; ');
+  const it = fresh.length === 1 ? 'it' : 'them';
+  const { hold } = record;
   const wait = waitOf(hold), who = wait?.who, needs = who ? `now needs ${who}` : NOW_NEEDS;
   return {
     record, holds, changed, fresh, drop, key: t.key, hold,

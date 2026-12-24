@@ -87,6 +87,16 @@ t('AC1 a stuck PR of the person\'s own waiting only on an approval is its review
 t('AC2 a line on a PR whose ticket is someone else\'s is theirs, stuck or not; the person\'s, no one\'s and one with no record are the person\'s',
   [prCause(SLUG, gated('acme-dev', []), { assignee: 'Chris Anthony' }, red('lint')), ...['Chris Anthony', 'Avery Dev', null].map((assignee) => prCause(SLUG, gated('acme-dev', []), { assignee })), prCause(SLUG, gated('acme-dev', []), null), prCause(null, gated('acme-dev'), { assignee: 'Chris Anthony' })],
   [...Array(2).fill({ cause: 'others-step', who: 'Chris Anthony' }), 'step', 'step', 'step', 'step']);
+{
+  // The person gives the approval on a PR someone else opened for the person's own ticket, beside a check whose
+  // command needs credentials they lack.
+  const beside = { why: 'still red', checks: [{ name: 'gate' }, { name: 'migrate', command: 'run the migrations against staging' }, { name: 'lint' }] };
+  t('AC3 a step needing credentials the person lacks, beside their own approval, names that environment\'s owner', prCause(SLUG, gated('other'), { assignee: 'Avery Dev' }, beside),
+    { cause: 'step', adds: 'Clearing "migrate" is Sam Ops\'s step, not yours: it needs staging credentials, which config §4 says you do not have, and gives to them as Staging owner' });
+  // A draft has no note of the merge driver's: the hold a later push put it under is the one the pass kept.
+  const draft = (pr, author) => ({ ...gated(author, []), hold_read: { pr, hold: 'merge hold: code-owner approval — `infra/**`' } });
+  t('AC1 whose merge a held draft\'s is goes by the hold the pass read on that PR', [mergeTaker(SLUG, draft(1, 'acme-dev'), null), mergeTaker(SLUG, draft(2, 'acme-dev'), null), mergeTaker(SLUG, draft(1, 'other'), null)], ['Chris Anthony', null, null]);
+}
 const parkOf = (key, more = {}) => ({ key, state: 'parked', park: { question: 'q', since: '2026-12-20T00:00:00.000Z' }, ...more });
 t('AC2 another person\'s park the person answered is acted on, so it is left out of theirs',
   [...theirParks([parkOf('P-1'), parkOf('P-2'), parkOf('P-3'), parkOf('P-4', { state: 'done' })], (x) => x.key !== 'P-3', (x) => x.key === 'P-2')], ['P-1']);
@@ -106,6 +116,14 @@ t('AC1 so is one held by GitHub\'s review decision alone', asked(drive([pr(2, { 
 const heldFor = (n, why) => pr(n, { merge_blocked: `merge hold: ${why} — \`apps/web/**\`` }, { checks: [] });
 t('AC1 so is one a merge hold keeps for an approving review, never one held for a sign-off elsewhere or with a check failing',
   [asked(drive([heldFor(8, 'needs an approving review')])), asked(drive([heldFor(9, 'legal signs off the copy in Jira')])), asked(drive([heldFor(8, 'needs an approving review')], { red: () => true }))], [['8 mousedown'], [], []]);
+t('AC1 a code-owner hold is one in any spelling, as gate.mjs words it with the owners it names',
+  ['code-owner approval from @acme/finance (code-owner approval from @acme/finance)', 'needs codeowner review', 'Code owner approval', 'owner sign-off'].map((why) => asked(drive([heldFor(8, why)])).length), [1, 1, 1, 0]);
+// An adopted PR's number is text until a fix try writes it as a number: the request made before that still stands.
+{
+  const adopted = pr(1, { result: { pr: 1 }, approval_asked: { pr: '1', head: 'h0', to: ['mousedown'], at: '2026-12-20T00:00:00Z' } }, { answers: [{ by: 'mousedown', state: 'CHANGES_REQUESTED', at: '2026-12-20T01:00:00Z' }] });
+  t('AC1 a request made on a PR number kept as text is not made again once it is a number, and its answer is still read',
+    [asked(drive([adopted])), asked(drive([pr(1, { result: { pr: '1' } })])), prCause(ASKING, adopted, null, red('gate'))], [[], ['1 mousedown'], { cause: 'step', adds: 'Its approval is not yours to give: @mousedown requested changes, so settle them, then ask @mousedown to review it again' }]);
+}
 t('AC1 never for a PR someone else opened, a draft, one closed, one approved, or one asking for no approval',
   asked(drive([pr(3, {}, { author: 'other' }), pr(4, {}, { isDraft: true }), pr(5, {}, { state: 'CLOSED' }), pr(6, {}, { approvals: ['mousedown'] }), pr(7, {}, { checks: [{ name: 'lint', error: 'x is unused' }] })])), []);
 t('AC1 nothing is asked unless §3 pr-request-review is yes, nor with no login to ask, nor on a dry run', [asked(drive([pr(1)], { perm: 'ask' })), asked(drive([pr(1)], { reviewers: [{ name: 'Jo', login: null }] })), asked(drive([pr(1)], { dry: true }))], [[], [], []]);
@@ -138,7 +156,7 @@ const kidHeld = (k, hold) => ({ key: k, merged_at: '2026-12-02T00:00:00Z', promo
 t('AC1 so is one held by an approval its children carried in, but not beside a carried step the person takes',
   [stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`') }), stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`; apply the migration first — `db/**`') })],
   [['others-step', 'Chris Anthony', true], null]);
-// F1 of PR #2924's review: whenever the line is the reviewers', a request for their review stands or the very next
+// Whenever the line is the reviewers', a request for their review stands or the very next
 // pass makes one; whenever nobody is asked it is the person's, saying what to do.
 {
   const draft = (v) => ({ ...v, isDraft: true }), ASKED = { approval_asked: { pr: 70, head: 'e1', to: ['mousedown'] } };
@@ -157,7 +175,7 @@ t('AC1 so is one held by an approval its children carried in, but not beside a c
     'Your account opened it, so its approval is not yours to give: name another reviewer in config §4 Code reviewer with /desk-setup and ask them.',
     "Your account opened it, so its approval is not yours to give: desk's review request was refused (not a collaborator), so ask Chris Anthony to review it."]);
 }
-// Round 6 of that review: a request stands only while the reviewer it asked has submitted nothing since. Each
+// A request stands only while the reviewer it asked has submitted nothing since. Each
 // case is read by both reads of a PR, a ticket's and the batch's own, under a merge hold and an `approval:` note,
 // asked at head e1 at noon: whose step it is, whether the pass asks again, and what the line says.
 {

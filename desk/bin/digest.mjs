@@ -68,7 +68,6 @@ import {
   andList,
   baseFailingText,
   newHoldPrs,
-  parseHoldNote,
   stalledPrs as stalledOf,
   triageOf,
 } from './desk-q-model.mjs';
@@ -149,7 +148,10 @@ import {
 } from './queue-store.mjs';
 import { handedBySentry } from './sentry-watch.mjs';
 import { readTaken } from './standing.mjs';
-import { heldWait } from './step-owner.mjs';
+import {
+  heldWait,
+  holdNote,
+} from './step-owner.mjs';
 import {
   compare as compareStops,
   readStopRows,
@@ -466,7 +468,7 @@ const stalledPrs = (r, now) => stalledOf({ slug: r.slug, stateDir: r.state, queu
 const newHolds = (r) => {
   const q = readJson(r.queue, null);
   return newHoldPrs(q).flatMap((h) => {
-    const t = q.tickets[h.ticket], hold = parseHoldNote(t.merge_blocked) ? t.merge_blocked : 'merge hold: §4 Merge holds';
+    const t = q.tickets[h.ticket], hold = holdNote(t) ?? 'merge hold: §4 Merge holds';
     const wait = heldWait(r.slug, { hold, t, rec: triageOf({ stateDir: r.state }, h.ticket) });
     return wait?.theirs ? [] : [{ ...h, ...(wait?.ask ? { first: wait.ask } : {}) }];
   });

@@ -29,7 +29,7 @@ import {
   personGapsIn,
   stuckFindings,
 } from './fix-tries.mjs';
-import { approvalFiles } from './gate.mjs';
+import { approvalFiles, isCodeOwnerHold } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
   ROLES,
@@ -92,7 +92,7 @@ export function peopleIn(value, me = {}) {
   const nameFor = (p, before) => (same(p.name, p.login) && named(before) && !before.login && !isMe(before, me) ? before.name : p.name || p.login);
   return people.filter((p) => !isMe(p, me)).map((p) => ({ name: nameFor(p, all[all.indexOf(p) - 1]), login: p.login }));
 }
-const entriesOf = (value) => String(value ?? '').split(/\s*[,;&]\s*|\s+and\s+/i).map((x) => ({ text: x.trim(), login: peopleLogin(x), name: nameOf(x).replace(/^@/, '') })).filter((p) => p.text);
+const entriesOf = (value) => String(value ?? '').split(/\s*[,;&]\s*|\s+(?:and|or|\/|\+)\s+/i).map((x) => ({ text: x.trim(), login: peopleLogin(x), name: nameOf(x).replace(/^@/, '') })).filter((p) => p.text);
 // Whether a row's entry `p` is the person: "you", a §1 name or their login.
 const isMe = (p, { login = null, names = [] }) => isPerson(p.text) || same(p.login, login) || names.some((n) => same(n, p.name));
 // Whom people row `v` of the repo's config names: { me, others }, whether any entry of it is the person, and
@@ -119,13 +119,19 @@ export function approverOf(slug, t) {
 }
 const approverRow = (slug) => row(slug, 'code-reviewer') ?? row(slug, 'product-owner');
 
-// A merge hold whose reason is an approval of the PR itself, not a sign-off elsewhere.
-const HOLD_APPROVAL = /\b(?:code ?owners?|reviewers?)\b.{0,40}\bapprov|\bapproving review\b|\bapproval (?:on|of) (?:the|this|its) PR\b/i;
+// A merge hold whose reason is an approval of the PR itself, not a sign-off elsewhere: a code owner's
+// (gate.mjs isCodeOwnerHold, in any spelling), or one of these.
+const HOLD_APPROVAL = /\breviewers?\b.{0,40}\bapprov|\bapproving review\b|\bapproval (?:on|of) (?:the|this|its) PR\b/i;
 // What the merge hold in a ticket's merge note wants the PR approved for, or null where it wants no approval.
 export function holdApproval(note) {
   const why = one(parseHoldNote(note)?.why);
-  return HOLD_APPROVAL.test(why) ? why : null;
+  return isCodeOwnerHold({ why }) || HOLD_APPROVAL.test(why) ? why : null;
 }
+// The note of the merge hold on ticket t's PR: the merge driver's, else the one the pass kept with the files a
+// later push put under a hold (new-holds.mjs hold_read), as the driver notes none on a draft. null for neither.
+export const holdNote = (t) => (parseHoldNote(t.merge_blocked) ? t.merge_blocked : samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read.hold ?? null : null);
+// Whether two PR numbers are one PR's: an adopted PR's is kept as text until a fix try writes it as a number.
+const samePr = (a, b) => a != null && b != null && Number(a) === Number(b);
 // The reason of an approval wait, without who approves it.
 export const approvalReason = (s) => String(s ?? '').replace(/: a person approves it before desk merges it$/, '');
 // What the approval that holds the person's own PR is for, or null: not their PR, or not held by an
@@ -146,7 +152,7 @@ export const handOptions = (slug, t) => (ownPr(slug, t) ? reviewersOf(slug).flat
 // Config §3 pr-request-review, 'unread' where it cannot be read, which grants nothing.
 const mayAsk = (slug) => { try { return repoPermission(slug, 'pr-request-review'); } catch { return 'unread'; } };
 // What desk recorded when it asked for a review of ticket t's PR (approval_asked), or null.
-const askedOf = (t) => (t.approval_asked?.pr === t.result?.pr ? t.approval_asked ?? null : null);
+const askedOf = (t) => (samePr(t.approval_asked?.pr, t.result?.pr) ? t.approval_asked : null);
 // Whether a PR's approval is asked for: by a red check's error line, else the merge driver's note, GitHub's
 // review decision or, with no check failing (`red`), a merge hold that wants the PR approved.
 const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(t.merge_blocked ?? '')) || (!red && !!holdApproval(t.merge_blocked));
@@ -164,6 +170,8 @@ export function handedAsk(t, login, at) {
 // approval a push has outdated. One rule for a ticket's PR and the batch's own: both reads of a PR
 // (pass/pr-status.mjs statusOfView, keepReview) keep its reviewAnswers, which reviewEnd holds against the request.
 
+// The logins that approved `head`, among `reviews`.
+export const headApprovals = (reviews, head) => [...new Set((reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === head).map((r) => r.author?.login).filter(Boolean))].sort();
 // The reviews among `reviews` (gh pr view's, oldest first) of a PR at `head` that can end a request: each
 // reviewer's last ruling and their comments' last since it, { by, state, at }, `state` OUTDATED for an approval
 // of an earlier commit. A reviewer whose last ruling approves the head has none.
@@ -209,7 +217,7 @@ const endStep = (end) => `${endText(end)}, so ${ENDS[end.state][1](andList(end.b
 // never asked about, or at a new head since the request was refused, or since its answer was dismissed or outdated.
 export function reviewDue(t, to, red = false) {
   const ps = t.pr_status, pr = t.result?.pr;
-  if (!to.length || t.state !== 'done' || pr == null || t.merged_at || ps?.pr !== pr || ps.state !== 'OPEN' || ps.isDraft !== false) return false;
+  if (!to.length || t.state !== 'done' || pr == null || t.merged_at || !samePr(ps?.pr, pr) || ps.state !== 'OPEN' || ps.isDraft !== false) return false;
   if (!wanted(t, red) || (ps.approvals ?? []).some((a) => to.includes(a))) return false;
   const was = askedOf(t);
   return !was || (was.head !== ps.head && (!!was.why || ASK_AGAIN.includes(reviewEnd(t)?.state)));
@@ -319,7 +327,7 @@ function answeredItem(item, end) {
 // record of them the pass writes only after its STUCK line.
 function onlyMine(slug, t, w) {
   const ps = t.pr_status;
-  if (!w.code || !ps || ps.state === 'MERGED' || Number(ps.pr) !== Number(t.result?.pr)) return false;
+  if (!w.code || !ps || ps.state === 'MERGED' || !samePr(ps.pr, t.result?.pr)) return false;
   if (t.state === 'done' && ['stuck', 'draft'].includes(w.code) && (draftHasGaps(t) || personGapsIn(w.stuck?.why).length)) return true;
   if (ownPr(slug, t) || !rowPeople(slug, approverRow(slug)).me || (ps.approvals ?? []).some((a) => same(a, myLogin(slug)))) return false;
   return w.code === 'approval' || (w.code === 'hold' ? !!holdApproval(t.merge_blocked) : !!approvalAsk(t, w));
@@ -334,11 +342,15 @@ function besideMine(t, w) {
   const steps = [...(left.length ? [`clearing ${andList(left)}`] : w.checks?.state === 'missing' ? ['getting its checks green'] : []), ...(found ? ["fixing the review's findings"] : [])];
   return steps.length ? andList(steps) : null;
 }
-// Item `item` of such a PR: the person's, its need naming the ticket's assignee for what else holds it.
-// `beside` is { said, short }, that sentence for a pass's line and for desk-q's row.
+// Item `item` of such a PR: the person's, its need naming the ticket's assignee for what else holds it, or, on
+// the person's own ticket, the owner of the credentials its steps off GitHub need. `beside` is { said, short },
+// that sentence for a pass's line and for desk-q's row.
 function mineBeside(slug, t, item, w, assignee) {
-  const what = besideMine(t, w), o = what && ownerOfStep(slug, { key: t.key, assignee });
-  if (!o) return item;
+  const outside = w.stuck?.outside ?? [], theirs = ownerOfStep(slug, { key: t.key, assignee });
+  const o = theirs ?? ownerOfStep(slug, { key: t.key, assignee, text: outside.map((c) => c.command).join('; ') });
+  const what = o && besideMine(t, theirs ? w : { code: 'stuck', stuck: { why: null, checks: outside } });
+  if (!what) return item;
+  if (o.none) return handItem(item, o);
   const said = `${capital(what)} is ${o.name}'s step, not yours: ${o.why}`;
   const approve = ['red', 'stuck'].includes(w.code) && approvalAsk(t, w) ? 'approve it; ' : '';
   return { ...item, beside: { said, short: `${approve}${what} is ${o.name}'s step` }, rawNeed: item.rawNeed ?? item.need, need: `${ended(item.need)} ${said}.` };
@@ -368,10 +380,10 @@ const handedPr = (slug, t, rec, w) => handed({ slug }, t, { need: '', actions: [
 // The cause (pass/causes.mjs) of a pass line putting ticket t's PR to the person: another's step, as { cause,
 // who }, where its item would be handed to them, or { cause: 'step', adds } where their reviewer's answer left it
 // the person's, or where another's step holds it beside theirs, `adds` what the line then says. `stuck` is a
-// stuck fix call's { why, checks }.
+// stuck fix call's { why, checks }, or a reason of prWhy's ({ code }).
 export function prCause(slug, t, rec, stuck = null) {
   if (!slug) return 'step';
-  const checks = stuck?.checks ?? [], w = stuck ? { code: 'stuck', stuck: { why: stuck.why, checks, outside: checks.filter((c) => c.command) } } : {};
+  const checks = stuck?.checks ?? [], w = stuck?.code ? stuck : stuck ?{ code: 'stuck', stuck: { why: stuck.why, checks, outside: checks.filter((c) => c.command) } } : {};
   const i = handedPr(slug, t, rec, w);
   if (i.theirs) return { cause: 'others-step', who: i.owner ?? 'someone else' };
   const adds = i.askNext ? `Its approval is not yours to give: ${i.askNext}` : i.beside?.said;
@@ -380,7 +392,8 @@ export function prCause(slug, t, rec, stuck = null) {
 // Who but the person merges ticket t's PR where a hold leaves the merge to a person, by name, or null, for a PR
 // that needs nobody yet. Who a ticket waits on now is its needs-you item's to say (desk-q-owner.mjs needsOwner).
 export function mergeTaker(slug, t, rec) {
-  const i = slug ? handedPr(slug, t, rec, { code: 'hold' }) : {};
+  const hold = holdNote(t);
+  const i = slug ? handedPr(slug, { ...t, merge_blocked: hold ?? t.merge_blocked }, rec, { code: 'hold', why: parseHoldNote(hold)?.why }) : {};
   return i.theirs ? i.owner ?? 'someone else' : null;
 }
 // The person's step on ticket t's PR where its reviewer's answer left it theirs, saying what was answered, or
@@ -395,13 +408,13 @@ export const besideStep = (slug, t, rec, w) => (slug && t.pr_status && besideMin
 // The pass's two lookups of whose step a line is, over the queue's tickets now (`tickets()`) and their triage
 // records (`recOf(key)`). Each gives the cause of a line that is the person's as `mine` ('step', or the answer
 // or grant it asks for), and another person's step as prCause does:
-//   whoseStep(t, mine)     a line on ticket t
+//   whoseStep(t, mine, w)  a line on ticket t, `w` the reason it gives, where it gives one (prCause's `stuck`)
 //   whoseKey(key, mine)    a line on ticket `key`: one in no queue goes by the assignee the tickets waiting on
 //                          it last read, and the person's where none was
 // `slugOf()` is the repo's slug, thrown outside one, where every line is the person's.
 export function whoseSteps(slugOf, tickets, recOf) {
   const slugNow = () => { try { return slugOf(); } catch { return null; } };
-  const whoseStep = (t, mine = 'step') => { const c = prCause(slugNow(), t, recOf(t.key)); return c === 'step' ? mine : c; };
+  const whoseStep = (t, mine = 'step', w = null) => { const c = prCause(slugNow(), t, recOf(t.key), w); return c === 'step' ? mine : c; };
   const whoseKey = (key, mine = 'step') => {
     const all = tickets() ?? {}, slug = slugNow();
     if (!slug || !key) return mine;
@@ -420,7 +433,7 @@ export function whoseSteps(slugOf, tickets, recOf) {
 export function keepReview(p, v, write) {
   if (!v?.author?.login) return p;
   const answers = reviewAnswers(v.reviews, v.headRefOid);
-  const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
+  const approvals = headApprovals(v.reviews, v.headRefOid);
   const review = JSON.stringify({ pr: p.pr, state: v.state ?? null, draft: v.isDraft === true, head: v.headRefOid ?? null, author: v.author.login, approvals, ...(answers.length ? { answers } : {}) });
   if (JSON.stringify(p.review ?? null) !== review) write(`promotion.review=${review}`);
   return Object.assign(p, { review: JSON.parse(review) });
