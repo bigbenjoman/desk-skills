@@ -1,9 +1,12 @@
-// Only qualified local Claude, Codex and fixed-model Go routes may launch.
+// Only qualified local Claude, Codex and fixed-model Go and Token Pass routes may launch.
 // Unverified adapters, including cloud, remain held regardless of quota.
 import { readCatalog } from './codex-catalog.mjs';
 import { claudeModel, ownModelVar } from './claude-policy.mjs';
 import * as E from './desk-env.mjs';
+import { VERCEL_TOKEN_PASS, servesModel } from './endpoint-subscriptions.mjs';
+import { readFallbackState } from './fallback-state.mjs';
 import * as L from './logins.mjs';
+import { vendorKind } from './machine.mjs';
 import { existsSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -12,17 +15,43 @@ import { isAbsolute, join } from 'node:path';
 export const FIXED_MODEL = 'gpt-6.1-sol';
 const nativeModelPattern = /^gpt-[0-9]+\.[0-9]+-(sol|astra|terra|luna)$/;
 export const isFixedNativeModel = (model) => nativeModelPattern.test(model ?? '');
-export const isFixedGoModel = (model) => /^opencode-go\/[a-z0-9.-]+$/i.test(model ?? '') && !/fable/i.test(model ?? '');
+const isFixedGoModel = (model) => /^opencode-go\/[a-z0-9.-]+$/i.test(model ?? '') && !/fable/i.test(model ?? '');
+// A Token Pass model names its maker after the provider: vercel-token-pass/zai/glm-5.3.
+const isFixedTokenPassModel = (model) => /^vercel-token-pass\/[a-z0-9.-]+\/[a-z0-9.-]+$/i.test(model ?? '') && !/fable/i.test(model ?? '');
+export const isFixedEndpointModel = (model) => isFixedGoModel(model) || isFixedTokenPassModel(model);
 export const HOLD = 'Worker held: a fixed non-Fable model cannot be verified';
 export const claudeHold = () => HOLD;
 
 // Resolve the configured coding subscription. An alternate route may never be
-// supplied by an environment override, a retry, an exhausted quota or a probe.
+// supplied by an environment override, a retry, an exhausted quota or a probe:
+// movedRoute, for a Token Pass pin alone, is the one exception.
 export function configuredRoute() {
   try {
     const subs = L.readSubscriptions(E.subscriptionsPath());
     if (subs.errors.length || !E.parseConfig().exists) return null;
     return E.thisRepoSubscription(L, subs, {});
+  } catch { return null; }
+}
+
+// The repo is pinned to a Token Pass subscription by its own row, not by the coding default.
+export const pinnedToTokenPass = (route) => route?.source === 'row' && route.go?.tool === VERCEL_TOKEN_PASS.kind;
+
+// The one route allowed beside the configured one: where the pass recorded that new work of a repo pinned
+// to Token Pass `route` moved to, its credit used up (fallback-state.mjs `pinned`). The record names only
+// the vendor: the pin, the setting, the order and that vendor's subscription are read again here, so
+// neither the record nor the environment supplies a key, a login or a model.
+//   -> { go } | { codex }, as configuredRoute gives them, or null
+export function movedRoute(route) {
+  try {
+    if (!pinnedToTokenPass(route)) return null;
+    const { pinned } = readFallbackState();
+    const { on, order } = E.vendorFallback();
+    if (!pinned?.to || pinned.key_file !== route.go.dir || !on || !order.includes(pinned.to)) return null;
+    const subs = L.readSubscriptions(E.subscriptionsPath());
+    const sub = subs.errors.length ? null : L.fallbackSubscription(subs, pinned.to);
+    if (!sub) return null;
+    if (pinned.to === 'codex') return { codex: sub };
+    return servesModel(vendorKind(pinned.to), sub.model) ? { go: sub } : null;
   } catch { return null; }
 }
 
@@ -47,25 +76,39 @@ export function nativeConfig(home, cwd = process.cwd(), reviewModel = null) {
 
 export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null;
 
+// Why the worker `env` describes may not start, or null: it must be on the repo's configured route, or on
+// the one its Token Pass pin's new work moved to (movedRoute).
 export function workerHold(env, route = configuredRoute(), modelOf = nativeModel) {
+  const hold = routeHold(env, route, modelOf);
+  const moved = hold && movedRoute(route);
+  return moved ? routeHold(env, moved, modelOf) : hold;
+}
+
+// The finder and text models a preflight proves beside the worker's own, on the pass's Claude login: each
+// must be a Claude model desk can fix.
+const sideModelHeld = (env) => ['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k] && !claudeModel(env['AUTOPILOT_' + k]));
+// The model a start was drawn on before its subscription's replaced it: only recorded, but never Fable.
+const fableFallback = (env) => /fable/i.test(env.AUTOPILOT_MODEL_FALLBACK ?? '');
+
+function routeHold(env, route, modelOf) {
   if (env.AUTOPILOT_GO_KEY) {
     const go = route?.go;
-    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !isFixedGoModel(go.model)) return HOLD;
-    if (['CODEX_HOME', 'RESUME', 'START_STAGE', 'TASK', 'MODEL_FALLBACK', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !isFixedEndpointModel(go.model)) return HOLD;
+    if (fableFallback(env) || sideModelHeld(env) || ['CODEX_HOME', 'RESUME', 'START_STAGE', 'TASK'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
     return inheritedHold(env);
   }
   if (!env.AUTOPILOT_CODEX_HOME && route?.login) {
     const home = Object.hasOwn(env, 'AUTOPILOT_LOGIN_DIR') ? env.AUTOPILOT_LOGIN_DIR || join(E.HOME, '.claude') : env.CLAUDE_CONFIG_DIR || join(E.HOME, '.claude');
     if (route.login.dir !== home || !claudeModel(env.AUTOPILOT_MODEL)) return HOLD;
-    if (['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k] && !claudeModel(env['AUTOPILOT_' + k]))) return HOLD;
+    if (sideModelHeld(env)) return HOLD;
     return inheritedHold(env);
   }
   const home = env.AUTOPILOT_CODEX_HOME;
   const model = qualifiedRoute(route, home) && modelOf(home);
   if (!model || env.AUTOPILOT_MODEL !== model) return HOLD;
-  if (env.AUTOPILOT_MODEL_FALLBACK && /fable/i.test(env.AUTOPILOT_MODEL_FALLBACK)) return HOLD;
+  if (fableFallback(env) || sideModelHeld(env)) return HOLD;
   if (env.AUTOPILOT_TASK && !/^[1-9]\d*$/.test(env.AUTOPILOT_CODEX_FIX ?? '')) return HOLD;
-  if (['RESUME', 'START_STAGE', 'GO_KEY', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+  if (['RESUME', 'START_STAGE', 'GO_KEY'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
   return inheritedHold(env);
 }
 
@@ -97,7 +140,10 @@ function mcpRestrictions(home, cwd, env) {
 export function fixedExec(args, env, cwd, review = false) {
   if (!Array.isArray(args) || args[0] !== 'exec' || args.at(-2) !== '--' || inheritedHold(env)) return null;
   const codingWorker = env.DESK_AUTOPILOT_WORKER === '1' && !review;
-  if (codingWorker && !qualifiedRoute(configuredRoute(), env.CODEX_HOME)) return null;
+  if (codingWorker) {
+    const route = configuredRoute();
+    if (!qualifiedRoute(route, env.CODEX_HOME) && !qualifiedRoute(movedRoute(route), env.CODEX_HOME)) return null;
+  }
   let model;
   let sandbox;
   for (let i = 1; i < args.length - 2; i++) {

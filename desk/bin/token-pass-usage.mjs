@@ -125,8 +125,9 @@ export function creditWhy(c, reserve = CREDIT_RESERVE_USD) {
 // held until the credit resets (`resetsAt`, epoch seconds, or null where not known). The key's scope is
 // checked at every start, not only when it was added: the credits read cannot tell a standard key from
 // a scoped one, and a key file rewritten since with a standard key would bill the team's AI Gateway
-// balance. A scoped key's scope check spends nothing.
-//   -> { why, kind, resetsAt }
+// balance. A scoped key's scope check spends nothing. `spent` is set only for credit read as under the
+// reserve, never for credit that could not be read.
+//   -> { why, kind, resetsAt, spent? }
 export async function tokenPassGate(sub, { check = checkTokenPassKey } = {}) {
   const c = await check(sub, { scope: true });
   if (c.state === 'refused') return { why: `key refused (${c.why})`, kind: 'key', resetsAt: null };
@@ -134,7 +135,8 @@ export async function tokenPassGate(sub, { check = checkTokenPassKey } = {}) {
   const why = creditWhy(c);
   if (!why) return { why: null, kind: null, resetsAt: null };
   const read = c.state === 'accepted' && c.credit.remaining != null;
-  return { why: read ? `at its credit limit (${why})` : `unreadable, so held as at its limit (${why})`, kind: 'limit', resetsAt: c.state === 'accepted' ? c.credit.resetsAt : null };
+  if (read) return { why: `at its credit limit (${why})`, kind: 'limit', resetsAt: c.credit.resetsAt, spent: true };
+  return { why: `unreadable, so held as at its limit (${why})`, kind: 'limit', resetsAt: c.state === 'accepted' ? c.credit.resetsAt : null };
 }
 
 // Whether an AI Gateway answer is Token Pass's credit used up: a 403 `no_providers_available` whose

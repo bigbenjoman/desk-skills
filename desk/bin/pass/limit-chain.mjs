@@ -1,8 +1,9 @@
 // Where new coding work goes while the repo's Claude subscription is at a real usage limit (DS-1724):
 // the vendors of the machine profile's fallback order in turn (desk-env vendorFallback), one
 // subscription each (logins.mjs fallbackSubscription), the first one usable taking it. Only a repo
-// that codes on the Claude default takes part: one pinned to a subscription, or whose coding default is
-// OpenCode Go or Codex, is unchanged. Usage pacing is not a limit, so it never starts the chain.
+// that codes on the Claude default takes part, or, by a decision of its own (decidePinned), one pinned to
+// Token Pass: one pinned to another subscription, or whose coding default is OpenCode Go or Codex, is
+// unchanged. Usage pacing is not a limit, so it never starts the chain.
 // pass.mjs walks the order, decides, records the decision (fallback-state.mjs) and says each switch.
 // A vendor is codex or an endpoint provider (machine.mjs vendorKind), each provider through its own
 // start gate.
@@ -56,7 +57,7 @@ export function vendorSkip(vendor, sub, { gate = null, codex = null, now = Date.
   const label = subTitle(sub);
   if (kind !== 'codex') {
     if (!servesModel(kind, sub.model)) return { why: `${label} has ${sub.model ? `${sub.model}, not ${aKind(kind)} model` : 'no model chosen'}`, at: null };
-    if (gate?.why) return { why: `${label} ${gate.kind === 'limit' ? 'is ' : 'has '}${gate.why}`, at: gate.kind === 'limit' ? iso(gate.resetsAt ?? null) : null };
+    if (gate?.why) return { why: `${label} ${gate.kind === 'limit' ? 'is ' : gate.kind === 'start' ? 'cannot start: ' : 'has '}${gate.why}`, at: gate.kind === 'limit' ? iso(gate.resetsAt ?? null) : null };
     return null;
   }
   if (codex?.unusable) return { why: `${label} ${codex.unusable}`, at: null };
@@ -100,6 +101,31 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
   else if (hold && (was || !prev?.hold)) line = `fallback: ${claudeText} and every vendor in the order is full${skippedText}: new work waits, first back ${hold.first_back.vendor}${hold.first_back.at ? ` at ${resetText(Date.parse(hold.first_back.at) / 1000)}` : ''}`;
   else if (!active && !hold && (was || prev?.hold)) line = `fallback: ${claude ? 'the fallback is off' : 'Claude\'s limit lifted'}: new coding work goes back to Claude${was ? `; workers already running on ${vendorLabel(was)} finish their stage there` : ''}`;
   return { state, chain: pick, line };
+}
+
+// The decision for a repo pinned to Token Pass (worker-policy.mjs pinnedToTokenPass), which takes no part
+// in the Claude order above: with its credit read as used up and the fallback on, its new coding work
+// goes to the first vendor usable, until the credit is back.
+//   gate       the pin's own start gate (go-usage.mjs goStartGate): { sub, why, spent, resetsAt }
+//   fallback   desk-env vendorFallback()
+//   walk       walkChain's result, or null where it was not walked
+//   prev       the record's `pinned` (fallback-state.mjs)
+// -> { pinned: what to record, or null, chain: walk.pick with `from`, what a start line says it left, or
+//      null, line: what a switch says, or null, stays: why work that waits is not moved }
+export function decidePinned({ gate, fallback, walk, prev }) {
+  const left = subTitle(gate.sub);
+  const pick = gate.spent && fallback.on ? walk?.pick ?? null : null;
+  const was = prev?.key_file === gate.sub.dir ? prev.to : null;
+  const skipped = (walk?.skipped ?? []).map((s) => s.why).join('; ');
+  const from = `${left}, out of credit ${gate.resetsAt == null ? 'with no reset date known' : `until ${iso(gate.resetsAt).slice(0, 10)}`}`; // cut-ok: an ISO time's date
+  const stays = !gate.spent ? 'only credit read as used up moves its work to another provider'
+    : !fallback.on ? 'the vendor fallback is off, so it moves to no other provider'
+    : pick ? `only new coding work moves to ${pick.label}`
+    : skipped ? `no provider in the fallback order can take it (${skipped})` : 'the fallback order names no provider';
+  let line = null;
+  if (pick && pick.vendor !== was) line = `fallback: new coding work moves from ${from}, to ${pick.label}${skipped ? ` (skipped: ${skipped})` : ''}`;
+  else if (!pick && was) line = `fallback: new coding work ${gate.why ? 'waits for' : 'goes back to'} ${left}${gate.why ? `: ${stays}` : ', which has credit again'}; workers already running on ${vendorLabel(was)} finish their stage there`;
+  return { pinned: pick ? { key_file: gate.sub.dir, to: pick.vendor } : null, chain: pick && { ...pick, from }, line, stays };
 }
 
 // A ticket whose next start the chain takes, while it is active: new coding work only. A resume, a fix

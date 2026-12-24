@@ -131,12 +131,13 @@ const read = (answer) => async () => ({ state: 'accepted', credit: TP.parseCredi
 const RESET = Date.parse('2027-01-17T00:00:00.000Z') / 1000;
 const zero = await TP.tokenPassGate({}, { check: read('exhausted') });
 t('DS-1767 AC2 $0 of credit is a limit naming the reset date', zero,
-  { why: 'at its credit limit (Vercel Token Pass has $0.00 of credit left, under the $5.00 reserve, until it resets 2027-01-17)', kind: 'limit', resetsAt: RESET });
+  { why: 'at its credit limit (Vercel Token Pass has $0.00 of credit left, under the $5.00 reserve, until it resets 2027-01-17)', kind: 'limit', resetsAt: RESET, spent: true });
 const low = await TP.tokenPassGate({}, { check: read('low') });
 t('DS-1767 AC3 under $5 is a limit naming the amount left', [low.kind, low.why.includes('$3.20 of credit left'), low.resetsAt], ['limit', true, RESET]);
 t('DS-1767 AC1 credit left starts work', await TP.tokenPassGate({}, { check: read('active') }), { why: null, kind: null, resetsAt: null });
 t('DS-1767 a balance Vercel cannot read is held as at its limit', (await TP.tokenPassGate({}, { check: read('remaining_null') })).why,
   'unreadable, so held as at its limit (the Vercel Token Pass credit is unknown: Vercel cannot read the balance now)');
+t('DS-1926 only credit read as under the reserve is spent', [low.spent, (await TP.tokenPassGate({}, { check: read('remaining_null') })).spent ?? null, (await TP.tokenPassGate({}, { check: async () => ({ state: 'error', why: 'Vercel answered HTTP 500' }) })).spent ?? null], [true, null, null]);
 t('DS-1767 a refused key is a key failure, not a limit', await TP.tokenPassGate({}, { check: async () => ({ state: 'refused', why: 'Vercel answered 401: the key is not valid' }) }),
   { why: 'key refused (Vercel answered 401: the key is not valid)', kind: 'key', resetsAt: null });
 const viaGateway = (s, o) => TP.checkTokenPassKey(s, { fetch: fakeFetch, url: 'https://gateway.test', ...o });

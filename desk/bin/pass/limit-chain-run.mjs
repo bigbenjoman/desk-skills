@@ -12,10 +12,17 @@ import { resumedStage } from '../handoff.mjs';
 import { isEndpointVendor } from '../machine.mjs';
 import { fullWindow } from '../usage-pace.mjs';
 import { readLoginUsage } from '../usage-probe.mjs';
+import { endpointStartWhy } from '../worker-endpoint.mjs';
+import {
+  nativeModel,
+  pinnedToTokenPass,
+  routeGuard,
+} from '../worker-policy.mjs';
 import {
   chainApplies,
   chainTakes,
   decideChain,
+  decidePinned,
   walkChain,
 } from './limit-chain.mjs';
 import {
@@ -23,6 +30,7 @@ import {
   toHandoff,
   toResume,
 } from './shared.mjs';
+import { movedPick } from './start-login.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -41,8 +49,8 @@ export { chainPick } from './start-login.mjs';
 // subscription changed is stale, and chainAfter writes the record lifted. `holdLogin(h, on)` is
 // pass.mjs storedHoldLogin: the login `h.login_dir` names (undefined is the pass's own login), given
 // as `on` where both are on one account.
-//   -> { fallback, applies, prev, still, walk }
-export async function chainBefore({ subs, repoSub, repoLogin, holdLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
+//   -> { fallback, applies, prev, still, walk, pin: pinBefore's }
+export async function chainBefore({ subs, repoSub, repoGo = null, repoLogin, holdLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
   const fallback = { ...E.vendorFallback(), on: false };
   const applies = chainApplies(repoSub);
   const read = readFallbackState();
@@ -59,7 +67,30 @@ export async function chainBefore({ subs, repoSub, repoLogin, holdLogin, lifted,
   const walk = fallback.on && fallback.order.length && applies && ((stored && here(stored)) || pausedHere || still)
     ? await walkChain({ fallback, subs, endpointGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin) })
     : null;
-  return { fallback, applies, prev, still, walk };
+  return { fallback, applies, prev, still, walk, pin: await pinBefore({ subs, repoSub, repoGo, checkLogin }) };
+}
+// The same for a repo pinned to Token Pass, `repoGo` its start gate as this pass read it: the order is
+// walked only with its credit read as used up and the setting on. The pin's own subscription, where the
+// order names Token Pass, is not asked again. A vendor counts as usable only where its worker could
+// start: an endpoint model the repo's config §3 names and whose allowance reads, a Codex login the worker
+// policy has not held, with a model it can fix.   -> { gate, fallback, walk } | null for any other repo
+async function pinBefore({ subs, repoSub, repoGo, checkLogin }) {
+  if (!repoGo || !pinnedToTokenPass(repoSub)) return null;
+  const fallback = E.vendorFallback();
+  const endpointGate = async (sub) => {
+    if (sub.dir === repoGo.sub.dir) return repoGo;
+    const gate = await goStartGate(sub);
+    const why = gate.why ? null : endpointStartWhy(sub.model, { keyFile: sub.dir, check: gate.check });
+    return why ? { ...gate, why, kind: 'start' } : gate;
+  };
+  const codex = (sub) => {
+    const s = codexState(sub, checkLogin);
+    if (s.unusable) return s;
+    if (!routeGuard({ CODEX_HOME: sub.dir })) return { ...s, unusable: 'is held, as it ran a model desk did not ask for' };
+    return nativeModel(sub.dir) ? s : { ...s, unusable: 'has no model desk can fix a worker to' };
+  };
+  const walk = repoGo.spent && fallback.on ? await walkChain({ fallback, subs, endpointGate, codexState: codex }) : null;
+  return { gate: repoGo, fallback, walk };
 }
 // Reading `r` (usage-pace.mjs newestReading's) shows the login free since ISO time `since`: read after
 // it, naming the 5-hour or 7-day window, with no window full.
@@ -80,15 +111,32 @@ function codexState(sub, checkLogin) {
 // app (fallback-state.mjs), each switch said in one line. `usageHold` is the batch's hold on the
 // repo's Claude login (pass.mjs USAGE_HOLD). Claude's limit known only from the record holds the batch
 // as a stored hold would (`hold`), so everything the order does not take still waits for Claude.
-//   -> { chain: the vendor new coding work goes to, or null, hold: the usage hold to set, or null }
-export function chainAfter(before, { usageHold, dry, report }) {
+// A repo pinned to Token Pass has its own decision (decidePinned), recorded beside it as `pinned`: `moved`
+// is where its new coding work goes. The worker policy allows a start there only on that record, so one
+// not written (a dry run, a failed write) moves nothing. `ctx.pinStays` is why its work that waits does.
+//   -> { chain: the vendor new coding work goes to, or null, hold: the usage hold to set, or null, moved }
+export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
   const d = decideChain({ applies: before.applies, fallback: before.fallback, claude: usageHold ?? before.still, walk: before.walk, prev: before.prev });
+  const p = before.pin ? decidePinned({ ...before.pin, prev: before.prev.pinned }) : null;
+  let moved = p?.chain ?? null;
+  ctx.pinStays = p?.stays ?? null;
+  const unrecorded = (why) => { if (moved) ctx.pinStays = `its move to ${moved.label} was not recorded (${why})`; moved = null; };
   if (d.line) report.advanced.push(d.line);
-  if (!dry) {
-    try { writeFallbackState(d.state); } catch (e) { report.stalled.push(`fallback: its state was not recorded (${String(e?.message ?? e).split('\n')[0]})`); }
+  if (dry) unrecorded('dry run');
+  else {
+    try { writeFallbackState({ ...d.state, pinned: p?.pinned ?? null }); } catch (e) {
+      const why = String(e?.message ?? e).split('\n')[0];
+      report.stalled.push(`fallback: its state was not recorded (${why})`);
+      unrecorded(why);
+    }
   }
-  return { chain: d.chain, hold: !usageHold && before.still ? before.still : null };
+  if (p?.line && (moved || !p.chain)) report.advanced.push(p.line);
+  return { chain: d.chain, hold: !usageHold && before.still ? before.still : null, moved };
 }
+// The pick for ticket `t` where the pinned repo's order takes it (`moved`, chainAfter's), or undefined
+// where it does not: new coding work only, as chainTakes reads it. One an older order marked as moved
+// (login_moved.to) carries a session's work, so it is not new.
+export const movedStart = (ctx, moved, t, worktrees) => (moved && !t.login_moved?.to && chainTakes(moved, t, chainFacts(t, worktrees)) ? movedPick(ctx, moved) : undefined);
 
 // What chainTakes reads of ticket `t`: whether it resumes, hands off, runs a fix try, has a PR open, or
 // resumes at a later stage in its kept worktree under `worktrees`.

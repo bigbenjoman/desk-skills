@@ -105,7 +105,7 @@ const calls = () => (existsSync(join(T, 'calls')) ? readFileSync(join(T, 'calls'
 
 const env = (extra) => {
   const e = { ...process.env };
-  for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete e[k];
+  for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_|CLAUDE_CONFIG_DIR$)/.test(k)) delete e[k];
   return { ...e, HOME: join(T, 'home'), GIT_CONFIG_NOSYSTEM: '1', PATH: `${join(T, 'stub')}:${process.env.PATH}`,
     DESK_CONFIG: ON, DESK_HOME: join(T, 'deskhome'), DESK_STATE: join(T, 'state'), DESK_AUTOPILOT_STATE: join(T, 'state'),
     DESK_QUEUE: join(T, 'queue.json'), DESK_SKILLS_DIR: join(root, 'skills'),
@@ -366,6 +366,42 @@ say('reply', result(GOOD));
   rmSync(join(T, 'endpoint-env'), { force: true });
   r = preflight({ AUTOPILOT_MODEL: EP, AUTOPILOT_MODEL_DRAWN: '1', DESK_CONFIG: OFF });
   t('DS-1856 a bench draw cannot replace the repo coding subscription', [r.status, r.passed, r.calls.length, existsSync(join(T, 'endpoint-env'))], [1, false, 0, false]);
+
+  // DS-1926: the repo pinned to Token Pass. spawn-worker.sh asks the real worker policy, so a policy
+  // change that stopped Token Pass starts fails here.
+  const TP = 'vercel-token-pass';
+  const ROOT = join(T, 'desk-config');
+  const repoDir = join(ROOT, 'repos', 'acme__widgets');
+  mkdirSync(repoDir, { recursive: true });
+  const tpConfig = join(repoDir, 'config.md');
+  writeFileSync(tpConfig, readFileSync(OFF, 'utf8').replace('| `autopilot-workers` |', `| \`${TP}\` | The Token Pass models that may be sent repo content | \`no\` | \`zai/glm-5.3 us zero-retention\` |\n| \`autopilot-workers\` |`));
+  const tpKey = join(usage, 'tp.key');
+  writeFileSync(tpKey, 'vck-test-preflight\n');
+  chmodSync(tpKey, 0o600);
+  const subs = join(T, 'tp-subscriptions.md');
+  writeFileSync(subs, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| ${TP} | tp | ${tpKey} | unused |\n| opencode-go | plus | ${keyFile} | unused |\n
+## Vercel Token Pass\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| tp | - | - | ${TP}/zai/glm-5.3 |\n
+## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| plus | - | Go | ${EP} |\n
+## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| acme__widgets | ${TP} tp | - |\n`);
+  const machine = join(T, 'tp-machine.md');
+  writeFileSync(machine, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `go` | x |\n');
+  const pin = { DESK_CONFIG_ROOT: ROOT, DESK_CONFIG: tpConfig, DESK_SUBSCRIPTIONS: subs, DESK_MACHINE: machine, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/' };
+  const chain = join(T, 'state', 'fallback-state.json');
+  const start = (extra) => { for (const f of [record, join(T, 'endpoint-env')]) rmSync(f, { force: true }); return preflight({ ...pin, ...extra }); };
+  const held = (x) => [x.status, x.passed, x.calls.length, /Worker held/.test(x.out)];
+  const HELD = [1, false, 0, true];
+  const onTp = { AUTOPILOT_MODEL: `${TP}/zai/glm-5.3`, AUTOPILOT_GO_KEY: tpKey };
+  const onGo = { AUTOPILOT_MODEL: EP, AUTOPILOT_GO_KEY: keyFile };
+  r = start(onTp);
+  t('DS-1926 AC1 a pinned Token Pass start passes spawn-worker.sh\'s own policy check and preflight, its worker on the model after the provider', [r.status, r.passed, /--model zai\/glm-5\.3( |$)/.test(r.calls[0] ?? ''), existsSync(join(T, 'endpoint-env'))], [0, true, true, true]);
+  t('DS-1926 AC2 another Token Pass model is held there', held(start({ ...onTp, AUTOPILOT_MODEL: `${TP}/zai/glm-5.3-flash` })), HELD);
+  t('DS-1926 AC2 so is another key file', held(start({ ...onTp, AUTOPILOT_GO_KEY: keyFile })), HELD);
+  t('DS-1926 AC3 a start on the next provider is held there while the pass has recorded no move', held(start(onGo)), HELD);
+  writeFileSync(chain, JSON.stringify({ pinned: { key_file: tpKey, to: 'go' } }));
+  r = start(onGo);
+  t('DS-1926 AC3 and passes once the pass has recorded one', [r.status, r.passed, /--model kimi-k3\.1-pro( |$)/.test(r.calls[0] ?? '')], [0, true, true]);
+  rmSync(chain);
+  rmSync(record, { force: true });
 }
 
 // DS-1441: a ticket drawn on the preflight lever's haiku value runs the permission checks on Haiku but

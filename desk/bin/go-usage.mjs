@@ -182,7 +182,7 @@ export function goFullWindow(reading, now = Date.now()) {
 // A Token Pass subscription's key never goes to OpenCode: its gate is its credit as Vercel reads it
 // (token-pass-usage.mjs tokenPassGate), held under the reserve. A subscription of another endpoint kind
 // has no windows desk reads yet: only its key file is checked, as readKey reads it.
-//   -> { sub, why, kind, resetsAt, check }, `check` a Go subscription's alone
+//   -> { sub, why, kind, resetsAt, check, spent }, `check` a Go subscription's alone, `spent` tokenPassGate's
 export async function goStartGate(row, { subs = endpointSubscriptions(), check = checkGoKey, checkTokenPass = checkTokenPassKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now() } = {}) {
   const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
   if (!sub.model) return { sub, why: null, kind: null };

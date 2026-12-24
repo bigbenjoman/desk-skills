@@ -14,22 +14,27 @@ import {
   chainBefore,
   chainTo,
   freeSince,
+  movedStart,
   spendMoveMarks,
 } from '../desk/bin/pass/limit-chain-run.mjs';
 import {
   chainApplies,
   chainTakes,
   decideChain,
+  decidePinned,
   walkChain,
 } from '../desk/bin/pass/limit-chain.mjs';
 import {
   chainPick,
+  freshPick,
+  goWaitWhy,
+  limitPreflight,
   reviewPick,
   startPick,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { scratch } from './scratch.mjs';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 let fails = 0;
@@ -185,6 +190,96 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const tpWalk = await walk([TP_KIND]);
   t('DS-1765 the walk picks a provider on its own row', tpWalk.pick?.sub?.name, 'tp1');
   t('DS-1856 the provider fallback cannot replace the configured coding subscription', chainPick(ctx, tpWalk.pick), null);
+}
+
+// DS-1926: a repo pinned to Token Pass moves its new coding work along the order while its credit is used up.
+{
+  const pinned = { tool: 'vercel-token-pass', name: 'tp', dir: '/keys/tp', folder: '~/keys/tp', model: 'vercel-token-pass/zai/glm-5.3', n: 7 };
+  const spent = { sub: pinned, why: 'at its credit limit (Vercel Token Pass has $0.00 of credit left, under the $5.00 reserve, until it resets 2027-01-17)', kind: 'limit', spent: true, resetsAt: Date.parse('2027-01-17T00:00:00Z') / 1000 }; // fixture-date-ok: a Token Pass reset is only printed, never compared with a clock
+  const open = { sub: pinned, why: null, kind: null, resetsAt: null };
+  const w = await walk(['go', 'codex']);
+  const go = decidePinned({ gate: spent, fallback: on(['go', 'codex']), walk: w, prev: null });
+  t('AC3 its new work goes to the first vendor usable, and the record names it and the pin it left', j([go.chain?.vendor, go.pinned]), j(['go', { key_file: '/keys/tp', to: 'go' }]));
+  t('AC7 the switch names the provider left, its reset date and the provider it went to', go.line, 'fallback: new coding work moves from #7 Token Pass, out of credit until 2027-01-17, to #3 Go');
+  t('AC7 said once', decidePinned({ gate: spent, fallback: on(['go', 'codex']), walk: w, prev: go.pinned }).line, null);
+  const next = decidePinned({ gate: spent, fallback: on(['go', 'codex']), walk: await walk(['go', 'codex'], { go: { why: 'at its monthly limit until x', kind: 'limit', resetsAt: secs(1) } }), prev: go.pinned });
+  t('AC3 a vendor at its limit is passed over for the next, said with why', j([next.chain?.vendor, / to #\d+ Codex \(skipped: #3 Go is at its monthly limit until x\)$/.test(next.line)]), j(['codex', true]));
+  const cannot = await walk(['go', 'codex'], { go: { why: 'config §3 opencode-go names no OpenCode Go model', kind: 'start', resetsAt: null } });
+  t('AC3 a vendor whose worker could not start is passed over', j([cannot.pick?.vendor, cannot.skipped[0].why]), j(['codex', '#3 Go cannot start: config §3 opencode-go names no OpenCode Go model']));
+  const full = decidePinned({ gate: spent, fallback: on(['go']), walk: await walk(['go'], { go: { why: 'at its monthly limit until x', kind: 'limit', resetsAt: secs(1) } }), prev: go.pinned });
+  t('AC4 every provider at its limit: nothing moves, and why is kept for the wait', j([full.chain, full.pinned, full.stays]), j([null, null, 'no provider in the fallback order can take it (#3 Go is at its monthly limit until x)']));
+  const off = decidePinned({ gate: spent, fallback: { on: false, order: ['go'], problem: null }, walk: null, prev: null });
+  t('AC4 the fallback off: nothing moves', j([off.chain, off.pinned, off.line, off.stays]), j([null, null, null, 'the vendor fallback is off, so it moves to no other provider']));
+  const back = decidePinned({ gate: open, fallback: on(['go']), walk: null, prev: go.pinned });
+  t('AC5 credit available again: new work is back on Token Pass, a running worker finishing its stage', j([back.chain, back.pinned, back.line]), j([null, null, 'fallback: new coding work goes back to #7 Token Pass, which has credit again; workers already running on OpenCode Go finish their stage there']));
+  const blind = decidePinned({ gate: { ...open, why: 'unreadable, so held as at its limit (x)', kind: 'limit' }, fallback: on(['go']), walk: w, prev: null });
+  t('credit that cannot be read moves nothing', j([blind.chain, blind.stays]), j([null, 'only credit read as used up moves its work to another provider']));
+  t('a reset date Vercel did not give is said as not known', /out of credit with no reset date known, to #3 Go$/.test(decidePinned({ gate: { ...spent, resetsAt: null }, fallback: on(['go']), walk: w, prev: null }).line), true);
+
+  // AC6: only a Token Pass pin has the decision at all, whatever its gate says.
+  const dir = scratch('chain-pin-');
+  process.env.DESK_MACHINE = join(dir, 'machine.md');
+  process.env.DESK_AUTOPILOT_STATE = dir;
+  writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `go` | x |\n');
+  forgetMachineProfile();
+  const before = (repoSub, repoGo) => chainBefore({ subs: { ...subs, go: [] }, repoSub, repoGo, repoLogin: null, holdLogin: () => null, lifted: () => true, checkLogin: () => ({ state: 'signed in' }), stored: null, pausedHere: false, reading: () => null });
+  const tpPin = { source: 'row', login: null, go: pinned };
+  const others = [[{ source: 'row', login: null, go: goRow }, { ...spent, sub: goRow }], [{ ...tpPin, source: 'default' }, spent], [{ source: 'row', login: null, go: null, codex: codexRow }, null],
+    [{ source: 'row', login: claudeRow }, null], [claudeRepo, null]];
+  t('AC6 a Go, Codex or Claude pin, or the coding default, takes no part', j(await Promise.all(others.map(async ([r, g]) => (await before(r, g)).pin))), j(others.map(() => null)));
+  const mine = await before(tpPin, spent);
+  t('AC3 a Token Pass pin does, its order walked', j([mine.pin.walk.pick, mine.pin.walk.skipped[0].vendor, mine.walk]), j([null, 'go', null]));
+  t('AC5 with credit left no order is walked', (await before(tpPin, open)).pin.walk, null);
+  // A Codex login the worker policy holds: codex-exec.mjs marks its folder, and refuses every call on it.
+  const heldCodex = { ...codexRow, dir: join(dir, 'cx-held') };
+  mkdirSync(heldCodex.dir);
+  writeFileSync(join(heldCodex.dir, '.desk-model-mismatch'), 'x\n');
+  writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `codex` | x |\n');
+  forgetMachineProfile();
+  const heldWalk = (await chainBefore({ subs: { ...subs, logins: [claudeRow, heldCodex] }, repoSub: tpPin, repoGo: spent, repoLogin: null, holdLogin: () => null, lifted: () => true, checkLogin: () => ({ state: 'signed in' }), stored: null, pausedHere: false, reading: () => null })).pin.walk;
+  t('AC3 a Codex login the worker policy holds is passed over, said with why', j([heldWalk.pick, / is held, as it ran a model desk did not ask for$/.test(heldWalk.skipped[0].why)]), j([null, true]));
+
+  // The record, which the worker policy reads: a move is made only once it is written.
+  const path = join(dir, 'fallback-state.json');
+  const run = (pin, dry) => { const ctx = {}, report = { advanced: [], stalled: [] }; const r = chainAfter({ ...mine, pin, prev: readFallbackState(path) }, { usageHold: null, dry, report, ctx }); return { ...r, ctx, report }; };
+  const pin = { gate: spent, fallback: on(['go']), walk: w };
+  const dry = run(pin, true);
+  t('a dry run records and moves nothing, and says why', j([dry.moved, readFallbackState(path).pinned, dry.ctx.pinStays, dry.report.advanced]), j([null, null, 'its move to #3 Go was not recorded (dry run)', []]));
+  const live = run(pin, false);
+  t('AC3 a live pass records the move, says it, and leaves the Claude order out of it', j([live.moved?.vendor, live.chain, live.hold, readFallbackState(path).pinned, readFallbackState(path).active, live.report.advanced.length]), j(['go', null, null, { key_file: '/keys/tp', to: 'go' }, null, 1]));
+  const over = run({ gate: open, fallback: on(['go']), walk: null }, false);
+  t('AC5 and clears it once credit is back', j([over.moved, readFallbackState(path).pinned]), j([null, null]));
+  process.env.DESK_AUTOPILOT_STATE = join(path, 'not-a-folder');
+  const lost = chainAfter({ ...mine, pin }, { usageHold: null, dry: false, report: { advanced: [], stalled: [] }, ctx: {} });
+  t('a record that cannot be written moves nothing', lost.moved, null);
+  delete process.env.DESK_MACHINE;
+  delete process.env.DESK_AUTOPILOT_STATE;
+  forgetMachineProfile();
+
+  // The start: that vendor's own pick, for new coding work alone.
+  const waits = [];
+  const ctx = { inherits: false, ownLogin: { tool: 'claude', name: 'own', dir: '/own', configDir: '/own' }, repoSub: tpPin, repoGo: spent, subs, health: {}, checkLogin: () => ({ state: 'signed in' }),
+    personStall: () => {}, sayWait: (_c, l) => waits.push(l), codexUntil: () => null, nativeModel: () => 'gpt-6.2-sol', noLoginWhy: null, pinStays: go.stays };
+  const pick = movedStart(ctx, go.chain, { key: 'A-1', state: 'triaged' }, dir);
+  t('AC3 a new ticket starts on that vendor\'s configured key and model', j(pick?.vars), j({ AUTOPILOT_MODEL: goRow.model, AUTOPILOT_GO_KEY: goRow.dir }));
+  t('AC7 its start line names the provider left, the reset date and the provider it went to', pick?.line, ' on #3 Go (moved from #7 Token Pass, out of credit until 2027-01-17)');
+  t('AC3 on Codex, that login and its own model', j(movedStart(ctx, next.chain, { key: 'A-1', state: 'triaged' }, dir)?.vars), j({ AUTOPILOT_MODEL: 'gpt-6.2-sol', AUTOPILOT_CODEX_HOME: '/cx', AUTOPILOT_CODEX_SUB: 'cx' }));
+  const notNew = [{ handoff: 'pending', handoff_stage: '4b' }, { fix: { pr: 1 } }, { draft_pr: 3 }, { login_moved: { to: 'go' } }].map((x) => movedStart(ctx, go.chain, { key: 'A-2', state: 'triaged', ...x }, dir) ?? null);
+  t('AC5 a handoff, a fix try, work on a PR and a paused worker\'s move are not new work', j(notNew), j([null, null, null, null]));
+  t('with nothing moved the ticket starts as it would', movedStart(ctx, null, { key: 'A-1' }, dir), undefined);
+  t('a moved start that resumes at a later stage after all waits for the pin', j([freshPick(ctx, pick, { stage: '4' }), freshPick(ctx, pick, { stage: null }) === pick]), j([null, true]));
+  t('AC4 what waits names the reset date and why it stays', /: new work waits for #7 Token Pass, which is at its credit limit \(.*until it resets 2027-01-17\); only new coding work moves to #3 Go\./.test(waits[0] ?? ''), true);
+  const late = { ...ctx, noLoginWhy: null, goFullWhy: () => '#3 Go is at its 5-hour limit until 14:00' };
+  const again = '; it moved there from #7 Token Pass, out of credit until 2027-01-17, and the next pass tries the fallback order again';
+  const wait = goWaitWhy(late, pick) ?? '';
+  t('AC4 a vendor filled mid-pass holds the start, naming the Token Pass reset date too', j([wait.endsWith(` new work waits, as #3 Go is at its 5-hour limit until 14:00${again}`), late.repoGo === spent]), j([true, true]));
+  const codexStart = movedStart({ ...ctx, noLoginWhy: null }, next.chain, { key: 'A-1', state: 'triaged' }, dir);
+  for (const p of [pick, codexStart]) {
+    const r = limitPreflight({ ...ctx, noLoginWhy: null }, 'A-1', p, () => ({ failure: 'x', limit: true, limitWhy: 'full', cost: {} }));
+    t(`AC4 so does a preflight refused at the limit of ${(p.go ?? p.codex).label}`, r.wait.endsWith(`whose preflight was refused at its usage limit (full)${again}`), true);
+  }
+  const fullNow = { ...ctx, noLoginWhy: null, codexUntil: () => Math.floor(Date.now() / 1000) + 3600 };
+  t('AC4 and a Codex login full since the order was walked', j([movedStart(fullNow, next.chain, { key: 'A-1', state: 'triaged' }, dir), fullNow.noLoginWhy.endsWith(again)]), j([null, true]));
 }
 
 // pass.mjs's side: the decision after the usage-limit step, and the marker spent on a real start.
