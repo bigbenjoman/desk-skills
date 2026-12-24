@@ -277,22 +277,38 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
   {
     const state = scratch('desk-hold-ask-');
     const ci = { glob: '.github/**', why: 'workflow change', files: ['.github/workflows/ci.yml'] }, db = { glob: 'db/**', why: 'a code owner must approve it', files: ['db/m.sql'] };
-    let own = { ...gated('acme-dev', []), state: 'done' };
+    let own = { ...gated('acme-dev', []), state: 'done' }, said = null;
     const push = (head, holds) => {
-      const r = newHolds(own, { state: 'OPEN', pr: 1, head, base: 'main' }, { defaultBranch: 'main', read: () => ({ head, holds }) });
+      const r = newHolds(own, { state: 'OPEN', pr: 1, head, base: 'main' }, { defaultBranch: 'main', read: () => ({ head, holds }), waitOf: (hold, x) => heldWait(SLUG, { hold, t: x }) });
+      said = r.line ?? null;
       own = { ...own, hold_read: writeHoldAsks(state, r), new_holds: r.holds };
     };
     const listed = (more = {}) => readAsks(state).map((a) => { const i = handAsk(SLUG, a, item, [{ slug: SLUG, q: { tickets: { 'K-1': { ...own, ...more } } } }], () => null); return [a.hold, i.owner ?? null]; });
-    const WORKFLOW = 'merge hold: workflow change — `.github/**`';
+    const WORKFLOW = 'merge hold: workflow change — `.github/**`', COUNTED = `${APPROVE} (and 1 more merge hold(s))`;
+    // The PR's own item out of draft, the reviews the next pass requests on it, and who desk-q says merges it.
+    const itself = (merge_blocked) => {
+      const x = { ...own, merge_blocked, pr_status: { ...own.pr_status, isDraft: false } };
+      return [handed({ slug: ASKING }, x, { need: 'N.', actions: [] }, { w: { code: 'hold' } }).owner ?? null, asked(drive([x])).length, mergeTaker(ASKING, x, null)];
+    };
+    const asDraft = (merge_blocked, isDraft = true) => ({ merge_blocked, pr_status: { ...own.pr_status, isDraft } });
     push('a1', [ci]);
     push('b2', [ci, db]);
+    t('AC1 the PR\'s own item is the person\'s, with no review requested, where the merge driver\'s note names the approval and only counts the other hold', itself(COUNTED), [null, 0, null]);
     t('AC1 a merge ask under a hold that is no approval is the person\'s, also where the merge driver\'s note names the approval and only counts that hold',
-      [listed(), listed({ merge_blocked: `${APPROVE} (and 1 more merge hold(s))` })], Array(2).fill([[WORKFLOW, null]]));
+      [listed(), listed({ merge_blocked: COUNTED })], Array(2).fill([[WORKFLOW, null]]));
     push('c3', [db]);
+    t('AC1 it is the reviewer\'s once both holds want an approval, a count in the note or not', [itself(APPROVE), itself(COUNTED), itself(WORKFLOW)], [['Chris Anthony', 1, 'Chris Anthony'], ['Chris Anthony', 1, 'Chris Anthony'], [null, 0, null]]);
+    t('AC1 on a PR put back to draft, the merge driver\'s old note keeps no ask on the person\'s list; out of draft its note counts', [listed(asDraft(WORKFLOW)), listed(asDraft(WORKFLOW, false))], [[[WORKFLOW, 'Chris Anthony']], [[WORKFLOW, null]]]);
+    t('AC1 nor does it say who merges that draft', mergeTaker(SLUG, { ...own, ...asDraft(WORKFLOW) }, null), 'Chris Anthony');
+    t('AC1 a draft with that old note and no read of the pass\'s goes by the hold the ask was raised under', listed({ ...asDraft(APPROVE), hold_read: null }), [[WORKFLOW, null]]);
     t('AC1 once a push leaves only the code owner\'s hold, that ask is the reviewer\'s, on a draft and under the merge driver\'s note', [listed(), listed({ merge_blocked: APPROVE })], Array(2).fill([[WORKFLOW, 'Chris Anthony']]));
     t('AC1 that ask stays the person\'s while the merge driver\'s note names a hold whose desk check did not run, which the pass\'s read leaves out',
       listed({ merge_blocked: 'merge hold: apply the migration first — db/**, 1 file(s), e.g. db/m.sql; check `migrated` not run: it also touches a hold no check clears: a code owner must approve it — db/**' }), [[WORKFLOW, null]]);
     t('AC1 with no read of the pass\'s, the ask goes by the merge driver\'s note, else by the hold it was raised under', [listed({ hold_read: null, merge_blocked: APPROVE }), listed({ hold_read: null })], [[[WORKFLOW, 'Chris Anthony']], [[WORKFLOW, null]]]);
+    // A draft's later push, the hold last read gone: its line goes by this pass's read.
+    own = { ...own, ...asDraft(WORKFLOW), hold_read: { ...own.hold_read, files: [], hold: WORKFLOW } };
+    push('d4', [{ ...db, files: ['db/n.sql'] }]);
+    t('AC1 the line on a draft\'s new hold goes by the holds just read', said?.startsWith('K-1: PR #1 now needs Chris Anthony: db/n.sql'), true);
   }
   // `on` or not, an ask's own words say whether it needs credentials the person lacks; a choice, and one desk settles, stay theirs.
   const DRY_RUN = { text: 'run the staging dry run and paste its output' };

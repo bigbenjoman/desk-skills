@@ -127,9 +127,15 @@ export function holdApproval(note) {
   const why = one(parseHoldNote(note)?.why);
   return isCodeOwnerHold({ why }) || HOLD_APPROVAL.test(why) ? why : null;
 }
-// The note of the merge hold on ticket t's PR: the merge driver's, else the one the pass kept with the files it
-// read under a hold (new-holds.mjs hold_read), as the driver notes none on a draft. null for neither.
-export const holdNote = (t) => (parseHoldNote(t.merge_blocked) ? t.merge_blocked : samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read.hold ?? null : null);
+// The merge holds read on ticket t's PR, as notes: the merge driver's, which names one hold and counts the rest,
+// and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver
+// tries no draft, so on one its note is from before and is left out.
+const holdsOn = (t) => [t.pr_status?.isDraft === true ? null : t.merge_blocked, samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read.hold : null].filter((n) => parseHoldNote(n));
+const beyondApproval = (t) => holdsOn(t).find((n) => !holdApproval(n)) ?? null;
+// The hold ticket t's PR is judged by: one that wants more than an approval, else any. null with none.
+export const holdNote = (t) => beyondApproval(t) ?? holdsOn(t)[0] ?? null;
+// Ticket t with its PR under merge hold note `hold` alone.
+const underHold = (t, hold) => ({ ...t, merge_blocked: hold, hold_read: { pr: t.result?.pr, hold } });
 // Whether two PR numbers are one PR's: an adopted PR's is kept as text until a fix try writes it as a number.
 export const samePr = (a, b) => a != null && b != null && Number(a) === Number(b);
 // The reason of an approval wait, without who approves it.
@@ -142,7 +148,7 @@ export function ownApproval(slug, t, w) {
   if (ask) return ask.left.length ? null : ask.cause.why;
   if (w.code === 'approval') return approvalReason(one(w.text));
   const open = w.code === 'hold' && w.checks?.state !== 'failing' && !(t.pr_status?.approvals ?? []).length;
-  return open ? holdApproval(t.merge_blocked) : null;
+  return open ? holdApproval(holdNote(t)) : null;
 }
 // The hand options of an approval item: one for each reviewer of the person's own PR with a GitHub login,
 // else the code reviewer's.
@@ -154,8 +160,8 @@ const mayAsk = (slug) => { try { return repoPermission(slug, 'pr-request-review'
 // What desk recorded when it asked for a review of ticket t's PR (approval_asked), or null.
 const askedOf = (t) => (samePr(t.approval_asked?.pr, t.result?.pr) ? t.approval_asked : null);
 // Whether a PR's approval is asked for: by a red check's error line, else the merge driver's note, GitHub's
-// review decision or, with no check failing (`red`), a merge hold that wants the PR approved.
-const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(t.merge_blocked ?? '')) || (!red && !!holdApproval(t.merge_blocked));
+// review decision or, with no check failing (`red`), merge holds that want the PR approved and nothing else.
+const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(t.merge_blocked ?? '')) || (!red && !!parseHoldNote(t.merge_blocked) && !!holdApproval(holdNote(t)));
 
 // The record of a review of ticket t's PR the person's hand requested from `login` at `at`, as the pass keeps its
 // own (approval_asked), with those already asked who have not answered: what they answer is then read the same way.
@@ -330,16 +336,18 @@ function onlyMine(slug, t, w) {
   if (!w.code || !ps || ps.state === 'MERGED' || !samePr(ps.pr, t.result?.pr)) return false;
   if (t.state === 'done' && ['stuck', 'draft'].includes(w.code) && (draftHasGaps(t) || personGapsIn(w.stuck?.why).length)) return true;
   if (ownPr(slug, t) || !rowPeople(slug, approverRow(slug)).me || (ps.approvals ?? []).some((a) => same(a, myLogin(slug)))) return false;
-  return w.code === 'approval' || (w.code === 'hold' ? !!holdApproval(t.merge_blocked) : !!approvalAsk(t, w));
+  return w.code === 'approval' || (w.code === 'hold' ? holdsOn(t).some((n) => holdApproval(n)) : !!approvalAsk(t, w));
 }
 // What else holds ticket t's PR beside what only the person settles (onlyMine), as the step that clears it: the
-// checks that ask for no approval, and the findings its review left beside the gaps. null for neither.
+// checks that ask for no approval, the merge hold beside the approval's, and the findings its review left beside
+// the gaps. null for none.
 function besideMine(t, w) {
   const asks = new Set((t.pr_status.checks ?? []).filter((c) => approvalCause(c.error)).map((c) => c.name));
   const red = w.code === 'red' ? w.names : w.stuck ? w.stuck.checks.map((c) => c.name) : w.checks?.state === 'failing' ? w.checks.names : [];
   const left = red.filter((n) => !asks.has(n)).map((n) => `"${n}"`);
   const found = w.stuck ? stuckFindings(w.stuck.why).length : w.code === 'draft' && /\bp[0-2]=[1-9]/i.test(String(t.undraft?.why ?? ''));
-  const steps = [...(left.length ? [`clearing ${andList(left)}`] : w.checks?.state === 'missing' ? ['getting its checks green'] : []), ...(found ? ["fixing the review's findings"] : [])];
+  const other = w.code === 'hold' ? parseHoldNote(beyondApproval(t))?.why : null;
+  const steps = [...(left.length ? [`clearing ${andList(left)}`] : w.checks?.state === 'missing' ? ['getting its checks green'] : []), ...(other ? [`the merge hold's step (${other})`] : []), ...(found ? ["fixing the review's findings"] : [])];
   return steps.length ? andList(steps) : null;
 }
 // Item `item` of such a PR: the person's, its need naming the ticket's assignee for what else holds it, or, on
@@ -371,7 +379,7 @@ export function handed(r, t, item, { w = null, assignee = null, text = '', mine 
   if (w && onlyMine(r.slug, t, w)) return mineBeside(r.slug, t, item, w, assignee);
   // A draft whose evidence run needs one fix for the whole repo (pass/evidence-failures.mjs) asks for that fix, not for a step on t.
   if (t.pr_status?.isDraft === true && t.undraft?.repo_step) return item;
-  const step = w ? [w.code === 'hold' ? w.why : '', ...(w.stuck?.outside ?? []).map((c) => c.command)].filter(Boolean).join('; ') : text;
+  const step = w ? [w.code === 'hold' ? parseHoldNote(holdNote(t))?.why : '', ...(w.stuck?.outside ?? []).map((c) => c.command)].filter(Boolean).join('; ') : text;
   const o = ownerOfStep(r.slug, { key: t.key, assignee, text: step });
   return o && !mine() ? handItem(item, o) : item;
 }
@@ -392,8 +400,7 @@ export function prCause(slug, t, rec, stuck = null) {
 // Who but the person merges ticket t's PR where a hold leaves the merge to a person, by name, or null, for a PR
 // that needs nobody yet. Who a ticket waits on now is its needs-you item's to say (desk-q-owner.mjs needsOwner).
 export function mergeTaker(slug, t, rec) {
-  const hold = holdNote(t);
-  const i = slug ? handedPr(slug, { ...t, merge_blocked: hold ?? t.merge_blocked }, rec, { code: 'hold', why: parseHoldNote(hold)?.why }) : {};
+  const i = slug ? handedPr(slug, t, rec, { code: 'hold' }) : {};
   return i.theirs ? i.owner ?? 'someone else' : null;
 }
 // The person's step on ticket t's PR where its reviewer's answer left it theirs, saying what was answered, or
@@ -451,8 +458,8 @@ export const BATCH_PR = 'batch PR';
 export function batchPr(q) {
   const p = q?.promotion, v = p?.review;
   if (p?.pr == null || p.merged_at || (p.merged ?? []).some((m) => m.pr === p.pr) || v?.pr !== p.pr) return null;
-  return { key: BATCH_PR, state: 'done', result: { pr: p.pr }, merge_blocked: batchHold(q), approval_asked: p.approval_asked,
-    pr_status: { pr: v.pr, state: v.state, isDraft: v.draft, head: v.head, author: v.author, approvals: v.approvals ?? [], answers: v.answers ?? [], checks: [] } };
+  return underHold({ key: BATCH_PR, state: 'done', result: { pr: p.pr }, approval_asked: p.approval_asked,
+    pr_status: { pr: v.pr, state: v.state, isDraft: v.draft, head: v.head, author: v.author, approvals: v.approvals ?? [], answers: v.answers ?? [], checks: [] } }, batchHold(q));
 }
 // Whose step queue `q`'s promotion or epic PR is where an approval holds it and the person's account opened
 // it: { cause, who, said, ask, sent }. `sent`, a request for the reviewers' review stands or the next pass makes
@@ -482,7 +489,7 @@ const CANNOT = 'its approval, which you cannot give, as your account opened it';
 // and `batch` the queue whose promotion or epic PR it is.
 export function heldWait(slug, { hold, t = null, rec = null, ticketless = null, batch = null }) {
   if (t) {
-    const i = handedPr(slug, { ...t, merge_blocked: hold }, rec, { code: 'hold', why: parseHoldNote(hold)?.why });
+    const i = handedPr(slug, holdNote(t) === hold ? t : { ...t, merge_blocked: hold }, rec, { code: 'hold' });
     return i.theirs ? { theirs: true, who: i.owner ?? 'someone else' } : i.askNext ? { ask: `${CANNOT}: ${i.askNext}` } : null;
   }
   const step = batch && batchPrStep(slug, batch);
@@ -493,20 +500,18 @@ export function heldWait(slug, { hold, t = null, rec = null, ticketless = null, 
 // Ask item `item` of `a` (asks.mjs): handed to whoever takes its step, by its words where it needs credentials
 // the person lacks, and, where it asks for a step on ticket `a.on` (under merge hold `a.hold`, where it is a
 // merge), by that ticket's assignee first, read afresh from the repo's `batches` so an ask follows them. The
-// hold is read afresh too, as a later push can change it, with `a.hold`, what it was when asked, last. The merge
-// driver's note names one hold and counts the rest, and the pass's read leaves out one a desk check clears, so
-// whichever of the two wants more than an approval is taken. A choice is the person's answer, and one desk
-// settles itself (`kind`, `settles`) is about this machine, its config or its queue: the words of neither hand it on.
+// holds are read afresh too (holdsOn), as a later push can change them, with `a.hold`, what it was when asked,
+// last. A choice is the person's answer, and one desk settles itself (`kind`, `settles`) is about this machine, its
+// config or its queue: the words of neither hand it on.
 export function handAsk(slug, a, item, batches, triageOf) {
   const text = a.kind || a.settles || a.options?.length ? '' : a.text;
   if (!a.on) return text ? handItem(item, ownerOfStep(slug, { text })) : item;
   const own = batches.filter((b) => b.slug === slug && !b.error);
   const at = own.find((b) => b.q?.tickets?.[a.on]);
   const rec = (at ? [at] : own).map((b) => triageOf(b, a.on)).find(Boolean);
-  const now = at?.q.tickets[a.on], held = now ? [holdNote(now), holdNote({ ...now, merge_blocked: null })].filter(Boolean) : [];
-  const hold = a.hold ? held.find((h) => !holdApproval(h)) ?? held[0] ?? a.hold : null;
-  const t = { key: a.on, ...now, park: null, merge_blocked: hold };
-  return handed({ slug }, t, item, { w: hold ? { code: 'hold', why: parseHoldNote(hold)?.why } : null, assignee: rec?.assignee, text });
+  const now = { key: a.on, ...at?.q.tickets[a.on], park: null };
+  const t = a.hold && !holdNote(now) ? underHold(now, a.hold) : now;
+  return handed({ slug }, t, item, { w: a.hold ? { code: 'hold' } : null, assignee: rec?.assignee, text });
 }
 // The keys of the parks among `tickets` that are another person's step (`isTheirs(t)`), less those answered
 // since they parked (`answered(t)`): an answer is acted on whoever's step it was.

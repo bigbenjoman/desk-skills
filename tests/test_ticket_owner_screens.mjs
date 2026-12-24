@@ -101,9 +101,12 @@ const found = (pr) => green(pr, { stuck: { why: FOUND, pr, head: HEAD } });
 Object.assign(tickets, {
   'B-1': redOn(51, { stuck: { why: 'still red after 2 fix tries: gate, lint', pr: 51, head: HEAD, checks: [{ name: 'gate' }, { name: 'lint' }] } }),
   'B-2': redOn(52), 'B-3': redOn(53, { merge_blocked: APPROVE }), 'B-4': found(54), 'B-5': found(55), 'H-8': heldBy('B-3'),
+  // Under two merge holds, the driver's note naming the approval and counting the other, which the pass read.
+  'B-6': green(56, { merge_blocked: `${APPROVE} (and 1 more merge hold(s))`, hold_read: { pr: 56, hold: HOLD } }),
 });
 tickets['B-5'].pr_status.isDraft = true;
-const BESIDE = { 'B-1': 'clearing "lint"', 'B-2': 'clearing "lint"', 'B-3': 'clearing "lint"', 'B-4': "fixing the review's findings", 'B-5': "fixing the review's findings" };
+tickets['B-6'].pr_status.author = 'chris-a';
+const BESIDE = { 'B-1': 'clearing "lint"', 'B-2': 'clearing "lint"', 'B-3': 'clearing "lint"', 'B-4': "fixing the review's findings", 'B-5': "fixing the review's findings", 'B-6': "the merge hold's step (deploys to staging)" };
 const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'T-1', 'F-1','O-1', 'G-1', 'Y-1', 'A-1', 'A-2', 'A-3', 'A-4', ...Object.keys(BESIDE)];
 const STATE = join(HOME, '.desk-autopilot', SLUG), QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 write(QUEUE, JSON.stringify({ version: 1, batch: 'own', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { key: k, added_at: minsAgo(600), ...x }])) }));
@@ -208,7 +211,7 @@ t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s tic
   const rowText2 = (k) => segText(prNeed(r.q, r.q.tickets[k], r.ctx, NOW).segs);
   const capital = (s) => s[0].toUpperCase() + s.slice(1), theirsToo = (what) => `${capital(what)} is Chris Anthony's step, not yours: its ticket is assigned to them in Jira`;
   for (const [k, state] of Object.entries({ 'B-1': 'an approval beside a red check, stuck', 'B-2': 'an approval beside a red check, its tries spent', 'B-3': 'a merge hold wanting an approval on a red head',
-    'B-4': 'review findings beside a gap', 'B-5': 'review findings beside a gap on a draft no pass has recorded' })) {
+    'B-4': 'review findings beside a gap', 'B-5': 'review findings beside a gap on a draft no pass has recorded', 'B-6': 'an approval beside a merge hold the driver\'s note only counts' })) {
     t(`DS-1861 AC2 ${state}: the item stays the person's, and its need names the assignee for the rest`, [...on(k), itemOn(k).need?.includes(` ${theirsToo(BESIDE[k])}.`)], [true, false, null, null, null, true]);
     t(`DS-1861 AC2 ${state}: so does desk-q's row`, rowText2(k).endsWith(`${BESIDE[k]} is Chris Anthony's step`), true);
   }

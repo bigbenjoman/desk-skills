@@ -11,8 +11,8 @@
 //             files held now that the first read did not hold
 //     s       its PR status (pass/pr-status.mjs): state, pr, head, base
 //     read    () -> gate.mjs held's { head, holds: [{ glob, why, files }] }, or null unread
-//     waitOf  (hold) -> what the PR waits on under merge hold note `hold` where that is not the person's merge
-//             (step-owner.mjs heldWait), or null: the line and the ask name its `who`, and the line gives its
+//     waitOf  (hold, t with this read as its hold_read) -> what the PR waits on under merge hold note `hold` where
+//             that is not the person's merge (step-owner.mjs heldWait), or null: the line and the ask name its `who`, and the line gives its
 //             `ask`. `hold` is kept on the ask, so needs-you lists it as whoever's step it then is
 //     record  the next hold_read, but for the id of the ask recorded for `ask`, which the caller adds
 //     holds   the next new_holds: held at this head and not by the first read, so a reverted change
@@ -68,7 +68,7 @@ export function newHolds(t, s, { defaultBranch, read, waitOf = () => null }) {
   if (!fresh.length) return { record, holds, changed, fresh, drop };
   const why = over(fresh).map((h) => `\`${h.glob}\`: ${h.why}`).join('; ');
   const it = fresh.length === 1 ? 'it' : 'them';
-  const wait = waitOf(hold), who = wait?.who, needs = who ? `now needs ${who}` : NOW_NEEDS;
+  const wait = waitOf(hold, { ...t, hold_read: record }), who = wait?.who, needs = who ? `now needs ${who}` : NOW_NEEDS;
   return {
     record, holds, changed, fresh, drop, key: t.key, hold,
     line: `${t.key}: PR #${s.pr} ${needs}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves ${who ? `its step to ${who}` : 'the merge to you'}${wait?.ask ? `. It waits first on ${wait.ask}` : ''}`,
