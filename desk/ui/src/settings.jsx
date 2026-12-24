@@ -327,10 +327,10 @@ export function sectionOf(path) {
   return { id: ['notifications', 'app', 'subscriptions', 'install'].includes(rest) ? rest : 'app' };
 }
 
-function NavItem({ on, onClick, children, badge = null }) {
+function NavItem({ on, onClick, children, badge = null, place }) {
   return (
     <li>
-      <button type="button" onClick={onClick} aria-current={on ? 'page' : undefined}
+      <button type="button" data-place={place} onClick={onClick} aria-current={on ? 'page' : undefined}
         className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] whitespace-nowrap hover:bg-muted ${on ? 'bg-muted font-medium' : ''}`}>
         <span className="min-w-0 truncate">{children}</span>
         {badge && <span key={badge} data-badge="install" className="ml-auto rounded-full bg-needs-bg px-1.5 text-[11px] font-medium text-needs ring-1 ring-inset ring-needs-bd">{badge}</span>}
@@ -369,7 +369,7 @@ export function Settings({ path, go, get, routes, snapshot = null }) {
           {Array.from({ length: held }, (_, i) => <li key={i} data-repo-held="" className="flex h-8"><Hold className="w-full" /></li>)}
         </ul>
         {counted && <ul key={repos.length} className="mt-3 flex flex-col gap-px">
-          <NavItem on={s.id === 'install'} onClick={() => go('/settings/install')} badge={n > 0 ? plural(n, 'update') : null}>Desk install</NavItem>
+          <NavItem place="/settings/install" on={s.id === 'install'} onClick={() => go('/settings/install')} badge={n > 0 ? plural(n, 'update') : null}>Desk install</NavItem>
         </ul>}
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">

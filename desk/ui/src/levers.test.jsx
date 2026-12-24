@@ -7,8 +7,10 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { HistoryScreen } from './history.jsx';
 import { Levers, leversPage, linkTo, RANGE_KEY } from './levers.jsx';
 import { MergeAndParking } from './repos.jsx';
+import { client } from './resources.js';
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const NOW = Date.parse('2026-12-29T08:07:00.000Z'); // the fixture's build
@@ -319,6 +321,93 @@ describe('Levers', () => {
       expect(getComputedStyle(body).opacity).toBe('0.45');
       greyed.remove();
     } finally { sheet.remove(); }
+  });
+});
+
+describe('DS-1879 AC2: back gives focus to the control left, though its figure moved while away', () => {
+  // Leaves `path` with focus on what `pick` finds, comes back to the page as `change` leaves it, and gives
+  // what `pick` finds then. `change` edits the parsed body, and the rest of the answer.
+  const back = async (path, pick, change) => {
+    const page = leversPage(path);
+    const entry = { values: {} };
+    const show = async (get) => {
+      client.clear();
+      render(<div><HistoryScreen entry={entry}><Levers path={path} go={vi.fn()} snapshot={{}} get={get} /></HistoryScreen></div>);
+      await waitFor(() => expect(body()).toBeTruthy());
+      await act(async () => {});
+    };
+    await show(server());
+    const left = pick();
+    const words = left.textContent;
+    act(() => left.focus());
+    expect(document.activeElement).toBe(left);
+    cleanup();
+    const json2 = structuredClone(answer(page).json);
+    const doc = document.createElement('div');
+    doc.innerHTML = json2.body;
+    change(doc, json2);
+    json2.body = doc.innerHTML;
+    await show(server({ [`/api/levers/${page}`]: () => json(json2) }));
+    return { words, now: pick() };
+  };
+
+  it('an Overview tile, whose three neighbours lead to the same page', async () => {
+    for (const n of [0, 2]) {
+      const { words, now } = await back('/levers', () => body().querySelectorAll('a.tile')[n], (doc) => {
+        for (const v of doc.querySelectorAll('.tile .v')) v.textContent = '$99.99';
+        // A link to the same page drawn before the tiles must not take the focus.
+        doc.prepend(Object.assign(document.createElement('a'), { href: 'trends.html', textContent: 'See it by day' }));
+      });
+      expect(now.textContent).not.toBe(words);
+      expect(document.activeElement).toBe(now);
+      cleanup();
+    }
+  });
+
+  it('a Last 5 changes row, though a newer change pushed it down', async () => {
+    let id;
+    const row = () => (id ? body().querySelector(`a.li[href$="${id}"]`) : body().querySelectorAll('a.li')[1]);
+    const { words, now } = await back('/levers', () => { const a = row(); id ??= a.getAttribute('href').split('#')[1]; return a; }, (doc) => {
+      const first = doc.querySelector('a.li');
+      const newer = first.cloneNode(true);
+      newer.setAttribute('href', 'changes.html#change-newer');
+      newer.setAttribute('data-place', 'change-newer');
+      first.before(newer);
+      for (const ef of doc.querySelectorAll('a.li .ef')) ef.textContent = '$1.23 after · 3 of 7 days so far';
+    });
+    expect(now.textContent).not.toBe(words);
+    expect(document.activeElement).toBe(now);
+  });
+
+  it('the Levers and Changes tabs', async () => {
+    for (const [path, k, count] of [['/levers', 'levers', '88'], ['/levers', 'changes', '6 days']]) {
+      const { words, now } = await back(path, () => document.querySelector(`.utabs a[href="/levers/${k}"]`), (_, r) => { r.counts = { ...r.counts, [k]: count }; });
+      expect(now.textContent).not.toBe(words);
+      expect(document.activeElement).toBe(now);
+      cleanup();
+    }
+  });
+
+  it('a kind filter on Changes', async () => {
+    const { words, now } = await back('/levers/changes', () => body().querySelector('[data-pick-kind="pr"]'), (doc) => { doc.querySelector('[data-pick-kind="pr"] .c').textContent = '999'; });
+    expect(now.textContent).not.toBe(words);
+    expect(document.activeElement).toBe(now);
+  });
+
+  it('a change’s See link, never the same link in a newer change', async () => {
+    let id;
+    const link = () => {
+      const ce = id ? document.getElementById(id) : [...body().querySelectorAll('details.ce')].find((el) => el.querySelector('.cd a.lnk'));
+      id = ce.id;
+      return ce.querySelector('.cd a.lnk');
+    };
+    const { now } = await back('/levers/changes', link, (doc) => {
+      const newer = doc.querySelector(`[id="${id}"]`).cloneNode(true);
+      newer.id = 'change-newer';
+      doc.querySelector('details.ce').before(newer);
+    });
+    expect(document.getElementById('change-newer').querySelector('.cd a.lnk').textContent).toBe(now.textContent);
+    expect(document.activeElement).toBe(now);
   });
 });
 
