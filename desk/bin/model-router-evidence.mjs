@@ -174,9 +174,8 @@ export function classify(line, inits) {
 
 // `key`'s launch evidence: each recorded attempt classified, and each start runs.jsonl holds that no
 // attempt names, with only what its init confirms. `records` is spawnRecords(state), for a caller that
-// reads many tickets to read once.
-export function launchEvidence(state, key, records = spawnRecords(state)) {
-  const inits = initModels(state, key);
+// reads many tickets to read once, and `inits` initModels' answer, for one that already knows it.
+export function launchEvidence(state, key, records = spawnRecords(state), inits = initModels(state, key)) {
   const launches = launchLines(state, key).map((l) => classify(l, inits));
   const seen = new Set(launches.map((l) => l.session).filter(Boolean));
   const historical = records.filter((r) => r.ticket === key && !seen.has(r.session)).map((r) => {
@@ -215,9 +214,9 @@ function stopResults(state, key) {
 //           its result came after that start
 // `started` is whether a session was started for it, and `starts` when each start of that session was
 // recorded, resumes included: one started again since it last stopped has no result yet. A start with no
-// launch line has a null attempt and `decision` false. `spawns` is spawnRecords(state), as for launchEvidence.
-export function attemptEvidence(state, key, spawns = spawnRecords(state)) {
-  const { launches, historical } = launchEvidence(state, key, spawns);
+// launch line has a null attempt and `decision` false. `spawns` and `inits` are as for launchEvidence.
+export function attemptEvidence(state, key, spawns = spawnRecords(state), inits = undefined) {
+  const { launches, historical } = launchEvidence(state, key, spawns, inits);
   const results = stopResults(state, key);
   const records = Map.groupBy(spawns.filter((r) => r.ticket === key), (r) => r.session);
   const once = (rows, id) => [...new Map(rows.map((r) => [r[id], r]).reverse()).values()];

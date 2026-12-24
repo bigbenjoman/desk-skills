@@ -28,28 +28,50 @@ try {
   writeFileSync(join(dir, 'config.toml'), `model = "${FIXED_MODEL}"\n[mcp_servers.aws-mcp]\ncommand = "unused"\n`);
   writeFileSync(join(dir, 'models_cache.json'), JSON.stringify({ models: [{ slug: FIXED_MODEL }] }));
   assert.equal(nativeModel(dir, dir), FIXED_MODEL);
-  // DS-1917: the settings the Codex app writes for itself pass in the forms it writes, and in no other.
+  // The settings the Codex app writes for itself pass in the forms it writes, and in no other.
   const plain = readFileSync(join(dir, 'config.toml'), 'utf8');
-  const withConfig = (top, tables) => { writeFileSync(join(dir, 'config.toml'), `${top}\n${plain}\n${tables}\n`); return nativeModel(dir, dir); };
-  assert.equal(withConfig('service_tier = "default"', `[notice.model_migrations]
+  const withConfig = (top, tables, cwd = dir) => { writeFileSync(join(dir, 'config.toml'), `${top}\n${plain}\n${tables}\n`); return nativeModel(dir, cwd); };
+  const appSettings = ['service_tier = "default"', `[notice.model_migrations]
 "gpt-5.4" = "gpt-5.5"
 [features]
 js_repl = false
 [shell_environment_policy.set]
 NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S = "abc"
 [hooks.state."/repo/.codex/hooks.json:session_start:0:0"]
-trusted_hash = "sha256:abc"`), FIXED_MODEL);
+trusted_hash = "sha256:abc"`];
+  assert.equal(withConfig(...appSettings), FIXED_MODEL);
+  assert.equal(withConfig('', '[features]\njs_repl = false'), FIXED_MODEL);
   for (const [top, tables] of [['service_tier = "fast"', ''], ['unknown_key = true', ''], ['', '[notice]\nother = true'],
     ['', '[features]\njs_repl = true'], ['', '[features]\njs_repl = false\nmulti_agent = true'],
+    ['', '[features]\nshell_tool = false'], ['', '[features]\njs_repl = false\nuntrusted_as_tool_output = false'],
     ['', '[shell_environment_policy]\ninherit = "all"'], ['', '[shell_environment_policy.set]\nOPENAI_BASE_URL = "https://example.com"'],
     ['', '[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = "command"\ncommand = "true"']]) {
     assert.equal(withConfig(top, tables), null, `${top}${tables}`);
   }
+  // A repo's own hook file passes, beside the app's settings too; one in the login's folder does not.
+  const repo = join(dir, 'repo');
+  mkdirSync(join(repo, '.codex'), { recursive: true });
+  writeFileSync(join(repo, '.codex', 'hooks.json'), '{"hooks":{}}');
+  assert.equal(withConfig(...appSettings, repo), FIXED_MODEL);
   writeFileSync(join(dir, 'config.toml'), plain);
-  // A repo's own hook file passes, as every call turns hooks off; one in the login's folder does not.
-  mkdirSync(join(dir, 'repo', '.codex'), { recursive: true });
-  writeFileSync(join(dir, 'repo', '.codex', 'hooks.json'), '{"hooks":{}}');
-  assert.equal(nativeModel(dir, join(dir, 'repo')), FIXED_MODEL);
+  assert.equal(nativeModel(dir, repo), FIXED_MODEL);
+  // No feature passes in a repo's file or the machine's, js_repl included. The machine's file is stood in
+  // for by a copy of the check that reads it from this folder.
+  const check = readFileSync(fileURLToPath(new URL('../desk/bin/native-worker-config.py', import.meta.url)), 'utf8');
+  const machine = join(dir, 'machine.toml');
+  writeFileSync(join(dir, 'check.py'), check.replace("'/etc/codex/config.toml'", JSON.stringify(machine)));
+  const machineCheck = (text) => {
+    writeFileSync(machine, text);
+    return spawnSync('python3', [join(dir, 'check.py'), dir, repo, '^gpt-.*$'], { encoding: 'utf8' });
+  };
+  for (const [table, passes] of [['', true], ['[features]\n', true], ['[features]\njs_repl = false\n', false], ['[features]\nshell_tool = false\n', false]]) {
+    writeFileSync(join(repo, '.codex', 'config.toml'), table);
+    assert.equal(nativeModel(dir, repo), passes ? FIXED_MODEL : null, `repo: ${table}`);
+    rmSync(join(repo, '.codex', 'config.toml'));
+    const out = machineCheck(table);
+    assert.equal(out.status === 0, passes, `machine: ${table}${out.stderr}`);
+    if (!passes) assert.match(out.stderr, /custom feature policy/);
+  }
   writeFileSync(join(dir, 'hooks.json'), '{"hooks":{}}');
   assert.equal(nativeModel(dir, dir), null);
   rmSync(join(dir, 'hooks.json'));

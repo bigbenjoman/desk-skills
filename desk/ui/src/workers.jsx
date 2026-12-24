@@ -14,7 +14,7 @@ import { Button, WriteButton, clock } from './system.jsx';
 import { resetOf, windowWord } from './usage-figures.js';
 import { decoded, listed, plural, runningSplit, stageName } from './words.js';
 import { rememberAnswer, savedBody, ticketUrl, useSaved } from './resources.js';
-import { ticketPath } from './routes.js';
+import { ticketPath, workerPath } from './routes.js';
 
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
 const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
@@ -361,7 +361,6 @@ function headerLine(m, workers) {
   return [runningSplit(running, paused, `${running} running`), m && `machine cap ${m.cap ?? 'unknown'}`, m?.avail_gib != null && `${Number(m.avail_gib).toFixed(1)} GiB free`].filter(Boolean).join(' · ');
 }
 
-const workerPath = (w) => `/workers/${encodeURIComponent(w.repo)}/${encodeURIComponent(w.key)}`;
 const idOf = (w) => `${w.slug}/${w.key}`;
 
 // The stop `o` that held a worker, while it is still the run the stop ended: { ...o } or null. `listedW` is
@@ -422,7 +421,7 @@ function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
         {(shown.length > 0 || (!read && expected > 0)) && (
           <BoardTable label="Workers" cols={COLS}>
             {!read && <tbody data-held-rows="">{Array.from({ length: expected }, (_, i) => <tr key={i} className={`h-16 ${ROW}`}><td colSpan={COLS.length} className={CELL}><Hold className="h-5 w-full" /></td></tr>)}</tbody>}
-            {shown.map((w) => <Row key={`${idOf(w)}#${runs[idOf(w)] ?? 0}`} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w))} get={get}
+            {shown.map((w) => <Row key={`${idOf(w)}#${runs[idOf(w)] ?? 0}`} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w.repo, w.key))} get={get}
               repoLink={<RepoLink name={w.repo} snapshot={snapshot} routes={routes} go={go} />} openTicket={routes.ticket && !w.base_fix ? () => go(ticketPath(w.repo, w.key)) : null}
               held={heldOf(stops[idOf(w)], listed.find((x) => idOf(x) === idOf(w)))} stopped={stopped(w)} />)}
           </BoardTable>
