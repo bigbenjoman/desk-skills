@@ -3616,7 +3616,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   NN.addClaim({ item: 'follow:R-2', session: 'sess-b1862', ticket: 'R-2', at: older }, state);
   const one = N.run(['list', '--no-settle', '--item', 'follow:R-1', 'read1862'], { reads: null }).out;
   t('DS-1862 AC1 list --item on a claimed check prints its text, its repo, who claimed it and when, and no other check',
-    `${one.split('\n')[0].includes('follow:R-1 (') && /acme.read1862/.test(one)} ${one.includes(`claimed by session sess-a1862 2d ago, at ${newer}`)} ${one.includes('Check: check `node desk/bin/export.mjs` writes the export.')} ${one.includes('R-2')}`, 'true true true false');
+    `${/ follow:R-1 \([^)]*read1862\) /.test(one.split('\n')[0])}${one.includes(`claimed by session sess-a1862 2d ago, at ${newer}`)} ${one.includes('Check: check `node desk/bin/export.mjs` writes the export.')} ${one.includes('R-2')}`, 'true true true false');
   const json = JSON.parse(N.run(['list', '--json', '--no-settle', 'read1862'], { reads: null }).out).checking;
   const j1 = json.find((i) => i.key === 'follow:R-1');
   t('DS-1862 AC1 list --json gives every claimed check with the same',
