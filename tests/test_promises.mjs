@@ -31,6 +31,11 @@ import {
   watchPlan,
   watchTick,
 } from '../desk/bin/promises.mjs';
+import {
+  keyOf,
+  mapping,
+  parseWorkflow,
+} from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
@@ -278,9 +283,9 @@ const watchIn = (minutesAgo) => check([flow('aws-fallback-watch')], { ...ctx, gh
 t('DS-1918 AC1 the watch running in studia-ops keeps the promise though the home repo\'s runs stopped', watchIn({ 'Sophos-Education/studia-ops': 10, 'o/home': 80 }), 'ok');
 t('DS-1918 AC1 the longest gap its schedule leaves, 34 minutes, is inside the window', watchIn({ 'Sophos-Education/studia-ops': 35 }), 'ok');
 t('DS-1918 AC1 the watch stopped in studia-ops breaks it though the home repo has a run', watchIn({ 'Sophos-Education/studia-ops': 80, 'o/home': 10 }), 'late');
+const cronsOf = (workflow) => (mapping(parseWorkflow(readFileSync(join(root, '.github/workflows', workflow), 'utf8')).on.block).schedule?.block ?? []).filter((l) => keyOf(l)?.key === 'cron');
 t('DS-1918 AC1 every scheduled flow read in the home repo has a schedule here',
-  FLOWS.map((f) => f.evidence).filter((e) => e.kind === 'workflow' && e.repo === '<home-repo>' && !e.event)
-    .filter((e) => !/^ {4}- cron: /m.test(readFileSync(join(root, '.github/workflows', e.workflow), 'utf8'))).map((e) => e.workflow), []);
+  FLOWS.map((f) => f.evidence).filter((e) => e.kind === 'workflow' && e.repo === '<home-repo>' && !e.event && !cronsOf(e.workflow).length).map((e) => e.workflow), []);
 // A GitHub that filters by --status as gh does, over 40 newer failed or cancelled runs and one older that passed.
 const mainRuns = [...Array.from({ length: 40 }, (_, i) => ({ createdAt: new Date(now - (i + 1) * 600_000).toISOString(), conclusion: i % 2 ? 'failure' : 'cancelled' })),
   { createdAt: '2026-12-08T09:00:00Z', conclusion: 'success' }];
