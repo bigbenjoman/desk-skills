@@ -23,16 +23,18 @@
 // `cost_per_task` in `micro` of its currency, `time_per_task` in `seconds`. An order weighs them by
 // ORDERS, cost and time on a log scale, each placed between the best and worst of the models the owner
 // can run, or of every model where those do not differ or none can be run. A model beyond them ranks by how far, and its score
-// is shown as 0 or 100. Only one benchmark version and one currency are ranked, the newest observed; a model
-// with a figure missing, or measured on another version, has no score and comes last.
+// is shown as 0 or 100. Only one source's results of one benchmark version, basis (models-store.mjs BASES) and
+// currency are ranked: an independent benchmark's before a provider's own, then the newest observed. A model with
+// a figure missing, or measured otherwise, has no score and comes last. An estimate, or a figure whose source's
+// rights have ended, is evidence of its model alone: it is no measurement, in the ranks, a comparison or a verdict.
 //
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
 // (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL.
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { EFFORTS } from './config-schema.mjs';
+import { over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
-import { LIFECYCLES, UUID, readCrosswalk, readModels } from './models-store.mjs';
+import { LIFECYCLES, TRUST, UUID, effortAt, readCrosswalk, readModels } from './models-store.mjs';
 import { usageDir } from './usage-files.mjs';
 
 const V = 1;
@@ -116,33 +118,36 @@ function page(read, params, items, from, now, more = {}) {
 }
 
 // ---- the figures ---------------------------------------------------------------------------------------
-const site = (url) => { try { return new URL(url).hostname || null; } catch { return null; } };
-const sourceOf = (o) => ({ site: site(o.source.url), licence: o.source.licence });
+const sourceOf = (o) => ({ site: site(o.source.url), licence: o.source.licence, attribution: o.source.attribution ?? null });
 const newer = (a, b) => byText(b.as_of, a.as_of) || byText(b.captured_at, a.captured_at) || byText(a.id, b.id);
+const isMeasured = (o, now) => o.basis !== 'estimate' && !past(o.source.rights_until, now);
 
-// What was measured of each model at each effort, by model id: a row for each harness, benchmark version and
-// route, its figures the newest of each kind. A figure with no value is left out, never read as zero.
-function measured(observations) {
+// What was measured of each model at each effort, by model id: a row for each source, basis, harness, benchmark
+// version and route, its figures the newest of each kind. A figure with no value is left out, never read as zero.
+function measured(observations, now) {
   const kindOf = (o) => Object.keys(FIGURES).find((k) => FIGURES[k][0] === o.metric && FIGURES[k][1] === o.unit && (k === 'cost') === (o.currency != null));
-  const usable = observations.map((o) => ({ o, kind: o.value == null ? null : kindOf(o) })).filter((x) => x.kind);
-  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.metric_version, o.route_id])).entries()].map(([key, xs]) => {
+  const usable = observations.filter((o) => isMeasured(o, now)).map((o) => ({ o, kind: o.value == null ? null : kindOf(o) })).filter((x) => x.kind);
+  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.metric_version, o.route_id, o.basis, site(o.source.url)])).entries()].map(([key, xs]) => {
     const pick = (k) => xs.filter((x) => x.kind === k).map((x) => x.o).sort(newer)[0] ?? null;
     const [index, cost, time] = ['coding_index', 'cost', 'time'].map(pick);
     const used = [index, cost, time].filter(Boolean);
-    return { key, model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version,
+    return { key, model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version, basis: used[0].basis ?? 'unstated',
       coding_index: index?.value ?? null, cost_micro: cost?.value ?? null, currency: cost?.currency ?? null, time_s: time?.value ?? null,
       as_of: oldest(used.map((o) => o.as_of)), read_at: oldest(used.map((o) => o.captured_at)), source: sourceOf(used[0]), dates: { index: index?.as_of ?? null, cost: cost?.as_of ?? null } };
   });
   return Map.groupBy(rows, (r) => r.model_id);
 }
-// The benchmark version and currency ranked: the newest observed, of all the rows.
+// Whether row `r` is of the source, basis and benchmark version ranked.
+const alike = (r, ranked) => r.version === ranked.version && r.basis === ranked.basis && r.source.site === ranked.site;
+// The source, basis, benchmark version and currency ranked, of all the rows.
 function basisOf(rows) {
-  const last = (list, date) => list.filter((r) => r.dates[date]).sort((a, b) => byText(b.dates[date], a.dates[date]) || byText(b.version, a.version) || byText(a.currency, b.currency))[0];
-  const version = last(rows, 'index')?.version ?? null;
-  return { version, currency: last(rows.filter((r) => r.version === version), 'cost')?.currency ?? null };
+  const last = (list, date) => list.filter((r) => r.dates[date]).sort((a, b) => TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || byText(b.dates[date], a.dates[date]) || byText(b.version, a.version)
+    || byText(a.source.site, b.source.site) || byText(a.currency, b.currency))[0];
+  const top = last(rows, 'index'), ranked = { version: top?.version ?? null, basis: top?.basis ?? null, site: top?.source.site ?? null };
+  return { ...ranked, currency: last(rows.filter((r) => alike(r, ranked)), 'cost')?.currency ?? null };
 }
 // A cost or time of zero has no place on a log scale, so it ranks as missing.
-const rankable = (r, basis) => r.version === basis.version && r.coding_index != null && r.cost_micro > 0 && r.currency === basis.currency && r.time_s > 0;
+const rankable = (r, basis) => alike(r, basis) && r.coding_index != null && r.cost_micro > 0 && r.currency === basis.currency && r.time_s > 0;
 
 // A row's place in each figure, more being better, and the least and most of each over `rows`.
 const PLACE = { coding_index: (r) => r.coding_index, cost: (r) => -Math.log(r.cost_micro), time: (r) => -Math.log(r.time_s) };
@@ -162,22 +167,20 @@ const shown = (exact) => (exact == null ? null : Math.round(Math.max(0, Math.min
 const covered = (r) => r.entitlements.some((e) => e.held.every((why) => why === 'pool_unread'));
 // Whether it can be run: covered, and not held by the catalogues that have listed it.
 const canRun = (r) => covered(r) && !r.catalogue_held.length;
-const weightsOf = (m) => (m.weight_licence !== null ? 'open' : m.missing?.weight_licence === 'not_applicable' ? 'closed' : 'unknown');
-const effortAt = (e) => { const i = EFFORTS.indexOf(e); return i < 0 ? (e == null ? EFFORTS.length + 1 : EFFORTS.length) : i; };
 const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || byText(a.effort, b.effort);
 const routeLine = (r) => ({ id: r.id, provider: r.provider, path: r.path, effort: r.effort, harness: r.harness, covered: covered(r), held: r.held });
-const modelLine = (m, routes) => ({ id: m.id, publisher: m.publisher, release: m.release, lifecycle: m.lifecycle, weights: weightsOf(m), weight_licence: m.weight_licence,
+const modelLine = (m, routes) => ({ id: m.id, publisher: m.publisher, release: m.release, lifecycle: m.lifecycle, weights: m.weights, weight_licence: m.weight_licence,
   runnable: routes.some(canRun) });
-const figuresOf = (r) => ({ effort: r.effort, measured: true, harness: r.harness, version: r.version, coding_index: r.coding_index, cost_micro: r.cost_micro, currency: r.currency, time_s: r.time_s,
+const figuresOf = (r) => ({ effort: r.effort, measured: true, harness: r.harness, version: r.version, basis: r.basis, coding_index: r.coding_index, cost_micro: r.cost_micro, currency: r.currency, time_s: r.time_s,
   as_of: r.as_of, read_at: r.read_at, source: r.source });
-const UNMEASURED = { measured: false, harness: null, version: null, coding_index: null, cost_micro: null, currency: null, time_s: null, as_of: null, read_at: null, source: null };
+const UNMEASURED = { measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, time_s: null, as_of: null, read_at: null, source: null };
 
-// One row for each effort a model was measured at, the one on the ranked version first and then the fullest,
-// and one for each effort only its routes have, which reads as not measured.
+// One row for each effort a model was measured at, one like those ranked first, then the most trusted and then
+// the fullest, and one for each effort only its routes have, which reads as not measured.
 function effortsOf(rows, routes, basis) {
   const full = (r) => [r.coding_index, r.cost_micro, r.time_s].filter((v) => v != null).length;
-  const best = [...Map.groupBy(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => (b.version === basis.version) - (a.version === basis.version)
-    || rankable(b, basis) - rankable(a, basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
+  const best = [...Map.groupBy(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => alike(b, basis) - alike(a, basis)
+    || rankable(b, basis) - rankable(a, basis) || TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
   const have = new Set(best.map((r) => r.effort));
   const none = [...new Set(routes.map((r) => r.effort))].filter((e) => e !== null && !have.has(e));
   return { best, none: none.map((effort) => ({ effort, ...UNMEASURED })) };
@@ -208,9 +211,9 @@ const localOf = (runs, scored) => runs.map((o) => ({ o, l: verdictOf(o, scored) 
   .sort((a, b) => VERDICTS.indexOf(a.l.verdict) - VERDICTS.indexOf(b.l.verdict) || largest(a.l.tokens_per_second_each, b.l.tokens_per_second_each) || newer(a.o, b.o))[0]?.l ?? NO_RUN;
 
 // Every model of snapshot `s` the filters keep, in the order asked for.  -> { items, more }
-function catalogue(s, { order, view, provider, weights, runnable, lifecycle }) {
+function catalogue(s, { order, view, provider, weights, runnable, lifecycle }, now) {
   if (view && order) throw new Refused(400, 'filter', 'The local view has an order of its own.');
-  const routesOf = Map.groupBy(s.routes, (r) => r.model_id), rowsOf = measured(s.observations);
+  const routesOf = Map.groupBy(s.routes, (r) => r.model_id), rowsOf = measured(s.observations, now);
   const basis = basisOf([...rowsOf.values()].flat());
   const all = s.models.map((m) => ({ m, routes: routesOf.get(m.id) ?? [], rows: rowsOf.get(m.id) ?? [] })).map((x) => ({ ...x, line: modelLine(x.m, x.routes) }));
   const kept = all.filter(({ m, routes, line }) => (!provider || routes.some((r) => r.provider === provider)) && (!weights || line.weights === weights)
@@ -218,9 +221,9 @@ function catalogue(s, { order, view, provider, weights, runnable, lifecycle }) {
   const byName = (a, b) => byText(a.publisher, b.publisher) || byText(a.release, b.release) || byText(a.id, b.id);
 
   if (view) {
-    const runs = Map.groupBy(s.observations.filter((o) => o.metric === 'local_total_speed' && o.unit === 'tokens_per_second' && o.run), (o) => o.model_id);
+    const runs = Map.groupBy(s.observations.filter((o) => o.metric === 'local_total_speed' && o.unit === 'tokens_per_second' && o.run && isMeasured(o, now)), (o) => o.model_id);
     const items = kept.filter((x) => x.line.weights === 'open').map(({ m, rows, line }) => {
-      const index = rows.filter((r) => r.version === basis.version).map((r) => r.coding_index).sort(largest)[0] ?? null;
+      const index = rows.filter((r) => alike(r, basis)).map((r) => r.coding_index).sort(largest)[0] ?? null;
       return { ...line, coding_index: index, local: localOf(runs.get(m.id) ?? [], index != null) };
     });
     items.sort((a, b) => VERDICTS.indexOf(a.local.verdict) - VERDICTS.indexOf(b.local.verdict) || largest(a.coding_index, b.coding_index) || byName(a, b));
@@ -242,14 +245,15 @@ function catalogue(s, { order, view, provider, weights, runnable, lifecycle }) {
   const used = scale.length ? [...scale, ...kept.flatMap((x) => x.rows.filter((r) => rankable(r, basis)))] : [];
   return {
     items: items.map(({ exact, item }, i) => (order ? { ...item, rank: exact == null ? null : i + 1 } : item)),
-    more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over, version: basis.version, currency: basis.currency,
+    more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over, version: basis.version, basis: basis.basis, currency: basis.currency,
       scores_read_at: oldest(used.map((r) => r.read_at)), sources: [...new Set(used.map((r) => r.source.site))].sort(byText) } } : {},
   };
 }
 
 // ---- one model, and routes side by side ----------------------------------------------------------------
 const evidenceOf = (o) => ({ id: o.id, route_id: o.route_id, metric: o.metric, version: o.metric_version, value: o.value, unit: o.unit, currency: o.currency, token_class: o.token_class, tier: o.tier,
-  harness: o.harness, effort: o.effort, as_of: o.as_of, read_at: o.captured_at, source: { ...sourceOf(o), sha256: o.source.sha256 }, ...(o.run ? { run: o.run } : {}), missing: o.missing ?? {} });
+  basis: o.basis ?? 'unstated', harness: o.harness, harness_version: o.harness_version ?? null, effort: o.effort, as_of: o.as_of, read_at: o.captured_at,
+  source: { ...sourceOf(o), sha256: o.source.sha256, rights_until: o.source.rights_until ?? null }, ...(o.run ? { run: o.run } : {}), missing: o.missing ?? {} });
 const entitlementOf = (e) => ({ id: e.id, pool_id: e.pool_id, kind: e.subscription.kind, plan: e.plan, status: e.status, observed_at: e.observed_at, expires_at: e.expires_at, held: e.held });
 const poolOf = (p) => ({ id: p.id, provider: p.provider, routes: p.routes, windows: p.windows.map((w) => ({ window: w.window, model_ids: w.model_ids, used: w.used, limit: w.limit, unit: w.unit,
   resets_at: w.resets_at, observed_at: w.observed_at, stale: w.stale, missing: w.missing ?? {} })) });
@@ -265,18 +269,18 @@ function oneModel(s, id) {
 
 // Routes side by side, each with what was measured on it, else of its model at its effort. `differs` names what
 // keeps their figures from being compared, and then nothing ranks them.
-function compared(s, ids) {
-  const byModel = measured(s.observations), basis = basisOf([...byModel.values()].flat());
+function compared(s, ids, now) {
+  const byModel = measured(s.observations, now), basis = basisOf([...byModel.values()].flat());
   const items = ids.map((id) => {
     const r = s.routes.find((x) => x.id === id);
     if (!r) throw notFound();
     const rows = (byModel.get(r.model_id) ?? []).filter((x) => x.effort === r.effort);
     const own = rows.filter((x) => x.route_id === id);
     const got = effortsOf(own.length ? own : rows.filter((x) => x.route_id === null), [], basis).best[0];
-    return { ...routeFull(r), model: { id: r.model.id, publisher: r.model.publisher, release: r.model.release, weights: weightsOf(r.model) }, figures: got ? figuresOf(got) : { effort: r.effort, ...UNMEASURED } };
+    return { ...routeFull(r), model: { id: r.model.id, publisher: r.model.publisher, release: r.model.release, weights: r.model.weights }, figures: got ? figuresOf(got) : { effort: r.effort, ...UNMEASURED } };
   });
   const values = (f) => new Set(items.filter((i) => i.figures.measured).map((i) => f(i.figures)).filter((v) => v !== undefined)).size;
-  const differs = [...(values((x) => x.version) > 1 ? ['version'] : []), ...(values((x) => x.currency ?? undefined) > 1 ? ['currency'] : [])];
+  const differs = Object.entries({ version: (x) => x.version, source: (x) => x.source.site, basis: (x) => x.basis, currency: (x) => x.currency ?? undefined }).filter(([, f]) => values(f) > 1).map(([k]) => k);
   return { items, more: { differs, unmeasured: items.filter((i) => !i.figures.measured).map((i) => i.id) } };
 }
 
@@ -335,11 +339,11 @@ export async function modelsRead(path, query, now = Date.now()) {
     const s = owner ? readModels(owner, { now }) : none;
     if (s.why) console.error(`desk-ui: models: ${s.why}`);
     const from = { rev: s.state === 'current' ? s.rev : null, asOf: s.at, state: s.state, ...(s.state === 'current' ? {} : { stale: true }) };
-    if (read === 'models') { const c = catalogue(s, params); return { body: page(read, params, c.items, from, now, c.more) }; }
+    if (read === 'models') { const c = catalogue(s, params, now); return { body: page(read, params, c.items, from, now, c.more) }; }
     if (read === 'model') return { body: page(read, params, [oneModel(s, id)], from, now) };
     if (read === 'compare') {
       if (!params.ids) throw new Refused(400, 'filter', `ids names 1 to ${MAX_COMPARE} routes.`);
-      const c = compared(s, params.ids.split(','));
+      const c = compared(s, params.ids.split(','), now);
       return { body: page(read, params, c.items, from, now, c.more) };
     }
     const cw = owner ? readCrosswalk(owner) : { state };

@@ -30,6 +30,7 @@
 //                                                                    no `prices` takes desk's list prices for its route; exit 1 with any unknown
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { EFFORTS } from './config-schema.mjs';
 import { cacheScenarios } from './costs.mjs';
 import * as E from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
@@ -80,6 +81,8 @@ export const RUN_FIELDS = Object.keys(RUN);
 export const localRun = (v) => isObject(v) && Object.keys(v).length === RUN_FIELDS.length && Object.entries(RUN).every(([k, ok]) => v[k] === null || ok(v[k]));
 // Whose figure an observation is: the provider's own, an independent benchmark's, or an estimate.
 export const BASES = ['provider', 'independent', 'estimate'];
+// Whose figure is gone by first. `unstated` is one kept before an observation said whose it was.
+export const TRUST = ['independent', 'provider', 'unstated', 'estimate'];
 const must = (ok) => ({ ok });
 const may = (ok) => ({ ok, nullable: true });
 const optional = (field) => ({ ...field, optional: true });
@@ -281,6 +284,8 @@ export function amend(owner, make, { usage, now = Date.now() } = {}) {
 // ---- the read model ------------------------------------------------------------------------------------
 // Whether model `m`'s weights are `open`, its `weight_licence` the licence they are under, or `closed`, else `unknown`.
 export const weightsOf = (m) => (m.weight_licence !== null ? 'open' : m.missing?.weight_licence === 'not_applicable' ? 'closed' : 'unknown');
+// Where an effort sorts: the least first, then any desk has no name for, then one nobody gave.
+export const effortAt = (e) => (e == null ? EFFORTS.length + 1 : EFFORTS.includes(e) ? EFFORTS.indexOf(e) : EFFORTS.length);
 // Why entitlement `e` lets nothing run at `now`, by the windows that limit its route's model. An expiry
 // nobody knows is no proof it still stands, nor is its pool's reading once its login's account (`spends`) is
 // not the one the pool was published for (`published`), or can no longer be read.

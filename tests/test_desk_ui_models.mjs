@@ -149,7 +149,7 @@ t('AC4 quality', await ranked('quality'), [['pro', 'high', 80], ['open', 'high',
 t('AC4 cost', await ranked('cost'), [['open', 'high', 65], ['pro', 'medium', 55]]);
 t('AC4 speed', await ranked('speed'), [['pro', 'medium', 80], ['open', 'high', 40]]);
 const balance = await read('/api/models?order=balance');
-t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', currency: 'USD',
+t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', basis: 'unstated', currency: 'USD',
   scores_read_at: AT, sources: ['bench.example'] });
 t('AC4 a model better than any that can be run scores no more than 100', balance.items[0].release === 'far' && balance.items[0].efforts[0].score, 100);
 const pro = balance.items.find((i) => i.release === 'pro');
@@ -234,6 +234,22 @@ third.entitlements = third.entitlements.filter((e) => e.id === id(64));
 t('a third, with one model that can be run, is sound', publish('acme', third, { subs, now }), { rev: 3, problems: [] });
 const [lone, best] = [await read('/api/models?order=cost'), await read('/api/models?order=quality')];
 t('AC4 with one model that can be run the orders still differ, over every model', [lone.items[0].release, best.items[0].release, lone.ranking.over], ['cheap', 'far', 'all']);
+// Whose figure one is, and whether it may still be used: all of these would come first if they were ranked.
+const fourth = structuredClone(third);
+for (const o of fourth.observations) Object.assign(o, { basis: 'independent', version: 2 });
+const lapsed = { url: 'https://bench.example/agents', sha256: 'b'.repeat(64), licence: 'Example terms', attribution: 'Example Bench', rights_until: AT };
+fourth.observations.push(...scores(CHEAP, 'max', 100, 0.01, 1, { basis: 'estimate' }), ...scores(MID, 'max', 100, 0.01, 1, { basis: 'independent', source: lapsed }),
+  ...scores(FAR, 'max', 100, 0.01, 1, { basis: 'provider' }), ...scores(PLAIN, 'max', 100, 0.01, 1, { basis: 'independent', source: { ...lapsed, url: 'https://other.example/agents', rights_until: null } }));
+for (const [m, more] of [[LOCALS.untested, { basis: 'estimate' }], [LOCALS.few, { basis: 'independent', source: lapsed }]]) fourth.observations.push({ ...local(m, 9000, 8, 50), ...more });
+t('a fourth, saying whose each figure is, is sound', publish('acme', fourth, { subs, now }), { rev: 4, problems: [] });
+const whose = await read('/api/models?order=quality');
+const top = (release) => { const e = whose.items.find((i) => i.release === release).efforts.find((x) => x.effort === 'max'); return e ? [e.basis, e.source.site, e.score] : null; };
+t('only one source\'s independent figures are ranked, and no estimate or figure whose rights have ended', [whose.ranking.basis, whose.ranking.sources, ['cheap', 'mid', 'far', 'plain'].map(top), whose.items[0].release],
+  ['independent', ['bench.example'], [null, null, ['provider', 'bench.example', null], ['independent', 'other.example', null]], 'far']);
+const said = (await read(`/api/models/${id(MID)}`)).items[0].observations.find((o) => o.effort === 'max');
+t('both are still in the model\'s evidence, with whose they are, whom to credit and when their rights ended', [(await read(`/api/models/${id(CHEAP)}`)).items[0].observations.filter((o) => o.basis === 'estimate').length, said.basis, said.source.attribution, said.source.rights_until],
+  [3, 'independent', 'Example Bench', AT]);
+t('neither makes a local run pass', (await read('/api/models?view=local')).items.filter((i) => ['local-untested', 'local-few'].includes(i.release)).map((i) => i.local.verdict), ['not_tested', 'not_tested']);
 // A source's catalogue lists the one route that can be run, then is rolled back, so nothing confirms the listing.
 const list = (...paths) => importDocument('acme', JSON.stringify({ v: 1, source: { id: 'bench', provider: 'opencode-go', url: 'https://bench.example/list', licence: 'CC-BY-4.0', attribution: 'Bench', rights_until: null },
   as_of: AT, effective_from: AT, effective_to: LATER, rows: paths.map((path) => ({ path, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1 })) }), { now }).status;

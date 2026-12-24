@@ -16,6 +16,8 @@ export const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
 export const text = (v) => typeof v === 'string' && v !== '' && v === v.trim();
 export { isUtcTime as time } from './costs.mjs';
 export const over = (t, now) => t != null && Date.parse(t) <= now;
+// The site an address is on, or null for one that is no address.
+export const site = (url) => { try { return new URL(url).hostname || null; } catch { return null; } };
 export const isFable = (v) => /fable/i.test(String(v ?? ''));
 
 // ---- files

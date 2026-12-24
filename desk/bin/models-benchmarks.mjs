@@ -30,10 +30,9 @@
 //                                                                       rank can be given
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { EFFORTS } from './config-schema.mjs';
 import { MAX_BYTES, NO_LICENCE, Refused, checkRights, only, refuse, webAddress } from './models-catalogue.mjs';
-import { MISSING, checkedDir, isObject, iso, over, sha256, text, time } from './models-common.mjs';
-import { BASES, RUN_FIELDS, amend, localRun, readModels, weightsOf } from './models-store.mjs';
+import { MISSING, checkedDir, isObject, iso, over, sha256, site, text, time } from './models-common.mjs';
+import { BASES, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, weightsOf } from './models-store.mjs';
 import { same } from './queue-store.mjs';
 
 // ---- a document's results --------------------------------------------------------------------------------
@@ -172,7 +171,6 @@ export function withdraw(owner, hash, { usage, now = Date.now() } = {}) {
 }
 
 // ---- the read model ----------------------------------------------------------------------------------------
-const site = (url) => { try { return new URL(url).hostname; } catch { return url; } };
 const HEADLINES = ['coding_index', 'cost_per_task', 'time_per_task'];
 const valued = (r, k) => r.figures[k]?.value != null;
 const newest = (a, b) => Date.parse(b.as_of) - Date.parse(a.as_of) || Date.parse(b.read_at) - Date.parse(a.read_at) || (a.id < b.id ? -1 : 1);
@@ -191,11 +189,9 @@ function resultOf(key, live, all, modelOf, now) {
 // A model's row at each effort one of its results or routes has: the figures of one result, never mixed from
 // several, an independent one's before a provider's and either before an estimate's, then the newest.
 function effortsOf(results, routes) {
-  const trust = (r) => ['independent', 'provider', 'unstated', 'estimate'].indexOf(r.basis);
+  const trust = (r) => TRUST.indexOf(r.basis);
   const mine = results.filter((r) => !r.run);
-  // Least effort first, then any desk has no name for, then one nobody gave.
-  const place = (e) => (e === null ? EFFORTS.length + 1 : EFFORTS.includes(e) ? EFFORTS.indexOf(e) : EFFORTS.length);
-  return [...new Set([...mine, ...routes].map((x) => x.effort))].sort((a, b) => place(a) - place(b) || (a < b ? -1 : 1)).map((effort) => {
+  return [...new Set([...mine, ...routes].map((x) => x.effort))].sort((a, b) => effortAt(a) - effortAt(b) || (a < b ? -1 : 1)).map((effort) => {
     const best = mine.filter((r) => r.effort === effort && !r.held.length && HEADLINES.some((k) => valued(r, k)))
       .sort((a, b) => valued(b, 'coding_index') - valued(a, 'coding_index') || trust(a) - trust(b) || newest(a, b))[0];
     return { effort, state: best ? 'measured' : 'not_measured', result: best?.id ?? null, ...Object.fromEntries(HEADLINES.map((k) => [k, best?.figures[k] ?? null])) };
