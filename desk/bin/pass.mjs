@@ -95,7 +95,6 @@ import {
 import * as BL from './baseline.mjs';
 import {
   EXIT,
-  HELD_PREFIX,
   HOST_ACTION,
   LIVE_READ,
   Refusal,
@@ -107,6 +106,7 @@ import {
   baseMergesOnly,
   batchConcurrency,
   batchSettled,
+  blockedQuestion,
   blockerThrough,
   capacityHold,
   childDone,
@@ -157,6 +157,7 @@ import {
   spinePark,
   stoppedHold,
   triagePark,
+  triageUnfinished,
   untilHeld,
   untilWords,
   waitingOnMerge,
@@ -166,11 +167,9 @@ import {
 } from './batch-state.mjs';
 import {
   epicMerged,
-  finishedOnRecord,
   lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
-  otherRunningBatches,
   repoBatchKeys,
   repoTickets,
   viewPrsBy,
@@ -1011,6 +1010,7 @@ import {
   tryWhat,
   unpushedIn,
   untilText,
+  unverifiedStart,
   verdictHandle,
   verdictPosted,
 } from './pass/shared.mjs';
@@ -1072,6 +1072,7 @@ import {
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import { triageBrief } from './pass/triage-brief.mjs';
+import { baseMoveHandlers } from './pass/unblock-run.mjs';
 import {
   decideBaseMoves,
   unblockModes,
@@ -4781,7 +4782,7 @@ const linkLines = [];
         linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`);
         return;
       }
-      const question = `${HELD_PREFIX}: blocked by ${all.join(', ')} — starts once their PRs merge`;
+      const question = blockedQuestion(all);
       q('park', key, '--kind', 'hold', question);
       q('set', key, `held_by=${all.join('|')}`, ...outsideSet, ...(dateHeld(t) ? ['held_label=null'] : []));
       Object.assign(t, { state: 'parked', park: { question, kind: 'hold' }, held_by: all.join('|') });
@@ -5880,16 +5881,13 @@ const alreadyFinished = (r) => {
   return workerSaidDone(STATE, r.key) === true;
 };
 
-// A ticket at the front: one a person placed (`--front`, or queue.mjs move or order --placed), not yet
-// started, and ready but for its files: eligibility would admit it (not finished, no reboot wait, as a
-// resume is never at the front). Above a pending handoff in the spawn order, it goes first for a file
-// they both need at its budget, and the handoff waits with its briefing kept (#1667); below it, or
-// unplaced, it does not, and the handoff keeps its place as above. That wait is no collision hold: the
-// front ticket fills no place until it starts, and the spawn loop can still skip it (a busy worktree, no
-// login), so the handoff's deadline keeps running and a front ticket that never starts escalates it.
+// A ticket at the front (pass/shared.mjs placedFront, which says how it goes ahead of a handoff) that
+// eligibility would admit but for its files: not finished, its last triage finished, no reboot wait, as
+// a resume is never at the front.
 const spawnPos = new Map(Object.keys(fresh.tickets).map((k, i) => [k, i]));
 const above = (a, b) => (spawnPos.get(a) ?? Infinity) < (spawnPos.get(b) ?? Infinity);
-const atFront = (t) => placedFront(t) && !runningKeys.has(t.key) && !alreadyFinished(t);
+const unverified = (t) => unverifiedStart(t, (k) => triageUnfinished(STATE, k));
+const atFront = (t) => placedFront(t) && !runningKeys.has(t.key) && !alreadyFinished(t) && !unverified(t);
 // Each file of a ticket's at its budget is pass/budget.mjs budgetHolds; a new sweep's wait is released
 // below (sweepGo).
 // Each ready sweep's wait for its files (sweep_wait, spawn-order.mjs timedSweepWait), timed from the
@@ -5954,6 +5952,7 @@ runSteps({
   handlers: {
     ...PHASE_HANDLERS,
     stall: (a) => personStall(a.line),
+    unverified: (a) => unverified(fresh.tickets[a.key]),
     collides: (a) => holdsOnBudget(fresh.tickets[a.key]),
     finished: (a) => alreadyFinished(fresh.tickets[a.key]),
     'reboot-wait': (a) => rebootReady(fresh.tickets[a.key]).wait,
@@ -7509,7 +7508,7 @@ const firstFor = {};
 for (const { t, h } of handoffFronts()) for (const k of h.front) (firstFor[k] ??= new Set()).add(t.key);
 const heldBehind = (x, handoffs) => budgetHolds(CTX, x).some((h) => h.handoff.some((k) => handoffs.has(k)));
 // A higher ticket held anyway holds a lower one for a shared file only while it may start soon.
-const startsSoon = (k) => startsSoonOf(fresh.tickets[k], collidesWithRunning);
+const startsSoon = (k) => startsSoonOf(fresh.tickets[k], (t) => unverified(t) || collidesWithRunning(t));
 // Each ticket's recorded holds (priority_holds, spawn-order.mjs timedPriorityHold), less those whose
 // higher ticket has started or left the queue since.
 const holdsLive = (t) => Object.fromEntries(Object.entries(t.priority_holds ?? {})
@@ -8237,8 +8236,8 @@ runSteps({
 });
 
 PASS_CLOCK.mark('blockers on another batch\'s base'); // ------------------------------------
-// The decision is pass/unblock.mjs decideBaseMoves, under config §3b "Auto-unblock"; a move is
-// queue.mjs transfer, and the batches it may move into are those running as their queues record them.
+// The decision is pass/unblock.mjs decideBaseMoves, under config §3b "Auto-unblock", and its handlers
+// pass/unblock-run.mjs.
 const UNBLOCK_MODES = unblockModes((id) => E.configValue(id));
 if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
   let unblockBatch = null;
@@ -8248,12 +8247,7 @@ if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
     snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), modes: UNBLOCK_MODES, logins: E.verdictLogins(),
       queueBin: join(SHOWN_BIN, 'queue.mjs'), batch: unblockBatch }),
     decide: decideBaseMoves,
-    handlers: {
-      ...EPIC_HANDLERS,
-      unpromoted: (a) => unpromotedBase(a.key, a.into),
-      running: () => otherRunningBatches(REPO_SLUG, QUEUE_FILE, () => REPO_DEFAULT, finishedOnRecord).map((b) => ({ name: b.name ?? null, base: b.base })),
-      transfer: (a) => qTry(['transfer', a.key, a.to, ...(a.retarget ? ['--retarget'] : [])]),
-    },
+    handlers: { ...EPIC_HANDLERS, ...baseMoveHandlers({ slug: REPO_SLUG, queueFile: QUEUE_FILE, repoDefault: REPO_DEFAULT, qTry }) },
     report,
   });
 }
