@@ -1039,17 +1039,18 @@ import {
 } from './pass/start-cloud.mjs';
 import {
   decisionsRestart,
+  preflightFailed,
   refreshDelivered,
   refreshDesignPark,
   refreshTicketFile,
   resumeKilled,
   resumeRound,
   setUpWorktree,
+  spawnFailed,
   spawnHandoff,
   writeBrief,
 } from './pass/start-local.mjs';
 import {
-  freshPick,
   limitPreflight,
   preflight,
   preflightHitLimit,
@@ -2984,7 +2985,7 @@ let USAGE_HOLD = null;
 let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
-const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoGo: REPO_GO, repoLogin: REPO_LOGIN, holdLogin: storedHoldLogin, lifted, checkLogin, stored: fableOnly(queue().usage_hold) ? null : queue().usage_hold, pausedHere: usageHolds.some((h) => !fableOnly(h.limit) && onRepoLogin(h.login)) });
+const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoGo: REPO_GO, tickets: Object.values(queue().tickets), repoLogin: REPO_LOGIN, holdLogin: storedHoldLogin, lifted, checkLogin, stored: fableOnly(queue().usage_hold) ? null : queue().usage_hold, pausedHere: usageHolds.some((h) => !fableOnly(h.limit) && onRepoLogin(h.login)) });
 runSteps({
   name: 'usage limit',
   snapshot: () => {
@@ -2994,7 +2995,7 @@ runSteps({
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
     return { tickets, holds: [...usageHolds], waiting, modelLimits: CTX.modelLimits, moves: false, retired: [], stored, preLogin, repoLogin: REPO_LOGIN,
-      chainTo: LC.chainTo(CHAIN_IN), claudeStill: !!CHAIN_IN.still, fallbackOn: !!(CHAIN_IN.applies && CHAIN_IN.fallback?.on), now: Date.now() };
+      chainTo: LC.chainTo(CHAIN_IN), claudeStill: !!CHAIN_IN.still, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
@@ -7403,8 +7404,8 @@ const SPAWN_HANDLERS = {
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
   login: (a, s) => {
     // A round resumed at a later stage (handoff.mjs resumedStage) commits and pushes, so it asks as such work (startPick).
-    const moved = LC.movedStart(CTX, PIN_MOVED, s.t, WORKTREES);
-    const pick = moved !== undefined ? moved : CHAIN && chainTakesTicket(s.t) ? LC.chainPick(CTX, CHAIN) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
+    const off = LC.offPinStart(CTX, CHAIN_IN.pin, PIN_MOVED, s.t, WORKTREES);
+    const pick = off !== undefined ? off : CHAIN && chainTakesTicket(s.t) ? LC.chainPick(CTX, CHAIN) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -7661,15 +7662,15 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pick.chain && resumed.stage && !(pick.go && t.login_moved?.to)) { sayWait('usage-reset', `${t.key}: resumes at Stage ${resumed.stage}, which waits for ${limitName(t.usage_paused?.type ?? USAGE_HOLD?.type)}; the fallback order takes new coding work only`); launch.end('usage_limit', { preflight: null, pre: null }); continue; }
   if (pick.codex && resumed.stage && !pick.moved) pick = reviewOf(CTX, pick);
   // A round asked for as a later stage that resumeRound sent back to Stage 0 is a fresh Codex build on a
-  // Codex repo (freshPick): its login is that subscription's again, or it waits for it.
-  pick = freshPick(CTX, pick, { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) });
+  // Codex repo (stagePick): its login is that subscription's again, or it waits for it.
+  pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) });
   if (!pick) { loginRefused.push(t.key); launch.end('no_login', { preflight: null, pre: null }); continue; }
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
   // (limitPreflight).
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = true; break; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); if (pick.recorded) continue; CTX.limitStop = true; break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
@@ -7677,10 +7678,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: memLeases.get(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
-    logPreflight(t.key, pre.cost);
-    if (envOutage(t.key, { pre })) break;
-    // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
-    markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`] });
+    if (preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh' })) break;
     continue;
   }
 
@@ -7765,7 +7763,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
     // A refused spawn ran no worker, so its try is still unrun.
-    markFailed(t.key, refused, { sets: ['session_id=null', 'port=null', 'spawn_failed=true', ...(tryStart.length ? ['fix.started=null'] : [])] });
+    spawnFailed(CTX, t.key, refused, { later: kind !== 'fresh', stage: resumed.stage, tried: tryStart.length > 0 });
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);

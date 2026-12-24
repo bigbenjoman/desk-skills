@@ -39,7 +39,7 @@ import { endpointModelWhy, parseConfig } from './desk-env.mjs';
 import { checkGoKey, endpointSubscriptions, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
 import { KIND_LABEL, aKind, subTitle } from './logins.mjs';
 import { ENDPOINT_KINDS, VERCEL_TOKEN_PASS, endpointRow, isEndpointKind, servesModel, splitModel } from './endpoint-subscriptions.mjs';
-import { checkTokenPassKey } from './token-pass-usage.mjs';
+import { checkTokenPassKey, tokenPassGate } from './token-pass-usage.mjs';
 import { endpointLimitLine } from './usage-limit.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
@@ -133,10 +133,21 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   return allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now });
 }
 
-// Resumes read the current subscription meter before the synchronous endpoint guard.
-export async function endpointResumeWhy(model, options = {}, check = checkGoKey) {
+// Resumes read the current subscription meter before the synchronous endpoint guard. A Token Pass one is
+// asked what the pass's start gate asks (tokenPassGate): its key's scope and its credit, `onCheck` told
+// { state: 'refused' | 'limit' } where that refuses.
+export async function endpointResumeWhy(model, options = {}, check = checkGoKey, tokenPass = checkTokenPassKey) {
   const { keyFile, rows, results, plansOf, subs } = options;
   const a = keyFile ? subscriptionAccount(model, keyFile, { rows, results, plansOf, subs }) : null;
+  if (a && !a.why && a.sub.tool === VERCEL_TOKEN_PASS.kind) {
+    // The repo's §3 row first, so a key is not checked for a model its content may not go to.
+    const row = endpointStartWhy(model, options);
+    if (row) return row;
+    const gate = await tokenPassGate(a.sub, { check: tokenPass });
+    if (!gate.why) return null;
+    options.onCheck?.({ state: gate.kind === 'key' ? 'refused' : 'limit', why: gate.why });
+    return `${subTitle(a.sub)} ${gate.kind === 'key' ? 'has' : 'is'} ${gate.why}`;
+  }
   const checked = a && !a.why ? await liveCheck(a.sub, check) : null;
   options.onCheck?.(checked);
   return endpointStartWhy(model, { ...options, check: checked });
@@ -189,13 +200,14 @@ export async function runEnding(values, { kind, keyFile, ticket, check = checkTo
   const resetsAt = c.state === 'accepted' && c.credit.resetsAt != null ? c.credit.resetsAt : Math.floor(now / 1000) + CREDIT_RECHECK_S;
   return { out: endpointLimitLine(kind, resetsAt) };
 }
-// Whether `line` is runWorker's refusal of a start on a repo's OpenCode Go subscription at its limit or
-// with a key Go will not take: both pass, so the start waits (pass/advance.mjs). Any other refusal needs a fix.
+// Whether `line` is runWorker's refusal of a start on a repo's OpenCode Go subscription at its limit, or on
+// an endpoint subscription whose key its provider will not take: both pass, so the start waits
+// (pass/advance.mjs). Any other refusal needs a fix.
 export const waitsForGo = (line) => /^worker-endpoint: refusing to start \S+ on \S+: (usage_limit_reached|key_unusable): /.test(line ?? '');
 
 // One start of a worker on the model.  -> Promise of its exit code
 export async function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = checkGoKey }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = checkGoKey, tokenPass = checkTokenPassKey }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
   // Only a non-Fable model of an endpoint subscription kind, which that kind's §3 row then approves
   // (endpointRowWhy); whether such a worker may launch at all is worker-policy.mjs's at its spawn.
@@ -210,8 +222,9 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   const a = keyFile ? subscriptionAccount(model, keyFile, { results, plansOf, subs }) : endpointAccount(model, { results, plansOf, env });
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
-  // the allowance may have filled since.
-  const checked = keyFile ? await liveCheck(a.sub, check) : null;
+  // the allowance may have filled since. A Token Pass key is asked for its scope, as the pass's gate asks:
+  // only the key can refuse it here, as its credit running out is read once the run ends (runEnding).
+  const checked = !keyFile ? null : vendor === VERCEL_TOKEN_PASS.kind ? await tokenPass(a.sub, { scope: true }) : await liveCheck(a.sub, check);
   if (checked && ['refused', 'missing'].includes(checked.state)) return refuse(`key_unusable: ${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
   const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: checked }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);
@@ -286,10 +299,12 @@ const isMain = (() => {
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'deny' && (rest.length === 2 || rest.length === 3)) {
+    // FAIL, so a preflight keeps the reason (start-login.mjs) and a later session parks on it (startRefusal).
+    const refuse = (why) => { console.error(`FAIL: worker-endpoint: ${rest[1]}: ${why}`); process.exit(1); };
     const row = endpointRowWhy(rest[1]);
-    if (row) { console.error(`worker-endpoint: ${rest[1]}: ${row}`); process.exit(1); }
+    if (row) refuse(row);
     const ep = workerEndpoint(rest[1], { keyFile: rest[2] || null });
-    if (ep.why) { console.error(`worker-endpoint: ${rest[1]}: ${ep.why}`); process.exit(1); }
+    if (ep.why) refuse(ep.why);
     addDenies(rest[0], ep.endpoint.keyFile);
     console.log(`${ep.endpoint.provider} ${ep.endpoint.baseUrl}`);
   } else if (cmd === 'run') {

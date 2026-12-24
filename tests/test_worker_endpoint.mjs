@@ -277,7 +277,8 @@ t('DS-1452 AC3 a worker start on a model the row does not name is refused the sa
 const { spawnSync } = await import('node:child_process');
 const denyRun = (cfg) => spawnSync(process.execPath, [new URL('../desk/bin/worker-endpoint.mjs', import.meta.url).pathname, 'deny', settingsFile, EP], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(dir, `${cfg}.md`) } });
 const denied = denyRun('other-only');
-t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row', [denied.status, denied.stderr.trim()],
+const { startRefusal } = await import('../desk/bin/worker-policy.mjs');
+t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row, marked so the pass reads it as a refusal', [denied.status, startRefusal(denied.stderr)],
   [1, `worker-endpoint: ${EP}: config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it`]);
 
 // A worker on a subscription of any kind in the endpoint subscription table runs on that kind's
@@ -314,6 +315,33 @@ t('DS-1764 AC3 and the worker does not start, before claude runs',
   [await start({ ...onTp, model: TP, session: 's11', configDir: join(dir, 'endpoint', 'DS-9', 's11'), config: tpMissing }), readFileSync(claudeLog, 'utf8') === ranTp], [1, true]);
 t('DS-1764 a Go subscription\'s key is never sent with the fixture provider\'s model', endpointStartWhy(TP, { ...onTp, keyFile: keyFile2, config: tpAllowed }),
   `${TP} is not an OpenCode Go model, so #6 Go Plus's key is not sent to ${TP_KIND}`);
+
+// DS-1932: a Token Pass resume asks for the key's scope and its credit, as the pass's start gate does.
+{
+  const VTP = 'vercel-token-pass/zai/glm-5.3';
+  const sub = { tool: 'vercel-token-pass', name: 'vtp', dir: keyFile3, folder: keyFile3, n: 9, plan: null, model: VTP };
+  const config = rowsConfig('vtp', '| `vercel-token-pass` | models | `no` | `zai/glm-5.3 us zero-retention` |\n');
+  const asked = [], told = [];
+  const why = async (answer, over = {}) => endpointResumeWhy(VTP, { providers, ledger: ledger3, subs: [sub], keyFile: keyFile3, config, onCheck: (c) => told.push(c.state), ...over }, askOpenCode,
+    async (s, o) => { asked.push(o?.scope); return answer; });
+  const room = { state: 'accepted', credit: { remaining: 40, granted: 150, resetsAt: null } };
+  t('DS-1932 AC3 with a scoped key and credit it may resume', [await why(room), asked, told], [null, [true], []]);
+  t('DS-1932 AC6 a key not scoped to Token Pass is refused', [await why({ state: 'refused', why: 'only a Token Pass-scoped key is accepted' }), told], ['#9 Token Pass has key refused (only a Token Pass-scoped key is accepted)', ['refused']]);
+  t('DS-1932 with its credit used up it waits', [/^#9 Token Pass is at its credit limit/.test(await why({ ...room, credit: { ...room.credit, remaining: 0 } })), told], [true, ['refused', 'limit']]);
+  t('DS-1932 a model config §3 does not name is refused before its key is sent', [/^config §3/.test(await why(room, { config: tpMissing })), asked.length], [true, 3]);
+  // Refused since the pass checked it: the start itself refuses it, before claude runs, in words the pass
+  // waits on, or parks a later session on where its preflight met it.
+  const ran = readFileSync(claudeLog, 'utf8');
+  console.error = (s) => { refusal = s; };
+  let code;
+  try {
+    code = await start({ providers, ledger: ledger3, subs: [sub], keyFile: keyFile3, model: VTP, session: 's12', configDir: join(dir, 'endpoint', 'DS-9', 's12'), config, check: askOpenCode,
+      tokenPass: async () => ({ state: 'refused', why: 'Vercel answered 401: the key is not valid' }) });
+  } finally { console.error = oldError; }
+  t('DS-1932 AC9 a key Vercel refuses at the start is refused before claude runs', [code, refusal, readFileSync(claudeLog, 'utf8') === ran],
+    [1, `worker-endpoint: refusing to start DS-9 on ${VTP}: key_unusable: #9 Token Pass: Vercel answered 401: the key is not valid`, true]);
+  t('DS-1932 AC9 which the pass waits on, or parks on at a preflight', [waitsForGo(refusal), startRefusal(`  MODEL  FAIL     (no check answered; the CLI said: ${refusal})`)], [true, refusal]);
+}
 
 // A Token Pass run its credit ended writes its limit to its log, which usage-limit.mjs reads as one.
 {

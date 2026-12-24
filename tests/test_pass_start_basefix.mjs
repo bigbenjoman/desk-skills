@@ -357,6 +357,18 @@ for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['
     j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 1]));
   t(`a Go try refused, ${what}: no Claude login is probed, noted or holds the batch`, j([rec.probes, rec.notes, ctx.usageStop]), j([[], [], false]));
 }
+// DS-1932: a try whose resume the start check refuses, at its preflight or its spawn, ends, spending none, with
+// no outage asked about.
+for (const at of ['preflight', 'spawn']) {
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: '/keys/plus.key', model: 'stub', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: 'stub', go };
+  const { ctx, rec } = limitCtx(state, bf, null, { envOutage: () => { throw new Error('a refusal is no outage'); } });
+  const HOLD = 'FAIL: Worker held: a fixed non-Fable model cannot be verified; it asked for stub';
+  ctx.shOut = (cmd, args) => (at === 'spawn' && args.includes('preflight') ? { ok: true, out: '[preflight] pass' } : { ok: false, out: HOLD });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped for the maintenance window', clear: {} });
+  t(`DS-1932 a base try refused by the start check at its ${at} ends with the reason, spending none`, j([rec.ended.map((e) => [/its resume was refused \(Worker held: .*it asked for stub\), so it ends$/.test(e[0]), e[2]]), ctx.report.failed.length]), j([[[true, { usage_moved: true }]], 0]));
+}
 // The same on a real Go model, whose endpoint is asked before any preflight: no subscription reads this
 // key file, so the start is refused with no call to OpenCode.
 for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['new work on a Claude login', LOGIN5, true]]) {

@@ -42,6 +42,7 @@ import {
 import { memLeases } from '../mem-lease.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
+import { startRefusal } from '../worker-policy.mjs';
 import {
   decideSlots,
   machineWait,
@@ -314,6 +315,14 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     endUnspent(`${ended}, but its resume was refused at its usage limit on ${go.label} (${pre.limitWhy ?? 'no reason given'}), which new work has moved off, so it ends`);
     return undefined;
   }
+  // The start check no longer allows the subscription or model it started on: the next try starts on what is.
+  // The spawn is asked too: a preflight passes on the subscription new work moved to, a resume does not.
+  const endIfRefused = (out) => {
+    const by = startRefusal(out);
+    if (by) endUnspent(`${ended}, but its resume was refused (${by}), so it ends`);
+    return !!by;
+  };
+  if (endIfRefused(pre.failure)) { logPreflight(key, pre.cost); return undefined; }
   if (pre.failure && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); sayWait('slot', `${key}: claude cannot start on this computer (an environment outage); it waits to resume once a probe start succeeds`); return undefined; }
   if (pre.failure) { logPreflight(key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
   const memWhy = memHeld(key);
@@ -329,7 +338,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_RESUME: prompt, AUTOPILOT_NO_HANDOFF: '1' },
   });
   const refused = spawnRefusal(spawned.out);
-  if (refused) return fail(refused);
+  if (refused) return endIfRefused(refused) ? undefined : fail(refused);
   leaseToWorker(key, port, spawned.out);
   ctx.bf = { ...ctx.bf, port, log_bytes: logBytes, idle_passes: 0, model: workerEnv.AUTOPILOT_MODEL, ...clear };
   q('set-batch', `base_fix=${JSON.stringify(ctx.bf)}`);
