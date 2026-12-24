@@ -39,6 +39,7 @@ const SAVED = [
   /^\/api\/costs\?[^/]*$/,
   /^\/api\/subscriptions$/,
   /^\/api\/models\?[^/]*$/,
+  /^\/api\/performance(\?[^/]*)?$/,
   /^\/api\/settings\/repos$/,
 ];
 export const saves = (key) => typeof key === 'string' && SAVED.some((re) => re.test(key));

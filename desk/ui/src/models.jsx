@@ -1,8 +1,9 @@
 // The Models screen (approved boards catalogue-v4): one catalogue in three views, Ranked (/models), Effort levels
-// (/models/efforts) and 8 local agents (/models/local). Read from GET /api/models, again whenever the change
+// (/models/efforts) and 8 local agents (/models/local), and My performance (/models/performance, performance.jsx).
+// The catalogue is read from GET /api/models, again whenever the change
 // stream says another revision is in force. The server ranks and judges; the window only chooses among its rows
 // (models-catalogue.js), so a model with no rank never gets one here. A view, tab or button of a screen Desk
-// does not have yet (Compare, Routing & capacity, My performance, the sources) is not drawn.
+// does not have yet (Compare, Routing & capacity, the sources) is not drawn.
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRead } from './connection.jsx';
 import { useKept } from './kept.js';
@@ -11,6 +12,8 @@ import {
   activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, linkOf, localBrief, localSaid, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
 } from './models-catalogue.js';
+import { BTN, CELL, CONTROL, Notice, Sub, Table, Th } from './models-parts.jsx';
+import { PERFORMANCE, Performance, usePerformance } from './performance.jsx';
 import { readAgain, readPages } from './resources.js';
 import { Button, useDialog } from './system.jsx';
 import { useNow } from './usage-figures.js';
@@ -25,29 +28,11 @@ const MAX_PICKED = 4;
 // The rows drawn at first, and added by Show more: a search over thousands never draws them all.
 const ROWS = 40;
 
-const CONTROL = 'h-[33px] rounded-md border border-border bg-background px-2.5 text-[13px] text-foreground';
-const BTN = `${CONTROL} inline-flex shrink-0 items-center px-3 font-medium hover:bg-muted disabled:opacity-50`;
 const GROUP = 'flex flex-wrap gap-1 rounded-lg border border-border bg-subtle p-[3px]';
 const CHOICE = 'inline-flex min-h-[31px] items-center rounded-md px-3 text-[13px] font-medium no-underline';
 const chosen = (on) => `${CHOICE} ${on ? 'bg-primary text-primary-fg' : 'text-foreground hover:bg-muted'}`;
 const TAG = { good: 'bg-done-bg text-done', warn: 'bg-needs-bg text-needs', plain: 'bg-subtle text-muted-fg', none: 'text-muted-fg' };
 const Tag = ({ word, tone }) => <span data-verdict="" className={`inline-block rounded-[5px] px-[7px] py-0.5 text-xs leading-[17px] font-medium whitespace-nowrap ${TAG[tone]}`}>{word}</span>;
-const Sub = ({ children }) => <span className="block text-xs leading-[17px] font-normal text-muted-fg">{children}</span>;
-
-// ---- the tables ----------------------------------------------------------------------------------------
-// It scrolls inside itself, both ways, so its header stays in sight at any width; a focused row is kept clear of
-// that header.
-function Table({ label, min, children }) {
-  return (
-    <div role="region" aria-label={label} tabIndex={0} data-table="" className="max-h-[max(20rem,calc(100dvh-7rem))] scroll-pt-28 overflow-auto rounded-lg border border-border">
-      <table className={`w-full border-separate border-spacing-0 text-[13px] leading-[19px] tabular-nums [&_tbody>tr:last-child>*]:border-b-0 ${min}`}>{children}</table>
-    </div>
-  );
-}
-const Th = ({ width, right = false, sub, children }) => (
-  <th scope="col" style={{ width }} className={`sticky top-0 z-10 border-b border-border bg-subtle p-2.5 align-bottom font-medium ${right ? 'text-right' : 'text-left'}`}>{children}{sub && <Sub>{sub}</Sub>}</th>
-);
-const CELL = 'border-b border-border px-2.5 py-[11px]';
 const FIGURE = `${CELL} text-right text-[15px]`;
 
 function Bar({ parts, className = '' }) {
@@ -80,16 +65,6 @@ const Credit = memo(function Credit({ body, children }) {
     </p>
   );
 });
-
-function Notice({ title, children, action = null, ...data }) {
-  return (
-    <section {...data} className="rounded-lg border border-border bg-subtle px-5 py-15 text-center">
-      <h2 className="m-0 mb-1.5 text-[17px] font-semibold tracking-tight">{title}</h2>
-      <p className="mx-auto my-0 max-w-[46ch] text-[13px] text-muted-fg">{children}</p>
-      {action && <div className="mt-3.5">{action}</div>}
-    </section>
-  );
-}
 
 const BARS = [92, 78, 86, 70, 88, 74, 82];
 function Loading() {
@@ -375,40 +350,48 @@ function LocalAgents({ body, ranked }) {
 
 // ---- the screen ----------------------------------------------------------------------------------------
 export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
-  const view = viewOf(path);
+  const own = path === PERFORMANCE, view = own ? null : viewOf(path);
   const now = useNow();
   const [order, setOrder] = useKept('models-order', 'balance');
   const again = `${snapshot?.models?.scope} ${snapshot?.models?.rev}`;
   const failed = "desk can't read the model catalogue.";
   // Only the Ranked view goes by the order chosen: the others are about the balance.
-  const rankedUrl = urlOf(`order=${view === 'ranked' ? order : 'balance'}`), localUrl = urlOf('view=local');
+  const rankedUrl = own ? null : urlOf(`order=${view === 'ranked' ? order : 'balance'}`), localUrl = own ? null : urlOf('view=local');
+  const results = usePerformance(get, own, again);
   const ranked = useRead(get, rankedUrl, again, failed, { read: readPages, keep: true });
   const local = useRead(get, localUrl, again, failed, { read: readPages });
   const localOf = useMemo(() => new Map((local?.body?.items ?? []).map((m) => [m.id, m.local])), [local?.body]);
-  const read = view === 'local' ? local : ranked, url = view === 'local' ? localUrl : rankedUrl;
+  const read = own ? results.read : view === 'local' ? local : ranked, url = own ? results.url : view === 'local' ? localUrl : rankedUrl;
   const at = ranked?.body?.ranking?.scores_read_at ?? null;
   const age = at ? daysOld(at, now) : 0;
-  const none = read?.body ? nothing(read.body, view !== 'local') : null;
+  const none = !own && read?.body ? nothing(read.body, view !== 'local') : null;
+  const ended = own ? read?.body?.asOf : null;
   const link = (to) => (e) => { e.preventDefault(); if (to !== path) go(to); };
+  const tab = (to, on, label) => (
+    <a href={to} aria-current={on ? 'page' : undefined} onClick={link(to)} className={`-mb-px border-b-2 py-2.5 font-medium no-underline ${on ? 'border-primary text-focus' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</a>
+  );
   return (
     <main aria-label="Models" className="flex min-h-full flex-col px-4 pt-5 pb-6 min-[1200px]:px-6">
       <header className="flex flex-wrap items-center gap-2.5">
         <h1 className="m-0 text-2xl leading-[34px] font-semibold tracking-tight">Models</h1>
-        <span className="ml-auto text-xs text-muted-fg tabular-nums"><ResourceStamp url={url} aged={false} className="w-auto! max-w-none!">{at && <span data-scores-read="">Scores read {readText(at)}</span>}</ResourceStamp></span>
+        <span className="ml-auto text-xs text-muted-fg tabular-nums"><ResourceStamp url={url} aged={false} className="w-auto! max-w-none!">{at && <span data-scores-read="">Scores read {readText(at)}</span>}{ended && <span data-last-ended="">Last attempt ended {readText(ended)}</span>}</ResourceStamp></span>
       </header>
       <nav aria-label="Models pages" className="mt-1.5 mb-[18px] flex gap-6 border-b border-border text-[13px]">
-        <a href="/models" aria-current="page" onClick={link('/models')} className="-mb-px border-b-2 border-primary py-2.5 font-medium text-focus no-underline">Catalogue</a>
+        {tab('/models', !own, 'Catalogue')}{tab(PERFORMANCE, own, 'My performance')}
       </nav>
-      <nav aria-label="Catalogue view" className={`${GROUP} mb-4 self-start`}>
-        {VIEWS.map(([id, to, label]) => <a key={id} href={to} aria-current={view === id ? 'page' : undefined} onClick={link(to)} className={chosen(view === id)}>{label}</a>)}
-      </nav>
+      {!own && (
+        <nav aria-label="Catalogue view" className={`${GROUP} mb-4 self-start`}>
+          {VIEWS.map(([id, to, label]) => <a key={id} href={to} aria-current={view === id ? 'page' : undefined} onClick={link(to)} className={chosen(view === id)}>{label}</a>)}
+        </nav>
+      )}
       {!none && age >= OLD_DAYS && (
         <div role="status" data-old="" className="mb-[15px] flex flex-wrap gap-x-3 gap-y-1 rounded-lg bg-needs-bg px-4 py-3.5 text-[13px] text-needs"><b className="font-semibold">These scores are {age} days old.</b><span>Rankings may have changed.</span></div>
       )}
-      {!read && <Loading />}
+      {!own && !read && <Loading />}
       {read?.error && <Unanswered error={read.error} retry={() => readAgain(url)} />}
       {none}
-      {read?.body && !none && (view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body} />
+      {own && <Performance page={results} go={go} />}
+      {!own && read?.body && !none && (view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body} />
         : view === 'efforts' ? <EffortLevels body={read.body} local={localOf} />
           : <Ranked body={read.body} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={order} setOrder={setOrder} />)}
     </main>

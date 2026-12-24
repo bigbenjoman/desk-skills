@@ -775,7 +775,7 @@ export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls
       launch_ms: a.elapsed_ms ?? null, started_at: its[0]?.started_at ?? null, ended_at: its.at(-1)?.ended_at ?? null, ms: known(its.map((l) => l.ms)),
       usd, tokens: its.length && its.every((l) => l.tokens) ? its.reduce((sum, l) => { addTokens(sum, l.tokens); return sum; }, zero()) : null,
       seats: its.flatMap((l) => l.seats ?? []).map(({ review, role, input, output }) => ({ review, role, input, output })),
-      result: a.result ? { class: a.result.class, at: a.result.at } : null, held, lines: its.map((l) => l.id),
+      result: a.result ? { class: a.result.class, at: a.result.at, cut: a.result.cut ?? null } : null, held, lines: its.map((l) => l.id),
     };
   }).sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
   const started = rows.filter((r) => !r.held.includes('not_started'));
@@ -800,7 +800,7 @@ const UNREAD_POINTS = Object.freeze({ five_hour: null, seven_day: null });
 // The subscriptions a run spent, as quota-snapshot.mjs keyOf names them (null for one its line does not name),
 // each with the points of its windows the run used: `points` of the one it ran on, and unread for one only its
 // review calls ran on. A line that shows such a call and no plan for it was written before `claude_reviews` was.
-function spendsOf(l, points) {
+export function spendsOf(l, points) {
   const runner = l.runner ?? 'claude', name = onClaude(l) ? l.login : l.subscription;
   const named = Object.entries(l.allowance ?? {}).flatMap(([kind, rows]) => (rows.length ? rows : [{}]).map((r) => (r.name ? `${kind} ${r.name}` : null)));
   const reviewed = (l.claude_reviews ?? []).map((login) => (login ? `claude ${login}` : null));
