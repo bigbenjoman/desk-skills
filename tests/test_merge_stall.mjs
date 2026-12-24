@@ -332,10 +332,21 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1920 nor the loop before, once the driver has said nothing for 15 minutes', read(cases[0], { at: day(cases[0][3]) - STALL_MS }).stalls.length, 1);
   const fronts = (line) => Object.keys(read(cases[0], { lines: [reused(...cases[0].slice(0, 2), '14:19'), line] }).seen).filter((k) => k.startsWith('front:'));
   t('DS-1920 a loop that has said its hold is read alone: the front is the one it names', j(fronts(`#2677 green at 9a85735bc${behind('a.mjs', '0ba181986', 2700)}`)), j(['front:2700']));
+  const main = '#2677 green at 9a85735bc, but main changed a.mjs since its checks ran at 0ba181986';
   t('DS-1920 and one that names none, a hold or a turn taken, waits behind no PR', j([
-    '#2677 green at 9a85735bc, but main changed a.mjs since its checks ran at 0ba181986 — backed off, and asked again after it',
-    '#2677 green at 9a85735bc, but main changed a.mjs since its checks ran at 0ba181986 -> sync try asked of the pass at 9a85735bc: asked',
-  ].map(fronts)), j([[], []]));
+    `${main} and update-branch refused: conflict — backed off, and asked again after it`,
+    `${main} -> sync try asked of the pass at 9a85735bc: a base merge has fixes to run`,
+    `${main} -> gh pr update-branch (new head and fresh checks follow)`,
+    `${main}; its sync try was already asked of the pass at 9a85735bc — waiting for it`,
+    '#2677 green at 9a85735bc — confirming on the next loop before merging',
+  ].map(fronts)), j([[], [], [], [], []]));
+  const steps = [
+    '#2677 its clean review at 1a2b3c4d5 holds at 9a85735bc: only clean merges of main and empty commits came since',
+    '#2677 its clean review at 1a2b3c4d5 is carried to 9a85735bc, not reviewed there: its own diff is unchanged, and main\'s range a..b changed none of the files it rests on',
+    '#2677 §4 Merge holds met with no person: a routine — a.mjs',
+  ];
+  t('DS-1920 a loop past its first line and not yet at its hold is still held by the loop before, and keeps its place',
+    j(steps.map((l) => [read(cases[0], { lines: [reused(2677, '9a85735bc', '14:19'), l] }).stalls.length, fronts(l)])), j(steps.map(() => [0, ['front:2673']])));
 }
 // ---- DS-1920: #2672, read 8 seconds into the confirmation that follows its lifted review hold -------------
 {
@@ -347,6 +358,10 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1920 nor on the loop after, still confirming', run({ lines: ['#2672 green at 647f45db0 — confirming'], prev: ['#2672 green at 647f45db0 — confirming on the next loop before merging'] }, at + 41_000), 0);
   t('DS-1920 one confirming for 15 minutes is', run({}, since + STALL_MS), 1);
   t('DS-1920 as is one whose confirmation is of another head, or not recorded', j([run({ green: { head: 'b'.repeat(40), since } }), run({ green: null })]), j([1, 1]));
+  t('DS-1920 nor is one the driver is merging, or reads afresh on the next loop to merge, however long since it was green', j([
+    ['#2672 gate GREEN at 647f45db0 — merging (pinned to that commit)'],
+    ['#2672 green at 647f45db0: nothing holds it now, and its verdict was reused while it was held — read afresh before merging'],
+  ].map((lines) => run({ lines }, since + 2 * STALL_MS))), j([0, 0]));
   t('DS-1920 a green record the driver said nothing of confirming for does not account for it', run({ lines: ['#2672 green at 647f45db0; update already requested at 647f45db0 — waiting for it'] }), 1);
 }
 // ---- DS-1920: the record as the driver writes it --------------------------------------------------------

@@ -19,8 +19,9 @@
 // saying only that its verdict was reused. A ready PR a loop does not try (a red base, merges paused, a
 // merge first) gets a line saying so (merge-driver.sh untried), so its record stays fresh.
 //
-// The driver writes a PR's lines as its loop goes, so a record saying no more than that its verdict was
-// reused may be of a loop still on the PR: `prev`, what the loop before said, then stands with it. A PR
+// The driver writes a PR's lines as its loop goes, so a record that accounts for nothing may be of a loop
+// still on the PR: `prev`, what the loop before said, then stands with it, for that one loop. The PR it says
+// this one waited behind stands too, unless the loop's own lines show this one took the turn since. A PR
 // confirming (`green`, the head and when it began) is one it merges once that ends, so it is accounted for
 // until it has confirmed for STALL_MS.
 //
@@ -40,11 +41,14 @@ export const STALL_MS = 15 * 60 * 1000;
 const secs = (v, d) => (/^[1-9][0-9]*$/.test(v ?? '') ? Number(v) : d);
 export const turnMs = (env = process.env) => (secs(env.MERGE_DRIVER_HEAD_TURN_SECS, 1800) + secs(env.MERGE_DRIVER_BUSY_MAX_SECS, 600)) * 1000;
 export const TURN_MS = turnMs();
-// A driver line that says why a PR is not merging, or that it merged: a hold, a refusal, a wait. A check
-// not green yet is one only while it runs: a merge extra check that never reports holds its PR for good.
-const ACCOUNTED = /\bMERGED\b|\bHELD\b|\bNOT merged\b|\bnot merging\b|\bcould not\b|\bbacked off\b|\bwaits on\b|\bred at\b|\bnot based on\b|\bparked for a person\b|\buntil tomorrow\b|\bnot next in order \(#[0-9]+ is first\)|\bnot green yet \(pending\): .*\bis (?:queued|in_progress|waiting|pending|requested)\b/;
+// A driver line that says why a PR is not merging, that it merged or that it is being merged: a hold, a
+// refusal, a wait. A check not green yet is one only while it runs: a merge extra check that never reports
+// holds its PR for good.
+const ACCOUNTED = /\bMERGED\b| — merging \(pinned to that commit\)$| — read afresh before merging$|\bHELD\b|\bNOT merged\b|\bnot merging\b|\bcould not\b|\bbacked off\b|\bwaits on\b|\bred at\b|\bnot based on\b|\bparked for a person\b|\buntil tomorrow\b|\bnot next in order \(#[0-9]+ is first\)|\bnot green yet \(pending\): .*\bis (?:queued|in_progress|waiting|pending|requested)\b/;
 // The PR a line says this one waits behind.
 const FRONT = /\bnot next in order \(#([0-9]+) is first\)/;
+// A line of a PR past its wait behind another: its branch's update asked for or awaited, or its confirmation.
+const TURN_TAKEN = / -> (?:sync try asked of the pass|gh pr update-branch)\b| — (?:waiting for it$|confirming\b|(?:looked at|tried) again next loop$)/;
 // A loop's line that holds every PR, naming none.
 const LOOP_HOLD = /\bHOLDING on red\b|\bmerges paused: |\bbase unreadable on\b|\bcould not list (the open )?PRs\b|\bthe open PRs are unread this (loop|sweep)\b|\bgh is signed out\b|Z held: |\bGitHub reads are held for the budget\b/;
 const LOOP_TAIL = 40;
@@ -110,10 +114,11 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
     const rec = said?.[pr];
     const current = rec && Number.isFinite(rec.at) && now - rec.at < STALL_MS;
     const loop = current ? rec.lines ?? [] : [];
-    const fresh = current && loop.every((l) => REUSED.test(l)) ? [...loop, ...(rec.prev ?? [])] : loop;
+    const fresh = current && !accounts(loop, s.head) ? [...loop, ...(rec.prev ?? [])] : loop;
     const read = (said == null ? [logged].filter(Boolean) : fresh).filter((l) => ofHead(l, s.head));
-    const front = Number(read.map((l) => FRONT.exec(l)?.[1]).find(Boolean));
-    if (front && front !== pr) fronts.set(front, [...(fronts.get(front) ?? []), { pr, line: read.find((l) => FRONT.test(l)) }]);
+    const behind = loop.some((l) => TURN_TAKEN.test(l)) ? null : read.find((l) => FRONT.test(l));
+    const front = Number(FRONT.exec(behind)?.[1]);
+    if (front && front !== pr) fronts.set(front, [...(fronts.get(front) ?? []), { pr, line: behind }]);
     if (now - since < STALL_MS || holdingAll || syncing(t, s.head, now)) continue;
     if (accounts(read, s.head) || confirming(read, rec?.green, s.head, now)) continue;
     stalls.push({ key: t.key, pr, head: s.head, since, last: rec?.lines?.at(-1) ?? logged ?? lines.at(-1) ?? null });
