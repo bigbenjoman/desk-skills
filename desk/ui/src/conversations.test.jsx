@@ -1,11 +1,13 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Prefs, usePrefs } from './color-scheme.js';
+import { blockedIn, Writes } from './connection.jsx';
 import { Conversation, Conversations, StartSheet, grouped } from './conversations.jsx';
 import FIXTURE from './fixtures/conversation-sv3844.jsonl?raw';
 import { framesOf } from '../../bin/desk-ui-frames.mjs';
 import { HistoryScreen } from './history.jsx';
+import { client } from './resources.js';
 import { Settings } from './settings.jsx';
 import { stubServer, json } from './test-server.js';
 
@@ -426,6 +428,54 @@ describe('a conversation', () => {
     expect(card().dataset.permission).toBe('pending');
   });
 
+  it('DS-1882 AC2 a read-only conversation offers no answer to a waiting request, and its keys send nothing', async () => {
+    const LINE = 'studia-web SV-3844: answer recorded.';
+    for (const end of [{ state: 'waiting', handedOffAt: HANDED }, { state: 'ended', handedOffAt: null },
+      { state: 'waiting', handedOffAt: null, recorded: { at: HANDED, by: 'session', line: LINE, resumesAt: null } }]) {
+      const p = await panel({ frames: recorded() });
+      await running(p);
+      await p.frame(asking());
+      expect(within(card()).getAllByRole('button').length).toBe(2);
+      await p.frame({ type: 'state', exit: null, ...end });
+      expect([within(card()).queryAllByRole('button').length, card().tabIndex, card().lastChild.textContent]).toEqual([0, -1, 'Not answered. This request can no longer be answered here.']);
+      expect(within(document.querySelector('[data-refusal]')).getAllByRole('button').map((b) => b.textContent)).toEqual(['Copy command']);
+      await act(async () => {
+        fireEvent.keyDown(card(), { key: 'y' });
+        fireEvent.keyDown(card(), { key: 'n' });
+        fireEvent.keyDown(window, { key: 'T', metaKey: true, shiftKey: true });
+      });
+      expect([calls(p.get), screen.queryByRole('textbox')]).toEqual([[], null]);
+      cleanup();
+    }
+  });
+
+  it('DS-1882 AC2 while writes are off, ⌘⏎, y and ⌘⇧T send nothing, and the message typed stays', async () => {
+    const get = talk();
+    const ev = events();
+    const why = blockedIn('restarting');
+    render(<Writes.Provider value={why}><Conversation c={ITEM} name="studia-web" get={get} go={vi.fn()} Events={ev.Events} /></Writes.Provider>);
+    await ev.emit('backfill', { item: ITEM, quotes: [], frames: [] });
+    const box = screen.getByRole('textbox', { name: 'Message to Claude' });
+    fireEvent.change(box, { target: { value: 'Use the fixture' } });
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', metaKey: true }); });
+    expect([screen.getByRole('alert').textContent, box.value]).toEqual([why, 'Use the fixture']);
+    await ev.frame({ type: 'state', state: 'running', exit: null, handedOffAt: null });
+    await ev.frame(asking());
+    await act(async () => { fireEvent.keyDown(card(), { key: 'y' }); fireEvent.keyDown(window, { key: 'T', metaKey: true, shiftKey: true }); });
+    expect(calls(get)).toEqual([]);
+  });
+
+  it('DS-1882 AC3 a conversation with no messages says so: write to start it, or that none were sent once it has ended', async () => {
+    const empty = () => document.querySelector('[data-empty-thread]')?.textContent ?? null;
+    const p = await panel();
+    expect(empty()).toBe('No messages yet. Write to Claude below to start.');
+    await p.frame({ type: 'user', text: 'Hello' });
+    expect(empty()).toBeNull();
+    cleanup();
+    await panel({ item: { ...ITEM, state: 'ended', endedAt: HANDED } });
+    expect(empty()).toBe('No messages were sent in this conversation.');
+  });
+
   it('AC3 Hand off to Terminal hands the session over and turns the panel read-only', async () => {
     const p = await panel({ frames: recorded() });
     await act(async () => { fireEvent.click(within(document.querySelector('[data-refusal]')).getByRole('button', { name: 'Hand off to Terminal' })); });
@@ -508,6 +558,19 @@ describe('a conversation', () => {
     await p.emit('backfill', { item: { ...ITEM, turns: 1 }, quotes: QUOTES, frames: [] });
     expect(document.querySelector('[data-lost]')).toBeNull();
     expect(screen.getByText("Desk's server restarted since the earlier messages, so they aren't shown here. Claude still has them.")).toBeTruthy();
+  });
+
+  it('DS-1882 AC2 AC3 a conversation that is over and lost its messages offers Reconnect, and nothing that writes', async () => {
+    const recorded = { at: HANDED, by: 'you', line: 'recorded', resumesAt: null };
+    for (const more of [{ recorded }, { state: 'ended', handedOffAt: HANDED }, { state: 'ended', endedAt: HANDED }]) {
+      const p = await panel({ item: { ...ITEM, ...more } });
+      await p.drop();
+      const box = document.querySelector('[data-lost]');
+      expect([box.firstChild.textContent, within(box).getAllByRole('button').map((b) => b.textContent)]).toEqual(["Desk's server didn't answer, so some messages may be missing here.", ['Reconnect']]);
+      fireEvent.click(within(box).getByRole('button', { name: 'Reconnect' }));
+      expect(p.list.length).toBe(2);
+      cleanup();
+    }
   });
 });
 
@@ -651,7 +714,134 @@ describe('the Conversations list', () => {
     await act(async () => { fireEvent.keyDown(window, { key: '4', metaKey: true }); });
     const nav = await screen.findByRole('navigation', { name: 'Conversations' });
     expect([...nav.querySelectorAll('section')].map((g) => [g.getAttribute('aria-label'), [...g.querySelectorAll('[data-conversation]')].map((b) => b.textContent)]))
-      .toEqual([['Live', ['●SV-3844 · studia-web · Your turn · 12m']], ['Ended today', ['✓DS-606 · desk-skills · ended 09:40']], ['Earlier', ['✓DS-500 · desk-skills · ended 27 Nov 10:00']]]);
+      .toEqual([['Live', ['SV-3844 · studia-web● Your turn · 12m']], ['Ended today', ['DS-606 · desk-skills✓ ended 09:40']], ['Earlier', ['DS-500 · desk-skills✓ ended 27 Nov 10:00']]]);
+  });
+
+  // DS-1882: the screen itself, its sessions and its Inbox list answered by the test.
+  const INBOX_ITEM = { id: 'studia-web:SV-3844:parked', kind: 'parked', repo: 'studia-web', batch: 'studia-web', key: 'SV-3844', ticket: 'SV-3844', since: at(8), question: 'Which colour does the hero use?\nThe brand sheet names two.', actions: [] };
+  class Quiet { constructor() { this.on = {}; Quiet.last = this; } addEventListener(name, f) { this.on[name] = f; } close() {} }
+  async function list({ path = '/conversations', items = ITEMS, inbox = [INBOX_ITEM], status = 200 } = {}) {
+    client.clear();
+    const s = { status, inbox, items };
+    s.get = vi.fn(async (url) => (url === '/api/sessions' ? json({ items: s.items }, s.status)
+      : url === '/api/inbox' ? (s.inbox ? json({ items: s.inbox }) : json({}, 500)) : json({}, 404)));
+    s.go = vi.fn();
+    const ui = (p, snap = snapshot()) => <Conversations path={p} go={s.go} snapshot={snap} get={s.get} routes={{ inbox: () => null, conversations: Conversations }} Events={Quiet} />;
+    const { rerender } = render(ui(path));
+    await act(async () => {});
+    s.show = async (p, snap) => { rerender(ui(p, snap)); await act(async () => {}); };
+    return s;
+  }
+  const LIVE = ITEMS[1].id;
+  const origin = () => document.querySelector('[data-origin]');
+  const blank = () => { const b = document.querySelector('[data-blank]'); return b && [within(b).getByRole('heading').textContent, within(b).queryByRole('button')?.textContent ?? null]; };
+
+  it('DS-1882 AC1 a conversation opened from an item keeps its question, whose it is and the way back to it', async () => {
+    const s = await list({ path: `/conversations/${LIVE}/from/${encodeURIComponent(INBOX_ITEM.id)}` });
+    expect(origin().dataset.origin).toBe('listed');
+    expect(origin().querySelector('[data-origin-question]').textContent).toBe(INBOX_ITEM.question);
+    expect(within(origin()).getByText('studia-web · parked · waited 2h 0m')).toBeTruthy();
+    expect(document.querySelector('[data-owner]').textContent).toContain('studia/studia-web');
+    fireEvent.click(within(origin()).getByRole('button', { name: 'Back to item' }));
+    expect(s.go).toHaveBeenCalledWith(`/inbox/${encodeURIComponent(INBOX_ITEM.id)}`);
+    // Once the Inbox stops listing it, the question last shown stays, with no way back to an item that has gone.
+    s.inbox = [];
+    await s.show(`/conversations/${LIVE}/from/${encodeURIComponent(INBOX_ITEM.id)}`, { ...snapshot(), inbox: { at: at(10, 1), count: 0 } });
+    await waitFor(() => expect(origin().dataset.origin).toBe('left'));
+    expect([origin().querySelector('[data-origin-question]').textContent, within(origin()).queryByRole('button')]).toEqual([INBOX_ITEM.question, null]);
+  });
+
+  it('DS-1882 AC1 once its answer is recorded, the item no longer reads as needing one, though the Inbox still lists it', async () => {
+    const recorded = { at: at(9, 59), by: 'you', line: 'recorded', resumesAt: null };
+    await list({ path: `/conversations/${LIVE}`, items: ITEMS.map((c) => (c.id === LIVE ? { ...c, recorded } : c)) });
+    expect([origin().dataset.origin, origin().querySelector('span').textContent]).toEqual(['listed', 'Answered here']);
+    expect(document.querySelector(`[data-conversation="${LIVE}"]`).textContent).toBe('SV-3844 · studia-web● Read-only · 12m');
+  });
+
+  it('DS-1882 AC1 a ticket parked again after its answer here reads as a new question, still to answer', async () => {
+    const recorded = { at: at(9, 30), by: 'you', line: 'recorded', resumesAt: null };
+    await list({ path: `/conversations/${LIVE}`, items: ITEMS.map((c) => (c.id === LIVE ? { ...c, recorded } : c)), inbox: [{ ...INBOX_ITEM, since: at(9, 45), question: 'And in dark mode?' }] });
+    expect([origin().querySelector('span').textContent, origin().querySelector('[data-origin-question]').textContent]).toEqual(['Needs your answer', 'And in dark mode?']);
+    expect(within(origin()).getByText('studia-web · parked · waited 15m')).toBeTruthy();
+  });
+
+  it('DS-1882 AC1 a conversation reopened from the list keeps the item it was started from: ended, about no ticket, or its ticket\'s second item', async () => {
+    const push = { ...INBOX_ITEM, id: 'desk-skills:base:base-push', kind: 'base-push', repo: 'desk-skills', key: 'base', ticket: null, question: 'Push the base?' };
+    const second = { ...INBOX_ITEM, id: 'studia-web:SV-3844:pr', kind: 'pr', question: 'Merge it?' };
+    const noTicket = { ...ITEMS[1], id: '6'.repeat(32), repo: 'studia__desk-skills', ticket: null };
+    const handed = { ...ITEMS[1], id: '7'.repeat(32), state: 'ended', endedAt: at(9, 50), handedOffAt: at(9, 50) };
+    localStorage.setItem('desk:conversation-items', JSON.stringify([[noTicket.id, push.id], [handed.id, INBOX_ITEM.id], [LIVE, second.id]]));
+    for (const [id, question] of [[noTicket.id, push.question], [handed.id, INBOX_ITEM.question], [LIVE, second.question]]) {
+      await list({ path: `/conversations/${id}`, items: [...ITEMS, noTicket, handed], inbox: [INBOX_ITEM, second, push] });
+      expect([origin().querySelector('[data-origin-question]').textContent, !!within(origin()).getByRole('button', { name: 'Back to item' })]).toEqual([question, true]);
+      cleanup();
+    }
+    localStorage.removeItem('desk:conversation-items');
+  });
+
+  it('DS-1882 AC1 an item the Inbox no longer lists is not called answered, as it may only be put off', async () => {
+    await list({ path: `/conversations/${LIVE}/from/${encodeURIComponent(INBOX_ITEM.id)}`, inbox: [] });
+    expect([origin().dataset.origin, origin().querySelector('p').textContent]).toEqual(['left', 'It was answered, settled or put off since this conversation started.']);
+  });
+
+  it('DS-1882 AC1 a conversation opened from the list finds its ticket\'s item, and never one of another repo', async () => {
+    await list({ path: `/conversations/${LIVE}` });
+    expect(origin().querySelector('[data-origin-question]').textContent).toBe(INBOX_ITEM.question);
+    cleanup();
+    await list({ path: `/conversations/${LIVE}`, inbox: [{ ...INBOX_ITEM, repo: 'desk-skills' }] });
+    expect(origin()).toBeNull();
+  });
+
+  it('DS-1882 AC3 an Inbox item that could not be read says so, with Try again', async () => {
+    const s = await list({ path: `/conversations/${LIVE}/from/${encodeURIComponent(INBOX_ITEM.id)}`, inbox: null });
+    expect(origin().dataset.origin).toBe('failed');
+    s.inbox = [INBOX_ITEM];
+    await act(async () => { fireEvent.click(within(origin()).getByRole('button', { name: 'Try again' })); });
+    await waitFor(() => expect(origin().dataset.origin).toBe('listed'));
+  });
+
+  it('DS-1882 AC3 with nothing to draw the pane says why, with one way on', async () => {
+    await list();
+    expect(blank()).toEqual(['Choose a conversation', null]);
+    cleanup();
+    const none = await list({ items: [] });
+    expect(blank()).toEqual(['No conversations yet', 'Go to Inbox']);
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Inbox' }));
+    expect(none.go).toHaveBeenCalledWith('/inbox');
+    cleanup();
+    const gone = await list({ path: `/conversations/${'9'.repeat(32)}` });
+    expect(blank()).toEqual(["This conversation isn't in the list", 'See all conversations']);
+    fireEvent.click(screen.getByRole('button', { name: 'See all conversations' }));
+    expect(gone.go).toHaveBeenCalledWith('/conversations');
+    cleanup();
+    const failed = await list({ status: 500 });
+    expect(blank()).toEqual(["Conversations couldn't be read", 'Try again']);
+    failed.status = 200;
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
+    expect(blank()).toEqual(['Choose a conversation', null]);
+  });
+
+  it('DS-1882 AC3 a conversation just started is not called gone before the list is read again', async () => {
+    const s = await list();
+    const id = '5'.repeat(32);
+    let answer;
+    s.get.mockImplementation((url) => (url === '/api/sessions' ? new Promise((r) => { answer = r; }) : Promise.resolve(json({ items: [] }))));
+    await s.show(`/conversations/${id}`);
+    expect(blank()).toBeNull();
+    await act(async () => { answer(json({ items: [...ITEMS, { ...ITEMS[1], id }] })); });
+    expect([blank(), !!document.querySelector('[data-conversation-panel]')]).toEqual([null, true]);
+  });
+
+  it('DS-1882 AC3 a conversation just started whose list read fails offers Try again, and is never called gone', async () => {
+    const s = await list();
+    const id = '5'.repeat(32);
+    s.status = 500;
+    await s.show(`/conversations/${id}`);
+    expect(blank()).toEqual(["Conversations couldn't be read", 'Try again']);
+    s.status = 200;
+    s.items = [...ITEMS, { ...ITEMS[1], id }];
+    await act(async () => { fireEvent.click(within(document.querySelector('[data-blank]')).getByRole('button', { name: 'Try again' })); });
+    expect([blank(), !!document.querySelector('[data-conversation-panel]')]).toEqual([null, true]);
   });
 
   it('orders each group newest first', () => {
