@@ -101,7 +101,7 @@ import { KEYWORD as CLOSING, JOIN, GAP, REF } from './closing-keywords.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting, runByValue } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
-import { belongsElsewhere, epicMerged, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
+import { belongsElsewhere, epicMerged, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark, readAsPass } from './batches.mjs';
 import { startEpic, clearAbandoned, elapsed, triageDone, triageRun } from './epic-plan.mjs';
 import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
@@ -274,10 +274,20 @@ export function landedOutside(key, rec, { base, via = base, where = null }) {
   return openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(key, base, via, where));
 }
 
+// The reads a pass answers in place of a `gh` each (pass.mjs, or a script it started: batches.mjs
+// readAsPass), or null outside one: { inState(repo, state),
+// the PRs of `repo` in that state, undefined where it does not hold them, or a throw where they are unread;
+// gh(args), what `gh args` prints, or null where it failed; view(n, fields), this repo's PR n, or a throw }.
+let passReads = null;
+export const readThrough = (reads) => { passReads = reads; };
+const ghOut = (args) => {
+  if (passReads) return passReads.gh(args);
+  const r = spawnSync('gh', args, { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout : null;
+};
 // `gh pr list` on `repo` with `args`, as an array, or null when GitHub cannot be read.
 const ghPrList = (repo, args) => {
-  const r = spawnSync('gh', ['pr', 'list', '--repo', repo, ...args, '--limit', '50'], { encoding: 'utf8' });
-  try { const v = r.status === 0 ? JSON.parse(r.stdout) : null; return Array.isArray(v) ? v : null; } catch { return null; }
+  try { const v = JSON.parse(ghOut(['pr', 'list', '--repo', repo, ...args, '--limit', '50'])); return Array.isArray(v) ? v : null; } catch { return null; }
 };
 // The PRs on `repo` in `state` (open, merged or closed), read once per process and per state, or null
 // when GitHub cannot be read. Never a GitHub search (--search, --author): searches have a far tighter
@@ -291,6 +301,9 @@ const prLists = new Map();
 const statePrs = (repo, state) => {
   const k = `${repo}\t${state}`;
   if (!prLists.has(k)) {
+    let held;
+    try { held = passReads?.inState(repo, state); } catch { return null; }
+    if (held) { prLists.set(k, held); return held; }
     const fields = state === 'open' ? `${PR_FIELDS},body` : PR_FIELDS;
     const r = spawnSync('gh', ['pr', 'list', '--repo', repo, '--state', state, '--json', fields, '--limit', String(PR_WINDOW)],
       { encoding: 'utf8', maxBuffer: 64 << 20 });
@@ -365,6 +378,18 @@ function othersWork(prs) {
 const promotionsAfter = (repo, head, base, since, fields = 'number,mergedAt') =>
   ghPrList(repo, ['--state', 'merged', '--head', head, '--base', base, '--json', fields])
     ?.filter((q) => Date.parse(q?.mergedAt) >= Date.parse(since)) ?? null;
+
+// The open PR from `head` into `base` with what promotionStatus reads, null for none, undefined when GitHub
+// cannot be read. In a pass it is found in the pass's own open list and read as any other PR of it.
+function promotionOpen(repo, head, base) {
+  const FIELDS = 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup';
+  if (!passReads) { const l = ghPrList(repo, ['--state', 'open', '--head', head, '--base', base, '--json', FIELDS]); return l ? l[0] ?? null : undefined; }
+  const open = statePrs(repo, 'open');
+  if (!open) return undefined;
+  const n = open.find((p) => p.headRefName === head && p.baseRefName === base)?.number;
+  if (n == null) return null;
+  try { return { ...passReads.view(n, FIELDS.replace('number,', '')), number: n }; } catch { return undefined; }
+}
 
 // Whether ticket `key`'s code is on `base`: true once a PR naming it has merged into `base`, or into
 // another branch with its merge commit on origin/<base> or with a PR from that branch merged into `base`
@@ -442,9 +467,8 @@ export function unpromotedBase(key, base) {
   const done = promotionsAfter(repo, away.baseRefName, base, away.mergedAt);
   if (!done) return null;
   if (done[0]) return { branch: away.baseRefName, pr: done[0].number, state: 'merged' };
-  const open = ghPrList(repo, ['--state', 'open', '--head', away.baseRefName, '--base', base, '--json', 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup']);
-  if (!open) return null;
-  const p = open[0];
+  const p = promotionOpen(repo, away.baseRefName, base);
+  if (p === undefined) return null;
   if (!p) return { branch: away.baseRefName, pr: null, state: 'none' };
   return { branch: away.baseRefName, pr: p.number, ...promotionStatus(p) };
 }
@@ -1917,6 +1941,7 @@ if (isMain) {
   const { EXIT, crashShowsPerson, describeCrash } = await import('./batch-state.mjs');
   const [cmd, ...rest] = process.argv.slice(2);
   const json = rest.includes('--json');
+  readThrough(await readAsPass());
   crashShowsPerson((e) => (json ? console.log(JSON.stringify({ ran: false, error: describeCrash(e), lines: [`intake: failed: ${describeCrash(e)}`] })) : console.error(`intake: ${describeCrash(e)}`)));
   if (cmd === 'run') {
     const r = await runIntake({ force: rest.includes('--force') });

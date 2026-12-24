@@ -50,7 +50,7 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { labelPark, personStep, lintBlocking, readQueue, sizePark, RULES_EXIT, rulesPath } from './batch-state.mjs';
-import { epicMerged as epicMergedOf, listBatches } from './batches.mjs';
+import { epicMerged as epicMergedOf, listBatches, readAsPass } from './batches.mjs';
 import { fillable } from './ticket-fill.mjs';
 import { isEpic } from './desk-q-eta.mjs';
 
@@ -190,7 +190,8 @@ if (isMain) {
   let base = E.configValue('default-branch') || 'main';
   if (ontoBase) base = ontoBase;
   else try { const q = readQueue(E.queueFile()); base = q?.base ?? base; } catch { /* no queue: the default branch */ }
-  const { landedOn, blockerTruth } = await import('./intake.mjs');
+  const { landedOn, blockerTruth, readThrough } = await import('./intake.mjs');
+  readThrough(await readAsPass());
   const peers = String(process.env.DESK_TRIAGE_PEERS ?? '').split(',').map((s) => s.trim()).filter((s) => s && s !== key);
   const v = rulesVerdict(rec, {
     placement: (r) => E.repoPlacement(r),

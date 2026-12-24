@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Models } from './models.jsx';
 import { CREDIT_SITES, effortWhy, inScope, linkOf, readText, rowsOf } from './models-catalogue.js';
+import { eligibility, factsOf, rationale } from './models-route.js';
 import { commandOf, sourceNotice } from './models-sources.js';
 import { client, KEPT_HEADER, readPages } from './resources.js';
 import { json, stubServer } from './test-server.js';
@@ -56,8 +57,26 @@ const sourcesBody = (wrong = {}) => {
     source('quota:claude', 'quota', { plan: 'claude', of: 2, short: 0 }), source('outcomes', 'outcomes', { until: null })].map((s) => ({ ...s, ...wrong[s.id] }));
   return { v: 1, rev: JSON.stringify(wrong).length, asOf: ago(0), stale: false, state: 'current', items, next: null, total: items.length };
 };
-const serve = ({ ranked = rankedBody, local = localBody, sources = sourcesBody } = {}) => vi.fn(async (url) => {
+// One model as GET /api/models/<id> gives it: Pro 5 on two efforts of a plan and through a gateway no plan covers.
+const LISTED = '2026-12-22T07:00:00Z', RESETS = '2026-12-28T17:00:00Z';
+const listing = (id, more = {}) => ({ id, as_of: LISTED, held: [], source: { site: null, licence: 'Example terms', attribution: 'Glint' }, currency: null, input: null, output: null, cache_read: null, cache_write: null, missing: {}, ...more });
+const access = (id, pool, more = {}) => ({ id, pool_id: pool, kind: 'claude', plan: 'Example plan', source: 'subscriptions file', status: 'active', observed_at: LISTED, expires_at: RESETS, held: [], ...more });
+const full = (id, kind, more = {}) => route(kind, { id, quota: 'read', price_changed_at: null, harness_version: '2.1.355', context: 200000, missing: {}, catalogue_held: [], entitlements: [access(`${id}-access`, 'pool')], listings: [listing('claude')], list_price: null, last_start: null, ...more });
+const GATEWAY = () => full('gateway', 'claude', { provider: 'vercel-ai-gateway', path: 'glint/models/pro-5', effort: 'medium', region: null, context: null, harness_version: null, covered: false, runnable: false, plans: [], quota: null, held: ['no_entitlement'],
+  entitlements: [], missing: { region: 'not_published', context: 'not_observed', harness_version: 'not_applicable' },
+  listings: [listing('gateway', { source: { site: 'gateway.example', licence: 'Example terms', attribution: 'Example Gateway' }, currency: 'USD', input: 4e6, output: 2e7, cache_read: 2e5, missing: { cache_write: 'not_published' } })] });
+const seen = (metric, value, unit, more = {}) => ({ id: `${metric}-${more.token_class ?? ''}`, route_id: null, metric, version: '2.1', value, unit, currency: null, token_class: null, tier: null, basis: 'independent', harness: 'claude', harness_version: '2.1.300', effort: 'medium',
+  as_of: ago(1), read_at: ago(1), source: SOURCE, missing: {}, ...more });
+const DETAIL = () => ({ id: 'Pro 5', publisher: 'Glint', release: 'Pro 5', lifecycle: 'active', weights: 'closed', weight_licence: null, runnable: true, prohibited: false, missing: {}, aliases: [],
+  routes: [GATEWAY(), full('max', 'claude', { effort: 'max', path: 'claude/pro-5' }), full('medium', 'claude', { effort: 'medium', path: 'claude/pro-5', last_start: '2026-12-22T07:57:00Z', list_price: { currency: 'USD', prices: { input: 4e6, cache_read: 5e4, output: 2e7 }, over: { above: 100000, prices: {} } } })],
+  pools: [{ id: 'pool', provider: 'anthropic', routes: ['max', 'medium', 'another'], windows: [{ window: 'weekly', model_ids: null, used: 40, limit: 100, unit: 'percent', resets_at: RESETS, observed_at: LISTED, stale: false, missing: {} },
+    { window: 'five_hour', model_ids: ['someone else'], used: 9, limit: 100, unit: 'percent', resets_at: RESETS, observed_at: LISTED, stale: false, missing: {} }] }],
+  observations: [seen('coding_index', 58, 'points'), seen('coding_index.terminal', 61, 'points'), seen('tokens_per_task', 1240000, 'tokens', { token_class: 'input' }), seen('tokens_per_task', 41000, 'tokens', { token_class: 'output' }),
+    seen('coding_index.terminal', 12, 'points', { harness_version: '2.0.1' }), seen('coding_index.terminal', 99, 'points', { effort: 'max' })] });
+const detailBody = (change = {}) => ({ v: 1, rev: 1, asOf: ago(1), stale: false, state: 'current', items: [{ ...DETAIL(), ...change }], next: null, total: 1 });
+const serve = ({ ranked = rankedBody, local = localBody, sources = sourcesBody, detail = detailBody } = {}) => vi.fn(async (url) => {
   if (url.startsWith('/api/sources')) return json(sources());
+  if (url.startsWith('/api/models/')) return json(detail());
   const q = new URL(url, 'http://desk').searchParams;
   return json(q.get('view') === 'local' ? local() : ranked(q.get('order')));
 });
@@ -217,7 +236,8 @@ describe('AC3 the table by keyboard', () => {
     const region = screen.getByRole('region', { name: 'Models, best first' });
     expect(region.tabIndex).toBe(0);
     expect(within(region).getAllByRole('checkbox').map((c) => c.getAttribute('aria-label'))).toEqual(['Compare Pro 5', 'Compare Swift 2', 'Compare Bare 1']);
-    expect(within(region).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Hide efforts for Pro 5']);
+    expect(within(region).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Pro 5 · Medium, route details', 'Hide efforts for Pro 5', 'Pro 5 at Low, route details', 'Pro 5 at Max, route details',
+      'Swift 2 · High, route details', 'Bare 1, route details']);
   });
 
   it('a picked row stays picked through another order and choice, a fifth is refused with why, and Compare opens', async () => {
@@ -293,7 +313,7 @@ describe('AC6 every effort', () => {
   it('a row opens to each other effort in order, one with no result reading Not measured', async () => {
     await show();
     const efforts = () => [...document.querySelectorAll('tr[data-effort]')].map(cells);
-    expect(efforts()).toEqual([['Pro 5 at Low', 'No score', 'Not measured', '–', '–', '', ''], ['Pro 5 at Max', '53', '60', '£8.52', '1.1 hours', '', '']]);
+    expect(efforts()).toEqual([['Low', 'No score', 'Not measured', '–', '–', '', ''], ['Max', '53', '60', '£8.52', '1.1 hours', '', '']]);
     fireEvent.click(screen.getByRole('button', { name: 'Hide efforts for Pro 5' }));
     expect(efforts()).toEqual([]);
     expect(screen.getByRole('button', { name: 'Show efforts for Pro 5' }).getAttribute('aria-expanded')).toBe('false');
@@ -340,6 +360,11 @@ describe('AC7 eight agents on one Mac', () => {
   it('a run that does not say how many agents it had shows its total alone, and never a speed for each', async () => {
     await show('/models/local', { local: () => localBody([open('Loose', 30, run('not_tested', { tested_agents: null, tokens_per_second_each: null }))]) });
     expect(cells(rowOf('Loose')).slice(3)).toEqual(['195Agents not given', '–', 'Not tested at 8']);
+  });
+
+  it('a run with its memory known that names no build says its details are not given', async () => {
+    await show('/models/local', { local: () => localBody([open('Unnamed', 30, run('not_tested', { build: null }))]) });
+    expect(cells(rowOf('Unnamed')).slice(4)).toEqual(['24', 'Details not given']);
   });
 
   it('its coding indexes are credited from its own read, whatever became of the ranked one', async () => {
@@ -691,6 +716,196 @@ describe('DS-1890 the source registry', () => {
     expect(registry().scores).toEqual(['Coding index', 'Not imported', 'When a set is imported', 'Licensed import requiredIn Terminal: node ~/.claude/desk/bin/models-benchmarks.mjs import <file.json> --owner acme']);
     expect(registry().codex[1]).toBe('Never readRefused');
     expect(registry().codex[3]).toContain('First record its licence and attribution');
+  });
+});
+
+describe('DS-1886 the route drawer', () => {
+  const opener = (name = 'Pro 5 · Medium, route details') => screen.getByRole('button', { name });
+  const openAt = async (name, server) => {
+    const got = await show('/models', server);
+    opener(name).focus();
+    fireEvent.click(opener(name));
+    return { ...got, drawer: screen.getByRole('dialog') };
+  };
+  const drawn = (drawer) => waitFor(() => { const all = [...drawer.querySelectorAll('[data-route]')]; expect(all.length).toBeGreaterThan(0); return all; });
+  const facts = (el, label) => Object.fromEntries([...within(el).getByRole('table', { name: label }).querySelectorAll('tbody tr')].map(cells));
+  const said = (li) => li.querySelector('[data-rationale]').textContent;
+  const verdict = (li) => li.querySelector('[data-verdict]').textContent;
+
+  it('AC1 each route keeps its whole path and why it is recommended or not, the effort it was opened at first', async () => {
+    const { drawer, get } = await openAt();
+    const all = await drawn(drawer);
+    expect(get.mock.calls.at(-1)[0]).toBe('/api/models/Pro%205?owner=acme');
+    expect(within(drawer).getByRole('heading', { level: 2 }).textContent).toBe('Pro 5 · Medium');
+    expect(all.map((li) => [li.dataset.route, li.querySelector('h4').textContent, verdict(li)])).toEqual([['medium', 'claude/pro-5', 'Eligible'], ['gateway', 'glint/models/pro-5', 'Not eligible'], ['max', 'claude/pro-5', 'Eligible']]);
+    expect(all.map(said)).toEqual(['Recommended: Claude plan · Example plan covers it and Glint lists it, and Medium is this model’s best effort on balance.',
+      'Not recommended: no subscription covers this route. Check the plan in Usage & costs before using it.',
+      'You can use it: Claude plan · Example plan covers it and Glint lists it. Medium does better on balance, 74 against 53.']);
+  });
+
+  it('AC1 a route says what it runs with, its limits, its prices in pounds and where each comes from', async () => {
+    const { drawer } = await openAt();
+    const [first, gateway] = await drawn(drawer);
+    expect(facts(first, 'Details of claude/pro-5 at Medium')).toEqual({
+      Provider: 'Anthropic', Harness: 'Claude Code 2.1.355', Effort: 'Medium', Plan: 'Claude plan · Example plan', 'Region / retention': 'eu · Retention unconfirmed, so no sensitive payloads', Context: '200,000 tokens', Tools: 'Bash', 'Weight licence': 'Closed weights',
+      Credentials: 'Your plan’s own sign-in, not tested here', 'Last start': '22 Dec 2026, 07:57 UTC', 'Provider limits': 'Weekly: 40% used, resets 28 Dec 2026, 17:00 UTCShared with 2 other routes',
+      '£ per million tokens': 'Fresh input £3.12, cache read £0.039, output with reasoning £15.60Desk’s own API price list, undated. A prompt over 100,000 tokens costs more',
+      Provenance: 'Access: subscriptions file, checked 22 Dec 2026, 07:00 UTC, stands until 28 Dec 2026, 17:00 UTCListing: Claude model list, 22 Dec 2026, 07:00 UTC. Example terms', 'Missing evidence': 'None',
+    });
+    fireEvent.click(within(gateway).getByRole('button', { name: 'Show details' }));
+    expect(facts(gateway, 'Details of glint/models/pro-5 at Medium')['£ per million tokens']).toBe('Fresh input £3.12, cache read £0.16, cache write not published, output with reasoning £15.60Vercel AI Gateway prices, 22 Dec 2026');
+  });
+
+  it('the benchmark gives the parts and tokens of that very result, and no other harness version’s', async () => {
+    const { drawer } = await openAt();
+    await drawn(drawer);
+    expect(facts(drawer, 'Benchmark result')).toEqual({ 'Coding index': '58', Components: 'Terminal 61', 'Harness / version': 'Claude Code 2.1.300', Tokens: 'Fresh input 1.24m, output 41k', Time: '14.9 min', 'API cost': '£1.28',
+      'Plan cost': 'Not estimated. The API cost isn’t what your plan charges.' });
+  });
+
+  it('a result with a cost and a time but no index still gives the tokens and harness version its source gave', async () => {
+    const costed = [effort('medium', null, 1.64, 14.9, null)];
+    const observations = [seen('cost_per_task', 1.64e6, 'micro', { currency: 'USD' }), seen('tokens_per_task', 41000, 'tokens', { token_class: 'output' })];
+    const { drawer } = await openAt('Pro 5 · Medium, route details', { ranked: () => rankedBody('balance', [model('Pro 5', costed), SWIFT()]), detail: () => detailBody({ observations }) });
+    await drawn(drawer);
+    expect(facts(drawer, 'Benchmark result')).toMatchObject({ Components: 'Not in this source', 'Harness / version': 'Claude Code 2.1.300', Tokens: 'Output 41k' });
+  });
+
+  it('two accounts on one plan with the very same line each keep it, and neither stays once both are read again', async () => {
+    const pool = (id, used) => ({ ...DETAIL().pools[0], id, routes: ['medium'], windows: [{ ...DETAIL().pools[0].windows[0], used }] });
+    const both = (used) => detailBody({ pools: [pool('pool', used), pool('second', used)], routes: [full('medium', 'claude', { effort: 'medium', entitlements: [access('a', 'pool'), access('b', 'second')] })] });
+    let used = 40;
+    const get = serve({ detail: () => both(used) }), at = (rev) => <Models path="/models" go={() => {}} get={get} snapshot={snap(rev)} />;
+    const { rerender } = render(at(1));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    fireEvent.click(opener());
+    const [only] = await drawn(screen.getByRole('dialog'));
+    const weekly = () => within(only).getAllByRole('listitem').map((x) => x.textContent).filter((x) => x.startsWith('Weekly'));
+    const line = (n) => `Weekly: ${n}% used, resets 28 Dec 2026, 17:00 UTC`;
+    expect(weekly()).toEqual([line(40), line(40)]);
+    used = 55;
+    rerender(at(2));
+    await waitFor(() => expect(weekly()).toEqual([line(55), line(55)]));
+  });
+
+  it('a route’s last start is unknown where the ledger can’t be matched to it, not said to be none', async () => {
+    const at = (more) => full('medium', 'claude', { effort: 'medium', ...more });
+    const last = (r) => Object.fromEntries(factsOf(r, PRO()))['Last start'];
+    expect([last(at()), last(at({ missing: { last_start: 'not_observed' } })), last(at({ missing: { last_start: 'unreadable' } }))]).toEqual(['None recorded', 'Unknown, not observed', 'Unknown, couldn’t be read']);
+  });
+
+  it('AC2 an endpoint nothing vouches for is not eligible, and all that is missing is listed', async () => {
+    const bare = { ...GATEWAY(), effort: 'low', listings: [] };
+    const { drawer } = await openAt('Pro 5 at Low, route details', { detail: () => detailBody({ routes: [bare] }) });
+    const [only] = await drawn(drawer);
+    expect(verdict(only)).toBe('Not eligible');
+    expect(within(only).getAllByRole('listitem').map((x) => x.textContent)).toEqual(['No subscription covers this route', 'Region: not published', 'Context size: not observed', 'No source’s list confirms this path', 'No price is recorded', 'No coding result at Low']);
+    expect(facts(only, 'Details of glint/models/pro-5 at Low')).toMatchObject({ Credentials: 'Unverified', 'Provider limits': 'No reading', Provenance: 'No source recorded', '£ per million tokens': 'No price recorded', 'Region / retention': 'Unknown, not published · Retention unconfirmed, so no sensitive payloads' });
+    expect(drawer.textContent).toContain('No coding result at Low yet, so Desk can’t rank it.');
+  });
+
+  it('AC2 a source rolled back holds its route, and an allowance not read asks for a check first', async () => {
+    const at = (more) => full('r', 'claude', { effort: 'medium', ...more });
+    const wait = (r) => [eligibility(r).word, rationale(r, PRO(), 'balance')];
+    expect(wait(at({ runnable: false, held: ['rolled_back'], catalogue_held: ['rolled_back'], listings: [listing('claude', { held: ['rolled_back'] })] }))).toEqual(['Held', 'Not recommended: its source’s list was put back to an earlier copy that nothing has confirmed since. Check its source before using it.']);
+    expect(wait(at({ held: ['pool_unread'], quota: 'stale' }))).toEqual(['Check quota', 'Recommended once checked: Claude plan · Example plan covers it and Glint lists it, and Medium is this model’s best effort on balance. Check first: the last reading of its plan’s allowance has expired.']);
+    expect(rationale(at({ held: ['pool_unread', 'subscription_off'], quota: 'unread' }), PRO(), 'balance')).toMatch(/ Check first: its plan’s allowance hasn’t been read\.$/);
+    expect(wait(at({ runnable: false, held: ['pool_unread', 'model_retired'], quota: 'unread' }))[1]).toBe('Not recommended: its plan’s allowance hasn’t been read; its publisher has retired the model. Match a supported replacement before routing.');
+  });
+
+  it('AC2 a route its plan covers but its source holds is put down to the source, not to a second subscription', () => {
+    const said = (more) => rationale(full('r', 'claude', { effort: 'medium', runnable: false, ...more }), PRO(), 'balance');
+    expect(said({ held: ['expiry_unknown'], catalogue_held: ['expiry_unknown'] })).toBe('Not recommended: one of its records doesn’t say how long it stands. Check its source before using it.');
+    expect(said({ held: ['pool_unread', 'subscription_off', 'catalogue_stale'], catalogue_held: ['catalogue_stale'], quota: 'unread' })).toBe('Not recommended: its plan’s allowance hasn’t been read; its source’s list is out of date. Check its source before using it.');
+    expect(said({ covered: false, plans: [], quota: null, held: ['expiry_unknown'] })).toBe('Not recommended: one of its records doesn’t say how long it stands. Check the plan in Usage & costs before using it.');
+  });
+
+  it('AC2 an effort with no route of its own says so, and never takes another effort’s verdict', async () => {
+    const { drawer } = await openAt('Pro 5 at Max, route details', { detail: () => detailBody({ routes: [full('medium', 'claude', { effort: 'medium' })] }) });
+    const [only] = await drawn(drawer);
+    expect(verdict(only)).toBe('Eligible');
+    expect(drawer.querySelector('[data-verdict]').textContent).toBe('No route at Max');
+    expect(drawer.textContent).toContain('1 route, none at Max. Opening one starts nothing.');
+  });
+
+  it('a saved catalogue that cannot be read keeps the routes shown, and with none held says why', async () => {
+    const up = serve(), broken = () => json({ v: 1, rev: null, asOf: null, stale: true, state: 'unreadable', items: [], next: null, total: 0 });
+    let answer = up;
+    const get = async (url) => (url.startsWith('/api/models/') ? answer(url) : up(url)), at = (rev) => <Models path="/models" go={() => {}} get={get} snapshot={snap(rev)} />;
+    const { rerender } = render(at(1));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    fireEvent.click(opener());
+    const dialog = screen.getByRole('dialog');
+    await drawn(dialog);
+    answer = broken;
+    rerender(at(2));
+    await waitFor(() => expect(within(dialog).getByRole('status').textContent).toMatch(/^Refresh failed, because the saved catalogue doesn’t match its own record\. /));
+    expect(dialog.querySelectorAll('[data-route]')).toHaveLength(3);
+    cleanup();
+    client.clear();
+    render(at(2));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    fireEvent.click(opener());
+    expect((await within(screen.getByRole('dialog')).findByRole('alert')).textContent).toBe('Desk can’t read its model catalogue. Try again');
+  });
+
+  it('AC3 it closes three ways, each giving the focus back to its row, which stays marked', async () => {
+    const { drawer } = await openAt();
+    await drawn(drawer);
+    expect(document.activeElement).toBe(within(drawer).getByRole('button', { name: 'Close' }));
+    const marked = () => [...document.querySelectorAll('tr[aria-current="true"]')].map((r) => r.dataset.row ?? r.dataset.effort);
+    const closing = [(d) => fireEvent.click(within(d).getByRole('button', { name: 'Close' })), (d) => fireEvent.keyDown(d, { key: 'Escape' }), (d) => fireEvent.mouseDown(d.parentElement)];
+    for (const close of closing) {
+      if (!screen.queryByRole('dialog')) fireEvent.click(opener());
+      close(screen.getByRole('dialog'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(document.activeElement).toBe(opener());
+      expect(marked()).toEqual(['Pro 5']);
+    }
+    opener('Pro 5 at Max, route details').focus();
+    fireEvent.click(opener('Pro 5 at Max, route details'));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(document.activeElement).toBe(opener('Pro 5 at Max, route details'));
+    expect(marked()).toEqual(['max']);
+  });
+
+  it('Tab stays inside it, and its links open the subscriptions and the sources', async () => {
+    const { drawer, go } = await openAt();
+    await drawn(drawer);
+    const last = within(drawer).getByRole('link', { name: 'See the sources' });
+    fireEvent.keyDown(drawer, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(drawer, { key: 'Tab' });
+    expect(document.activeElement).toBe(within(drawer).getByRole('button', { name: 'Close' }));
+    fireEvent.click(within(drawer).getByRole('link', { name: 'View subscriptions' }));
+    expect(go).toHaveBeenLastCalledWith('/usage/subscriptions');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(opener());
+    fireEvent.click(screen.getByRole('link', { name: 'See the sources' }));
+    expect(go).toHaveBeenLastCalledWith('/models/sources');
+  });
+
+  it('while it loads, with no route, refused or offline it says so', async () => {
+    const { drawer } = await openAt(undefined, { detail: () => detailBody({ routes: [], pools: [] }) });
+    expect(within(drawer).getByRole('status').textContent).toBe('Loading its routes…');
+    await waitFor(() => expect(drawer.querySelector('[data-no-route]').textContent).toBe('Desk has no route to this model, so it can’t be run.'));
+    cleanup();
+    client.clear();
+    const up = serve();
+    let answer = () => json({ error: { code: 'not_found', message: 'No such record.' } }, 404);
+    const get = async (url) => (url.startsWith('/api/models/') ? answer(url) : up(url)), at = (rev) => <Models path="/models" go={() => {}} get={get} snapshot={snap(rev)} />;
+    const { rerender } = render(at(1));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    fireEvent.click(opener());
+    const dialog = screen.getByRole('dialog');
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('No such record. Try again');
+    answer = up;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }));
+    await drawn(dialog);
+    answer = () => { throw new TypeError('fetch failed'); };
+    rerender(at(2));
+    await waitFor(() => expect(within(dialog).getByRole('status').textContent).toMatch(/^Offline\. Showing the last good copy, read .* UTC\. Reconnect to check availability\. Try again$/));
+    expect(dialog.querySelectorAll('[data-route]')).toHaveLength(3);
   });
 });
 
