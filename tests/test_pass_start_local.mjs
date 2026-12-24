@@ -1,5 +1,6 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
 // layer: L2
+import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
   resumeKilled,
@@ -147,7 +148,7 @@ const spawnCtx = (state, extra = {}) => {
       return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' };
     },
     freePort: async () => 3238,
-    memHeld: () => null,
+    memHeld: (key) => { memLeases.set(key, 'lease-local'); return null; },
     logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
     leaseToWorker: (key, port) => rec.leases.push([key, port]),
     markFailed: (key, why) => rec.failed.push([key, why]),
@@ -347,6 +348,7 @@ for (const [what, out, extra] of [
   const lines = launchLines(state, 'DS-7');
   t('DS-1831 AC1 a handoff start records one launch line, naming the handoff path', j(lines.map((l) => [l.path, l.kind, l.outcome, l.session, l.routes, l.fallback])),
     j([['handoff', 'resumed', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
+  t('DS-1874 its launch line names the memory lease reserved for it', lines[0]?.reservation, 'lease-local');
   t('DS-1831 AC1 and the worker is given its attempt', rec.spawns[0].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
 }
 
