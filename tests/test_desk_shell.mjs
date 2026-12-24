@@ -706,11 +706,11 @@ t('DS-735 a link is desk:// followed by one of the app\'s routes', [
   'desk://t/desk-skills/DS-676', 'desk://t/desk-skills/DS-676/pr', 'desk://t/desk-skills/BUG-119-5', 'desk://t/desk-skills/issue-81/', 'desk://inbox',
   'desk://inbox/desk-skills/DS-676/pr', 'desk://repos/desk-skills/queue', 'desk://usage', 'desk://t/desk-skills/DS-676?from=slack#x',
   'desk://t/desk-skills/audit.DS-676', 'desk://t/widgets/cleanup', 'desk://t/desk-skills/base-red-release-1.2',
-  'desk://settings', 'desk://settings/install', 'desk://settings/repos/bigbenjoman__desk-skills'].map(deepLinkRoute),
+  'desk://settings', 'desk://settings/install', 'desk://settings/repos/bigbenjoman__desk-skills', 'desk://models', 'desk://models/local'].map(deepLinkRoute),
 ['/t/desk-skills/DS-676', '/t/desk-skills/DS-676/pr', '/t/desk-skills/BUG-119-5', '/t/desk-skills/issue-81', '/inbox',
   '/inbox/desk-skills/DS-676/pr', '/repos/desk-skills/queue', '/usage', '/t/desk-skills/DS-676',
   '/t/desk-skills/audit.DS-676', '/t/widgets/cleanup', '/t/desk-skills/base-red-release-1.2',
-  '/settings', '/settings/install', '/settings/repos/bigbenjoman__desk-skills']);
+  '/settings', '/settings/install', '/settings/repos/bigbenjoman__desk-skills', '/models', '/models/local']);
 t('DS-735 AC4 a path that is not a route, or a key not shaped like a ticket key, opens the Inbox', [
   'desk://nowhere', 'desk://', 'desk://t/desk-skills', 'desk://t/desk-skills/-DS-676', 'desk://t/desk-skills/../../etc', 'desk://t/desk-skills/DS%2D676',
   'desk://t/desk-skills/DS-676/bogus', 'desk://t/desk-skills/DS-676/pr/x', 'desk://constructor', 'desk://__proto__', 'desk://usage/x', 'https://desk/t/a/DS-1', 42, null,

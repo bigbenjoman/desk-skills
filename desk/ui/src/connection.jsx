@@ -173,6 +173,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     es.addEventListener('server', (e) => { try { heard(JSON.parse(e.data)); } catch { /* not JSON */ } });
     es.addEventListener('home', (e) => onto(e, (s, d) => ({ ...s, ...d })));
     es.addEventListener('inbox', (e) => onto(e, (s, d) => ({ ...s, inbox: d })));
+    es.addEventListener('models.changed', (e) => onto(e, (s, d) => ({ ...s, models: d })));
     es.addEventListener('repo', (e) => onto(e, (s, { slug, summary }) => {
       const repos = s.repos ?? [];
       const at = repos.findIndex((r) => r.slug === slug);
@@ -226,9 +227,9 @@ export function useMoved(...parts) {
 // error code) or { url, error } when it does not answer, null before the first answer and while `url`
 // is null. A read that fails after one answered keeps the answer. The answer the window already holds
 // (resources.js), the copy saved from an earlier window included, is drawn until the server's replaces
-// it. An answer younger than `fresh` ms is not read again as the screen opens.
-export function useRead(get, url, again, refused = "desk can't read this.", { fresh = 0 } = {}) {
-  const { data, isError } = useResource(get, url, again, { fresh });
+// it. `options` are useResource's.
+export function useRead(get, url, again, refused = "desk can't read this.", options = {}) {
+  const { data, isError } = useResource(get, url, again, options);
   return useMemo(() => {
     if (!url) return null;
     if (!data) return isError ? { url, error: "The server didn't answer." } : null;

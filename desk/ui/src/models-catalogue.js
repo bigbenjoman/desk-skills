@@ -1,0 +1,175 @@
+// What the Models screen says of the catalogue GET /api/models gives (desk-ui-models.mjs): which models a
+// choice, a search and the filters keep, and each figure in words. Order and score are the server's alone.
+import { listed, plural } from './words.js';
+
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_WORD = { xhigh: 'XHigh' };
+export const effortName = (e) => (e == null ? 'No effort set' : EFFORT_WORD[e] ?? `${e[0].toUpperCase()}${e.slice(1)}`);
+const effortAt = (e) => (e == null ? EFFORTS.length + 1 : EFFORTS.includes(e) ? EFFORTS.indexOf(e) : EFFORTS.length);
+export const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || String(a.effort).localeCompare(String(b.effort));
+export const nameAt = (m, e, join = ' · ') => (e?.effort == null ? m.release : `${m.release}${join}${effortName(e.effort)}`);
+
+// ---- figures -----------------------------------------------------------------------------------------
+const round = (n) => String(Number(n.toFixed(1)));
+export const indexText = (e) => (e?.coding_index == null ? '–' : round(e.coding_index));
+// A cost in pounds, or null where nothing gives a rate for its currency.
+export const poundsOf = (e, fx) => {
+  if (e?.cost_micro == null) return null;
+  const rate = e.currency === 'GBP' ? 1 : fx?.[e.currency]?.gbp;
+  return rate ? (e.cost_micro / 1e6) * rate : null;
+};
+export function costText(e, fx) {
+  if (e?.cost_micro == null) return 'No API price';
+  const gbp = poundsOf(e, fx), mark = e.cost_caveat ? '*' : '';
+  if (gbp == null) return `${(e.cost_micro / 1e6).toFixed(2)} ${e.currency}${mark}`;
+  return `${gbp > 0 && gbp < 0.01 ? 'Under £0.01' : `£${gbp.toFixed(2)}`}${mark}`;
+}
+export const timeText = (e) => (e?.time_s == null ? '–' : e.time_s >= 3600 ? `${(e.time_s / 3600).toFixed(1)} hours` : `${(e.time_s / 60).toFixed(1)} min`);
+export const scoreText = (e) => (e?.score == null ? '–' : String(Math.round(e.score)));
+export const readText = (iso) => {
+  const d = new Date(iso), of = (o) => d.toLocaleString('en-GB', { timeZone: 'UTC', ...o });
+  return `${of({ day: 'numeric', month: 'short', year: 'numeric' })}, ${of({ hour: '2-digit', minute: '2-digit' })} UTC`;
+};
+const DAY = 24 * 60 * 60 * 1000;
+// Scores are saved readings, taken by hand, so a week is the age they are first called old at.
+export const OLD_DAYS = 7;
+export const daysOld = (iso, now) => Math.floor((now - Date.parse(iso)) / DAY);
+
+// ---- what it runs on ---------------------------------------------------------------------------------
+const PLAN = { claude: 'Claude plan', codex: 'Codex plan', 'opencode-go': 'OpenCode Go' };
+const PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
+const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
+const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
+const uniq = (xs) => [...new Set(xs)];
+const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
+export const planNames = (m) => uniq(covering(m).flatMap((r) => r.plans.map((p) => PLAN[p.kind] ?? p.kind)));
+export const availability = (m) => (m.prohibited ? 'Not allowed' : m.runnable ? 'You can run it' : covering(m).length ? 'Held' : 'No plan');
+export function runsOn(m, best) {
+  if (m.prohibited || !covering(m).length) return { on: availability(m), note: '' };
+  const own = uniq(covering(m).map((r) => harnessName(r.harness)));
+  const note = !m.runnable ? 'Held by its source’s list' : best?.harness && !own.includes(harnessName(best.harness)) ? `Measured in ${harnessName(best.harness)}` : '';
+  return { on: listed(planNames(m)), note };
+}
+
+// ---- eight agents on one Mac -------------------------------------------------------------------------
+const gb = (n) => `${Math.round(n)} GB`;
+// An agent's speed never rounds up, so one just short of the mark never reads as reaching it.
+export const eachText = (l) => (l.tokens_per_second_each == null ? null : l.at_most ? `Under ${Math.floor(l.tokens_per_second_each) + 1}` : String(Math.floor(l.tokens_per_second_each)));
+export function verdictOf(l, agents = 8) {
+  if (l.verdict === 'passes') return { word: 'Passes', tone: 'good' };
+  if (l.verdict === 'too_slow') return { word: 'Too slow', tone: 'warn' };
+  if (l.verdict === 'too_big') return { word: 'Too big', tone: 'warn' };
+  if (l.verdict === 'fast_no_score') return { word: 'Fast, no score', tone: 'plain' };
+  return { word: l.tested_agents == null ? 'Not tested' : l.tested_agents === agents ? 'Memory not known' : `Not tested at ${agents}`, tone: 'plain' };
+}
+// The Ranked view's short form: its verdict, and the figure behind it.
+export function localBrief(m, l) {
+  if (m.weights === 'closed') return { word: 'Closed', tone: 'none', note: '' };
+  if (!l) return { word: m.weights === 'open' ? 'Not read' : 'Not known', tone: 'none', note: '' };
+  const each = eachText(l);
+  const note = l.verdict === 'too_big' ? gb(l.memory_gb) : each != null ? `${each} tokens/s${l.at_most ? '' : ' each'}` : l.memory_gb != null ? `Fits, ${gb(l.memory_gb)}` : '';
+  return { ...verdictOf(l), note };
+}
+export const memoryText = (l, of) => (l.weights_gb == null ? 'Not known' : l.memory_gb > of ? `${gb(l.memory_gb)}, over ${of}` : `${gb(l.weights_gb)}${l.context_gb ? ` + ${gb(l.context_gb)} context` : ''} of ${of}`);
+
+// ---- which models ------------------------------------------------------------------------------------
+export const SCOPES = [['mine', 'Models you can run'], ['all', 'All measured models'], ['open', 'Open weights'], ['fits', 'Fits a 256 GB Mac'], ['pass', 'Runs 8 agents locally']];
+export const SCOPE_SAID = { mine: '', all: '', open: ', open weights', fits: ', fits a 256 GB Mac', pass: ', runs 8 agents on a 256 GB Mac' };
+const measured = (m) => m.efforts.some((e) => e.measured);
+const IN_SCOPE = {
+  mine: (m) => m.runnable, all: measured, open: (m) => m.weights === 'open',
+  fits: (m, l) => l?.memory_gb != null && l.verdict !== 'too_big', pass: (m, l) => l?.verdict === 'passes',
+};
+export const inScope = (items, scope, local) => items.filter((m) => IN_SCOPE[scope](m, local.get(m.id)));
+// The best of a choice, which is never one desk may not run, nor one with no rank.
+export const pickOf = (items, scope) => items.find((m) => m.rank != null && !m.prohibited && (scope !== 'all' || m.runnable)) ?? null;
+
+const NONE = 'Not known';
+const FRESH = [`Read in the last ${OLD_DAYS} days`, 'Older'];
+// The filter panel's fields. One of a route, or of an effort, is met only where a single route, or a single
+// effort, meets every one chosen: a plan and a region on two different routes are not a way to run it.
+export const FIELDS = [
+  { id: 'state', label: 'Availability', of: (m) => [availability(m)] },
+  { id: 'provider', label: 'Provider', route: (r) => [PROVIDER[r.provider] ?? r.provider] },
+  { id: 'plan', label: 'Subscription', route: (r) => r.plans.map((p) => `${PLAN[p.kind] ?? p.kind}${p.plan ? ` · ${p.plan}` : ''}`) },
+  { id: 'licence', label: 'Weight licence', of: (m) => [m.weights === 'closed' ? 'Closed weights' : m.weight_licence ?? NONE] },
+  { id: 'effort', label: 'Effort', effort: (e) => [effortName(e.effort)] },
+  { id: 'harness', label: 'Measured in', effort: (e) => [harnessName(e.harness) ?? NONE] },
+  { id: 'tool', label: 'Capability', route: (r) => r.tools },
+  { id: 'region', label: 'Region', route: (r) => [r.region ?? NONE] },
+  { id: 'version', label: 'Benchmark version', effort: (e) => [e.version ?? NONE] },
+  { id: 'fresh', label: 'Freshness', effort: (e, now) => [FRESH[daysOld(e.read_at, now) < OLD_DAYS ? 0 : 1]] },
+];
+const valuesOf = (f, m, now) => (f.of ? f.of(m) : f.route ? m.routes.flatMap(f.route) : m.efforts.filter((e) => e.measured).flatMap((e) => f.effort(e, now)));
+export const optionsOf = (f, items, now) => uniq(items.flatMap((m) => valuesOf(f, m, now))).sort(f.id === 'effort' ? (a, b) => effortAt(a.toLowerCase()) - effortAt(b.toLowerCase()) : undefined);
+export const activeFilters = (filters) => Object.entries(filters).filter(([, v]) => v !== '' && v != null);
+
+// What a search reads of a model, worked out once for each model an answer holds.
+const searched = new WeakMap();
+const searchText = (m) => {
+  if (!searched.has(m)) searched.set(m, [m.release, m.publisher, ...planNames(m), ...m.routes.map((r) => r.path)].join('\n').toLowerCase());
+  return searched.get(m);
+};
+const largest = (a, b) => (a === b ? 0 : a == null ? 1 : b == null ? -1 : b - a);
+// The rows of `items` that the search and filters keep, in the order they came: each { m, best, efforts }, the
+// efforts best first. A filter on an effort leaves only the efforts that meet it, so a row is then its model's
+// best among those, and the rows go by that. One with no score is last, and equal ones keep the order they came in.
+export function rowsOf(items, { query = '', filters = {}, fx = {}, now = Date.now() } = {}) {
+  const want = query.trim().toLowerCase();
+  const on = new Map(activeFilters(filters));
+  const max = on.has('max') ? Number(on.get('max')) : null;
+  const chosen = FIELDS.filter((f) => on.has(f.id));
+  const by = (kind) => chosen.filter((f) => f[kind]).map((f) => [f[kind], on.get(f.id)]);
+  const [ofModel, ofRoute, ofEffort] = [by('of'), by('route'), by('effort')];
+  const meets = (tests, x) => tests.every(([of, v]) => of(x, now).includes(v));
+  const cut = ofEffort.length > 0 || max != null;
+  const out = [];
+  for (const m of items) {
+    if (want && !searchText(m).includes(want)) continue;
+    if (!meets(ofModel, m) || (ofRoute.length && !m.routes.some((r) => meets(ofRoute, r)))) continue;
+    const efforts = cut ? m.efforts.filter((e) => e.measured && meets(ofEffort, e) && (max == null || (poundsOf(e, fx) ?? Infinity) <= max)) : m.efforts;
+    if (cut && !efforts.length) continue;
+    out.push({ m, best: efforts[0] ?? null, efforts });
+  }
+  return cut ? out.sort((a, b) => largest(a.best.score, b.best.score)) : out;
+}
+
+// ---- the sentences -----------------------------------------------------------------------------------
+const less = (a, b, what) => {
+  const v = Math.round((1 - a / b) * 100);
+  return v === 0 ? `the same ${what}` : `${Math.abs(v)}% ${v < 0 ? 'more' : 'less'} ${what}`;
+};
+// Why `best` was picked, against the highest coding index of the models that can be run.
+export function pickWhy(best, items) {
+  const rows = items.filter((m) => m.runnable).flatMap((m) => m.efforts).filter((e) => e.score != null);
+  if (!rows.length) return '';
+  const top = rows.reduce((a, b) => (b.coding_index > a.coding_index || (b.coding_index === a.coding_index && b.cost_micro < a.cost_micro) ? b : a));
+  const gap = Number((top.coding_index - best.coding_index).toFixed(1));
+  if (gap === 0) return 'The top score of the models you can run.';
+  if (gap < 0) return `${plural(-gap, 'point')} above the best of the models you can run.`;
+  return `${plural(gap, 'point')} below the top score of ${indexText(top)}, for ${less(best.cost_micro, top.cost_micro, 'cost')} and ${less(best.time_s, top.time_s, 'time')}.`;
+}
+// What the first model whose highest effort costs much more than its best one gains by it.
+export function effortWhy(items) {
+  for (const m of items) {
+    const best = m.efforts[0], most = m.efforts.filter((e) => e.score != null).sort(byEffort).at(-1);
+    if (best?.score == null || most === best || most.cost_micro < 2 * best.cost_micro) continue;
+    const more = Number((most.coding_index - best.coding_index).toFixed(1));
+    return `${m.release} at ${effortName(most.effort)} costs ${round(most.cost_micro / best.cost_micro)} times as much as at ${effortName(best.effort)}, for ${more > 0 ? plural(more, 'more point') : 'no more points'}.`;
+  }
+  return '';
+}
+// The local view's headline and the lines under it. `mine` is the best model that can be run now, { m, best }.
+export function localSaid(items, mine, { agents, memory_gb }) {
+  const passes = items.filter((m) => m.local.verdict === 'passes');
+  const slow = items.find((m) => m.local.verdict === 'too_slow' && m.coding_index != null);
+  const best = passes[0];
+  const head = !best ? 'No scored model passes yet' : passes.length === 1 ? `${best.release} is the only scored model that passes` : `${passes.length} scored models pass, ${best.release} with the best score`;
+  const against = mine ? `, against ${indexText(mine.best)} for ${nameAt(mine.m, mine.best, ' at ')}` : '';
+  return { head, why: [
+    best && `It gives ${agents} agents about ${eachText(best.local)} tokens a second each. Its coding index is ${indexText(best)}${against}.`,
+    slow && `${slow.release} scores ${indexText(slow)}${slow.local.memory_gb != null ? ` and fits in ${memory_gb} GB` : ''}, but is too slow for ${agents} agents.`,
+  ].filter(Boolean).join(' ') };
+}
+// Whom to credit for figures: { name, site } once each.
+export const creditsOf = (sources) => [...new Map(sources.filter((s) => s?.site).map((s) => [s.site, { name: s.attribution ?? s.site, site: s.site }])).values()];

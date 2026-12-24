@@ -12,7 +12,8 @@
 //            { publisher, release, basis, version, harness, harness_version, effort, figures, run?, missing? }
 //            `basis` whose figure it is (models-store.mjs BASES), `version` the benchmark's, and `missing` why any
 //            of version, harness, harness_version or effort is null (models-common.mjs MISSING)
-//   figures  [{ metric, value, unit, currency?, token_class?, missing? }], `missing` why its value is null
+//   figures  [{ metric, value, unit, currency?, token_class?, caveat?, missing? }], `missing` why its value is null, `caveat`
+//            true where the source marks it as one to be careful with
 //     coding_index          points          coding_index.<part>   points, percent or share: one part of the index
 //     cost_per_task         micro, of `currency`, a whole number      time_per_task      seconds
 //     tokens_per_task       tokens, of `token_class`: input, cache_read, cache_write, output or reasoning
@@ -46,7 +47,8 @@ const DETAILS = ['version', 'harness', 'harness_version', 'effort'];
 const figureKey = (f) => (f.token_class ? `${f.metric}.${f.token_class}` : f.metric);
 
 function figureFault(f, local) {
-  if (!within(f, ['metric', 'value', 'unit', 'currency', 'token_class', 'missing'])) return 'unknown_field';
+  if (!within(f, ['metric', 'value', 'unit', 'currency', 'token_class', 'caveat', 'missing'])) return 'unknown_field';
+  if (f.caveat !== undefined && f.caveat !== true) return 'invalid_field';
   const units = typeof f.metric === 'string' ? unitsOf(f.metric) : null;
   if (!units) return 'unknown_metric';
   if (!units.includes(f.unit)) return 'invalid_unit';
@@ -103,7 +105,7 @@ function observationsOf(r, model_id, source, as_of, base) {
   const { version, ...details } = r.missing ?? {};
   return r.figures.map((f) => ({
     id: idFrom(base.owner, 'observation', resultKey(shared), f.metric, f.token_class ?? null), version: 1, ...shared,
-    metric: f.metric, value: f.value ?? null, unit: f.unit, currency: f.currency ?? null, token_class: f.token_class ?? null, tier: null,
+    metric: f.metric, value: f.value ?? null, unit: f.unit, currency: f.currency ?? null, token_class: f.token_class ?? null, tier: null, ...(f.caveat ? { caveat: true } : {}),
     missing: { route_id: 'not_applicable', tier: 'not_applicable', ...details, ...(version ? { metric_version: version } : {}), ...(f.value == null ? { value: f.missing } : {}),
       ...(f.currency == null ? { currency: 'not_applicable' } : {}), ...(f.token_class == null ? { token_class: 'not_applicable' } : {}) },
   }));
@@ -177,7 +179,7 @@ const newest = (a, b) => Date.parse(b.as_of) - Date.parse(a.as_of) || Date.parse
 function resultOf(key, live, all, modelOf, now) {
   const from = [...(live.length ? live : all)].sort((a, b) => Date.parse(a.captured_at) - Date.parse(b.captured_at)), o = from.at(-1);
   const lapsed = (f) => over(f.source.rights_until, now);
-  const figures = Object.fromEntries(from.map((f) => [figureKey(f), { value: f.value, unit: f.unit, currency: f.currency, missing: f.missing?.value ?? null, ...(lapsed(f) ? { lapsed: true } : {}) }]));
+  const figures = Object.fromEntries(from.map((f) => [figureKey(f), { value: f.value, unit: f.unit, currency: f.currency, missing: f.missing?.value ?? null, ...(f.caveat ? { caveat: true } : {}), ...(lapsed(f) ? { lapsed: true } : {}) }]));
   const { weights_gb, context_gb } = o.run ?? {};
   const { publisher, release } = modelOf.get(o.model_id) ?? {};
   return { id: sha256(key).slice(0, 16), model_id: o.model_id, publisher, release, route_id: o.route_id, basis: o.basis ?? 'unstated', source: { ...o.source, site: site(o.source.url) }, documents: [...new Set(from.map((f) => f.source.sha256))], as_of: o.as_of, read_at: o.captured_at,

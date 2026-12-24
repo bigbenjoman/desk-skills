@@ -190,7 +190,16 @@ export function FirstRun({ found, open }) {
   );
 }
 
-// The app's one dialog (screen-spec §9.4): a change for a whole batch or repo goes ahead only once
+// Keeps Tab inside a dialog's `box`: from its last control to its first, and back.
+export function keepTab(e, box) {
+  if (e.key !== 'Tab') return;
+  const all = [...(box?.querySelectorAll('button:not(:disabled), input, select') ?? [])];
+  const i = all.indexOf(document.activeElement);
+  const to = e.shiftKey ? (i <= 0 ? all.at(-1) : null) : (i === all.length - 1 ? all[0] : null);
+  if (to) { e.preventDefault(); to.focus(); }
+}
+
+// The app's one dialog for a write (screen-spec §9.4): a change for a whole batch or repo goes ahead only once
 // `word` is typed exactly. The safe button has the focus, Esc or it closes with nothing run, and the
 // focus goes back to whatever had it when the dialog opened. Keys pressed inside go no further, so the
 // screen's own shortcuts stay off while it is open.
@@ -210,11 +219,7 @@ export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
     if (e.key === 'Enter' && e.target?.tagName === 'INPUT') { e.preventDefault(); if (ok && !blocked) onConfirm(typed); return; }
-    if (e.key !== 'Tab') return;
-    const all = [...(box.current?.querySelectorAll('button:not(:disabled), input') ?? [])];
-    const i = all.indexOf(document.activeElement);
-    const to = e.shiftKey ? (i <= 0 ? all.at(-1) : null) : (i === all.length - 1 ? all[0] : null);
-    if (to) { e.preventDefault(); to.focus(); }
+    keepTab(e, box.current);
   };
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay" onKeyDown={key}

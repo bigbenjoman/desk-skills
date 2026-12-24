@@ -202,6 +202,11 @@ for (const [code, more] of Object.entries(faults)) {
   const d = desk();
   t(`a result with ${code} is set aside, and the rest kept`, [d.take(doc([result(OPEN, 'max', three(2, 2, 2)), { ...good[0], ...more }])).set_aside, d.all().length], [[{ in: 'results', index: 1, code }], 1]);
 }
+{
+  const d = desk(), marked = (caveat) => doc([result(OPEN, 'max', [fig('coding_index', 30), fig('cost_per_task', 5, { caveat })])]);
+  t('DS-1885 a figure its source marks with a caveat keeps it, and the ones beside it have none', [d.take(marked(true)).status, d.all()[0].figures.cost_per_task.caveat, d.all()[0].figures.coding_index.caveat ?? null], ['published', true, null]);
+  t('DS-1885 a caveat is true or it is not given', d.take(marked('see note')).code, 'no_valid_rows');
+}
 t('a harness nobody named needs its reason', desk().take(doc([{ ...good[0], harness: null }])).set_aside, [{ in: 'results', index: 0, code: 'missing_reason' }]);
 {
   const d = desk();
