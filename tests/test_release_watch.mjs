@@ -3,11 +3,11 @@
 // covers: desk/bin/release-watch.mjs desk/bin/maintenance.mjs desk/bin/installed.mjs desk/bin/desk-q.mjs desk/bin/lever-registry.mjs desk/bin/stuck-time.mjs
 // Scratch git repos, a scratch desk home and a stand-in gh only.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { compare, windowOf, figures, watchRelease, pinBlocks, recordRelease, readWatch, readReleases, fyiState, chargedRows, liveSpans, liveChanges, releaseCaused, rollbackPush, WINDOW_TICKETS, MIN_TICKETS } from '../desk/bin/release-watch.mjs';
+import { checkDue, compare, windowOf, figures, watchRelease, pinBlocks, recordRelease, readWatch, readReleases, fyiState, chargedRows, liveSpans, liveChanges, releaseCaused, rollbackPush, WINDOW_TICKETS, MIN_TICKETS } from '../desk/bin/release-watch.mjs';
 import { parkedHours } from '../desk/bin/stuck-time.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
 import { heldCommits, pruneReleases } from '../desk/bin/installed.mjs';
@@ -163,6 +163,95 @@ t('AC1 hold: a judged release holds nothing', [...heldCommits(h1)], []);
 out = watchRelease({ dir: d1, src: S, home: h1, at: new Date(T0 + 5 * H), rowsFor: clean });
 t('AC1 step: a judged release is not read again', [out.lines, reads], [[], 2]);
 
+// ---- DS-1928: the check runs apart from the pass, on a lock of its own -------------------------------------
+const lockAt = (dir, name) => { mkdirSync(join(dir, name), { recursive: true }); writeFileSync(join(dir, name, 'pid'), String(process.pid)); };
+const dropLock = (dir, name) => rmSync(join(dir, name), { recursive: true });
+const d8 = join(S, 'maint1928');
+const h8 = join(S, 'home1928');
+const step8 = (hours, over = {}) => watchRelease({ dir: d8, src: S, home: h8, at: new Date(T0 + hours * H), rowsFor: clean, ...over });
+const due8 = (hours) => checkDue({ dir: d8, src: S, at: new Date(T0 + hours * H) });
+recordRelease(d8, { at: T0, from: P, to: R, merges: 2 }, h8);
+t('DS-1928 due: a release not yet judged is due a check', due8(1), true);
+lockAt(d8, 'release-check.lock.d');
+reads = 0;
+out = step8(1);
+t('DS-1928 AC2: while one check runs, no second is due and one started anyway reads nothing', [due8(1), out.lines, reads], [false, [], 0]);
+dropLock(d8, 'release-check.lock.d');
+const during = [];
+out = step8(1, { rowsFor: () => { during.push(existsSync(join(d8, 'release-check.lock.d')), existsSync(join(d8, 'release.lock.d'))); lockAt(d8, 'release.lock.d'); return clean(); } });
+t('DS-1928: while the logs are read the check holds its own lock and not the release\'s', during, [true, false]);
+t('DS-1928: an install still going when the rows are read leaves the release for the next check', [/nothing judged/.test(out.lines[0]), readWatch(d8).judged?.[R] ?? null, existsSync(join(d8, 'release-check.lock.d'))], [true, null, false]);
+dropLock(d8, 'release.lock.d');
+// A check killed while it reads: its lock names a process that is gone.
+const dead = spawnSync(process.execPath, ['-e', '']).pid;
+mkdirSync(join(d8, 'release-check.lock.d'));
+writeFileSync(join(d8, 'release-check.lock.d', 'pid'), String(dead));
+t('DS-1928 AC4: a killed check is due again an hour after it began, not before', [due8(1.5), due8(3)], [false, true]);
+let threw = null;
+try { step8(3, { rowsFor: () => { throw new Error('crashed'); } }); } catch (e) { threw = e.message; }
+t('DS-1928 AC4: a check that crashes leaves no lock held', [threw, existsSync(join(d8, 'release-check.lock.d')), existsSync(join(d8, 'release.lock.d'))], ['crashed', false, false]);
+out = step8(5);
+t('DS-1928 AC4: the next one due judges the release', [readWatch(d8).judged[R].verdict, out.lines.length], ['clean', 1]);
+// The watch state is read again before judging: a rollback by hand while the logs were read stands.
+const d9 = join(S, 'maint1928b');
+recordRelease(d9, { at: T0, from: P, to: R, merges: 2 }, h8);
+out = watchRelease({ dir: d9, src: S, home: h8, at: new Date(T0 + 3 * H), rowsFor: () => {
+  writeFileSync(join(d9, 'release-watch.json'), JSON.stringify({ ...readWatch(d9), pinned: { commit: P, tripped: R, pr: 5 } }));
+  return [...before, ...many(10, R, { fix_tries: 2 })];
+} });
+t('DS-1928: a release rolled back by hand while the logs were read is not judged over it', [out.lines, readWatch(d9).pinned.pr, readWatch(d9).judged ?? null], [[], 5, null]);
+
+// AC5 and AC6: one configured repo, with finished tickets on both releases and a park in one's log.
+const kept = join(S, 'kept');
+const keptState = join(kept, '.desk-autopilot', 'o__app');
+mkdirSync(join(kept, '.config/desk/repos/o__app'), { recursive: true });
+writeFileSync(join(kept, '.config/desk/repos/o__app/config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `o/app` |\n| Default branch | `main` |\n');
+mkdirSync(join(kept, 'desk/repos/o__app'), { recursive: true });
+for (const x of ['logs', 'workers']) mkdirSync(join(keptState, x), { recursive: true });
+const logOf = (k) => join(keptState, 'logs', `${k}.log`);
+const logText = (k, park) => [
+  { type: 'desk_spawn', session: `s-${k}`, stage: '0', model: 'opus', effort: 'high', at: iso(T0 + H) }, { type: 'system', subtype: 'init', session_id: `s-${k}`, model: 'claude-opus-5-6' },
+  { type: 'assistant', timestamp: iso(T0 + 2 * H), message: { id: `m-${k}`, content: [{ type: 'text', text: `AUTOPILOT_PARK: ${park}` }] } }, { type: 'result', subtype: 'success', session_id: `s-${k}`, total_cost_usd: 1.5, usage: { input_tokens: 5, output_tokens: 5 } },
+].map((x) => JSON.stringify(x)).join('\n') + '\n';
+const tickets8 = {};
+for (const [i, commit] of [P, P, R, R].entries()) {
+  const k = `K-${i}`;
+  tickets8[k] = { key: k, state: 'done', branch: `fix/${k}`, added_at: iso(T0 + i * 60_000), merged_at: iso(T0 + 3 * H + i * 60_000), fix_tries: [{ at: iso(T0 + 2 * H), kind: 'checks' }] };
+  writeFileSync(join(keptState, 'workers', `${k}.runs.jsonl`), `${JSON.stringify({ at: iso(T0 + H), ticket: k, session: `s-${k}`, desk_commit: commit, levers: [] })}\n`);
+  writeFileSync(logOf(k), logText(k, 'the base is red'));
+  utimesSync(logOf(k), new Date(T0 + 3 * H), new Date(T0 + 3 * H));
+}
+writeFileSync(join(kept, 'desk/repos/o__app/queue.json'), JSON.stringify({ version: 1, tickets: tickets8 }));
+writeFileSync(join(keptState, 'post-merge.jsonl'), `${JSON.stringify({ kind: 'revert', ticket: 'K-3', at: iso(T0 + 4 * H) })}\n${JSON.stringify({ kind: 'scan', complete: true, at: iso(T0 + 5 * H) })}\n`);
+const savedRows = join(kept, 'rows.json');
+const rowsNow = (saved) => {
+  const p = spawnSync(process.execPath, ['--input-type=module', '-e', `const { machineRows } = await import(${JSON.stringify(join(ROOT, 'desk/bin/release-watch.mjs'))}); console.log(JSON.stringify(machineRows({ since: ${T0 - H}, now: ${T0 + 6 * H}, saved: ${JSON.stringify(saved)} })));`],
+    { encoding: 'utf8', env: { ...process.env, HOME: kept, DESK_HOME: join(kept, 'desk'), DESK_CONFIG_ROOT: join(kept, '.config/desk') } });
+  try { return JSON.parse(p.stdout); } catch { return p.stderr; }
+};
+const plain = rowsNow(null);
+const first8 = rowsNow(savedRows);
+const second8 = rowsNow(savedRows);
+const parksIn = (rows) => rows.map((x) => x.parks_by_class);
+t('DS-1928 AC6: the rows read four tickets and their parks', [plain.length, parksIn(plain)[0], plain[3].reverts], [4, { 'base red': 1 }, 1]);
+t('DS-1928 AC6: with saved readings, written or read back, the rows are the same', [JSON.stringify(first8) === JSON.stringify(plain), JSON.stringify(second8) === JSON.stringify(plain)], [true, true]);
+t('DS-1928 AC6: and so are the verdict and the figures', [JSON.stringify(compare(rel, second8)) === JSON.stringify(compare(rel, plain)), compare(rel, plain).trips.map((x) => x.metric), compare(rel, plain).before.tickets], [true, ['post-merge-revert'], 2]);
+// A log's text changed under the same size and time shows whether it was read: only a reader would see it.
+const swap = (k, later) => {
+  writeFileSync(logOf(k), logText(k, 'usage limit....'));
+  utimesSync(logOf(k), new Date(T0 + 3 * H), new Date(T0 + 3 * H + later));
+};
+swap('K-0', 0);
+swap('K-1', 5_000);
+const third8 = rowsNow(savedRows);
+t('DS-1928 AC5: a finished ticket\'s logs are not read again until they change', parksIn(third8).slice(0, 2), [{ 'base red': 1 }, { quota: 1 }]);
+t('DS-1928 AC5: a queue entry that changed is read again', (() => {
+  tickets8['K-0'].state = 'parked';
+  writeFileSync(join(kept, 'desk/repos/o__app/queue.json'), JSON.stringify({ version: 1, tickets: tickets8 }));
+  const got = rowsNow(savedRows)[0];
+  return [got.state, got.parks_by_class];
+})(), ['parked', { quota: 1 }]);
+
 // ---- DS-1517: the 9 Dec shape ----------------------------------------------------------------------------
 // R went in at 19:55Z and was judged at 21:34Z on ten tickets a side: the "now" ten were desk-skills
 // tickets mostly started on P before 19:55 (fix tries 1.20), the "before" ten mixed desk-skills and app
@@ -309,6 +398,24 @@ const pushed = rollbackPush({ dir: f.dir, self: 'o__desk-skills', pushRow: () =>
 t('DS-1517 AC4 push: the rollback is pushed once under its own key, with the needs-you text', [pushed.length, pushed[0]?.key, pushed[0]?.text === asks[0].text], [1, `release-rollback-${f.r.slice(0, 12)}`, true]);
 t('DS-1517 AC4 push: none where the push row says no; an unset row reads as yes', [rollbackPush({ dir: f.dir, self: 'o__desk-skills', pushRow: () => 'no' }), rollbackPush({ dir: f.dir, self: 'o__desk-skills', pushRow: () => null }).length, rollbackPush({ dir: join(S, 'no-rollback'), self: 'o__desk-skills', pushRow: () => 'yes' })], [[], 1, []]);
 t('DS-1517 AC4 push: only the repo the needs-you item went to sends it, as every repo\'s pass reads the watch', [readWatch(f.dir).notice?.by, rollbackPush({ dir: f.dir, self: 'o__app', pushRow: () => 'yes' })], ['o__desk-skills', []]);
+
+// DS-1928 AC4: a check killed after its verdict, before its rollback was done, is finished by the next one.
+const g5 = fixture('ds1928-killed');
+recordRelease(g5.dir, { at: T0, from: g5.p, to: g5.r, merges: 2 }, g5.home);
+const trip5 = () => [...many(10, g5.p), row(g5.r, { reverts: 1 }), ...many(9, g5.r)];
+const at5 = (hours, over = {}) => watchRelease({ dir: g5.dir, src: g5.src, at: new Date(T0 + hours * H), rowsFor: trip5, home: g5.home, state: g5.state, restart: () => [], ...over });
+writeFileSync(join(g5.dir, 'release-watch.json'), JSON.stringify({ checked_at: iso(T0 + 2 * H), judged: { [g5.r]: { at: iso(T0 + 2 * H), from: g5.p, verdict: 'tripped' } },
+  rolling_back: { tripped: g5.r, previous: g5.p, metric: 'post-merge-revert', evidence: 'T-X was reverted after merging', samples: { now: ['o__app T-X'], before: ['o__app T-Y'] } } }));
+out = at5(4, { rowsFor: () => { throw new Error('read the logs'); } });
+t('DS-1928 AC4: the next check finishes a rollback one was killed in, reading no logs',
+  [readlinkSync(join(g5.home, 'current')), readWatch(g5.dir).pinned?.pr, readAsks(g5.state).length, readWatch(g5.dir).rolling_back ?? null], ['releases/p1', 77, 1, null]);
+// Killed once the pin and its PR were written, it only has the needs-you item left to raise.
+writeFileSync(join(g5.dir, 'release-watch.json'), JSON.stringify({ ...readWatch(g5.dir), notice: undefined, rolling_back: { tripped: g5.r, previous: g5.p, metric: 'm', evidence: 'e', samples: null, pinned: true } }));
+out = at5(6);
+t('DS-1928 AC4: one killed after its revert PR was opened keeps that PR', [out.lines.some((l) => /revert PR #77 was opened before/.test(l)), readWatch(g5.dir).pinned?.pr, readWatch(g5.dir).notice?.key], [true, 77, `release-rollback-${g5.r.slice(0, 12)}`]);
+// A pin lifted since (desk-q rollback --unpin, a newer install) ends it.
+writeFileSync(join(g5.dir, 'release-watch.json'), JSON.stringify({ judged: readWatch(g5.dir).judged, rolling_back: { tripped: g5.r, previous: g5.p, metric: 'm', evidence: 'e', samples: null, pinned: true } }));
+t('DS-1928 AC4: a rollback whose pin was lifted since is not made again', checkDue({ dir: g5.dir, src: g5.src, at: new Date(T0 + 8 * H) }), false);
 
 // DS-1517 AC4: the pin holds the tripped release, not the next one main moved on to.
 const g3 = fixture('ds1517-pin');
