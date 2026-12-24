@@ -267,6 +267,15 @@ export function promotionChecksCall(rec, v, { alive, push }) {
   return c.call === 'spawn' ? { ...c, fix: { ...c.fix, failing: v.failing } } : c;
 }
 
+// promotionChecksCall of promotion PR `v` ({ pr, head }) failing `failing`, as { c, red, recorded }: `red` the
+// batch's `promotion.red` record where the call leaves the PR to the person, else null, and `recorded` whether
+// `was`, the record so far, says it already, so there is nothing to write.
+export function promotionRedCall(rec, v, failing, was, { at, ...opts }) {
+  const c = promotionChecksCall(rec, { pr: v.pr, head: v.head, failing }, opts);
+  const red = c.call === 'stuck' || c.call === 'person' ? { pr: v.pr, head: v.head, checks: failing, why: c.why, tried: c.tried, since: was?.pr === v.pr ? was.since : at } : null;
+  return { c, red, recorded: !!red && !!was && ['pr', 'head', 'why', 'tried'].every((k) => was[k] === red[k]) && was.checks?.join() === red.checks.join() };
+}
+
 export function promotionChecksTicket({ key, base, source, fix }) {
   return [
     `# ${key}`, '',
