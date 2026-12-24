@@ -9,7 +9,8 @@
 //
 // A view: { v, at, fingerprint, unread, repos: [{ slug, me, headline, counts, roots, path, items, unexplained,
 // cleared }] }. `me` is the person whose steps are the reader's own. A kept view has `cleared` and each root's
-// `returned` (withHistory); buildView alone, which has no earlier build to compare with, has neither.
+// `returned` (withHistory, and `whole` while a queue is unread); buildView alone, which has no earlier build to
+// compare with, has neither.
 //   counts       { waiting, needs, putoff, running }: ticket rows, as desk-q groups them, and the tickets a
 //                worker is on. A needs-you item that is no ticket's row (a check after merge, an ask of the
 //                repo) has no node in the graph, so none here
@@ -130,6 +131,9 @@ const PARK_VERBS = {
   undraft: 'undraft and merge the PR of', merge: 'merge the PR of', conflict: 'resolve the conflict on the PR of',
 };
 
+// A PR's states (wait-graph.mjs prStates) as a reader sees them; any other reads as it is.
+const PR_STATES = { red: 'failing checks', conflict: 'a merge conflict', behind: 'behind its base', 'review-tries': 'review tries spent', 'fix-tries': 'fix tries spent' };
+
 // Who clears root `n` and what they do: { who, authority, action, act, together }. `act` is the code of a
 // person's step (step-acts.mjs), which every one has and by which alone two of the same person's are one
 // step; `together` names that step, null for a kind that never joins. `prOf(n)` is what is known of a PR
@@ -179,7 +183,7 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
       const label = `${incoming.some((e) => e.kind === 'epic-merge') ? 'epic ' : ''}${n.key}`, w = waits(label);
       if (w?.by === 'person') return person(me, w.action, { act: w.act, together: w.together });
       const states = [...new Set(incoming.flatMap((e) => (e.kind === 'pr-state' ? e.states : [])))];
-      if (states.length) return desk(`clear ${n.key} (${states.join(', ')})`);
+      if (states.length) return desk(`clear ${n.key} (${states.map((s) => PR_STATES[s] ?? s).join(', ')})`);
       if (w) return desk(w.action);
       // Nothing recorded stands between it and the merge, so whose it is is the merge grant's to say.
       const { action, ...act } = mergeAsk(label);
@@ -502,6 +506,8 @@ export function buildView(batches, { now = Date.now(), slugs = [], person = null
 // ---- the kept view -----------------------------------------------------------------------------
 
 export const unblockDir = () => join(E.HOME, '.desk-autopilot', 'unblock');
+// Where unblock-refresh.mjs writes the map's pages.
+export const mapPagesDir = (dir = unblockDir()) => join(dir, 'pages');
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 
 // The files the view is read from, by batch: its queue and archive, and in its state folder what the graph
@@ -531,14 +537,16 @@ const fingerprint = (repos, person) => inputsPrint(inputFiles(repos), [fileURLTo
 export const unreadOf = (unread, slug) => (unread ?? []).filter((u) => u.startsWith(`${slug}: `) || u.includes(`/repos/${slug}/`));
 
 // `view` with what only two builds can say, `last` being the one kept before it: each repo's `cleared`, and
-// on each root now the person's `returned`, when it passed to them from desk (null where it did not). A repo
-// with a queue unread keeps the list it had: its missing roots are unseen, not cleared.
+// on each root now the person's `returned`, when it passed to them from desk (null where it did not). While a
+// queue of any repo is unread, a root missing here is unseen, not cleared, and one may stand in for another, as
+// waits cross repos: such a view adds nothing to `cleared`, and keeps the repos of the last build that read
+// every queue as `whole`, for the next to compare with.
 export function withHistory(view, last) {
   const day = (iso) => String(iso).slice(0, 10); // cut-ok: a date
-  const was = new Map((last?.v === VERSION ? last.repos ?? [] : []).map((r) => [r.slug, r]));
-  return { ...view, repos: view.repos.map((r) => {
+  const whole = last?.v === VERSION ? last.whole ?? last.repos ?? [] : [], was = new Map(whole.map((r) => [r.slug, r])), blind = !!view.unread?.length;
+  return { ...view, ...(blind ? { whole } : {}), repos: view.repos.map((r) => {
     const before = was.get(r.slug), had = new Map((before?.roots ?? []).map((x) => [x.id, x])), here = new Set(r.roots.map((x) => x.id));
-    const gone = unreadOf(view.unread, r.slug).length ? [] : [...had.values()].filter((x) => !here.has(x.id));
+    const gone = blind ? [] : [...had.values()].filter((x) => !here.has(x.id));
     const returned = (x) => (x.desk_may_act === 'yes' ? null : had.get(x.id)?.desk_may_act === 'yes' ? view.at : had.get(x.id)?.returned ?? null);
     return { ...r, roots: r.roots.map((x) => ({ ...x, returned: returned(x) })),
       cleared: [...gone.map(({ id, key, label, kind, action, who, desk_may_act, frees }) => ({ id, key, label, kind, action, who, desk_may_act, frees: frees.count, at: view.at })), ...(before?.cleared ?? [])]

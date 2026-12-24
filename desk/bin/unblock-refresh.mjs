@@ -22,12 +22,12 @@ import * as E from './desk-env.mjs';
 import { jiraBrowseOf } from './desk-q-json.mjs';
 import { lock, unlock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { STALE_MS, isMapFile, mapFigures, mapFile, renderMap } from './unblock-page.mjs';
-import { REBUILD_MS, unblockDir, unblockView, unreadOf } from './unblock-view.mjs';
+import { REBUILD_MS, mapPagesDir, unblockDir, unblockView, unreadOf } from './unblock-view.mjs';
 
 const VERSION = 1;
 const LOCK_WAIT_MS = 10_000;
 
-const filesIn = (dir) => ({ record: join(dir, 'pages.json'), pages: join(dir, 'pages'), lock: join(dir, 'pages.lock'), lost: join(dir, 'unexplained.jsonl') });
+const filesIn = (dir) => ({ record: join(dir, 'pages.json'), pages: mapPagesDir(dir), lock: join(dir, 'pages.lock'), lost: join(dir, 'unexplained.jsonl') });
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 const readRecord = (f) => { const r = readJson(f.record); return r?.v === VERSION ? r : null; };
 const iso = (ms) => new Date(ms).toISOString();

@@ -9,19 +9,19 @@ import {
   UNDERLINE,
   WARN,
   YOU_BOLD,
+  agoShort,
   couldNotOpen,
   fitRuns,
   hhmm,
   leversDue,
   openLeversPage,
+  plural,
   segLine,
 } from './desk-q-model.mjs';
 import { pageState } from './levers-refresh.mjs';
 import { mapFile } from './unblock-page.mjs';
 import { mapState } from './unblock-refresh.mjs';
 
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const ago = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // A map's URL: its http one under `origin` while desk-q serves the pages (levers-refresh.mjs serveLevers), none
 // while `origin` is null (to be served, not yet listening), else its file's.
 const urlOf = (r, origin) => (!r?.page || origin === null ? null : origin ? new URL(`unblock/${mapFile(r.slug)}`, origin).href : pathToFileURL(r.page).href);
@@ -41,8 +41,8 @@ export function unblockLine(slugs, now, width = null, { origin, dir } = {}) {
   const failed = built.find((r) => r.failed), stale = built.find((r) => r.stale);
   if (!built.length) fields.push(state.failed || repos.some((r) => r.failed) ? [["the map couldn't be built", WARN]] : [['no map built yet', GREY]]);
   else {
-    if (failed) fields.push([[`map from ${ago(Math.max(0, now - failed.builtAt))} ago, its last update failed`, WARN]]);
-    else if (stale) fields.push([[`map built ${ago(Math.max(0, now - stale.builtAt))} ago`, WARN]]);
+    if (failed) fields.push([[`map from ${agoShort(Math.max(0, now - failed.builtAt))} ago, its last update failed`, WARN]]);
+    else if (stale) fields.push([[`map built ${agoShort(Math.max(0, now - stale.builtAt))} ago`, WARN]]);
     if (lost) fields.push([[`${plural(lost, 'ticket')} ${lost === 1 ? 'matches' : 'match'} no root (logged)`, WARN]]);
     // A run that opens with a blank starts a field (fitRuns), so each field's words are kept in one run.
     if (roots) fields.push([[`${plural(roots, 'root')} ${roots === 1 ? 'holds' : 'hold'} ${sum('held')}`, BOLD]]);

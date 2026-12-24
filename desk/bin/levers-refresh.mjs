@@ -23,6 +23,7 @@ import { writeSlices } from './levers-slices.mjs';
 import { lock, unlock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { inputsPrint } from './log-fingerprints.mjs';
 import { isMapFile } from './unblock-page.mjs';
+import { mapPagesDir } from './unblock-view.mjs';
 
 // A page older than this is rebuilt whatever its inputs, so the ages it shows stay current.
 const REBUILD_MS = 10 * 60 * 1000;
@@ -74,7 +75,7 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost']);
 // The page files over loopback http, as VS Code opens a file:// link as source; a rebound host is refused.
 // It listens on the port it last had where free, so a tab left open works again once desk-q is back. The
 // unblock map's pages (unblock-refresh.mjs), in `maps`, are served under unblock/.
-export function serveLevers(dir = leversDir(), maps = join(autopilotRoot(), 'unblock', 'pages')) {
+export function serveLevers(dir = leversDir(), maps = mapPagesDir()) {
   const portFile = join(dir, 'serve.port');
   const server = createServer((req, res) => {
     let host = '', name = '';

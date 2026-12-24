@@ -8,13 +8,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { AT, LOST, links, mapRepo, nothingHeld } from './unblock-fixture.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), BIN = join(HERE, '..', 'desk', 'bin');
 const T = scratch('unblock-page-');
 process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
+const { AT, LOST, links, mapRepo, nothingHeld } = await import('./unblock-fixture.mjs');
 const { STALE_MS, isMapFile, mapFigures, mapRows, renderMap } = await import('../desk/bin/unblock-page.mjs');
 const { buildView, unblockDir, withHistory } = await import('../desk/bin/unblock-view.mjs');
 const { mapState, recordStopped, refresh } = await import('../desk/bin/unblock-refresh.mjs');
@@ -30,27 +30,29 @@ const page = (repo, opts = {}) => renderMap(repo, { at: AT, name: 'shop', links,
 // ---- AC1: the page
 {
   const html = page(mapRepo()), roots = rowsIn(html, 'roots');
+  const rootOf = (key) => mapRepo().roots.find((r) => r.key === key), stepOf = (key) => mapRepo().path.find((s) => s.items.includes(key)), rowOf = (words) => roots.find((r) => r.includes(words)) ?? '';
   t('AC1 the headline says what holds the tickets and who has each root', text(/<p class="lead">.*?<\/p>/.exec(html)[0]), 'Five roots hold 10 tickets. Desk is clearing two, two need you, and one is with someone else.');
   t('AC1 the summary counts', text(/<div class="summary">.*?<\/div><\/div>/.exec(html)[0]), '2 Running 5 Waiting 5 Needs you 1 Put off');
-  t('AC1 a row per step in the path\'s order: what it frees, the root, what follows, who acts and where to do it', [roots.length, roots[0]],
-    [5, '3 tickets Clear epic #40 (review tries spent) Waiting since 08:00 UTC. DEMO-41 starts. Once it merges, DEMO-47 and DEMO-48 can start. Desk is on it Open pull request']);
+  t('AC1 a row per step in the path\'s order: what it frees, the root, what follows, who acts and where to do it', [roots.length, roots[1]],
+    [5, '3 tickets Merge epic #40 Waiting since 08:00 UTC. DEMO-41 starts. Once it merges, DEMO-47 and DEMO-48 can start. Desk is on it Open pull request']);
   t('AC1 a PR with failing checks links its checks', part(html, 'roots').includes('href="https://github.com/acme/shop/pull/52/checks">View checks</a>'), true);
-  t('AC1 one person\'s like asks are one row, each named with its question', [roots[2].startsWith('4 tickets Approve production, 4 together DEMO-71 : '), roots[2].includes('DEMO-72 : Turn on the flag for DEMO-72 in production?')], [true, true]);
-  const prs = Array.from({ length: 9 }, (_, i) => ({ ...mapRepo().roots[1], id: `pr${i}`, key: `#${60 + i}`, authority: 'person:Sam Person', desk_may_act: 'no' }));
-  const round = part(page(mapRepo({ roots: prs, path: [{ ...mapRepo().path[2], action: `one round of PR approvals: ${prs.map((x) => x.key).join(', ')}`, roots: prs.map((x) => x.id) }] })), 'roots');
+  t('AC1 one person\'s like asks are one row, each named with its question', rowOf('4 together'), '4 tickets One round of production OKs, 4 together DEMO-71 : Approve turning on the flag for DEMO-71 in production? DEMO-72 : Approve turning on the flag for DEMO-72 in production? DEMO-73 : Approve turning on the flag for DEMO-73 in production? DEMO-74 : Approve turning on the flag for DEMO-74 in production? DEMO-71, DEMO-72, DEMO-73 and 1 more start. Needs you Answer in Inbox');
+  const prs = Array.from({ length: 9 }, (_, i) => ({ ...rootOf('#52'), id: `pr${i}`, key: `#${60 + i}`, authority: 'person:Sam Person', desk_may_act: 'no' }));
+  const round = part(page(mapRepo({ roots: prs, path: [{ ...stepOf('DEMO-71'), action: `one round of PR approvals: ${prs.map((x) => x.key).join(', ')}`, roots: prs.map((x) => x.id) }] })), 'roots');
   t('AC1 every one of a long round is linked, with no Inbox to answer it in', [text(round).includes('One round of PR approvals, 9 together'), prs.filter((x) => round.includes(`/pull/${x.key.slice(1)}">${x.key}</a>`)).length, round.includes('desk://')], [true, 9, false]);
   t('AC1 a question is answered in the Inbox', [part(html, 'roots').includes('href="desk://inbox/acme__shop/DEMO-61/parked">Answer in Inbox</a>'), part(html, 'roots').includes('href="desk://inbox">Answer in Inbox</a>')], [true, true]);
   t('AC1 with no Desk app, it opens the ticket', page(mapRepo(), { links: { ...links, inbox: () => null } }).includes('href="https://acme.atlassian.net/browse/DEMO-61">Open ticket</a>'), true);
-  t('AC1 a root desk handed back says so', roots[3].includes('Needs you Back with you'), true);
-  t('AC1 what another root also holds, and what comes first, are said', roots[4], '0 tickets Finish DEMO-90, in no batch Waiting since 08:00 UTC. Another root also holds DEMO-55 Do this after: Answer DEMO-61 With Dana Ops Open ticket');
+  t('AC1 a root desk handed back says so', rowOf('Answer DEMO-61').includes('Needs you Back with you'), true);
+  t('AC1 what another root also holds is said', rowOf('Finish DEMO-90'), '0 tickets Finish DEMO-90, in no batch Waiting since 08:00 UTC. Another root also holds DEMO-55 With Dana Ops Open ticket');
+  t('AC1 and what comes first', rowsIn(page(mapRepo({ path: [stepOf('DEMO-61'), { ...stepOf('DEMO-90'), after: [stepOf('DEMO-61').step] }] })), 'roots')[1].includes('Do this after: Answer DEMO-61'), true);
   t('AC1 a put-off root that holds nothing else is no row', roots.some((r) => r.includes('DEMO-99')), false);
   t('AC1 the cleared list, each with its evidence', rowsIn(html, 'cleared'), ['11:05 Restart the merge driver It was with desk 4', '09:20 Merge #22 It was with you 3 Pull request']);
   const items = rowsIn(html, 'items');
-  t('AC1 the table has every item, with the root that holds it', [items.length, items[0]], [11, 'DEMO-41 One renderer for send and preview Waiting Clear epic #40 (review tries spent) Desk']);
+  t('AC1 the table has every item, with the root that holds it', [items.length, items[0]], [11, 'DEMO-41 One renderer for send and preview Waiting Merge epic #40 Desk']);
   t('AC1 a question\'s own markup is text', [html.includes('<b>names</b>'), html.includes('&lt;b&gt;names&lt;/b&gt;')], [false, true]);
   t('the page loads nothing from the network', [/(?:src|href)="https?:[^"]*\.(?:css|js|png|svg)/.test(html), html.includes("default-src 'none'")], [false, true]);
   t('other repos are a link away', page(mapRepo(), { others: [{ name: 'app', file: 'acme__app.html' }] }).includes('<a href="acme__app.html">app</a>'), true);
-  t('a put-off root that others wait behind is a row, put off', mapRows(mapRepo({ path: [{ ...mapRepo().path[5], frees: { count: 2, startable: ['DEMO-41'], closes: ['DEMO-99'], later: [] } }] })).map((x) => x.side), ['off']);
+  t('a put-off root that others wait behind is a row, put off', mapRows(mapRepo({ path: [{ ...stepOf('DEMO-99'), frees: { count: 2, startable: ['DEMO-41'], closes: ['DEMO-99'], later: [] } }] })).map((x) => x.side), ['off']);
 }
 // The page's script: the filter, and the note on a page nothing has rebuilt.
 {
@@ -101,6 +103,13 @@ const page = (repo, opts = {}) => renderMap(repo, { at: AT, name: 'shop', links,
   const three = withHistory(v('2026-12-20T10:20:00.000Z', [r('B', 'no'), r('A', 'yes')]), two);
   t('one that is a root again is no longer cleared, and what came back keeps its time', [three.repos[0].cleared, three.repos[0].roots[0].returned], [[], '2026-12-20T10:10:00.000Z']);
   t('with a queue unread, a missing root is not cleared', withHistory(v('2026-12-20T10:30:00.000Z', [], { unread: ['/d/repos/a/queue.json: bad'] }), two).repos[0].cleared.map((x) => x.id), ['A']);
+  // A queue unread in one build: its roots are gone, and one that waited on it has another in its place.
+  const blind = withHistory(v('2026-12-20T10:15:00.000Z', [r('outside', 'no')], { unread: ['/d/repos/b/queue.json: bad'] }), two);
+  t('a queue unread anywhere clears nothing', blind.repos[0].cleared.map((x) => x.id), ['A']);
+  const again = withHistory(v('2026-12-20T10:20:00.000Z', [r('C', 'yes')]), blind);
+  t('AC1 the next build that reads every queue clears against the last one that did', again.repos[0].cleared.map((x) => [x.id, x.at]), [['B', '2026-12-20T10:20:00.000Z'], ['A', '2026-12-20T10:10:00.000Z']]);
+  t('and a root still there keeps when it came back', withHistory(v('2026-12-20T10:20:00.000Z', [r('B', 'no')]), withHistory(v('2026-12-20T10:17:00.000Z', [], { unread: ['b: bad'] }), blind)).repos[0].roots[0].returned, '2026-12-20T10:10:00.000Z');
+  t('a first build with a queue unread is no build to compare with', withHistory(v('2026-12-20T10:20:00.000Z', []), withHistory(v('2026-12-20T10:17:00.000Z', [r('outside', 'no')], { unread: ['b: bad'] }), null)).repos[0].cleared, []);
   t('another UTC day starts an empty list', withHistory(v('2026-12-21T00:01:00.000Z', [r('B', 'no')]), two).repos[0].cleared, []);
 }
 
@@ -149,16 +158,17 @@ const html = (slug) => readFileSync(join(dir, 'pages', `${slug}.html`), 'utf8');
   refresh({ now: NOW, dir: own, build: build(LOST, '2026-12-20T14:01:00.000Z') });
   t('tickets that match no root are logged once', [first.lost, log()], ['shop: DEMO-81, DEMO-82, DEMO-83, DEMO-84', [4]]);
   t('AC4 AC5 desk-q\'s line: the tickets with no root, the roots, the first and what it frees, how many need the person, and the link', unblockLine(['acme__shop'], NOW, null, { dir: own }).line,
-    'Unblock: 4 tickets match no root (logged) · 5 roots hold 10 · top: epic #40 frees 3 (desk) · 2 need you │ Open the map ↗');
+    'Unblock: 4 tickets match no root (logged) · 5 roots hold 10 · top: One round of production OKs, 4 together frees 4 (you) · 2 need you │ Open the map ↗');
   refresh({ now: NOW, dir: own, build: build([], '2026-12-20T14:02:00.000Z') });
   const line = unblockLine(['acme__shop'], NOW, null, { dir: own });
-  t('AC4 with every ticket explained', line.line, 'Unblock: 5 roots hold 10 · top: epic #40 frees 3 (desk) · 2 need you │ Open the map ↗');
+  t('AC4 with every ticket explained', line.line, 'Unblock: 5 roots hold 10 · top: One round of production OKs, 4 together frees 4 (you) · 2 need you │ Open the map ↗');
   t('AC4 the link is the page\'s file, or its http address while desk-q serves it, and none until it listens', [line.href, unblockLine(['acme__shop'], NOW, null, { dir: own, origin: 'http://127.0.0.1:9/' }).href, unblockLine(['acme__shop'], NOW, null, { dir: own, origin: null }).href ?? null],
     [pathToFileURL(join(own, 'pages', 'acme__shop.html')).href, 'http://127.0.0.1:9/unblock/acme__shop.html', null]);
   t('AC4 a narrow terminal cuts whole fields and keeps the link', unblockLine(['acme__shop'], NOW, 60, { dir: own }).line, 'Unblock: 5 roots hold 10 … │ Open the map ↗');
   t('AC4 an old map says so', unblockLine(['acme__shop'], NOW + 3 * 3_600_000, null, { dir: own }).line.startsWith('Unblock: map built 3h ago · 5 roots hold 10'), true);
   t('a repo not asked for is not counted', unblockLine(['acme__other'], NOW, null, { dir: own }).line, 'Unblock: no map built yet │ Open the map ↗');
   t('the figures count one root per row', mapFigures(mapRepo()).roots, 5);
+  t('AC4 a first root that is a PR is named by its number', mapFigures(mapRepo({ path: mapRepo().path.slice(1) })).top, { label: 'epic #40', frees: 3, holds_worker: true, who: 'desk' });
 }
 // Home counts every repo, and links the map of the one whose root comes first.
 {

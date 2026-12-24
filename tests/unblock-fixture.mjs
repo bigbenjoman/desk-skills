@@ -1,44 +1,47 @@
-// A repo of an unblock view, as unblock-view.mjs keeps it, with one root of each kind the map words apart: an
-// epic PR and a PR with failing checks that desk clears, a question desk handed back, four approvals that are
-// one step, a ticket someone else has, and one put off that holds nothing. `more` overrides its fields.
-const NONE = { count: 0, startable: [], closes: [], later: [] };
-const root = (id, x) => ({ id, kind: 'ticket', key: id, label: id, repo: 'acme__shop', batch: null, act: null, holds_worker: false, frees: NONE, since: '2026-12-20T08:00:00.000Z', age_hours: 6, dead: null, question: null, returned: null, ...x });
-const step = (n, x) => ({ step: n, act: null, items: x.roots, holds_worker: false, frees: NONE, starts: [], then: [], after: [], ...x });
-const frees = (startable, closes = [], later = []) => ({ count: new Set([...startable, ...closes]).size, startable, closes, later });
-const ME = 'Sam Person', mine = { who: ME, authority: `person:${ME}`, desk_may_act: 'no' }, desks = { who: 'desk', authority: 'desk-auto', desk_may_act: 'yes' };
-const APPROVE = ['DEMO-71', 'DEMO-72', 'DEMO-73', 'DEMO-74'];
+// A made-up repo's unblock view, built by unblock-view.mjs from in-memory batches, with one root of each kind the
+// map words apart: an epic PR and a PR with failing checks that desk clears, a question desk handed back, four
+// approvals that are one step, a ticket someone else has, and one put off that holds nothing. Import it only
+// once HOME, DESK_HOME and DESK_CONFIG_ROOT name throwaway folders.
+import { putOffEntry } from '../desk/bin/not-now.mjs';
+import { buildView, withHistory } from '../desk/bin/unblock-view.mjs';
 
 export const AT = '2026-12-20T14:02:00.000Z';
-export const mapRepo = (more = {}) => ({
-  slug: 'acme__shop', me: ME, headline: '', counts: { waiting: 5, needs: 5, putoff: 1, running: 2 },
-  roots: [
-    root('epic', { kind: 'epic-pr', key: '#40', label: 'epic #40', action: 'clear epic #40 (review tries spent)', ...desks, holds_worker: true, frees: frees(['DEMO-41', 'DEMO-47', 'DEMO-48']) }),
-    root('checks', { kind: 'pr', key: '#52', label: '#52', action: 'clear #52 (failing checks)', ...desks, frees: frees(['DEMO-53']) }),
-    root('DEMO-61', { action: 'answer DEMO-61', ...mine, question: 'Which of the two <b>names</b> should the button have?', returned: '2026-12-20T13:00:00.000Z', frees: frees([], ['DEMO-61'], ['DEMO-55']) }),
-    ...APPROVE.map((k) => root(k, { action: `approve production for ${k}`, ...mine, act: 'prod', question: `Turn on the flag for ${k} in production?`, frees: frees([], [k]) })),
-    root('DEMO-90', { kind: 'outside', action: 'finish DEMO-90, in no batch', who: 'Dana Ops', authority: 'outside', desk_may_act: 'no', frees: frees([], [], ['DEMO-55']) }),
-    root('DEMO-99', { action: 'answer DEMO-99', ...mine, question: 'Later?', dead: { why: 'put off', by: ME, at: null }, frees: frees([], ['DEMO-99']) }),
-  ],
-  path: [
-    step(1, { action: 'clear epic #40 (review tries spent)', ...desks, roots: ['epic'], holds_worker: true, frees: frees(['DEMO-41', 'DEMO-47', 'DEMO-48']), starts: ['DEMO-41'], then: [{ key: 'DEMO-41', frees: ['DEMO-47', 'DEMO-48'] }] }),
-    step(2, { action: 'clear #52 (failing checks)', ...desks, roots: ['checks'], frees: frees(['DEMO-53']), starts: ['DEMO-53'] }),
-    step(3, { action: `approve production: ${APPROVE.join(', ')}`, act: 'prod', ...mine, roots: APPROVE, frees: frees([], APPROVE) }),
-    step(4, { action: 'answer DEMO-61', ...mine, roots: ['DEMO-61'], frees: frees([], ['DEMO-61'], ['DEMO-55']) }),
-    step(5, { action: 'finish DEMO-90, in no batch', who: 'Dana Ops', authority: 'outside', desk_may_act: 'no', roots: ['DEMO-90'], frees: frees([], [], ['DEMO-55']), after: [4] }),
-    step(6, { action: 'answer DEMO-99', ...mine, roots: ['DEMO-99'], frees: frees([], ['DEMO-99']) }),
-  ],
-  items: [
-    ['DEMO-41', 'One renderer for send and preview', 'Waiting', 'epic'], ['DEMO-47', 'Choose the email copy at send time', 'Waiting', 'epic'], ['DEMO-48', 'Landing page for a referral link', 'Waiting', 'epic'],
-    ['DEMO-53', 'Erase the comment copy in its support ticket', 'Waiting', 'checks'], ['DEMO-55', 'Show the time zone on a booking', 'Waiting', 'DEMO-61'], ['DEMO-61', 'Rename the export button', 'Needs you', 'DEMO-61'],
-    ...APPROVE.map((k, i) => [k, `Turn on flag ${i + 1}`, 'Needs you', k]), ['DEMO-99', 'Archive an old class', 'Put off', 'DEMO-99'],
-  ].map(([key, what, state, held]) => ({ key, batch: null, state, what, held_by: held, root: held, roots: [held], who_acts: 'desk' })),
-  unexplained: [],
-  cleared: [
-    { id: 'd', key: 'merge driver', label: 'merge driver', kind: 'driver', action: 'restart the merge driver', who: 'desk', desk_may_act: 'yes', frees: 4, at: '2026-12-20T11:05:00.000Z' },
-    { id: 'p', key: '#22', label: '#22', kind: 'pr', action: 'merge #22', ...mine, frees: 3, at: '2026-12-20T09:20:00.000Z' },
-  ],
-  ...more,
+const ME = 'Sam Person', EIGHT = '2026-12-20T08:00:00.000Z';
+const APPROVE = ['DEMO-71', 'DEMO-72', 'DEMO-73', 'DEMO-74'];
+const WORK = {
+  'DEMO-41': 'One renderer for send and preview', 'DEMO-47': 'Choose the email copy at send time', 'DEMO-48': 'Landing page for a referral link', 'DEMO-53': 'Erase the comment copy in its support ticket',
+  'DEMO-55': 'Show the time zone on a booking', 'DEMO-61': 'Rename the export button', ...Object.fromEntries(APPROVE.map((k, i) => [k, `Turn on flag ${i + 1}`])), 'DEMO-99': 'Archive an old class',
+};
+const asks = (question) => ({ state: 'parked', park: { question, since: EIGHT } });
+const held = (by, extra = {}) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by.split('|').join(', ')} — starts once their PRs merge`, since: EIGHT }, ...extra });
+const pr = (n, checks) => ({ state: 'done', result: { pr: n }, pr_status: { pr: n, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks, head_at: EIGHT } });
+const batch = (name, tickets, { q = {}, register = [] } = {}) => ({
+  repo: 'acme__shop', batch: name, stateDir: `/s/${name ?? 'std'}`, queue: `/q/${name ?? 'std'}.json`, me: ME, register: new Map(register.map((e) => [e.key, e])),
+  triage: (k) => ({ summary: WORK[k], ...(k === 'DEMO-55' ? { blockers: [{ key: 'DEMO-90', category: 'new', assignee: 'Dana Ops' }] } : {}) }),
+  q: { ...q, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) },
 });
+const running = { state: 'running' };
+const BLOCKED = [
+  batch('DEMO-40', { 'DEMO-42': { state: 'done', merged_at: '2026-12-18T08:00:00.000Z', result: { pr: 39 } } }, { q: { epic: 'DEMO-40', base: 'epic/DEMO-40', promotion: { pr: 40, at: EIGHT, ready_by_pass: true } } }),
+  batch(null, {
+    'DEMO-1': running, 'DEMO-2': running, 'DEMO-41': held('DEMO-42', { held_outside: 'DEMO-42' }), 'DEMO-47': held('DEMO-41'), 'DEMO-48': held('DEMO-41'),
+    'DEMO-52': pr(52, [{ name: 'tests', status: 'completed', conclusion: 'failure' }]), 'DEMO-53': held('DEMO-52'),
+    'DEMO-55': held('DEMO-61|DEMO-90', { held_outside: 'DEMO-90' }), 'DEMO-61': asks('Which of the two <b>names</b> should the button have?'),
+    ...Object.fromEntries(APPROVE.map((k) => [k, asks(`Approve turning on the flag for ${k} in production?`)])), 'DEMO-99': asks('Later?'),
+  }, { register: [putOffEntry({ question: 'Later?', ticket: 'DEMO-99', by: ME, at: '2026-12-19T10:00:00Z', days: 3650 })] }),
+];
+const CLEARED = [
+  { id: 'd', key: 'merge driver', label: 'merge driver', kind: 'driver', action: 'restart the merge driver', who: 'desk', desk_may_act: 'yes', frees: 4, at: '2026-12-20T11:05:00.000Z' },
+  { id: 'p', key: '#22', label: '#22', kind: 'pr', action: 'merge #22', who: ME, desk_may_act: 'no', frees: 3, at: '2026-12-20T09:20:00.000Z' },
+];
+// The view of `batches`, after a build in which DEMO-61 was still desk's.
+const repoOf = (batches) => {
+  const view = buildView(batches, { now: Date.parse(AT), mergeOf: () => 'yes' }), [r] = view.repos;
+  return withHistory(view, { ...view, at: '2026-12-20T13:00:00.000Z', repos: [{ ...r, roots: r.roots.map((x) => (x.key === 'DEMO-61' ? { ...x, desk_may_act: 'yes' } : x)), cleared: CLEARED }] }).repos[0];
+};
+
+// `more` overrides the view's fields.
+export const mapRepo = (more = {}) => ({ ...repoOf(BLOCKED), ...more });
+export const nothingHeld = () => repoOf([batch(null, { 'DEMO-1': running, 'DEMO-2': running, 'DEMO-3': running })]);
 export const LOST = [['DEMO-81', 'Waiting'], ['DEMO-82', 'Waiting'], ['DEMO-83', 'Needs you'], ['DEMO-84', 'Waiting']].map(([key, row]) => ({ key, batch: null, row, why: 'it waits on nothing the graph reads' }));
-export const nothingHeld = () => mapRepo({ roots: [], path: [], items: [], counts: { waiting: 0, needs: 0, putoff: 0, running: 3 } });
 export const links = { pr: (slug, n) => `https://github.com/acme/shop/pull/${n}`, ticket: (k) => `https://acme.atlassian.net/browse/${k}`, inbox: (k) => `desk://inbox${k ? `/acme__shop/${k}/parked` : ''}` };

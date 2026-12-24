@@ -9,11 +9,9 @@
 //     others   [{ name, file }]: the other repos' pages
 //     failed   { at, why, detail } where a later build failed: `why` ends "The 13:50 update failed because"
 import { cutText } from './cut-text.mjs';
-import { ageWords, esc } from './levers-page.mjs';
+import { ageWords, cap, esc, plural } from './levers-page.mjs';
 import { andList } from './needs-you-contract.mjs';
 
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 const NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 const inWords = (n) => NUMBERS[n] ?? String(n);
 const clip = (s, n) => { const x = String(s ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${cutText(x, n).trimEnd()}…` : x; };
