@@ -232,6 +232,19 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   const off = cli('answer', String(sick.n), 'not-now');
   t('AC3 not-now puts a failing check\'s item off', [off.code, /repo-stalled: put off/.test(off.out)], [0, true]);
 }
+{
+  // Blockers of the person's in no batch, Done in Jira: one with its PR still open, one closed without landing.
+  const behind = (key, extra) => held(key, { lane: 'A', held_outside: key, ...extra });
+  place('acme__out', { 'T-1': behind('X-1', { open_blocker_pr: { 'X-1': [12] } }), 'T-2': behind('X-2', { wont_do_link: 'X-2' }) });
+  const rec = (n, blocker) => writeFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__out', 'triage', `T-${n}.json`), JSON.stringify({ blockers: [{ key: `X-${n}`, category: 'done', assignee: 'Sam Person', ...blocker }] }));
+  rec(1, { resolution: 'Done' }); rec(2, { resolution: 'Won\'t Do' });
+  const l = askList(), of = (key) => l.groups.find((g) => keys(g).includes(key)), open = of('X-1'), closed = of('X-2');
+  t('a blocker of the person\'s in no batch is an ask', [open, closed].map((g) => g?.members[0].kind), ['outside', 'outside']);
+  t('AC2 done is recommended only where it is taken', [open, closed].map((g) => g.recommendation.includes('answer done')), [true, false]);
+  const yes = cli('answer', String(open.n), 'done'), no = cli('answer', String(closed.n), 'done');
+  t('AC3 done on a blocker is recorded on the item that waits on its PR', [yes.code, /link:T-1:X-1: noted/.test(yes.out)], [0, true]);
+  t('AC3 and refused by name where its item asks for the link to go', [no.code, /X-2[^\n]*: not recorded, as needs-you asks something else/.test(no.out)], [11, true]);
+}
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);
