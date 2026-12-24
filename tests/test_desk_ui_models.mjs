@@ -1,6 +1,6 @@
 // suite: desk-ui Models reads (the paged catalogue, its ranks and local view, detail, compare, routing decisions, performance and policy)
 // layer: L2
-// covers: desk/bin/desk-ui-models.mjs desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
+// covers: desk/bin/desk-ui-models.mjs desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
 // The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
 // router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
 // last checks are that no read made one or wrote a file.
@@ -27,6 +27,7 @@ writeFileSync(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule 
   '| Name | Account | Plan | Model |', '|---|---|---|---|', '| one | a@x.io | Go Plus | - |', ''].join('\n'));
 
 const { publish, migrateLegacy } = await import('../desk/bin/models-store.mjs');
+const { importDocument, rollback } = await import('../desk/bin/models-catalogue.mjs');
 const { modelsDir } = await import('../desk/bin/usage-files.mjs');
 const { auditFile } = await import('../desk/bin/model-router-observe.mjs');
 
@@ -233,6 +234,13 @@ third.entitlements = third.entitlements.filter((e) => e.id === id(64));
 t('a third, with one model that can be run, is sound', publish('acme', third, { subs, now }), { rev: 3, problems: [] });
 const [lone, best] = [await read('/api/models?order=cost'), await read('/api/models?order=quality')];
 t('AC4 with one model that can be run the orders still differ, over every model', [lone.items[0].release, best.items[0].release, lone.ranking.over], ['cheap', 'far', 'all']);
+// A source's catalogue lists the one route that can be run, then is rolled back, so nothing confirms the listing.
+const list = (...paths) => importDocument('acme', JSON.stringify({ v: 1, source: { id: 'bench', provider: 'opencode-go', url: 'https://bench.example/list', licence: 'CC-BY-4.0', attribution: 'Bench', rights_until: null },
+  as_of: AT, effective_from: AT, effective_to: LATER, rows: paths.map((path) => ({ path, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1 })) }), { now }).status;
+const usable = async () => { const { routes: [r], runnable } = (await read(`/api/models/${id(OPEN)}`)).items[0]; return [runnable, r.covered, r.held, names(await read('/api/models?runnable=true'))]; };
+t('a route its source lists can be run', [list('opencode-go/glint/open'), await usable()], ['published', [true, true, ['pool_unread'], ['open']]]);
+t('and once that list is rolled back it is held and cannot be, though its subscription still covers it', [list('opencode-go/glint/open', 'opencode-go/glint/new'), rollback('acme', 'bench', { now }).rev, await usable()],
+  ['published', 1, [false, true, ['pool_unread', 'rolled_back'], []]]);
 const current = JSON.parse(readFileSync(join(modelsDir('acme'), 'current.json'), 'utf8'));
 writeFileSync(join(modelsDir('acme'), current.file), '{}');
 const broken = await read('/api/models?runnable=true');

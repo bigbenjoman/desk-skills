@@ -160,12 +160,14 @@ const shown = (exact) => (exact == null ? null : Math.round(Math.max(0, Math.min
 // ---- the catalogue -------------------------------------------------------------------------------------
 // Whether a route is on a subscription that covers it, whatever is left of its allowance now.
 const covered = (r) => r.entitlements.some((e) => e.held.every((why) => why === 'pool_unread'));
+// Whether it can be run: covered, and not held by the catalogues that have listed it.
+const canRun = (r) => covered(r) && !r.catalogue_held.length;
 const weightsOf = (m) => (m.weight_licence !== null ? 'open' : m.missing?.weight_licence === 'not_applicable' ? 'closed' : 'unknown');
 const effortAt = (e) => { const i = EFFORTS.indexOf(e); return i < 0 ? (e == null ? EFFORTS.length + 1 : EFFORTS.length) : i; };
 const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || byText(a.effort, b.effort);
 const routeLine = (r) => ({ id: r.id, provider: r.provider, path: r.path, effort: r.effort, harness: r.harness, covered: covered(r), held: r.held });
 const modelLine = (m, routes) => ({ id: m.id, publisher: m.publisher, release: m.release, lifecycle: m.lifecycle, weights: weightsOf(m), weight_licence: m.weight_licence,
-  runnable: routes.some(covered) });
+  runnable: routes.some(canRun) });
 const figuresOf = (r) => ({ effort: r.effort, measured: true, harness: r.harness, version: r.version, coding_index: r.coding_index, cost_micro: r.cost_micro, currency: r.currency, time_s: r.time_s,
   as_of: r.as_of, read_at: r.read_at, source: r.source });
 const UNMEASURED = { measured: false, harness: null, version: null, coding_index: null, cost_micro: null, currency: null, time_s: null, as_of: null, read_at: null, source: null };

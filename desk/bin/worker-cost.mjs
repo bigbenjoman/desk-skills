@@ -3,7 +3,7 @@
 // has no result event is unknown, never zero: a killed or still-running worker spent something
 // nobody recorded. The figures are what `claude -p` reports (total_cost_usd is notional on a
 // subscription), and input counts cache reads and writes as well as fresh input.
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { markersIn, saidIn, readLogFile } from './harvest.mjs';
 import { cloudWall, ranInCloud, readEnded, CLOUD_COST_UNKNOWN, CLOUD_TOKENS_UNKNOWN, CLOUD_USAGE_WHY } from './cloud-worker.mjs';
@@ -73,6 +73,24 @@ export function listPrices(model) {
 const PREFLIGHT_EVENT = 'desk_preflight';
 export const preflightLine = ({ usd, turns }, at = new Date()) =>
   `${JSON.stringify({ type: PREFLIGHT_EVENT, total_cost_usd: usd, num_turns: turns, at: at.toISOString() })}\n`;
+// Adds a preflight's line to `<KEY>.log`, the log the worker is about to write, so the batch report
+// counts it with that run; a failed one goes into the log as it stands, and the next spawn moves it aside
+// with that round. A skipped one made no call, so it has no line. A log last written before the ticket
+// joined this queue (`addedAt`) is an earlier admission's, and is moved aside first: a log is dated by its
+// last write (workerLogs, token-log.mjs unrecorded), so a line added to it would date that spend as this
+// admission's. Where that admission's worker still runs (`busy()`), it is left to that worker, whose later
+// writes would go to the moved file and be lost. A `resume` carries on the session the log holds, so its
+// log is never moved. Returns the log's size, the stall check's starting point: the line is not the
+// worker's output.
+export function logPreflight(state, key, cost, { addedAt = null, busy = () => false, resume = false } = {}) {
+  const log = join(state, 'logs', `${key}.log`);
+  mkdirSync(join(state, 'logs'), { recursive: true });
+  if (!cost.skipped) {
+    if (!resume && existsSync(log) && statSync(log).mtimeMs < Date.parse(addedAt ?? '') && !busy()) E.rotateRound(key, { state });
+    appendFileSync(log, preflightLine(cost));
+  }
+  return existsSync(log) ? statSync(log).size : 0;
+}
 // Whether log text `text` holds anything but the preflight lines pass.mjs writes before a spawn: the
 // spawn's own start line (spawn-worker.sh's desk_spawn), or a session's output, a line of stderr
 // included: a worker that ran and died. A fresh round's log
@@ -89,6 +107,25 @@ const SPAWN_EVENT = 'desk_spawn';
 export const startFields = ({ stage, model, effort }) => ({ stage: stage || '0', model: model || 'default', effort: effort || NO_EFFORT });
 export const spawnEvent = ({ session, ...start }, at = new Date()) =>
   `${JSON.stringify({ type: SPAWN_EVENT, session, ...startFields(start), at: at.toISOString() })}\n`;
+
+// codex-worker.mjs writes one of these into the log as its run ends: what the run used, read from Codex's
+// own session log. It is no result event, which the pass reads as how a worker ended. `use` is
+// { model, tokens: { input, output, cache_read, cache_write } | null, usd | null, why }, `why` saying why
+// the tokens, or the dollars alone, are unknown.
+const CODEX_USAGE_EVENT = 'desk_codex_usage';
+export const codexUsageEvent = (use, at = new Date()) => JSON.stringify({ type: CODEX_USAGE_EVENT, ...use, at: at.toISOString() });
+// The one its last start left, or null where that start left none (every Claude worker's).
+export function codexUsage(logText) {
+  let use = null;
+  for (const line of String(logText ?? '').split('\n')) {
+    if (!line.includes(CODEX_USAGE_EVENT) && !line.includes(SPAWN_EVENT)) continue;
+    let d;
+    try { d = JSON.parse(line); } catch { continue; }
+    if (d?.type === SPAWN_EVENT) use = null;
+    else if (d?.type === CODEX_USAGE_EVENT) use = d;
+  }
+  return use;
+}
 
 // What a worker log (one run) says of its own start: its session, when it started and its first start's
 // stage, each null unsaid, beside the log's `events` and the `spawn`, `init` and last `result` ones it was read from.
@@ -296,16 +333,22 @@ export const NO_RESULT_WHY = 'a run left no result event in its log';
 export const noTokens = (why) => ({ input: null, output: null, cache_read: null, cache_write: null, model: null, why });
 const MODEL_USAGE_KEYS = { input: 'inputTokens', output: 'outputTokens', cache_read: 'cacheReadInputTokens', cache_write: 'cacheCreationInputTokens' };
 const MODEL_USAGE_KINDS = Object.values(MODEL_USAGE_KEYS);
-// One log's tokens by model and kind, from its last result event's modelUsage, or null when it has none.
+// One log's tokens by model and kind, from its last result event's modelUsage, or a Codex run's from its
+// usage event (codexUsage), or null when it has none.
 //   -> { <model id>: { input, output, cache_read, cache_write } } | null
 export function modelTokens(logText) {
+  const codex = codexUsage(logText);
+  if (codex) return codex.tokens && codex.model ? { [codex.model]: codex.tokens } : null;
   const last = lastResult(String(logText ?? ''));
   if (!last?.modelUsage || !Object.keys(last.modelUsage).length) return null;
   return Object.fromEntries(Object.entries(last.modelUsage).map(([m, u]) => [m, Object.fromEntries(TOKEN_KINDS.map((k) => [k, Number(u?.[MODEL_USAGE_KEYS[k]]) || 0]))]));
 }
-// One log's token use from its last result event, with each model's tokens, or null when it has none.
+// One log's token use from its last result event, or a Codex run's from its usage event (codexUsage), with
+// each model's tokens, or null when it has none.
 //   -> { input, output, cache_read, cache_write, models: { <model id>: tokens } }
 export function logTokenUse(logText) {
+  const codex = codexUsage(logText);
+  if (codex) return codex.tokens && { ...codex.tokens, models: codex.model ? { [codex.model]: tokenTotal(codex.tokens) } : {} };
   const last = lastResult(logText);
   if (!last) return null;
   const t = resultTokens(last);

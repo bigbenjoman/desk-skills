@@ -28,13 +28,10 @@
 //   node models-store.mjs cost <costs.json>                          what { usage, fees, tariffs, fx } costs in GBP, as measured and at 0%,
 //                                                                    50% and 95% cache reads (costs.mjs cacheScenarios), as JSON; a tariff with
 //                                                                    no `prices` takes desk's list prices for its route; exit 1 with any unknown
-import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { cacheScenarios, isUtcTime as time } from './costs.mjs';
+import { cacheScenarios } from './costs.mjs';
 import * as E from './desk-env.mjs';
-import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
 import { legacyIdentity } from './launched-model.mjs';
 import {
   PROVIDER_OF,
@@ -43,18 +40,31 @@ import {
   readSubscriptions,
   subscriptionPools,
 } from './logins.mjs';
-import { OWNER, POINTER } from './models-owner.mjs';
+import { catalogueHolds, readCatalogue } from './models-catalogue.mjs';
+import {
+  MISSING,
+  checkedDir,
+  isFable,
+  isObject,
+  iso,
+  over,
+  pinnedNow,
+  readPinned,
+  sha256,
+  text,
+  time,
+  writePinned,
+  writePointer,
+  writing as writingIn,
+} from './models-common.mjs';
+import { POINTER } from './models-owner.mjs';
 import { same } from './queue-store.mjs';
-import { modelsDir } from './usage-files.mjs';
 import { usageLogPath } from './usage-ledger.mjs';
 import { listPrices } from './worker-cost.mjs';
 
 // ---- the schema --------------------------------------------------------------------------------------
-const MISSING = ['not_published', 'not_observed', 'not_applicable', 'not_licensed', 'unreadable', 'unresolved'];
 export const LIFECYCLES = ['preview', 'active', 'deprecated', 'retired'];
 export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-const text = (v) => typeof v === 'string' && v !== '' && v === v.trim();
 const uuid = (v) => typeof v === 'string' && UUID.test(v);
 const amount = (v) => Number.isFinite(v) && v >= 0;
 const oneOf = (...list) => (v) => list.includes(v);
@@ -138,9 +148,8 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
   }
   for (const a of tables.aliases) if (time(a.from) && time(a.to) && Date.parse(a.to) <= Date.parse(a.from)) say('invalid_field', 'aliases', a, 'to is not after from');
   // No route may reach a Fable model, by its path, its release or a name either goes by.
-  const fable = (v) => /fable/i.test(String(v ?? ''));
   for (const r of tables.routes) {
-    if (fable(r.path) || fable(at.models.get(r.model_id)?.release) || tables.aliases.some((a) => a.model_id === r.model_id && fable(a.name))) say('prohibited_model', 'routes', r, 'no route may reach a Fable model');
+    if (isFable(r.path) || isFable(at.models.get(r.model_id)?.release) || tables.aliases.some((a) => a.model_id === r.model_id && isFable(a.name))) say('prohibited_model', 'routes', r, 'no route may reach a Fable model');
   }
   for (const e of tables.entitlements) {
     const want = PROVIDER_OF[e.subscription?.kind];
@@ -198,55 +207,13 @@ function poolProblems(entitlements, subs, was, say) {
 }
 
 // ---- the files ----------------------------------------------------------------------------------------
-const sha256 = (data) => createHash('sha256').update(data).digest('hex');
-const iso = (now) => new Date(now).toISOString();
-const PRIVATE = { mode: 0o600, sync: true };
 const REVISIONS = { sub: 'revisions', pointer: POINTER };
 const SIDECARS = { sub: 'crosswalk', pointer: 'crosswalk.json' };
+const writing = (owner, usage, fn) => writingIn(owner, usage, [REVISIONS.sub, SIDECARS.sub], fn);
 
-function checkedDir(owner, usage) {
-  if (!OWNER.test(owner ?? '')) throw new Error('an owner is lower-case letters, digits and dashes');
-  return modelsDir(owner, usage);
-}
-// fn(dir) with the owner's folder made, private to this user, and its writer lock held.
-function writing(owner, usage, fn) {
-  const dir = checkedDir(owner, usage);
-  for (const d of [dir, join(dir, REVISIONS.sub), join(dir, SIDECARS.sub)]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
-  return withDirLock(join(dir, '.lock'), () => fn(dir));
-}
-// Writes `body` as a file of its own that no later write touches.  -> { file, sha256 }
-function writePinned(dir, { sub }, n, body) {
-  const data = `${JSON.stringify(body)}\n`;
-  const hash = sha256(data);
-  const file = `${sub}/${n}-${hash.slice(0, 16)}.json`;
-  if (!existsSync(join(dir, file))) writeTextAtomic(join(dir, file), data, PRIVATE);
-  return { file, sha256: hash };
-}
-// The last file read of each kind, kept parsed while a read finds the same bytes there, so a reader paging
-// through a large snapshot parses and checks it once. `sound` holds those revisionNow found no problem in.
-const lastRead = new Map(), sound = new WeakSet();
-function readPinned(dir, { sub }, pin) {
-  if (typeof pin?.file !== 'string' || pin.file !== `${sub}/${basename(pin.file)}`) throw new Error('its pointer names no file');
-  const data = readFileSync(join(dir, pin.file));
-  if (sha256(data) !== pin.sha256) throw new Error(`${pin.file} is not the file its pointer was written for`);
-  const key = `${join(dir, pin.file)} ${pin.sha256}`;
-  if (lastRead.get(sub)?.key !== key) lastRead.set(sub, { key, body: JSON.parse(data.toString('utf8')) });
-  return lastRead.get(sub).body;
-}
-const writePointer = (dir, { pointer }, body) => writeTextAtomic(join(dir, pointer), `${JSON.stringify(body)}\n`, PRIVATE);
-// What a kind's pointer names now: { state: 'absent' } with none ever written, `unreadable` with why where
-// it or its file cannot be trusted, else `current` with both.
-function pinnedNow(dir, kind, owner) {
-  const file = join(dir, kind.pointer);
-  if (!existsSync(file)) return { state: 'absent' };
-  try {
-    const pin = JSON.parse(readFileSync(file, 'utf8'));
-    if (pin?.v !== 1 || pin.owner !== owner) throw new Error(`${kind.pointer} is not ${owner}'s`);
-    return { state: 'current', pin, body: readPinned(dir, kind, pin) };
-  } catch (e) { return { state: 'unreadable', why: e.message }; }
-}
-
-// The revision in force, its snapshot checked again as read.
+// The revision in force, its snapshot checked as first read: `sound` holds the bodies (readPinned keeps an
+// unchanged one) found to have no problem.
+const sound = new WeakSet();
 function revisionNow(dir, owner) {
   const got = pinnedNow(dir, REVISIONS, owner);
   if (got.state !== 'current' || sound.has(got.body)) return got;
@@ -287,7 +254,6 @@ export function publish(owner, snapshot, { usage, subs = readSubscriptions(E.sub
 }
 
 // ---- the read model ------------------------------------------------------------------------------------
-const over = (t, now) => t != null && Date.parse(t) <= now;
 // Why entitlement `e` lets nothing run at `now`, by the windows that limit its route's model. An expiry
 // nobody knows is no proof it still stands, nor is its pool's reading once its login's account (`spends`) is
 // not the one the pool was published for (`published`), or can no longer be read.
@@ -303,7 +269,9 @@ function heldBy(e, windows, sub, spends, published, now) {
 
 // `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each
 // pool once with its windows and the routes that draw on it. `held` says why a route may not be used,
-// empty only where one of its entitlements stands. With no snapshot to trust there are no routes at all.
+// empty only where one of its entitlements stands and no source's catalogue that has listed its path holds
+// it (models-catalogue.mjs catalogueHolds), whose reasons alone are `catalogue_held`. With no
+// snapshot to trust there are no routes at all.
 //   -> { v, owner, state: 'current' | 'absent' | 'unreadable', why?, rev, at, counts, models, aliases, routes, pools, observations }
 export function readModels(owner, { usage, subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
   const got = revisionNow(checkedDir(owner, usage), owner);
@@ -321,10 +289,12 @@ export function readModels(owner, { usage, subs = readSubscriptions(E.subscripti
   });
   const models = new Map(s.models.map((m) => [m.id, m])), entitled = new Map(s.routes.map((r) => [r.id, []]));
   for (const e of entitlements) entitled.get(e.route_id).push(e);
+  const sources = readCatalogue(owner, { usage, now });
   const routes = s.routes.map((r) => {
     const mine = entitled.get(r.id);
     const held = !mine.length ? ['no_entitlement'] : mine.some((e) => !e.held.length) ? [] : [...new Set(mine.flatMap((e) => e.held))];
-    return { ...r, model: models.get(r.model_id), entitlements: mine, held };
+    const catalogue_held = catalogueHolds(sources, r);
+    return { ...r, model: models.get(r.model_id), entitlements: mine, held: [...held, ...catalogue_held], catalogue_held };
   });
   const pools = s.pools.map((p) => {
     const mine = entitlements.filter((e) => e.pool_id === p.id);

@@ -1,12 +1,12 @@
 // Whose Models snapshot this computer reads, and which revision of it is in force, from the store's pointers
-// alone (models-store.mjs). It loads nothing of the store, so the change stream's rebuild
+// alone (models-store.mjs). It never loads the store itself, so the change stream's rebuild
 // (desk-ui-events.mjs) can ask on every write.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { deskConfigRoot } from './desk-env.mjs';
+import { NAME } from './models-common.mjs';
 import { modelsDir } from './usage-files.mjs';
 
-export const OWNER = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // The file in an owner's folder naming its revision in force.
 export const POINTER = 'current.json';
 
@@ -17,11 +17,11 @@ export function sessionOwner() {
   const unset = { owner: null, state: 'owner_unset' };
   try {
     const named = readFileSync(join(deskConfigRoot(), 'models-owner'), 'utf8').trim();
-    return OWNER.test(named) ? { owner: named, state: 'named' } : unset;
+    return NAME.test(named) ? { owner: named, state: 'named' } : unset;
   } catch (e) { if (e.code !== 'ENOENT') return unset; }
   let owners = [];
   const root = dirname(modelsDir('any'));
-  try { owners = readdirSync(root).filter((o) => OWNER.test(o) && existsSync(join(root, o, POINTER))); } catch (e) { if (e.code !== 'ENOENT') return unset; }
+  try { owners = readdirSync(root).filter((o) => NAME.test(o) && existsSync(join(root, o, POINTER))); } catch (e) { if (e.code !== 'ENOENT') return unset; }
   return owners.length > 1 ? unset : owners.length ? { owner: owners[0], state: 'only' } : { owner: null, state: 'absent' };
 }
 
