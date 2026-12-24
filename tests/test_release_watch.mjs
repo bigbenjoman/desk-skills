@@ -319,7 +319,7 @@ t('DS-1517 AC3: the figures and the verdict line say how many the person started
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
 const ghBin = join(S, 'bin');
 mkdirSync(ghBin);
-writeFileSync(join(ghBin, 'gh'), '#!/bin/sh\necho "$*" >> "$GH_LOG"\ncase "$1 $2" in\n  "pr create") echo "https://github.com/o/desk-skills/pull/77" ;;\n  "pr view") cat "$GH_VIEW" ;;\nesac\n');
+writeFileSync(join(ghBin, 'gh'), '#!/bin/sh\necho "$*" >> "$GH_LOG"\ncase "$1 $2" in\n  "pr create") echo "https://github.com/o/desk-skills/pull/77" ;;\n  "pr view") cat "$GH_VIEW" ;;\n  "pr list") [ -z "$GH_LIST" ] || cat "$GH_LIST" ;;\nesac\n');
 chmodSync(join(ghBin, 'gh'), 0o755);
 process.env.PATH = `${ghBin}:${process.env.PATH}`;
 
@@ -416,6 +416,43 @@ t('DS-1928 AC4: one killed after its revert PR was opened keeps that PR', [out.l
 // A pin lifted since (desk-q rollback --unpin, a newer install) ends it.
 writeFileSync(join(g5.dir, 'release-watch.json'), JSON.stringify({ judged: readWatch(g5.dir).judged, rolling_back: { tripped: g5.r, previous: g5.p, metric: 'm', evidence: 'e', samples: null, pinned: true } }));
 t('DS-1928 AC4: a rollback whose pin was lifted since is not made again', checkDue({ dir: g5.dir, src: g5.src, at: new Date(T0 + 8 * H) }), false);
+
+// DS-1928 AC4: killed part way through the rollback itself. The pin is written before the previous release
+// goes live, so an install in between is held, and the next check is due at once.
+const g6 = fixture('ds1928-midway');
+recordRelease(g6.dir, { at: T0, from: g6.p, to: g6.r, merges: 2 }, g6.home);
+const trip6 = () => [...many(10, g6.p), row(g6.r, { reverts: 1 }), ...many(9, g6.r)];
+const at6 = (hours, over = {}) => watchRelease({ dir: g6.dir, src: g6.src, at: new Date(T0 + hours * H), rowsFor: trip6, home: g6.home, state: g6.state, restart: () => [], ...over });
+let midway = null;
+at6(2, { restart: () => { midway = readWatch(g6.dir); return []; } });
+t('DS-1928 AC4: as the previous release goes live the pin is already written, with no PR yet',
+  [midway?.pinned?.commit, midway?.pinned?.tripped, midway?.pinned?.pr, midway?.rolling_back?.pinned], [g6.p, g6.r, null, true]);
+const branch6 = `revert/desk-release-${g6.r.slice(0, 12)}`;
+const head6 = () => sh('git', ['-C', g6.origin, 'rev-parse', branch6]);
+const pushed6 = head6();
+// The state such a kill leaves, the revert branch pushed. Main moves on, so a branch made again differs.
+const killed6 = () => writeFileSync(join(g6.dir, 'release-watch.json'), JSON.stringify(midway));
+killed6();
+t('DS-1928 AC4: a rollback killed part way is due at once, not an hour later, and holds the tripped release',
+  [checkDue({ dir: g6.dir, src: g6.src, at: new Date(T0 + 2 * H + 60_000) }), /^desk is pinned to/.test(pinBlocks({ dir: g6.dir, src: g6.src, to: g6.r }) ?? '')], [true, true]);
+writeFileSync(join(g6.src, 'more.txt'), 'more\n');
+g6.g('add', 'more.txt');
+g6.g('commit', '-q', '-m', 'feat: more (#8)');
+const more6 = g6.g('rev-parse', 'HEAD');
+g6.g('push', '-q', 'origin', 'main');
+process.env.GH_LIST = join(g6.base, 'list.json');
+writeFileSync(process.env.GH_LIST, JSON.stringify([{ number: 41, url: 'https://github.com/o/desk-skills/pull/41' }]));
+out = at6(2.1);
+t('DS-1928 AC4: killed once its revert PR was open but not noted, it finds that PR and leaves the branch alone',
+  [readWatch(g6.dir).pinned?.pr, out.lines.some((l) => /revert PR #41 was opened before/.test(l)), head6() === pushed6, readWatch(g6.dir).rolling_back ?? null], [41, true, true, null]);
+t('DS-1928 AC4: finished later, it covers main as it was at the trip, and went live once',
+  [readWatch(g6.dir).pinned?.covers === g6.r, pinBlocks({ dir: g6.dir, src: g6.src, to: more6 }), readWatch(g6.dir).rollbacks.length], [true, null, 1]);
+killed6();
+writeFileSync(process.env.GH_LIST, '[]');
+out = at6(2.2);
+t('DS-1928 AC4: killed between the push and the PR, it makes the branch again and opens the PR',
+  [readWatch(g6.dir).pinned?.pr, out.lines.some((l) => /opened revert PR #77/.test(l)), head6() === pushed6], [77, true, false]);
+delete process.env.GH_LIST;
 
 // DS-1517 AC4: the pin holds the tripped release, not the next one main moved on to.
 const g3 = fixture('ds1517-pin');

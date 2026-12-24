@@ -314,13 +314,18 @@ export function mergesBetween(src, from, to) {
 }
 
 // One branch off origin/main reverting each of `merges` (newest first), pushed, and a PR opened from it.
-// The work runs in a worktree of its own, so the checkout's main is never touched.
-//   -> { ok: true, pr, url, branch } | { ok: false, why }
+// The work runs in a worktree of its own, so the checkout's main is never touched. A PR already open from
+// that branch, which a rollback killed before it noted the PR leaves, is the answer (`already`); a branch
+// left with no PR is made again.
+//   -> { ok: true, pr, url, branch, already? } | { ok: false, why }
 export function openRevertPr({ src, dir, tripped, merges, title, body }) {
   const branch = `revert/desk-release-${short(tripped)}`;
   const wt = join(dir, `revert-${short(tripped)}`);
   const git = (...a) => run('git', ['-C', src, ...a]);
   const inWt = (...a) => run('git', ['-C', wt, ...a]);
+  let open = null;
+  try { [open] = JSON.parse(run('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url'], { cwd: src }).out); } catch { /* none read: one is made */ }
+  if (open?.number) return { ok: true, pr: open.number, url: open.url, branch, already: true };
   const fetched = git('fetch', '-q', 'origin', 'main');
   if (!fetched.ok) return { ok: false, why: `git fetch failed in ${src}: ${lastLine(fetched.err)}` };
   rmSync(wt, { recursive: true, force: true });
@@ -332,7 +337,7 @@ export function openRevertPr({ src, dir, tripped, merges, title, body }) {
       const r = inWt('revert', '--no-edit', ...(m.merge ? ['-m', '1'] : []), m.sha);
       if (!r.ok) { inWt('revert', '--abort'); return { ok: false, why: `${short(m.sha)} does not revert cleanly on origin/main: ${lastLine(r.err || r.out)}` }; }
     }
-    const push = inWt('push', '-q', '-u', 'origin', branch);
+    const push = inWt('push', '-q', '--force-with-lease', '-u', 'origin', branch);
     if (!push.ok) return { ok: false, why: `git push of ${branch} failed: ${lastLine(push.err)}` };
     const made = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', title, '--body', body], { cwd: wt });
     const url = /https:\/\/\S+\/pull\/\d+/.exec(made.out)?.[0];
@@ -361,43 +366,54 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
   const merges = mergesBetween(src, previous, tripped);
   const named = merges?.length ? merges.map((m) => `${short(m.sha)} ${m.subject}`).join('; ') : `the merges between ${short(previous)} and ${short(tripped)} (not read from ${src})`;
 
-  // The pin: the kept release made current, and every merge driver and supervisor moved onto it.
+  // The pin: the kept release made current, and every merge driver and supervisor moved onto it. It is
+  // written first, so a rollback killed from there on already holds the auto-release. One begun before
+  // (`resumed`) keeps what its pin covers and the revert PR it waits for.
   let pinned = null;
+  const before = readWatch(dir);
+  const resumed = before.pinned?.tripped === tripped;
   const rel = releaseOf(previous, home);
   if (!rel) lines.push(`release watch: the previous release ${short(previous)} is not among the releases install.sh keeps, so it could not be pinned`);
   else {
     try {
-      if (currentRelease(home) !== rel.name) {
+      const moving = currentRelease(home) !== rel.name;
+      const commit = releaseCommit(rel.name, rel.info);
+      const s = readWatch(dir);
+      if (s.rolling_back?.tripped === tripped) s.rolling_back.pinned = true;
+      // `covers`: the newest commit the rollback undoes, main's head as the checkout last read it (the
+      // releases installed after the tripped one were rolled back with it). Only a commit past it gets by
+      // the pin (pinBlocks).
+      s.pinned = { covers: coveredHead(src, dir, tripped), pr: null, ...(resumed ? before.pinned : {}), commit, tripped, at: new Date(now).toISOString() };
+      // install.sh records no move back, so the watch records when the pinned release went live again: no
+      // earlier than any change already recorded, as an install this pass made is timed after its `now`.
+      if (moving || !resumed) {
+        const last = Math.max(now, ...liveChanges(readReleases(dir), s.rollbacks).map((r) => r.at));
+        s.rollbacks = [...(s.rollbacks ?? []), { at: new Date(last).toISOString(), to: commit }];
+      }
+      writeWatch(dir, s);
+      if (moving) {
         makeLive(rel, home);
         for (const l of restart()) lines.push(`release watch: ${l}`);
       }
-      pinned = releaseCommit(rel.name, rel.info);
+      pinned = commit;
       lines.push(`release watch: pinned the previous release ${short(pinned)} (${rel.name})`);
-    } catch (e) { lines.push(`release watch: could not pin ${rel.name}: ${e.message}`); }
+    } catch (e) {
+      writeWatch(dir, before);
+      lines.push(`release watch: could not pin ${rel.name}: ${e.message}`);
+    }
   }
 
   const title = `revert: roll back desk release ${short(tripped)}`;
   const body = [`The release watch rolled back desk release ${short(tripped)} to ${short(previous)}.`, '',
     `Metric: ${metric}`, `Evidence: ${evidence}`, '', 'Reverts every merge between the two releases:', ...(merges ?? []).map((m) => `- ${short(m.sha)} ${m.subject}`), '',
     'Merge this to bring main back to the previous release; close it unmerged to keep the release, which lifts the pin.'].join('\n');
-  // A revert PR an earlier rollback of the same release opened is still the one the pin waits for.
-  const was = readWatch(dir).pinned;
-  const earlier = was?.tripped === tripped ? was.pr ?? null : null;
-  const pr = earlier ? { ok: true, pr: earlier } : merges?.length ? openRevertPr({ src, dir, tripped, merges, title, body }) : { ok: false, why: merges ? 'there is no merge between them to revert' : `git log ${short(previous)}..${short(tripped)} failed in ${src}` };
-  lines.push(!pr.ok ? `release watch: no revert PR opened: ${pr.why}` : earlier ? `release watch: revert PR #${earlier} was opened before` : `release watch: opened revert PR #${pr.pr} (${pr.url})`);
+  const earlier = resumed ? before.pinned.pr : null;
+  const pr = earlier ? { ok: true, pr: earlier, already: true } : merges?.length ? openRevertPr({ src, dir, tripped, merges, title, body }) : { ok: false, why: merges ? 'there is no merge between them to revert' : `git log ${short(previous)}..${short(tripped)} failed in ${src}` };
+  lines.push(!pr.ok ? `release watch: no revert PR opened: ${pr.why}` : pr.already ? `release watch: revert PR #${pr.pr} was opened before` : `release watch: opened revert PR #${pr.pr} (${pr.url})`);
 
   const s = readWatch(dir);
-  if (pinned) {
-    if (s.rolling_back?.tripped === tripped) s.rolling_back.pinned = true;
-    // `covers`: the newest commit the rollback undoes, main's head as the checkout last read it (the
-    // releases installed after the tripped one were rolled back with it). Only a commit past it gets by
-    // the pin (pinBlocks).
-    s.pinned = { commit: pinned, tripped, covers: coveredHead(src, dir, tripped), pr: pr.ok ? pr.pr : null, at: new Date(now).toISOString() };
-    // install.sh records no move back, so the watch records when the pinned release went live again: no
-    // earlier than any change already recorded, as an install this pass made is timed after its `now`.
-    const last = Math.max(now, ...liveChanges(readReleases(dir), s.rollbacks).map((r) => r.at));
-    s.rollbacks = [...(s.rollbacks ?? []), { at: new Date(last).toISOString(), to: pinned }];
-  }
+  // The PR's fetch may have moved main on since the pin was written.
+  if (pinned) s.pinned = { ...s.pinned, pr: pr.ok ? pr.pr : null, ...(resumed ? {} : { covers: coveredHead(src, dir, tripped) }) };
   writeWatch(dir, s);
   holdOpen(dir, now, home);
 
@@ -442,12 +458,13 @@ const unfinished = (s) => {
   const r = s.rolling_back;
   return r && (!r.pinned || s.pinned?.tripped === r.tripped) ? r : null;
 };
-// Whether a check is due at `now` (ms): at most one every CHECK_EVERY_MS, while a release is not yet judged
-// and no pin holds, or a rollback is unfinished.
+// Whether a check is due at `now` (ms): at once while a rollback is unfinished, which reads no logs, else
+// at most one every CHECK_EVERY_MS, while a release is not yet judged and no pin holds.
 function dueAt(dir, now) {
   const s = readWatch(dir);
+  if (unfinished(s)) return true;
   if (now - Date.parse(s.checked_at ?? '') < CHECK_EVERY_MS) return false;
-  return !!unfinished(s) || (!s.pinned && openReleases(s, readReleases(dir), now).length > 0);
+  return !s.pinned && openReleases(s, readReleases(dir), now).length > 0;
 }
 // Whether a pass should start a check: one is due and none is running. It reads no logs.
 export const checkDue = ({ dir, src, at = new Date() }) => !!src && existsSync(src) && dueAt(dir, +at) && !isHeld(join(dir, CHECK_LOCK));
