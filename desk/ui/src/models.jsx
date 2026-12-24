@@ -357,7 +357,7 @@ export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const failed = "desk can't read the model catalogue.";
   // Only the Ranked view goes by the order chosen: the others are about the balance.
   const rankedUrl = own ? null : urlOf(`order=${view === 'ranked' ? order : 'balance'}`), localUrl = own ? null : urlOf('view=local');
-  const results = usePerformance(get, own, again);
+  const results = usePerformance(get, own, again, snapshot?.models?.scope);
   const ranked = useRead(get, rankedUrl, again, failed, { read: readPages, keep: true });
   const local = useRead(get, localUrl, again, failed, { read: readPages });
   const localOf = useMemo(() => new Map((local?.body?.items ?? []).map((m) => [m.id, m.local])), [local?.body]);

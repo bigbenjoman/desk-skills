@@ -8,12 +8,14 @@
 //   route       the harness, provider, model and effort its first session ran on
 //   outcome     `accepted` for the attempt that had the ticket when its first verified merge landed: the last of
 //               its activity started before it, so one head counts once however many attempts it took.
-//               `unverified` where every merge has something held against it, and `open` where the ticket still
+//               `unverified` where something is held against it (attemptOutcomes), whether or not it merged, so work
+//               that could never count as accepted never counts as failed either, and `open` where the ticket still
 //               waits: neither is a result yet, so neither is in a cohort's attempts. Any other is why it was not
 //               accepted: what cut it short (stopCause), what the try after it was for, or how it stopped
+//   month       the UTC month it ended in, or, for one that led to an acceptance, the month the accepted one ended in
 //   usd         what its tokens cost at API prices, notional on a subscription
-//   plan        its share of the plan fees of the month (planCosts), by the 7-day points its runs used: `low`
-//               without the part of the plan no reading shows as used or unused, `high` with it
+//   plan        its share of the plan fees of the months its runs ended in (planCosts), by the 7-day points they
+//               used: `low` without the part of the plan no reading shows as used or unused, `high` with it
 import { statSync } from 'node:fs';
 import { runAllowance } from './allowance-runs.mjs';
 import { allBatches, repoTickets } from './batches.mjs';
@@ -30,7 +32,6 @@ import { MIN_ATTEMPTS, billingPath, readBilling, readSnapshots, snapshotsPath } 
 import { KIND_CAUSE } from './rework.mjs';
 import { attemptOutcomes, planCosts, readLines, readUsageLog, runUsd, spendsOf, usageLogPath } from './usage-ledger.mjs';
 
-export { MIN_ATTEMPTS };
 export const ACTIVITIES = ['build', 'review'];
 const REWORK = { 'review round': 'review', 'CI red': 'checks', conflict: 'conflict', 'base fix': 'base' };
 // A cohort's outcomes that are no result yet.
@@ -46,9 +47,10 @@ const sum = (xs) => xs.reduce((n, x) => n + x, 0);
 const total = (values) => { const got = values.filter(Number.isFinite); return { value: got.length ? sum(got) : null, missing: values.length - got.length }; };
 
 // ---- one ticket ----------------------------------------------------------------------------------------
-// Whether start `r` carries on the attempt whose starts are `rows`.
-const FIRST_STAGES = ['0', 'task'];
-const carriesOn = (r, rows) => r.kind === 'resumed' || r.path === 'handoff' || (r.session != null && rows.some((x) => x.session === r.session))
+// Whether start `r` carries on the attempt whose starts are `rows`. A fix sent to a live cloud session does not,
+// though its session is the same.
+const FIRST_STAGES = ['0', 'task'], SENT_BACK = ['fix', NO_CODE];
+const carriesOn = (r, rows) => r.kind === 'resumed' || r.path === 'handoff' || (r.session != null && !SENT_BACK.includes(r.kind) && rows.some((x) => x.session === r.session))
   || (r.kind === 'unknown' && r.start_stage != null && !FIRST_STAGES.includes(r.start_stage));
 
 // Why attempt `a` was not accepted, `next` being the one of its activity after it and `tries` its ticket's fix tries.
@@ -62,7 +64,9 @@ function reasonOf(a, next, tries) {
 }
 
 // The attempts of one ticket, oldest first, from its attemptOutcomes answer `outcome`, its ledger lines `lines`
-// and its queue entries' fix tries. One with no ledger line yet is still running and is left out.
+// and its queue entries' fix tries. One whose session has no ledger line yet is still running and is left out. One sent
+// to a session whose run is an earlier attempt's has no `runs` of its own, so its cost and times are not known.
+// `run` is the line that names its route, and `retry` whether the ticket had an attempt of its activity before it.
 export function ticketAttempts({ outcome, lines, tries = [], size = null }) {
   const byId = new Map(lines.map((l) => [l.id, l]));
   const groups = [];
@@ -76,34 +80,49 @@ export function ticketAttempts({ outcome, lines, tries = [], size = null }) {
   for (const activity of ACTIVITIES) {
     const its = groups.filter((g) => g.activity === activity);
     const credited = merge && its.findLast((g) => timeOf(g.rows[0].at) <= timeOf(merge.at));
-    its.forEach((g, i) => { g.outcome = g === credited ? (verified ? 'accepted' : 'unverified') : reasonOf(g, its[i + 1] ?? null, tries); });
+    its.forEach((g, i) => {
+      const why = g === credited ? (verified ? 'accepted' : 'unverified') : reasonOf(g, its[i + 1] ?? null, tries);
+      g.outcome = g !== credited && why !== 'open' && g.rows.at(-1).held.length ? 'unverified' : why;
+      g.retry = i > 0;
+      g.ledTo = i <= its.indexOf(credited) ? credited : g;
+    });
   }
-  return groups.flatMap(({ activity, rows, outcome: ended }) => {
-    const runs = rows.flatMap((r) => r.lines).map((id) => byId.get(id)).filter(Boolean);
-    if (!runs.length) return [];
-    const [first] = runs, last = runs.at(-1), took = timeOf(endOf(last)) - timeOf(first.started_at);
+  for (const g of groups) {
+    g.runs = g.rows.flatMap((r) => r.lines).map((id) => byId.get(id)).filter(Boolean);
+    g.named = g.runs.length ? g.runs : lines.filter((l) => l.session != null && l.session === g.rows[0].session).slice(-1);
+  }
+  return groups.filter((g) => g.named.length).map(({ activity, rows, runs, named, outcome: ended, retry, ledTo }) => {
+    const [first] = named, last = named.at(-1), took = timeOf(endOf(last)) - timeOf(first.started_at);
     const codex = first.runner === 'codex', whole = rows.every((r) => Number.isFinite(r.usd));
-    return [{ repo: outcome.repo, ticket: outcome.ticket, activity, size, outcome: ended, month: monthOfLine(last), ended_at: endOf(last), runs,
-      host: runs.some((l) => l.location === 'cloud') ? 'cloud' : 'mac', harness: codex ? 'codex' : 'claude', provider: PROVIDER_OF[first.runner ?? 'claude'] ?? first.runner,
+    // A cloud run's `ms` is its time from start to end, idle waits and all, so its active time is not known.
+    const timed = runs.length > 0 && runs.every((l) => l.location !== 'cloud' && Number.isFinite(l.ms));
+    return { repo: outcome.repo, ticket: outcome.ticket, activity, size, outcome: ended, retry, month: monthOfLine(ledTo.named.at(-1) ?? last), ended_at: endOf(last), run: first, runs,
+      host: named.some((l) => l.location === 'cloud') ? 'cloud' : 'mac', harness: codex ? 'codex' : 'claude', provider: PROVIDER_OF[first.runner ?? 'claude'] ?? first.runner,
       model: first.actual_model ?? first.model ?? null, effort: first.effort ?? null,
-      elapsed_ms: took >= 0 ? took : null, active_ms: runs.every((l) => Number.isFinite(l.ms)) ? sum(runs.map((l) => l.ms)) : null,
-      usd: whole ? micro(sum(runs.map(runUsd))) : null }];
+      elapsed_ms: runs.length && took >= 0 ? took : null, active_ms: timed ? sum(runs.map((l) => l.ms)) : null,
+      usd: runs.length && whole ? micro(sum(runs.map(runUsd))) : null };
   });
 }
 
 // ---- what a plan charges a run -------------------------------------------------------------------------
-// (attempt) -> { low, high } in millionths of a dollar, or { why }: its runs' share of month `month`'s plan fees.
-// `lines` is every run on this computer whoever owns it, since a fee is split once between them all.
-export function planShares({ month, now, lines, pointsOf, snapshots, billing }) {
-  const kept = new Map();
+// (attempt) -> { low, high } in millionths of a dollar, or { why }: its runs' share of the plan fees of the month each
+// ended in. `lines` is every run on this computer whoever owns it, since a fee is split once between them all.
+export function planShares({ now, lines, pointsOf, snapshots, billing }) {
+  const kept = new Map(), months = new Map();
   const points = (l) => { if (!kept.has(l.id)) kept.set(l.id, pointsOf(l)); return kept.get(l.id); };
-  const { pools } = planCosts({ month, now, entries: lines, outcomes: [], workloadOf: () => 'all', pointsOf: points, snapshots, billing });
-  const rates = new Map(pools.map(({ pool, why, split }) => {
-    const all = split?.workloads[0];
-    return [pool, all?.points > 0 ? { low: (all.used.usd + all.unused.usd) / all.points, high: (all.used.usd + all.unused.usd + all.unread.usd) / all.points } : { why: why.length ? why : ['no_measured_use'] }];
-  }));
+  const ratesOf = (month) => {
+    if (!months.has(month)) {
+      const { pools } = planCosts({ month, now, entries: lines, outcomes: [], workloadOf: () => 'all', pointsOf: points, snapshots, billing });
+      months.set(month, new Map(pools.map(({ pool, why, split }) => {
+        const all = split?.workloads[0];
+        return [pool, all?.points > 0 ? { low: (all.used.usd + all.unused.usd) / all.points, high: (all.used.usd + all.unused.usd + all.unread.usd) / all.points } : { why: why.length ? why : ['no_measured_use'] }];
+      })));
+    }
+    return months.get(month);
+  };
   return (a) => {
-    const parts = a.runs.flatMap((l) => (monthOfLine(l) === month ? [...spendsOf(l, points(l))].map(([pool, p]) => ({ rate: rates.get(pool) ?? { why: ['pool_unknown'] }, points: p.seven_day })) : [{ rate: { why: ['other_month'] } }]));
+    if (!a.runs.length || !a.runs.every(monthOfLine)) return { why: ['run_use_unread'] };
+    const parts = a.runs.flatMap((l) => [...spendsOf(l, points(l))].map(([pool, p]) => ({ rate: ratesOf(monthOfLine(l)).get(pool) ?? { why: ['pool_unknown'] }, points: p.seven_day })));
     const why = [...new Set(parts.flatMap(({ rate, points: p }) => rate.why ?? (Number.isFinite(p) ? [] : ['run_use_unread'])))].sort();
     return why.length ? { why } : { low: Math.round(sum(parts.map((x) => x.rate.low * x.points))), high: Math.round(sum(parts.map((x) => x.rate.high * x.points))) };
   };
@@ -114,20 +133,19 @@ const spendOf = (its) => ({ api: total(its.map((a) => a.usd)), plan: its.length 
 
 // What `attempts` came to. Under MIN_ATTEMPTS settled ones it gives their count alone: no figure to rank by.
 //   -> { attempts, needed, enough, open, unverified, result }, `result` null where there are not enough:
-//      { accepted, tickets, retried, rate, interval: [lo, hi], elapsed_ms, active_ms, spend, plan_why, outcomes }
-//      with elapsed_ms, active_ms and spend.api as { value, missing }
+//      { accepted, retried, rate, interval: [lo, hi], elapsed_ms, spend, plan_why, outcomes }, each outcome
+//      { outcome, attempts, active_ms, spend }, with elapsed_ms, active_ms and spend.api as { value, missing }.
+//      `retried` counts the accepted ones whose ticket had an attempt before, in this cohort or not
 export function cohortOf(attempts) {
   const settled = attempts.filter((a) => !UNSETTLED.includes(a.outcome));
   const count = (outcome) => attempts.filter((a) => a.outcome === outcome).length;
   const head = { attempts: settled.length, needed: MIN_ATTEMPTS, enough: settled.length >= MIN_ATTEMPTS, open: count('open'), unverified: count('unverified') };
   if (!head.enough) return { ...head, result: null };
-  const taskOf = (a) => `${a.repo}\0${a.ticket}`;
-  const tries = Map.groupBy(settled, taskOf), won = settled.filter((a) => a.outcome === 'accepted');
+  const won = settled.filter((a) => a.outcome === 'accepted');
   const outcomes = [...Map.groupBy(settled, (a) => a.outcome)].map(([outcome, its]) => ({ outcome, attempts: its.length, active_ms: total(its.map((a) => a.active_ms)), spend: spendOf(its) }))
     .sort((a, b) => (b.outcome === 'accepted') - (a.outcome === 'accepted') || b.attempts - a.attempts || (a.outcome < b.outcome ? -1 : 1));
   return { ...head, result: {
-    accepted: won.length, tickets: tries.size, retried: won.filter((a) => tries.get(taskOf(a)).length > 1).length, rate: won.length / settled.length, interval: wilson(won.length, settled.length),
-    elapsed_ms: total(settled.map((a) => a.elapsed_ms)), active_ms: total(settled.map((a) => a.active_ms)),
+    accepted: won.length, retried: won.filter((a) => a.retry).length, rate: won.length / settled.length, interval: wilson(won.length, settled.length), elapsed_ms: total(settled.map((a) => a.elapsed_ms)),
     spend: spendOf(settled), plan_why: [...new Set(settled.flatMap((a) => a.plan?.why ?? []))].sort(), outcomes } };
 }
 
@@ -149,7 +167,7 @@ function attemptsIn(month, { repos, lines, now }) {
     const got = runAllowance(l, { lines: [...accounts, ...beside], shared });
     return { five_hour: got.five_hour.points ?? null, seven_day: got.seven_day.points ?? null };
   };
-  const planOf = planShares({ month, now, lines, pointsOf, snapshots: readSnapshots(), billing: readBilling() });
+  const planOf = planShares({ now, lines, pointsOf, snapshots: readSnapshots(), billing: readBilling() });
   return [...mine].flatMap(([repo, all]) => {
     const ghRepo = ghRepoOfSlug(repo), landed = merges.get(ghRepo.toLowerCase()) ?? [];
     const batches = allBatches(repo).map((b) => ({ ...b, run: b.archived ?? b.name ?? null }));
@@ -166,8 +184,8 @@ function attemptsIn(month, { repos, lines, now }) {
   }).filter((a) => a.month === month).map((a) => ({ ...a, plan: planOf(a) }));
 }
 
-// The attempts at `repos`' tickets that ended in UTC month `month`, the newest with any where it is null, with every
-// month that has some. No other repo's ticket is in them. Read again when a record changes, or after KEEP_MS.
+// The attempts at `repos`' tickets that count in UTC month `month`, the newest a run ended in where it is null, with
+// every month one did. No other repo's ticket is in them. Read again when a record changes, or after KEEP_MS.
 //   -> { month, months, rev, attempts }
 export function readPerformance({ repos, month = null, now = Date.now() }) {
   const key = JSON.stringify([repos, ...[usageLogPath(), logPath(), billingPath(), snapshotsPath()].map(stampOf)]);

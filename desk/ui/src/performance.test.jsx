@@ -3,20 +3,20 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Models } from './models.jsx';
-import { client, saves } from './resources.js';
+import { client, readPages, saves } from './resources.js';
 import { json } from './test-server.js';
 
 const HOUR = 3_600_000;
 const all = (value, missing = 0) => ({ value, missing });
 const spend = (usd, plan = usd) => ({ api: all(usd * 1e6), plan: plan == null ? null : { low: plan * 1e6, high: plan * 1e6 } });
 // 20 of 25 attempts accepted in ten hours, for $10: at the made-up rate of £1 a dollar, the board's own figures.
-const RESULT = (more = {}) => ({ accepted: 20, tickets: 20, retried: 5, rate: 0.8, interval: [0.6087, 0.9114], elapsed_ms: all(10 * HOUR), active_ms: all(7.4 * HOUR), spend: spend(10), plan_why: [],
+const RESULT = (more = {}) => ({ accepted: 20, retried: 5, rate: 0.8, interval: [0.6087, 0.9114], elapsed_ms: all(10 * HOUR), spend: spend(10), plan_why: [],
   outcomes: [{ outcome: 'accepted', attempts: 20, active_ms: all(6 * HOUR), spend: spend(8) }, { outcome: 'checks', attempts: 3, active_ms: all(HOUR), spend: spend(1.2) }, { outcome: 'usage_limit', attempts: 2, active_ms: all(0.4 * HOUR), spend: spend(0.8) }], ...more });
 const cohort = (result, more = {}) => ({ attempts: 25, needed: 20, enough: !!result, open: 0, unverified: 0, result, ...more });
 const route = (id, attempts, result, more = {}) => ({ id, model_id: null, route_id: null, release: id, harness: 'claude', provider: 'anthropic', effort: 'high', last_at: '2026-12-22T07:59:00Z', attempts, needed: 20, enough: !!result, open: 0, unverified: 0, result, ...more });
 const OPTIONS = { month: ['2026-12', '2026-11'], activity: ['build', 'review'], host: ['mac', 'cloud'], repo: ['acme__shop', 'acme__web'], size: ['M', 'S'], harness: ['claude', 'codex'], effort: ['high', 'medium'] };
-const body = (more = {}) => ({ v: 1, rev: 'r1', asOf: '2026-12-22T07:59:00Z', stale: false, state: 'applied', next: null, total: 1, needed: 20, fx: { USD: { gbp: 1, as_of: '2026-12-23' } },
-  items: [route('Pro 5', 25, RESULT())], cohort: cohort(RESULT()), filters: { month: '2026-12', activity: 'build', host: null, repo: null, size: null, harness: null, effort: null }, options: OPTIONS, starts: null, ...more });
+const body = (more = {}) => ({ v: 1, rev: 'r1', asOf: '2026-12-22T07:59:00Z', stale: false, state: 'applied', next: null, total: 1, fx: { USD: { gbp: 1, as_of: '2026-12-23' } },
+  items: [route('Pro 5', 25, RESULT())], cohort: cohort(RESULT()), filters: { owner: null, month: '2026-12', activity: 'build', host: null, repo: null, size: null, harness: null, effort: null }, options: OPTIONS, starts: null, ...more });
 const SMALL = { items: [route('Pro 5', 3, null)], cohort: cohort(null, { attempts: 3 }) };
 
 // A server that answers `answer(filters)`, echoing the filters asked for as the real one does.
@@ -45,7 +45,7 @@ describe('My performance', () => {
     expect(rowsIn('How the attempts ended')).toEqual([['Passed on exact head', '20', '6 h', '£8.00'], ['Check failure · reworked', '3', '1 h', '£1.20'], ['Stopped at a usage limit', '2', '24 min', '£0.80']]);
     expect(document.querySelector('[data-about]').textContent).toBe('December 2026 · all repos · Pro 5 High · Anthropic via Claude Code');
     expect(document.querySelector('[data-notes]').textContent).toContain('20 tickets accepted · 5 after a retry.');
-    expect(get.mock.calls.map(([url]) => url)).toEqual(['/api/performance']);
+    expect(get.mock.calls.map(([url]) => url)).toEqual(['/api/performance?owner=acme']);
   });
 
   it('is a tab of Models, and says published scores are the Catalogue’s, not counted here', async () => {
@@ -68,7 +68,7 @@ describe('My performance', () => {
     expect(note.textContent).toContain('Not enough evidence · 3 attempts. At least 20 attempts are required.');
     expect(cards()).toEqual([]);
     expect(screen.queryByRole('table')).toBeNull();
-    expect(get.mock.calls.at(-1)[0]).toBe('/api/performance?effort=medium');
+    expect(get.mock.calls.at(-1)[0]).toBe('/api/performance?owner=acme&effort=medium');
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
     await waitFor(() => expect(cards()).toHaveLength(4));
     expect(screen.getByLabelText('Effort').value).toBe('');
@@ -87,7 +87,7 @@ describe('My performance', () => {
     expect(screen.getByRole('columnheader', { name: 'Spend at API prices' })).toBeTruthy();
     const notes = document.querySelector('[data-notes]').textContent;
     expect(notes).toContain('the plan’s share isn’t known because the month isn’t over and some runs’ plan use wasn’t read.');
-    expect(notes).toContain('Not counted: 2 still open and 1 merged without full evidence.');
+    expect(notes).toContain('Not counted: 2 still open and 1 without full evidence.');
   });
 
   it('every filter has a name, in reading order, and offers what the server gave', async () => {
@@ -114,7 +114,25 @@ describe('My performance', () => {
     expect(cards()).toEqual([]);
   });
 
-  it('its answer is one the window keeps for the next cold open', () => {
-    expect([saves('/api/performance'), saves('/api/performance?effort=high&repo=acme__web'), saves('/api/performance/x')]).toEqual([true, true, false]);
+  it('AC3 another owner’s answer is never drawn: not while theirs is read, not before the window knows whose it is, and none is saved', async () => {
+    let answer;
+    const get = vi.fn((url) => (url.includes('owner=other') ? new Promise((ok) => { answer = ok; }) : serve()(url)));
+    const at = (scope) => <Models path="/models/performance" go={vi.fn()} get={get} snapshot={scope === undefined ? null : { models: { v: 1, rev: 1, scope } }} />;
+    const { rerender } = render(at(undefined));
+    expect(screen.getByText('Loading your results…')).toBeTruthy();
+    expect(get).not.toHaveBeenCalled();
+    rerender(at('acme'));
+    await waitFor(() => expect(cards()).toHaveLength(4));
+    rerender(at('other'));
+    await waitFor(() => expect(answer).toBeTruthy());
+    expect(screen.getByText('Loading your results…')).toBeTruthy();
+    expect([cards(), screen.queryByLabelText('Repo'), document.querySelector('[data-last-ended]')]).toEqual([[], null, null]);
+    expect(saves('/api/performance?owner=acme')).toBe(false);
+  });
+
+  it('a second page is asked for at the same read, with or without a filter', async () => {
+    const pages = vi.fn(async (url) => json({ items: [url.includes('cursor') ? 2 : 1], next: url.includes('cursor') ? null : 'c' }));
+    for (const url of ['/api/performance', '/api/performance?effort=high']) expect((await readPages(pages, url)).body.items).toEqual([1, 2]);
+    expect(pages.mock.calls.map(([url]) => url).filter((u) => u.includes('cursor'))).toEqual(['/api/performance?cursor=c', '/api/performance?effort=high&cursor=c']);
   });
 });

@@ -39,7 +39,6 @@ const SAVED = [
   /^\/api\/costs\?[^/]*$/,
   /^\/api\/subscriptions$/,
   /^\/api\/models\?[^/]*$/,
-  /^\/api\/performance(\?[^/]*)?$/,
   /^\/api\/settings\/repos$/,
 ];
 export const saves = (key) => typeof key === 'string' && SAVED.some((re) => re.test(key));
@@ -85,7 +84,7 @@ const TRIES = 3;
 export async function readPages(get, url, { waitMs = 1000 } = {}) {
   let first = null, items = [], cursor = null, tries = 0;
   for (;;) {
-    const d = await readUrl(get, cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url);
+    const d = await readUrl(get, cursor ? `${url}${url.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : url);
     if (!d.ok) {
       if (!['cursor_stale', 'rate_limit'].includes(d.code) || ++tries >= TRIES) return d;
       if (d.code === 'rate_limit') await new Promise((ok) => { setTimeout(ok, waitMs); });

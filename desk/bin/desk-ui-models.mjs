@@ -330,14 +330,15 @@ async function decisions(cw, usage) {
 // applied there is nothing to give, whatever the ledger holds. A repo that is not one of them is a record nobody has.
 const HELD_BY = { host: (a) => a.host, repo: (a) => a.repo, size: (a) => a.size ?? UNKNOWN, harness: (a) => a.harness, effort: (a) => a.effort ?? UNKNOWN };
 async function performance(s, cw, params, now) {
-  const { ACTIVITIES, MIN_ATTEMPTS, cohortOf, readPerformance } = await import('./route-performance.mjs');
+  const { ACTIVITIES, cohortOf, readPerformance } = await import('./route-performance.mjs');
   const applied = cw.state === 'applied', repos = applied ? reposOf(cw) : [];
   if (params.repo && !repos.includes(params.repo)) throw notFound();
   const { month, months, rev, attempts } = applied ? readPerformance({ repos, month: params.month ?? null, now }) : { month: null, months: [], rev: null, attempts: [] };
   const activity = params.activity ?? ACTIVITIES[0], asked = Object.keys(HELD_BY).filter((k) => params[k] !== undefined);
   const mine = attempts.filter((a) => a.activity === activity && asked.every((k) => HELD_BY[k](a) === params[k]));
   const models = new Map(s.models.map((m) => [m.id, m]));
-  const named = new Map(mine.map((a) => { const got = identityNow(cw, a.runs[0], s); return [a, { model_id: got.model_id, route_id: got.route_id, release: models.get(got.model_id)?.release ?? a.model }]; }));
+  // A line's own `model` is the one that used the most tokens, which a run's review seats can be.
+  const named = new Map(mine.map((a) => { const got = identityNow(cw, { ...a.run, model: a.model }, s); return [a, { model_id: got.model_id, route_id: got.route_id, release: models.get(got.model_id)?.release ?? a.model }]; }));
   const cohort = cohortOf(mine);
   const items = [...Map.groupBy(mine, (a) => JSON.stringify([a.harness, a.provider, named.get(a).release, a.effort]))].map(([key, its]) => {
     const { harness, provider, effort } = its[0], { result, ...count } = cohortOf(its);
@@ -347,7 +348,7 @@ async function performance(s, cw, params, now) {
   items.sort((a, b) => b.enough - a.enough || (b.result?.rate ?? 0) - (a.result?.rate ?? 0) || b.attempts - a.attempts || byText(a.id, b.id));
   const seen = (k) => [...new Set(attempts.map(HELD_BY[k]))].sort(byText);
   const counts = applied ? cw.body.counts : null;
-  return { items, more: { cohort, needed: MIN_ATTEMPTS, fx: FX, filters: { month, activity, ...Object.fromEntries(Object.keys(HELD_BY).map((k) => [k, params[k] ?? null])) },
+  return { items, more: { cohort, fx: FX, filters: { owner: params.owner ?? null, month, activity, ...Object.fromEntries(Object.keys(HELD_BY).map((k) => [k, params[k] ?? null])) },
     options: { month: months, activity: ACTIVITIES, ...Object.fromEntries(Object.keys(HELD_BY).map((k) => [k, k === 'repo' ? [...repos].sort(byText) : seen(k)])) },
     starts: counts ? { total: counts.lines, route_known: counts.resolved, model_known: counts.model_only, unknown: counts.unresolved } : null },
   from: { rev: applied ? hash([cw.pin.n, rev]) : null, asOf: newest(attempts.map((a) => a.ended_at)), state: cw.state, stale: !applied || cw.body.rev !== s.rev } };

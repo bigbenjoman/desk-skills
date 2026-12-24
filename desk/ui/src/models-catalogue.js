@@ -13,7 +13,7 @@ export const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || Str
 export const nameAt = (m, e, join = ' · ') => (e?.effort == null ? m.release : `${m.release}${join}${effortName(e.effort)}`);
 
 // ---- figures -----------------------------------------------------------------------------------------
-const round = (n) => String(Number(n.toFixed(1)));
+export const round = (n) => String(Number(n.toFixed(1)));
 export const indexText = (e) => (e?.coding_index == null ? '–' : round(e.coding_index));
 // A cost in pounds, or null where nothing gives a rate for its currency.
 export const poundsOf = (e, fx) => {

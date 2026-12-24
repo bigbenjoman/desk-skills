@@ -5,7 +5,7 @@
 import { useRead } from './connection.jsx';
 import { useKept } from './kept.js';
 import { Hold } from './loading.jsx';
-import { costText, effortName, harnessName, providerName } from './models-catalogue.js';
+import { costText, effortName, harnessName, providerName, round } from './models-catalogue.js';
 import { BTN, CELL, CONTROL, Notice, Sub, Table, Th } from './models-parts.jsx';
 import { readPages } from './resources.js';
 import { queueName } from './routes.js';
@@ -27,12 +27,14 @@ const FILTERS = [
 ];
 const NARROWS = FILTERS.filter((f) => f.all);
 
-// What the page reads, while it is `on`: { url, read, filters, setFilters }.
-export function usePerformance(get, on, again) {
+// What the page reads, while it is `on`: { url, read, filters, setFilters }. Every read names `owner`, the one the window
+// is open for (undefined until it knows, null where none is set), and an answer for another is never drawn.
+export function usePerformance(get, on, again, owner) {
   const [filters, setFilters] = useKept('performance-filters', {});
-  const query = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
-  const url = on ? `/api/performance${query ? `?${query}` : ''}` : null;
-  return { url, read: useRead(get, url, again, "desk can't read your results.", { read: readPages, keep: true }), filters, setFilters };
+  const query = new URLSearchParams(Object.entries({ owner, ...filters }).filter(([, v]) => v)).toString();
+  const url = on && owner !== undefined ? `/api/performance${query ? `?${query}` : ''}` : null;
+  const read = useRead(get, url, again, "desk can't read your results.", { read: readPages, keep: true });
+  return { url, read: read?.body && read.body.filters.owner !== owner ? null : read, filters, setFilters };
 }
 // Whether `body` answers the filters now chosen, not the ones before.
 const answers = (body, filters) => FILTERS.every((f) => (f.all ? (filters[f.id] || null) === body.filters[f.id] : !filters[f.id] || filters[f.id] === body.filters[f.id]));
@@ -51,10 +53,9 @@ function Filters({ body, filters, setFilters }) {
 
 // ---- figures -------------------------------------------------------------------------------------------
 const HOUR = 3_600_000;
-const oneDp = (n) => String(Number(n.toFixed(1)));
 const percent = (n) => `${Math.round(n * 100)}%`;
 const between = ([lo, hi]) => `${Math.round(lo * 100)}–${percent(hi)}`;
-const timeText = (ms) => (ms >= HOUR ? `${oneDp(ms / HOUR)} h` : `${Math.round(ms / 60_000)} min`);
+const timeText = (ms) => (ms >= HOUR ? `${round(ms / HOUR)} h` : `${Math.round(ms / 60_000)} min`);
 const least = (text, missing) => (missing ? `${text} or more` : text);
 const orNone = ({ value, missing }, text) => (value == null ? 'Not recorded' : least(text(value), missing));
 const money = (micro, fx) => costText({ cost_micro: micro, currency: 'USD' }, fx);
@@ -73,7 +74,7 @@ const OUTCOME = {
 };
 const PLAN_WHY = {
   month_not_over: 'the month isn’t over', fee_not_entered: 'a plan’s fee isn’t entered', too_few_readings: 'a plan has too few readings', run_use_unread: 'some runs’ plan use wasn’t read',
-  no_measured_use: 'no plan use was measured', pool_unknown: 'the plan of some runs isn’t known', other_month: 'some attempts began in another month',
+  no_measured_use: 'no plan use was measured', pool_unknown: 'the plan of some runs isn’t known',
 };
 
 const Card = ({ value, children }) => (
@@ -125,7 +126,7 @@ function Routes({ items, fx }) {
   );
 }
 
-const unsettled = ({ open, unverified }) => [open && `${open} still open`, unverified && `${unverified} merged without full evidence`].filter(Boolean);
+const unsettled = ({ open, unverified }) => [open && `${open} still open`, unverified && `${unverified} without full evidence`].filter(Boolean);
 const uncounted = (c) => { const xs = unsettled(c); return xs.length ? `Not counted: ${listed(xs)}.` : ''; };
 
 function Results({ body, go }) {
@@ -138,7 +139,7 @@ function Results({ body, go }) {
         <Card value={`${result.accepted} / ${cohort.attempts}`}>Unique acceptances / attempts</Card>
         <Card value={percent(result.rate)}>95% Wilson interval · {between(result.interval)}</Card>
         <Card value={spendText(result.spend, planned, fx, result.accepted)}>{planned ? 'Allocated per acceptance' : 'Per acceptance at API prices'}</Card>
-        <Card value={perHour(result) ? `${perHour(result)} / h` : '–'}>{hours == null ? 'Elapsed time not recorded' : `${least(oneDp(hours / HOUR), result.elapsed_ms.missing)} elapsed hours`}</Card>
+        <Card value={perHour(result) ? `${perHour(result)} / h` : '–'}>{hours == null ? 'Elapsed time not recorded' : `${least(round(hours / HOUR), result.elapsed_ms.missing)} elapsed hours`}</Card>
       </dl>
       <Outcomes result={result} planned={planned} fx={fx} />
       <div data-notes="" className="mt-3 flex flex-col gap-2 text-[13px] text-muted-fg">

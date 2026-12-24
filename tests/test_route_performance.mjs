@@ -38,6 +38,18 @@ t('AC1 a head accepted after two attempts is one completion, the second attempt\
 t('a review try after the build does not take the build\'s acceptance', ended(ticket([start(1), start(2, { kind: 'no_code' })], { accepted: [merge(5)] })), [['build', 'accepted'], ['review', 'accepted']]);
 t('a merge with evidence missing is unverified, never accepted', ended(ticket([start(1)], { accepted: [merge(5, ['model_unverified'])] })), [['build', 'unverified']]);
 t('what cut an attempt short comes before what the next was for', ended(ticket([start(1, { result: { class: 'killed', at: at(2), cut: 'usage_limit' } }), start(2, { kind: 'restarted' }), start(3, { kind: 'restarted', result: { class: 'failed', at: at(4), cut: null } })])), [['build', 'usage_limit'], ['build', 'again'], ['build', 'failed']]);
+const late = (n, day) => line(n, { started_at: `2026-${day}T01:00:00Z`, ended_at: `2026-${day}T02:00:00Z` });
+const across = ticketAttempts({ outcome: { repo: 'acme__web', ticket: 'WEB-1', attempts: [start(1, { at: '2026-11-30T01:00:00Z' }), start(2, { at: '2026-12-01T01:00:00Z', kind: 'fix' }), start(3, { at: '2027-01-05T01:00:00Z', kind: 'fix' })],
+  accepted: [{ ...merge(1), at: '2026-12-02T00:00:00Z' }] }, lines: [late(1, '11-30'), late(2, '12-01'), { ...late(3, '12-01'), started_at: '2027-01-05T01:00:00Z', ended_at: '2027-01-05T02:00:00Z' }] });
+t('AC1 the attempts that led to an acceptance count in its month, whatever month each ended in, and one after it in its own', across.map((a) => [a.month, a.outcome]), [['2026-12', 'again'], ['2026-12', 'accepted'], ['2027-01', 'open']]);
+
+// ---- cloud sessions: no cost, no proven model, and a fix goes to the session that is already live
+const cloud = (n, more = {}) => line(n, { location: 'cloud', usd: null, actual_model: null, ...more }), held = ['model_unverified', 'cost_unknown'];
+t('work that could never count as accepted does not count as failed either', ended(ticket([start(1, { held, usd: null }), start(2, { kind: 'restarted', held, usd: null })], { accepted: [merge(5, held)], lines: [cloud(1), cloud(2)] })), [['build', 'unverified'], ['build', 'unverified']]);
+t('and one still waiting is open, whatever is held against it', ended(ticket([start(1, { held: ['no_result'], result: null })])), [['build', 'open']]);
+const live = ticket([start(1, { path: 'cloud', held, usd: null }), start(3, { session: 's1', kind: 'fix', path: 'cloud', held, usd: null, lines: [] }), start(4, { session: 's1', kind: 'fix', path: 'cloud', held, usd: null, lines: [] })], { accepted: [merge(6, held)], lines: [cloud(1)] });
+t('a fix sent to a live cloud session is another attempt, on its route, with a cost and times nobody recorded', live.map((a) => [a.host, a.model, a.runs.length, a.usd, a.elapsed_ms, a.retry]), [['cloud', 'pro', 1, null, 3_600_000, false], ['cloud', 'pro', 0, null, null, true], ['cloud', 'pro', 0, null, null, true]]);
+t('a cloud run\'s time from start to end is not given as active time', live[0].active_ms, null);
 
 // ---- AC2: a cohort
 const many = (n, outcome, more = {}) => Array.from({ length: n }, (_, i) => ({ repo: 'acme__web', ticket: `${outcome}-${i}`, outcome, usd: 500_000, plan: { low: 400_000, high: 600_000 }, elapsed_ms: 1_800_000, active_ms: 600_000, ...more }));
@@ -46,20 +58,25 @@ t('AC2 and open or unverified ones do not make up the number', cohortOf([...many
 const { result } = cohortOf([...many(20, 'accepted'), ...many(3, 'checks'), ...many(2, 'usage_limit', { usd: null, plan: { why: ['run_use_unread'] } })]);
 t('25 attempts, 20 accepted, with the interval the board shows', [result.accepted, result.rate, result.interval.map((x) => Math.round(x * 100)), result.outcomes.map((o) => [o.outcome, o.attempts])], [20, 0.8, [61, 91], [['accepted', 20], ['checks', 3], ['usage_limit', 2]]]);
 t('a cost some attempts did not record says how many, and the plan\'s share is then unknown with its reason', [result.spend, result.plan_why], [{ api: { value: 11_500_000, missing: 2 }, plan: null }, ['run_use_unread']]);
+t('an acceptance after a retry is one though a filter or the month leaves the first attempt out', cohortOf([...many(19, 'accepted'), twice[1]]).result.retried, 1);
 t('no attempts have no interval', wilson(0, 0), null);
 
 // ---- a plan's share: 40 points of the 7-day limit are this ticket's, 20 another owner's, of a $200 fee
 const used = (from, points) => ({ windows: { readings: 2, start: { seven_day: { utilization: from, resetsAt: 1795500000 } }, end: { seven_day: { utilization: from + points / 100, resetsAt: 1795500000 } } } });
 const lines = [line(1, used(0, 30)), line(2, used(0.3, 10)), line(5, { ...used(0.4, 20), id: 'other', repo: 'employer__app', ticket: 'EMP-1', run: 'e1' })];
 const snap = (d, h, u, resets) => ({ v: 1, day: `2026-${d}`, at: `2026-${d}T${h}:00Z`, kind: 'claude', name: 'plan', read_at: `2026-${d}T${h}:00Z`, windows: { seven_day: { used: u, resets_at: `2026-${resets}T00:00:00Z` } }, why: null });
-const shares = (o = {}) => planShares({ month: '2026-11', now: Date.parse('2026-12-02T00:00:00Z'), lines, pointsOf: (l) => ({ five_hour: null, seven_day: windowPoints(l) }),
+const shares = (o = {}) => planShares({ now: Date.parse('2026-12-02T00:00:00Z'), lines, pointsOf: (l) => ({ five_hour: null, seven_day: windowPoints(l) }),
   snapshots: [snap('11-01', '00:00', 0, '11-08'), snap('11-07', '23:00', 60, '11-08'), snap('11-15', '00:30', 0, '11-22'), snap('11-21', '00:00', 40, '11-22'), snap('12-01', '00:00', 0, '12-06')],
   billing: { rows: [{ kind: 'claude', name: 'plan', month: '2026-11', fee: 200, overage: 0 }], errors: [] }, ...o });
 const of = (runs) => ({ runs });
 const [first, second, theirs] = lines.map((l) => shares()(of([l])));
 t('AC1 each run carries its part of the fee by the points it used, and an attempt the sum of its runs', [Math.abs(first.low - 3 * second.low) <= 2, Math.abs(shares()(of(lines.slice(0, 2))).high - first.high - second.high) <= 2, first.low < first.high], [true, true, true]);
 t('and every owner\'s runs together carry no more than the fee', first.high + second.high + theirs.high <= 200_000_000, true);
-t('a month still going, a run with no reading and a run of another month each say why', [shares({ now: Date.parse('2026-11-20T00:00:00Z') })(of([lines[0]])), shares()(of([line(9, { ended_at: '2026-12-01T01:00:00Z' })]))], [{ why: ['month_not_over'] }, { why: ['other_month'] }]);
+t('a month still going, and an attempt with no run of its own, each say why', [shares({ now: Date.parse('2026-11-20T00:00:00Z') })(of([lines[0]])), shares()(of([]))], [{ why: ['month_not_over'] }, { why: ['run_use_unread'] }]);
+const december = { ...line(6, used(0, 30)), started_at: '2026-12-03T01:00:00Z', ended_at: '2026-12-03T02:00:00Z' };
+const both = shares({ now: Date.parse('2027-01-02T00:00:00Z'), lines: [...lines, december], snapshots: [snap('11-01', '00:00', 0, '11-08'), snap('11-07', '23:00', 60, '11-08'), snap('12-01', '00:00', 0, '12-08'), snap('12-07', '23:00', 30, '12-08')],
+  billing: { rows: ['2026-11', '2026-12'].map((month) => ({ kind: 'claude', name: 'plan', month, fee: 200, overage: 0 })), errors: [] } });
+t('AC1 an attempt with runs in two months takes each one\'s part of its own month\'s fee', [both(of([lines[0]])), both(of([december]))].reduce((n, x) => n + x.high, 0) - both(of([lines[0], december])).high, 0);
 
 // ---- a busy ledger: 9,000 runs of two owners over three months, 3,000 of them in the month read
 mkdirSync(join(HOME, 'costs'), { recursive: true });

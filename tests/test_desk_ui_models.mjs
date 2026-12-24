@@ -1,6 +1,6 @@
 // suite: desk-ui Models reads (the paged catalogue, its ranks and local view, detail, compare, routing decisions, performance and policy)
 // layer: L2
-// covers: desk/bin/desk-ui-models.mjs desk/bin/route-performance.mjsdesk/ui/src/models-catalogue.js desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
+// covers: desk/bin/desk-ui-models.mjs desk/bin/route-performance.mjs desk/ui/src/models-catalogue.js desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
 // The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
 // router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
 // last checks are that no read made one or wrote a file.
@@ -123,20 +123,21 @@ function worked(repo, key, starts, { merged = true, size = 'M' } = {}) {
   const { state } = batchPaths(repo);
   for (const d of ['workers', 'triage']) mkdirSync(join(state, d), { recursive: true });
   writeFileSync(join(state, 'triage', `${key}.json`), JSON.stringify({ size }));
-  starts.forEach(({ kind = 'fresh', path = 'main', effort = 'high', model: ran = 'glint/pro', ended = 'done' }, i) => {
+  starts.forEach(({ kind = 'fresh', path = 'main', effort = 'high', model: ran = 'glint/pro', most = ran, ended = 'done' }, i) => {
     const at = `2026-12-10T0${i + 1}:00:00Z`, end = `2026-12-10T0${i + 2}:00:00Z`, session = `${key}-${i}`;
     launchAttempt(state, { key }, { kind, path, configured: 'opus', drawn: 'opus', now: () => Date.parse(at) }).end('spawned', { session });
     appendFileSync(join(state, 'workers', `${key}.runs.jsonl`), `${JSON.stringify({ ticket: key, session, at })}\n`);
     writeStopRow(join(state, 'workers', `${key}.exit.json`), session, { class: ended, at: end });
     appendFileSync(ledger, `${JSON.stringify({ v: 1, id: `${repo}-${session}`, at: end, repo, batch: null, ticket: key, session, run: session, pr: null, started_at: at, ended_at: end, start: 'fresh', start_stage: '0', runner: 'claude', login: 'login-secret',
-      account: 'a@x.io', model: ran, actual_model: ran, effort, usd: 1, ms: 1_800_000 })}\n`);
+      account: 'a@x.io', model: most, actual_model: ran, effort, usd: 1, ms: 1_800_000 })}\n`);
   });
   if (merged) appendFileSync(join(HOME, '.desk-autopilot', 'merges.jsonl'), `${JSON.stringify({ at: '2026-12-11T00:00:00Z', repo: repo.replace('__', '/'), pr: '7', sha: 'c'.repeat(40), by: 'merger', event: 'merged', ticket: key })}\n`);
 }
 worked('acme__web', 'WEB-101', [{}, { kind: 'fix' }]);
 worked('acme__web', 'WEB-102', [{}, { kind: 'resumed', path: 'handoff' }]);
 for (let n = 103; n < 119; n++) worked('acme__web', `WEB-${n}`, [{}], { size: n === 103 ? 'S' : 'M' });
-for (const n of [119, 120]) worked('acme__web', `WEB-${n}`, [{ effort: 'medium' }]);
+// One whose review seats used more tokens, on another model, than the one it started on.
+for (const n of [119, 120]) worked('acme__web', `WEB-${n}`, [{ effort: 'medium', most: n === 119 ? 'open' : 'glint/pro' }]);
 worked('acme__web', 'WEB-121', [{ effort: 'medium', ended: 'failed' }], { merged: false });
 for (let n = 1; n < 30; n++) worked('employer__app', `EMP-${n}`, [{ model: 'secret-model', effort: 'max' }]);
 const evidence = { verified_at: '2026-12-01T00:00:00Z', expires_at: '2026-12-20T00:00:00Z' };
@@ -222,13 +223,14 @@ t('DS-1888 AC1 a ticket accepted on its second attempt is one completion, and bo
   [22, 20, 1, { value: 23_000_000, missing: 0 }, { value: 23 * 3_600_000, missing: 0 }]);
 t('DS-1888 how the attempts ended, each with its own time and spend', perf.cohort.result.outcomes.map((o) => [o.outcome, o.attempts, o.active_ms.value, o.spend.api.value]), [['accepted', 20, 21 * 1_800_000, 21_000_000], ['again', 1, 1_800_000, 1_000_000], ['failed', 1, 1_800_000, 1_000_000]]);
 t('DS-1888 the plan\'s share is unknown while the month is on, and says so', [perf.cohort.result.spend.plan, perf.cohort.result.plan_why.includes('month_not_over')], [null, true]);
-t('DS-1888 AC2 each route has its own count, and one with too few attempts has no figure and no place among the rest', perf.items.map((i) => [i.release, i.effort, i.harness, i.provider, i.attempts, i.enough, i.result?.accepted ?? null]),
+t('DS-1888 AC2 each route, by the model an attempt started on, has its own count, and one with too few attempts has no figure and no place among the rest', perf.items.map((i) => [i.release, i.effort, i.harness, i.provider, i.attempts, i.enough, i.result?.accepted ?? null]),
   [['pro', 'high', 'claude', 'anthropic', 19, false, null], ['pro', 'medium', 'claude', 'anthropic', 3, false, null]]);
 const few = await read('/api/performance?effort=medium');
 t('DS-1888 AC2 a filter that leaves too few gives their count alone', [few.cohort, few.filters.effort], [{ attempts: 3, needed: 20, enough: false, open: 0, unverified: 0, result: null }, 'medium']);
 t('DS-1888 each filter keeps what it names, and offers only what the month has', [(await read('/api/performance?size=S')).cohort.attempts, (await read('/api/performance?activity=review')).cohort.attempts, (await read('/api/performance?month=2026-11&host=mac')).cohort.attempts, perf.options],
   [1, 0, 0, { month: ['2026-12'], activity: ['build', 'review'], host: ['mac'], repo: ['acme__web'], size: ['M', 'S'], harness: ['claude'], effort: ['high', 'medium'] }]);
 t('DS-1888 AC3 another owner\'s repo, or owner, is refused as one nobody has', await Promise.all(['repo=employer__app', 'repo=nobody__app', 'owner=employer'].map((q) => refused(`/api/performance?${q}`))), [[404, 'not_found'], [404, 'not_found'], [404, 'not_found']]);
+t('DS-1888 AC3 an answer says which owner it was asked for', [(await read('/api/performance?owner=acme')).filters.owner, perf.filters.owner], ['acme', null]);
 t('DS-1888 AC3 and nothing of it, nor any login or account, is in an answer', ['EMP-', 'employer', 'secret', 'a@x.io', 'login'].filter((s) => JSON.stringify([perf, few]).includes(s)), []);
 const pol = await read('/api/policy');
 t('the policy is the shadow router\'s, with lapsed evidence said', [pol.state, pol.mode, pol.items.map((c) => [c.id, c.evidence.expired]), pol.threshold, pol.prohibited], ['current', 'shadow', [['claude/claude-opus-5-5@claude-code:high', true]], 0.6, ['fable']]);
