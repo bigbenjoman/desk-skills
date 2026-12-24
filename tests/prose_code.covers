@@ -12,6 +12,7 @@ desk/bin/pass/eligibility.mjs
 desk/bin/pass/fix-tries.mjs
 desk/bin/pass/limit-chain.mjs
 desk/bin/pass/lock-requests.mjs
+desk/bin/pass/merge-stall.mjs
 desk/bin/pass/parks.mjs
 desk/bin/pass/pr-status.mjs
 desk/bin/pass/promotion-pr.mjs

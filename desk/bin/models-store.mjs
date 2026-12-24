@@ -30,6 +30,7 @@
 //                                                                    no `prices` takes desk's list prices for its route; exit 1 with any unknown
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { EFFORTS } from './config-schema.mjs';
 import { cacheScenarios } from './costs.mjs';
 import * as E from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
@@ -53,24 +54,49 @@ import {
   sha256,
   text,
   time,
+  within,
   writePinned,
   writePointer,
   writing as writingIn,
 } from './models-common.mjs';
+import { POINTER } from './models-owner.mjs';
 import { same } from './queue-store.mjs';
 import { usageLogPath } from './usage-ledger.mjs';
 import { listPrices } from './worker-cost.mjs';
 
 // ---- the schema --------------------------------------------------------------------------------------
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export const LIFECYCLES = ['preview', 'active', 'deprecated', 'retired'];
+export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const uuid = (v) => typeof v === 'string' && UUID.test(v);
 const amount = (v) => Number.isFinite(v) && v >= 0;
 const oneOf = (...list) => (v) => list.includes(v);
 const texts = (v) => Array.isArray(v) && v.every(text) && new Set(v).size === v.length;
 const subscription = (v) => isObject(v) && Object.keys(v).length === 2 && Object.hasOwn(PROVIDER_OF, v.kind) && text(v.name);
-const source = (v) => isObject(v) && Object.keys(v).length === 3 && text(v.url) && /^[0-9a-f]{64}$/.test(v.sha256) && text(v.licence);
+// An imported source (models-benchmarks.mjs) also says who to credit and when its rights end, null where they do not.
+const SOURCE = ['url', 'sha256', 'licence', 'attribution', 'rights_until'];
+const source = (v) => within(v, SOURCE) && text(v.url) && /^[0-9a-f]{64}$/.test(v.sha256) && text(v.licence)
+  && (v.attribution === undefined || text(v.attribution)) && (v.rights_until == null || time(v.rights_until));
+// What a local run was measured under. A figure its source does not give is null.
+const RUN = { host: text, build: text, agents: (v) => Number.isSafeInteger(v) && v > 0, context_per_agent: amount, weights_gb: amount, context_gb: amount };
+export const RUN_FIELDS = Object.keys(RUN);
+export const localRun = (v) => isObject(v) && Object.keys(v).length === RUN_FIELDS.length && Object.entries(RUN).every(([k, ok]) => v[k] === null || ok(v[k]));
+// Whose figure an observation is: the provider's own, an independent benchmark's, or an estimate.
+export const BASES = ['provider', 'independent', 'estimate'];
+// Whose figure is gone by first. `unstated` is one kept before an observation said whose it was.
+export const TRUST = ['independent', 'provider', 'unstated', 'estimate'];
+// What results must share before one is ranked against another.
+const ALIKE = { source: (r) => r.source.site, version: (r) => r.version, basis: (r) => r.basis, harness: (r) => r.harness };
+// The `fields` that keep `results` from being ranked: those they differ in, and those one of them does not tell. A
+// value nobody gave is no proof they share it, unless it does not apply, and an estimate was never measured.
+//   -> [{ field, values: [per result] }]
+export function unlike(results, fields = ALIKE) {
+  const untold = (field, v) => v == null || (field === 'basis' && ['unstated', 'estimate'].includes(v));
+  return Object.entries(fields).map(([field, of]) => ({ field, values: results.map(of) }))
+    .filter(({ field, values }) => new Set(values).size > 1 || results.some((r, i) => untold(field, values[i]) && r.missing?.[field] !== 'not_applicable'));
+}
 const must = (ok) => ({ ok });
 const may = (ok) => ({ ok, nullable: true });
+const optional = (field) => ({ ...field, optional: true });
 const ref = (table) => ({ ok: uuid, table });
 const mayRef = (table) => ({ ok: uuid, table, nullable: true });
 const mayRefs = (table) => ({ ok: (v) => texts(v) && v.length > 0 && v.every(uuid), table, nullable: true });
@@ -82,8 +108,9 @@ const COMMON = { id: must(uuid), version: must((v) => Number.isSafeInteger(v) &&
 // A window is its pool's, not an entitlement's, so an allowance several routes draw on has one reading; its
 // `model_ids` are the models it limits, null where it limits the whole pool. An observation with a
 // `currency` is a price: a whole number of millionths of that currency, its unit `micro` or `micro_per_…`.
+// One of a local run may hold a `run`, what it ran under (RUN), its `context_gb` the context of every agent.
 const TABLES = {
-  models: { key: ['publisher', 'release'], fields: { publisher: must(text), release: must(text), weight_licence: may(text), lifecycle: must(oneOf('preview', 'active', 'deprecated', 'retired')) } },
+  models: { key: ['publisher', 'release'], fields: { publisher: must(text), release: must(text), weight_licence: may(text), lifecycle: must(oneOf(...LIFECYCLES)) } },
   aliases: { key: ['name', 'model_id', 'from'], fields: { name: must(text), model_id: ref('models'), from: must(time), to: may(time) } },
   routes: { key: ['provider', 'path', 'harness', 'harness_version', 'effort', 'context', 'region', 'tools'], fields: {
     model_id: ref('models'), provider: must(text), path: must(text), harness: must(text), harness_version: may(text), effort: may(text), tools: must(texts), context: may(amount), region: may(text) } },
@@ -94,7 +121,8 @@ const TABLES = {
     pool_id: ref('pools'), window: must(text), model_ids: mayRefs('models'), used: may(amount), limit: may(amount), unit: must(text), resets_at: may(time), observed_at: must(time), expires_at: may(time) } },
   observations: { key: ['id'], fields: {
     model_id: ref('models'), route_id: mayRef('routes'), source: must(source), as_of: must(time), harness: may(text), effort: may(text), metric: must(text), metric_version: may(text),
-    value: may(amount), unit: must(text), currency: may(text), token_class: may(text), tier: may(text) } },
+    value: may(amount), unit: must(text), currency: may(text), token_class: may(text), tier: may(text),
+    basis: optional(must(oneOf(...BASES))), harness_version: optional(may(text)), run: optional(must(localRun)) } },
 };
 const keyPart = (r, k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null);
 const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));
@@ -131,7 +159,8 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
       if (r.missing !== undefined && !isObject(r.missing)) say('invalid_field', name, r, 'missing');
       for (const f of Object.keys(r)) if (f !== 'missing' && !Object.hasOwn(fields, f)) say('unknown_field', name, r, f);
       for (const f of Object.keys(missing)) if (!fields[f]?.nullable || r[f] !== null) say('missing_reason', name, r, `${f} has a reason for a value that is not missing`);
-      for (const [f, { ok, nullable, table }] of Object.entries(fields)) {
+      for (const [f, { ok, nullable, optional: absent, table }] of Object.entries(fields)) {
+        if (absent && r[f] === undefined) continue;
         if (r[f] === null && nullable) { if (!MISSING.includes(missing[f])) say('missing_reason', name, r, `${f} is null with no known reason`); }
         else if (!ok(r[f])) say('invalid_field', name, r, f);
         else if (table && [r[f]].flat().some((x) => !at[table].has(x))) say('orphan_reference', name, r, `${f} names no record in ${table}`);
@@ -199,17 +228,21 @@ function poolProblems(entitlements, subs, was, say) {
 }
 
 // ---- the files ----------------------------------------------------------------------------------------
-const REVISIONS = { sub: 'revisions', pointer: 'current.json' };
+const REVISIONS = { sub: 'revisions', pointer: POINTER };
 const SIDECARS = { sub: 'crosswalk', pointer: 'crosswalk.json' };
 const writing = (owner, usage, fn) => writingIn(owner, usage, [REVISIONS.sub, SIDECARS.sub], fn);
 
-// The revision in force, its snapshot checked again as read.
+// The revision in force, its snapshot checked as first read: `sound` holds the bodies (readPinned keeps an
+// unchanged one) found to have no problem.
+const sound = new WeakSet();
 function revisionNow(dir, owner) {
   const got = pinnedNow(dir, REVISIONS, owner);
-  if (got.state !== 'current') return got;
+  if (got.state !== 'current' || sound.has(got.body)) return got;
   if (got.body?.v !== 1 || !Array.isArray(got.body.retired) || !isObject(got.body.accounts)) return { state: 'unreadable', why: `${got.pin.file} is no revision` };
   const problems = snapshotProblems(got.body.snapshot, owner);
-  return problems.length ? { state: 'unreadable', why: `${got.pin.file}: ${problemLine(problems[0])}` } : got;
+  if (problems.length) return { state: 'unreadable', why: `${got.pin.file}: ${problemLine(problems[0])}` };
+  sound.add(got.body);
+  return got;
 }
 
 // What keeps `snapshot` from being `owner`'s next revision: its own problems, else those it has beside the
@@ -232,16 +265,38 @@ export function publish(owner, snapshot, { usage, subs = readSubscriptions(E.sub
   return writing(owner, usage, (dir) => {
     const { was, problems } = nextProblems(owner, snapshot, { usage, subs });
     if (problems.length) return { rev: null, problems };
-    const rev = (was.pin?.rev ?? 0) + 1;
-    const ids = new Set(tablesOf(snapshot).flatMap(([, rows]) => rows.map((r) => r.id)));
-    const body = { v: 1, owner, snapshot, retired: was.body ? everRecorded(was.body).filter(({ record }) => !ids.has(record.id)) : [],
-      accounts: { ...was.body?.accounts, ...poolAccounts(snapshot.entitlements, subs) } };
-    writePointer(dir, REVISIONS, { v: 1, owner, rev, ...writePinned(dir, REVISIONS, rev, body), at: iso(now) });
-    return { rev, problems: [] };
+    return { rev: putNext(dir, owner, was, snapshot, poolAccounts(snapshot.entitlements, subs), now), problems: [] };
+  });
+}
+// Writes checked `snapshot` as the revision after `was` and puts it in force.  -> its number
+function putNext(dir, owner, was, snapshot, accounts, now) {
+  const rev = (was.pin?.rev ?? 0) + 1;
+  const ids = new Set(tablesOf(snapshot).flatMap(([, rows]) => rows.map((r) => r.id)));
+  const body = { v: 1, owner, snapshot, retired: was.body ? everRecorded(was.body).filter(({ record }) => !ids.has(record.id)) : [], accounts: { ...was.body?.accounts, ...accounts } };
+  writePointer(dir, REVISIONS, { v: 1, owner, rev, ...writePinned(dir, REVISIONS, rev, body), at: iso(now) });
+  return rev;
+}
+// Puts what `make` gives in force as `owner`'s next revision: make(a copy of the snapshot in force, or an
+// empty one; every record a revision has held) under the writer's lock. It is for evidence, so its entitlements
+// are not checked against the subscriptions file again. One that changes nothing writes nothing.
+//   -> { rev, changed, problems }, rev null when refused
+export function amend(owner, make, { usage, now = Date.now() } = {}) {
+  return writing(owner, usage, (dir) => {
+    const was = revisionNow(dir, owner);
+    if (was.state === 'unreadable') throw new Error(`the revision in force cannot be read, so its ids cannot be kept: ${was.why}`);
+    const before = was.body?.snapshot ?? { v: 1, owner, ...Object.fromEntries(Object.keys(TABLES).map((k) => [k, []])) };
+    const next = make(structuredClone(before), was.body ? everRecorded(was.body) : []);
+    if (same(next, before)) return { rev: was.pin?.rev ?? null, changed: false, problems: [] };
+    const problems = snapshotProblems(next, owner, { was: was.body ?? null });
+    return problems.length ? { rev: null, changed: false, problems } : { rev: putNext(dir, owner, was, next, {}, now), changed: true, problems };
   });
 }
 
 // ---- the read model ------------------------------------------------------------------------------------
+// Whether model `m`'s weights are `open`, its `weight_licence` the licence they are under, or `closed`, else `unknown`.
+export const weightsOf = (m) => (m.weight_licence !== null ? 'open' : m.missing?.weight_licence === 'not_applicable' ? 'closed' : 'unknown');
+// Where an effort sorts: the least first, then any desk has no name for, then one nobody gave.
+export const effortAt = (e) => (e == null ? EFFORTS.length + 1 : EFFORTS.includes(e) ? EFFORTS.indexOf(e) : EFFORTS.length);
 // Why entitlement `e` lets nothing run at `now`, by the windows that limit its route's model. An expiry
 // nobody knows is no proof it still stands, nor is its pool's reading once its login's account (`spends`) is
 // not the one the pool was published for (`published`), or can no longer be read.
@@ -258,8 +313,10 @@ function heldBy(e, windows, sub, spends, published, now) {
 // `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each
 // pool once with its windows and the routes that draw on it. `held` says why a route may not be used,
 // empty only where one of its entitlements stands and no source's catalogue that has listed its path holds
-// it (models-catalogue.mjs catalogueHolds). With no snapshot to trust there are no routes at all.
-//   -> { v, owner, state: 'current' | 'absent' | 'unreadable', why?, rev, at, counts, models, aliases, routes, pools, observations }
+// it (models-catalogue.mjs catalogueHolds), whose reasons alone are `catalogue_held`. With no snapshot to
+// trust there are no routes at all. `retired` is every record an earlier revision held and this one does not.
+//   -> { v, owner, state: 'current' | 'absent' | 'unreadable', why?, rev, at, counts, models: [{ …model, weights }], aliases, routes, pools,
+//        observations, retired: [{ table, record }] }
 export function readModels(owner, { usage, subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
   const got = revisionNow(checkedDir(owner, usage), owner);
   const head = { v: 1, owner, state: got.state, ...(got.why ? { why: got.why } : {}), rev: got.pin?.rev ?? null, at: got.pin?.at ?? null };
@@ -274,17 +331,20 @@ export function readModels(owner, { usage, subs = readSubscriptions(E.subscripti
     const spends = accounts.get(`${e.subscription.kind} ${e.subscription.name}`);
     return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, mine, sub, spends, got.body.accounts[e.pool_id], now) };
   });
+  const models = new Map(s.models.map((m) => [m.id, { ...m, weights: weightsOf(m) }])), entitled = new Map(s.routes.map((r) => [r.id, []]));
+  for (const e of entitlements) entitled.get(e.route_id).push(e);
   const sources = readCatalogue(owner, { usage, now });
   const routes = s.routes.map((r) => {
-    const mine = entitlements.filter((e) => e.route_id === r.id);
+    const mine = entitled.get(r.id);
     const held = !mine.length ? ['no_entitlement'] : mine.some((e) => !e.held.length) ? [] : [...new Set(mine.flatMap((e) => e.held))];
-    return { ...r, model: s.models.find((m) => m.id === r.model_id), entitlements: mine, held: [...held, ...catalogueHolds(sources, r)] };
+    const catalogue_held = catalogueHolds(sources, r);
+    return { ...r, model: models.get(r.model_id), entitlements: mine, held: [...held, ...catalogue_held], catalogue_held };
   });
   const pools = s.pools.map((p) => {
     const mine = entitlements.filter((e) => e.pool_id === p.id);
     return { ...p, subscriptions: [...new Set(mine.map((e) => `${e.subscription.kind} ${e.subscription.name}`))], routes: [...new Set(mine.map((e) => e.route_id))], windows: windows.filter((w) => w.pool_id === p.id) };
   });
-  return { ...head, counts: { models: s.models.length, routes: routes.length, pools: pools.length }, models: s.models, aliases: s.aliases, routes, pools, observations: s.observations };
+  return { ...head, counts: { models: models.size, routes: routes.length, pools: pools.length }, models: [...models.values()], aliases: s.aliases, routes, pools, observations: s.observations, retired: got.body?.retired ?? [] };
 }
 
 // ---- the ledger's recorded names -----------------------------------------------------------------------
