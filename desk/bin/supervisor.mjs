@@ -117,8 +117,8 @@
 // gets a line in the standing batch's log too.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
-// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs), and the first
-// of a UTC day records each subscription's quota use (quota-snapshot.mjs).
+// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs) and each repo's
+// unblock map (unblock-refresh.mjs), and the first of a UTC day records each subscription's quota use (quota-snapshot.mjs).
 // After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
@@ -1130,11 +1130,12 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   if (batches.some((b) => { const t = lastTick(b.state); return t?.driver && t.began > start; })) driverWanted = true;
   if (!named && lightWaiting(batches[0].state)) driverWanted = true;
   startDriver(batches);
-  // After the passes, which leave the evidence it reads: before them, the first round after the computer
-  // slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence is
-  // still to come.
-  if (!named && ran) promiseCheck(batches[0].state, start);
   leversRefresh(batches[0].state);
+  mapRefresh(batches[0].state);
+  // After the passes and the maps, which leave the evidence it reads: before them, the first round after the
+  // computer slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence
+  // is still to come.
+  if (!named && ran) promiseCheck(batches[0].state, start);
   roadmapSync(batches[0].state);
   // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
   quotaSnapshot(batches[0].state);
@@ -1284,32 +1285,35 @@ function keepAwake(batches, passing = false) {
   if (!held) say(`holding idle system sleep off while work runs (caffeinate pid ${child.pid})`);
 }
 
-// The Levers page, refreshed after the batches (levers-refresh.mjs): built only when an input changed
-// or the last attempt is 10 minutes old, under one machine-wide lock. Run apart, so a build that fails
-// or hangs never fails the tick; a build, or a failed one, is logged in the standing batch's log. A
-// build stopped at the time limit, or one that died, records nothing itself, so a second short run
-// records it (`--stopped`, with when it started, so a build another refresh made since is left alone)
-// and clears the lock it left.
-const LEVERS_TIMEOUT_MS = Number(process.env.DESK_LEVERS_TIMEOUT_MS) || 2 * 60 * 1000;
-const LEVERS_RECORD_MS = 30 * 1000;
-function leversRefresh(standing) {
-  const script = join(HERE, 'levers-refresh.mjs');
+// Pages rebuilt after the batches by a script of their own, which builds only when an input changed or its last
+// attempt is 10 minutes old, under one machine-wide lock. Run apart, so a build that fails or hangs never
+// fails the tick; a build, or a failed one, is logged in the standing batch's log as `lineOf(result, why)`. A
+// build stopped at `limitMs`, or one that died, records nothing itself, so a second short run records it
+// (`--stopped`, with the limit as `limit` says it and when it started, so a build another refresh made since
+// is left alone) and clears the lock it left.
+const RECORD_MS = 30 * 1000;
+function refreshPages(standing, name, { limitMs, limit, lineOf }) {
+  const script = join(HERE, name);
   if (!existsSync(script)) return;
-  const last = (out) => { try { return JSON.parse(String(out).trim().split('\n').at(-1)); } catch { return null; } };
+  const run = (args, timeout) => {
+    const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: process.env, timeout, killSignal: 'SIGKILL' });
+    try { return { r, res: JSON.parse(String(r.stdout).trim().split('\n').at(-1)) }; } catch { return { r, res: null }; }
+  };
   const started = new Date().toISOString();
-  const r = spawnSync(process.execPath, [script], { encoding: 'utf8', env: process.env, timeout: LEVERS_TIMEOUT_MS });
-  let res = last(r.stdout);
-  const why = String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0];
-  if (!res) {
-    const args = r.error?.code === 'ETIMEDOUT' ? ['timeout', String(LEVERS_TIMEOUT_MS)] : ['error', why];
-    res = last(spawnSync(process.execPath, [script, '--stopped', ...args, started],{ encoding: 'utf8', env: process.env, timeout: LEVERS_RECORD_MS }).stdout);
-  }
-  const line = res?.ran === false ? null
-    : res?.ok ? `levers: built the page (line: ${res.line})`
-      : `levers: couldn't update the page: ${res?.where ?? why}`;
-  if (!line) return;
-  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }
+  let { r, res } = run([], limitMs);
+  const why = String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0];
+  if (!res) ({ res } = run(['--stopped', ...(r.error?.code === 'ETIMEDOUT' ? ['timeout', limit] : ['error', why]), started], RECORD_MS));
+  if (res?.ran === false) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${lineOf(res, why)}`]); } catch { /* nowhere to say it */ }
 }
+
+const LEVERS_TIMEOUT_MS = Number(process.env.DESK_LEVERS_TIMEOUT_MS) || 2 * 60 * 1000;
+const leversRefresh = (standing) => refreshPages(standing, 'levers-refresh.mjs', { limitMs: LEVERS_TIMEOUT_MS, limit: String(LEVERS_TIMEOUT_MS),
+  lineOf: (res, why) => (res?.ok ? `levers: built the page (line: ${res.line})` : `levers: couldn't update the page: ${res?.where ?? why}`) });
+
+const MAP_TIMEOUT_MS = Number(process.env.DESK_MAP_TIMEOUT_MS) || 60 * 1000;
+const mapRefresh = (standing) => refreshPages(standing, 'unblock-refresh.mjs', { limitMs: MAP_TIMEOUT_MS, limit: `${MAP_TIMEOUT_MS / 1000} seconds`,
+  lineOf: (res, why) => `unblock map: ${res?.ok ? `built ${res.pages} page(s)` : `couldn't update every page: ${res?.where ?? why}`}${res?.lost ? `; no root holds ${res.lost}` : ''}` });
 
 // Every configured repo's batches, this one's among them, read for a stall (repo-stall.mjs findStalls:
 // a health check holding spawns for 10 minutes, a loaded supervisor that has not ticked a batch for 15,

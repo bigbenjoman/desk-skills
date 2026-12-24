@@ -558,14 +558,14 @@ t('DS-164 AC7 t on the Timeline moves nothing either', readFileSync(tidyFile, 'u
 N7.ui.finish(0);
 
 const ws = [];
-for (const start of [tidyQ, { kind: 'days', slug: 'acme__tidy' }, { kind: 'overview', all: false }]) {
-  const s = nav(start);
+for (const tabKey of ['1', '3']) {
+  const s = nav({ kind: 'overview', all: false });
   await sleep(20);
-  await s.press('w');
+  await s.press(tabKey); await s.press('w');
   ws.push(`${s.tabOn()} ${shows(s)}`);
   s.ui.finish(0);
 }
-t('DS-164 AC8 w shows the Timeline from a Queue, a By day and every repo\'s Queue', ws.join(', '), '2 Timeline timeline, 2 Timeline timeline, 2 Timeline timeline');
+t('DS-164 AC8 w shows the Timeline from every repo\'s Queue and By day', ws.join(', '), '2 Timeline timeline, 2 Timeline timeline');
 
 const N9 = nav({ kind: 'ticket', slug: 'acme__tidy', key: 'T-3' });
 await sleep(20);
@@ -604,7 +604,7 @@ const want10 = {
   'every epics': { yes: ['←→ or 1–7 view', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos'] },
   'every costs': { yes: ['←→ or 1–7 view', '↑↓ select', 'enter open'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
   'repo costs': { yes: ['←→ or 1–7 view', '↑↓ select', 'o open the bill', 'esc back'], no: ['enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
-  'repo queue': { yes: ['←→ or 1–7 view', 'shift+↑↓ move', 't top', '+ − workers', 'esc back'], no: ['z scale', 'a all repos'] },
+  'repo queue': { yes: ['←→ or 1–7 view', 'shift+↑↓ move', 't top', '+ − workers', 'w why nothing is running', 'esc back'], no: ['z scale', 'a all repos'] },
   'repo timeline': { yes: ['←→ or 1–7 view', 'z scale', 'esc back'], no: ['shift+↑↓', 't top', '+ −', 'a all repos'] },
   'repo days': { yes: ['←→ or 1–7 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
   'repo epics': { yes: ['←→ or 1–7 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
@@ -1578,7 +1578,7 @@ t('DS-215 AC13 every text colour drawn is 4.5:1 or more on the window, the selec
   'true true |1;7;38;5;210 true');
 // The theme is read when desk-q-model.mjs loads, so a ?light or ?truecolor copy of desk-q.mjs loads its
 // own copy of the model under the same query, and that copy its own usage lines, which draw with it.
-const THEMED = ['./desk-q-model.mjs', './desk-q-home-usage.mjs'];
+const THEMED = ['./desk-q-model.mjs', './desk-q-home-usage.mjs', './desk-q-pages.mjs'];
 registerHooks({ resolve(s, c, next) {
   const r = next(s, c), parent = c.parentURL && new URL(c.parentURL);
   return parent?.search && THEMED.includes(s) ? { ...r, url: `${r.url}${parent.search}` } : r;

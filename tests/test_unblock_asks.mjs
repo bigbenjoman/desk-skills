@@ -73,7 +73,7 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC4 a merge stall is the person\'s over a wait of desk\'s', one({ merge_stall: stalled, merge_blocked: 'merge unconfirmed: gh pr merge did not return' }), mine(`merge #7: ${stalled.why}`));
   t('AC4 a PR recorded as a merge stall is the person\'s to merge, until its head moves', [one({ merge_stall: stalled }), one({ merge_stall: { ...stalled, head: 'b'.repeat(40) } })], [mine(`merge #7: ${stalled.why}`), desks('merge #7')]);
   t('a stale checks note left while its new checks run asks nothing', one({ merge_blocked: stale }, { checks: [{ name: 'tests', status: 'in_progress' }] }), desks('merge #7'));
-  t('a red PR a worker still repairs is desk\'s first, whatever the note', one({ merge_blocked: design }, { checks: [check('tests', 'failure')] }), desks('clear #7 (red)'));
+  t('a red PR a worker still repairs is desk\'s first, whatever the note', one({ merge_blocked: design }, { checks: [check('tests', 'failure')] }), desks('clear #7 (failing checks)'));
   const row = prNeed({ tickets: {} }, { key: 'D-1', ...pr(7, { merge_blocked: stale }) }, DRIVEN, null);
   t('desk-q says the same: the row needs the person, and promises no merge', [row.k, row.why.code, segText(row.segs)], ['needs', 'blocked', `${stale} · update its branch from its base`]);
   // Every note the driver writes is known by what it asks, so none is left to the catch-all unseen: each
@@ -88,7 +88,7 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC4 a red check\'s note left on a PR no longer red asks nothing, its checks running or green', [one({ merge_blocked: red }, { checks: [{ name: 'tests', status: 'in_progress' }] }), one({ merge_blocked: red })], Array(2).fill(desks('merge #7')));
   const after = prNeed({ tickets: {} }, { key: 'D-1', ...pr(7, { merge_blocked: red, merge_after: 'S-1' }) }, { ...DRIVEN, afterKinds: () => ({ steps: ['S-1'], admit: [], order: [], gate: [] }) }, null);
   t('and desk-q says what the PR does wait on', [after.k, segText(after.segs)], ['merging', 'waits on your step S-1 · merges once it is Done in Jira']);
-  t('while it is red the driver reruns it, so it is desk\'s', one({ merge_blocked: red }, { checks: [check('tests', 'failure')] }), desks('clear #7 (red)'));
+  t('while it is red the driver reruns it, so it is desk\'s', one({ merge_blocked: red }, { checks: [check('tests', 'failure')] }), desks('clear #7 (failing checks)'));
   const lost = 'merge unconfirmed: gh pr merge did not return in 60s at aaaaaaaaa; the next pass reads from GitHub whether it merged';
   t('a merge call that never returned is desk\'s to read again, on a ticket\'s PR or an epic\'s', [one({ merge_blocked: lost }), epic({ merge_blocked: lost })], ['#7', 'epic #9'].map((x) => desks(`clear ${x} (whether its merge went through)`)));
 }

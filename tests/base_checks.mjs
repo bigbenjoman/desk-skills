@@ -13,12 +13,12 @@
 // directory. A branch in conflict with its base has no such tree, and CI does not run on it either, so it is
 // compared with the commit it left the base at instead.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import * as E from '../desk/bin/desk-env.mjs';
 import { exportTree } from '../desk/bin/host-head-run.mjs';
 import { recordedBase } from '../desk/bin/local-gate.mjs';
+import { scratch } from './scratch.mjs';
 
 // `step` is the check's name in tests.yml, which .github/desk-ci.yml's no-rerun-steps lists too. Each
 // script's own output says how to fix what it finds.
@@ -77,7 +77,7 @@ export async function baseChecks(root) {
   if (fetched.status !== 0) notes.push(`origin/${base} could not be fetched, so it is as last fetched`);
   // The real path: a guard compares its own path with the one it was started by, and runs nothing where a
   // symlink (macOS's /tmp) makes the two differ.
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'desk-base-checks-')));
+  const dir = realpathSync(scratch('desk-base-checks-'));
   try {
     const { tree, ref, note: how } = await mergedTree(root, tip);
     if (how) notes.push(how);

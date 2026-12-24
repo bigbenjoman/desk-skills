@@ -11,7 +11,7 @@
 // STALL_MS or is running. A stall is a desk finding naming the PR and what the driver last
 // said of it, and the pass wakes the driver to look again. One per PR and head.
 //
-// What the driver said of a PR is `said[<pr>]` ({ at, lines }), its record of the PR's lines in the last
+// What the driver said of a PR is `said[<pr>]` (driver-said.mjs), its record of the PR's lines in the last
 // loop that logged one, kept whether the line reached the log or was left out as a repeat (merge-driver.sh
 // said): `at` is when it last wrote one. A record older than STALL_MS is a PR the driver no longer looks
 // at, so nothing in it accounts for the PR. With no record kept at all (`said` null: no driver running
@@ -19,28 +19,49 @@
 // saying only that its verdict was reused. A ready PR a loop does not try (a red base, merges paused, a
 // merge first) gets a line saying so (merge-driver.sh untried), so its record stays fresh.
 //
+// The driver writes a PR's lines as its loop goes, so a record that accounts for nothing may be of a loop
+// still on the PR: `prev`, what the loop before said, then stands with it, for that one loop. The PR it says
+// this one waited behind stands too, unless the loop's own lines show this one took the turn since. A PR
+// confirming (`green`, the head and when it began) is one it merges once that ends, so it is accounted for
+// until it has confirmed for STALL_MS. A driver starts its record empty, so for STALL_MS from its start
+// (`startedAt`) the PR's last line in the log stands in for a `prev` the record does not have yet, except for
+// a stall already being settled: that line can be an older hold, and would clear what was settled.
+//
 // The driver acts while the pass runs, so a PR's status can be older than what the driver has since done.
 // Where its list or record, either under STALL_MS old, shows a newer head, the PR is judged at that one, its
 // time started again. `seen` keeps the heads a PR moved off too (`left`), with no `since` while its new head
 // is not ready, so of two heads the older is known without their times: a status's is when the pass took it,
 // which can be after the read it came from (pr-read.mjs). An update of its branch the record says was asked
 // for in the driver's last loop on it accounts for it too; the next loop's line, that it still waits for one,
-// does not, nor does an ask made again because the first gave no new head.
+// does so only where the driver logs that wait HELD, as it does a gh update's and not a sync try's (behind).
 //
 // A line saying a PR waits behind the PR first in order ("not next in order (#<front> is first)") holds
 // it, and names the front: once ready PRs have waited behind one front for TURN_MS (kept in `seen` as
 // `front:<n>`), the front is the stall, with `blocking` the PRs behind it. The driver passes a head over
 // by then (merge-driver.sh MERGE_DRIVER_HEAD_TURN_SECS, checked once a loop), so one still in front is its fault.
-import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
-import { instructionFix, reviewTry } from '../fix-tries.mjs';
+import {
+  namedFirst,
+  prStatusOf,
+  recordedPrs,
+} from '../batch-state.mjs';
+import {
+  instructionFix,
+  reviewTry,
+} from '../fix-tries.mjs';
 import { sameHead } from '../merge-log.mjs';
 import { prNames } from '../recoveries.mjs';
-import { finishingTry, syncTryNext } from '../spawn-order.mjs';
+import {
+  finishingTry,
+  syncTryNext,
+} from '../spawn-order.mjs';
 import { statusOfView } from './pr-status.mjs';
 import { readyToStart } from './shared.mjs';
 import { minute } from './stuck-prs.mjs';
+import {
+  readFileSync,
+  statSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const STALL_MS = 15 * 60 * 1000;
 // How long ready PRs may wait behind one PR first in order before that PR is the stall: the driver's pass-over
@@ -48,11 +69,14 @@ export const STALL_MS = 15 * 60 * 1000;
 const secs = (v, d) => (/^[1-9][0-9]*$/.test(v ?? '') ? Number(v) : d);
 export const turnMs = (env = process.env) => (secs(env.MERGE_DRIVER_HEAD_TURN_SECS, 1800) + secs(env.MERGE_DRIVER_BUSY_MAX_SECS, 600)) * 1000;
 export const TURN_MS = turnMs();
-// A driver line that says why a PR is not merging, or that it merged: a hold, a refusal, a wait. A check
-// not green yet is one only while it runs: a merge extra check that never reports holds its PR for good.
-const ACCOUNTED = /\bMERGED\b|\bHELD\b|\bNOT merged\b|\bnot merging\b|\bcould not\b|\bbacked off\b|\bwaits on\b|\bred at\b|\bnot based on\b|\bparked for a person\b|\buntil tomorrow\b|\bnot next in order \(#[0-9]+ is first\)|\bnot green yet \(pending\): .*\bis (?:queued|in_progress|waiting|pending|requested)\b/;
+// A driver line that says why a PR is not merging, that it merged or that it is being merged: a hold, a
+// refusal, a wait. A check not green yet is one only while it runs: a merge extra check that never reports
+// holds its PR for good.
+const ACCOUNTED = /\bMERGED\b| — merging \(pinned to that commit\)$| — read afresh before merging$|\bHELD\b|\bNOT merged\b|\bnot merging\b|\bcould not\b|\bbacked off\b|\bwaits on\b|\bred at\b|\bnot based on\b|\bparked for a person\b|\buntil tomorrow\b|\bnot next in order \(#[0-9]+ is first\)|\bnot green yet \(pending\): .*\bis (?:queued|in_progress|waiting|pending|requested)\b/;
 // The PR a line says this one waits behind.
 const FRONT = /\bnot next in order \(#([0-9]+) is first\)/;
+// A line of a PR past its wait behind another: its branch's update asked for or awaited, or its confirmation.
+const TURN_TAKEN = / -> (?:sync try asked of the pass|gh pr update-branch)\b| — (?:waiting for it$|HELD for it to land\b|confirming\b|(?:looked at|tried) again next loop$)/;
 // A loop's line that holds every PR, naming none.
 const LOOP_HOLD = /\bHOLDING on red\b|\bmerges paused: |\bbase unreadable on\b|\bcould not list (the open )?PRs\b|\bthe open PRs are unread this (loop|sweep)\b|\bgh is signed out\b|Z held: |\bGitHub reads are held for the budget\b/;
 const LOOP_TAIL = 40;
@@ -63,6 +87,9 @@ const REUSED = /\bverdict reused at [0-9a-f]{9}\b.*\bno gate reads$/;
 // The head a driver line is about ("#5 red at 1a2b3c4d5 …"): a line about another head accounts for none.
 const ofHead = (line, head) => { const m = /\bat ([0-9a-f]{9})\b/.exec(line); return !m || head.startsWith(m[1]); };
 const accounts = (lines, head) => lines.some((l) => ACCOUNTED.test(l) && ofHead(l, head));
+// The driver's line for a green PR it merges once its confirmation ends (merge-driver.sh try_pr).
+const CONFIRMING = / — confirming(?: on the next loop before merging)?$/;
+const confirming = (lines, green, head, now) => sameHead(green?.head, head) && now - green.since < STALL_MS && lines.some((l) => CONFIRMING.test(l));
 // A branch update GitHub took (merge-driver.sh behind, unknown_age, stale_base), and one dropped as having
 // given no new head (stale_update), after which it is asked again.
 const UPDATE_ASKED = /-> gh pr update-branch \(|; gh pr update-branch once for a fresh merge ref$/;
@@ -115,9 +142,9 @@ export function driverList(dir) {
 // -> { seen, stalls: [{ key, pr, head, since, last, said, wakes?, stalled_at?, outcome?, blocking?, behind? }] },
 // `behind` the ticket of the first PR a front holds. `tickets` the queue's, `prs` the driver's last open-PR
 // list, written at `prsAt` (epoch ms, null unknown), of which only the PRs into `base` (the batch's) are the
-// driver's, `said` as above, `log` the driver log's lines oldest first (its rotated copy, then the live one),
-// `now` epoch ms.
-export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said = null, seen = {}, log = [], now = Date.now(), green }) {
+// driver's, `said` and `startedAt` (epoch ms, null unknown) as above, `log` the driver log's lines oldest
+// first (its rotated copy, then the live one), `now` epoch ms.
+export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said = null, startedAt = null, seen = {}, log = [], now = Date.now(), green }) {
   const next = {}, stalls = [];
   const lines = log.filter(Boolean);
   const holdingAll = lines.slice(-LOOP_TAIL).some((l) => LOOP_HOLD.test(l));
@@ -128,6 +155,20 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
   const listView = (p, pr) => statusOfView({ ...p, state: 'OPEN' }, pr, { now: new Date(prsAt ?? 0) });
   const isFresh = (at) => Number.isFinite(at) && now - at < STALL_MS;
   const freshLines = (pr) => (isFresh(said?.[pr]?.at) ? said[pr].lines ?? [] : []);
+  // The log's last line naming PR `pr` that says more than that its verdict was reused and is none of `except`.
+  const lastLogged = (pr, except = []) => {
+    const named = new RegExp(`#${pr}(?![0-9])`);
+    return lines.findLast((l) => named.test(l) && !REUSED.test(l) && !except.some((x) => l.endsWith(x))) ?? null;
+  };
+  const settled = (pr, head) => [seen[pr], seen[`front:${pr}`]].some((was) => settledAt(was, head).stalled_at != null);
+  const before = (pr, head) => {
+    const prev = isFresh(said?.[pr]?.at) ? said[pr].prev ?? [] : [];
+    return prev.length || !isFresh(startedAt) || settled(pr, head) ? prev : [lastLogged(pr, freshLines(pr))].filter(Boolean);
+  };
+  // This loop's lines, and what the loop before said where they do not account for the PR at `head`.
+  const standing = (pr, head) => { const loop = freshLines(pr); return accounts(loop, head) ? loop : [...loop, ...before(pr, head)]; };
+  // An update the loop before asked for stands until this loop says it still waits for one, or asks again.
+  const updated = (pr, head) => { const loop = freshLines(pr); return justUpdated(loop.some((l) => TURN_TAKEN.test(l)) ? loop : standing(pr, head), head); };
   // Status `s` of PR `pr`, or the driver's fresh read of it at a newer head, with the older heads in `passed`.
   // A head `was` left is older than the one it keeps, and that older than any other; of two others the later
   // read is the newer.
@@ -170,15 +211,14 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
   const fronts = new Map();
   for (const [pr, { t, s }] of found) {
     const entry = keep(seen[pr], s, now), { since } = entry;
-    const named = new RegExp(`#${pr}(?![0-9])`);
-    const logged = lines.findLast((l) => named.test(l) && !REUSED.test(l)) ?? lines.findLast((l) => named.test(l)) ?? null;
+    const logged = lastLogged(pr) ?? lines.findLast((l) => new RegExp(`#${pr}(?![0-9])`).test(l)) ?? null;
     const rec = said?.[pr];
-    const fresh = freshLines(pr);
-    const read = (said == null ? [logged].filter(Boolean) : fresh).filter((l) => ofHead(l, s.head));
-    const front = Number(read.map((l) => FRONT.exec(l)?.[1]).find(Boolean));
-    if (front && front !== pr) fronts.set(front, [...(fronts.get(front) ?? []), { pr, key: t.key, line: read.find((l) => FRONT.test(l)) }]);
+    const read = (said == null ? [logged].filter(Boolean) : standing(pr, s.head)).filter((l) => ofHead(l, s.head));
+    const behind = freshLines(pr).some((l) => TURN_TAKEN.test(l)) ? null : read.find((l) => FRONT.test(l));
+    const front = Number(FRONT.exec(behind)?.[1]);
+    if (front && front !== pr) fronts.set(front, [...(fronts.get(front) ?? []), { pr, key: t.key, line: behind }]);
     // A PR the driver accounts for is no stall, so what was settled of it goes: it starts afresh once the hold lifts.
-    const held = holdingAll || syncing(t, s.head, now) || accounts(read, s.head) || justUpdated(fresh, s.head);
+    const held = holdingAll || syncing(t, s.head, now) || accounts(read, s.head) || confirming(read, rec?.green, s.head, now) || updated(pr, s.head);
     const kept = held ? {} : settledAt(seen[pr], s.head);
     next[pr] = { ...entry, ...kept };
     if (held || now - since < STALL_MS) continue;
@@ -191,7 +231,7 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
     const was = seen[`front:${pr}`];
     const { t, s: read } = found.get(pr) ?? frontOf(pr, tickets, list, listed);
     const entry = keep(was, latest(pr, read, was), now), { head, since } = entry;
-    const held = holdingAll || justUpdated(freshLines(pr), head ?? '');
+    const held = holdingAll || updated(pr, head ?? '');
     const kept = held ? {} : settledAt(was, head);
     next[`front:${pr}`] = { ...entry, ...kept };
     if (now - since < TURN_MS || held || stalls.some((x) => x.pr === pr)) continue;

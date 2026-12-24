@@ -100,6 +100,8 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   `supervisor.log`, and keeps it in `<repo state>/unblock-ledger.jsonl`, once for the same root, action
   and question. While a queue of the repo's cannot be read it names that queue instead. It does nothing
   else, at `on` too;
+- after its batches, rebuilds each repo's unblock map (`unblock-refresh.mjs`) where an input has
+  changed or the last build is 10 minutes old, for the page `w` opens in desk-q;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
   or a ticket admitted or requeued into this one), a park is answered, or, with anything parked,
   failed or held behind a blocker in no batch, `DESK_IDLE_RECHECK_MS` (30 minutes) passes, or
