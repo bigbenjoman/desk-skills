@@ -69,8 +69,8 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   that vendor for the `codex` seat and as `refuted_by` for its refutations: the run reads
   `same-vendor` under the core's rule, which is what it is, and needs no **proceed**. A call that
   cannot start there exits 76, as below.
-- **Exit 76 means the review waits**: the repo's reviews subscription is at its limit or signed out,
-  and desk reviews the PR on no other subscription, same-vendor included. Do not fall back: stop the
+- **Exit 76 means the review waits**: the repo's reviews subscription is at its limit, signed out
+  or held after slow starts, and desk reviews the PR on no other subscription, same-vendor included. Do not fall back: stop the
   review and post nothing. Interactively, tell the user what it printed and when to run it again. A
   worker parks with, as its question, exactly the text desk-codex printed after `park question: `
   (`review waits for subscription #4 Codex Pro: …`), and with `AUTOPILOT_PARK_CLEARS_WHEN: after <the

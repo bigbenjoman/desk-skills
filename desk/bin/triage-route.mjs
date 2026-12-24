@@ -30,10 +30,12 @@ export function triageUsage() {
   try { return codexReading(codingSubscription()).claude.seven_day; } catch { return null; }
 }
 
-function limitError(name, until) {
+// Why triage stops and waits for login `name`, `until` (epoch seconds) where known: at its usage limit, or
+// held after slow starts (codex-holds.mjs), which its callers wait out alike.
+function limitError(name, until, why = 'at the usage limit') {
   const lifts = until && until * 1000 > Date.now() ? until : null;
   logLimit(lifts);
-  return Object.assign(new Error(`triage stopped at the usage limit on login ${name}${lifts ? `, which resets at ${resetText(lifts)}` : ''}`), { usageLimit: true });
+  return Object.assign(new Error(`triage stopped ${why} on login ${name}${lifts ? `, which resets at ${resetText(lifts)}` : ''}`), { usageLimit: true });
 }
 
 export function triageRoute({ allowFull = false } = {}) {
@@ -104,6 +106,7 @@ export async function triageCall(route, prompt, timeout) {
     const end = outcome(r, { label: route.name, signIn: 'codex login', state: () => 'unknown',
       until: () => (until = codexReading({ dir: route.home }).until), timeout });
     if (end.kind === 'limit') throw limitError(route.name, until);
+    if (end.kind === 'held') throw limitError(route.name, Math.ceil(end.until / 1000), 'by a hold after slow starts');
     throw new Error(verdict.why);
   }
   if (!evidence.log || evidence.ran.model !== route.model || evidence.ran.effort !== route.effort) {

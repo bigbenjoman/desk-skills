@@ -70,8 +70,9 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   let Q, fresh;
   // `repoCheck` is the repo login's sign-in check and `noLoginWhy` the stall said for it, each set once a
   // pass by pass/start-login.mjs, and `loginHeld` that stall again where the person set it on purpose (a
-  // login set off, a subscription waiting at its usage limit), else null. `subscriptionHolds` is the
-  // limit of each such subscription with its reading (pass/hold-reading.mjs), in the order met. `loginRefused` is the tickets the
+  // login set off, a subscription waiting at its usage limit), else null. `subscriptionHolds` is the limit
+  // of each such subscription with its reading (pass/hold-reading.mjs), in the order met, and `slowStartWait`
+  // whether the wait is for a Codex login held after slow starts (codex-holds.mjs). `loginRefused` is the tickets the
   // spawn loop stopped at the login step this pass, for `noLoginWhy`, and `heldKeys` those a start waited on
   // `loginHeld` for (`heldBy`). `loginHeldRec()` is the pass record's `login_held`: that hold and the tickets
   // it refused a new session, else null, which the promised-flow checks read as the cause of a spawn not
@@ -86,7 +87,7 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // read the first time it is needed (pass/cloud-advance.mjs).
   return {
     state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
-    repoCheck: null, noLoginWhy: null, loginHeld: null, subscriptionHolds: [], loginRefused: [], heldKeys: [], limitStop: false, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
+    repoCheck: null, noLoginWhy: null, loginHeld: null, subscriptionHolds: [], slowStartWait: false, loginRefused: [], heldKeys: [], limitStop: false, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
     uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, uploadFaults: [], selfTested: false, nudgeWindow: null,
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },
