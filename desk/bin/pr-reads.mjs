@@ -34,7 +34,7 @@ export function mayChangePr(cmd, args = []) {
     }
     return !GH_READS[args[0]]?.includes(args[1]);
   }
-  if (cmd === 'git') { const i = args[0] === '-C' ? 2 : 0; return args[i] === 'push'; }
+  if (cmd === 'git') { let i = 0; while (args[i] === '-C' || args[i] === '-c') i += 2; return args[i] === 'push'; }
   return !NO_PR_WRITES.includes(cmd);
 }
 
@@ -48,6 +48,14 @@ export function prWritten(args = []) {
   const paths = args.filter((x) => /^\/?repos\/[^/\s]+\/[^/\s]+\/(pulls|issues)\/\d+(\/|$)/.test(String(x)));
   const nums = [...new Set(paths.map((x) => Number(/\/(pulls|issues)\/(\d+)/.exec(String(x))[2])))];
   return nums.length === 1 && !args.some((x) => /\bmutation\b/.test(String(x))) ? nums[0] : null;
+}
+
+// The branch a `git push <remote> <ref>` moves on the remote, or null where it names none or more than one.
+export function pushedBranch(args = []) {
+  const at = args.indexOf('push');
+  const [remote, ref, ...more] = at < 0 ? [] : args.slice(at + 1).filter((x) => !String(x).startsWith('-'));
+  if (!remote || !ref || more.length) return null;
+  return String(ref).replace(/^\+/, '').replace(/^.*:/, '').replace(/^refs\/heads\//, '') || null;
 }
 
 // One pass's kept reads. `before(cmd, args)` -> what the read prints (a string) when it is a kept PR

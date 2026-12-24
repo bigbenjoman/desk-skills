@@ -466,9 +466,11 @@ export function watchRelease({ dir, src, at = new Date(), rowsFor = machineRows,
 // carries the revert PR's merge (and `to` has it), or the PR was closed unmerged. It holds what the
 // rollback covers (the tripped release, the releases after it rolled back with it, and main as it was
 // then): a `to` past all of that (main merged more since, fixes among them) is not held, and its
-// install lifts the pin (recordRelease).
-export function pinBlocks({ dir, src, to }) {
-  const why = pinReason({ dir, src, to });
+// install lifts the pin (recordRelease). `view(n, fields, repo)`, a pass's read of a PR it asks about every
+// time (pass.mjs keptPr), answers while the revert PR waits; one that reads as closed is read live before
+// the pin lifts, as it may have been reopened.
+export function pinBlocks({ dir, src, to, view = null }) {
+  const why = pinReason({ dir, src, to, view });
   const p = readWatch(dir).pinned;
   return why && !pastCovered(src, p?.covers ?? p?.tripped, to) ? why : null;
 }
@@ -478,16 +480,24 @@ function pastCovered(src, covers, to) {
   const sha = run('git', ['-C', src, 'rev-parse', '--verify', '-q', `${to}^{commit}`]).out;
   return !!sha && sha !== covers && run('git', ['-C', src, 'merge-base', '--is-ancestor', covers, sha]).ok;
 }
-function pinReason({ dir, src, to }) {
+// The revert PR as `view` gives it, or null where it cannot, or shows it closed: it is read live then.
+function keptRevert(src, n, view) {
+  const repo = view && E.ownerRepoFromUrl(run('git', ['-C', src, 'config', '--get', 'remote.origin.url']).out);
+  if (!repo) return null;
+  try { const pr = view(n, 'state,mergeCommit', repo); return ['OPEN', 'MERGED'].includes(pr?.state) ? pr : null; } catch { return null; }
+}
+function pinReason({ dir, src, to, view }) {
   const s = readWatch(dir);
   const p = s.pinned;
   if (!p) return null;
   const held = `desk is pinned to ${short(p.commit)} after release ${short(p.tripped)} was rolled back`;
   if (!p.pr) return `${held}, with no revert PR to wait for: run desk-q rollback --unpin once the release is fixed`;
-  const v = run('gh', ['pr', 'view', String(p.pr), '--json', 'state,mergeCommit'], { cwd: src });
-  let pr = null;
-  try { pr = JSON.parse(v.out); } catch { /* read below */ }
-  if (!v.ok || !pr?.state) return `${held}; revert PR #${p.pr} could not be read (${lastLine(v.err)})`;
+  let pr = keptRevert(src, p.pr, view);
+  if (!pr) {
+    const v = run('gh', ['pr', 'view', String(p.pr), '--json', 'state,mergeCommit'], { cwd: src });
+    try { pr = JSON.parse(v.out); } catch { /* read below */ }
+    if (!v.ok || !pr?.state) return `${held}; revert PR #${p.pr} could not be read (${lastLine(v.err)})`;
+  }
   const lift = () => { delete s.pinned; writeWatch(dir, s); return null; };
   if (pr.state === 'CLOSED') return lift();
   if (pr.state !== 'MERGED') return `${held}, until revert PR #${p.pr} merges or is closed`;
