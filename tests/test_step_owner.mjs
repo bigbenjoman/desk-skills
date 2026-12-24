@@ -286,10 +286,11 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
     const WORKFLOW = 'merge hold: workflow change — `.github/**`';
     push('a1', [ci]);
     push('b2', [ci, db]);
-    t('AC1 a merge ask under a hold that is no approval is the person\'s', listed(), [[WORKFLOW, null]]);
+    t('AC1 a merge ask under a hold that is no approval is the person\'s, also where the merge driver\'s note names the approval and only counts that hold',
+      [listed(), listed({ merge_blocked: `${APPROVE} (and 1 more merge hold(s))` })], Array(2).fill([[WORKFLOW, null]]));
     push('c3', [db]);
     t('AC1 once a push leaves only the code owner\'s hold, that ask is the reviewer\'s, on a draft and under the merge driver\'s note', [listed(), listed({ merge_blocked: APPROVE })], Array(2).fill([[WORKFLOW, 'Chris Anthony']]));
-    t('AC1 with no hold on the ticket now, the ask goes by the one it was raised under', listed({ hold_read: null }), [[WORKFLOW, null]]);
+    t('AC1 with no read of the pass\'s, the ask goes by the merge driver\'s note, else by the hold it was raised under', [listed({ hold_read: null, merge_blocked: APPROVE }), listed({ hold_read: null })], [[[WORKFLOW, 'Chris Anthony']], [[WORKFLOW, null]]]);
   }
   // `on` or not, an ask's own words say whether it needs credentials the person lacks; a choice, and one desk settles, stay theirs.
   const DRY_RUN = { text: 'run the staging dry run and paste its output' };
