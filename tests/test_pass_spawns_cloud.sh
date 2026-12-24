@@ -719,7 +719,7 @@ out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR
 check "DS-1838 AC1 and with no reading left, the reset kept on its record holds it" "$cw13_waits"
 b_usage 0.1; cl_quiet CW-13
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
-check "DS-1838 AC1 lifted before that wait was up, its last follow-up is still sent again, and it is not moved" '[ "$(field CW-13 state)" = "\"running\"" ] && [ "$(field CW-13 location)" != "\"local\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 4 ] && [ "$(field CW-13 cloud.unfinished.held_until)" = null ]'
+check "DS-1838 AC1 lifted before that hour was up, its last follow-up is still sent again, and it is not moved" '[ "$(field CW-13 state)" = "\"running\"" ] && [ "$(field CW-13 location)" != "\"local\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 4 ] && [ "$(field CW-13 cloud.unfinished.held_until)" = null ]'
 q set CW-13 "cloud=$(field CW-13 cloud | jq -c --argjson l "$cw13_login" '.login = $l')"
 head -2 "$T/cloud-sent" > "$T/cloud-sent.2"; mv "$T/cloud-sent.2" "$T/cloud-sent"
 rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
