@@ -287,6 +287,7 @@ import {
   budgetOn,
   budgetTries,
   conflictTriesMade,
+  noRerunAt,
   personCall,
   prInConflict,
   stuckLeft,
@@ -1024,12 +1025,11 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // rerun, so it waits on the reviewer (one repo-level ask on needs-you), its rerun count untouched.
     const down = waitingOnDown(red, ctx.stateChecks, ctx.outages);
     if (down) return merging([`waiting on ${down.login} (down${down.since ? ` since ${todayOrDay(Date.parse(down.since), now)}` : ''})`, WARN]);
-    // Only the merge driver reruns a red check, where the grant runs it and §3 ci-rerun lets it. Without
-    // that (ctx.rerunsRun), the pass sends a fix try left at once (fix-tries.mjs fixCall), so the PR waits
-    // on that worker, and it is the person's only once the tries are spent (issue-1747, 19:52). After
-    // both tries the pass records it stuck once the reruns on the new head are spent (t.stuck, above),
-    // and until then the driver may still merge it.
-    if (!ctx.rerunsRun && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t, ctx)}`, null]);
+    // Only the merge driver reruns a red check, where the grant runs it, §3 ci-rerun lets it and a rerun could
+    // change it (t.no_rerun). Else the pass sends a fix try left at once (fix-tries.mjs fixCall), so the PR waits on
+    // that worker, and it is the person's only once the tries are spent (issue-1747, 19:52). After both, the pass
+    // records it stuck once the new head's reruns are spent (t.stuck, above); until then the driver may merge it.
+    if ((!ctx.rerunsRun || red.every((n) => noRerunAt(t, ps.head).has(n))) && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t, ctx)}`, null]);
     if (!ctx.rerunsRun) return needs({ code: 'red', names: red }, [checksFailed(red.length), FAIL], [' · fix or re-run it', null]);
     const names = red.length > 2 ? `${red[0]} +${red.length - 1}` : red.join(', ');
     // The driver reruns no check more than RERUNS_MAX times at a head, so past that it is red, not flaky.

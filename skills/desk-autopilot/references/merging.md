@@ -170,6 +170,16 @@ shares a workflow run with one red check to rerun, the driver reruns that check'
 (with more, the run, and its log says the state check is rerun with it). A row that does not parse
 stops the driver at start.
 
+**A red no rerun can change is never rerun.** A repo lists such CI steps by name under
+`no-rerun-steps` in its `.github/desk-ci.yml` (`desk-ci`, *A repo's AWS runners*): checks of the PR
+against its base, which a rerun repeats on the same merge commit. Where every red check of a ready PR
+failed only at a listed step, or waits on such a job with `needs` and so only reports it, the driver
+starts no rerun and no cooldown, and records `no_rerun` (`head`, `checks`) on the ticket
+(`no-rerun.mjs`). The next pass sends its fix try with the error lines the job gave, and never counts
+the check toward an outage. The list is read from the PR's base branch at origin. Any other red
+beside them, a cancelled job, a step the runner killed, a read that failed or a repo that lists
+nothing is rerun as below. An epic or promotion PR is too.
+
 **Fix tries: what the driver cannot merge goes back to a worker, twice.** Each pass reads every
 ready batch PR (`pass.mjs`, `fix-tries.mjs`). One still red after the driver's two reruns at its
 head, and not waived above, or one GitHub reports in conflict with its base, has its ticket
