@@ -91,7 +91,13 @@ t('AC1 a line on one model, its models a total: its tokens weighed', ledgerUse(l
 t('AC1 a line on two models with their split by kind: weighed', ledgerUse(ledgerLine({ models: { [MODEL]: 40_000, [OTHER]: 10 }, model_tokens: { ...out(2), [OTHER]: { input: 0, output: 0, cache_read: 0, cache_write: 0 } } })).accounts[A].seven_day.points, 2);
 const unsplit = ledgerUse(ledgerLine({ models: { [MODEL]: 40_000, [OTHER]: 10 } }));
 t('AC1 a line on two models with no split by kind is not read, never 0', j([unsplit.unknown, unsplit.total.seven_day]), j([1, null]));
-const viaLogin = Q.quotaFigures({ lines: [...readingLines, { ...ticketLines[0], account: null }], requests, weights: WEIGHTS, shipped, now: NOW, accountOfLogin: (n) => (n === 'w1' ? A : null) }).tickets[0];
+// A Codex run's line names the Claude login it was given, and holds its own model's tokens.
+const codexLine = ledgerLine({ runner: 'codex', model: 'gpt-6.1-sol', models: { 'gpt-6.1-sol': 40_000 }, model_tokens: { 'gpt-6.1-sol': out(2)[MODEL] } });
+const codexOnly = ledgerUse(codexLine);
+t('DS-1912 a ticket built only on Codex has no figure, never 0, and is left out of the trend', j([codexOnly.unknown, codexOnly.total.seven_day, Q.bandTrend([codexOnly]).weeks]), j([1, null, []]));
+const codexToo = figs({ lines: [...readingLines, ...ticketLines, codexLine] }).tickets[0];
+t('DS-1912 a Codex run beside Claude runs leaves their figure as it was', j([codexToo.total.seven_day.points, codexToo.unknown]), j([4, 2]));
+const viaLogin =Q.quotaFigures({ lines: [...readingLines, { ...ticketLines[0], account: null }], requests, weights: WEIGHTS, shipped, now: NOW, accountOfLogin: (n) => (n === 'w1' ? A : null) }).tickets[0];
 t('a line with no account takes its login\'s', j(Object.keys(viaLogin.accounts)), j([A]));
 const noLocal = figs({ requests: [] }).days.find((d) => d.account === A && d.day === '2026-12-07');
 t('AC4 an account with no local request read gives no share, never all of the rise', j([noLocal.unexplained, noLocal.reason]), j([undefined, Q.NO_LOCAL]));
