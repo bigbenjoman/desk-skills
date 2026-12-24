@@ -1,10 +1,10 @@
 // suite: route performance (what an attempt is, who an acceptance is credited to, and each plan's share of its cost)
 // layer: L2
 // covers: desk/bin/route-performance.mjs desk/bin/quantile.mjs
-// Made-up attemptOutcomes answers and ledger lines, then a large made-up ledger on a throwaway HOME. What the
-// other records on disk say is read in test_desk_ui_models.mjs.
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// Made-up attemptOutcomes answers and ledger lines, then, on a throwaway HOME, a large made-up ledger and tickets
+// worked in more than one batch. What the other records on disk say is read in test_desk_ui_models.mjs.
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
 const HOME = scratch('route-performance-');
@@ -13,6 +13,9 @@ Object.assign(process.env, { HOME, DESK_HOME: join(HOME, 'deskhome'), DESK_CONFI
 const { cohortOf, planShares, readPerformance, ticketAttempts } = await import('../desk/bin/route-performance.mjs');
 const { windowPoints } = await import('../desk/bin/usage-ledger.mjs');
 const { wilson } = await import('../desk/bin/quantile.mjs');
+const { batchPaths } = await import('../desk/bin/desk-env.mjs');
+const { launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
+const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -108,6 +111,29 @@ const month = readPerformance({ repos: ['acme__web'], now: Date.parse('2026-12-2
 const took = Math.round(performance.now() - began);
 t('a month of 3,000 runs among 9,000 is read in seconds, and holds one owner\'s alone', [took < 8_000 ? 'in time' : `${took} ms`, month.month, month.months, month.attempts.length > 0, month.attempts.some((a) => a.repo !== 'acme__web')], ['in time', '2026-11', ['2026-11', '2026-10', '2026-09'], true, false]);
 console.log(`     read in ${took} ms`);
+
+// ---- a ticket whose starts are in batches its ledger lines do not name
+const REPO = 'acme__moved';
+// Start `n` of ticket `key` as its batch `name` recorded it, and, unless `batch` is undefined, its line naming `batch`.
+function ran(key, n, name, batch) {
+  const { state, queue } = batchPaths(REPO, name), session = `${key}-${n}`;
+  for (const d of [join(state, 'workers'), dirname(queue)]) mkdirSync(d, { recursive: true });
+  if (!existsSync(queue)) writeFileSync(queue, JSON.stringify({ batch: name, tickets: {} }));
+  launchAttempt(state, { key }, { kind: n > 1 ? 'restarted' : 'fresh', configured: 'opus', drawn: 'opus', now: () => Date.parse(at(n)) }).end('spawned', { session });
+  appendFileSync(join(state, 'workers', `${key}.runs.jsonl`), `${JSON.stringify({ ticket: key, session, at: at(n) })}\n`);
+  writeStopRow(join(state, 'workers', `${key}.exit.json`), session, { class: 'done', at: at(n + 1) });
+  if (batch !== undefined) appendFileSync(join(HOME, 'costs', 'usage.jsonl'), `${JSON.stringify(line(n, { v: 1, id: session, repo: REPO, ticket: key, session, run: session, batch, at: at(n + 1), start: 'fresh', start_stage: '0' }))}\n`);
+}
+ran('MOV-1', 1, 'EPIC-1');
+ran('MOV-1', 3, 'EPIC-2', 'EPIC-2');
+ran('MOV-2', 1, 'EPIC-1', null);
+for (const key of ['MOV-1', 'MOV-2']) appendFileSync(process.env.DESK_MERGE_LOG, `${JSON.stringify({ at: at(8), repo: 'acme/moved', pr: '7', sha: 'c'.repeat(40), by: 'merger', event: 'merged', ticket: key })}\n`);
+const moved = readPerformance({ repos: [REPO], now: Date.parse('2026-12-20T00:00:00Z') }).attempts;
+const [split, renamed] = ['MOV-1', 'MOV-2'].map((key) => moved.filter((a) => a.ticket === key));
+t('AC1 a start with no line, in a batch none of the ticket\'s lines name, is said to be missing from the acceptance it led to', split.map((a) => [a.outcome, a.retry, a.usd, a.before.map((b) => [b.outcome, b.usd, b.plan])]), [['accepted', true, 1_000_000, [['unverified', null, { why: ['run_use_unread'] }]]]]);
+const { result: carried } = cohortOf([...many(19, 'accepted'), ...split]);
+t('AC1 and its cohort counts one missing cost, a retry and no plan share', [carried.spend, carried.retried], [{ api: { value: 10_500_000, missing: 1 }, plan: null }, 1]);
+t('a ticket whose batch was moved after its lines were written keeps its evidence, and its acceptance', renamed.map((a) => [a.outcome, a.usd, a.before.length]), [['accepted', 1_000_000, 0]]);
 
 console.log(fails ?`${fails} FAILED` : 'all route performance checks passed');
 process.exit(fails ? 1 : 0);

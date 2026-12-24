@@ -187,12 +187,13 @@ function attemptsIn(month, { repos, lines, now }) {
   const planOf = planShares({ now, lines, pointsOf, snapshots: readSnapshots(), billing: readBilling() });
   return [...mine].flatMap(([repo, all]) => {
     const ghRepo = ghRepoOfSlug(repo), landed = merges.get(ghRepo.toLowerCase()) ?? [];
-    const batches = allBatches(repo).map((b) => ({ ...b, run: b.archived ?? b.name ?? null }));
+    // Every batch's folder, for each ticket: its lines miss a start that left none, and still name the batch a move
+    // (move-batch.mjs) has since taken the evidence from.
+    const batches = allBatches(repo), states = batches.map((b) => b.state);
     const spawns = new Map(), tries = Map.groupBy(repoTickets(repo, batches), (t) => t.key);
     const spawnsOf = (state) => { if (!spawns.has(state)) spawns.set(state, spawnRecords(state)); return spawns.get(state); };
     const tickets = Map.groupBy(all, (l) => l.ticket);
     return [...tickets].filter(([, ls]) => ls.some((l) => monthOfLine(l) === month)).flatMap(([ticket, ls]) => {
-      const states = batches.filter((b) => ls.some((l) => (l.batch ?? null) === b.run)).map((b) => b.state);
       const inits = new Map(ls.filter((l) => l.session && l.actual_model).map((l) => [l.session, l.actual_model]));
       const outcome = attemptOutcomes({ repo, ghRepo, ticket, entries: ls, merges: landed, attempts: states.flatMap((s) => attemptEvidence(s, ticket, spawnsOf(s), inits)) });
       const size = states.map((s) => sizeOf(s, ticket)).find((s) => s !== 'unknown') ?? null;
