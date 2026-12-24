@@ -79,8 +79,9 @@ q set T-22 state=done result.pr=122 fix=null fix_tries=null
 theirs
 check "DS-1861 AC2: a green PR on someone else's ticket is theirs to merge, naming them, and is not waiting on the person" 'js ".message" | grep "T-21: READY TO MERGE" | grep -qF "Chris Anthony merges it once no review thread is left unresolved" && js ".message" | grep "T-21: READY TO MERGE" | grep -qF "(Chris Anthony'"'"'s step, not yours)" && ! js ".waiting[]" | grep -q "^T-21:"'
 check "DS-1861 AC2: and so are changes requested on one" 'js ".message" | grep "T-22: CHANGES REQUESTED" | grep -qF "Chris Anthony merges it (Chris Anthony'"'"'s step, not yours)" && ! js ".waiting[]" | grep -q "^T-22:"'
-q set T-23 state=parked 'park={"question":"spine awaiting approval: PR #123 has its specs"}'
+q set T-23 state=parked 'park={"question":"spine awaiting approval: PR #123 has its specs"}'; q set T-21 merge_order=T-22
 theirs
+check "DS-1861 AC2: a hold on a PR of theirs says it is put to them to merge once lifted" 'js ".message" | grep "T-21: MERGE HELD" | grep -qF "lifts the hold and puts it to Chris Anthony to merge"'
 check "DS-1861 AC2: a spine's approval on someone else's ticket is theirs" 'js ".message" | grep "T-23: SPINE APPROVAL" | grep -qF "(Chris Anthony'"'"'s step, not yours)" && ! js ".waiting[]" | grep -q "^T-23:"'
 q set T-23 'park={"question":"spine specs incomplete: AC2 has no spec"}'
 theirs

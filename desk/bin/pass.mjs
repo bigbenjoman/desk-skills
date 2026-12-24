@@ -4519,7 +4519,7 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
     const was = undoOf(t, overrides);
     if (!was) continue;
     q('set', t.key, ...undoSets(was));
-    report.advanced.push(`${t.key}: you replied undo to its relabel, so its park is yours again (${was}), and that step is not relabelled again`);
+    report.advanced.push(`${t.key}: you replied undo to its relabel, so its park is ${((o) => (o ? `${o.who}'s` : 'yours'))(ownedCause(t.key, null))} again (${was}), and that step is not relabelled again`);
   }
 }
 // What a parked ticket's worktree holds that origin does not, kept on its park for needs-you's note:
@@ -8716,7 +8716,7 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
 // digest, said in the report, and put to the person as one ask recommending keeping the change. Asks
 // are the repo's (asks.mjs), in the standing batch's folder, and one whose files are held no more goes.
 {
-  const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs your merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
+  const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs ${((o) => (o.who ? `${o.who}'s` : 'your'))(whoseStep(t))} merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
   let handle = null;
   try { handle = E.githubHandle(); } catch { handle = null; }
   const heldAt = (n) => {
@@ -9660,48 +9660,48 @@ if (!merger.driver && undrafted.length) {
   const shadowHolds = (() => { try { return REPO_SLUG == null ? {} : shadowItems(REPO_SLUG); } catch { return {}; } })();
   for (const { t, s } of undrafted) {
     if (t.approved === true || s.mergeable === 'CONFLICTING') continue;
-    const g = evaluateGate(s.checks, gateCfg);
+    const g = evaluateGate(s.checks, gateCfg), whose = whoseStep(t), taker = whose.who ?? 'you'; // who merges it once nothing holds it
     if (g.state !== 'pass') {
       // Green but for an extra check: said, naming it, so nobody merges it on the required checks alone.
       // Every reason the gate gives is an extra check's: read off the full gate, so a head whose only
       // success is a passed extra check is still held by name rather than said nothing about.
       const extraWaits = g.reasons.filter((r) => r.startsWith('merge extra check '));
       if (extraWaits.length && extraWaits.length === g.reasons.length) {
-        sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and its required checks are green, but ${extraWaits.join('; ')} (§4 Merge extra checks): do not merge it yet; the pass that reads it passed puts it to you to merge`);
+        sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and its required checks are green, but ${extraWaits.join('; ')} (§4 Merge extra checks): do not merge it yet; the pass that reads it passed puts it to ${taker} to merge`);
       }
       continue;
     }
     const shadowHeld = shadowHeldLabel(shadowHolds, s.pr);
     if (shadowHeld) {
       // Nobody's step: a later pass logs the local review (rerun), as a merge-order hold waits on another PR.
-      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but ${shadowHeld}: do not merge it yet; the pass that logs a clean shadow review puts it to you to merge`);
+      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but ${shadowHeld}: do not merge it yet; the pass that logs a clean shadow review puts it to ${taker} to merge`);
       continue;
     }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
     // and the PR is put to them to merge only once the pass has lifted the last one.
     const { steps, admit, order, words, cause } = mergeWaits(t);
     if (steps.length) {
-      sayWait(cause, `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${words} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold and puts it to you to merge`);
+      sayWait(cause, `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${words} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold and puts it to ${taker} to merge`);
       continue;
     }
     if (admit.length) {
-      sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${admitWords(admit)}: do not merge it yet; the pass that reads ${admit.length === 1 ? 'it' : 'them'} Done lifts the hold and puts it to you to merge`);
+      sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${admitWords(admit)}: do not merge it yet; the pass that reads ${admit.length === 1 ? 'it' : 'them'} Done lifts the hold and puts it to ${taker} to merge`);
       continue;
     }
     if (order.length) {
-      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${order.length === 1 ? 'it' : 'them'} done lifts the hold and puts it to you to merge`);
+      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${order.length === 1 ? 'it' : 'them'} done lifts the hold and puts it to ${taker} to merge`);
       continue;
     }
     const firsts = keysOf(t.merge_order);
     if (firsts.length) {
-      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after the PR of ${firsts.join(', ')} (merge order): do not merge it yet; the pass that reads that PR merged lifts the hold and puts it to you to merge`);
+      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after the PR of ${firsts.join(', ')} (merge order): do not merge it yet; the pass that reads that PR merged lifts the hold and puts it to ${taker} to merge`);
       continue;
     }
     // A head a fix try pushed CI-first still owes its desk review whatever route the fix tries step took:
     // a review-thread read that failed, or a review try picked but not requeued, sets no sentNow, and must
     // not put an unreviewed head to the person to merge. A clean verdict read at it this pass lifts that; the
     // next pass reads the head again and sends its review try, so the wait is not the person's.
-    const sent = sentNow.get(t.key), whose = whoseStep(t), merges = whose.who ? `${whose.who} merges it` : 'merge it yourself';
+    const sent = sentNow.get(t.key), merges = whose.who ? `${whose.who} merges it` : 'merge it yourself';
     const owed = !sent && reviewOwedHold(t, s, { grant: !!E.mergeGrant(queue()).by, review: localReviewSet(E.configValue('local-review')), cleanNow, stateChecks: stateRow.checks });
     // Changes requested are put to the person first, a try sent or not, and the line keeps whichever hold
     // applies: they are told to merge only where no try was sent and no review is owed. A stuck owed review
@@ -9716,7 +9716,7 @@ if (!merger.driver && undrafted.length) {
     // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
     if (sent) {
       if (sent === 'stuck') sayWait(whose, `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
-      else sayWait('handoff', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
+      else sayWait('handoff', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to ${taker} to merge`);
       continue;
     }
     if (owed) {
