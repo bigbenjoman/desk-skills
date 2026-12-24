@@ -1036,14 +1036,15 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   {
     const { waitGraphLines } = await import('../desk/bin/pass/wait-graph-lines.mjs');
     const { readyFile } = await import('../desk/bin/pass/ready-order.mjs');
-    const one = batch('acme__app', '/s/w', { 'W-1': held('W-2'), 'W-2': held('W-1'), 'W-3': todo() });
-    const said = (o = {}) => waitGraphLines({ build: () => ({ graph: buildGraph([one]), unread: [] }), q: one.q, needsYou: ['W-3'], stateDir: '/s/w', deadRoots: 'off', from: Date.now(), dry: false, ...o });
+    const own = batch('acme__app', '/s/w', { 'W-1': held('W-2', { held_outside: 'W-2' }), 'W-3': todo(), 'W-4': held('W-3') });
+    const graph = () => buildGraph([own, batch('acme__app', '/s/v', { 'W-2': held('W-1', { held_outside: 'W-1' }) })]);
+    const said = (o = {}) => waitGraphLines({ build: () => ({ graph: graph(), unread: [] }), q: own.q,needsYou: ['W-3'], stateDir: '/s/w', deadRoots: 'off', from: Date.now(), dry: false, ...o });
     const heads = (r) => j(r.lines.map((l) => l.split(/[:(]/)[0].trim()));
     const first = said();
     first.delivered();
     t('DS-1892 the pass says the comparison and the cycle', heads(first), j(['WAIT-GRAPH', 'WAIT-GRAPH CYCLE']));
     t('DS-1892 and keeps what is ready', j(JSON.parse(readFileSync(readyFile(), 'utf8')).order), j(['/s/w\tW-3']));
-    const partly = said({ build: () => ({ graph: buildGraph([one]), unread: ['/s/v'] }) });
+    const partly = said({ build: () => ({ graph: graph(), unread: ['/s/u'] }) });
     t('DS-1892 a queue not read is said, and a delivered cycle is not said again', `${partly.lines.length} ${partly.lines[0].endsWith(' (1 queue(s) not read)')}`, '1 true');
     rmSync(readyFile());
     mkdirSync(join(readyFile(), 'in-the-way'), { recursive: true });
