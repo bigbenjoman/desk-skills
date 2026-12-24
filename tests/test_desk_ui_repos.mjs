@@ -122,9 +122,12 @@ t('AC9 the waiting group', byGroup('waiting'), ['DS-673']);
 t('AC9 the done group, newest merge first', byGroup('done'), ['DS-591', 'DS-590']);
 t('AC9 every unfinished row has its spawn position, state, need, starts and ships',
   q.rows.filter((r) => r.group !== 'done' && !r.kind).every((r) => Number.isInteger(r.pos) && r.state && typeof r.need === 'string' && typeof r.starts === 'string' && typeof r.ships === 'string'), true);
-t('a row carries only the fields the Queue draws', [...new Set(q.rows.flatMap((r) => Object.keys(r)))].filter((k) => !['key', 'kind', 'group', 'state', 'pos', 'need', 'holders', 'behind', 'starts', 'ships', 'title', 'lane', 'size', 'batch'].includes(k)), []);
+t('a row carries only the fields the Queue draws', [...new Set(q.rows.flatMap((r) => Object.keys(r)))].filter((k) => !['key', 'kind', 'group', 'state', 'stage', 'pos', 'need', 'holders', 'behind', 'starts', 'ships', 'title', 'lane', 'size', 'batch'].includes(k)), []);
 const webQ = (await get('/api/repos/acme__studia-web')).body;
 t("the Queue's Needs you rows are as many as its header's count", [webQ.rows.filter((r) => r.group === 'needs').length, webQ.figures.needs_you], [3, 3]);
+t("DS-1880 AC1 each Queue holds only its own repo's tickets", [q.rows.every((r) => r.key.startsWith('DS-')), webQ.rows.map((r) => r.key).sort(), webQ.figures.running, webQ.figures.ready], [true, ['SV-1', 'SV-2', 'SV-3'], 0, 0]);
+t('DS-1880 AC2 a refused Queue read gives no rows and no figures', Object.keys((await get('/api/repos/acme__nope')).body), ['error']);
+t("DS-1880 a running row carries its worker's stage, a ready one none", ['DS-606', 'DS-615'].map((k) => q.rows.find((r) => r.key === k).stage), [4, null]);
 const r615 = q.rows.find((r) => r.key === 'DS-615');
 t('AC10 DS-615 waits for DS-606 on a shared file', [r615.state, r615.holders, r615.need, r615.title], ['ready', ['DS-606'], 'waits for DS-606 (shared files)', 'autopilot: a park waiting on a PR']);
 t('a waiting ticket names the blocker it is behind', q.rows.find((r) => r.key === 'DS-673').behind, ['DS-672']);

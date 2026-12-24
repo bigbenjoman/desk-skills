@@ -1,7 +1,8 @@
 // Whose Models snapshot this computer reads, and which revision of it is in force, from the store's pointers
 // alone (models-store.mjs). It never loads the store itself, so the change stream's rebuild
 // (desk-ui-events.mjs) can ask on every write.
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { deskConfigRoot } from './desk-env.mjs';
 import { NAME } from './models-common.mjs';
@@ -23,6 +24,16 @@ export function sessionOwner() {
   const root = dirname(modelsDir('any'));
   try { owners = readdirSync(root).filter((o) => NAME.test(o) && existsSync(join(root, o, POINTER))); } catch (e) { if (e.code !== 'ENOENT') return unset; }
   return owners.length > 1 ? unset : owners.length ? { owner: owners[0], state: 'only' } : { owner: null, state: 'absent' };
+}
+
+// What changes whenever a source of `owner`'s is read, refused or put back (models-catalogue.mjs's pointers and
+// attempts), or null with none: enough to say one did, by the times their files were written.
+export function sourcesOf(owner) {
+  const dir = join(modelsDir(owner), 'catalogue');
+  try {
+    const files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+    return files.length ? createHash('sha256').update(JSON.stringify(files.map((f) => [f, statSync(join(dir, f)).mtimeMs]))).digest('hex').slice(0, 16) : null;
+  } catch { return null; }
 }
 
 // The number of `owner`'s revision in force, or null: enough to say it changed, never that it can be trusted.
