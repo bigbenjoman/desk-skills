@@ -14,7 +14,7 @@ import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { tailText } from './harvest.mjs';
 import { leaseDir, sampleLoad } from './leases.mjs';
 import { LOAD_LIMIT_KEY, loadLimitOf, parseMeminfo } from './machine.mjs';
-import { readProcs, workerTrees } from './person-use.mjs';
+import { workerTrees } from './proc-tree.mjs';
 import { quantile } from './quantile.mjs';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -49,10 +49,10 @@ export function parseDf(text) {
 export const machineWorkers = (queues = otherQueues({ seen: true })) => queues.filter((o) => !o.error)
   .reduce((n, o) => n + runningIn(o.q, o.unstarted, { claim: false }), 0);
 
-// One sample of this computer now. `run`, `read`, `cores`, `workers` and `procs` are tests'; each reading that
+// One sample of this computer now. `run`, `read`, `cores`, `workers` and `trees` are tests'; each reading that
 // throws or cannot be parsed is null.
 export function takeSample({ now = Date.now(), platform = process.platform, run = runQuiet, read = (p) => readFileSync(p, 'utf8'),
-  proc = '/proc', disk = homedir(), cores = availableParallelism, workers = machineWorkers, procs = readProcs } = {}) {
+  proc = '/proc', disk = homedir(), cores = availableParallelism, workers = machineWorkers, trees = workerTrees } = {}) {
   const tryOr = (fn) => { try { return fn(); } catch { return null; } };
   const load = sampleLoad({ platform, proc, run, read });
   const avail = platform === 'linux'
@@ -73,7 +73,7 @@ export function takeSample({ now = Date.now(), platform = process.platform, run 
     swap_used_gb: load.swap_used_gb,
     disk_free_gb: tryOr(() => parseDf(run('df', ['-Pk', disk]))),
     workers: tryOr(() => { const n = Number(workers()); return Number.isInteger(n) && n >= 0 ? n : null; }),
-    trees_gb: tryOr(() => workerTrees(procs())),
+    trees_gb: tryOr(() => trees()),
   };
 }
 

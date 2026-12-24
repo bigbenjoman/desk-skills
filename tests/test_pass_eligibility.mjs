@@ -353,7 +353,7 @@ function slots(s) {
   t('DS-1914 AC7 a cloud-able ticket still starts in the cloud while a local one waits', j(cloud.started), j(['A']));
 }
 
-// DS-1894: the room measured on the computer holds local starts only, and a shared account another
+// The room measured on the computer holds local starts only, and a shared account another
 // computer owns holds cloud ones too.
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'), triaged('C'))));

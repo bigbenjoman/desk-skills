@@ -289,18 +289,22 @@ export function sharedAccountsOf(raw) {
 // (host-pressure.mjs).  -> { gb, problem }: gb null where the row is unset, or is no number over 0
 export const HOST_RESERVE_KEY = 'host-reserve-gb';
 export function hostReserveOf(raw) {
-  if (raw == null || String(raw).trim() === '') return { gb: null, problem: null };
-  const bad = benchSettingError(HOST_RESERVE_KEY, raw);
-  return bad ? { gb: null, problem: `${bad}; ${HOST_RESERVE_OFF}` } : { gb: Number(raw), problem: null };
+  const { n, problem } = limitRow(HOST_RESERVE_KEY, raw, HOST_RESERVE_OFF);
+  return { gb: n, problem };
+}
+// An optional number row: null where it is unset or does not read, which `problem` says with `off`.
+function limitRow(key, raw, off) {
+  if (raw == null || String(raw).trim() === '') return { n: null, problem: null };
+  const bad = benchSettingError(key, raw);
+  return bad ? { n: null, problem: `${bad}; ${off}` } : { n: Number(raw), problem: null };
 }
 const HOST_RESERVE_OFF = 'it reads as unset, so measured memory, swap and disk hold no start';
 // The load per core over which no new local worker starts (machine-load.mjs loadReading).
 export const LOAD_LIMIT_KEY = 'load-limit-per-core';
 // -> { limit, problem }: limit null where the row is unset, or is no number over 0, which `problem` says.
 export function loadLimitOf(raw) {
-  if (raw == null || String(raw).trim() === '') return { limit: null, problem: null };
-  const bad = benchSettingError(LOAD_LIMIT_KEY, raw);
-  return bad ? { limit: null, problem: `${bad}; ${LOAD_LIMIT_OFF}` } : { limit: Number(raw), problem: null };
+  const { n, problem } = limitRow(LOAD_LIMIT_KEY, raw, LOAD_LIMIT_OFF);
+  return { limit: n, problem };
 }
 const LOAD_LIMIT_OFF = 'it reads as unset, so the load holds no start';
 const BENCH_RULES = Object.freeze({

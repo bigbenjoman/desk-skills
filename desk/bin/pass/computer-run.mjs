@@ -107,9 +107,12 @@ export function pressureRead({ E, sayWait, PASS_AT, dry }, { running, cap }) {
   return p;
 }
 
-// Why this computer may start nothing on the account `sub` spends (pool-owner.mjs), or null.
+// Why this computer may start nothing on the account `sub` spends (pool-owner.mjs), or null. With
+// host-reserve-gb set, a shared account with no owner named holds as well.
 export function poolNow({ E, PASS_AT }, sub) {
-  return E.machineProfile() == null ? null : poolHold(E.machineValue(SHARED_ACCOUNTS_KEY), sub, { now: Date.parse(PASS_AT) });
+  if (E.machineProfile() == null) return null;
+  const needOwner = hostReserve((k) => E.machineValue(k)).gb != null;
+  return poolHold(E.machineValue(SHARED_ACCOUNTS_KEY), sub, { now: Date.parse(PASS_AT), needOwner });
 }
 
 // The computer's load against the machine profile's load-limit-per-core (machine-load.mjs loadReading):

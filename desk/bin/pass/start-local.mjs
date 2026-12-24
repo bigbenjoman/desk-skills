@@ -78,6 +78,7 @@ import {
   limitPreflight,
   loginVars,
   onSubscription,
+  poolWhy,
   preflight,
   preflightHitLimit,
   preflightNote,
@@ -138,6 +139,8 @@ export async function resumeKilled(ctx, t) {
     report.parked.push(`${t.key}: ${line}`);
     return undefined;
   }
+  const pool = poolWhy(ctx, { login, email: t.login?.email, go, codex: t.login?.codex });
+  if (pool) { sayWait('rerun', `${t.key}: ${pool}; it waits to resume`); return undefined; }
   // The model its session started on, and the drawn model it fell back from, if it did.
   let model = safeWorkerModel(t.model);
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its

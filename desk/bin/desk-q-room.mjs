@@ -55,7 +55,7 @@ export function strainCopy(h) {
   const said = (/** @type {RegExp} */ head) => String(h.detail ?? '').replace(head, '').replace(/; the \d+ running carr(?:y|ies) on$/, '');
   if (h.cause === 'load') return { what: `this computer's processors are overloaded${h.numbers ? `: ${loadWords(h.numbers)}` : ''}.`, grey: true, then: 'Nothing to do: workers start once the load drops, and the running ones carry on.' };
   if (h.cause === 'pressure') return { what: `this computer has no measured room for another worker: ${said(/^host pressure: /)}.`, grey: true, then: 'Nothing to do: workers start as room comes back, one at a time, and the running ones carry on.' };
-  if (h.cause === 'pool') return { what: `another computer owns the shared account new work starts on: ${said(/^.*?: /)}.`, grey: true, then: 'Nothing to do if that is right: its work runs on that computer. To change the owner, set shared-accounts on each computer that shares it.' };
+  if (h.cause === 'pool') return { what: `this computer does not own the shared account new work starts on: ${said(/^.*?: /)}.`, grey: true, then: 'Nothing to do if another computer owns it: its work runs there. To name or change the owner, set shared-accounts on each computer that shares it.' };
   return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
 }
 // headroom's `room` under the memory ceiling as well (desk-q-model.mjs machineMemory's `mem`): how many

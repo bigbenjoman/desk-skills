@@ -14,7 +14,7 @@ import { nativeModel, HOLD } from '../worker-policy.mjs';
 import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
 import { codexReading } from '../codex-usage.mjs';
-import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
+import { GO, accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
@@ -294,7 +294,11 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null, go = null, 
 // login. `run(vars)` runs the preflight with a login's spawn variables.
 // -> { pre, pick, wait, noLogin }: the preflight and the login it ran on, and why the session waits
 // (null unless the usage limit refused it), naming the login that holds it.
+// A login whose shared account another computer owns starts nothing (poolWhy): `pool` true, with no
+// preflight run, and only that session waits.
 export function limitPreflight(ctx, key, pick, run) {
+  const pool = poolWhy(ctx, pick);
+  if (pool) return { pre: NOT_RUN, pick, wait: pool, pool: true };
   const goWhy = goWaitWhy(ctx, pick);
   if (goWhy) return { pre: NOT_RUN, pick, wait: goWhy };
   const pre = run(pick.vars);
@@ -308,6 +312,13 @@ export function limitPreflight(ctx, key, pick, run) {
   if (!pre.limit) return { pre, pick, wait: null };
   preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails);
   return { pre, pick, wait: `its preflight was refused at ${limitName(pre.limitDetails?.type)} on login ${pick.login.name}` };
+}
+// Why no session may start on `pick` ({ login, email, go, codex }, a pick or a session's own login): another
+// computer owns the account it spends (pool-owner.mjs, through `ctx.poolHeld(sub)`), or null.
+export function poolWhy(ctx, { login, email = null, go = null, codex = null }) {
+  const sub = go ? { tool: GO, name: go.name, dir: go.key_file, account: email } : codex ? { tool: 'codex', name: codex.name, dir: codex.folder }
+    : { ...login, account: email ?? login.account ?? null };
+  return ctx.poolHeld?.(sub) ?? null;
 }
 // A preflight not run, as preflight's result.
 const NOT_RUN = Object.freeze({ failure: null, cost: Object.freeze({ usd: null, turns: null, skipped: true }), limit: false, drawnOnly: false });

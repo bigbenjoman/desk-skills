@@ -171,9 +171,10 @@ recorded hold name the reading (`host pressure: …`). Processor load stays `loa
 `shared-accounts` row** (`desk-env machine set "shared-accounts=<account> until <day> owner <computer>"`,
 the computer's name as `hostname` prints it, domain and case aside). Set the same row on each computer
 that shares the account. Until that day only the owner starts work on it. The others start nothing on
-it, here or in the cloud, and the report says who owns it (pool-owner.mjs); running workers carry on.
-Nothing checks one computer against another, so a row that differs between them is not caught. An entry
-with no owner holds nothing. A row that names an owner but does not read, or an account that cannot be
+it, here or in the cloud, blind audits, shadow reviews and resumes included, and the report says who
+owns it (pool-owner.mjs); running workers carry on. Nothing checks one computer against another, so a
+row that differs between them is not caught. An entry with no owner holds nothing, but on a computer
+with `host-reserve-gb` set it holds until an owner is named. A row that names an owner but does not read, or an account that cannot be
 read while another computer owns one, holds.
 
 **The machine budget weighs workers by their repo's memory, not only counts them.** Where the

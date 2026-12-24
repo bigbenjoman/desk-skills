@@ -46,7 +46,7 @@ export function treeGb(samples) {
 
 // The reading from `samples`, in the order taken, with `running` local workers on the computer.
 //   diskFloorGb   free disk under which nothing starts, 0 for no floor
-// -> { state, why, at, swapGb, fit, availGb, treeGb }: fit only when clear
+// -> { state, why, at, swapGb, fit }: fit only when clear
 export function readPressure(samples, { reserveGb, diskFloorGb = 0, running, now = Date.now() }) {
   const s = samples.at(-1);
   const t = Date.parse(s?.at ?? '');

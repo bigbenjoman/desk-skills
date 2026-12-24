@@ -432,7 +432,7 @@ check "DS-1914 AC2 the report and the record desk-q reads give the load, the cor
 ld_sample 0 20; ld_pass
 check "DS-1914 AC4 a new sample under the limit: the next pass starts both" '[ "$(spawns_of LD-1)" = 1 ] && [ "$(spawns_of LD-2)" = 1 ]'
 for k in LD-1 LD-2; do q set "$k" state=done session_id=null; done
-# DS-1894: with host-reserve-gb set, a computer whose memory, swap or disk cannot be read, or whose swap
+# With host-reserve-gb set, a computer whose memory, swap or disk cannot be read, or whose swap
 # grows, starts nothing and leaves the sibling batch's X-9 running; once clear it starts one worker, not
 # both. An account the profile gives another computer starts nothing here either.
 hp_machine(){ printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `8 / 8` | test |\n%s\n' "$1" > "$T/machine-hp.md"; }
@@ -459,8 +459,16 @@ q add HP-3; q set HP-3 state=triaged lane=A branch=fix/HP-3
 hp_machine '| `shared-accounts` | `pool@example.test until soon owner elsewhere` | test |'; hp_pass
 check "DS-1894 AC1 a shared account rule that does not show this computer owns the account starts nothing" \
   '[ "$(spawns_of HP-3)" = 0 ] && echo "$out" | grep -qF "the shared account rule holds every spawn on this computer" && [ "$(bfield pass.hold.cause)" = "\"pool\"" ]'
+hp_machine '| `host-reserve-gb` | `8` | test |
+| `shared-accounts` | `pool@example.test` | test |'; hp_samples 4 4; hp_pass
+check "DS-1894 AC1 with capacity measured, a shared account with no owner named starts nothing until one is" \
+  '[ "$(spawns_of HP-3)" = 0 ] && [ "$(bfield pass.hold.cause)" = "\"pool\"" ]'
+# Rolling both rows back gives a waiting ticket its start again, but not one held for its own reason.
+q add HP-4; q set HP-4 state=triaged lane=A branch=fix/HP-4; q park HP-4 "its result is not verified"
 hp_machine ''; hp_pass
 check "DS-1894 with both rows off again, it starts as before" '[ "$(spawns_of HP-3)" = 1 ]'
+check "DS-1894 and unverified work stays held" '[ "$(spawns_of HP-4)" = 0 ] && [ "$(field HP-4 state)" = "\"parked\"" ]'
+q set HP-4 state=done session_id=null
 q set HP-3 state=done session_id=null
 export DESK_QUEUE="$pu_prev"
 rm -f "$T/ps.out" "$T/lsof.out"

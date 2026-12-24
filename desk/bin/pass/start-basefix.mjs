@@ -42,9 +42,11 @@ import {
 import { memLeases } from '../mem-lease.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
+import { pressureRead } from './computer-run.mjs';
 import {
   decideSlots,
   machineWait,
+  runningHereOf,
 } from './eligibility.mjs';
 import {
   sameLogin,
@@ -56,6 +58,7 @@ import {
   goResumeHitLimit,
   goWaitWhy,
   loginVars,
+  poolWhy,
   preflight,
   preflightHitLimit,
   preflightNote,
@@ -120,12 +123,15 @@ export async function sharedRoom(ctx) {
   const queues = ctx.withUnstarted(otherQueues({ self: QUEUE_FILE }));
   // The other batches' claims are read afresh too: SLOTS_SNAP's `others` is empty when the slots were
   // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
-  const [again] = decideSlots({
+  const snap = {
     ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues, others: otherBatches({ self: QUEUE_FILE, queues, sideOf: repoSideOf }),
     repoCaps: !COUNT_MACHINE ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
     repoSides: repoSidesOf(queues),
     repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
-  });
+  };
+  // The measured room is what those queues' workers leave now, not what the first count did.
+  if (snap.pressure) snap.pressure = pressureRead(ctx, { running: runningHereOf(snap), cap: snap.machineCap });
+  const [again] = decideSlots(snap);
   const none = again.machine.room <= 0 ? machineWait(again) : again.baseRepo.room <= 0 ? again.baseRepo.line
     : again.priorityRoom <= 0 ? again.priorityLine : null;
   l.claimSlots({ n: none ? 0 : 1, running: runningIn(queue(), null, { claim: false }), write: qRun, dry });
@@ -158,6 +164,8 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // No login to start on: no try is spent, and the next pass looks again.
   const pick = taskPick(ctx);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
+  const pool = poolWhy(ctx, pick);
+  if (pool) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${pool}`); waited(pool); return; }
   const key = BASE_FIX_KEY;
   // The last merge try's kept merge is where this one starts, while origin's base and source are still
   // what it holds; otherwise it starts from the base, and the try says why the kept merge was not used.
@@ -278,6 +286,8 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // so the next starts on another Claude login would carry its work around that login's limit.
   const signedOutWhy = go ? null : signedOut(ctx, login);
   if (signedOutWhy) return fail(signedOutWhy);
+  const pool = poolWhy(ctx, { login, email: ctx.bf.login?.email, go });
+  if (pool) { sayWait('rerun', `${key}: ${pool}; it waits to resume`); return undefined; }
   const model = go ? ctx.bf.model ?? go.model : ctx.bf.model ?? models[tierFor({ key })];
   // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
   // Where new work starts on a Claude login instead, a Go try's wait would hold the base worktree, and every

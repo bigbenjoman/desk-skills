@@ -135,6 +135,11 @@ const steady = [s(7), s(2)];
   t('AC1 an account that cannot be read holds where another computer owns one', hosts.map((h) => at(h, null) == null), [true, false]);
   t('AC1 a row that names an owner but does not read holds both', hosts.map((h) => at(h, A, { raw: `${A} until soon owner studio` }) != null), [true, true]);
   t('a row with no owner that does not read holds neither, and unset holds nothing', [at('laptop', A, { raw: `${A} until soon` }), at('laptop', A, { raw: '' })], [null, null]);
+  const need = (host, account, raw = row) => poolHold(raw, { ...login(account), tool: 'claude' }, { now: T0, host, needOwner: true });
+  t('AC1 where capacity is measured, a shared account with no owner holds both, naming the fix', hosts.map((h) => need(h, B)),
+    hosts.map(() => `the shared account rule holds every spawn on this computer: shared-accounts lists ${B} with no owner: add owner <computer> to it on each computer that shares it`));
+  t('AC1 there too the named owner may start, an account not in the row is not held, and a row that does not read holds',
+    [need('studio', A), need('laptop', 'else@example.test'), need('studio', A, `${A} until soon`) != null], [null, null, true]);
   t('names are compared without case or domain', [computerName('Studio.local'), computerName('STUDIO')], ['studio', 'studio']);
 }
 

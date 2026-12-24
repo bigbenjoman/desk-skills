@@ -40,10 +40,7 @@ const vmStat = ['Mach Virtual Memory Statistics: (page size of 16384 bytes)', 'P
 const df = 'Filesystem     1024-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5    971350180 600000000 104857600    86%    /System/Volumes/Data\n';
 const mac = { sysctl, vm_stat: vmStat, df };
 const macRun = (outs) => (cmd) => { if (!(cmd in outs)) throw Object.assign(new Error(`spawnSync ${cmd} ENOENT`), { code: 'ENOENT' }); return outs[cmd]; };
-const GB = 1024 * 1024; // KB, as ps gives RSS
-const procs = () => [{ pid: 10, ppid: 1, kb: GB / 4, cmd: 'bash -c x desk-worker claude -p' }, { pid: 11, ppid: 10, kb: GB, cmd: 'claude' }, { pid: 12, ppid: 11, kb: GB / 4, cmd: 'bash -c y desk-worker z' },
-  { pid: 20, ppid: 1, kb: 2 * GB, cmd: 'bash -c x desk-worker codex' }, { pid: 30, ppid: 1, kb: 9 * GB, cmd: '/Applications/IDE.app/ide' }];
-const fixed = { cores: () => 12, workers: () => 3, procs };
+const fixed = { cores: () => 12, workers: () => 3, trees: () => [1.5, 2] };
 
 // AC1: one sample carries each measure.
 t('AC1 on darwin the sample has load, cores, memory available, compressed, swap, free disk, workers and each worker tree\'s memory',
@@ -73,7 +70,7 @@ t('AC3 on darwin with vm_stat and df missing those two are null',
   takeSample({ now: T0, platform: 'darwin', run: macRun({ sysctl }), disk: '/d', ...fixed }),
   { at: '2026-12-21T09:00:00.000Z', load_1m: 9.5, cores: 12, mem_avail_gb: null, compressed_gb: 3, swap_used_gb: 2, disk_free_gb: null, workers: 3, trees_gb: [1.5, 2] });
 t('AC3 on darwin with every command failing and the worker count unreadable every reading but cores is null',
-  takeSample({ now: T0, platform: 'darwin', run: macRun({}), disk: '/d', cores: () => 8, workers: () => { throw new Error('queue unreadable'); }, procs: () => null }),
+  takeSample({ now: T0, platform: 'darwin', run: macRun({}), disk: '/d', cores: () => 8, workers: () => { throw new Error('queue unreadable'); }, trees: () => { throw new Error('ps could not be read'); } }),
   { at: '2026-12-21T09:00:00.000Z', load_1m: null, cores: 8, mem_avail_gb: null, compressed_gb: null, swap_used_gb: null, disk_free_gb: null, workers: null, trees_gb: null });
 t('AC3 on darwin a vm_stat that prints nothing useful is null, not 0',
   takeSample({ now: T0, platform: 'darwin', run: macRun({ ...mac, vm_stat: 'vm_stat: error\n' }), disk: '/d', ...fixed }).mem_avail_gb, null);

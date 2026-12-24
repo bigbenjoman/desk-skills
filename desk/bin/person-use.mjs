@@ -80,19 +80,7 @@ const procsOf = (rows) => rows.map((r) => ({ pid: r.pid, ppid: r.ppid, kb: r.rss
 export const parsePs = (text) => procsOf(parsePsRows(String(text ?? ''), COLUMNS));
 
 // The shell spawn-worker.sh runs a worker's session under.
-const WORKER = /(^|[\s/])desk-worker(\s|$)/;
-// The GB each running worker's process tree holds, one figure a tree, two decimals.
-export function workerTrees(procs) {
-  const byPid = new Map(procs.map((p) => [p.pid, p]));
-  const kb = new Map(procs.filter((p) => WORKER.test(p.cmd)).map((p) => [p.pid, 0]));
-  for (const p of procs) {
-    // The topmost worker shell above it, so a worker's own child naming one is not a second tree.
-    let root = null;
-    for (let x = p, n = 0; x && n < 64; x = byPid.get(x.ppid), n += 1) if (kb.has(x.pid)) root = x.pid;
-    if (root != null) kb.set(root, kb.get(root) + p.kb);
-  }
-  return [...kb.values()].filter((n) => n > 0).map((n) => Math.round(n / 1024 / 1024 * 100) / 100);
-}
+export const WORKER = /(^|[\s/])desk-worker(\s|$)/;
 
 // What processes other than desk's hold: -> { gb, cpu, procs } (cpu in cores, procs counted).
 // `marks` are substrings that make a process desk's (desk's bin directory, the worktrees directories);
