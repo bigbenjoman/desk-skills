@@ -46,6 +46,7 @@ import {
   prStatusOf,
   recordedPrs,
 } from '../batch-state.mjs';
+import { workerFinished } from '../fix-tries.mjs';
 import { sameHead } from '../merge-log.mjs';
 import { FRESH_MS } from '../mirror/reads.mjs';
 import { prNames } from '../recoveries.mjs';
@@ -113,7 +114,7 @@ const syncing = (t, head, now) => t.base_sync?.head === head && (now - Date.pars
 // A sync try of the PR at this head that finished under STALL_MS ago, where the driver's last line of the PR,
 // written at `at`, can rest on a copy of it from before the try's push.
 const justSynced = (t, head, at, now) => {
-  const ended = t?.fix?.kind === 'sync' && sameHead(t.fix.head, head) ? Date.parse(t.fix.finished) : NaN;
+  const ended = t?.fix?.kind === 'sync' && workerFinished(t.fix) && sameHead(t.fix.head, head) ? Date.parse(t.fix.finished) : NaN;
   return now - ended < STALL_MS && !(at - ended > FRESH_MS);
 };
 

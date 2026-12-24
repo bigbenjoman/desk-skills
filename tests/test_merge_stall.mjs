@@ -499,7 +499,7 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1921 nor is one the driver has said something of from a copy that may predate the push', j(run({ now: ended + 180_000, at: ended + 120_000 })), j([]));
   t('DS-1921 one the driver still finds at that head past that is a stall', j(run({ now: ended + 180_000, at: ended + 120_001 })), j([2816]));
   t('DS-1921 as is one it says nothing of for 15 minutes after the try', j([run({ now: ended + STALL_MS - 1 }), run({ now: ended + STALL_MS })]), j([[], [2816]]));
-  t('DS-1921 nor does a try at another head, or of another kind, account for it', j([run({ fix: { head: 'b'.repeat(40) } }), run({ fix: { kind: 'ci' } })]), j([[2816], [2816]]));
+  t('DS-1921 nor does a try at another head, of another kind, or dropped before a worker ran it, account for it', j([{ head: 'b'.repeat(40) }, { kind: 'ci' }, { no_worker: true }].map((fix) => run({ fix }))), j([[2816], [2816], [2816]]));
   const behind = '#2817 green at 2abdc84e5, but main changed a.mjs since its checks ran at 6ad756df7, and it is not next in order (#2816 is first) — HELD, not updated this loop';
   const front = (fix) => mergeStalls({ tickets: [ticket(fix), ready('DS-1639', 2817, { head: '2abdc84e5'.padEnd(40, '0') })], said: { ...said(day('17:05:09')), 2817: { at: day('17:05:09'), lines: [behind] } }, seen: { 'front:2816': { head: H, since: now - TURN_MS } }, now, green }).stalls.map((x) => x.pr);
   t('DS-1921 nor is it reported as the front ready PRs wait behind, unless the try was at another head', j([front(), front({ head: 'b'.repeat(40) })]), j([[], [2816]]));
