@@ -153,9 +153,9 @@ export function decode(text) {
 }
 
 export { only, plain };
-// `router` is the recommendation policy, which model-router.mjs reads and checks on its own, and
-// `observe` the shadow observer's (model-router-observe.mjs).
-const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router', 'observe'];
+// `router` is the recommendation policy, which model-router.mjs reads and checks on its own, `observe`
+// the shadow observer's (model-router-observe.mjs) and `chance` the measured chance's (model-router-chance.mjs).
+const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router', 'observe', 'chance'];
 const APPROVAL = ['provider', 'origin', 'projection_version', 'approved_at', 'revoked_at'];
 const BILLING = ['limits_verified', 'overage', 'shares_quota_with_workers'];
 const posInt = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
