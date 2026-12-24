@@ -720,7 +720,7 @@ const RW = join(T, 'rework');
 const rwQ = join(RW, 'queue.json');
 for (const d of ['logs', 'workers', 'triage']) mkdirSync(join(RW, d), { recursive: true });
 const at = (h) => iso(DAY_MS * 2 - h * 3_600_000);
-const spawnAt = (h, stage = '0') => JSON.stringify({ type: 'desk_spawn', session: 'x', stage, model: 'default', effort: 'default', at: at(h) });
+const spawnAt = (h, stage = '0', session = 'x') => JSON.stringify({ type: 'desk_spawn', session, stage, model: 'default', effort: 'default', at: at(h) });
 const pre = (h, usd) => preflightLine({ usd, turns: 1 }, new Date(Date.parse(at(h)))).trim();
 const rejected = JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: RESET } });
 const rwLog = (name, ...lines) => writeFileSync(join(RW, 'logs', name), `${lines.join('\n')}\n`);
@@ -778,6 +778,40 @@ t('rework: a usage limit that lifted before the worker was killed is a kill, as 
   JSON.stringify(kwRow('K-2').rework_starts.map((s) => [s.cause, s.class, s.cost])), '[["killed","runner or resource",1]]');
 t('rework: a handoff printed in the final result text is read as harvest reads it, so the next session is not rework',
   `${kwRow('K-3').rework_share} ${JSON.stringify(kwRow('K-3').rework_starts)}`, '0 []');
+
+// CX-1's two Codex rounds failed, CX-2's Codex fix-up failed after a Claude round, CX-3's failed on a model
+// with no known price, and CX-4's left a patch, so no result event. A failed round's result names no cost.
+const CX = join(T, 'rework-codex');
+const cxQ = join(CX, 'queue.json');
+for (const d of ['logs', 'workers', 'triage']) mkdirSync(join(CX, d), { recursive: true });
+const cxLog = (name, ...lines) => { const p = join(CX, 'logs', name); writeFileSync(p, `${lines.join('\n')}\n`); utimesSync(p, NOW / 1000, NOW / 1000); };
+const cxUsed = (usd) => JSON.stringify({ type: 'desk_codex_usage', model: 'gpt-6.1-sol', tokens: null, usd, why: usd == null ? 'no API price is known' : null });
+const cxFailed = JSON.stringify({ type: 'result', subtype: 'codex_failed', is_error: true, result: 'codex build failed' });
+cxLog('CX-1.log.round1', spawnAt(0), cxUsed(0.5), cxFailed);
+cxLog('CX-1.log', pre(1, 0.1), spawnAt(1, '0', 'y'), cxUsed(0.25), cxFailed);
+cxLog('CX-2.log.round1', spawnAt(0), init('cx2'), result(2, 10, 1), say('AUTOPILOT_DONE: pr=1 jira=Done'));
+cxLog('CX-2.log', spawnAt(2, 'task', 'y'), cxUsed(0.5), cxFailed);
+cxLog('CX-3.log.round1', spawnAt(0), init('cx3'), result(2, 10, 1), say('AUTOPILOT_DONE: pr=1 jira=Done'));
+cxLog('CX-3.log', spawnAt(2, 'task', 'y'), cxUsed(null), cxFailed);
+cxLog('CX-4.log', spawnAt(0), cxUsed(0.75), say('AUTOPILOT_PARK: a Codex patch to publish'));
+writeFileSync(cxQ, JSON.stringify({ tickets: Object.fromEntries(['CX-1', 'CX-2', 'CX-3', 'CX-4'].map((k) => [k, { key: k, added_at: at(-1), merged_at: at(5), branch: `feat/${k}` }])) }));
+const cx = perTicket({ slug: 'o__r', batches: [{ name: 'CX', queue: cxQ, state: CX }], since: SINCE, until: NOW, ci: false });
+const cxRow = (k) => { const r = cx.rows.find((x) => x.key === k); return [+r.cost.toFixed(2), r.cost_complete, +r.rework_cost.toFixed(2), r.rework_share == null ? null : +r.rework_share.toFixed(2)]; };
+t('rework: two failed Codex rounds cost their sum, and the rework is the second\'s', JSON.stringify(cxRow('CX-1')), '[0.85,true,0.35,0.41]');
+t('rework: a failed Codex fix-up\'s dollars are in the row\'s cost its share divides by', JSON.stringify(cxRow('CX-2')), '[2.5,true,0.5,0.2]');
+t('rework: a Codex round with no known price leaves the cost incomplete and the share unknown', `${JSON.stringify(cxRow('CX-3'))} ${cx.rework.unknown.includes('CX-3')}`, '[2,false,0,null] true');
+t('rework: a Codex round that left a patch keeps its dollars, its row incomplete', JSON.stringify(cxRow('CX-4')), '[0.75,false,0,0]');
+const cxBatches = [{ name: 'CX', queue: cxQ, state: CX }];
+const cxSpend = windowSpend({ slug: 'o__r', batches: cxBatches, since: SINCE, now: NOW, tokenLog: base.tokenLog });
+const cxFig = batchFigures({ queue: cxQ, state: CX, slug: 'o__r', since: SINCE, spend: cxSpend.of(cxBatches[0]) });
+has('the report\'s token log line carries the same Codex dollars, and the run with no known cost', report({ ...base, batches: cxBatches, ci: false }),
+  /token log, .* · \$6\.10 notional, over 7 round\(s\), 1 with no result line not counted, except the cost of 1 Codex run\(s\), 1 Codex round\(s\) with no known cost$/);
+has('and so does its spend line', report({ ...base, batches: cxBatches, ci: false }),
+  /spent in the window: .* · \$6\.10 API-equivalent \(1 run\(s\) with no result event not counted, except the cost of 1 Codex run\(s\)\) \(1 Codex run\(s\) with no known cost\)$/);
+t('a ticket with a Codex round of no known cost has no notional in the top tickets, never a part sum',
+  JSON.stringify(tokensView({ rounds: [], repo: 'o__r', days: 7, now: NOW, statesOf: () => [CX] }).top.map((x) => [x.ticket, x.usd == null ? null : +x.usd.toFixed(2)]).sort()),
+  '[["CX-1",0.85],["CX-2",2.5],["CX-3",null],["CX-4",null]]');
+t('the batch\'s spend and its fully recorded tickets read a Codex run\'s dollars the same way', JSON.stringify([+cxFig.cost.toFixed(2), +cxFig.accCost.toFixed(2), cxFig.accKnown, cxFig.unpriced]), '[6.1,3.35,2,1]');
 
 // ---- DS-1551: a ticket's Stage 7 work, and the later starts that wrote its text again.
 // S-1 ran Stage 7 once. S-2's Stage 7 was resumed, then handed off and carried on; then one fix round
