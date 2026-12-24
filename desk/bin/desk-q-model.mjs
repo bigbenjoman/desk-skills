@@ -247,6 +247,8 @@ import {
 import {
   PERSON_MERGES,
   blockedNote,
+  heldCheckWords,
+  heldChecks,
   holdText,
   nowNeedsText,
   ownHolds,
@@ -926,9 +928,9 @@ function rootWords(b, key) {
 }
 
 // What a PR the pass recorded stuck is still stuck on, read against its checks as they are now:
-// { why, act, checks, outside }: `act` its code (step-acts.mjs) where the record has one and names no checks,
-// `checks` the recorded checks still red, `outside` those of them a person clears off GitHub ({ name, command }). A check named in the record that is no longer red is dropped,
-// and once none is left it is null. A record that names no checks (a conflict, a review) holds as it
+// { why, act, checks, outside }: `act` its code (step-acts.mjs) where the record has one and names no
+// checks, `checks` the recorded checks still red, `outside` those of them a person clears off GitHub
+// ({ name, command }). A check named in the record that is no longer red is dropped, and once none is left it is null. A record that names no checks (a conflict, a review) holds as it
 // was written while the PR is at the head it was written at; at another head it is gone, and the next
 // pass says what holds the PR there.
 export function stuckOf(t, ctx = NOBODY) {
@@ -955,20 +957,6 @@ export const BATCH_MERGES = 'waits on whoever merges for the batch';
 // Where §4 Merge holds is set, no driver has read the PR's files against it, so a hold may make it the person's.
 export const HOLD_CAVEAT = ', or on you where a merge hold covers its files';
 export const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD_CAVEAT : ''}`;
-// A held head's check state (DS-1503), from prNeed's own read of its checks (evaluateGate, as the fix
-// tries read them), so the hold and the red route never disagree on what is red: { state, names, text }
-// with state `green` (every required check passed), `failing` (names: the red checks), `running` (names:
-// those still to finish) or `missing` (text: why it is not green, a required check that never reported).
-export function heldChecks(gate) {
-  const red = [...new Set(gate.failing.map((f) => f.name))];
-  if (red.length) return { state: 'failing', names: red, text: null };
-  if (gate.state === 'pass') return { state: 'green', names: [], text: null };
-  if (gate.state === 'pending') return { state: 'running', names: [...new Set(gate.pending.map((f) => f.name ?? f))], text: null };
-  return { state: 'missing', names: [], text: gate.reasons[0] ?? 'checks not green' };
-}
-// heldChecks' state in a few words: `green`, `failing: a, b`, `running` or `not green: <why>`.
-export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state === 'failing' ? `failing: ${c.names.join(', ')}`
-  : c.state === 'running' ? 'running' : `not green: ${c.text}`);
 // What a done ticket's unmerged PR needs, as { k, segs }: `merging` while it moves without the user
 // (checks running, green where something merges it, a draft the pass is undrafting, a red check or a
 // conflict the merge driver and the fix tries take on), `needs` when nothing moves until they act.

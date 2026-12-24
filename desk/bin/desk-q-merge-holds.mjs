@@ -46,9 +46,24 @@ const NOTE_STEPS = { update: 'update its branch from its base', designs: 'take t
 // reads the PR as something else (no answer yet ends nothing), `stale checks` while new checks run.
 export function blockedNote(note, { behind = false, pending = false } = {}) {
   const n = noteOf(note);
-  if (!n || n.act === 'confirm' || RED_NOTE.test(n.text) ||(n.text.startsWith('behind ') && !behind) || (n.text.startsWith('stale checks:') && pending)) return null;
+  if (!n || n.act === 'confirm' || RED_NOTE.test(n.text) || (n.text.startsWith('behind ') && !behind) || (n.text.startsWith('stale checks:') && pending)) return null;
   return { ...n, step: NOTE_STEPS[n.act] ?? 'settle it' };
 }
+
+// A held head's check state (DS-1503), from desk-q-model.mjs prNeed's own read of its checks (evaluateGate, as
+// the fix tries read them), so the hold and the red route never disagree on what is red: { state, names, text }
+// with state `green` (every required check passed), `failing` (names: the red checks), `running` (names:
+// those still to finish) or `missing` (text: why it is not green, a required check that never reported).
+export function heldChecks(gate) {
+  const red = [...new Set(gate.failing.map((f) => f.name))];
+  if (red.length) return { state: 'failing', names: red, text: null };
+  if (gate.state === 'pass') return { state: 'green', names: [], text: null };
+  if (gate.state === 'pending') return { state: 'running', names: [...new Set(gate.pending.map((f) => f.name ?? f))], text: null };
+  return { state: 'missing', names: [], text: gate.reasons[0] ?? 'checks not green' };
+}
+// heldChecks' state in a few words: `green`, `failing: a, b`, `running` or `not green: <why>`.
+export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state === 'failing' ? `failing: ${c.names.join(', ')}`
+  : c.state === 'running' ? 'running' : `not green: ${c.text}`);
 
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
