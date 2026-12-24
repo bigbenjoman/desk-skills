@@ -202,8 +202,21 @@ export function useTicketBatch(key, env = process.env) {
 // A PR's state: OPEN, MERGED or CLOSED, or null when it cannot be read. A merged or closed one stays so,
 // and is not asked again.
 const shut = new Map();
+// The kept PR reads that answer every PR read here: a pass's own (viewPrsBy, `view(n, fields)` -> the PR's
+// fields, throwing where unread), or, for a script a pass started, that pass's (readAsPass,
+// pass/child-reads.mjs). Null for any other script, which reads GitHub itself.
+let passView = null;
+export const viewPrsBy = (view) => { passView = view; };
+export async function readAsPass() {
+  if (!process.env.DESK_PASS_READS) return null;
+  const { childReads } = await import('./pass/child-reads.mjs');
+  const reads = childReads(E.ghRepo);
+  passView = reads?.view ?? null;
+  return reads;
+}
 // One field of PR `n`, or '' when it cannot be read.
 function prField(n, field) {
+  if (passView) { try { return passView(n, 'state,mergedAt')[field] ?? ''; } catch { return ''; } }
   let repo;
   try { repo = E.ghRepo(); } catch { return ''; }
   const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', field, '--jq', `.${field}`], { encoding: 'utf8' });
@@ -285,14 +298,14 @@ export function lastPromotion(tickets, mergedAt) {
 
 // Whether a feature batch's last promotion PR has merged, so it takes no more tickets: as a pass
 // recorded it (pass/promotion-pr.mjs nextPromotion), or with every ticket merged before it. GitHub is asked only
-// when no pass has recorded it.
+// when no pass has recorded it, through `state(n)` and `mergedAt(n)`.
 export const lastPromotionRecorded = (q) => q?.promotion?.pr != null && (q.promotion.merged ?? []).some((m) => String(m.pr) === String(q.promotion.pr));
-function promoted(q) {
+function promoted(q, { state = prState, mergedAt = prMergedAt } = {}) {
   const p = q?.promotion?.pr;
   if (p == null) return false;
   if (lastPromotionRecorded(q)) return true;
   const r = recordedPromotion(q);
-  return (r ? true : prState(p) === 'MERGED') && lastPromotion(q.tickets, r?.mergedAt ?? prMergedAt(p));
+  return (r ? true : state(p) === 'MERGED') && lastPromotion(q.tickets, r?.mergedAt ?? mergedAt(p));
 }
 
 // The environment that points queue.mjs and triage.sh at named batch `b` (listBatches), whatever this
@@ -323,7 +336,7 @@ const finishedBy = (q, open) => {
   const any = rows.length > 0 || Object.keys(archivedOf(q)).length > 0;
   return !q.base && any && rows.every((t) => t.state === 'done') && !rows.some((t) => t.result?.pr != null && open(t));
 };
-export const finished = (q) => finishedBy(q, (t) => ticketPrOpen(t));
+export const finished = (q, state = prState) => finishedBy(q, (t) => ticketPrOpen(t, state));
 // The PRs of queue `q`'s done tickets still open as far as its record says, asking GitHub nothing: no
 // merge or close recorded on the ticket (recordedState) or in the pass's last read of the PR. -> ['#12', …]
 const unmergedOnRecord = (q) => ownRows(q)
@@ -402,11 +415,12 @@ export function copiesElsewhere(key, slug, copies = queuedCopies(), site = slug 
 export const copyWhere = (c) => (c.name ? `batch ${c.name} of ${c.ghRepo}` : `${c.ghRepo}'s standing batch`);
 
 // Whether the named batch `name` is listed, readable, not finished, and not past its last promotion.
-export function liveBatch(name) {
+// `reads` ({ state(n), mergedAt(n) }, prState's and prMergedAt's shapes) is a caller's own PR reads.
+export function liveBatch(name, reads = {}) {
   let b;
   try { b = listBatches().find((x) => x.name === name); } catch { return false; }
   const { q } = b ? peek(b) : {};
-  return !!q && !finished(q) && !promoted(q);
+  return !!q && !finished(q, reads.state) && !promoted(q, reads);
 }
 
 // The live named batch on branch `branch`, where a ticket is admitted alone onto a feature base (intake.mjs

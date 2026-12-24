@@ -7,6 +7,7 @@ desk/bin/mirror/shadow.mjs
 desk/bin/mirror/store.mjs
 desk/bin/pass/base-gate.mjs
 desk/bin/pass/causes.mjs
+desk/bin/pass/child-reads.mjs
 desk/bin/pass/deadlines.mjs
 desk/bin/pass/eligibility.mjs
 desk/bin/pass/fix-tries.mjs
@@ -14,6 +15,8 @@ desk/bin/pass/limit-chain.mjs
 desk/bin/pass/lock-requests.mjs
 desk/bin/pass/merge-stall.mjs
 desk/bin/pass/parks.mjs
+desk/bin/pass/pr-changes.mjs
+desk/bin/pass/pr-lists.mjs
 desk/bin/pass/pr-status.mjs
 desk/bin/pass/promotion-pr.mjs
 desk/bin/pass/reconcile.mjs
