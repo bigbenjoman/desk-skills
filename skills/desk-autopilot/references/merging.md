@@ -361,7 +361,9 @@ same way where the base changed a §4 Stale-check paths glob since its merge bas
 `BEHIND` where the base need not be up to date; the person updates it where §3 does not grant it, and
 it merges once green at the new head), runs `gh pr update-branch` at most `MERGE_DRIVER_UPDATE_MAX`
 (default 3) times per PR per UTC day across every path that updates a branch (once more that day for
-a PR first in order with no ready PR ahead of it, whose races are over: logged as the cap lifted; a
+a PR first in order with no ready PR ahead of it, whose races are over: logged as the cap lifted; an
+update asked for is logged `HELD` until its new head comes, asked once more after
+`MERGE_DRIVER_UPDATE_STALE_MIN` minutes (default 45) without one, then `HELD` for a person; a
 capped PR whose checks run, or that is green, keeps its turn, so no PR after it merges past it; one that
 holds the turn at one head for `MERGE_DRIVER_HEAD_TURN_SECS` (default 1800) without merging is logged
 `HELD as blocking` and passed over until it gets a new head or no other PR takes the turn), skips a `DIRTY` PR,

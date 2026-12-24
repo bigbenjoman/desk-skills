@@ -117,7 +117,8 @@
 #                                            runs those fixes and commits them before it pushes, and each
 #                                            ask counts toward that cap (update_branch, DS-1503). A PR no
 #                                            ticket owns has no worker, so it is still updated (format_route).
-#                                            An update that gives no new head in
+#                                            Until it lands, an update asked for is
+#                                            logged HELD (behind). One that gives no new head in
 #                                            MERGE_DRIVER_UPDATE_STALE_MIN minutes (45) is asked once more; when that
 #                                            one gives none either, the head is HELD for a person (stale_update)
 #   - its checks are stale                  green, but the base changed a §4 Stale-check paths glob since
@@ -1343,9 +1344,11 @@ EOF_TURNS
 
 # behind <n> <sha> <key> [<why> <what> <note>] -> 0 once it updated the branch: once per head where §3
 # pr-update-branch is yes, else parked for a person with queue note <note>. <why> is update_branch's
-# reason and <what> the log's word for the state; both default to BEHIND, as GitHub reports it.
+# reason and <what> the log's word for the state; both default to BEHIND, as GitHub reports it. A gh update
+# asked for and not landed is logged HELD, which pass/merge-stall.mjs reads as a hold; a sync try's wait is not,
+# as that check excuses it by the ticket's `base_sync`.
 behind(){
-  local rc=0 why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
+  local rc=0 at next="it is asked once more" why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
   if [ "$UPDATE_PERM" = yes ]; then
     stale_update "$1" "$2" "$3" "$what"
     if [ -f "$SD/update-held-$1-$2" ]; then
@@ -1353,7 +1356,10 @@ behind(){
     fi
     if [ -f "$SD/updated-$1-$2" ]; then
       if sync_unstarted "$1" "$2" "$3"; then log "#$1 $what; its sync try asked at ${2:0:9} is queued on $3 and has not started in $SYNC_WAIT — HELD for the pass to start it"; return 1; fi
-      log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1
+      if [ -f "$SD/format-sync-$1-$2" ]; then log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1; fi
+      at=$(date -u -r "$SD/updated-$1-$2" +%H:%MZ 2>/dev/null) || at=""
+      [ -f "$SD/update-reask-$1-$2" ] && next="a person updates its branch"
+      log "#$1 $what; update already requested at ${2:0:9}${at:+ ($at)} — HELD for it to land; with no new head $UPDATE_STALE minutes after the request, $next"; return 1
     fi
     # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
     # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too. An ask made at
@@ -1361,7 +1367,7 @@ behind(){
     # `updated-`), so one PR at a time is synced and each merge does not make every other one stale.
     update_branch "$1" "$why" "$2" "$3" || rc=$?
     NO_SYNC=""
-    if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
+    if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow) — HELD for them"; return 0
     elif [ "$rc" = 4 ] && [ -f "$SD/format-sync-$1-$2" ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"
     elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1) — backed off, and asked again after it"; back_off "$1"; fi
   else
