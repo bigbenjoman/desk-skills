@@ -8,6 +8,7 @@
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Icon } from './icons.jsx';
 import { AsOf, Hold, isStale, useDelay } from './loading.jsx';
 import { useNow } from './usage-figures.js';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
@@ -188,6 +189,34 @@ const Bar = ({ w = '100%', h = 12 }) => <Hold className="block" style={{ width: 
 // untitled static text, so each row is a named button that computer use and VoiceOver can press.
 const rowName = (item) => `${item.ticket ?? item.key}: ${String(item.question ?? '').split('\n')[0]}`;
 
+const offDate = (at) => at ? new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'when its inputs change';
+const offDay = (at) => at ? new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '—';
+// One put-off item, a quiet 36 px row under the cards: ◇ · key · kind · question · repo · the day it comes
+// back. In a compact window its kind and repo go on a second line under the question, in the same height.
+function PutOffRow({ item, on, tab, compact, pad, select, rowRef }) {
+  const question = 'truncate text-muted-fg';
+  return (
+    <li className="flex shrink-0 flex-col">
+      <div role="button" aria-label={rowName(item)} aria-current={on || undefined} ref={rowRef} tabIndex={tab ? 0 : -1} data-item={item.id} onClick={select}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); } }}
+        className={`relative flex h-9 cursor-default items-center gap-2 border-b border-faint text-[13px] outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] ${pad}
+          ${on ? 'bg-muted before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground' : 'hover:bg-muted/55'}`}>
+        <span aria-hidden="true" className="w-3 text-center text-muted-fg">◇</span>
+        <span className="shrink-0 font-mono text-[12.5px] font-medium">{item.ticket ?? item.key}</span>
+        {!compact && <Kind kind={item.kind} />}
+        {compact ? (
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className={`${question} leading-4`}>{item.question}</span>
+            <span className="truncate text-[11px] leading-[14px] text-muted-fg" data-kind-repo="">{item.kind} · {item.repo}</span>
+          </span>
+        ) : <span className={`min-w-0 flex-1 ${question}`}>{item.question}</span>}
+        {!compact && <span className="shrink-0 text-xs text-muted-fg" data-repo="">{item.repo}</span>}
+        <span data-back="" className="w-[62px] shrink-0 text-right font-mono text-xs font-medium text-muted-fg tabular-nums">{offDay(item.until)}</span>
+      </div>
+    </li>
+  );
+}
+
 // A card's heading and the text under it: the question's first sentence where it is a short one, else its
 // first line. Together they are the whole question.
 export function headline(question) {
@@ -254,6 +283,26 @@ function Alert({ icon = '!', children, action }) {
       <div className="flex min-w-0 grow flex-col gap-2">{children}</div>
       {action}
     </div>
+  );
+}
+
+// A put-off item's detail, as the board "Inbox: viewing put-off items" draws it.
+function PutOffDetail({ item, result, bringBack }) {
+  return (
+    <article aria-label={`${item.key} detail`} className="flex min-h-0 flex-col gap-3.5 overflow-auto p-5">
+      <div className="flex items-center gap-2" data-off-head="">
+        <span aria-hidden="true" className="text-muted-fg">◇</span>
+        <span className="font-mono text-sm font-medium">{item.ticket ?? item.key}</span>
+        <Kind kind={item.kind} />
+        <span className="ml-auto text-xs text-muted-fg">{item.repo}</span>
+      </div>
+      <h2 className="text-[15px] leading-[22px] font-medium break-words whitespace-pre-wrap">{item.question}</h2>
+      <div className="flex flex-col gap-3 rounded-lg border border-border bg-subtle px-3.5 py-3" data-off-panel="">
+        <p className="text-[13px] leading-[19px] text-muted-fg">Put off {offDate(item.put_off_at)}. Comes back {offDate(item.until)}, or sooner if its inputs change.</p>
+        {['failed', 'refused'].includes(result?.phase) && <Alert>{result.message}</Alert>}
+        <div><WriteButton variant="primary" aria-keyshortcuts="e" disabled={result?.phase === 'busy'} onClick={() => bringBack(item)}>Bring back<span aria-hidden="true" className="ml-2"><Kbd>E</Kbd></span></WriteButton></div>
+      </div>
+    </article>
   );
 }
 
@@ -1036,6 +1085,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // The list is the window's kept copy, given while the server could not be reached (rememberAnswer).
   const keptCopy = data && client.getQueryData([INBOX_KEY])?.kept;
   const [results, setResults] = useState({});
+  const [offOpen, setOffOpen] = useState(false);
+  const offItems = data?.put_off_items ?? [];
   const [toast, setToast] = useState(null);
   const [gone, setGone] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -1138,7 +1189,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     // but for a lever answer some of whose repos it recorded: that spent the item, and the detail keeps
     // each repo's result and the retry of the rest. A group's detail stays open: its members come and go.
     const own = ['done', 'busy'].includes(results[sel]?.phase) || !!results[sel]?.runs?.some((x) => x.phase === 'done');
-    if (sel && !sel.startsWith(GROUP) && !listed.has(sel) && !own) {
+    if (sel && !sel.startsWith(GROUP) && !listed.has(sel) && !offItems.some((i) => i.id === sel) && !own) {
       const was = before.current.find((i) => i.id === sel);
       if (was) {
         // Only a record made since the last read that still listed it answered this question.
@@ -1154,6 +1205,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const first = items.find((i) => i.production_broken) ?? (items.length === 1 ? items[0] : null);
     if (first) { setSel(first.id); picked.current = true; }
   }, [data]);
+  // A failed bring-back whose item is in neither list has nothing left to open, so no late notice offers
+  // it. It runs on `results` too: the failure can come back after the read that dropped the item.
+  useEffect(() => {
+    if (!data) return;
+    const listed = new Set([...(data.items ?? []), ...offItems].map((i) => i.id));
+    const ended = ([id, x]) => x.bringing && ['failed', 'refused'].includes(x.phase) && !listed.has(id);
+    setResults((r) => (Object.entries(r).some(ended) ? Object.fromEntries(Object.entries(r).filter((e) => !ended(e))) : r));
+  }, [data, results]);
 
   // The list as shown, for an item list: the same filters and order as `shown`.
   function shownOf(list) {
@@ -1171,7 +1230,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     picked.current = true;
     setGone(null);
     setSel(id);
-    setResults((r) => (r[id]?.late ? { ...r, [id]: { ...r[id], late: false } } : r));
+    // A put-off item opened again is stepped from where it is listed, not from where it was put off.
+    setResults((r) => (r[id]?.late || r[id]?.phase === 'done' ? { ...r, [id]: { ...r[id], late: false, next: null } } : r));
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
   // /inbox/<item id>, the popover's row, opens that item, then the route goes back to the Inbox's own.
@@ -1211,13 +1271,15 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (hit) { setRepoF(''); setKindF(''); select(hit.id, true); }
     go?.('/inbox', { replace: true });
   }, [path, data, readHere]);
+  // j and k walk the list, then the put-off items beneath it while they are shown.
   const step = (by) => {
-    if (!visible.length) return;
+    const walk = offOpen ? [...visible, ...offItems] : visible;
+    if (!walk.length) return;
     // From an item that just left the list, j goes to the one that was after it.
     const after = results[sel]?.phase === 'done' ? results[sel].next : gone ? gone.next : undefined;
     if (by > 0 && after && visible.some((i) => i.id === after.id)) return select(after.id, true);
-    const at = visible.findIndex((i) => i.id === sel);
-    const next = visible[at < 0 ? (by > 0 ? 0 : visible.length - 1) : Math.min(visible.length - 1, Math.max(0, at + by))];
+    const at = walk.findIndex((i) => i.id === sel);
+    const next = walk[at < 0 ? (by > 0 ? 0 : walk.length - 1) : Math.min(walk.length - 1, Math.max(0, at + by))];
     select(next.id, true);
   };
   // The item opened stays in view as its detail takes room beside the list and the cards re-wrap. Not as the
@@ -1335,9 +1397,20 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (res.already === 'settled') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS, note: `${key} was already settled elsewhere, so there was nothing to put off.` });
     else if (res.phase === 'done' || res.phase === 'kept') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS });
   };
+  // Two batches can each put off one key, so the item's own batch and entry say which. The result is marked
+  // `bringing`: it is for the put-off detail alone, never an answer to the item's question.
+  const bringBack = async (item) => {
+    if (results[item.id]?.phase === 'busy') return;
+    const res = await post(item, ticketRoute(item, 'bring-back'), { batch: item.batch, entry_key: item.entry_key }, { bringing: true }, 'brought back');
+    if (res.phase !== 'done') return;
+    setResults((r) => { const { [item.id]: _, ...rest } = r; return rest; });
+    // The toast from putting it off has nothing left to undo.
+    setToast((t) => (t?.id === item.id ? null : t));
+    await load(false);
+  };
   const undo = async () => {
     const t = toast;
-    if (!t || t.undoing || t.error || t.note) return;
+    if (!t || t.undoing || t.error || t.note || results[t.id]?.phase === 'busy') return;
     setToast({ ...t, undoing: true });
     const slug = repoOf(snapshot, t.item.repo)?.slug;
     let failed = blocked;
@@ -1366,7 +1439,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'j' || e.key === 'k') { e.preventDefault(); step(e.key === 'j' ? 1 : -1); }
       else if (e.key === 'r') { e.preventDefault(); load(true); }
-      else if (e.key === 'e' && current) { e.preventDefault(); putOff(current); }
+      else if (e.key === 'e' && current) { e.preventDefault(); offItems.some((i) => i.id === current.id) ? bringBack(current) : putOff(current); }
       else if (e.key === 'o' && converse) { e.preventDefault(); converse(); }
       else if (e.key === 'Escape' && panel) { e.preventDefault(); setStarting(false); }
       else if (e.key === 'Escape' && results[sel]?.phase !== 'busy' && !(groupRun?.phase === 'busy' && sel === GROUP + groupRun.cause)) { setSel(null); setGone(null); }
@@ -1386,7 +1459,9 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const active = [kindF && ['kind', kindF, () => setKindF('')], sort !== 'oldest' && ['sort', SORTS[sort], () => setSort('oldest')]].filter(Boolean);
   const clear = () => { setRepoF(''); setKindF(''); setSort('oldest'); };
   const oldest = items.reduce((m, i) => (!m || hoursOf(i) > hoursOf(m) ? i : m), null);
-  const current = items.find((i) => i.id === sel) ?? results[sel]?.item ?? null;
+  // An answered item stays open from its result; one being brought back does not, as a put-off item has no
+  // `actions` for Detail to draw.
+  const current = offItems.find((i) => i.id === sel) ?? items.find((i) => i.id === sel) ?? (results[sel]?.bringing ? null : results[sel]?.item) ?? null;
   const gh = data?.github;
   // Open conversation (o) opens the Start sheet on the open item, beside its detail, once the
   // Conversations route exists; it follows the item j and k open, and closes with Keep reading or Esc.
@@ -1396,11 +1471,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const panel = starting && converse ? current : null;
   useEffect(() => { if (!converse && starting) setStarting(false); }, [converse, starting]);
 
+  const rowRef = (id) => (el) => { if (el) rows.current.set(id, el); else rows.current.delete(id); };
   const rowOf = (i) => (
     <Card key={i.id} item={i} on={i.id === sel} read={isRead(i)} toggleRead={() => toggleRead(i)} select={() => select(i.id)}
       converse={converses(i) ? () => { select(i.id); setStarting(true); } : null} health={routes.health ? () => go?.('/health') : null}
-      rowRef={(el) => { if (el) rows.current.set(i.id, el); else rows.current.delete(i.id); }} />
+      rowRef={rowRef(i.id)} />
   );
+  // Tab goes from the put-off line to its open item, or to the first when none of them is.
+  const offTab = offItems.find((i) => i.id === sel) ?? offItems[0];
   // The rest of the list, each group drawn once, at its first member's place.
   const restRows = rest.flatMap((i) => {
     const members = groups.get(i.cause);
@@ -1515,7 +1593,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         <div className={`flex min-h-0 flex-col overflow-auto ${!detailed ? 'min-w-0 flex-1' : compact ? 'w-100 shrink-0' : 'min-w-110 flex-1'}`} data-list="">
           {list}
           {shown.length > 0 && !detailed && <p className={`shrink-0 pb-4 text-[13px] text-muted-fg ${pad}`}>Choose an item to read its question, or press <Kbd>j</Kbd> to open the first.</p>}
-          {data?.put_off > 0 && <p className={`flex shrink-0 items-center gap-2 pb-4 text-xs font-medium text-muted-fg ${pad}`}>Put off · {data.put_off} <span className="font-normal">left out until they change</span></p>}
+          {data?.put_off > 0 && <>
+            <button type="button" aria-expanded={offOpen} aria-controls="put-off-items" onClick={() => setOffOpen((x) => !x)} className={`mb-2 flex h-[30px] shrink-0 items-center gap-2 text-xs font-medium text-muted-fg ${pad}`}>
+              <Icon name="chevron-right" size={12} className={`[stroke-width:2.25] transition-transform duration-150 ease-[cubic-bezier(.2,0,0,1)] motion-reduce:transition-none ${offOpen ? 'rotate-90' : ''}`} />Put off · {data.put_off}
+            </button>
+            <ul id="put-off-items" aria-label="Put off items" hidden={!offOpen}>
+              {offOpen && offItems.map((i) => <PutOffRow key={i.id} item={i} on={i.id === sel} tab={i === offTab} compact={compact} pad={pad} select={() => select(i.id)} rowRef={rowRef(i.id)} />)}
+            </ul>
+          </>}
         </div>
         )}
         {detailed && (
@@ -1523,10 +1608,11 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
+              : current && offItems.some((i) => i.id === current.id) ? <PutOffDetail key={current.id} item={current} result={results[current.id]?.bringing ? results[current.id] : null} bringBack={bringBack} />
               : current?.kind === 'lever' && current.choices ? <LeverDetail key={current.id} item={current} result={results[current.id] ?? null}
                 decide={decideLever} undo={undoLever} go={go} />
               : current ? <Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step}
-                result={results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
+                result={results[current.id]?.bringing ? null : results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
                 greens={items.filter((i) => i.batch === current.batch && i.cause === current.cause && current.cause != null).length}
                 next={results[current.id]?.next ?? null}
                 nextPass={data.next_pass_at} nextCheckin={data.next_checkin_at} converse={converse}
