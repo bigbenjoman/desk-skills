@@ -5214,6 +5214,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
     'K-1': { ...greenPr(251), merge_after: 'OPS-9' }, 'K-2': { ...greenPr(252), merge_after: 'OPS-9' }, 'K-3': behind('X-1', 12), 'K-4': behind('X-2', 13),
     'K-5': parked('A', 30, 'Which plan name goes on the invoice?'), 'K-6': { state: 'parked', lane: 'A', held_by: 'K-5', park: { question: 'held by orchestrator: blocked by K-5', since: minsAgo(30) } },
   }, triage: { 'K-1': { assignee: 'Chris Anthony' }, 'K-2': { assignee: 'Avery Dev' }, 'K-3': shut('X-1', 'Chris Anthony'), 'K-4': shut('X-2', 'Avery Dev'), 'K-5': { assignee: 'Chris Anthony' }, 'K-6': { assignee: 'Avery Dev' } } });
+  const { addAsk } = await import('../desk/bin/asks.mjs');
   const theirAsk = addAsk(world('asks1861').stateDir, 'Merge #251 yourself once it is green', Date.now(), { on: 'K-1', hold: 'merge hold: deploys — `infra/**`' }).id;
   const myAsk = addAsk(world('asks1861').stateDir, 'Merge #252 yourself once it is green', Date.now(), { on: 'K-2', hold: 'merge hold: deploys — `infra/**`' }).id;
   const k = split('asks1861'), has = (keys, key) => keys.split(',').includes(key);
@@ -5229,7 +5230,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const outside = (b) => ({ state: 'parked', lane: 'A', held_by: b, held_outside: b, wont_do_link: b, park: { question: `held by orchestrator: blocked by ${b} — starts once ${b} is Done and on the base`, since: minsAgo(30) } });
   put('links1861', { port: 4870, beat: 1, supervised: true, owner: 'Avery Dev', tickets: {
     'L-1': outside('X-1'), 'L-2': outside('X-2'), 'L-3': { state: 'triaged', lane: 'A', cycle_link: 'L-4' }, 'L-4': { state: 'parked', lane: 'A', held_by: 'L-3', park: { question: 'held by orchestrator: blocked by L-3', since: minsAgo(30) } },
-    'P-1': parked('C', 600, 'lane C: the plan needs agreeing'), 'P-2': parked('C', 600, 'lane C: the plan needs agreeing'),
+    'P-1': parked('C', 600, 'lane C — spans layers'), 'P-2': parked('C', 600, 'lane C — spans layers'),
   }, triage: { 'L-1': { assignee: 'Chris Anthony', ...wont('X-1') }, 'L-2': { assignee: 'Avery Dev', ...wont('X-2') }, 'L-3': { assignee: 'Chris Anthony' }, 'P-1': { assignee: 'Chris Anthony' }, 'P-2': { assignee: 'Avery Dev' } } });
   const l = split('links1861');
   t('DS-1861 AC2 a link to remove on someone else\'s ticket is theirs, and one on the person\'s is the person\'s', `${has(l.fyi, 'link:L-1:X-1')} ${l.of('link:L-1:X-1')?.owner} ${has(l.mine, 'link:L-2:X-2')} ${has(l.counted, 'link:L-1:X-1')}`, 'true Chris Anthony true false');
