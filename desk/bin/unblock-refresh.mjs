@@ -8,7 +8,7 @@
 //   node unblock-refresh.mjs --stopped timeout|error <detail> [<started>]   records a build that was stopped or died,
 //                                                                started at ISO time <started>
 //
-//   import { refresh, recordStopped, mapState } from './unblock-refresh.mjs'
+//   import { refresh, recordStopped, mapState, mapDrawn } from './unblock-refresh.mjs'
 //
 // Under ~/.desk-autopilot/unblock/: pages/<slug>.html; pages/<slug>.json, the view that page was drawn from;
 // pages.json, the record desk-q's line reads: { v, at (the view's), attempted_at, failed, repos: { <slug>: { name,
@@ -48,9 +48,10 @@ function linksOf(slug) {
 
 // ---- writing -----------------------------------------------------------------------------------
 
+const drawnIn = (f, slug) => readJson(join(f.pages, `${slug}.json`));
 // Draws `slug`'s page from the view it was last drawn from, with `failed`'s note. Nothing with none kept.
 function redraw(f, slug, others, failed) {
-  const good = readJson(join(f.pages, `${slug}.json`));
+  const good = drawnIn(f, slug);
   if (good) writeTextAtomic(join(f.pages, mapFile(slug)), renderMap(good.repo, { at: good.at, name: good.name, links: linksOf(slug), others, failed }));
 }
 const othersOf = (repos, slug) => repos.filter((r) => r.slug !== slug).map((r) => ({ name: r.name, file: mapFile(r.slug) }));
@@ -132,6 +133,9 @@ export function mapState({ dir = unblockDir(), now = Date.now() } = {}) {
     return { slug, name: r.name, page: builtAt != null && existsSync(file) ? file : null, builtAt, failed: r.failed ?? rec.failed ?? null, old: age >= REBUILD_MS, stale: age > STALE_MS, line: r.line };
   }) };
 }
+
+// The view repo `slug`'s page was last drawn from, { at, name, repo }, or null with none.
+export const mapDrawn = (slug, { dir = unblockDir() } = {}) => drawnIn(filesIn(dir), slug);
 
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 if (isMain()) {

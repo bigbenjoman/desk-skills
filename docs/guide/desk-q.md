@@ -41,7 +41,8 @@ blocked tickets, which one to clear first and what that frees. Press `w` on a re
 click the line, to open that repo's map in the browser: the roots in the order to clear them, who acts
 on each, what has cleared today, and every held ticket with the root that holds it. Each supervisor
 tick rebuilds the maps when something has changed. If a build fails, the page keeps the last good map
-and says so. On Home, `w` still shows the Timeline.
+and says so. On Home, `w` still shows the Timeline. In a Claude session, `/desk-unblock-map` opens the
+same map and prints its headline and path.
 
 | Tab | Shows |
 |---|---|

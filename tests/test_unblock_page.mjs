@@ -1,6 +1,6 @@
 // suite: unblock map pages (a page per repo, kept current by the supervisor tick, and desk-q's Unblock line)
 // layer: L2
-// covers: desk/bin/unblock-page.mjs desk/bin/unblock-refresh.mjs desk/bin/unblock-view.mjs desk/bin/desk-q-pages.mjs desk/bin/levers-refresh.mjs
+// covers: desk/bin/unblock-page.mjs desk/bin/unblock-refresh.mjs desk/bin/unblock-view.mjs desk/bin/unblock-open.mjs desk/bin/desk-q-pages.mjs desk/bin/levers-refresh.mjs
 // The page over a fixture view, the refresh and the line over fixture queues under a throwaway HOME, DESK_HOME
 // and config root. Nothing touches your real ~/.claude or state.
 import { spawnSync } from 'node:child_process';
@@ -187,6 +187,24 @@ const html = (slug) => readFileSync(join(dir, 'pages', `${slug}.html`), 'utf8');
   t('AC6 one over 10 minutes old is rebuilt first', [runs, opened.length, said.slice(-2)], [1, 2, ['Updating the unblock map…', 'Opened the unblock map of shop in your browser. Built just now.']]);
   ctl(NOW).open('acme__none');
   t('a repo with no map after the build says why, and opens nothing', [opened.length, said.at(-1)], [2, "The unblock map isn't built yet: another build is still running. Try again in a moment."]);
+}
+// ---- DS-1809: /desk-unblock-map's script
+{
+  const own = join(T, 'opened'), bin = join(T, 'bin'), urls = join(T, 'urls');
+  mkdirSync(join(own, '.desk-autopilot'), { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'open'), `#!/bin/sh\necho "$1" >> "${urls}"\n`, { mode: 0o755 });
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [join(BIN, 'unblock-open.mjs'), ...args], { encoding: 'utf8', cwd: T, env: { ...process.env, HOME: own, DESK_PLATFORM: 'darwin', PATH: `${bin}:${process.env.PATH}` } });
+    return { code: r.status, out: r.stdout.trim().split('\n'), err: r.stderr.trim() };
+  };
+  const first = run('shop'), again = run('acme/shop');
+  t('DS-1809 AC3 with no map yet it says it builds one first', first.out.slice(0, 2), ['No unblock map yet, building it first…', 'Opened the unblock map of shop in your browser. Built just now.']);
+  t('DS-1809 AC1 then the headline and the path in order', [first.code, first.out.slice(2)], [0, ['', '1 blocked ticket(s) come down to 1 root(s). First: S-3, which frees 1 (you).', '1. answer S-3 (you): closes 1']]);
+  t('DS-1809 AC2 it opens that repo\'s page', readFileSync(urls, 'utf8').trim().split('\n')[0], pathToFileURL(join(own, '.desk-autopilot', 'unblock', 'pages', 'acme__shop.html')).href);
+  t('DS-1809 a map just built opens as it is', [again.code, again.out[0].startsWith('Opened the unblock map of shop in your browser. Built '), again.out.slice(1)], [0, true, first.out.slice(2)]);
+  const none = run('nope');
+  t('DS-1809 a repo not set up here is refused by name, and opens nothing', [none.code, none.err, readFileSync(urls, 'utf8').trim().split('\n').length], [2, 'No repo "nope". Set up here: app, shop.', 2]);
 }
 // The refresh takes away the page of a repo that is no longer set up.
 {

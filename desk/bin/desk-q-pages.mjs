@@ -59,8 +59,9 @@ export function unblockLine(slugs, now, width = null, { origin, dir } = {}) {
 // Opens a page, rebuilding it first in the background where it is due; the message says what happened, and
 // desk-q stays open. `read(id)` is the page as it stands, `due(p)` whether to rebuild it, `show(p, id, before)`
 // opens it and says so, `before` the build time a rebuild replaced (undefined with none). `rebuild(done)` runs
-// the refresh, `say` shows a message and draws, and `over()` is whether the screen has closed.
-function opening({ name, read, due, show, rebuild, say, over }) {
+// the refresh, `say` shows a message and draws, `over()` is whether the screen has closed, and `starting(p)`
+// is what a rebuild says as it starts.
+function opening({ name, read, due, show, rebuild, say, over, starting = () => `Updating ${name}…` }) {
   let busy = false;
   return {
     busy: () => busy,
@@ -69,7 +70,7 @@ function opening({ name, read, due, show, rebuild, say, over }) {
       if (!due(p)) return say(show(p, id));
       if (busy) return say(`Still updating ${name}…`);
       busy = true;
-      say(`Updating ${name}…`);
+      say(starting(p));
       rebuild(() => { busy = false; if (!over()) say(show(read(id), id, p?.builtAt ?? null)); });
     },
   };
@@ -89,5 +90,6 @@ export function mapControl({ clock, opener, origin, ...run }) {
     if (failed) return `Couldn't update the unblock map: ${why}. Opened the last good one, built ${hhmm(r.builtAt)}.`;
     return `Opened the unblock map of ${r.name} in your browser. Built ${before !== undefined && r.builtAt !== before ? 'just now' : hhmm(r.builtAt)}.`;
   };
-  return opening({ name: 'the unblock map', read, due: (r) => !r?.page || r.old || !!r.failed, show, ...run });
+  return opening({ name: 'the unblock map', read, due: (r) => !r?.page || r.old || !!r.failed, show,
+    starting: (r) => (r?.page ? 'Updating the unblock map…' : 'No unblock map yet, building it first…'), ...run });
 }
