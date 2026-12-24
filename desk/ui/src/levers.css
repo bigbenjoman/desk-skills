@@ -235,8 +235,10 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
    two where the sidebar is the rail. */
 .ph h1{font-size:24px;line-height:32px;letter-spacing:-.7px}
 .crumb h1{font-size:18px;line-height:24px;letter-spacing:normal}
+/* A long page scrolls rather than squeezing what is above it: a tab bar that scrolls sideways can shrink to nothing. */
+.ph,.utabs,.banner{flex:none}
 .utabs{gap:24px}
-.utabs a.on::after{background:var(--primary)}
+.utabs a.on::after{bottom:0;background:var(--primary)}
 .tiles{gap:0;border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .tile{border:0;border-left:1px solid var(--border);border-radius:0}
 .tile:first-child{border-left:0}

@@ -97,7 +97,10 @@ describe('Levers', () => {
     expect(sections.indexOf('Mode')).toBeLessThan(sections.indexOf('Measured results'));
     const modes = [...within(body()).getByRole('region', { name: 'Mode' }).querySelectorAll('tr[data-mode]')];
     expect(modes.map((r) => r.getAttribute('data-mode')).sort()).toEqual(['ai-agents', 'desk-skills', 'studia-web']);
-    for (const r of modes) expect(r.querySelector('.badge').textContent).toMatch(/^Off/);
+    for (const r of modes) {
+      expect(r.querySelector('.badge').textContent).toBe('Off · eligible, not drawing');
+      expect(r.lastElementChild.textContent).toBe('Its levers row does not name trial:effort.');
+    }
     expect(within(body()).getByRole('region', { name: 'Measured results' }).textContent).toContain('Nothing measured yet.');
     expect(get.mock.calls.filter(([, o]) => o?.method && o.method !== 'GET')).toEqual([]);
   });
@@ -339,7 +342,7 @@ describe('Levers', () => {
   it('DS-1851 AC2: the header keeps to one line, and what a narrow window cuts is whole in its tooltip', async () => {
     // jsdom does no layout, so the rules are read as written: the window's own, after the static page's.
     const css = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8').split("/* The window's own")[1];
-    for (const rule of ['.ph{flex-wrap:nowrap}', '.ph .sub{min-width:0;overflow:hidden;', '.ph .end{flex:none;']) expect(css).toContain(rule);
+    for (const rule of ['.ph,.utabs,.banner{flex:none}', '.ph{flex-wrap:nowrap}', '.ph .sub{min-width:0;overflow:hidden;', '.ph .end{flex:none;']) expect(css).toContain(rule);
     await open('/levers');
     expect(document.querySelector('.ph .sub').title).toBe(answer('overview').json.sub);
     cleanup();

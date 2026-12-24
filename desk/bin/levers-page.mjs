@@ -876,7 +876,9 @@ function modeWords(c, tz) {
   if (TESTING_STATES.includes(c.state)) return ['b-run', 'Being tested', 'On for some new tickets and off for the rest, drawn at random.'];
   if (KEPT.includes(c.state)) return ['b-done', 'Kept', 'On after its test. A few tickets may still run without it, to compare.'];
   if (c.state === 'pinned') return ['b-out', 'On by hand', 'On for every ticket, because the repo’s levers row names it.'];
-  if (c.state === 'eligible' || c.state === 'ineligible') return ['b-grey', `Off · ${c.status}`, sentence(cap(c.note ?? c.why ?? c.status))];
+  // The row already names the repo and the status, so the effect is the reason alone.
+  if (c.state === 'eligible') return ['b-grey', `Off · ${c.status}`, sentence(cap(String(c.note ?? c.status).replace(`${c.status} in ${c.repo}: `, '')))];
+  if (c.state === 'ineligible') return ['b-grey', `Off · ${c.status}`, sentence(cap(c.why ?? c.status))];
   const d = offDate(c, tz);
   return ['b-grey', d ? `Off · ${d}` : 'Off', c.reason ? sentence(cap(c.reason)) : c.sample ? 'Not being tested now.' : 'Never tested here.'];
 }
