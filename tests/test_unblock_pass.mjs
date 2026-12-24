@@ -1,5 +1,6 @@
 // suite: unblock pass (DS-1810: what it would do about each root, once each; DS-1130: the item that frees the most, pushed while nothing runs)
 // layer: L2
+// budget: 60 DS-1812 (each repair check runs the real step over a fixture queue; 41 CPU s on one CI run, 2026-12-24)
 // covers: desk/bin/unblock-pass.mjs desk/bin/unblock-acts.mjs desk/bin/unblock-ledger.mjs
 // The CLI runs over fixture queues under a throwaway HOME, DESK_HOME and config root. Nothing touches your
 // real ~/.claude or state.
