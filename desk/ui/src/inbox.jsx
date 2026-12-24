@@ -13,12 +13,12 @@ import { useNow } from './usage-figures.js';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
-import { keep, kept, useKept } from './kept.js';
+import { keep, keptList, useKept } from './kept.js';
 import { useWritesBlocked } from './connection.jsx';
 import { ticketPath } from './routes.js';
 import { client, INBOX_KEY, rememberAnswer, ticketUrl, useSaved } from './resources.js';
 import { usePreload } from './preload.js';
-import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
+import { AnswerHelp, Blank, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
 export const KIND_TIPS = {
@@ -201,9 +201,7 @@ export function headline(question) {
 const READ = 'desk:inbox-read';
 const READ_MAX = 500;
 function useReadMarks() {
-  const [read, setRead] = useState(() => {
-    try { const v = JSON.parse(kept('localStorage', READ) ?? '[]'); return new Set(Array.isArray(v) ? v : []); } catch { return new Set(); }
-  });
+  const [read, setRead] = useState(() => new Set(keptList(READ)));
   const toggle = (item) => {
     const next = new Set(read);
     if (!next.delete(questionKey(item))) next.add(questionKey(item));
@@ -1433,13 +1431,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       {Array.from({ length: 4 }, (_, n) => <li key={n} className="flex h-40 shrink-0 flex-col gap-4 rounded-lg border border-border p-4"><Bar w="220px" /><Bar w={`${40 + ((n * 17) % 40)}%`} h={18} /><Bar w="70%" /><Bar w="190px" h={28} /></li>)}
     </ul>;
   } else if (!data) {
-    list = (
-      <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-2.5 p-10 text-center" data-read-failed="">
-        <h2 className="text-lg font-semibold tracking-tight">The Inbox couldn't be read</h2>
-        <p className="max-w-[44ch] text-[13.5px] leading-[21px] text-muted-fg">Desk couldn't read needs-you's list, so anything waiting on you isn't shown. The server log says why.</p>
-        <Button variant="outline" onClick={readList}>Try again</Button>
-      </div>
-    );
+    list = <Blank alert title="The Inbox couldn't be read" action="Try again" onAction={readList}>Desk couldn't read needs-you's list, so anything waiting on you isn't shown. The server log says why.</Blank>;
   } else if (!items.length) {
     list = (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 p-10 text-center" data-empty="">

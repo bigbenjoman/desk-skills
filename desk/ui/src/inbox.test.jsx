@@ -233,7 +233,7 @@ describe('the Inbox list', () => {
     const s = server();
     s.hold = Promise.resolve(json({}, 500));
     await open({ s });
-    const failed = await waitFor(() => { const n = document.querySelector('[data-read-failed]'); expect(n).toBeTruthy(); return n; });
+    const failed = await waitFor(() => { const n = document.querySelector('[data-blank]'); expect(n).toBeTruthy(); return n; });
     expect([failed.getAttribute('role'), within(failed).getByRole('heading').textContent]).toEqual(['alert', "The Inbox couldn't be read"]);
     expect([document.querySelector('[data-skeleton]'), detail(), screen.queryByRole('navigation', { name: 'Repos' })]).toEqual([null, null, null]);
     s.hold = null;
@@ -1457,6 +1457,8 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     await waitFor(() => expect(start.disabled).toBe(false));
     await act(async () => { fireEvent.click(start); });
     expect(go).toHaveBeenLastCalledWith(`/conversations/c1/from/${encodeURIComponent('studia-web:SV-4000:parked')}`);
+    // And is kept, for when it is opened again from the Conversations list.
+    expect(JSON.parse(localStorage.getItem('desk:conversation-items'))).toEqual([['c1', 'studia-web:SV-4000:parked']]);
   });
 
   it('o does nothing, and the detail draws no Open conversation, until Conversations exists', async () => {

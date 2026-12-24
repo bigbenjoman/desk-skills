@@ -559,6 +559,19 @@ describe('a conversation', () => {
     expect(document.querySelector('[data-lost]')).toBeNull();
     expect(screen.getByText("Desk's server restarted since the earlier messages, so they aren't shown here. Claude still has them.")).toBeTruthy();
   });
+
+  it('DS-1882 AC2 AC3 a conversation that is over and lost its messages offers Reconnect, and nothing that writes', async () => {
+    const recorded = { at: HANDED, by: 'you', line: 'recorded', resumesAt: null };
+    for (const more of [{ recorded }, { state: 'ended', handedOffAt: HANDED }, { state: 'ended', endedAt: HANDED }]) {
+      const p = await panel({ item: { ...ITEM, ...more } });
+      await p.drop();
+      const box = document.querySelector('[data-lost]');
+      expect([box.firstChild.textContent, within(box).getAllByRole('button').map((b) => b.textContent)]).toEqual(["Desk's server didn't answer, so some messages may be missing here.", ['Reconnect']]);
+      fireEvent.click(within(box).getByRole('button', { name: 'Reconnect' }));
+      expect(p.list.length).toBe(2);
+      cleanup();
+    }
+  });
 });
 
 describe('recording the answer from a conversation', () => {
@@ -745,6 +758,32 @@ describe('the Conversations list', () => {
     expect(document.querySelector(`[data-conversation="${LIVE}"]`).textContent).toBe('SV-3844 · studia-web● Read-only · 12m');
   });
 
+  it('DS-1882 AC1 a ticket parked again after its answer here reads as a new question, still to answer', async () => {
+    const recorded = { at: at(9, 30), by: 'you', line: 'recorded', resumesAt: null };
+    await list({ path: `/conversations/${LIVE}`, items: ITEMS.map((c) => (c.id === LIVE ? { ...c, recorded } : c)), inbox: [{ ...INBOX_ITEM, since: at(9, 45), question: 'And in dark mode?' }] });
+    expect([origin().querySelector('span').textContent, origin().querySelector('[data-origin-question]').textContent]).toEqual(['Needs your answer', 'And in dark mode?']);
+    expect(within(origin()).getByText('studia-web · parked · waited 15m')).toBeTruthy();
+  });
+
+  it('DS-1882 AC1 a conversation reopened from the list keeps the item it was started from: ended, about no ticket, or its ticket\'s second item', async () => {
+    const push = { ...INBOX_ITEM, id: 'desk-skills:base:base-push', kind: 'base-push', repo: 'desk-skills', key: 'base', ticket: null, question: 'Push the base?' };
+    const second = { ...INBOX_ITEM, id: 'studia-web:SV-3844:pr', kind: 'pr', question: 'Merge it?' };
+    const noTicket = { ...ITEMS[1], id: '6'.repeat(32), repo: 'studia__desk-skills', ticket: null };
+    const handed = { ...ITEMS[1], id: '7'.repeat(32), state: 'ended', endedAt: at(9, 50), handedOffAt: at(9, 50) };
+    localStorage.setItem('desk:conversation-items', JSON.stringify([[noTicket.id, push.id], [handed.id, INBOX_ITEM.id], [LIVE, second.id]]));
+    for (const [id, question] of [[noTicket.id, push.question], [handed.id, INBOX_ITEM.question], [LIVE, second.question]]) {
+      await list({ path: `/conversations/${id}`, items: [...ITEMS, noTicket, handed], inbox: [INBOX_ITEM, second, push] });
+      expect([origin().querySelector('[data-origin-question]').textContent, !!within(origin()).getByRole('button', { name: 'Back to item' })]).toEqual([question, true]);
+      cleanup();
+    }
+    localStorage.removeItem('desk:conversation-items');
+  });
+
+  it('DS-1882 AC1 an item the Inbox no longer lists is not called answered, as it may only be put off', async () => {
+    await list({ path: `/conversations/${LIVE}/from/${encodeURIComponent(INBOX_ITEM.id)}`, inbox: [] });
+    expect([origin().dataset.origin, origin().querySelector('p').textContent]).toEqual(['left', 'It was answered, settled or put off since this conversation started.']);
+  });
+
   it('DS-1882 AC1 a conversation opened from the list finds its ticket\'s item, and never one of another repo', async () => {
     await list({ path: `/conversations/${LIVE}` });
     expect(origin().querySelector('[data-origin-question]').textContent).toBe(INBOX_ITEM.question);
@@ -790,6 +829,18 @@ describe('the Conversations list', () => {
     await s.show(`/conversations/${id}`);
     expect(blank()).toBeNull();
     await act(async () => { answer(json({ items: [...ITEMS, { ...ITEMS[1], id }] })); });
+    expect([blank(), !!document.querySelector('[data-conversation-panel]')]).toEqual([null, true]);
+  });
+
+  it('DS-1882 AC3 a conversation just started whose list read fails offers Try again, and is never called gone', async () => {
+    const s = await list();
+    const id = '5'.repeat(32);
+    s.status = 500;
+    await s.show(`/conversations/${id}`);
+    expect(blank()).toEqual(["Conversations couldn't be read", 'Try again']);
+    s.status = 200;
+    s.items = [...ITEMS, { ...ITEMS[1], id }];
+    await act(async () => { fireEvent.click(within(document.querySelector('[data-blank]')).getByRole('button', { name: 'Try again' })); });
     expect([blank(), !!document.querySelector('[data-conversation-panel]')]).toEqual([null, true]);
   });
 

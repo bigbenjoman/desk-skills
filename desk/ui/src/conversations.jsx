@@ -3,12 +3,13 @@
 // /conversations/<id> one conversation. A conversation runs on its repo's subscription and takes no
 // worker slot; only while that subscription is at its limit does the sheet offer another, for that one
 // conversation (POST /api/sessions login), and the repo's own Subscription row never changes here.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AsOf, Hold, Unanswered } from './loading.jsx';
 import { usePrefsContext } from './color-scheme.js';
 import { useRead, useWritesBlocked } from './connection.jsx';
 import { COMPACT_BELOW, fullName, Kbd, TicketLink, useWidth, waited } from './frame.jsx';
 import { INBOX_KEY, readAgain } from './resources.js';
+import { keep, keptList } from './kept.js';
 import { conversationPath, itemPath, ticketPath } from './routes.js';
 import { Button, WriteButton, clock, dayClock, dayTime, resultOf, useCopy } from './system.jsx';
 import { TerminalPanel, liveTerminal, useTerminals } from './terminal.jsx';
@@ -635,9 +636,18 @@ const readOnlyText = ({ resumesAt, message }) => `The worker resumes in this fol
 
 const STOP_WAIT_MS = 10_000;
 const SERVER_LOST ="Desk's server restarted, so this view lost the live connection. The session itself may still be running.";
+// The same for a conversation that is over: only its messages are left to read.
+const TRANSCRIPT_LOST = "Desk's server didn't answer, so some messages may be missing here.";
 
-// The Inbox item conversation `c` is about, followed while it is open: the one it was opened from
-// (`itemId`, from its path), else, for a live conversation, its ticket's own, the parked one first. An item
+// The Inbox item each conversation was started from, as [conversation id, item id] pairs kept on this
+// computer, the newest ITEMS_MAX: a conversation opened from the list, whose path names no item, finds it here.
+const ITEMS = 'desk:conversation-items';
+const ITEMS_MAX = 500;
+const itemOf = (id) => keptList(ITEMS).find((p) => p?.[0] === id)?.[1] ?? null;
+const keepItem = (id, item) => keep('localStorage', ITEMS, JSON.stringify([...keptList(ITEMS), [id, item]].slice(-ITEMS_MAX)));
+
+// The Inbox item conversation `c` is about, followed while it is open: the one it was started from
+// (`itemId`), else, for a live conversation, its ticket's own, the parked one first. An item
 // of another repo is never taken. -> null, or { item, state }: `listed`, `left` once the Inbox no longer
 // lists it (`item` as last seen, null where it never was), or `failed` where the Inbox could not be read.
 function useOrigin(c, itemId, name, get, snapshot) {
@@ -658,19 +668,21 @@ function useOrigin(c, itemId, name, get, snapshot) {
 // the way back to it.
 const ORIGIN_HEAD = { listed: 'Needs your answer', left: 'No longer in the Inbox', failed: "Couldn't read the Inbox item" };
 function Origin({ origin: { item, state }, recorded, go }) {
+  // The Inbox can list it a moment longer than its answer here takes. Its ticket parked again has the same
+  // id and a later `since`: a new question, still to answer.
+  const answered = recorded && state === 'listed' && !(Date.parse(item.since) > Date.parse(recorded.at));
   return (
     <section aria-label="The Inbox item" data-origin={state} className="flex shrink-0 flex-col gap-1.5 rounded-lg border border-border bg-subtle px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        {/* The Inbox can list it a moment longer than its answer here takes. */}
-        <span className="font-semibold">{recorded && state === 'listed' ? 'Answered here' : ORIGIN_HEAD[state]}</span>
-        {item && <span className="text-muted-fg">{[item.repo, item.kind, !recorded && state === 'listed' && item.since ? `waited ${waited(item.since)}` : null].filter(Boolean).join(' · ')}</span>}
+        <span className="font-semibold">{answered ? 'Answered here' : ORIGIN_HEAD[state]}</span>
+        {item && <span className="text-muted-fg">{[item.repo, item.kind, !answered && state === 'listed' && item.since ? `waited ${waited(item.since)}` : null].filter(Boolean).join(' · ')}</span>}
         <span className="ml-auto">
           {state === 'listed' ? <Button variant="outline" onClick={() => go(itemPath(item.id))}>Back to item</Button>
             : state === 'failed' ? <Button variant="outline" onClick={() => readAgain(INBOX_KEY)}>Try again</Button> : null}
         </span>
       </div>
       {item ? <p tabIndex={0} aria-label="Its question" role="group" className="max-h-30 overflow-auto leading-5 break-words whitespace-pre-wrap text-muted-fg" data-origin-question="">{item.question}</p>
-        : state === 'left' && <p className="text-muted-fg">It was answered or settled, so there is nothing left to record.</p>}
+        : state === 'left' && <p className="text-muted-fg">It was answered, settled or put off since this conversation started.</p>}
     </section>
   );
 }
@@ -695,7 +707,9 @@ export function Conversation({ c, name, get, go, origin = null, ticketLink = {},
   const [recording, setRecording] = useState(null);
   const recorded = recording?.recorded ?? t.recorded ?? c.recorded ?? null;
   const running = state === 'running';
-  const open = state !== 'ended' && state !== 'exited' && !handedOffAt && !lost && !recorded;
+  // Over: nothing more can be sent from it, whether or not its stream is up.
+  const over = state === 'ended' || !!handedOffAt || !!recorded;
+  const open = !over && state !== 'exited' && !lost;
   const reply = t.items.findLast((i) => i.kind === 'text' && !i.live)?.text ?? '';
   const draft = edited ?? reply.slice(0, MAX_ANSWER);
   const answerable = c.purpose === 'park' && !!c.ticket && open && (edited != null || !!reply);
@@ -795,7 +809,7 @@ export function Conversation({ c, name, get, go, origin = null, ticketLink = {},
         </div>
         <h2 className="text-[17px] leading-6 font-semibold tracking-tight">{c.ticket ? <><TicketLink ticket={c.ticket} {...ticketLink} /> · {name}</> : name}</h2>
       </header>
-      {origin && <Origin origin={origin} recorded={!!recorded} go={go} />}
+      {origin && <Origin origin={origin} recorded={recorded} go={go} />}
       <div ref={box} role="log" aria-label="Transcript" className="flex min-h-36 flex-1 flex-col gap-3 overflow-auto py-3.5">
         {quotes.length > 0 && <SeededQuote quotes={quotes} />}
         {opened && t.items.length === 0 && (item ?? c).turns > 0 && (
@@ -819,6 +833,12 @@ export function Conversation({ c, name, get, go, origin = null, ticketLink = {},
       {answerable && (
         <OutcomeBar ticket={c.ticket} draft={draft} setDraft={setEdited} busy={recording?.phase === 'busy'} running={running} result={recording} onRecord={record} />
       )}
+      {lost && (
+        <div role="alert" className="mb-2 flex flex-col gap-2 rounded-lg border border-needs-bd bg-needs-bg px-4 py-3" data-lost="">
+          <span>{over ? TRANSCRIPT_LOST : SERVER_LOST}</span>
+          <span className="flex gap-2"><Button onClick={reconnect}>Reconnect</Button>{!over && <WriteButton onClick={handoff}>Open in Terminal</WriteButton>}</span>
+        </div>
+      )}
       {recorded ? (
         // The session's own record ends it once its turn ends; until then, Stop still ends that turn.
         <div className="flex items-start gap-2 rounded-lg border border-border bg-subtle px-4 py-3">
@@ -827,12 +847,7 @@ export function Conversation({ c, name, get, go, origin = null, ticketLink = {},
         </div>
       ) : handedOffAt ? (
         <p role="status" className="rounded-lg border border-border bg-subtle px-4 py-3 text-muted-fg" data-handed-off="">{`Handed off at ${clock(Date.parse(handedOffAt))}. This panel is now read-only.`}</p>
-      ) : lost ? (
-        <div role="alert" className="flex flex-col gap-2 rounded-lg border border-needs-bd bg-needs-bg px-4 py-3" data-lost="">
-          <span>{SERVER_LOST}</span>
-          <span className="flex gap-2"><Button onClick={reconnect}>Reconnect</Button><WriteButton onClick={handoff}>Open in Terminal</WriteButton></span>
-        </div>
-      ) : state === 'exited' ? (
+      ) : lost && !over ? null : state === 'exited' ? (
         <div role="alert" className="flex flex-col gap-2 rounded-lg border border-needs-bd bg-needs-bg px-4 py-3" data-exited="">
           <span>{`Claude stopped unexpectedly${exit?.code != null ? ` (exit ${exit.code})` : ''}. Last message:`}</span>
           {exit?.stderr && <pre className="max-h-40 overflow-auto rounded-md bg-muted px-3 py-2 font-mono text-[12px] whitespace-pre-wrap break-words">{exit.stderr}</pre>}
@@ -904,7 +919,7 @@ export function StartPanel({ slug, ticket, kind, item = null, snapshot, get, go,
         {shown ? <TerminalPanel key={shown.id} t={shown} get={get} onClose={onClose} onAgain={again} Events={Events} open={openTerminal} reload={reload} />
           : terms.available === null && !fresh ? <Hold className="m-5 h-9 w-96" />
             : <StartSheet key={`${slug}/${ticket ?? ''}`} slug={slug} ticket={ticket} skill={skillFor(kind)} snapshot={snapshot} get={get} onClose={onClose}
-              onStarted={(c) => go(conversationPath(c.id, item))} onTerminal={setStarted} terms={terms} />}
+              onStarted={(c) => { if (item) keepItem(c.id, item); go(conversationPath(c.id, item)); }} onTerminal={setStarted} terms={terms} />}
       </div>
     </aside>
   );
@@ -948,8 +963,8 @@ export function conversationAt(path) {
   return a ? { id: a, item: b === 'from' && c ? c : null } : {};
 }
 
-// What the pane says with no conversation to draw in it, and the one way on from there.
-function Blank({ title, children, action, onAction, alert = false }) {
+// What a pane says with nothing to draw in it, and the one way on from there.
+export function Blank({ title, children, action, onAction, alert = false }) {
   return (
     <div role={alert ? 'alert' : undefined} data-blank="" className="m-auto flex flex-col items-center gap-2.5 p-10 text-center">
       <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
@@ -993,7 +1008,8 @@ export function Conversations({ path, go, snapshot, get, routes, Events = global
   const shown = at.id ? (items ?? []).find((c) => c.id === at.id) ?? null : null;
   const compact = useWidth() < COMPACT_BELOW;
   const shownName = shown ? nameOf(shown.repo) : null;
-  const origin = useOrigin(shown, at.item, shownName, get, snapshot);
+  const itemId = useMemo(() => { const a = conversationAt(path); return a.item ?? itemOf(a.id); }, [path]);
+  const origin = useOrigin(shown, itemId, shownName, get, snapshot);
   const browse = snapshot?.repos?.find((r) => r.slug === shown?.repo)?.jira_browse ?? null;
   const close = () => {
     const s = at.start;
@@ -1007,11 +1023,10 @@ export function Conversations({ path, go, snapshot, get, routes, Events = global
   );
   // The pane with no conversation in it: still reading, unread, gone from the list, none chosen or none yet.
   const blank = at.start || shown ? null
-    : items == null ? (failed
+    // A list read before this path opened may predate a conversation just started, so it can't say one is gone.
+    : items == null || (at.id && readFor !== path) ? (failed
       ? <Blank alert title="Conversations couldn't be read" action="Try again" onAction={retry}>Desk's server didn't answer. It tries again every few seconds.</Blank>
       : <Hold className="block h-24 w-full" />)
-      // A list read before this path opened may predate a conversation just started.
-      : at.id && readFor !== path && !failed ? <Hold className="block h-24 w-full" />
       : at.id ? <Blank title="This conversation isn't in the list" action="See all conversations" onAction={() => go('/conversations')}>It may have been removed since you last opened it. Nothing was sent.</Blank>
         : items.length ? <Blank title="Choose a conversation">Its messages show here.</Blank>
           : <Blank title="No conversations yet" action={routes?.inbox ? 'Go to Inbox' : null} onAction={() => go('/inbox')}>Open an item that needs you, then choose Open conversation to start one.</Blank>;
