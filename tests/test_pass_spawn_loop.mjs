@@ -191,7 +191,7 @@ const { threw, calls } = withNoIo(() => {
   {
     const bad = [{ repo: 'o/lib', why: 'fetch failed' }];
     const { actions, verdict } = step(snap(ticket('A')), { 'read-repos': bad });
-    t('AC8 the candidate is parked', j(verdict), j({ type: 'park', key: 'A', line: 'read-only repo could not be refreshed, so no worker was spawned to read a stale copy — o/lib: fetch failed. Once it is reachable: queue.mjs requeue A' }));
+    t('AC8 the candidate is parked', j(verdict), j({ type: 'park', key: 'A', act: 'requeue', line: 'read-only repo could not be refreshed, so no worker was spawned to read a stale copy — o/lib: fetch failed. Once it is reachable: queue.mjs requeue A' }));
     t('AC8 taking a slot, and its handoff cleared, before the park', j(types(actions).slice(-3)), j(['take-slot', 'set', 'park']));
     t('AC8 the handoff is cleared', j(sets(actions)), j(['handoff=null']));
     const resumed = step(snap(ticket('A', { resume: 'pending' }), { resume: true }), { fresh: false, 'read-repos': bad });

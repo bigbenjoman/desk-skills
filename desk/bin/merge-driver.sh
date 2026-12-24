@@ -892,6 +892,22 @@ feedback_clear(){ rm -f "$SD/feedback-$1"; blocked_clear "$2" "review feedback:"
 # kind approval is red; it is cleared once that no longer holds the PR.
 approval_clear(){ blocked_clear "$1" "approval:"; }
 
+# Clears the `red on required check` note (waivable) once none of the checks it names is red at the head.
+red_clear(){ # red_clear <key> <gate json>
+  local name note at='.tickets[$k].merge_blocked'
+  [ -n "$1" ] || return 0
+  [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ] && at='.promotion.merge_blocked'
+  note=$(jq -r --arg k "$1" "$at // \"\"" "$DESK_QUEUE" 2>/dev/null)
+  case "$note" in "red on required check "*) ;; *) return 0 ;; esac
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    case "$note" in *"\"$name\""*) return 0 ;; esac
+  done <<EOF_RED
+$(printf '%s' "$2" | jq -r '.gate.failing[]?.name')
+EOF_RED
+  queue_note "$1" null
+}
+
 # Tickets join the batch after the driver starts, so each loop adds every queue ticket not yet in
 # KEY_LIST, checked as a --tickets entry is. A refused id is logged once and never retried.
 REFUSED_KEYS=" "
@@ -2398,6 +2414,9 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
     return 1
   fi
   blocked_clear "$key" "design files:"
+  # A red check's note and a behind one end with what they say. UNKNOWN is no answer yet, so it ends neither.
+  red_clear "$key" "$g"
+  case "$ms" in BEHIND|UNKNOWN) ;; *) blocked_clear "$key" "behind " ;; esac
   out=$(printf '%s' "$g" | jq -r '(.designLegacy // []) | map(. + "/") | join(", ")')
   [ -n "$out" ] && log "#$n changes legacy design folder(s) $(printf '%s' "$g" | jq -r .defaultBranch) still tracks, which do not hold it: $out"
   # Its title at this head gives the bump: Dependabot retitles a PR it moves to a newer version.

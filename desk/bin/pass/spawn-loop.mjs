@@ -241,7 +241,7 @@ export function* decideSpawn(s) {
       // Takes the slot its worker would have: a bad refresh parks no more tickets than the pass would have started.
       yield { type: 'take-slot', key };
       yield set(key, 'handoff=null');
-      return yield { type: 'park', key, line: `${failure}. Once it is reachable: queue.mjs requeue ${key}` };
+      return yield { type: 'park', key, act: 'requeue', line: `${failure}. Once it is reachable: queue.mjs requeue ${key}` };
     }
   }
   // A new session starts on the repo's subscription, a cloud one too; a resumed one has its own, so it still goes ahead.

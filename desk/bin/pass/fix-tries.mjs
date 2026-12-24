@@ -327,7 +327,7 @@ const lastOf = (s) => String(s ?? '').split('\n').filter(Boolean).at(-1) ?? '';
 function* parkResume(t, parked, dry, why) {
   if (parked) { yield waitOn(t.key, 'step', `${t.key}: ${why}`); return; }
   if (dry) { yield waitOn(t.key, 'step', `${t.key} (dry run): would park instead of resuming at Stage 7: ${why}`); return; }
-  yield { type: 'park', key: t.key, question: why };
+  yield { type: 'park', key: t.key, act: 'conflict', question: why };
   yield say(t.key, 'parked', `${t.key}: ${why}`);
 }
 

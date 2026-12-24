@@ -10,8 +10,10 @@
 // A view: { v, at, fingerprint, unread, repos: [{ slug, headline, counts, roots, path, items, unexplained }] }.
 //   counts       { waiting, needs, putoff }: ticket rows, as desk-q groups them. A needs-you item that is no
 //                ticket's row (a check after merge, an ask of the repo) has no node in the graph, so none here
-//   roots        ranked (byRank), each { id, kind, key, label, repo, batch, action, who, authority,
+//   roots        ranked (byRank), each { id, kind, key, label, repo, batch, action, act, who, authority,
 //                desk_may_act, holds_worker, frees, since, age_hours, dead, question }
+//     act          the code of what a person does (step-acts.mjs), which every person's root has; null for
+//                  one that is not a person's
 //     holds_worker clearing it lets a ticket start straight away, or fills a free slot; never one put off
 //     authority    desk-auto (desk clears it unasked), desk-ask (desk does it after one yes),
 //                  person:<name>, session:<name>, or outside (a ticket in no batch)
@@ -20,9 +22,9 @@
 //                  once it clears, a chain behind it included; closes: the rows it ends, but for a Waiting
 //                  one it only lets start, some of them startable too; later: those another root holds as
 //                  well. count is the tickets in startable or closes
-//   path         the steps in the order to take them, each { step, action, who, authority, desk_may_act,
-//                roots, items, holds_worker, frees, starts, then, after }. Person roots of one action are one
-//                step, `items` naming each ticket or PR it settles, a PR that merges after the person's step,
+//   path         the steps in the order to take them, each { step, action, act, who, authority, desk_may_act,
+//                roots, items, holds_worker, frees, starts, then, after }. A person's roots of one `act` are one
+//                step,`items` naming each ticket or PR it settles, a PR that merges after the person's step,
 //                an admit or a link to remove among them included. starts: what can start as soon as the step is done; then: [{ key, frees }], what each ticket it frees releases once it merges, in
 //                order; after: the steps that must come first
 //   items        a row per blocked ticket: { key, batch, state, what, held_by, root, roots, who_acts }, root
@@ -48,6 +50,7 @@ import { keysOf as keysIn } from './pass/shared.mjs';
 import { MERGE_ROW, MODE_ROW, PROD_ROW, mergeCovered, mergeOn, ownerMode, prodOff } from './promotion-owner.mjs';
 import { archivePath } from './queue-store.mjs';
 import { approvalCovers } from './standing.mjs';
+import { stepAct } from './step-acts.mjs';
 import { mergeAsk, prAsk, prWaits } from './unblock-asks.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
@@ -79,19 +82,19 @@ function split(nodes, n) {
   return { waits, acts: asks, own: asks.length > 0 || n.clearFirst === true };
 }
 
-// What each root waits for as one action, by its question's words: two people-shaped asks with the same
-// action and the same person are one step. A question that names none of these is a step of its own.
+// What a question put in someone's own words asks for, as its code (step-acts.mjs): two such asks of the same
+// person with the same code are one step. A question that names none of these is a step of its own.
 const ACTIONS = [
-  ['one priced run', /\bpriced run\b|\bpaid run\b|\bspend (?:up to )?[£$€]\s?\d/i],
-  ['one phone session', /\bphone (?:session|call|check|test)s?\b|\bon (?:an?|your|the) (?:real |physical )?(?:phone|handset|device|iphone|android)\b/i],
-  ['one round of production OKs', /\b(?:ok|okay|approve|approval|go-ahead|sign-?off|grant|run|apply|deploy|promote|flip|set)\b[^.?!\n]{0,60}\bprod(?:uction)?\b/i],
-  ['one session on staging', /\b(?:check|open|look|click|walk|try|test|verify|browse)\b[^.?!\n]{0,60}\bstaging\b/i],
-  ['one sitting of sign-ins', /\b(?:sign|log)(?:ged|ed)?[ -]?in\b/i],
-  ['one sign-off sitting', /\bsign(?:ed)?[ -]?off\b/i],
+  ['priced', /\bpriced run\b|\bpaid run\b|\bspend (?:up to )?[£$€]\s?\d/i],
+  ['phone', /\bphone (?:session|call|check|test)s?\b|\bon (?:an?|your|the) (?:real |physical )?(?:phone|handset|device|iphone|android)\b/i],
+  ['prod', /\b(?:ok|okay|approve|approval|go-ahead|sign-?off|grant|run|apply|deploy|promote|flip|set)\b[^.?!\n]{0,60}\bprod(?:uction)?\b/i],
+  ['staging', /\b(?:check|open|look|click|walk|try|test|verify|browse)\b[^.?!\n]{0,60}\bstaging\b/i],
+  ['signin', /\b(?:sign|log)(?:ged|ed)?[ -]?in\b/i],
+  ['signoff', /\bsign(?:ed)?[ -]?off\b/i],
 ];
 export const actionOf = (question) => ACTIONS.find(([, re]) => re.test(String(question ?? '')))?.[0] ?? null;
 
-// The action root `n` shares, from the words it has. A question of triage's: the action all of those still
+// The code root `n` shares, from the words it has. A question of triage's: the one all of those still
 // open share, as an answer to one leaves the rest. The person's own step, or a ticket in no batch: the first
 // its question, its own triage summary or its summary as a blocker names; a step parked by its label says
 // only that. Any other ticket: its park's question, never its summary, which says what a worker builds.
@@ -104,85 +107,92 @@ function sharedAction(n, { step = false, why = null } = {}) {
   const words = step || n.outside ? [question, rec?.summary, ...blockerEntries(n).map((e) => e.summary)] : [question];
   return words.map(actionOf).find(Boolean) ?? null;
 }
-// The action a failing check's `fix` (health.mjs fixOf) shares with another's: a sign-in command, or a look
-// at this machine's connection, whose words say it is no sign-in.
+// The code of a failing check's `fix` (health.mjs fixOf): a sign-in command, or a look at this machine's
+// connection, whose words say it is no sign-in, else null.
 function fixAction(fix) {
-  if (/^\S+ (?:auth )?login\b/.test(fix ?? '')) return 'one sitting of sign-ins';
-  return /^check this machine's connection\b/.test(fix ?? '') ? "one look at this machine's connection" : null;
+  if (/^\S+ (?:auth )?login\b/.test(fix ?? '')) return 'signin';
+  return /^check this machine's connection\b/.test(fix ?? '') ? 'connection' : null;
 }
 
 const mayAct = (authority) => (authority === 'desk-auto' ? 'yes' : authority === 'desk-ask' ? 'ask' : 'no');
 
-const RELEASES = 'one round of releases', REQUEUES = 'one round of requeue or drop';
+// The step on ticket `key` whose park desk wrote with a code (`park.act`).
+const PARK_VERBS = { requeue: (key) => `requeue ${key}`, undraft: (key) => `undraft and merge the PR of ${key}`, merge: (key) => `merge the PR of ${key}`, conflict: (key) => `resolve the conflict on the PR of ${key}` };
 
-// Who clears root `n` and what they do: { who, authority, action, together }. `together` is the action it
-// can share with other roots of the same person, or null. `prOf(n)` is what is known of a PR node (buildView).
+// Who clears root `n` and what they do: { who, authority, action, act, together }. `act` is the code of a
+// person's step (step-acts.mjs), which every one has and by which alone two of the same person's are one
+// step; `together` names that step, null for a kind that never joins. `prOf(n)` is what is known of a PR
+// node (buildView).
 function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
-  const person = (name, action, together = null) => ({ who: name, authority: `person:${name}`, action, together });
-  const desk = (action, authority = 'desk-auto') => ({ who: 'desk', authority, action, together: null });
+  // `act`: its code, or { act, together } as unblock-asks.mjs gives one. Where a question names no code to
+  // share, `own` is the kind of step it is on this root alone. One given neither shows `act` null.
+  const person = (name, action, act, own = null) => ({ who: name, authority: `person:${name}`, action, ...(act?.act ? act : (act ?? own) ? stepAct(act ?? own, n.id) : { act: null }) });
+  const desk = (action, authority = 'desk-auto') => ({ who: 'desk', authority, action });
   // The person's own step, by its label's park or as an open PR merges after it (addAfter), or a ticket in
   // no batch to admit.
   const asked = n.t && personStepPark(n.t) ? 'step' : ['step', 'admit'].find((ask) => incoming.some((e) => e.kind === 'merge-after' && e.ask === ask));
   if (acts.length) {
     // A relayed approval waits on the session it came through too, but only the person's own word counts.
     const e = acts.find((x) => nodes.get(x.to).kind === 'person') ?? acts[0];
-    const to = nodes.get(e.to), together = sharedAction(n, { step: asked === 'step', why: e.why });
-    if (to.kind === 'session') return { who: to.key, authority: `session:${to.key}`, action: `take ${n.key} in ${to.key}`, together: null };
+    const to = nodes.get(e.to);
+    if (to.kind === 'session') return { who: to.key, authority: `session:${to.key}`, action: `take ${n.key} in ${to.key}` };
     if (n.kind === 'pr') {
-      const { t, why } = prOf(n), ask = prAsk(n.key, t, why);
-      return person(to.key, ask.action, ask.together);
+      const { t, why } = prOf(n), { action, ...act } = prAsk(n.key, t, why);
+      return person(to.key, action, act);
     }
-    if (e.why === 'unadmitted') return person(to.key, `admit ${n.key}`, 'one admit');
-    if (e.why === 'approval') return person(to.key, `approve ${n.key} yourself`, 'one approval');
+    if (e.why === 'unadmitted') return person(to.key, `admit ${n.key}`, 'admit');
+    if (e.why === 'approval') return person(to.key, `approve ${n.key} yourself`, 'approve-ticket');
     // One whose PR was closed unmerged takes the same answer as a failed one (desk-q-model.mjs prNeed `closed`).
-    if (e.why === 'failed' || e.why === 'pr-closed') return person(to.key, `requeue or drop ${n.key}`, REQUEUES);
-    if (e.why === 'worktree') return person(to.key, `free ${n.key}'s worktree`, 'one round of worktrees to free');
-    if (e.why === 'hold' || e.why === 'stuck') return person(to.key, `let ${n.key} start`, RELEASES);
-    if (e.why === 'design') return person(to.key, `have the design of ${n.key} rendered`, 'one round of designs');
+    if (e.why === 'failed' || e.why === 'pr-closed') return person(to.key, `requeue or drop ${n.key}`, 'drop');
+    if (e.why === 'worktree') return person(to.key, `free ${n.key}'s worktree`, 'worktree');
+    if (e.why === 'hold' || e.why === 'stuck') return person(to.key, `let ${n.key} start`, 'release');
+    if (e.why === 'design') return person(to.key, `have the design of ${n.key} rendered`, 'design');
     if (e.why === 'stalled-handoff') {
-      return stalledHandoff(n.t, n.b?.ctx)?.requeue === false ? person(to.key, `say which comes first, ${n.key} or ${keysIn(n.t.cycle_link).join(', ')}`)
-        : person(to.key, `requeue ${n.key}`, 'one round of requeues');
+      return stalledHandoff(n.t, n.b?.ctx)?.requeue === false ? person(to.key, `say which comes first, ${n.key} or ${keysIn(n.t.cycle_link).join(', ')}`, 'first')
+        : person(to.key, `requeue ${n.key}`, 'requeue');
     }
-    return person(to.key, `${asked === 'step' ? 'take your step' : 'answer'} ${n.key}`, together);
+    const parked = e.why === 'parked' ? n.t?.park?.act : null;
+    if (Object.hasOwn(PARK_VERBS, parked ?? '')) return person(to.key, PARK_VERBS[parked](n.key), parked);
+    return person(to.key, `${asked === 'step' ? 'take your step' : 'answer'} ${n.key}`, sharedAction(n, { step: asked === 'step', why: e.why }), asked === 'step' ? 'step' : 'answer');
   }
-  if (asked === 'step') return person(me, `take your step ${n.key}`, sharedAction(n, { step: true }));
-  if (asked === 'admit') return person(me, `admit ${n.key}`, 'one admit');
+  if (asked === 'step') return person(me, `take your step ${n.key}`, sharedAction(n, { step: true }), 'step');
+  if (asked === 'admit') return person(me, `admit ${n.key}`, 'admit');
   // Done in Jira, its code not known to be on the base of a PR that merges after it (addAfter).
   const lands = incoming.some((e) => e.done), onlyAfter = incoming.length > 0 && incoming.every((e) => e.kind === 'merge-after');
   switch (n.kind) {
     case 'pr': {
       const { routed, held, say, waits } = prOf(n);
-      if (routed) return person(routed.to, `settle the review gaps of ${n.key}`, 'one round of review gaps');
+      if (routed) return person(routed.to, `settle the review gaps of ${n.key}`, 'gaps');
       const label = `${incoming.some((e) => e.kind === 'epic-merge') ? 'epic ' : ''}${n.key}`, w = waits(label);
-      if (w?.by === 'person') return person(me, w.action, w.together);
+      if (w?.by === 'person') return person(me, w.action, { act: w.act, together: w.together });
       const states = [...new Set(incoming.flatMap((e) => (e.kind === 'pr-state' ? e.states : [])))];
       if (states.length) return desk(`clear ${n.key} (${states.join(', ')})`);
       if (w) return desk(w.action);
       // Nothing recorded stands between it and the merge, so whose it is is the merge grant's to say.
-      const ask = mergeAsk(label);
-      return held || say === 'no' ? person(me, ask.action, ask.together) : desk(ask.action, say === 'yes' ? 'desk-auto' : 'desk-ask');
+      const { action, ...act } = mergeAsk(label);
+      return held || say === 'no' ? person(me, action, act) : desk(action, say === 'yes' ? 'desk-auto' : 'desk-ask');
     }
     case 'epic': return desk(`open the epic PR of ${n.key}`);
     case 'driver': return desk(`restart the merge ${n.key}`);
-    case 'design': return { who: 'an interactive session', authority: 'session:an interactive session', action: `render ${n.urls?.length || 'the'} design(s)`, together: null };
-    case 'health': return /^none needed/i.test(n.fix ?? '') ? desk(`wait out ${n.key}`) : person(me, `fix ${n.key}${n.fix ? `: ${n.fix}` : ''}`, fixAction(n.fix));
-    case 'backlog': return n.reasons?.length ? desk(`make one of ${n.reasons.length} refused candidate(s) ready to start`, 'desk-ask') : person(me, 'add work: no candidate was found');
+    case 'design': return { who: 'an interactive session', authority: 'session:an interactive session', action: `render ${n.urls?.length || 'the'} design(s)` };
+    case 'health': return /^none needed/i.test(n.fix ?? '') ? desk(`wait out ${n.key}`) : person(me, `fix ${n.key}${n.fix ? `: ${n.fix}` : ''}`, fixAction(n.fix), 'fix');
+    case 'backlog': return n.reasons?.length ? desk(`make one of ${n.reasons.length} refused candidate(s) ready to start`, 'desk-ask') : person(me, 'add work: no candidate was found', 'backlog');
     case 'outside': {
       const from = n.seenFrom?.[0], owner = from ? graph.ownerFrom(from.stateDir, n.key).owner : 'unknown';
       const does = lands ? `land the code of ${n.key}` : `finish ${n.key}`;
-      if (owner === 'person') return person(me, does, lands ? 'one round of code to land' : sharedAction(n));
-      return { who: owner === 'unknown' ? 'owner unknown' : owner, authority: 'outside', action: `${does}, in no batch`, together: null };
+      if (owner === 'person') return person(me, does, lands ? 'land' : sharedAction(n), 'finish');
+      return { who: owner === 'unknown' ? 'owner unknown' : owner, authority: 'outside', action: `${does}, in no batch` };
     }
-    case 'link': return person(me, `remove the link to ${n.key}, closed without landing its code`, 'one round of links to remove');
+    case 'link': return person(me, `remove the link to ${n.key}, closed without landing its code`, 'unlink');
     default:
       if (lands && n.t?.state === 'done' && (n.t.result?.pr != null || onlyAfter)) return desk(`land the code of ${n.key}`);
       // Finished with no PR, nothing of it will merge: only the person lets what waits on it start. A PR that
       // merges after it is let go once Jira has it Done (pass/parks.mjs decideMergeHolds).
-      if (n.t?.state === 'done' && n.t.result?.pr == null && onlyAfter) return person(me, `mark ${n.key} Done in Jira`, 'one round of tickets to mark Done');
-      if (n.t?.state === 'done' && n.t.result?.pr == null) return person(me, `let the tickets behind ${n.key} start`, RELEASES);
+      if (n.t?.state === 'done' && n.t.result?.pr == null && onlyAfter) return person(me, `mark ${n.key} Done in Jira`, 'jira-done');
+      if (n.t?.state === 'done' && n.t.result?.pr == null) return person(me, `let the tickets behind ${n.key} start`, 'release');
       if (graph.ownerFrom(n.stateDir, n.key).owner !== 'person') return desk(`finish ${n.key}`);
       // One held back, for capacity or until a day, is let start as any other hold the person lifts is.
-      return isHeld(n.t) ? person(me, `let ${n.key} start`, RELEASES) : person(me, `clear ${n.key}`, sharedAction(n));
+      return isHeld(n.t) ? person(me, `let ${n.key} start`, 'release') : person(me, `clear ${n.key}`, sharedAction(n), 'clear');
   }
 }
 
@@ -271,23 +281,23 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
     const c = clearing(n, { acts, incoming: into, nodes, graph, me, prOf });
     const since = earliest((acts.length ? acts : into).map((e) => e.since));
     const epic = n.kind === 'pr' && into.some((e) => e.kind === 'epic-merge');
-    roots.push({ id, kind: epic ? 'epic-pr' : n.kind, key: n.key, label: `${epic ? 'epic ' : ''}${n.key}`, repo: n.repo ?? null, batch: n.batch ?? null, action: c.action, who: c.who, authority: c.authority,
+    roots.push({ id, kind: epic ? 'epic-pr' : n.kind, key: n.key, label: `${epic ? 'epic ' : ''}${n.key}`, repo: n.repo ?? null, batch: n.batch ?? null, action: c.action, act: c.act ?? null, who: c.who, authority: c.authority,
       desk_may_act: mayAct(c.authority), holds_worker: f.holdsWorker, frees: f.frees, since, age_hours: since == null ? null : Math.max(0, Math.round((now - Date.parse(since)) / HOUR_MS * 10) / 10),
       dead: dead(id), question: n.t?.park?.question ?? null, together: c.together });
   }
   roots.sort((a, b) => byRank(a, b) || a.id.localeCompare(b.id));
 
-  // Person roots of one action are one step.
+  // One person's roots with the same action code are one step.
   const groups = new Map();
   for (const r of roots) {
-    const k = r.together ? `${r.authority}\n${r.together}` : r.id;
+    const k = r.act ? `${r.authority}\n${r.act}` : r.id;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
   // A root's key, and the PRs that merge after it as the person's step, an admit or a link to remove.
   const settles = (r) => [r.key, ...(incoming.get(r.id) ?? []).filter((e) => e.kind === 'merge-after' && e.ask).map((e) => nodes.get(e.from).key)];
   const steps = [...groups.values()].map((rs) => {
     const ids = rs.map((r) => r.id), f = freed(ids), set = new Set(ids);
-    return { action: rs.length > 1 ? `${rs[0].together}: ${rs.map((r) => r.key).join(', ')}` : rs[0].action,
+    return { action: rs.length > 1 ? `${rs[0].together}: ${rs.map((r) => r.key).join(', ')}` : rs[0].action, act: rs[0].act,
       who: rs[0].who, authority: rs[0].authority, desk_may_act: rs[0].desk_may_act, roots: ids, items: [...new Set(rs.flatMap(settles))], holds_worker: f.holdsWorker, frees: f.frees,
       starts: keysOf(f.starts), then: chainOf(f.startable, nextOf), since: earliest(rs.map((r) => r.since)),
       // The roots one of its own also waits behind, but for a PR to clear first, which waits for nothing.
@@ -320,7 +330,7 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
     headline: !rows.length && !roots.length ? 'Nothing is blocked.'
       : `${rows.length} blocked ticket(s) come down to ${roots.length} root(s)${top ? `. First: ${top.label}, which frees ${top.frees.count} (${WHO[top.desk_may_act](top)})` : ''}.`,
     counts: { waiting: count('Waiting'), needs: count('Needs you'), putoff: count('Put off') },
-    roots: roots.map(({ together, ...r }) => r),
+    roots: roots.map(({ together: _, ...r }) => r),
     path: path.map(({ needs, since, ...s }, i) => ({ step: i + 1, ...s, after: [...new Set([...needs].map((id) => stepOf.get(id)).filter(Boolean))].sort((a, b) => a - b) })),
     items, unexplained,
   };

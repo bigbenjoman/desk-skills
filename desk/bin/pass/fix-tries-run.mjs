@@ -340,7 +340,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     // A stopped repeat keeps its failing lines and tries spent, which desk-q and needs-you say (fix-tries.mjs repeatOf).
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks, ...(c.repeat ? { repeat: c.repeat } : {}) } : {};
-    if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
+    if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head || (t.stuck?.act ?? null) !== (c.act ?? null))) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, act: c.act, pr: n, head, at: PASS_AT, ...checks })}`);
     // Kept once the mark clears, so the levers evaluation reads a ticket that was ever stuck as not converged.
     const budget = !!t.was_stuck?.budget || /progress budget:/.test(c.why);
     if (!ctx.dry && (!t.was_stuck || (budget && !t.was_stuck.budget))) q('set', t.key, `was_stuck=${JSON.stringify({ at: t.was_stuck?.at ?? PASS_AT, budget })}`);

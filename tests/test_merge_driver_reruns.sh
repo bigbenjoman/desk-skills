@@ -75,6 +75,18 @@ jq '."111".state = "open"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/p
 DESK_CONFIG="$T/config-flaky.md" loop; DESK_CONFIG="$T/config-flaky.md" loop
 check "AC5: the ticket is filed once per PR and head"                  '[ "$(merged)" = "111 111" ] && [ "$(wc -l < "$T/jira.log" | tr -d " ")" = 1 ]'
 
+# DS-1807: a red required check's note, and one that the PR is behind, end with what they say.
+t13(){ jq "$1" "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; out=$(DESK_CONFIG="$T/config-flaky.md" MERGE_DRIVER_ONE_LOOP=1 bash "$B/merge-driver.sh" --tickets "T-13" 2>&1); }
+check "DS-1807: a required check still red keeps its note over later loops" 'qf T-13 .merge_blocked | grep -q "^red on required check \"test\", listed as flaky: "'
+t13 '."113".checks[0][1] = "QUEUED"'
+check "DS-1807: once that check runs again, the driver clears its note" '[ "$(qf T-13 .merge_blocked)" = null ]'
+t13 '."113".mergeState = "BEHIND"'
+check "DS-1807: a PR behind a base only a person updates it from is noted" 'qf T-13 .merge_blocked | grep -q "^behind main; "'
+t13 '."113".mergeState = "UNKNOWN"'
+check "DS-1807: no answer from GitHub leaves that note" 'qf T-13 .merge_blocked | grep -q "^behind main; "'
+t13 '."113".mergeState = "BLOCKED"'
+check "DS-1807: once it is no longer behind, the driver clears it" '[ "$(qf T-13 .merge_blocked)" = null ]'
+
 out=$(DESK_CONFIG="$T/config-bad.md" MERGE_DRIVER_ONE_LOOP=1 bash "$B/merge-driver.sh" --tickets "T-11" 2>&1); rc=$?
 check "AC9: a row that does not parse stops the driver, naming the row" '[ $rc -eq 1 ] && echo "$out" | grep -q "FAIL: config §4 Known flaky checks does not parse: \`lint\`" && ! echo "$out" | grep -q "merge driver up"'
 

@@ -16,6 +16,7 @@ process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { REBUILD_MS, actionOf, buildView, mergeSay, unblockView } = await import('../desk/bin/unblock-view.mjs');
 const { NOBODY } = await import('../desk/bin/desk-q-model.mjs');
+const { isAct } = await import('../desk/bin/step-acts.mjs');
 const { loadBatches } = await import('../desk/bin/wait-graph.mjs');
 const { decideMergeHolds } = await import('../desk/bin/pass/parks.mjs');
 const { putOffEntry } = await import('../desk/bin/not-now.mjs');
@@ -29,7 +30,11 @@ const batch = (tickets, { repo = 'acme__app', name = null, q = {}, register = []
   repo, batch: name, stateDir: `/s/${name ?? 'std'}`, queue: `/q/${name ?? 'std'}.json`, me: 'Sam Person', triage: () => null, register: new Map(register.map((e) => [e.key, e])),
   q: { ...q, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }, ...more,
 });
-const view = (batches, opts = {}) => buildView([].concat(batches), { now: NOW, mergeOf: () => 'yes', ...opts }).repos[0];
+// Every root of a person's any view here gives without a code: what the last check but AC5's and AC6's reads.
+const uncoded = [];
+let coded = 0;
+const seen = (v) => { for (const r of v.roots) if (r.authority.startsWith('person:')) { if (r.act && isAct(r.act.split(':')[0])) coded++; else uncoded.push([r.key, r.action, r.act]); } return v; };
+const view = (batches, opts = {}) => seen(buildView([].concat(batches), { now: NOW, mergeOf: () => 'yes', ...opts }).repos[0]);
 const root = (v, key) => v.roots.find((r) => r.key === key);
 
 // ---- the zero-worker day: two made-up queues shaped as that day's were
@@ -89,7 +94,7 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   const done = (n) => ({ state: 'done', result: { pr: n }, pr_status: { pr: n, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [], head_at: '2026-12-20T08:00:00.000Z' } });
   const more = view(batch({ 'D-1': done(7), 'D-2': done(8), 'H-1': held('D-1'), 'H-2': held('D-2'), 'F-1': { state: 'failed' }, 'F-2': { state: 'failed' } }), { mergeOf: () => 'no' });
   t('AC3 two PRs the person merges are one step, and so are two failed tickets', more.path.map((s) => s.items).sort(), [['#7', '#8'], ['F-1', 'F-2']]);
-  t('an action is read from the question\'s own words', [actionOf('Approve the grant on production'), actionOf('The production copy reads well; which word?'), actionOf('Which colour?'), actionOf(null)], ['one round of production OKs', null, null, null]);
+  t('an action is read from the question\'s own words', [actionOf('Approve the grant on production'), actionOf('The production copy reads well; which word?'), actionOf('Which colour?'), actionOf(null)], ['prod', null, null, null]);
 }
 
 // ---- AC4: who acts, whether desk may, what it frees and its age
@@ -277,6 +282,8 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   t('negative control: behind one that waits on its own answer, or a running one, only the blocker is', [lane(asks('Which name?')), lane({ state: 'running' })], [[['B-1', 'Sam Person']], [['B-1', 'desk']]]);
   t('a repo with nothing blocked says so', view(batch({ 'N-1': { state: 'running' } })).headline, 'Nothing is blocked.');
 }
+
+t('AC3 every step of a person\'s in the views above has an action code', [uncoded, coded > 40], [[], true]);
 
 // ---- AC5: the last view stands while its inputs do
 {

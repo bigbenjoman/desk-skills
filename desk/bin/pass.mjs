@@ -1710,7 +1710,7 @@ function writeLines(r) {
   ];
 }
 // A park action's kind (batch-state.mjs PARK_KINDS) as queue.mjs park takes it, where the action names one.
-const kindArgs = (a) => (a.kind ? ['--kind', a.kind] : []);
+const kindArgs = (a) => [...(a.kind ? ['--kind', a.kind] : []), ...(a.act ? ['--act', a.act] : [])];
 // The one exception: a spawn's state=running write, made by queue.mjs against the file as it stands,
 // before the worker starts, and refused for a ticket done since (a withdrawn fix try). Refused, nothing may start, since the queue would still read the ticket as
 // waiting and the next pass would start a second worker on it.
@@ -5327,7 +5327,7 @@ PASS_CLOCK.mark('a Stage 7 resume whose PR is in conflict'); // ---- (issue-1669
       'base-at': (a) => baseAtOf(a.head),
       // Its handoff stage is kept, so a requeue once the person has resolved it resumes at Stage 7, as
       // spawnHandoff's parks keep it.
-      park: (a) => { q('set', a.key, 'handoff=null'); q('park', a.key, a.question); },
+      park: (a) => { q('set', a.key, 'handoff=null'); q('park', a.key, ...kindArgs(a), a.question); },
       requeue: (a) => qRun(['requeue', a.key]),
       // A parked ticket is requeued for its try; one about to resume is not, as it spawns as it is. Either
       // way its handoff and handoff stage are cleared with the try, so it starts the try and not Stage 7.
@@ -7463,7 +7463,7 @@ const SPAWN_HANDLERS = {
   park: (a) => {
     // The spawn loop parks only when a ticket could not be spawned (an unreachable host, a failed
     // worktree setup): a failure, not a question.
-    q('park', a.key, '--kind', 'failure', a.line);
+    q('park', a.key, ...kindArgs({ ...a, kind: 'failure' }), a.line);
     report.parked.push(`${a.key}: ${a.line}`);
   },
   'park-ask': (a, s) => {

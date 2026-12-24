@@ -14,6 +14,7 @@ import { parkCauseOf } from './park-cause.mjs';
 import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, LedgerRefusal } from './queue-store.mjs';
 import { STATES, FINISHED, PARK_KINDS, blockersOf, isBaseRedRepair } from './queue-states.mjs';
 import { parkKindOf, bareHold, capacityHold, CAPACITY_PREFIX } from './batch-state.mjs';
+import { isAct } from './step-acts.mjs';
 
 export { STATES, FINISHED };
 
@@ -54,15 +55,17 @@ export function coerce(v) {
 // A new park, with its kind (`kind` where the writer names one, else the one its question opens as), its
 // failure class (failure-class.mjs parkClass) whether or not the lever is on, and its cause
 // (park-cause.mjs), with `lacks` where it needed a human capability that is named: the worker's own
-// (`lacks`) where it gave one, else the one its question names.
-export const newPark = (question, since = new Date().toISOString(), kind = null, lacks = null) => {
-  const park = { question, since, kind: PARK_KINDS.includes(kind) ? kind : parkKindOf(question), ...parkClass(question) };
+// (`lacks`) where it gave one, else the one its question names. `act`, where desk itself parks it, is what
+// the person does about it, as its code (step-acts.mjs).
+export const newPark = (question, since = new Date().toISOString(), kind = null, lacks = null, act = null) => {
+  const park = { question, since, kind: PARK_KINDS.includes(kind) ? kind : parkKindOf(question), ...parkClass(question), ...(act ? { act } : {}) };
   const c = parkCauseOf({ ...park, lacks });
   return { ...park, cause: c.cause, ...(c.lacks ? { lacks: c.lacks } : {}) };
 };
 
-// `park <KEY> [--kind <kind>] [--lacks <capability>] <question…>`'s arguments after the key:
-// { question, kind, lacks }. A kind that is not one of PARK_KINDS is refused, and so is an empty lacks.
+// `park <KEY> [--kind <kind>] [--lacks <capability>] [--act <code>] <question…>`'s arguments after the key:
+// { question, kind, lacks, act }. A kind that is not one of PARK_KINDS is refused, an act that is not one of
+// step-acts.mjs's, and an empty lacks.
 export function parkArgs(args) {
   const rest = [...args];
   const take = (flag) => {
@@ -76,7 +79,9 @@ export function parkArgs(args) {
   if (kind != null && !PARK_KINDS.includes(kind)) throw new Error(`bad park kind "${kind}" (want: ${PARK_KINDS.join('|')})`);
   const lacks = take('--lacks');
   if (lacks != null && !lacks.trim()) throw new Error('--lacks wants the command or permission the worker lacked');
-  return { question: rest.join(' '), kind, lacks };
+  const act = take('--act');
+  if (act != null && !isAct(act)) throw new Error(`bad park act "${act}" (want a code of step-acts.mjs)`);
+  return { question: rest.join(' '), kind, lacks, act };
 }
 
 // The states a capacity hold takes a ticket from, and its release returns it to.
@@ -333,7 +338,7 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
     let out;
     try {
       if (cmd === 'set') { const freed = applySet(t, more); out = `${key}: ${more.join(' ')}${freed}`; }
-      else if (cmd === 'park') { const p = parkArgs(more); t.state = 'parked'; t.park = newPark(p.question, undefined, p.kind, p.lacks); out = `${key} parked`; }
+      else if (cmd === 'park') { const p = parkArgs(more); t.state = 'parked'; t.park = newPark(p.question, undefined, p.kind, p.lacks, p.act); out = `${key} parked`; }
       else out = `${key} ${toFront(mine, key)}`;
     } catch (e) { return { ok: false, why: e.message }; }
     ops.push(args);
