@@ -7,6 +7,7 @@ import { Settings } from './settings.jsx';
 import { Health } from './health.jsx';
 import { Levers, leversPage } from './levers.jsx';
 import { Decisions } from './decisions.jsx';
+import { Models } from './models.jsx';
 import { TicketPage } from './ticket.jsx';
 import { ReposRoute } from './repos.jsx';
 import { Usage } from './usage.jsx';
@@ -27,6 +28,9 @@ export const SCREENS = [
   { id: 'workers', path: '/workers', label: 'Workers', key: '3', icon: 'cpu', title: (path) => (path.split('/')[3] ? `${decodeURIComponent(path.split('/')[3])} · Live` : 'Workers') },
   { id: 'conversations', path: '/conversations', label: 'Conversations', key: '4', icon: 'message-square' },
   { id: 'usage', path: '/usage', label: 'Usage & costs', key: '5', icon: 'chart-column' },
+  // /models is the ranked catalogue; /models/efforts and /models/local its other views. Its shortcut is the next
+  // one free, so the screens after it keep theirs.
+  { id: 'models', path: '/models', label: 'Models', key: '9', icon: 'layers' },
   // /levers is the Overview; /levers/levers, /levers/trends and /levers/changes[/<n>] its other tabs, and
   // /levers/<lever> one lever's page, titled by its name.
   { id: 'levers', path: '/levers', label: 'Levers', key: '6', icon: 'settings-2',
@@ -43,7 +47,7 @@ export const PAGES = [
 
 // The ticket page, Repos and Conversations are read when a screen draws, not as this module loads:
 // each imports this, directly or through the frame.
-export const ROUTES = { inbox: Inbox, get repos() { return ReposRoute; }, workers: Workers, usage: Usage, levers: Levers, health: Health, decisions: Decisions, settings: Settings, get conversations() { return Conversations; }, get ticket() { return TicketPage; } };
+export const ROUTES = { inbox: Inbox, get repos() { return ReposRoute; }, workers: Workers, usage: Usage, models: Models, levers: Levers, health: Health, decisions: Decisions, settings: Settings, get conversations() { return Conversations; }, get ticket() { return TicketPage; } };
 
 // The screen `path` opens, among those `routes` holds, or null.
 export const screenAt = (path, routes) =>

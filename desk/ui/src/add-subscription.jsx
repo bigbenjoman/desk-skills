@@ -3,10 +3,10 @@
 // or refuses the name in desk's words), and its key file checked every 10 s (GET /api/subscriptions/<n>)
 // until OpenCode accepts the key, when Add <name> enables. A Claude one is signed in from Terminal
 // (useClaudeAdd); so is a Codex one, once it is named, as its folder holds the name as its label.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { ClaudeAddActions, ClaudeAddBody, postJson, Refusal, useClaudeAdd } from './subscription-writes.jsx';
-import { Button, useCopy, WriteButton } from './system.jsx';
+import { Button, useCopy, useDialog, WriteButton } from './system.jsx';
 
 const KEY_CHECK_MS = 10_000;
 const KINDS = [['claude', 'Claude', 'Sign in from a terminal'], ['codex', 'Codex', 'Sign in from a terminal'], ['opencode-go', 'OpenCode Go', 'Save an API key']];
@@ -141,13 +141,7 @@ export function AddSubscription({ get, onClose, onAdded }) {
   const [codexName, setCodexName] = useState(null);
   const codex = useClaudeAdd(get, undefined, kind === 'codex' && !!codexName, { tool: 'codex', name: codexName });
   const check = useKeyCheck(get, added);
-  const box = useRef(null);
-  const opener = useRef(document.activeElement);
-  useEffect(() => {
-    box.current?.querySelector('[role="radio"]')?.focus();
-    const back = opener.current;
-    return () => back?.focus?.();
-  }, []);
+  const [box, backdrop] = useDialog('[role="radio"]', onClose);
 
   const locked = !!added || adding || !!codexName;
   const pick = (k) => { if (!locked) setKind(k); };
@@ -163,9 +157,7 @@ export function AddSubscription({ get, onClose, onAdded }) {
   };
   const ready = check?.state === 'accepted';
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-overlay pt-[88px]"
-      onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') onClose(); }}
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div {...backdrop} className="fixed inset-0 z-50 flex items-start justify-center bg-overlay pt-[88px]">
       <div ref={box} role="dialog" aria-modal="true" aria-labelledby="add-subscription-title" aria-describedby="add-subscription-sub" data-add-dialog={kind ?? ''}
         className="flex w-[640px] flex-col rounded-[10px] border border-border bg-popover text-foreground shadow-lg">
         <div className="px-5 pt-4.5 pb-1.5">
