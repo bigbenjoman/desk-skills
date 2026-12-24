@@ -14,6 +14,7 @@ import { conversationPath, itemPath, ticketPath } from './routes.js';
 import { Button, WriteButton, clock, dayClock, dayTime, resultOf, useCopy } from './system.jsx';
 import { TerminalPanel, liveTerminal, useTerminals } from './terminal.jsx';
 import { useNow, windowWord } from './usage-figures.js';
+import { decoded } from './words.js';
 
 // A repo's name as the copy owns it: desk-skills’ subscription, studia-web’s subscription.
 const owns = (name) => (name.endsWith('s') ? `${name}’` : `${name}’s`);
@@ -958,7 +959,7 @@ function Row({ c, name, on, now, onOpen }) {
 
 // The routes under /conversations: { start: { slug, ticket } } or { id, item } (conversationPath) or {}.
 export function conversationAt(path) {
-  const [, , a, b, c] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  const [, , a, b, c] = path.split('/').map(decoded);
   if (a === 'start' && b) return { start: { slug: b, ticket: c || undefined } };
   return a ? { id: a, item: b === 'from' && c ? c : null } : {};
 }
