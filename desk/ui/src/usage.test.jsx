@@ -735,10 +735,7 @@ describe('DS-1884 a subscription\'s page', () => {
     expect(screen.queryByText(/another subscription now/)).toBe(null);
   });
 
-  it('a number nobody has, a server that is down and a plan with no route each say so', async () => {
-    accountPage(() => jsonOf({ error: { code: 'no_subscription', message: 'There is no subscription #1.' } }, 404));
-    expect(await screen.findByRole('heading', { name: 'There is no subscription #1' })).toBeTruthy();
-    cleanup();
+  it('a subscription desk failed to read gives its reason and Try again, and never says it does not exist', async () => {
     let out = true;
     accountPage(() => (out ? jsonOf({ error: { code: 'subscription', message: '#1 changed while it was read. Read it again.' } }, 409) : jsonOf({ ...apiRows()[0], shared_with: [], routes: [] })));
     expect((await screen.findByRole('alert')).textContent).toContain("desk couldn't read this subscription: #1 changed while it was read. Read it again.");
@@ -746,6 +743,11 @@ describe('DS-1884 a subscription\'s page', () => {
     out = false;
     fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('heading', { name: '#1 Claude Ultra' })).toBeTruthy();
+  });
+
+  it('a number nobody has, a server that is down and a plan with no route each say so', async () => {
+    accountPage(() => jsonOf({ error: { code: 'no_subscription', message: 'There is no subscription #1.' } }, 404));
+    expect(await screen.findByRole('heading', { name: 'There is no subscription #1' })).toBeTruthy();
     cleanup();
     accountPage(() => { throw new TypeError('fetch failed'); });
     expect((await screen.findByRole('alert')).textContent).toContain("Desk's server didn't answer, so this subscription can't be read.");
