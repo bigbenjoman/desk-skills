@@ -131,12 +131,14 @@ export function capExceeded(cap) {
   return cap.started > 0 && cap.running + cap.started > cap.effective + above;
 }
 
-// The batch's last whole metrics line, or null: a pass writing the last line now leaves it torn, so
-// the one before stands in.
+// The batch's last whole metrics line, or null.
+export const latestLine = (state) => lastJsonLine(metricsPath(state));
+// A JSONL file's last whole line, or null: a pass writing the last line now leaves it torn, so the one
+// before stands in.
 const TAIL_BYTES = 256 * 1024;
-export function latestLine(state) {
+export function lastJsonLine(path) {
   let raw;
-  try { raw = tailText(metricsPath(state), TAIL_BYTES); } catch { return null; }
+  try { raw = tailText(path, TAIL_BYTES); } catch { return null; }
   const lines = raw.split('\n').filter((l) => l.trim());
   for (const l of lines.slice(-2).reverse()) {
     try { const e = JSON.parse(l); if (e && typeof e === 'object') return e; } catch { /* a torn line */ }
