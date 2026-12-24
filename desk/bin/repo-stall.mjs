@@ -52,6 +52,7 @@ import {
 import * as E from './desk-env.mjs';
 import {
   holds,
+  readLockFile,
   writeTextAtomic,
 } from './dir-lock.mjs';
 import { handCapHold } from './hand-cap.mjs';
@@ -74,7 +75,6 @@ import {
 import {
   mkdirSync,
   readFileSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -149,14 +149,9 @@ export const tickLive = (tick, now = Date.now()) => tick != null
 export const tickLockFile = (state) => join(state, 'supervisor.tick.lock');
 export function readTickLock(state) {
   const file = tickLockFile(state);
-  const rec = parsedFile('tick lock', file, () => {
-    try {
-      const j = JSON.parse(readFileSync(file, 'utf8'));
-      return { pid: Number(j?.pid) || null, since: Date.parse(j?.since ?? '') || null, mtime: statSync(file).mtimeMs };
-    } catch { return null; }
-  });
+  const rec = parsedFile('tick lock', file, () => readLockFile(file));
   if (!rec) return null;
-  return { file, pid: rec.pid && holds(rec.pid, rec.since) ? rec.pid : null, since: rec.since ?? rec.mtime };
+  return { file, pid: rec.pid && holds(rec.pid, rec.sinceMs) ? rec.pid : null, since: rec.heldFrom };
 }
 // Whether `lock` (readTickLock) has a holder for more than TICK_LOCK_TICKS intervals while the standing
 // batch's tick record `tick` has not moved in that time. The interval is `everyMs`, else the one the tick
