@@ -7,7 +7,8 @@
 //   unblockView({ now })               -> the last view built while its inputs stand, else a new one,
 //                                         kept in ~/.desk-autopilot/unblock/view.json
 //
-// A view: { v, at, fingerprint, unread, repos: [{ slug, headline, counts, roots, path, items, unexplained }] }.
+// A view: { v, at, fingerprint, unread, repos: [{ slug, me, headline, counts, roots, path, items, unexplained }] }.
+//   me           the name the repo's own person goes by in `who`
 //   counts       { waiting, needs, putoff }: ticket rows, as desk-q groups them. A needs-you item that is no
 //                ticket's row (a check after merge, an ask of the repo) has no node in the graph, so none here
 //   roots        ranked (byRank), each { id, kind, key, label, repo, batch, action, act, who, authority,
@@ -207,7 +208,7 @@ const RANK = ['desk-auto', 'desk-ask', 'person', 'session', 'outside'];
 const rankOf = (authority) => RANK.indexOf(authority.split(':')[0]);
 // Highest first: what holds a worker now, then by tickets it lets start, then by rows it closes, then desk's
 // before the person's, then the oldest.
-const byRank = (a, b) => Number(b.holds_worker) - Number(a.holds_worker)
+export const byRank = (a, b) => Number(b.holds_worker) - Number(a.holds_worker)
   || b.frees.startable.length - a.frees.startable.length
   || b.frees.closes.length - a.frees.closes.length
   || rankOf(a.authority) - rankOf(b.authority)
@@ -333,7 +334,7 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
   const count = (row) => rows.filter((n) => n.row === row).length;
   const top = roots[0];
   return {
-    slug,
+    slug, me,
     headline: !rows.length && !roots.length ? 'Nothing is blocked.'
       : `${rows.length} blocked ticket(s) come down to ${roots.length} root(s)${top ? `. First: ${top.label}, which frees ${top.frees.count} (${WHO[top.desk_may_act](top)})` : ''}.`,
     counts: { waiting: count('Waiting'), needs: count('Needs you'), putoff: count('Put off') },

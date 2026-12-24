@@ -19,6 +19,10 @@
 // recorded, 11 (show the person) on anything it refuses: EXIT in batch-state.mjs.
 import { ANSWER_VIA_ENV } from './accept-gaps.mjs';
 import {
+  askLines,
+  askList,
+} from './ask-groups.mjs';
+import {
   ASK_BY_ENV,
   ASK_LEDGER_ENV,
   askId,
@@ -533,7 +537,15 @@ const buildLeversPage = () => {
 // Paid test calls are this computer's ledger too (desk-spend.mjs): one line per repo with ledger rows
 // this month, shown on every page that has them and never counted as something to answer.
 const spendSection = (spend) => (spend.length ? ['## Spend on paid test calls', '', ...spend.map((l) => `- ${l}`), ''] : []);
-export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], spend = [], levers = [], leversPage = leversPageUrl(), now = new Date() }) {
+// What only the person can do (ask-groups.mjs): every repo's, so it comes before them, one line per numbered
+// group, most valuable first. `asks` is { groups }, { why } where the list could not be built, or null.
+const asksSection = (asks, bin) => {
+  if (asks?.why) return ['## Only you can do', '', `The list of what only you can do could not be built: ${asks.why}`, ''];
+  if (!asks?.groups?.length) return [];
+  return ['## Only you can do', '', `Most valuable first. A group keeps its number from one check-in to the next. Answer one for every ticket in it: \`node ${join(bin, 'ask-groups.mjs')} answer <number> <action> "<text>"\``, '',
+    ...asks.groups.flatMap((g) => { const [head, ...more] = askLines(g); return [`- [ ] **${g.n}.** ${head}`, ...more.map((l) => `  - ${l}`)]; }), ''];
+};
+export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], spend = [], levers = [], leversPage = leversPageUrl(), asks = null, now = new Date() }) {
   const nq = groups.reduce((n, g) => n + g.questions.length, 0);
   const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
   const nc = groups.reduce((n, g) => n + (g.checks?.length ?? 0), 0);
@@ -559,11 +571,13 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
   const nb = groups.filter((g) => g.base).length;
   const nst = groups.filter((g) => g.stops).length;
   const ntk = groups.reduce((n, g) => n + (g.takenForYou?.length ?? 0), 0);
-  if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb && !nst && !ntk) {
+  const na = asks?.groups?.length ?? 0;
+  if (!na && !asks?.why && !nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb && !nst && !ntk) {
     lines.push(`Nothing to answer, and no decisions taken${since ? ` since ${since}` : ''}.`, '', ...spendSection(spend));
     return footer();
   }
-  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}${nst ? `; the weekly stop review for ${nst} batch(es)` : ''}${ntk ? `; ${ntk} action(s) taken for you` : ''}.`, '');
+  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}${nst ? `; the weekly stop review for ${nst} batch(es)` : ''}${ntk ? `; ${ntk} action(s) taken for you` : ''}${na ? `; ${na} action(s) only you can do` : ''}.`, '');
+  lines.push(...asksSection(asks, bin));
   if (nm) {
     lines.push('## Maintenance', '');
     for (const m of maintenance) lines.push(`- ${m.at.slice(0, 16).replace('T', ' ')}: ${m.text}`);
@@ -714,7 +728,7 @@ export function followsOf(r, register = readRegister(r.state), checks = followCh
 }
 
 // `putOffs` reads needs-you's put-off items of every batch, by resolved state folder (putOffItemsByState).
-export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, standingFor = readStanding, checkJira = doneParks, putOffs = putOffItemsByState } = {}) {
+export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, standingFor = readStanding, checkJira = doneParks, putOffs = putOffItemsByState, asksOf = askList } = {}) {
   const slot = latestSlot(times, now);
   if (!slot) return { status: 'not_due', push: null };
   mkdirSync(dir, { recursive: true });
@@ -810,7 +824,9 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const page = join(dir, `${name}.md`);
     let spend;
     try { spend = spendLines(readLedger()); } catch (e) { spend = [`the spend ledger could not be read: ${e.message}`]; }
-    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, spend, levers, now }));
+    let asks;
+    try { asks = asksOf({ dir, now: now.getTime() }); } catch (e) { asks = { why: e.message }; }
+    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, spend, levers, asks, now }));
     const nq = groups.reduce((n, g) => n + g.questions.length, 0);
     const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
     const nc = groups.reduce((n, g) => n + g.checks.length, 0);
@@ -818,22 +834,27 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const nw = groups.reduce((n, g) => n + g.warnings.length, 0);
     const nwait = groups.reduce((n, g) => n + g.waiting.length, 0);
     const nmv = groups.reduce((n, g) => n + g.moves.length, 0);
-    const asks = groups.filter((g) => g.promotion?.key);
-    const listed = [...groups.flatMap((g) => g.questions.map((q) => q.key)), ...asks.map((g) => g.promotion.key)];
-    const fresh = listed.filter((k) => !(last?.listed ?? []).includes(k));
+    const promotions = groups.filter((g) => g.promotion?.key), na = asks?.groups?.length ?? 0;
     const pushed = pushedQuestions(list, groups);
+    // A group is new where its action was not on the last page, unless a push has already told the person all of it.
+    const told = new Set(groups.flatMap((g) => g.questions.filter((q) => pushed.has(q.key)).map((q) => `${g.slug}\t${q.ticket}`)));
+    const askKeys = (asks?.groups ?? []).map((g) => `only-you:${g.sig}`);
+    const quiet = new Set([...pushed, ...(asks?.groups ?? []).filter((g) => g.members.every((m) => told.has(`${m.repo}\t${m.key}`))).map((g) => `only-you:${g.sig}`)]);
+    const listed = [...groups.flatMap((g) => g.questions.map((q) => q.key)), ...promotions.map((g) => g.promotion.key), ...askKeys];
+    const fresh = listed.filter((k) => !(last?.listed ?? []).includes(k));
     const repoCount = new Set([
       ...groups.filter((g) => g.questions.length || g.decisions.length || g.checks.length || g.warnings.length || g.waiting.length || g.moves.length || g.promotion?.key).map((g) => g.slug),
       ...levers.filter((l) => l.slug).map((l) => l.slug),
+      ...(asks?.groups ?? []).flatMap((g) => g.members.map((m) => m.repo)),
     ]).size;
-    // Put-off questions and checks are listed, never pushed: neither asks anything of the person.
+    // Put-off questions and settled checks are listed, never pushed: neither asks anything of the person.
     const nl = levers.filter((l) => l.slug).length;
-    const push = nd || nm || nw || nl || nwait || nmv || fresh.some((k) => !pushed.has(k))
-      ? { key: `digest:${slot.id}`, text: `Check-in ${slot.id.slice(11)}: ${nq} question(s)${asks.length ? `, ${asks.length} promotion question(s)` : ''}, ${nd} decision(s)${nc ? `, ${nc} check(s)` : ''}${nl ? `, ${nl} lever change(s)` : ''}${nm ? `, ${nm} maintenance note(s)` : ''}${nw ? `, ${nw} warning(s)` : ''}${nwait ? `, ${nwait} wait(s) holding tickets` : ''}${nmv ? `, ${nmv} placed ticket(s) moved` : ''} across ${repoCount} repo(s). ${page}` }
+    const push = nd || nm || nw || nl || nwait || nmv || fresh.some((k) => !quiet.has(k))
+      ? { key: `digest:${slot.id}`, text: `Check-in ${slot.id.slice(11)}: ${nq} question(s)${promotions.length ? `, ${promotions.length} promotion question(s)` : ''}${na ? `, ${na} action(s) only you can do` : ''}, ${nd} decision(s)${nc ? `, ${nc} check(s)` : ''}${nl ? `, ${nl} lever change(s)` : ''}${nm ? `, ${nm} maintenance note(s)` : ''}${nw ? `, ${nw} warning(s)` : ''}${nwait ? `, ${nwait} wait(s) holding tickets` : ''}${nmv ? `, ${nmv} placed ticket(s) moved` : ''} across ${repoCount} repo(s). ${page}` }
       : null;
     writeFileSync(lastFile(dir), `${JSON.stringify({ slot: slot.id, through: now.toISOString(), page, questions: nq, decisions: nd, listed, lever_seen: leverSeen, levers_idle: idle.seen, stop_week: stopWeek, by: self, push }, null, 2)}\n`);
     const ledger = presentAsks({ list, groups, fresh, pushed, page, push, now });
-    return { status: 'sent', slot: slot.id, page, questions: nq, promotions: asks.length, decisions: nd, push, ledger };
+    return { status: 'sent', slot: slot.id, page, questions: nq, promotions: promotions.length, decisions: nd, push, ledger };
   } finally { lock.release(); }
 }
 
@@ -880,7 +901,7 @@ export const urgentParks = (parked, slug) => parked
 
 // Marks a line of the latest page: the question or decision named by `match`, with `note`, after `trim`
 // takes off what no longer applies.
-function markPage(dir, match, note, trim = (l) => l) {
+export function markPage(dir, match, note, trim = (l) => l) {
   const page = readJson(lastFile(dir), null)?.page;
   if (!page || !existsSync(page)) return false;
   const lines = readFileSync(page, 'utf8').split('\n');

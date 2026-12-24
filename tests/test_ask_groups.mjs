@@ -1,0 +1,148 @@
+// suite: what only a person can do, as ranked, numbered groups, and one answer recorded on every member
+// layer: L2
+// covers: desk/bin/ask-groups.mjs desk/bin/digest.mjs desk/bin/step-acts.mjs
+// buildAsks over in-memory maps, then the real list, an answer and a check-in over fixture queues under a
+// throwaway HOME, DESK_HOME and config root. Nothing touches your real ~/.claude or state.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
+
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const T = scratch('ask-groups-');
+process.env.HOME = join(T, 'home');
+process.env.DESK_HOME = join(T, 'deskhome');
+process.env.DESK_CONFIG_ROOT = join(T, 'config');
+process.env.DESK_SPEND_DIR = join(T, 'spend');
+delete process.env.DESK_DIGEST_DIR;
+const { askLines, askList, buildAsks } = await import('../desk/bin/ask-groups.mjs');
+const { buildView } = await import('../desk/bin/unblock-view.mjs');
+const { checkin, digestDir } = await import('../desk/bin/digest.mjs');
+const { putOffEntry } = await import('../desk/bin/not-now.mjs');
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const NOW = Date.parse('2026-12-20T14:00:00.000Z'), DAY = 24 * 60 * 60 * 1000;
+const asks = (question, since = '2026-12-20T10:00:00.000Z', extra = {}) => ({ state: 'parked', park: { question, since }, ...extra });
+const held = (by, extra = {}) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by} — starts once their PRs merge`, since: '2026-12-19T14:00:00.000Z' }, ...extra });
+const batch = (tickets, { repo = 'acme__app', triage = {}, register = [], ...more } = {}) => ({
+  repo, batch: null, stateDir: `/s/${repo}`, queue: `/q/${repo}.json`, me: 'Sam Person', triage: (k) => triage[k] ?? null, register: new Map(register.map((e) => [e.key, e])),
+  q: { tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }, ...more,
+});
+const map = (batches) => buildView([].concat(batches), { now: NOW, person: 'Sam Person', mergeOf: () => 'no' });
+const list = (batches, opts = {}) => buildAsks(map(batches), opts.items ?? [], { now: NOW, ...opts });
+const group = (l, act) => l.groups.find((g) => g.act === act);
+const keys = (g) => g?.members.map((m) => m.key);
+const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r: { slug, batch: null }, t: { key: `follow:${key}` }, kind: 'follow', ticket: key, who, steps, since: NOW - DAY, actions: [['done', 'once it has run'], ['not-now']] });
+
+// ---- AC1: one group per action signature
+{
+  const l = list([
+    batch({
+      'A-1': asks('Needs a phone session: does the call connect?'), 'A-2': asks('Check the menu on a real phone.'),
+      'A-3': asks('Check the banner on staging.'), 'A-4': asks('Open staging and check the menu.'),
+      'A-5': asks('Needs a priced run of the grader.'), 'A-6': asks('Needs a priced run of the bench.'),
+      'A-7': asks('Which colour should it be?'), 'A-8': { state: 'running' },
+      'W-1': held('X-1'), 'W-2': held('X-2'),
+    }, { triage: { 'W-1': { blockers: [{ key: 'X-1', assignee: 'Dana Other' }] }, 'W-2': { blockers: [{ key: 'X-2', assignee: 'Dana Other' }] } } }),
+    batch({ 'B-1': asks('Try it on your phone.'), 'B-2': { state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', head: 'a'.repeat(40) } }, 'B-3': asks('Legal sign-off on the terms, please.'), 'B-4': asks('Product sign-off on the copy.') }, { repo: 'acme__web' }),
+  ], { items: [follow('A-20', [{ step: 'the call connects', needs: 'device' }]), follow('A-21', [{ step: 'the banner shows', needs: 'staging', after: 'main' }]), follow('A-22', [{ step: 'the run is green' }], { who: 'agent' })] });
+  t('AC1 device checks are one group, across repos and checks after merge', keys(group(l, 'phone')), ['A-1', 'A-2', 'B-1', 'A-20']);
+  t('AC1 staging browser checks are one group', keys(group(l, 'staging')), ['A-3', 'A-4', 'A-21']);
+  t('AC1 approvals are one group', keys(group(l, 'signoff')), ['B-3', 'B-4']);
+  t('AC1 priced runs are one group', keys(group(l, 'priced')), ['A-5', 'A-6']);
+  t('AC1 other people\'s tasks are one group per person', l.groups.filter((g) => g.who).map((g) => [g.who, keys(g)]), [['Dana Other', ['X-1', 'X-2']]]);
+  t('AC1 a question of its own is a group of its own', l.groups.filter((g) => keys(g).includes('A-7')).map(keys), [['A-7']]);
+  t('AC1 work a worker or a session can do is no ask', l.groups.some((g) => keys(g).some((k) => ['A-8', 'A-22'].includes(k))), false);
+}
+{
+  const l = list(batch({ 'P-1': asks('later?'), 'P-2': asks('now?') }, { register: [putOffEntry({ question: 'later?', ticket: 'P-1', by: 'Sam Person', at: '2026-12-19T10:00:00Z', days: 3650 })] }));
+  t('one the person put off is not asked', l.groups.map(keys), [['P-2']]);
+}
+
+// ---- AC2: numbered, most valuable first, each with a recommendation
+{
+  const l = list(batch({ 'A-1': asks('Which colour?', '2026-12-19T10:00:00.000Z'), 'A-2': asks('Check it on a real phone.'), 'A-3': asks('Needs a phone session.'), 'H-1': held('A-2'), 'H-2': held('A-3') }));
+  t('AC2 the group that frees most is first, over an older one', l.groups.map((g) => [g.n, g.act.split(':')[0]]), [[1, 'phone'], [2, 'answer']]);
+  t('AC2 every group has a recommendation', l.groups.every((g) => g.recommendation.length > 0), true);
+  t('AC2 a group is one line, then what each member asks', askLines(l.groups[0]), [
+    'one phone session: A-2, A-3. It clears 2 items and lets 4 tickets start. Recommended: do them in one phone session, then answer with what you saw.', 'A-2: Check it on a real phone.', 'A-3: Needs a phone session.']);
+}
+
+// ---- AC4: a priced run's price
+{
+  const b = batch({ 'A-5': asks('Needs a priced run of the grader.') });
+  const ev = (id, ticket, cents, at, repo = 'acme__app') => [{ kind: 'reserve', id, repo, ticket, cents: 900, at }, { kind: 'settle', id, cents, at }];
+  const price = (spend) => group(list(b, { spend }), 'priced').price;
+  t('AC4 no recorded cost says the price is unknown', price([]), 'A-5 price unknown, as no cost is recorded');
+  t('AC4 and the line says so', askLines(group(list(b), 'priced'))[0].includes('Price: A-5 price unknown'), true);
+  t('AC4 another repo\'s cost is not its price', price(ev('1', 'A-5', 50, '2026-12-18T10:00:00Z', 'acme__web')), 'A-5 price unknown, as no cost is recorded');
+  t('AC4 the price is the ticket\'s latest recorded cost, every call of that day', price([...ev('1', 'A-5', 999, '2026-12-10T10:00:00Z'), ...ev('2', 'A-5', 40, '2026-12-18T10:00:00Z'), ...ev('3', 'A-5', 25, '2026-12-18T11:00:00Z'), ...ev('4', 'A-9', 700, '2026-12-19T10:00:00Z')]),
+    'A-5 $0.65 (its last recorded cost, 2026-12-18)');
+  t('AC4 with none of its own, the repo\'s latest is named as another ticket\'s', price(ev('4', 'A-9', 700, '2026-12-19T10:00:00Z')), 'A-5 $7.00 (not its own: A-9\'s last recorded cost, 2026-12-19)');
+  t('AC4 a reservation not settled is no cost', price([ev('5', 'A-5', 1, '2026-12-19T10:00:00Z')[0]]), 'A-5 price unknown, as no cost is recorded');
+}
+
+// ---- AC5: numbers hold from day to day
+{
+  const two = { 'A-1': asks('Which colour?'), 'A-2': asks('Check it on a real phone.') };
+  const day1 = list(batch(two)), n1 = (l, act) => l.groups.find((g) => g.act.startsWith(act))?.n;
+  const day2 = list(batch({ ...two, 'A-3': asks('Open staging and check it.', '2026-12-01T10:00:00.000Z'), 'H-1': held('A-3') }), { last: day1, now: NOW + DAY });
+  t('AC5 an unchanged group keeps its number, though a new one now ranks first', [day2.groups[0].act, n1(day2, 'answer') === n1(day1, 'answer'), n1(day2, 'phone') === n1(day1, 'phone'), n1(day2, 'staging')], ['staging', true, true, 3]);
+  const day3 = list(batch({ 'A-4': asks('Which size?') }), { last: day2, now: NOW + 2 * DAY });
+  t('AC5 a new group never takes a number a group had yesterday', day3.groups.map((g) => g.n), [4]);
+  const back = list(batch(two), { last: day3, now: NOW + 3 * DAY });
+  t('AC5 a group back within two weeks has its number again', [n1(back, 'answer') === n1(day1, 'answer'), n1(back, 'phone') === n1(day1, 'phone')], [true, true]);
+  t('a number no group has had for two weeks is used again', list(batch({ 'A-5': asks('Which font?') }), { last: day3, now: NOW + 40 * DAY }).groups.map((g) => g.n), [1]);
+}
+
+// ---- AC3, over real queues: an answer to a number is recorded on each member
+const queueOf = (slug) => join(process.env.DESK_HOME, 'repos', slug, 'queue.json');
+const place = (slug, tickets) => {
+  const state = join(process.env.HOME, '.desk-autopilot', slug), conf = join(T, 'config', 'repos', slug);
+  for (const d of [dirname(queueOf(slug)), join(state, 'triage'), conf, join(T, 'checkout', slug)]) mkdirSync(d, { recursive: true });
+  spawnSync('git', ['init', '-q', join(T, 'checkout', slug)]);
+  writeFileSync(queueOf(slug), JSON.stringify({ batch: 'b', tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, title: k, ...v }])) }));
+  writeFileSync(join(conf, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`${slug.replace('__', '/')}\` |\n\n## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Name | \`Sam Person\` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${join(T, 'checkout', slug)}\` |\n\n## 4. Work\n\n| Field | Value |\n|---|---|\n| Tracker | \`none\` |\n`);
+};
+t('with no repo configured there is no list, and nothing is written', askList(), null);
+mkdirSync(process.env.DESK_HOME, { recursive: true });
+symlinkSync(BIN, join(process.env.DESK_HOME, 'bin')); // record runs answer.mjs and queue.mjs as installed
+const ago = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+place('acme__shop', { 'S-1': asks('Check the menu on a real phone.', ago, { lane: 'A' }), 'S-2': asks('Needs a phone session: does it ring?', ago, { lane: 'A' }), 'S-3': asks('Which colour?', ago, { lane: 'A' }) });
+const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask-groups.mjs'), ...args], { encoding: 'utf8', env: process.env, cwd: T }); return { code: r.status, out: `${r.stdout}${r.stderr}` }; };
+{
+  const l = askList(), phone = group(l, 'phone');
+  t('the real list groups the two phone asks', keys(phone), ['S-1', 'S-2']);
+  const listed = cli('list');
+  t('list prints it', [listed.code, listed.out.includes(`${phone.n}. one phone session: S-1, S-2.`)], [0, true]);
+  // The check-in carries the same list, and its push counts it.
+  const at = new Date(Date.now()), dir = digestDir();
+  const sent = await checkin({ times: ['00:00'], now: at, dir, list: [], bin: BIN, self: 'acme__shop' });
+  const page = () => readFileSync(sent.page, 'utf8');
+  t('AC2 the check-in page has the numbered list, under the same numbers', page().includes(`- [ ] **${phone.n}.** one phone session: S-1, S-2.`), true);
+  t('AC2 the push counts it', /, 2 action\(s\) only you can do, .* across 1 repo\(s\)/.test(sent.push?.text), true);
+
+  const later = (days, asksOf) => checkin({ times: ['00:00'], now: new Date(at.getTime() + days * DAY), dir: join(T, 'pushes', 'digest'), list: [], bin: BIN, self: 'acme__shop', asksOf });
+  const day1 = await later(0, () => l), day2 = await later(1, () => l), day3 = await later(2, () => ({ groups: [...l.groups, { ...phone, n: 9, sig: 'you staging' }] }));
+  t('a group pushes the page the day it is new, and not again', [day1.push, day2.push, day3.push].map(Boolean), [true, false, true]);
+  const broken = await later(3, () => { throw new Error('no map'); });
+  t('a list that cannot be built says so on the page, which is still sent', [broken.status, readFileSync(broken.page, 'utf8').includes('could not be built: no map')], ['sent', true]);
+
+  const res = cli('answer', String(phone.n), 'answer', 'Both work on my phone.');
+  t('AC3 the answer is taken, with a line for each member', [res.code, ['S-1', 'S-2'].every((k) => res.out.includes(`shop ${k}: `)), res.code ? res.out : ''], [0, true, '']);
+  const tickets = JSON.parse(readFileSync(queueOf('acme__shop'), 'utf8')).tickets;
+  t('AC3 every member is answered and requeued, and no other ticket is', ['S-1', 'S-2', 'S-3'].map((k) => tickets[k].state), ['triaged', 'triaged', 'parked']);
+  const brief = (k) => readFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__shop', 'briefings', `${k}.md`), 'utf8').includes('Both work on my phone.');
+  t('AC3 each member\'s briefing holds it', [brief('S-1'), brief('S-2')], [true, true]);
+  t('the page marks the group answered', page().includes(`- [x] **${phone.n}.** `), true);
+  t('a number on no list is refused', cli('answer', '99', 'done').code, 11);
+  const other = askList().groups.find((g) => keys(g).includes('S-3'));
+  t('AC5 the group left keeps its number', other.n, l.groups.find((g) => keys(g).includes('S-3')).n);
+  const no = cli('answer', String(other.n), 'approve-all');
+  t('an action it does not know is refused with the usage', [no.code, no.out.startsWith('usage: ')], [11, true]);
+}
+
+console.log(fails ? `${fails} FAILED` : 'all passed');
+process.exit(fails ? 1 : 0);
