@@ -6,12 +6,13 @@
 //               reviewed and opened in three sessions is one attempt. A fix try or a restart begins another
 //   activity    `review` for a try told to change no code (model-router-evidence.mjs NO_CODE), else `build`
 //   route       the harness, provider, model and effort its first session ran on
-//   outcome     `accepted` for the attempt that had the ticket when its first verified merge landed: the last of
-//               its activity started before it, so one head counts once however many attempts it took.
-//               `unverified` where something is held against it (attemptOutcomes), whether or not it merged, so work
-//               that could never count as accepted never counts as failed either, and `open` where the ticket still
+//   outcome     `accepted` for the attempt that had the ticket when it merged: the last of its activity started
+//               before, so one head counts once however many attempts it took. `unverified` where its own last start
+//               has anything but its cost held against it (attemptOutcomes), whether or not it merged, so work that
+//               could never count as accepted never counts as failed either, and `open` where the ticket still
 //               waits: neither is a result yet, so neither is in a cohort's attempts. Any other is why it was not
 //               accepted: what cut it short (stopCause), what the try after it was for, or how it stopped
+//   before      the unverified attempts that led to an accepted one, whose cost and time are part of its own
 //   month       the UTC month it ended in, or, for one that led to an acceptance, the month the accepted one ended in
 //   usd         what its tokens cost at API prices, notional on a subscription
 //   plan        its share of the plan fees of the months its runs ended in (planCosts), by the 7-day points they
@@ -53,6 +54,10 @@ const FIRST_STAGES = ['0', 'task'], SENT_BACK = ['fix', NO_CODE];
 const carriesOn = (r, rows) => r.kind === 'resumed' || r.path === 'handoff' || (r.session != null && !SENT_BACK.includes(r.kind) && rows.some((x) => x.session === r.session))
   || (r.kind === 'unknown' && r.start_stage != null && !FIRST_STAGES.includes(r.start_stage));
 
+// Whether what start `r` ran on and how it ended are recorded. A cost nobody recorded, as a killed session's, is said
+// beside the figures it is missing from (`total`).
+const evidenced = (r) => r.held.every((h) => h === 'cost_unknown');
+
 // Why attempt `a` was not accepted, `next` being the one of its activity after it and `tries` its ticket's fix tries.
 function reasonOf(a, next, tries) {
   const { cut = null, class: ended = null } = a.rows.at(-1).result ?? {};
@@ -76,13 +81,17 @@ export function ticketAttempts({ outcome, lines, tries = [], size = null }) {
     else groups.push({ activity: r.kind === NO_CODE ? 'review' : 'build', rows: [r] });
   }
   const merges = [...outcome.accepted].sort((a, b) => timeOf(a.at) - timeOf(b.at));
-  const verified = merges.find((m) => !m.held.length), merge = verified ?? merges[0];
   for (const activity of ACTIVITIES) {
     const its = groups.filter((g) => g.activity === activity);
-    const credited = merge && its.findLast((g) => timeOf(g.rows[0].at) <= timeOf(merge.at));
+    // Each merge's attempt, and the start of it that had the ticket: the first with its evidence, else the first.
+    const had = merges.flatMap((m) => {
+      const before = (r) => timeOf(r.at) <= timeOf(m.at), g = its.findLast((x) => before(x.rows[0]));
+      return g ? [{ g, start: g.rows.findLast(before) }] : [];
+    });
+    const { g: credited, start } = had.find((x) => evidenced(x.start)) ?? had[0] ?? {};
     its.forEach((g, i) => {
-      const why = g === credited ? (verified ? 'accepted' : 'unverified') : reasonOf(g, its[i + 1] ?? null, tries);
-      g.outcome = g !== credited && why !== 'open' && g.rows.at(-1).held.length ? 'unverified' : why;
+      const why = g === credited ? 'accepted' : reasonOf(g, its[i + 1] ?? null, tries);
+      g.outcome = why === 'open' || evidenced(g === credited ? start : g.rows.at(-1)) ? why : 'unverified';
       g.retry = i > 0;
       g.ledTo = i <= its.indexOf(credited) ? credited : g;
     });
@@ -91,7 +100,7 @@ export function ticketAttempts({ outcome, lines, tries = [], size = null }) {
     g.runs = g.rows.flatMap((r) => r.lines).map((id) => byId.get(id)).filter(Boolean);
     g.named = g.runs.length ? g.runs : lines.filter((l) => l.session != null && l.session === g.rows[0].session).slice(-1);
   }
-  return groups.filter((g) => g.named.length).map(({ activity, rows, runs, named, outcome: ended, retry, ledTo }) => {
+  const attempts = groups.filter((g) => g.named.length).map(({ activity, rows, runs, named, outcome: ended, retry, ledTo }) => {
     const [first] = named, last = named.at(-1), took = timeOf(endOf(last)) - timeOf(first.started_at);
     const codex = first.runner === 'codex', whole = rows.every((r) => Number.isFinite(r.usd));
     // A cloud run's `ms` is its time from start to end, idle waits and all, so its active time is not known.
@@ -102,6 +111,7 @@ export function ticketAttempts({ outcome, lines, tries = [], size = null }) {
       elapsed_ms: runs.length && took >= 0 ? took : null, active_ms: timed ? sum(runs.map((l) => l.ms)) : null,
       usd: runs.length && whole ? micro(sum(runs.map(runUsd))) : null };
   });
+  return attempts.map((a, i) => ({ ...a, before: a.outcome === 'accepted' ? attempts.slice(0, i).filter((b) => b.activity === a.activity && b.outcome === 'unverified') : [] }));
 }
 
 // ---- what a plan charges a run -------------------------------------------------------------------------
@@ -130,23 +140,25 @@ export function planShares({ now, lines, pointsOf, snapshots, billing }) {
 
 // ---- a cohort ------------------------------------------------------------------------------------------
 const spendOf = (its) => ({ api: total(its.map((a) => a.usd)), plan: its.length && its.every((a) => a.plan?.low != null) ? { low: sum(its.map((a) => a.plan.low)), high: sum(its.map((a) => a.plan.high)) } : null });
+const withBefore = (its) => its.flatMap((a) => [a, ...a.before]);
 
 // What `attempts` came to. Under MIN_ATTEMPTS settled ones it gives their count alone: no figure to rank by.
 //   -> { attempts, needed, enough, open, unverified, result }, `result` null where there are not enough:
 //      { accepted, retried, rate, interval: [lo, hi], elapsed_ms, spend, plan_why, outcomes }, each outcome
 //      { outcome, attempts, active_ms, spend }, with elapsed_ms, active_ms and spend.api as { value, missing }.
-//      `retried` counts the accepted ones whose ticket had an attempt before, in this cohort or not
+//      `retried` counts the accepted ones whose ticket had an attempt before, in this cohort or not, and every cost
+//      and time of an accepted one takes in those `before` it
 export function cohortOf(attempts) {
   const settled = attempts.filter((a) => !UNSETTLED.includes(a.outcome));
   const count = (outcome) => attempts.filter((a) => a.outcome === outcome).length;
   const head = { attempts: settled.length, needed: MIN_ATTEMPTS, enough: settled.length >= MIN_ATTEMPTS, open: count('open'), unverified: count('unverified') };
   if (!head.enough) return { ...head, result: null };
-  const won = settled.filter((a) => a.outcome === 'accepted');
-  const outcomes = [...Map.groupBy(settled, (a) => a.outcome)].map(([outcome, its]) => ({ outcome, attempts: its.length, active_ms: total(its.map((a) => a.active_ms)), spend: spendOf(its) }))
+  const won = settled.filter((a) => a.outcome === 'accepted'), all = withBefore(settled);
+  const outcomes = [...Map.groupBy(settled, (a) => a.outcome)].map(([outcome, its]) => ({ outcome, attempts: its.length, active_ms: total(withBefore(its).map((a) => a.active_ms)), spend: spendOf(withBefore(its)) }))
     .sort((a, b) => (b.outcome === 'accepted') - (a.outcome === 'accepted') || b.attempts - a.attempts || (a.outcome < b.outcome ? -1 : 1));
   return { ...head, result: {
-    accepted: won.length, retried: won.filter((a) => a.retry).length, rate: won.length / settled.length, interval: wilson(won.length, settled.length), elapsed_ms: total(settled.map((a) => a.elapsed_ms)),
-    spend: spendOf(settled), plan_why: [...new Set(settled.flatMap((a) => a.plan?.why ?? []))].sort(), outcomes } };
+    accepted: won.length, retried: won.filter((a) => a.retry).length, rate: won.length / settled.length, interval: wilson(won.length, settled.length), elapsed_ms: total(all.map((a) => a.elapsed_ms)),
+    spend: spendOf(all), plan_why: [...new Set(all.flatMap((a) => a.plan?.why ?? []))].sort(), outcomes } };
 }
 
 // ---- this computer's records ---------------------------------------------------------------------------
@@ -181,7 +193,7 @@ function attemptsIn(month, { repos, lines, now }) {
       const size = states.map((s) => sizeOf(s, ticket)).find((s) => s !== 'unknown') ?? null;
       return ticketAttempts({ outcome, lines: ls, size, tries: (tries.get(ticket) ?? []).flatMap((t) => t.fix_tries ?? []).sort((a, b) => timeOf(a?.at) - timeOf(b?.at)) });
     });
-  }).filter((a) => a.month === month).map((a) => ({ ...a, plan: planOf(a) }));
+  }).filter((a) => a.month === month).map((a) => ({ ...a, plan: planOf(a), before: a.before.map((b) => ({ ...b, plan: planOf(b) })) }));
 }
 
 // The attempts at `repos`' tickets that count in UTC month `month`, the newest a run ended in where it is null, with

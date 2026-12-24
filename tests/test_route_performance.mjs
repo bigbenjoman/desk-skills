@@ -21,7 +21,7 @@ const at = (h, d = 10) => `2026-11-${d}T${String(h).padStart(2, '0')}:00:00Z`;
 // One start `n` of a ticket, an hour long from `n` o'clock, and its ledger line.
 const start = (n, more = {}) => ({ session: `s${n}`, at: at(n), kind: 'fresh', path: 'main', start_stage: '0', usd: 1, result: { class: 'done', at: at(n + 1), cut: null }, held: [], lines: [`l${n}`], ...more });
 const line = (n, more = {}) => ({ id: `l${n}`, repo: 'acme__web', ticket: 'WEB-1', session: `s${n}`, run: `s${n}`, runner: 'claude', login: 'plan', model: 'pro', actual_model: 'pro', effort: 'high', started_at: at(n), ended_at: at(n + 1), ms: 1_800_000, usd: 1, ...more });
-const merge = (n, held = []) => ({ pr: 7, head: 'c'.repeat(40), at: at(n), held });
+const merge = (n) => ({ pr: 7, head: 'c'.repeat(40), at: at(n) });
 const ticket = (starts, { accepted = [], tries = [], lines = starts.map((_, i) => line(i + 1)) } = {}) => ticketAttempts({ outcome: { repo: 'acme__web', ticket: 'WEB-1', attempts: starts, accepted }, lines, tries });
 const ended = (as) => as.map((a) => [a.activity, a.outcome]);
 
@@ -36,7 +36,12 @@ t('an attempt with a run whose cost is unknown has none, never the rest of it', 
 const twice = ticket([start(1), start(3, { kind: 'fix' })], { accepted: [merge(6), merge(8)], tries: [{ kind: 'checks', at: at(2) }], lines: [line(1), line(3)] });
 t('AC1 a head accepted after two attempts is one completion, the second attempt\'s, and the first says why it was not', ended(twice), [['build', 'checks'], ['build', 'accepted']]);
 t('a review try after the build does not take the build\'s acceptance', ended(ticket([start(1), start(2, { kind: 'no_code' })], { accepted: [merge(5)] })), [['build', 'accepted'], ['review', 'accepted']]);
-t('a merge with evidence missing is unverified, never accepted', ended(ticket([start(1)], { accepted: [merge(5, ['model_unverified'])] })), [['build', 'unverified']]);
+t('a merge with evidence missing is unverified, never accepted', ended(ticket([start(1, { held: ['model_unverified'] })], { accepted: [merge(5)] })), [['build', 'unverified']]);
+t('each attempt is judged on its own evidence, not on that of a review before the merge, nor a review on its build\'s', [[['model_unverified'], []], [[], ['no_result']]].map(([build, review]) => ended(ticket([start(1, { held: build }), start(2, { kind: 'no_code', held: review })], { accepted: [merge(5)] }))),
+  [[['build', 'unverified'], ['review', 'accepted']], [['build', 'accepted'], ['review', 'unverified']]]);
+const died = { held: ['cost_unknown'], usd: null, result: { class: 'killed', at: at(2), cut: 'died' } };
+t('a session that died has no cost but is a failure all the same, and an acceptance with no cost is one too', [ended(ticket([start(1, died), start(3, { kind: 'restarted' })], { accepted: [merge(6)], lines: [line(1, { usd: null }), line(3)] })), ended(ticket([start(1, { held: ['cost_unknown'], usd: null })], { accepted: [merge(5)] }))],
+  [[['build', 'died'], ['build', 'accepted']], [['build', 'accepted']]]);
 t('what cut an attempt short comes before what the next was for', ended(ticket([start(1, { result: { class: 'killed', at: at(2), cut: 'usage_limit' } }), start(2, { kind: 'restarted' }), start(3, { kind: 'restarted', result: { class: 'failed', at: at(4), cut: null } })])), [['build', 'usage_limit'], ['build', 'again'], ['build', 'failed']]);
 const late = (n, day) => line(n, { started_at: `2026-${day}T01:00:00Z`, ended_at: `2026-${day}T02:00:00Z` });
 const across = ticketAttempts({ outcome: { repo: 'acme__web', ticket: 'WEB-1', attempts: [start(1, { at: '2026-11-30T01:00:00Z' }), start(2, { at: '2026-12-01T01:00:00Z', kind: 'fix' }), start(3, { at: '2027-01-05T01:00:00Z', kind: 'fix' })],
@@ -45,20 +50,25 @@ t('AC1 the attempts that led to an acceptance count in its month, whatever month
 
 // ---- cloud sessions: no cost, no proven model, and a fix goes to the session that is already live
 const cloud = (n, more = {}) => line(n, { location: 'cloud', usd: null, actual_model: null, ...more }), held = ['model_unverified', 'cost_unknown'];
-t('work that could never count as accepted does not count as failed either', ended(ticket([start(1, { held, usd: null }), start(2, { kind: 'restarted', held, usd: null })], { accepted: [merge(5, held)], lines: [cloud(1), cloud(2)] })), [['build', 'unverified'], ['build', 'unverified']]);
+t('work that could never count as accepted does not count as failed either', ended(ticket([start(1, { held, usd: null }), start(2, { kind: 'restarted', held, usd: null })], { accepted: [merge(5)], lines: [cloud(1), cloud(2)] })), [['build', 'unverified'], ['build', 'unverified']]);
 t('and one still waiting is open, whatever is held against it', ended(ticket([start(1, { held: ['no_result'], result: null })])), [['build', 'open']]);
-const live = ticket([start(1, { path: 'cloud', held, usd: null }), start(3, { session: 's1', kind: 'fix', path: 'cloud', held, usd: null, lines: [] }), start(4, { session: 's1', kind: 'fix', path: 'cloud', held, usd: null, lines: [] })], { accepted: [merge(6, held)], lines: [cloud(1)] });
+const live = ticket([start(1, { path: 'cloud', held, usd: null }), start(3, { session: 's1', kind: 'fix', path: 'cloud', held, usd: null, lines: [] }), start(4, { session: 's1', kind: 'fix', path: 'cloud', held, usd: null, lines: [] })], { accepted: [merge(6)], lines: [cloud(1)] });
 t('a fix sent to a live cloud session is another attempt, on its route, with a cost and times nobody recorded', live.map((a) => [a.host, a.model, a.runs.length, a.usd, a.elapsed_ms, a.retry]), [['cloud', 'pro', 1, null, 3_600_000, false], ['cloud', 'pro', 0, null, null, true], ['cloud', 'pro', 0, null, null, true]]);
 t('a cloud run\'s time from start to end is not given as active time', live[0].active_ms, null);
 
 // ---- AC2: a cohort
-const many = (n, outcome, more = {}) => Array.from({ length: n }, (_, i) => ({ repo: 'acme__web', ticket: `${outcome}-${i}`, outcome, usd: 500_000, plan: { low: 400_000, high: 600_000 }, elapsed_ms: 1_800_000, active_ms: 600_000, ...more }));
+const many = (n, outcome, more = {}) => Array.from({ length: n }, (_, i) => ({ repo: 'acme__web', ticket: `${outcome}-${i}`, outcome, usd: 500_000, plan: { low: 400_000, high: 600_000 }, elapsed_ms: 1_800_000, active_ms: 600_000, before: [], ...more }));
 t('AC2 nineteen attempts give a count and no figure', cohortOf(many(19, 'accepted')), { attempts: 19, needed: 20, enough: false, open: 0, unverified: 0, result: null });
 t('AC2 and open or unverified ones do not make up the number', cohortOf([...many(19, 'accepted'), ...many(4, 'open'), ...many(2, 'unverified')]), { attempts: 19, needed: 20, enough: false, open: 4, unverified: 2, result: null });
 const { result } = cohortOf([...many(20, 'accepted'), ...many(3, 'checks'), ...many(2, 'usage_limit', { usd: null, plan: { why: ['run_use_unread'] } })]);
 t('25 attempts, 20 accepted, with the interval the board shows', [result.accepted, result.rate, result.interval.map((x) => Math.round(x * 100)), result.outcomes.map((o) => [o.outcome, o.attempts])], [20, 0.8, [61, 91], [['accepted', 20], ['checks', 3], ['usage_limit', 2]]]);
 t('a cost some attempts did not record says how many, and the plan\'s share is then unknown with its reason', [result.spend, result.plan_why], [{ api: { value: 11_500_000, missing: 2 }, plan: null }, ['run_use_unread']]);
 t('an acceptance after a retry is one though a filter or the month leaves the first attempt out', cohortOf([...many(19, 'accepted'), twice[1]]).result.retried, 1);
+const ledBy = (usd, row) => ticket([start(1, { held: ['model_unverified'], ...row }), start(3, { kind: 'fix' })], { accepted: [merge(6)], lines: [line(1, { usd }), line(3)] });
+const paid = [ledBy(1, {}), ledBy(null, { usd: null })].map((as) => cohortOf([...many(19, 'accepted'), ...as]));
+t('AC1 an unverified attempt that led to an acceptance is in no count but its own, and its cost and time are in the acceptance\'s, or said to be missing', paid.map(({ attempts, unverified, result: r }) => [attempts, unverified, r.accepted, r.spend.api, r.elapsed_ms.value, r.outcomes[0].spend.api]),
+  [[20, 1, 20, { value: 11_500_000, missing: 0 }, 11.5 * 3_600_000, { value: 11_500_000, missing: 0 }], [20, 1, 20, { value: 10_500_000, missing: 1 }, 11.5 * 3_600_000, { value: 10_500_000, missing: 1 }]]);
+t('AC1 and they stay with it where a filter leaves the first attempt out', cohortOf([...many(19, 'accepted'), ledBy(1, {})[1]]).result.spend.api.value, 11_500_000);
 t('no attempts have no interval', wilson(0, 0), null);
 
 // ---- a plan's share: 40 points of the 7-day limit are this ticket's, 20 another owner's, of a $200 fee

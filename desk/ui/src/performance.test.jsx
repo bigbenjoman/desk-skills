@@ -87,7 +87,7 @@ describe('My performance', () => {
     expect(screen.getByRole('columnheader', { name: 'Spend at API prices' })).toBeTruthy();
     const notes = document.querySelector('[data-notes]').textContent;
     expect(notes).toContain('the plan’s share isn’t known because the month isn’t over and some runs’ plan use wasn’t read.');
-    expect(notes).toContain('Not counted: 2 still open and 1 without full evidence.');
+    expect(notes).toContain('Not counted: 2 still open and 1 without full evidence. One without full evidence that led to an acceptance still adds its spend and time.');
   });
 
   it('every filter has a name, in reading order, and offers what the server gave', async () => {

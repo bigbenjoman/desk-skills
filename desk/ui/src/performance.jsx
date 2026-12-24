@@ -143,7 +143,7 @@ function Results({ body, go }) {
       </dl>
       <Outcomes result={result} planned={planned} fx={fx} />
       <div data-notes="" className="mt-3 flex flex-col gap-2 text-[13px] text-muted-fg">
-        <p className="m-0">{plural(result.accepted, 'ticket')} accepted · {result.retried} after a retry. Each attempt includes its checks and self-review; a fix sent back is another attempt. {uncounted(cohort) || 'No open outcomes.'} The interval treats attempts as independent, so retries may widen it.</p>
+        <p className="m-0">{plural(result.accepted, 'ticket')} accepted · {result.retried} after a retry. Each attempt includes its checks and self-review; a fix sent back is another attempt. {uncounted(cohort) || 'No open outcomes.'} {cohort.unverified > 0 && 'One without full evidence that led to an acceptance still adds its spend and time. '}The interval treats attempts as independent, so retries may widen it.</p>
         <p className="m-0">{planned ? 'Allocated spend is each attempt’s share of its plan’s monthly fee.' : `Spend is what the tokens would cost at API prices, not what your plan charges${why.length ? `: the plan’s share isn’t known because ${listed(why)}` : ''}.`} Converted at 1 USD = £{rate}.</p>
         <p className="m-0">Published scores use other harnesses and another cost basis, so none is counted here. <a href="/models" onClick={(e) => { e.preventDefault(); go('/models'); }} className="font-medium text-focus">See them in the Catalogue →</a></p>
       </div>
