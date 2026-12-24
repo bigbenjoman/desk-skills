@@ -612,6 +612,33 @@ export function cacheScenarios({ usage = [], ...rest }) {
   return { measured: costBill({ ...rest, usage }), ...Object.fromEntries(CACHE_SHARES.map((s) => [`cache_${s}`, at(s)])) };
 }
 
+// ---- a plan fee over what its allowance went on ----------------------------------------------
+// A decimal amount in whole millionths, a half rounded up.
+function micros(text) {
+  const { n, d } = decimal(text), one = 10n ** BigInt(d);
+  return (n * 2_000_000n + one) / (2n * one);
+}
+// Whole number `total` split in proportion to `weights`, the parts adding up to it exactly: what rounding
+// down leaves goes one each to the largest remainders. null where no weight is over 0.
+function splitWhole(total, weights) {
+  if (!weights.every((w) => Number.isFinite(w) && w >= 0)) throw new Error(`costs: not weights to split by: ${JSON.stringify(weights)}`);
+  const units = weights.map((w) => BigInt(Math.round(w * 1e6)));
+  const all = units.reduce((n, u) => n + u, 0n);
+  if (all === 0n) return null;
+  const parts = units.map((u, i) => ({ i, n: total * u / all, left: total * u % all }));
+  const short = Number(total - parts.reduce((n, p) => n + p.n, 0n));
+  for (const p of [...parts].sort((a, b) => (a.left === b.left ? a.i - b.i : a.left > b.left ? -1 : 1)).slice(0, short)) p.n += 1n; // cut-ok: a list
+  return parts.map((p) => Number(p.n));
+}
+// One plan fee (as costBill's `fees` take it) split by `weights`, in whole millionths of its own currency and
+// of GBP, each adding up to the fee exactly. Either is null where it is not known, the reason in `missing`.
+//   -> { currency, amount: [micros] | null, gbp: [micros] | null, missing }
+export function splitPlanFee({ fee, fx = [], weights }) {
+  const [{ currency, charges: [c] }] = costBill({ fees: [fee], fx }).fees;
+  const of = (text) => (text == null ? null : splitWhole(micros(text), weights));
+  return { currency, amount: of(c.amount), gbp: of(c.gbp), missing: c.missing };
+}
+
 // ---- what the conversation is shown ----------------------------------------------------------
 const detail = (e) => {
   if (e.supplier === 'github') return `account ${e.account}, ${e.readable == null ? 'readable unknown (gh signed out)' : e.readable ? 'readable' : 'not readable: another account'}`;
