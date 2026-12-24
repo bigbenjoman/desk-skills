@@ -21,11 +21,12 @@ export const poundsOf = (e, fx) => {
   const rate = e.currency === 'GBP' ? 1 : fx?.[e.currency]?.gbp;
   return rate ? (e.cost_micro / 1e6) * rate : null;
 };
+export const poundText = (n) => (n > 0 && n < 0.01 ? 'Under £0.01' : `£${n.toFixed(2)}`);
 export function costText(e, fx) {
   if (e?.cost_micro == null) return 'No API price';
   const gbp = poundsOf(e, fx), mark = e.cost_caveat ? '*' : '';
   if (gbp == null) return `${(e.cost_micro / 1e6).toFixed(2)} ${e.currency}${mark}`;
-  return `${gbp > 0 && gbp < 0.01 ? 'Under £0.01' : `£${gbp.toFixed(2)}`}${mark}`;
+  return `${poundText(gbp)}${mark}`;
 }
 export const timeText = (e) => (e?.time_s == null ? 'No time' : e.time_s >= 3600 ? `${(e.time_s / 3600).toFixed(1)} hours` : `${(e.time_s / 60).toFixed(1)} min`);
 export const scoreText = (e) => (e?.score == null ? 'No score' : String(Math.round(e.score)));
@@ -42,7 +43,7 @@ export const daysOld = (iso, now) => Math.floor((now - Date.parse(iso)) / DAY);
 export const PLAN = { claude: 'Claude plan', codex: 'Codex plan', 'opencode-go': 'OpenCode Go' };
 const PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
 const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
-const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
+export const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
 const uniq = (xs) => [...new Set(xs)];
 export const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
 // The routes its plan, a search and the filters go by: those that can be run where one can, so a model that can be

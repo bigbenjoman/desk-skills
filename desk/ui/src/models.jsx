@@ -1,9 +1,10 @@
-// The Models screen (approved boards catalogue-v4): one catalogue in three views, Ranked (/models), Effort levels
-// (/models/efforts) and 8 local agents (/models/local), and where its figures come from, the source registry
-// (/models/sources, board v3 `sources`). Read from GET /api/models and GET /api/sources, again whenever the change
-// stream says another revision is in force or a source was read. The server ranks and judges; the window only chooses among its rows
-// (models-catalogue.js), so a model with no rank never gets one here. A tab or button of a screen Desk
-// does not have yet (Compare, Routing & capacity, My performance) is not drawn.
+// The Models screen (approved boards catalogue-v4 and compare): one catalogue in three views, Ranked (/models), Effort
+// levels (/models/efforts) and 8 local agents (/models/local), the models ticked in it side by side (/models/compare,
+// models-compare.jsx), and where its figures come from, the source registry (/models/sources, board v3 `sources`).
+// Read from GET /api/models and GET /api/sources, again whenever the change stream says another revision is in force or
+// a source was read. The server ranks and judges; the window only chooses among its rows (models-catalogue.js), so a
+// model with no rank never gets one here. A tab of a screen Desk does not have yet (Routing & capacity, My
+// performance) is not drawn.
 //
 // What is wrong with a source, a plan's quota or a route is said over every view (Feed), with what to do next. Refresh
 // reads again what Desk has saved and nothing else: no read here asks a provider, runs a model or changes a subscription.
@@ -13,9 +14,12 @@ import { Icon } from './icons.jsx';
 import { useKept } from './kept.js';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import {
-  activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, linkOf, localBrief, localSaid, memoryText, nameAt,
+  activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, localBrief, localSaid, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
 } from './models-catalogue.js';
+import { Compare, useCompared } from './models-compare.jsx';
+import { MAX_PICKED, pickOf as tickOf, pickedModel } from './models-compare.js';
+import { BTN, CELL, chosen, CONTROL, GROUP, Notice, Site, Sites, Sub, Table, Th } from './models-parts.jsx';
 import { ageText, beforeCommand, commandOf, keptNotice, limitNotices, methodOf, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
 import { readAgain, readFailed, readPages, readTrusted } from './resources.js';
 import { Button, useDialog } from './system.jsx';
@@ -23,8 +27,8 @@ import { useNow } from './usage-figures.js';
 import { listed, plural } from './words.js';
 
 const VIEWS = [['ranked', '/models', 'Ranked'], ['efforts', '/models/efforts', 'Effort levels'], ['local', '/models/local', '8 local agents']];
-const REGISTRY = '/models/sources';
-const viewOf = (path) => (path === REGISTRY ? 'sources' : VIEWS.find(([, to]) => to === path)?.[0] ?? 'ranked');
+const COMPARE = '/models/compare', REGISTRY = '/models/sources';
+const viewOf = (path) => ({ [COMPARE]: 'compare', [REGISTRY]: 'sources' }[path] ?? VIEWS.find(([, to]) => to === path)?.[0] ?? 'ranked');
 const ORDERS = [['balance', 'Balanced', 'Best balance'], ['quality', 'Best quality', 'Best quality'], ['cost', 'Lowest cost', 'Best on a budget'], ['speed', 'Fastest', 'Best for speed']];
 // Every harness together: the index scores each model in one of its own, and each row says which. Each url names its owner,
 // so nothing kept of one owner's is ever drawn as another's.
@@ -32,33 +36,11 @@ const urlOf = (query, owner) => `/api/models?${query}&harness=any&limit=200${own
 const sourcesOf = (owner) => `/api/sources${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`;
 // The catalogue in whichever order it is asked for: another order's copy stands in for one that cannot be read.
 const readList = readTrusted(readPages, (url) => url.replace(/([?&]order=)[^&]*/, '$1'));
-const MAX_PICKED = 4;
 // The rows drawn at first, and added by Show more: a search over thousands never draws them all.
 const ROWS = 40;
 
-const CONTROL = 'h-[33px] rounded-md border border-border bg-background px-2.5 text-[13px] text-foreground';
-const BTN = `${CONTROL} inline-flex shrink-0 items-center px-3 font-medium hover:bg-muted disabled:opacity-50`;
-const GROUP = 'flex flex-wrap gap-1 rounded-lg border border-border bg-subtle p-[3px]';
-const CHOICE = 'inline-flex min-h-[31px] items-center rounded-md px-3 text-[13px] font-medium no-underline';
-const chosen = (on) => `${CHOICE} ${on ? 'bg-primary text-primary-fg' : 'text-foreground hover:bg-muted'}`;
 const TAG = { good: 'bg-done-bg text-done', warn: 'bg-needs-bg text-needs', plain: 'bg-subtle text-muted-fg', none: 'text-muted-fg' };
 const Tag = ({ word, tone }) => <span data-verdict="" className={`inline-block rounded-[5px] px-[7px] py-0.5 text-xs leading-[17px] font-medium whitespace-nowrap ${TAG[tone]}`}>{word}</span>;
-const Sub = ({ children }) => <span className="block text-xs leading-[17px] font-normal text-muted-fg">{children}</span>;
-
-// ---- the tables ----------------------------------------------------------------------------------------
-// It scrolls inside itself, both ways, so its header stays in sight at any width; a focused row is kept clear of
-// that header.
-function Table({ label, min, children }) {
-  return (
-    <div role="region" aria-label={label} tabIndex={0} data-table="" className="max-h-[max(20rem,calc(100dvh-7rem))] scroll-pt-28 overflow-auto rounded-lg border border-border">
-      <table className={`w-full border-separate border-spacing-0 text-[13px] leading-[19px] tabular-nums [&_tbody>tr:last-child>*]:border-b-0 ${min}`}>{children}</table>
-    </div>
-  );
-}
-const Th = ({ width, right = false, sub, children }) => (
-  <th scope="col" style={{ width }} className={`sticky top-0 z-10 border-b border-border bg-subtle p-2.5 align-bottom font-medium ${right ? 'text-right' : 'text-left'}`}>{children}{sub && <Sub>{sub}</Sub>}</th>
-);
-const CELL = 'border-b border-border px-2.5 py-[11px]';
 const FIGURE = `${CELL} text-right text-[15px]`;
 
 function Bar({ parts, className = '' }) {
@@ -70,12 +52,6 @@ function Bar({ parts, className = '' }) {
 }
 
 // ---- what every view shares ----------------------------------------------------------------------------
-function Site({ name, site }) {
-  const to = linkOf(site);
-  if (!to) return name;
-  return <a href={to} title="Opens in your browser" className="text-focus underline underline-offset-2" onClick={(e) => { e.preventDefault(); window.desk?.openExternal?.(to); }}>{name}</a>;
-}
-const Sites = ({ credits }) => credits.map((c, i) => <span key={c.site}>{i > 0 && (i === credits.length - 1 ? ' and ' : ', ')}<Site {...c} /></span>);
 const indexCredits = (items) => creditsOf(items.flatMap((m) => m.efforts.map((e) => e.source)));
 
 // Memoised, as the pick is: both read every model, which a keystroke in the search changes nothing of.
@@ -91,16 +67,6 @@ const Credit = memo(function Credit({ body, children }) {
     </p>
   );
 });
-
-function Notice({ title, children, action = null, ...data }) {
-  return (
-    <section {...data} className="rounded-lg border border-border bg-subtle px-5 py-15 text-center">
-      <h2 className="m-0 mb-1.5 text-[17px] font-semibold tracking-tight">{title}</h2>
-      <p className="mx-auto my-0 max-w-[46ch] text-[13px] text-muted-fg">{children}</p>
-      {action && <div className="mt-3.5">{action}</div>}
-    </section>
-  );
-}
 
 const BARS = [92, 78, 86, 70, 88, 74, 82];
 function Loading({ what = 'model scores' }) {
@@ -163,7 +129,7 @@ const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, isPick,
       <tr data-row={m.id} data-picked={picked ? '' : undefined} className={tint}>
         <th scope="row" className={`${CELL} text-left font-normal`}>
           <div className="flex items-center gap-2.5">
-            <input type="checkbox" checked={picked} disabled={!picked && full} onChange={() => onPick(m.id)} aria-label={`Compare ${m.release}`}
+            <input type="checkbox" checked={picked} onChange={() => onPick(m, best)} aria-label={`Compare ${m.release}`}
               title={!picked && full ? `Up to ${MAX_PICKED} models can be compared` : undefined} className="m-0 size-4 shrink-0 accent-focus" />
             <div className="min-w-0 flex-1"><div className="font-semibold">{nameAt(m, best?.measured ? best : null)}</div><Sub>{m.publisher}{m.desk_default && m.desk_default === best?.effort ? ' · Desk default' : ''}</Sub></div>
             {several && (
@@ -224,28 +190,30 @@ function FilterPanel({ items, filters, now, onApply, onClose }) {
   );
 }
 
-// `localWhy` is why the local results are not to hand, null once they are.
-function Ranked({ body, local, localWhy, now, order, setOrder }) {
+// `localWhy` is why the local results are not to hand, null once they are; `held` the ticks of models still here.
+function Ranked({ body, local, localWhy, now, order, setOrder, held, setPicked, go }) {
   const { items, fx, ranking } = body;
   const [scope, setScope] = useKept('models-scope', 'mine');
   const [query, setQuery] = useKept('models-query', '');
   const [filters, setFilters] = useKept('models-filters', {});
-  const [picked, setPicked] = useKept('models-picked', []);
-  const [comparing, setComparing] = useKept('models-comparing', false);
+  // The model a tick past the most there can be was refused for.
+  const [refused, setRefused] = useState(null);
   // The model whose efforts are open: null for the pick's until one is chosen, '' for none.
   const [opened, setOpened] = useKept('models-open', null);
   const [panel, setPanel] = useState(false);
   const [most, setMost] = useState(ROWS);
-  useEffect(() => { setMost(ROWS); }, [scope, query, filters, order, comparing]);
-  const held = useMemo(() => { const ids = new Set(items.map((m) => m.id)); return picked.filter((id) => ids.has(id)); }, [items, picked]);
-  const only = comparing && held.length > 0;
+  useEffect(() => { setMost(ROWS); }, [scope, query, filters, order]);
+  const ticked = useMemo(() => new Set(held.map(pickedModel)), [held]);
   const among = useMemo(() => inScope(items, scope, local), [items, scope, local]);
-  const rows = useMemo(() => (only ? rowsOf(items.filter((m) => held.includes(m.id))) : rowsOf(among, { query, filters, fx, now })), [items, among, only, held, query, filters, fx]);
+  const rows = useMemo(() => rowsOf(among, { query, filters, fx, now }), [among, query, filters, fx]);
   const pick = useMemo(() => pickOf(among, scope), [among, scope]);
   const open = opened ?? pick?.id;
   const active = activeFilters(filters).length;
-  // With none ticked there is nothing to compare, so the first tick starts over with every row in sight.
-  const toggle = useCallback((id) => { if (!held.length) setComparing(false); setPicked(held.includes(id) ? held.filter((x) => x !== id) : [...held, id]); }, [held]);
+  const toggle = useCallback((m, best) => {
+    const on = held.some((x) => pickedModel(x) === m.id), full = !on && held.length >= MAX_PICKED;
+    setRefused(full ? m.release : null);
+    if (!full) setPicked(on ? held.filter((x) => pickedModel(x) !== m.id) : [...held, tickOf(m.id, best?.effort)]);
+  }, [held]);
   const unfold = useCallback((id) => setOpened(open === id ? '' : id), [open]);
   const clear = () => { setQuery(''); setFilters({}); };
   return (
@@ -256,9 +224,9 @@ function Ranked({ body, local, localWhy, now, order, setOrder }) {
         <select aria-label="Which models" value={scope} onChange={(e) => setScope(e.target.value)} className={`${CONTROL} font-medium`}>{SCOPES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
         <button type="button" data-place="filters" aria-haspopup="dialog" onClick={() => setPanel(true)} className={BTN}>Filters{active > 0 && ` (${active})`}</button>
         <span role="status" data-count="" className="text-muted-fg">{plural(rows.length, 'model')}</span>
-        <button type="button" data-place="compare" aria-pressed={only} disabled={!held.length} title={held.length ? undefined : 'Tick the models to compare'} onClick={() => setComparing(!only)}
-          className={`${BTN} ml-auto ${only ? 'bg-muted' : ''}`}>Compare ({held.length})</button>
+        <button type="button" data-place="compare" disabled={!held.length} title={held.length ? undefined : 'Tick the models to compare'} onClick={() => go(COMPARE)} className={`${BTN} ml-auto`}>Compare ({held.length})</button>
       </div>
+      <p role="status" data-refused="" className={refused ? 'mt-0 mb-2.5 text-[13px] text-needs' : 'sr-only'}>{refused && `You can compare up to ${MAX_PICKED} models. Untick one to add ${refused}.`}</p>
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2.5 text-[13px]">
         <span id="models-rank-by" className="font-medium">Rank by</span>
         <div role="group" aria-labelledby="models-rank-by" className={GROUP}>
@@ -274,7 +242,7 @@ function Ranked({ body, local, localWhy, now, order, setOrder }) {
             <Th width="12%" sub="Your plan">Runs on</Th><Th width="13%" sub="256 GB Mac">8 local agents</Th>
           </tr></thead>
           <tbody>{rows.slice(0, most).map(({ m, best, efforts }) => (
-            <ModelRows key={m.id} m={m} best={best} efforts={efforts} fx={fx} local={local.get(m.id)} isPick={m === pick} picked={held.includes(m.id)} full={held.length >= MAX_PICKED}
+            <ModelRows key={m.id} m={m} best={best} efforts={efforts} fx={fx} local={local.get(m.id)} isPick={m === pick} picked={ticked.has(m.id)} full={held.length >= MAX_PICKED}
               onPick={toggle} open={open === m.id} onOpen={unfold} />
           ))}</tbody>
         </Table>
@@ -285,7 +253,7 @@ function Ranked({ body, local, localWhy, now, order, setOrder }) {
         </Notice>}
       {rows.length > most && <button type="button" data-place="more" className={`${BTN} mt-3 self-start`} onClick={() => setMost(most + ROWS)}>Show {Math.min(ROWS, rows.length - most)} more of {rows.length}</button>}
       <Credit body={body}>Desk never runs Fable. Closed means the weights aren’t released.</Credit>
-      {panel && <FilterPanel items={items} filters={filters} now={now} onClose={() => setPanel(false)} onApply={(f) => { setFilters(f); setComparing(false); setPanel(false); }} />}
+      {panel && <FilterPanel items={items} filters={filters} now={now} onClose={() => setPanel(false)} onApply={(f) => { setFilters(f); setPanel(false); }} />}
     </>
   );
 }
@@ -481,13 +449,17 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const owner = snapshot.models?.scope ?? null;
   const again = `${snapshot.models?.rev} ${snapshot.models?.sources}`;
   const failed = "desk can't read the model catalogue.";
-  // Only the Ranked view goes by the order chosen: the others are about the balance.
-  const rankedUrl = urlOf(`order=${view === 'ranked' ? order : 'balance'}`, owner), localUrl = urlOf('view=local', owner), sourcesUrl = sourcesOf(owner);
+  const [picked, setPicked] = useKept('models-picked', []);
+  // The Ranked view, and Compare after it, go by the order chosen: the others are about the balance.
+  const rankedUrl = urlOf(`order=${['ranked', 'compare'].includes(view) ? order : 'balance'}`, owner), localUrl = urlOf('view=local', owner), sourcesUrl = sourcesOf(owner);
   const ranked = useRead(get, rankedUrl, again, failed, { read: readList, keep: true });
   const local = useRead(get, localUrl, again, failed, { read: readList });
   const sources = useRead(get, sourcesUrl, again, "desk can't read where its figures come from.");
   const localOf = useMemo(() => new Map((local?.body?.items ?? []).map((m) => [m.id, m.local])), [local?.body]);
   const [read, url] = { local: [local, localUrl], sources: [sources, sourcesUrl] }[view] ?? [ranked, rankedUrl];
+  const items = ranked?.body?.items;
+  const held = useMemo(() => { const ids = new Set(items?.map((m) => m.id)); return picked.filter((p) => ids.has(pickedModel(p))); }, [items, picked]);
+  const compared = useCompared({ on: view === 'compare', picks: held, items, order, owner, again, get });
   const at = ranked?.body?.ranking?.scores_read_at ?? null;
   const age = at ? daysOld(at, now) : 0;
   const none = read?.body ? nothing(read.body, !['local', 'sources'].includes(view)) : null;
@@ -495,14 +467,15 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
 
   const ofSources = (sources?.body?.items ?? []).map((s) => sourceNotice(s, now)).filter(Boolean);
   const ofModels = useMemo(() => limitNotices(ranked?.body?.items ?? []), [ranked?.body]);
-  const reads = [useSettled(ranked), useSettled(local), useSettled(sources)];
+  const [side, own] = [useSettled(compared.read), useSettled(compared.own)];
+  const reads = [useSettled(ranked), useSettled(local), useSettled(sources), ...(compared.url ? [side] : []), ...(compared.ownUrl ? [own] : [])];
   const kept = keptNotice(reads.find((r) => r?.unanswered));
   const recovered = useRecovered(sources?.body?.items, ofSources.map((n) => n.id), !!kept, reads.every((r) => r?.body && !r.unanswered && r.body.state !== 'unreadable'));
   const [refreshing, setRefreshing] = useState(false);
   const [refreshed, setRefreshed] = useState(null);
   const refresh = async () => {
     if (refreshing) return;
-    const urls = [rankedUrl, localUrl, sourcesUrl];
+    const urls = [rankedUrl, localUrl, sourcesUrl, compared.url, compared.ownUrl].filter(Boolean);
     setRefreshing(true);
     setRefreshed(null);
     await Promise.all(urls.map(readAgain));
@@ -521,10 +494,12 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
         <button type="button" data-place="refresh" aria-disabled={refreshing || undefined} onClick={refresh} className={`${BTN} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}</button>
       </header>
       <nav aria-label="Models pages" className="mt-1.5 mb-[18px] flex gap-6 border-b border-border text-[13px]">
-        <a href="/models" aria-current={view === 'sources' ? 'true' : 'page'} onClick={link('/models')} className="-mb-px border-b-2 border-primary py-2.5 font-medium text-focus no-underline">Catalogue</a>
+        {[['/models', 'Catalogue', view === 'compare' ? undefined : view === 'sources' ? 'true' : 'page'], [COMPARE, 'Compare', view === 'compare' ? 'page' : undefined]].map(([to, label, on]) => (
+          <a key={to} href={to} aria-current={on} onClick={link(to)} className={`-mb-px border-b-2 py-2.5 font-medium no-underline ${on ? 'border-primary text-focus' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</a>
+        ))}
       </nav>
       <Feed path={path} notices={[kept, ...ofSources, ...(view === 'sources' ? [] : ofModels)].filter(Boolean)} said={[['refresh', refreshed], ['recovered', recovered]].filter(([, text]) => text)} go={go} retry={refresh} />
-      {view !== 'sources' && (
+      {!['compare', 'sources'].includes(view) && (
         <nav aria-label="Catalogue view" className={`${GROUP} mb-4 self-start`}>
           {VIEWS.map(([id, to, label]) => <a key={id} href={to} aria-current={view === id ? 'page' : undefined} onClick={link(to)} className={chosen(view === id)}>{label}</a>)}
         </nav>
@@ -537,7 +512,8 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       {none}
       {read?.body && !none && (view === 'sources' ? <Registry items={read.body.items} owner={owner} now={now} /> : view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body?.ranking?.order === 'balance' ? ranked.body : null} />
         : view === 'efforts' ? <EffortLevels body={read.body} local={localOf} kept={!!read.unanswered} />
-          : <Ranked body={read.body} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={read.unanswered ? read.body.ranking.order : order} setOrder={setOrder} />)}
+          : view === 'compare' ? <Compare picks={held} {...compared} go={go} />
+            : <Ranked body={read.body} held={held} setPicked={setPicked} go={go} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={read.unanswered ? read.body.ranking.order : order} setOrder={setOrder} />)}
     </main>
   );
 }

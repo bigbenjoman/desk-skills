@@ -188,6 +188,7 @@ import {
 import {
   gapsOnOpenPr,
   instructionFix,
+  ownEntry,
   reviewOnlyRefusal,
   stuckAtHead,
   stuckFindings,
@@ -734,8 +735,7 @@ function withdraw(q, key, why) {
   const f = t.fix;
   const at = new Date().toISOString();
   const mark = { withdrawn: at, withdrawn_why: why };
-  // The entry the pass wrote for this try, as unrunFields (fix-tries.mjs) finds it.
-  const own = (x) => x.at === f.at && x.kind === f.kind && !x.finished;
+  const own = ownEntry(f);
   const tries = t.fix_tries ?? [];
   const kept = tries.some(own) ? tries.map((x) => (own(x) ? { ...x, ...mark } : x))
     : [...tries, { try: f.try ?? null, head: f.head ?? null, kind: f.kind, what: f.what, at: f.at ?? at, ...mark }];
