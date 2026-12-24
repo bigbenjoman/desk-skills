@@ -14,6 +14,7 @@ import {
   evaluateGate,
   externalPassed,
 } from '../gate.mjs';
+import { sameHead } from '../merge-log.mjs';
 import { localReviewSet } from '../review-threads.mjs';
 import {
   applyFix,
@@ -48,7 +49,7 @@ export function readStalled(ctx, t, x) {
   if (v.state !== 'OPEN') return { changed: `it is ${String(v.state).toLowerCase()}` };
   if (v.isDraft) return { changed: 'it is a draft' };
   // A front the driver's list gave no head for is read at the one GitHub gives.
-  if (x.head && v.head !== x.head) return { changed: `its head is ${v.head.slice(0, 9)}` };
+  if (x.head && !sameHead(v.head, x.head)) return { changed: `its head is ${v.head.slice(0, 9)}` };
   if (!STILL_READY.has(v.mergeState)) return { changed: `GitHub reads its merge state as ${v.mergeState}` };
   const checks = v.checks;
   const lists = ctx.gateLists();
@@ -116,13 +117,13 @@ export function runStalls(ctx, { stalls, seen, wake, now = Date.now(), read = re
     } else if (r.act === 'wake') lines.push(wakeLine(ctx, x, mins, wake));
     else if (r.act === 'queued') lines.push(`${head}: not woken again, as a worker has it (${r.why})`);
     else if (r.act === 'unread') lines.push(`${head}: ${r.why}; the next pass reads it again`);
+    // An outcome `rec` no longer holds is not kept from the last pass.
+    const { head: at = null, since = x.since, left } = seen[seenKey(x)] ?? {};
+    seen[seenKey(x)] = { head: at, since, ...(left ? { left } : {}), ...rec };
     if (rec.outcome?.kind === 'needs-you') {
-      if (!listed.has(holder.key)) listed.set(holder.key, { pr: x.pr, head: x.head, why: rec.outcome.why, said: x.said, since: x.since, at: rec.outcome.at, ...(x.blocking ? { blocking: x.blocking } : {}), ...(t ? {} : { ticketless: true }) });
+      if (!listed.has(holder.key)) listed.set(holder.key, { pr: x.pr, head: x.head, ...(left ? { left } : {}), why: rec.outcome.why, said: x.said, since: x.since, at: rec.outcome.at, ...(x.blocking ? { blocking: x.blocking } : {}), ...(t ? {} : { ticketless: true }) });
       lines.push(`${head}: listed in Needs you, as ${rec.outcome.why}; the driver last logged of it: ${x.said ?? 'nothing'}`);
     }
-    // An outcome `rec` no longer holds is not kept from the last pass.
-    const { head: at = null, since = x.since } = seen[seenKey(x)] ?? {};
-    seen[seenKey(x)] = { head: at, since, ...rec };
   }
   for (const t of Object.values(ctx.queue().tickets)) {
     const want = listed.get(t.key) ?? null;

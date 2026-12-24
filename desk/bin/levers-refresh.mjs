@@ -12,7 +12,6 @@
 //   node levers-refresh.mjs --stopped error <why> [<started>]   records a build that died with no result
 //
 //   import { refresh, recordStopped, pageState, serveLevers, leversUrl, whereOf, inputOf } from './levers-refresh.mjs'
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync, mkdirSync, utimesSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, join, sep } from 'node:path';
@@ -22,6 +21,7 @@ import { autopilotRoot, buildLock, buildRecord, buildView, inputFiles, leversDir
 import { ageWords, failureNote, isPageFile, pageView, renderPages, withFailure } from './levers-page.mjs';
 import { writeSlices } from './levers-slices.mjs';
 import { lock, unlock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
+import { inputsPrint } from './log-fingerprints.mjs';
 
 // A page older than this is rebuilt whatever its inputs, so the ages it shows stay current.
 const REBUILD_MS = 10 * 60 * 1000;
@@ -36,10 +36,7 @@ const filesIn = (dir) => ({ dir, page: join(dir, 'index.html'), view: join(dir, 
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 
 // The inputs' names, sizes and modification times, hashed.
-function fingerprint(opts) {
-  const parts = inputFiles(opts).map((f) => { try { const s = statSync(f); return `${f}\t${s.mtimeMs}\t${s.size}`; } catch { return `${f}\t-`; } });
-  return createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
-}
+const fingerprint = (opts) => inputsPrint(inputFiles(opts));
 
 // Where an input error is, as desk-q says it: "studia-web lever-evals.jsonl line 214". `repos` are the
 // view's, each { slug, name, config }; a file under none of them is named alone.

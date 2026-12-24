@@ -89,7 +89,7 @@ export function* decideEvidenceFailures(s) {
     const fr = fix ? fixes[p.key] : null;
     const err = p.line ? `: "${p.line}"` : '';
     const person = (why) => {
-      rec = { ...rec, call: 'person', why: `${c.why}${err}; ${why}`, action: c.action };
+      rec = { ...rec, call: 'person', act: 'shots', why: `${c.why}${err}; ${why}`, action: c.action };
       return waitOn(t.key, 'step', `${t.key}: DRAFT — PR #${n} stays draft: ${rec.why}. ${cap(c.action)}`);
     };
     if (s.dry && p.call === 'file') { yield save(t, rec); continue; }

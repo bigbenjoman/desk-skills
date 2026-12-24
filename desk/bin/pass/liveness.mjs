@@ -116,7 +116,7 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   const { E, state: STATE, DEFAULT_BRANCH, q, report, queue, sh, sayWait, logDecisions, handoffRefusal, handoffPr, prAtHandoff, applyFix } = ctx;
   logDecisions(t, log, null);
   const stage = handoffStage(said);
-  const parkIt = (why) => { q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
+  const parkIt = (why) => { q('park', t.key, '--act', 'requeue', why); report.parked.push(`${t.key}: ${why}`); };
   if (!stage) return parkIt(`handed off to "${said}", which no session starts at (only Stage ${HANDOFF_ORDER.join(', ')}), so no session was spawned. ${FROM_ZERO(t)}`);
   const refused = handoffRefusal(t, stage);
   // A rebuild try whose landing waits (fix-tries.mjs landAtHandoff) is queued as handed off: its spawn

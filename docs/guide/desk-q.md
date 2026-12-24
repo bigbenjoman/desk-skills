@@ -59,6 +59,7 @@ desk-q storefront set merge-method squash    # change one row of the repo's conf
 desk-q machine set release-channel=early     # set a value in this computer's machine profile
 desk-q --plain                  # plain text, for pipes
 desk-q --json home              # the same figures as JSON, for scripts
+desk-q --json unblock storefront   # what holds its blocked tickets, what each root frees, who acts, in what order
 desk-q --profile home           # how long a view takes to build, and its slowest functions
 ```
 

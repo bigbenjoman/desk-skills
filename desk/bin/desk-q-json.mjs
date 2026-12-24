@@ -148,6 +148,7 @@ import { keysOf } from './pass/shared.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { mergedPrs } from './queue-store.mjs';
+import { unblockLines, unblockView } from './unblock-view.mjs';
 import { windowUse } from './usage-pace.mjs';
 import { PROBE_EVERY_MS } from './usage-probe.mjs';
 import { spawnStarts } from './worker-cost.mjs';
@@ -252,7 +253,7 @@ import {
  */
 
 export const JSON_VERSION = 1;
-const JSON_VIEWS = ['home', 'repo', 'ticket', 'usage', 'costs'];
+const JSON_VIEWS = ['home', 'repo', 'ticket', 'usage', 'costs', 'unblock'];
 const msOf = (t) => (typeof t === 'number' ? (Number.isFinite(t) ? t : null) : t == null ? null : ((n) => (Number.isNaN(n) ? null : n))(Date.parse(t)));
 const isoOf = (t) => ((ms) => (ms == null ? null : new Date(ms).toISOString()))(msOf(t));
 // When an input was read, and how many seconds old that is now.
@@ -647,12 +648,20 @@ export function costsJson(repos, v, { now = Date.now(), costs = readCosts(costsP
   return envelope('costs', now, inputs, { name: v.name ?? null, charges, ...(v.name !== undefined ? {} : { listPrice: use && { period: use.period, repos: use.repos, other: use.other, unpriced: use.unpriced }, fees, cloud: cloudCosts(repos), cloudEnded: cloudEnded(repos, now) }) }, parts);
 }
 
-const JSON_USAGE = 'Which view? desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>].';
+// Repo `slug`'s unblock map (unblock-view.mjs), the last one built while its inputs stand: `inputs.view` is
+// its age, and `unread` each queue that could not be read, whose tickets it leaves out.
+export function unblockJson(slug, { now = Date.now(), view = unblockView({ now }) } = {}) {
+  const r = view.repos.find((x) => x.slug === slug);
+  if (!r) throw new Usage(`The unblock map has no repo ${slug}: its config could not be read.`);
+  return { v: JSON_VERSION, view: 'unblock', generated_at: new Date(now).toISOString(), inputs: { view: inputAge(view.at, now) }, unread: view.unread ?? [], ...r, lines: unblockLines(r) };
+}
+
+const JSON_USAGE = 'Which view? desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>] | unblock <repo>.';
 export function jsonCommand(repos, argv, now, costWith = startRefresh) {
   const [view, ...rest] = argv.filter((a) => !a.startsWith('--'));
   const k = view?.toLowerCase();
   if (!JSON_VIEWS.includes(k)) throw new Usage(JSON_USAGE);
-  const arity = { home: [0, 0], repo: [1, 1], ticket: [2, 2], usage: [0, 0], costs: [0, 1] }[k];
+  const arity = { home: [0, 0], repo: [1, 1], ticket: [2, 2], usage: [0, 0], costs: [0, 1], unblock: [1, 1] }[k];
   if (rest.length < arity[0] || rest.length > arity[1]) throw new Usage(JSON_USAGE);
   let out;
   if (k === 'home') out = homeJson(repos, { all: argv.includes('--all'), now });
@@ -663,6 +672,7 @@ export function jsonCommand(repos, argv, now, costWith = startRefresh) {
     out = ticketJson(repos.find((x) => x.id === t.slug), t.key, { now });
   }
   else if (k === 'usage') out = usageViewJson(repos, { now });
+  else if (k === 'unblock') out = unblockJson(resolveRepo(repos, rest[0]).slug, { now });
   else {
     const v = target(repos, ['costs', ...rest]);
     costCheck(costWith, now);

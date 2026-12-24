@@ -39,9 +39,9 @@
 //   desk-q parks [<repo>] [--days=<n>]   each repo's parks in the last 7 days (or n) by cause, with
 //                                        their count and hours stuck, and what the human-capability
 //                                        ones lacked; plain text, in a terminal too
-//   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]
+//   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>] | unblock <repo>
 //                                        the view as JSON: its figures, each input's age, and its plain
-//                                        lines; home carries the Levers line's figures from view.json
+//                                        lines; home adds the Levers figures, unblock is unblock-view.mjs
 //   desk-q audit [<repo>]                renders every view, as JSON and as text at 175 columns, and
 //                                        checks what they show against the queue, passes.jsonl and the
 //                                        session registry (desk-q-audit.mjs): one line per break, exit 1
@@ -86,9 +86,9 @@
 // status, or with install run-by.mjs ensure, and changes no config row or approval. claim (k on a Queue's
 // check after merge) is needs-you.mjs claim; set and machine set (e on What's new starts one) are
 // desk-env row set and machine set, each keeping the file's previous copy and printing what it read back. The other writes are a repo's <state>/eta.jsonl,
-// which gains a ticket's first ship estimate the first time a live batch's forecast dates it,
-// delta's own record of what each caller last saw (<state>/delta/), and desk-q-start.mjs's record of
-// each view's last frame and the commands it asked (~/.desk-autopilot/machine/desk-q-start.json).
+// which gains a ticket's first ship estimate the first time a live batch's forecast dates it, delta's own record of
+// what each caller last saw (<state>/delta/), desk-q-start.mjs's of each view's last frame and the commands it asked
+// (~/.desk-autopilot/machine/desk-q-start.json), and the last unblock map built (~/.desk-autopilot/unblock/view.json).
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.

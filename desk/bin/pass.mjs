@@ -839,6 +839,7 @@ import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import { runStalls } from './pass/merge-stall-run.mjs';
 import {
+  driverList,
   mergeStalls,
   syncWaits,
 } from './pass/merge-stall.mjs';
@@ -1751,7 +1752,7 @@ function writeLines(r) {
   ];
 }
 // A park action's kind (batch-state.mjs PARK_KINDS) as queue.mjs park takes it, where the action names one.
-const kindArgs = (a) => (a.kind ? ['--kind', a.kind] : []);
+const kindArgs = (a) => [...(a.kind ? ['--kind', a.kind] : []), ...(a.act ? ['--act', a.act] : [])];
 // The one exception: a spawn's state=running write, made by queue.mjs against the file as it stands,
 // before the worker starts, and refused for a ticket done since (a withdrawn fix try). Refused, nothing may start, since the queue would still read the ticket as
 // waiting and the next pass would start a second worker on it.
@@ -2131,7 +2132,7 @@ function parkSpine(t, pr) {
   const why = c.ok
     ? `${SPINE_APPROVAL_PREFIX}: PR #${pr} has one strict expected-fail spec per criterion and stays draft. Check each spec means what its criterion says, then approve it (queue.mjs approve ${t.key}) or send it back with a note (queue.mjs reject ${t.key} "<note>")`
     : `${SPINE_SPECS_PREFIX}: ${c.problems.join('; ')}. No approval until they are fixed: send it back with a note (queue.mjs reject ${t.key} "<what to fix>")`;
-  q('park', t.key, why);
+  q('park', t.key, ...kindArgs({ act: c.ok ? 'spine' : null }), why);
   report.parked.push(`${t.key}: ${why}`);
 }
 
@@ -2302,7 +2303,7 @@ function parkLinks(t, needs, pr) {
   // recordDone's done line no longer holds: the ticket is parked, and its line below says why.
   const said = report.done.findLastIndex((l) => l.startsWith(`${t.key}: `));
   if (said >= 0) report.done.splice(said, 1);
-  q('park', t.key, question);
+  q('park', t.key, ...kindArgs({ act: auto ? 'links' : null }), question);
   q('set', t.key, `park.clears_when=${JSON.stringify(auto ? { kind: LINKS_MADE, links, pr: pr ? Number(pr) : null } : { kind: 'none' })}`);
   report.parked.push(`${t.key}: ${question}`);
 }
@@ -5364,7 +5365,7 @@ PASS_CLOCK.mark('a Stage 7 resume whose PR is in conflict'); // ---- (issue-1669
       'base-at': (a) => baseAtOf(a.head),
       // Its handoff stage is kept, so a requeue once the person has resolved it resumes at Stage 7, as
       // spawnHandoff's parks keep it.
-      park: (a) => { q('set', a.key, 'handoff=null'); q('park', a.key, a.question); },
+      park: (a) => { q('set', a.key, 'handoff=null'); q('park', a.key, ...kindArgs(a), a.question); },
       requeue: (a) => qRun(['requeue', a.key]),
       // A parked ticket is requeued for its try; one about to resume is not, as it spawns as it is. Either
       // way its handoff and handoff stage are cleared with the try, so it starts the try and not Stage 7.
@@ -7432,7 +7433,7 @@ const SPAWN_HANDLERS = {
   park: (a) => {
     // The spawn loop parks only when a ticket could not be spawned (an unreachable host, a failed
     // worktree setup): a failure, not a question.
-    q('park', a.key, '--kind', 'failure', a.line);
+    q('park', a.key, ...kindArgs({ ...a, kind: 'failure' }), a.line);
     report.parked.push(`${a.key}: ${a.line}`);
   },
   'park-ask': (a, s) => {
@@ -7440,7 +7441,7 @@ const SPAWN_HANDLERS = {
     const refreshed = a.design && !DRY ? refreshDesignPark(CTX, s.t) : null;
     if (refreshed) return sayWait('rerun', `${a.key}: not parked on its design${refreshed.line}; its worktree setup reads the refreshed ticket on the next pass`);
     // A question for the person before any worker runs: no slot is taken.
-    if (!DRY) q('park', a.key, '--kind', 'question', a.line);
+    if (!DRY) q('park', a.key, ...kindArgs({ ...a, kind: 'question' }), a.line);
     report.parked.push(`${a.key}: ${a.line}`);
   },
   'hand-away': (a, s) => handAway(s.t, a.placement),
@@ -8595,7 +8596,7 @@ runSteps({
       if (a.fixTries) { t.fix_tries = a.fixTries; q('set', a.key, `fix_tries=${JSON.stringify(a.fixTries)}`); }
     },
     // A ticket whose PR is not its own parks, and the steps after this one in the pass see it parked.
-    park: (a) => { q('park', a.key, a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
+    park: (a) => { q('park', a.key, ...kindArgs(a), a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
     adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
@@ -10098,7 +10099,7 @@ runPhase({
           `so it is neither parked nor requeued, and the next pass tries again; or stop it yourself: queue.mjs stop ${a.key}`);
         return;
       }
-      q('park', a.key, a.question);
+      q('park', a.key, ...kindArgs({ act: 'requeue' }), a.question);
       q('set', a.key, ...a.sets);
       recordStopRow(t, advanceLog(t), [{ type: 'kill', key: a.key }]);
       const rq = qRun(['requeue', a.key]);
@@ -10385,9 +10386,7 @@ if (!DRY) {
     try { log = log.concat(readFileSync(join(STATE, f), 'utf8').split('\n')); } catch { /* none yet */ }
   }
   log = log.slice(-20000);
-  // The driver's last open-PR list, with each PR's state (merge-driver.sh LIST_RAW).
-  let prs = [];
-  try { prs = JSON.parse(readFileSync(join(DRIVER_DIR, 'open-prs.loop.json'), 'utf8')); } catch { prs = []; }
+  const { prs, prsAt } = driverList(DRIVER_DIR);
   // What the driver said of each PR in the last loop that logged one, repeats it left out of the log
   // included (merge-driver.sh said, $SAID/<n>: the loop's number, then its lines), and when; null where
   // no driver keeps a record here.
@@ -10412,7 +10411,7 @@ if (!DRY) {
   for (const w of waits) lines.push(w.line);
   try {
     const now = Date.now();
-    r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
+    r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, prsAt, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
     const stalls = r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr));
     lines.push(...runStalls(CTX, { stalls, seen: r.seen, wake: () => E.wakeMergeDriver(STATE), now }));
   } catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
