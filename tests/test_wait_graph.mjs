@@ -1,8 +1,9 @@
 // suite: wait graph (roots across batches and repos, owners, dead roots, the pass's NOTIFY comparison, cycles reported once)
-// layer: L1
+// layer: L2
 // covers: desk/bin/wait-graph.mjs desk/bin/pass/ready-order.mjs desk/bin/pass/wait-graph-lines.mjs
 // buildGraph over in-memory batches, and loadBatches over fixture queues, triage records and not-now
-// registers under a throwaway HOME and DESK_HOME. Nothing touches your real ~/.claude or state.
+// registers under a throwaway HOME and DESK_HOME, and one block over a throwaway git repo. Nothing touches
+// your real ~/.claude or state.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
