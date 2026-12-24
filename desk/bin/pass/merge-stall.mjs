@@ -10,8 +10,9 @@
 // the base or the PR list unreadable), or the sync try the driver asked for at this head was asked within
 // STALL_MS or is running. One that has just finished accounts for it too, for up to STALL_MS, until the
 // driver says something of the PR more than FRESH_MS (the age of the oldest copy it reads) after that: the
-// head it pushed may be in neither the status nor the driver's list yet. A stall is a desk finding naming the PR and what the driver last
-// said of it, and the pass wakes the driver to look again. One per PR and head.
+// head it pushed may be in neither the status nor the driver's list yet. A stall is a desk finding naming
+// the PR and what the driver last said of it, and the pass wakes the driver to look again. One per PR and
+// head.
 //
 // What the driver said of a PR is `said[<pr>]` (driver-said.mjs), its record of the PR's lines in the last
 // loop that logged one, kept whether the line reached the log or was left out as a repeat (merge-driver.sh
