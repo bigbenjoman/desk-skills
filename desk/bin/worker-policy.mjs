@@ -77,7 +77,7 @@ function inheritedHold(env) {
 // The CLI reports its effective MCP configuration without starting a model or a server. A
 // root-table override would be merged with existing servers, so disable and verify each effective
 // server using the very same CLI and subscription that will run the requested model.
-const disabledFeatures = ['--disable', 'multi_agent_v2', '--disable', 'multi_agent', '--disable', 'plugins'];
+const disabledFeatures = ['--disable', 'multi_agent_v2', '--disable', 'multi_agent', '--disable', 'plugins', '--disable', 'hooks'];
 function mcpRestrictions(home, cwd, env) {
   const list = (overrides = []) => {
     const args = ['mcp', 'list', '--json', ...disabledFeatures, ...overrides.flatMap((value) => ['-c', value])];

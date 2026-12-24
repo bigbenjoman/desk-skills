@@ -9,7 +9,7 @@
 
 /* The canvas's tokens (docs/design/DS-691/project/index.html, version 4), light and dark, in the
    approved Dispatch palette: yellow and ink, with cream and sand. <html data-theme> follows the Mac's appearance (useColorScheme); the media query covers the
-   moment before the script runs. */
+   moment before the script runs. --pick and --bar are the Models boards' own: a picked row, and a score's bar. */
 :root{
   --font-sans:"Geist","Geist Sans","Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-mono:"Geist Mono","JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -34,6 +34,7 @@
   --done:#125a22; --done-bg:#e6f6e7; --done-bd:#bbf7d0;
   --fail:#b91c1c; --fail-bg:#fef2f2; --fail-bd:#fecaca;
   --c1:#dbeafe; --c2:#93c5fd; --c3:#3b82f6; --c4:#1e3a8a;
+  --pick:#fffdd3; --bar:#a4742c;
   color-scheme:light;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
@@ -57,6 +58,7 @@
   --done:#a1edab; --done-bg:#163a20; --done-bd:rgba(74,222,128,.32);
   --fail:#f87171; --fail-bg:rgba(239,68,68,.10); --fail-bd:rgba(248,113,113,.38);
   --c1:#1e3a8a; --c2:#2563eb; --c3:#60a5fa; --c4:#dbeafe;
+  --pick:#463019; --bar:#ffe500;
   color-scheme:dark;
 }}
 :root[data-theme="dark"]{
@@ -80,6 +82,7 @@
   --done:#a1edab; --done-bg:#163a20; --done-bd:rgba(74,222,128,.32);
   --fail:#f87171; --fail-bg:rgba(239,68,68,.10); --fail-bd:rgba(248,113,113,.38);
   --c1:#1e3a8a; --c2:#2563eb; --c3:#60a5fa; --c4:#dbeafe;
+  --pick:#463019; --bar:#ffe500;
   color-scheme:dark;
 }
 
@@ -113,6 +116,8 @@
   --color-sidebar: var(--sidebar);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-overlay: var(--overlay);
+  --color-pick: var(--pick);
+  --color-bar: var(--bar);
   --color-run: var(--run);
   --color-run-bg: var(--run-bg);
   --color-run-bd: var(--run-bd);

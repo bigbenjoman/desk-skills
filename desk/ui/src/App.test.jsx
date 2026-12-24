@@ -52,15 +52,16 @@ const appTokens = (t) => Object.fromEntries(Object.entries(t).filter(([k]) => !c
 
 // The approved Dispatch boards' own colours (approved v3 review.css, the lemon palette), by the names it gives
 // them; `muted` is desk's addition, a neutral between the boards' panel and line that they have no name for.
+// `pick` and `bar` are the Models catalogue boards' (catalogue-v4).
 const BOARD = {
   light: { bg: '#ffffff', panel: '#fcfbf5', ink: '#220a0f', sub: '#655956', line: '#ded9ca', tint: '#fffdd3', accent: '#220a0f',
-    warn: '#75490f', amber: '#fff1cd', good: '#125a22', goodBg: '#e6f6e7', sand: '#c0b591', muted: '#f5f2e8' },
+    warn: '#75490f', amber: '#fff1cd', good: '#125a22', goodBg: '#e6f6e7', sand: '#c0b591', muted: '#f5f2e8', pick: '#fffdd3', bar: '#a4742c' },
   dark: { bg: '#220a0f', panel: '#30171d', ink: '#fffdd3', sub: '#c0b591', line: '#583d40', tint: '#41242b', accent: '#ffe500',
-    warn: '#ffe38d', amber: '#4b3015', good: '#a1edab', goodBg: '#163a20', sand: '#c0b591', muted: '#41242b' },
+    warn: '#ffe38d', amber: '#4b3015', good: '#a1edab', goodBg: '#163a20', sand: '#c0b591', muted: '#41242b', pick: '#463019', bar: '#ffe500' },
 };
 const approved = (b, dark) => ({ background: b.bg, foreground: b.ink, card: b.bg, popover: dark ? b.panel : b.bg, muted: b.muted, 'muted-fg': b.sub,
   subtle: b.panel, faint: dark ? b.panel : b.muted, border: b.line, input: b.line, ring: b.sand, focus: b.accent, primary: '#ffe500', 'primary-fg': '#220a0f',
-  secondary: b.muted, 'secondary-fg': b.ink, sidebar: b.panel, 'sidebar-accent': b.tint, needs: b.warn, 'needs-bg': b.amber, done: b.good, 'done-bg': b.goodBg });
+  secondary: b.muted, 'secondary-fg': b.ink, sidebar: b.panel, 'sidebar-accent': b.tint, needs: b.warn, 'needs-bg': b.amber, done: b.good, 'done-bg': b.goodBg, pick: b.pick, bar: b.bar });
 
 describe("the theme is the canvas's, in the approved palette", () => {
   // A path, not a URL object: under jsdom the global URL is jsdom's, which node:fs does not take.

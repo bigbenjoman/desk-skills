@@ -61,6 +61,18 @@ day for the last seven days, then its fee and overage per month. The cash comes 
 `~/.config/desk/billing.md`, filled in by hand (`/desk-setup costs`), and a month with no entry prints
 `unknown`, whatever the Fees table says.
 
+**Plan cost per verified task** (`usage-ledger.mjs plan-cost <YYYY-MM> [--rates <file.json>]`, which
+only a person runs) splits each subscription's entered fee for a finished UTC month over the tasks accepted in it, as JSON. Retries,
+failed tasks and the unused part of the allowance are in the figure; use beyond desk's own runs is shown
+apart and charged to no task. What no reading shows as used or unused could be either, so the cost is a
+low and a high figure (`estimated`), or one (`measured`) where nothing is unread. Tasks compare within one repo and one size. The overage, the quota in
+points, the API-price value of the runs and the accepted tasks are separate fields. A figure that
+cannot be known is `insufficient_evidence` with its reasons. Those are no accepted task, unlike
+workloads added together, a run with no quota reading (a task whose reviews ran on a second plan has none for that plan), or a fee
+not entered. Pounds need a rate in the
+file's `fx`. Each subscription also carries a forecast of how many more attempts it has room for in the
+next seven days, with the window that limits it, its assumptions and what is uncertain.
+
 **Allowance per run, by stage and launch kind** (`allowance-runs.mjs`).
 `node ~/.claude/desk/bin/allowance-runs.mjs [--days <n>]` reads the usage ledger's runs that ended in
 the last 14 days (or n). For each run it takes the rise in its login's 5-hour and 7-day readings and
@@ -291,6 +303,13 @@ flight is unknown). With a frozen plan
 and its paired results (the format is at the top of `desk/bin/model-router-report.mjs`) it adds case
 counts by tier, cost per acceptance with its coverage, paired differences with a seeded bootstrap
 interval, and a verdict: `inconclusive`, `no_go`, or `eligible_for_confirmation`, never a go.
+`node ~/.claude/desk/bin/model-router-chance.mjs [--scores <scores.json>] [--json]` prints each route's
+chance of passing first time, by issue type and size: the share of this repo's finished tickets whose first
+attempt merged with no other attempt and no fix try that could change code. Attempts cut short by a usage limit, an outage or the machine are left out
+and counted apart, and a ticket whose model no init event confirmed is left out. Under 20 finished tickets
+in the last 90 days the chance is unknown; `model-router.json`'s optional `chance` block
+(`{"min_tickets": 20, "window_days": 90}`) changes both. A public coding score, from this computer's Models
+snapshot or the `--scores` file, is shown beside it and never used in it. No start reads any of this.
 `desk/bin/model-router-trial.mjs` makes that plan and its results in one pilot folder, on this computer
 and with no provider call: `prepare --spec <spec.json> --tasks <tasks.json> --out <dir>` freezes the
 approved disagreements, thresholds, digests and exposure limits before any outcome; `run --out <dir>

@@ -84,8 +84,10 @@ export const localRun = (v) => isObject(v) && Object.keys(v).length === RUN_FIEL
 export const BASES = ['provider', 'independent', 'estimate'];
 // Whose figure is gone by first. `unstated` is one kept before an observation said whose it was.
 export const TRUST = ['independent', 'provider', 'unstated', 'estimate'];
-// What results must share before one is ranked against another.
-const ALIKE = { source: (r) => r.source.site, version: (r) => r.version, basis: (r) => r.basis, harness: (r) => r.harness };
+// What results must share before one is ranked against another, and the same without the harness, for an index
+// that scores each model in one of its own.
+export const ANY_HARNESS = { source: (r) => r.source.site, version: (r) => r.version, basis: (r) => r.basis };
+const ALIKE = { ...ANY_HARNESS, harness: (r) => r.harness };
 // The `fields` that keep `results` from being ranked: those they differ in, and those one of them does not tell. A
 // value nobody gave is no proof they share it, unless it does not apply, and an estimate was never measured.
 //   -> [{ field, values: [per result] }]
@@ -109,6 +111,7 @@ const COMMON = { id: must(uuid), version: must((v) => Number.isSafeInteger(v) &&
 // `model_ids` are the models it limits, null where it limits the whole pool. An observation with a
 // `currency` is a price: a whole number of millionths of that currency, its unit `micro` or `micro_per_…`.
 // One of a local run may hold a `run`, what it ran under (RUN), its `context_gb` the context of every agent.
+// `caveat` is true on a figure its source marks as one to be careful with.
 const TABLES = {
   models: { key: ['publisher', 'release'], fields: { publisher: must(text), release: must(text), weight_licence: may(text), lifecycle: must(oneOf(...LIFECYCLES)) } },
   aliases: { key: ['name', 'model_id', 'from'], fields: { name: must(text), model_id: ref('models'), from: must(time), to: may(time) } },
@@ -122,7 +125,7 @@ const TABLES = {
   observations: { key: ['id'], fields: {
     model_id: ref('models'), route_id: mayRef('routes'), source: must(source), as_of: must(time), harness: may(text), effort: may(text), metric: must(text), metric_version: may(text),
     value: may(amount), unit: must(text), currency: may(text), token_class: may(text), tier: may(text),
-    basis: optional(must(oneOf(...BASES))), harness_version: optional(may(text)), run: optional(must(localRun)) } },
+    basis: optional(must(oneOf(...BASES))), harness_version: optional(may(text)), run: optional(must(localRun)), caveat: optional(must(oneOf(true))) } },
 };
 const keyPart = (r, k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null);
 const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));

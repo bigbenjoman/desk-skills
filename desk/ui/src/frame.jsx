@@ -6,7 +6,7 @@ import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.
 import { Icon } from './icons.jsx';
 import dispatch from './dispatch.svg';
 import { focusMatch } from './history.jsx';
-import { keep, kept } from './kept.js';
+import { keep, keptList } from './kept.js';
 import { inboxItemPath, SCREENS, shownScreens, ticketAt, ticketPath } from './routes.js';
 import { dayTime } from './system.jsx';
 import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
@@ -313,9 +313,7 @@ const KeptOrder = ({ rows, children }) => children(useKeptOrder(rows));
 
 // The repos folded in the sidebar, kept across relaunches as their ids: a repo not listed is open.
 const FOLDED_KEY = 'desk.sidebar-folded';
-const readFolded = () => {
-  try { const v = JSON.parse(kept('localStorage', FOLDED_KEY) ?? '[]'); return new Set(Array.isArray(v) ? v : []); } catch { return new Set(); }
-};
+const readFolded = () => new Set(keptList(FOLDED_KEY));
 
 // Whether `path` is batch `b` of repo `r`: its Queue, or the page of the ticket it is named for.
 const atBatch = (path, r, b) => {
