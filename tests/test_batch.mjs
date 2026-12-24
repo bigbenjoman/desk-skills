@@ -1186,6 +1186,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-15': { blockers: [{ key: 'SE-13', category: 'new' }, { key: 'SE-11', category: 'new' }], blocker_needs: { ...needsBuild('SE-13'), ...needsBuild('SE-11') } },
     'SE-16': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-99', category: 'new' }], blocker_needs: needsBuild('SE-21') },
     'SE-17': { blockers: [], files_in_scope: ['src/SE-11.ts'] },
+    'SE-18': { blockers: [{ key: 'SE-21', category: 'new' }], blocker_needs: needsBuild('SE-21'), files_in_scope: ['src/SE-11.ts'] },
     // A cycle a refused move could close: SE-31 is held behind SE-33, which moves and merges after SE-32,
     // and SE-31 and SE-32 share a file.
     'SE-31': { blockers: [{ key: 'SE-33', category: 'new' }], blocker_needs: needsBuild('SE-33'), files_in_scope: ['src/se-shared.ts'] },
@@ -1286,6 +1287,18 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const freed = readQ('SE-1').tickets['SE-11'];
   t('DS-1865 a refused move of a ticket on hold until its release is asked once it is released, never lost',
     `${kept?.kind} ${kept?.held_by} ${r.code} ${freed?.state} ${String(freed?.park?.question).startsWith('could not join batch SE-2')}`, 'capacity SE-21 0 parked true');
+
+  // Two that share a file, both moves refused: the second refusal writes the first ticket again, its question kept.
+  const later = (key) => ({ key, state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true } });
+  p = sePlan('yes', ['SE-11', 'SE-18'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-11|SE-18' }, 'SE-11': later('SE-11'), 'SE-18': later('SE-18') });
+  t('DS-1865 two tickets on hold until their release that share a file, both moves refused, are chained and stay on hold',
+    ['SE-11', 'SE-18'].map((k) => `${p.here[k]?.park?.kind} ${p.here[k]?.collides_with}`).join('; '), 'capacity SE-18; capacity SE-11');
+  for (const k of ['SE-11', 'SE-18']) {
+    r = cli('queue.mjs', ['--batch', 'SE-1', 'release', k]);
+    const x = readQ('SE-1').tickets[k];
+    t(`DS-1865 ${k}, released after both refusals, is parked on its own refused move`,
+      `${r.code} ${x?.state} ${String(x?.park?.question).startsWith('could not join batch SE-2')} ${String(x?.park?.question).includes(`transfer ${k} `)}`, '0 parked true true');
+  }
 
   // A move refused when the queue is seeded (a ticket outside the plan is held behind it) leaves it held
   // here as at no, what was to go with it stays behind it, and a ticket sharing its files is chained again.

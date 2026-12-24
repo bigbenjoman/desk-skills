@@ -1083,8 +1083,10 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
   // A ticket on a capacity hold (queue.mjs hold --for, admit --until-release) stays on it, as only its
   // release starts it: what the plan holds or parks it on goes into that hold's park, for its release to put back.
   const onHold = (t) => capacityHold(queued[t]);
+  // A refused move's question is kept first: another ticket's refused move can write this one again.
+  const refusedMove = {};  // ticket -> the question its refused move asks
   const inHold = (r) => {
-    const park = parkOf(r);
+    const park = refusedMove[r.ticket] ?? parkOf(r);
     return ['park.until_release=true', `park.own=${park && !park.startsWith(HELD_PREFIX) ? JSON.stringify(newPark(park)) : 'null'}`,
       ...holdSetsOf(r).map((s) => s.replace(/^held_(by|outside)=/, 'park.held_$1='))];
   };
@@ -1137,7 +1139,8 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       }
       const holding = held(t) ? `; held meanwhile by ${heldBy(t)}` : '';
       const question = `could not join ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here${holding}`;
-      execFileSync('node', [QUEUE, ...(onHold(t) ? ['set', t, `park.own=${JSON.stringify(newPark(question))}`] : ['park', t, question])], { stdio: 'ignore' });
+      refusedMove[t] = question;
+      execFileSync('node', [QUEUE, ...(onHold(t) ? ['set', t, ...inHold(r)] : ['park', t, question])], { stdio: 'ignore' });
       handFailed.push({ ticket: t, why: 'question', detail: `${t} was not moved into ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here` });
     }
   }
