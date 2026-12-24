@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The built-in tools each headless `claude -p` call is launched with, as `--tools <list>`.
-//   worker-tools.mjs worker|triage|none   prints the comma-separated list ("" for none)
+//   worker-tools.mjs worker|none   prints the comma-separated list ("" for none)
 //
 // An allow-list, not --disallowedTools, so a tool a new Claude Code release adds never reaches a
 // worker unseen. Every tool definition rides in every call's context, so a tool nobody uses is paid
@@ -18,10 +18,7 @@ export const WORKER_TOOLS = [
   'TaskStop', 'ToolSearch', 'WebFetch', 'WebSearch', 'Write',
 ];
 
-// Triage and its lane challenge read code through git, read the routing file, and write one record.
-export const TRIAGE_TOOLS = ['Bash', 'Read', 'Write'];
-
-export const TOOL_LISTS = { worker: WORKER_TOOLS, triage: TRIAGE_TOOLS, none: [] };
+export const TOOL_LISTS = { worker: WORKER_TOOLS, none: [] };
 
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
@@ -29,7 +26,7 @@ const isMain = () => {
 if (isMain()) {
   const list = TOOL_LISTS[process.argv[2]];
   if (!list) {
-    console.error('usage: worker-tools.mjs worker|triage|none');
+    console.error('usage: worker-tools.mjs worker|none');
     process.exit(2);
   }
   console.log(list.join(','));
