@@ -807,8 +807,7 @@ settings '`bash tests/run.sh`' '' "$(rows3 codex-review=yes)"; cp "$T/ws.json" "
 # a worker is refused each, and probes through codex-exec.mjs review.
 PROBES="$(cat "$SRC/install.sh" "$SRC"/skills/*/SKILL.md "$SRC"/skills/*/references/*.md | grep -oE 'codex exec [^"\]*\\?"Reply with exactly: CODEX_OK\\?"' | tr -d '\\')"
 probesOk(){ local p; [ "$(grep -c . <<< "$PROBES")" = 4 ] || { out="found: $PROBES"; return 1; }
-  while IFS= read -r p; do [[ "$p" == *" --disable hooks "* ]] && no "$p" </dev/null || { out="not covered: $p"; return 1; }; done <<< "$PROBES"
-  ok "node $B/codex-exec.mjs review \"Reply with exactly: CODEX_OK\""; }
+  while IFS= read -r p; do [[ "$p" == *" --disable hooks "* ]] && no "$p" </dev/null || { out="not covered: $p"; return 1; }; done <<< "$PROBES"; }
 check "DS-1927 AC5 codex lever off: every bare codex probe carries --disable hooks and is refused to a worker" 'probesOk'
 check "DS-445 AC7 codex lever off: desk-codex is not allowed, and codex-exec.mjs review is" \
   '[ $rc -eq 0 ] && no "desk-codex probe" && ok "node $B/codex-exec.mjs review '"'x'"'" "$B/codex-exec.mjs review --cd $T/repo '"'x'"'" "codex --version"'
