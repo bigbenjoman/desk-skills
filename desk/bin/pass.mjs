@@ -7282,9 +7282,9 @@ function recordWorkerHead(t) {
 // still needed; a review try sent in place of a stage goes on to the stage after it (thenStage). No worker
 // ran it, so it is marked `no_worker`, which every reader of a finished try's work refuses (fix-tries.mjs
 // workerFinished), and taken out of fix_tries, so it counts against none of the PR's tries. A PR that
-// cannot be read holds it this pass. Only a merge or a close ends a try whose worker started, and a
-// person's call (their answer on the gaps, their instruction, a review they sent back), which its worker
-// carries out at the new head. -> true when it must not spawn.
+// cannot be read holds it this pass. A moved head never ends a try whose worker started, which stays a
+// try made however it ends. Only a merge or a close ends a person's call (their answer on the gaps, their
+// instruction, a review they sent back): its worker carries it out at the new head. -> true when it must not spawn.
 function fixTryStale(t) {
   const f = t.fix;
   if (!f || f.finished || f.pr == null) return false;
@@ -7313,11 +7313,11 @@ function fixTryStale(t) {
     return true;
   }
   const merged = v.state === 'MERGED';
-  const posted = v.state === 'OPEN' && headBound && v.headRefOid === f.head && verdictPosted(t, f, v, conflictHandle);
+  const posted = v.state === 'OPEN' && redraftable(f) && verdictPosted(t, f, v, conflictHandle, ran);
   const ended = merged ? `PR #${f.pr} merged${v.mergedAt ? ` at ${v.mergedAt}` : ''}`
     : v.state === 'CLOSED' ? `PR #${f.pr} was closed unmerged`
     : headBound && v.headRefOid !== f.head ? `head moved: PR #${f.pr} is at ${String(v.headRefOid).slice(0, 9)}, past ${String(f.head).slice(0, 9)} the try was made for`
-    : posted ? `a review verdict is posted at PR #${f.pr}'s head ${String(f.head).slice(0, 9)} since the try was queued` : null;
+    : posted ? `a review verdict is posted at PR #${f.pr}'s head ${String(v.headRefOid).slice(0, 9)} since the try was queued` : null;
   if (!ended) return false;
   const said = `${v.state === 'OPEN' ? `${prVerdict(f.pr, t)}; ` : ''}its ${what} was not ${verb}, ${ended}: the try is finished`;
   const line = `${t.key}: ${said} and the ticket done on its PR again`;

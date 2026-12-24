@@ -213,12 +213,15 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-1668 verdictHandle: the poster with the opener and the handle', j(verdictHandle(cloudTk({ opener: 'bot' }), 701, 'ben', [verdictBy('cloudsession', HEAD)])), '["ben","bot","cloudsession"]');
   t('DS-1668 verdictHandle: a poster who is the handle or the opener adds nobody', j([verdictHandle(cloudTk(), 701, 'ben', [verdictBy('ben', HEAD)]), verdictHandle(cloudTk({ opener: 'bot' }), 701, 'ben', [verdictBy('bot', HEAD)])]), '["ben",["ben","bot"]]');
   t('DS-1668 verdictHandle: with no reviews given, the opener alone as before, and sessionLogin with it', j([verdictHandle(cloudTk({ opener: 'bot' }), 701, 'ben'), sessionLogin(cloudTk({ opener: 'bot' }), 701, 'ben')]), '[["ben","bot"],"bot"]');
-  // DS-1905: the read just before a queued review try spawns.
+  // The read just before a queued review try spawns.
   const f = { try: 1, pr: 701, head: HEAD, kind: 'rereview', at: AT };
   const queued = cloudTk({}, { fix: f, fix_tries: [f] });
   const live = (...reviews) => ({ headRefOid: HEAD, reviews });
   t('DS-1905 verdictPosted: a cloud session\'s verdict at the head counts, whichever login posted it, though the queued try is at that head', verdictPosted(queued, f, live(verdictBy('cloudsession', HEAD)), 'ben'), true);
   t('DS-1905 verdictPosted: not once an earlier local try ran at that head, whose verdicts are the handle\'s', verdictPosted({ ...queued, fix_tries: [{ ...f, at: 'T0', finished: 'T1' }, f] }, f, live(verdictBy('cloudsession', HEAD)), 'ben'), false);
+  const left = cloudTk({}, { fix: { ...f, finished: 'T2', no_worker: true }, fix_tries: [] });
+  t('DS-1905 the PR\'s own reading counts that verdict too once the try is ended with no worker, so no try is queued for it again', j([cloudHead(left), verdictHandle(left, 701, 'ben', [verdictBy('cloudsession', HEAD)])]), j([HEAD, ['ben', 'cloudsession']]));
+  t('DS-1905 verdictPosted: a try whose worker ran has the verdict the handle posted, and no cloud session\'s', j([verdictPosted(queued, f, live(verdictBy('ben', HEAD)), 'ben', true), verdictPosted(queued, f, live(verdictBy('cloudsession', HEAD)), 'ben', true)]), '[true,false]');
   t('DS-1905 verdictPosted: none for an older head, with no reviews, or for another kind of try', j([verdictPosted(queued, f, live(verdictBy('ben', OLD)), 'ben'), verdictPosted(queued, f, { headRefOid: HEAD }, 'ben'), verdictPosted(queued, { ...f, kind: 'checks' }, live(verdictBy('ben', HEAD)), 'ben')]), '[false,false,false]');
 }
 
