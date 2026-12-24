@@ -1036,6 +1036,7 @@ import {
   resumeRound,
   setUpWorktree,
   spawnHandoff,
+  startFromCheckpoint,
   writeBrief,
 } from './pass/start-local.mjs';
 import {
@@ -7621,6 +7622,12 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict.how === 'resume') {
     // eslint-disable-next-line no-await-in-loop
     await resumeKilled(CTX, t);
+    if ((usageStop && !CHAIN) || envStop) break;
+    continue;
+  }
+  if (verdict.how === 'checkpoint') {
+    // eslint-disable-next-line no-await-in-loop
+    await startFromCheckpoint(CTX, t, verdict.pick);
     if ((usageStop && !CHAIN) || envStop) break;
     continue;
   }

@@ -71,7 +71,8 @@
 //                        kept where already set), or { ok: false, why } where that head could not be read
 //   cloud-archive-wait {key} -> what was recorded: its cloud PR's session recorded abandoned and on
 //                        needs-you's archive list, where it is not already
-//   start {key, how, pick?, setup?, place?}   start it: `how` is resume, handoff, cloud-handoff (a handoff
+//   start {key, how, pick?, setup?, place?}   start it: `how` is resume, checkpoint (a new session from an
+//                                             interrupted Codex build's checkpoint), handoff, cloud-handoff (a handoff
 //                                             in a new cloud session from its pushed branch), send (its fix
 //                                             try to its cloud session), cloud or local; a local one carries its
 //                                             place ({where, why}), recorded once it runs
@@ -99,8 +100,10 @@ export function* decideSpawn(s) {
   }
   // A resume asked of a Codex build (codex-attempt.mjs) waits with its reason, before any slot, login or
   // setup: a Codex session cannot be resumed, and neither another Codex build nor a Claude worker may
-  // start on its worktree.
-  if (s.resume && codexAttemptOf(t)) return yield { type: 'park-ask', key, line: resumeRefusedLine(t) };
+  // start on its worktree. One with a checkpoint (checkpoint.mjs) goes on to a new session from it, which
+  // is started only where the owner's approval and the worktree hold (start-local.mjs startFromCheckpoint).
+  const checkpoint = !!(s.resume && codexAttemptOf(t) && t.checkpoint);
+  if (s.resume && codexAttemptOf(t) && !checkpoint) return yield { type: 'park-ask', key, line: resumeRefusedLine(t) };
   // A fix try on a cloud PR sent to its live session takes no slot of either kind: that session is
   // running already. The checks that stop any fix try's spawn stop the send too.
   if (s.cloudFix === 'send') {
@@ -248,8 +251,8 @@ export function* decideSpawn(s) {
   // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude. A
   // A review fix-up on a Codex-built PR (codexFixUp) is a Codex worker's, published by the supervisor.
   const fixing = !!(t.fix && !t.fix.finished);
-  const pick = s.resume ? null : yield { type: 'login', key, task: !!s.handoff || fixing, codexFix: !s.handoff && codexFixUp(t) };
-  if (!s.resume && !pick) return yield { ...skip, why: 'no login could start a new session' };
+  const pick = s.resume && !checkpoint ? null : yield { type: 'login', key, task: !!s.handoff || fixing || checkpoint, codexFix: !s.handoff && codexFixUp(t) };
+  if ((!s.resume || checkpoint) && !pick) return yield { ...skip, why: 'no login could start a new session' };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it
   // once spawn-worker.sh has started the worker. A place 'local' ends its cloud eligibility
@@ -262,6 +265,7 @@ export function* decideSpawn(s) {
   if (cloud || s.resume || s.handoff) yield { type: 'place', key, ...placed, ...pushedFix };
   if (archiveHere) yield say(key, 'advanced', `${key}: ${archiveHere.why} (${archiveHere.done}; it stays on needs-you's archive list)`);
   yield { type: cloud ? 'take-cloud-slot' : 'take-slot', key };
+  if (checkpoint) return yield { type: 'start', key, how: 'checkpoint', pick };
   if (s.resume) return yield { type: 'start', key, how: 'resume' };
   if (s.handoff) return yield { type: 'start', key, how: cloud ? 'cloud-handoff' : 'handoff', pick };
   if (cloud) return yield { type: 'start', key, how: 'cloud', pick };

@@ -6,8 +6,8 @@
 // take it. It is spent by one start or one refusal (pass/start-local.mjs startFromCheckpoint), and
 // nothing in the interrupted session's log, transcript, resume file or handoff goes with it.
 //
-// No command or pass step records an approval or starts one yet: until one does, an interrupted build
-// stays parked (codex-attempt.mjs).
+// No command records an approval yet, so every interrupted Codex build stays held (codex-attempt.mjs);
+// the spawn loop starts one only from a ticket that has a checkpoint.
 import { execFileSync } from 'node:child_process';
 import { loginIn } from './gate.mjs';
 import { roundStage } from './handoff.mjs';
@@ -77,7 +77,7 @@ export function renderCheckpoint(t) {
     '',
     'Files it changes:',
     '',
-    ...(files.length ? files.slice(0, FILES_MAX) : ['- none']),
+    ...(files.length ? files.slice(0, FILES_MAX) : ['- none']), // cut-ok: a list of files, its rest counted below
     ...(more > 0 ? [`- and ${more} more, which the diff shows`] : []),
     '',
     `Tests, as approved: ${c.tests.trim()}`,
