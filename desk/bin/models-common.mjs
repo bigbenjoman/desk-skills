@@ -13,9 +13,13 @@ export const MISSING = ['not_published', 'not_observed', 'not_applicable', 'not_
 // An owner's name, and a source's: each is a file name.
 export const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+// Whether `o` is an object with no field beyond `keys`.
+export const within = (o, keys) => isObject(o) && Object.keys(o).every((k) => keys.includes(k));
 export const text = (v) => typeof v === 'string' && v !== '' && v === v.trim();
 export { isUtcTime as time } from './costs.mjs';
 export const over = (t, now) => t != null && Date.parse(t) <= now;
+// The site an address is on, or null for one that is no address.
+export const site = (url) => { try { return new URL(url).hostname || null; } catch { return null; } };
 export const isFable = (v) => /fable/i.test(String(v ?? ''));
 
 // ---- files
