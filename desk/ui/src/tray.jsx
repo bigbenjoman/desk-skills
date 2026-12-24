@@ -12,6 +12,7 @@ import { Icon } from './icons.jsx';
 import { ageTone, brokenFirst, hoursOf, waitedText } from './inbox.jsx';
 import { kept } from './kept.js';
 import { FRESH_MS, INBOX_KEY, remember, savedAt, savedBody, SNAPSHOT_KEY } from './resources.js';
+import { itemPath } from './routes.js';
 import { Button, clock, dayTime } from './system.jsx';
 import { resetOf } from './usage-figures.js';
 import { plural } from './words.js';
@@ -21,7 +22,7 @@ export const TOP = 3;
 export const OFFLINE_SINCE = 'desk:offline-since';
 
 // Where a row and Answer next open Desk's window: that item in the Inbox.
-export const itemRoute = (item) => `/inbox/${encodeURIComponent(item.id)}`;
+export const itemRoute = (item) => itemPath(item.id);
 
 // The first TOP items as the Inbox orders them.
 export const topItems = (items = []) => brokenFirst(items).slice(0, TOP);
