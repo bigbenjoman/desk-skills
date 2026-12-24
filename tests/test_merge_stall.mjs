@@ -632,6 +632,17 @@ function stallContext(...tickets) {
   t('DS-1798 DS-1920 so do a hold of the loop before while this loop is still on the PR, and a confirmation just begun', j([midLoop({ prev: [`#${x.pr} HELD by §4 Merge holds`] }), midLoop({ green: { head: x.head, since: NOW - 60_000 } })].map((r) => [r.stalls.length, r.seen[x.pr]])), j([[0, JSON.parse(cleared)], [0, JSON.parse(cleared)]]));
   const ended = midLoop({ green: { head: x.head, since: NOW - STALL_MS } });
   t('DS-1798 DS-1920 but one that has confirmed for 15 minutes keeps what was settled', j([ended.stalls[0]?.outcome?.kind, ended.seen[x.pr]]), j(['needs-you', was[x.pr]]));
+  // A driver just started repeats its last word, so the log's last other line is an older one, a hold since lifted.
+  const repeated = `#${x.pr} not green yet (pending): merge extra check "e2e" has not reported`;
+  const restarted = (over = {}) => pass({ said: said(repeated), startedAt: NOW - 60_000, log: [`${hhmm(NOW - 2 * STALL_MS)} #${x.pr} HELD by §4 Merge holds`, `${hhmm(NOW - STALL_MS)} ${repeated}`], ...over });
+  t('DS-1798 DS-1920 a driver restart keeps what was settled', j([restarted().stalls[0]?.outcome?.kind, restarted().seen[x.pr]]), j(['needs-you', was[x.pr]]));
+  t('DS-1798 DS-1920 and still holds back a stall with nothing settled', restarted({ seen: { [x.pr]: { head: x.head, since: x.since } } }).stalls.length, 0);
+  const asked = `#${x.pr} BEHIND -> gh pr update-branch (new head and fresh checks follow)`;
+  const waiting = { ...ticket, key: 'DS-2699', result: { pr: 2699 }, pr_status: { ...ticket.pr_status, pr: 2699 } };
+  const front = { head: x.head, since: x.since, wakes: 1, stalled_at: x.stalled_at };
+  const frontPass = (kept) => mergeStalls({ tickets: [{ ...ticket, pr_status: { ...ticket.pr_status, mergeState: 'BEHIND' } }, waiting], seen: { [`front:${x.pr}`]: kept }, now: NOW, green, startedAt: NOW - 60_000,
+    said: { ...said(repeated), 2699: { at: NOW - 30_000, lines: [`#2699 not next in order (#${x.pr} is first)`] } }, log: [`${hhmm(NOW - 2 * STALL_MS)} ${asked}`, `${hhmm(NOW - STALL_MS)} ${repeated}`] });
+  t('DS-1798 DS-1920 nor does a restart clear what was settled of the PR first in order', j([frontPass(front).stalls.map((s) => [s.pr, s.wakes]), frontPass(front).seen[`front:${x.pr}`]]), j([[[x.pr, 1]], front]));
   const after = pass({ seen: held.seen, said: said(`#${x.pr} green at aaaaaaaaa — confirming on the next loop before merging`) });
   t('DS-1798 once the hold lifts, a PR the driver is confirming is only woken for, not listed as a day old', settleStall(after.stalls[0], ticket, { now: NOW, read: () => liveRead() }).act, 'wake');
   const unknown = { ...ticket, pr_status: { ...ticket.pr_status, mergeState: 'UNKNOWN' } };
