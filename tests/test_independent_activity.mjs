@@ -1,0 +1,247 @@
+// suite: independent activity (a review or checks of a held ticket's commit: what is due, what one run may record, and what the pass starts)
+// layer: L2
+// covers: desk/bin/independent-activity.mjs desk/bin/pass/independent-run.mjs desk/bin/run-claims.mjs
+// Recorded facts replayed through the command line with every tool a run could reach made a fake that logs
+// itself; then runs under real claims on scratch repositories, their command a made-up reviewer; then the
+// pass's step with its logins and its process stood in for. Nothing reaches a model, GitHub or a real login.
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
+
+const T = scratch('independent-');
+for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|CODEX_)/.test(k)) delete process.env[k];
+const CONFIG = join(T, 'config.md');
+Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg'), DESK_CONFIG: CONFIG, DESK_LEASE_DIR: join(T, 'machine'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
+mkdirSync(join(T, 'home'));
+const setMode = (v) => writeFileSync(CONFIG, `## 3b. Limits\n| Field | Value |\n|---|---|\n| Independent activity during a hold | \`${v}\` |\n`);
+setMode('on');
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'independent-activity.mjs');
+const { answerAt, frozenHead, runActivity } = await import(BIN);
+const { buildersOf, independentStep, independentWait, reviewerNow, withAnswers } = await import('../desk/bin/pass/independent-run.mjs');
+const { acknowledge, branchHead, claimOn, readClaims, recover, reserve } = await import('../desk/bin/run-claims.mjs');
+
+let fails = 0;
+const t = (name, got, want) => { const [g, w] = [JSON.stringify(got), JSON.stringify(want)]; const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
+
+// ---- replay: what is due, from recorded facts alone ------------------------------------------------------
+const SHA = 'a'.repeat(40);
+const REVIEWER = { name: 'pro', model: 'gpt-6.1-sol', owner: 'ben', revision: '7', pool: 'p-1', debit: { weekly: 5 } };
+const facts = (o = {}) => ({ mode: 'on', hold: { type: 'seven_day' }, ticket: { key: 'T-1', start: 'handoff', stage: '4b', built_by: ['claude'] }, grants: { review: null, checks: null }, room: null, writer: null,
+  head: { sha: SHA, why: null }, claim: null, answered: { review: false, checks: false }, tries: { review: 0, checks: 0 }, reviewer: REVIEWER, commands: { items: [{ dir: '.', cmd: 'true' }] }, ...o });
+const ticket = (o) => ({ ticket: { ...facts().ticket, ...o } });
+const without = (k) => { const f = facts(); delete f[k]; return f; };
+const CASES = [
+  ['a frozen head Claude wrote and a Codex reviewer', facts(), ['due', 'due']],
+  ['at shadow it is due too', facts({ mode: 'shadow' }), ['due', 'due']],
+  ['the row off', facts({ mode: 'off' }), ['off', 'off']],
+  ['no limit on coding', facts({ hold: null }), ['no-hold', 'no-hold']],
+  ['a held fix try', facts(ticket({ start: 'fix' })), ['fix', 'fix']],
+  ['a held resume', facts(ticket({ start: 'resume' })), ['resume', 'resume']],
+  ['new work', facts(ticket({ start: 'new', stage: null })), ['stage', 'stage']],
+  ['a handoff to Stage 7', facts(ticket({ stage: '7' })), ['stage', 'stage']],
+  ['a repo whose diffs may not go to Codex', facts({ grants: { review: 'config §3 codex-review is "no"', checks: null } }), ['unauthorised', 'due']],
+  ['a repo with no worker grant', facts({ grants: { review: 'no', checks: 'no' } }), ['unauthorised', 'unauthorised']],
+  ['no room on the computer', facts({ room: 'memory' }), ['room', 'room']],
+  ['a last session still running', facts({ writer: 'pid 9' }), ['writer', 'writer']],
+  ['a worktree with uncommitted changes', facts({ head: { sha: null, why: 'dirty' } }), ['head', 'head']],
+  ['a branch another claim holds', facts({ claim: 'claim C-1:1' }), ['claimed', 'claimed']],
+  ['a review already answered', facts({ answered: { review: true, checks: false } }), ['answered', 'due']],
+  ['two reviews with no answer', facts({ tries: { review: 2, checks: 0 } }), ['tries', 'due']],
+  ['a branch Codex wrote some of', facts(ticket({ built_by: ['claude', 'codex'] })), ['not-independent', 'due']],
+  ['a branch whose writer is not on record', facts(ticket({ built_by: [] })), ['builder', 'due']],
+  ['a start that named no runner', facts(ticket({ built_by: ['claude', 'unknown'] })), ['builder', 'due']],
+  ['a Codex login at its limit', facts({ reviewer: { why: 'at its limit' } }), ['reviewer', 'due']],
+  ['a repo that installs before its checks', facts({ commands: { why: 'install' } }), ['due', 'commands']],
+  ...['grants', 'room', 'writer', 'head', 'claim', 'answered', 'tries'].map((k) => [`a ${k} nobody read`, without(k), [k === 'grants' ? 'unauthorised' : k === 'claim' ? 'claimed' : k, k === 'grants' ? 'unauthorised' : k === 'claim' ? 'claimed' : k]]),
+];
+{
+  // Every command a run, a worker or a write could go through.
+  const fakes = join(T, 'fakes'), called = join(T, 'called.log');
+  mkdirSync(fakes);
+  for (const c of ['claude', 'codex', 'opencode', 'gh', 'git', 'bash', 'ps', 'python3']) { writeFileSync(join(fakes, c), `#!/bin/sh\necho "${c} $*" >> "${called}"\nexit 1\n`); chmodSync(join(fakes, c), 0o755); }
+  const dir = join(T, 'replay');
+  mkdirSync(dir);
+  const file = join(dir, 'facts.json');
+  writeFileSync(file, JSON.stringify(CASES.map(([, f]) => f)));
+  const tree = () => readdirSync(T, { recursive: true }).sort();
+  const before = tree();
+  const r = spawnSync(process.execPath, [BIN, 'replay', file], { encoding: 'utf8', env: { ...process.env, PATH: fakes } });
+  const got = r.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  CASES.forEach(([name, , want], i) => t(`replay: ${name}`, got.slice(2 * i, 2 * i + 2).map((d) => (d.state === 'due' ? 'due' : d.reason)), want));
+  t('AC1 the due review names the Codex review of that commit, and no coding worker', got[0], { key: 'T-1', activity: 'review', state: 'due', head: SHA, runs: 'codex-review', coding_worker: false });
+  t('AC1 nothing due anywhere asks for a coding worker', got.filter((d) => d.state === 'due').every((d) => d.coding_worker === false && ['codex-review', 'checks'].includes(d.runs)), true);
+  t('each one held says why', got.filter((d) => d.state === 'held').every((d) => typeof d.why === 'string' && d.why !== ''), true);
+  t('AC3 the replay called no command and wrote nothing', [r.status, existsSync(called), JSON.stringify(tree()) === JSON.stringify(before)], [0, false, true]);
+  t('a replay of no file is a usage error', spawnSync(process.execPath, [BIN, 'replay']).status, 2);
+}
+
+// ---- one run under its claim -----------------------------------------------------------------------------
+const git = (cwd, ...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd, encoding: 'utf8' }); if (r.status) throw new Error(r.stderr); return r.stdout.trim(); };
+let n = 0;
+// A ticket's worktree on feat/T-<n>, one commit past origin/main, with an untracked-by-git secret beside it.
+function repo() {
+  const at = join(T, `repo${++n}`), origin = join(at, 'origin.git'), wt = join(at, 'wt'), state = join(at, 'state');
+  for (const d of [at, wt, state, join(state, 'workers'), join(at, 'ledger')]) mkdirSync(d, { recursive: true });
+  git(at, 'init', '-q', '--bare', origin);
+  git(wt, 'init', '-q', '-b', 'main');
+  writeFileSync(join(wt, '.gitignore'), '.env\n');
+  git(wt, 'add', '.'); git(wt, 'commit', '-q', '-m', 'base');
+  git(wt, 'remote', 'add', 'origin', origin);
+  git(wt, 'push', '-q', 'origin', 'main'); git(wt, 'fetch', '-q', 'origin');
+  git(wt, 'checkout', '-q', '-b', `feat/T-${n}`);
+  writeFileSync(join(wt, 'work.txt'), 'the work\n');
+  git(wt, 'add', '.'); git(wt, 'commit', '-q', '-m', 'work');
+  writeFileSync(join(wt, '.env'), 'KEY=x\n');
+  return { at, wt, state, key: `T-${n}`, branch: `feat/T-${n}`, head: git(wt, 'rev-parse', 'HEAD'), ledger: join(at, 'ledger'), lease: join(at, 'lease') };
+}
+const commit = (r, words = 'more') => { git(r.wt, 'commit', '-q', '--allow-empty', '-m', words); return git(r.wt, 'rev-parse', 'HEAD'); };
+const specOf = (r, o = {}) => ({ v: 1, key: r.key, activity: 'review', head: r.head, branch: r.branch, worktree: r.wt, base: 'origin/main', repo: 'acme/widgets', repo_dir: r.ledger, state: r.state, session: `sid-${n}`,
+  pool: 'p-1', debit: { weekly: 5 }, owner: 'ben', revision: '7', commands: [], ...o });
+const free = (used = 0) => ({ id: 'p-1', windows: [{ window: 'weekly', free: 100 - used, observed_at: new Date(Date.now() - 60_000).toISOString() }] });
+const readFor = (r, o = {}) => () => ({ head: branchHead({ repo_dir: r.ledger, worktree: r.wt, branch: r.branch }), revision: '7', pool: free(), slots: { process: 2, test: 1 }, ...o });
+// A made-up reviewer: `body`, run in the claimed command with its spec as `s`, sets the answer `got`.
+const reviewer = (body = '') => ['--input-type=module', '-e', `import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process';
+  const s = JSON.parse(readFileSync(process.argv[1], 'utf8')); let got = { answer: 'NO FINDINGS\\nFILES READ: work.txt', said: [] }; ${body}; writeFileSync(s.out, JSON.stringify(got));`];
+const go = (r, { spec = {}, body = '', facts: f = {} } = {}) => runActivity(specOf(r, spec), { dir: r.lease, read: readFor(r, f), command: [process.execPath, ...reviewer(body)] });
+const last = (r) => readClaims(r.lease).claims.at(-1);
+{
+  const r = repo();
+  const seen = join(r.at, 'seen.json');
+  const ran = await go(r, { body: `writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ files: readdirSync(s.snap).sort(), head: execFileSync('git', ['-C', s.snap, 'rev-parse', 'HEAD', 'origin/main'], { encoding: 'utf8' }).trim().split('\\n'), snap: s.snap }))` });
+  const saw = JSON.parse(readFileSync(seen, 'utf8'));
+  t('a review of an unmoved head is answered, once, under a claim that ends done', [ran, answerAt(r.state, r.key, 'review', r.head)?.answer.split('\n')[0], last(r).outcome, last(r).read_only], [{ ok: true }, 'NO FINDINGS', 'done', true]);
+  t('it read a snapshot of the tracked files at that commit, with the base beside it', [saw.files, saw.head], [['.git', '.gitignore', 'work.txt'], [r.head, git(r.wt, 'rev-parse', 'origin/main')]]);
+  t('AC3 the worktree and its branch are as they were, and the snapshot is gone', [git(r.wt, 'status', '--porcelain'), git(r.wt, 'rev-parse', 'HEAD') === r.head, existsSync(saw.snap)], ['', true, false]);
+  t('the whole of its share counts as spent', last(r).spend, { weekly: 5 });
+  t('AC3 the same review at the same commit is not run again', (await go(r)).why.includes('already did this'), true);
+  const next = commit(r);
+  t('AC2 its answer is none at any other commit', [answerAt(r.state, r.key, 'review', next), answerAt(r.state, r.key, 'checks', r.head)], [null, null]);
+}
+{
+  const r = repo();
+  const ran = await go(r, { body: `execFileSync('git', ['-C', ${JSON.stringify(r.wt)}, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'moved'])` });
+  const moved = git(r.wt, 'rev-parse', 'HEAD');
+  t('AC2 a head that moved while the review ran: its answer is not taken', [ran.ok, ran.why.includes('its answer is not taken'), answerAt(r.state, r.key, 'review', r.head), answerAt(r.state, r.key, 'review', moved)], [false, true, null, null]);
+  t('AC2 and the claim still holds the branch until it is reconciled', [last(r).state, claimOn({ repo: 'acme/widgets', branch: r.branch }, { dir: r.lease })?.ticket], ['running', r.key]);
+  recover({ dir: r.lease, now: () => Date.now() + 5 * 60_000, evidence: () => ({ run: 'gone' }) });
+  t('then ends with no result, its share still counted', [last(r).state, last(r).outcome, last(r).spend], ['ended', 'abandoned', { weekly: 5 }]);
+}
+{
+  const r = repo();
+  // While the review runs, its claim lapses and is reconciled, and another run takes the branch at the same commit.
+  const store = JSON.stringify(join(r.lease, 'claims', 'claims.json'));
+  const ran = await go(r, { body: `const c = JSON.parse(readFileSync(${store}, 'utf8')); Object.assign(c.claims[0], { state: 'ended', ended_at: new Date().toISOString(), outcome: 'abandoned', spend: { weekly: 5 } }); c.epoch += 1; c.claims.push({ ...c.claims[0], id: 'C-other', epoch: c.epoch, session: 'sid-other', activity: 'build', state: 'running', read_only: undefined }); writeFileSync(${store}, JSON.stringify(c))` });
+  t('AC2 a claim that passed to another run: the late answer is not taken', [ran.ok, ran.why.includes('its answer is not taken'), answerAt(r.state, r.key, 'review', r.head), last(r).id], [false, true, null, 'C-other']);
+}
+{
+  const r = repo();
+  const other = reserve({ ...specOf(r), ticket: r.key, activity: 'build', session: 'sid-build', runs: join(r.at, 'runs'), slots: { process: 1, test: 0 } }, { read: readFor(r), dir: r.lease });
+  acknowledge(other.token, { dir: r.lease });
+  const ran = await go(r, { body: 'process.exit(9)' });
+  t('AC2 a branch another run holds starts nothing', [ran.ok, ran.why.includes('is held by'), existsSync(join(r.state, 'independent'))], [false, true, false]);
+}
+for (const [name, opt, why] of [
+  ['a branch that moved before it started', { facts: { head: 'b'.repeat(40) } }, 'is at bbbbbbbbb'],
+  ['a pool with less left than its share', { facts: { pool: free(97) } }, '3 left in its weekly window'],
+  ['a pool nobody has read', { facts: { pool: null } }, 'pool p-1 has no reading'],
+  ['no worker slot', { facts: { slots: { process: 0, test: 1 } } }, '0 of 0 process slots'],
+]) {
+  const r = repo();
+  const ran = await go(r, { ...opt, body: 'process.exit(9)' });
+  t(`AC3 ${name}: refused, and nothing runs`, [ran.ok, ran.why.includes(why), readClaims(r.lease).claims.length, existsSync(join(r.state, 'independent'))], [false, true, 0, false]);
+}
+{
+  const r = repo();
+  const none = await go(r, { body: 'got = { answer: null, why: "the login is at its limit" }' });
+  t('a call that gave no answer records none, and says why', [none, answerAt(r.state, r.key, 'review', r.head)], [{ ok: false, why: 'the login is at its limit' }, null]);
+  const gone = repo();
+  const bad = await go(gone, { spec: { base: 'origin/no-such' } });
+  t('a snapshot that cannot be made gives its claim back with nothing spent', [bad.ok, bad.why.includes('its snapshot could not be made'), last(gone).outcome, last(gone).spend], [false, true, 'denied', {}]);
+}
+{
+  const r = repo();
+  const ran = await go(r, { spec: { activity: 'checks', pool: null, debit: {}, owner: null, revision: 'no-model', commands: [{ dir: '.', cmd: 'true' }] }, body: "got = { answer: 'passed', passed: true, commands: ['true'] }", facts: { pool: undefined, revision: 'no-model' } });
+  t('checks hold a claim with no pool, a test slot and nothing spent', [ran, last(r).pool, last(r).slots, last(r).spend], [{ ok: true }, null, { process: 1, test: 1 }, {}]);
+}
+
+// ---- the pass's step --------------------------------------------------------------------------------------
+const runsLine = (r, runner) => writeFileSync(join(r.state, 'workers', `${r.key}.runs.jsonl`), `${JSON.stringify({ ticket: r.key, session: 's', desk_commit: 'c', ...(runner ? { runner } : {}) })}\n`);
+const row = (r, o = {}) => ({ key: r.key, state: 'triaged', handoff: 'pending', handoff_stage: '4b', worktree: r.wt, branch: r.branch, ...o });
+const GRANTED = { review: null, checks: null };
+function step(r, tickets, { reads = {}, hold = { type: 'seven_day' }, room = () => null } = {}) {
+  const started = [];
+  const lines = independentStep({ state: r.state, main: r.at, DEFAULT_BRANCH: 'main', bootMs: null }, { tickets, hold, room, repo: 'acme/widgets', repoDir: r.ledger },
+    { reads: { mode: () => 'on', grants: () => GRANTED, reviewer: () => REVIEWER, commands: () => ({ items: [{ dir: '.', cmd: 'true' }] }), ...reads }, start: (ctx, s) => started.push(s) });
+  return { started, lines };
+}
+{
+  const r = repo();
+  runsLine(r, 'claude');
+  const { started, lines } = step(r, [row(r)]);
+  t('AC1 a pass a limit holds starts one review, of the commit the worktree is at', [started.length, started[0].activity, started[0].head === r.head, started[0].pool, started[0].debit], [1, 'review', true, 'p-1', { weekly: 5 }]);
+  t('and says so', lines, [`independent activity: started ${r.key}'s Codex review on pro at ${r.head.slice(0, 9)}, while its coding session waits`]);
+  const both = repo();
+  runsLine(both, 'claude');
+  t('two tickets are due and one starts', step(r, [row(r), row(both)]).started.length, 1);
+  const shadow = step(r, [row(r)], { reads: { mode: () => 'shadow' } });
+  t('at shadow it is only said', [shadow.started.length, shadow.lines[0].startsWith('independent activity (shadow): would start')], [0, true]);
+  t('off, or with no limit on coding, nothing is read or said', [step(r, [row(r)], { reads: { mode: () => 'off' } }), step(r, [row(r)], { hold: null })], [{ started: [], lines: [] }, { started: [], lines: [] }]);
+  for (const [name, o, opt] of [
+    ['a held fix', { fix: { kind: 'review', pr: 1 } }, {}],
+    ['a held resume', { handoff: null, resume: 'usage' }, {}],
+    ['a repo with neither grant', {}, { reads: { grants: () => ({ review: 'no', checks: 'no' }) } }],
+    ['a computer with no room', {}, { room: () => 'full' }],
+  ]) {
+    let asked = 0;
+    const s = step(r, [row(r, o)], { ...opt, reads: { ...opt.reads, reviewer: () => { asked += 1; return REVIEWER; } } });
+    t(`AC3 ${name}: nothing starts, and no login is asked`, [s.started.length, asked], [0, 0]);
+  }
+  runsLine(r, 'codex');
+  t('a branch Codex built has its checks run, never a Codex review', step(r, [row(r)]).started.map((s) => [s.activity, s.pool]), [['checks', null]]);
+  runsLine(r, null);
+  t('who built it comes from the start records and the queue', [buildersOf(r.state, row(r)), buildersOf(r.state, row(r, { codex_built: { n: 1 } })), buildersOf(r.state, { key: 'none' })], [['unknown'], ['unknown', 'codex'], []]);
+  writeFileSync(join(r.wt, 'loose.txt'), 'x');
+  t('a worktree with loose work is not frozen', [frozenHead(r.wt, r.branch).sha, step(r, [row(r)]).started.length], [null, 0]);
+}
+
+// The reviews subscription: Codex or nothing, in a pool this computer has a reading of.
+{
+  const pick = { runner: 'codex', dead: null, wait: null, sub: { tool: 'codex', name: 'pro' } };
+  const ent = (o = {}) => ({ pool_id: 'p-1', subscription: { kind: 'codex', name: 'pro' }, held: [], ...o });
+  const models = (o = {}, e = {}, unit = 'percent') => () => ({ state: 'current', rev: 7, routes: [{ harness: 'codex', path: 'openai/x', model: { release: 'gpt-6.1-sol' }, catalogue_held: [], entitlements: [ent(e)], ...o }], pools: [{ id: 'p-1', windows: [{ window: 'weekly', unit }] }] });
+  const ask = (o = {}) => reviewerNow({ pick, owner: 'ben', models: models(), model: 'gpt-6.1-sol', ...o });
+  t('a listed Codex login with a route and a read pool may review', ask(), REVIEWER);
+  t('AC3 every other one is held, and none falls to a paid route', [
+    ask({ pick: { ...pick, wait: { why: 'at its limit', until: 1 } } }), ask({ pick: { ...pick, runner: 'claude' } }), ask({ pick: { ...pick, sub: null } }), ask({ model: null }), ask({ owner: null }),
+    ask({ models: () => ({ state: 'absent' }) }), ask({ model: 'gpt-6.1-luna' }), ask({ models: models({}, { held: ['pool_unread'] }) }), ask({ models: models({ catalogue_held: ['retired'] }) }), ask({ models: models({}, {}, 'tokens') }),
+  ].map((x) => typeof x.why === 'string' && !x.pool), Array(10).fill(true));
+}
+
+// ---- what Stage 4b is told -------------------------------------------------------------------------------
+{
+  const r = repo(), tk = row(r);
+  await go(r);
+  const data = { verification: ['suite passed'], seats: [] };
+  const told = () => withAnswers(r.state, tk, '4b', data);
+  t('Stage 4b is given the answer as a codex seat at that commit', [told().seats.length, told().seats[0].startsWith(`codex: ran at ${r.head}`), told().verification], [1, true, ['suite passed']]);
+  t('no other stage is', withAnswers(r.state, tk, '7', data) === data, true);
+  setMode('off');
+  t('rolled back, the answer is not used and the ticket\'s review is still to do', told(), data);
+  setMode('on');
+  commit(r, 'after the review');
+  t('AC2 nor once the head has moved', told().seats, []);
+}
+{
+  const r = repo();
+  const live = reserve({ ...specOf(r), ticket: r.key, runs: join(r.at, 'runs'), slots: { process: 1, test: 0 }, read_only: true }, { read: readFor(r) });
+  acknowledge(live.token);
+  t('its coding session waits while the review runs', [independentWait(row(r), 'Acme/Widgets')?.includes('review at'), independentWait(row(r, { branch: 'other' }), 'acme/widgets')], [true, null]);
+  t('and one review at a time runs on this computer', (() => { const b = repo(); runsLine(b, 'claude'); const s = step(b, [row(b)]); return [s.started.length, s.lines[0].includes(`(${r.key} review, running)`)]; })(), [0, true]);
+  setMode('off');
+  t('rolled back, no coding session waits on one', independentWait(row(r), 'acme/widgets'), null);
+}
+
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exit(fails ? 1 : 0);

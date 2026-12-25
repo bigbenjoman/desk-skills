@@ -83,6 +83,7 @@ import { limitName } from '../usage-limit.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
 import { lastWriterHeld, writerHeld, writerRecord } from '../worker-stop.mjs';
+import { independentWait, withAnswers } from './independent-run.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
@@ -501,6 +502,8 @@ export async function spawnHandoff(ctx, t, pick) {
   const { stage: handedTo, refused } = handoffStart(t);
   if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return `rebuild landing waits: ${refused.wait}`; }
   if (refused) return parkIt(refused);
+  const independent = independentWait(t, ctx.GH_REPO);
+  if (independent) { sayWait('rerun', `${t.key}: ${independent}; the handoff waits for the next pass`); return 'writer_held'; }
   // A requeue after the ticket file's Decisions changed builds them from Stage 3, with the handoff kept
   // as what the sessions before it did.
   const refreshed = refreshTicketFile(ctx, t);
@@ -517,7 +520,7 @@ export async function spawnHandoff(ctx, t, pick) {
   const stage = restart?.stage ?? past?.stage ?? handedTo;
   const shown = past?.stage ? { stage: past.stage, data: { ...data, midStage: null } } : { stage: handedTo, data };
   const commits = branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`);
-  const briefPath = writeBrief(ctx, t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: shown.stage, data: shown.data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[shown.stage] ? handoffPr(t) : ownPr(t) })}${past?.stage ? past.brief : ''}`);
+  const briefPath = writeBrief(ctx, t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: shown.stage, data: withAnswers(STATE, t, shown.stage, shown.data), branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[shown.stage] ? handoffPr(t) : ownPr(t) })}${past?.stage ? past.brief : ''}`);
   const started = await startSession(ctx, t, pick, { path: 'handoff', stage, briefPath, outageStage: handedTo, what: 'the handoff',
     fail: (why) => markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] }),
     onMemHeld: (why) => handoffMemHeld.set(t.key, why) });

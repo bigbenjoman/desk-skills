@@ -86,6 +86,7 @@ function holdLease(dir, mode, label) {
   t('DS-1893 AC3 a branch a run still holds is not merged, and the lease is let go', [held.code, held.calls.length, events(held.dir), held.lines.some((l) => l.includes('NOT merged: claim C-1:4 (T-1 fix, held) still holds feat/T-1'))], [3, 0, 'grant release', true]);
   t('DS-1893 one that names the PR is refused with no branch known', run({ ticket: null, pre: claims('running', { branch: 'other', pr: 501 }) }).code, 3);
   t('DS-1893 an ended claim, another branch\'s and another repo\'s let the merge go', [run({ pre: claims('ended') }).code, run({ pre: claims('running', { branch: 'other' }) }).code, run({ pre: claims('running', { repo: 'acme/other' }) }).code], [0, 0, 0]);
+  t('DS-1869 a review still reading a branch holds its merge as a writer does', run({ pre: claims('running', { activity: 'review', read_only: true }) }).code, 3);
   // A run that pushed past the commit it was claimed at, before its PR was known.
   t('DS-1893 AC3 with no branch known, a claim that names no PR may be on it, and refuses the merge', [run({ ticket: null, pre: claims('held') }).code, run({ ticket: null, pre: claims('held', { pr: 7 }) }).code], [3, 0]);
   for (const mode of ['shadow', 'off']) {
