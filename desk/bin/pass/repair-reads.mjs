@@ -36,7 +36,8 @@ export function readFlaky(ctx, t) {
 // driver's last green read of the tip, later than its admission, with no red record now), or its changes
 // all on the base already (each file it changed reads the same there). One with a change of its own whose
 // red run passed on a rerun is flaky instead, unless a PR landed since that changed its files; where the
-// green read is of the red commit itself no PR turned the base green, so it is flaky whatever landed.
+// green read is of the red commit itself no PR turned the base green, so it is flaky whatever landed. One
+// kept as flaky already is judged the same way on the evidence its row holds, its runs not read again.
 export function supersededRead(ctx, t) {
   const { mainGit, shOut, state: STATE, main: MAIN, DEFAULT_BRANCH } = ctx;
   const since = t.added_at ?? t.spawned_at ?? null;
@@ -72,12 +73,13 @@ export function supersededRead(ctx, t) {
       onBase = files.length > 0 ? shOut('git', ['-C', dir, 'diff', '--quiet', `origin/${DEFAULT_BRANCH}`, head, '--', ...files]).ok : pr != null;
     }
   } finally { if (head === ref) mainGit(['update-ref', '-d', ref]); }
-  if (t.flaky && !onBase) return { why: 'flaky', flaky: t.flaky };
+  // Kept already, and not green or its changes not read: nothing here says its check was fixed.
+  if (t.flaky && !onBase && !(green && files.length)) return { why: 'flaky', flaky: t.flaky };
   if (!green && !onBase) return null;
   // Its own files, where it has any, name the commit that fixed it in either case.
   const by = baseFixer(ctx, since, files, onBase || files.length ? null : new Date(greenAt).toISOString());
   if (!onBase && files.length) {
-    const f = readFlaky(ctx, t);
+    const f = t.flaky ? { flaky: t.flaky } : readFlaky(ctx, t);
     if (f?.error && !by) return f;
     if (f?.flaky && (!by || f.flaky.sha === mark)) return { why: 'flaky', flaky: f.flaky };
   }
@@ -89,15 +91,16 @@ export function supersededRead(ctx, t) {
     ...(tip.ok && /^[0-9a-f]{40}$/.test(tip.out.trim()) ? { tip: tip.out.trim() } : {}) };
 }
 
-// The flaky check said in PR `pr`'s body, once. -> { ok, denied?, out? }
+// The flaky check said in PR `pr`'s body, once. A body that says so already (the pass opened it so) needs
+// no §3 pr-edit. -> { ok, denied?, out? }
 export function noteFlakyPr(ctx, { pr, flaky }) {
   const { E, shOut, prBody, GH_REPO } = ctx;
-  const perm = E.permission('pr-edit');
-  if (perm !== 'yes') return { ok: false, denied: true, out: `config §3 ${E.permissionKey('pr-edit')} is "${perm}"` };
   const { body, why } = prBody(pr, { fresh: true });
   if (body == null) return { ok: false, out: why };
   const next = withFlakyNote(body, flaky);
   if (next === body) return { ok: true };
+  const perm = E.permission('pr-edit');
+  if (perm !== 'yes') return { ok: false, denied: true, out: `config §3 ${E.permissionKey('pr-edit')} is "${perm}"` };
   return shOut('gh', ['pr', 'edit', pr, '--repo', GH_REPO, '--body-file', '-'], { input: next, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 // The same in the repair's ticket file, which a worker sent to it later reads.

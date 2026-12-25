@@ -82,7 +82,6 @@ import {
   repairFields,
   repairTicket,
   repairTriage,
-  sameFailure,
   setupOnly,
 } from './base-red.mjs';
 import {
@@ -899,6 +898,7 @@ import {
 import { dueSteps } from './pass/release-due.mjs';
 import {
   flakyWords,
+  holdsRed,
   withFlakyNote,
 } from './pass/repair-flaky.mjs';
 import {
@@ -5132,9 +5132,9 @@ function capRepairs(chain) {
 // file, which its worker reads), once per spell.
 // Open: still being worked (parked included), or done with its PR neither merged nor closed. Where an
 // earlier spell has more than one (its repair stalled and a second was admitted), the one not stalled.
-// One kept for a flaky check fixes that check alone, so it holds back no repair of another failure.
+// One kept for a flaky check fixes that check alone, so it holds back no repair of another failure (holdsRed).
 function openRepair(key, qB) {
-  const open = Object.values(qB.tickets).filter((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch) && (!x.flaky || sameFailure(x, BASE_RED))
+  const open = Object.values(qB.tickets).filter((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch) && holdsRed(x, BASE_RED)
     && (x.state !== 'done' || (x.result?.pr && !x.merged_at && !prClosed(x))));
   return (open.length > 1 ? open.find((x) => !repairStall(x, Date.now(), willPushFix, redOnFix)) : null) ?? open[0] ?? null;
 }

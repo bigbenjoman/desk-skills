@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GREEN_FILE } from '../desk/bin/base-red.mjs';
-import { attemptsDisagree, FLAKY_MARK, flakyMoving, flakyWords, withFlakyNote } from '../desk/bin/pass/repair-flaky.mjs';
+import { attemptsDisagree, FLAKY_MARK, flakyMoving, flakyWords, holdsRed, withFlakyNote } from '../desk/bin/pass/repair-flaky.mjs';
 import { noteFlakyPr, noteFlakyTicket, supersededRead } from '../desk/bin/pass/repair-reads.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -81,7 +81,13 @@ const repair = (more = {}) => ({ key: 'base-red-main', state: 'done', added_at: 
   const read = supersededRead(ctxFor(r, { ...RERUN, attempt: 1 }), repair());
   t('AC2 a later commit whose PR is named closes the repair as superseded, naming the PR', `${read.why} #${read.by?.pr} ${read.mark === r.tip}`, 'green #77 true');
   t('AC2 it closes so where the red run passed on a rerun too', supersededRead(ctxFor(r, RERUN), repair()).by?.pr, 77);
+  const flaky = supersededRead(ctxFor(repo(), RERUN), repair()).flaky;
+  const kept = repair({ flaky: { ...flaky, sha: r.red } });
+  const later = ctxFor(r, RERUN);
+  const closed = supersededRead(later, kept);
+  t('AC2 a repair kept as flaky already is closed by a later PR too, its run not read again', `${closed.why} #${closed.by?.pr} ${later.calls.some((c) => c.startsWith('gh run'))}`, 'green #77 false');
   r.green(r.red);
+  t('one kept already stays kept while the green read is still of the red commit', supersededRead(ctxFor(r, RERUN), kept).why, 'flaky');
   t('AC1 where the green read is of the red commit itself, a later PR did not turn main green: kept', supersededRead(ctxFor(r, RERUN), repair()).why, 'flaky');
 }
 {
@@ -111,6 +117,8 @@ const flaky = { base: 'main', check: 'unit tests', failed: 1, passed: 2, run: '9
     `${noted.r.ok} ${noted.edits[0] === `pr edit 95|${withFlakyNote('What it does.', flaky)}`} ${noted.edits[0].includes(flakyWords(flaky))} ${noted.edits[0].endsWith('\n\nWhat it does.')}`, 'true true true true');
   const again = pr(`${FLAKY_MARK}\nsaid`);
   t('a body that says so already is not edited', `${again.r.ok} ${again.edits.length}`, 'true 0');
+  const opened = pr(`${FLAKY_MARK}\nsaid`, 'ask');
+  t('a body that says so already needs no pr-edit', `${opened.r.ok} ${opened.edits.length}`, 'true 0');
   const denied = pr('x', 'ask');
   t('with §3 pr-edit not yes, nothing is edited and the row is named', `${denied.r.denied} ${denied.edits.length} ${denied.r.out}`, 'true 0 config §3 pr-edit is "ask"');
   const unread = pr(null);
@@ -118,6 +126,19 @@ const flaky = { base: 'main', check: 'unit tests', failed: 1, passed: 2, run: '9
   mkdirSync(join(T, 'st', 'tickets'), { recursive: true });
   noteFlakyTicket({ state: join(T, 'st') }, { key: 'base-red-main', flaky });
   t('the repair\'s ticket file tells a later worker the same', readFileSync(join(T, 'st', 'tickets', 'base-red-main.md'), 'utf8').includes(flakyWords(flaky)), true);
+}
+
+// Which later red an open repair holds: `red` names each check with its failed jobs and test files.
+{
+  const red = (...checks) => ({ checks: checks.map(([name, files]) => ({ name, jobs: ['j'], files })) });
+  const A = ['unit tests', ['panel.txt']], B = ['lint', ['x.txt']];
+  const both = repair({ flaky, red_sig: ['lint|j|x.txt', 'unit tests|j|panel.txt'] });
+  t('a kept repair holds its whole failure again, or its flaky check failing alone the same way', [holdsRed(both, red(A, B)), holdsRed(both, red(A))].join(), 'true,true');
+  t('it holds back no repair of another check, of its flaky check with another, or of that check failing on another test',
+    [holdsRed(both, red(B)), holdsRed(both, red(A, ['types', []])), holdsRed(both, red(['unit tests', ['other.txt']]))].join(), 'false,false,false');
+  const noted = repair({ flaky, red_sig: ['lint|j|x.txt'], red_again: { checks: [{ name: 'unit tests', url: null }] } });
+  t('where its flaky check comes from a later red noted on it, it holds that check however it fails', [holdsRed(noted, red(A)), holdsRed(noted, red(['types', []]))].join(), 'true,false');
+  t('a repair not kept for a flake holds any red, as before', holdsRed(repair(), red(B)), true);
 }
 
 // needs-you's `moving` rows.

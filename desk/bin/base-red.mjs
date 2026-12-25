@@ -543,12 +543,13 @@ export const repairFields = (r) => [redSigField(r), redRunsField(r)];
 export const ticketRuns = (text) => [...new Set([...String(text ?? '').matchAll(/\brun (https?:\/\/[^\s,)]+)/g)].map((m) => runKey(m[1])))];
 // Repair `key`'s ticket file under state directory `state` ($DESK_STATE/tickets/<key>.md), null unread.
 export const repairTicketText = (state, key) => { try { return readFileSync(join(state, 'tickets', `${key}.md`), 'utf8'); } catch { return null; } };
-// Whether repair row `t` is of a failed run red `r` names: one it was admitted for (`red_runs`), told of
-// since (`red_again`, the pass's note of a later red), or named in its ticket file's text `text`
-// (ticketRuns). A row with none of them names no run, so it is of none.
+// The failed runs repair row `t` names: those it was admitted for (`red_runs`), those it was told of since
+// (`red_again`, the pass's note of a later red), and those its ticket file's text `text` names (ticketRuns).
+export const repairRuns = (t, text = null) => [...new Set([...(Array.isArray(t?.red_runs) ? t.red_runs.map(String) : []), ...redRuns(t?.red_again), ...ticketRuns(text)])];
+// Whether repair row `t` is of a failed run red `r` names. A row that names no run is of none.
 export function sameRun(t, r, text = null) {
-  const had = new Set([...(Array.isArray(t?.red_runs) ? t.red_runs.map(String) : []), ...redRuns(t?.red_again), ...ticketRuns(text)]);
-  return redRuns(r).some((k) => had.has(k));
+  const had = repairRuns(t, text);
+  return redRuns(r).some((k) => had.includes(k));
 }
 // Whether merged repair `m` was of the failure red `r` fails on: the same checks, each with the same jobs
 // and files, where a part either side did not read (UNREAD) matches any.

@@ -63,9 +63,13 @@ const short = (sha) => String(sha ?? '').slice(0, 12);
 // fixed another failure. Not one this step closed itself (closed_superseded, cleared by a requeue),
 // whose commits it judged needless. A handoff's next session pushes its own. One kept for a flaky check is
 // pushed whether the base is red or green.
-export const unpushedRepair = (t, s) => s.isRepair(t.key) && (!!t.flaky || (s.repairKey != null && (t.key === s.repairKey || (s.secondKey != null && t.key === s.secondKey))))
-  && !t.closed_superseded && !t.merged_at && !t.done_by && !t.handoff
+export const unpushedRepair = (t, s) => (!!t.flaky || (s.repairKey != null && (t.key === s.repairKey || (s.secondKey != null && t.key === s.secondKey))))
+  && leftWithoutPr(t, s);
+const leftWithoutPr = (t, s) => s.isRepair(t.key) && !t.closed_superseded && !t.merged_at && !t.done_by && !t.handoff
   && (t.state === 'failed' || t.state === 'done') && t.result?.pr == null && t.draft_pr == null;
+// One recorded done that way whose base went green before a pass pushed its fix: read only for whether its
+// check is flaky, which gets the fix pushed on the next pass. Anything else leaves it as it is.
+const maybeFlaky = (t, s) => t.state === 'done' && !!t.worktree && !unpushedRepair(t, s) && leftWithoutPr(t, s);
 
 // A repair kept for a flaky check: recorded on its row and in its ticket file once, and in its PR's body
 // once for each PR it has. An earlier close as superseded no longer says anything of it.
@@ -93,9 +97,10 @@ export function* decideSupersededRepairs(s) {
       if (p?.pr) { yield say(t.key, 'done', `${t.key}: its worker left an unpushed fix while ${unfixed}: pushed ${t.branch} and opened draft PR #${p.pr}`); continue; }
       if (p?.why) { yield waitOn(t.key, p.cause ?? 'step', `${t.key}: its worker left a fix while ${unfixed}, but the pass did not push it: ${p.why}`); continue; }
     }
-    if (!repairCandidate(t, s.isRepair)) continue;
+    const candidate = repairCandidate(t, s.isRepair);
+    if (!candidate && !maybeFlaky(t, s)) continue;
     const r = yield { type: 'superseded', key: t.key };
-    if (!r) continue;
+    if (!r || (!candidate && !r.error && r.why !== 'flaky')) continue;
     if (r.error) { yield waitOn(t.key, 'rerun',`${t.key}: could not tell whether the red base it repairs is fixed elsewhere (${r.error}): left as it is`); continue; }
     if (r.why === 'untested') { yield waitOn(t.key, 'rerun',`${t.key}: kept open: ${r.words}`); continue; }
     if (r.why === 'flaky') { yield* keepFlaky(t, r.flaky, s); continue; }
@@ -126,7 +131,7 @@ export function* decideSupersededRepairs(s) {
     const closedOwn = pr != null ? `; its PR #${pr} closed unmerged` : '';
     // A pending fix try is cleared too, so no worker is spawned on it.
     const fields = [...(by ? doneByFields(t, by.pr, { why: `it fixed the red ${s.base} this repair was for`, at: by.at }, `(it fixed the red ${s.base} this repair was for): ${how}${closedOwn}`)
-      : ['state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null', `result.summary=closed unmerged: ${how}${closedOwn}`]), 'fix=null', 'closed_superseded=yes',
+      : ['state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null', `result.summary=closed unmerged: ${how}${closedOwn}`]), 'fix=null', 'closed_superseded=yes', ...(t.flaky ? ['flaky=null'] : []),
       // When, and the base tip it was closed on, which holds its fix where its changes were on the base: a
       // red check failing on that tip or later shows the red outlived the fix (base-repair-stalled.mjs).
       `closed_at=${new Date(s.now ?? Date.now()).toISOString()}`,

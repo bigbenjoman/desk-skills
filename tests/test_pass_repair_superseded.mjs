@@ -147,6 +147,14 @@ t('a dry run says what it would do and changes nothing',
   const pushed = drive(snap([left]), { 'push-fix': { pr: '3813' } });
   t('DS-1943 AC1 a kept repair that left an unpushed fix has it pushed with the base green', lines(pushed)[0],
     'base-red-main-20261126175511: its worker left an unpushed fix while a check on main is still flaky: pushed fix/x and opened draft PR #3813');
+  const done = { key: 'base-red-main-20261126175511', state: 'done', branch: 'fix/x', worktree: '/w/x', result: { pr: null } };
+  t('DS-1943 AC1 one recorded done with its fix unpushed when the base went green on a rerun is kept, so the next pass pushes it',
+    of(drive(snap([done]), read), 'write')[0]?.fields.join(), `flaky=${j(flaky)}`);
+  t('DS-1943 with no flake shown, such a repair is left as it is, and one with no worktree is not read',
+    [drive(snap([done]), { superseded: FIXED }), drive(snap([{ ...done, worktree: null }]), read)].map((as) => as.map((a) => a.type).join('+')).join(), 'superseded,');
+  const closed = drive(snap([noted]), { superseded: { why: 'green', by: { pr: 77, at: 'a' }, mark: 'm' } });
+  t('DS-1943 AC2 a kept repair a later PR made needless is closed naming it, its flaky record cleared',
+    `${of(closed, 'pr-close').length} ${of(closed, 'write')[0]?.fields.includes('flaky=null')} ${/PR #77 fixed main/.test(lines(closed)[0])}`, '1 true true');
 }
 
 // Which repairs are read at all.

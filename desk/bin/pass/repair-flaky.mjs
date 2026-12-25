@@ -4,7 +4,7 @@
 // (repair-superseded.mjs). Its queue row keeps the evidence as `flaky`:
 //   { base, check, run, url, sha, failed, passed, pr? }  `failed` and `passed` the attempt numbers, `pr`
 //                                                        the PR whose body says so
-import { redRuns, redSignature } from '../base-red.mjs';
+import { redSignature, repairRuns, sameFailure } from '../base-red.mjs';
 import { FAILED } from '../failure-class.mjs';
 
 // The repair's PR while it is open: its result or draft PR, unless the PR status reads it closed or merged.
@@ -15,11 +15,21 @@ export const openRepairPr = (t) => {
   return st && String(st.pr ?? n) === String(n) && ['CLOSED', 'MERGED'].includes(st.state) ? null : n;
 };
 
+const checkOf = (entry) => String(entry).split('|')[0];
+const admittedSig = (t) => (Array.isArray(t?.red_sig) ? t.red_sig : []);
+
 // The Actions runs repair row `t` was admitted for or told of since, and the red checks' names.
-export function repairReds(t) {
-  const sig = [...(Array.isArray(t?.red_sig) ? t.red_sig : []), ...redSignature(t?.red_again)];
-  const runs = [...(Array.isArray(t?.red_runs) ? t.red_runs.map(String) : []), ...redRuns(t?.red_again)];
-  return { runs: [...new Set(runs)].filter((r) => /^\d+$/.test(r)), names: [...new Set(sig.map((s) => String(s).split('|')[0]).filter(Boolean))] };
+export const repairReds = (t) => ({ runs: repairRuns(t).filter((r) => /^\d+$/.test(r)),
+  names: [...new Set([...admittedSig(t), ...redSignature(t?.red_again)].map(checkOf).filter(Boolean))] });
+
+// Whether open repair `t` is the one for red `r`, so no second is admitted. Any is, but one kept for a flaky
+// check only for the failure it was admitted for or for that check alone failing the same way (any way,
+// where the check comes only from a later red noted on it, which keeps no jobs or files).
+export function holdsRed(t, r) {
+  if (!t.flaky || sameFailure(t, r)) return true;
+  const own = (sig) => sig.filter((e) => checkOf(e) === t.flaky.check);
+  const admitted = own(admittedSig(t));
+  return sameFailure({ red_sig: admitted.length ? admitted : own(redSignature(t.red_again)) }, r);
 }
 
 // The first of checks `names` that one attempt of a run failed and another passed, from `attempts`
