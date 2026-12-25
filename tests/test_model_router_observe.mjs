@@ -343,6 +343,8 @@ const REVIEWED = { ...ROUTER, activities: { review: { routes: [OPUS] }, research
 }
 {
   const { U, S } = world({ router: REVIEWED });
+  // The shared record's one file is billing code, so sensitive; these two plan an ordinary one.
+  for (const k of ['OB-1', 'OB-2']) writeFileSync(join(S, 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Story', files_in_scope: ['apps/widgets/list.ts'], inputs_hash: 'a1b2c3d4e5f60718' }));
   const wrote = start(S, 'OB-1', NOON - 4 * H, { session: 'wrote' });
   init(S, 'OB-1', 'wrote', 'claude-opus-5-5');
   const reviews = start(S, 'OB-1', NOON - H + 1000, { kind: 'restarted', session: 'reviews' });
