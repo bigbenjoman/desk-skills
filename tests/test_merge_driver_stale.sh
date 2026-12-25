@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: §4 Stale-check paths update a green PR's branch before it merges (offline, fake gh)
 # layer: L3
-# budget: 420 DS-1858 (349 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
+# budget: 540 DS-1858 (449 CPU s at p90 over 20 CI runs, 2026-12-25)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh, against a
 # scratch origin whose main changes a listed path, an unlisted path, or nothing since a PR branched.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
