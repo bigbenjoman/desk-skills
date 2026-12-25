@@ -95,7 +95,7 @@ for k in F-6 F-7; do
   q add "$k"; q set "$k" state=triaged lane=A "branch=feat/$k-thing"; q set "$k" state=parked "park={\"question\":\"$c\"}"
   pr 72 OPEN true "feat/$k-thing"
   before=$(sum); q finish "$k" --pr 72
-  check "DS-826 a park awaiting the person's answer is refused (${c%%:*})" '[ $rc -ne 0 ] && [[ "$out" == *"$k waits on the person"*"answer"* ]] && [ "$(sum)" = "$before" ]'
+  check "DS-826 a park awaiting the person's answer is refused (${c%%:*})" '[ $rc -ne 0 ] && [[ "$out" == *"$k waits on an answer"* ]] && [ "$(sum)" = "$before" ]'
 done
 
 # A park an interactive session claimed is that session's to finish.

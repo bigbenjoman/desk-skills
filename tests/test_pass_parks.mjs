@@ -108,7 +108,7 @@ const BASE_CONTAINS = 'base-contains';
   const as = clears(clearsSnap(byKey(parked('A', ON))), { check: { holds: false, never } });
   t('DS-864 AC1 a stale commit-on is recorded none, its why kept on the park, and nothing requeued',
     j([types(settles(as)), sets(as)]), j([['set'], ['park.clears_when={"kind":"none"}', `park.stale=${never}`]]));
-  t('DS-864 AC1 and the pass says so', j(lines(as)), j([`A: "commit 68c709f5a on origin/fix/A" can never hold (${never}): recorded as none, for the person`]));
+  t('DS-864 AC1 and the pass says so', j(lines(as)), j([`A: "commit 68c709f5a on origin/fix/A" can never hold (${never}): recorded as none, to wait for an answer`]));
   const before = { ...parked('A', ON), lane: 'A', park: { question: 'push 68c709f5a onto fix/A', clears_when: ON } };
   // The state desk-q reads is the one the pass's own writes leave.
   const after = structuredClone(before);
@@ -149,6 +149,7 @@ const BASE_CONTAINS = 'base-contains';
   const w = open.filter((a) => a.type === 'wait');
   t('DS-1109 AC4 a park on a ticket Done in Jira with its PR open settles nothing', j(settles(open)), '[]');
   t('DS-1109 AC4 one item names the open PR, on that ticket', j(w.map((a) => [a.key, a.cause, a.line.includes('AB-9 is Done in Jira, but its PR #57 is still open')])), j([['AB-9', 'step', true]]));
+  t('DS-1861 AC2 that item is the step of whoever has AB-9', j(w.map((a) => a.whose)), '[true]');
   t('DS-1109 AC4 and the park is said left', j(lines(open)), j(['A: "AB-9 done" holds in Jira, but AB-9\'s PR #57 is still open: left parked']));
   const unread = clears(s, { check: { holds: true }, landed: { landed: null, onBase: null, open: [] } });
   t('DS-1109 AC4 one whose PRs cannot be read settles nothing either', j([settles(unread), unread.filter((a) => a.type === 'wait').length]), j([[], 0]));
@@ -290,7 +291,7 @@ const BASE_CONTAINS = 'base-contains';
   const s = { tickets: byKey(old, recent), passAt: NOW, dry: false, usageHold: null };
   const as = drive(decideLapsedRestates, s, {}, false);
   t('an unreadable clears-when not restated within the hour is recorded none', j(sets(as)), j(['park.clears_when={"kind":"none"}']));
-  t('and the person is told', j(lines(as)), j(['U: unreadable clears-when "when it rains" not restated within 60 minutes: recorded as none, for the person']));
+  t('and the person is told', j(lines(as)), j(['U: unreadable clears-when "when it rains" not restated within 60 minutes: recorded as none, to wait for an answer']));
   t('not on a usage hold, or in a dry run', j([decideLapsedRestates({ ...s, usageHold: { type: 'five_hour' } }), decideLapsedRestates({ ...s, dry: true })]), '[[],[]]');
 }
 
@@ -461,7 +462,7 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   t('DS-1140 one outside every batch is lifted as before', j(sets(drive(decideOutsideHolds, { ...s, deadRoots: 'on' }, owner('person', true)))), j(['held_by=X-2', 'held_outside=X-2', stamp]));
   const shadowed = drive(decideOutsideHolds, { ...s, deadRoots: 'shadow' }, owner('person'));
   t('DS-1140 at shadow it is lifted as before, and the line says it would have been kept',
-    `${j(sets(shadowed))} ${lines(shadowed, 'epic-line')[0]}`, `${j(['held_by=X-2', 'held_outside=X-2', stamp])} outside hold (shadow wait-graph-dead-roots): would keep A held behind X-1: it is yours to move next in the wait graph`);
+    `${j(sets(shadowed))} ${lines(shadowed, 'epic-line')[0]}`, `${j(['held_by=X-2', 'held_outside=X-2', stamp])} outside hold (shadow wait-graph-dead-roots): would keep A held behind X-1: a person moves it next in the wait graph`);
   t('DS-1140 at off the owner is never asked', types(drive(decideOutsideHolds, s, owner('person'))).includes('edge-owner'), false);
   const all =drive(decideOutsideHolds, { ...s, triage: { A: { blockers: [rec.blockers[0]] } } }, { landed: L(true) });
   t('lifting the last releases it to the front', j(types(all.filter((a) => !['epic-merged', 'other-repo', 'landed'].includes(a.type)))), j(['set', 'front', 'epic-line']));

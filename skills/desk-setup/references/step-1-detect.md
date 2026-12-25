@@ -584,7 +584,12 @@ How to turn what you find into rows:
   'messages|locales|i18n'`, e.g. `` `messages/**: ux-copywriter` ``), or the component globs where
   copy lives inline. Each is declinable like any other rule.
 - **People.** For a solo repo propose `you` in every role and say so. For a team repo, propose from
-  collaborators and CODEOWNERS; the user names the roles.
+  collaborators and CODEOWNERS; the user names the roles. Name every code reviewer with their GitHub
+  handle: a PR the user opened needs the approval of one who is not the user.
+- **Environments you cannot reach (§4).** Unless Staging and Production are both `none`, ask which of
+  the two the user holds no credentials for (`staging`, `production`, or `none`) and, for each one
+  named, who has them: the Staging owner or Production owner row of §4 People, where `none` leaves it
+  to the Infra and security owner. needs-you then lists a step that needs them as that person's.
 - **Git author (§1).** Propose the most common identity on the user's own commits across every
   branch, from the detect block: it leaves out commits GitHub committed (squash and web merges, whose
   author is the `id+login@users.noreply.github.com` address GitHub stamps), which fill a squash-merge

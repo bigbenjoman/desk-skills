@@ -36,7 +36,7 @@
 //   { type: 'close-issues', key }           close the GitHub issues its web links name (linked-issues.mjs)
 //   { type: 'ask', key, text }               put text on needs-you as one item (asks.mjs), and say so
 //   { type: 'out', line }                    a line of the pass's output
-import { set, say, waitOn, sameState as same, transitionTo } from './shared.mjs';
+import { set, say, waitOn, stepOn, sameState as same, transitionTo } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
 import { adoptedMove } from './review-move.mjs';
 
@@ -116,7 +116,7 @@ export function* decideTrackerDone(s) {
         yield set(t.key, `tracker_done=${s.now}`);
         const back = yield { type: 'status', key: t.key };
         if (!back?.ok || !same(back.status, s.done)) {
-          yield waitOn(t.key, 'step', `${t.key}: PR #${pr} merged and its move to ${s.done} was sent, but it reads ${back?.status || 'unreadable'}: check it by hand`);
+          yield stepOn(t.key, `${t.key}: PR #${pr} merged and its move to ${s.done} was sent, but it reads ${back?.status || 'unreadable'}: check it by hand`);
           continue;
         }
         yield line(`${t.key} PR #${pr} merged → tracker: moved it from ${st.status} to ${s.done}${commented ? ', and commented the PR and merge commit' : ''} (§3 ${s.closeRow})`);

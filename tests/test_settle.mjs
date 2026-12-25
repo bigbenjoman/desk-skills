@@ -101,7 +101,7 @@ const merged = (key) => ({ key, state: 'done', merged_at: at(-1000) });
   t('DS-1140 AC3 each blocker\'s owner is read', desk.actions.filter((a) => a.type === 'edge-owner').map((a) => a.blocker).join(','), 'AB-2,AB-3');
   const ben = run(onRow, owners({ 'AB-3': { owner: 'person', outside: false } }));
   t('DS-1140 AC4 a person-owned edge is never released', verbs(ben), '[]');
-  t('DS-1140 AC4 and the pass says why, once', j(ben.notes.map((n) => n.line)), j(['hold kept: AB-3 is yours to move next in the wait graph, so the pass never releases AB-1 from it']));
+  t('DS-1140 AC4 and the pass says why, once', j(ben.notes.map((n) => n.line)), j(['hold kept: a person moves AB-3 next in the wait graph, so the pass never releases AB-1 from it']));
   t('DS-1140 AC4 nor on the next pass', verbs(run({ ...onRow, ledger: ben.ledger }, owners({ 'AB-3': { owner: 'person', outside: false } }))), '[]');
   t('DS-1140 AC4 nor under the reconcile rule', verbs(run({ ...onRow, modes: modes('on') }, owners({ 'AB-3': { owner: 'person', outside: false } }))), '[]');
   t('DS-1140 an owner the graph could not read keeps the hold', verbs(run(onRow, { 'edge-owner': null })), '[]');
@@ -110,7 +110,7 @@ const merged = (key) => ({ key, state: 'done', merged_at: at(-1000) });
   const shadowEdge = run({ ...s, deadRoots: 'shadow' }, owners({ 'AB-3': { owner: 'person', outside: false } }));
   t('DS-1140 shadow: the person\'s edge is released as before, and the pass says it would have kept it',
     j([verbs(shadowEdge), shadowEdge.notes.map((n) => n.line)]),
-    j([j([['AB-1', 'release']]), ['(shadow wait-graph-dead-roots) would keep the hold: AB-3 is yours to move next in the wait graph, so the pass never releases AB-1 from it']]));
+    j([j([['AB-1', 'release']]), ['(shadow wait-graph-dead-roots) would keep the hold: a person moves AB-3 next in the wait graph, so the pass never releases AB-1 from it']]));
   t('DS-1140 off: no owner is read', run(s).actions.filter((a) => a.type === 'edge-owner').length, 0);
 }
 
