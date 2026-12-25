@@ -79,7 +79,10 @@
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
 import { isHeld } from './batch-state.mjs';
-import { driverOwed, listBatches } from './batches.mjs';
+import {
+  driverOwed,
+  listBatches,
+} from './batches.mjs';
 import {
   BATCHES_DIR,
   REPO_DRIVER_LOCK,
@@ -87,13 +90,13 @@ import {
   slugOf,
 } from './desk-env.mjs';
 import { jiraFor } from './desk-findings.mjs';
-import { dragFiles } from './evidence.mjs';
 import {
   lock,
   tryLock,
   unlock,
   writeJsonAtomic,
 } from './dir-lock.mjs';
+import { dragFiles } from './evidence.mjs';
 import {
   addFindings,
   findingEntry,
