@@ -859,13 +859,13 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     // A group is new where its action was not on the last page, unless a push has already told the person all of it.
     const told = new Set(groups.flatMap((g) => g.questions.filter((q) => pushed.has(q.key)).map((q) => `${g.slug}\t${q.ticket}`)));
     const askKeys = (asks?.groups ?? []).map((g) => `only-you:${g.sig}`);
-    const quiet = new Set([...pushed, ...(asks?.groups ?? []).filter((g) => g.members.every((m) => told.has(`${m.repo}\t${m.key}`))).map((g) => `only-you:${g.sig}`)]);
+    const quiet = new Set([...pushed, ...(asks?.groups ?? []).filter((g) => g.members.every((m) => m.repos.every((repo) => told.has(`${repo}\t${m.key}`)))).map((g) => `only-you:${g.sig}`)]);
     const listed = [...groups.flatMap((g) => g.questions.map((q) => q.key)), ...promotions.map((g) => g.promotion.key), ...askKeys];
     const fresh = listed.filter((k) => !(last?.listed ?? []).includes(k));
     const repoCount = new Set([
       ...groups.filter((g) => g.questions.length || g.decisions.length || g.checks.length || g.warnings.length || g.waiting.length || g.moves.length || g.promotion?.key).map((g) => g.slug),
       ...levers.filter((l) => l.slug).map((l) => l.slug),
-      ...(asks?.groups ?? []).flatMap((g) => g.members.map((m) => m.repo)),
+      ...(asks?.groups ?? []).flatMap((g) => g.members.flatMap((m) => m.repos)),
     ]).size;
     // Put-off questions and settled checks are listed, never pushed: neither asks anything of the person.
     const nl = levers.filter((l) => l.slug).length;

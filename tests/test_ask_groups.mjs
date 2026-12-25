@@ -20,6 +20,8 @@ const { askLines, askList, buildAsks } = await import('../desk/bin/ask-groups.mj
 const { buildView } = await import('../desk/bin/unblock-view.mjs');
 const { checkin, digestDir } = await import('../desk/bin/digest.mjs');
 const { addClaim, putOffEntry } = await import('../desk/bin/not-now.mjs');
+const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
+const { ROUTED_FILE } = await import('../desk/bin/route-step.mjs');
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -286,18 +288,72 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   const url = (n) => `design not snapshotted: https://claude.ai/public/artifacts/aaaa-${n}: snapshot it, then resume`;
   // One more in an item with a ticket outside the group, both parked on a config row.
   place('acme__plot', { 'V-3': asks(`${url(3)}, as config §3 worker-web-read is unset`, ago, { lane: 'A' }), 'V-4': asks('Which size? config §3 worker-web-read is unset.', ago, { lane: 'A' }) });
-  const plot = askList().groups.find((x) => x.members.some((m) => m.repo === 'acme__plot' && m.kind === 'design'));
+  const plot = askList().groups.find((x) => x.members.some((m) => m.repos.includes('acme__plot') && m.kind === 'design'));
   const said = cli('answer', String(plot.n), 'done'), put = cli('answer', String(plot.n), 'not-now');
   t('AC3 a design ticket in one item with others is refused by name, and put off alone', [said.code, /not recorded, as done does not answer V-3, which takes/.test(said.out), put.code, /V-3: put off/.test(put.out), /V-4/.test(put.out)], [11, true, 0, true, false]);
   place('acme__plot', {});
   place('acme__draw', { 'V-1': asks(url(1), ago, { lane: 'A' }), 'V-2': asks(url(2), ago, { lane: 'C' }) });
-  const g = askList().groups.find((x) => x.members.some((m) => m.repo === 'acme__draw'));
-  t('AC2 one answer is not recommended for designs where a ticket takes its own', [g.members.map((m) => m.kind), g.recommendation.includes('answer done')], [['design'], false]);
+  const g = askList().groups.find((x) => x.members.some((m) => m.repos.includes('acme__draw')));
+  t('AC2 one answer is not recommended for designs where a ticket takes its own', [g.members.map((m) => m.kind), g.recommendation], [['design'], 'open one interactive session for all of them; then answer each on its own, as needs-you lists what it takes']);
   const done = cli('answer', String(g.n), 'done');
   const state = () => JSON.parse(readFileSync(queueOf('acme__draw'), 'utf8')).tickets;
   t('AC3 done on the designs never finishes a ticket with its own row, which is refused by name', [done.code, /not recorded, as done does not answer V-2, which takes/.test(done.out), /artifacts: /.test(done.out), state()['V-2'].state], [11, true, true, 'parked']);
   const off = cli('answer', String(g.n), 'not-now');
   t('AC3 not-now puts off both', [off.code, /artifacts: put off/.test(off.out), /V-2: put off/.test(off.out)], [0, true, true]);
+}
+{
+  // Two repos that wait on the same thing: a check that holds one of them, behind which the other has a ticket, and
+  // a blocker in no batch that each has a ticket held behind.
+  const outside = (key) => ({ key, category: 'new', assignee: 'Sam Person' });
+  const behind = (key) => held(key, { lane: 'A', held_outside: key, open_questions: 1, outside_blockers: [outside(key)] });
+  const stateOf = (slug) => join(process.env.HOME, '.desk-autopilot', slug), triaged = (slug, k, key) => writeFileSync(join(stateOf(slug), 'triage', `${k}.json`), JSON.stringify({ blockers: [outside(key)] }));
+  place('acme__near', { 'NA-1': held('FA-1', { lane: 'A' }), 'NA-2': behind('OUT-9') });
+  place('acme__far', { 'FA-1': { state: 'triaged', lane: 'A' }, 'FA-2': behind('OUT-9') });
+  triaged('acme__near', 'NA-2', 'OUT-9'); triaged('acme__far', 'FA-2', 'OUT-9');
+  const since = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  writeFileSync(join(stateOf('acme__far'), 'health.json'), JSON.stringify({ at: new Date().toISOString(), failing: ['disk'], holding: ['disk'], since: { disk: since }, results: { disk: { ok: false, why: 'disk is full' } }, fixes: { disk: 'free some space' } }));
+  const with_ = (key) => askList().groups.filter((g) => keys(g).includes(key));
+  const checks = with_('health disk'), blockers = with_('OUT-9');
+  t('AC3 a check one repo waits on through another\'s ticket is one ask, of the repo it holds', checks.map((g) => g.members.map((m) => m.repos)), [[['acme__far']]]);
+  t('AC3 a blocker in no batch is one ask, of each repo with a ticket held behind it', blockers.map((g) => g.members.map((m) => [m.key, [...m.repos].sort()])), [[['OUT-9', ['acme__far', 'acme__near']]]]);
+  const fixed = cli('answer', String(checks[0].n), 'done');
+  t('AC3 its answer is recorded on the other repo\'s item', [fixed.code, /far repo-stalled: noted/.test(fixed.out)], [0, true]);
+  const off = cli('answer', String(blockers[0].n), 'not-now');
+  t('AC3 an answer about that blocker reaches the item of each repo', [off.code, /near NA-2: put off/.test(off.out), /far FA-2: put off/.test(off.out)], [0, true, true]);
+}
+{
+  // An answer given while one repo waited on a blocker, once another has come to.
+  const one = batch({ 'W-1': held('OUT-1') }, { triage: { 'W-1': { blockers: [{ key: 'OUT-1', assignee: 'Dana Other' }] } } });
+  const two = batch({ 'V-1': held('OUT-1') }, { repo: 'acme__web', triage: { 'V-1': { blockers: [{ key: 'OUT-1', assignee: 'Dana Other' }] } } });
+  const before = list(one), [m] = before.groups[0].members;
+  const last = { ...before, answered: { [m.id]: { at: '2026-12-20T13:00:00.000Z', action: 'not-now', text: 'Dana Other', since: m.since, repos: m.repos } } };
+  const answered = (batches) => list(batches, { last }).groups[0].members.map((x) => [x.repos.length, x.answered?.action ?? null]);
+  t('AC3 an answer never makes another repo\'s unanswered ask read as answered', [answered(one), answered([one, two])], [[[1, 'not-now']], [[2, null]]]);
+}
+{
+  // What else names a blocker in no batch: an ask a session recorded as a wait on it, one that also waits on
+  // another ticket, and the note that it was routed to someone.
+  const blocker = (key) => ({ key, category: 'new', assignee: 'Sam Person' });
+  place('acme__asks', Object.fromEntries(['N-1', 'N-2', 'N-3'].map((k, i) => [k, held(`U-${i + 1}`, { lane: 'A', held_outside: `U-${i + 1}`, open_questions: 1, outside_blockers: [blocker(`U-${i + 1}`)] })])));
+  const state = join(process.env.HOME, '.desk-autopilot', 'acme__asks');
+  for (const i of [1, 2, 3]) writeFileSync(join(state, 'triage', `N-${i}.json`), JSON.stringify({ blockers: [blocker(`U-${i}`)] }));
+  const alone = addAsk(state, 'Turn the free-slot row on, or admit U-1.', Date.now(), { until: ['U-1'] }).id;
+  const shared = addAsk(state, 'Admit U-2 and U-9.', Date.now(), { until: ['U-2', 'U-9'] }).id;
+  writeFileSync(join(state, ROUTED_FILE), JSON.stringify({ 'U-3': { to: 'Joni Park', role: 'designer', routed: true, at: ago, ask: 'Which layout?' } }));
+  const l = askList(), n = (key) => String(l.groups.find((g) => keys(g).includes(key)).n);
+  const done = cli('answer', n('U-1'), 'done');
+  t('AC3 an ask that waits on a blocker is named by an answer that does not settle it, and kept', [done.code, new RegExp(`U-1[^\\n]*: not recorded, as ask:${alone} waits on U-1 but asks something of its own`).test(done.out), readAsks(state).map((a) => a.id)], [11, true, [alone, shared]]);
+  const [off, both, routed] = ['U-1', 'U-2', 'U-3'].map((key) => cli('answer', n(key), 'not-now'));
+  t('AC3 not-now puts that ask off with the ticket held behind the blocker', [off.code, new RegExp(`ask:${alone}: put off`).test(off.out), /N-1: put off/.test(off.out)], [0, true, true]);
+  t('AC3 and names one that also waits on a ticket outside the group', [both.code, new RegExp(`U-2[^\\n]*: not recorded, as ask:${shared} also waits on U-9`).test(both.out)], [11, true]);
+  t('AC3 a blocker routed to someone has that note put off too', [routed.code, /routed:U-3: put off/.test(routed.out), /N-3: put off/.test(routed.out)], [0, true, true]);
+}
+{
+  // A step needs-you lists as another person's is asked of them, whoever the map has it with.
+  const theirs = (i) => ({ ...i, fyi: true, theirs: true, owner: 'Dana Other' });
+  const own = theirs({ r: { slug: 'acme__app', batch: null }, t: { key: 'A-1' }, kind: 'parked', actions: [['resume'], ['not-now']] });
+  const l = list(batch({ 'A-1': asks('Which colour?'), 'A-2': asks('Check it on a real phone.') }), { items: [own, theirs(follow('A-3', [{ step: 'it rings', needs: 'device' }])), follow('A-4', [{ step: 'it rings', needs: 'device' }])] });
+  t('AC1 a step needs-you lists as someone else\'s is in their group', l.groups.map((g) => [g.who, keys(g)]).sort(), [[null, ['A-2', 'A-4']], ['Dana Other', ['A-1', 'A-3']]]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all passed');

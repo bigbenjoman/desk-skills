@@ -2423,7 +2423,7 @@ const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error)
   // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
   // its kind and the invariant it broke.
   // One for a step on a ticket (`on`) is that ticket's owner's.
-  item: SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
+  item: SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.until ? { until: a.until } : {}), ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
     ...(a.invariant ? { invariant: a.invariant } : {}), ...Object.fromEntries(CONTRACT_KEYS.filter((k) => a[k]).map((k) => [k, a[k]])), ...askShape(a), since: timeOf(a.at) }, batches, triageOf) })));
 // An ask's need and actions: a plain ask is done once done; a choice offers each option, the recommended
 // one first, saying when it applies by itself (ask-defaults.mjs deadlineText). An ask recorded with its

@@ -15,4 +15,5 @@ number from day to day, so the numbers need not run in order.
 `MESSAGE` line as `record`'s. On exit 11, each member not recorded says why. One that takes other actions:
 ask about it on its own, through `record`. One that asks something else since the list was built, or that
 needs-you has no item for now: run `list` again and ask what it shows. One held behind a blocker of the group
-asks whether to start without it: ask that on its own too.
+asks whether to start without it, and an ask a session recorded as a wait on it has a question of its own: ask
+each on its own too.

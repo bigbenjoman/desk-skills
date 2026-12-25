@@ -16,7 +16,7 @@
 // A group keeps its number while it is listed and for KEEP_MS after, so "3" means the same action from one
 // day to the next; the list is in order of value, so its numbers need not run in order. The last list is
 // kept in <digest dir>/asks.json: { v, at, groups, numbers: { <sig>: { n, seen } }, answered: { <member id>:
-// { at, action, text, since } } }. Exits 0, or 11 (show the person) where any member refused the answer.
+// { at, action, text, since, repos } } }. Exits 0, or 11 (show the person) where any member refused the answer.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +25,7 @@ import * as E from './desk-env.mjs';
 import { dollars, readLedger, repoName, reservations, utcDay } from './desk-spend.mjs';
 import { digestDir, markPage } from './digest.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { collect, run } from './needs-you.mjs';
+import { collect, forInfo, forSession, run } from './needs-you.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
 import { itemPr, one } from './needs-you-shared.mjs';
 import { actName } from './step-acts.mjs';
@@ -58,35 +58,53 @@ function rootAct(x) {
   return x.kind === 'design' ? 'design' : actionOf(x.question) ?? 'session';
 }
 
-// Each ask of the map `view`, one per path step of a repo: { sig, act, who, authority, holds_worker,
-// startable, closes, since, members }. `who` is null for the person the list is for.
-function mapAsks(view) {
+// The group of asks of `who`, someone other than the person the list is for.
+const othersSig = (who) => (NO_OWNER.includes(who) ? 'owner' : `other ${who}`);
+// Who needs-you says takes item `i`, where that is not the person (step-owner.mjs), else null.
+const handedTo = (i) => (i && forInfo(i) ? i.owner ?? NO_OWNER[1] : null);
+
+// Each ask of the map `view`, one per path step of a repo and person: { sig, act, who, authority, holds_worker,
+// startable, closes, since, members }. `who` is null for the person the list is for. A member's `repos` are where
+// needs-you asks about it: its root's own, or for a blocker in no batch each that has a ticket held behind it,
+// one ask from each, which buildAsks joins.
+function mapAsks(view, items) {
   return view.repos.flatMap((r) => r.path.flatMap((s) => {
     const all = s.roots.map((id) => r.roots.find((x) => x.id === id));
-    const roots = all.filter((x) => x.desk_may_act === 'no' && !x.dead && (!x.authority.startsWith('session:') || x.authority === OPEN_SESSION));
-    if (!roots.length) return [];
-    const [first] = roots, mine = first.who === r.me || first.authority === OPEN_SESSION;
-    const act = rootAct(first);
-    // A step with a put-off root left out frees what its other roots free alone.
-    const from = roots.length === all.length ? [s] : roots;
-    const keys = (k) => from.flatMap((x) => x.frees[k]).map((key) => `${r.slug}\t${key}`);
-    return [{
-      // A code about one thing (a base, one ticket) means it in this repo alone.
-      sig: !mine ? (NO_OWNER.includes(first.who) ? 'owner' : `other ${first.who}`) : act.includes(':') ? `you ${r.slug} ${act}` : `you ${act}`,
-      act, who: mine ? null : first.who, authority: first.authority, holds_worker: from.some((x) => x.holds_worker),
-      startable: keys('startable'), closes: keys('closes'), since: roots.map((x) => x.since),
-      members: roots.map((x) => ({ id: x.id, kind: x.kind, act, repo: r.slug, batch: x.batch, key: x.key, pr: ['pr', 'epic-pr'].includes(x.kind) ? Number(x.key.replace(/\D/g, '')) : null,
-        item: null, since: x.since, what: x.action, detail: one(x.question) || null })),
-    }];
+    const act = rootAct(all[0]);
+    const members = all.filter((x) => x.desk_may_act === 'no' && !x.dead && (!x.authority.startsWith('session:') || x.authority === OPEN_SESSION)).map((x) => {
+      const m = { id: x.id, kind: x.kind, act, repos: [x.repo ?? r.slug], batch: x.batch, key: x.key, pr: ['pr', 'epic-pr'].includes(x.kind) ? Number(x.key.replace(/\D/g, '')) : null,
+        item: null, since: x.since, what: x.action, detail: one(x.question) || null };
+      return { x, m, who: handedTo(itemFor(inEach(m)[0], items)) ?? (x.who === r.me || x.authority === OPEN_SESSION ? null : x.who) };
+    });
+    return [...new Set(members.map((y) => y.who))].map((who) => {
+      const theirs = members.filter((y) => y.who === who), roots = theirs.map((y) => y.x), [first] = roots;
+      // Where a root of the step is left out, the others free what each frees alone.
+      const from = roots.length === all.length ? [s] : roots;
+      const keys = (k) => from.flatMap((x) => x.frees[k]).map((key) => `${r.slug}\t${key}`);
+      return {
+        // A code about one thing (a base, one ticket) means it in its own repo alone.
+        sig: who ? othersSig(who) : act.includes(':') && first.repo ? `you ${first.repo} ${act}` : `you ${act}`,
+        act, who, authority: first.authority, holds_worker: from.some((x) => x.holds_worker),
+        startable: keys('startable'), closes: keys('closes'), since: roots.map((x) => x.since), members: theirs.map((y) => y.m),
+      };
+    });
   }));
 }
 
 // Each check after merge that needs a person, of needs-you's `items` (collect).
-const checkAsks = (items) => items.filter((i) => i.kind === 'follow' && i.who !== 'agent').map((i) => {
-  const id = `${i.r.slug}\t${i.t.key}`, act = checkAct(i) ?? `check:${id}`, since = isoOf(i.since);
-  return { sig: `you ${act}`, act, who: null, authority: 'person:', holds_worker: false, startable: [], closes: [id], since: [since],
-    members: [{ id, kind: 'follow', act, repo: i.r.slug, batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, since, what: `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
+const checkAsks = (items) => items.filter((i) => i.kind === 'follow' && !forSession(i)).map((i) => {
+  const id = `${i.r.slug}\t${i.t.key}`, act = checkAct(i) ?? `check:${id}`, since = isoOf(i.since), who = handedTo(i);
+  return { sig: who ? othersSig(who) : `you ${act}`, act, who, authority: 'person:', holds_worker: false, startable: [], closes: [id], since: [since],
+    members: [{ id, kind: 'follow', act, repos: [i.r.slug], batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, since, what: `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
 });
+// The members of `asks`, each once: one two repos wait on is asked about in both.
+function membersOf(asks) {
+  const byId = new Map();
+  for (const m of asks.flatMap((a) => a.members)) byId.set(m.id, { ...m, repos: [...new Set([...(byId.get(m.id)?.repos ?? []), ...m.repos])] });
+  return [...byId.values()];
+}
+// Member `m` in each of its repos, as { ...m, repo }: itemFor and asksAbout read one repo's items.
+const inEach = (m) => m.repos.map((repo) => ({ ...m, repo }));
 
 // The item of its batch or repo that a PR's ask of each code is, where it is not the PR's own.
 const BATCH_ITEM = { 'base-push': 'base-push', sync: 'base-sync', reviewer: 'reviewer' };
@@ -117,27 +135,32 @@ function itemFor(m, items) {
 }
 // Whether item `i` is a ticket held behind blocker `key`, which asks to start without it.
 const heldOn = (i, key) => i.lifts === key || !!i.outside?.includes(key);
-// The items beside its own that member `m` stands for: what asks about a blocker in no batch or a link to remove,
-// each ticket held behind that blocker, and each ticket parked on a design that has its own row or is in one item
-// with others on a config row. { on, left }: those answer `verb` ("<words>") is recorded on, and those it does not
-// answer. A not-now puts off all of them, less a ticket that also waits on a blocker outside the group (`keys`).
-// Any other answer never reaches a held ticket, which it would start, nor a ticket's row for a design, where done
-// would finish the ticket.
+// Whether item `i` is about blocker `key`: its link or its code, a ticket held behind it, an ask a session recorded
+// as a wait on it, or the note that it was routed to someone.
+const aboutBlocker = (i, key) => i.blocker === key || i.waitsOn === key || heldOn(i, key) || waitAsk(i, key) || (i.kind === 'routed' && i.ticket === key);
+const waitAsk = (i, key) => i.kind === 'ask' && !!i.until?.includes(key);
+// The items beside its own that member `m` stands for: what is about a blocker in no batch or a link to remove
+// (aboutBlocker), and each ticket parked on a design that has its own row or is in one item with others on a
+// config row. { on, left }: those answer `verb` ("<words>") is recorded on, and those it does not answer. A
+// not-now puts off all of them, less one that also waits on a blocker outside the group (`keys`). Any other
+// answer never reaches a held ticket, which it would start, an ask, which has its own words, nor a ticket's row
+// for a design, where done would finish the ticket.
 function asksAbout(m, items, keys, verb, words) {
   const off = verb === 'not-now', link = m.kind === 'link', here = items.filter((i) => i.r.slug === m.repo);
   const all = m.kind === 'design' ? here.flatMap((i) => (i.kind === 'config' ? i.parked.map((p) => unfolded(i, p.t.key)) : [i])).filter((i) => designHold(i.t.park?.question))
-    : link || m.kind === 'outside' ? here.filter((i) => i.blocker === m.key || i.waitsOn === m.key || heldOn(i, m.key)) : [];
+    : link || m.kind === 'outside' ? here.filter((i) => aboutBlocker(i, m.key)) : [];
   // An item about a blocker asks for its link to go, or for its code to land.
-  const answers = (i) => (off ? !waitsBeyond(i, keys).length : m.kind !== 'design' && !heldOn(i, m.key) && link === (!!i.blocker && !i.openPr));
+  const answers = (i) => (off ? !waitsBeyond(i, keys).length : m.kind !== 'design' && !heldOn(i, m.key) && !waitAsk(i, m.key) && link === (!!i.blocker && !i.openPr));
   const on = all.filter((i) => answers(i) && actionFor(i, verb, words));
   return { on, left: all.filter((i) => !on.includes(i)) };
 }
-// The blockers held ticket `i` waits on that are not in the group (`keys`).
-const waitsBeyond = (i, keys) => (i.outside ?? []).filter((k) => !keys.includes(k));
+// The blockers held ticket or ask `i` waits on that are not in the group (`keys`).
+const waitsBeyond = (i, keys) => (i.outside ?? i.until ?? []).filter((k) => !keys.includes(k));
 // Why `verb` for member `m` is not recorded on item `i`.
 function whyLeft(m, i, keys, verb) {
   const beyond = waitsBeyond(i, keys);
   if (verb === 'not-now' && beyond.length) return `${i.t.key} also waits on ${beyond.join(', ')}, which this group does not ask about. Put that one off on its own.`;
+  if (verb !== 'not-now' && waitAsk(i, m.key)) return `${i.t.key} waits on ${m.key} but asks something of its own, which ${verb} here does not say. Answer that one on its own.`;
   if (verb !== 'not-now' && heldOn(i, m.key)) return `${i.t.key} is held behind ${m.key} and asks whether to start without it, which ${verb} here does not say. Answer that one on its own.`;
   return `${verb} does not answer ${i.t.key}, which takes ${i.actions.map(([a]) => a).join(', ')}. Answer that one on its own.`;
 }
@@ -163,7 +186,7 @@ function actionFor(i, verb, words = '') {
 // What member `m`'s run last cost, from the spend ledger's settled `rows` (desk-spend.mjs reservations): its
 // ticket's own calls on the last day it had any, else the last ticket's of its repo, which `own` says.
 function lastCost(rows, m) {
-  const here = rows.filter((r) => r.settled != null && repoName(r.repo) === repoName(m.repo));
+  const here = rows.filter((r) => r.settled != null && m.repos.some((repo) => repoName(r.repo) === repoName(repo)));
   const mine = here.filter((r) => r.ticket === m.key), own = mine.length > 0;
   const last = (own ? mine : here).reduce((a, b) => (a && Date.parse(a.settledAt) >= Date.parse(b.settledAt) ? a : b), null);
   if (!last) return null;
@@ -197,17 +220,19 @@ const RECOMMENDED = {
 const DONE_ON_PR = ['merge', 'undraft', 'conflict', 'shots'];
 function recommend(g, items) {
   if (g.sig === 'owner') return 'name who takes each one';
-  const keys = g.members.map((m) => m.key);
-  if (g.who) return `send ${g.who} one message about all of it${g.members.some((m) => asksAbout(m, items, keys, 'not-now').left.length) ? '; then answer each on its own, as needs-you lists what it takes' : ', then answer not-now'}`;
+  const keys = g.members.map((m) => m.key), each = g.members.flatMap(inEach);
+  if (g.who) return `send ${g.who} one message about all of it${each.some((m) => asksAbout(m, items, keys, 'not-now').left.length) ? '; then answer each on its own, as needs-you lists what it takes' : ', then answer not-now'}`;
   if (g.act === 'priced') return g.costs.every(Boolean) ? 'say yes only if that price is fine, as nothing runs until you do' : 'ask for the price before you say yes';
-  const own = g.members.map((m) => itemFor(m, items)), found = own.filter(Boolean);
-  const said = g.members.length === 1 ? one(found[0]?.contract?.recommendation) : '';
+  const own = each.map((m) => itemFor(m, items)), found = own.filter(Boolean);
+  // A lone member's own item says what it recommends, unless other items stand beside it.
+  const beside = each.some((m) => { const { on, left } = asksAbout(m, items, keys, 'not-now'); return on.length || left.length; });
+  const said = each.length === 1 && !beside ? one(found[0]?.contract?.recommendation) : '';
   if (said) return said;
   const { what, verb = 'done', words = '' } = RECOMMENDED[g.act] ?? { what: g.members.length > 1 ? 'do them in one sitting' : 'do it' };
   if (!verb) return what;
   // An answer is named only where every member takes it.
   const takes = (i) => actionFor(i, verb, words) && !(verb === 'done' && i.kind === 'pr' && !DONE_ON_PR.includes(g.act));
-  const all = !g.members.some((m, i) => (!own[i] && listed(m)) || asksAbout(m, items, keys, verb, words).left.length);
+  const all = !each.some((m, i) => (!own[i] && listed(m)) || asksAbout(m, items, keys, verb, words).left.length);
   if (all && found.every(takes)) return `${what}, then answer ${verb}${words ? ` "${words}"` : ''}`;
   return `${what}; ${all && found.every((i) => i.kind === 'pr') ? 'desk takes each off the list once GitHub shows it' : 'then answer each on its own, as needs-you lists what it takes'}`;
 }
@@ -224,18 +249,20 @@ function titleOf(g, label) {
 // spend ledger's events, and `last` the list before this one, whose numbers and answers it carries on.
 export function buildAsks(view, items = [], { spend = [], last = null, now = Date.now() } = {}) {
   const slugs = view.repos.map((r) => r.slug), names = E.shownNames(slugs), rows = reservations(spend, now);
-  const label = (m) => (slugs.length > 1 ? `${m.key} (${names[slugs.indexOf(m.repo)] ?? m.repo})` : m.key);
+  const label = (m) => (slugs.length > 1 ? `${m.key} (${m.repos.map((repo) => names[slugs.indexOf(repo)] ?? repo).join(', ')})` : m.key);
   const bySig = new Map();
-  for (const a of [...mapAsks(view), ...checkAsks(items)]) bySig.set(a.sig, [...(bySig.get(a.sig) ?? []), a]);
+  for (const a of [...mapAsks(view, items), ...checkAsks(items)]) bySig.set(a.sig, [...(bySig.get(a.sig) ?? []), a]);
   const answered = {};
   const groups = [...bySig.values()].map((asks) => {
     const all = (k) => [...new Set(asks.flatMap((a) => a[k]))];
-    const members = asks.flatMap((a) => a.members).map((x) => {
-      // `asked`: needs-you has an item for it, so an answer finding none later is not recorded.
-      const { on, left } = asksAbout(x, items, [], 'not-now'), m = { ...x, asked: !!(itemFor(x, items) || on.length || left.length) };
-      // An answer stands while the ask is the same one: parked again, it has a new `since`.
+    const members = membersOf(asks).map((x) => {
+      // `asked`: the repos needs-you has an item for it in, so an answer finding none there later is not recorded.
+      const hasItem = (y) => { const { on, left } = asksAbout(y, items, [], 'not-now'); return itemFor(y, items) || on.length || left.length; };
+      const m = { ...x, asked: inEach(x).filter(hasItem).map((y) => y.repo) };
+      // An answer stands while the ask is the same one: parked again, it has a new `since`, and a repo that has
+      // come to wait on it since the answer has an item of its own the answer never reached.
       const was = last?.answered?.[m.id];
-      if (was?.since !== m.since || !was) return { ...m, label: label(m), answered: null };
+      if (!was || was.since !== m.since || !m.repos.every((repo) => was.repos.includes(repo))) return { ...m, label: label(m), answered: null };
       answered[m.id] = was;
       return { ...m, label: label(m), answered: { at: was.at, action: was.action, text: was.text } };
     });
@@ -319,19 +346,27 @@ export function answerGroup({ n, verb, text = '', dir = digestDir(), now = Date.
     if (code !== 0) ok = false;
     return code === 0;
   };
-  for (const m of g.members) {
-    const i = itemFor(m, items);
-    const { on, left } = asksAbout(m, items, keys, verb, words);
-    if (!i && !on.length && !left.length && (listed(m) || m.asked)) { refuse(m, 'needs-you has no item for it now. Run list again, and answer it there if it is still listed.'); continue; }
-    if (i && !asksSame(m, i)) { refuse(m, 'it asks something else since this list was built. Run list again.'); continue; }
-    if (i) (actionFor(i, verb, words) ? on : left).unshift(i);
-    for (const x of left) refuse(m, whyLeft(m, x, keys, verb));
-    if (!on.length && !left.length) lines.push(`${m.label}: recorded on the ask list. needs-you has no item for it, so no queue was changed.`);
-    if (on.map((x) => recordOn(x, actionFor(x, verb, words))).every(Boolean) && !left.length) took[m.id] = m;
+  for (const member of g.members) {
+    // In each repo that asks about it: whether all of its items there took the answer, or null with none there.
+    const each = inEach(member).map((m) => {
+      const i = itemFor(m, items);
+      const { on, left } = asksAbout(m, items, keys, verb, words);
+      if (!i && !on.length && !left.length) {
+        if (!listed(m) && !m.asked.includes(m.repo)) return null;
+        refuse(m, 'needs-you has no item for it now. Run list again, and answer it there if it is still listed.');
+        return false;
+      }
+      if (i && !asksSame(m, i)) { refuse(m, 'it asks something else since this list was built. Run list again.'); return false; }
+      if (i) (actionFor(i, verb, words) ? on : left).unshift(i);
+      for (const x of left) refuse(m, whyLeft(m, x, keys, verb));
+      return on.map((x) => recordOn(x, actionFor(x, verb, words))).every(Boolean) && !left.length;
+    });
+    if (each.every((x) => x == null)) lines.push(`${member.label}: recorded on the ask list. needs-you has no item for it, so no queue was changed.`);
+    if (!each.includes(false)) took[member.id] = member;
   }
   withDirLock(lockIn(dir), () => {
     const kept = readAsks(dir) ?? {}, at = new Date(now).toISOString();
-    const answered = { ...kept.answered, ...Object.fromEntries(Object.values(took).map((m) => [m.id, { at, action: verb, text: words, since: m.since }])) };
+    const answered = { ...kept.answered, ...Object.fromEntries(Object.values(took).map((m) => [m.id, { at, action: verb, text: words, since: m.since, repos: m.repos }])) };
     writeJsonAtomic(fileIn(dir), { ...kept, answered });
   });
   if (ok) markPage(dir, (l) => l.startsWith(`- [ ] **${n}.** `), `answered ${new Date(now).toISOString()}`);
