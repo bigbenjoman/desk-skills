@@ -1,6 +1,6 @@
 // suite: model router shadow observer (assessments and recommendations recorded beside actual starts)
 // layer: L2
-// covers: desk/bin/model-router-observe.mjs desk/bin/model-router-activity.mjs desk/bin/model-router-rank.mjsdesk/bin/model-router-classify.mjs desk/bin/model-router.mjs
+// covers: desk/bin/model-router-observe.mjs desk/bin/model-router-activity.mjs desk/bin/model-router-rank.mjs desk/bin/model-router-classify.mjs desk/bin/model-router.mjs
 // Synthetic state and usage directories: launch evidence written through model-router-evidence.mjs,
 // worker logs with and without an init event, settings with the observer off, on, dry, before its
 // activation and past its window, and a stand-in transport that answers, stalls or counts. Nothing is

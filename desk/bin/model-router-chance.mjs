@@ -144,7 +144,7 @@ export function finishedHere(state = stateDir()) {
   return finishedTickets(state, { q: readQueue(queue), repo: basename(ledgerTarget(queue).repoDir), ghRepo: ghRepo(), entries: readUsageLog(), merges: readLog() });
 }
 
-const inWindow =(results, { window_days: days }, now) => results.filter((r) => ms(r.finished) > now - days * DAY_MS && ms(r.finished) <= now);
+const inWindow = (results, { window_days: days }, now) => results.filter((r) => ms(r.finished) > now - days * DAY_MS && ms(r.finished) <= now);
 
 // A public coding score as it is set beside a chance, or null: one with no value, source or date is not recorded.
 // `effort` is the one it was measured at, where that is known.
