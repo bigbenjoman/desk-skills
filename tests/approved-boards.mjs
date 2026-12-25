@@ -1,10 +1,10 @@
 // The 41 boards of the approved Dispatch reference (approved-v3), each with the Desk screen and the state that answers
 // it, and the reference's own renders. The reference stays off GitHub, since this repo is public: only its shape and
-// the hash of its manifest are here. compare_approved_boards.mjs compares the two; test_approved_boards.mjs checks
+// the hashes that pin it are here. compare_approved_boards.mjs compares the two; test_approved_boards.mjs checks
 // every board's labels, names and keyboard focus.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pngSize } from '../desk/bin/stitch-boards.mjs';
 import { HANG, LEVERS_BUILT, NOW, RESET, SESSION } from './approved-data.mjs';
 
@@ -14,7 +14,10 @@ export const THEMES = ['light', 'dark'];
 export const SIZES = [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 900, height: 800 }];
 
 const press = (name) => (page) => page.getByRole('button', { name, exact: true }).click();
+const which = (scope) => (page) => page.getByLabel('Which models').selectOption(scope);
 const wrong = (id, more) => ({ wrong: { [id]: more } });
+// Claude's allowance last read as `status`, which the server says of its source and of each route it covers.
+const quota = (status, more) => ({ quota: status, ...wrong('quota:claude', { status, short: 1, ...more }) });
 const at = (ms) => new Date(ms).toISOString();
 
 // { id, at, shows, state?, act? }: the reference's name for the board, the Desk path it opens, words that are on the
@@ -23,7 +26,7 @@ const at = (ms) => new Date(ms).toISOString();
 export const BOARDS = [
   { id: 'baseline', at: '/usage/subscriptions', shows: 'login-c@acme.example', state: { seven: true } },
   { id: 'catalogue', at: '/models', shows: 'Pro 5 at Medium' },
-  { id: 'mine', at: '/models', shows: 'Pro 5 at Medium', act: (page) => page.getByLabel('Which models').selectOption('mine') },
+  { id: 'mine', at: '/models', shows: '5 models', act: async (page) => { await which('all')(page); await page.getByText('6 models').waitFor(); await which('mine')(page); } },
   { id: 'detail', at: '/models', shows: 'Provider routes', act: press('Pro 5 · Medium, route details') },
   { id: 'compare', at: '/models', shows: 'Pareto', act: async (page) => {
     for (const name of ['Pro 5', 'Astra 6', 'Sol 6']) await page.getByLabel(`Compare ${name}`, { exact: true }).check();
@@ -35,7 +38,7 @@ export const BOARDS = [
   { id: 'idle', at: '/models/routing', shows: 'missed wake', state: { pass: 'missed', ready: [8, 6], running: 0, now: RESET + 12 * MIN } },
   { id: 'empty', at: '/models/routing', shows: 'legitimate idle', state: { pass: 'empty', ready: [0, 0], running: 0 } },
   { id: 'performance', at: '/models/performance', shows: 'Unique acceptances / attempts' },
-  { id: 'small', at: '/models/performance', shows: '3 attempts', state: { attempts: 3 } },
+  { id: 'small', at: '/models/performance', shows: '3 attempts', state: { few: true } },
   { id: 'usage', at: '/usage/subscriptions', shows: 'plus@acme.example' },
   { id: 'sources', at: '/models/sources', shows: 'Source registry' },
   { id: 'repos', at: '/repos', shows: '14 ready across 2 queues' },
@@ -58,12 +61,12 @@ export const BOARDS = [
   { id: 'missing', at: '/models', shows: 'No coding scores yet', state: { models: 'absent' } },
   { id: 'offline', at: '/models', shows: 'the provider is offline', state: wrong('codex', { status: 'offline', code: 'timeout' }) },
   { id: 'limit', at: '/models', shows: 'limiting requests (429)', state: wrong('gateway', { status: 'limited', retry_at: at(NOW + 16 * MIN) }) },
-  { id: 'stale', at: '/models', shows: 'the reading expired', state: wrong('quota:claude', { status: 'stale', until: at(NOW - 18 * MIN) }) },
+  { id: 'stale', at: '/models', shows: 'the reading expired', state: quota('stale', { until: at(NOW - 18 * MIN) }) },
   { id: 'auth', at: '/models', shows: 'refused Desk’s sign-in', state: wrong('claude', { status: 'refused', code: 'auth' }) },
   { id: 'kept', at: '/models', shows: 'Showing the last good copy', act: async (page, server) => { await page.getByText('Pro 5 at Medium').waitFor(); await server.quiet(); server.fail('/api/models'); await press('Refresh')(page); } },
-  { id: 'unread', at: '/models', shows: 'no reading', state: wrong('quota:claude', { status: 'unread', short: 1, good_at: null, until: null }) },
+  { id: 'unread', at: '/models', shows: 'no reading', state: quota('unread', { good_at: null, until: null }) },
   { id: 'price', at: '/models', shows: 'Price changed: Astra 6', state: { change: { 'Astra 6': { route: { price_changed_at: at(NOW - 60 * MIN) } } } } },
-  { id: 'retired', at: '/models', shows: 'Retired: Sol 6', state: { change: { 'Sol 6': { model: { lifecycle: 'retired' } } } } },
+  { id: 'retired', at: '/models', shows: 'Retired: Sol 6', act: which('all'), state: { change: { 'Sol 6': { model: { lifecycle: 'retired', runnable: false }, route: { runnable: false, held: ['model_retired'] } } } } },
   { id: 'failed', at: '/models', shows: 'the feed’s format changed', state: wrong('claude', { status: 'failed', code: 'invalid_schema' }) },
   { id: 'success', at: '/models', shows: 'Refresh complete.', act: press('Refresh') },
 ];
@@ -96,18 +99,21 @@ export function openReference(dir, { manifest = APPROVED } = {}) {
 }
 
 // The catalogue's own reference is catalogue-v4: three views at two widths in both themes, and three states. Each has
-// the state that answers it here. A render says which it is by its name and its width.
+// the state that answers it here, `is` naming one of the 41. A render says which it is by its name and its width.
 export const V4 = [
-  { id: 'loading', named: /load/i, once: true, board: { at: '/models', shows: 'Loading model scores…', state: { models: HANG } } },
-  { id: 'no-scores', named: /no[-_ ]?scores?/i, once: true, board: { at: '/models', shows: 'No coding scores yet', state: { models: 'absent' } } },
+  { id: 'loading', named: /load/i, once: true, is: 'loading' },
+  { id: 'no-scores', named: /no[-_ ]?scores?/i, once: true, is: 'missing' },
   { id: 'out-of-date', named: /stale|out[-_ ]?of[-_ ]?date|old/i, once: true, board: { at: '/models', shows: 'These scores are 9 days old.', state: { days: 9 } } },
   { id: 'efforts', named: /effort|ladder/i, board: { at: '/models/efforts', shows: 'Not measured' } },
   { id: 'local', named: /local|agents/i, board: { at: '/models/local', shows: 'Passes' } },
-  { id: 'ranked', named: /ranked|main|catalogue/i, board: { at: '/models', shows: 'Pro 5 at Medium' } },
+  { id: 'ranked', named: /ranked|main|catalogue/i, is: 'catalogue' },
 ];
+export const boardOf = (view) => { const v = V4.find((x) => x.id === view); return v.board ?? BOARDS.find((b) => b.id === v.is); };
 const V4_WIDTHS = [1280, 900];
+// The SHA-256 of its renders' names and hashes, a line each as shasum writes them, in the order of their names.
+const CATALOGUE_V4 = 'cb55a19e3dcb952dcfb418554f3069c9fdca0e49d2450603426070118efa9a5d';
 // Its 15 renders in `dir`: [{ view, width, theme, path }]. Anything but exactly those is refused, naming what differs.
-export function openCatalogue(dir) {
+export function openCatalogue(dir, { manifest = CATALOGUE_V4 } = {}) {
   const from = existsSync(join(dir, 'renders')) ? join(dir, 'renders') : dir;
   if (!existsSync(from)) refuse(`no catalogue-v4 reference in ${dir}`);
   const found = readdirSync(from).filter((f) => f.endsWith('.png')).sort().map((file) => {
@@ -120,5 +126,7 @@ export function openCatalogue(dir) {
   const want = V4.flatMap((v) => (v.once ? [[v.id]] : V4_WIDTHS.flatMap((w) => THEMES.map((t) => [v.id, w, t]))));
   const off = want.filter((w) => have(...w) !== 1).map((w) => `${w.join(' ')}: ${have(...w)}`);
   if (off.length) refuse(`catalogue-v4 has one render of each view, but found ${off.join(', ')}`);
+  const sums = sha(found.map(({ path }) => `${sha(readFileSync(path))}  ${basename(path)}\n`).join(''));
+  if (sums !== manifest) refuse(`catalogue-v4's renders are not the approved ones (their hash is ${sums})`);
   return found;
 }

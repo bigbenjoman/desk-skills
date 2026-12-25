@@ -16,7 +16,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { pngSize } from '../desk/bin/stitch-boards.mjs';
-import { BOARDS, caseName, CASES, openCatalogue, openReference, SIZES, THEMES, V4 } from './approved-boards.mjs';
+import { boardOf, BOARDS, caseName, CASES, openCatalogue, openReference, SIZES, THEMES } from './approved-boards.mjs';
 import { makeDiffer, openBoard, serveApp, shoot, throwaway } from './approved-run.mjs';
 
 const CATALOGUE = 'catalogue';
@@ -42,13 +42,14 @@ async function compare(cases, { browser, dist, out = null, each = () => {} }) {
     cases.filter((c) => !c.reference).forEach(finish);
     for (const id of new Set(cases.filter((c) => c.reference).map((c) => c.board))) {
       const own = cases.filter((c) => c.board === id && c.reference);
-      const board = own[0].view ? { id, ...V4.find((v) => v.id === own[0].view).board } : BOARDS.find((b) => b.id === id);
+      const board = own[0].view ? { ...boardOf(own[0].view), id } : BOARDS.find((b) => b.id === id);
+      const undrawn = (c, e) => finish({ ...c, held: `it could not be drawn: ${e.message.split('\n')[0]}` });
       let shown;
-      try { shown = await openBoard(browser, server, board); } catch (e) { own.forEach((c) => finish({ ...c, held: `it could not be drawn: ${e.message.split('\n')[0]}` })); continue; }
+      try { shown = await openBoard(browser, server, board); } catch (e) { own.forEach((c) => undrawn(c, e)); continue; }
       for (const c of own) {
         const want = readFileSync(c.reference), px = pngSize(want, c.reference);
         // Drawn at the reference's own height, which catalogue-v4 does not share with the boards.
-        await shown.set({ width: c.width, height: Math.round(px.height / (px.width / c.width)), theme: c.theme });
+        try { await shown.set({ width: c.width, height: Math.round(px.height / (px.width / c.width)), theme: c.theme }); } catch (e) { undrawn(c, e); continue; }
         const got = await shoot(shown.page);
         if (out) {
           const name = `${c.board}-${c.width}-${c.theme}.png`;
@@ -63,11 +64,18 @@ async function compare(cases, { browser, dist, out = null, each = () => {} }) {
   return done;
 }
 
-// `compare` in `lanes` at once, each with a server of its own and a share of the boards: the same cases, sooner.
-export async function compareAll(cases, options, lanes = 4) {
+// `compare` in LANES at once, each with a server of its own and a share of the boards: the same cases, sooner.
+const LANES = 4;
+export async function compareAll(cases, options) {
   const boards = [...new Set(cases.map((c) => c.board))];
-  const parts = Array.from({ length: lanes }, (_, i) => cases.filter((c) => boards.indexOf(c.board) % lanes === i));
+  const parts = Array.from({ length: LANES }, (_, i) => cases.filter((c) => boards.indexOf(c.board) % LANES === i));
   return (await Promise.all(parts.map((part) => compare(part, options)))).flat();
+}
+
+// What a run of `done` comes to. One board of the 41 (`only`) never verifies them all.
+export function outcome(done, only = false) {
+  const held = done.filter((c) => c.held).length, compared = done.filter((c) => c.share != null).length;
+  return { held, compared, verified: !held && !only, status: held ? 3 : 0 };
 }
 
 function args(argv) {
@@ -99,11 +107,10 @@ async function main(argv) {
   const browser = await chromium.launch();
   let done;
   try { done = await compareAll(cases, { browser, dist: app.dist, out: o.out, each: (c) => console.log(lineOf(c)) }); } finally { await browser.close(); }
-  const held = done.filter((c) => c.held), compared = done.filter((c) => c.share != null);
-  const verified = !held.length && !o.board;
+  const { held, compared, verified, status } = outcome(done, !!o.board);
   if (report) writeFileSync(report, `${JSON.stringify({ verified, boards: BOARDS.length, sizes: SIZES.length, themes: THEMES.length, cases: done.map(({ reference, view, ...c }) => c) }, null, 1)}\n`);
-  console.log(`\n${done.length} cases: ${compared.length} compared, ${done.length - compared.length - held.length} with no render to compare, ${held.length} held${verified ? '' : '. Not verified'}`);
-  return held.length ? 3 : 0;
+  console.log(`\n${done.length} cases: ${compared} compared, ${done.length - compared - held} with no render to compare, ${held} held${verified ? '' : '. Not verified'}`);
+  return status;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exit(await main(process.argv.slice(2)));

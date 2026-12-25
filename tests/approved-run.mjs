@@ -7,7 +7,8 @@ import { cpSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SIZES, THEMES } from './approved-boards.mjs';
+import { BASE_HEADERS, TYPES } from '../desk/bin/desk-ui.mjs';
+import { caseName, SIZES, THEMES } from './approved-boards.mjs';
 import { answer, events, HANG, NOW } from './approved-data.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -31,19 +32,15 @@ export function throwaway() {
 }
 
 // ---- the server ----------------------------------------------------------------------------------------
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff' };
-// desk-ui.mjs's policy, so a page that would not load under it does not load here.
-const HEADERS = { 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'" };
-
 // Serves the build in `dist`. `play(state)` starts a board: `unknown` then lists each read these fixtures have no answer
 // for, `fail(path)` stops answering one, and `quiet(ms)` waits until none has been asked for or answered for that long.
 export async function serveApp(dist) {
   let state = {}, failing = new Set(), unknown = [], open = 0, last = Date.now();
   const app = createServer((req, res) => {
     const path = new URL(req.url, 'http://desk').pathname;
-    const send = (status, type, body) => { res.writeHead(status, { ...HEADERS, 'Content-Type': type }); res.end(body); };
+    const send = (status, type, body) => { res.writeHead(status, { ...BASE_HEADERS, 'Content-Type': type }); res.end(body); };
     if (path === '/api/events') {
-      res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream' });
+      res.writeHead(200, { ...BASE_HEADERS, 'Content-Type': 'text/event-stream' });
       res.write(`: open\n\n${events(req.url).map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('')}`);
       return undefined;
     }
@@ -51,7 +48,7 @@ export async function serveApp(dist) {
     if (!path.startsWith('/api/')) {
       const file = join(dist, normalize(path));
       if (path !== '/' && existsSync(file)) return send(200, TYPES[extname(path)] ?? 'application/octet-stream', readFileSync(file));
-      return extname(path) ? send(404, 'text/plain', 'not found') : send(200, 'text/html', readFileSync(join(dist, 'index.html')));
+      return extname(path) ? send(404, TYPES['.txt'], 'not found') : send(200, TYPES['.html'], readFileSync(join(dist, 'index.html')));
     }
     if (failing.has(path)) return req.destroy();
     const body = req.method === 'GET' ? answer(req.url, state) : undefined;
@@ -74,29 +71,41 @@ export async function serveApp(dist) {
 
 // ---- a board ---------------------------------------------------------------------------------------------
 // Opens `board` in a window of its own: { page, set({ width, height, theme }), close() }. A board whose words never
-// show, that reads something the fixtures lack, or that throws is an error naming it.
-export async function openBoard(browser, server, board, { size = SIZES[1] } = {}) {
-  const context = await browser.newContext({ viewport: size, colorScheme: 'light', reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC', serviceWorkers: 'block' });
+// show, that reads something the fixtures lack or another server, or that throws, is an error naming it, when it opens
+// and after each `set`, which can lay it out anew.
+export async function openBoard(browser, server, board) {
+  const context = await browser.newContext({ viewport: SIZES[1], colorScheme: 'light', reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC', serviceWorkers: 'block' });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  page.on('request', (r) => { if (/^https?:/.test(r.url()) && !r.url().startsWith(server.origin)) errors.push(`it asked for ${r.url()}`); });
+  const shows = (timeout) => page.getByText(board.shows).filter({ visible: true }).first().waitFor({ timeout }).catch(() => errors.push(`“${board.shows}” is not on the screen`));
+  const sound = async () => {
+    await settle(page);
+    if (!errors.length) await shows(2000);
+    if (server.unknown().length) errors.push(`no answer for ${server.unknown().join(', ')}`);
+    if (errors.length) throw new Error(errors.join('; '));
+  };
   try {
     await page.clock.setFixedTime(board.state?.now ?? NOW);
     await page.addInitScript((path) => { sessionStorage.setItem('desk:kept:path', JSON.stringify(path)); }, board.at);
     server.play(board.state);
     await page.goto(server.origin);
     await board.act?.(page, server);
-    await page.getByText(board.shows).filter({ visible: true }).first().waitFor({ timeout: 10_000 });
+    await shows(10_000);
     await server.quiet();
-    await settle(page);
-    if (server.unknown().length) throw new Error(`no answer for ${server.unknown().join(', ')}`);
-    if (errors.length) throw new Error(errors.join('; '));
+    await sound();
   } catch (e) {
     await context.close();
-    throw new Error(`${board.id ?? board.at}: ${e.message}`);
+    throw new Error(`${board.id}: ${e.message}`);
   }
   return { page, close: () => context.close(),
-    async set({ width, height, theme }) { await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' }); await page.setViewportSize({ width, height }); await server.quiet(40); await settle(page); } };
+    async set({ width, height, theme }) {
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+      await page.setViewportSize({ width, height });
+      await server.quiet(40);
+      await sound().catch((e) => { throw new Error(`${caseName({ board: board.id, width, theme })}: ${e.message}`); });
+    } };
 }
 // Waits until the page has its fonts and has drawn 5 frames running with nothing in it changing.
 const settle = (page) => page.evaluate(async () => {
@@ -178,8 +187,9 @@ const CLIPPED = `() => {
   return [...out];
 }`;
 
-// The roles that must have a name for a person using a screen reader to know what they are.
-const NAMED = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'option', 'dialog', 'alertdialog', 'image', 'img', 'navigation', 'region']);
+// The roles that must have a name for a person using a screen reader to know what they are. DisclosureTriangle is
+// Chromium's for a summary.
+const NAMED = new Set(['DisclosureTriangle', 'meter','button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'option', 'dialog', 'alertdialog', 'image', 'img', 'navigation', 'region']);
 async function nameless(page) {
   const cdp = await page.context().newCDPSession(page);
   try {
@@ -193,10 +203,8 @@ async function nameless(page) {
   } finally { await cdp.detach(); }
 }
 
-// Starts a walk with Tab: every stop it should make, in the order of the page (a radio group is one), how each looks
-// unfocused, and a note of where focus is, taken as the next Tab is pressed. A dialog keeps focus inside it, so its walk
-// starts from its last stop, which Tab has to leave for its first.
-const START = `() => {
+// Every stop Tab should make, in the order of the page (a radio group is one), and how each looks unfocused.
+const STOPS = `
   const describe = ${DESCRIBE};
   const dialog = [...document.querySelectorAll('[role=dialog]')].at(-1);
   const all = [...(dialog ?? document).querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
@@ -206,6 +214,15 @@ const START = `() => {
   // Focus put on the page itself is where the first Tab starts from, wherever the last click was.
   document.body.tabIndex = -1; document.body.focus(); document.body.removeAttribute('tabindex');
   const plain = new Map(stops.map((el) => [el, look(el)]));
+`;
+// The stops with nothing marking them when each is given focus in turn, which a theme can change. The keyboard was used
+// last, so focus is shown as it is for Tab.
+const UNMARKED = `() => { ${STOPS}
+  return stops.filter((el) => { el.focus(); return document.activeElement === el && look(el) === plain.get(el); }).map(describe);
+}`;
+// Starts a walk with Tab, and notes where focus is as the next Tab is pressed. A dialog keeps focus inside it, so its
+// walk starts from its last stop, which Tab has to leave for its first.
+const START = `() => { ${STOPS}
   const at = () => {
     const el = document.activeElement;
     if (!el || el === document.body) return null;
@@ -253,8 +270,8 @@ async function lostFocus(page) {
 }
 
 // What is wrong with `board` in each window size and theme: [{ board, width, theme, kind, what }]. The names are read
-// and the keyboard walked once a size, in the first theme: a theme is colours alone, so it changes neither.
-// `plant(page)`, a test's own, breaks the board once it is drawn.
+// and the keyboard walked once a size, in the first theme: a theme is colours alone, so in the others only what marks
+// focus is looked at again. `plant(page)`, a test's own, breaks the board once it is drawn.
 export async function checkBoard(browser, server, board, { sizes = SIZES, themes = THEMES, plant } = {}) {
   const { page, set, close } = await openBoard(browser, server, board);
   const found = [];
@@ -265,7 +282,7 @@ export async function checkBoard(browser, server, board, { sizes = SIZES, themes
         await set({ ...size, theme });
         const say = (kind) => (what) => found.push({ board: board.id, width: size.width, theme, kind, what });
         (await page.evaluate(`(${CLIPPED})()`)).forEach(say('clipped label'));
-        if (theme !== themes[0]) continue;
+        if (theme !== themes[0]) { (await page.evaluate(`(${UNMARKED})()`)).forEach((what) => say('lost focus')(`${what} shows no focus`)); continue; }
         (await nameless(page)).forEach(say('no accessible name'));
         (await lostFocus(page)).forEach(say('lost focus'));
       }

@@ -15,7 +15,7 @@ import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mj
 import { exchange } from '../desk/shell/app.mjs';
 import { BOARDS, CASES, openCatalogue, openReference, SIZES, THEMES, V4 as V4_VIEWS } from './approved-boards.mjs';
 import { checkBoard, faultText, openBoard, serveApp, shoot, throwaway } from './approved-run.mjs';
-import { compareAll, lineOf, plan } from './compare_approved_boards.mjs';
+import { compareAll, lineOf, outcome, plan } from './compare_approved_boards.mjs';
 import { freePort } from './local-http.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -51,12 +51,21 @@ for (const view of ['ranked', 'efforts', 'local']) for (const w of [1280, 900]) 
 for (const state of ['stale', 'loading']) writeFileSync(join(V4, `${state}-1280-light.png`), header(1280));
 t('a catalogue-v4 short of a render is refused, naming it', refusal(() => openCatalogue(join(T, 'v4'))), 'catalogue-v4 has one render of each view, but found no-scores: 0');
 writeFileSync(join(V4, 'NoScores.png'), header(2560));
-const whole = plan(renders, openCatalogue(join(T, 'v4')));
+const v4Sums = () => sha(readdirSync(V4).sort().map((f) => `${sha(readFileSync(join(V4, f)))}  ${f}\n`).join(''));
+const pinned = v4Sums();
+t('catalogue-v4 renders that are not the approved ones are refused', refusal(() => openCatalogue(join(T, 'v4'))), `catalogue-v4's renders are not the approved ones (their hash is ${pinned})`);
+const whole = plan(renders, openCatalogue(join(T, 'v4'), { manifest: pinned }));
+writeFileSync(join(V4, 'local-900-dark.png'), Buffer.concat([header(900), Buffer.from('drawn again')]));
+t('one changed since it was approved is refused', refusal(() => openCatalogue(join(T, 'v4'), { manifest: pinned })), `catalogue-v4's renders are not the approved ones (their hash is ${v4Sums()})`);
 const of = (list, board) => list.filter((c) => c.board === board);
 t('AC1 the catalogue is held to catalogue-v4 at the sizes it has, and never to its approved-v3 board', of(whole, 'catalogue').map((c) => [c.width, c.theme, c.reference?.replace(V4, 'v4') ?? c.none]),
   [[1280, 'dark', 'v4/ranked-1280-dark.png'], [1280, 'light', 'v4/ranked-1280-light.png'], [900, 'dark', 'v4/ranked-900-dark.png'], [900, 'light', 'v4/ranked-900-light.png'], ...THEMES.map((theme) => [1440, theme, 'catalogue-v4 has no render at 1440'])]);
 t('AC1 its other views and states stand beside it, and the 240 other cases are untouched', [whole.length, ['efforts', 'local', 'out-of-date', 'loading', 'no-scores'].map((v) => of(whole, `catalogue-${v}`).length), whole.filter((c) => c.held).length], [257, [4, 4, 1, 1, 1], 0]);
 t('AC1 with no catalogue-v4 its cases are held, not passed', plan(renders).filter((c) => c.held).map(lineOf), [[1280, 'light'], [1280, 'dark'], [900, 'light'], [900, 'dark']].map(([w, theme]) => `catalogue · ${w} · ${theme}: held, no catalogue-v4 reference was given`));
+const run = (list) => list.map((c) => (c.held || c.none ? c : { ...c, share: 0 }));
+t('a run with every reference is verified', outcome(run(whole)), { held: 0, compared: 255, verified: true, status: 0 });
+t('rolled back to before catalogue-v4, the same run is held and not verified', outcome(run(plan(renders))), { held: 4, compared: 240, verified: false, status: 3 });
+t('one board alone never verifies them all', outcome(run(of(whole, 'repos')), true), { held: 0, compared: 6, verified: false, status: 0 });
 
 const cli = (...a) => spawnSync(process.execPath, [join(ROOT, 'tests', 'compare_approved_boards.mjs'), ...a], { encoding: 'utf8' });
 t('the command with no reference is a usage error', cli().status, 2);
@@ -95,7 +104,7 @@ if (!pw.entry) {
   t('AC1 each pair is kept under the names stitch-boards.mjs reads', ['canvas', 'after'].every((r) => existsSync(join(shots, `${r}-repos-900-dark.png`))), true);
 
   // ---- AC2: every board, at every size, in both themes, and the catalogue-v4 views that are no board of the 41
-  const views = V4_VIEWS.filter((v) => ['efforts', 'local', 'out-of-date'].includes(v.id)).map((v) => ({ id: `catalogue-${v.id}`, ...v.board }));
+  const views = V4_VIEWS.filter((v) => v.board).map((v) => ({ id: `catalogue-${v.id}`, ...v.board }));
   for (const board of [...BOARDS, ...views]) {
     let found;
     try { found = (await checkBoard(browser, server, board)).map(faultText); } catch (e) { found = [`could not be drawn: ${e.message}`]; }
@@ -109,9 +118,17 @@ if (!pw.entry) {
     await planted('repos', css('@media (max-width: 1000px) { :root[data-theme="dark"] [data-callout-ready] button { width: 30px; overflow: hidden; white-space: nowrap; } }'), {}), ['repos · 900 · dark: clipped label: <button> "Inspect holds →"']);
   t('AC2 a control with no name is named by what it is and where', await planted('health', (page) => page.evaluate(() => { const b = document.createElement('button'); b.dataset.planted = ''; document.querySelector('main').append(b); b.style.cssText = 'width:20px;height:20px'; })),
     ['health · 900 · dark: no accessible name: button <button data-planted> in Health']);
+  t('AC2 so are a disclosure and a meter with none', (await planted('health', (page) => page.evaluate(() => { document.querySelector('main').insertAdjacentHTML('beforeend', '<details><summary data-planted></summary></details><div data-planted role="meter" aria-valuenow="1" style="width:20px;height:20px"></div>'); }))).sort(),
+    ['health · 900 · dark: no accessible name: DisclosureTriangle <summary data-planted> in Health', 'health · 900 · dark: no accessible name: meter <div data-planted> in Health']);
   t('AC2 focus with nothing to show for it is lost', await planted('missing', css('[data-place="refresh"] { outline: none !important; box-shadow: none !important; }')), ['missing · 900 · dark: lost focus: <button data-place> "Refresh" in header shows no focus']);
   t('AC2 focus dropped on the way is lost there', await planted('missing', (page) => page.evaluate(() => { const b = document.querySelector('[data-place="refresh"]'); b.addEventListener('focus', () => b.blur()); })),
     ['missing · 900 · dark: lost focus: <button data-place> "Refresh" in header is never reached']);
+  t('AC2 focus that only one theme does not show is lost in that theme', await planted('missing', css(':root[data-theme="dark"] [data-place="refresh"] { outline: none !important; box-shadow: none !important; }'), { sizes: [SIZES[2]] }),
+    ['missing · 900 · dark: lost focus: <button data-place> "Refresh" in header shows no focus']);
+  // A board that breaks only once it is laid out for a narrower window: gone blank, then with an error.
+  const broken = (error) => planted('repos', (page) => page.evaluate((why) => { addEventListener('resize', () => { if (innerWidth > 1000) return; if (why) throw new Error(why); document.body.replaceChildren(); }); }, error), { themes: ['dark'] }).then(() => 'passed', (e) => e.message);
+  t('AC2 a board that goes blank at one size is named with that size', await broken(null), 'repos · 900 · dark: “14 ready across 2 queues” is not on the screen');
+  t('AC2 so is one that throws there', await broken('no room'), 'repos · 900 · dark: no room');
 
   // ---- AC3: the package, opened, then updated under an open window
   await smoke(browser, app);
@@ -166,7 +183,8 @@ async function smoke(browser, app) {
 
     // The update fixture: one label changed in the source, so its script is a new file under a new name.
     const at = join(app.src, 'src', 'routes.js');
-    writeFileSync(at, readFileSync(at, 'utf8').replace("label: 'Health'", "label: 'Health checks'"));
+    const before = readFileSync(at, 'utf8');
+    writeFileSync(at, before.replace("label: 'Health'", "label: 'Health checks'"));
     await nav.locator('button[data-nav="levers"]').click();
     t('AC3 an update is installed by the same command', /desk app: rebuilt/.test(app.install()), true);
     t('AC3 its script replaces the one the window has', first.some((f) => !assets().includes(f)), true);
@@ -178,6 +196,14 @@ async function smoke(browser, app) {
     await nav.getByText('Health checks').waitFor();
     t('AC3 reloaded, it is on the screen it was on, with the new files', [await title(), loaded().length > 0 && loaded().every((f) => assets().includes(f))], ['Levers', true]);
     t('AC3 and every screen opens in the new version', [await tour(), bad], [SCREENS.map((s) => (s === 'Health' ? 'Health checks' : s)), []]);
+
+    // Rolled back: the source as it was, installed the same way under the same window.
+    writeFileSync(at, before);
+    app.install();
+    await page.locator('[data-banner="app-updated"]').waitFor({ timeout: 60_000 });
+    await page.getByRole('button', { name: /^Reload/ }).click();
+    await nav.getByText('Health', { exact: true }).waitFor();
+    t('AC3 rolled back, it has the first version’s files and opens every screen again', [assets(), await tour(), bad], [first, SCREENS, []]);
     t('AC3 no Desk.app or launchd job was installed for it', ['Applications', join('Library', 'LaunchAgents')].filter((d) => existsSync(join(app.env.HOME, d))), []);
   } catch (e) {
     t('AC3 the smoke test ran to its end', `${e.message}\n${bad.join('\n')}\n${logged.slice(-1000)}`, 'ran');
