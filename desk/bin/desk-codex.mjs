@@ -63,11 +63,12 @@
 // (DS-1474): `desk-codex: config fault: config §3b Codex review <role> model <model> is not servable
 // on <the subscription> …` on stderr for each refused model, no answer, exit 78. The review does not
 // run codex then: it records the fault line as the results file's `codex.fault`, so a verdict that ran
-// same-vendor for it says why.
+// same-vendor for it says why. A call desk's own policy refused (worker-policy.mjs, native-worker-config.py)
+// is one too, naming the policy file, why and the arguments, and needs-you lists it for the repo.
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
 // 76 the review waits for its subscription · 77 codex ran another model than the role runs at · 78 a
-// configured model the login cannot serve, with no fallback it serves · 2 usage · 3 lever
+// configured model the login cannot serve, with no fallback it serves, or a call desk's policy refused · 2 usage · 3 lever
 // off or §3 refuses.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -81,7 +82,8 @@ import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
-import { HOLD, isFixedNativeModel, nativeConfig, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
+import { noteReviewCall, refusal } from './codex-refusals.mjs';
+import { HOLD, isFixedNativeModel, ownSlug, readNative, routeGuard } from './worker-policy.mjs';
 import { slowHold, slowWhy } from './codex-holds.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
@@ -178,10 +180,17 @@ const shown = (model) => model ?? 'default';
 function pinDefaults(env, roles) {
   const defaults = ['finder', 'refuter'].filter((role) => !conf[role].model);
   if (!defaults.length) return [];
-  const model = nativeModel(codexHome(env), cdDir ?? process.cwd());
-  if (!model) return defaults.filter((role) => roles.includes(role)).map((role) => `${REVIEW_ROW} ${role} default model cannot be verified`);
-  for (const role of defaults) cfg = { ...cfg, [role]: { ...cfg[role], model } };
+  const native = readNative(codexHome(env), cdDir ?? process.cwd());
+  if (native.refused) return defaults.filter((role) => roles.includes(role)).map((role) => settingsFault(native.refused, role, null));
+  for (const role of defaults) cfg = { ...cfg, [role]: { ...cfg[role], model: native.cfg.model } };
   return [];
+}
+// The fault line for a login whose settings desk's policy refused before `role`'s call, which needs-you
+// lists for the repo too.
+function settingsFault(refused, role, model) {
+  const r = refusal(refused, ['exec', '--sandbox', 'read-only', '-m', shown(model), '--']);
+  noteReviewCall(r);
+  return `${r.text} (the ${role}'s)`;
 }
 // Each role whose configured model the catalog `cat` does not list, or codex refused (one of
 // `refused`), runs at its fallback in `cfg`; for each of `roles` that is said on stderr.
@@ -213,7 +222,8 @@ function vetModels(roles, refused = []) {
   if (cat.unreadable) { say(`${unreadableLine(cat)}; ${HOLD}`); process.exit(78); }
   const faults = [...pinDefaults(pick.env, roles), ...fallBack(cat, refused.map((x) => x.model), roles)];
   if (!faults.length) for (const role of roles) {
-    if (!nativeConfig(codexHome(pick.env), cdDir ?? process.cwd(), cfg[role].model)) faults.push(`${REVIEW_ROW} ${role} model ${shown(cfg[role].model)} cannot be verified`);
+    const { refused: no } = readNative(codexHome(pick.env), cdDir ?? process.cwd(), cfg[role].model);
+    if (no) faults.push(settingsFault(no, role, cfg[role].model));
   }
   for (const f of faults) say(`config fault: ${f}`);
   if (faults.length) process.exit(78);
@@ -294,6 +304,16 @@ function faultExit(refused) {
   writeRecord(false, refused, true);
   process.exitCode = EXIT_FAULT;
 }
+// A Codex call desk's own policy refused: said as a configuration fault, exit 78, and recorded for
+// needs-you, which any call the policy lets through clears.   -> whether it was refused
+function policyFault({ refused }) {
+  noteReviewCall(refused);
+  if (!refused || refused.blocked) return false;
+  say(`config fault: ${refused.text}`);
+  writeRecord(false, refusedNow);
+  process.exitCode = EXIT_FAULT;
+  return true;
+}
 // After codex refused `model` for `roles`, each moves to its next fallback: false where one has none
 // left (the catalog unreadable, the row's `default` refused, or every model the catalog lists
 // refused). Each refusal rules a model out, so the retries end within the catalog.
@@ -312,6 +332,7 @@ function probe() {
   const since = Date.now();
   readOnlyCall({ prompt: PROBE_PROMPT, cd: cdDir, model: finder.model, effort: finder.effort, env: pick.env, timeout: cfg.timeout, review: true }).then((f) => {
     waitOnHold(f.heldUntil);
+    if (policyFault(f)) return;
     const answered = !f.error && !f.timedOut && f.code === 0 && f.message.includes('CODEX_OK');
     const ok = !f.error && observed('finder', { model: f.model, effort: finder.effort }, cdDir, since, PROBE_PROMPT, answered);
     if (process.exitCode === 77) { writeRecord(false, refusedNow); return; }
@@ -339,6 +360,7 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
     : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
   call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
     waitOnHold(r.heldUntil);
+    if (pick.runner !== 'claude' && policyFault(r)) return;
     // A call on a Claude or Go reviewer that could not start there waits for it, as one at its limit does.
     if (pick.runner === 'claude' && (r.error || r.refused || r.limit)) {
       writeRecord(false);

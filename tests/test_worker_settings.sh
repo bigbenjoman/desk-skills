@@ -777,6 +777,8 @@ check "DS-463 AC8 a worker on another login is granted the default login's memor
 settings '`bash tests/run.sh`' '' "$(rows3 codex-review=yes)"; cp "$T/ws.json" "$T/ws-codex-off.json"
 check "DS-445 AC7 codex lever off: desk-codex is not allowed, and codex keeps its rules" \
   '[ $rc -eq 0 ] && no "desk-codex probe" && ok "codex exec --sandbox read-only --skip-git-repo-check '"'x'"'" "codex exec --sandbox read-only -m gpt-5 '"'x'"'" && no "codex exec --sandbox workspace-write '"'x'"'"'
+check "DS-1933 AC3 codex lever off: a worker's settings allow the review's Codex call (test_desk_codex.mjs runs it)" \
+  'ok "node $B/codex-exec.mjs review '"'x'"'" "node $B/codex-exec.mjs review --cd $T/repo '"'x'"'"'
 # Every bare probe install.sh and the skills give turns hooks off, and a worker may run it as written.
 PROBES="$(cat "$SRC/install.sh" "$SRC"/skills/*/SKILL.md "$SRC"/skills/*/references/*.md | grep -oE 'codex exec [^"\]*\\?"Reply with exactly: CODEX_OK\\?"' | tr -d '\\')"
 probesOk(){ local p; [ "$(grep -c . <<< "$PROBES")" = 7 ] || { out="found: $PROBES"; return 1; }

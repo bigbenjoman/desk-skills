@@ -14,12 +14,14 @@
 // `codex exec --sandbox read-only --skip-git-repo-check`, on Desk's fixed model,
 // ended at config §3b Codex review's timeout. Stdout is codex's final message alone. Exit: codex's own,
 // 124 timed out (`codex-exec: timed out after <n>s` on stderr: the review records the seat as died,
-// "timed out"), 127 codex did not start, 1 no final message, 2 usage. After the call it says the model
+// "timed out"), 127 codex did not start, 78 desk's own policy refused the call (`codex-exec: config fault:
+// <the policy file> refused the Codex call: <why>; arguments: …`), 1 no final message, 2 usage. After the call it says the model
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
 import { fixedExec, FIXED_MODEL, HOLD, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
 import { SILENT, START_LIMIT_MS, slowWhy, startReported, startSilent, takeStart } from './codex-holds.mjs';
 import { claudeModel, fixedClaude } from './claude-policy.mjs';
+import { noteReviewCall, refusal } from './codex-refusals.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -58,17 +60,20 @@ export function execArgs({ sandbox, cd = null, model = null, effort, last, promp
     '--output-last-message', last, '--', prompt];
 }
 
+const BLOCKED = { policy: 'codex-holds.mjs', blocked: true, why: 'a call on this login reported another model or provider, so the login is blocked until a person clears it' };
+
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
 //      why it did not start (code 127), else null. `profile` is the `-c` items of the permission profile
 //      it runs under in place of a sandbox mode (triage-profile.mjs). A call that reports no model or
 //      provider within `startLimit` is ended and fails, and counts towards the login's slow-start hold
 //      (codex-holds.mjs). A call refused by that hold also has `heldUntil`, when it lifts (epoch ms):
-//      nothing ran, and its caller waits rather than fails.
+//      nothing ran, and its caller waits rather than fails. A call desk's policy refused, or a blocked
+//      login's, has the error HOLD and `refused`, what refused it (codex-refusals.mjs refusal).
 export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null, startLimit = START_LIMIT_MS }) {
-  const pinned = fixedExec(args, env, cwd, review, profile);
+  const { args: pinned, refused } = fixedExec(args, env, cwd, review, profile);
   const quarantine = pinned && routeGuard(env);
-  if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD };
+  if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD, refused: refusal(refused ?? BLOCKED, args) };
   const home = env.CODEX_HOME || join(env.HOME, '.codex');
   const until = takeStart(home, { limit: startLimit });
   if (until) return { code: 1, timedOut: false, message: '', tail: '', error: `this Codex login ${slowWhy(until)}`, heldUntil: until };
@@ -86,7 +91,7 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
   }
   let message = '';
   if (!r.error) try { message = readFileSync(last, 'utf8'); } catch { /* no final message */ }
-  return { code: r.code, timedOut: r.timedOut, message, tail: r.tail, error: r.error };
+  return { code: r.code, timedOut: r.timedOut, message, tail: r.tail, error: r.error, ...(r.error === HOLD ? { refused: refusal(BLOCKED, args) } : {}) };
 }
 
 // Runs `bin` with `args` in its own process group, stdin closed, ended with the group at the timeout.
@@ -307,6 +312,12 @@ async function review(rest) {
   if (pick.label) say(`on subscription ${pick.label}`);
   const since = Date.now();
   const r = await readOnlyCall({ prompt, cd, model, env: pick.env, timeout, review: true });
+  noteReviewCall(r.refused);
+  if (r.refused) {
+    say(`${r.refused.blocked ? 'codex did not start' : 'config fault'}: ${r.refused.text}`);
+    process.exitCode = r.refused.blocked ? 127 : 78;
+    return;
+  }
   if (!r.error) {
     const U = await import('./codex-usage.mjs');
     const wt = cd ?? process.cwd();

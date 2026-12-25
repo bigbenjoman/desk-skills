@@ -454,7 +454,64 @@ t('DS-1856 lever-off review suppresses an unexpected model and quarantines the l
   [r.status, r.out, lastCall().want, lastCall().mismatch, lastCall().answered, existsSync(join(T, 'codex', '.desk-model-mismatch'))],
   [77, '', 'gpt-5.6-sol', true, false, true]);
 rmSync(join(T, 'ranmodel'));
+r = review(['x']);
+t('DS-1933 a blocked login says what blocked it, and is not recorded as a policy refusal', [r.status, r.err.includes('codex did not start: codex-holds.mjs refused the Codex call: a call on this login reported another model'), existsSync(join(T, 'state', 'codex-policy-refusal.json'))], [127, true, false]);
 rmSync(join(T, 'codex', '.desk-model-mismatch'));
+
+// DS-1933: a worker's review on PR #2924 was refused though DS-1913 had cleared its model variables: the
+// login's config.toml held the settings the Codex app writes, and the refusal said none of it. The review
+// call runs here as a worker makes it: spawn-worker.sh's mark, the model variables claude-policy.mjs sets
+// on every worker, the app's settings in the login and a hooks file in the repo.
+{
+  const { fixedClaude } = await import('../desk/bin/claude-policy.mjs');
+  const { readRefusal } = await import('../desk/bin/codex-refusals.mjs');
+  const { codexRefusedItems } = await import('../desk/bin/needs-you-logins.mjs');
+  const toml = join(T, 'codex', 'config.toml');
+  const APP = 'model = "gpt-5.6-sol"\nservice_tier = "default"\n[notice.model_migrations]\n"gpt-5.4" = "gpt-5.5"\n[features]\njs_repl = false\n[shell_environment_policy.set]\nNODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S = "abc"\n[hooks.state."/r/.codex/hooks.json:session_start:0:0"]\ntrusted_hash = "sha256:abc"\n';
+  const workerEnv = { ...fixedClaude(['-p', 'work the ticket', '--model', 'opus'], env(OFF_TIMED)).env, DESK_AUTOPILOT_WORKER: '1' };
+  const asWorker = (script, args, extra = {}) => {
+    rmSync(join(T, 'calls'), { force: true });
+    const x = spawnSync('node', [script, ...args], { env: { ...workerEnv, ...extra }, encoding: 'utf8', timeout: 30000 });
+    return { status: x.status, out: x.stdout, err: x.stderr, ran: existsSync(join(T, 'calls')) };
+  };
+  const PROMPT = 'Refute SECRET-PROMPT';
+  const seat = (extra) => asWorker(EXEC, ['review', '--cd', repo, PROMPT], extra);
+  const state = join(T, 'state');
+  const items = () => codexRefusedItems([{ slug: 'acme__widgets', batch: 'b1', stateDir: join(state, 'batches', 'b1'), q: {} }, { slug: 'acme__widgets', batch: null, stateDir: state, q: {} }, { slug: 'acme__other', batch: null, stateDir: join(T, 'other'), q: {} }]);
+  mode('answer');
+  writeFileSync(toml, APP);
+  mkdirSync(join(repo, '.codex'), { recursive: true });
+  writeFileSync(join(repo, '.codex', 'hooks.json'), '{"hooks":{}}');
+  r = seat();
+  t('DS-1933 AC1 AC3 a worker\'s review reaches Codex beside the settings the Codex app writes and a repo\'s own hooks file',
+    [!!workerEnv.ANTHROPIC_DEFAULT_FABLE_MODEL, !!workerEnv.CLAUDE_CODE_SUBAGENT_MODEL, r.status, r.out], [true, true, 0, 'FINAL ANSWER\nsecond line\n']);
+
+  writeFileSync(toml, APP.replace('js_repl = false', 'js_repl = false\nshell_tool = "SECRET-VALUE"'));
+  r = seat();
+  const line = r.err.split('\n').find((l) => l.startsWith('codex-exec: config fault: ')) ?? '';
+  t('DS-1933 AC2 a refusal names the policy file, the setting, the file it is in and the call\'s arguments, exit 78, with codex not started',
+    [r.status, r.out, r.ran, line], [78, '', false, "codex-exec: config fault: native-worker-config.py refused the Codex call: custom feature policy (shell_tool) in the login's config.toml; arguments: exec --sandbox read-only --skip-git-repo-check --cd … --output-last-message …"]);
+  t('DS-1933 AC2 and no setting\'s value, prompt or path of this computer', /SECRET/.test(r.err) || line.includes(T), false);
+  const [one, ...more] = items();
+  t('DS-1933 AC2 needs-you lists it once for the repo, as a desk fault', [more.length, one?.t.key, one?.r.batch, one?.item.need.includes('This is a desk fault, not a finding on any PR: native-worker-config.py refused')], [0, 'codex-stop:policy', null, true]);
+  const { at } = readRefusal(state);
+  seat();
+  t('DS-1933 AC2 the same refusal on another PR is the same item', [readRefusal(state).at === at, items().length, items()[0].item.putOffNeed === one?.item.putOffNeed], [true, 1, true]);
+  r = seat({ OPENAI_BASE_URL: 'https://SECRET.example' });
+  t('DS-1933 AC2 a variable the policy refuses is named, not its value', [r.status, /worker-policy\.mjs refused the Codex call: the environment sets OPENAI_BASE_URL, /.test(r.err), /SECRET/.test(r.err)], [78, true, false]);
+  for (const args of [['probe'], ['finder', PROMPT], ['refuter', PROMPT]]) {
+    r = asWorker(SCRIPT, args, { DESK_CONFIG: ON });
+    t(`DS-1933 AC2 lever on, ${args[0]}: the same fault, exit 78`, [r.status, r.ran, /^desk-codex: config fault: native-worker-config\.py refused the Codex call: custom feature policy \(shell_tool\) .*; arguments: exec .*-m gpt-/m.test(r.err)], [78, false, true]);
+  }
+  writeFileSync(toml, APP);
+  r = asWorker(SCRIPT, ['refuter', PROMPT], { DESK_CONFIG: ON, OPENAI_BASE_URL: 'x' });
+  t('DS-1933 AC2 lever on, a call refused after its settings passed is a fault too', [r.status, /config fault: worker-policy\.mjs refused .*OPENAI_BASE_URL/.test(r.err), items().length], [78, true, 1]);
+  r = asWorker(SCRIPT, ['refuter', PROMPT], { DESK_CONFIG: ON });
+  t('DS-1933 a call the policy lets through drops the item', [r.status, items().length], [0, 0]);
+  const { refusal } = await import('../desk/bin/codex-refusals.mjs');
+  t('DS-1933 the longest line fits the results file\'s codex.fault', `config fault: ${refusal({ policy: 'native-worker-config.py', why: 'w'.repeat(500) }, ['exec', 'a'.repeat(500), '--']).text}`.length <= 400, true);
+  writeFileSync(toml, 'model = "gpt-5.6-sol"\n');
+}
 
 // DS-1279: a Claude or OpenCode Go reviewer's call command lines (codex-exec.mjs claudeReviewCall). A fake
 // claude, and a fake node standing in for worker-endpoint.mjs's, record their argv and answer as claude -p
