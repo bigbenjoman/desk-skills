@@ -12,7 +12,7 @@ export const stageName = (label) => String(label ?? '').replace(/^(\S+)\s+(\S)/,
 export const decoded = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 // A time as epoch ms, from an ISO string or as it came, or null with none.
 export const ms = (at) => { const t = typeof at === 'number' ? at : Date.parse(at ?? ''); return Number.isFinite(t) ? t : null; };
-// Each vendor of the fallback order, Claude first, as the screens name it.
-export const VENDOR_NAME = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex' };
+// Each vendor new work can run on, Claude first, as the screens name it.
+export const VENDOR_NAME = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex', 'vercel-token-pass': 'Vercel Token Pass' };
 // A commit as the window shows it: its first 8 characters.
 export const short = (sha) => String(sha ?? '').slice(0, 8);
