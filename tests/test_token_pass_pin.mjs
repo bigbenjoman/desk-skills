@@ -27,7 +27,7 @@ const CALLS = join(T, 'calls');
 // The sessions `claude agents` lists, and, while it exists, a preflight refused at the usage limit.
 const LIVE = join(T, 'live.json'), REFUSE = join(T, 'preflight-limit');
 for (const d of [join(H, '.claude'), join(deskHome, 'bin'), dirname(QF), dirname(CONFIG), usage, stub, join(T, 'locks'), join(T, 'wt')]) mkdirSync(d, { recursive: true });
-const env = { ...process.env, HOME: H, DESK_HOME: deskHome, DESK_CONFIG_ROOT: root, DESK_CONFIG: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_LOCK_DIR: join(T, 'locks'),
+const env = { ...process.env, AUTOPILOT_LOCK_QUEUE: 'off', HOME: H, DESK_HOME: deskHome, DESK_CONFIG_ROOT: root, DESK_CONFIG: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_LOCK_DIR: join(T, 'locks'),
   DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'), DESK_USAGE_DIR: usage, DESK_QUEUE: QF, DESK_AUTOPILOT_STATE: state, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/', WT_DIR: join(T, 'wt'),
   GIT_CONFIG_GLOBAL: join(T, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', PATH: `${stub}:${process.env.PATH}`,
   AUTOPILOT_MIN_AVAIL_GB: '0', AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_PORT_FLOOR: '47900' };
@@ -267,12 +267,13 @@ for (const [name, mark] of [["a red base's repair", { admitted_by: 'base-red' }]
 
 const SS = ['S-1', 'S-2', 'S-3', 'S-4'];
 const lockWas = env.DESK_TEST_LOCK_SLOTS;
-env.DESK_TEST_LOCK_SLOTS = '1';
+Object.assign(env, { DESK_TEST_LOCK_SLOTS: '1', AUTOPILOT_LOCK_QUEUE: 'on' }); // tests/run.sh turns the gate off
 for (const [name, next] of [['resumes at Stage 4', PAUSED], ['handoffs to Stage 4b', HANDOFF], ['fix tries', FIX]]) {
   await crowd('exhausted', 9, { ...Object.fromEntries(SS.map((k) => [k, [TP_LOGIN, next]])), 'M-3': [GO_LOGIN, { resume: 'pending', resume_why: 'reboot or crash', stage: '4' }] });
   t(`DS-1956 four ${name} waiting for credit take no test lock room: a killed worker on another provider resumes`, [started('M-3'), SS.map((k) => queue().tickets[k].state)], [['running', 'plus'], Array(4).fill('triaged')]);
   if (queue().tickets['M-3'].state !== 'running') console.log(about('M-3').join('\n'));
 }
+env.AUTOPILOT_LOCK_QUEUE = 'off';
 if (lockWas == null) delete env.DESK_TEST_LOCK_SLOTS; else env.DESK_TEST_LOCK_SLOTS = lockWas;
 
 const record = (k) => { mkdirSync(join(state, 'triage'), { recursive: true }); writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ key: k, files_in_scope: ['src/one.ts'] })); };
@@ -289,12 +290,16 @@ let claimed = await claims(() => crowd('exhausted', 9, { 'P-1': [TP_LOGIN, HANDO
 t('DS-1956 AC2 with only a ticket waiting for credit, a pass claims no slot', [claimed, queue().tickets['P-1'].usage_paused], [false, PAUSED.usage_paused]);
 claimed = await claims(() => crowd('exhausted', 9, { 'S-1': [TP_LOGIN, PAUSED] }));
 t('DS-1956 AC2 nor for a resume waiting for it', [claimed, queue().tickets['S-1'].state], [false, 'triaged']);
+// One place on the file, so a waiter that took it would hold the other ticket back.
+const configWas = readFileSync(CONFIG, 'utf8');
+writeFileSync(CONFIG, `${configWas.trimEnd()}\n| Per-file collision budget | \`2\` | \`2; serial: src/one.ts\` |\n`);
 claimed = await claims(() => later('exhausted', { 'P-1': [TP_LOGIN, HANDOFF] }, () => { add('Y-1'); for (const k of ['P-1', 'Y-1']) record(k); }));
 t('DS-1956 a handoff waiting for credit holds its files against no new ticket, whose start is claimed', [started('Y-1'), queue().tickets['P-1'].state, claimed], [['running', 'plus'], 'triaged', true]);
 if (queue().tickets['Y-1'].state !== 'running') console.log(about('Y-1').join('\n'));
 machineRows = '';
 await later('exhausted', { 'S-1': [TP_LOGIN, { ...FIX, placed: true }], 'M-1': [GO_LOGIN, HANDOFF] }, () => { for (const k of ['S-1', 'M-1']) record(k); });
 t('DS-1956 a placed fix try waiting for credit goes first for its files over no handoff', [queue().tickets['S-1'].state, started('M-1')], ['triaged', ['running', 'plus']]);
+writeFileSync(CONFIG, configWas);
 
 await later('active', { 'C-2': [own({}), { state: 'running', stage: '4', model: 'opus' }] }, () => {
   add('Y-1');
