@@ -29,4 +29,5 @@ agents, say so in the report header rather than letting it pass as a full fleet 
 `*PASSWORD*` name, or a value with a known key prefix such as `sk-`, `whsec_`, `xoxb-` or `AKIA`;
 `env-secrets.mjs` lists them), with a comment in its place, and takes them out of a copy a kept
 worktree already has: a worktree holds no key. A test that needs one fails for want of it; never copy
-it in by hand.
+it in by hand. A variable set to a placeholder is kept: its value starts with a §4 Env placeholder
+prefixes item (`desk-env list env-placeholders`; `dummy`, `placeholder` or `test_` where unset).

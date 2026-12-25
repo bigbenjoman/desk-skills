@@ -1,6 +1,6 @@
 // suite: desk-q's model builds the home view's JSON on its own and loads no terminal code, with the health watchdog's failing checks
 // layer: L2
-// covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs
+// covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs desk/bin/desk-q-health.mjs tests/desk_q_env.mjs
 // A Node process that imports desk-q-model.mjs alone builds home's JSON for a fixture repo under a
 // throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT, and it matches `desk-q --json home` for the same
 // state; and a resolve hook in that process sees every module it loads, through the build too, and
@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { LOGIN_VARS, cleanEnv } from './desk_q_env.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -25,9 +26,12 @@ mkdirSync(BIN);
 const fake = (name, body) => writeFileSync(join(BIN, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 fake('vm_stat', `echo 'Mach Virtual Memory Statistics: (page size of 4096 bytes)'; echo 'Pages free: 1000000.'`);
 fake('launchctl', 'exit 1');
+// A login of the caller's own, as a worker's shell has.
+process.env.CLAUDE_CONFIG_DIR = join(T, 'caller-login');
 // Each process reads available memory for itself, so a live reading would differ between the two builds.
-const env = { ...process.env, HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
-  DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), DESK_REPO_DIR: T, DESK_MEM_AVAIL_GB: '12', PATH: `${BIN}${delimiter}${process.env.PATH}` };
+const env = cleanEnv({ HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
+  DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), DESK_REPO_DIR: T, DESK_MEM_AVAIL_GB: '12', PATH: `${BIN}${delimiter}${process.env.PATH}` });
+t('a desk-q run is given no login of the shell that runs the suite', LOGIN_VARS.filter((k) => k in env), []);
 writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 
 // One repo with a batch: a running ticket and a triaged one.
@@ -92,6 +96,17 @@ const stateDir = run(MODEL, 'm.loadRepos(Date.now())[0].stateDir').out;
 mkdirSync(stateDir, { recursive: true });
 writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date().toISOString(), results: {}, failing: ['jira', 'gh'] }));
 t('home names each check the batch\'s last health run found failing', run(MODEL, '(() => { const now = Date.now(); return m.homeJson(m.loadRepos(now), { now }).health; })()').out, { failing: ['gh', 'jira'] });
+
+// ---- DS-1800 AC4: a health hold's line names the check holding and how long it has held ----------
+const NOW1800 = Date.parse('2026-12-09T12:00:00Z');
+writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date(NOW1800).toISOString(), results: {}, failing: ['database'], holding: ['database'],
+  since: { database: new Date(NOW1800 - (2 * 60 + 10) * 60000).toISOString() } }));
+const clock1800 = new Date(NOW1800 - (2 * 60 + 10) * 60000).toTimeString().slice(0, 5);
+const held1800 = (detail) => run(join(DESK_BIN, 'desk-q-health.mjs'), `m.healthHeld({ cause: 'health', scope: 'repo', detail: ${JSON.stringify(detail)} }, (await import(${JSON.stringify(pathToFileURL(MODEL).href)})).loadRepos(${NOW1800})[0], ${NOW1800})`).out;
+t('DS-1800 AC4 the hold names its check, since when and its age', held1800('a failing health check (database) holds every spawn'), `the local database health check has held new workers since ${clock1800} (2h 10m)`);
+t('DS-1800 AC4 with no check in its words, the record names it', held1800(''), `the local database health check has held new workers since ${clock1800} (2h 10m)`);
+writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date(NOW1800).toISOString(), results: {}, failing: [] }));
+t('DS-1800 with no record of it, only that a check is failing', held1800(''), 'a health check is failing');
 
 // ---- The live session read crosses the wire, so a listing read from desk-ui never reads it again ----
 // The batch's read is stubbed (S-1 live); the listing goes through JSON as desk-ui serves it.

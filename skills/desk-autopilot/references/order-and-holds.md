@@ -119,6 +119,16 @@ its hold limit, and takes a pending resume's slot under the person-use floor. de
 merge`. One that has waited 15 minutes to start is the pass's merge-stall line, naming the try and what
 holds it: the workers in the slots, or a hold on every spawn. The mark goes when its PR loses the turn.
 
+**A PR that stays ready and unmerged, with no hold from the merge driver, is settled, not only logged.**
+The pass wakes the driver for it three times at one head, then reads the PR live. Where its base is
+stale (GitHub reads it behind, the base changed a file it changes since its checks ran, or it lacks a
+base commit 3 days old), a required check was skipped or no review stands at its head, a worker is
+queued with that reason, twice at most for a PR. Where the PR is clean, Needs you lists it
+(`merge-stall:<KEY>`) with the driver's own last word. A day after it first stalled, one still with
+neither is listed too, saying why. A hold from the driver, or its worker ending, starts the count
+again. A PR first in merge order that keeps others waiting is settled the
+same way (`desk/bin/pass/merge-stall.mjs`).
+
 **An expedited ticket goes first.** Where §3b "Expedite label" names a label, a ticket carrying it
 when intake, `/desk-admit` or a push admits it (`queue.mjs admit`) is recorded `expedited` and laid
 first among the unfinished tickets, ahead of one the user placed, behind only the tickets expedited
@@ -202,7 +212,11 @@ cannot go, a PR whose head carries its feature base's own commits, with a note t
 is listed under WAITING ON YOU every pass, with the exact `queue.mjs transfer` command.
 A child of the feature batch's own epic stays in its epic's batch: the report names the move it
 would have made, every pass, and makes none. Nothing moves a ticket under a `hold --until`
-condition, or one whose blockers sit on two other bases, which no single batch brings together. At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
+condition, or one whose blockers' code is split over two bases, which no single batch brings together:
+two other bases, or another and this one, where a move would leave behind what is already here. It
+stays in its batch, its hold naming each blocker still to come and the branch it has to reach
+(`base_move.split`), and is released there once those branches reach this base, usually through the
+default branch. At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
 most once every 30 minutes (`base_move.read`).
 
 A ticket parked for its lane (C, D), its size (L, XL) or its design is planned like any other: its
@@ -227,8 +241,7 @@ with `status` `idle`: keep the loop going. Two states come to you as an exit 11,
 
 - **RELEASE DUE**: every blocker's PR has merged. The merge driver releases it on its next loop (it
   reads both `--deps` and the queue's `held_by`, so a blocker added mid-batch counts). Even with the
-  driver live, the pass releases at once a hold the driver's plan excludes (`held_outside`, a
-  capacity hold), and releases any other still held on the next pass (its `release_due` stamp
+  driver live, the pass releases at once a hold the driver's plan excludes (`held_outside`), and releases any other still held on the next pass (its `release_due` stamp
   records when it fell due), so a driver whose plan names a predecessor it cannot see merged
   never leaves a ticket held. **Where the
   driver is not running** (no merge grants), the pass releases it itself, as the driver would, and
@@ -274,6 +287,12 @@ desk-needs-you) naming the label: they fix it or let it start. A date-held ticke
 hold` puts behind blockers waits on them first; once they release it, the pass reads its label again.
 The merge driver never releases a date hold: only its day, or the person, does.
 
+**A ticket whose last triage did not finish does not start.** `triage.sh` sets its earlier record aside
+(`triage/<TICKET>.earlier.json`) until a triage of it finishes, and while it is aside no pass starts the
+ticket, whatever released it: the pass says `not spawning <TICKET>: the last triage of each did not
+finish`. Run `triage.sh <TICKET>` again. A resume, a handoff and a try on its own open PR still start,
+as their work began on a triage that finished.
+
 **To hold a ticket back on purpose, hold it on a condition, never park it.** `queue.mjs hold <TICKET>
 --until "<condition>" --reason "<why>"` holds a triaged ticket until `<owner/name> has <N> running`
 (that repo's running tickets across its live batches) or `after <ISO time with its zone>`. The pass
@@ -292,6 +311,11 @@ was held from (a handed-off ticket resumes at its handoff stage). The pass shows
 never as the person's. Holding it again updates the reason. Never park a ticket only to free capacity
 (`queue.mjs park … "held for …"`): a park is counted as needing the person.
 
+**A ticket admitted with `--until-release` carries that hold from admission** (`intake.mjs admit`,
+`queue.mjs admit`), over its blockers: they are kept in the hold, not in `held_by`, until
+`queue.mjs release <TICKET>` puts back those still unmerged. A blocker merging never starts it. No
+`queue.mjs set` or `park` ends a capacity hold, and `transfer` moves the ticket with it.
+
 **A link to the ticket's own epic never holds it.** An epic is Done only once its children are, so a
 ticket linked "is blocked by" its Jira parent epic, or by the epic its batch runs, would wait for ever.
 Triage leaves that link out of the ticket's blockers, the pass lifts any hold already on it and prints
@@ -309,7 +333,7 @@ requeued by the next pass to build through to its PR, once: a second park on the
 parked for the person (lane C and D parks excepted).
 
 **A ticket carrying one of config §4 Person-step labels is the person's step itself.** It is admitted
-parked on it (`the person's step: labelled …`) whatever its lane, so no worker spawns, and requeue
+parked on it (`a person's step: labelled …`) whatever its lane, so no worker spawns, and requeue
 refuses it. A blocker carrying one, in the batch or out of it, is a person's step as above: the
 ticket it blocks merges after it.
 

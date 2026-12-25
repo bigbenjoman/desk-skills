@@ -502,16 +502,16 @@ function rerunCall(gate, cfg, n) {
   const endedWhat = ended.map((f) => `"${f.name}" (${faults.get(f.name)})`).join('; ');
   const endedNames = ended.map((f) => `"${f.name}"`).join(', ');
   if (cfg.rerun !== 'yes') {
-    return ended.length ? { call: 'person', why: `its ${endedNames} check was ended by the runner, not its code: ${endedWhat}; config §3 ci-rerun is "${cfg.rerun ?? 'no'}", so desk is not granted a rerun`, action: `re-run it on #${n}, and if it fails the same way, ${RUNNER_FIX}` } : null;
+    return ended.length ? { call: 'person', act: 'checks', why: `its ${endedNames} check was ended by the runner, not its code: ${endedWhat}; config §3 ci-rerun is "${cfg.rerun ?? 'no'}", so desk is not granted a rerun`, action: `re-run it on #${n}, and if it fails the same way, ${RUNNER_FIX}` } : null;
   }
   const tried = (f) => cfg.reruns?.(f.name) ?? 0;
   const ran = (f) => (cfg.rerunsOk ?? cfg.reruns)?.(f.name) ?? 0;
   const used = runnerRerunsSpent(ended, ran, tried);
   if (used === 'ran') {
-    return { call: 'person', why: `its ${endedNames} check was ended by the runner after desk re-ran it at this head: ${endedWhat}`, action: `${RUNNER_FIX}, then re-run it on #${n}` };
+    return { call: 'person', act: 'checks', why: `its ${endedNames} check was ended by the runner after desk re-ran it at this head: ${endedWhat}`, action: `${RUNNER_FIX}, then re-run it on #${n}` };
   }
   if (used === 'refused') {
-    return { call: 'person', why: `its ${endedNames} check was ended by the runner, and GitHub refused desk's ${RERUNS_MAX} reruns of it at this head: ${endedWhat}`, action: `re-run it on #${n}, and if it fails the same way, ${RUNNER_FIX}` };
+    return { call: 'person', act: 'checks', why: `its ${endedNames} check was ended by the runner, and GitHub refused desk's ${RERUNS_MAX} reruns of it at this head: ${endedWhat}`, action: `re-run it on #${n}, and if it fails the same way, ${RUNNER_FIX}` };
   }
   if (failing.some((f) => tried(f) >= RERUNS_MAX)) return null;
   const rerun = rerunGate(failing, gate.reasons);
@@ -552,7 +552,7 @@ function stuckCall(gate, checks, cfg, n) {
     if (!orphan && !(age >= PENDING_LIMIT_MS)) continue;
     const what = orphan ? `"${c.name}" is still ${c.status} though its run ${c.runId} has completed`
       : `"${c.name}" has been ${c.status} for ${since(age)} with its run ${c.runId} still in progress, past the ${since(PENDING_LIMIT_MS)} limit`;
-    const person = (why) => ({ call: 'person', why, action: `re-run job "${c.name}" of run ${c.runId} on #${n} once a runner can take it`, job: c.name });
+    const person = (why) => ({ call: 'person', act: 'checks', why, action: `re-run job "${c.name}" of run ${c.runId} on #${n} once a runner can take it`, job: c.name });
     if (cfg.rerun !== 'yes') return person(`${what}, and config §3 ci-rerun is "${cfg.rerun ?? 'no'}"`);
     // A run still in progress counts only its own cancels: a rerun of the check for an earlier cancel
     // is not this expiry's one try. An orphan's job rerun is recorded as a rerun, so it counts those.
@@ -605,12 +605,12 @@ export function buildCall(gate, cfg, n, head, t) {
     const failed = `its check build \`${command}\` ${exit} at ${at}${rec.tail ? `: ${rec.tail}` : ''}`;
     const said = { lead: `its check build \`${command}\` ${exit}`, each: { build: command, ...(rec.tail ? { error: rec.tail.split(' / ').at(-1) } : {}) } };
     const base = cfg.behind?.(head) ?? null;
-    if (base) return { call: 'sync', why: `${failed}; its head is behind ${base}`, action: `merge ${base} into #${n}'s branch, fix what the merge breaks and push; its check build then runs at the new head`, base, ...said };
-    return { call: 'person', why: `${failed}${syncSaid(t ?? {})}`, action: `fix the build, run it at the head of #${n}, then re-run ${checks}`, ...said };
+    if (base) return { call: 'sync', act: 'checks', why: `${failed}; its head is behind ${base}`, action: `merge ${base} into #${n}'s branch, fix what the merge breaks and push; its check build then runs at the new head`, base, ...said };
+    return { call: 'person', act: 'checks', why: `${failed}${syncSaid(t ?? {})}`, action: `fix the build, run it at the head of #${n}, then re-run ${checks}`, ...said };
   }
   if (toRerun) return { call: 'rebuilt', why: `its check build \`${command}\` ran at ${at}, so ${checks} is re-run`, command, checks: names, runs };
-  if (!rec.reran.ok) return { call: 'person', why: `its check build \`${command}\` ran at ${at}, but the re-run of ${checks} was refused: ${rec.reran.out}`, action: `re-run ${checks} on #${n}`, lead: `its check build \`${command}\` ran, but the re-run was refused: ${rec.reran.out}`, each: { command: `re-run ${checks} on #${n}` } };
-  return { call: 'person', why: `${checks} is still red at ${at} after its check build \`${command}\` ran and the check was re-run`, action: `fix ${checks} on #${n}`, lead: `still red after its check build \`${command}\` ran and the check was re-run`, each: {} };
+  if (!rec.reran.ok) return { call: 'person', act: 'checks', why: `its check build \`${command}\` ran at ${at}, but the re-run of ${checks} was refused: ${rec.reran.out}`, action: `re-run ${checks} on #${n}`, lead: `its check build \`${command}\` ran, but the re-run was refused: ${rec.reran.out}`, each: { command: `re-run ${checks} on #${n}` } };
+  return { call: 'person', act: 'checks', why: `${checks} is still red at ${at} after its check build \`${command}\` ran and the check was re-run`, action: `fix ${checks} on #${n}`, lead: `still red after its check build \`${command}\` ran and the check was re-run`, each: {} };
 }
 
 // The red gate's failing checks, their quoted names and their §4 Check builds command, when that row
@@ -633,7 +633,7 @@ export function unbuiltCall(gate, cfg, n, head) {
   const { names, checks, command } = named;
   const others = (gate.reasons ?? []).filter((r) => !names.some((x) => r.includes(`"${x}"`)));
   return {
-    call: 'person',
+    call: 'person', act: 'checks',
     why: `${checks} red at ${String(head ?? '?').slice(0, 9)} was not built, though §4 Check builds clears it: config §3 ci-rerun is "${cfg.rerun ?? 'no'}", so the pass neither runs \`${command}\` nor re-runs the check${others.length ? `; its checks are not green besides: ${others.join('; ')}` : ''}`,
     action: `run \`${command}\` at the head of #${n}, then re-run ${checks}`,
   };
@@ -688,8 +688,8 @@ export function buildPark(question, readPr, cfg) {
 // readPr() -> { state, number, head, checks }; cfg: { required, advisory, verdict(pr) -> { clean },
 // ready (§3 pr-ready, or `yes` with the batch's approval), merge (desk-env mergeGrant) }. Returns null
 // to leave the park as it is; { call: 'done', pr, head } where desk may undraft and merge it, so the
-// ticket is recorded done on that PR; { call: 'ask', pr, head, question } where a row keeps desk from
-// it, the merge question for the person naming that row.
+// ticket is recorded done on that PR; { call: 'ask', act, pr, head, question } where a row keeps desk from
+// it, the merge question for the person naming that row, `act` its code (step-acts.mjs).
 export function mergePark(cond, readPr, cfg) {
   if (cond?.kind !== 'pr-merged' || cond.repo) return null;
   const pr = readPr();
@@ -700,7 +700,7 @@ export function mergePark(cond, readPr, cfg) {
   const said = { pr: pr.number, head: pr.head };
   const off = [...(cfg.ready === 'yes' ? [] : [`config §3 pr-ready is "${cfg.ready ?? 'unset'}"`]), ...(cfg.merge?.by ? [] : [cfg.merge?.why ?? 'no merge grant was read'])];
   if (!off.length) return { call: 'done', ...said };
-  return { call: 'ask', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft and merge it on GitHub, or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
+  return { call: 'ask', act: cfg.ready === 'yes' ? 'merge' : 'undraft', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft and merge it on GitHub, or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
 }
 
 // A body with `_drag <file>_` cells left and a fenced ```evidence block, where §4 Evidence workflow
@@ -722,9 +722,9 @@ function evidenceCall(pr, cfg) {
   // A run that failed, or filled no cell, is the repo's to fix, not cells only the person can reach.
   if (runFailed(rec, left)) {
     const how = rec.conclusion === 'failure' ? 'failed' : 'filled none of its cells';
-    return { call: 'evidence-failed', why: `its evidence workflow \`${wf}\` ${how} at ${at}${rec.url ? ` (${rec.url})` : ''} and left ${left} screenshot cell(s)`, action, workflow: wf, runId: rec.runId, url: rec.url ?? null, conclusion: rec.conclusion, at: rec.at ?? null };
+    return { call: 'evidence-failed', act: 'shots', why: `its evidence workflow \`${wf}\` ${how} at ${at}${rec.url ? ` (${rec.url})` : ''} and left ${left} screenshot cell(s)`, action, workflow: wf, runId: rec.runId, url: rec.url ?? null, conclusion: rec.conclusion, at: rec.at ?? null };
   }
-  return { call: 'person', why: `its evidence workflow \`${wf}\` ran at ${at} (${rec.conclusion}${rec.url ? `, ${rec.url}` : ''}) and left ${left} screenshot cell(s): ${dragFiles(pr.body).join(', ')}`, action };
+  return { call: 'person', act: 'shots', why: `its evidence workflow \`${wf}\` ran at ${at} (${rec.conclusion}${rec.url ? `, ${rec.url}` : ''}) and left ${left} screenshot cell(s): ${dragFiles(pr.body).join(', ')}`, action };
 }
 // What a person does about cells nothing of desk's can fill. They are never asked to upload.
 const noCellsLeft = (n) => `edit the body of #${n} so no \`_drag <file>_\` cell is left`;
@@ -758,7 +758,7 @@ export function cellCall(t, pr, cfg) {
   const cells = dragCells(pr.body);
   if (!cells) return null;
   const n = pr.number;
-  const person = (why, action) => ({ call: 'person', why, action });
+  const person = (why, action) => ({ call: 'person', act: 'shots', why, action });
   const evidence = evidenceCall(pr, cfg);
   if (evidence && evidence.call !== 'person') return evidence;
   const missing = cfg.missingShots?.(pr.body) ?? [];
@@ -796,7 +796,7 @@ export function cellCall(t, pr, cfg) {
     return { ...person(said, fix), crashed: crash };
   }
   if (t.images_reported === true && t.images_uploaded !== true) {
-    return { ...person(`${left}, whose files are saved, but config §3 pr-images leaves their upload to you`, `approve it with \`DESK_UPLOAD_APPROVED=1 node ~/.claude/desk/bin/upload-images.mjs ${n} <its screenshot directory>\``), unapproved: true };
+    return { ...person(`${left}, whose files are saved, but config §3 pr-images leaves their upload to a person`, `approve it with \`DESK_UPLOAD_APPROVED=1 node ~/.claude/desk/bin/upload-images.mjs ${n} <its screenshot directory>\``), unapproved: true };
   }
   // Files desk holds for every cell (cfg.missingShots found none missing) that no upload was tried for:
   // the pass's own upload puts them in (KAN-629: a worker that captured but never printed
@@ -830,7 +830,7 @@ export function cellPlan(t, pr, cfg) {
     if (c.call === 'wait') return `${wf} is taking it now`;
     if (c.call === 'evidence-failed') return `${wf} ${c.conclusion === 'failure' ? 'failed' : 'filled none of its cells'}, so desk fixes the workflow for the repo and runs it again`;
     if (c.call === 'capture' && c.files.includes(file)) return spent ? "desk's capture try could not take it" : 'a capture worker takes it at the next pass';
-    if (c.unapproved) return 'its file is saved, and config §3 pr-images leaves its upload to you';
+    if (c.unapproved) return 'its file is saved, and config §3 pr-images leaves its upload to a person';
     if (c.call === 'upload') return 'desk holds its file and uploads it at the next pass';
     if (/^its evidence workflow/.test(c.why ?? '')) return `${wf} ran and could not take it`;
     return 'desk holds its file but could not put it in the body';
@@ -944,15 +944,16 @@ export function personHold(t, n, redrafts = []) {
 export function undraftCall(t, pr, cfg) {
   const n = pr.number;
   if (cfg.spine) return null;
-  const person = (why, action = `undraft #${n} once that is settled`) => ({ call: 'person', why, action });
+  // `act`: what the person does, as its code (step-acts.mjs), which the unblock map joins steps by.
+  const person = (act, why, action) => ({ call: 'person', act, why, action });
   if (/^none$/i.test(String(cfg.localReview ?? '').trim())) {
-    return person('§4 Local review command is none, so there is no review verdict to read', `review #${n}, then undraft it`);
+    return person('review', '§4 Local review command is none, so there is no review verdict to read', `review #${n}, then undraft it`);
   }
   const clean = String(cfg.clean ?? '').trim();
   if (!rowSet(clean)) {
-    return person('§4 Clean review verdict is not set, so no review can be read as clean', 'set it with /desk-setup');
+    return person('setup', '§4 Clean review verdict is not set, so no review can be read as clean', 'set it with /desk-setup');
   }
-  if (!cfg.handle) return person('§1 GitHub handle is not set, so no review verdict can be attested', 'set it with /desk-setup');
+  if (!cfg.handle) return person('setup', '§1 GitHub handle is not set, so no review verdict can be attested', 'set it with /desk-setup');
   // A review at the head that found a P0 or a P1 is a code change for a fix worker, whatever else is
   // wrong with the PR: the pass sends it back (fix-tries.mjs reviewFix) with the review's body and
   // the inline comments it reads by the review's id.
@@ -972,10 +973,10 @@ export function undraftCall(t, pr, cfg) {
   const carried = gapsCarried ? null : atHead.carried;
   const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
   if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps)) {
-    return { ...person(v.why, `settle the ${gaps ? 'findings or gaps' : 'findings'} on #${n}`), call: 'findings', verdict: found, review: review.body, reviewId: review.id };
+    return { ...person('settle', v.why, `settle the ${gaps ? 'findings or gaps' : 'findings'} on #${n}`), call: 'findings', verdict: found, review: review.body, reviewId: review.id };
   }
   if (prInConflict(pr)) {
-    const c = person('it has a merge conflict with its base', `resolve the conflict on #${n}; it then needs a fresh review`);
+    const c = person('conflict', 'it has a merge conflict with its base', `resolve the conflict on #${n}; it then needs a fresh review`);
     return (humanReviewed(pr, cfg.handle) ? cfg.conflictReviewed : cfg.conflictUnreviewed) === 'yes' ? { ...c, call: 'conflict' } : c;
   }
   if (pr.mergeable !== 'MERGEABLE') {
@@ -994,11 +995,11 @@ export function undraftCall(t, pr, cfg) {
     const stuck = `GitHub has not worked out whether it conflicts with its base (${pr.mergeable ?? 'no answer'}) at ${String(pr.head).slice(0, 12)} for ${mins} minutes: its merge ref looks wedged, and GitHub starts no run for that head`;
     const fresh = freshMergeRef(n);
     if (!repair) {
-      if (cfg.updateBranch !== 'yes') return { ...person(`${stuck}; no repair was permitted, as config §3 pr-update-branch is "${cfg.updateBranch ?? 'no'}"`, fresh), ...keep };
+      if (cfg.updateBranch !== 'yes') return { ...person('push', `${stuck}; no repair was permitted, as config §3 pr-update-branch is "${cfg.updateBranch ?? 'no'}"`, fresh), ...keep };
       return { call: 'repair', why: `${stuck}, so its branch is updated from its base once (gh pr update-branch) for a fresh merge ref`, stuck, action: fresh, ...keep };
     }
     if (repair.ok && minsFrom(repair.at) * 60000 < UNKNOWN_LIMIT_MS) return { ...wait, why: `${wait.why}, after desk updated its branch from its base for a fresh merge ref` };
-    return { ...person(`${stuck}; ${repairSaid(repair)}`, fresh), ...keep };
+    return { ...person('push', `${stuck}; ${repairSaid(repair)}`, fresh), ...keep };
   }
   let gate = evaluateGate(pr.checks ?? [], { required: cfg.required ?? [], advisory: cfg.advisory ?? [] });
   // A required check that never reported may be one its workflow never runs on this PR's base.
@@ -1058,7 +1059,7 @@ export function undraftCall(t, pr, cfg) {
     { required: (cfg.required ?? []).filter((c) => !stateNames.has(c)), advisory: [...(cfg.advisory ?? []), ...stateNames] }).state === 'pass';
   // No run exists to re-run: the workflow's trigger has to take the base, a change to the repo.
   if (red && gate.untriggered?.length && !codeRed.length) {
-    return person(`its checks are not green: ${gate.reasons.join('; ')}`,
+    return person('trigger', `its checks are not green: ${gate.reasons.join('; ')}`,
       `add ${pr.base} (or a pattern such as feat/**) to the pull_request branches of the workflow that runs ${gate.untriggered.map((c) => `"${c}"`).join(', ')}, a change to the repo; once #${n}'s branch has it, its next push runs the check (re-running cannot, as no run exists)`);
   }
   if (red && !waived && (codeRed.length || !gate.failing.length || (!stateOnly && !stateRed.includes(VERDICT_CHECK)))) {
@@ -1069,9 +1070,9 @@ export function undraftCall(t, pr, cfg) {
       ? [...new Set(codeRed.map((f) => `"${f.name}"`))] : [];
     const one = optional.length === 1;
     const notGreen = optional.length
-      ? person(`its checks are not green: ${gate.reasons.join('; ')}${spent}; ${one ? 'it is not' : 'none of them is'} a §4 Required check`,
+      ? person('checks', `its checks are not green: ${gate.reasons.join('; ')}${spent}; ${one ? 'it is not' : 'none of them is'} a §4 Required check`,
         `list ${optional.join(', ')} under §4 Advisory checks (/desk-setup) to let #${n} through without ${one ? 'it' : 'them'}, or fix ${one ? 'it' : 'them'} on #${n}: any red check holds the draft unless that row names it`)
-      : person(`its checks are not green: ${gate.reasons.join('; ')}${spent}`, `fix or re-run the checks on #${n}`);
+      : person('checks', `its checks are not green: ${gate.reasons.join('; ')}${spent}`, `fix or re-run the checks on #${n}`);
     // A cancelled or timed-out run tested no code, so a fix worker has nothing to fix until its reruns are spent.
     if (!spent && codeRed.length && codeRed.every((f) => INTERRUPTED.has(f.conclusion))) return notGreen;
     // Beside a red code check, the red §4 State checks go with it, for the fix try to name as not its
@@ -1079,13 +1080,13 @@ export function undraftCall(t, pr, cfg) {
     const state = codeRed.length ? gate.failing.filter((f) => (cfg.stateChecks ?? []).some((x) => x.name === f.name)) : [];
     return { ...notGreen, call: 'checks', failing: codeRed, ...(state.length ? { state } : {}) };
   }
-  if (!v.clean && !v.settle) return { ...person(v.why, `review #${n} at its head`), call: 'review', ...(targeted ? { targeted } : {}) };
-  if (!v.clean) return person(v.why, `settle the findings or gaps on #${n}`);
+  if (!v.clean && !v.settle) return { ...person('review', v.why, `review #${n} at its head`), call: 'review', ...(targeted ? { targeted } : {}) };
+  if (!v.clean) return person('settle', v.why, `settle the findings or gaps on #${n}`);
   // Red on any other state check alone, a clean draft leaves draft as a green one does: the reviewer
   // that turns it green reads only ready PRs, and the merge driver holds a ready PR until it is green.
   if (red && stateRed.includes(VERDICT_CHECK)) {
     const why = `its ${VERDICT_CHECK} check reads only a verdict posted on the head${carried ? `, and its verdict is carried from ${carried.slice(0, 9)}` : ''}`;
-    return withCarried({ ...person(why, `review #${n} at its head`), call: 'review' });
+    return withCarried({ ...person('review', why, `review #${n} at its head`), call: 'review' });
   }
   const shots = cellCall(t, pr, cfg);
   if (shots && shots.call !== 'past') return shots;
@@ -1101,7 +1102,7 @@ export function undraftCall(t, pr, cfg) {
     : `; the cells desk's upload could not put in (its output is saved in ${shots.crashed.log}) are a follow-on step for after it merges`;
   // Skipped on a draft, the pass undrafts it only where §3 pr-ready is yes, and the person otherwise:
   // the undraft starts the run, and the merge driver waits for that run (gate.mjs evaluateGate's readyAt).
-  if (skipped && cfg.perm !== 'yes') return { ...person(`${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
+  if (skipped && cfg.perm !== 'yes') return { ...person('undraft', `${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
   if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read, ...past });
   if (cfg.perm === 'ask' && cfg.approved) {
@@ -1109,5 +1110,5 @@ export function undraftCall(t, pr, cfg) {
   }
   const state = waived ? `clean, red only on §4 Known flaky checks the merge driver waives (${[...new Set(codeRed.map((f) => f.name))].join(', ')})`
     : red ? `clean, red only on §4 State checks (${stateRed.join(', ')})` : 'clean and green';
-  return withCarried({ ...person(`it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}${cells}`, `undraft #${n}`), ...past });
+  return withCarried({ ...person('undraft', `it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}${cells}`, `undraft #${n}`), ...past });
 }

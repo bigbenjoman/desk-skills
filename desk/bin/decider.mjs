@@ -46,6 +46,7 @@ import {
   personOnlyStep,
   planPark,
   targetsText,
+  unfinishedPark,
 } from './batch-state.mjs';
 import { saveAnswer } from './briefing.mjs';
 import {
@@ -308,6 +309,8 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
       hand.push({ item, why: 'an epic\'s drafted plan: only the person starts, edits or discards it' });
     } else if (item.kind === 'parked' && leftPark({ state: 'parked', park: { question: item.text } })) {
       hand.push({ item, why: 'left in a finished feature batch: only the person moves it to the standing batch or drops it' });
+    } else if (item.kind === 'parked' && unfinishedPark({ state: 'parked', park: { question: item.text } })) {
+      hand.push({ item, why: 'its last triage did not finish: only a triage that finishes clears it, so no answer requeues it' });
     } else if (item.kind === 'parked' && item.step) {
       hand.push({ item, why: `the person approved a step no worker can run (${short(String(item.step.step))}): it goes to an interactive desk-ticket session` });
     } else if (item.kind === 'parked' && needsSession({ lane: item.lane, park: { question: item.text } })) {
@@ -556,7 +559,7 @@ export function takeGaps(state, take, { record, repo = null, now = new Date() })
     if (was?.applied) {
       // Requeued, or its worker on the PR still running: the answer has not been carried out yet.
       if (waiting) continue;
-      hand.push({ item, why: `its review gap's recommendation ("${was.answer}") was taken once already on PR #${call.pr}, and a pass still lists a gap on it: a call is taken once, so it is the person's` });
+      hand.push({ item, why: `its review gap's recommendation ("${was.answer}") was taken once already on PR #${call.pr}, and a pass still lists a gap on it: a call is taken once, so it goes to a person` });
       continue;
     }
     const log = () => appendDecisions([decisionEntry({ decision: gapDecision(call), ticket: item.ticket, run: 'decider', repo, pr: call.pr, source: 'decider', at: now.toISOString() })], state);

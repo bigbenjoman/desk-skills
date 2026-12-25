@@ -5,6 +5,7 @@
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
+import { batchFingerprint } from '../desk/bin/batches.mjs';
 import { handCapRefused } from '../desk/bin/hand-cap.mjs';
 import {
   decideImageSweep,
@@ -27,10 +28,16 @@ import {
   sourceParts,
   spanWords,
   spawnHeld,
+  unownedBatches,
   watchAskText,
   watchPlan,
   watchTick,
 } from '../desk/bin/promises.mjs';
+import {
+  keyOf,
+  mapping,
+  parseWorkflow,
+} from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
@@ -86,7 +93,7 @@ t('AC3 a phrase edited out of its doc no longer resolves', [sourceLine(cite, rea
 t('AC1 the registry covers a timer, a pass step, a graduation, an alert, a reclaim and an install',
   ['supervisor-tick', 'supervisor-pass', 'graduation', 'notification', 'vmmem-reclaim', 'auto-release'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
 t('a bad row is named', rowErrors({ id: 'X y', window: '3 weeks', evidence: { kind: 'tweet' } }), [
-  'id "X y" is not kebab-case', 'X y: no what', 'X y: no source', 'X y: window "3 weeks" is not <n>m|h|d', 'X y: evidence kind "tweet" is not one of file, log, workflow']);
+  'id "X y" is not kebab-case', 'X y: no what', 'X y: no source', 'X y: window "3 weeks" is not <n>m|h|d', 'X y: evidence kind "tweet" is not one of file, log, workflow, live']);
 
 t('spans read', [parseSpan('15m'), parseSpan('2h'), parseSpan('1d'), parseSpan('soon')], [900000, 7200000, 86400000, null]);
 t('spans print in the largest unit', [spanWords(90_000), spanWords(26 * 3600_000), spanWords(3 * 86400_000)], ['2m', '26h', '3d']);
@@ -184,7 +191,7 @@ t('AC3 the count line', lines.at(-1), '7 working, 5 broken (1 with an open ticke
 const found = findingsFor(rows, flows, '2026-12-09T12:00:00Z');
 t('AC2 one finding per uncovered broken flow', found.map((f) => f.id), ['promise-stale-file-2026-12-01T000000000Z', 'promise-missing-file-never', 'promise-by-perm-never', 'promise-workflow-2026-12-07T000000000Z']);
 t('AC2 the covered flow gets none', found.some((f) => f.id.includes('stale-covered')), false);
-t('the finding reads as a serious finding', [Object.keys(found[0]).sort(), found[0].label], [['at', 'evidence', 'fix', 'id', 'label', 'source', 'ticket', 'what'], 'serious']);
+t('the finding reads as a serious finding', [Object.keys(found[0]).sort(), found[0].label], [['at', 'evidence', 'fix', 'id', 'label', 'raised_in', 'source', 'ticket', 'what'], 'serious']);
 t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md \"every 3 minutes\"), but its evidence last appeared 9d ago, outside its 1d window');
 t('a second run gives the same ids', findingsFor(check(flows, ctx), flows).map((f) => f.id), found.map((f) => f.id));
 
@@ -227,6 +234,18 @@ t('a flow under a lever that is off is n/a', [tby['by-lever'].state, tby['by-lev
 levers.add('ledger');
 t('and is checked once it is on', check([tflows[7]], tctx)[0].state, 'ok');
 t('no checkout known finds no evidence', tby['no-checkout'].state, 'never');
+// The hook writes in the checkout its session runs in, so a handoff in any worktree keeps the promise.
+{
+  const co = join(S, 'co'), wts = join(S, 'co-worktrees');
+  const handoffAt = (dir, iso) => { const f = join(dir, '.handoffs', '2026-12-01.md'); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, '# h\n'); utimesSync(f, ...at(iso)); };
+  const handoff = () => { const r = check([FLOWS.find((f) => f.id === 'handoff-file')], { ...ctx, dirs: { ...dirs, checkout: co, worktrees: wts } })[0]; return [r.state, r.last]; };
+  handoffAt(co, '2026-11-20T00:00:00Z');
+  t('DS-1945 a main checkout whose last handoff is past the window, with no worktree, is late', handoff(), ['late', '2026-11-20T00:00:00.000Z']);
+  handoffAt(join(wts, 'DS-1'), '2026-12-05T00:00:00Z');
+  t('DS-1945 a handoff in a ticket worktree keeps the promise', handoff(), ['ok', '2026-12-05T00:00:00.000Z']);
+  handoffAt(join(co, '.claude', 'worktrees', 'a-session'), '2026-12-08T00:00:00Z');
+  t('DS-1945 a handoff in a session worktree keeps the promise', handoff(), ['ok', '2026-12-08T00:00:00.000Z']);
+}
 t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].what,
   'desk promises "t-late" (docs/guide/autopilot.md \"every 3 minutes\"), but it was called for 20m ago (<state>/trig.log /called/), and no <state>/trig.log /done/ since');
 t('DS-1785 AC1 a call naming no PR is left unanswered at its time', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].evidence.at(-1), 'calls left unanswered: 2026-12-09T11:40:00.000Z');
@@ -250,9 +269,37 @@ t('the rerun is called for by merge-driver.sh\'s red line, not its update line',
 t('the close-out is called for by the last slice\'s gate passing', [matches('epic-close-out', 'BASE GATE: passed on feat/x at abc (slice 2: 3 of 3 children, the last): every acceptance spec', 'trigger'), matches('epic-close-out', 'BASE GATE: passed on feat/x at abc (slice 1: 2 of 3 children): every', 'trigger')], [true, false]);
 t('the handoff spawn reads the pass\'s spawned and advanced lines', [matches('handoff-spawn', 'spawned: DS-1 fresh session from Stage 4b (handed off) port=3101'), matches('handoff-spawn', 'spawned: DS-2 port=3100 | DS-1 fresh session from Stage 7 (handed off) port=3101'), matches('handoff-spawn', 'advanced: DS-1 → 7/9 | DS-1 handed off at the end of Stage 6: queued for a fresh session from Stage 7', 'trigger')], [true, true, true]);
 t('the release trip reads the watch\'s own lines', [matches('release-trip', 'release watch: desk abc -> def tripped: 10 ticket(s)', 'trigger'), matches('release-trip', 'release watch: desk abc -> def clean: 0 ticket(s)', 'trigger'), matches('release-trip', 'release watch: raised a needs-you item: desk release def rolled back')], [true, false, true]);
+// DS-1928: the release watch's check, over the lines maintenance.mjs startReleaseCheck and releaseCheckRun write.
+const MAINT = join(dirs.autopilot, 'maintenance'), WATCHED = join(dirs.autopilot, 'o__watch');
+for (const d of [MAINT, WATCHED]) mkdirSync(d, { recursive: true });
+const watchCheck = () => check([flow('release-watch-check')], ctx)[0];
+// A pass's report is headed with the time it ended, later than the check it started.
+const startedAt = (...times) => writeFileSync(join(WATCHED, 'supervisor.log'), times.map((x) => `== 2026-12-09T11:59:00Z pass: exit 0\nrelease watch: checking the releases not yet judged in the background (pid 12; /m/release-check.log), started 2026-12-09T${x}:00Z\n`).join(''));
+const ranAt = (...times) => writeFileSync(join(MAINT, 'release-check.log'), times.map((x) => `== 2026-12-09T${x}:00Z release check\n`).join(''));
+writeFileSync(join(MAINT, 'releases.jsonl'), '{}\n'); utimesSync(join(MAINT, 'releases.jsonl'), ...at('2026-12-09T08:00:00Z'));
+t('DS-1928 an install no pass started a check for (a release already judged) owes none', watchCheck().state, 'n/a');
+startedAt('08:30');
+ranAt('08:30');
+t('DS-1928 a check that ran keeps the promise, though the pass that started it ended later', [watchCheck().state, watchCheck().why], ['ok', null]);
+startedAt('08:30', '09:40', '10:45', '11:50');
+t('DS-1928 checks started each hour since, none of which ran, are broken', watchCheck().state, 'late');
+rmSync(join(MAINT, 'release-check.log'));
+t('DS-1928 as are ones with no check ever run', watchCheck().state, 'never');
+for (const d of [MAINT, WATCHED]) rmSync(d, { recursive: true });
 t('the record job is read on main pushes that passed', [flow('ci-record').evidence.branch, flow('ci-record').evidence.event, flow('ci-record').evidence.conclusion], ['main', 'push', 'success']);
 check([row('w', { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push' })], ctx);
 t('a workflow row with a branch and an event asks gh for only those runs', ghCalls.at(-1).startsWith('run list --repo o/home --workflow tests.yml --branch main --event push'), true);
+// The AWS fallback watch runs on a schedule in studia-ops only, so only its runs there keep the promise.
+const watchIn = (minutesAgo) => check([flow('aws-fallback-watch')], { ...ctx, gh: (args) => {
+  const m = minutesAgo[args[args.indexOf('--repo') + 1]];
+  return m == null ? [] : [{ createdAt: new Date(now - m * 60_000).toISOString(), conclusion: 'success' }];
+} })[0].state;
+t('DS-1918 AC1 the watch running in studia-ops keeps the promise though the home repo\'s runs stopped', watchIn({ 'Sophos-Education/studia-ops': 10, 'o/home': 80 }), 'ok');
+t('DS-1918 AC1 the longest gap its schedule leaves, 34 minutes, is inside the window', watchIn({ 'Sophos-Education/studia-ops': 35 }), 'ok');
+t('DS-1918 AC1 the watch stopped in studia-ops breaks it though the home repo has a run', watchIn({ 'Sophos-Education/studia-ops': 80, 'o/home': 10 }), 'late');
+const cronsOf = (workflow) => (mapping(parseWorkflow(readFileSync(join(root, '.github/workflows', workflow), 'utf8')).on.block).schedule?.block ?? []).filter((l) => keyOf(l)?.key === 'cron');
+t('DS-1918 AC1 every scheduled flow read in the home repo has a schedule here',
+  FLOWS.map((f) => f.evidence).filter((e) => e.kind === 'workflow' && e.repo === '<home-repo>' && !e.event && !cronsOf(e.workflow).length).map((e) => e.workflow), []);
 // A GitHub that filters by --status as gh does, over 40 newer failed or cancelled runs and one older that passed.
 const mainRuns = [...Array.from({ length: 40 }, (_, i) => ({ createdAt: new Date(now - (i + 1) * 600_000).toISOString(), conclusion: i % 2 ? 'failure' : 'cancelled' })),
   { createdAt: '2026-12-08T09:00:00Z', conclusion: 'success' }];
@@ -333,7 +380,7 @@ t('the capture try is met by its spawn', [matches('capture-try', 'spawned: DS-1 
 t('an upload crash promising a retry calls for it and is not itself the retry (liveness.mjs)', [
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l', 'trigger'),
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l'),
-  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 2 of 2), and its cells go to the undraft step, which puts them to the person; its whole output is saved in /l'),
+  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 2 of 2), and its cells go to the undraft step, which asks for them by hand; its whole output is saved in /l'),
   matches('upload-retry', 'advanced: DS-1 images → #12'),
   matches('upload-retry', 'advanced: DS-1 images → #12, 2 cell(s) left for the undraft step (tags saved in /s)'),
   matches('upload-retry', 'advanced: DS-1 images → #12 wait: the shared browser profile is in use, so the next pass tries again without counting a try'),
@@ -473,6 +520,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     ['late', 'calls left unanswered: PR #4492 at 2026-12-06T09:00:00.000Z, PR #4490 at 2026-12-06T07:00:00.000Z (GitHub did not answer for it)']);
   const unknown = check(mflows, { ...ctx, homeRepo: null, dirs: { ...dirs, state: O }, gh: (args) => ({ 4490: open('CLEAN'), 4492: open('CLEAN') })[args[2]] ?? null })[0];
   t('DS-1785 AC1 with desk\'s home repo unknown the finding does not guess', ev(unknown)[0], `raised in a repo not known to be desk's home repo or another, o/r, whose <state> is ${O}`);
+  t('DS-1922 AC1 the finding carries the raising repo\'s slug', findingsFor([two], mflows)[0].raised_in, 'o__r');
+  t('DS-1922 AC1 and none where that repo is unknown', 'raised_in' in findingsFor([{ ...two, raised_in: { ...two.raised_in, repo: null } }], mflows)[0], false);
   t('DS-1753 a green trigger must name its PR', rowErrors({ ...flow('merge-on-green'), trigger: { kind: 'log', path: '<state>/x.log', pattern: '^undrafted: ', green: true } }), ['merge-on-green: only a log trigger naming its PR waits for it to be green']);
 }
 
@@ -1383,6 +1432,56 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1751 AC3 a fix try held only by a signed-out login reads as before, not as held on purpose',
     [signedOut.state, signedOut.why.startsWith('the pass held it (no login to start a session on) from'), signedOut.held, reportLines([signedOut]).some((l) => l.startsWith('held on purpose: ') || l.includes('named once below'))], ['n/a', true, undefined, false]);
   log(null, quiet);
+}
+
+// DS-1797 AC4: a batch with ticket PRs still to merge and no live merge driver is a broken promise naming
+// the batch, read from the batches as they are now (the merge-driver-live row's live check).
+{
+  const L = scratch('promises-live-');
+  const standing = { name: null, queue: join(L, 'q.json'), state: join(L, 's') };
+  const named = (n) => ({ name: n, queue: join(L, n, 'q.json'), state: join(L, 's', 'batches', n) });
+  const [x, y] = [named('ABC-1'), named('ABC-2')];
+  for (const b of [standing, x, y]) mkdirSync(b.state, { recursive: true });
+  const queues = {
+    [standing.queue]: { supervised: true, tickets: {} },
+    [x.queue]: { supervised: true, tickets: { 'ABC-11': { key: 'ABC-11', state: 'done', result: { pr: 101 } }, 'ABC-12': { key: 'ABC-12', state: 'done', result: { pr: 102 } } } },
+    [y.queue]: { supervised: true, tickets: { 'ABC-21': { key: 'ABC-21', state: 'done', result: { pr: 201 }, merged_at: '2026-12-09T09:00:00Z', pr_status: { state: 'MERGED' } } } },
+  };
+  const live = new Set();
+  const read = (b = [standing, x, y]) => unownedBatches({ batches: b, read: (q) => queues[q], grant: () => ({ by: 'config' }),
+    holder: (s, lock) => (live.has(lock ? `${s}|repo` : s) ? 4242 : null) });
+  writeFileSync(join(standing.state, 'supervisor.json'), `${JSON.stringify({ driver: { pid: null, stopped_at: '2026-12-09T10:00:00Z' } })}\n`);
+  let r = read();
+  t('DS-1797 AC4 a batch with unmerged ticket PRs and no live driver is a gap, naming it and its PRs, since the driver stopped',
+    r.gaps.map((g) => [g.name, g.why, new Date(g.since).toISOString()]), [['batch ABC-1', 'batch ABC-1 has #101, #102 to merge and no live merge driver', '2026-12-09T10:00:00.000Z']]);
+  live.add(x.state);
+  t('DS-1797 AC4 a driver holding the batch\'s lock owns it', read().gaps, []);
+  live.clear(); live.add(`${standing.state}|repo`);
+  t('DS-1797 AC4 a live repo driver covers it from its next sweep', read().gaps, []);
+  live.clear();
+  writeFileSync(join(x.state, 'archive-driver-stopped.json'), '{"pid":1}\n');
+  t('DS-1797 AC4 a batch the driver leaves to be archived is promised none', read().gaps, []);
+  rmSync(join(x.state, 'archive-driver-stopped.json'));
+  writeFileSync(join(x.state, 'supervisor.json'), `${JSON.stringify({ idle: batchFingerprint(queues[x.queue]) })}\n`);
+  t('DS-1797 AC4 a batch its last pass found idle is left out', read().gaps, []);
+  writeFileSync(join(x.state, 'supervisor.json'), '{"idle":"before a ticket changed"}\n');
+  t('DS-1812 AC1 one that has changed since is a gap again', read().gaps.map((g) => g.name), ['batch ABC-1']);
+  rmSync(join(x.state, 'supervisor.json'));
+  t('DS-1797 AC4 one not handed over is promised none', unownedBatches({ batches: [standing, x], read: (q) => ({ ...queues[q], supervised: q === x.queue ? false : true }), grant: () => ({ by: 'config' }), holder: () => null }).gaps, []);
+  // The row in the registry, read through check() as the hourly watch reads it.
+  const f = FLOWS.find((g) => g.id === 'merge-driver-live');
+  const lctx = (gaps) => ({ dirs: { state: standing.state }, row: () => 'supervisor', live: { unownedBatches: () => gaps } });
+  const T0 = Date.parse('2026-12-09T12:00:00Z');
+  const [broken] = check([f], lctx(read()), T0);
+  t('DS-1797 AC4 two hours on none, the promise is broken, naming the batch', [broken.state, broken.why, broken.due, broken.gaps],
+    ['late', 'batch ABC-1 has #101, #102 to merge and no live merge driver since 2026-12-09T10:00:00.000Z', 'batch ABC-1: a live merge driver for each batch with ticket PRs still to merge', ['batch ABC-1']]);
+  const [finding] = findingsFor([broken], [f], '2026-12-09T12:00:00Z');
+  t('DS-1797 AC4 its finding says which batch waits', finding.what.endsWith('but batch ABC-1 has #101, #102 to merge and no live merge driver since 2026-12-09T10:00:00.000Z'), true);
+  t('DS-1797 AC4 inside its window it is ok, saying what waits', check([f], lctx(read()), Date.parse('2026-12-09T10:10:00Z'))[0].state, 'ok');
+  t('DS-1797 AC4 a gap of unknown age is broken at once', check([f], lctx({ gaps: [{ name: 'batch ABC-1', why: 'w', since: null }] }), T0)[0].state, 'never');
+  t('DS-1797 AC4 with every batch owned it is ok', check([f], lctx({ gaps: [] }), T0)[0], { id: f.id, what: f.what, window: '15m', ticket: null, last: null, age: null, state: 'ok', why: null });
+  t('DS-1797 AC4 a batch read that failed is unread, never broken', check([f], lctx({ error: 'no' }), T0)[0].state, 'unread');
+  t('DS-1797 AC4 not owed where a session runs the batches', check([f], { ...lctx(read()), row: () => 'session' }, T0)[0].state, 'n/a');
 }
 
 // DS-1820: findings filing runs only while a finding waits, in the repo's state folder or a named batch's.

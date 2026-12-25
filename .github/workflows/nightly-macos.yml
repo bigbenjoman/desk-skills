@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Whether the suite runs, and tests/plan_shards.mjs's split of every suite into 5 shards. Its name is
+  # Whether the suite runs, and tests/plan_shards.mjs's split of every suite into 7 shards. Its name is
   # tests/ci_main_red.mjs PLAN_JOB: a passed run in which nothing else ran skipped the suite.
   plan:
     name: macOS plan
@@ -78,8 +78,9 @@ jobs:
         if: steps.due.outputs.due == 'true'
         # --jobs as ci_shard.sh below runs them, and the durations this lane recorded (--macos), where
         # test_compare_pass.sh is its smoke replay: the only one it runs (PASS_CMP_FULL below).
-        # tests/test_ci_shards.mjs holds every planned shard to about 30 of its 40 minutes.
-        run: node tests/plan_shards.mjs --shards 5 --jobs 2 --macos --github-output
+        # tests/test_ci_shards.mjs holds every planned shard to about 30 of its 40 minutes. The job summary
+        # says when those durations are over 7 days old or lack a suite, and how to refresh them.
+        run: node tests/plan_shards.mjs --shards 7 --jobs 2 --macos --github-output
 
   shard:
     # `macOS picked shard` where the pick is not this run's head: a desk installed before the lane picked

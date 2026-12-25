@@ -171,9 +171,10 @@ jq -n --arg s "$SHAEP" --arg pl "$T/vp-601.json" \
   '{ "601": { head: "feat/TC", base: "main", sha: $s, state: "open", draft: false, title: "T-600: promote feat/TC to main", payload: $pl, checks: [["test", "SUCCESS"]] } }' > "$T/prs.json"
 RV_TICKETS="T-61"; RV_CONFIG="$T/config-rv-tc.md"; rvloop; rvloop; RV_CONFIG=""
 check "DS-552: an epic PR whose merge into main fails the merged-tree check is held" \
-  '[ -z "$(merged)" ] && echo "$out" | grep -q "#601 HELD: merged into main at ${SHA501:0:9}, it fails the merged-tree check \`sh $T/tc-check.sh\`: Multiple head revisions are present: 131 — not merging; noted on the batch'"'"'s promotion for the person"'
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#601 HELD: merged into main at ${SHA501:0:9}, it fails the merged-tree check \`sh $T/tc-check.sh\`: Multiple head revisions are present: 131 — not merging; noted on the batch'"'"'s promotion$"'
 check "DS-552: and the hold is noted on the queue's promotion, which the pass reports, not left in the log alone" \
   '[ "$(jq -r .promotion.merge_blocked "$DESK_QUEUE")" = "merged-tree check: merged into main at ${SHA501:0:9}, it fails the merged-tree check \`sh $T/tc-check.sh\`: Multiple head revisions are present: 131" ]'
+check "a merged-tree note reads as the merged-tree check" 'note_is tree promotion'
 # The base renumbers its migration after main's: the epic PR passes, its note is cleared and it merges.
 git -C "$T/repo" switch -q feat/TC; git -C "$T/repo" merge -q --no-edit "$SHA501"
 git -C "$T/repo" mv migrations/131_epic_child.py migrations/132_epic_child.py; git -C "$T/repo" commit -q -m renumber

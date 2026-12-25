@@ -238,9 +238,11 @@ export function trendsSlice(view) {
   const trends = view.panels.trends;
   const hold = view.panels.hold_hours;
   const quota = view.panels.quota;
+  const idle = view.panels.idle_work;
   return {
     ...head(view, 'trends'), ...panelHead(trends), first_recorded: trends.first_recorded ?? null,
     metrics: Object.fromEntries(Object.entries(trends.metrics ?? {}).map(([k, m]) => [k, chartOf(view, m)])),
+    ...(idle ? { idle_work: idle } : {}),
     ...(hold ? { hold_hours: hold } : {}),
     ...(quota ? { quota } : {}),
   };

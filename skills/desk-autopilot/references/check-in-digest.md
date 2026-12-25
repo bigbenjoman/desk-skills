@@ -34,7 +34,11 @@ profile) still run. It is one item for the machine per login, `health:browser-si
 the first slot to find it, listed once by needs-you, and gone from needs-you and the digest once a
 slot checking that login finds it passing on a fresh check (a reused passing result clears nothing). A remote check is named under `STALLED` with the command that fixes it, and goes into
 `push` as `health:<slug>:<check>`, only once it has failed two runs in a row (the disk and the
-database on the first); it is pushed once while it stays failing. Every remote check failing
+database on the first); it is pushed once while it stays failing, and again at each check-in once
+it has held spawns for 2 hours, with its age and fix (`health:<slug>:<check>:held:<slot>`,
+repo-stall.mjs). Where §4 Health fixes names a command for the check, the pass runs it once for that
+failure, then the check again: passing, spawns resume and the line says `fixed:`; failing, the stall
+and push say what desk ran. Every remote check failing
 together, one of them unable to reach its host, is the network, one `health:<slug>:network` with no
 sign-in fix (only all of them refusing a sign-in is the sign-ins), and a single check that
 cannot reach its host names the connection, not the sign-in. Signing back in is always the
@@ -228,7 +232,8 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   base-red repair. Red or rerunning at that head, its key is in `push_keep` instead: never send one,
   and keep it among the remembered keys only if it is there already, adding none that is not. So a
   held PR pushed as green is not pushed again when it turns green at that head once more, and one
-  never pushed is pushed once it is.
+  never pushed is pushed once it is. One that is someone else's step is not pushed: its ticket is
+  assigned to them, or it waits on an approval of a PR the person's own account opened.
 - **Applied by default, on `batched`.** Where a ticket's pin sets `question-handling` to `batched`, a
   park recommending a call desk may not take for its worker (`AUTOPILOT_PARK_RECOMMENDS`, a design
   or wording call without §3 `autopilot-judgement` `yes`) takes its recommendation once this page has

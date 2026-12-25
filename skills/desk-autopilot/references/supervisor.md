@@ -88,11 +88,28 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   between 22:00 and 08:00: a park handed on then is pushed once they end, unless a digest lists it
   first. With the lever off, or on `batched`, nothing is pushed but as above;
 - at an idle check-in with no worker running in any of the repo's batches, pushes the one item
-  needing you that frees the most (`unblock-push.mjs`): of the repo's items that have waited 2 hours
+  needing you that frees the most (`unblock-pass.mjs`): of the repo's items that have waited 2 hours
   or more (a failed ticket counted from its failure), the one holding the most tickets, a stuck base
   sync holding them all, ties in needs-you's order. Each wait is pushed once, recorded for the repo in
   `<repo state>/unblock-pushed.json`, so a pass in between never sends it again, and a new park on
-  the same ticket is a new wait;
+  the same ticket is a new wait. §3b "Unblock pass" set to `off` stops it;
+- after its passes, under §3b "Unblock pass" at `report` or `on`, runs the unblock pass
+  (the same script): where no worker has run for §3b "Unblock pass: idle passes" and a ticket is
+  blocked, or one root has held enough tickets for long enough (the two rows after it) whatever else
+  runs, it logs a `would do` line for each root of the unblock map in the standing batch's
+  `supervisor.log`, and keeps it in `<repo state>/unblock-ledger.jsonl`, once for the same root, action
+  and question. While a queue of the repo's cannot be read it names that queue instead. At `on` it also
+  makes desk's own repairs on every tick, at most 3 (`unblock-acts.mjs`): a stopped merge driver
+  started again (the first of the 3, by this tick, straight after the step; a driver the supervisor
+  starts without the step's asking is recorded and counted too, and waits for the next tick where this
+  one has made 3 repairs), a failing check's §4 Health fixes run, placeholder values put back in a waiting ticket's env file, the put-off register's duplicate lines
+  merged, a worktree that §4 Generated files alone freeze freed (their diff is saved under
+  `<repo state>/unblock-diffs/` first, and one other changed file leaves it all to the person), and one
+  PR opened to remove the design folders the default branch tracks where a design ref has a different
+  copy (cleared once that branch no longer tracks them). Each has a ledger line with its result, and one that cleared is on the map as already cleared
+  for 7 days. At `report` it only says them;
+- after its batches, rebuilds each repo's unblock map (`unblock-refresh.mjs`) where an input has
+  changed or the last build is 10 minutes old, for the page `w` opens in desk-q;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
   or a ticket admitted or requeued into this one), a park is answered, or, with anything parked,
   failed or held behind a blocker in no batch, `DESK_IDLE_RECHECK_MS` (30 minutes) passes, or
@@ -208,23 +225,42 @@ what fails a check comes back to the person with why, not to the digest.
 **Rules before the model.** config §3b "Triage rules first" runs the checks that need no model
 before triage's model reads the ticket (`triage-rules.mjs`, run by `triage.sh`). At `on`, an
 admission settles a ticket with no model call where its Jira Repository field names another repo set
-up for desk (admitted there, as plan-batch does), names a repo not set up (refused, saying so), it has
-a blocking lint finding (refused with the line), or a Blocks link names a ticket in no batch that has
-not landed (intake holds it, register outcome `held`, and settles it again each run until the blocker
-lands; by hand it is refused, to admit again then). Size L or XL, or a pending priority proposal,
+up for desk (admitted there, as plan-batch does), names a repo not set up (refused, saying so), it was
+filed for a promise finding another repo raised (refused, naming that repo; intake refuses it at
+`shadow` and `off` too, after the model), it has a blocking lint finding
+(refused with the line), or a Blocks link names a ticket in no batch that has not landed (intake
+holds it, register outcome `held`, and settles it again each run until the blocker lands; by hand it
+is refused, to admit again then). Size L or XL, or a pending priority proposal,
 sets lane C in code with no lane challenge, and a required field §4 Field defaults fills is written
 first (`desk-jira fill-defaults`, under §3 `jira-edit`). Facts that could not be read settle nothing.
 A session's own triage and an epic's children always get the model's record. At `shadow`, the
 default, the verdict is only recorded beside the model's (the record's `rules`). Every admission logs
 `triage: <KEY> made N model call(s)`.
 
-**Semantic checks, optional.** config §4 "Triage semantic checker" is `off` by default, and triage
-logs that it skipped them. Set to a command (`triage-checker.mjs` has the request and reply), triage
-asks it after the rules whether the ticket's scope matches the code and whether it repeats earlier
-work, records the answers as the record's `semantic` and gives them to its model as advice. A reply
-off the schema is no verdict, a checker that fails or times out is logged, and a verdict that
-disagrees with a rule's is logged, and a rule that settles the ticket wins: admission never waits on the checker.
-`triage-checker-claude.mjs` is a reference checker that asks Claude on the login new workers use.
+**Semantic checks, optional.** config §4 "Triage semantic checker" is `off` by default. Set it to
+`on` (existing command-valued settings also enable it). If the deterministic rules have left a ticket
+to triage, both checks, its initial pass and the lane challenge use the coding subscription: a
+Codex login on its approved fixed model, or a Claude login on config §3b Worker models' `high`. Their answers are recorded as `semantic` and included in the
+initial prompt as advice. A missing route, failed call or malformed reply leaves the ticket held and
+its previous triage evidence available for a verified retry; plan-batch lists it under HELD FOR TRIAGE.
+
+**A route that cannot run triage** (an OpenCode Go pin, a login signed out or set off, a model desk
+cannot verify, or a login the API refuses at the call) tries no other login and counts against no ticket. Needs-you lists one item for the
+repo, `triage-route:repo`, naming the route and the setting to change, and intake says it in one line,
+however many tickets wait. The next triage
+that runs drops the item.
+
+On Claude, triage runs only the reads it needs. A hook, `triage-tool-check.mjs`, decides every tool call:
+one plain git read at a time, from a short list of subcommands and options, on revisions that are plain names
+of commits, and the Read tool on the files git tracks, the triage records, the design snapshots and the routing
+rules, never an env file. An `@path` in ticket text stays text: the CLI attaches no file for it. The hook is checked
+before each call, and triage holds where it does not work. The refusals `worker-settings.mjs` writes for triage
+stand behind it.
+
+On Codex, every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the
+home folder, desk's state, the credentials and the checkout's env files, and opens only the checkout,
+the triage records, the design snapshots and the desk skills. It is probed before each call, and triage
+holds where Codex does not enforce it or a Codex config sets `sandbox_mode`, which switches it off.
 
 #### Raising a ticket from an event: push
 

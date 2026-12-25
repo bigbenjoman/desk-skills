@@ -11,7 +11,7 @@ import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, statSy
 import { join, dirname, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { WORKER_TOOLS, TRIAGE_TOOLS } from '../desk/bin/worker-tools.mjs';
+import { WORKER_TOOLS } from '../desk/bin/worker-tools.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -58,7 +58,7 @@ const SOURCES = [
 const DROPPED = ['Workflow', 'CronCreate', 'CronDelete', 'CronList', 'RemoteTrigger', 'PushNotification', 'DesignSync',
   'NotebookEdit', 'EnterWorktree', 'ExitWorktree'];
 t('AC1 the worker list excludes every unused tool', DROPPED.filter((x) => WORKER_TOOLS.includes(x)), []);
-t('every listed tool is a Claude Code built-in', [...WORKER_TOOLS, ...TRIAGE_TOOLS].filter((x) => !BUILTIN.includes(x)), []);
+t('every listed tool is a Claude Code built-in', WORKER_TOOLS.filter((x) => !BUILTIN.includes(x)), []);
 
 // AC7 and AC2: every tool a file names is offered (naming the tool and the file), and every tool
 // offered is named somewhere.
@@ -109,7 +109,6 @@ for (const f of readdirSync(join(root, 'agents')).filter((x) => x.endsWith('.md'
 // The CLI prints each list comma-joined, and refuses an unknown one.
 const cli = (k) => spawnSync('node', [join(root, 'desk/bin/worker-tools.mjs'), k], { encoding: 'utf8' });
 t('worker-tools.mjs worker', cli('worker').stdout.trim(), WORKER_TOOLS.join(','));
-t('worker-tools.mjs triage', cli('triage').stdout.trim(), 'Bash,Read,Write');
 t('worker-tools.mjs none is empty', cli('none').stdout, '\n');
 t('worker-tools.mjs <unknown> exits 2', cli('bogus').status, 2);
 
@@ -199,6 +198,8 @@ const finderCall = (log) => {
 let r = spawnWorker(SID, 'run', { AUTOPILOT_DRY_RUN: '1' });
 let a = argv('run', 0);
 t('AC1 dry-run spawn launches the worker', r.status === 0 && !!a && a.includes('-p') && a.includes('--append-system-prompt'), true);
+const plainPrompt = (c) => !!c && JSON.parse(c[c.indexOf('--settings') + 1]).env?.CLAUDE_CODE_DISABLE_FILE_MENTIONS === '1';
+t('an @path in the worker\'s prompt stays text', plainPrompt(a), true);
 t('AC1 the worker is launched with --tools <worker list>', toolsOf(a), LIST);
 t('the worker is named <repo>-ticket-<KEY>', a && a[a.indexOf('--name') + 1], 'widgets-ticket-fix-thing');
 t('AC1 its --tools excludes Workflow', (toolsOf(a) || '').split(',').includes('Workflow'), false);
@@ -209,6 +210,7 @@ t('DS-887 AC5 the spawned worker is offered neither SendMessage nor ListAgents',
 r = spawnWorker('preflight', 'pre', { AUTOPILOT_PREFLIGHT: '1', AUTOPILOT_FINDER_MODEL: 'opus' });
 const pre = argv('pre', 0);
 t('AC3 the preflight runs', !!pre && pre.includes('-p') && pre.includes('--settings'), true);
+t('and in the preflight\'s', plainPrompt(pre), true);
 t('AC3 the preflight offers the same list as the worker', toolsOf(pre), LIST);
 t('the finder model check is offered no tool', toolsOf(finderCall('pre')), '');
 

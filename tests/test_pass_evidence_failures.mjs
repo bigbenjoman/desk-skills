@@ -1,9 +1,12 @@
 // suite: pass phase: evidence failures (filing one fix per shared failure, and what the drafts wait on)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideEvidenceFailures } from '../desk/bin/pass/evidence-failures.mjs';
+import * as EVIDENCE_MOD from '../desk/bin/pass/evidence-failures.mjs';
 import { failureKey } from '../desk/bin/evidence.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { actCodes, coded } from './act_codes.mjs';
+
+const { decideEvidenceFailures } = coded(EVIDENCE_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -98,7 +101,7 @@ const filedFix = (extra = {}) => ({ [KEY]: { workflow: WF, line: LINE, run: '980
 t('a fix in no batch that admission refuses again is the person\'s',
   j(saved(drive(snap([item(801)], { fixes: filedFix() }), { 'fix-state': { st: 'lost' }, admit: { ok: false, why: 'no' } }))), j({ 'E-801': 'person' }));
 {
-  const acts = drive(snap([item(801), item(802)], { fixes: filedFix() }), { 'fix-state': { st: 'done', at: '2026-11-02T10:00:00Z' }, 'start-evidence': (a) => (a.n === 802 ? { ...a.rec, call: 'person' } : a.rec) });
+  const acts = drive(snap([item(801), item(802)], { fixes: filedFix() }), { 'fix-state': { st: 'done', at: '2026-11-02T10:00:00Z' }, 'start-evidence': (a) => (a.n === 802 ? { ...a.rec, call: 'person', act: 'shots' } : a.rec) });
   t('a done fix starts each PR\'s run again at its head', j(of(acts, 'start-evidence').map((a) => [a.n, a.head, a.c.workflow, a.c.cells])), j([[801, 'h801', WF, 2], [802, 'h802', WF, 2]]));
   t('its done time is kept', fixesOut(acts)[KEY].done_at, '2026-11-02T10:00:00Z');
   t('only a run that started counts as run again', j(fixesOut(acts)[KEY].prs), j({ 801: { ticket: 'E-801', head: 'h801', rerun: 'h801' }, 802: { ticket: 'E-802', head: 'h802', rerun: null } }));
@@ -111,6 +114,18 @@ t('a fix that failed leaves the PR to the person',
   j(saved(drive(snap([item(801)], { fixes: filedFix() }), { 'fix-state': { st: 'gone' } }))), j({ 'E-801': 'person' }));
 t('a failure back after its fix was done files a new one',
   of(drive(snap([item(801, { at: '2026-11-03T00:00:00Z' })], { fixes: filedFix({ done_at: '2026-11-02T10:00:00Z' }) })), 'file').length, 1);
+
+// DS-1861: a run still failing after its fix is the step of whoever has the ticket; the repo's fix, to
+// start or admit, is the person's whoever has it, and its record says so to needs-you.
+{
+  const theirs = { cause: 'others-step', who: 'Chris Anthony' };
+  const asked = (fixes, answers = {}) => {
+    const acts = drive({ ...snap([item(801)], { fixes }), causeOf: () => theirs }, answers);
+    return [of(acts, 'report').map((a) => a.cause), of(acts, 'save-undraft').map((a) => a.rec.repo_step ?? null)];
+  };
+  t('DS-1861 AC2 a run that fails again after its fix is the assignee\'s step', j(asked(filedFix({ done_at: '2026-11-02T10:00:00Z', prs: { 801: { ticket: 'E-801', head: 'h801', rerun: 'h801' } } }))), j([[theirs], [null]]));
+  t('DS-1861 AC2 a fix for the repo that was not admitted stays the person\'s, whoever has the draft', j(asked({}, { file: { fix: 'EV-1', why: 'refused' } })), j([['step'], [true]]));
+}
 
 // A dry run files, admits and writes nothing.
 {
@@ -138,6 +153,11 @@ t('a failure back after its fix was done files a new one',
   });
   t('AC5 the decision returns its actions', j(out?.map((a) => `${a.key ?? ''}:${a.type}`)), j([':out', 'E-803:save-undraft', ':file', ':out', 'E-801:report', 'E-801:save-undraft', ':out', 'E-802:save-undraft', ':write-fixes']));
   t('AC5 and starts no process and writes no file on the way', j([threw, calls]), '[null,[]]');
+}
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

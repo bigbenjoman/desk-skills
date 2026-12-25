@@ -485,6 +485,11 @@ How to turn what you find into rows:
   needs, one span each in the Build form: a `generate` script, `prisma generate` where there is a
   `schema.prisma`, an OpenAPI or GraphQL codegen step. Workers may run exactly these and nothing
   wider, with no lock. `none` is a fine answer, and changes nothing.
+- **Generated files.** Propose the tracked files a command writes: what §4 Codegen, a docs or client
+  generator or a test run rewrites, and files whose header says they are generated, as the narrowest
+  globs that cover them (`` `docs/reference/**` ``). Say that with §3b "Unblock pass" `on` desk
+  discards uncommitted changes to them, their diff saved first, where they alone freeze a worktree, so
+  a file anyone edits by hand never goes in. `none` is the default, and discards nothing.
 - **Storybook.** Propose it where a package has a `.storybook/` folder: the static build (`storybook
   build`, often a `build-storybook` script), never `storybook dev`, in its directory and through the
   package manager as its scripts run it, e.g. `` `apps/web: pnpm build-storybook` ``. Workers run
@@ -529,6 +534,9 @@ How to turn what you find into rows:
 - **Env files.** The `.env*` files the primary checkout has that a fresh worktree lacks
   (`git -C <root> ls-files --others --ignored --exclude-standard | grep -E '(^|/)\.env'`). Names
   only; never read them.
+- **Env placeholder prefixes.** Propose the default, `` `dummy` `placeholder` `test_` ``: a key-named
+  variable whose value starts with one is kept in a worktree's copy. Add another only where the user
+  names it or a tracked `.env.example` shows it (`` `changeme` ``). `none` keeps no placeholder.
 - **Test sign-in.** Always ask, once per app a §4 Dev server item names, the second app of a
   monorepo included: propose one item per app in the Dev server form, `` `<dir>: <email>` `` (bare
   for the root), e.g. `` `apps/portal/apps/web: <email>` ``, and say what the user must hold: an
@@ -559,6 +567,13 @@ How to turn what you find into rows:
   files hold a database URL, warn plainly**: that URL is shared (often staging or production), and
   autopilot workers will get every §4 Database URL variable **blanked**, so they cannot run
   database-backed tests or migrations at all.
+- **Health fixes.** For each machine health check this repo can fail on that one plain command
+  fixes, a span `` `<check id>: <command>` ``: with a `postgres container <name>` Local database,
+  propose `` `database: docker start <name>` `` (or the engine's own start, `` `database: orb start` ``
+  under OrbStack); otherwise `none`. A pass runs it once per failure, unattended, so write it
+  through `desk-env row set health-fixes …`, which refuses a check id desk does not have, a check
+  named twice and any command that raises privileges (`sudo`, `doas`, `su`, `pkexec`). Never offer
+  a sudo form, or a way around that refusal: say the check is left to the person instead.
 - **Local review command.** Offer what the repo ships first (a review skill in `.agents/skills` or
   `.claude/skills`), then `/desk-review`, then `/code-review`, then `none`. With `/desk-review`,
   propose §4 Clean review verdict `p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0`.
@@ -584,7 +599,12 @@ How to turn what you find into rows:
   'messages|locales|i18n'`, e.g. `` `messages/**: ux-copywriter` ``), or the component globs where
   copy lives inline. Each is declinable like any other rule.
 - **People.** For a solo repo propose `you` in every role and say so. For a team repo, propose from
-  collaborators and CODEOWNERS; the user names the roles.
+  collaborators and CODEOWNERS; the user names the roles. Name every code reviewer with their GitHub
+  handle: a PR the user opened needs the approval of one who is not the user.
+- **Environments you cannot reach (§4).** Unless Staging and Production are both `none`, ask which of
+  the two the user holds no credentials for (`staging`, `production`, or `none`) and, for each one
+  named, who has them: the Staging owner or Production owner row of §4 People, where `none` leaves it
+  to the Infra and security owner. needs-you then lists a step that needs them as that person's.
 - **Git author (§1).** Propose the most common identity on the user's own commits across every
   branch, from the detect block: it leaves out commits GitHub committed (squash and web merges, whose
   author is the `id+login@users.noreply.github.com` address GitHub stamps), which fill a squash-merge

@@ -26,11 +26,16 @@
 // lifts the pin, so that release is watched as any other. `desk-q rollback <commit>` does the
 // same on demand. A rollback takes the auto-release's lock, so it never interleaves with an install.
 //
-// Its state is release-watch.json beside the auto-release's: each release judged, with the ticket keys
-// each side's figures were taken over, the pin, each rollback's return to a release, and when the rows
-// were last read.
+// The check reads every repo's worker logs, which takes minutes, so a pass only starts it when it is due
+// (checkDue; maintenance.mjs startReleaseCheck) and it runs in a process of its own. One runs at a time, on
+// a lock of its own; the auto-release's lock is held only to begin and to judge, never while logs are read.
 //
-//   import { recordRelease, watchRelease, pinBlocks, rollBack, manualRollback } from './release-watch.mjs'
+// Its state is release-watch.json beside the auto-release's: each release judged, with the ticket keys
+// each side's figures were taken over, the pin, each rollback's return to a release, a rollback begun and
+// not finished, and when a check last began. release-watch-rows.json keeps each ticket's row as last read
+// (phase0-report.mjs keptRow), so a check reads only the logs that changed.
+//
+//   import { recordRelease, checkDue, watchRelease, pinBlocks, rollBack, manualRollback } from './release-watch.mjs'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -38,8 +43,10 @@ import * as E from './desk-env.mjs';
 import { DECISION_RULE, GUARDRAILS, POST_MERGE_REVERT } from './lever-registry.mjs';
 import { releases, makeLive, currentRelease, releaseCommit, holdReleases, restart as restartRunning } from './installed.mjs';
 import { CLASSES, WAITING_CLASSES } from './failure-class.mjs';
-import { writeJsonAtomic } from './dir-lock.mjs';
+import { isHeld, sleepSync, writeJsonAtomic } from './dir-lock.mjs';
+import { logMemo } from './log-fingerprints.mjs';
 import { gitAnswer } from './git-answers.mjs';
+import { openPrFrom } from './gh-confirm.mjs';
 import { tryBorrowLock } from './borrow.mjs';
 import { addAsk } from './asks.mjs';
 import { allBatches } from './batches.mjs';
@@ -75,6 +82,11 @@ const STALE_MS = 14 * 24 * HOUR_MS;
 
 export const releasesFile = (dir) => join(dir, 'releases.jsonl');
 export const watchFile = (dir) => join(dir, 'release-watch.json');
+export const rowsFile = (dir) => join(dir, 'release-watch-rows.json');
+// How often a long read saves the rows it has, so a check killed part way leaves the next one less to read.
+const ROWS_SAVE_MS = 30_000;
+// The check's own lock, held from its start to its end.
+const CHECK_LOCK = 'release-check.lock.d';
 // The auto-release's lock (maintenance.mjs), so a rollback never interleaves with an install.
 const RELEASE_LOCK = 'release.lock.d';
 const takeReleaseLock = (dir) => { mkdirSync(dir, { recursive: true }); return tryBorrowLock({ dir, name: RELEASE_LOCK }); };
@@ -110,12 +122,14 @@ export function recordRelease(dir, { at, from, to, merges }, home = E.deskHome()
   }
   holdOpen(dir, +new Date(at), home);
 }
+// The recorded releases watch state `s` has not judged and that are not too old to be.
+const openReleases = (s, recs, now) => recs.filter((r) => !s.judged?.[r.to] && now - Date.parse(r.at) < STALE_MS);
 // Keeps install.sh from pruning a release a rollback may still need: the one before each release not
 // yet judged, and the pinned one.
 function holdOpen(dir, now, home) {
   const s = readWatch(dir);
-  const open = readReleases(dir).filter((r) => !s.judged?.[r.to] && now - Date.parse(r.at) < STALE_MS);
-  try { holdReleases([...open.map((r) => r.from), ...(s.pinned ? [s.pinned.commit] : [])], home); } catch { /* the next record or watch writes it again */ }
+  const held = [...openReleases(s, readReleases(dir), now).map((r) => r.from), s.pinned?.commit, s.rolling_back?.previous].filter(Boolean);
+  try { holdReleases(held, home); } catch { /* the next record or watch writes it again */ }
 }
 export function readReleases(dir) {
   let body = '';
@@ -263,19 +277,22 @@ export function compare(rel, rows) {
 // ---- the rows -------------------------------------------------------------------------------------------
 // Every configured repo's per-ticket rows admitted since `since`, each with its parked hours its release
 // could have caused (chargedRows, over the live desk's `changes`, liveChanges), and its `reverts`:
-// post-merge.jsonl's revert records for it.
-export function machineRows({ since, now = Date.now(), changes = [], configRoot = E.deskConfigRoot() } = {}) {
+// post-merge.jsonl's revert records for it. With `saved`, a file, each ticket's row is kept there and its
+// logs read again only once they change.
+export function machineRows({ since, now = Date.now(), changes = [], configRoot = E.deskConfigRoot(), saved = null } = {}) {
   const out = [];
+  const memo = saved ? logMemo(saved, 'tickets', { saveEveryMs: ROWS_SAVE_MS }) : null;
   for (const c of E.configuredRepos(configRoot)) {
     try {
       const batches = allBatches(c.slug);
-      const outcomes = withOutcomes(perTicket({ slug: c.slug, batches, since, until: now, ci: false, repo: c.ghRepo }).rows, batches, now);
+      const outcomes = withOutcomes(perTicket({ slug: c.slug, batches, since, until: now, ci: false, repo: c.ghRepo, memo }).rows, batches, now);
       const rows = chargedRows(outcomes.rows, changes, stuckReader(batches, now), now);
       const reverts = new Map();
       for (const b of batches) for (const x of readPostMerge(b.state)) if (x.kind === 'revert') reverts.set(`${b.name ?? ''}|${x.ticket}`, (reverts.get(`${b.name ?? ''}|${x.ticket}`) ?? 0) + 1);
       out.push(...rows.map((r) => ({ ...r, reverts: reverts.get(`${r.batch ?? ''}|${r.key}`) ?? 0 })));
     } catch { /* a repo that cannot be read adds no rows */ }
   }
+  memo?.save();
   return out;
 }
 
@@ -298,13 +315,17 @@ export function mergesBetween(src, from, to) {
 }
 
 // One branch off origin/main reverting each of `merges` (newest first), pushed, and a PR opened from it.
-// The work runs in a worktree of its own, so the checkout's main is never touched.
-//   -> { ok: true, pr, url, branch } | { ok: false, why }
+// The work runs in a worktree of its own, so the checkout's main is never touched. A PR already open from
+// that branch, which a rollback killed before it noted the PR leaves, is the answer (`already`); a branch
+// left with no PR is made again.
+//   -> { ok: true, pr, url, branch, already? } | { ok: false, why }
 export function openRevertPr({ src, dir, tripped, merges, title, body }) {
   const branch = `revert/desk-release-${short(tripped)}`;
   const wt = join(dir, `revert-${short(tripped)}`);
   const git = (...a) => run('git', ['-C', src, ...a]);
   const inWt = (...a) => run('git', ['-C', wt, ...a]);
+  const open = openPrFrom(branch, (cmd, args, opts) => run(cmd, args, { ...opts, cwd: src })); // none read: one is made
+  if (open) return { ok: true, pr: open.number, url: open.url, branch, already: true };
   const fetched = git('fetch', '-q', 'origin', 'main');
   if (!fetched.ok) return { ok: false, why: `git fetch failed in ${src}: ${lastLine(fetched.err)}` };
   rmSync(wt, { recursive: true, force: true });
@@ -316,7 +337,10 @@ export function openRevertPr({ src, dir, tripped, merges, title, body }) {
       const r = inWt('revert', '--no-edit', ...(m.merge ? ['-m', '1'] : []), m.sha);
       if (!r.ok) { inWt('revert', '--abort'); return { ok: false, why: `${short(m.sha)} does not revert cleanly on origin/main: ${lastLine(r.err || r.out)}` }; }
     }
-    const push = inWt('push', '-q', '-u', 'origin', branch);
+    // A branch desk pushed before is replaced only where nobody has pushed to it since. One deleted on
+    // GitHub is expected gone, as the checkout still holds where it was.
+    const there = git('ls-remote', 'origin', `refs/heads/${branch}`).out;
+    const push = inWt('push', '-q', there ? '--force-with-lease' : `--force-with-lease=${branch}:`, '-u', 'origin', branch);
     if (!push.ok) return { ok: false, why: `git push of ${branch} failed: ${lastLine(push.err)}` };
     const made = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', title, '--body', body], { cwd: wt });
     const url = /https:\/\/\S+\/pull\/\d+/.exec(made.out)?.[0];
@@ -345,51 +369,67 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
   const merges = mergesBetween(src, previous, tripped);
   const named = merges?.length ? merges.map((m) => `${short(m.sha)} ${m.subject}`).join('; ') : `the merges between ${short(previous)} and ${short(tripped)} (not read from ${src})`;
 
-  // The pin: the kept release made current, and every merge driver and supervisor moved onto it.
+  // The pin: the kept release made current, and every merge driver and supervisor moved onto it. It is
+  // written first, so a rollback killed from there on already holds the auto-release. One begun before
+  // (`resumed`) keeps what its pin covers and the revert PR it waits for.
   let pinned = null;
+  const before = readWatch(dir);
+  const resumed = before.pinned?.tripped === tripped;
   const rel = releaseOf(previous, home);
   if (!rel) lines.push(`release watch: the previous release ${short(previous)} is not among the releases install.sh keeps, so it could not be pinned`);
   else {
     try {
-      if (currentRelease(home) !== rel.name) {
+      const moving = currentRelease(home) !== rel.name;
+      const commit = releaseCommit(rel.name, rel.info);
+      const s = readWatch(dir);
+      if (s.rolling_back?.tripped === tripped) s.rolling_back.pinned = true;
+      // `covers`: the newest commit the rollback undoes, main's head as the checkout last read it (the
+      // releases installed after the tripped one were rolled back with it). Only a commit past it gets by
+      // the pin (pinBlocks).
+      s.pinned = { covers: coveredHead(src, dir, tripped), pr: null, ...(resumed ? before.pinned : {}), commit, tripped, at: new Date(now).toISOString() };
+      // install.sh records no move back, so the watch records when the pinned release went live again: no
+      // earlier than any change already recorded, as an install this pass made is timed after its `now`.
+      if (moving || !resumed) {
+        const last = Math.max(now, ...liveChanges(readReleases(dir), s.rollbacks).map((r) => r.at));
+        s.rollbacks = [...(s.rollbacks ?? []), { at: new Date(last).toISOString(), to: commit }];
+      }
+      writeWatch(dir, s);
+      // Both again for one begun before: it may have been killed between them.
+      if (moving || resumed) {
         makeLive(rel, home);
         for (const l of restart()) lines.push(`release watch: ${l}`);
       }
-      pinned = releaseCommit(rel.name, rel.info);
+      pinned = commit;
       lines.push(`release watch: pinned the previous release ${short(pinned)} (${rel.name})`);
-    } catch (e) { lines.push(`release watch: could not pin ${rel.name}: ${e.message}`); }
+    } catch (e) {
+      writeWatch(dir, before);
+      lines.push(`release watch: could not pin ${rel.name}: ${e.message}`);
+    }
   }
 
   const title = `revert: roll back desk release ${short(tripped)}`;
   const body = [`The release watch rolled back desk release ${short(tripped)} to ${short(previous)}.`, '',
     `Metric: ${metric}`, `Evidence: ${evidence}`, '', 'Reverts every merge between the two releases:', ...(merges ?? []).map((m) => `- ${short(m.sha)} ${m.subject}`), '',
     'Merge this to bring main back to the previous release; close it unmerged to keep the release, which lifts the pin.'].join('\n');
-  const pr = merges?.length ? openRevertPr({ src, dir, tripped, merges, title, body }) : { ok: false, why: merges ? 'there is no merge between them to revert' : `git log ${short(previous)}..${short(tripped)} failed in ${src}` };
-  lines.push(pr.ok ? `release watch: opened revert PR #${pr.pr} (${pr.url})` : `release watch: no revert PR opened: ${pr.why}`);
+  const earlier = resumed ? before.pinned.pr : null;
+  const pr = earlier ? { ok: true, pr: earlier, already: true } : merges?.length ? openRevertPr({ src, dir, tripped, merges, title, body }) : { ok: false, why: merges ? 'there is no merge between them to revert' : `git log ${short(previous)}..${short(tripped)} failed in ${src}` };
+  lines.push(!pr.ok ? `release watch: no revert PR opened: ${pr.why}` : pr.already ? `release watch: revert PR #${pr.pr} was opened before` : `release watch: opened revert PR #${pr.pr} (${pr.url})`);
 
   const s = readWatch(dir);
-  // A revert PR an earlier rollback of the same release opened is still the one the pin waits for.
-  const earlier = s.pinned?.tripped === tripped ? s.pinned.pr ?? null : null;
-  if (pinned) {
-    // `covers`: the newest commit the rollback undoes, main's head as the checkout last read it (the
-    // releases installed after the tripped one were rolled back with it). Only a commit past it gets by
-    // the pin (pinBlocks).
-    s.pinned = { commit: pinned, tripped, covers: coveredHead(src, dir, tripped), pr: pr.ok ? pr.pr : earlier, at: new Date(now).toISOString() };
-    // install.sh records no move back, so the watch records when the pinned release went live again: no
-    // earlier than any change already recorded, as an install this pass made is timed after its `now`.
-    const last = Math.max(now, ...liveChanges(readReleases(dir), s.rollbacks).map((r) => r.at));
-    s.rollbacks = [...(s.rollbacks ?? []), { at: new Date(last).toISOString(), to: pinned }];
-  }
+  // A pin lifted while this ran (desk-q rollback --unpin, an install by hand) stays lifted.
+  const holds = !!pinned && s.pinned?.tripped === tripped;
+  // The PR's fetch may have moved main on since the pin was written.
+  if (holds) s.pinned = { ...s.pinned, pr: pr.ok ? pr.pr : null, ...(resumed ? {} : { covers: coveredHead(src, dir, tripped) }) };
   writeWatch(dir, s);
   holdOpen(dir, now, home);
 
   const keys = (l) => (l?.length ? l.join(', ') : 'none');
   const text = `desk release ${short(tripped)} rolled back on ${metric}: ${evidence}. `
     + (samples ? `Weighed on the tickets started on ${short(tripped)}: ${keys(samples.now)}; against those started on ${short(previous)}: ${keys(samples.before)}. ` : '')
-    + `${pinned ? `The previous release ${short(pinned)} is pinned` : `The previous release ${short(previous)} could not be pinned`}; `
+    + `${holds ? `The previous release ${short(pinned)} is pinned` : pinned ? `The previous release ${short(pinned)} was pinned, and the pin was lifted while the rollback ran` : `The previous release ${short(previous)} could not be pinned`}; `
     + `${pr.ok ? `revert PR #${pr.pr} reverts` : `no revert PR was opened (${pr.why}) for`} ${named}. `
-    + (pr.ok ? 'Merge it to keep the rollback, or close it unmerged to keep the release.' : `Revert those merges by hand${pinned ? ', then run desk-q rollback --unpin' : ''}.`)
-    + (pinned ? ` The pin holds only ${short(tripped)}: the next release past it that passes the auto-release's check is installed and watched. To lift it now: desk-q rollback --unpin` : '');
+    + (pr.ok ? 'Merge it to keep the rollback, or close it unmerged to keep the release.' : `Revert those merges by hand${holds ?', then run desk-q rollback --unpin' : ''}.`)
+    + (holds ? ` The pin holds only ${short(tripped)}: the next release past it that passes the auto-release's check is installed and watched. To lift it now: desk-q rollback --unpin` : '');
   const w = readWatch(dir);
   // The push goes out from the repo the needs-you item is raised in, once (rollbackPush).
   w.notice = { key: `release-rollback-${short(tripped)}`, text, at: new Date(now).toISOString(), by: noticeRepo(src) };
@@ -417,49 +457,111 @@ function coveredHead(src, dir, tripped) {
   return head;
 }
 
-// ---- the pass's step -----------------------------------------------------------------------------------
-// Judges each recorded release whose window has closed, once, and rolls back the first that trips. The
-// rows are read at most every CHECK_EVERY_MS, and not at all while a pin holds. -> { lines }
-export function watchRelease({ dir, src, at = new Date(), rowsFor = machineRows, home = E.deskHome(), ...rest }) {
+// ---- the check -----------------------------------------------------------------------------------------
+// A rollback begun, by a check or by hand, and not finished (it was killed), or null: one not yet pinned,
+// or whose pin still holds. A pin lifted since, by a newer install or by hand, ended it.
+const unfinished = (s) => {
+  const r = s.rolling_back;
+  return r && (!r.pinned || s.pinned?.tripped === r.tripped) ? r : null;
+};
+// Clears what the watch state keeps of a rollback that is done.
+function endRollBack(dir) {
+  const s = readWatch(dir);
+  delete s.rolling_back;
+  writeWatch(dir, s);
+}
+// Whether a check is due at `now` (ms): at once while a rollback is unfinished, which reads no logs, else
+// at most one every CHECK_EVERY_MS, while a release is not yet judged and no pin holds.
+function dueAt(dir, now) {
+  const s = readWatch(dir);
+  if (unfinished(s)) return true;
+  if (now - Date.parse(s.checked_at ?? '') < CHECK_EVERY_MS) return false;
+  return !s.pinned && openReleases(s, readReleases(dir), now).length > 0;
+}
+// Whether a pass should start a check: one is due and none is running. It reads no logs.
+export const checkDue = ({ dir, src, at = new Date() }) => !!src && existsSync(src) && dueAt(dir, +at) && !isHeld(join(dir, CHECK_LOCK));
+
+// fn()'s result with the auto-release's lock held around it, waited for up to `waitMs`; null without it.
+function withReleaseLock(dir, waitMs, fn) {
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const lock = takeReleaseLock(dir);
+    if (lock.ok) { try { return fn(); } finally { lock.release(); } }
+    if (!lock.held || Date.now() >= until) return null;
+    sleepSync(500);
+  }
+}
+
+// One check: judges each recorded release whose window has closed, once, and rolls back the first that
+// trips. It holds its own lock throughout, so a second does nothing. The auto-release's lock is held to
+// begin it, then, waited for up to `waitMs` once the rows are read, to judge on the watch state as it is
+// by then. `at` is when it began, `clock` the time (ms) it judges and rolls back at. -> { lines }
+export function watchRelease({ dir, src, at = new Date(), clock = () => +at, waitMs = 0, rowsFor = machineRows, home = E.deskHome(), ...rest }) {
   const now = +at;
-  if (!src || !existsSync(src)) return { lines: [] };
-  const s0 = readWatch(dir);
-  const recs = readReleases(dir);
-  const open = recs.filter((r) => !s0.judged?.[r.to] && now - Date.parse(r.at) < STALE_MS);
-  if (!open.length || s0.pinned) return { lines: [] };
-  if (now - Date.parse(s0.checked_at ?? '') < CHECK_EVERY_MS) return { lines: [] };
-  const lock = takeReleaseLock(dir);
-  if (!lock.ok) return { lines: [] };
+  const none = { lines: [] };
+  if (!checkDue({ dir, src, at })) return none;
+  const own = tryBorrowLock({ dir, name: CHECK_LOCK });
+  if (!own.ok) return none;
+  const act = { dir, src, home, clock, rest };
   try {
-    const s = readWatch(dir);
-    s.checked_at = new Date(now).toISOString();
-    s.judged ??= {};
-    writeWatch(dir, s);
-    const since = now - LOOKBACK_MS;
-    const rows = rowsFor({ since, now, changes: liveChanges(recs, s.rollbacks) });
-    const lines = [];
-    for (const rel of open.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
-      if (!windowOf(rel, rows, now).closed) continue;
-      const c = compare(rel, rows);
-      const verdict = c.trips.length ? 'tripped' : 'clean';
-      s.judged[rel.to] = { at: new Date(now).toISOString(), from: rel.from, verdict, now: c.now, before: c.before, trips: c.trips, ...(c.note ? { note: c.note } : {}) };
+    const begun = withReleaseLock(dir, 0, () => {
+      // Another check may have ended between the look above and this lock.
+      if (!dueAt(dir, now)) return null;
+      const s = readWatch(dir);
+      s.checked_at = new Date(now).toISOString();
       writeWatch(dir, s);
-      lines.push(`release watch: desk ${short(rel.from)} -> ${short(rel.to)} ${verdict}: ${label(c.now)}; before it ${label(c.before)}${c.note ? `; ${c.note}` : ''}`);
-      if (!c.trips.length) continue;
-      // A release recorded after the tripped one carries its merges: the rollback covers it.
-      for (const later of open.filter((r) => Date.parse(r.at) > Date.parse(rel.at))) {
-        s.judged[later.to] = { at: new Date(now).toISOString(), from: later.from, verdict: 'superseded', note: `rolled back with ${short(rel.to)}` };
-      }
-      writeWatch(dir, s);
-      const t = c.trips[0];
-      const evidence = c.trips.map((x) => x.why).join('; ');
-      lines.push(...rollBack({ dir, src, tripped: rel.to, previous: rel.from, metric: t.metric, evidence: `${evidence} (${label(c.now)}, against ${label(c.before)})`,
-        samples: { now: c.now.keys, before: c.before.keys }, now, home, ...rest }).lines);
-      break;
+      return unfinished(s) ? { lines: finishRollBack(act) } : { changes: liveChanges(readReleases(dir), s.rollbacks) };
+    });
+    if (!begun) return none;
+    if (begun.lines) return begun;
+    const rows = rowsFor({ since: now - LOOKBACK_MS, now, changes: begun.changes, saved: rowsFile(dir) });
+    return withReleaseLock(dir, waitMs, () => ({ lines: judge({ ...act, rows, now }) }))
+      ?? { lines: ['release watch: nothing judged: an install or a rollback held desk-skills throughout; the next check judges it'] };
+  } finally { own.release(); }
+}
+
+// Judges the releases still open on `rows`, as read at `now`. Nothing while a pin holds or a rollback is
+// unfinished: a release was rolled back by hand while the rows were read. -> the lines
+function judge({ rows, now, ...act }) {
+  const { dir, home, clock } = act;
+  const s = readWatch(dir);
+  if (s.pinned || unfinished(s)) return [];
+  s.judged ??= {};
+  const lines = [];
+  for (const rel of openReleases(s, readReleases(dir), now).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
+    if (!windowOf(rel, rows, now).closed) continue;
+    const c = compare(rel, rows);
+    const verdict = c.trips.length ? 'tripped' : 'clean';
+    s.judged[rel.to] = { at: new Date(clock()).toISOString(), from: rel.from, verdict, now: c.now, before: c.before, trips: c.trips, ...(c.note ? { note: c.note } : {}) };
+    if (c.trips.length) {
+      // Written with the verdict, so a check killed from here on is finished by the next one.
+      s.rolling_back = { tripped: rel.to, previous: rel.from, metric: c.trips[0].metric,
+        evidence: `${c.trips.map((x) => x.why).join('; ')} (${label(c.now)}, against ${label(c.before)})`, samples: { now: c.now.keys, before: c.before.keys } };
     }
-    holdOpen(dir, now, home);
-    return { lines };
-  } finally { lock.release(); }
+    writeWatch(dir, s);
+    lines.push(`release watch: desk ${short(rel.from)} -> ${short(rel.to)} ${verdict}: ${label(c.now)}; before it ${label(c.before)}${c.note ? `; ${c.note}` : ''}`);
+    if (c.trips.length) return [...lines, ...finishRollBack(act)];
+  }
+  holdOpen(dir, clock(), home);
+  return lines;
+}
+
+// Rolls back the release the watch state says is being rolled back, then clears that. -> the lines
+function finishRollBack({ dir, src, home, clock, rest }) {
+  const now = clock();
+  const s = readWatch(dir);
+  const { tripped, previous, metric, evidence, samples } = s.rolling_back;
+  // A release recorded after the tripped one carries its merges: the rollback covers it.
+  const recs = readReleases(dir);
+  const from = Date.parse(recs.find((r) => r.to === tripped)?.at);
+  for (const later of openReleases(s, recs, now).filter((r) => Date.parse(r.at) > from)) {
+    s.judged[later.to] = { at: new Date(now).toISOString(), from: later.from, verdict: 'superseded', note: `rolled back with ${short(tripped)}` };
+  }
+  writeWatch(dir, s);
+  const { lines } = rollBack({ dir, src, tripped, previous, metric, evidence, samples, now, home, ...rest });
+  endRollBack(dir);
+  holdOpen(dir, now, home);
+  return lines;
 }
 
 // Whether the pin holds the auto-release's install of `to`: a reason, or null. The pin lifts once main
@@ -550,12 +652,21 @@ export function manualRollback(argv, { dir, src, home = E.deskHome(), now = Date
       return { code: 1, text: `nothing rolled back: ${arg} is not a release with one before it (releases kept: ${kept})` };
     }
     const s = readWatch(dir);
-    if (s.pinned?.tripped === tripped) {
+    // One killed part way is finished by running it again, or by the next check, and before any other is
+    // begun: the watch state keeps one.
+    const left = unfinished(s);
+    if (left && left.tripped !== tripped) {
+      return { code: 1, text: `nothing rolled back: the rollback of release ${short(left.tripped)} was stopped part way. The next pass finishes it, or desk-q rollback ${short(left.tripped)} does now` };
+    }
+    if (s.pinned?.tripped === tripped && !left) {
       return { code: 1, text: `nothing rolled back: release ${short(tripped)} is already rolled back, with ${short(s.pinned.commit)} pinned${s.pinned.pr ? ` until revert PR #${s.pinned.pr} merges or is closed` : ''}` };
     }
+    const why = { metric: 'asked by hand', evidence: `desk-q rollback ${arg}` };
+    s.rolling_back = { tripped, previous, ...why, samples: null };
     s.judged = { ...(s.judged ?? {}), [tripped]: { at: new Date(now).toISOString(), from: previous, verdict: 'rolled back by hand' } };
     writeWatch(dir, s);
-    const r = rollBack({ dir, src, tripped, previous, metric: 'asked by hand', evidence: `desk-q rollback ${arg}`, home, now, ...rest });
+    const r = rollBack({ dir, src, tripped, previous, ...why, home, now, ...rest });
+    endRollBack(dir);
     return { code: r.pinned || r.pr ? 0 : 1, text: r.lines.join('\n') };
   } finally { lock.release(); }
 }

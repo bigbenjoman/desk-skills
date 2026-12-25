@@ -106,7 +106,8 @@ exited (its session is not in the agent registry, and no pass is running) and it
 last spawn, ends on a park and asks for no issue link: that park, with the worker's decisions and
 notes, is recorded and kept as `prev_park`. It refuses a held one (release it
 instead), one never triaged, one with triage questions still open (answer them instead), one
-parked at triage for its size or a dependency cycle, and any lane but A, B or E, because `pass.mjs`
+parked at triage for its size or a dependency cycle, one whose last triage did not finish (drop it,
+then `/desk-admit` it), and any lane but A, B or E, because `pass.mjs`
 spawns whatever is triaged without reading the lane.
 
 Where config §3b "Worker models" names two models, a ticket whose `standard` worker failed or was
@@ -265,8 +266,8 @@ re-running a ticket from scratch.
   worker still running there finishes its stage first.
 - **At a real Claude limit, new coding work can move to another vendor.** With `desk-env subscription
   fallback` on, a repo coding on the Claude default walks its order (`desk/bin/pass/limit-chain.mjs`) while a
-  limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model and its
-  own limit clear; Codex's default login, signed in and not at its limit) takes new coding work, each
+  limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model the
+  repo's §3 `opencode-go` row names and its own limit clear; Codex's default login, signed in and not at its limit) takes new coding work, each
   vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
   wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
   (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.

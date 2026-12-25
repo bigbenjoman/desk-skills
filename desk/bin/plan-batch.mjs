@@ -12,13 +12,14 @@
 // batch-state.mjs. With --json, stdout is one object: status (go_on | show_person | error), code,
 // message (the plan), needs_person ({ticket, why, detail}; why is question, lint,
 // challenge_inconclusive, challenge_not_run, parked or feature_plan) and notify.
-import { readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, renameSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
+import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, triageAsidePath, unfinishedParkText, inheritedBlockers, containerSubtasks, ticketFinished, capacityHold, HELD_PREFIX } from './batch-state.mjs';
+import { newPark } from './queue-writer.mjs';
 import { coveredPark } from './covered.mjs';
-import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerLocalShare, workerBudget, levers, ghRepo,
+import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerLocalShare, workerBudget, levers, ghRepo, slugOf,
   cloudEnvironment, cloudEnvSharers, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { liveChange } from './triage-inputs.mjs';
@@ -31,6 +32,7 @@ import { perTicketDb } from './health.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { ownedIds } from './spine-check.mjs';
+import { raisedElsewhere } from './raised-in.mjs';
 import { SPAWN_ORDER_RULE, KEEP_ORDER_RULE, bySpawnOrder, blockersFirst, reach, plannedFiles, strongGroups, sweepFiles } from './spawn-order.mjs';
 
 const AS_JSON = process.argv.includes('--json');
@@ -56,11 +58,19 @@ if (ASSIGN_AT >= 0 && !['yes', 'no'].includes(ASSIGN)) refuse('plan-batch: --ass
 const tickets = process.argv.slice(2).filter((a, i, all) => a !== '--json' && a !== '--keep-order' && a !== '--assign' && all[i - 1] !== '--assign');
 if (!tickets.length) refuse('usage: plan-batch.mjs [--json] [--keep-order] [--assign yes|no] <TICKET> [<TICKET> ...]');
 
+// A record triage.sh has set aside (`<KEY>.earlier.json`) means the ticket's last triage did not finish.
+// It is planned on that record, so the rest of the batch is planned round it, and held (untriaged): nothing
+// it says is verified, so it never starts, whatever record is at the live path.
+const recordPath = (t) => join(STATE, 'triage', `${t}.json`);
+const asidePath = (t) => triageAsidePath(STATE, t);
+const unfinished = new Set();
 const records = [];
 for (const t of tickets) {
   if (!SAFE_ID.test(t) || t.includes('..')) refuse(`'${t}' is not usable as a ticket id`);
-  if (!existsSync(join(STATE, 'triage', `${t}.json`))) refuse(`missing triage record for ${t} — run triage.sh ${t}`);
-  records.push(readTriage(STATE, t));
+  const aside = existsSync(asidePath(t)) ? readJsonOrRefuse(asidePath(t), `re-run triage.sh ${t}`) : null;
+  if (!aside && !existsSync(recordPath(t))) refuse(`missing triage record for ${t} — run triage.sh ${t}`);
+  if (existsSync(asidePath(t))) unfinished.add(t);
+  records.push(aside ?? readTriage(STATE, t));
   const elsewhere = belongsElsewhere(t, records.at(-1), queueFile());
   // Queued already in the repo its Jira Repository names: handOver finds it in place there.
   const inPlace = elsewhere?.repo && repoPlacement(records.at(-1).repository)?.ghRepo === elsewhere.repo;
@@ -143,8 +153,13 @@ let admitted = here.filter((r) => laneOk(r) && !sizeParked(r));
 // read, and it holds what it blocks. The person's own steps are not built, so they hold nothing.
 const planned = here.filter((r) => !stepParked(r));
 const plannedKeys = new Set(planned.map((r) => r.ticket));
-// The park a planned ticket has of its own (lane, size or design), which any hold waits beside.
-const ownPark = (r) => (laneUnchecked(r) ? `lane ${r.lane}, UNCHECKED — the challenge could not read the code; confirm or re-lane`
+// A ticket whose last triage did not finish (unfinished, above) waits for one that does.
+const untriaged = (r) => unfinished.has(r.ticket) && !stepParked(r);
+const untriagedPark = (r) => (untriaged(r) ? unfinishedParkText(r.ticket) : null);
+const waiting = here.filter(untriaged);
+// The park a planned ticket has of its own (triage, lane, size or design), which any hold waits beside.
+const ownPark = (r) => (untriaged(r) ? untriagedPark(r)
+  : laneUnchecked(r) ? `lane ${r.lane}, UNCHECKED — the challenge could not read the code; confirm or re-lane`
   : needsPersonLane(r) ? `lane ${r.lane} — ${r.lane === 'D' ? `${designGap(r)}, so ` : ''}run manually`
   : sizeParked(r) ? sizePark(r.size)
   : designParked(r) ? designPark(r)
@@ -266,7 +281,7 @@ function outsideBlocker(t, r, b, k, also = '') {
     // labels are no longer read, so a step known only by its label falls to triage's call, which gates it
     // on landing (as pass/parks.mjs decideMergeHolds asks).
     if (hold.by === 'step' && !triageGate({ ...b, category: 'done', labels: undefined }, r, STEP_LABELS, INPUT_LABELS)) (stepAfter[t] ??= new Set()).add(k);
-    note(t, `${hold.by === 'step' ? `built now, merged only once ${k} (your step) is Done` : `built now, merged only once ${k} is Done (${said})`}${also}`);
+    note(t, `${hold.by === 'step' ? `built now, merged only once ${k} (a person's step) is Done` : `built now, merged only once ${k} is Done (${said})`}${also}`);
   } else if (hold && judgement) {
     note(t, `starts without blocker ${k} (${status}, not in this batch): triage found it is not needed (${hold.why})${also}`);
     taken.push({ ticket: t, decision: startWithout(t, k, status, hold.why) });
@@ -275,6 +290,8 @@ function outsideBlocker(t, r, b, k, also = '') {
 
 for (const r of planned) {
   const t = r.ticket;
+  const raisedAway = r.raised_in ? raisedElsewhere(r, slugOf(ghRepo())) : null;
+  if (raisedAway) ask(t, raisedAway);
   if (r.facts_error) { ask(t, `dependencies could not be read (${r.facts_error}): check its Jira links, then answer to let it start`); continue; }
   if (r.links === 'n/a' || ticketKind(t).kind !== 'tracker') continue;
   if (!Array.isArray(r.blockers)) { ask(t, 'dependencies were never read for this ticket (its triage record has no link facts): re-run triage, or confirm it has no blockers'); continue; }
@@ -307,7 +324,7 @@ for (const r of planned) {
         // step whose Jira Repository this computer cannot place is asked about too.
         br && b.category !== 'done' && r.blockers.some((x) => x?.key === k) && !elsewhere(br) && stepParked(br) && !inputStep(br) && !buildCall) {
         (mergeAfter[t] ??= []).push(k);
-        note(t, `built now, merged only once ${k} (your step) is Done`);
+        note(t, `built now, merged only once ${k} (a person's step) is Done`);
       } else if (br) {
         const why = !ours.includes(br) ? `assigned to ${br.assignee}` : elsewhere(br) ? awayWhy(br) : inputStep(br) ? 'your input step: the build reads what it makes' : stepParked(br) && buildCall ? `your step, which triage found it needs to build: ${call.why}` : 'your step';
         ask(t, `${t} is blocked by ${k}, which this batch will not build (${why}): finish ${k} first, or confirm ${t} can start without it`);
@@ -788,8 +805,8 @@ const collidesWith = (t) => collisions.flatMap((c) => (c.a === t ? [c.b] : c.b =
 // desk-jira lint's blocking findings (ticket-facts.mjs): each is something a worker would park on.
 const lintBlocking = (r) => (r.lint ?? []).filter((f) => f.severity === 'blocking');
 
-// Admits `r` into the repo its Jira Repository names (desk-env.mjs admitInRepo).
-const handOver = (r) => admitInRepo(elsewhere(r), r.ticket, { by: 'plan-batch' });
+// Admits `r` into the repo its Jira Repository names (desk-env.mjs admitInRepo), with `untilRelease` held there too.
+const handOver = (r, untilRelease) => admitInRepo(elsewhere(r), r.ticket, { by: 'plan-batch', untilRelease });
 
 // Config §3b "Worker location". At cloud, each admitted ticket that needs nothing on this computer can
 // run in a cloud session (cloud-worker.mjs placement), and the plan says which can, and why a ticket
@@ -822,30 +839,28 @@ const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, loc
 // Before it parks or asks about a ticket, the plan reads the live ticket again (triage-inputs.mjs): one
 // whose inputs changed since its triage is triaged again (triage.sh, which runs a full pass on a changed
 // hash), and the plan is made afresh from the new records, once. A record with no inputs hash (triaged
-// before they were hashed) counts as changed; a ticket that cannot be read, or whose triage fails, is
-// planned on the record it had, said on stderr, so one ticket never stops the plan for the rest.
+// before they were hashed) counts as changed; a ticket that cannot be read is planned on the record it had.
+// One whose triage fails is held, its old record left aside (untriaged), so it never starts on a record
+// its ticket has moved past, and never stops the plan for the rest. Both are said on stderr.
 if (!process.env.DESK_PLAN_REREAD) {
   const asks = (r) => stepParked(r) || !!ownPark(r) || onCycle.has(r.ticket) || lintBlocking(r).length > 0 || !!r.lint_error
     || !!elsewhere(r)?.unknown || (r.unknowns ?? []).length > 0 || (added[r.ticket] ?? []).length > 0;
   const changed = [];
-  for (const r of ours.filter(asks)) {
+  for (const r of ours.filter((x) => !untriaged(x) && asks(x))) {
     let c;
     try { c = liveChange(r, r.ticket, { state: STATE }); } catch (e) { c = { changed: false, why: e.message }; }
     if (c.changed) changed.push(r.ticket);
     else if (c.why) console.error(`[plan-batch] ${r.ticket}  not read again before asking: ${c.why}`);
   }
-  let retriaged = 0;
   for (const t of changed) {
     console.error(`[plan-batch] ${t}  changed since its triage: triaging it again before asking`);
-    const file = join(STATE, 'triage', `${t}.json`);
-    const before = readFileSync(file, 'utf8');
     const tr = spawnSync(join(runBin(), 'triage.sh'), [t], { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20 });
-    if (tr.status === 0) { retriaged += 1; continue; }
-    // Its triage.sh run set the record aside, so the next one runs in full; the plan keeps the record it read.
-    writeFileSync(file, before);
-    console.error(`[plan-batch] ${t}  triaging it again failed (${`${tr.stderr ?? ''}${tr.stdout ?? ''}`.trim().split('\n').pop() || `exit ${tr.status}`}): planned on its earlier triage; run triage.sh ${t}, then plan again`);
+    if (tr.status === 0) continue;
+    // triage.sh set the record aside, unless it stopped before it began: then it goes aside here.
+    if (existsSync(recordPath(t)) && !existsSync(asidePath(t))) renameSync(recordPath(t), asidePath(t));
+    console.error(`[plan-batch] ${t}  triaging it again failed (${`${tr.stderr ?? ''}${tr.stdout ?? ''}`.trim().split('\n').pop() || `exit ${tr.status}`}): held until a triage of it finishes; run triage.sh ${t}, then plan again`);
   }
-  if (retriaged) {
+  if (changed.length) {
     const again = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit', env: { ...process.env, DESK_PLAN_REREAD: '1' } });
     process.exit(again.status ?? EXIT.SHOW_PERSON);
   }
@@ -887,7 +902,7 @@ for (const r of order) {
   // A step only the person can take is its own blocker ticket, not the ticket's lane.
   for (const s of Array.isArray(r.ben_steps) ? r.ben_steps : []) say(`  ! your step: ${s.step} — proposed blocker: ${s.blocker}`);
   // A planned file under a §4 Merge holds path (triage.sh merge_holds): the driver leaves the PR to the person.
-  for (const h of Array.isArray(r.merge_holds) ? r.merge_holds : []) say(`  ! needs your merge: ${(h.files ?? []).join(', ')} — its PR touches \`${h.glob}\` (${h.why}), so the merge driver leaves the merge to you`);
+  for (const h of Array.isArray(r.merge_holds) ? r.merge_holds : []) say(`  ! needs a person's merge: ${(h.files ?? []).join(', ')} — its PR touches \`${h.glob}\` (${h.why}), so the merge driver does not merge it`);
   for (const f of lintBlocking(r)) say(`  ! lint (blocking): ${f.message}`);
   if (r.lint_error) say(`  ! lint did not run: ${r.lint_error}`);
   if (r.lane_original) say(`  ~ lane ${r.lane_original} -> ${r.lane} at challenge: ${r.lane_challenge?.reason ?? ''}`);
@@ -940,6 +955,10 @@ if (covered.length) {
   say(`\n${'='.repeat(60)}\nPARKED AS ALREADY COVERED (${covered.length}) — the repo already has code doing half or more of it:`);
   for (const r of covered) say(`  ${r.ticket}: ${coveredPark(r, STATE)}`);
 }
+if (waiting.length) {
+  say(`\n${'='.repeat(60)}\nHELD FOR TRIAGE (${waiting.length}) — the last triage of each did not finish, so it does not start on the record it had:`);
+  for (const r of waiting) say(`  ${r.ticket}: ${untriagedPark(r)}`);
+}
 if (parked.length) {
   say(`\n${'='.repeat(60)}\nPARKED AT TRIAGE (${parked.length}) — lane C, and lane D without a saved canvas, need a person, not run unattended:`);
   for (const r of parked) {
@@ -961,9 +980,10 @@ for (const r of unchecked) {
 const qsOf = (r) => [...(r.unknowns ?? []), ...(added[r.ticket] ?? [])];
 // A parked ticket's own unknowns wait for whoever works it; only its lane and blocker questions are
 // asked now.
+// One held for triage asks nothing: what it would ask is from the unverified record.
 const questions = [
-  ...admitted.flatMap((r) => qsOf(r).map((u) => ({ ticket: r.ticket, q: u }))),
-  ...[...parked, ...sized].flatMap((r) => (added[r.ticket] ?? []).map((u) => ({ ticket: r.ticket, q: u }))),
+  ...admitted.filter((r) => !untriaged(r)).flatMap((r) => qsOf(r).map((u) => ({ ticket: r.ticket, q: u }))),
+  ...[...parked, ...sized].filter((r) => !untriaged(r)).flatMap((r) => (added[r.ticket] ?? []).map((u) => ({ ticket: r.ticket, q: u }))),
   ...unplaced.map((r) => ({ ticket: r.ticket, q: `${r.ticket} is not admitted here: ${awayWhy(r)}. Which repo does it run in? Admit it there (/desk-admit ${r.ticket}), or correct its Repository field and plan it again` })),
   ...featureQs.map((u) => ({ ticket: batchEpic, q: u })),
 ];
@@ -1072,13 +1092,24 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
     `merge_after=${mergeAfter[r.ticket]?.length ? mergeAfter[r.ticket].join('|') : 'null'}`,
     `merge_order=${mergeOrder[r.ticket]?.length ? mergeOrder[r.ticket].join('|') : 'null'}`,
   ];
-  const parkOf = (r) => stepPark(r) ?? lanePark(r)
+  const parkOf = (r) => stepPark(r) ?? untriagedPark(r) ?? lanePark(r)
     ?? (sizeParked(r) ? sizePark(r.size)
     : designParked(r) ? designPark(r)
     : coveredParked(r) ? coveredPark(r, STATE)
     : onCycle.has(r.ticket) ? `dependency cycle: ${onCycle.get(r.ticket)} — ${cycleFix(onCycle.get(r.ticket))}`
     : held(r.ticket) ? `held by orchestrator: blocked by ${heldBy(r.ticket)} — starts once ${heldUntil(r.ticket)}`
     : null);
+  // A ticket on a capacity hold (queue.mjs hold --for, admit --until-release) stays on it, as only its
+  // release starts it: what the plan holds or parks it on goes into that hold's park, for its release to put back.
+  // One held while still queued is released to triaged too: from queued, a pass admits it again, dropping the plan's fields.
+  const onHold = (t) => capacityHold(queued[t]);
+  // A refused move's question is kept first: another ticket's refused move can write this one again.
+  const refusedMove = {};  // ticket -> the question its refused move asks
+  const inHold = (r) => {
+    const park = refusedMove[r.ticket] ?? parkOf(r);
+    return ['park.until_release=true', 'park.from=triaged', `park.own=${park && !park.startsWith(HELD_PREFIX) ? JSON.stringify(newPark(park)) : 'null'}`,
+      ...holdSetsOf(r).map((s) => s.replace(/^held_(by|outside)=/, 'park.held_$1='))];
+  };
   const seeded = new Set();
   for (const r of order) {
     const t = r.ticket;
@@ -1095,11 +1126,10 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       continue;
     }
     execFileSync('node', [QUEUE, 'add', t, r.type ?? 'Bug', r.lane], { stdio: 'ignore' });
-    const runnable = admitted.includes(r) && !held(t) && !designParked(r) && !coveredParked(r);
+    const runnable = admitted.includes(r) && !held(t) && !untriaged(r) && !designParked(r) && !coveredParked(r);
     const sets = [
       `lane=${r.lane}`, `branch=${r.branch}`,
-      `state=${runnable ? 'triaged' : 'parked'}`,
-      ...holdSetsOf(r),
+      ...(onHold(t) ? inHold(r) : [`state=${runnable ? 'triaged' : 'parked'}`, ...holdSetsOf(r)]),
       // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs
       // placeAtStart). A pin to this computer (location=local) is the person's, kept until location=auto.
       // One in the local share is pinned here as queue.mjs admit pins it.
@@ -1108,7 +1138,8 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
     ];
     execFileSync('node', [QUEUE, 'set', t, ...sets], { stdio: 'ignore' });
     const park = parkOf(r);
-    if (park) execFileSync('node', [QUEUE, 'park', t, park], { stdio: 'ignore' });
+    if (onHold(t)) say(`  ${t} stays on hold until queue.mjs release ${t}`);
+    else if (park) execFileSync('node', [QUEUE, 'park', t, park], { stdio: 'ignore' });
     seeded.add(t);
     // Moved now, before anything it blocks here is seeded behind it (topo), so the move finds nothing
     // held on it. Refused, it stays held as at no on its blockers, and asks whether to move it by hand.
@@ -1121,12 +1152,15 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       // Each ticket seeded already whose holds that changed is written again, and parked if now held.
       for (const k of stayAtSeed(t, `the move into ${batchName(to)} was refused (${why})`)) {
         if (!seeded.has(k)) continue;
+        if (onHold(k)) { execFileSync('node', [QUEUE, 'set', k, ...inHold(byKey[k])], { stdio: 'ignore' }); continue; }
         const nowHeld = k !== t && parkOf(byKey[k])?.startsWith('held by orchestrator');
         execFileSync('node', [QUEUE, 'set', k, ...holdSetsOf(byKey[k]), ...(nowHeld ? ['state=parked'] : [])], { stdio: 'ignore' });
         if (nowHeld) execFileSync('node', [QUEUE, 'park', k, parkOf(byKey[k])], { stdio: 'ignore' });
       }
       const holding = held(t) ? `; held meanwhile by ${heldBy(t)}` : '';
-      execFileSync('node', [QUEUE, 'park', t, `could not join ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here${holding}`], { stdio: 'ignore' });
+      const question = `could not join ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here${holding}`;
+      refusedMove[t] = question;
+      execFileSync('node', [QUEUE, ...(onHold(t) ? ['set', t, ...inHold(r)] : ['park', t, question])], { stdio: 'ignore' });
       handFailed.push({ ticket: t, why: 'question', detail: `${t} was not moved into ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here` });
     }
   }
@@ -1144,7 +1178,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
   if (takenOut.length) say(`taken out of this queue, since each runs in another repo: ${takenOut.join(', ')}`);
   if (handed.length) say(`\nELSEWHERE — ${handed.length} ticket(s) admitted into the repo their Jira Repository names, not this queue:`);
   for (const r of handed) {
-    const h = handOver(r);
+    const h = handOver(r, onHold(r.ticket));
     if (h.ok) say(`  ${r.ticket} → ${elsewhere(r).ghRepo}: ${h.line}`);
     else {
       say(`  ${r.ticket} → ${elsewhere(r).ghRepo}: NOT ADMITTED (${h.why}). Admit it there: ${h.cmd}`);
@@ -1166,7 +1200,7 @@ const needsPerson = [
   ...parked.filter((r) => r.lane_challenge?.verdict !== 'CONFIRM').map((r) => (laneUnchecked(r)
     ? { ticket: r.ticket, why: 'challenge_inconclusive', detail: `lane ${r.lane} is unchecked, reads failed: ${failedReads(r)}` }
     : { ticket: r.ticket, why: 'challenge_not_run', detail: `lane ${r.lane} is unreviewed: ${r.lane_challenge?.reason ?? 'no challenge recorded'}` })),
-  ...[...stepped, ...parked, ...sized, ...undesigned, ...covered, ...cycled].map((r) => ({ ticket: r.ticket, why: 'parked', detail: ticketVerdict(r) })),
+  ...[...new Set([...stepped, ...waiting, ...parked, ...sized, ...undesigned, ...covered, ...cycled])].map((r) => ({ ticket: r.ticket, why: 'parked', detail: ticketVerdict(r) })),
   ...handFailed,
   ...own.ask.map((key) => ({ ticket: key, why: 'question', detail: askLine(own.ask, askRows, 'seed with') })),
   ...(feature?.on && !feature.filed ? [{ ticket: batchEpic, why: 'feature_plan',

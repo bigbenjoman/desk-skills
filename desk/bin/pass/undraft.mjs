@@ -46,7 +46,7 @@
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
 import { cutText } from '../cut-text.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
-import { acceptedGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
@@ -66,8 +66,8 @@ const UNDRAFT_ACTS =['ready', 'findings', 'checks', 'review', 'conflict', 'sync'
 export function undraftWrite(t, rec, { dry, at: now }) {
   const was = t.undraft ?? {};
   // unknown_since too, so a record from before it was kept gains one on its first pass with no answer;
-  // failing too, so a draft's red set is kept current and a record from before it was kept gains one.
-  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
+  // failing and act too, so a draft's red set is kept current and a record from before either was kept gains one.
+  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing', 'act', 'repo_step'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
   // at: when this call began on this PR, kept while both stay the same, so a person's step is aged from
   // when it became theirs, not from each pass that rewords it.
   const at = was.call === rec.call && (was.pr ?? null) === (rec.pr ?? null) ? was.at ?? now : now;
@@ -238,7 +238,7 @@ export function* decideUndraft(snap) {
     let noteWait = null;
     let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n }
       : asked ? { call: 'wait', why: `it was put back to draft${asked.by ? ` by ${asked.by}` : ''} with a reason, which a fix try carries out`, action: null, sha: head ?? null, carried_from: null, pr: n }
-      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}),
+      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, ...(c.act ? { act: c.act } : {}), sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}),
         // The gate's code-red checks at a `checks` call, and the §4 State checks red beside them that a person
         // clears (personState), by name: desk-q-model.mjs draftNeed reads a draft held as BASE RED as waiting
         // on the base only while every one of them is a check the hold names.
@@ -281,7 +281,7 @@ export function* decideUndraft(snap) {
     else if (c.call === 'checks' && snap.outageRerun?.includes(n)) rf = null;
     else if (c.call === 'checks' && !snap.fixRowErrors.length) {
       // A check the outage step holds (pass/fix-tries.mjs decideOutage) is held here too, with no fix try.
-      const ctx = { repo: snap.repo, base: snap.base, ...snap.gates, mergeExtra: snap.mergeExtra ?? [], ...snap.clearsRows, stateChecks: cfg.stateChecks, builds: [], ...reads.baseReads(head), ...(snap.outage?.size ? { outage: snap.outage } : {}) };
+      const ctx = { repo: snap.repo, base: snap.base, ...snap.gates, mergeExtra: snap.mergeExtra ?? [], ...snap.clearsRows, stateChecks: cfg.stateChecks, builds: [], behind, ...reads.baseReads(head), ...(snap.outage?.size ? { outage: snap.outage } : {}) };
       const driver = reads.driver(n, head);
       const changed = yield { type: 'pr-files', key: t.key, pr: n, head };
       rf = draftChecksFix(t, { pr: n, head, failing: [...c.failing, ...(c.state ?? [])], checks: s.checks }, { ...ctx, classRerun: { perm: cfg.rerun, ...driver, classes: typeof snap.failureClass === 'function' ? snap.failureClass(t) : snap.failureClass, changed } });
@@ -320,7 +320,7 @@ export function* decideUndraft(snap) {
     const act = (type) => ({ type, key: t.key, t, pr: n, head, c, rec });
     if (hold) yield waiting('step', `${t.key}: HELD — PR #${n} stays draft: ${hold.why}. ${cap(hold.action)} (gh pr ready ${n} --repo ${snap.repo})`);
     else if (rf) {
-      yield { type: 'apply-fix', key: t.key, t, pr: n, head, fix: rf };
+      yield { type: 'apply-fix', key: t.key, t, pr: n, head, fix: rf, undraft: rec };
       if (rf.call === 'rerun' || rf.call === 'wait') rec = { ...rec, call: rf.call, why: rf.why, action: null };
       // A branch updated from the base waits for the run at its new head.
       else if (rf.call === 'refresh') rec = { ...rec, call: 'wait', why: rf.why, action: null };
@@ -343,8 +343,8 @@ export function* decideUndraft(snap) {
       } else {
         const tried = { at: snap.at, head: head ?? null, ok: !!r.ok, ...(r.ok ? {} : { out: lastLine(r.out) }) };
         rec = r.ok ? { ...rec, call: 'wait', why: `${c.why}: requested`, action: null, unknown_repair: tried }
-          : { ...rec, call: 'person', why: `${c.stuck}; ${repairSaid(tried)}`, action: c.action, unknown_repair: tried };
-        yield r.ok ? out(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}: requested`) : waiting('step', `${t.key}: DRAFT — PR #${n} stays draft: ${rec.why}. ${cap(rec.action)}`);
+          : { ...rec, call: 'person', act: 'push', why: `${c.stuck}; ${repairSaid(tried)}`, action: c.action, unknown_repair: tried };
+        yield r.ok ? out(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}: requested`) : waiting(snap.causeOf?.(t) ?? 'step', `${t.key}: DRAFT — PR #${n} stays draft: ${rec.why}. ${cap(rec.action)}`);
       }
     }
     else if (c.call === 'rerun' && snap.dry) yield out(`undraft (dry run): would re-run run(s) ${c.runs.join(', ')} on PR #${n} (${t.key}): ${c.why}`);
@@ -352,7 +352,10 @@ export function* decideUndraft(snap) {
     else if (['cancel', 'build', 'rebuilt', 'evidence'].includes(c.call)) rec = yield act(c.call);
     else if (c.call === 'evidence-failed') { evidenceFailed.push({ t, n, head, c, rec, cells: dragCells(v.body) }); continue; }
     else if (['person', 'findings', 'checks', 'review', 'conflict', 'sync', 'capture'].includes(c.call)) {
-      yield waiting('step', `${t.key}: DRAFT — PR #${n} stays draft: ${c.why}${carried}. ${cap(c.action)}`);
+      // Review gaps, as this pass read them (`rec`), are the person's on anyone's ticket (step-owner.mjs onlyMine),
+      // and the line names whose step the findings beside them are.
+      const asRead = { ...t, pr_status: s, undraft: rec };
+      yield waiting((draftHasGaps(asRead) ? snap.causeOf?.(asRead, { code: 'draft' }) : snap.causeOf?.(t)) ?? 'step',`${t.key}: DRAFT — PR #${n} stays draft: ${c.why}${carried}. ${cap(c.action)}`);
       // Left to the person to undraft (§3 pr-ready not yes): the step and the push are kept now, as they
       // would be had desk undrafted it, since the person is told the cells are for after the merge.
       if (c.past && !snap.dry) yield* pastStep(t, n, c.past, false);

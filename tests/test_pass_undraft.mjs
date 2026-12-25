@@ -87,6 +87,13 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-1567 AC5 a red state check a person clears is kept with them, one a review clears is not', j(rec(stated).failing), j([{ name: 'lint' }, { name: 'PR title' }]));
 }
 
+// DS-1861: a DRAFT line is put to whoever the snapshot's causeOf says takes ticket t's step.
+{
+  const run = (fields) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }], { fixRowErrors: ['x'], ...fields }),
+    { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' }] }) }).actions.find((a) => a.line?.startsWith('A: DRAFT — '));
+  t('DS-1861 AC2 a draft\'s line on another person\'s ticket waits on them, else on the person', j([run({}).cause, run({ causeOf: (x) => (x.key === 'A' ? 'others-step' : 'step') }).cause]), j(['step', 'others-step']));
+}
+
 // DS-1124: a non-UI draft whose screenshot upload crashed on both tries leaves draft, keeps the upload as
 // a follow-on step under §3 pr-edit, and raises one machine push; a UI one, or a repo with §4 Evidence
 // workflow set, stays draft.
@@ -252,6 +259,10 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const past = run(['src/card.tsx']);
   t('a widening round past triage\'s files is the person\'s scope question, not a fix try', j([past?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(past?.why ?? '')]), j(['stuck', true]));
   t('the out-of-scope files are read for that PR at its head and ticket', asked[0], '701@true@A');
+  // The gaps this pass reads are not on the ticket yet when its line is said.
+  const said = (body) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }], { causeOf: (x, w) => (w?.code === 'draft' && x.pr_status.isDraft && /gaps=1/.test(x.undraft?.why) ? 'step' : { cause: 'others-step', who: 'Chris Anthony' }) }), { 'pr-view': view([review(body)]) }).actions.find((a) => /DRAFT —/.test(a.line ?? ''));
+  t('DS-1861 AC2 a draft\'s review gaps are the person\'s on anyone\'s ticket, from the pass that first reads them', said(`${marker(ALL_ZERO.replace('gaps=0', 'gaps=1'))}\n\n### Requirement gaps\n- PERSON'S CALL · AC2: "x" — a call. Recommended: y\n`)?.cause, 'step');
+  t('DS-1861 AC2 a fix call carries this pass\'s record of the draft, which says whose step its STUCK line is', drive(decideUndraft, wide(['src/card.tsx']), { 'pr-view': view([gapReview]) }).actions.find((a) => a.type === 'apply-fix')?.undraft?.why?.includes('gaps=1'), true);
   const inside = run([]);
   t('a change inside triage\'s files is not asked the scope question: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
 }
@@ -384,7 +395,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-856 AC5 with §3 pr-update-branch not yes, nothing is updated', acts(no).includes('update-branch'), false);
   t('DS-856 AC5 and it waits on the person, saying no repair was permitted', /no repair was permitted, as config §3 pr-update-branch is "ask"/.test(waits(no)[0] ?? ''), true);
   const refused = drive(decideUndraft, snap('yes'), { ...unknown, 'update-branch': { ok: false, out: 'HTTP 422\nno new commits on the base branch' } }).actions;
-  t('DS-856 a refused update is the person\'s at once, naming the refusal', `${rec(refused).call} ${/was refused: no new commits on the base branch$/.test(rec(refused).why)} ${rec(refused).unknown_repair?.ok}`, 'person true false');
+  t('DS-856 a refused update is the person\'s at once, naming the refusal', `${rec(refused).call} ${/was refused: no new commits on the base branch$/.test(rec(refused).why)} ${rec(refused).unknown_repair?.ok} ${rec(refused).act}`, 'person true false push');
   const slot = drive(decideUndraft, snap('yes'), { ...unknown, 'update-branch': { wait: 'waits on the preview build for o/r: held' } }).actions;
   t('DS-856 one waiting on the preview build records no try, so the next pass makes it', `${rec(slot).call} ${rec(slot).unknown_repair}`, 'wait undefined');
   const dry = drive(decideUndraft, { ...snap('yes'), dry: true }, unknown).actions;

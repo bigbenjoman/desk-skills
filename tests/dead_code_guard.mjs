@@ -8,7 +8,7 @@
 // Exit 1 on growth, 2 on a usage error or a <ref> that is no commit, 0 otherwise.
 import { execFileSync } from 'node:child_process';
 import { BASELINE_PATH, key, readBaseline } from './dead_code.mjs';
-import { baseArg, fileAtRef, grown } from './prose_baseline_guard.mjs';
+import { baseArg, fileAtRef, grown, problemLine } from './prose_baseline_guard.mjs';
 
 const ref = baseArg(process.argv.slice(2), 'dead_code_guard.mjs');
 try {
@@ -26,7 +26,7 @@ if (!atBase) {
 const base = JSON.parse(atBase);
 const head = readBaseline(BASELINE_PATH);
 const added = grown(base, head, key);
-for (const e of added) console.log(`${BASELINE_PATH} gains an entry: ${e.kind} ${e.file}${e.value ? ` ${e.value}` : ''}`);
+for (const e of added) console.log(problemLine(BASELINE_PATH, `${BASELINE_PATH} gains an entry: ${e.kind} ${e.file}${e.value ? ` ${e.value}` : ''}`));
 console.log(added.length
   ? `The dead-code baseline only shrinks: delete the module or export, or give it a consumer, rather than adding it to ${BASELINE_PATH}.`
   : `the dead-code baseline does not grow (${base.length} entries at the base, ${head.length} now)`);

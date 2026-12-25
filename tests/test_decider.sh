@@ -53,6 +53,10 @@ process.exitCode = v.code;
 EOF
 echo "console.log(JSON.stringify({ status: 'not_due', push: null }));" > "$T/bin/digest.mjs"
 echo "console.log(JSON.stringify({ hold: false, lines: [] }));" > "$T/bin/maintenance.mjs"
+# What each tick runs after its passes, each a process of its own: no page to build, and no root to act on or
+# push (test_supervisor_batches.sh runs the real refreshes, test_unblock_pass.mjs the real pass).
+echo "console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));" | tee "$T/bin/unblock-refresh.mjs" > "$T/bin/levers-refresh.mjs"
+echo "console.log(JSON.stringify({ push: null, lines: [] }));" > "$T/bin/unblock-pass.mjs"
 link_bin "$B" "$T/bin"
 # The fake claude: its arguments one per line in claude.args.<n>, then whatever $T/claude.mode says:
 # requeue <KEY> (un-park it and say so), hand (hand every item on), hang, or none (no result line).
@@ -619,12 +623,12 @@ check "DS-563 AC3: a park whose clears-when no form read goes to a decider sessi
   '[ "$(calls)" = 1 ] && [ "$(cw R)" = unreadable ] && P=$(ls -t "$T"/claude.args.* | head -1) && grep -qx "  - clears-when to restate: KAN-1086s fix PR is merged to main" "$P"'
 out=$(tick)
 check "DS-563 AC3: the session handed it on without a form: recorded none, and handed to the person" \
-  '[ "$(cw R)" = none ] && grep -q "^decider: unreadable clears-when recorded as none, for the person: R$" "$LOG" && handed | grep -q "^R|" && [ "$(calls)" = 1 ]'
+  '[ "$(cw R)" = none ] && grep -q "^decider: unreadable clears-when recorded as none, to wait for an answer: R$" "$LOG" && handed | grep -q "^R|" && [ "$(calls)" = 1 ]'
 mark; rm -f "$T/state/handed.json"; echo "restate R2" > "$T/claude.mode"
 unpark R2 "r2: waiting on KAN-1086"
 out=$(tick); settle; out=$(tick)
 check "DS-563 AC3: restated as a form, it waits on it: not handed to the person, never none" \
-  '[ "$(cw R2)" = pr-merged ] && [ -z "$(handed)" ] && ! grep -q "recorded as none, for the person: R2" "$LOG"'
+  '[ "$(cw R2)" = pr-merged ] && [ -z "$(handed)" ] && ! grep -q "recorded as none, to wait for an answer: R2" "$LOG"'
 # No decider starts on a usage hold, so the hour a pass waits for a restate starts again: it cannot
 # lapse to none before a decider has seen it.
 mark; rm -f "$T/state/handed.json"; n=$(calls)

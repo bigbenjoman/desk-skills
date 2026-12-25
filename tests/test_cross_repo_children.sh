@@ -159,6 +159,11 @@ check "AC1: a pre-admitted child of another repo is dropped from this queue and 
   '[ $rc -eq 0 ] && [ "$(qg SV-3994 "")" = null ] && printf "%s\n" "$out" | grep -qF "taken out of this queue, since each runs in another repo: SV-3994" && [ "$(ilog .args[1])" = SV-3994 ]'
 check "AC3: its dependant here is held outside the batch on it" \
   '[ "$(qg SV-3995 .held_outside)" = SV-3994 ] && [ "$(qg SV-3995 .state)" = parked ]'
+rm -f "$DESK_QUEUE" "$T/intake.log"; node "$B/queue.mjs" init "t$RANDOM" >/dev/null
+node "$B/queue.mjs" add SV-3994 Task A >/dev/null; node "$B/queue.mjs" hold SV-3994 --for later --by ben >/dev/null
+out=$(AUTOPILOT_WRITE_QUEUE=1 node "$B/plan-batch.mjs" SV-3994 SV-3995 2>&1); rc=$?
+check "DS-1865: one on hold until its release here is admitted there on the same hold" \
+  '[ "$(qg SV-3994 "")" = null ] && [ "$(ilog ".args | join(\" \")")" = "admit SV-3994 --by plan-batch --json --assign no --until-release" ]'
 
 # ---- AC4: a Repository no configured repo has is asked about ----------------------------------------
 rec SV-3996 studia-mobile '[]'

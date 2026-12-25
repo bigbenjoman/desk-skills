@@ -635,6 +635,31 @@ export function parseOperatorChecks(items) {
   return { checks, errors };
 }
 
+// §4 Health fixes items: `<check id>: <command>`, split on the first `: `, the check one of health.mjs
+// CHECKS by id that can hold a spawn (HEALTH_FIX_CHECKS, which the health suite holds equal to CHECKS
+// less HOLDS_NO_SPAWN: a browser fix would never run) and each check once. A pass runs the command once per failure streak of that check, in the main checkout, then runs the
+// check again (health.mjs). A command that raises its privileges (sudo, doas, su, pkexec, anywhere in
+// it) is refused: a pass runs unattended and nothing may wait on a password or act as root.
+// -> { fixes: [{ check, command }], errors: [why] }, the refused items left out of fixes.
+export const HEALTH_FIX_CHECKS = Object.freeze(['gh', 'jira', 'claude', 'codex', 'disk', 'database']);
+export const HEALTH_FIX_FORM = `\`<check id>: <command>\`, the check one of ${HEALTH_FIX_CHECKS.join(', ')}, each check once`;
+const ELEVATES = /(?:^|[\s;&|(`'"])(?:[^\s'"]*\/)?(?:sudo|doas|su|pkexec)(?=\s|$|[;&|)`'"])/;
+export function parseHealthFixes(items) {
+  const fixes = [];
+  const errors = [];
+  for (const x of items || []) {
+    if (!x || isNone(x)) continue;
+    const i = x.indexOf(': ');
+    const check = i < 0 ? '' : x.slice(0, i).trim();
+    const command = i < 0 ? '' : x.slice(i + 2).trim();
+    if (!HEALTH_FIX_CHECKS.includes(check) || !command) errors.push(`\`${x}\` is not ${HEALTH_FIX_FORM}`);
+    else if (fixes.some((f) => f.check === check)) errors.push(`\`${x}\` names the ${check} check a second time: one fix a check`);
+    else if (ELEVATES.test(command)) errors.push(`\`${x}\` is refused: it raises privileges (sudo, doas, su or pkexec), and a pass runs it unattended`);
+    else fixes.push({ check, command });
+  }
+  return { fixes, errors };
+}
+
 // §4 Checks a format or codegen run fixes: `<check>: format` or `<check>: codegen`, the check named
 // exactly as GitHub shows it, split at its last `: ` so a check name may hold one. Each fix is the §4 row
 // of that name (Format, Codegen) whose commands the pass runs on a batch base red only on such checks
@@ -778,6 +803,7 @@ export const TYPES = Object.freeze({
   'batch-priority': oneOf('normal', 'high'),
   'ai-attribution': oneOf('forbidden', 'allowed'),
   'dependabot-merge': oneOf('none', 'patch', 'minor'),
+  environment: oneOf('staging', 'production', 'none'),
   regex: matching('a regular expression', (s) => { try { new RegExp(s); return true; } catch { return false; } }),
   command: matching('a command', () => true, parseCommandItem),
   'test-signin': matching('`[<app dir>: ]<email>` or `<app dir>: none`', (s) => testSigninOf(s) != null, testSigninOf),
@@ -810,6 +836,8 @@ export const TYPES = Object.freeze({
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
   'tz-command': matching(`${TZ_ITEM_FORM}, e.g. \`America/New_York: pnpm jest\``, (s) => parseTzItem(s) != null, parseTzItem),
   'gate-suite': matching('`<suite> = [<dir>: ]<command>`, the suite of lowercase letters, digits and -', (s) => parseGateItem(s) != null, parseGateItem),
+  // The whole cell, so a check named twice is refused; a refused item is never run (health.mjs).
+  'health-fix': cell({ parse(items) { const r = parseHealthFixes(items); return r.errors.length ? fail(r.errors.join('; ')) : ok(isNone(items) ? ['none'] : r.fixes); } }),
   'merge-hold': { parse(item) { const h = parseHolds([item])[0]; return !h ? fail(`"${item}" is not \`<glob>[#<key>]: <why>[; desk checks: <handler id>]\``) : h.refused ? fail(h.refused) : ok(h); } },
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),
 });
@@ -1026,6 +1054,10 @@ export const ROWS = Object.freeze([
   v('settle-drop-worktree', '3b', 'Settle: remove finished worktrees', 'off-shadow-on', 'shadow', dflt('off')),
   v('auto-unblock', '3b', 'Auto-unblock', 'off-shadow-on', 'shadow', dflt('off')),
   v('unblock-base-move', '3b', "Unblock: move to the blocker's base", 'off-shadow-on', 'on', dflt('on')),
+  v('unblock-pass', '3b', 'Unblock pass', 'off-report-on', 'report', dflt('off')),
+  v('unblock-idle-passes', '3b', 'Unblock pass: idle passes', 'whole', '2', dflt('2')),
+  v('unblock-held-tickets', '3b', 'Unblock pass: tickets held', 'whole', '3', dflt('3')),
+  v('unblock-held-hours', '3b', 'Unblock pass: hours held', 'number', '4', dflt('4')),
   v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-base-format', '3b', 'Settle: format and codegen on a red base', 'off-shadow-on', 'shadow', dflt('off')),
   v('wait-graph-dead-roots', '3b', 'Wait graph: dead roots', 'off-shadow-on', 'shadow', dflt('off')),
@@ -1127,12 +1159,14 @@ export const ROWS = Object.freeze([
   l('build-cmd', '4', 'Build', 'command', ['pnpm build']),
   l('format-cmd', '4', 'Format', 'command', ['pnpm prettier --write .']),
   l('codegen-cmd', '4', 'Codegen', 'command', ['pnpm prisma generate']),
+  l('generated-files', '4', 'Generated files', 'text', ['docs/reference/**', 'src/generated/'], dflt(['none'])),
   l('pre-push-checks', '4', 'Pre-push checks', 'command', ['pnpm prisma generate', 'pnpm lint', 'pnpm typecheck']),
   l('local-gate', '4', 'Local gate attestation', 'gate-suite', ['web = pnpm --filter web test', 'python = apps/api: uv run pytest'], dflt(['none'])),
   l('merged-tree-check-cmd', '4', 'Merged-tree check', 'command', ['apps/api: uv run python scripts/check_alembic_heads.py']),
   l('pr-description-checks', '4', 'PR-description checks', 'command', ['node scripts/check-pr-body.mjs']),
-  v('triage-semantic-checker', '4', 'Triage semantic checker', 'command', 'node ~/.claude/desk/bin/triage-checker-claude.mjs', dflt('off')),
+  v('triage-semantic-checker', '4', 'Triage semantic checker', 'command', 'on', dflt('off')),
   l('env-files', '4', 'Env files', 'text', ['frontend/.env.local', 'portal/.env.local']),
+  l('env-placeholders', '4', 'Env placeholder prefixes', 'text', ['dummy', 'changeme'], dflt(['dummy', 'placeholder', 'test_'])),
   l('test-signin', '4', 'Test sign-in', 'test-signin', ['dev-user@example.test', 'apps/portal: portal-dev@example.test']),
   l('test-signin-permissions', '4', 'Test sign-in permissions', 'signin-permissions', ['apps/portal/apps/web: HELP_ARTICLES, ADMIN'], dflt(['none'])),
   // §4 Environments and services
@@ -1144,9 +1178,11 @@ export const ROWS = Object.freeze([
     'migrate: pnpm db:migrate:preview {db}', 'override: ./scripts/preview-env.sh set {branch} {db}', 'rebuild: ./scripts/preview-env.sh redeploy {branch}',
     'delete: ./scripts/preview-env.sh unset {branch}', 'delete: neonctl branches delete {db}'], dflt(['none'])),
   l('local-services', '4', 'Local services', 'service-port', ['typesense :8108', 'mailpit :8025']),
+  l('health-fixes', '4', 'Health fixes', 'health-fix', ['database: docker start widgets-postgres-1'], dflt(['none'])),
   l('staging', '4', 'Staging', 'text', ['web: https://staging.example.com']),
   v('staging-bypass', '4', 'Staging bypass token location', 'text', '~/.config/desk/repos/<slug>/vercel-staging-bypass'),
   v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main'),
+  l('no-access-envs', '4', 'Environments you cannot reach', 'environment', ['production'], dflt(['none'])),
   v('deploy-workflow', '4', 'Deploy workflow', 'text', 'deploy.yml', dflt('none')),
   v('main-deploys-prod', '4', 'Main deploys production', 'yes-no', 'yes'),
   v('dependabot-merge', '4', 'Dependabot merge', 'dependabot-merge', 'patch', dflt('none')),
@@ -1165,6 +1201,8 @@ export const ROWS = Object.freeze([
   // §4 People, by role
   v('code-reviewer', '4', 'Code reviewer', 'text', 'Sam Reviewer (sam-reviewer)'),
   v('infra-owner', '4', 'Infra and security owner', 'text', 'you'),
+  v('staging-owner', '4', 'Staging owner', 'text', 'none', dflt('none')),
+  v('production-owner', '4', 'Production owner', 'text', 'Sam Ops (sam-ops)', dflt('none')),
   v('product-owner', '4', 'Product owner', 'text', 'you'),
   v('designer', '4', 'Designer', 'text', 'none'),
   v('qa-filers', '4', 'QA filers', 'text', 'none', unread),

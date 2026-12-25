@@ -41,6 +41,13 @@ export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
 export const confirmPr = (repo, pr, { env = process.env, run, auto = false, reviews = false } = {}) =>
   ghMerged(repo, pr, { more: true, auto, reviews, env: { ...env, ...CONFIRM_ENV }, ...(run ? { run } : {}) });
 
+// The PR open from `branch`, { number, url }, read once as a confirming read before one is made from it, or
+// null for none or a failed read. `run(cmd, args, opts)` -> { out } runs gh in that repo's checkout.
+export function openPrFrom(branch, run) {
+  const r = run('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url'], { env: { ...process.env, ...CONFIRM_ENV } });
+  try { const [pr] = JSON.parse(r.out); return pr?.number ? pr : null; } catch { return null; }
+}
+
 // The checks failed on their latest run, as the gate judges them (gate.mjs failedChecks), from
 // statusCheckRollup nodes.
 export const failedNames = (nodes) => failedChecks(normaliseRollup(nodes));

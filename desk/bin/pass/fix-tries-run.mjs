@@ -63,6 +63,7 @@ import {
 import {
   rerunDraft,
   reviewComments,
+  stepCause,
   updateBranch,
 } from './undraft-run.mjs';
 import { execFileSync } from 'node:child_process';
@@ -132,6 +133,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const calls = {
     // Out of draft, a §4 Check builds check is built as a draft's is, where §3 ci-rerun lets the pass.
     repo: ctx.GH_REPO, base: ctx.DEFAULT_BRANCH, ...ctx.gateLists(), mergeExtra: mergeExtra(), ...ctx.clearsRows, stateChecks: ctx.stateRow.checks,
+    behind,
     build: (failing, gate) => buildCall({ pending: gate?.pending ?? [], running: gate?.running, failing }, { builds: ctx.buildRow.checks, rerun: E.classPerm('ci-rerun'), built: (head) => buildRecord(ctx.BUILD_DIR, n, head), behind }, n, s.head, t),
     ...ctx.driverReruns(n, s.head),
     // Only a merge driver the grant covers reruns a red check, running or started by the supervisor,
@@ -285,8 +287,10 @@ export function heldRound(ctx, t, n, s) {
 // Stage 7 resume (pass/fix-tries.mjs decideResumeConflicts): `requeue` false writes the try on a ticket
 // that spawns as it is, without requeueing it; `fields` ({ field: value }) are written with the try and
 // put back if its requeue is refused; `instead` names what the try replaces, for the report; `status` is
-// the PR as this pass read it, which a review try's round is compared with (heldRound), else pr_status.
-export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, instead = null, status = null } = {}) {
+// the PR as this pass read it, which a review try's round is compared with (heldRound), else pr_status;
+// `undraft` is a draft's record as this pass decided it, not on the ticket yet, which says whose step its
+// STUCK line is.
+export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, instead = null, status = null, undraft = null } = {}) {
   const { E, q, PASS_AT } = ctx;
   // A fix try queued since this pass read the ticket, or one the person sent that has not started, is
   // that try's: no stuck record or other try goes over it, and the spawn starts it.
@@ -299,11 +303,15 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     if (!ctx.dry) q('set', t.key, `base_red=${JSON.stringify(rec)}`);
     t.base_red = rec;
   }
+  // The checks red beside the base's that a person clears are for whoever takes this PR's step. Where that is
+  // not the person, they are said apart, as that owner's, and the base's red is left to be said alone.
+  const own = c.beside ? stepCause(ctx, t, c.beside) : null, apart = !!own?.who;
+  if (apart) ctx.sayWait(own, `${t.key}: RED — PR #${n} is held on the base, and red beside it on what no worker clears: ${c.beside.why}`);
   // Held only on checks the red base names, by their own names or as called jobs (driverHolds, as needs-you
   // reads them), it is one of the PRs the batch's red base line names; held on another too, or red beside
-  // them on a check only a person clears (`theirs`), it keeps its own line.
+  // them on a check the person clears (`theirs`), it keeps its own line.
   const heldOn = c.base_red?.checks ?? [];
-  if (c.call === 'held' && !c.label && !c.theirs?.length && ctx.BASE_RED && heldOn.length && heldOn.every(driverHolds(ctx.BASE_RED.checks.map((b) => b.name), ctx.baseReader.callers))) {
+  if (c.call === 'held' && !c.label && (!c.theirs?.length || apart) && ctx.BASE_RED && heldOn.length && heldOn.every(driverHolds(ctx.BASE_RED.checks.map((b) => b.name), ctx.baseReader.callers))) {
     ctx.baseRedHeld.push(`#${n} (${t.key})`);
     ctx.stuckWaits.push({ key: t.key, cause: 'base red' });
     return;
@@ -319,7 +327,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     return;
   }
   // Held on a check red on the base that no worker repairs: fixing the base, or reverting, is the person's.
-  if (c.call === 'held') { ctx.sayWait('step', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${c.why}`); return; }
+  // Where a reviewer answered the approval red beside it, the line says what they answered (`own.adds`).
+  if (c.call === 'held') { ctx.sayWait(own?.adds ? own : 'step', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${apart ? c.beside.base : own?.adds ? `${c.beside.base}. Red beside it: ${c.beside.why}` : c.why}`); return; }
   if (c.call === 'refresh') { refreshBranch(ctx, t, n, head, c); return; }
   if (c.call === 'wait') { ctx.out.push(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}`); return; }
   if (c.call === 'rerun') {
@@ -340,7 +349,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     // A stopped repeat keeps its failing lines and tries spent, which desk-q and needs-you say (fix-tries.mjs repeatOf).
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks, ...(c.repeat ? { repeat: c.repeat } : {}) } : {};
-    if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
+    if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head || (t.stuck?.act ?? null) !== (c.act ?? null))) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, act: c.act, pr: n, head, at: PASS_AT, ...checks })}`);
     // Kept once the mark clears, so the levers evaluation reads a ticket that was ever stuck as not converged.
     const budget = !!t.was_stuck?.budget || /progress budget:/.test(c.why);
     if (!ctx.dry && (!t.was_stuck || (budget && !t.was_stuck.budget))) q('set', t.key, `was_stuck=${JSON.stringify({ at: t.was_stuck?.at ?? PASS_AT, budget })}`);
@@ -351,7 +360,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
       const now = ctx.queue().tickets[t.key];
       if (now && now.state !== 'running' && now.state !== 'queued' && awaitsAcceptance(now) && ctx.settleAcceptance(now)) return;
     }
-    ctx.sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
+    const now = undraft ? { ...t, pr_status: status ?? t.pr_status, undraft } : t;
+    ctx.sayWait(stepCause(ctx, now, c), `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
   if (c.call === 'requeue' && c.fix?.kind === 'rereview' && heldRound(ctx, t, n, status ?? t.pr_status)) return;
@@ -361,7 +371,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   if (full) { ctx.frozen.prs.push(`#${n} (${t.key})`); ctx.frozen.why ??= full; return; }
   const fc = fixClass(c.fix, t);
   if (ctx.leverFor('failure-class', t) && WAITING_CLASSES.includes(fc.class)) {
-    ctx.sayWait(fc.class === 'missing decision' ? 'answer' : 'priority', `${t.key}: WAITING — PR #${n}: no fix try for ${c.fix.what}, classed ${fc.class}: ${fc.waiting}`);
+    const own = stepCause(ctx, t);
+    ctx.sayWait(fc.class !== 'missing decision' ? 'priority' : own === 'step' ? 'answer' : own, `${t.key}: WAITING — PR #${n}: no fix try for ${c.fix.what}, classed ${fc.class}: ${fc.waiting}`);
     // The wait goes in the run record, where the stale-wait trip reads it (levers-trips.mjs).
     if (!ctx.dry) recordWait(ctx.state, t.key, { class: fc.class, waiting: fc.waiting, blockers: [...new Set(blockersOf(t))], pr: n, head }, PASS_AT);
     return;
@@ -386,7 +397,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     return;
   }
   const quoted = fixTryQuote(f);
-  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
+  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.red ? { red: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
 }

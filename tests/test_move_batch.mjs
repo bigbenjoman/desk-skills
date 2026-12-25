@@ -191,6 +191,8 @@ const moving = {
 };
 const staying = {
   'intake.json': '{"seen":{}}',
+  // The pass's last admit for the standing slot, with what it refused (candidates.mjs admitRun).
+  'candidate-admit.json': '{"at":"then","admitted":null,"refused":[]}',
   'supervisor.agent.log': 'agent\n',
   'levers.jsonl': '{"v":1,"kind":"freeze"}\n',
   'audit.jsonl': '{"v":1}\n',
@@ -208,6 +210,9 @@ const staying = {
   // The repo's record of each supervisor round, and a trim of it in progress (supervisor.mjs noteRound).
   'supervisor.rounds.jsonl': '{"at":"then","steps":{}}\n',
   'supervisor.rounds.jsonl.tmp.4242': '{"at":"then","steps":{}}\n',
+  // What the unblock pass would do, and when it last saw a worker (unblock-pass.mjs).
+  'unblock-ledger.jsonl': '{"at":"then","root":"r"}\n',
+  'unblock-busy.json': '{"at":"then"}\n',
   'ref/acme__web/f.txt': 'a read-only clone is the repo\'s, not a batch\'s\n',
   'batches/OTHER/parks/O-1.json': '{"question":"other batch"}',
 };

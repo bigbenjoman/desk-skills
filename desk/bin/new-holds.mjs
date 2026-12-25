@@ -6,9 +6,14 @@
 //   newHolds(t, s, { defaultBranch, read }) -> null, or { record, holds, changed, fresh, drop, line?, ask? }
 //     t       the queue's ticket: `hold_read` { pr, head, files, asked, asks } is the record of its PR's
 //             reads (files: the first read's; asked: the new files the person was asked about; asks:
-//             those asks, [{ id, files }]), `new_holds` the files held now that the first read did not hold
+//             those asks, [{ id, files }]; hold: what holds the PR at that head, as a merge note, or
+//             null, for a draft, which the merge driver notes none on: step-owner.mjs holdNote), `new_holds` the
+//             files held now that the first read did not hold
 //     s       its PR status (pass/pr-status.mjs): state, pr, head, base
 //     read    () -> gate.mjs held's { head, holds: [{ glob, why, files }] }, or null unread
+//     waitOf  (hold, t with this read as its hold_read) -> what the PR waits on under merge hold note `hold` where
+//             that is not the person's merge (step-owner.mjs heldWait), or null: the line and the ask name its `who`, and the line gives its
+//             `ask`. `hold` is kept on the ask, so needs-you lists it as whoever's step it then is
 //     record  the next hold_read, but for the id of the ask recorded for `ask`, which the caller adds
 //     holds   the next new_holds: held at this head and not by the first read, so a reverted change
 //             clears it; changed: whether it differs from the ticket's
@@ -20,23 +25,26 @@
 //             asked again at the next head. Asks are the repo's (asks.mjs), so a named batch's state
 //             writes them in the standing batch's folder; failed(what, error) hears each that could not be
 //   nowNeedsText(t) -> "now needs your merge: <files>" while the ticket has new holds, else null
-//             (desk-q-model.mjs, which draws the row, re-exported here)
+//             (desk-q-merge-holds.mjs, re-exported here)
 
 import { repoStateOf } from './desk-env.mjs';
 import { addAsk, removeAsk } from './asks.mjs';
-import { andList, NOW_NEEDS, nowNeedsText } from './desk-q-model.mjs';
+import { NOW_NEEDS, nowNeedsText } from './desk-q-merge-holds.mjs';
+import { andList } from './needs-you-contract.mjs';
+import { holdApproval, samePr } from './step-owner.mjs';
 
 export { NOW_NEEDS, nowNeedsText };
 
 const filesOf = (holds) => [...new Set((holds ?? []).flatMap((h) => h.files ?? []))].sort();
 
-export function newHolds(t, s, { defaultBranch, read }) {
+export function newHolds(t, s, { defaultBranch, read, waitOf = () => null }) {
   if (s?.state !== 'OPEN' || !s.head || s.pr == null) return null;
   // A hold falls only on the merge into the default branch: one into a batch base merges past it.
   if (s.base && defaultBranch && s.base !== defaultBranch) return null;
   // A record of another PR (the ticket's earlier one, closed) is no record of this one.
-  const was = t.hold_read?.pr === s.pr ? t.hold_read : null;
-  if (was?.head === s.head) return null;
+  const was = samePr(t.hold_read?.pr, s.pr) ? t.hold_read : null;
+  // A record with held files and no `hold` was made before it was kept, so its head is read once more.
+  if (was?.head === s.head && ('hold' in was || !(was.files?.length || t.new_holds?.length))) return null;
   const r = read();
   if (!r?.head) return null;
   const now = filesOf(r.holds);
@@ -50,15 +58,22 @@ export function newHolds(t, s, { defaultBranch, read }) {
   const gone = stale.flatMap((a) => a.files ?? []);
   const asked = live ? (was.asked ?? []).filter((f) => !gone.includes(f)) : [];
   const fresh = holds.filter((f) => !asked.includes(f));
-  const record = { pr: s.pr, head: r.head, files: own, asked: [...asked, ...fresh], asks: live ? prior.filter((a) => !stale.includes(a)) : [] };
+  // As the merge driver notes a hold, over every hold on the PR, the later files' first: one that wants more
+  // than the PR's approval before one that does not, so the step is its reviewers' only where every hold
+  // wants an approval.
+  const over = (files) => (r.holds ?? []).filter((h) => h.files.some((f) => files.includes(f)));
+  const notes = [...over(holds), ...over(own)].map((h) => `merge hold: ${h.why} — \`${h.glob}\``);
+  const hold = notes.find((n) => !holdApproval(n)) ?? notes[0] ?? null;
+  const record = { pr: s.pr, head: r.head, files: own, asked: [...asked, ...fresh], asks: live ? prior.filter((a) => !stale.includes(a)) : [], hold };
   const changed = JSON.stringify(holds) !== JSON.stringify(t.new_holds ?? []);
   if (!fresh.length) return { record, holds, changed, fresh, drop };
-  const why = r.holds.filter((h) => h.files.some((f) => fresh.includes(f))).map((h) => `\`${h.glob}\`: ${h.why}`).join('; ');
+  const why = over(fresh).map((h) => `\`${h.glob}\`: ${h.why}`).join('; ');
   const it = fresh.length === 1 ? 'it' : 'them';
+  const wait = waitOf(hold, { ...t, hold_read: record }), who = wait?.who, needs = who ? `now needs ${who}` : NOW_NEEDS;
   return {
-    record, holds, changed, fresh, drop, key: t.key,
-    line: `${t.key}: PR #${s.pr} ${NOW_NEEDS}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves the merge to you`,
-    ask: `PR #${s.pr} (${t.key}) ${NOW_NEEDS}: a change pushed after it opened touched ${andList(fresh)}, under §4 Merge holds (${why}), so desk will not merge it. Recommended: keep the change and merge #${s.pr} yourself once it is green, then say done`,
+    record, holds, changed, fresh, drop, key: t.key, hold,
+    line: `${t.key}: PR #${s.pr} ${needs}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves ${who ? `its step to ${who}` : 'the merge to you'}${wait?.ask ? `. It waits first on ${wait.ask}` : ''}`,
+    ask: `PR #${s.pr} (${t.key}) ${needs}: a change pushed after it opened touched ${andList(fresh)}, under §4 Merge holds (${why}), so desk will not merge it. Recommended: keep the change${who ? '' : ` and merge #${s.pr} yourself once it is green, then say done`}`,
   };
 }
 
@@ -69,7 +84,7 @@ export function writeHoldAsks(state, r, failed = () => {}) {
   let asked = r.record.asked;
   if (r.ask) {
     // A wait on the ticket, so pruneAsks drops it once the ticket is finished.
-    try { asks.push({ id: addAsk(dir, r.ask, Date.now(), { until: r.key ? [r.key] : [] }).id, files: r.fresh }); }
+    try { asks.push({ id: addAsk(dir, r.ask, Date.now(), { until: r.key ? [r.key] : [], on: r.key ?? null, hold: r.hold ?? null }).id, files: r.fresh }); }
     // Not asked, so not recorded as asked: the next head's read asks again.
     catch (e) { failed('recorded', e); asked = asked.filter((f) => !r.fresh.includes(f)); }
   }

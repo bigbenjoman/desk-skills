@@ -65,7 +65,7 @@
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
 import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
-import { reviewerGated, set, say, waitOn, judgeDisputes } from './shared.mjs';
+import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
 import { externalReview } from '../review-threads.mjs';
@@ -325,9 +325,9 @@ export function* decideResumeConflicts(s) {
 }
 const lastOf = (s) => String(s ?? '').split('\n').filter(Boolean).at(-1) ?? '';
 function* parkResume(t, parked, dry, why) {
-  if (parked) { yield waitOn(t.key, 'step', `${t.key}: ${why}`); return; }
-  if (dry) { yield waitOn(t.key, 'step', `${t.key} (dry run): would park instead of resuming at Stage 7: ${why}`); return; }
-  yield { type: 'park', key: t.key, question: why };
+  if (parked) { yield stepOn(t.key, `${t.key}: ${why}`); return; }
+  if (dry) { yield stepOn(t.key, `${t.key} (dry run): would park instead of resuming at Stage 7: ${why}`); return; }
+  yield { type: 'park', key: t.key, act: 'conflict', question: why };
   yield say(t.key, 'parked', `${t.key}: ${why}`);
 }
 
@@ -401,7 +401,7 @@ function* fixTry(t, p, s) {
     if (perm !== 'yes') {
       const what = tree ? `merged into ${s.base}, fails §4 Merged-tree check \`${tree.command}\`` : `conflicts with ${s.base}`;
       const fix = tree ? `merge ${s.base} into the PR's branch, fix what the check names, and push` : "resolve it on the PR's branch and push";
-      yield waitOn(t.key, 'grant', `${t.key}: CONFLICT — PR #${n} is out of draft and ${what}, and config §3 ${key} is "${perm}", so no fix worker ${tree ? 'fixes' : 'resolves'} it: ${fix}`);
+      yield stepOn(t.key, `${t.key}: CONFLICT — PR #${n} is out of draft and ${what}, and config §3 ${key} is "${perm}", so no fix worker ${tree ? 'fixes' : 'resolves'} it: ${fix}`, 'grant');
       return;
     }
     // A sweep is rebuilt by its own recorded command before any fix worker is sent to its conflict.
@@ -477,7 +477,7 @@ function* repeatReport(t, p, c, s) {
 function* sweepRedoTry(t, p, s) {
   const n = p.pr;
   const was = t.sweep_redo;
-  if (was?.head === p.head && was.outcome === 'refused') { yield waitOn(t.key, 'step', was.line); return true; }
+  if (was?.head === p.head && was.outcome === 'refused') { yield stepOn(t.key, was.line); return true; }
   const body = yield { type: 'pr-body', key: t.key, pr: n };
   const st = { ticket: t, pr: { number: n, head: p.head, branch: p.branch ?? t.branch, body }, base: s.base, conflict: true };
   const pre = sweepRedo.preconditions(st);
@@ -530,7 +530,7 @@ function* sweepRedoTry(t, p, s) {
     : `${r.reason === 'check' ? 'its check' : 'its sweep command'} \`${r.item}\` failed on the rebuilt branch: ${String(r.output).split('\n').filter(Boolean).at(-1) ?? ''}`;
   const line = `${t.key}: PR #${n} is a sweep in conflict with ${s.base}, and ${why}. Nothing was pushed: ${r.reason === 'scope' ? "widen the sweep's scope, or resolve" : 'resolve'} the conflict on the PR's branch and push`;
   yield record('refused', { reason: r.reason, line });
-  yield waitOn(t.key, 'step', line);
+  yield stepOn(t.key, line);
   return true;
 }
 
@@ -609,7 +609,7 @@ function* liveReviewHold(t, p, c, reads, findings) {
   const rf = fb.review ? yield* findings(fb) : null;
   // Never a review try from the live read's own route: the head has its verdict.
   if (rf && rf.fix?.kind !== 'rereview') return rf;
-  return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass is put to the person` };
+  return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass goes to needs-you` };
 }
 // Whether merges from the base alone moved a ready PR's head since its last clean verdict,
 // read once and only when asked: no unclean review at the head (fb.review), a clean verdict for an older

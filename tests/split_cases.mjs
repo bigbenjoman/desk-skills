@@ -57,6 +57,7 @@ export const SPLITS = [
       ['DS-411', 'a person merges: the driver and you never merge them', 1], // a hold's named routine is the driver's
       ['DS-433', 'pinned, the moment it is green (never a PR under a §4 Merge holds glob)', 1], // it also needs a clean review at its head
       ['DS-466', 'reports it as paused, holds every spawn and resume, and', 1], // with more than one login, only its login is benched
+      ['DS-1864', '`$DESK_STATE/workers/<TICKET>.triage.settings.json`, read-only)', 1], // triage runs on Codex, with no settings file
       ['DS-109', 'freeing its slot, unless its last marker is', 1], // a worker running its suite under the test lock, or waiting for it, is not stalled
       ['DS-435', 'and a head gets one try at most. After two tries', 1], // a conflict counts only conflict tries
       ['DS-429', 'Only none matched is reported under `WAITING ON YOU`. Only the body\'s', 1], // a crashed upload is tried again
@@ -276,6 +277,9 @@ export const SPLITS = [
       ['issue-1561', 'heading from the results file, tested by', 1],
       // a seat the rereview-seats lever drops but samples in shadow is recorded `shadow`
       ['DS-1438', 'each `ran` or `died` (Phase 3).', 1],
+      // the lever-off probe is codex-exec.mjs review, the finder's and refuter's own call, and it may exit 78
+      ['DS-1935', '- The probe, as **one `codex`-prefixed command**', 1],
+      ['DS-1935', 'Exit 0 with `CODEX_OK` is usable.', 1],
     ],
   },
   {
@@ -386,6 +390,9 @@ export const SPLITS = [
       ['DS-1531', 'The code reviewer (config §4 People) reads findings on the PR.', 1],
       ['DS-1588', '```bash desk-env test-scope # scope=related|full|none', 1], // test-scope also says full-ci
       ['DS-1644', 'The typecheck takes the same lock, so typecheck and tests never overlap.', 1], // shortened for lint-scope's pre-push line
+      // the lever-off probe is codex-exec.mjs review, the finder's and refuter's own call, which never reads stdin
+      ['DS-1935', '**Keep every codex call a single `codex`-prefixed command.**', 1],
+      ['DS-1935', '- **No output at all**: the harness denied it', 1],
     ],
   },
 ];

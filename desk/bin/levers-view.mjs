@@ -18,8 +18,9 @@
 // (the per-ticket outcome rows each evaluation used), the newest phase0-baseline-*.txt, and in the
 // repo's state folder and each named batch's its supervisor.json, health.json and post-merge.jsonl;
 // plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, the bench's results file
-// (bench-results.jsonl in the desk usage dir, bench-report.mjs), and each repo's change log
-// (desk-changes.mjs: git on its primary checkout, its config backups); and, while no repo is on auto,
+// (bench-results.jsonl in the desk usage dir, bench-report.mjs), each repo's change log
+// (desk-changes.mjs: git on its primary checkout, its config backups), and its stuck intervals and every
+// batch's passes.jsonl; and, while no repo is on auto,
 // every batch's merged tickets (measuredRows). A line that does not parse makes
 // the panels that read its file `error`, naming the file and line, and the rest build. The files it
 // writes as it builds are its own caches of each merged ticket's spend, levers/change-spend.json, and
@@ -29,11 +30,10 @@
 // 90% interval and n; a point estimate is hidden below 10 per arm; a guardrail may read breached early
 // but never ok early; cost is worded against its non-inferiority margin, and a saving is stated only
 // for an adopted lever whose whole interval is under 1.00; unknown is null, never 0.
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, BATCHES_DIR, codingPinOf, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, repoConfigValue, repoConfigValues, repoDirs, rowArms, rowStates, rowTrial, shownNames, subscriptionsPath } from './desk-env.mjs';
+import { HOME, BATCHES_DIR, codingPinOf, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, parseWorkerLocation, repoConfigValue, repoConfigValues, repoDirs, rowArms, rowStates, rowTrial, shownNames, subscriptionsPath } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
@@ -56,6 +56,8 @@ import { readAsks } from './ask-ledger.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { holdFigures, repoIntervals } from './hold-hours.mjs';
+import { idleFrom, idleWeeks } from './idle-hours.mjs';
+import { repoStates, runningSince } from './pass-metrics.mjs';
 import { BANDS, CALIBRATION_DAYS, NO_WEIGHTS, READING, localRequests, quotaFigures, requestsCachePath } from './quota-per-ticket.mjs';
 import { weightsPath } from './usage-files.mjs';
 import { claudeLogins } from './claude-logins.mjs';
@@ -65,12 +67,11 @@ import { sizeOf } from './desk-q-eta.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
-import { workerLogs } from './worker-cost.mjs';
-import { logMemo, logsPrint } from './log-fingerprints.mjs';
+import { logMemo } from './log-fingerprints.mjs';
 import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, cloudUsageMissing, excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
 import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
-import { spawnRecords, ticketHours, ticketRow, ticketSpend, timeMissing } from './phase0-report.mjs';
+import { spawnRecords, ticketHours, ticketRow, ticketSig, ticketSpend, timeMissing } from './phase0-report.mjs';
 import { quantile } from './quantile.mjs';
 
 export const VERSION = 1;
@@ -343,12 +344,6 @@ export function measuredRows(slug, batches, now, memo) {
     }
   }
   return out;
-}
-
-// A ticket's queue entry and the names, sizes and times of its worker logs, hashed: what its spend and
-// row are read from.
-function ticketSig(state, t) {
-  return createHash('sha256').update(JSON.stringify(t)).update(logsPrint(workerLogs(state, t.key, t.added_at))).digest('hex').slice(0, 16);
 }
 
 // ---- the four trend metrics -------------------------------------------------------------------------------
@@ -956,7 +951,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), idle_work: idleWorkPanel(configured, root, configRoot, now, tz), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
@@ -1137,17 +1132,40 @@ export function cloudCapture(configured, root, from, now) {
   return { sessions: ended.length, missing, missing_share: ended.length ? round(missing / ended.length, 4) : null };
 }
 
+// A repo's live batches as stuck-time.mjs's readers take them, null (every batch read as live) where they
+// cannot be listed.
+const liveBatches = (slug) => { try { return ST.liveOf(listBatches(slug)); } catch { return null; } };
+
 // Each repo's time parked by cause (stuck-time.mjs weekSummary) this ISO week and last, for the repos
 // with a ticket stuck in either: { repos: [{ name, weeks: [this week's, last week's] }] }.
 function stuckTimePanel(configured, root, now) {
   const names = shownNames(configured.map((r) => r.slug));
-  const liveOf = (slug) => { try { return ST.liveOf(listBatches(slug)); } catch { return null; } };
   const repos = configured.map((r, i) => {
-    const live = liveOf(r.slug);
+    const live = liveBatches(r.slug);
     return { name: names[i], weeks: [0, 1].map((weeksAgo) => ST.weekSummary(join(root, r.slug), { now, weeksAgo, live })) };
   })
     .filter((r) => r.weeks.some((w) => w.tickets));
   return { repos };
+}
+
+// Whether repo `slug` uses cloud workers: its config starts them (one that cannot be read may), or a cloud
+// session of its has ended.
+function usesCloud(slug, root, configRoot) {
+  const row = (id) => repoConfigValue(slug, id, configRoot);
+  try { if (parseWorkerLocation(row('worker-location') ?? 'local') === 'cloud' || row('pushed-cloud') === 'on') return true; } catch { return true; }
+  return readEnded(join(root, slug)).size > 0;
+}
+
+// Each repo's hours a week with no worker running while a ticket was stuck (idle-hours.mjs), over every
+// batch's passes, archived ones included: { repos: [{ name, weeks }] }, a repo with none recorded kept.
+function idleWorkPanel(configured, root, configRoot, now, tz) {
+  const names = shownNames(configured.map((r) => r.slug));
+  const states = new Map(repoStates(root).map((r) => [r.slug, r.states]));
+  const repos = configured.map((r, i) => ({ name: names[i], weeks: idleWeeks({
+    batches: (states.get(r.slug) ?? []).map((s) => runningSince(s, idleFrom(now), { used: usesCloud(r.slug, root, configRoot) })),
+    intervals: ST.readCounted(join(root, r.slug), liveBatches(r.slug)), now, tz,
+  }) }));
+  return panel(repos.some((r) => r.weeks.some((w) => w.idle_hours != null)) ? 'ok' : 'empty', { repos });
 }
 
 // What build.json records: when it built, how long it took, each input's age and every panel error.

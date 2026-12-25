@@ -7,7 +7,7 @@
 // batches/.done/ and hands open ticket PRs to the digest. An epic planned, handed over and closed out
 // with --batch beside a live standing batch never writes the standing queue. PR states are injected, so
 // no gh runs.
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, utimesSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, symlinkSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -206,6 +206,21 @@ t('DS-312 AC4 a declined plan discards the batch', r.code === 0 && !existsSync(d
 t('DS-312 AC4 and feat/x-5 is gone from origin', onOrigin('feat/x-5'), false);
 t('DS-312 AC4 the standing batch is unchanged', readFileSync(standingQ, 'utf8'), standingBefore);
 
+// Children admitted held until their release while the epic's plan waited: seeding the plan keeps each on
+// that hold, with the plan's own park under it, and seeds the rest.
+g(REPO, 'push', '-q', 'origin', 'main:feat/x-5');
+batch(['start', 'X-5', 'feat/x-5', '--batch', 'X-5']);
+triaged('X-5', ['X-6', 'X-7', 'X-8']);
+const child = (k, more) => { const f = join(namedS('X-5'), 'triage', `${k}.json`); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), ...more })); };
+child('X-8', { size: 'XL' });
+for (const k of ['X-7', 'X-8']) cli('queue.mjs', ['--batch', 'X-5', 'admit', k, '--by', 'ben', '--until-release']);
+r = plan('X-5', ['X-6', 'X-7', 'X-8']);
+const { 'X-6': x6, 'X-7': x7, 'X-8': x8 } = readQ('X-5').tickets;
+t('DS-1865 a plan with children on hold until their release is seeded whole, asking only about the XL one', `${r.code} ${r.out.includes('queue seeded.')} ${x6?.state} ${x7?.branch} ${x8?.branch}`, '11 true triaged feat/X-7 feat/X-8');
+t('DS-1865 each stays on its hold, a park the plan gives it kept under it',
+  [x7, x8].map((x) => `${x?.state} ${x?.park?.kind} ${x?.park?.holder} ${/^size XL/.test(x?.park?.own?.question ?? '')}`).join('; '), 'parked capacity ben false; parked capacity ben true');
+batch(['discard', 'X-5', '--batch', 'X-5']);
+
 // AC1: expanded and planned with --batch, the children are seeded into the epic's queue only.
 g(REPO, 'push', '-q', 'origin', 'main:feat/x-5');
 t('DS-312 AC1 setup: X-5 starts again', batch(['start', 'X-5', 'feat/x-5', '--batch', 'X-5']).code, 0);
@@ -272,10 +287,12 @@ rmSync(dirname(namedQ('X-5')), { recursive: true, force: true });
 rmSync(namedS('X-5'), { recursive: true, force: true });
 rmSync(standingQ, { force: true });
 
-// The archive check, with PR states injected: {pr: state}. Every merged PR merged at MERGED_AT.
+// The archive check, with PR states injected: {pr: state}. Every merged PR merged at MERGED_AT, as OID
+// unless `oid` says otherwise.
 const MERGED_AT = '2026-10-30T12:00:00Z';
-const archive = (name, states) => run(`const s = ${JSON.stringify(states)}; const b = B.listBatches().find((x) => x.name === '${name}');
-  console.log(JSON.stringify(A.archiveCheck(b, { state: (n) => s[n] ?? 'OPEN', mergedAt: (n) => (s[n] === 'MERGED' ? '${MERGED_AT}' : null) })))`);
+const OID = 'c'.repeat(40);
+const archive = (name, states, oid = OID) => run(`const s = ${JSON.stringify(states)}; const b = B.listBatches().find((x) => x.name === '${name}');
+  console.log(JSON.stringify(A.archiveCheck(b, { state: (n) => s[n] ?? 'OPEN', mergedAt: (n) => (s[n] === 'MERGED' ? '${MERGED_AT}' : null), commit: () => ${JSON.stringify(oid)} })))`);
 const res = (x) => { try { return JSON.parse(x.out); } catch { return { err: x.err }; } };
 const handed = (n) => { try { return JSON.parse(readFileSync(join(namedS(n), 'handed.json'), 'utf8')); } catch { return {}; } };
 
@@ -417,6 +434,94 @@ a = res(archive('X-3', { 9: 'MERGED', 10: 'MERGED' }));
 t('AC5 a second X-3 archives beside the first', a.archived === true && existsSync(doneQ('X-3')) && (a.log ?? []).join(' ').includes('.done/X-3.'), true);
 t('AC5 a last promotion merged is logged as merged', (a.log ?? []).join(' ').includes('its promotion PR #9 is merged'), true);
 
+// DS-1868: a merge no pass recorded wakes the supervisor for what the standing batch holds behind the epic
+// or behind a child, once the merge can be read: as it is recorded, or as the batch is archived.
+{
+  const exits = join(HOME, '.desk-autopilot', SLUG, 'exits');
+  const woken = () => { const got = existsSync(exits) ? readdirSync(exits).map((f) => f.split('.')[0]).sort().join(' ') : ''; rmSync(exits, { recursive: true, force: true }); return got; };
+  const behind = (key, by) => ({ key, state: 'parked', held_by: by, held_outside: by, park: { kind: 'hold', question: `held by orchestrator: blocked by ${by}` } });
+  mkdirSync(join(HOME, '.desk-autopilot', SLUG), { recursive: true });
+  writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 's', tickets: { 'S-1': behind('S-1', 'W-2'), 'S-2': behind('S-2', 'W-1'), 'S-3': behind('S-3', 'S-9') } }));
+  const child = (more = {}) => ({ 'W-2': { key: 'W-2', state: 'done', result: { pr: 10 }, merged_at: '2026-10-30T11:00:00Z', ...more } });
+  const put = (q) => { writeQ('W-1', { epic: 'W-1', base: 'feat/w-1', promotion: { pr: 9 }, ...q }); mkdirSync(namedS('W-1'), { recursive: true }); };
+  const gone = () => { for (const d of [namedQ('W-1'), doneQ('W-1')]) rmSync(dirname(d), { recursive: true, force: true }); for (const d of [namedS('W-1'), doneS('W-1')]) rmSync(d, { recursive: true, force: true }); };
+  woken();
+
+  put({ tickets: child({ follow_on: [{ step: 'check on staging', row: 'staging-write' }] }) });
+  a = res(archive('W-1', { 9: 'MERGED', 10: 'MERGED' }));
+  t('DS-1868 an epic PR a person merged is recorded with its commit and wakes both, though the batch still waits', `${a.archived} ${readQ('W-1').promotion?.merged_at} ${readQ('W-1').promotion?.merge_commit} ${woken()}`, `false ${MERGED_AT} ${OID} S-1 S-2`);
+  archive('W-1', { 9: 'MERGED', 10: 'MERGED' }, 'd'.repeat(40));
+  t('DS-1868 and the next tick wakes nothing again, nor asks for the commit', `${woken()} ${readQ('W-1').promotion_commits ?? 'none'}`, ' none');
+  gone();
+
+  // A commit that does not read leaves the merge recorded, and a later tick fills it in where
+  // promotionPr, and so revert-first.mjs, reads it.
+  const landing = () => res(run(`const { promotionPr } = await import('${join(BIN, 'batch-state.mjs')}'); const q = ${JSON.stringify(readQ('W-1'))}; console.log(JSON.stringify(promotionPr(q, q.tickets['W-2'])))`));
+  for (const [form, more] of [['an epic PR', {}], ['a feature batch\'s last promotion', { feature: true }]]) {
+    put({ ...more, tickets: child({ follow_on: [{ step: 'check on staging', row: 'staging-write' }] }) });
+    archive('W-1', { 9: 'MERGED', 10: 'MERGED' }, null);
+    const first = landing();
+    archive('W-1', { 9: 'MERGED', 10: 'MERGED' });
+    t(`DS-1868 ${form} whose commit did not read is recorded, and the next tick fills the commit in`, `${first.merged_at} ${first.merge_commit} ${landing().merge_commit} ${woken()}`, `${MERGED_AT} null ${OID} S-1 S-2`);
+    gone();
+  }
+
+  put({ feature: true, promotion: { pr: 9, slice: 2, merged: [{ pr: 8, slice: 1, merged_at: '2026-10-29T12:00:00Z' }] }, tickets: child() });
+  a = res(archive('W-1', { 9: 'MERGED', 10: 'MERGED' }));
+  t('DS-1868 a feature batch\'s last promotion is recorded as a pass records it, and wakes both', `${a.archived} ${existsSync(doneQ('W-1')) && JSON.stringify(JSON.parse(readFileSync(doneQ('W-1'), 'utf8')).promotion.merged?.[1])} ${woken()}`,
+    `true ${JSON.stringify({ pr: 9, slice: 2, merged_at: MERGED_AT, merge_commit: OID })} S-1 S-2`);
+  gone();
+
+  // A feature batch's merge that was not its last, a child being parked or finished with nothing merged:
+  // it wakes both once and is not recorded as a slice, which a pass does as it opens the next.
+  for (const [what, other] of [['parked', { state: 'parked', park: { question: 'which copy?' } }], ['finished with nothing merged', { state: 'done', result: { summary: 'nothing to change' } }]]) {
+    put({ feature: true, tickets: { ...child(), 'W-3': { key: 'W-3', ...other } } });
+    a = res(archive('W-1', { 9: 'MERGED', 10: 'MERGED' }));
+    t(`DS-1868 a promotion merged with a child ${what} wakes both and is not recorded as the last`, `${a.archived} ${readQ('W-1').promotion.merged ?? 'none'} ${JSON.stringify(readQ('W-1').promotion.landed)} ${woken()}`,
+      `false none ${JSON.stringify({ pr: 9, merged_at: MERGED_AT })} S-1 S-2`);
+    archive('W-1', { 9: 'MERGED', 10: 'MERGED' });
+    const again = woken();
+    // As pass/promotion-pr.mjs opening records it, with the next slice's PR.
+    cli('queue.mjs', ['--batch', 'W-1', 'set-batch', `promotion=${JSON.stringify({ pr: 12, slice: 2, since: MERGED_AT, merged: [{ pr: 9, slice: 1, merged_at: MERGED_AT, merge_commit: OID }] })}`]);
+    t(`DS-1868 and neither the next tick nor the pass recording it wakes again (${what})`, `${again}|${woken()}`, '|');
+    gone();
+  }
+  // The parked child dropped since: the merge is the last after all, and is recorded so.
+  put({ feature: true, promotion: { pr: 9, landed: { pr: 9, merged_at: MERGED_AT } }, tickets: child() });
+  a = res(archive('W-1', { 9: 'MERGED', 10: 'MERGED' }));
+  t('DS-1868 a merge that becomes the last is recorded as the last, and wakes nothing again', `${a.archived} ${existsSync(doneQ('W-1')) && JSON.parse(readFileSync(doneQ('W-1'), 'utf8')).promotion.merged?.[0]?.merge_commit} ${woken()}`, `true ${OID} `);
+  gone();
+  // An epic PR merged with a child parked is recorded as the merge driver records it: a ticket held
+  // behind the epic is released from that record (batches.mjs epicMerged).
+  put({ tickets: { ...child(), 'W-3': { key: 'W-3', state: 'parked', park: { question: 'which copy?' } } } });
+  a = res(archive('W-1', { 9: 'MERGED', 10: 'MERGED' }));
+  t('DS-1868 an epic PR merged with a child parked is recorded and wakes both', `${a.archived} ${readQ('W-1').promotion.merged_at} ${readQ('W-1').promotion.merge_commit} ${woken()}`, `false ${MERGED_AT} ${OID} S-1 S-2`);
+  gone();
+  // A live pass records the merge itself, and its unwritten changes to the record must not meet this one.
+  put({ feature: true, tickets: { ...child(), 'W-3': { key: 'W-3', state: 'parked', park: { question: 'which copy?' } } } });
+  writeFileSync(join(namedS('W-1'), 'orchestrator.lock'), JSON.stringify({ pid: process.pid }));
+  archive('W-1', { 9: 'MERGED', 10: 'MERGED' });
+  t('DS-1868 a live pass is left to record the merge', `${JSON.stringify(readQ('W-1').promotion)} ${woken()}`, '{"pr":9} ');
+  gone();
+
+  const with_ = (o) => res(run(`const b = B.listBatches().find((x) => x.name === 'W-1'); console.log(JSON.stringify(A.archiveCheck(b, { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}', commit: () => null, ${o} })))`));
+  put({ tickets: child() });
+  a = with_('record: () => \'the queue is locked\'');
+  t('DS-1868 a merge that could not be recorded wakes both as the batch is archived', `${a.archived} ${woken()}`, 'true S-1 S-2');
+  gone();
+
+  put({ promotion: null, started_at: '2026-10-01T00:00:00Z', tickets: child() });
+  a = with_('ahead: () => 0');
+  t('DS-1868 a base that reached main with no promotion PR wakes what waits on its child', `${a.archived} ${woken()}`, 'true S-1');
+  gone();
+
+  put({ tickets: child() });
+  a = res(archive('W-1', { 9: 'CLOSED', 10: 'MERGED' }));
+  t('DS-1868 a closed promotion landed nothing, and wakes nothing', `${a.archived} ${woken()}`, 'true ');
+  gone();
+  rmSync(standingQ, { force: true });
+}
+
 // DS-784: a child whose follow-on steps needs-you held until the last promotion merged keeps the batch,
 // stamped with that merge so needs-you lists it, and the batch is archived once the steps are done.
 const stepsLeft = { key: 'X-13', state: 'done', result: { pr: 13 }, merged_at: '2026-10-30T11:00:00Z', follow_on: [{ step: 'check on staging', row: 'staging-write' }] };
@@ -462,7 +567,7 @@ rmSync(dirname(namedQ('X-12')), { recursive: true, force: true });
 {
   const counted = (name, states) => res(run(`const s = ${JSON.stringify(states)}; const asked = [];
     const b = B.listBatches().find((x) => x.name === '${name}');
-    const a = A.archiveCheck(b, { state: (n) => { asked.push(String(n)); return s[n] ?? 'OPEN'; }, mergedAt: (n) => { asked.push(\`at \${n}\`); return s[n] === 'MERGED' ? '${MERGED_AT}' : null; } });
+    const a = A.archiveCheck(b, { state: (n) => { asked.push(String(n)); return s[n] ?? 'OPEN'; }, mergedAt: (n) => { asked.push(\`at \${n}\`); return s[n] === 'MERGED' ? '${MERGED_AT}' : null; }, commit: (n) => { asked.push(\`commit \${n}\`); return null; } });
     console.log(JSON.stringify({ ...a, asked }))`));
   const before = '2026-10-30T11:00:00Z';
   mkdirSync(namedS('R-1'), { recursive: true });
@@ -490,7 +595,7 @@ rmSync(dirname(namedQ('X-12')), { recursive: true, force: true });
   rmSync(doneS('R-1'), { recursive: true, force: true });
   // A ticket recorded merged after the promotion still has to be promoted: kept, still with no read.
   mkdirSync(namedS('R-1'), { recursive: true });
-  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged: [{ pr: 9, slice: 1, merged_at: MERGED_AT }] }, tickets: {
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged: [{ pr: 9, slice: 1, merged_at: MERGED_AT, merge_commit: OID }] }, tickets: {
     'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: '2026-10-30T13:00:00Z' },
   } });
   a = counted('R-1', {});
@@ -505,7 +610,7 @@ rmSync(dirname(namedQ('X-12')), { recursive: true, force: true });
   t('DS-1395 an epic PR recorded merged, a child still queued: kept, the child left queued', `${a.archived} ${readQ('R-1').tickets['R-6'].state}`, 'false queued');
   // A reworked ticket whose later PR merged after the epic PR (merge.at) still has to be promoted, even
   // with a no-PR ticket beside it.
-  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT }, tickets: {
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT, merge_commit: OID }, tickets: {
     'R-2': { key: 'R-2', state: 'done', result: { pr: 23 }, merged_at: before, merged_pr: [20], merge: { pr: 23, at: '2026-10-30T13:00:00Z' },
       pr_status: { pr: 23, state: 'MERGED', merged_at: '2026-10-30T13:00:00Z' } },
     'R-5': { key: 'R-5', state: 'done', result: { summary: 'nothing to change' } },
@@ -602,7 +707,7 @@ a = res(archive('X-12', { 9: 'MERGED' }));
 t('DS-523 a merged slice no pass recorded as last: not archived, nothing moved', a.archived === false && readQ('X-12').tickets['X-13']?.state === 'queued', true);
 // A refused move, or a closed promotion, hands the ticket to the digest and holds the archive.
 const archiveMove = (name, states, why) => run(`const s = ${JSON.stringify(states)}; const b = B.listBatches().find((x) => x.name === '${name}');
-  console.log(JSON.stringify(A.archiveCheck(b, { state: (n) => s[n] ?? 'OPEN', mergedAt: (n) => (s[n] === 'MERGED' ? '${MERGED_AT}' : null), move: () => ${JSON.stringify(why)} })))`);
+  console.log(JSON.stringify(A.archiveCheck(b, { state: (n) => s[n] ?? 'OPEN', mergedAt: (n) => (s[n] === 'MERGED' ? '${MERGED_AT}' : null), commit: () => '${OID}', move:() => ${JSON.stringify(why)} })))`);
 writeQ('X-12', { epic: 'X-12', base: 'feat/x-12', promotion: lastRecorded, tickets: { 'X-13': { key: 'X-13', state: 'triaged' } } });
 a = res(archiveMove('X-12', { 9: 'MERGED' }, 'the standing batch is not running'));
 t('DS-523 AC3 a refused move: not archived', a.archived === false && existsSync(namedQ('X-12')), true);
@@ -641,6 +746,11 @@ r = run(`const S = await import('${join(BIN, 'batch-state.mjs')}'); const Dc = a
   const q = ${JSON.stringify(p17.question ?? '')};
   console.log(S.leftPark({ state: 'parked', park: { question: q } }), Dc.presort([{ kind: 'parked', lane: 'A', ticket: 'X-17', text: q }]).hand.length)`);
 t('DS-523 AC3 leftPark reads it, and the decider hands it to the person', r.out, 'true 1');
+const onHold = { key: 'X-21', state: 'parked', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true, since: MERGED_AT } };
+writeQ('X-12', { epic: 'X-12', base: 'feat/x-12', promotion: lastRecorded, tickets: { 'X-21': onHold } });
+a = res(archiveMove('X-12', { 9: 'MERGED' }, 'still refused'));
+t('DS-1865 a leftover on hold until its release whose move is refused is handed on, still on that hold',
+  `${Object.values(handed('X-12')).some((e) => e.ticket === 'X-21' && e.text.includes('still refused'))} ${readQ('X-12').tickets['X-21']?.park?.kind} ${(a.lines ?? []).join(' ').includes('could not be parked')}`, 'true capacity false');
 writeQ('X-12', { epic: 'X-12', base: 'feat/x-12', promotion: { pr: 9 }, tickets: { 'X-14': { key: 'X-14', state: 'failed' } } });
 a = res(archiveMove('X-12', { 9: 'CLOSED' }, null));
 t('DS-523 AC3 a closed promotion: its left ticket is handed on, not moved', a.archived === false && !!readQ('X-12').tickets['X-14'] && Object.values(handed('X-12')).some((e) => e.ticket === 'X-14' && e.text.includes('was closed')), true);
@@ -672,7 +782,7 @@ const stops = join(namedS('X-4'), 'stops.log');
 const stopsMade = () => (existsSync(stops) ? readFileSync(stops, 'utf8').trim().split('\n').filter(Boolean) : []);
 const archiveStop = (name, states) => run(`const s = ${JSON.stringify(states)}; const b = B.listBatches().find((x) => x.name === '${name}');
   const { appendFileSync } = await import('node:fs');
-  console.log(JSON.stringify(A.archiveCheck(b, { state: (n) => s[n] ?? 'OPEN', mergedAt: (n) => (s[n] === 'MERGED' ? '${MERGED_AT}' : null), stop: (p) => appendFileSync('${stops}', p + '\\n') })))`);
+  console.log(JSON.stringify(A.archiveCheck(b, { state: (n) => s[n] ?? 'OPEN', mergedAt: (n) => (s[n] === 'MERGED' ? '${MERGED_AT}' : null), commit: () => '${OID}', stop:(p) => appendFileSync('${stops}', p + '\\n') })))`);
 const driverLock = join(namedS('X-4'), 'merge-driver.lock.d');
 mkdirSync(driverLock, { recursive: true });
 writeFileSync(join(driverLock, 'pid'), String(process.pid));
@@ -696,6 +806,49 @@ a = res(archiveStop('X-4', { 9: 'MERGED' }));
 t('DS-525 AC1 the next tick archives it', a.archived === true && !existsSync(namedQ('X-4')), true);
 t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(' ').includes(`its merge driver (pid ${process.pid}) was stopped for it`), true);
 
+// DS-1797 AC1: a stop told for the archive stands only while the batch has nothing left to merge. Work
+// read for certain lifts it (the repo's driver skips the batch while it stands, sweepSkip) and wakes the
+// repo's driver; a PR whose state did not read keeps it. `wake` is injected and counted.
+{
+  const S = namedS('X-5'), stopFile = join(S, 'archive-driver-stopped.json');
+  const told = () => { mkdirSync(S, { recursive: true }); writeFileSync(stopFile, `${JSON.stringify({ pid: 4242, at: MERGED_AT })}\n`); };
+  const ask = (states) => res(run(`const s = ${JSON.stringify(states)}; const b = B.listBatches().find((x) => x.name === 'X-5'); let woke = 0;
+    const a = A.archiveCheck(b, { state: (n) => s[n] ?? null, mergedAt: () => '${MERGED_AT}', commit: () => '${OID}', stop: () => {}, wake: () => { woke += 1; } });
+    const { readQueue } = await import('${join(BIN, 'batch-state.mjs')}');
+    console.log(JSON.stringify({ ...a, woke, skip: B.sweepSkip(b, readQueue(b.queue), { by: 'config' }) }))`));
+  const lifted = (a, why) => (a.lines ?? []).some((l) => l.includes(`batch X-5 is not finished after all (${why})`) && l.includes('(pid 4242)'));
+  const q5 = (tickets, more = {}) => writeQ('X-5', { epic: 'X-5', base: 'feat/x-5', supervised: true, promotion: { pr: 9 }, tickets, ...more });
+  q5({ 'X-51': { key: 'X-51', state: 'running' } }); told();
+  a = ask({ 9: 'MERGED' });
+  t('DS-1797 AC1 a ticket running in a batch told to stop for its archive lifts the stop and wakes the driver', `${existsSync(stopFile)} ${a.woke} ${a.skip}`, 'false 1 null');
+  t('DS-1797 AC1 the report names the batch, why, and the driver told', lifted(a, 'X-51 runs in it'), true);
+  a = ask({ 9: 'MERGED' });
+  t('DS-1797 AC1 with no stop standing the check says and wakes nothing more', `${a.woke} ${(a.lines ?? []).some((l) => l.includes('not finished after all'))}`, '0 false');
+  q5({ 'X-52': { key: 'X-52', state: 'done', result: { pr: 52 } } }); told();
+  a = ask({ 9: 'CLOSED' });
+  t('DS-1797 AC1 a ticket PR whose state did not read keeps the stop', `${existsSync(stopFile)} ${a.woke} ${a.skip}`, 'true 0 left to be archived');
+  a = ask({ 9: 'CLOSED', 52: 'OPEN' });
+  t('DS-1797 AC1 a ticket PR open in a shut batch lifts the stop, so the driver covers it again', `${existsSync(stopFile)} ${a.woke} ${a.skip} ${lifted(a, 'ticket PR #52 open in it')}`, 'false 1 null true');
+  q5({ 'X-53': { key: 'X-53', state: 'queued' } }, { promotion: undefined }); told();
+  a = ask({});
+  t('DS-1797 AC1 a ticket waiting to run in a batch with no promotion lifts it too', `${existsSync(stopFile)} ${lifted(a, 'X-53 waits to run in it')}`, 'false true');
+  // A shut batch keeps the tickets its archive parked; a promotion read that fails must not read them as
+  // work, or the stop is lifted and the next clean read stops the repo's driver again.
+  q5({ 'X-54': { key: 'X-54', state: 'parked', park: { question: 'left in batch X-5 after its promotion PR #9 closed' } } }); told();
+  a = ask({});
+  t('DS-1797 AC1 an unread promotion keeps the stop on a batch whose tickets the archive parked', `${existsSync(stopFile)} ${a.woke}`, 'true 0');
+  q5({ 'X-55': { key: 'X-55', state: 'queued' } }); told();
+  a = ask({});
+  t('DS-1797 AC1 an unread promotion keeps the stop on a ticket waiting to run too', `${existsSync(stopFile)} ${a.woke}`, 'true 0');
+  a = ask({ 9: 'OPEN' });
+  t('DS-1797 AC1 and the same batch read for certain lifts it', `${existsSync(stopFile)} ${a.woke} ${lifted(a, 'X-55 waits to run in it')}`, 'false 1 true');
+  q5({ 'X-54': { key: 'X-54', state: 'parked', park: { question: 'left in batch X-5 after its promotion PR #9 closed' } } }); told();
+  a = ask({ 9: 'CLOSED' });
+  t('DS-1797 AC1 a ticket the archive parked is never work that lifts the stop', `${existsSync(stopFile)} ${a.woke}`, 'true 0');
+  rmSync(dirname(namedQ('X-5')), { recursive: true, force: true });
+  rmSync(S, { recursive: true, force: true });
+}
+
 // DS-1529: a held batch that still waits on something is neither logged as ready nor marked for the
 // batch-archive promise as an archive due; one with nothing left to wait for is both, and the promise
 // raises if no archive follows.
@@ -706,7 +859,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const lockDir = join(namedS('W-1'), 'merge-driver.lock.d');
   const passLock = join(namedS('W-1'), 'orchestrator.lock');
   const ask = (stop) => res(run(`const b = B.listBatches().find((x) => x.name === 'W-1'); const told = [];
-    const a = A.archiveCheck(b, { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}', stop: (p) => { told.push(p); ${stop} } });
+    const a = A.archiveCheck(b, { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}', commit: () => '${OID}', stop: (p) => { told.push(p); ${stop} } });
     console.log(JSON.stringify({ ...a, told }))`));
   const steps = [{ step: 'check on staging', row: 'staging-write' }];
   const merged = (key, pr, more = {}) => ({ [key]: { key, state: 'done', result: { pr }, merged_at: '2026-10-30T11:00:00Z', ...more } });
@@ -783,6 +936,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'T-14': { key: 'T-14', ...held('S-5') },
     'T-15': { key: 'T-15', state: 'triaged', merge_after: 'S-6' },
     'T-16': { key: 'T-16', state: 'triaged', merge_after: 'S-6' },
+    'T-17': { key: 'T-17', state: 'parked', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true, held_by: 'B-1|OUT-1', held_outside: 'OUT-1' } },
     'P-1': { key: 'P-1', state: 'triaged' },
     'O-1': { key: 'O-1', state: 'triaged', merge_order: 'P-1' },
     'O-2': { key: 'O-2', state: 'triaged', merge_order: 'P-1|B-2' },
@@ -800,7 +954,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const yState = (...p) => join(namedS('Y-1'), ...p);
   mkdirSync(yState('triage'), { recursive: true });
   const onB1 = [{ key: 'B-1', category: 'indeterminate' }];
-  const recs = { 'T-1': { blockers: onB1 }, 'T-4': { blockers: onB1, lane: 'C' }, 'T-8': { blockers: onB1 }, 'T-9': { blockers: [{ key: 'B-2', category: 'done' }] },
+  const recs = { 'T-1': { blockers: onB1 }, 'T-17': { blockers: onB1 }, 'T-4': { blockers: onB1, lane: 'C' }, 'T-8': { blockers: onB1 }, 'T-9': { blockers: [{ key: 'B-2', category: 'done' }] },
     'T-12': { blockers: [{ key: 'S-4', category: 'done' }] }, 'T-13': { blockers: [{ key: 'S-4', category: 'indeterminate' }] },
     'T-14': { blockers: [{ key: 'S-5', category: 'indeterminate' }] },
     'T-15': { blockers: [{ key: 'S-6', category: 'done' }], blocker_needs: { 'S-6': { needs: 'merge', why: 'the rollout flag must land first' } } },
@@ -810,7 +964,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'O-5': { blockers: [{ key: 'P-4', category: 'indeterminate' }], blocker_needs: { 'P-4': { needs: 'build', why: 'it reads the new table' } } },
     'O-6': { blockers: [{ key: 'P-5', category: 'indeterminate' }], blocker_needs: { 'P-5': { needs: 'merge', why: 'both add a line to one list' } } },
     'O-7': { blockers: [{ key: 'P-6', category: 'done' }], blocker_needs: { 'P-6': { needs: 'merge', why: 'both add a line to one list' } } } };
-  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6', 'P-6', 'O-7']) {
+  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'T-17', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6', 'P-6', 'O-7']) {
     writeFileSync(yState('triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Bug', lane: 'A', lane_reason: 'r', summary: 's', branch: `fix/${k}`, files_in_scope: [`f/${k}`], unknowns: [], blockers: [], ...recs[k] }));
   }
   // A record caught mid-rewrite: the move must refuse before writing either queue.
@@ -835,6 +989,13 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-665 AC2 its blocker in no batch is still held outside', String(t1.held_outside).split('|').includes('OUT-1'), true);
   t('DS-665 AC3 its briefing goes with it, answers and all', readFileSync(join(standingS, 'briefings', 'T-1.md'), 'utf8'), readFileSync(yState('briefings', 'T-1.md'), 'utf8'));
   t('DS-665 AC3 an answer no worker has read yet goes with it', readFileSync(join(standingS, 'answers', 'T-1.txt'), 'utf8'), 'use the blue one\n');
+
+  r = moveTo('B-1');
+  t('DS-1865 a ticket on hold until its release still waits behind its blocker, which may not move from under it', r.code !== 0 && r.out.includes('T-17'), true);
+  r = moveTo('T-17');
+  const t17 = sq()['T-17'] ?? {};
+  t('DS-1865 a move takes the hold until release with it, its blockers and holder kept',
+    `${r.code} ${t17.state} ${t17.park?.kind} ${t17.park?.holder} ${t17.park?.held_for} ${t17.park?.held_by} ${t17.park?.held_outside} ${t17.held_by}`, '0 parked capacity ben later B-1|OUT-1 B-1|OUT-1 null');
 
   r = moveTo('T-2');
   const t2 = sq()['T-2'] ?? {};
@@ -1179,6 +1340,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-15': { blockers: [{ key: 'SE-13', category: 'new' }, { key: 'SE-11', category: 'new' }], blocker_needs: { ...needsBuild('SE-13'), ...needsBuild('SE-11') } },
     'SE-16': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-99', category: 'new' }], blocker_needs: needsBuild('SE-21') },
     'SE-17': { blockers: [], files_in_scope: ['src/SE-11.ts'] },
+    'SE-18': { blockers: [{ key: 'SE-21', category: 'new' }], blocker_needs: needsBuild('SE-21'), files_in_scope: ['src/SE-11.ts'] },
     // A cycle a refused move could close: SE-31 is held behind SE-33, which moves and merges after SE-32,
     // and SE-31 and SE-32 share a file.
     'SE-31': { blockers: [{ key: 'SE-33', category: 'new' }], blocker_needs: needsBuild('SE-33'), files_in_scope: ['src/se-shared.ts'] },
@@ -1270,6 +1432,35 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', result: { pr: 77 } } });
   t('DS-1142 a ticket with a PR here stays, held on its blocker in the sibling batch',
     `${'SE-11' in p.there} ${p.here['SE-11']?.held_outside} ${String(p.here['SE-11']?.park?.question).includes('it stays here: it has PR #77 against this batch\'s base')}`, 'false SE-21 true');
+
+  // The same for one on hold until its release: the question waits under the hold, and the release asks it.
+  p = sePlan('yes', ['SE-11'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-11' },
+    'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true } } });
+  const kept = p.here['SE-11']?.park;
+  r = cli('queue.mjs', ['--batch', 'SE-1', 'release', 'SE-11']);
+  const freed = readQ('SE-1').tickets['SE-11'];
+  t('DS-1865 a refused move of a ticket on hold until its release is asked once it is released, never lost',
+    `${kept?.kind} ${kept?.held_by} ${r.code} ${freed?.state} ${String(freed?.park?.question).startsWith('could not join batch SE-2')}`, 'capacity SE-21 0 parked true');
+
+  // Held for capacity while still queued, then planned: released queued, a pass would admit it again and
+  // drop the merge order the plan gave it.
+  p = sePlan('yes', ['SE-41', 'SE-42', 'SE-43'], { 'SE-43': { key: 'SE-43', state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', from: 'queued' } } });
+  r = cli('queue.mjs', ['--batch', 'SE-1', 'release', 'SE-43']);
+  const fromQueued = readQ('SE-1').tickets['SE-43'];
+  t('DS-1865 a ticket held while queued, then planned, is released triaged with the plan\'s merge order',
+    `${p.here['SE-43']?.park?.kind} ${r.code} ${fromQueued?.state} ${fromQueued?.merge_order}`, 'capacity 0 triaged SE-41');
+
+  // Two that share a file, both moves refused: the second refusal writes the first ticket again, its question kept.
+  const later = (key) => ({ key, state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true } });
+  p = sePlan('yes', ['SE-11', 'SE-18'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-11|SE-18' }, 'SE-11': later('SE-11'), 'SE-18': later('SE-18') });
+  t('DS-1865 two tickets on hold until their release that share a file, both moves refused, are chained and stay on hold',
+    ['SE-11', 'SE-18'].map((k) => `${p.here[k]?.park?.kind} ${p.here[k]?.collides_with}`).join('; '), 'capacity SE-18; capacity SE-11');
+  for (const k of ['SE-11', 'SE-18']) {
+    r = cli('queue.mjs', ['--batch', 'SE-1', 'release', k]);
+    const x = readQ('SE-1').tickets[k];
+    t(`DS-1865 ${k}, released after both refusals, is parked on its own refused move`,
+      `${r.code} ${x?.state} ${String(x?.park?.question).startsWith('could not join batch SE-2')} ${String(x?.park?.question).includes(`transfer ${k} `)}`, '0 parked true true');
+  }
 
   // A move refused when the queue is seeded (a ticket outside the plan is held behind it) leaves it held
   // here as at no, what was to go with it stays behind it, and a ticket sharing its files is chained again.
