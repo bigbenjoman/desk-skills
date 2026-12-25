@@ -506,6 +506,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     ['late', 'calls left unanswered: PR #4492 at 2026-12-06T09:00:00.000Z, PR #4490 at 2026-12-06T07:00:00.000Z (GitHub did not answer for it)']);
   const unknown = check(mflows, { ...ctx, homeRepo: null, dirs: { ...dirs, state: O }, gh: (args) => ({ 4490: open('CLEAN'), 4492: open('CLEAN') })[args[2]] ?? null })[0];
   t('DS-1785 AC1 with desk\'s home repo unknown the finding does not guess', ev(unknown)[0], `raised in a repo not known to be desk's home repo or another, o/r, whose <state> is ${O}`);
+  t('DS-1922 AC1 the finding carries the raising repo\'s slug', findingsFor([two], mflows)[0].raised_in, 'o__r');
+  t('DS-1922 AC1 and none where that repo is unknown', 'raised_in' in findingsFor([{ ...two, raised_in: { ...two.raised_in, repo: null } }], mflows)[0], false);
   t('DS-1753 a green trigger must name its PR', rowErrors({ ...flow('merge-on-green'), trigger: { kind: 'log', path: '<state>/x.log', pattern: '^undrafted: ', green: true } }), ['merge-on-green: only a log trigger naming its PR waits for it to be green']);
 }
 

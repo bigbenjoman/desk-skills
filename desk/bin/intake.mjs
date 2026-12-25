@@ -108,6 +108,7 @@ import { ownRow, ownPerm, rowUnset, readAssignee, ownTicket, ownPlan, unownedLin
 import { DRAFTED_NOTE, changesClause, draftedCriteria, fillTicket, noTestableOutcome, numberedCriteria } from './ticket-fill.mjs';
 import { DEAD_ROOTS_ROW, breakOf, buildGraph, deadRootsMode, deadWords, graphOptions, loadBatches, personMoves } from './wait-graph.mjs';
 import { keysOf } from './desk-q-model.mjs';
+import { raisedElsewhere } from './raised-in.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const INTAKE_EVERY_MS = 15 * 60 * 1000;
@@ -172,9 +173,11 @@ const criteriaDrafted = (r) => {
 const coveredRefusal = (r, state = null) => coveredOn(r, state ?? E.stateDir());
 
 // A ticket labelled as the person's step (labelPark) has none: it is admitted parked on it, whatever its
-// lane, lint or questions, since no worker takes it.
+// lane, lint or questions, since no worker takes it. A promise finding raised in another repo is kept out
+// first, whatever its label and config §3b "Triage rules first" (triage-rules.mjs saves the model call at on).
 export function intakeReasons(r) {
-  const out = [];
+  const away = r.raised_in ? raisedElsewhere(r, E.slugOf(E.ghRepo())) : null;
+  const out = away ? [away] : [];
   if (labelPark(r, E.personStepLabels(), E.personInputLabels())) return out;
   const covered = coveredRefusal(r);
   if (covered) out.push(coveredWhy(covered));
