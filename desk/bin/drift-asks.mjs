@@ -79,6 +79,7 @@ const schemaOf = (m) => {
   return ROWS.find((r) => r.section === m.section && (r.kind === 'perm' ? r.id === label : r.label === label)) ?? null;
 };
 const rowName = (m) => m.label.replace(/^"(.*)"$/, '$1');
+const rowRef = (m) => `§${m.section} ${m.label}`;
 
 // The files /desk-setup step 1 proposes for §4 Stale-check paths (step-1-detect.md): the lockfiles,
 // and a schema the build generates code from.
@@ -185,16 +186,16 @@ export function takeRows(config, taken, { slug, state, short = null, template } 
   for (const { m, value, why, fyi } of taken) {
     try { E.addTemplateRow({ config, section: m.section, row: rowName(m), value, note: `set by desk: ${why}`, ...(template ? { template } : {}) }); }
     catch (e) { failed.push({ m, why: String(e?.message ?? e) }); continue; }
-    done.push(`§${m.section} ${m.label} = ${value}${fyi ? ` (${fyi})` : ''}`);
+    done.push(`${rowRef(m)} = ${value}${fyi ? ` (${fyi})` : ''}`);
     try {
       appendDecisions([decisionEntry({
-        decision: { question: `What should config §${m.section} ${m.label} be? ${short ? `desk ${short}` : 'A desk release'} added the row, and desk set it (${why}). To change it, edit the row in ${config} or run /desk-setup.`,
+        decision: { question: `What should config ${rowRef(m)} be? ${short ? `desk ${short}` : 'A desk release'} added the row, and desk set it (${why}). To change it, edit the row in ${config} or run /desk-setup.`,
           options: [value, 'ask the person'], chose: value, category: 'engineering' },
         ticket: 'config', run: short, repo: slug, pr: null, source: 'drift',
       })], state);
     } catch (e) {
       // The row stays written, noted as desk's in the config; the line names it, as the digest cannot.
-      unlogged.push(`§${m.section} ${m.label} (${String(e?.message ?? e).split('\n')[0]})`);
+      unlogged.push(`${rowRef(m)} (${String(e?.message ?? e).split('\n')[0]})`);
     }
   }
   return { done, failed, unlogged };
@@ -212,7 +213,6 @@ function driftRows(config, { root = null, template, devDirs = [], upToDate } = {
   return { taken, left };
 }
 
-const rowRef = (m) => `§${m.section} ${m.label}`;
 // A MISSING row's template text, by which a later release's change to it is told.
 const rowText = (m, template) => (E.templateRowLine({ section: m.section, row: rowName(m), ...(template ? { template } : {}) }) ?? '').replace(/\s+/g, ' ');
 
@@ -244,7 +244,7 @@ const standingOptions = (m) => {
 };
 
 // Any other row's options, each with what taking it changes.
-const otherOptions = (m) => `§${m.section} ${m.label}: set it to /desk-setup's recommendation (recommended): desk reads that value for the row from then on; or leave it: desk keeps reading it as unset, as it did before this release`;
+const otherOptions = (m) => `${rowRef(m)}: set it to /desk-setup's recommendation (recommended): desk reads that value for the row from then on; or leave it: desk keeps reading it as unset, as it did before this release`;
 
 // The ask for MISSING rows that need the person: { text, rows, rowText, changed, contract }, or null with
 // none. `texts` is each row's template text now and `settled` the rows an earlier answer settled: one whose
@@ -252,21 +252,21 @@ const otherOptions = (m) => `§${m.section} ${m.label}: set it to /desk-setup's 
 // (`changed`, those rows). Its contract (needs-you-contract.mjs) says what each option changes and what desk
 // does while unanswered.
 function askFor(missing, short, { texts, settled }) {
-  const left = missing.filter((m) => settled[rowRef(m)]?.text !== texts[rowRef(m)]);
+  const left = missing.filter((m) => settled[rowRef(m)] !== texts[rowRef(m)]);
   if (!left.length) return null;
   const rows = left.map(rowRef);
   const standing = left.filter((m) => m.keep), other = left.filter((m) => !m.keep);
-  const changed = rows.filter((r) => settled[r]), added = rows.filter((r) => !settled[r]);
+  const changed = rows.filter((r) => r in settled), added = rows.filter((r) => !(r in settled));
   const count = (rs) => (rs.length === 1 ? 'a config row' : `${rs.length} config rows`);
   const did = [
     ...(added.length ? [`added ${count(added)} this repo's config lacks that need you: ${added.join('; ')}`] : []),
-    ...(changed.length ? [`changed ${count(changed)} you answered before, which this repo's config still lacks: ${changed.map((r) => `${r} ${changeOf(settled[r].text, texts[r])}`).join('; ')}`] : []),
+    ...(changed.length ? [`changed ${count(changed)} you answered before, which this repo's config still lacks: ${changed.map((r) => `${r} ${changeOf(settled[r], texts[r])}`).join('; ')}`] : []),
   ];
   const text = `${DRIFT_PREFIX} desk${short ? ` ${short}` : ''} ${did.join('. It also ')}. Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first`;
   const contract = {
     blocked: `nothing desk does today: ${rows.length === 1 ? 'the row stays' : 'the rows stay'} unset`,
     why_you: standing.length
-      ? `${standing.length === 1 ? 'this standing row changes' : 'these standing rows change'} what desk does on its own once set, so the value is yours${other.length ? `; ${other.map((m) => `§${m.section} ${m.label}`).join(', ')} ${other.length === 1 ? 'has' : 'have'} no value desk can read or restate` : ''}`
+      ? `${standing.length === 1 ? 'this standing row changes' : 'these standing rows change'} what desk does on its own once set, so the value is yours${other.length ? `; ${other.map(rowRef).join(', ')} ${other.length === 1 ? 'has' : 'have'} no value desk can read or restate` : ''}`
       : 'desk cannot read or restate a value for them',
     recommendation: [...standing.map(standingOptions), ...other.map(otherOptions)].join('. '),
     if_silent: `nothing changes: ${standing.length ? `an unset standing row reads the rows it replaces (or ask, for a production class)${other.length ? ', and ' : ''}` : ''}${other.length ? 'an unset row reads as it did before this release' : ''}`,

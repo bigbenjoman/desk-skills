@@ -120,17 +120,14 @@ export function answerAsk(stateDir, id, { chose, by = 'person', at = Date.now(),
     const all = [...(f.answered ?? []), answered];
     const kept = new Set(all.filter((x) => x.logged !== false).slice(-ANSWERS_KEPT));
     f.answered = all.filter((x) => x.logged === false || kept.has(x));
-    if (a.settles === 'drift' && a.row_text) settleRows(f, a.row_text, answered);
+    if (a.settles === 'drift' && a.row_text) settleRows(f, a.row_text);
     return answered;
   });
 }
 
-// The config rows an answered drift ask settled, in the file's `settled_rows` by row: { text, ask, at },
-// `text` the template's row as it was when answered. Kept apart from `answered`, whose limit drops old ones.
-function settleRows(f, texts, { id, answered_at }) {
-  f.settled_rows ??= {};
-  for (const [row, text] of Object.entries(texts)) f.settled_rows[row] = { text, ask: id, at: answered_at };
-}
+// The config rows an answered drift ask settled, in the file's `settled_rows`: { row: the template's text for
+// it when answered }. Kept apart from `answered`, whose limit drops old ones.
+function settleRows(f, texts) { f.settled_rows = { ...f.settled_rows, ...texts }; }
 // That record for the rows still missing, `texts` ({ row: its template text now }); a row no longer missing
 // is dropped from it. An answered drift ask that kept no row text settles its missing rows as `texts` has them, once.
 export function settledRows(stateDir, texts) {
@@ -141,7 +138,7 @@ export function settledRows(stateDir, texts) {
   return update(stateDir, (now) => {
     for (const a of (now.answered ?? []).filter(bare)) {
       a.row_text = Object.fromEntries(a.rows.filter((r) => r in texts).map((r) => [r, texts[r]]));
-      settleRows(now, a.row_text, a);
+      settleRows(now, a.row_text);
     }
     now.settled_rows = Object.fromEntries(Object.entries(now.settled_rows ?? {}).filter(([r]) => r in texts));
     return now.settled_rows;
