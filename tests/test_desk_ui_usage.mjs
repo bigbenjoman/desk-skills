@@ -943,16 +943,40 @@ process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode
     delete process.env.DESK_UI_TEST_BIN;
     rmSync(goPath('theirs-go'));
 
-    // And while the live snapshot is built, as it reads a batch's queue.
+    // And while the live snapshot is built, as it first reads a file named `at`.
     const fs = (await import('node:fs')).default, { syncBuiltinESMExports } = await import('node:module');
-    const builtWhile = async (change) => {
-      const real = fs.readFileSync;
+    const builtWhile = async (change, { at = 'queue.json', shown = null } = {}) => {
+      const real = { readFileSync: fs.readFileSync, openSync: fs.openSync };
       let done = 0;
-      fs.readFileSync = function (p, ...rest) { if (!done && String(p).endsWith('queue.json')) { done = 1; change(); } return real.call(this, p, ...rest); };
+      for (const [name, read] of Object.entries(real)) fs[name] = function (p, ...rest) { if (!done && String(p).endsWith(at)) { done = 1; change(); } return read.call(this, p, ...rest); };
       syncBuiltinESMExports();
-      try { const { subscriptions: x, usage } = (await E.buildModel(FIXED)).body; return { done, claude: x.claude?.map((s) => s.name).filter((n) => n !== 'default'), codex: x.codex?.map((s) => s.name).filter((n) => n !== 'default'), leaks: leak([x, usage]) }; }
-      finally { fs.readFileSync = real; syncBuiltinESMExports(); }
+      try { const { subscriptions: x, usage } = (await E.buildModel(FIXED)).body; return shown ? { done, ...shown(usage) } : { done, claude: x.claude?.map((s) => s.name).filter((n) => n !== 'default'), codex: x.codex?.map((s) => s.name).filter((n) => n !== 'default'), leaks: leak([x, usage]) }; }
+      finally { Object.assign(fs, real); syncBuiltinESMExports(); }
     };
+    // The Claude default's reading has no name on it: here the default moves between their login and yours, as its
+    // usage log is read, and in the other direction before that. Theirs reads 77% and 66%, yours 11% and 22%.
+    // Each case writes the logs at a time of their own, as desk reads a log again only once its time has moved.
+    let ago = 2 * MIN;
+    const logs = () => {
+      ago += 1000;
+      claudeReading('theirs', [0.77, at(26, 13, 10)], [0.66, at(1 + 30, 8, 0)], ago);
+      claudeReading('personal', [0.11, at(26, 13, 10)], [0.22, at(1 + 30, 8, 0)], ago);
+    };
+    const figures = (usage) => ({ pct: usage.pct, five: usage.reading.five_hour?.utilization ?? null, theirs: /0?\.?(?:77|66)\b/.test(JSON.stringify([usage.reading, usage.pct, usage.defaults])) });
+    const ruled = (theirs, yours) => fileOf('claude').replace(/(`theirs` \|.*)`unused` \|/, `$1\`${theirs}\` |`).replace(/(`personal` \|.*)`default` \|/, `$1\`${yours}\` |`);
+    const theirRow = /^\| `claude` \| `theirs` .*\n/m;
+    const NOTHING = { done: 1, pct: null, five: null, theirs: false };
+    for (const [way, from, when, to] of [
+      ['moves from their login to yours once it is read', ruled('default', 'unused'), 'probe.theirs.log', ruled('unused', 'default')],
+      ['is their login, whose row leaves the file once it is read', ruled('default', 'unused'), 'probe.theirs.log', ruled('unused', 'default').replace(theirRow, '')],
+      ['moves from your login to theirs before it is read', ruled('unused', 'default'), 'queue.json', ruled('default', 'unused')],
+    ]) {
+      lay('claude'); logs();
+      writeFileSync(env.DESK_SUBSCRIPTIONS, from);
+      t(`DS-1884 AC3 the snapshot shows no reading of theirs where the Claude default ${way}`, await builtWhile(() => writeFileSync(env.DESK_SUBSCRIPTIONS, to), { at: when, shown: figures }), NOTHING);
+    }
+    lay('claude'); logs();
+    t('DS-1884 control: with your login the Claude default throughout, its reading is shown', await builtWhile(() => {}, { shown: figures }), { done: 1, pct: { five_hour: 11, seven_day: 22 }, five: 0.11, theirs: false });
     for (const tool of LOGINS) {
       const other = LOGINS.find((k) => k !== tool), rest = { done: 1, [tool]: ['gone', 'mine-b'], [other]: [MINE.find(([k]) => k === other)[1]], leaks: false };
       const inOrder = (x) => ({ done: x.done, claude: x.claude, codex: x.codex, leaks: x.leaks });

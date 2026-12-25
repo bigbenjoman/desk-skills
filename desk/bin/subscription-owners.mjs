@@ -18,7 +18,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { claudeLogins } from './claude-logins.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { defaultLogin, GO, goKeyPath, goRow, KIND_LABEL, KINDS, login, loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, subscriptionPools, withBenchGo } from './logins.mjs';
+import { defaultLogin, GO, goKeyPath, goRow, KIND_LABEL, KINDS, login, loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, subscriptionPools, toolDefault, withBenchGo } from './logins.mjs';
 import { othersHere, sessionOwner } from './models-owner.mjs';
 import { accountHash, claimsOf } from './models-store.mjs';
 
@@ -83,7 +83,8 @@ const unfiled = (kind, name, dir) => (kind === GO ? goRow({ name, dir, source: '
 //        known to be yours, hides(kind, name, folder): of one desk shows, listed or found by
 //        its folder (`folder` as its row gives it, or none), reaches(kind, name): whether a desk-env command given
 //        `name` acts on a restricted one, onTheirs(kind, dir, email): whether the sign-in in folder `dir`, to
-//        `email` by its check, is on the account of one that is or may be another owner's, numbered(n): whether
+//        `email` by its check, is on the account of one that is or may be another owner's, claudeDefaultHidden():
+//        whether the file's Claude default is not known to be yours, numbered(n): whether
 //        subscription #n is restricted, or for no number whether a found one is, pool(kind, name): the number of
 //        the first login of yours on its account, names(text): whether a text names a restricted one, or while whose every login is cannot be told, none of yours, mayName(text): whether it
 //        could name one, by a word a login of yours of another kind has too, or by quoting a row of the file that
@@ -172,7 +173,10 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
   const mayName = (text) => named(text) || theirEmail(text) || (!alone && (String(text ?? '').match(FILE_ERROR) ?? []).some((e) => quotesRow(withKinds(e)) && !isYours(e)));
   // A row read before this one can name a login that has left the file since, whose owner can no longer be told.
   const restricted = (kind, name) => shut.has(keyOf(kind, name)) || (!alone && !at.has(keyOf(kind, name)));
-  return { restricted, yourAccount, hides, reaches, onTheirs, numbered: (n) => (n == null ? foundTheirs.length > 0 : theirs.some((s) => s.n === n)),
+  // The Claude default, whose reading the usage line shows with no name to judge it by (ownUsage).
+  const claude = toolDefault(file, 'claude');
+  const defaultHidden = !alone && !!claude && ![...mine, ...foundMine].some((s) => s.tool === 'claude' && s.dir === claude.dir);
+  return { restricted, yourAccount, hides, reaches, onTheirs, claudeDefaultHidden: () => defaultHidden, numbered: (n) => (n == null ? foundTheirs.length > 0 : theirs.some((s) => s.n === n)),
     pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names, mayName };
 }
 
@@ -182,11 +186,12 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
 // disagree on is restricted. Call again() after each wait, before anything read across it is judged.
 //   -> { again(): itself, theirs(row): whether a row of `desk-env subscription list --json` is another owner's, by its
 //        name or the account it was listed on, pools(rows): Map(n -> the first of those rows on its account that is
-//        not theirs), and restricted, hides, reaches, onTheirs, numbered, names, mayName and yourAccount as subscriptionOwners has them }
+//        not theirs), and subscriptionOwners's others, each true of theirs where any one reading says so }
 export function ownersOverTime() {
   const read = [];
   const any = (ask) => (...given) => read.some((o) => o[ask](...given));
   const over = { restricted: any('restricted'), hides: any('hides'), reaches: any('reaches'), onTheirs: any('onTheirs'), numbered: any('numbered'), names: any('names'), mayName: any('mayName'),
+    claudeDefaultHidden: any('claudeDefaultHidden'),
     yourAccount: (email) => read.every((o) => o.yourAccount(email)),
     theirs: (s) => over.restricted(s.kind, s.name) || over.names(s.account),
     // Numbers move when a row leaves the file, so the last reading's only group the rows, which keep their own.
@@ -237,9 +242,10 @@ export function ownOnly(json, owners) {
 
 // The snapshot's `usage` (desk-q-json usageJson) without another owner's: their rows of `defaults`, and the Claude
 // default's reading where that is theirs. `claude` is the default's row of `subscriptions`, null where it cannot be
-// told, when nothing is shown.
+// told, when nothing is shown. The usage was read before that row was, so it is another's too where any reading's
+// Claude default is (ownersOverTime).
 export function ownUsage(usage, claude, owners) {
   if (!usage) return usage;
-  const hide = !owners || claude === null || (claude !== undefined && owners.hides('claude', claude.name, claude.folder));
+  const hide = !owners || claude === null || owners.claudeDefaultHidden() || (claude !== undefined && owners.hides('claude', claude.name, claude.folder));
   return { ...usage, defaults: owners ? usage.defaults.filter((d) => !owners.numbered(d.n)) : [], ...(hide ? { reading: { five_hour: null, seven_day: null, at: null, none: [] }, pct: null } : {}) };
 }
