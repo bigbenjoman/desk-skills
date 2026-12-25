@@ -28,7 +28,8 @@ import { writeJsonAtomic } from './dir-lock.mjs';
 import { deskConfigRoot, deskHome, skillsDir } from './desk-env.mjs';
 import { checksBox } from './pass/codex-checks.mjs';
 import { execGit } from './remote-git.mjs';
-import { branchHead, factsFor, finish, readClaims, release, reserve, run as runClaimed, runningOf, tokenOf } from './run-claims.mjs';
+import { branchHead, factsFor, finish, readClaims, release, reserve, run as runClaimed, tokenOf } from './run-claims.mjs';
+import { endProcs } from './worker-stop.mjs';
 
 export const ACTIVITIES = Object.freeze(['review', 'checks']);
 // Runs started for one commit before it waits for the coding session: a run that gives no answer is tried once more.
@@ -36,8 +37,6 @@ const MAX_TRIES = 2;
 // How long one check waits for the test lock, and how long it has with that wait.
 const LOCK_WAIT_S = 20 * 60;
 const CHECKS_MS = 50 * 60_000;
-// How long a command that ended has for the rest of its process group to end.
-const GROUP_MS = 15_000;
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 const dirOf = (state) => join(state, 'independent');
@@ -117,11 +116,14 @@ function snapshot(spec) {
 }
 
 // ---- one run -----------------------------------------------------------------------------------------
-// Waits for the group of claim `token`'s ended command to empty, as finish() refuses while any of it runs:
-// a check's test lock leaves its caller watch there for up to one poll (lock-caller-watch.mjs).
-async function groupEmptied(token, dir) {
-  const c = readClaims(dir).claims.find((x) => tokenOf(x) === token);
-  for (const until = Date.now() + GROUP_MS; c && Date.now() < until && runningOf(c, { self: process.pid }) === 'orphan';) await new Promise((r) => { setTimeout(r, 500); });
+// Ends what is left in the process group of claim `token`'s command once that has exited, as the claim holds
+// its branch while any of it runs: a check cut off at its limit leaves the processes it started, and the test
+// lock its caller watch, which goes by itself within a poll (lock-caller-watch.mjs).
+function endRest(token, dir) {
+  try {
+    const group = readClaims(dir).claims.find((c) => tokenOf(c) === token)?.group;
+    if (group) endProcs({ groups: [group], pids: [] });
+  } catch { /* unread: the claim is held while anything of it may run */ }
 }
 
 // Runs `spec` (independent-run.mjs specOf) under its claim, and records its answer only as the claim ends as
@@ -148,10 +150,10 @@ export async function runActivity(spec, { dir, read = null, command = [process.e
       return no(`its snapshot could not be made (${String(e.stderr || e.message).trim().split('\n')[0]})`);
     }
     const code = await runClaimed(r.token, [...command, file], { dir });
+    endRest(r.token, dir);
     let got = null;
     try { got = JSON.parse(readFileSync(out, 'utf8')); } catch { /* it wrote none */ }
     if (code !== 0 || !got?.answer) return no(got?.why ?? `it ended with code ${code} and no answer`);
-    await groupEmptied(r.token, dir);
     const done = finish(r.token, { from: head, head, spend: { ...spec.debit }, read: branchHead, dir });
     if (!done.ok) return no(`its answer is not taken: ${done.why}`);
     writeJsonAtomic(answerFile(state, key, activity), { v: 1, key, activity, head, claim: r.token, at: new Date().toISOString(), ...got });

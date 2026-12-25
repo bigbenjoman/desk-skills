@@ -21,7 +21,7 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', '
 const { answerAt, frozenHead, runActivity } = await import(BIN);
 const { buildersOf, independentStep, independentWait, reviewerNow, withAnswers } = await import('../desk/bin/pass/independent-run.mjs');
 const { checksBox } = await import('../desk/bin/pass/codex-checks.mjs');
-const { acknowledge, branchHead, claimOn, readClaims, recover, reserve } = await import('../desk/bin/run-claims.mjs');
+const { acknowledge, branchHead, claimOn, readClaims, recover, reserve, runningOf } = await import('../desk/bin/run-claims.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const [g, w] = [JSON.stringify(got), JSON.stringify(want)]; const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -183,12 +183,16 @@ for (const [name, opt, why] of [
   const [, failed] = checks('true', 'echo broke; exit 3');
   t('and so is one that fails, with its output', [failed.passed, failed.answer.startsWith('`echo broke; exit 3` exited 3:'), failed.answer.includes('broke')], [false, true, true]);
   t('each ran in the sandbox, with none of this HOME', readFileSync(calls, 'utf8').trim().split('\n').every((l) => l.startsWith('sandbox home=') && !l.endsWith(`home=${process.env.HOME}`)), true);
-  t('one stopped at its time limit is no answer, though the lock gives it an exit code', work({ activity: 'checks', checks_ms: 4000, commands: [{ dir: '.', cmd: 'echo begun; sleep 60' }] })[1], { answer: null, why: '`echo begun; sleep 60` was cut off' });
   {
     // The whole run, its command and test lock the real ones: the lock's caller watch is still up as the check ends.
     const was = { PATH: process.env.PATH, DESK_LOCK_DIR: process.env.DESK_LOCK_DIR };
     Object.assign(process.env, { PATH: `${bin}:${was.PATH}`, DESK_LOCK_DIR: locks });
-    const ran = await runActivity(specOf(r, { activity: 'checks', pool: null, debit: {}, owner: null, revision: 'no-model', commands: [{ dir: '.', cmd: 'sleep 1' }] }), { dir: r.lease, read: readFor(r, { pool: undefined, revision: 'no-model' }) });
+    const run = (cmd, o = {}) => runActivity(specOf(r, { activity: 'checks', pool: null, debit: {}, owner: null, revision: 'no-model', commands: [{ dir: '.', cmd }], ...o }), { dir: r.lease, read: readFor(r, { pool: undefined, revision: 'no-model' }) });
+    t('one stopped at its time limit is no answer, though the lock gives it an exit code', await run('echo begun; sleep 90; true', { checks_ms: 4000 }), { ok: false, why: '`echo begun; sleep 90; true` was cut off' });
+    // The process that made the run is this one, and is still up.
+    recover({ dir: r.lease, now: () => Date.now() + 5 * 60_000, evidence: (c) => ({ run: runningOf(c, { self: process.pid }) }) });
+    t('and nothing it started is left to hold the branch', [last(r).state, last(r).outcome], ['ended', 'abandoned']);
+    const ran = await run('sleep 1');
     for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     t('checks run through their claim and the test lock are answered', [ran, answerAt(r.state, r.key, 'checks', r.head)?.passed], [{ ok: true }, true]);
   }
