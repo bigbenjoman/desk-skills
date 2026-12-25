@@ -7,7 +7,9 @@
 // so a repo whose designs are already on refs is backfilled from them. Nothing is written to a finished
 // ticket, to one in another Jira project, or to one that already has what it would get (a screen counts by
 // its attachment name, so a ticket carrying some of its screens gets only the rest); no attachment is
-// ever replaced or deleted. A ticket that cannot be written is named with its reason and link, and the
+// ever replaced or deleted. An edit that removes lines is followed by a comment naming them, posted only
+// where config §3 jira-comment is yes; otherwise the needs-you item carries its text to post by hand. A
+// ticket that cannot be written is named with its reason and link, and the
 // repo gets one needs-you item for them all; the folder is deleted all the same once its ref is confirmed.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,7 +50,7 @@ export function handoffAsk(failed, repo) {
 // its source.json lists. `ticket(key)` is migrate's ticket state ({state: 'finished' | 'open' | other,
 // why}); `jira` is {read(key) -> fields | null, facts(description) -> the line numbers desk-jira refuses,
 // edit(key, description), comment(key, text), attach(key, files)}; `perms` is
-// config §3 {edit: jira-edit, others: jira-others}; `me` is §1 Jira account id; `projects` the §4 Jira
+// config §3 {edit: jira-edit, others: jira-others, comment: jira-comment}; `me` is §1 Jira account id; `projects` the §4 Jira
 // project keys a ticket must be in; `renderDir(dir)` renders a design folder at its drawn widths;
 // `fileAsk(handoffAsk)` records the needs-you item and returns its line. Screens come from a branch
 // copy's tracked renders of the ref's version where they hold every board the ticket names, else from
@@ -120,6 +122,8 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     const refused = writeRefusal(fields, { perms, me });
     if (refused) { fail(refused); return; }
     const wrote = [];
+    const byHand = (note) => `the comment naming the lines removed is not posted, so post it by hand: ${note}`;
+    let owed = null, failure = null; // `owed`: the comment config §3 leaves to the person
     try {
       if (edits) {
         // The removal is written with the edit, so a rerun has nothing to comment on: until the comment
@@ -141,7 +145,7 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
           }
           if (still) throw e;
           wrote.push(removal);
-          throw new Error(`${firstLine(e)}, though its description was written; the comment naming the lines removed is not posted, so post it by hand: ${note}`);
+          throw new Error(`${firstLine(e)}, though its description was written; ${byHand(note)}`);
         }
         try {
           const backText = String(jira.read(key)?.description ?? '');
@@ -155,13 +159,15 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
           if (want.ref && !back.includes(d.ref)) throw new Error(`written, but its Design section reads back without ${d.ref}`);
           if (want.link) wrote.push('the Claude Design link');
           if (want.ref) wrote.push(`a line naming ${d.ref}`);
-          if (note) {
+          if (note && perms.comment !== 'yes') {
+            owed = `config §3 jira-comment is "${perms.comment ?? 'unset'}"; ${byHand(note)}`;
+          } else if (note) {
             try { jira.comment(key, note); } catch (e) { throw new Error(`its comment failed (${firstLine(e)})`); }
             note = null;
             wrote.push('a comment naming what was removed');
           }
         } catch (e) {
-          throw note ? new Error(`${firstLine(e)}; the comment naming the lines removed is not posted, so post it by hand: ${note}`) : e;
+          throw note ? new Error(`${firstLine(e)}; ${byHand(note)}`) : e;
         }
       }
       const p = want.screens ? pending ?? await unsent() : null;
@@ -174,8 +180,9 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
         if (missing.length) throw new Error(`attached, but ${key} reads back without ${missing.join(', ')}`);
         wrote.push(`${sent.length} screen${sent.length === 1 ? '' : 's'} (${p.from})`);
       }
-    } catch (e) {
-      fail(`${firstLine(e)}${wrote.length ? `; ${andList(wrote)} went on before it` : ''}`);
+    } catch (e) { failure = firstLine(e); }
+    if (failure || owed) {
+      fail(`${[failure, owed].filter(Boolean).join('; ')}${wrote.length ? `; ${andList(wrote)} went on before it` : ''}`);
       return;
     }
     out.written.push({ key, folder: d.name, wrote });

@@ -136,10 +136,11 @@ function leadOf(rows, f, unexplained) {
 
 const call = (title, text, more = '', attrs = '') => `<div class="call warn flex"${attrs} role="status"><b>${title}</b> <span>${text}</span>${more}</div>`;
 
-// `r.cleared` goes back further than the UTC day of `at`, and has what desk cleared that is a root again.
+// `r.cleared` goes back further than the UTC day of `at`, and has what desk cleared that is a root again:
+// one is listed only for a diff desk saved there, which stands though its root still does.
 function clearedOf(r, links, at) {
   const head = '<h2>Cleared today</h2>', day = (iso) => new Date(iso).toISOString().slice(0, 10), here = new Set(r.roots.map((x) => x.id)); // cut-ok: a date
-  const today = (r.cleared ?? []).filter((x) => day(x.at) === day(at) && !here.has(x.id));
+  const today = (r.cleared ?? []).filter((x) => day(x.at) === day(at) && (x.diff || !here.has(x.id)));
   if (!today.length) return `${head}<p>No root has cleared since 00:00 UTC.</p>`;
   const evidence = (x) => {
     if (x.diff) return link(pathToFileURL(x.diff).href, 'Saved diff');

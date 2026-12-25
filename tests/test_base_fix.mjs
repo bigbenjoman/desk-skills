@@ -138,6 +138,11 @@ const spentAcc = epicAcceptCall(carriedIt, { pr: 300, head: '4'.repeat(40) }, ac
 t('DS-1796 AC3 after the try that carried it, the person again, even at a new head', `${spentAcc.call}: ${spentAcc.why}`, `stuck: no clean review at ${'4'.repeat(12)} after the review try that carried your acceptance of AC2, AC3`);
 t('DS-1796 AC3 a newer acceptance gets its own try', epicAcceptCall(carriedIt, { pr: 300, head: H2 }, { ...acc, at: '2026-11-21T09:00:00Z' }).fix?.try, 4);
 t('DS-1796 AC3 another PR\'s acceptance try is not this one\'s', epicAcceptCall(carriedIt, { pr: 301, head: H2 }, acc).call, 'spawn');
+for (const left of ['usage_moved', 'lock_wait']) {
+  const uncounted = { tries: [...twice.tries, { ...carriedIt.tries[2], [left]: true }], running: null };
+  const again = epicAcceptCall(uncounted, { pr: 300, head: H2 }, acc);
+  t(`an acceptance whose try ended ${left} still has its try`, `${again.call} ${again.fix?.try} ${again.fix?.accepted === acc}`, 'spawn 3 true');
+}
 // The pass claims the try's slot only where one is due (pass.mjs epicReviewDue).
 const draft = { pr: 300, head: H2, state: 'OPEN', isDraft: true };
 t('DS-1796 AC3 an epic review try within its tries is due', epicTryDue(null, draft, null), true);

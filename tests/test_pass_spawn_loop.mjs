@@ -180,6 +180,7 @@ const { threw, calls } = withNoIo(() => {
   {
     const codex = { login: { name: 'a', codex: { n: 4, name: 'pro', folder: '/codex/pro', label: '#4 Codex Pro' } }, worktree: '/wt/A' };
     const r = step(snap(ticket('A', { resume: 'pending', ...codex }), { resume: true }), { fresh: false });
+    t('and it parks with the requeue act code', r.verdict.act, 'requeue');
     t('DS-1315 AC8 a resume on a Codex build is a park-ask, saying why', `${r.verdict.type} ${/a Codex build on #4 Codex Pro cannot resume its session/.test(r.verdict.line)}`, 'park-ask true');
     t('DS-1315 AC8 with no slot, login, setup or start: neither Codex nor Claude is launched',
       types(r.actions).filter((x) => ['take-slot', 'take-cloud-slot', 'login', 'setup', 'start', 'place'].includes(x)).length, 0);

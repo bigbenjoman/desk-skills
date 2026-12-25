@@ -23,8 +23,8 @@
 // Every rendered screenshot the keep rule leaves off a ref is printed, then their total size.
 // With a Jira tracker, each folder confirmed on its ref, and each design ref origin already held for a
 // design no branch tracks, then has its hand-off put on every unfinished ticket its source.json lists
-// (design-backfill.mjs), through this checkout's desk-jira and under its config §3 jira-edit and
-// jira-others; each ticket it could not write is printed with its reason, and filed as one needs-you item.
+// (design-backfill.mjs), through this checkout's desk-jira and under its config §3 jira-edit,
+// jira-others and jira-comment; each ticket it could not write is printed with its reason, and filed as one needs-you item.
 // Exit 0 once migrated, 3 when the visibility could not be read, origin could not be reached or a
 // delete PR was not opened, which the summary line names with its reason.
 //   node design-migrate.mjs --all
@@ -692,8 +692,8 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
 
 
 // The backfill migrate runs, writing through desk-jira in this checkout, so to this repo's own Jira site
-// (--all runs each repo's migrate in its own root), under this repo's config §3 jira-edit and
-// jira-others. Null where the repo's tracker is not Jira: there is no ticket to hand a design to.
+// (--all runs each repo's migrate in its own root), under this repo's config §3 jira-edit,
+// jira-others and jira-comment. Null where the repo's tracker is not Jira: there is no ticket to hand a design to.
 function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
   if (String(E.configValue('tracker') ?? '').trim().split(/\s+/)[0].toLowerCase() !== 'jira') return null;
   const perm = (key) => { try { return E.permission(key); } catch { return null; } };
@@ -705,7 +705,7 @@ function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
   };
   return (designs, say) => backfill({
     root, repo, designs, ticket, jira: jiraWriter, say, fileAsk,
-    perms: { edit: perm('jira-edit'), others: perm('jira-others') }, me: E.personOf(), projects: jiraProjects(E.configValues('jira-project')),
+    perms: { edit: perm('jira-edit'), others: perm('jira-others'), comment: perm('jira-comment') }, me: E.personOf(), projects: jiraProjects(E.configValues('jira-project')),
     // The repo's state, whose snapshots restore what a folder committed before design refs left out.
     renderDir: (at) => render(at, { chromium, state: E.batchPaths(slug).state }),
   });

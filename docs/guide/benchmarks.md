@@ -216,7 +216,7 @@ as "no change produced". Names of models, arms and efforts in a diff (a co-autho
 name) become `[redacted]`. It also writes `scores.csv`, a `task,letter,score` template with the
 scores blank, and `key.json`, which maps each letter to its arm and is named by no sheet.
 
-`judge` fills in the scores, and ChatGPT is always the judge, never Claude: a Claude judge favours
+`judge` fills in the scores. ChatGPT is the judge of every arm not on Codex, never Claude: a Claude judge favours
 Claude's work (on the ds-535 bench, opus judges put the Claude arms above Kimi and a ChatGPT judge
 on the same sheets put them below). Each sheet goes alone, copied into an empty folder, to its own
 `codex exec --sandbox read-only` session, which never sees `key.json`, and its reply fills that
@@ -227,12 +227,22 @@ missing, with nothing written, when codex is not installed or not signed in. It 
 `judge.json`, so the report names the judge and its codex version. Do not score sheets with a
 Claude subagent.
 
+A run with an arm on Codex needs a second judge, since ChatGPT would be scoring its own vendor's
+work. `judge --judge claude` sends the same sheets, each alone in an empty folder, to a read-only
+`claude -p` session with no settings but rules that keep it from reading the export folder, and so
+`key.json`. Its scores go to `scores-claude.csv` beside `judge-claude.json`, and `scores.csv` is
+left as it is. Claude's scores count only for the arms on Codex.
+
 `join` then attaches the scores to the arms through the key and writes `joined.json`. A sheet with
-a missing, out-of-range or unknown score is listed and none of its scores count:
+a missing, out-of-range or unknown score is listed and none of its scores count. Where
+`scores-claude.csv` is there, a letter whose arm ran on Codex takes Claude's score and every other
+letter takes ChatGPT's, so no arm is scored by its own vendor; each score names its judge, and the
+report names each arm's judge under its score. Without it, a Codex arm's scores are ChatGPT's, and
+`joined.json` and the report list them as scored by their own vendor:
 
 ```
 node ~/.claude/desk/bin/bench-blind.mjs export --tasks <tasks.json> [--out <dir>] [--dest <dir>] [--rubric <file>]
-node ~/.claude/desk/bin/bench-blind.mjs judge --tasks <tasks.json> [--out <dir>] [--dest <dir>]
+node ~/.claude/desk/bin/bench-blind.mjs judge --tasks <tasks.json> [--out <dir>] [--dest <dir>] [--judge chatgpt|claude]
 node ~/.claude/desk/bin/bench-blind.mjs join --tasks <tasks.json> [--out <dir>] [--dest <dir>]
 ```
 
@@ -487,6 +497,27 @@ starts, and the task and account are printed and listed in the report:
 ```
 node ~/.claude/desk/bin/bench-arm3.mjs --tasks <tasks.json> --max-budget-usd <usd> [--total-budget-usd 5] \
   [--out <dir>] [--timeout 1800] [--seed <n>] [--fable]
+```
+
+**`model-trial.mjs`** runs the blind trial of smaller, Codex and open models on five desk activities:
+refuting a review finding, picking a triage lane, the admission checks, summarising a CI failure and
+writing PR text. The plan, the arms and how to read the result are in
+[`docs/model-trial/plan.md`](../model-trial/plan.md). `build` calls no model: it turns the references in
+`evals/model-trial/inputs.json` into `<out>/<activity>/tasks.json`, reading ticket text from this
+computer's triage logs and CI logs from GitHub, and refuses to change a set once it is built. `run`
+sends every input to every arm under the bench's quota guard and budgets. For refutation, triage and the
+admission checks an arm reads a checkout of the input's own commit and can change nothing. For CI failures
+and PR text it gets only the text it is sent. A reply the activity's check cannot read is asked again, up to three
+sessions. With no `--arm`, it runs Opus, Sonnet, Haiku, three OpenCode Go models and each model the
+Codex login lists. A Claude arm names a family and runs its newest model, which the result records.
+Each activity's folder is one `bench-blind.mjs` reads, so score it with `export`, both judges and
+`join`. `report` then writes `<out>/results.md`:
+
+```
+node ~/.claude/desk/bin/model-trial.mjs build --out <dir> [--inputs <file.json>] [--activity <name>]…
+node ~/.claude/desk/bin/model-trial.mjs run --out <dir> --max-budget-usd <usd> [--total-budget-usd 5] [--activity <name>]… \
+  [--arm <name>=<model>[:<effort>]]… [--timeout 1800] [--seed <n>] [--plans <file>] [--providers <file>]
+node ~/.claude/desk/bin/model-trial.mjs report --out <dir> [--activity <name>]…
 ```
 
 **`bench-pr-text.mjs`** runs arm 4: each task's PR description written three ways from the same

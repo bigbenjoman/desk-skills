@@ -39,6 +39,7 @@ q add T-52 Bug A; q set T-52 branch=fix/T-52 state=done result.pr=152
 confirmed 152; hloop T-52
 check "DS-377 AC2: a held path into the default branch is still held for a person" '[ "$(merged)" = 151 ] && echo "$out" | grep -q "#152 HELD by §4 Merge holds — a person merges it"'
 check "DS-377 AC2: the record leads with the hold'\''s reason from the row" '[ "$(qf T-52 .merge_blocked)" = "merge hold: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf" ]'
+check "a merge hold's note reads as a hold" 'note_is hold T-52'
 # A merge hold stops only the merge: a held PR that is red still has its red check rerun, under §3
 # ci-rerun and rerun.sh's cap, so an intermittent failure reaches the person green, and a red in its own
 # code spends the reruns the pass's fix tries wait on.
@@ -181,6 +182,7 @@ for k in T-91 T-92 T-93 T-95; do q add "$k" Bug A; q set "$k" "branch=fix/$k" st
 rloop config-routine-off.md T-91; rloop config-routine-off.md T-91
 check "DS-1157: with §3 merge-hold-routine unset, the check is not run and the PR is not merged" '[ -z "$(merged)" ] && [ ! -f "$T/check.ran" ] && echo "$out" | grep -q "#191 HELD by §4 Merge holds — its check is not run, §3 merge-hold-routine is no"'
 check "DS-1157: the record names the hold'\''s step and its check" '[ "$(qf T-91 .merge_blocked)" = "merge hold: apply the migration to staging and production first — db/**, 1 file(s), e.g. db/up.sql; check \`plan-read\` not run: §3 merge-hold-routine is no" ]'
+check "so does one whose check was not run" 'note_is hold T-91'
 check "DS-1157 AC4: held for a person and green, the ticket records the head for one push" '[ "$(qf T-91 .hold_green.head)" = "$SHA91" ] && [ "$(qf T-91 .hold_green.pr)" = 191 ]'
 rloop config-routine.md T-91
 check "DS-1157 AC1: green and held a first loop, the check waits for the head to be confirmed, and the push record goes" '[ -z "$(merged)" ] && [ ! -f "$T/check.ran" ] && [ "$(qf T-91 .merge_blocked)" = null ] && [ "$(qf T-91 .hold_green)" = null ] && echo "$out" | grep -q "#191 green at .* — confirming on the next loop"'
@@ -191,6 +193,7 @@ rloop config-routine.md T-92; o1=$out; rloop config-routine.md T-92; out="$o1
 $out"
 check "DS-1157 AC3: a check that fails leaves the PR unmerged" '[ "$(merged)" = 191 ] && echo "$out" | grep -q "#192 its §4 Merge holds check plan-read FAILED at ${SHA92:0:9}: handler plan-read exited 3: staging refused the migration"'
 check "DS-1157 AC3: it is held for a person as today, the record naming the check and why" '[ "$(qf T-92 .merge_blocked)" = "merge hold: apply the migration to staging and production first — db/**, 1 file(s), e.g. db/down.sql; check \`plan-read\` failed at ${SHA92:0:9}: handler plan-read exited 3: staging refused the migration" ] && [ "$(qf T-92 .hold_green.head)" = "$SHA92" ]'
+check "and one whose check failed" 'note_is hold T-92'
 rloop config-routine.md T-92
 check "DS-1157 AC3: a check that failed is not run again at the same head" '[ "$(grep -c " 192 " "$T/check.ran")" = 1 ] && [ "$(merged)" = 191 ] && qf T-92 .merge_blocked | grep -q "failed at ${SHA92:0:9}:"'
 rloop config-routine.md T-93; rloop config-routine.md T-93
@@ -364,6 +367,7 @@ check "DS-1293 AC3: a PR adding and changing design files on a feature base is n
   '! grep -q "^18[12] " "$T/merges.log" && echo "$out" | grep -qF "#181 HELD: $R81 — not merging"'
 check "DS-1293 AC3: the files and the fix are recorded as why it is blocked, and its armed auto-merge is disarmed" \
   '[ "$(qf T-81 .merge_blocked)" = "design files: $R81" ] && grep -q "^pr merge 181 --repo acme/widgets --disable-auto" "$T/gh.log"'
+check "a design files note reads as files to take out" 'note_is designs T-81'
 check "DS-1293 AC3: a file renamed into the design directory is refused too" \
   'echo "$out" | grep -qF "#182 HELD: adds or changes 1 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/T-82/board.html. Fix:"'
 dloop T-83; dloop T-83

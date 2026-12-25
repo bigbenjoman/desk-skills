@@ -736,7 +736,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
     j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/desk-ui-models.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/ticket-records.mjs', 'desk/bin/triage.sh']));
   t('AC11: only the app\'s Models reads import the route performance, whose answer holds ledger figures, and only it and the usage ledger the reader they share', j([users('route-performance'), users('desk-ui-models'), users('ticket-records')]), j([['desk/bin/desk-ui-models.mjs'], [], ['desk/bin/route-performance.mjs']]));
   t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but its replay, which prints to the same terminal and which nothing imports or runs', j([users('fix-try-inventory'), users('fix-try-replay')]), j([['desk/bin/fix-try-replay.mjs'], []]));
-  const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
+  // The model trial's inputs quote past review findings word for word, and run nothing.
+  const readers2 = all.filter(([f, s]) => f !== 'evals/model-trial/inputs.json' && s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');
   const failing = await U.recordSessions(join(T, 'none'), { queue: join(T, 'none', 'queue.json'), path: join(T, 'none', 'usage.jsonl'), loginFor: login, readers });
   t('AC11: a write that fails says so in a fixed line, with no figure of its own', j([failing.length, /^usage ledger: this batch's session lines could not be written \(/.test(failing[0] ?? ''), (failing[0] ?? '').includes('3910')]), j([1, true, false]));

@@ -66,7 +66,7 @@ const ask = [];
 const fileAsk = (a) => { ask.push(a); return `needs-you: ask:${ask.length} recorded`; };
 const said = [];
 const say = (l) => said.push(l);
-const run = (o) => backfill({ root: R, repo: 'o/r', ticket: () => ({ state: 'open' }), perms: { edit: 'yes', others: 'no' }, me: ME, projects: ['DS'], renderDir: () => { throw new Error('no render expected'); }, fileAsk, say, ...o });
+const run = (o) => backfill({ root: R, repo: 'o/r', ticket: () => ({ state: 'open' }), perms: { edit: 'yes', others: 'no', comment: 'yes' }, me: ME, projects: ['DS'], renderDir: () => { throw new Error('no render expected'); }, fileAsk, say, ...o });
 
 // A folder of 53 tickets, three naming boards, every fifth finished.
 const tickets53 = Array.from({ length: 53 }, (_, i) => ({ key: keyN(i + 1), boards: i < 3 ? ['Home'] : [] }));
@@ -207,6 +207,28 @@ t('a label repeated outside the Design section, or with two values, does not par
 const jc = fakeJira({ 'DS-115': { description: `Size: S\n${RECORDED.description}` } });
 const rc = await run({ designs: [design('CMT', { tickets: [{ key: 'DS-115', boards: [] }] })], jira: { ...jc, comment: () => { throw new Error('desk-jira comment failed (503)'); } } });
 t('AC2: a failed comment names the text to post and that the removal went on', `${rc.failed[0]?.why.includes('post it by hand: design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"')} ${rc.failed[0]?.why.endsWith('; the removal of a line, the Claude Design link and a line naming refs/desk/designs/CMT went on before it')}`, 'true true');
+
+// config §3 jira-comment decides the comment by itself: at yes it is posted, else its text is the person's to
+// post and the rest of the hand-off still goes on.
+{
+  const at = async (comment, n) => {
+    const key = `DS-${n}`, j = fakeJira({ [key]: { description: `Size: S\n${RECORDED.description}` } });
+    const r = await run({ designs: [design(`PERM${n}`, { tickets: [{ key, boards: ['Home'] }] })], jira: j, perms: { edit: 'yes', others: 'no', comment } });
+    return { r, calls: j.calls.map((c) => c[0]).join(' ') };
+  };
+  const NOTE = 'design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"';
+  ask.length = 0;
+  const yes = await at('yes', 140);
+  t('jira-comment yes: the comment is posted and nothing is asked', `${yes.calls} | ${yes.r.failed.length} ${ask.length}`, 'edit comment attach | 0 0');
+  for (const [perm, n] of [['ask', 141], ['no', 142], [undefined, 143]]) {
+    ask.length = 0;
+    const { r, calls } = await at(perm, n);
+    t(`jira-comment ${perm ?? 'unset'}: no comment is posted, and the screens still go on`, calls, 'edit attach');
+    t(`jira-comment ${perm ?? 'unset'}: the needs-you item names the row, its value and the text to post by hand`, `${ask.length} ${ask[0]?.text.includes(`config §3 jira-comment is "${perm ?? 'unset'}"; the comment naming the lines removed is not posted, so post it by hand: ${NOTE}; `)}`, '1 true');
+    t(`jira-comment ${perm ?? 'unset'}: it says what did go on`, r.failed[0]?.why.endsWith('; the removal of a line, the Claude Design link and 1 screen (tracked) went on before it'), true);
+  }
+  ask.length = 0;
+}
 
 // A read-back that fails after the edit: the lines are gone, so the ask still carries the comment's text.
 const jr = fakeJira({ 'DS-116': { description: `Size: S\n${RECORDED.description}` } });
