@@ -68,3 +68,14 @@ export function flakyMoving(moving, batches, listed) {
     .map((t) => ({ r, key: t.key, pr: openRepairPr(t), text: flakyWords(t.flaky) })));
   return [...said, ...own];
 }
+// Whether a repair kept for a flake is over: merged, done by another PR, or done with its PR closed.
+const keptOver = (t) => !!t.merged_at || !!t.done_by || t.pr_status?.state === 'MERGED'
+  || (t.state === 'done' && (t.result?.pr ?? t.draft_pr) != null && openRepairPr(t) == null);
+// Every other repair kept for a flake that is not over, as { r, key, pr, text }, `pr` null where none is
+// open: one queued, running or done with no PR, or one parked under a grouped line, a session's claim or a
+// not-now. `said` is what says the words already, as { r, key }: the `moving` rows and the repairs' own items.
+export function flakyKept(batches, said) {
+  return batches.flatMap((r) => Object.values(r.q?.tickets ?? {})
+    .filter((t) => t.flaky && !keptOver(t) && !said.some((x) => x.r.slug === r.slug && x.key === t.key))
+    .map((t) => ({ r, key: t.key, pr: openRepairPr(t), text: flakyWords(t.flaky) })));
+}

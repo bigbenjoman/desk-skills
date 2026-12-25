@@ -592,6 +592,7 @@ import {
 } from './pass/merge-stall.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
 import {
+  flakyKept,
   flakyMoving,
   flakyNote,
 } from './pass/repair-flaky.mjs';
@@ -3515,6 +3516,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const item = r && !r.error ? templatesItem(r, templatesRecord(slug)) : null;
     if (item) repoItem(r, { key: TEMPLATES }, item, item.since);
   }
+  const flakyItems = items.filter((i) => i.t.flaky).map((i) => ({ r: i.r, key: i.t.key }));
   if (only) for (const l of [items, offList, checking]) l.splice(0, l.length, ...l.filter((i) => i.t.key === only));
   // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
   // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
@@ -3533,6 +3535,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   // repair kept for a flaky check whose row does not need the person.
   const moving = flakyMoving([...inScope.flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)],
     inScope, [...items, ...inScope.flatMap((r) => needsRows(r).map((x) => ({ r, t: x.t })))]);
+  // Any other repair kept for a flaky check, which no item or `moving` row says is flaky.
+  const flaky = flakyKept(inScope, [...moving, ...flakyItems]);
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
   // Parked tickets a session has claimed: never the person's items, but listed with the resume their
@@ -3544,7 +3548,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     try { resume = itemOf(r, x).actions.find(([a]) => a === 'resume') ?? null; } catch { /* no item: no resume offered */ }
     return [{ r, t: x.t, session: h.session, need: one(String(x.t.park?.question ?? '')), resume }];
   }));
-  return { repos, scope, items, named, putOff, off, offList, moving, checking, waiting, held, usage, claimed, only };
+  return { repos, scope, items, named, putOff, off, offList, moving, flaky, checking, waiting, held, usage, claimed, only };
 }
 
 // An item's actions with not-now last and never recommended: a reason an item gives it is kept as its
@@ -3565,6 +3569,7 @@ const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left o
 // The PRs that move without the person, on the same line, in desk-q's words for its Merging row.
 // A claimed check something waits on says what, and for how long (holdingText).
 const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
+  + (c.flaky ?? []).map((m) => ` Kept for a flaky check: ${m.key}${c.named ? '' : ` (${m.r.name})`}${m.pr == null ? '' : `, PR #${m.pr}`}, ${m.text}.`).join('')
   + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
   + (c.claimed ?? []).map((i) => ` Claimed by session ${i.session}: ${i.t.key}${c.named ? '' : ` (${i.r.name})`}, parked on "${i.need}"${i.resume
@@ -3706,6 +3711,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json), put_off_items: c.offList.map(NYOff.offJson),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
+    flaky: c.flaky.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
     checking: claimedChecks(c, followItems, now).map(claimedJson),

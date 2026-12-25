@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GREEN_FILE } from '../desk/bin/base-red.mjs';
-import { attemptsDisagree, FLAKY_MARK, flakyMoving, flakyWords, holdsRed, withFlakyNote } from '../desk/bin/pass/repair-flaky.mjs';
+import { attemptsDisagree, FLAKY_MARK, flakyKept, flakyMoving, flakyWords, holdsRed, withFlakyNote } from '../desk/bin/pass/repair-flaky.mjs';
 import { noteFlakyPr, noteFlakyTicket, supersededRead } from '../desk/bin/pass/repair-reads.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -152,6 +152,14 @@ const flaky = { base: 'main', check: 'unit tests', failed: 1, passed: 2, run: '9
   t('one that needs the person, or is merged, closed, parked or not flaky, adds no row', [
     rows(b, [], [{ r: b, t: kept }]), rows(r({ ...kept, merged_at: at(6) })), rows(r({ ...kept, pr_status: { pr: 95, state: 'CLOSED' } })), rows(r({ ...kept, state: 'parked' })), rows(r(repair())),
   ].join(''), '');
+  const none = { ...kept, result: { pr: null } };
+  const said = (...ts) => ts.map((x) => flakyKept([r(x)], []).map((m) => `${m.pr} ${m.text === flakyWords(flaky)}`).join()).join('|');
+  t('AC3 a kept repair with no PR says the words whether done, queued, running or parked',
+    said(none, { ...none, state: 'triaged' }, { ...none, state: 'running' }, { ...none, state: 'parked' }), 'null true|null true|null true|null true');
+  t('one parked with its PR open names it', said({ ...kept, state: 'parked' }), '95 true');
+  t('one merged, done by another PR, done with its PR closed, or not flaky is not listed',
+    said({ ...kept, merged_at: at(6) }, { ...none, done_by: { pr: 7 } }, { ...kept, pr_status: { pr: 95, state: 'CLOSED' } }, repair()), '|||');
+  t('one an item or a moving row says already is not listed twice', flakyKept([b], [{ r: b, key: kept.key }]).length, 0);
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

@@ -570,6 +570,18 @@ const f1943 = N.collect({ word: 'flaky1943' });
 t('DS-1943 AC3 a repair kept for a flake says so where it moves without the person, and on its item where it is theirs',
   `${f1943.moving.map((m) => `${m.key} ${m.text}`).join(' | ')} || ${f1943.items.map((i) => `${i.t.key} ${i.note.endsWith(`${words1943}.`)}`).join(' | ')}`,
   `base-red-main 1 check passed · waits on whoever merges for the batch; ${words1943} || base-red-main-20261201000000 true`);
+// One that no item or moving row covers is said on a line of its own: done with its push refused, or put off.
+put('flakynopr1943', { port: 3750, beat: 1, merge: 'yes', tickets: {
+  'base-red-main': { state: 'done', lane: 'A', result: { pr: null }, push_owed: 'yes', ...flaky1943 },
+  'base-red-main-20261201000000': { state: 'parked', lane: 'A', park: { question: 'Which way?' }, ...flaky1943 },
+} });
+const n1943 = () => N.collect({ word: 'flakynopr1943' });
+const flakyKeys = (c) => c.flaky.map((m) => m.key).join();
+t('DS-1943 AC3 a kept repair with no PR is said to be flaky in the list and its JSON, and one with its own item only there',
+  `${N.listText(n1943()).includes(` Kept for a flaky check: base-red-main, ${words1943}.`)} ${JSON.stringify(N.listItems({ word: 'flakynopr1943', reads: null }).flaky)}`,
+  `true ${JSON.stringify([{ batch: 'flakynopr1943', key: 'base-red-main', pr: null, text: words1943 }])}`);
+N.record({ word: 'flakynopr1943', ticket: 'base-red-main-20261201000000', action: 'not-now' });
+t('DS-1943 AC3 a parked one put off, so no longer its own item, is said there too', `${n1943().items.length} ${flakyKeys(n1943())}`, '0 base-red-main,base-red-main-20261201000000');
 const rq1 = N.record({ word: 'eta', ticket: 'E-1', action: 'requeue' });
 t('DS-279 requeue sends a stopped worker\'s ticket back, under the supervisor', `${rq1.ok} ${queueOf('eta').tickets['E-1'].state !== 'failed'} ${N.collect({ word: 'eta' }).items.some((i) => i.t.key === 'E-1')}`, 'true true false');
 // DS-554: a failed ticket's item quotes the reason the pass recorded on it, and one with none says so.

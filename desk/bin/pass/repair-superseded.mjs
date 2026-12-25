@@ -106,13 +106,13 @@ export function* decideSupersededRepairs(s) {
     if (!s.dry && !!t.push_owed !== owed) yield { type: 'write', key: t.key, fields: [`push_owed=${owed ? 'yes' : 'null'}`] };
   }
 }
-// One repair. -> 'waits' where, with the base green, its fix is left unpushed or whether to push it could
-// not be read. Its row keeps that as push_owed, which wakes a resting batch for another pass
+// One repair. -> 'waits' where its fix is left unpushed, the base red or green, or whether to push it
+// could not be read. Its row keeps that as push_owed, which wakes a resting batch for another pass
 // (supervisor.mjs): a done row alone does not.
 function* settleRepair(t, s) {
   const left = !s.dry && unpushedRepair(t, s);
   // Nothing of its own to push goes on to the check below.
-  if (left && !t.flaky && (yield* pushLeft(t, s))) return null;
+  if (left && !t.flaky) { const p = yield* pushLeft(t, s); if (p) return p; }
   const candidate = repairCandidate(t, s.isRepair);
   const kept = !!t.flaky && unpushedRepair(t, s);
   if (!candidate && !kept && !maybeFlaky(t, s)) return null;

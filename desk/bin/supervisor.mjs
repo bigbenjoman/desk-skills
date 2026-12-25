@@ -416,7 +416,7 @@ const writeState = (state, s) => writeTextAtomic(stateFile(state), `${JSON.strin
 const ticketlessHeld = (q) => Array.isArray(q.ticketless_prs) && q.ticketless_prs.length > 0;
 // A ticket whose tracker Done step the pass still owes (pass/tracker-done.mjs: another PR on its key open).
 const trackerDoneOwed = (q) => Object.values(q.tickets ?? {}).some((t) => t?.tracker_done === 'due');
-// A red-base repair kept for a flaky check whose fix the pass has not pushed yet (pass/repair-superseded.mjs).
+// A red-base repair whose fix the pass has not pushed yet, the base red or green (pass/repair-superseded.mjs).
 const repairPushOwed = (q) => Object.values(q.tickets ?? {}).some((t) => t?.push_owed);
 
 // What a pass of a batch with nothing to start reads, as one hash, or null where its next pass may not be
