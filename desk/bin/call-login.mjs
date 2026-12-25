@@ -1,5 +1,5 @@
-// The Claude login a pass's own model call runs on: the decider, epic planning's headless calls, and
-// the finders' and follow-steps' model calls. Each runs on the login the
+// The Claude login a pass's own model call runs on: the decider, triage on a Claude coding login,
+// epic planning's headless calls, and the finders' and follow-steps' model calls. Each runs on the login the
 // repo's new workers start on: its subscription (desk-env.mjs thisRepoSubscription). Never on another
 // Claude login for its room: at its limit the call waits for that login's reset.
 //

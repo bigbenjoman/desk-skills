@@ -244,12 +244,25 @@ default, the verdict is only recorded beside the model's (the record's `rules`).
 
 **Semantic checks, optional.** config §4 "Triage semantic checker" is `off` by default. Set it to
 `on` (existing command-valued settings also enable it). If the deterministic rules have left a ticket
-to triage, both checks, its initial pass and the lane challenge use the coding subscription's approved
-fixed model, currently native Codex. Their answers are recorded as `semantic` and included in the
+to triage, both checks, its initial pass and the lane challenge use the coding subscription: a
+Codex login on its approved fixed model, or a Claude login on config §3b Worker models' `high`. Their answers are recorded as `semantic` and included in the
 initial prompt as advice. A missing route, failed call or malformed reply leaves the ticket held and
 its previous triage evidence available for a verified retry; plan-batch lists it under HELD FOR TRIAGE.
 
-Every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the
+**A route that cannot run triage** (an OpenCode Go pin, a login signed out or set off, a model desk
+cannot verify, or a login the API refuses at the call) tries no other login and counts against no ticket. Needs-you lists one item for the
+repo, `triage-route:repo`, naming the route and the setting to change, and intake says it in one line,
+however many tickets wait. The next triage
+that runs drops the item.
+
+On Claude, triage runs only the reads it needs. A hook, `triage-tool-check.mjs`, decides every tool call:
+one plain git read at a time, from a short list of subcommands and options, on revisions that are plain names
+of commits, and the Read tool on the files git tracks, the triage records, the design snapshots and the routing
+rules, never an env file. An `@path` in ticket text stays text: the CLI attaches no file for it. The hook is checked
+before each call, and triage holds where it does not work. The refusals `worker-settings.mjs` writes for triage
+stand behind it.
+
+On Codex, every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the
 home folder, desk's state, the credentials and the checkout's env files, and opens only the checkout,
 the triage records, the design snapshots and the desk skills. It is probed before each call, and triage
 holds where Codex does not enforce it or a Codex config sets `sandbox_mode`, which switches it off.
