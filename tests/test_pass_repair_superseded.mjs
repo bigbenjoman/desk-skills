@@ -12,7 +12,7 @@ const byKey = (...ts) => Object.fromEntries(ts.map((x) => [x.key, x]));
 const snap = (tickets, more = {}) => ({ tickets: byKey(...tickets), isRepair, base: 'main', dry: false, ...more });
 // The runner with stub handlers: each action answers from `answers` (a value, or a function of it).
 function drive(s, answers = {}) {
-  const READS = { superseded: null, 'push-fix': null, 'pr-close': { ok: true, out: '' }, 'pr-state': null, 'flaky-ticket': undefined, 'flaky-pr': { ok: true }, merged: true, write: true, 'drop-worktree': 'its worktree was removed', report: undefined };
+  const READS = { superseded: null, 'push-fix': null, 'own-fix': (a) => !!s.tickets[a.key].worktree, 'pr-close': { ok: true, out: '' }, 'pr-state': null, 'flaky-ticket': undefined, 'flaky-pr': { ok: true }, merged: true, write: true, 'drop-worktree': 'its worktree was removed', report: undefined };
   const handlers = Object.fromEntries(Object.keys(READS).map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
     return typeof v === 'function' ? v(a) : v;
@@ -105,12 +105,12 @@ t('a dry run says what it would do and changes nothing',
     `${of(as, 'superseded').length} ${lines(as)[0]}`, '0 base-red-main-20261126175511: its worker left an unpushed fix while main is still red: pushed fix/base-red-main-20261126175511 and opened draft PR #3813');
   const refused = drive(snap([left], live), { 'push-fix': { why: 'config §3 git-push is "ask"' } });
   t('#1532 AC4 a push-fix that reports why it did not push is said and owed on its row, and nothing else is done',
-    `${refused.map((a) => a.type).join()} ${of(refused, 'write')[0]?.fields.join()} ${/but the pass did not push it: config §3 git-push is "ask"/.test(lines(refused)[0])}`, 'push-fix,report,write push_owed=yes true');
+    `${refused.map((a) => a.type).join()} ${of(refused, 'write')[0]?.fields.join()} ${/but the pass did not push it: config §3 git-push is "ask"/.test(lines(refused)[0])}`, 'push-fix,report,own-fix,write push_owed=yes true');
   t('DS-1943 AC1 with the base still red, a push owed stays owed while it waits, and is cleared once it goes or there is nothing to push',
-    [{ why: 'x' }, { pr: '1' }, null].map((p) => of(drive(snap([{ ...left, push_owed: 'yes' }], live), { 'push-fix': p }), 'write').map((a) => a.fields.join()).join('+')).join(), ',push_owed=null,push_owed=null');
+    [{ why: 'x' }, { pr: '1' }, null].map((p) => of(drive(snap([{ ...left, push_owed: 'yes' }], live), { 'push-fix': p, 'own-fix': !!p }), 'write').map((a) => a.fields.join()).join('+')).join(), ',push_owed=null,push_owed=null');
   t('DS-1192 the unpushed fix is said with the cause push-fix gives (a §3 row is a grant), and with none it is the person\'s step',
     [{ why: 'x', cause: 'grant' }, { why: 'x', cause: 'rerun' }, { why: 'x' }].map((p) => of(drive(snap([left], live), { 'push-fix': p }), 'report')[0]?.cause).join(), 'grant,rerun,step');
-  t('#1532 AC4 a push-fix with nothing of its own to push goes on to the read as before', j(drive(snap([{ ...left, state: 'failed' }], live)).map((a) => a.type)), '["push-fix","superseded"]');
+  t('#1532 AC4 a push-fix with nothing of its own to push goes on to the read as before', j(drive(snap([{ ...left, state: 'failed' }], live), { 'own-fix': false }).map((a) => a.type)), '["push-fix","superseded","own-fix"]');
   t('#1532 AC4 with main not red, a handoff pending, or a dry run, no push-fix is asked',
     [snap([left]), snap([{ ...left, handoff: 'pending' }], live), snap([left], { ...live, dry: true })].map((s) => of(drive(s), 'push-fix').length).join(), '0,0,0');
   t('#1532 AC4 a repair of an earlier red spell, or one this step closed as needless, is never pushed',
@@ -157,6 +157,15 @@ t('a dry run says what it would do and changes nothing',
   const writes = (row, answers) => of(drive(snap([row]), answers), 'write').map((a) => a.fields.join()).filter((f) => f.startsWith('push_owed'));
   t('DS-1943 AC1 a push that waits, or a flake that could not be read, is owed on the row once, so a resting batch gets another pass',
     [writes(done, { ...read, 'push-fix': { why: 'x' } }), writes(done, { superseded: { error: 'x' } }), writes({ ...done, push_owed: 'yes' }, { superseded: { error: 'x' } })].map((w) => w.join('+')).join(), 'push_owed=yes,push_owed=yes,');
+  // The pass reads main green or the driver's record stale (no repairKey) while the record is still there, so
+  // the superseded read cannot tell yet: every answer that settles nothing leaves the push owed.
+  const unsettled = [null, { why: 'untested', words: 'w' }, { error: 'x' }];
+  t('DS-1943 AC1 a push owed is not cleared by a read that cannot tell yet, and one not owed before is owed from then on',
+    [{ push_owed: 'yes' }, {}].map((o) => unsettled.map((superseded) => writes({ ...done, ...o }, { superseded }).join('+')).join()).join('|'), ',,|push_owed=yes,push_owed=yes,push_owed=yes');
+  t('DS-1943 AC1 nor by a repair kept as flaky whose row could not be written',
+    writes({ ...done, push_owed: 'yes' }, { ...read, write: false }).join('+'), '');
+  t('DS-1943 it is cleared where there is no commit of its own to push, or the repair is running, has its PR or was closed as needless',
+    [[{}, { 'own-fix': false }], [{ state: 'running' }], [{ result: { pr: 5 } }], [{ closed_superseded: 'yes' }]].map(([o, a]) => writes({ ...done, push_owed: 'yes', ...o }, a).join('+')).join(), Array(4).fill('push_owed=null').join());
   t('DS-1943 it is owed no longer once pushed, or once the read shows no flake',
     [writes({ ...done, flaky, push_owed: 'yes' }, { ...read, 'push-fix': { pr: '1' } }), writes({ ...done, push_owed: 'yes' }, { superseded: FIXED })].map((w) => w.join('+')).join(), 'push_owed=null,push_owed=null');
   for (const state of ['failed', 'done']) {
@@ -165,7 +174,7 @@ t('a dry run says what it would do and changes nothing',
       `${of(needless, 'push-fix').length} ${/recorded done by #77/.test(lines(needless)[0])} ${of(needless, 'write').at(-1)?.fields.join()}`, '0 true push_owed=null');
   }
   t('DS-1943 with no flake shown, such a repair is left as it is, and one with no worktree is not read',
-    [drive(snap([done]), { superseded: FIXED }), drive(snap([{ ...done, worktree: null }]), read)].map((as) => as.map((a) => a.type).join('+')).join(), 'superseded,');
+    [drive(snap([done]), { superseded: FIXED }), drive(snap([{ ...done, worktree: null }]), read)].map((as) => as.map((a) => a.type).join('+')).join(), 'superseded,own-fix');
   const closed = drive(snap([noted]), { superseded: { why: 'green', by: { pr: 77, at: 'a' }, mark: 'm' } });
   t('DS-1943 AC2 a kept repair a later PR made needless is closed naming it, its flaky record cleared',
     `${of(closed, 'pr-close').length} ${of(closed, 'write')[0]?.fields.includes('flaky=null')} ${/PR #77 fixed main/.test(lines(closed)[0])}`, '1 true true');

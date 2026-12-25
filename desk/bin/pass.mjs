@@ -4853,6 +4853,12 @@ PASS_CLOCK.mark('red base'); // ------------------------------------------------
 // The driver's record is checked against the base's latest completed runs of its checks, read now
 // (base-red.mjs readBaseNow, redNow): a gate gone green since the driver's last loop clears it in this
 // pass. BASE_GREEN_NOW says it read green or no_ci (an unknown keeps the red), so the batch's record goes too.
+// A resting batch has no driver to keep that record. So while a repair owes its push (push_owed) and the
+// record is not current, the driver's own check reads the base here and keeps both records, red and green:
+// the push goes by the first, and whether a rerun showed a flake by the second (pass/repair-superseded.mjs).
+if (!DRY && !liveBaseRed(STATE) && Object.values(queue().tickets).some((t) => t.push_owed)) {
+  shOut('node', [join(BIN, 'base-red.mjs'), 'check', '--branch', DEFAULT_BRANCH, '--repo', GH_REPO, '--state', STATE, '--cache', join(STATE, 'merge-driver', 'base-runs.json')], { timeout: 120_000 });
+}
 const BASE_RED_KEPT = liveBaseRed(STATE, { branch: DEFAULT_BRANCH });
 const BASE_NOW = BASE_RED_KEPT ? (() => {
   const cache = openCache(join(STATE, 'merge-driver', 'base-runs.json'));
@@ -5252,14 +5258,13 @@ const baseRedHeld = [];
 const stuckWaits = [];
 
 PASS_CLOCK.mark('red-base repairs another PR made needless'); // ---- (pass/repair-superseded.mjs) --------------------
-// Before any spawn: a repair whose base has gone green since it began, or whose changes are all on the
-// base already (pass/repair-reads.mjs supersededRead), is closed and recorded done by the PR that fixed
-// the base, so no worker is spawned to find that out and park on it. One whose red run passed on a rerun
-// is kept, to fix the flaky check.
+// Before any spawn: a repair the base no longer needs (pass/repair-reads.mjs supersededRead) is closed and
+// recorded done by the PR that fixed the base. One whose red run passed on a rerun is kept, to fix that.
 const mainGit = (args) => shOut('git', ['-C', MAIN, ...args]);
 const REPAIR_HANDLERS = {
   ...PHASE_HANDLERS,
   superseded: (a, s) => supersededRead(CTX, s.tickets[a.key]),
+  'own-fix': (a, s) => !!ownFixTree(s.tickets[a.key]),
   'flaky-ticket': (a) => noteFlakyTicket(CTX, a),
   'flaky-pr': (a) => noteFlakyPr(CTX, a),
   'pr-close': (a) => FACTS.write('close', a, () => shOut('gh', ['pr', 'close', a.pr, '--repo', GH_REPO, '--comment', a.comment])),

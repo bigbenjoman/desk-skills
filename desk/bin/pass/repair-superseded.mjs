@@ -18,8 +18,9 @@
 //
 // Actions:
 //   push-fix {key}              -> null (nothing of its own to push) | { pr } | { why } (not pushed)
-//   superseded {key}            -> null (still needed) | { error } | { why: 'untested', words } (the base is red only on
-//                                  passes that tested nothing: kept open) | { why: 'flaky', flaky } (kept open: the
+//   own-fix {key}               -> whether its worktree holds a commit of its own to push
+//   superseded {key}            -> null (still needed, or not to be told yet) | { error } | { why: 'untested',
+//                                  words } (the base is red only on passes that tested nothing: kept open) | { why: 'flaky', flaky } (kept open: the
 //                                  row's `flaky`, repair-flaky.mjs) | { why: 'green' | 'on-base', by: { pr, at } | null,
 //                                  sha?, mark? } (mark: the green read it closes on, kept as closed_green)
 //   flaky-ticket {key, flaky}   says it in the repair's ticket file
@@ -100,31 +101,40 @@ function* pushLeft(t, s) {
   return null;
 }
 
+// A repair left with a fix of its own and no PR owes that push until this step settles it, whatever else it
+// found: the base may be red to one read and green to another (repairKey is the pass's own, `superseded`
+// takes the driver's record), a read can fail, a push can wait. Its row keeps that as push_owed, which
+// wakes a resting batch for another pass (supervisor.mjs), which reads the base afresh for it (pass.mjs
+// BASE_RED_KEPT): a done row alone does neither. So only a settled repair, or one with nothing left to
+// push, has it cleared.
 export function* decideSupersededRepairs(s) {
   for (const t of Object.values(s.tickets)) {
-    const owed = (yield* settleRepair(t, s)) === 'waits';
-    if (!s.dry && !!t.push_owed !== owed) yield { type: 'write', key: t.key, fields: [`push_owed=${owed ? 'yes' : 'null'}`] };
+    const settled = yield* settleRepair(t, s);
+    if (s.dry) continue;
+    const owed = !settled && leftWithoutPr(t, s) && !!(yield { type: 'own-fix', key: t.key });
+    if (!!t.push_owed !== owed) yield { type: 'write', key: t.key, fields: [`push_owed=${owed ? 'yes' : 'null'}`] };
   }
 }
-// One repair. -> 'waits' where its fix is left unpushed, the base red or green, or whether to push it
-// could not be read. Its row keeps that as push_owed, which wakes a resting batch for another pass
-// (supervisor.mjs): a done row alone does not.
+// One repair. -> true only where it is settled: its fix pushed, it closed, or the base read fixed with no
+// flake, so its fix is not wanted. Every other way out leaves what it owes standing.
 function* settleRepair(t, s) {
   const left = !s.dry && unpushedRepair(t, s);
   // Nothing of its own to push goes on to the check below.
-  if (left && !t.flaky) { const p = yield* pushLeft(t, s); if (p) return p; }
+  if (left && !t.flaky) { const p = yield* pushLeft(t, s); if (p) return p === 'pushed'; }
   const candidate = repairCandidate(t, s.isRepair);
   const kept = !!t.flaky && unpushedRepair(t, s);
-  if (!candidate && !kept && !maybeFlaky(t, s)) return null;
+  if (!candidate && !kept && !maybeFlaky(t, s)) return false;
   const r = yield { type: 'superseded', key: t.key };
+  const needless = ['green', 'on-base'].includes(r?.why);
   // One kept for a flaky check is read first, so a fix a later PR made needless is closed, never pushed.
-  if (left && kept && !['green', 'on-base'].includes(r?.why)) { const p = yield* pushLeft(t, s); if (p) return p; }
-  if (!r || (!candidate && !kept && !r.error && r.why !== 'flaky')) return null;
-  if (r.error) { yield waitOn(t.key, 'rerun',`${t.key}: could not tell whether the red base it repairs is fixed elsewhere (${r.error}): left as it is`); return candidate ? null : 'waits'; }
-  if (r.why === 'untested') { yield waitOn(t.key, 'rerun',`${t.key}: kept open: ${r.words}`); return null; }
+  if (left && kept && !needless) { const p = yield* pushLeft(t, s); if (p) return p === 'pushed'; }
+  if (!r) return false;
+  if (!candidate && !kept && needless) return true;
+  if (r.error) { yield waitOn(t.key, 'rerun',`${t.key}: could not tell whether the red base it repairs is fixed elsewhere (${r.error}): left as it is`); return false; }
+  if (r.why === 'untested') { if (candidate || kept) yield waitOn(t.key, 'rerun',`${t.key}: kept open: ${r.words}`); return false; }
   if (r.why === 'flaky') {
     const now = { ...t, flaky: r.flaky, closed_superseded: null };
-    return (yield* keepFlaky(t, r.flaky, s)) && unpushedRepair(now, s) ? yield* pushLeft(now, s) : null;
+    return (yield* keepFlaky(t, r.flaky, s)) && unpushedRepair(now, s) && (yield* pushLeft(now, s)) === 'pushed';
   }
   const how = r.why === 'green' ? `${s.base} has gone green since it began${r.sha ? `, at ${short(r.sha)}` : ''}` : `its changes are all on ${s.base} already`;
   const by = r.by?.pr != null ? r.by : null;
@@ -163,5 +173,5 @@ function* settleRepair(t, s) {
   if (!(yield { type: 'write', key: t.key, fields })) return null;
   const wt = yield { type: 'drop-worktree', key: t.key };
   yield say(t.key, 'done', `${t.key}: ${how} (${fixed}): ${pr != null ? `PR #${pr} closed unmerged, ` : ''}recorded ${by ? `done by #${by.pr}` : 'done'}, no worker spawned${wt ? `; ${wt}` : ''}`);
-  return null;
+  return true;
 }
