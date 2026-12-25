@@ -16,4 +16,5 @@ number from day to day, so the numbers need not run in order.
 ask about it on its own, through `record`. One that asks something else since the list was built, or that
 needs-you has no item for now: run `list` again and ask what it shows. One held behind a blocker of the group
 asks whether to start without it, and an ask a session recorded as a wait on it has a question of its own: ask
-each on its own too.
+each on its own too. A line ending `Answer it on its own` names an item about a member that asks something else
+and is still on the list, whatever the exit code.

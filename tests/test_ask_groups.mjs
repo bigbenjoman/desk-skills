@@ -21,6 +21,7 @@ const { buildView } = await import('../desk/bin/unblock-view.mjs');
 const { checkin, digestDir } = await import('../desk/bin/digest.mjs');
 const { addClaim, putOffEntry } = await import('../desk/bin/not-now.mjs');
 const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
+const { labelPark } = await import('../desk/bin/batch-state.mjs');
 const { ROUTED_FILE } = await import('../desk/bin/route-step.mjs');
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -98,7 +99,7 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
   const l = list(batch({ 'A-5': asks('Needs a priced run of the grader.'), 'W-1': held('X-1') }, { triage: { 'W-1': { blockers: [{ key: 'X-1', assignee: 'Dana Other' }] } } }));
   const dana = structuredClone(map(batch({ 'A-5': asks('Needs a priced run of the grader.'), 'A-6': asks('Check it on a real phone.') })));
   for (const r of dana.repos[0].roots) r.who = 'Dana Other';
-  const theirs = buildAsks(dana, [], { now: NOW }).groups;
+  const theirs = buildAsks(dana, ['A-5', 'A-6'].map((k) => item(k, 'parked', ['resume', 'not-now'])), { now: NOW }).groups;
   t('AC4 another person\'s group prices its paid run alone, and is still theirs to be asked', theirs.map((g) => [g.who, g.price, g.recommendation]), [['Dana Other', 'A-5 price unknown, as no cost is recorded', 'send Dana Other one message about all of it, then answer not-now']]);
   t('AC4 and mine beside theirs is mine to say yes to', group(l, 'priced').recommendation, 'ask for the price before you say yes');
   t('AC2 approvals are answered waiting, which an open PR takes', (() => {
@@ -347,6 +348,30 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('AC3 not-now puts that ask off with the ticket held behind the blocker', [off.code, new RegExp(`ask:${alone}: put off`).test(off.out), /N-1: put off/.test(off.out)], [0, true, true]);
   t('AC3 and names one that also waits on a ticket outside the group', [both.code, new RegExp(`U-2[^\\n]*: not recorded, as ask:${shared} also waits on U-9`).test(both.out)], [11, true]);
   t('AC3 a blocker routed to someone has that note put off too', [routed.code, /routed:U-3: put off/.test(routed.out), /N-3: put off/.test(routed.out)], [0, true, true]);
+}
+{
+  // Tickets in a batch with more than one item: a step of the person's others merge after, one whose review gaps
+  // were routed to someone and whose PR an ask waits on, and a question beside a proposal and an ask about it.
+  const open = (pr) => ({ state: 'done', lane: 'A', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', head: 'a'.repeat(40), base: 'main', checks: [] } });
+  place('acme__both', {
+    'DP-1': { state: 'parked', lane: 'A', park: { question: labelPark({ labels: ['sam-step'] }, ['sam-step']), since: ago } }, 'DP-2': { ...open(21), merge_after: 'DP-1' },
+    'DR-1': { ...open(22), gap_step: { pr: 22, routed: { to: 'Joni Park', role: 'designer', at: ago, ask: 'Which layout?' } } },
+    'DQ-1': asks('Which colour?', ago, { lane: 'A' }),
+  });
+  const state = join(process.env.HOME, '.desk-autopilot', 'acme__both');
+  writeFileSync(join(state, 'triage', 'DQ-1.json'), JSON.stringify({ priority_proposal: { to: 'P1', label: 'raise' } }));
+  const wait = addAsk(state, 'PR #22 now needs your merge.', Date.now(), { until: ['DR-1'] }).id;
+  const about = addAsk(state, 'Add the closing line to the body of DQ-1.', Date.now(), { on: 'DQ-1' }).id;
+  const l = askList(), g = (test) => l.groups.find((x) => x.members.some((m) => m.repos.includes('acme__both') && test(m)));
+  const step = g((m) => m.key === 'DP-1'), gaps = g((m) => m.ticket === 'DR-1'), question = g((m) => m.key === 'DQ-1');
+  const done = cli('answer', String(step.n), 'not-now', 'Sam Person');
+  t('AC3 an answer on a person\'s step reaches its row and the item of what waits on it', [done.code, /both DP-1: put off/.test(done.out), /both step:DP-1: put off/.test(done.out)], [0, true, true]);
+  t('AC3 a PR whose gaps were routed to someone is asked of them, and its answer is not refused', [gaps?.who, gaps?.recommendation], ['Joni Park', 'send Joni Park one message about all of it, then answer not-now']);
+  const off = cli('answer', String(gaps.n), 'not-now');
+  t('AC3 not-now reaches the note that it was routed, and an ask that waits on its ticket', [off.code, /routed:DR-1: put off/.test(off.out), new RegExp(`ask:${wait}: put off`).test(off.out)], [0, true, true]);
+  const said = cli('answer', String(question.n), 'answer', 'Blue.');
+  t('AC3 what else names a member is named as still on the list, and the answer is recorded', [said.code, said.out.split('\n').find((x) => x.includes('this answer leaves'))?.split('leaves ')[1]],
+    [0, `both ask:${about}, both proposal:DQ-1 on your list, as each asks something else. Answer each on its own.`]);
 }
 {
   // A step needs-you lists as another person's is asked of them, whoever the map has it with.
