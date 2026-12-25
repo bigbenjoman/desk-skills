@@ -15,6 +15,7 @@ import { activeVendor, codesOnLine, codesOnNote, FallbackOrder, FallbackVerdict,
 import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { ROUTING } from './routing.js';
 import { postJson } from './subscription-writes.jsx';
 import { Badge, Button, Toast, WriteButton } from './system.jsx';
 import { allowanceOf, HARNESS, nextCheck, resetOf, running, tagOf, windowsOf, windowWord } from './usage-figures.js';
@@ -454,6 +455,7 @@ export function SubscriptionsTab({ get, snapshot, sized = snapshot != null, now,
           </div>
           {!repos.length && <p className="text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>}
           <p className="text-[12.5px] text-muted-fg">New workers start on a pin from the next pass; running ones finish where they are.{codesOnNote(chain) ? ` ${codesOnNote(chain)}` : ''}</p>
+          {models && <TextLink className="self-start text-[13px]" data-place="routing" onClick={() => go(ROUTING)}>See what each ticket waits for →</TextLink>}
         </section>
       </div>
       {adding && <AddSubscription get={get} onClose={closeAdd} onAdded={added} />}

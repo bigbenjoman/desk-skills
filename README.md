@@ -287,6 +287,7 @@ repo's config first and does only what its permissions allow.
 | Skill | What it does | Start it with |
 |---|---|---|
 | `desk-needs-you` | Everything waiting on you, in every repo, four at a time with a recommendation each. | `/desk-needs-you` |
+| `desk-unblock-map` | Why nothing is running: what holds a repo's blocked tickets and the steps that clear them, with its map opened in the browser. | `/desk-unblock-map` |
 | `desk-clearance` | Takes your reviewed PRs the rest of the way: comments, threads, branch updates, CI, merge, ticket. | `/desk-clearance` |
 | `desk-groom` | Checks every open ticket and epic for duplicates, work already merged and stale links, and proposes each fix. It writes nothing. | `/desk-groom` |
 | `desk-cleanup` | Merged worktrees, stale branches, ticket statuses that drifted from GitHub, leaked dev servers. | `/desk-cleanup` |

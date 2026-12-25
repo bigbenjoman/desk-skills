@@ -231,14 +231,31 @@ export function ownWords(ran, owners) {
   return { ...ran, stdout: owners.mayName(ran.stdout) ? '' : ran.stdout, stderr: owners.mayName(stderr) ? WITHHELD : stderr };
 }
 
+// A login a pass's line names (pass-decisions.mjs), { vendor, login }: hidden where it is not known to be yours, as
+// one with no name is.
+const VENDOR_KIND = { claude: 'claude', codex: 'codex', go: GO };
+const passHides = (on, owners) => on.login == null || owners.hides(VENDOR_KIND[on.vendor] ?? on.vendor, on.login);
+// What a ticket does next (next-activity.mjs) without another owner's login: its pool and route keep their vendor. A
+// limit's window and reset, and when it was read, are kept only with a pool of yours that the limit is on, as a ticket
+// can also wait on the limit of a login that is not its own, which it does not name.
+function ownNext(a, owners) {
+  const mine = (on) => (on && passHides(on, owners) ? { vendor: on.vendor, login: null } : on);
+  const pool = mine(a.pool), limit = pool?.login != null && pool.window != null;
+  return { ...a, pool, route: mine(a.route),
+    evidence: a.evidence.from === 'usage-reading' && !limit ? { ...a.evidence, at: null } : a.evidence,
+    next: a.next?.event === 'usage-reset' && !limit ? { ...a.next, at: null } : a.next };
+}
+
 // The snapshot's `subscriptions` (desk-q-json subscriptionsJson) without another owner's: their rows, the waits on
-// them, and the account each repo on one names, whether it runs there or cannot (off, or a Codex or Go one).
+// them, the account each repo on one names, whether it runs there or cannot (off, or a Codex or Go one), and what
+// its last passes say of them.
 export function ownOnly(json, owners) {
   const own = (kind) => json[kind].filter((s) => !owners.hides(kind, s.name, s.folder));
   const claude = own('claude');
   const shut = (r) => (r.on != null ? owners.hides('claude', r.on) : r.email != null && !owners.yourAccount(r.email)) || owners.names(r.email) || owners.names(r.off);
   return { ...json, claude, codex: own('codex'), default_email: claude.some((s) => s.is_default && !s.off) ? json.default_email : null,
-    repos: json.repos.map((r) => (shut(r) ? { ...r, email: null, on: null, off: null } : r)), waiting: json.waiting.filter((w) => !owners.hides(w.kind, w.name)) };
+    repos: json.repos.map((r) => ({ ...r, ...(shut(r) ? { email: null, on: null, off: null } : {}), next: r.next.map((a) => ownNext(a, owners)),
+      passes: r.passes.map((p) => (p.usage && passHides(p.usage, owners) ? { ...p, usage: null } : p)) })), waiting: json.waiting.filter((w) => !owners.hides(w.kind, w.name)) };
 }
 
 // The snapshot's `usage` (desk-q-json usageJson) without another owner's: their rows of `defaults`, and the Claude

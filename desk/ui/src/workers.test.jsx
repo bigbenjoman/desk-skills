@@ -200,6 +200,14 @@ describe('the Workers grid', () => {
     expect((await screen.findByText(/^No worker is running/)).textContent).toBe('No worker is running. 17 tickets are ready in desk-skills, and the next pass is at 10:11.');
   });
 
+  it('DS-1889: with no worker running, a link goes to what each ticket waits for', async () => {
+    const s = server({ workers: [], ready: [{ slug: SLUG, repo: 'desk-skills', count: 17 }], next_pass_at: null }), go = vi.fn();
+    render(<Workers path="/workers" go={go} routes={{ models: () => null }} snapshot={SNAP} get={s.get} Events={s.Events} />);
+    await screen.findByText(/^No worker is running/);
+    fireEvent.click(screen.getByRole('button', { name: 'See what each ticket waits for →' }));
+    expect(go).toHaveBeenCalledWith('/models/routing');
+  });
+
   it('AC10: the idle line\'s other forms', () => {
     expect(idleLine({ ready: [], next_pass_at: null })).toBe('No worker is running. Nothing is ready to start.');
     expect(idleLine({ ready: [{ repo: 'desk-skills', count: 1 }, { repo: 'studia-web', count: 3 }], next_pass_at: null }))

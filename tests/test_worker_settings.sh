@@ -49,6 +49,12 @@ EOF
   out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$T/repo" \
     --branch fix/fix-thing --out "$T/ws.json" 2>&1); rc=$?
 }
+# triage settings from the config settings() last wrote -> $T/ws.json
+triage(){
+  rm -f "$T/ws.json"
+  printf '{"root":"%s","folders":["%s"],"envFiles":[]}' "$T/repo" "$T/state/triage" > "$T/policy.json"
+  out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" triage --policy "$T/policy.json" --out "$T/ws.json" 2>&1); rc=$?
+}
 perm3(){ printf '\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `jira-transition` | Transition tickets | `yes` | `%s` |\n' "$1"; }
 allows(){ jq -e --arg r "$1" '.permissions.allow | index($r)' "$T/ws.json" >/dev/null 2>&1; }
 
@@ -64,7 +70,7 @@ check "desk-env logins set denied"                        'jq -e ".permissions.d
 check "DS-618 AC10 desk-env logins default denied"        'jq -e ".permissions.deny | index(\"Bash(desk-env logins default:*)\") and index(\"Bash(node $B/desk-env-cli.mjs logins default:*)\")" "$T/ws.json" >/dev/null'
 check "desk-env logins remove denied"                   'jq -e ".permissions.deny | index(\"Bash(desk-env logins remove:*)\") and index(\"Bash(node $B/desk-env-cli.mjs logins remove:*)\")" "$T/ws.json" >/dev/null'
 check "DS-619 AC12 desk-env subscription set denied"     'jq -e ".permissions.deny | index(\"Bash(desk-env subscription set:*)\") and index(\"Bash(node $B/desk-env-cli.mjs subscription set:*)\")" "$T/ws.json" >/dev/null'
-check "desk-design save, status, check and copies allowed, not write" 'allows "Bash(node $B/desk-design.mjs save:*)" && allows "Bash(node $B/desk-design.mjs check:*)" && allows "Bash(node $B/desk-design.mjs status:*)" && allows "Bash(node $B/desk-design.mjs copies:*)" && ! allows "Bash(node $B/desk-design.mjs write:*)" && ! allows "Bash(node $B/desk-design.mjs:*)"'
+check "desk-design save, status, check and copies allowed, not write" 'allows "Bash(node $B/desk-design.mjs save:*)" && allows "Bash(node $B/desk-design.mjs check:*)" && allows "Bash(node $B/desk-design.mjs status:*)" && allows "Bash(node $B/desk-design.mjs copies:*)" && allows "Bash(node $B/desk-design.mjs unshadow:*)" && allows "Bash(node $B/desk-design.mjs shadow:*)" && ! allows "Bash(node $B/desk-design.mjs write:*)" && ! allows "Bash(node $B/desk-design.mjs:*)"'
 check "DS-1133 fix-tries.mjs --verify allowed, and nothing else of it" 'allows "Bash(node $B/fix-tries.mjs --verify:*)" && ! allows "Bash(node $B/fix-tries.mjs:*)"'
 check "DS-593 handoff.mjs write allowed bare, for this ticket only, outside the node .. deny" 'allows "Bash($B/handoff.mjs write fix-thing *)" && ! allows "Bash(node $B/handoff.mjs write fix-thing *)" && ! jq -e ".permissions.allow[] | select(test(\"handoff.mjs write (?!fix-thing )\"))" "$T/ws.json" >/dev/null && ! jq -e ".permissions.deny[] | select(startswith(\"Bash($B/handoff.mjs\") or . == \"Bash(*..*)\")" "$T/ws.json" >/dev/null'
 check "DS-705 desk-wait allowed bare and through node, at the installed bin" 'allows "Bash($B/desk-wait.mjs:*)" && allows "Bash(node $B/desk-wait.mjs:*)"'
@@ -297,6 +303,7 @@ check "AC3 sub-directory item at its absolute path allowed" 'ok "$L test --cwd $
 check "AC3 another worktree as --cwd refused"              'no "$L test --cwd $T/other/sub -- bash tests/sub.sh"'
 check "AC4 git -C <own worktree> reads allowed"            'ok "git -C $W status" "git -C $W log --oneline origin/main..HEAD" "git -C $W diff --stat" "git -C $W branch --show-current"'
 check "AC5 git -C <another worktree> refused"              'no "git -C $T/other status" "git -C $T/other log" "git -C ../other status" "git -C $W/../other status"'
+check "a worker's git grep starts no program, however the option is written" 'no "git grep -O x" "git grep --open-files-in-pager=x y" "git grep --open=x y" "git grep --op=x y" && ok "git grep -n x"'
 check "AC5 git -C <own worktree> push and config refused"  'no "git -C $W push origin fix/fix-thing" "git -C $W push" "git -C $W config user.name x" "git -C $W stash" "git -C $W grep -O x"'
 check "AC6 jira-transition ask: transitions allowed"       'ok "desk-jira transitions DS-1"'
 check "AC6 jira-transition ask: transition refused"        'no "desk-jira transition DS-1 Done" "desk-jira transition"'
@@ -347,6 +354,12 @@ ln -s "$T/repo" "$T/link"
 out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$T/link" --branch fix/fix-thing --out "$T/ws.json" 2>&1); rc=$?
 check "DS-398 AC4 a symlinked --wt: git -C by the link or the real path" '[ $rc -eq 0 ] && ok "git -C $T/link status" "git -C $T/link commit -m x" "git -C $R status" "git -C $R add -A" && no "git -C $T/other status"'
 unreadable(){ local f; for f in "$@"; do [ "$(readable "$f")" = refused ] || { out="readable: $f"; return 1; }; done; }
+triage
+check "triage: no tool is allowed by rule, and one hook decides every call" \
+  '[ $rc -eq 0 ] && [ "$(jq -c .permissions.allow "$T/ws.json")" = "[]" ] && [ "$(jq -c "[.hooks | keys[], (.PreToolUse | length), .PreToolUse[0].matcher]" "$T/ws.json")" = "[\"PreToolUse\",1,\"*\"]" ] && jq -r ".hooks.PreToolUse[0].hooks[0].command" "$T/ws.json" | grep -q "triage-tool-check.mjs. .*policy.json. || exit 2$"'
+check "triage: it opens the policy's folders alone" '[ "$(jq -c .permissions.additionalDirectories "$T/ws.json")" = "[\"$T/repo\",\"$T/state/triage\"]" ]'
+check "triage: the refusals behind the hook are kept" \
+  'denies "Bash(desk-jira transition *)" && denies "Bash(git push:*)" && denies "Bash(cat:*)" && [ "$(readable "$CREDS/atlassian-token")" = refused ] && [ "$(readable "$T/repo/.env")" = refused ] && no "git grep --open=x y" "git grep --op=x y" "git commit -m x"'
 settings '`bash tests/run.sh`' '| Env files | `.env` `config/app.secrets` |'
 check "DS-1179 AC2 the .env files in the worktree and main checkout are refused to the Read tool (by this suite's matcher)" \
   'unreadable "$T/repo/.env" "$T/repo/.env.local" "$T/repo/apps/web/.env.local" "$T/repo/apps/web/.env.development.local" "$T/repo/.env.production" "$T/repo/config/app.secrets"'

@@ -485,6 +485,15 @@ check "DS-1864 AC3: a mismatched native session identity refuses otherwise valid
   '[ $rc -ne 0 ] && [ -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && cmp -s "$EARLY" "$T/old-triage.json"'
 # That mismatch shuts the login (worker-policy.mjs routeGuard) until a person clears it.
 rm -f "$STUB_LOG".* "$T/home/.codex/.desk-model-mismatch"
+# A sign-in Codex refuses at the call is the route's, not the ticket's; words like it earlier in what it printed are not.
+hold(){ jq -r "$1" "$T/state/coding-route-hold.json" 2>/dev/null; }
+out=$(LC_STUB_SAYS='please check: 401 Unauthorized' bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-1941 AC3: a Codex sign-in refused at the call is recorded for needs-you with its command" \
+  '[ $rc -eq 1 ] && [[ "$out" == *"triage route: its sign-in is refused"* ]] && [ "$(hold .route)" = "Codex default" ] && hold .fix | grep -q "codex login"'
+rm -f "$T/state/coding-route-hold.json" "$STUB_LOG".*
+out=$(LC_STUB_SAYS=$'the ticket says 401 Unauthorized\nstream ended' bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-1941 AC3: any other failed Codex call is the ticket's own, as before" '[ $rc -eq 1 ] && [ ! -f "$T/state/coding-route-hold.json" ]'
+rm -f "$STUB_LOG".*
 # DS-1864: what a call may read. The profile denies the home folder, the desk state and the env files, and
 # opens the checkout, the triage records and the skills; a call codex cannot hold to it is never made.
 printf 'KEY=1\n' > "$T/repo/.env"

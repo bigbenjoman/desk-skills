@@ -767,6 +767,17 @@ describe('DS-1884 a subscription\'s page', () => {
   });
 });
 
+it('DS-1889 the Repos table on the Subscriptions tab links to what each ticket waits for, only where there is a Models screen', async () => {
+  const go = vi.fn(), s = serveSubs(), shown = (routes) => render(<Usage snapshot={null} sized path="/usage/subscriptions" go={go} get={s.get} routes={routes} />);
+  shown({ models: () => null });
+  fireEvent.click(await screen.findByRole('button', { name: 'See what each ticket waits for →' }));
+  expect(go.mock.calls).toEqual([['/models/routing']]);
+  cleanup();
+  shown({});
+  expect(await screen.findByRole('heading', { name: 'Repos' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'See what each ticket waits for →' })).toBe(null);
+});
+
 // ---- a Go row's Model select (board E4) ----
 const openModels = async (n = 6, tag = '#6 Go Plus') => {
   fireEvent.click(within(rowOf(n)).getByRole('button', { name: `${tag} model` }));

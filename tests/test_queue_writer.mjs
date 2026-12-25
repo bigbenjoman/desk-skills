@@ -510,6 +510,49 @@ for (const state of ['MERGED', 'CLOSED']) {
     `parked|P|Z|${heldPark.question}|none|C`);
 }
 
+// DS-1868: a pass that records a promotion or epic merge wakes the supervisor for each ticket another batch
+// holds behind the epic or behind a child that merge carried, and only then.
+{
+  const { existsSync: there, readdirSync } = await import('node:fs');
+  // The scratch repo has no origin, so its slug is the local one desk gives it.
+  const { batchPaths, repoSlug } = await import('../desk/bin/desk-env.mjs');
+  const { queue: waits, state: repoState } = batchPaths(repoSlug());
+  const exits = join(repoState, 'exits');
+  mkdirSync(repoState, { recursive: true });
+  const woken = () => { const got = there(exits) ? readdirSync(exits).map((f) => f.split('.')[0]).sort().join(' ') : ''; rmSync(exits, { recursive: true, force: true }); return got; };
+  const behind = (key, by) => tk(key, { state: 'parked', held_by: by, held_outside: by, park: { kind: 'hold', question: `held by orchestrator: blocked by ${by}` } });
+  mkdirSync(dirname(waits), { recursive: true });
+  write(waits, { version: 1, batch: 's', tickets: Object.fromEntries([['W1', 'C1'], ['W2', 'C2'], ['W3', 'C3'], ['W4', 'C4'], ['W5', 'C5'], ['WE', 'EP']].map(([k, by]) => [k, behind(k, by)])) });
+  const done = (key, merged_at, more = {}) => tk(key, { state: 'done', result: { pr: 1 }, merged_at, ...more });
+  // C1 merged before slice 1, C2 between the slices, C3 after both; C4 was reworked: slice 1 carried its
+  // first merge and slice 2 its second. C5 is archived, and slice 2 carried it.
+  const f = fixture({ version: 1, batch: 'EP', epic: 'EP', feature: true, base: 'feat/ep', promotion: { pr: 90, slice: 1 }, tickets: {
+    C1: done('C1', '2026-12-20T09:00:00Z'), C2: done('C2', '2026-12-20T11:00:00Z'), C3: done('C3', '2026-12-20T13:00:00Z'),
+    C4: done('C4', '2026-12-20T09:00:00Z', { merge: { pr: 4, at: '2026-12-20T11:00:00Z' } }) } });
+  write(archivePath(f), { tickets: { C5: done('C5', '2026-12-20T11:30:00Z') } });
+  const w = queueWriter(f);
+  w.apply(['set', 'C1', 'stage=9/9']); w.flush();
+  t('DS-1868 a write that records no merge wakes nothing', woken(), '');
+  const one = { pr: 90, slice: 1, merged_at: '2026-12-20T10:00:00Z' };
+  // As the pass records a slice's merge: with the next slice's PR (promotion-pr.mjs opening).
+  w.apply(['set-batch', `promotion=${JSON.stringify({ slice: 2, since: one.merged_at, merged: [one], pr: 91 })}`]);
+  t('DS-1868 nothing is woken before the pass writes the merge', woken(), '');
+  w.flush();
+  t('DS-1868 slice 1 wakes what waits on the epic and on the child it carried', woken(), 'W1 WE');
+  const two = { pr: 91, slice: 2, merged_at: '2026-12-20T12:00:00Z' };
+  w.apply(['set-batch', `promotion.merged=${JSON.stringify([one, two])}`]); w.flush();
+  t('DS-1868 the last slice wakes only what it carried, a reworked child and an archived one included', woken(), 'W2 W4 W5 WE');
+  w.apply(['set-batch', 'promotion.ledger=abc']); w.flush();
+  t('DS-1868 a later write to the same record wakes nothing again', woken(), '');
+  // An epic batch's PR, as readEpicPr records it, then carried onto the next epic PR's record.
+  const e = fixture({ version: 1, batch: 'EP', epic: 'EP', base: 'feat/ep', promotion: { pr: 95 }, tickets: { C3: done('C3', '2026-12-20T13:00:00Z') } });
+  const we = queueWriter(e);
+  we.apply(['set-batch', 'promotion.merged_at=2026-12-20T14:00:00Z', `promotion.merge_commit=${'a'.repeat(40)}`]); we.flush();
+  t('DS-1868 an epic PR\'s merge wakes what waits on the epic and on its child', woken(), 'W3 WE');
+  we.apply(['set-batch', `promotion=${JSON.stringify({ pr: 96, merged: [{ pr: 95, merged_at: '2026-12-20T14:00:00Z' }] })}`]); we.flush();
+  t('DS-1868 the same merge carried to the next epic PR\'s record wakes nothing', woken(), '');
+}
+
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all checks passed');
 process.exit(fails ? 1 : 0);

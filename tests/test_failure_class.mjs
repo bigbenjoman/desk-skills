@@ -417,6 +417,11 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1206 AC1 nothing passed, unread, or another head: the record stays', [releasedHold(record, HEAD, read({}, { Lint: 'fail' })), releasedHold(record, 'c'.repeat(40), read({}, { Lint: 'pass' })), releasedHold(null, HEAD, read({}))].join(), ',,');
   t('#1327 still red on the base: held as before', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'fail' }) }))?.call, 'held');
   t('#1327 green at the merge base: the PR\'s own, a fix try as before', fixCall({ key: 'T-1' }, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'pass' }, { Lint: 'pass' }) }))?.call, 'requeue');
+  // DS-1799: the base merge a red PR behind its base gets comes after these routes, never before them.
+  const behind = () => 'main';
+  t('DS-1799 behind its base, a check passed on the base since is still updated', fixCall(bare, pr([ok('tests'), red('Lint')]), up({ behind, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
+  t('DS-1799 behind its base, a check still red on the base is still held', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ behind, baseRead: read({ Lint: 'fail' }, { Lint: 'fail' }) }))?.call, 'held');
+  t('DS-1799 behind its base, its own red check gets the base merge first', fixCall({ key: 'T-1' }, pr([ok('tests'), red('Lint')]), up({ behind, baseRead: read({ Lint: 'pass' }, { Lint: 'pass' }) }))?.fix?.kind, 'sync');
   t('#1327 once per head: updated at this head already, no second update: held on its merge base, which the next pass releases', fixCall({ ...bare, base_refresh: { head: HEAD, ok: false } }, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'held');
   t('#1327 with §3 pr-update-branch not yes, the same with no update', fixCall(bare, pr([ok('tests'), red('Lint')]), ctx({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'held');
   const NOW = Date.parse('2026-11-23T12:00:00Z');

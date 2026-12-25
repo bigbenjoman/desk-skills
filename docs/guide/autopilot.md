@@ -100,7 +100,10 @@ PR is merged, or whose promotion PR is closed, with no ticket running and no tic
 `batches/.done/` instead; a ticket PR still open then goes to the check-in digest for you to merge or
 close. A ticket left in it, an unfinished follow-on step, a Done move still owed or a preview database
 still to delete holds the archive until it is settled. A merge driver still running for such a batch has nothing left to merge, so the tick stops it
-(one mid-merge finishes that merge first) and a later tick archives the batch. `batch.mjs start <EPIC> <branch>` starts an epic's feature batch (one per repo at a time), and
+(one mid-merge finishes that merge first) and a later tick archives the batch; a batch that has work again first (a ticket running or
+waiting to run, a ticket PR open) loses that stop, and the repo's driver covers it again.
+A batch with ticket PRs still to merge always has a live merge driver: a tick starts the repo's driver whenever none runs,
+whether or not a pass asked for it, desk-q's row for such a PR says when no driver is running, and `desk-env promises` reports the batch by name once it has waited 15 minutes on none. `batch.mjs start <EPIC> <branch>` starts an epic's feature batch (one per repo at a time), and
 `batch.mjs discard <EPIC>` removes one no ticket has started in. An epic's start that fails discards
 its batch with `--keep-triage`, which keeps the children's triage records, so admitting the epic again
 on the same branch within six hours triages only the children with none; a child whose triage fails is
@@ -172,7 +175,7 @@ Tests prove a code path works, not that it runs on a live computer. The flow reg
 its own: the supervisor's tick and pass, the merge driver keeping running, rerunning red runs and
 merging on green, the code record in supervisor.json and a tick moving an old-code driver onto the
 new code, notifications, the check-in digest, the release check, auto-release and an install
-reloading the supervisor agents, the release watch and its rollback on a trip, the maintenance
+reloading the supervisor agents, the release watch and its rollback on a trip, the unblock maps, the maintenance
 window, graduation, the update notice, the handoff file, a fresh worker after a worker's handoff, a
 lost `/loop` re-armed, a killed worker resumed, findings filing, the desk-q audit, the ledger compare
 and its restore of queue.json, the base sync and the baseline checks, an epic's close-out, a finished

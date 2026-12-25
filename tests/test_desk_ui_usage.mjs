@@ -73,6 +73,7 @@ claudeReading('work', [0.04, at(26, 14, 55)], [0.12, at(27, 11, 0)], 30 * MIN);
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
 const P = await import(join(BIN, 'desk-ui-probes.mjs'));
+const { appendPassDecisions, passRecord } = await import(join(BIN, 'pass-decisions.mjs'));
 
 // ---- the figures the screen draws
 let repos = Q.loadRepos(FIXED);
@@ -121,6 +122,24 @@ s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('AC6 the default at its limit carries the limit and its reset', byEmail(s.claude, 'ben@studia.example').limit, { type: 'seven_day', at: at(31, 8, 0) * 1000 });
 t('AC3 desk-skills waits for ben@studia.example with its ready tickets, until the reset',
   s.waiting, [{ email: 'ben@studia.example', kind: 'claude', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
+
+// ---- DS-1867: what each ticket the last pass considered does next, from that pass's own line
+{
+  const next = (now) => Q.subscriptionsJson(Q.loadRepos(now), { now }).repos.find((r) => r.name === 'desk-skills').next;
+  t('DS-1867 a repo whose passes wrote no line yet has nothing next', next(FIXED), []);
+  const state = join(H, '.desk-autopilot', 'studia__desk-skills'), reset = at(31, 8, 0), ago = (ms) => new Date(FIXED - ms).toISOString();
+  mkdirSync(state, { recursive: true });
+  const held = (key, more) => ({ key, kind: 'new', verdict: 'held', reason: 'usage', stage: '0', pool: { login: 'personal', vendor: 'claude' }, ...more });
+  appendPassDecisions(state, passRecord({ at: ago(MIN), repo: 'studia__desk-skills', candidates: [held('K-1'), held('K-2', { kind: 'handoff', stage: '4b' }), held('GONE-1')],
+    usageHold: { type: 'seven_day', resetsAt: reset, login: { name: 'personal' }, seen: FIXED - MIN, reading: { five_hour: null, seven_day: { utilization: 1, resetsAt: reset }, at: FIXED - 3 * MIN, none: [] } } }));
+  t('DS-1867 AC1 Usage gives each waiting ticket its stage, pool, evidence time and reset, and none the queue no longer holds', next(FIXED).map(({ key, stage, state: is, pool, evidence, next: n }) => [key, stage, is, pool.login, evidence, n]),
+    [['K-1', '0'], ['K-2', '4b']].map((x) => [...x, 'pool', 'personal', { from: 'usage-reading', at: ago(3 * MIN) }, { event: 'usage-reset', at: new Date(reset * 1000).toISOString() }]));
+  t('DS-1889 each repo counts its cloud sessions apart from this Mac\'s workers', Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED }).repos.map((r) => typeof r.cloud), ['number', 'number', 'number', 'number']);
+  t('DS-1889 each repo carries its last passes\' own facts, and none where no pass wrote a line', Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED }).repos.map((r) => [r.name, r.passes.map((p) => [p.at, p.usage.login, p.usage.window, 'reading_age_s' in p.usage])]),
+    [['ai-agents', []], ['desk-skills', [[ago(MIN), 'personal', 'seven_day', false]]], ['studia-reports', []], ['studia-web', []]]);
+  t('DS-1867 AC2 with no pass since, they read unknown', next(FIXED + 60 * MIN).map((a) => [a.state, a.why, a.route]), [['unknown', 'record-stale', null], ['unknown', 'record-stale', null]]);
+  t('DS-1867 the figures hold still between passes, so the app is sent no change', JSON.stringify(next(FIXED)) === JSON.stringify(next(FIXED + 5000)), true);
+}
 
 // ---- DS-1724: the same limit with spare stored as Claude's fallback by an older desk. Desk never moves
 // work to a second Claude login, so spare is unused and desk-skills waits for the default, even with a
@@ -584,7 +603,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     const mine = await drawn();
     t('DS-1884 AC3 its figures as a role\'s default are left out of the usage lines', (await E.buildModel(FIXED)).body.usage.defaults.map((d) => d.n), [6]);
     const owners =O.subscriptionOwners();
-    const onIt = { slug: 'x', name: 'x', source: 'row', known: false, on: null, off: null };
+    const onIt = { slug: 'x', name: 'x', source: 'row', known: false, on: null, off: null, next: [], passes: [] };
     const cut = O.ownOnly({ claude: [], codex: [], default_email: null, repos: [{ ...onIt, email: 'ops@studia.example', off: 'ops@studia.example' }, { ...onIt, email: 'cx1' }, { ...onIt, email: 'ben@studia.example' }],
       waiting: [{ kind: 'claude', name: 'work' }, { kind: 'claude', name: 'personal' }] }, owners);
     t('DS-1884 AC3 a repo pinned to one that is off, or to a Codex one, names no account, and a wait on one is left out', [cut.repos.map((r) => [r.email, r.off]), cut.waiting.map((w) => w.name)],
@@ -600,6 +619,17 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     writeFileSync(env.DESK_SUBSCRIPTIONS, snapOf().replace('| `codex` | `work` |', '| `codex` | `cx2` |'));
     t('DS-1884 control: a write naming only your own keeps desk-env\'s words', O.ownWords({ exit: 0, stdout: '#1 claude personal workers\n', stderr: '' }, owners).stdout, '#1 claude personal workers\n');
     t('DS-1884 AC3 the snapshot every window gets leaves them out, and the account a repo on one names', [mine.claude.map((x) => x.name), mine.codex.map((x) => x.name), hidden.test(JSON.stringify(mine))], [['personal', 'spare'], ['cx2'], false]);
+    // What the last pass says of each ticket names the login it waits on: K-1's is at its limit, K-2 waits on that too.
+    const LIMIT = at(29, 3, 33), limitAt = new Date(LIMIT * 1000).toISOString(), readAt = FIXED - 7 * MIN;
+    const passSays = (vendor, login, other) => appendPassDecisions(join(H, '.desk-autopilot', 'studia__desk-skills'), passRecord({ at: new Date(FIXED - MIN).toISOString(), repo: 'studia__desk-skills',
+      candidates: [['K-1', login], ['K-2', other]].map(([key, name]) => ({ key, kind: 'new', verdict: 'held', reason: 'usage', stage: '0', pool: { login: name, vendor } })),
+      usageHold: { type: 'seven_day', resetsAt: LIMIT, vendor, login: { name: login }, seen: FIXED - MIN, reading: { five_hour: null, seven_day: { utilization: 1, resetsAt: LIMIT }, at: readAt, none: [] } } }));
+    const saidOf = (subs) => { const r = subs.repos.find((x) => x.name === 'desk-skills'); return [r.next.map((x) => [x.key, x.pool.vendor, x.pool.login, x.pool.resets_at ?? null, x.evidence.at, x.next.at]), r.passes.map((p) => p.usage?.login ?? null)]; };
+    passSays('claude', 'personal', 'spare');
+    t('DS-1884 control: a pass\'s word on your own login keeps its limit, and a wait on a limit that is not its own gives no time', saidOf(await drawn()),
+      [[['K-1', 'claude', 'personal', limitAt, new Date(readAt).toISOString(), limitAt], ['K-2', 'claude', 'spare', null, null, null]], ['personal']]);
+    passSays('claude', 'work', 'personal');
+    t('DS-1884 AC3 and on another owner\'s gives its vendor alone', saidOf(await drawn()), [[['K-1', 'claude', null, null, null, null], ['K-2', 'claude', 'personal', null, null, null]], [null]]);
 
     writeFileSync(ownerFile, 'employer\n');
     t('DS-1884 read for the other owner, it is the first\'s that are restricted, logins on its account with it', (await list()).subscriptions.filter((r) => r.restricted).map((r) => r.n), [1, 3]);
@@ -785,7 +815,11 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       const yours = MINE.filter(([k]) => !taken || k !== tool);
       const at = snapOf(), dirs = [...[a, ...seconds].map((s) => s.dir), ...MINE.filter((m) => !yours.includes(m)).map(([k, name]) => folderOf(k, name))], leaks = (x) => /theirs/.test(JSON.stringify(x));
       const theirs = L.numbered(L.withBenchGo(L.readSubscriptions(env.DESK_SUBSCRIPTIONS), benchGoKeyFile())).filter((s) => s.tool === tool && dirs.includes(s.dir));
+      const vendor = tool === L.GO ? 'go' : tool, ownName = MINE.find(([k]) => k === tool)[1];
+      passSays(vendor, a.name, ownName);
       const l = await list(), live = (await E.buildModel(FIXED)).body;
+      t(`DS-1884 AC3 and what the last pass says of another owner's ${tool} login ${way} gives its vendor alone`, saidOf(live.subscriptions),
+        [[['K-1', vendor, null, null, null, null], ['K-2', vendor, taken ? null : ownName, null, null, null]], [null]]);
       // A tool's own folder is always drawn, so where it is not theirs it may be there, signed in to nothing.
       const names = (k) => live.subscriptions?.[k]?.map((x) => x.name).filter((x) => x !== 'default' || (k === tool && a.dir === ownDir[k]));
       const refused = [], by = async (what, method, path, body) => { const r = await api(method, path, body); if (r.status !== 403 || r.json?.error?.code !== 'restricted' || leaks(r.json)) refused.push(`${what}: ${r.status} ${JSON.stringify(r.json)}`); };

@@ -377,7 +377,7 @@ async function defaultReaders() {
   const L = await import('./logins.mjs');
   const { readSubs } = await import('./desk-env.mjs');
   const subs = once(() => L.numbered(readSubs(L)));
-  return { codex: once(() => codexUsageByLogin()), go: once(() => goUsageBySubscription()), claude: (n) => subs().find((s) => s.n === n && s.tool === 'claude')?.name };
+  return { codex: once(() => codexUsageByLogin()), go: once(() => goUsageBySubscription({ held: false })), claude: (n) => subs().find((s) => s.n === n && s.tool === 'claude')?.name };
 }
 
 // What a run's line read from its log, which a later reading of the same run must match for the line

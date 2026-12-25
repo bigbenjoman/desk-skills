@@ -7,7 +7,7 @@ import { scratch } from './scratch.mjs';
 import { newHolds, nowNeedsText, writeHoldAsks, NOW_NEEDS } from '../desk/bin/new-holds.mjs';
 import { readAsks, pruneAsks } from '../desk/bin/asks.mjs';
 import { newHoldPrs } from '../desk/bin/desk-q.mjs';
-import { ownHolds } from '../desk/bin/desk-q-model.mjs';
+import { ownHolds } from '../desk/bin/desk-q-merge-holds.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
 import { personHolds, matchHolds, parseHolds, routinePerm } from '../desk/bin/gate.mjs';
 import { scopeEntry, currentRepo } from '../desk/bin/desk-env.mjs';
