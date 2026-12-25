@@ -80,7 +80,7 @@ export function draftWindowMs(repo, { root = S.mirrorRoot() } = {}) {
   return Math.max(FRESH_MS, (Number.isFinite(every) ? every : 0) + S.CYCLE_MS);
 }
 
-// One PR for a verdict. ->{ source: 'mirror', value, view, fingerprint, fetched_at } | { source: 'unread',
+// One PR for a verdict. -> { source: 'mirror', value, view, fingerprint, fetched_at } | { source: 'unread',
 // why } (a refresh asked) | { source: 'gone', why } (GitHub has no such PR) | { source: 'live', mode, why }. A copy holding only the first of a PR's checks
 // (more than the mirror keeps) reads live, as no refresh would give it the rest: the mirror is degraded
 // for that PR, so the read is marked so. `checks` false (a read of its review threads alone) takes such a
