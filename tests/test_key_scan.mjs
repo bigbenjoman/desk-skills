@@ -250,8 +250,8 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
   const from = (command, text) => { const { asked } = scan([command, text]); return [asked.length, /\("AIza"(.*?)\)/.exec(asked[0])?.[1], [feedback, survey, other].some((k) => asked[0]?.includes(k.slice(4, 12)))]; };
   const node = `ben   901   0.0  0.1 34150000  9000 s001  S+   9:01AM   0:01.00 /usr/local/bin/node server.js --key=${feedback}`;
   t('DS-1955 AC2 AC3 the same key in another program\'s command line, beside the crash reporter\'s or not, is asked, naming that program',
-    [from('ps aux', `${HEADER}\n${handler}\n${node}`), from('ps -axo pid,command', `901 node --key=${feedback}`), from('ps -axo command | cat', `/usr/local/bin/node x.js --key=${feedback}`)],
-    Array(3).fill([1, ', in the command line of node', false]));
+    [from('ps aux', `${HEADER}\n${handler}\n${node}`), from('ps aux', `ben 902 0.0 0.1 1 1 ?? Ss 22Dec26 0:01.00 node x.js --key=${feedback}`), from('ps -axo pid,command', `901 node --key=${feedback}`), from('ps -axo command | cat', `/usr/local/bin/node x.js --key=${feedback}`)],
+    Array(4).fill([1, ', in the command line of node', false]));
   t('DS-1955 AC2 AC3 a key in another annotation of the crash reporter is asked, as is one in another program\'s annotation of that name',
     [from('ps aux', handler.replace('--annotation=prod=Drive', `--annotation=maps_api_key=${other}`)), from('ps aux', handler.replace('MacOS/crashpad_handler', 'MacOS/Google Drive'))],
     [[1, ', in the command line of crashpad_handler', false], [1, ', in the command line of Google Drive', false]]);

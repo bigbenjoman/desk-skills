@@ -4,7 +4,8 @@
 // before its worktree is removed (pass.mjs endReview), and a session whose log holds a key
 // gets one security ask on needs-you naming the session, its ticket, each key's prefix and the command
 // that printed it (transcriptSources, by its program and flags only), with the program or file the key sat
-// in where the output shows it (keyOrigins): never more of a key than its prefix, so the ask itself is safe to show and keep.
+// in where the output shows it (keyOrigins): never more of a key than its prefix, so the ask itself is safe
+// to show and keep.
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
@@ -106,7 +107,7 @@ export function callLabel(name, input) {
 // The program whose command line a process list's `line` is, or null where it cannot be told: what follows the
 // list's own columns (a user before a pid; ids, sizes, times, a terminal, a state). One given by its path is
 // named by its last part, a macOS app's whole (`Google Drive`); a bare name only after a column.
-const COLUMN = /^(?:[\d.:,-]+|\?\??|ttys?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}\d{1,2})$/;
+const COLUMN = /^(?:[\d.:,-]+|\?\??|ttys?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}\d{1,2}(?:[AP]M)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
 function listedProgram(line) {
   const words = line.trim().split(/\s+/);
   const user = COLUMN.test(words[0]) ? 0 : 1;
@@ -163,7 +164,8 @@ function sessionStart(text) {
 // timestamp of its line, a line with none taking the one before it (null where there was none by then).
 // `strings` hold key material: they are for looking for the key in the repo only, and scanSession keeps
 // none of them. `from` is the programs and files its keys sat in, where a Bash command was a plain read of one
-// file or its output shows them (keyOrigins). `cwd` is the session's working directory where `text` starts after its init line.
+// file or its output shows them (keyOrigins). `cwd` is the session's working directory where `text` starts after
+// its init line.
 export function transcriptSources(text, cwd = null) {
   const calls = new Map();
   const reads = new Map();
@@ -500,7 +502,8 @@ export function scanSession({ stateDir, key, session, log, ask, say = () => {}, 
 }
 
 // scanSession for worker `key`'s session, its log under batch state `stateDir`, that never throws: what a
-// pass says of it goes to `say(text)`: the key it asked about, keys passed over, or the scan that did not finish. -> scanSession's.
+// pass says of it goes to `say(text)`: the key it asked about, keys passed over, or the scan that did not
+// finish. -> scanSession's.
 export function scanWorker({ stateDir, key, session, repo = null, ask, say }) {
   try {
     const found = scanSession({ stateDir, key, session, repo, log: join(stateDir, 'logs', `${key}.log`), ask, say });
