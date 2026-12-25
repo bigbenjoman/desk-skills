@@ -119,6 +119,7 @@ const ASKS = {
   'release-watch.mjs': [['addAsk(state, text, now)', MACHINE]],
   'roadmap-sync.mjs': [['Roadmap: ${words}', MACHINE], ['measures table', MACHINE]],
   'tmp-sweep.mjs': [["settles: 'tmpfs'", MACHINE]],
+  'unblock-backlog.mjs': [["settles: 'admit', contract", ADMIT]],
 };
 const ENDED = 'a check its `end` just read as the person\'s: one with another owner is pushed to nobody';
 const PUSHES = {
@@ -130,7 +131,7 @@ const PUSHES = {
 };
 const REPO = 'the repo\'s default branch or its production, which no ticket\'s assignee has';
 const ITEMS = {
-  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexStopItem(', MACHINE]],
+  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['codexStopItem(', MACHINE]],
   'needs-you-promotion.mjs': [['promotionItems(', BASE], ['epicReviewItems(', BASE]],
   'needs-you-unblock.mjs': [['stopItems(', 'handed on by needs-you.mjs unblockStops, its only caller']],
   'needs-you-uploads.mjs': [['pageItems(', MACHINE], ['faultItems(', MACHINE]],

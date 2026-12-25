@@ -11,6 +11,7 @@
 //   didDetail(line)                -> what a line says came of it, naming its saved diff
 //   cappedToday(lines, now)        -> { at, cap } where the repo's review and fix tries for the UTC day are used
 //                                     up (unblock-tries.mjs), else null
+//   triesOf(lines, root, now)      -> how many times desk has tried `root`, or null where it did in the last day
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { utcDay } from './desk-spend.mjs';
@@ -23,6 +24,11 @@ export const ledgerFile = (repoState) => join(repoState, 'unblock-ledger.jsonl')
 // What makes two lines the same root in the same case.
 export const lineKey = (e) => `${e.root}\n${e.inputs}`;
 export const didDetail = (e) => [e.detail, e.diff && `diff saved in ${e.diff}`].filter(Boolean).join('; ');
+
+export function triesOf(lines, root, now) {
+  const had = lines.filter((e) => e.result && e.root === root);
+  return had.length && now - Date.parse(had.at(-1).at) < DAY_MS ? null : had.length;
+}
 
 export function ledgerLines(file) {
   let raw = '';

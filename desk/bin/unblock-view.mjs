@@ -44,7 +44,7 @@
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isHeld, openUnknowns, personStepPark, promotedAt, promotionHolds, promotionReadiness, routedOpen, unfinishedPark } from './batch-state.mjs';
+import { isHeld, openUnknowns, personStepPark, promotedAt, promotionHolds, promotionReadiness, RESTING, routedOpen, unfinishedPark } from './batch-state.mjs';
 import { archiveMarker, listBatches } from './batches.mjs';
 import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
@@ -80,7 +80,6 @@ const ACTORS = new Set(['person', 'session']);
 // The reasons a person or put-off edge gives that only restate the ticket's own wait: with another edge
 // beside it, the person is not a second thing to clear.
 const RESTATES = new Set(['stuck', 'parked', 'hold']);
-const WORKABLE = new Set(['queued', 'triaged', 'parked', 'failed']);
 
 // Node `n`'s edges to other work (`waits`) and to whoever acts on it (`acts`). Beside a wait, an actor edge
 // counts only where it asks for something of its own. `own`: whether it asks for anything itself, whatever
@@ -283,7 +282,7 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
     const held = [...new Set(ids.flatMap((id) => behind.get(id) ?? []))];
     const mine = held.filter((n) => n.kind === 'ticket' && (!set.has(n.id) || of(n.id).acts.length));
     const sole = mine.filter((n) => [...rootsOf(n.id)].every((r) => set.has(r)));
-    const startable = sole.filter((n) => WORKABLE.has(n.t.state)), closes = sole.filter((n) => n.row && (n.row !== 'Waiting' || !WORKABLE.has(n.t.state)));
+    const startable = sole.filter((n) => RESTING.has(n.t.state)), closes = sole.filter((n) => n.row && (n.row !== 'Waiting' || !RESTING.has(n.t.state)));
     const starts = startable.filter((n) => [...nextOf(n.id)].every((x) => set.has(x) && !asks(x)));
     return {
       startable, starts,
