@@ -439,6 +439,7 @@ redrec "$(isoago 0)"; jq '.repair_key = "base-red-main-rr" | .checks[0].url = "h
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
 check "a red main failing only at an install step has its failed run re-run once, and no repair is admitted" \
   '[ "$(grep -c "^run rerun 78 --repo acme/widgets --failed$" "$T/gh-calls")" = 1 ] && [ "$(field base-red-main-rr state)" = null ] && echo "$red" | grep -qF "No repair ticket is admitted yet: its failed run 78 failed at a setup step (\"Install browsers\")" && echo "$red" | grep -qF "Repair ticket base-red-main-rr is admitted if it fails again"'
+check "a new spell takes in no repair an earlier one admitted" '[ "$(jq -c "[.base_red.check, .base_red.repairs_seen]" "$DESK_QUEUE")" = "[\"Lint\",null]" ]'
 printf '%s\n' '{"status":"in_progress","conclusion":""}' > "$T/fx/run-78-status,conclusion.json"
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1)
 check "while the rerun goes, it is not re-run again and no repair is admitted" \
