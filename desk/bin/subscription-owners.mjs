@@ -83,9 +83,9 @@ const unfiled = (kind, name, dir) => (kind === GO ? goRow({ name, dir, source: '
 //        known to be yours, hides(kind, name, folder): of one desk shows, listed or found by
 //        its folder (`folder` as its row gives it, or none), reaches(kind, name): whether a desk-env command given
 //        `name` acts on a restricted one, onTheirs(kind, dir, email): whether the sign-in in folder `dir`, to
-//        `email` by its check, is on the account of one that is or may be another owner's, numbered(n): whether subscription #n is restricted, or for no
-//        number whether a found one is, pool(kind, name): the number of the first login on its account, names(text): whether a text names
-//        a restricted one, or while whose every login is cannot be told, none of yours, mayName(text): whether it
+//        `email` by its check, is on the account of one that is or may be another owner's, numbered(n): whether
+//        subscription #n is restricted, or for no number whether a found one is, pool(kind, name): the number of
+//        the first login on its account, names(text): whether a text names a restricted one, or while whose every login is cannot be told, none of yours, mayName(text): whether it
 //        could name one, by a word a login of yours of another kind has too, or by quoting a row of the file that
 //        cannot be read and is not known to be yours }
 // `subs` is the file as readSubscriptions gives it, which the snapshots are read against; what is judged and numbered
