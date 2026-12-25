@@ -132,11 +132,16 @@ const startRun = (ctx, spec) => {
 };
 
 // One pass's step over `tickets`, those it left waiting: starts the first activity due, or at `shadow` says
-// it. `hold` is the usage limit on coding, `room()` why this computer may start nothing more. `reads` and
-// `start` stand in for the logins, config and process in tests. -> the pass's lines
-export function independentStep(ctx, { tickets, hold, room, repo, repoDir }, { reads = {}, start = startRun } = {}) {
-  const of = { mode: reads.mode?.() ?? mode(), hold, room: once(room), repo, grants: once(reads.grants ?? grantsNow), reviewer: once(reads.reviewer ?? reviewer), commands: once(reads.commands ?? checks) };
+// it. `hold` is the usage limit on coding, `full()` whether this computer may start nothing more. `reads` and
+// `start` stand in for the logins, config and process in tests. A step that fails says so, and never stops
+// the pass. -> the pass's lines
+export function independentStep(ctx, { tickets, hold, full, repo, repoDir }, { reads = {}, start = startRun } = {}) {
+  const of = { mode: reads.mode?.() ?? mode(), hold, room: once(() => (full() ? 'this computer has no room for it this pass' : null)), repo, repoDir,
+    grants: once(reads.grants ?? grantsNow), reviewer: once(reads.reviewer ?? reviewer), commands: once(reads.commands ?? checks) };
   if (of.mode === 'off' || !hold) return [];
+  try { return startFirst(ctx, tickets, of, start); } catch (e) { return [`independent activity: not run (${line(e)})`]; }
+}
+function startFirst(ctx, tickets, of, start) {
   const held = [];
   for (const t of tickets) {
     const f = factsOf(ctx, t, of);
@@ -146,7 +151,7 @@ export function independentStep(ctx, { tickets, hold, room, repo, repoDir }, { r
       const what = `${t.key}'s ${activity === 'review' ? `Codex review on ${of.reviewer().name}` : 'pre-push checks'} at ${d.head.slice(0, 9)}, while its coding session waits`;
       if (of.mode === 'shadow') return [`independent activity (shadow): would start ${what}`];
       const { pool = null, debit = {}, owner = null, revision = 'no-model' } = activity === 'review' ? of.reviewer() : {};
-      start(ctx, { v: 1, key: t.key, activity, head: d.head, branch: t.branch, worktree: t.worktree, base: `origin/${ctx.DEFAULT_BRANCH}`, repo, repo_dir: repoDir, state: ctx.state, session: E.uuid(),
+      start(ctx, { v: 1, key: t.key, activity, head: d.head, branch: t.branch, worktree: t.worktree, base: `origin/${ctx.DEFAULT_BRANCH}`, repo: of.repo, repo_dir: of.repoDir, state: ctx.state, session: E.uuid(),
         pool, debit, owner, revision, commands: activity === 'checks' ? of.commands().items : [] });
       return [`independent activity: started ${what}`];
     }

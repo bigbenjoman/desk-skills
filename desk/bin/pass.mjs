@@ -819,8 +819,14 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
-import { decideFollowSteps, followAwaits } from './pass/follow-steps.mjs';
-import { auditMergeCommit, spawnAudit } from './pass/holds-run.mjs';
+import {
+  decideFollowSteps,
+  followAwaits,
+} from './pass/follow-steps.mjs';
+import {
+  auditMergeCommit,
+  spawnAudit,
+} from './pass/holds-run.mjs';
 import { independentStep } from './pass/independent-run.mjs';
 import { scanWorker } from './pass/key-scan.mjs';
 import * as LC from './pass/limit-chain-run.mjs';
@@ -9484,16 +9490,12 @@ if (!DRY) {
           });
         })(),
       });
-      if (SHADOW_LIMIT.bad) out.push(SHADOW_LIMIT.bad);
-      if (sr.line) out.push(sr.line);
       const ahead = shadowKept && slotFull.length && sr.started.find((i) => i.key === SHADOW_AHEAD.key && i.pr === SHADOW_AHEAD.pr);
-      if (ahead) out.push(shadowFirstLine(ahead, slotFull[0]));
-      if (sr.summary) out.push(...sr.summary);
+      out.push(...[SHADOW_LIMIT.bad, sr.line, ahead && shadowFirstLine(ahead, slotFull[0]), ...(sr.summary ?? [])].filter(Boolean));
     } catch (e) { out.push(`shadow reviews: not run (${String(e?.message ?? e).split('\n')[0]})`); }
   }
-  // What can go on for a ticket whose coding session a usage limit holds: a review or checks of its commit.
-  const independentRoom = () => (SOFT.defer('independent activity: none is started') ? 'this pass is past its soft deadline' : HEALTH.budgetHold || TIMED.hold || lowMemory || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 ? 'this computer has no room for it' : null);
-  try { out.push(...independentStep(CTX, { tickets: eligible.filter((t) => !startedNow.has(t.key)), hold: USAGE_HOLD || usageStop, room: independentRoom, repo: GH_REPO ?? REPO_SLUG, repoDir: LEDGER_AT.repoDir })); } catch (e) { out.push(`independent activity: not run (${String(e?.message ?? e).split('\n')[0]})`); }
+  out.push(...independentStep(CTX, { tickets: eligible.filter((t) => !startedNow.has(t.key)), hold: USAGE_HOLD || usageStop, repo: GH_REPO ?? REPO_SLUG, repoDir: LEDGER_AT.repoDir,
+    full: () => SOFT.defer('independent activity: none is started') || HEALTH.budgetHold || TIMED.hold || lowMemory || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 }));
   // An audit's or shadow review's preflight the usage limit refused held the batch after the save.
   saveUsage();
 }

@@ -170,9 +170,9 @@ for (const [name, opt, why] of [
 const runsLine = (r, runner) => writeFileSync(join(r.state, 'workers', `${r.key}.runs.jsonl`), `${JSON.stringify({ ticket: r.key, session: 's', desk_commit: 'c', ...(runner ? { runner } : {}) })}\n`);
 const row = (r, o = {}) => ({ key: r.key, state: 'triaged', handoff: 'pending', handoff_stage: '4b', worktree: r.wt, branch: r.branch, ...o });
 const GRANTED = { review: null, checks: null };
-function step(r, tickets, { reads = {}, hold = { type: 'seven_day' }, room = () => null } = {}) {
+function step(r, tickets, { reads = {}, hold = { type: 'seven_day' }, full = () => false } = {}) {
   const started = [];
-  const lines = independentStep({ state: r.state, main: r.at, DEFAULT_BRANCH: 'main', bootMs: null }, { tickets, hold, room, repo: 'acme/widgets', repoDir: r.ledger },
+  const lines = independentStep({ state: r.state, main: r.at, DEFAULT_BRANCH: 'main', bootMs: null }, { tickets, hold, full, repo: 'acme/widgets', repoDir: r.ledger },
     { reads: { mode: () => 'on', grants: () => GRANTED, reviewer: () => REVIEWER, commands: () => ({ items: [{ dir: '.', cmd: 'true' }] }), ...reads }, start: (ctx, s) => started.push(s) });
   return { started, lines };
 }
@@ -188,11 +188,12 @@ function step(r, tickets, { reads = {}, hold = { type: 'seven_day' }, room = () 
   const shadow = step(r, [row(r)], { reads: { mode: () => 'shadow' } });
   t('at shadow it is only said', [shadow.started.length, shadow.lines[0].startsWith('independent activity (shadow): would start')], [0, true]);
   t('off, or with no limit on coding, nothing is read or said', [step(r, [row(r)], { reads: { mode: () => 'off' } }), step(r, [row(r)], { hold: null })], [{ started: [], lines: [] }, { started: [], lines: [] }]);
+  t('a step that fails says so and starts nothing', step(r, [row(r)], { reads: { reviewer: () => { throw new Error('no login file'); } } }), { started: [], lines: ['independent activity: not run (no login file)'] });
   for (const [name, o, opt] of [
     ['a held fix', { fix: { kind: 'review', pr: 1 } }, {}],
     ['a held resume', { handoff: null, resume: 'usage' }, {}],
     ['a repo with neither grant', {}, { reads: { grants: () => ({ review: 'no', checks: 'no' }) } }],
-    ['a computer with no room', {}, { room: () => 'full' }],
+    ['a computer with no room', {}, { full: () => true }],
   ]) {
     let asked = 0;
     const s = step(r, [row(r, o)], { ...opt, reads: { ...opt.reads, reviewer: () => { asked += 1; return REVIEWER; } } });
