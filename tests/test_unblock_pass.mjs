@@ -147,7 +147,8 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   const ledger = () => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
   const did = () => ledger().filter((e) => e.result).map((e) => `${e.result} ${e.root.replace(`:${SLUG}`, '')}`);
   const cleared = () => run('desk-q.mjs', '--json', 'unblock', SLUG).cleared;
-  const reset = () => { for (const f of [file, join(state, 'health.json'), join(state, 'not-now.jsonl')]) rmSync(f, { force: true }); rmSync(join(queueDir, 'batches'), { recursive: true, force: true }); };
+  // The kept view goes too: against it, the next fixture's map would list this one's roots as gone.
+  const reset = () => { for (const f of [file, join(state, 'health.json'), join(state, 'not-now.jsonl'), join(process.env.HOME, '.desk-autopilot', 'unblock', 'view.json')]) rmSync(f, { force: true }); rmSync(join(queueDir, 'batches'), { recursive: true, force: true }); };
 
   // A child done on an open PR, a ticket held behind it, and no merge driver.
   const stopped = { 'D-1': { state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', head: 'abc', at: ago(2) } }, 'D-2': { state: 'parked', held_by: 'D-1', park: { question: 'held by orchestrator: blocked by D-1 — starts once their PRs merge', since: ago(2) } } };
