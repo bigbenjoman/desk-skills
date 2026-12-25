@@ -90,6 +90,7 @@ import {
 } from './evidence.mjs';
 import {
   baseSplit,
+  budgetsOnly,
   heldReleased,
   ownRed,
   runnerOrResource,
@@ -1278,7 +1279,7 @@ export function fixCall(t, s, ctx) {
     // Nor is one waited on beside a released check (releasedIn): rerun.sh reruns none of a PR's checks
     // once any has had its reruns, so that wait might never end.
     base = baseHeldAt(t, s.head).size ? againstBase(t, s.head, mine, notMine, ctx, state) : null;
-    // Checks that only failed setting up their runner (ctx.setup), whose rerun the pass says is the driver's,
+    // Checks that only failed setting up their runner (ctx.setup) or on CPU budgets (budgetRed), whose rerun the pass says is the driver's,
     // or makes itself where no driver does.
     const setupRerun = (of) => {
       const c = releasedIn(t, s.head, base) ? null : classedRerun(of, s.checks, { ...ctx, classRerun: { perm: ctx.rerunPerm, reruns: ctx.reruns, rerunsOk: ctx.rerunsOk, classes: false } });
@@ -3071,7 +3072,8 @@ export function draftGateTry(t, s, ctx) {
 // check's name and run, under the same tries as fixCall. There are no driver reruns to wait for: the
 // merge driver reruns only a PR out of draft. One whose checks a worker would take are all classed runner
 // or resource (by their error lines with the failure-class lever on, or by setup(check) whatever it is:
-// the runner's setup steps that alone failed its run, base-red.mjs setupOnly), or whose failed logs name
+// the runner's setup steps that alone failed its run, base-red.mjs setupOnly), or failed on CPU budgets
+// alone whatever the lever (budgetRed), or whose failed logs name
 // no file the PR changes, is rerun once at its head first (classedRerun); one whose checks all name a rate
 // limit is rerun once after a wait instead (rateLimitCall). ctx: { repo, required, advisory, operator, premerge
 // (parsed), steps, setup }, as fixCall's, and classRerun { perm (§3 ci-rerun), reruns(name), rerunsOk(name), classes (the lever, on
@@ -3124,6 +3126,16 @@ function namesChanged(c, changed) {
   const all = [...failed, ...(c?.log_paths ?? [])];
   return all.some((p) => changed.some((ch) => sameName(p, ch))) || failed.some((p) => changed.some((ch) => inDir(p, ch)));
 }
+// Whether a red check failed on CPU budgets alone: its own lines say so, or it only reports such jobs, as
+// tests.yml's `tests` does its shards. Then every other failed job of its run failed that way and had
+// ended when it started, and its own lines name one of them or it has none.
+function budgetRed(c, latest) {
+  if (!c) return false;
+  if (budgetsOnly(errorLines(c))) return true;
+  const rest = latest.filter((x) => x.name !== c.name && x.runId != null && String(x.runId) === String(c.runId) && isFailed(x));
+  return rest.length > 0 && rest.every((x) => completedOf(x) <= startedOf(c) && budgetsOnly(errorLines(x)))
+    && (!errorLines(c).length || outageSource(c, latest).name !== c.name);
+}
 // A `rerun` call while a rerun is left at this head, a `wait` while another job of a run to re-run is still
 // going (GitHub refuses a run in progress, and a refusal counts as a rerun tried) and the run is inside
 // PENDING_LIMIT_MS, so a job that never finishes cannot hold it for ever; { note } saying why no rerun is
@@ -3135,14 +3147,16 @@ function classedRerun(mine, checks, ctx) {
   if (!r || !mine.length) return null;
   const of = (f) => latest.find((c) => c.name === f.name);
   const setup = new Set();
+  let budgets = false;
   const runner = mine.every((f) => {
     if (r.classes !== false && runnerOrResource(errorLines(of(f)))) return true;
+    if (budgetRed(of(f), latest)) { budgets = true; return true; }
     const steps = (f.runId && ctx.setup?.(f)) || [];
     steps.forEach((s) => setup.add(`"${s}"`));
     return steps.length > 0;
   });
   if (!runner && !(Array.isArray(r.changed) && mine.every((f) => !namesChanged(of(f), r.changed)))) return null;
-  const at = setup.size ? ` (failed setting up its runner, at ${[...setup].join(', ')})` : '';
+  const at = `${setup.size ? ` (failed setting up its runner, at ${[...setup].join(', ')})` : ''}${budgets ? ' (every test passed, only CPU budgets failed)' : ''}`;
   const label = runner ? `${CLASSED}${at}` : OUTSIDE;
   const rerun = rerunGate(mine);
   if (!rerun) return null;
