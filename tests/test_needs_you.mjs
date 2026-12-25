@@ -5475,8 +5475,9 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC2 the stuck PR names its assignee as its owner', `${st.of('stuck-pr:U-2')?.owner} ${st.of('stuck-pr:U-2')?.need.endsWith("This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira.")}`, 'Chris Anthony true');
 
   // So is a PR the merge driver left unmerged (merge_stall), but for one no ticket has, kept on a ticket waiting behind it.
-  const stalledPr = (pr, more = {}) => ({ ...greenPr(pr), merge_stall: { pr, head: greenPr(pr).pr_status.head, why: 'read live it is clean and green', said: null, since: Date.parse(minsAgo(240)), at: minsAgo(1), ...more } });
-  put('stalls1861', { port: 4875, beat: 1, supervised: true, merge: 'yes', owner: 'Avery Dev', tickets: { 'V-1': stalledPr(281), 'V-2': stalledPr(282), 'V-3': stalledPr(283, { pr: 299, head: 'h299', ticketless: true }) },
+  const headOf = (pr) => String(pr).repeat(13); // sameHead compares no head under 7 characters
+  const stalledPr = (pr, more = {}) => ({ ...greenPr(pr), pr_status: { ...greenPr(pr).pr_status, head: headOf(pr) }, merge_stall: { pr, head: headOf(pr), why: 'read live it is clean and green', said: null, since: Date.parse(minsAgo(240)), at: minsAgo(1), ...more } });
+  put('stalls1861', { port: 4875, beat: 1, supervised: true, merge: 'yes', owner: 'Avery Dev', tickets: { 'V-1': stalledPr(281), 'V-2': stalledPr(282), 'V-3': stalledPr(283, { pr: 299, head: headOf(299), ticketless: true }) },
     triage: { 'V-1': { assignee: 'Chris Anthony' }, 'V-2': { assignee: 'Avery Dev' }, 'V-3': { assignee: 'Chris Anthony' } } });
   const sv = split('stalls1861'), stallsOf = (keys) => keys.split(',').filter((k) => k.startsWith('merge-stall:')).map((k) => k.slice(12)).join();
   t('DS-1861 AC2 a stalled PR on someone else\'s ticket is theirs, in the list and in desk-q\'s count', [sv.mine, sv.fyi, sv.counted, sv.theirs].map(stallsOf).join(' | '), 'V-2,V-3 | V-1 | V-2,V-3 | V-1');
