@@ -247,7 +247,7 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
   t('DS-1955 AC1 nor is there an exposure line', existsSync(exposureLog(own)), false);
   t('DS-1955 AC1 a listing printed inside JSON, its newlines written, is passed over too',
     scan(['cat worker.log', JSON.stringify({ out: `${handler}\n${handler}` })]).asked, []);
-  const from = (command, text) => { const { asked } = scan([command, text]); return [asked.length, /\("AIza"(.*?)\)/.exec(asked[0])?.[1], [feedback, survey, other].some((k) => asked[0]?.includes(k.slice(4, 12)))]; };
+  const from = (command, text) => { const { asked } = scan([command, text]); return [asked.length, /\("AIza"(.*?)\)[.;]/.exec(asked[0])?.[1], [feedback, survey, other].some((k) => asked[0]?.includes(k.slice(4, 12)))]; };
   const node = `ben   901   0.0  0.1 34150000  9000 s001  S+   9:01AM   0:01.00 /usr/local/bin/node server.js --key=${feedback}`;
   t('DS-1955 AC2 AC3 the same key in another program\'s command line, beside the crash reporter\'s or not, is asked, naming that program',
     [from('ps aux', `${HEADER}\n${handler}\n${node}`), from('ps aux', `ben 902 0.0 0.1 1 1 ?? Ss 22Dec26 0:01.00 node x.js --key=${feedback}`), from('ps -axo pid,command', `901 node --key=${feedback}`), from('ps -axo command | cat', `/usr/local/bin/node x.js --key=${feedback}`)],
@@ -265,6 +265,31 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
     [[1, ', in the file ./app/.env.example', false], [1, ', in the file ./app/.env.example', false], [1, ', in the file app/maps.js', false], [1, ', in the file /w/app/maps.js', false]]);
   t('DS-1955 AC3 where the output shows no program or file, the ask names the command alone, and no word beside the key',
     [from('printenv', `KEY=${other}`), from('ps aux; cat x', `hunter ${other}`), from('ps aux', `ben 901 0.0 0.1 1 1 ?? S 9:01AM 0:01.00 ${other}`)], Array(3).fill([1, '', false]));
+  t('DS-1955 AC2 a command after the crash reporter\'s on one line keeps its key',
+    scan(['cat run.sh', `/x/crashpad_handler --database=/x; /usr/bin/node --annotation=survey_api_key=${other}`]).asked.length, 1);
+  const PYTHON = '/opt/homebrew/Python.app/Contents/MacOS/Python';
+  t('DS-1955 AC3 a program\'s arguments are never shown, an app bundle\'s included',
+    [from('ps aux', `ben 901 0.0 0.1 1 1 ?? S 9:01AM 0:01.00 ${PYTHON} deploy.py hunter2pw --key=${other}`), from('ps aux', `ben 901 0.0 0.1 1 1 ?? S 9:01AM 0:01.00 /usr/bin/python3 deploy.py hunter2pw --key=${other}`)],
+    [[1, ', in the command line of Python', false], [1, ', in the command line of python3', false]]);
+  const NODE = `/usr/local/bin/node s.js --key=${other}`;
+  t('DS-1955 AC3 a user is never named as the program, wherever ps -o puts it, and a program given a path is',
+    [from('ps -axo pid,user,command', `901 ben ${NODE}`), from('ps -axo user,pid,command', `ben 901 ${NODE}`), from('ps aux | grep -o node.*', `ben 901 0.0 0.1 1 1 ?? S 9:01AM 0:01.00 ${NODE}`), from('/bin/ps -axo pid= -o command=', `901 node /srv/s.js --key=${other}`),
+      from('ps -axo command', `node s.js --key=${other}`), from('ps -axo lstart,command', `Fri Dec 25 10:10:36 2026 ${NODE}`)], Array(6).fill([1, ', in the command line of node', false]));
+  t('DS-1955 AC3 a macOS helper app and a program under Application Support are named',
+    ['/Applications/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)', '/Library/Application Support/Acme/agentd'].map((p) => from('ps -axo pid,command', `901 ${p} --key=${other}`)[1]),
+    [', in the command line of Google Chrome Helper (Renderer)', ', in the command line of agentd']);
+  t('DS-1955 AC3 the one file a command prints is named where its output does not say',
+    ['cd /w && cat .env', 'cat /w/.env | head -5', "grep -n 'KEY|TOKEN$' /w/.env 2>/dev/null", '/usr/bin/grep -r KEY /w', 'cat /w/a /w/b', 'cat /w/.env; printenv'].map((c) => from(c, `3:KEY=${other}`)[1]),
+    [', in the file /w/.env', ', in the file /w/.env', ', in the file /w/.env', '', '', '']);
+  t('DS-1955 AC3 a file git show prints is named, and one whose name is words with capitals',
+    [from('git show HEAD:app/GoogleService-Info.plist', `<string>${other}</string>`)[1], from('grep KEY app.log', `2026-12-25T10:00:00Z KEY=${other}`)[1]], [', in the file app/GoogleService-Info.plist', '']);
+  const origin = (text) => transcriptSources(text).map((s) => s.from ?? []);
+  const inGrep = (input, text) => origin(toolUse('g1', 'Grep', input) + resultOf('g1', text));
+  t('DS-1955 AC3 the Grep tool\'s output names its file, or the one file it searched',
+    [inGrep({ pattern: 'KEY' }, `app/maps.js:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/.env' }, `3:KEY=${other}`)], [[['in the file app/maps.js']], [['in the file /w/.env']]]);
+  t('DS-1955 AC3 a process line or a file\'s line in a worker\'s own text or another command\'s output is named, and nothing else is',
+    [origin(assistant(node)), origin(assistant(`app/maps.js:3:KEY=${other}`)), origin(assistant(`hunter 12 3 4 5 ${other}`)), origin(toolUse('w1', 'Write', { file_path: '/w/a.js', content: `b.js:3:${other}` }))],
+    [[['in the command line of node']], [['in the file app/maps.js']], [[]], [[]]]);
 }
 
 // DS-1431 AC1 and AC2, DS-1528 AC1: a PEM private key block is a key only where its body is a whole key

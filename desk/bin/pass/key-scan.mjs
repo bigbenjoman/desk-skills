@@ -35,8 +35,9 @@ export const exposureLog = (stateDir) => join(stateDir, 'key-exposures.jsonl');
 const OPAQUE = { thinking: 'signature', redacted_thinking: 'data' };
 // Google Drive's crash reporter carries two of Google's own public client keys in its command line, which any
 // process list prints. Those two annotations of that program are cut from the text before it is read for keys;
-// the same key anywhere else, or another kind in them, stays. A command line ends at a newline, real or written.
-const CRASH_REPORTER = /\/crashpad_handler[ \t]+--(?:(?!\\n)[^\r\n])*/g;
+// the same key anywhere else, or another kind in them, stays. A command line ends at a newline, real or written,
+// or where the shell would start another command.
+const CRASH_REPORTER = /\/crashpad_handler[ \t]+--(?:(?!\\n)[^\r\n;|&])*/g;
 const CLIENT_KEY = /([ \t]--annotation=(anonymous_feedback_submit_api_key|survey_api_key)=)AIza[\w-]{35}(?![\w+/=.-])/g;
 // `text` less those keys, the annotation of each added to the set `passed`.
 const lessClientKeys = (text, passed) => text.replace(CRASH_REPORTER, (command) => command.replace(CLIENT_KEY, (_, flag, name) => { passed.add(name); return flag; }));
@@ -75,9 +76,10 @@ const VAR = /^[A-Z][A-Z0-9_]{0,63}$/;
 const varName = (n) => VAR.test(n) && (n.includes('_') || n.length <= 8) && !isSecret('', n);
 // The shell's `|`, `;`, `&` and redirects, each of which starts a new command.
 const SHELL = /^(\|\|?|&&?|;|[<>]{1,2})$/;
-// A file path's part is shown when it is lower-case letters and punctuation, or holds capitals and
-// digits (`DS-1375`) but is too short for a generated key.
-const shownPart = (p) => (/^[a-z._-]{1,40}$/.test(p) || /^[\w.-]{1,15}$/.test(p)) && !isSecret('', p);
+// A file path's part is shown when it is lower-case letters and punctuation, or words with a capital each
+// (`GoogleService-Info.plist`), or holds capitals and digits (`DS-1375`) but is too short for a generated key.
+const WORDS = /^(?=.{1,40}$)[a-z]*(?:[._-]?[A-Z][a-z]+|[._-][a-z]+)+$/;
+const shownPart = (p) => (/^[a-z._-]{1,40}$/.test(p) || WORDS.test(p) || /^[\w.-]{1,15}$/.test(p)) && !isSecret('', p);
 const runs = (parts) => parts.filter((w, n) => w !== '…' || parts[n - 1] !== '…');
 const shownPath = (path) => runs(path.split('/').map((p) => (!p || shownPart(p) ? p : '…'))).join('/');
 // A tool call as the ask names it: a file read or edit by its path, a command by its programs, their
@@ -105,36 +107,71 @@ export function callLabel(name, input) {
 }
 
 // The program whose command line a process list's `line` is, or null where it cannot be told: what follows the
-// list's own columns (a user before a pid; ids, sizes, times, a terminal, a state). One given by its path is
-// named by its last part, a macOS app's whole (`Google Drive`); a bare name only after a column.
-const COLUMN = /^(?:[\d.:,-]+|\?\??|(?:tty)?s?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}\d{1,2}(?:[AP]M)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
-function listedProgram(line) {
+// list's own columns (ids, sizes, times, a terminal, a state, and a user where `command`, the ps, puts one).
+// Only the program's own name is shown, never an argument. One given by its path is named by its last part, a
+// macOS app's by its bundle where that is its name (`Google Drive`). Where `command` is no process list, the line
+// must look like one: four columns or more, a time among them.
+const LISTS = /(?:^|[\s;|&(/])(?:ps|pgrep)(?=\s|$)/;
+const COLUMN = /^(?:[\d.:,-]+|\?\??|(?:tty)?s?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}(?:\d{1,2}(?:[AP]M)?)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
+const PS = /(?:^|[\s;|&(/])ps\s[^|;&\n]*/;
+const PS_FIELDS =/\s-[A-Za-z]*o\s*["']?([\w%=,]+)/g;
+const PS_USER = /^(?:r?user|uname|logname)$/;
+function listedProgram(line, command) {
+  const lists = LISTS.test(command);
+  const fields = lists ? [...(PS.exec(command)?.[0] ?? '').matchAll(PS_FIELDS)].flatMap((m) => m[1].split(',')).map((f) => f.replace(/=.*/, '')) : [];
   const words = line.trim().split(/\s+/);
-  const user = COLUMN.test(words[0]) ? 0 : 1;
-  let n = user;
-  while (n < words.length && COLUMN.test(words[n])) n++;
-  if (user && n < 3) n = 0;
-  const command = words.slice(n).join(' ');
-  if (!command.startsWith('/')) return n && PROGRAM.test(words[n] ?? '') && !isSecret('', words[n]) ? words[n] : null;
-  const path = command.split(/ [-/]/)[0];
-  const name = (path.includes('.app/') ? path : path.split(' ')[0]).split('/').at(-1);
-  return name && name.split(' ').every(shownPart) ? name : null;
+  const user = fields.length ? fields.findIndex((f) => PS_USER.test(f)) : COLUMN.test(words[1]) ? 0 : -1;
+  let n = 0;
+  while (n < words.length && (n === user || COLUMN.test(words[n]))) n++;
+  if (!lists && (n < 4 || !words.slice(0, n).some((w) => /\d:\d\d/.test(w)))) return null;
+  const run = words.slice(n).join(' ');
+  if (!run.startsWith('/')) {
+    const bare = n || (fields.length && !/[;&\n]/.test(command)) ? words[n] ?? '' : '';
+    return PROGRAM.test(bare) && !isSecret('', bare) ? bare : null;
+  }
+  const path = run.split(/ [-/]/)[0].replace('/Application Support/', '/');
+  const [, bundle, inner] = /^\/(?:[^/]+\/)*?([^/]+)\.app\/Contents\/(?:[^/ ]+\/)+(.*)$/.exec(path) ?? [];
+  const name = bundle && `${inner} `.startsWith(`${bundle} `) ? bundle : (inner ?? path.split(' ')[0].split('/').at(-1)).split(' ')[0];
+  return name && name.split(' ').every((w) => shownPart(w.replace(/[()]/g, ''))) ? name : null;
 }
-// Where in the output `text` of the Bash command `command` each key sat, as far as the output shows it: the
-// program of a process list's line, or the file a grep's line or a diff names. Each once.
-const LISTS = /(?:^|[\s;|&(])(?:ps|pgrep)(?=\s|$)/;
-const GREPS = /(?:^|[\s;|&(])(?:[ef]?grep|rg)(?=\s|$)/;
-const GREP_FILE = /^(?:([^\s:]+):\d+:|(\.{0,2}\/[^\s:]+|[^\s:]*\.\w{1,8}):(?!\s))/;
-const DIFF_FILE = /^(?:--- a|\+\+\+ b)\/([^\t]+)/;
-function keyOrigins(text, command) {
+// The one file the Bash command `command` prints, by its path, where its output does not say: a plain read
+// (fileRead), a grep of one file or a `git show <commit>:<file>`, after a `cd` or piped through filters.
+const FILTERS = /^(?:head|tail|sort|uniq|[ef]?grep|rg|cut|tr|sed|awk|jq|cat|nl)$/;
+function printedFile(command, cwd) {
+  const plain = command.trim().replace(/\s2>(?:&1|\/dev\/null)/g, '');
+  if (/[<>`$()\n\\]/.test(plain.replace(/'[^']*'/g, ''))) return null;
+  const parts = [[]];
+  for (const w of plain.match(/'[^']*'|"[^"]*"|[|;&]+|[^\s|;&'"]+/g) ?? []) {
+    if (/^[|;&]/.test(w)) parts.push(w, []);
+    else parts.at(-1).push(w);
+  }
+  let dir = cwd;
+  while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[1] === '&&') { dir = resolve(dir ?? '/', parts[0][1]); parts.splice(0, 2); }
+  const [read, ...rest] = parts;
+  if (!rest.every((p, i) => (i % 2 ? FILTERS.test(p[0]) : p === '|'))) return null;
+  const [program, ...args] = read;
+  if (program === 'git' && args[0] === 'show' && args.length === 2) return /^[^\s:]+:(.+)$/.exec(args[1])?.[1] ?? null;
+  if (!/^(?:[ef]?grep|rg)$/.test(program)) return fileRead('Bash', { command: read.join(' ') }, dir);
+  const operands = args.filter((a) => !a.startsWith('-'));
+  if (operands.length !== 2 || args.some((a) => /^-[A-Za-z]*[rR]/.test(a))) return null;
+  return fileRead('Read', { file_path: operands[1].replace(/^(['"])(.*)\1$/, '$2') }, dir);
+}
+// Where in `text` each key sat, as far as it shows: the program of a process list's line, or the file a grep's
+// line or a diff names, else `file`, the one file its call printed. `command` is the Bash command that printed
+// the text ('' for none): a line from no grep must name its file as a path, with a line number. Each once.
+const GREPS = /(?:^|[\s;|&(/])(?:[ef]?grep|rg)(?=\s|$)/;
+const GREP_FILE = /^(?!\d[\dT:-]*:)(?:([^\s:]+):\d+:|(\.{0,2}\/[^\s:]+|[^\s:]*\.\w{1,8}):(?!\s))/;
+const PATH_LINE = /^((?=[^\s:]*[/.])[^\s:]*[A-Za-z][^\s:]*):\d+:/;
+const DIFF_FILE = /^(?:--- a|\+\+\+ b)\/([^\t\n]+)/;
+function keyOrigins(text, command, printed) {
   const out = new Set();
   let diffed = null;
   for (const line of text.split('\n')) {
     diffed = DIFF_FILE.exec(line)?.[1] ?? diffed;
     if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
-    const program = LISTS.test(command) ? listedProgram(line) : null;
-    const grep = GREPS.test(command) ? GREP_FILE.exec(line) : null;
-    const file = grep ? grep[1] ?? grep[2] : /^[ +-]/.test(line) ? diffed : null;
+    const program = listedProgram(line, command);
+    const grep = (GREPS.test(command) ? GREP_FILE : PATH_LINE).exec(line);
+    const file = grep ? grep[1] ?? grep[2] : (/^[ +-]/.test(line) && diffed) || printed;
     if (program) out.add(`in the command line of ${program}`);
     else if (file) out.add(`in the file ${shownPath(file)}`);
   }
@@ -163,24 +200,23 @@ function sessionStart(text) {
 // directory, the strings, the one file printed where the call was a plain read of one (fileRead), and the
 // timestamp of its line, a line with none taking the one before it (null where there was none by then).
 // `strings` hold key material: they are for looking for the key in the repo only, and scanSession keeps
-// none of them. `from` is the programs and files its keys sat in, where a Bash command was a plain read of one
-// file or its output shows them (keyOrigins). `cwd` is the session's working directory where `text` starts after
-// its init line.
+// none of them. `from` is the programs and files its keys sat in, where its text or its call shows them
+// (keyOrigins) and `source` does not already name the file. `cwd` is the session's working directory where
+// `text` starts after its init line.
 export function transcriptSources(text, cwd = null) {
   const calls = new Map();
   const reads = new Map();
   const found = new Map();
   const held = new Map();
-  const commands = new Map();
+  const prints = new Map(); // what each call prints: { command, file }, or { named } where its label names the file
   const from = new Map();
   let at = null;
-  const note = (source, strings, call = null) => {
+  const note = (source, strings, call = null, { command = '', file = null, named = false } = prints.get(call) ?? {}) => {
     const holding = strings.filter((s) => keyPrefixesIn(s).length);
     if (!holding.length) return;
     held.set(source, [...(held.get(source) ?? []), { root: cwd, strings: holding, file: reads.get(call) ?? null, at }]);
     found.set(source, [...new Set([...(found.get(source) ?? []), ...holding.flatMap(keyPrefixesIn)])]);
-    if (!commands.has(call)) return;
-    const origins = reads.has(call) ? [`in the file ${shownPath(reads.get(call))}`] : holding.flatMap((s) => keyOrigins(s, commands.get(call)));
+    const origins = named ? [] : holding.flatMap((s) => keyOrigins(s, command, file));
     if (origins.length) from.set(source, [...new Set([...(from.get(source) ?? []), ...origins])]);
   };
   const strings = (v) => transcriptStrings(JSON.stringify(v ?? null));
@@ -197,13 +233,15 @@ export function transcriptSources(text, cwd = null) {
       calls.set(c.id, callLabel(c.name, c.input));
       const file = fileRead(c.name, c.input, cwd);
       if (file) reads.set(c.id, file);
-      if (c.name === 'Bash' && typeof c.input?.command === 'string') commands.set(c.id, c.input.command);
+      if (c.name === 'Bash' && typeof c.input?.command === 'string') prints.set(c.id, { command: c.input.command, file: printedFile(c.input.command, cwd) });
+      else if (c.name === 'Grep') prints.set(c.id, { command: 'grep', file: typeof c.input?.path === 'string' ? c.input.path : null });
+      else if (typeof c.input?.file_path === 'string') prints.set(c.id, { named: true });
     }
     // A result line's top-level copy of the output (tool_use_result) is the same call's.
     const results = content.filter((c) => c?.type === 'tool_result');
     const callOf = (id) => calls.get(id) ?? `a tool call (${id || 'no id'}) from an earlier part of the log`;
     for (const c of content) {
-      if (c?.type === 'tool_use') note(`${callLabel(c.name, c.input)}, in its own input`, strings(c.input));
+      if (c?.type === 'tool_use') note(`${callLabel(c.name, c.input)}, in its own input`, strings(c.input), null, { named: prints.get(c.id)?.named });
       else if (c?.type === 'tool_result') note(`the output of ${callOf(c.tool_use_id)}`, strings(c.content), c.tool_use_id);
       else if (o.type === 'assistant') note(o.parent_tool_use_id ? 'a sub-agent\'s own text' : 'the worker\'s own text', strings(c));
       else note(`a ${o.type || 'log'} message`, strings(c));
@@ -285,7 +323,7 @@ function changesIn(dir, head, prefixes) {
     '--no-color', '--no-textconv', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', ...args], { timeout: HISTORY_MS });
   let out = log('-E', '-G', keyLineRegex(prefixes));
   if (out && prefixes.includes('private key')) {
-    const files = [...new Set([...out.matchAll(/^(?:--- a|\+\+\+ b)\/([^\t\n]+)/gm)].map((m) => m[1]))];
+    const files = [...new Set([...out.matchAll(new RegExp(DIFF_FILE, 'gm'))].map((m) => m[1]))];
     const all = files.length ? log('--full-history', '--', ...files.map((f) => `:(top,literal)${f}`)) : '';
     out = all === null ? null : out + all;
   }
