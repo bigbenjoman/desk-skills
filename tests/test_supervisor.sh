@@ -405,7 +405,9 @@ notified=$(count "$T/notify.calls")
 verdict "{\"status\":\"idle\",\"code\":11,\"message\":\"IDLE\",\"waiting\":[\"B: FAILED — requeue it\"],\"parked\":[],\"notify\":true,\"push\":[{\"key\":\"digest:2026-10-23T08:00\",\"text\":\"Check-in 08:00\"}]}"
 touch "$T/notify.fails"; out=$(tick); rm -f "$T/notify.fails"
 check "an idle batch whose notification failed is not recorded idle" '! grep -q "batch b1 is idle" "$LOG"'
+check "DS-1812 AC1: so the unblock pass's step is told, and asks for no driver there" '[ "$(tail -1 "$T/unblock-step.calls")" = "step --idle=standing" ]'
 out=$(tick)
+check "DS-1812 AC1: once it is recorded, the step reads it itself" '[ "$(tail -1 "$T/unblock-step.calls")" = step ]'
 check "the idle pass is logged and the batch recorded idle" '[ "$(count "$T/pass.calls")" = 2 ] && grep -q "batch b1 is idle" "$LOG"'
 check "DS-140: a finished batch pushes only its push entries" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|Check-in 08:00|$"'
 # The last pass's heartbeat, 20 minutes old, with the next tick it planned long past.
@@ -509,6 +511,30 @@ rm -f "$T/unblock-step.json"
 queue true '{}' "$RUNNING" b6
 out=$(tick)
 check "DS-1810 AC2: with a worker running the step still runs, told so" '[ "$(tail -1 "$T/unblock-step.calls")" = "step --busy" ] && [ "$(grep -c " unblock pass:" "$LOG")" = 1 ]'
+# DS-1812: the step asks for the merge driver, which the same tick starts.
+queue true '{}' "$DONE" b7
+was=$(started); out=$(tick)
+check "DS-1812 AC1 control: this tick starts no driver of its own accord" '[ "$(started)" = "$was" ]'
+echo '{"lines":["asked for: restart the merge driver b7"],"driver":true}' > "$T/unblock-step.json"
+out=$(tick)
+check "DS-1812 AC1: a step that asks for the merge driver has the same tick start it, after its line" '[ "$(started)" = $((was + 1)) ] && [ "$(grep -n "unblock pass: asked for: restart the merge driver b7$" "$LOG" | tail -1 | cut -d: -f1)" -lt "$(grep -n "^merge driver: started" "$LOG" | tail -1 | cut -d: -f1)" ]'
+check "DS-1812 AC1: and has the start recorded, for no batch by name, as no pass asked" 'tail -1 "$T/unblock-starting.calls" | grep -qE "^[0-9]+ --since=[0-9T:.Z-]+$"'
+rm -f "$T/unblock-step.json"
+# The pass itself leaves a ticket to merge, and the step asks for nothing.
+queue true '{}' '{"A":{"key":"A","state":"triaged"}}' b8; verdict "$NOTHING"
+: > "$T/unblock-starting.calls"; waitlines "$T/driver.batches" "$(started)"; was=$(started); before=$(count "$T/driver.batches"); out=$(tick)
+check "DS-1812 AC1: a driver a pass asks for is recorded for that batch, before it starts" '[ "$(started)" = $((was + 1)) ] && [ "$(count "$T/unblock-starting.calls")" = 1 ] && grep -qE "^$before --since=[0-9T:.Z-]+ --wanted=standing$" "$T/unblock-starting.calls"'
+check "DS-1812 AC4: the round's step was told that batch wants the driver, so its start is counted first" '[ "$(tail -1 "$T/unblock-step.calls")" = "step --wanted=standing" ]'
+check "DS-1812 AC4: and the step and the start name the same tick, whose repairs are counted together" '[ "$(tail -2 "$T/unblock-tick.calls" | cut -d" " -f1 | tr "\n" " ")" = "step starting " ] && tail -1 "$T/unblock-tick.calls" | grep -qE " --tick=[0-9T:.Z-]+$" && [ "$(tail -2 "$T/unblock-tick.calls" | cut -d" " -f2 | sort -u | wc -l | tr -d " ")" = 1 ]'
+# The tick has made its 3 repairs, so the start waits, and the next tick makes it though no pass asks again.
+queue true '{}' '{"A":{"key":"A","state":"triaged"}}' b9; verdict "$NOTHING"
+echo '{"lines":["the start waits for the next tick"],"hold":true}' > "$T/unblock-starting.json"
+waitlines "$T/driver.batches" "$(started)"; was=$(started); out=$(tick)
+check "DS-1812 AC4: a start the unblock pass holds is not made in that tick, and is logged" '[ "$(started)" = "$was" ] && grep -q "unblock pass: the start waits for the next tick$" "$LOG" && grep -q "driver_held" "$T/state/supervisor.json"'
+rm -f "$T/unblock-starting.json"
+queue true '{}' '{"B":{"key":"B","state":"failed"}}' b9
+out=$(tick)
+check "DS-1812 AC4: the next tick starts it, and no start is held any more" '[ "$(started)" = $((was + 1)) ] && ! grep -q "driver_held" "$T/state/supervisor.json"'
 queue true '{}' "$DONE" b2
 
 # ---- DS-269: an idle batch rechecks on a timer, and any answer to a park wakes it -------------------

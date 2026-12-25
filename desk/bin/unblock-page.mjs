@@ -133,12 +133,14 @@ function leadOf(rows, f, unexplained) {
 
 const call = (title, text, more = '', attrs = '') => `<div class="call warn flex"${attrs} role="status"><b>${title}</b> <span>${text}</span>${more}</div>`;
 
-function clearedOf(r, links) {
-  const head = '<h2>Cleared today</h2>';
-  if (!r.cleared?.length) return `${head}<p>No root has cleared since 00:00 UTC.</p>`;
+// `r.cleared` goes back further than the UTC day of `at`, and has what desk cleared that is a root again.
+function clearedOf(r, links, at) {
+  const head = '<h2>Cleared today</h2>', day = (iso) => new Date(iso).toISOString().slice(0, 10), here = new Set(r.roots.map((x) => x.id)); // cut-ok: a date
+  const today = (r.cleared ?? []).filter((x) => day(x.at) === day(at) && !here.has(x.id));
+  if (!today.length) return `${head}<p>No root has cleared since 00:00 UTC.</p>`;
   const evidence = (x) => { const url = rootUrl(x, r.slug, links); return url ? link(url, isPr(x) ? 'Pull request' : 'Ticket') : ''; };
   const whose = (x) => (x.desk_may_act === 'yes' ? 'It was with desk' : x.who === r.me ? 'It was with you' : `It was with ${x.who}`);
-  return `${head}${table(['Time UTC', 'What cleared', 'Freed', 'Evidence'], r.cleared.map((x) => tr([clock(x.at), `${esc(cap(x.action))}<small>${esc(whose(x))}</small>`, String(x.frees), evidence(x)])), 'cleared', 'Cleared today')}`;
+  return `${head}${table(['Time UTC', 'What cleared', 'Freed', 'Evidence'], today.map((x) => tr([clock(x.at), `${esc(cap(x.action))}<small>${esc(whose(x))}</small>`, String(x.frees), evidence(x)])), 'cleared', 'Cleared today')}`;
 }
 
 function itemsOf(r, links) {
@@ -161,13 +163,13 @@ function bodyOf(r, links, at) {
   const summary = `<div class="summary">${[[c.running ?? 0, 'Running'], [c.waiting, 'Waiting'], [c.needs, 'Needs you'], [c.putoff, PUT_OFF]].map(([v, l]) => `<div><strong>${v}</strong><small>${l}</small></div>`).join('')}</div>`;
   if (!rows.length && !f.unexplained) {
     const rest = c.putoff ? `${plural(c.putoff, 'ticket')} ${c.putoff === 1 ? 'is' : 'are'} put off. Every other ticket is running, ready or merged.` : 'Every ticket is running, ready or merged.';
-    return `${summary}<div class="panel empty"><h2>Nothing is holding the queue</h2><p>${rest}</p></div>${clearedOf(r, links)}${itemsOf(r, links)}`;
+    return `${summary}<div class="panel empty"><h2>Nothing is holding the queue</h2><p>${rest}</p></div>${clearedOf(r, links, at)}${itemsOf(r, links)}`;
   }
   const titles = new Map(rows.map((x) => [x.step.step, x.title]));
   const holds = !rows.length ? '' : `<h2>What holds the queue</h2><p>Roots that hold up other work come first, then the ones that free the most.</p>${table(['Frees', 'Root', 'Then', 'Who acts', 'Action'],
     rows.map((x) => tr([`<span class="big">${x.step.frees.count}</span><small>${x.step.frees.count === 1 ? 'ticket' : 'tickets'}</small>`, `<b>${esc(clip(x.title, 160))}</b><small>${whyOf(x, r, links, at)}</small>`, thenOf(x, titles), whoOf(x), actionOf(x, r.slug, links)])), 'roots', 'What holds the queue')}`;
   const lost = f.unexplained ? call(`${plural(f.unexplained, 'held ticket')} ${f.unexplained === 1 ? 'matches' : 'match'} no root`, 'This is usually a desk bug. Desk has logged it.', `<a class="push" href="#items">View the ${f.unexplained === 1 ? 'ticket' : `${f.unexplained} tickets`} →</a>`) : '';
-  return `${lost}<p class="lead">${leadOf(rows, f, f.unexplained)}</p>${summary}${holds}${clearedOf(r, links)}${itemsOf(r, links)}`;
+  return `${lost}<p class="lead">${leadOf(rows, f, f.unexplained)}</p>${summary}${holds}${clearedOf(r, links, at)}${itemsOf(r, links)}`;
 }
 
 // ---- the page ----------------------------------------------------------------------------------

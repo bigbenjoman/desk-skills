@@ -1282,6 +1282,8 @@ export function mergeDriverHolder(state, lock = 'merge-driver.lock.d') {
   if (pid) { try { process.kill(pid, 0); return pid; } catch (e) { return e.code === 'EPERM' ? pid : null; } }
   try { return Date.now() - statSync(d).mtimeMs < 60_000 ? 'starting' : null; } catch { return null; }
 }
+// The driver that merges for the batch at `state` of repo `slug`: its own, else the repo's one.
+export const batchDriverHolder = (slug, state) => mergeDriverHolder(state) ?? (slug ? mergeDriverHolder(batchPaths(slug, null).state, REPO_DRIVER_LOCK) : null);
 // The command that releases a held ticket by hand, as the merge driver releases one whose blockers
 // merged. `queue` is how the caller names queue.mjs.
 export const releaseCommand = (key, queue = 'queue.mjs') => `${queue} set ${key} state=triaged park=null held_by=null, then ${queue} front ${key}`;

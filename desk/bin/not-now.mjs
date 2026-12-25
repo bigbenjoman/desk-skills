@@ -353,6 +353,16 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
   return { ok: true, entries: entriesOf(parsed), migrated, merged, written, unreported };
 }
 
+// The merges of duplicate lines the register records, whoever made them: [{ at, merged }]. None where it
+// cannot be read.
+export function registerMerges(dir = stateDir()) {
+  const path = notNowPath(dir);
+  let p = { ok: false };
+  try { p = parseRegister(readFileSync(path, 'utf8'), path); } catch { /* none kept */ }
+  // Reporting a merge repeats its line (markMigrationReported).
+  return p.ok ? [...new Map(p.parsed.filter((l) => l.migrated && l.merged).map((l) => [l.migrated, { at: l.migrated, merged: l.merged }])).values()] : [];
+}
+
 // The entries the register's lines leave, in order: the last line for a key wins, dated as mergeLines
 // dates it, and a cleared line removes it. Legacy lines are read through the entries migrated from them.
 // A cleared line an older release writes under a question's old key clears what liftedByOld says. One this
