@@ -1,6 +1,6 @@
 // suite: a repo pinned to Token Pass (its workers start there, and new work moves along the fallback order while its credit is used up)
 // layer: L3
-// budget: 90 DS-1956 (40 CPU s here; no CI runs yet)
+// budget: 150 DS-1956 (80 CPU s here; no CI runs yet)
 // covers: desk/bin/pass/limit-chain-run.mjs desk/bin/worker-policy.mjs
 // The real pass.mjs against a local stand-in for Vercel's credits read (vercel-gateway.mjs) and a stub
 // spawn-worker.sh that asks the real worker policy, as the real one does, and records what it was given.
@@ -90,7 +90,8 @@ const credits = { pin: TPFX.active }, standard = [];
 const { server, url } = await startGateway({ keys: { pin: 'vck-pin' }, credits, standard });
 env.DESK_TEST_VERCEL_GATEWAY_URL = url;
 const pass = () => new Promise((done) => { execFile('node', [join(BIN, 'pass.mjs')], { env, cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 }, (_e, out, err) => done(`${out}${err}`)); });
-const fallback = (on, order = 'go') => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`vendor-fallback\` | \`${on}\` | x |\n| \`vendor-fallback-order\` | \`${order}\` | x |\n`);
+let machineRows = '';
+const fallback = (on, order = 'go') => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n${machineRows}| \`vendor-fallback\` | \`${on}\` | x |\n| \`vendor-fallback-order\` | \`${order}\` | x |\n`);
 // Pinned to the worker-model lever's baseline, as tickets are while it is on trial.
 const NEW = (k) => ({ key: k, state: 'triaged', open_questions: 0, branch: `fix/${k}`, levers: { set: [], values: { 'worker-model': 'config' }, at: '2026-12-20T00:00:00.000Z' } });
 const queue = () => JSON.parse(readFileSync(QF, 'utf8'));
@@ -240,6 +241,68 @@ world('on', 'active');
 out = await pass();
 t('DS-1956 AC5 nor is a new ticket, which waits with no session', [started('Y-1')[0], queue().tickets['Y-1'].session_id ?? null, calls('Y-1').length, /preflight was refused at its usage limit/.test(out)], ['triaged', null, 1, true]);
 rmSync(REFUSE);
+
+// Tickets out of Token Pass credit are asked about before any ticket is a candidate, so none takes what
+// another could use. `number` is the batch's own; each row's worktree is there, as its worker left it.
+const PAUSED = { ...RESUME, usage_paused: { type: `credit:${TP}`, resets_at: RESET }, stage: '4' };
+const crowd = async (answer, number, rows, extra = {}, live = []) => {
+  await later(answer, rows, () => {
+    const q = queue();
+    writeFileSync(QF, JSON.stringify({ ...q, concurrency: number, tickets: { ...q.tickets, ...extra } }));
+    writeFileSync(LIVE, JSON.stringify(live.map((sessionId) => ({ sessionId, pid: 999999 }))));
+  });
+};
+const runningNow = () => Object.values(queue().tickets).filter((x) => x.state === 'running').length;
+for (const [name, mark] of [["a red base's repair", { admitted_by: 'base-red' }], ['an expedited ticket', { expedited: true }]]) {
+  const others = Object.fromEntries(['N-1', 'N-2', 'N-3'].map((k) => [k, NEW(k)]));
+  await crowd('exhausted', 1, { 'L-1': [GO_LOGIN, { state: 'running', running_at: new Date().toISOString() }], 'S-1': [TP_LOGIN, { ...PAUSED, ...mark }] }, others, ['sid-L-1']);
+  const counts = [runningNow()];
+  for (let i = 0; i < 2; i++) { out = await pass(); counts.push(runningNow()); }
+  t(`DS-1956 AC1 ${name} waiting for credit gives its extra slot to no other ticket, over three passes`, [counts, queue().tickets['S-1'].state, calls('S-1')], [[1, 1, 1], 'triaged', []]);
+  credits.pin = TPFX.active;
+  out = await pass();
+  t(`DS-1956 AC2 ${name}, its credit back before the reset on its row, starts in that extra slot, and nothing else does`, [started('S-1'), runningNow()], [['running', 'tp'], 2]);
+  writeFileSync(LIVE, '[]');
+}
+
+const SS = ['S-1', 'S-2', 'S-3', 'S-4'];
+const lockWas = env.DESK_TEST_LOCK_SLOTS;
+env.DESK_TEST_LOCK_SLOTS = '1';
+for (const [name, next] of [['resumes at Stage 4', PAUSED], ['handoffs to Stage 4b', HANDOFF], ['fix tries', FIX]]) {
+  await crowd('exhausted', 9, { ...Object.fromEntries(SS.map((k) => [k, [TP_LOGIN, next]])), 'M-3': [GO_LOGIN, { resume: 'pending', resume_why: 'reboot or crash', stage: '4' }] });
+  t(`DS-1956 four ${name} waiting for credit take no test lock room: a killed worker on another provider resumes`, [started('M-3'), SS.map((k) => queue().tickets[k].state)], [['running', 'plus'], Array(4).fill('triaged')]);
+  if (queue().tickets['M-3'].state !== 'running') console.log(about('M-3').join('\n'));
+}
+if (lockWas == null) delete env.DESK_TEST_LOCK_SLOTS; else env.DESK_TEST_LOCK_SLOTS = lockWas;
+
+const record = (k) => { mkdirSync(join(state, 'triage'), { recursive: true }); writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ key: k, files_in_scope: ['src/one.ts'] })); };
+// Whether the queue held a slot claim at any time while `run`'s pass ran: the pass clears its own as it ends.
+const claims = async (run) => {
+  let seen = false;
+  const watch = setInterval(() => { try { seen ||= !!queue().slot_claim; } catch { /* between writes */ } }, 3);
+  await run();
+  clearInterval(watch);
+  return seen;
+};
+machineRows = '| `autopilot-concurrency` | `9 / 9` | x |\n';
+let claimed = await claims(() => crowd('exhausted', 9, { 'P-1': [TP_LOGIN, HANDOFF] }));
+t('DS-1956 AC2 with only a ticket waiting for credit, a pass claims no slot', [claimed, queue().tickets['P-1'].usage_paused], [false, PAUSED.usage_paused]);
+claimed = await claims(() => crowd('exhausted', 9, { 'S-1': [TP_LOGIN, PAUSED] }));
+t('DS-1956 AC2 nor for a resume waiting for it', [claimed, queue().tickets['S-1'].state], [false, 'triaged']);
+claimed = await claims(() => later('exhausted', { 'P-1': [TP_LOGIN, HANDOFF] }, () => { add('Y-1'); for (const k of ['P-1', 'Y-1']) record(k); }));
+t('DS-1956 a handoff waiting for credit holds its files against no new ticket, whose start is claimed', [started('Y-1'), queue().tickets['P-1'].state, claimed], [['running', 'plus'], 'triaged', true]);
+if (queue().tickets['Y-1'].state !== 'running') console.log(about('Y-1').join('\n'));
+machineRows = '';
+await later('exhausted', { 'S-1': [TP_LOGIN, { ...FIX, placed: true }], 'M-1': [GO_LOGIN, HANDOFF] }, () => { for (const k of ['S-1', 'M-1']) record(k); });
+t('DS-1956 a placed fix try waiting for credit goes first for its files over no handoff', [queue().tickets['S-1'].state, started('M-1')], ['triaged', ['running', 'plus']]);
+
+await later('active', { 'C-2': [own({}), { state: 'running', stage: '4', model: 'opus' }] }, () => {
+  add('Y-1');
+  writeFileSync(QF, JSON.stringify({ ...queue(), ...ONE }));
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  writeFileSync(join(state, 'logs', 'C-2.log'), `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset } })}\n${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'limit' })}\n`);
+});
+t('DS-1956 AC6 a worker that exited at a Claude limit stays running, paused, in its slot', [queue().tickets['C-2'].state, queue().tickets['C-2'].usage_paused?.type, queue().tickets['C-2'].resume ?? null, started('Y-1')[0]], ['running', 'five_hour', null, 'triaged']);
 
 const SUBS = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
 const cx = join(T, 'cx');

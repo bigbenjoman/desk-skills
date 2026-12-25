@@ -5,7 +5,7 @@ import {
   parkFileFault,
 } from '../desk/bin/batch-state.mjs';
 import { saveAnswer } from '../desk/bin/briefing.mjs';
-import { withCodexSessions } from '../desk/bin/codex-worker.mjs';
+import { parkQuestion, withCodexSessions } from '../desk/bin/codex-worker.mjs';
 import { answers } from '../desk/bin/decider.mjs';
 import { workerLive } from '../desk/bin/desk-q-audit.mjs';
 import {
@@ -794,6 +794,11 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const exited = advance(snap(ticket('U-2', { log_bytes: log.raw.length }), { ...log, path: '/state/logs/U-2.log' }), { lifted: true });
   t('one that exited at the limit, once it lifts, is queued to resume in its own session', sets(exited).includes('resume=usage'), true);
   t('and until it lifts nothing moves it', j(finishes(advance(snap(ticket('U-3', { log_bytes: log.raw.length }), log))).map((a) => a.type)), '["worker-head"]');
+  const claude = advance(snap(ticket('U-6', { log_bytes: log.raw.length }), log));
+  t('DS-1956 AC6 one that exited at a Claude limit is held, not queued to resume, until it lifts', j([claude.some((a) => a.type === 'hold'), claude.some((a) => a.type === 'lifted'), sets(claude).some((f) => /^(state|resume|usage_paused)=/.test(f))]), j([true, true, false]));
+  const asks = `AUTOPILOT_PARK: ${parkQuestion('U-7', { kind: 'limit', why: '#4 Codex Pro is at its usage limit' }, { wt: '/wt', final: '/f' })}`;
+  const codex = advance(snap(ticket('U-7'), logOf('U-7', asks, [said(asks), RESULT])));
+  t('DS-1956 AC6 one a Codex limit ended still parks on that limit', j([codex.find((a) => a.type === 'park')?.question.includes('is at its usage limit'), sets(codex).some((f) => /^(state|resume|usage_paused)=/.test(f))]), j([true, false]));
   // An endpoint subscription's used-up credit, in place of a login's own limit.
   const spent = { ...logOf('U-4', '', [said('working')]) };
   spent.text += `${endpointLimitLine('vercel-token-pass', reset)}\n`;

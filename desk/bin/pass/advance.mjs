@@ -725,8 +725,8 @@ export function* decideAdvance(s) {
     // ends before the model answers, with no new rejection, leaves the same count of limits in the log,
     // and is then handled as any other exit below rather than resumed on every pass.
     // One whose endpoint subscription's credit is used up is queued to resume at once instead, as that
-    // credit can be weeks from its reset: it holds no worker slot while it waits, and its resume is
-    // refused until the credit is back (start-local.mjs resumeKilled).
+    // credit can be weeks from its reset: it holds no worker slot while it waits, and it is no candidate
+    // to start until the credit is back (credit-waits.mjs).
     const paused = `usage_paused=${JSON.stringify({ type: limit.type, resets_at: limit.resetsAt })}`;
     if (creditKind(limit.type) && pausedOn(limit, s.now)) {
       const why = `exited at ${limitName(limit.type)}${untilText(limit)}`;

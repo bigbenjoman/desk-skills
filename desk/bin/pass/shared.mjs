@@ -608,9 +608,10 @@ export function neverStarted(t, { wrote, live, procs, locked, now }) {
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
 export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';
-// Whether ticket `t` waits to resume a session whose endpoint subscription's credit is used up, until the
-// reset its row records: its own pass still asks for the credit, but it holds no slot, and none is kept for it.
-export const waitsForCredit = (t, now = Date.now()) => t?.state === 'triaged' && toResume(t) && creditKind(t.usage_paused?.type) != null
+// Whether ticket `t`'s next session waits for its endpoint subscription's used-up credit, until the reset
+// its row records (credit-waits.mjs): its own pass still asks for the credit, but it holds no slot, and
+// none is kept for it.
+export const waitsForCredit = (t, now = Date.now()) => t?.state === 'triaged' && creditKind(t.usage_paused?.type) != null
   && t.usage_paused.resets_at != null && now < t.usage_paused.resets_at * 1000;
 // The tickets a `|`-separated queue field names.
 export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);

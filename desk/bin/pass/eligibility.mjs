@@ -106,6 +106,8 @@ function budgetOf(budget) {
 //                 this computer, never a cloud session
 //   usageHold    the usage limit holding the batch, or null, and probes each probe call's why
 //   pacingRow     config §3b's usage-pacing row name
+//   creditWaits   the tickets waiting for their Token Pass subscription (credit-waits.mjs), by key: none is
+//                 a candidate, and the verdict lists them as `creditWaiting`
 export function* decideEligibility(s) {
   const all = Object.values(s.tickets);
   const running = all.filter((r) => r.state === 'running').length;
@@ -138,8 +140,10 @@ export function* decideEligibility(s) {
 
   const eligibleBase = [];
   const unverified = [];
+  const creditWaiting = [];
   for (const r of all) {
     if (!readyToStart(r)) continue;
+    if (s.creditWaits?.has(r.key)) { creditWaiting.push(r); continue; }
     if (yield { type: 'unverified', key: r.key }) unverified.push(r.key);
     else if (!(yield { type: 'collides', key: r.key })) eligibleBase.push(r);
   }
@@ -197,7 +201,7 @@ export function* decideEligibility(s) {
   // (decideSlots repairSlotDue): the merge driver merges nothing until the repair lands. Every other
   // ticket stays held. Any hold behind it (a bad pacing row, the pace) still holds the repair.
   const repairThrough = spawnHeld != null && spawnHeld === s.health.budgetHold?.text && holdOf(true, !s.chain, false) == null && spawnable.some(isBaseRedRepair);
-  yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced, repairThrough };
+  yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced, repairThrough, creditWaiting };
 }
 
 // Config §3b Expedite label: with an expedited ticket ready to start on this computer (`s.expedite`,

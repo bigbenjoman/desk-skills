@@ -759,6 +759,7 @@ import {
   decideCrashedUploads,
   withCrashedBodies,
 } from './pass/crashed-uploads.mjs';
+import * as CW from './pass/credit-waits.mjs';
 import {
   passCtx,
   queueCommand,
@@ -5411,6 +5412,7 @@ PASS_CLOCK.mark('trust pins'); // ----------------------------------------------
 PASS_CLOCK.mark('spawn'); // ---------------------------------------------------------------
 const fresh = CTX.fresh;
 const all = Object.values(fresh.tickets);
+const CREDIT_WAITS = await CW.creditWaits(CTX, CHAIN_IN.pin, all, WORKTREES);
 // Every running ticket, and of them those on this computer and those in a cloud session: a cloud
 // session holds no local slot, so only `running` counts toward the batch's number, the repo and machine
 // caps and the memory pool, while the cloud ones count toward §3b "Cloud sessions at once".
@@ -5862,9 +5864,9 @@ const reviewKeys = new Set(runningAll.filter(reviewOnlyTry).map((r) => r.key));
 // handoffs among themselves count the running alone, and start in queue order, so none holds another
 // forever. Read from the queue as the pass found it; a handoff the loop starts is running from then.
 // Only one that could start this pass fills them (handoffFills): one with a blocker or a question
-// open, or held with the batch on a usage limit, fills none until it can start again.
+// open, waiting for its credit (CREDIT_WAITS), or held with the batch on a usage limit, fills none until it can start again.
 const handedOffKeys = new Set(all.filter((t) => t.state === 'triaged' && toHandoff(t) && !reviewOnlyTry(t)).map((t) => t.key));
-const handoffFills = (k) => handoffCanStart(fresh.tickets[k], !!(USAGE_HOLD || usageStop));
+const handoffFills = (k) => !CREDIT_WAITS.has(k) && handoffCanStart(fresh.tickets[k], !!(USAGE_HOLD || usageStop));
 // A ticket whose worker already printed AUTOPILOT_DONE has finished, whatever its state says. The
 // orchestrator can requeue a parked ticket that in fact finished (answer.mjs only records the answer;
 // un-parking is the orchestrator's decision), and this loop would spawn a SECOND worker onto a
@@ -5881,12 +5883,12 @@ const alreadyFinished = (r) => {
 };
 
 // A ticket at the front (pass/shared.mjs placedFront, which says how it goes ahead of a handoff) that
-// eligibility would admit but for its files: not finished, its last triage finished, no reboot wait, as
+// eligibility would admit but for its files: not waiting for credit, not finished, its last triage finished, no reboot wait, as
 // a resume is never at the front.
 const spawnPos = new Map(Object.keys(fresh.tickets).map((k, i) => [k, i]));
 const above = (a, b) => (spawnPos.get(a) ?? Infinity) < (spawnPos.get(b) ?? Infinity);
 const unverified = (t) => unverifiedStart(t, (k) => triageUnfinished(STATE, k));
-const atFront = (t) => placedFront(t) && !runningKeys.has(t.key) && !alreadyFinished(t) && !unverified(t);
+const atFront = (t) => placedFront(t) && !CREDIT_WAITS.has(t.key) && !runningKeys.has(t.key) && !alreadyFinished(t) && !unverified(t);
 // Each file of a ticket's at its budget is pass/budget.mjs budgetHolds; a new sweep's wait is released
 // below (sweepGo).
 // Each ready sweep's wait for its files (sweep_wait, spawn-order.mjs timedSweepWait), timed from the
@@ -5945,7 +5947,7 @@ runSteps({
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
-    maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, chain: !!CHAIN, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
+    creditWaits: CREDIT_WAITS, maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, chain: !!CHAIN, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
   }),
   decide: decideEligibility,
   handlers: {
@@ -5976,9 +5978,7 @@ const MACHINE_CAP = machineCap();
 let REPO_SLUG = null;
 try { REPO_SLUG = E.repoSlug(); } catch { /* outside a repo there are no batches */ }
 const SIBLINGS = REPO_SLUG != null && listBatches(REPO_SLUG).some((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue));
-let borrowLock = null;
-let others = [];
-let lockWhy = null;
+let borrowLock = null, others = [], lockWhy = null;
 // A base gate that failed on a conflict, or a conflict fix try an earlier pass could not start, can
 // start a base conflict fix worker with no ticket to spawn, so it counts under the lock as a ticket's
 // spawn does. Pacing holds no fix try (below).
@@ -6701,8 +6701,7 @@ const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' 
 // An expedited ticket's extra slot (pass/eligibility.mjs shareOf) is its own: until it has taken a local
 // slot this pass, every other ticket is held to the slots without it. EXPEDITE_TOOK is set in the loop.
 const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
-let EXPEDITE_TOOK = false;
-let EXPEDITE_WHY = null;
+let EXPEDITE_TOOK = false, EXPEDITE_WHY = null;
 // The slots the base sync's fix try took before the spawn loop (set where it starts), and whether a red base's repair started on one given back (the cap line's `repair`).
 let BASE_TOOK = 0, REPAIR_GIVEN = false;
 // The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor and a
@@ -7544,6 +7543,7 @@ PASS_CLOCK.mark('spawn loop'); // ----------------------------------------------
 let softStop = false; // set where the soft deadline stopped the loop below, which the why-idle line names as its reason
 // What held each red base's repair the loop read and did not start (REPAIR_WAIT, below).
 const REPAIR_HELD = new Map();
+for (const t of ELIGIBILITY.creditWaiting) runSteps({ name: 'credit waits', snapshot: () => ({ t, rerun: rerunAllowed.has(t.key) }), decide: CW.decideCreditWait, handlers: { ...SPAWN_HANDLERS, 'credit-wait': () => { REPAIR_HELD.set(t.key, CW.creditWait(CTX, t, CREDIT_WAITS.get(t.key))); } }, report });
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Past the soft deadline no further ticket is started: each start can take a minute and more (its
   // worktree, its preflight), and the ones not reached stay queued for the next pass, as at a usage stop.
@@ -10146,7 +10146,7 @@ let capDropFailed = false, spellFailed = false;
 // promotion, overridden calls, the review rows, WAITING ON YOU, BLOCKED ON ANSWERS, the held-back,
 // resume and reboot waits, put-off parks asked again, PARKED and the rest, and the base drift.
 const isTheirs = (t) => theirTicket({ slug: E.repoSlug(), stateDir: STATE }, t), blocked = blockedOf(all).filter((r) => !isTheirs(r)); // another person's question is not the person's
-const heldBack = all.filter((r) => r.state === 'triaged' && (r.open_questions ?? 0) === 0 && collidesWithRunning(r));
+const heldBack = all.filter((r) => r.state === 'triaged' && (r.open_questions ?? 0) === 0 && !CREDIT_WAITS.has(r.key) && collidesWithRunning(r));
 // A put-off park whose inputs changed (pass/report.mjs decidePutOffRefresh) gets its refreshed inputs
 // only onto the park it read: a requeue or answer landing during the remote read stands. Each park's
 // inputs are read and its set staged before the next park's are read, so a write landing on a park
