@@ -7,6 +7,10 @@
 //   ask-groups.mjs list [--json]                  build the list now and print it
 //   ask-groups.mjs answer <n> <action> ["<text>"] record one answer on every member of group <n>, as the
 //                                                 last list built had it; <action> is one of ANSWERS
+//   ask-groups.mjs answer --seen <seen> <action> ["<text>"]   the same for the group the desk app showed, from a
+//                                                 list built now: refused once the group asks anything else, and
+//                                                 for an action the app does not offer on it (answersOf)
+//   import { inboxAsks } from './ask-groups.mjs'  the groups as the app's Inbox draws them, writing nothing
 //
 // The asks are the unblock map's roots that desk may not clear, even after a yes (unblock-view.mjs
 // desk_may_act `no`), less any put off or already with a live session, and needs-you's checks after merge
@@ -17,6 +21,7 @@
 // day to the next; the list is in order of value, so its numbers need not run in order. The last list is
 // kept in <digest dir>/asks.json: { v, at, groups, numbers: { <sig>: { n, seen } }, answered: { <member id>:
 // { at, action, text, since, repos } } }. Exits 0, or 11 (show the person) where any member refused the answer.
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,9 +30,10 @@ import * as E from './desk-env.mjs';
 import { dollars, readLedger, repoName, reservations, utcDay } from './desk-spend.mjs';
 import { digestDir, markPage } from './digest.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { collect, forSession, run } from './needs-you.mjs';
+import { collect, forSession, itemId, needsText, run } from './needs-you.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
 import { itemPr, one } from './needs-you-shared.mjs';
+import { cap } from './page-words.mjs';
 import { actName } from './step-acts.mjs';
 import { actionOf, byRank, unblockView } from './unblock-view.mjs';
 import { TRACKER_KEY } from './wait-graph.mjs';
@@ -262,6 +268,37 @@ function recommend(g, items) {
   return `${what}; ${all && found.every((i) => i.kind === 'pr') ? 'desk takes each off the list once GitHub shows it' : 'then answer each on its own, as needs-you lists what it takes'}`;
 }
 
+const WORDS = { done: 'Done.', approve: 'Approved.' };
+// The answers the desk app offers for a whole group, in this order, not-now apart (`put_off`). Dropping a ticket
+// is one ticket's, behind a confirm of its own.
+const OFFERED = ['done', 'approve', 'waiting', 'answer', 'resume', 'requeue', 'start', 'reject'];
+// The codes an approval answers, where no member's own item takes one by that name.
+const APPROVALS = ['signoff', 'prod', 'priced'];
+// Which of `verbs` the app offers for group `g`: [{ verb, needs_text, hint }], those every member takes, in
+// every repo that asks about it, with nothing beside it left unanswered. `needs_text` where a member's item
+// refuses it without words, or its recommendation asks for them (`hint`).
+function answersOf(g, items, verbs) {
+  const keys = g.members.flatMap(namesOf), each = g.members.flatMap(inEach), own = each.map((m) => itemFor(m, items)), found = own.filter(Boolean);
+  const { verb: named = 'done', words: hint = '' } = RECOMMENDED[g.act] ?? {};
+  const out = [];
+  for (const verb of verbs) {
+    // Approving a base push grants every later one in the batch, so it is asked with the repo's name typed.
+    if (verb === 'approve' && (found.some((i) => i.kind === 'base-push') || !(APPROVALS.includes(g.act) || found.some((i) => i.actions?.some(([a]) => a === 'approve'))))) continue;
+    if (verb === 'done' && found.some((i) => i.kind === 'pr') && !DONE_ON_PR.includes(g.act)) continue;
+    // Two names for one answer to a parked question.
+    if (verb === 'resume' && out.some((a) => a.verb === 'answer')) continue;
+    const asked = found.some((i) => { const a = actionFor(i, verb, '…'); return a && needsText(i, a) && !(a !== verb && WORDS[verb]); });
+    const tells = verb === named && hint !== '', needs_text = asked || tells, words = needs_text ? '…' : '';
+    if (each.every((m, n) => (own[n] ? actionFor(own[n], verb, words) : !listed(m) || asksAbout(m, items, keys, verb, words).on.length) && !asksAbout(m, items, keys, verb, words).left.length)) {
+      out.push({ verb, needs_text, hint: tells ? hint.replace(/^<|>$/g, '') : null });
+    }
+  }
+  return out;
+}
+
+// What a group asks, as a code its answer names: another once a member joins or leaves, or asks something else.
+const seenOf = (g) => createHash('sha256').update(JSON.stringify([g.sig, g.members.map((m) => [m.id, m.since, m.detail, m.repos])])).digest('hex').slice(0, 16); // cut-ok: a hash
+
 function titleOf(g, label) {
   const names = g.members.map(label).join(', ');
   if (g.sig === 'owner') return `say who takes ${names}`;
@@ -322,6 +359,7 @@ export function askLines(g) {
 
 const fileIn = (dir) => join(dir, 'asks.json');
 const lockIn = (dir) => join(dir, 'asks.lock');
+const viewDir = (dir) => join(dirname(dir), 'unblock');
 // The last list, or null where none was built. One that cannot be read throws: building over it would
 // number every group again.
 function readAsks(dir) {
@@ -334,7 +372,7 @@ function readAsks(dir) {
 // The list built now over every configured repo and kept in `dir`, or null with no repo configured.
 export function askList({ dir = digestDir(), now = Date.now() } = {}) {
   if (!E.configuredRepos().length) return null;
-  const view = unblockView({ now, dir: join(dirname(dir), 'unblock') });
+  const view = unblockView({ now, dir: viewDir(dir) });
   const { items } = collect({ now, reads: null });
   mkdirSync(dir, { recursive: true });
   return withDirLock(lockIn(dir), () => {
@@ -344,7 +382,41 @@ export function askList({ dir = digestDir(), now = Date.now() } = {}) {
   });
 }
 
-const WORDS = { done: 'Done.', approve: 'Approved.' };
+// The person's own groups over needs-you's `items` (collect), as the desk app's Inbox draws them, or null with no
+// repo configured. Writes nothing: an answer to one names its `seen` (answerSeen).
+// -> [{ seen, act, title, tickets, price, recommendation, answers, recommended, put_off, answered, members }]
+//   tickets     how many it frees, as the map counts them
+//   answers     answersOf's; `recommended` the verb of the one its recommendation names, or null
+//   put_off     whether not-now puts off every member
+//   answered    { at, action, text } once every member has its answer, the last given, else null
+//   members     [{ id, key, label, repos, detail, items, map, answered }]: `repos` the slugs it is asked in, `items`
+//               the ids of the list's own items for it, and `map` the slug of the repo whose unblock map has it as
+//               a root, null for one with none
+export function inboxAsks(items, { dir = digestDir(), now = Date.now(), view = null } = {}) {
+  if (!view && !E.configuredRepos().length) return null;
+  const { groups } = buildAsks(view ?? unblockView({ now, dir: viewDir(dir), keep: false }), items, { spend: readLedger(), last: readAsks(dir), now });
+  return groups.filter((g) => !g.who).map((g) => {
+    const [m] = g.members, answers = answersOf(g, items, OFFERED), done = g.members.every((x) => x.answered);
+    return {
+      seen: seenOf(g), act: g.act, title: g.members.length > 1 ? `${cap(actName(g.act) ?? m.what)}, ${g.members.length} together` : cap(m.what),
+      tickets: new Set([...g.frees.startable, ...g.frees.closes]).size, price: g.price, recommendation: g.recommendation,
+      answers, recommended: answers.find((a) => g.recommendation.includes(`then answer ${a.verb}`))?.verb ?? null, put_off: answersOf(g, items, ['not-now']).length > 0,
+      answered: done ? g.members.map((x) => x.answered).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0] : null,
+      members: g.members.map((x) => ({ id: x.id, key: x.key, label: x.label, repos: x.repos, detail: x.detail ?? x.what, items: inEach(x).map((y) => itemFor(y, items)).filter(Boolean).map(itemId),
+        map: x.kind === 'follow' ? null : x.repos[0], answered: x.answered })),
+    };
+  });
+}
+
+// answerGroup for the group whose code the app was given, `seen`, over a list built now.
+export function answerSeen({ seen, verb, text = '', dir = digestDir(), now = Date.now() }) {
+  const g = askList({ dir, now })?.groups.find((x) => seenOf(x) === seen);
+  if (!g) return { ok: false, lines: ['What this group asks has changed since it was shown, so nothing was recorded. Read it again, then answer it.'] };
+  const { items } = collect({ now, reads: null }), offered = answersOf(g, items, [verb])[0];
+  if (!offered || !(OFFERED.includes(verb) || verb === 'not-now')) return { ok: false, lines: [`${verb} does not answer every part of this group, so nothing was recorded. Answer each one on its own.`] };
+  if (offered.needs_text && !text) return { ok: false, lines: [`${verb} needs words to go with it, so nothing was recorded.`] };
+  return answerGroup({ n: g.n, verb, text, dir, now });
+}
 
 // Records answer `verb` ("<text>") on every member of group `n` of the last list built, as needs-you's record
 // does each: { ok, lines }, ok false where any member refused it. An item several members share is recorded
@@ -418,12 +490,13 @@ if (isMain) {
     if (rest.length) console.log(JSON.stringify(asks, null, 2));
     else if (!asks?.groups.length) console.log('Nothing waits on something only you can do.');
     else for (const g of asks.groups) { const [head, ...more] = askLines(g); console.log([`${g.n}. ${head}`, ...more.map((l) => `   ${l}`)].join('\n')); }
-  } else if (cmd === 'answer' && /^\d+$/.test(rest[0] ?? '') && ANSWERS.includes(rest[1])) {
-    const res = answerGroup({ n: Number(rest[0]), verb: rest[1], text: rest.slice(2).join(' ').trim() });
+  } else if (cmd === 'answer' && ((/^\d+$/.test(rest[0] ?? '') && ANSWERS.includes(rest[1])) || (rest[0] === '--seen' && ANSWERS.includes(rest[2])))) {
+    const said = (from) => rest.slice(from).join(' ').trim();
+    const res = rest[0] === '--seen' ? answerSeen({ seen: rest[1], verb: rest[2], text: said(3) }) : answerGroup({ n: Number(rest[0]), verb: rest[1], text: said(2) });
     console.log(res.lines.join('\n'));
     if (!res.ok) process.exitCode = EXIT.SHOW_PERSON;
   } else {
-    console.error(`usage: ask-groups.mjs list [--json] | ask-groups.mjs answer <n> ${ANSWERS.join('|')} ["<text>"]`);
+    console.error(`usage: ask-groups.mjs list [--json] | ask-groups.mjs answer <n>|--seen <seen> ${ANSWERS.join('|')} ["<text>"]`);
     process.exitCode = EXIT.SHOW_PERSON;
   }
 }

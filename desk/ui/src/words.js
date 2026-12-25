@@ -2,6 +2,8 @@
 export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // The workers holding a slot, split where some are paused at a usage limit: "3 running · 24 paused", else `whole`.
 export const runningSplit = (running, paused, whole) => (paused > 0 ? `${Math.max(0, running - paused)} running · ${paused} paused` : whole);
+// A count as a sentence starts with it: "Three", or 12 as it is.
+export const counted = (n) => ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'][n] ?? String(n);
 // "a, b and c".
 export const listed = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 // "your plan" -> "Your plan", and nothing as it came.

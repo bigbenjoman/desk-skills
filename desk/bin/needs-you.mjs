@@ -16,7 +16,9 @@
 //       contractOf). Items of one batch sharing a cause are listed as one line naming each (`dependants`,
 //       in the JSON on the first; the rest name it as `root`)
 //       --mirror reads GitHub only from its mirror, running no gh; --item <KEY> lists only the items
-//       keyed KEY. The desk app's Inbox lists with them (needs-you-only.mjs)
+//       keyed KEY. The desk app's Inbox lists with them (needs-you-only.mjs), and with --asks, which adds
+//       `asks` to the JSON: the same items as groups one answer covers (ask-groups.mjs inboxAsks), or null
+//       where they could not be read
 //   needs-you.mjs record <repo> <TICKET> <action> ["<text>"] [--by decider]
 //       Each record run from the command line that succeeds appends {at, batch, key, action, line} to
 //       ~/.desk-autopilot/needs-you-records.jsonl (chmod 600, one older copy kept past 512 KB), so the
@@ -3660,7 +3662,7 @@ function repoItem(ticket) {
 // Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
 // item's only for an ask's answer (never a choice, whose options are named by the session that asked)
 // and a proposal's promote where the proposal names no value.
-const needsText = (i, action) => {
+export const needsText = (i, action) => {
   const verb = action.split(' ')[0];
   if (!repoItem(i.t.key)) return TEXT_ACTIONS[verb] === 'needs';
   if (i.kind === 'ask') return verb === 'answer' && !i.choice;
@@ -3671,9 +3673,10 @@ const usageResetIso = (r) => {
   const s = r.q?.usage_hold?.resets_at;
   return s != null && Number.isFinite(Number(s)) ? new Date(Number(s) * 1000).toISOString() : null;
 };
+export const itemId = (i) => `${i.r.word}:${i.t.key}:${i.kind}`;
 function itemJson(i, now) {
   const ticket = itemTicket(i);
-  return { id: `${i.r.word}:${i.t.key}:${i.kind}`, cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
+  return { id: itemId(i), cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
     pr: itemPr(i) || null,
@@ -3690,7 +3693,8 @@ const actionJson = (i, [action, why, note]) => ({ action, recommended: why != nu
 // the items that need the person; `for_session` the follow items a session can do (forSession), which
 // `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
 // `only`, an item key, lists only the items keyed so (collect's `only`). `put_off_items`: those put off.
-export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null } = {}) {
+// `asksOf(items, { now })`, where given, is what `asks` holds (--asks).
+export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null, asksOf = null } = {}) {
   NM.forgetFacts();
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
   const c = collect({ word, now, repos: settle || !repos ? loadRepos(now, word) : repos, reads, ...(only ? NO.onlyArgs(only, reads, repoItem(only), READ_OWNERS) : {}) });
@@ -3712,7 +3716,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     checking: claimedChecks(c, followItems, now).map(claimedJson),
     claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
       actions: i.resume ? [actionJson(i, [i.resume[0], null, i.resume[2]])] : [] })),
-    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts() };
+    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts(), ...(asksOf ? { asks: asksOf(c.items, { now }) } : {}) };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
@@ -4585,7 +4589,7 @@ export function askStatus({ word, id, now = Date.now(), repos = loadRepos(now, w
 
 // One run of the command line, in this process: { code, out, err }, which the entry below prints and exits
 // with. `reads` is what list's refresh and collect, and record, read through (READS where none is given).
-export function run(argv, { reads } = {}) {
+export function run(argv, { reads, asksOf = null } = {}) {
   const [cmd, ...rest] = argv;
   const lines = [];
   const end = (code, err = '') => ({ code, out: lines.map((l) => `${l}\n`).join(''), err });
@@ -4597,7 +4601,7 @@ export function run(argv, { reads } = {}) {
     if (error) return end(EXIT.SHOW_PERSON, error);
     if (cmd === 'list' && words.length <= 1 && !words.some((a) => a.startsWith('--'))) {
       const { word, settle } = how;
-      if (rest.includes('--json')) lines.push(JSON.stringify(listItems(how), null, 2));
+      if (rest.includes('--json')) lines.push(JSON.stringify(listItems({ ...how, asksOf }), null, 2));
       else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ ...how, ...(only ? NO.onlyArgs(only, how.reads ?? READS, repoItem(only), READ_OWNERS) : {}) })), NM.factsLine()].filter(Boolean).join('\n'));
     }
     else if (cmd === 'left' && rest.length <= 1) lines.push(leftText({ word: rest[0] ?? null }));
@@ -4647,10 +4651,13 @@ const isMain = (() => {
 })();
 if (isMain) {
   const argv = process.argv.slice(2);
-  const { code, out, err } = run(argv);
-  logRecordRun(argv, code, out);
-  // Through console, which drops a write to a closed pipe rather than throwing EPIPE and exiting 1.
-  if (out) console.log(out.replace(/\n$/, ''));
-  if (err) console.error(err.replace(/\n$/, ''));
-  process.exitCode = code;
+  const main = (opts) => {
+    const { code, out, err } = run(argv, opts);
+    logRecordRun(argv, code, out);
+    // Through console, which drops a write to a closed pipe rather than throwing EPIPE and exiting 1.
+    if (out) console.log(out.replace(/\n$/, ''));
+    if (err) console.error(err.replace(/\n$/, ''));
+    process.exitCode = code;
+  };
+  NO.withAsks(argv, main);
 }

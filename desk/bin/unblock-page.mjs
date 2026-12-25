@@ -3,15 +3,17 @@
 // what one person answers at one sitting is one row, and one root to the reader. Pure: unblock-refresh.mjs
 // writes the files.
 //
-//   import { renderMap, mapRows, mapFigures, mapFile, isMapFile } from './unblock-page.mjs'
-//   renderMap(repo, { at, name, links, others, failed })   -> the page of `repo`, one of a view's repos, `at` the build's time:
+//   import { renderMap, mapModel, mapRows, mapFigures, mapFile, isMapFile } from './unblock-page.mjs'
+//   mapModel(repo, { at, links })                          -> what the page of `repo` says, as data: the desk app draws
+//                                                             its own map from the same (desk-ui-unblock.mjs)
+//   renderMap(repo, { at, name, links, others, failed })   -> that page, `repo` one of a view's repos, `at` the build's time:
 //     links    { pr(slug, n), ticket(key), inbox(key) }: each a URL, or null for a link this computer cannot open
 //     others   [{ name, file }]: the other repos' pages
 //     failed   { at, why, detail } where a later build failed: `why` ends "The 13:50 update failed because"
 import { pathToFileURL } from 'node:url';
 import { cutText } from './cut-text.mjs';
-import { ageWords, cap, esc, plural } from './levers-page.mjs';
 import { andList } from './needs-you-contract.mjs';
+import { ageWords, cap, esc, plural } from './page-words.mjs';
 
 const NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 const inWords = (n) => NUMBERS[n] ?? String(n);
@@ -59,7 +61,7 @@ export function mapFigures(r) {
   };
 }
 
-// ---- the page's parts --------------------------------------------------------------------------
+// ---- what the page says, as data ---------------------------------------------------------------
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const clock = (iso) => new Date(iso).toISOString().slice(11, 16); // cut-ok: a time
@@ -81,46 +83,47 @@ const prNumber = (x) => /^#(\d+)$/.exec(x.key ?? '')?.[1] ?? null;
 // Where a root is seen: its pull request, or its ticket.
 const rootUrl = (x, slug, links) => (isPr(x) ? (prNumber(x) ? links.pr(x.repo ?? slug, prNumber(x)) : null) : x.kind === 'ticket' || x.kind === 'outside' ? links.ticket(x.key) : null);
 
-// The line under a root's name: what was asked, else what its ticket is, else how long it has waited.
+// What is under a root's name: what was asked, else what its ticket is, else how long it has waited. For several
+// roots, each by its key and link: the first few with their words, then the rest by key alone.
+// -> { text, list: [{ key, url, text }] }, `list` empty for one root
 function whyOf(row, r, links, at) {
   const work = new Map(r.items.map((i) => [i.key, i.what]));
   const one = (x) => x.question ?? work.get(x.key) ?? null;
   if (row.roots.length === 1) {
     const [x] = row.roots;
-    return esc(clip(one(x), 220)) || (x.since ? `Waiting since ${when(x.since, at)} UTC.` : '');
+    return { text: clip(one(x), 220) || (x.since ? `Waiting since ${when(x.since, at)} UTC.` : ''), list: [] };
   }
-  // Every root is named and linked: the first few that have words with them, the rest by key alone.
-  const key = (x) => link(rootUrl(x, r.slug, links), esc(x.key)), said = row.roots.filter(one).slice(0, 4); // cut-ok: a list
-  return [...said.map((x) => `${key(x)}: ${esc(clip(one(x), 110))}`), row.roots.filter((x) => !said.includes(x)).map(key).join(', ')].filter(Boolean).join('<br>');
+  const said = row.roots.filter(one).slice(0, 4); // cut-ok: a list
+  return { text: '', list: [...said, ...row.roots.filter((x) => !said.includes(x))].map((x) => ({ key: x.key, url: rootUrl(x, r.slug, links), text: said.includes(x) ? clip(one(x), 110) : null })) };
 }
 
+// What follows a step, and what else to know of it: { text, notes }.
 function thenOf({ step }, titles) {
   const chain = step.then[0], out = [];
   if (step.starts.length) out.push(`${keys(step.starts)} ${step.starts.length === 1 ? 'starts' : 'start'}.`);
   if (chain) out.push(`Once ${step.starts.length === 1 && step.starts[0] === chain.key ? 'it' : chain.key} merges, ${keys(chain.frees)} can start.`);
   if (!out.length && step.frees.startable.length) out.push(`${keys(step.frees.startable)} can start once what is ahead merges.`);
-  const does = out.length ? esc(out.join(' ')) : step.holds_worker ? 'A free worker has work' : step.frees.later.length ? '' : 'Nothing else waits';
-  const notes = [...(step.frees.later.length ? [`Another root also holds ${keys(step.frees.later)}`] : []), ...(step.after.length ? [`Do this after: ${step.after.map((n) => titles.get(n)).filter(Boolean).join('; ')}`] : [])];
-  return `${does}${notes.map((n) => `<small>${esc(n)}</small>`).join('')}`;
+  return { text: out.length ? out.join(' ') : step.holds_worker ? 'A free worker has work' : step.frees.later.length ? '' : 'Nothing else waits',
+    notes: [...(step.frees.later.length ? [`Another root also holds ${keys(step.frees.later)}`] : []), ...(step.after.length ? [`Do this after: ${step.after.map((n) => titles.get(n)).filter(Boolean).join('; ')}`] : [])] };
 }
 
-function whoOf(row) {
-  const { side, step, roots } = row;
-  if (side === 'off') return tag('Put off');
-  if (side === 'desk') return tag('Desk is on it');
-  if (side === 'other') return tag(step.who === 'owner unknown' ? 'Owner unknown' : `With ${step.who}`);
-  const note = roots.some((x) => x.returned) ? 'Back with you' : step.desk_may_act === 'ask' ? 'One yes, then desk does it' : null;
-  return `${tag('Needs you', 'warn')}${note ? `<small>${note}</small>` : ''}`;
+// Who acts on a row: { text, note }, a note only on the reader's own.
+function whoOf({ side, step, roots }) {
+  if (side === 'off') return { text: PUT_OFF, note: null };
+  if (side === 'desk') return { text: 'Desk is on it', note: null };
+  if (side === 'other') return { text: step.who === 'owner unknown' ? 'Owner unknown' : `With ${step.who}`, note: null };
+  return { text: 'Needs you', note: roots.some((x) => x.returned) ? 'Back with you' : step.desk_may_act === 'ask' ? 'One yes, then desk does it' : null };
 }
 
+// Where a row is acted on: { label, url, inbox }, `inbox` true for a link into the Inbox, or null with nowhere to go.
 function actionOf(row, slug, links) {
   const [x] = row.roots, many = row.roots.length > 1;
   const inbox = row.side === 'you' && row.roots.every((y) => y.kind === 'ticket') ? links.inbox(many ? null : x.key) : null;
-  if (inbox) return link(inbox, 'Answer in Inbox', 'btn');
+  if (inbox) return { label: 'Answer in Inbox', url: inbox, inbox: true };
   const url = many ? null : rootUrl(x, slug, links);
-  if (!url) return '';
-  if (!isPr(x)) return link(url, 'Open ticket', 'btn');
-  return /\bcheck/i.test(row.step.action) ? link(`${url}/checks`, 'View checks', 'btn') : link(url, 'Open pull request', 'btn');
+  if (!url) return null;
+  if (!isPr(x)) return { label: 'Open ticket', url, inbox: false };
+  return /\bcheck/i.test(row.step.action) ? { label: 'View checks', url: `${url}/checks`, inbox: false } : { label: 'Open pull request', url, inbox: false };
 }
 
 function leadOf(rows, f, unexplained) {
@@ -134,50 +137,84 @@ function leadOf(rows, f, unexplained) {
   return `${holds} ${cap(says.length < 2 ? says.join('') : `${says.slice(0, -1).join(', ')}, and ${says.at(-1)}`)}.`;
 }
 
-const call = (title, text, more = '', attrs = '') => `<div class="call warn flex"${attrs} role="status"><b>${title}</b> <span>${text}</span>${more}</div>`;
-
 // `r.cleared` goes back further than the UTC day of `at`, and has what desk cleared that is a root again:
 // one is listed only for a diff desk saved there, which stands though its root still does.
 function clearedOf(r, links, at) {
-  const head = '<h2>Cleared today</h2>', day = (iso) => new Date(iso).toISOString().slice(0, 10), here = new Set(r.roots.map((x) => x.id)); // cut-ok: a date
-  const today = (r.cleared ?? []).filter((x) => day(x.at) === day(at) && (x.diff || !here.has(x.id)));
-  if (!today.length) return `${head}<p>No root has cleared since 00:00 UTC.</p>`;
+  const day = (iso) => new Date(iso).toISOString().slice(0, 10), here = new Set(r.roots.map((x) => x.id)); // cut-ok: a date
   const evidence = (x) => {
-    if (x.diff) return link(pathToFileURL(x.diff).href, 'Saved diff');
+    if (x.diff) return { label: 'Saved diff', url: pathToFileURL(x.diff).href };
     const url = x.pr ? links.pr(r.slug, x.pr) : rootUrl(x, r.slug, links);
-    return url ? link(url, x.pr || isPr(x) ? 'Pull request' : 'Ticket') : '';
+    return url ? { label: x.pr || isPr(x) ? 'Pull request' : 'Ticket', url } : null;
   };
   const whose = (x) => (x.desk_may_act === 'yes' ? 'It was with desk' : x.who === r.me ? 'It was with you' : `It was with ${x.who}`);
-  return `${head}${table(['Time UTC', 'What cleared', 'Freed', 'Evidence'], today.map((x) => tr([clock(x.at), `${esc(cap(x.action))}<small>${esc(whose(x))}</small>`, String(x.frees), evidence(x)])), 'cleared', 'Cleared today')}`;
+  return (r.cleared ?? []).filter((x) => day(x.at) === day(at) && (x.diff || !here.has(x.id)))
+    .map((x) => ({ at: clock(x.at), action: cap(x.action), whose: whose(x), freed: x.frees, evidence: evidence(x) }));
 }
 
-function itemsOf(r, links) {
-  const all = r.items.length + r.unexplained.length;
-  if (!all) return '';
+// Every held ticket, those no root holds first (`lost`, why). `row` is the place among `rows` of the one that holds
+// it: null where that is put off and no row, or there is none.
+function itemsOf(r, links, rows) {
   const rowOf = new Map(r.path.map((s) => ({ step: s, side: sideOf(s, r) })).flatMap((x) => x.step.roots.map((id) => [id, x])));
-  const key = (k) => link(links.ticket(k), esc(k));
-  const st = (s) => tag(s, s === 'Needs you' ? 'warn' : 'neutral');
+  const place = new Map(rows.flatMap((x, n) => x.step.roots.map((id) => [id, n])));
   const who = { off: 'No one yet', desk: 'Desk', you: 'You' };
-  const body = [
-    ...r.unexplained.map((u) => tr([key(u.key), '', st(u.row), `No known root<small>${esc(cap(u.why))}</small>`, 'Desk'], ` data-state="${esc(u.row)}"`)),
-    ...r.items.map((i) => { const x = rowOf.get(i.root); return tr([key(i.key), esc(clip(i.what, 140)), st(i.state), esc(x ? clip(titleOf(x.step), 120) : ''), esc(x ? who[x.side] ?? x.step.who : i.who_acts)], ` data-state="${esc(i.state)}"`); }),
+  return [
+    ...r.unexplained.map((u) => ({ key: u.key, url: links.ticket(u.key), batch: u.batch, what: '', state: u.row, waits_for: null, row: null, held_by: 'No known root', lost: cap(u.why), who: 'Desk' })),
+    ...r.items.map((i) => {
+      const x = rowOf.get(i.root);
+      return { key: i.key, url: links.ticket(i.key), batch: i.batch, what: clip(i.what, 140), state: i.state, waits_for: i.held_by, row: place.get(i.root) ?? null, held_by: x ? clip(titleOf(x.step), 120) : '', lost: null, who: x ? who[x.side] ?? x.step.who : i.who_acts };
+    }),
   ];
+}
+
+// What `r`'s map says, in the page's words: { figures (mapFigures), lead, counts, empty, rows, cleared, items }.
+// `empty` is said in place of the rows where nothing holds the queue, else null. A row is { ids (its roots'), frees,
+// title, why, then, side, who, action }, in mapRows' order.
+export function mapModel(r, { at, links }) {
+  const rows = mapRows(r), figures = mapFigures(r), c = r.counts, titles = new Map(rows.map((x) => [x.step.step, x.title]));
+  const none = !rows.length && !figures.unexplained;
+  return {
+    figures, lead: none ? '' : leadOf(rows, figures, figures.unexplained), counts: { running: c.running ?? 0, waiting: c.waiting, needs: c.needs, putoff: c.putoff },
+    empty: !none ? null : c.putoff ? `${plural(c.putoff, 'ticket')} ${c.putoff === 1 ? 'is' : 'are'} put off. Every other ticket is running, ready or merged.` : 'Every ticket is running, ready or merged.',
+    rows: rows.map((x) => ({ ids: x.step.roots, frees: x.step.frees.count, title: clip(x.title, 160), why: whyOf(x, r, links, at), then: thenOf(x, titles), side: x.side, who: whoOf(x), action: actionOf(x, r.slug, links) })),
+    cleared: clearedOf(r, links, at), items: itemsOf(r, links, rows),
+  };
+}
+
+// What is said over a map built at `at` whose last update failed, and over one with `n` tickets no root holds.
+export const failedNote = (failed, at) => ({ title: `This map is from ${when(at, failed.at)} UTC`, text: `The ${clock(failed.at)} update failed because ${failed.why}. It will try again on its next check.`, detail: failed.detail ? clip(failed.detail, 300) : null });
+export const lostNote = (n) => ({ title: `${plural(n, 'held ticket')} ${n === 1 ? 'matches' : 'match'} no root`, text: 'This is usually a desk bug. Desk has logged it.', link: `View the ${n === 1 ? 'ticket' : `${n} tickets`} →` });
+
+// ---- the page's HTML ---------------------------------------------------------------------------
+
+const call = (title, text, more = '', attrs = '') => `<div class="call warn flex"${attrs} role="status"><b>${title}</b> <span>${text}</span>${more}</div>`;
+const small = (s) => (s ? `<small>${esc(s)}</small>` : '');
+const whyHtml = ({ text, list }) => {
+  const key = (x) => link(x.url, esc(x.key));
+  return esc(text) || [...list.filter((x) => x.text != null).map((x) => `${key(x)}: ${esc(x.text)}`), list.filter((x) => x.text == null).map(key).join(', ')].filter(Boolean).join('<br>');
+};
+
+function clearedHtml(cleared) {
+  const head = '<h2>Cleared today</h2>';
+  if (!cleared.length) return `${head}<p>No root has cleared since 00:00 UTC.</p>`;
+  return `${head}${table(['Time UTC', 'What cleared', 'Freed', 'Evidence'], cleared.map((x) => tr([x.at, `${esc(x.action)}${small(x.whose)}`, String(x.freed), x.evidence ? link(x.evidence.url, x.evidence.label) : ''])), 'cleared', 'Cleared today')}`;
+}
+
+function itemsHtml(items) {
+  const all = items.length;
+  if (!all) return '';
   return `<h2 id="items" tabindex="-1">Every held ticket</h2><div class="flex tools"><input type="search" aria-label="Find a ticket" placeholder="Find a ticket"><select aria-label="Filter by status"><option>All</option><option>Waiting</option><option>Needs you</option><option>${PUT_OFF}</option></select><span class="push muted" role="status" id="shown">${all} of ${all} shown</span></div>`
-    + table(['Ticket', 'Work', 'Status', 'Held by', 'Who acts'], body, 'items', 'Every held ticket');
+    + table(['Ticket', 'Work', 'Status', 'Held by', 'Who acts'], items.map((i) => tr([link(i.url, esc(i.key)), esc(i.what), tag(i.state, i.state === 'Needs you' ? 'warn' : 'neutral'), `${esc(i.held_by)}${small(i.lost)}`, esc(i.who)], ` data-state="${esc(i.state)}"`)), 'items', 'Every held ticket');
 }
 
 function bodyOf(r, links, at) {
-  const rows = mapRows(r), f = mapFigures(r), c = r.counts;
-  const summary = `<div class="summary">${[[c.running ?? 0, 'Running'], [c.waiting, 'Waiting'], [c.needs, 'Needs you'], [c.putoff, PUT_OFF]].map(([v, l]) => `<div><strong>${v}</strong><small>${l}</small></div>`).join('')}</div>`;
-  if (!rows.length && !f.unexplained) {
-    const rest = c.putoff ? `${plural(c.putoff, 'ticket')} ${c.putoff === 1 ? 'is' : 'are'} put off. Every other ticket is running, ready or merged.` : 'Every ticket is running, ready or merged.';
-    return `${summary}<div class="panel empty"><h2>Nothing is holding the queue</h2><p>${rest}</p></div>${clearedOf(r, links, at)}${itemsOf(r, links)}`;
-  }
-  const titles = new Map(rows.map((x) => [x.step.step, x.title]));
-  const holds = !rows.length ? '' : `<h2>What holds the queue</h2><p>Roots that hold up other work come first, then the ones that free the most.</p>${table(['Frees', 'Root', 'Then', 'Who acts', 'Action'],
-    rows.map((x) => tr([`<span class="big">${x.step.frees.count}</span><small>${x.step.frees.count === 1 ? 'ticket' : 'tickets'}</small>`, `<b>${esc(clip(x.title, 160))}</b><small>${whyOf(x, r, links, at)}</small>`, thenOf(x, titles), whoOf(x), actionOf(x, r.slug, links)])), 'roots', 'What holds the queue')}`;
-  const lost = f.unexplained ? call(`${plural(f.unexplained, 'held ticket')} ${f.unexplained === 1 ? 'matches' : 'match'} no root`, 'This is usually a desk bug. Desk has logged it.', `<a class="push" href="#items">View the ${f.unexplained === 1 ? 'ticket' : `${f.unexplained} tickets`} →</a>`) : '';
-  return `${lost}<p class="lead">${leadOf(rows, f, f.unexplained)}</p>${summary}${holds}${clearedOf(r, links, at)}${itemsOf(r, links)}`;
+  const m = mapModel(r, { at, links }), c = m.counts, rest = `${clearedHtml(m.cleared)}${itemsHtml(m.items)}`;
+  const summary = `<div class="summary">${[[c.running, 'Running'], [c.waiting, 'Waiting'], [c.needs, 'Needs you'], [c.putoff, PUT_OFF]].map(([v, l]) => `<div><strong>${v}</strong><small>${l}</small></div>`).join('')}</div>`;
+  if (m.empty) return `${summary}<div class="panel empty"><h2>Nothing is holding the queue</h2><p>${m.empty}</p></div>${rest}`;
+  const holds = !m.rows.length ? '' : `<h2>What holds the queue</h2><p>Roots that hold up other work come first, then the ones that free the most.</p>${table(['Frees', 'Root', 'Then', 'Who acts', 'Action'],
+    m.rows.map((x) => tr([`<span class="big">${x.frees}</span><small>${x.frees === 1 ? 'ticket' : 'tickets'}</small>`, `<b>${esc(x.title)}</b><small>${whyHtml(x.why)}</small>`, `${esc(x.then.text)}${x.then.notes.map(small).join('')}`,
+      `${tag(x.who.text, x.side === 'you' ? 'warn' : 'neutral')}${small(x.who.note)}`, x.action ? link(x.action.url, x.action.label, 'btn') : ''])), 'roots', 'What holds the queue')}`;
+  const said = m.figures.unexplained ? lostNote(m.figures.unexplained) : null, lost = said ? call(said.title, said.text, `<a class="push" href="#items">${said.link}</a>`) : '';
+  return `${lost}<p class="lead">${m.lead}</p>${summary}${holds}${rest}`;
 }
 
 // ---- the page ----------------------------------------------------------------------------------
@@ -239,7 +276,8 @@ filter();
 })();`;
 
 export function renderMap(r, { at, name = r.slug, links, others = [], failed = null }) {
-  const note = failed ? call(`This map is from ${when(at, failed.at)} UTC`, `The ${clock(failed.at)} update failed because ${esc(failed.why)}. It will try again on its next check.`, failed.detail ? `<small class="detail">${esc(clip(failed.detail, 300))}</small>` : '')
+  const old = failed && failedNote(failed, at);
+  const note = old ? call(old.title, esc(old.text), old.detail ? `<small class="detail">${esc(old.detail)}</small>` : '')
     : call('This map may be out of date', `It was built <span id="late-age"></span>, and desk rebuilds it every few minutes while its supervisor runs. Press w on this repo’s screen in desk-q to rebuild it.`, '', ' id="late" hidden');
   const nav = others.length ? `<nav class="push" aria-label="Repos"><span aria-current="page">${esc(name)}</span>${others.map((o) => `<a href="${esc(o.file)}">${esc(o.name)}</a>`).join('')}</nav>` : `<span class="push subtle">${esc(name)}</span>`;
   return `<!doctype html>

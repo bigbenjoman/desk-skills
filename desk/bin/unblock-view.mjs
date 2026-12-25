@@ -574,8 +574,8 @@ export function withHistory(view, last, ledgerOf = () => [], cappedOf = () => nu
 
 // The view of every configured repo: the kept one while no input has changed and it is under REBUILD_MS old,
 // else one built now and kept. A build another process is making is waited for up to `waitMs`, then made
-// here without being kept.
-export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS } = {}) {
+// here without being kept. With `keep` false nothing is written, and one built now is only answered with.
+export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS, keep = true } = {}) {
   const repos = E.configuredRepos(), options = graphOptions(), file = join(dir, 'view.json'), held = join(dir, 'build.lock');
   const kept = (fp) => {
     const v = readJson(file), age = now - Date.parse(v?.at ?? '');
@@ -588,6 +588,7 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
   let fp = fingerprint(repos, options.person);
   const last = kept(fp);
   if (last) return last;
+  if (!keep) return build(fp);
   mkdirSync(dir, { recursive: true });
   try { lock(held, { waitMs }); } catch { return build(fp); }
   try {

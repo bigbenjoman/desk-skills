@@ -1,0 +1,107 @@
+// suite: desk-ui's unblock map read (GET /api/unblock/<slug>) and the Inbox's grouped answers (POST /api/asks)
+// layer: L2
+// covers: desk/bin/desk-ui-unblock.mjs desk/bin/desk-ui.mjs desk/bin/ask-groups.mjs desk/bin/unblock-page.mjs desk/bin/unblock-refresh.mjs
+// The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, over two repos of made-up
+// parks, so nothing reads your real queues or GitHub.
+// L2: the server lists, rebuilds the map and records each answer through desk's own commands, as children.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
+import { call as callPort, freePort } from './local-http.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const T = scratch('desk-ui-unblock-'), HOME = join(T, 'home');
+Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'), DESK_SPEND_DIR: join(T, 'spend') });
+delete process.env.DESK_DIGEST_DIR;
+for (const d of [HOME, process.env.DESK_HOME, process.env.DESK_CONFIG_ROOT]) mkdirSync(d, { recursive: true });
+symlinkSync(BIN, join(process.env.DESK_HOME, 'bin')); // record runs answer.mjs and queue.mjs as installed
+writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+const TOKEN = ['tok', 'c7'.repeat(30)].join('');
+writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
+
+const ago = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+const asks = (question) => ({ state: 'parked', lane: 'A', park: { question, since: ago } });
+const held = (by) => ({ state: 'parked', lane: 'A', held_by: by, park: { question: `held by orchestrator: blocked by ${by} — starts once their PRs merge`, since: ago } });
+const queueOf = (slug) => join(process.env.DESK_HOME, 'repos', slug, 'queue.json');
+const place = (slug, tickets, port) => {
+  const conf = join(process.env.DESK_CONFIG_ROOT, 'repos', slug), root = join(T, 'checkout', slug);
+  for (const d of [dirname(queueOf(slug)), join(HOME, '.desk-autopilot', slug, 'triage'), conf, root]) mkdirSync(d, { recursive: true });
+  spawnSync('git', ['init', '-q', root]);
+  writeFileSync(queueOf(slug), JSON.stringify({ version: 1, batch: 'b', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, title: k, ...v }])) }));
+  writeFileSync(join(conf, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`${slug.replace('__', '/')}\` |\n\n## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Name | \`Sam Person\` |\n| Jira display name | \`Sam Person\` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${root}\` |\n\n`
+    + `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${port}\` |\n\n## 4. Tooling\n\n| Field | Value |\n|---|---|\n| Tracker | \`none\` |\n`);
+};
+place('acme__shop', { 'S-1': asks('Check the menu on a real phone.'), 'S-2': asks('Needs a phone session: does it ring?'), 'S-3': asks('Which colour?'), 'S-4': held('S-1') }, 3700);
+place('acme__app', { 'A-1': asks('Try the drawer on your phone.') }, 3800);
+
+const { makeServer } = await import('../desk/bin/desk-ui.mjs');
+const { makeUnblock } = await import('../desk/bin/desk-ui-unblock.mjs');
+const { mapFigures } = await import('../desk/bin/unblock-page.mjs');
+const { mapDrawn, mapState, refresh } = await import('../desk/bin/unblock-refresh.mjs');
+const PORT = await freePort();
+const server = makeServer({ p: PORT, log: () => {}, events: { roots: () => [] }, github: async () => ({ ok: true }) });
+await new Promise((r) => { server.listen(PORT, '127.0.0.1', r); });
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+const call = (method, path, opts) => callPort(PORT, method, path, opts);
+const ex = await call('POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+const signed = { Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
+const read = async (path) => { const r = await call('GET', path, { headers: signed }); return { status: r.status, body: JSON.parse(r.text) }; };
+const post = async (body) => { const r = await call('POST', '/api/asks', { headers: { ...signed, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, body: JSON.parse(r.text) }; };
+
+// ---- the map
+t('the map needs the window signed in', (await call('GET', '/api/unblock/acme__shop')).status, 401);
+t('a repo not set up here has none', (await read('/api/unblock/acme__none')).status, 404);
+const none = await read('/api/unblock/acme__shop');
+t('with none built it says so, and builds one behind the read', [none.status, none.body.at, none.body.updating], [200, null, true]);
+let map = none;
+for (let i = 0; i < 200 && !(map.body.at && !map.body.updating); i++) { await new Promise((r) => { setTimeout(r, 100); }); map = await read('/api/unblock/acme__shop'); }
+const line = mapState().repos.find((r) => r.slug === 'acme__shop').line, drawn = mapDrawn('acme__shop');
+t('AC4 the app is given the figures desk-q\'s line and page are drawn from', [map.body.figures, map.body.at], [line, drawn.at]);
+t('AC4 with the page\'s roots, in its order', [map.body.rows.map((r) => r.ids), mapFigures(drawn.repo).roots], [drawn.repo.path.map((s) => s.roots), map.body.rows.length]);
+const root = map.body.rows.find((r) => r.ids.length === 2);
+t('AC1 each held ticket names the row that holds it', map.body.items.filter((i) => map.body.rows[i.row] === root).map((i) => i.key).sort(), ['S-1', 'S-2', 'S-4']);
+t('a question links to the app\'s own Inbox', [root.action.url, map.body.rows.find((r) => r.title.includes('S-3')).action.url], ['/inbox', '/inbox/acme__shop/S-3/parked']);
+{
+  // An old map is rebuilt behind the read, at most once a minute, and one that failed says why over the last good map.
+  let now = Date.parse(drawn.at) + 11 * 60_000, runs = 0;
+  const m = makeUnblock({ now: () => now, rebuild: async () => { runs += 1; } }), again = async () => { const r = m.read('acme__shop').json; await new Promise((ok) => { setTimeout(ok, 5); }); return r; };
+  const first = await again();
+  await again(); now += 61_000; await again();
+  t('a map that is due is rebuilt behind the read, and not again within a minute', [first.updating, first.at, runs], [true, drawn.at, 2]);
+  refresh({ now: Date.now(), build: () => { throw new Error('no view'); } });
+  const failed = (await again());
+  t('one whose last update failed keeps its map and says why', [failed.at, failed.rows.length, failed.failed.text.includes('desk hit an error'), failed.failed.detail], [drawn.at, map.body.rows.length, true, 'no view']);
+}
+
+// ---- the Inbox's groups
+const inbox = async () => (await read('/api/inbox?settle=1')).body;
+const list = await inbox(), of = (l, key) => l.asks.find((g) => g.members.some((m) => m.key === key));
+const phone = of(list, 'S-1');
+t('AC2 the Inbox has its items by root and action, across repos', [phone.act, phone.members.map((m) => m.key).sort(), of(list, 'S-3').members.length], ['phone', ['A-1', 'S-1', 'S-2'], 1]);
+t('AC2 each member names the list\'s own item for it', phone.members.every((m) => list.items.some((i) => i.id === m.items[0] && i.key === m.key)), true);
+t('AC6 and the map it is a root of', [phone.members.find((m) => m.key === 'S-1').map, root.ids.includes(phone.members.find((m) => m.key === 'S-1').id)], ['acme__shop', true]);
+t('it offers the answers every member takes, and never a drop', [phone.answers.map((a) => a.verb), phone.recommended, phone.put_off], [['done', 'answer'], 'done', true]);
+t('the group counts what the map says its roots free', phone.tickets, root.frees + 1);
+
+const state = () => Object.fromEntries(['acme__shop', 'acme__app'].flatMap((s) => Object.entries(JSON.parse(readFileSync(queueOf(s), 'utf8')).tickets).map(([k, v]) => [k, v.state])));
+const was = state();
+t('a body that is not the route\'s is refused', [(await post({ seen: 'x', action: 'done' })).status, (await post({ seen: phone.seen, action: 'move' })).status, (await post({ seen: phone.seen, action: 'done', repo: 'x' })).status], [400, 400, 400]);
+const drop = await post({ seen: phone.seen, action: 'drop' }), bare = await post({ seen: phone.seen, action: 'answer' });
+t('an answer the app does not offer on the group records nothing', [drop.status, /nothing was recorded/.test(drop.body.stdout), bare.status, /needs words/.test(bare.body.stdout), state()], [409, true, 409, true, was]);
+const gone = await post({ seen: '0'.repeat(16), action: 'done', text: 'It rings.' });
+t('nor does one to a group that asks something else by now', [gone.status, /has changed since it was shown/.test(gone.body.stdout), state()], [409, true, was]);
+const res = await post({ seen: phone.seen, action: 'answer', text: 'All three work on my phone.' });
+const brief = (slug, k) => { try { return readFileSync(join(HOME, '.desk-autopilot', slug, 'briefings', `${k}.md`), 'utf8').includes('All three work on my phone.'); } catch { return false; } };
+t('AC3 one answer is recorded on every member, in each repo', [res.status, brief('acme__shop', 'S-1'), brief('acme__shop', 'S-2'), brief('acme__app', 'A-1')], [200, true, true, true]);
+t('AC3 and on no other ticket', [state()['S-3'], state()['S-4']], [was['S-3'], was['S-4']]);
+t('the next list has the group gone', of(await inbox(), 'S-1') ?? null, null);
+t('the answer is audited without its words', readFileSync(join(HOME, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8').includes('All three work'), false);
+
+server.close();
+console.log(fails ? `${fails} FAILED` : 'all ok');
+process.exit(fails ? 1 : 0);

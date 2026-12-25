@@ -16,19 +16,9 @@ import { tilde } from './costs.mjs';
 import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { fmtHours as hrs } from './stuck-time.mjs';
+import { ageWords, cap, esc, plural } from './page-words.mjs';
 
-// An age in seconds as words, for the view model and the page alike: "3 hours ago". `short` gives
-// minutes as "min", as the page's header does. Runs in the browser too, so it uses nothing from outside
-// its own body.
-export function ageWords(s, short) {
-  if (s == null) return 'never recorded';
-  const m = Math.round(s / 60);
-  if (m < 1) return 'under a minute ago';
-  if (m < 60) return short ? `${m} min ago` : `${m} minute${m === 1 ? '' : 's'} ago`;
-  const h = Math.round(s / 3600);
-  if (h < 48) return `${h} hour${h === 1 ? '' : 's'} ago`;
-  return `${Math.round(s / 86400)} days ago`;
-}
+export { ageWords, cap, esc, plural };
 
 // The page's age when opened: stale after an hour, out of date after 26. Runs in the browser too, so it
 // uses nothing from outside its own body but ageWords, which the page script also carries.
@@ -65,9 +55,6 @@ export function bannerHtml(age, since, failed, now, sups, clock) {
 }
 
 // ---- small formatters ---------------------------------------------------------------------------------
-export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
-export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const DASH = '—';
 const MINUS = '−';
 const basename = (p) => String(p ?? '').split('/').pop();
