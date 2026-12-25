@@ -100,7 +100,7 @@ const again = shFn('install_desk_ptyd');
 t('again: no rebuild, and the running daemon (and its terminals) is not restarted',
   [again.code, /already running/.test(again.out), read(join(T, 'npm.calls')).length, calls().filter((c) => /^(bootout|bootstrap) /.test(c)).length], [0, true, 0, 0]);
 
-// ---- DS-1953: a changed plist (another PATH) reloads the job, though launchd is slow to unload the old
+// ---- a changed plist (another PATH) reloads the job, though launchd is slow to unload the old
 // one or refuses a bootstrap
 const reload = (dir) => { clear(); return spawnSync('node', [PTYD, 'install', '--src', SRC], { env: { ...env, PATH: `${env.PATH}:${join(T, dir)}` }, encoding: 'utf8', timeout: 60000 }); };
 const verbs = () => calls().map((c) => c.split(' ')[0]);
