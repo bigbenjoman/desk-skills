@@ -33,6 +33,7 @@ for a in "$@"; do
   [ "$prev" != -p ] || prompt="$a"
   prev="$a"
 done
+printf '%s\n' "${CLAUDE_CODE_DISABLE_ATTACHMENTS:-unset} $(jq -r '.env.CLAUDE_CODE_DISABLE_ATTACHMENTS // "unset"' "$T/settings.$n.json")" > "$T/attach.$n"
 printf '%s %s %s\n' "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM" "$GIT_CONFIG_VALUE_0" > "$T/gitenv"
 printf '%s %s %s\n' "$me" "${FORCE_PROMPT_CACHING_5M:-unset}" "${ANTHROPIC_API_KEY:-nokey}" >> "$T/logins"
 printf '{"type":"system","subtype":"init","session_id":"s-%s","model":"%s"}\n' "$n" "${STUB_MODEL:-claude-opus-5-6}"
@@ -68,7 +69,7 @@ cat > "$T/claude.md" <<'SUBS'
 SUBS
 export DESK_SUBSCRIPTIONS="$T/claude.md"
 FT="$T/state/triage/fix-thing.json"; HOLD="$T/state/coding-route-hold.json"
-fresh(){ rm -f "$STUB_LOG".* "$T/logins" "$T/settings".* "$T/codex-called"; }
+fresh(){ rm -f "$STUB_LOG".* "$T/attach".* "$T/logins" "$T/settings".* "$T/codex-called"; }
 run(){ fresh; out=$(bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?; }
 calls(){ ls "$STUB_LOG".* 2>/dev/null | wc -l | tr -d ' '; }
 
@@ -98,6 +99,14 @@ export LC_STUB_LANE=A
 DESK_CONFIG="$T/config-sem.md" run
 check "AC1: the semantic checks run on the same login, under their own budget" \
   '[ $rc -eq 0 ] && [ "$(calls)" = 3 ] && claude_flags 0 1 && [ "$(lc -c "[.semantic.results[].verdict]")" = "[\"pass\",\"pass\"]" ] && [ "$(lc .model_calls)" = 3 ]'
+
+# Ticket text names no file to the CLI: its own attachments are off, and no @ in the prompt has a name after it.
+cp "$T/state/tickets/fix-thing.md" "$T/fix-thing.kept"; printf '\nSee @src/a.js, (@"src/a.js") and @~/x.\n' >> "$T/state/tickets/fix-thing.md"
+DESK_CONFIG="$T/config-sem.md" run
+check "every call, the semantic checks' too, has the CLI's file attachments off" '[ "$(calls)" = 3 ] && [ "$(cat "$T/attach".* | sort -u)" = "1 1" ]'
+prompts(){ node -e 'const fs = require("fs"); for (const f of process.argv.slice(1)) { const a = fs.readFileSync(f, "utf8").split("\0"); console.log(JSON.stringify(a[a.indexOf("-p") + 1])); }' "$STUB_LOG".*; }
+check "no @ in a prompt has a name after it, and the text is otherwise whole" 'prompts | grep -q "@ src/a.js" && ! prompts | grep -qE "@[^ ]"'
+mv "$T/fix-thing.kept" "$T/state/tickets/fix-thing.md"
 
 # A usage limit on that login is exit 3, never a failed triage, and never another login.
 RESET=$(( $(date +%s) + 7200 )); cp "$FT" "$T/kept.json"

@@ -24,8 +24,13 @@ put(join(root, 'src/b.conv'), 'made up\n');
 put(join(root, '.gitattributes'), '*.conv diff=conv\n');
 put(join(root, 'pkg/.env.test'), 'hello=made-up-tracked\n');
 git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'DS-1 first');
+put(join(root, 'pkg/.env'), 'hello=made-up-env\n'); put(join(root, 'config/app.secrets'), 'hello=made-up-listed\n'); put(join(root, 'pkg/b/c.js'), 'const c = 1;\n');
+git('add', '-A'); git('commit', '-qm', 'DS-2 env: files'); git('tag', '-a', 'v1', '-m', 'v1');
+const blob = git('rev-parse', 'HEAD:pkg/.env').trim(); const tree = git('rev-parse', 'HEAD:pkg').trim();
+git('tag', 'data', blob); git('tag', '-a', 'data2', '-m', 'x', blob);
+put(join(root, 'config/app.secrets'), 'hello=made-up-changed\n'); git('commit', '-qam', 'DS-3 change');
+git('checkout', '-qb', 'side'); put(join(root, 'pkg/b/d.js'), 'const d = 1;\n'); git('add', '-A'); git('commit', '-qm', 'more'); git('checkout', '-q', 'main'); git('merge', '-q', '--no-ff', '-m', 'Merge DS-4', 'side');
 put(join(root, '.env'), 'hello=made-up\n');
-put(join(root, 'config/app.secrets'), 'hello=made-up\n');
 put(join(root, 'notes.txt'), 'made up\n');
 put(join(T, 'home/.aws/credentials'), 'made up\n');
 put(join(T, 'home/.claude-logins/other/.claude.json'), '{}\n');
@@ -42,13 +47,27 @@ const run = (c, shell = '/bin/sh') => { const r = spawnSync(shell, ['-c', taken(
 
 const PROMPTS = ['git ls-tree -r --name-only main -- src', 'git show main:src/a.js', "git grep -n 'hello' main -- src", 'git log --oneline main --grep=DS-1',
   "git for-each-ref --sort=-committerdate --count=40 --format='%(refname:short)' refs/heads refs/remotes", 'git diff --stat main...main', 'git log --oneline -20 main -- src',
-  'git show --stat HEAD', 'git rev-parse --verify HEAD', 'git merge-base main HEAD', 'git grep -rniE -A 2 "hel+o" HEAD~1', 'git log -p -n 1 main', "git grep -n '<Button' main", 'git grep -e hello --and -e Button main', 'git diff HEAD~1:src/a.js HEAD:src/a.js'];
+  'git show --stat HEAD', 'git rev-parse --verify HEAD', 'git merge-base main HEAD', 'git grep -rniE -A 2 "hel+o" HEAD~1', 'git log -p -n 1 main', "git grep -n '<Button' main", 'git grep -e hello --and -e Button main',
+  'git show main:pkg/b/c.js', 'git show HEAD^:src/a.js', 'git log --oneline HEAD~1..main', 'git show v1', 'git show v1~1', 'git ls-tree -r --name-only main', 'git log --oneline -5', 'git diff HEAD~1 HEAD -- src', "git log --format='%h %s' main -- src/a.js", 'git for-each-ref --contains=HEAD', "git for-each-ref 'refs/heads/*'"];
 for (const c of PROMPTS) t(`taken, and runs: ${c}`, run(c).startsWith('exit '), false);
 t('a search finds what it names', run("git grep -n '<Button' main -- src"), "main:src/a.js:1:const hello = '<Button a>';");
 t('the same in zsh, where there is one', spawnSync('zsh', ['-c', 'true']).status === 0 ? run("git grep -n '<Button' main -- src", 'zsh') : "main:src/a.js:1:const hello = '<Button a>';", "main:src/a.js:1:const hello = '<Button a>';");
 t('a quote in a pattern stays text', taken('git grep "it\'s"').includes("-e 'it'\\''s' -- "), true);
 t('a search leaves env files out, tracked ones too', /made-up/.test(run('git grep hello') + run('git show HEAD~1') + run('git log -p main')), false);
 run('git show HEAD~1'); run('git log -p main'); run('git diff HEAD~1 HEAD');
+// Every one is refused, or runs and prints nothing of the env files.
+const KEPT_OUT = [`git show ${blob}`, `git show ${blob.slice(0, 8)}`, 'git show data', 'git show data2', `git show ${tree}`, `git grep hello ${blob}`, `git grep hello ${tree}`, 'git grep hello data', `git diff ${blob} HEAD`, `git log -p ${blob}`, `git ls-tree ${tree}`,
+  'git diff HEAD~1: HEAD:', 'git diff HEAD~2:config HEAD:config', 'git diff HEAD:src/a.js HEAD:pkg/.env', 'git show HEAD HEAD:pkg/.env', 'git show HEAD HEAD:src/a.js', 'git show HEAD:src/a.js HEAD:pkg/b/c.js', 'git show HEAD:src/a.js -- pkg', 'git show HEAD:pkg', 'git show HEAD:',
+  'git grep hello HEAD:pkg', 'git grep hello HEAD:', 'git grep hello HEAD:pkg/.env', 'git show HEAD:./pkg/./.env', 'git show HEAD:./config/./app.secrets', 'git show HEAD:config//app.secrets', 'git show HEAD:./src/a.js', 'git show HEAD:pkg/b/../.env',
+  "git show 'HEAD^{/env: files}'", "git show 'HEAD^{/env: files}:pkg/.env'", "git show 'HEAD^{tree}'", "git show 'HEAD^{}'", "git show ':/env: files'", 'git show :pkg/.env', 'git show :0:pkg/.env', "git show 'main@{0}'", "git show 'main@{0}:pkg/.env'", 'git show @', "git show 'HEAD^!'", "git show 'HEAD^@'", 'git show ^main', 'git show main..', 'git show ..main',
+  'git log -Shello', 'git log -S hello', 'git log -Ghello', 'git log -G hello', 'git log --follow -- pkg/.env', 'git log --follow pkg/.env', 'git ls-tree HEAD:pkg', 'git ls-tree HEAD HEAD~1', 'git rev-parse HEAD:pkg/.env', 'git merge-base HEAD:pkg HEAD', `git for-each-ref --points-at=${blob}`, "git for-each-ref --format='%(raw)' refs/tags", "git for-each-ref --format='%(*raw)' refs/tags", 'git grep hello HEAD~1..HEAD', 'git show no-such-name', 'git show main src/a.js'];
+t('refused: a revision that is not a plain name of a commit, or not one file of it', KEPT_OUT.filter((c) => taken(c) !== null), []);
+const WHOLE = ['git show', 'git show HEAD~1', 'git show v1', 'git show main~1 main~2', 'git diff HEAD~2 HEAD', 'git diff HEAD~2..HEAD', 'git diff', 'git log -p main', 'git log -p --all', 'git log -U1 main', 'git log --unified=1 --all', 'git log -p main -- pkg config', 'git show v1 -- pkg config', 'git diff v1~1 v1 -- pkg/ config', 'git grep hello', 'git grep hello HEAD', 'git grep hello HEAD -- pkg config', "git grep -n '' v1 -- pkg/ config/", "git log -p --all -- 'pkg/*' 'config/*'"];
+t('a read of a whole commit prints nothing of an env file', WHOLE.filter((c) => { const said = run(c); return said.startsWith('exit 9') || /made-up/.test(said); }), []);
+t('though git has them to print', /made-up-env[\s\S]*made-up-changed|made-up-changed[\s\S]*made-up-env/.test(git('log', '-p', '--all', '--no-ext-diff', '--no-textconv')), true);
+const why = (c) => { try { gitCommand(c, policy); return 'taken'; } catch (e) { return e.message; } };
+t('a path with no -- before it is refused, and the refusal says to put one', ['git log main src/a.js', 'git grep hello src', 'git diff src/a.js', 'git show main src/a.js', 'git ls-tree main src', "git log main 'src/*.js'"].filter((c) => !why(c).endsWith('If it is a path, put -- before it')), []);
+t('a log still finds a merge by its message', run('git log --oneline main --grep=DS-4').endsWith('Merge DS-4'), true);
 t('no program the repo names is started', spawnSync('ls', [join(T, 'ran')]).status === 0, false);
 
 const REFUSED = {

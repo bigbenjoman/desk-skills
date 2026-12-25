@@ -234,8 +234,9 @@ however many tickets wait. The next triage
 that runs drops the item.
 
 On Claude, triage runs only the reads it needs. A hook, `triage-tool-check.mjs`, decides every tool call:
-one plain git read at a time, from a short list of subcommands and options, and the Read tool on the files
-git tracks, the triage records, the design snapshots and the routing rules, never an env file. It is checked
+one plain git read at a time, from a short list of subcommands and options, on revisions that are plain names
+of commits, and the Read tool on the files git tracks, the triage records, the design snapshots and the routing
+rules, never an env file. An `@path` in ticket text stays text: the CLI attaches no file for it. The hook is checked
 before each call, and triage holds where it does not work. The refusals `worker-settings.mjs triage` writes
 stand behind it.
 
