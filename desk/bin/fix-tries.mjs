@@ -1858,10 +1858,27 @@ export const personGapLines = (gaps, { settled, workerMay } = {}) => (gaps ?? []
 const personGapText = (gap, workerMay) => {
   const cmd = measureOf(gap);
   const c = measuredCriterion(gap);
-  if (cmd) return `${gap} [no worker can run this measurement: run \`${cmd}\` and reply with the number${c ? `, naming ${c} ("${c}: <number>")` : ''}; answer.mjs writes it into the ticket's Decisions, which settles it, so it is not asked again]`;
+  if (cmd) return `${gap} [${MEASURE_ASK}${runIt(cmd)}${c ? `, naming ${c} ("${c}: <number>")` : ''}; answer.mjs writes it into the ticket's Decisions, which settles it, so it is not asked again]`;
   const r = deniedRoute(gap, workerMay);
   return r ? `${gap} [no fix try: its recommendation, "${recommendedOf(gap)}", needs config §3 ${r.row}, which workers are not granted: ${r.action} on the PR's branch yourself, or from a session allowed to, or take the other option]` : gap;
 };
+
+const MEASURE_ASK = 'no worker can run this measurement: ';
+const runIt = (cmd) => `run \`${cmd}\` and reply with the number`;
+// What says which credentials a measurement gap needs: its command, and why no worker can run it. null for any other gap.
+export function measureNeeds(gap) {
+  const cmd = measureOf(gap);
+  return cmd && { cmd, why: gap.slice(gap.search(/\bMEASURE:\s*`/)).split(`\`${cmd}\``).slice(1).join(' ').split(` [${MEASURE_ASK}`)[0].replace(DIAGNOSED, '') };
+}
+// A measurement gap whose command needs credentials the person lacks, asking for the one who has them to run
+// it: `taker` is step-owner.mjs measureTaker's. The gap as it is with none, or for any other gap.
+export function measureGapFor(gap, taker) {
+  const cmd = measureOf(gap);
+  if (!cmd || !taker) return gap;
+  const who = taker.name ? `so ask ${taker.name}, the ${taker.label},` : `and no owner is named for them: fill in the ${taker.row} row of config §4 People with /desk-setup, then ask that person`;
+  const ask = `it needs ${taker.env} credentials, which config §4 says you do not have, ${who} to run \`${cmd}\`, and reply with the number they get`;
+  return (gap.includes(` [${MEASURE_ASK}`) ? gap : personGapText(gap)).replace(`${MEASURE_ASK}${runIt(cmd)}`, () => `${MEASURE_ASK}${ask}`);
+}
 
 const gapCount = (n) => `${n} ${n === 1 ? 'gap' : 'gaps'}`;
 // What a review stuck reason puts before the findings and gaps that outlasted the try that quoted them.
