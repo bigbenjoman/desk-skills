@@ -194,12 +194,14 @@ t('AC3 a later tick says and writes nothing more', did().length, 3);
   writeFileSync(queueFile, JSON.stringify(q));
   const one = listed();
   t('AC3 where Needs you already has a row for the PR, that row says it, and there is no second', [one.length, one[0]?.kind, /Desk has stopped trying/.test(words(one[0] ?? {}))], [1, 'pr', true]);
-  // Red for hours with no try under way, it has a stuck-pr item and no row (pass/stuck-prs.mjs).
+  // Red for hours with no try under way, a top-priority ticket's PR has a stuck-pr item too (pass/stuck-prs.mjs).
   q.tickets['D-1'].stuck = null;
-  Object.assign(q.tickets['D-1'].pr_status, { red_since: ago(5), held: true });
+  q.tickets['D-1'].pr_status.red_since = ago(5);
+  mkdirSync(join(state, 'triage'), { recursive: true });
+  writeFileSync(join(state, 'triage', 'D-1.json'), JSON.stringify({ priority: 'Highest' }));
   writeFileSync(queueFile, JSON.stringify(q));
   const two = listed();
-  t('AC3 nor a second beside its stuck-pr item, which says it too', [two.length, two[0]?.kind, /Desk has stopped trying/.test(words(two[0] ?? {}))], [1, 'stuck-pr', true]);
+  t('AC3 its stuck-pr item says it too, with no item of the stop\'s own beside it', two.map((i) => [i.kind, /Desk has stopped trying/.test(words(i))]).sort(), [['pr', true], ['stuck-pr', true]]);
   delete q.tickets['H-3'];
   delete q.tickets['D-1'].pr_status.red_since;
   writeFileSync(queueFile, JSON.stringify(q));
