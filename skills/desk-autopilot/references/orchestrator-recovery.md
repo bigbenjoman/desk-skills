@@ -228,7 +228,8 @@ re-running a ticket from scratch.
   one, or one Claude Code names some other way. A headless worker ends its session at the limit.
   `pass.mjs` reads the limit from the worker's log (`usage-limit.mjs`), keeps the ticket running,
   reports `paused on the usage limit: <TICKET> on <limit> until <reset>`, and never stops it as
-  wedged or marks it failed. While a limit holds, the batch holds every spawn and resume. A limit
+  wedged or marks it failed. A ticket whose Token Pass credit is used up is the exception: once its
+  worker has exited it goes back to waiting, takes no slot, and resumes when the credit is back. While a limit holds, the batch holds every spawn and resume. A limit
   with a known reset time lifts at that time, and no probe is made of its login before then, by a
   pass or by desk-q: when a paused worker moves to another login, the pass notes the limit it left
   beside that login's probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
