@@ -104,7 +104,7 @@ function readAll(Q, H, now, memory, Owners) {
   // With another owner here, it blanks the usage lines too, as whose they are cannot be told.
   try {
     const subs = Q.subscriptionsJson(repos, { now });
-    const owners = Owners?.subscriptionOwners({ now });
+    const owners = Owners?.subscriptionOwners();
     body.subscriptions = owners ? Owners.ownOnly(subs, owners) : subs;
     if (owners) body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default), owners);
   } catch (e) {

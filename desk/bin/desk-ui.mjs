@@ -1132,7 +1132,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // `owners` is read before the write, which can take a subscription out of the file.
   async function runDeskEnv(res, path, args) {
     let ran, owners;
-    try { owners = Owners.subscriptionOwners({ now: clock() }); ran = await deskEnvWrite(path, args); } catch (e) { console.error(`desk-ui: ${args.slice(0, 2).join(' ')}: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    try { owners = Owners.subscriptionOwners(); ran = await deskEnvWrite(path, args); } catch (e) { console.error(`desk-ui: ${args.slice(0, 2).join(' ')}: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     return send(res, SUB_STATUS[ran.exit] ?? 500, Owners.ownWords(ran, owners));
   }
 
@@ -1175,7 +1175,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it.
     const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
       ...(s.kind === 'opencode-go' ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
-    const owners = Owners.subscriptionOwners({ now: clock() });
+    const owners = Owners.subscriptionOwners();
     const rows = json.subscriptions.map((s) => (owners.restricted(s.kind, s.name) ? Owners.restrictedRow(s)
       : { ...s, ...(use.get(s.n) ?? gone(s)), pool: owners.pool(s.kind, s.name) ?? s.n }));
     // A limit met on one login is met on every login of its account.
@@ -1185,7 +1185,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // desk-env's refusal of a read (exit 1 or 4: its text, 409, naming no other owner's), or a failure (500).
   const deskRefusal = (ran) => {
     if (SUB_STATUS[ran.exit] !== 409) { console.error(`desk-ui: desk-env exited ${ran.exit}: ${cutText(ran.stderr.trim(), 300)}`); return [500, 'read', "Could not run desk's command; see the server log."]; }
-    const said = Owners.ownWords(ran, Owners.subscriptionOwners({ now: clock() }));
+    const said = Owners.ownWords(ran, Owners.subscriptionOwners());
     return [409, 'subscription', (said.stderr || said.stdout).trim()];
   };
   // A number the list does not hold is `no_subscription`, apart from a list that could not be read (`subscription`).
@@ -1203,7 +1203,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const { ran, json } = await deskEnvJson(['subscription', 'list', '--json']);
     if (!json) return { refuse: deskRefusal(ran) };
     const s = json.subscriptions.find((x) => x.n === Number(n));
-    const owners = Owners.subscriptionOwners({ now: clock() });
+    const owners = Owners.subscriptionOwners();
     if (s && owners.restricted(s.kind, s.name)) return { refuse: notYours(n) };
     if (s && (s.kind !== who.kind || s.name !== who.name)) return { refuse: [409, 'changed', `The subscriptions changed: #${n} is now ${s.kind} ${s.name}, not ${who.kind} ${who.name}, so nothing was changed. Read them again.`] };
     return { ran: Owners.ownWords(await deskEnvRun(path, args), owners), list: json, owners };
@@ -1248,7 +1248,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!n) return;
     let r;
     try {
-      if (Owners.subscriptionOwners({ now: clock() }).numbered(Number(n))) return refuse(res, ...notYours(n));
+      if (Owners.subscriptionOwners().numbered(Number(n))) return refuse(res, ...notYours(n));
     } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     try { r = await deskEnvJson(['subscription', 'models', n, '--json']); } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     return r.json ? send(res, 200, r.json) : refuse(res, ...deskRefusal(r.ran));
@@ -1264,7 +1264,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (kind !== 'opencode-go') return refuse(res, 400, 'kind', 'kind is opencode-go: a Claude subscription is added by signing it in (POST /api/logins), and so is a Codex one.');
     if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
     let ran;
-    try { const owners = Owners.subscriptionOwners({ now: clock() }); if (owners.reaches(kind, name)) return refuse(res, 403, 'restricted', `This subscription ${Owners.RESTRICTED_WHY}`); ran = Owners.ownWords(await deskEnvWrite(path, ['subscription', 'add', kind, name]), owners); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    try { const owners = Owners.subscriptionOwners(); if (owners.reaches(kind, name)) return refuse(res, 403, 'restricted', `This subscription ${Owners.RESTRICTED_WHY}`); ran = Owners.ownWords(await deskEnvWrite(path, ['subscription', 'add', kind, name]), owners); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     let more = {};
     if (ran.exit === 0) {
       try { mkdirSync(goKeysFolder(), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: add: ${e.message}`); }
@@ -1386,7 +1386,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       return refuse(res, 400, 'rule', op === 'set' ? 'rule is unused or off.' : `Only set takes a rule, not ${op}.`);
     }
     let shut;
-    try { shut = Owners.subscriptionOwners({ now: clock() }).reaches(tool, name); } catch (e) { console.error(`desk-ui: logins: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    try { shut = Owners.subscriptionOwners().reaches(tool, name); } catch (e) { console.error(`desk-ui: logins: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (shut) return refuse(res, 403, 'restricted', `This subscription ${Owners.RESTRICTED_WHY}`);
     return runDeskEnv(res, path, ['logins', op, tool, name, ...(op === 'set' ? [rule] : [])]);
   }
@@ -1403,7 +1403,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (tool === 'codex' && !(typeof name === 'string' && LOGIN_NAME.test(name))) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
     const L = await import('./logins.mjs');
     let subs, errors;
-    try { subs = L.readSubscriptions(E.subscriptionsPath()); errors = Owners.ownErrors(subs.errors, Owners.subscriptionOwners({ subs, now: clock() })); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not read this computer's subscriptions; see the server log."); }
+    try { subs = L.readSubscriptions(E.subscriptionsPath()); errors = Owners.ownErrors(subs.errors, Owners.subscriptionOwners({ subs })); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not read this computer's subscriptions; see the server log."); }
     if (errors.length) return refuse(res, 409, 'subscriptions', `desk can't read ${L.tilde(E.subscriptionsPath())}: ${errors.join('; ')} Fix those rows first.`);
     // The folder desk-q's add takes (claude-logins.mjs addingFolder). A Claude sign-in makes its folder;
     // a Codex one is made now, holding its label.
@@ -1431,7 +1431,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const end = () => { if (adding.get(tool) === a) adding.delete(tool); };
     const base = { name: a.name, folder: a.folder };
     let owners;
-    try { owners = Owners.subscriptionOwners({ now: clock() }); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    try { owners = Owners.subscriptionOwners(); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     // --folder lists the new folder whatever its check found, so a check that errors is shown, not waited on.
     const checked = await run(join(binDir(), 'desk-env.mjs'), ['logins', 'check', '--json', '--folder', a.name], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
     let list = null;
@@ -1449,7 +1449,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       return send(res, 200, { ...base, state: 'waiting', since: a.at });
     }
     // desk-env names no login a Codex sign-in shares its account with, nor a removed one, so that is asked here.
-    const onTheirs = owners.onTheirs(a.tool, a.dir);
+    const onTheirs = owners.onTheirs(a.tool, a.dir, l.liveEmail ?? l.email);
     if (l.sameAs || onTheirs) {
       end();
       const theirs = onTheirs || owners.hides(a.tool, l.sameAs);

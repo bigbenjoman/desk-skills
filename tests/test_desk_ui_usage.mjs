@@ -1,6 +1,6 @@
 // suite: desk-ui Usage & costs figures and the server's usage probe loop
 // layer: L2
-// budget: 80 DS-1884 (65 logins of another owner's, each through desk-env's own commands and the server; 43 CPU s in a local run)
+// budget: 80 DS-1884 (80 logins of another owner's, each through desk-env's own commands and the server; 43 CPU s in a local run)
 // covers: desk/bin/desk-ui-probes.mjs desk/bin/desk-q-model.mjs desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs desk/bin/desk-q.mjs desk/bin/subscription-owners.mjs desk/bin/models-owner.mjs desk/bin/desk-ui-models.mjs
 // desk-q-model's subscriptionsJson against a subscriptions file, each Claude login's .claude.json and
 // probe log and each repo's Subscription row, on a fixed clock under a throwaway HOME; the probe loop's
@@ -546,7 +546,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       writeFileSync(env.DESK_SUBSCRIPTIONS, text);
       t(`DS-1884 AC3 and one whose folder has a name of its own, where its row ${how}`, await shown(), { names: ['personal', 'spare'], leaks: false });
     }
-    t('DS-1884 AC3 a usage line of a login with no number is left out while a found one is theirs', O.subscriptionOwners({ now: FIXED }).numbered(null), true);
+    t('DS-1884 AC3 a usage line of a login with no number is left out while a found one is theirs', O.subscriptionOwners().numbered(null), true);
     t('DS-1884 AC3 nor can a write by that folder\'s name list it', (await api('POST', '/api/logins', { op: 'default', tool: 'claude', name: 'theirs' })).status, 403);
     renameSync(THEIRS, WORK);
     const spareRow = kept.split('\n').find((l) => l.startsWith('| `claude` | `spare` |'));
@@ -578,7 +578,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     const drawn = async () => (await E.buildModel(FIXED)).body.subscriptions;
     const mine = await drawn();
     t('DS-1884 AC3 its figures as a role\'s default are left out of the usage lines', (await E.buildModel(FIXED)).body.usage.defaults.map((d) => d.n), [6]);
-    const owners =O.subscriptionOwners({ now: FIXED });
+    const owners =O.subscriptionOwners();
     const onIt = { slug: 'x', name: 'x', source: 'row', known: false, on: null, off: null };
     const cut = O.ownOnly({ claude: [], codex: [], default_email: null, repos: [{ ...onIt, email: 'ops@studia.example', off: 'ops@studia.example' }, { ...onIt, email: 'cx1' }, { ...onIt, email: 'ben@studia.example' }],
       waiting: [{ kind: 'claude', name: 'work' }, { kind: 'claude', name: 'personal' }] }, owners);
@@ -587,8 +587,8 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     const took = await api('POST', '/api/subscriptions/6/role', { role: 'reviews', ...GMAIL });
     t('DS-1884 AC3 a write that replaces it as the default does not name it', [took.status, took.json?.was, hidden.test(JSON.stringify(took.json)), /cx1/.test(took.json?.stdout ?? '')], [200, null, false, false]);
     writeFileSync(env.DESK_SUBSCRIPTIONS, snapOf().replaceAll('`cx2`', '`work`'));
-    t('DS-1884 AC3 nor where a login of yours of another kind has its name', O.ownWords({ exit: 0, stdout: 'claude personal: default; work: unused\n', stderr: '' }, O.subscriptionOwners({ now: FIXED })).stdout, '');
-    const refusal = (stderr) => O.ownWords({ exit: 1, stdout: '', stderr }, O.subscriptionOwners({ now: FIXED })).stderr;
+    t('DS-1884 AC3 nor where a login of yours of another kind has its name', O.ownWords({ exit: 0, stdout: 'claude personal: default; work: unused\n', stderr: '' }, O.subscriptionOwners()).stdout, '');
+    const refusal = (stderr) => O.ownWords({ exit: 1, stdout: '', stderr }, O.subscriptionOwners()).stderr;
     t('DS-1884 AC3 nor does a refusal that lists the logins with no kind', /work/.test(refusal('logins: no claude login "x": the logins are personal, work, spare, or a folder under ~/.claude-logins\n')), false);
     t('DS-1884 AC3 nor one that gives its kind', /work/.test(refusal('#2 claude work is signed out\n')), false);
     t('DS-1884 control: a refusal that gives your own login\'s kind is shown', [refusal('#5 codex work is signed out\n'), refusal('no codex login "work"\n')], ['#5 codex work is signed out\n', 'no codex login "work"\n']);
@@ -748,10 +748,20 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       ['moved by logins pin on b', ['claude'], () => deskEnv('logins', 'pin', 'claude', 'theirs-b'), { named: 'default', base: null, b: 'found' }],
       ['listed and pinned by logins migrate', ['claude'], () => deskEnv('logins', 'migrate')],
       ['its row deleted, then listed by logins migrate', ['claude'], (a) => { deleteRow(a.tool, a.name); deskEnv('logins', 'migrate'); }, { base: 'theirs-dir' }],
+      ['listed and signed out', LOGINS, (a) => signOut(a.tool, a.dir)],
+      ['listed and signed out, with b listed', LOGINS, (a) => signOut(a.tool, a.dir), { b: 'listed' }],
+      ['listed and signed out, with b found', LOGINS, (a) => signOut(a.tool, a.dir), { b: 'found' }],
+      ['listed and signed in to another account, with b listed', LOGINS, (a) => signIn(a.tool, a.dir, 'theirs-too@other.example'), { b: 'listed' }],
+      ['listed and signed in to yours', LOGINS, (a) => signIn(a.tool, a.dir, 'ben@studia.example')],
+      ['pinned, then signed in to yours', ['claude'], (a) => { deskEnv('logins', 'migrate'); signIn(a.tool, a.dir, 'ben@studia.example'); }],
+      ['pinned, then signed in to another account, with b listed', ['claude'], (a) => { deskEnv('logins', 'migrate'); signIn(a.tool, a.dir, 'theirs-too@other.example'); }, { b: 'listed' }],
+      // Your own login shows their account's figures while its folder is signed in to it, so it is theirs meanwhile.
+      ['listed, with yours signed in to its account', LOGINS, (a) => signIn(a.tool, folderOf(a.tool, MINE.find(([k]) => k === a.tool)[1]), 'theirs@other.example'), { taken: true }],
+      ['listed, a repo pinned to its email, then signed out', ['claude'], (a) => { deskEnv('subscription', 'set', 'studia__studia-web', 'theirs@other.example'); signOut(a.tool, a.dir); }],
     ];
     const MINE = [['claude', 'personal'], ['codex', 'mine'], [L.GO, 'gmail']];
     const goPath = (name) => join(keys, `${name}.key`), folderOf = (tool, name) => (tool === L.GO ? goPath(name) : join(roots[tool], name));
-    for (const [way, tools, move, { named = 'theirs', base = named, b = null } = {}] of WAYS) for (const tool of tools) {
+    for (const [way, tools, move, { named = 'theirs', base = named, b = null, taken = false } = {}] of WAYS) for (const tool of tools) {
       for (const d of [...Object.values(roots), ...Object.values(ownDir), join(H, '.claude.json'), keys, providers]) rmSync(d, { recursive: true, force: true });
       mkdirSync(keys, { recursive: true });
       const a = { tool, name: named, dir: base !== null ? folderOf(tool, base) : tool === L.GO ? goPath('theirs-bench') : ownDir[tool] };
@@ -765,7 +775,8 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       const sound = [L.readSubscriptions(env.DESK_SUBSCRIPTIONS).errors, naming('acme', MINE), naming('employer', [[tool, named]])].flat();
       let failed = null;
       try { move(a); } catch (e) { failed = e.message; }
-      const at = snapOf(), dirs = [a, ...seconds].map((s) => s.dir), leaks = (x) => /theirs/.test(JSON.stringify(x));
+      const yours = MINE.filter(([k]) => !taken || k !== tool);
+      const at = snapOf(), dirs = [...[a, ...seconds].map((s) => s.dir), ...MINE.filter((m) => !yours.includes(m)).map(([k, name]) => folderOf(k, name))], leaks = (x) => /theirs/.test(JSON.stringify(x));
       const theirs = L.numbered(L.withBenchGo(L.readSubscriptions(env.DESK_SUBSCRIPTIONS), benchGoKeyFile())).filter((s) => s.tool === tool && dirs.includes(s.dir));
       const l = await list(), live = (await E.buildModel(FIXED)).body;
       // A tool's own folder is always drawn, so where it is not theirs it may be there, signed in to nothing.
@@ -795,9 +806,13 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       }
       t(`DS-1884 AC3 another owner's ${tool} login ${way} is neither shown nor taken`,
         { sound, failed, list: [theirs.filter((s) => !l.subscriptions?.find((x) => x.n === s.n)?.restricted).map((s) => s.name), leaks(l)], live: [names('claude'), names('codex'), leaks([live.subscriptions, live.usage])], refused, signedIn, changed: snapOf() !== at },
-        { sound: [], failed: null, list: [[], false], live: [['personal'], ['mine'], false], refused: [], signedIn: null, changed: false });
-      t(`DS-1884 control: with ${tool} ${way}, yours are shown`, MINE.map(([k, name]) => l.subscriptions?.some((s) => s.kind === k && s.name === name && !s.restricted)), [true, true, true]);
+        { sound: [], failed: null, list: [[], false], live: [...LOGINS.map((k) => yours.filter((m) => m[0] === k).map((m) => m[1])), false], refused: [], signedIn: null, changed: false });
+      t(`DS-1884 control: with ${tool} ${way}, yours are shown`, yours.map(([k, name]) => l.subscriptions?.some((s) => s.kind === k && s.name === name && !s.restricted)), yours.map(() => true));
     }
+    // The last way left a repo pinned to their email, which no login here is signed in to.
+    const unpinned = await api('PUT', '/api/repos/studia-web/coding', { subscription: 'default' });
+    t('DS-1884 AC3 a write that replaces a repo\'s pin to their signed-out account does not name it', [unpinned.status, /theirs/.test(JSON.stringify(unpinned.json)), /theirs@/.test(snapOf())], [200, false, false]);
+    t('DS-1884 AC3 a row that left the file while the list was read is not shown', [O.subscriptionOwners().restricted('claude', 'gone-meanwhile'), O.subscriptionOwners().restricted('claude', 'personal')], [true, false]);
     const again = await api('POST', '/api/logins', { op: 'add', tool: 'codex', name: 'again' });
     signIn('codex', folderOf('codex', again.json.name), 'ben@studia.example');
     t('DS-1884 control: a sign-in on your own account is still taken', (await api('POST', '/api/logins', { op: 'check', tool: 'codex', name: again.json.name })).json.state, 'signed-in');
