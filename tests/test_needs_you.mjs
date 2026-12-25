@@ -7072,6 +7072,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   if (kr) for (const stop of [{ kind: 'mismatch', reason: 'startup model mismatch', at: 1, file: '/l/x' }, { kind: 'slow', count: 3, until: 2, at: 1, file: '/l/y' }]) {
     const ci = NY.codexStopItem(kr, { name: 'work' }, stop); SEEN.push({ r: ci.r, t: ci.t, ...ci.item });
   }
+  if (kr) { const ri = NY.codexRefusedItem(kr, { at: null, policy: 'p.mjs', why: 'w', fix: null, text: 'p.mjs refused the Codex call: w; arguments: exec' }); SEEN.push({ r: ri.r, t: ri.t, ...ri.item }); }
   const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)|its text was not recorded/;
   const SETTLES = ['fix', 'reply', 'accept', 'hand'];
   // done names what desk reads, or that it reads nothing, and what follows when the step does not show.

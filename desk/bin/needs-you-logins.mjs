@@ -4,6 +4,7 @@
 // (codexStopItems). needs-you.mjs lists, counts and answers each.
 import { resolve } from 'node:path';
 import { SLOW_HOLD_MS, SLOW_STARTS, loginStop } from './codex-holds.mjs';
+import { readRefusal } from './codex-refusals.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import { deskHome, subscriptionsPath, untrustedByLogin } from './desk-env.mjs';
 import { andList, clock, timeOf } from './desk-q-model.mjs';
@@ -12,7 +13,7 @@ import { browserSignins } from './health.mjs';
 import { codexCliFault } from './host-eligibility.mjs';
 import { OWNER_COMMAND, ownerRule, unowned, unownedName } from './login-owners.mjs';
 import { readSubscriptions, repoSubscription, shellWord, untrustedRepos } from './logins.mjs';
-import { finite, one, readable } from './needs-you-shared.mjs';
+import { finite, one, readable, standingDir } from './needs-you-shared.mjs';
 import { SIGNIN_CMD, readUploadQueue, waitingPrs } from './upload-queue.mjs';
 import { findDisplay } from './x-display.mjs';
 
@@ -127,13 +128,31 @@ export function codexCliItem(r, fault) {
     doneSays: `noted: ${done}; done records nothing.`,
     since: timeOf(fault.at) } };
 }
+// ---- a repo whose reviews' Codex calls desk's own policy refuses (codex-refusals.mjs): one item a repo --
+// Its PRs are reviewed without Codex until a review's call passes the policy, which drops it, so done
+// records nothing. Put off as the one cause it is: another cause is listed again.
+export function codexRefusedItems(batches) {
+  const repos = new Map();
+  for (const b of batches.filter(readable)) if (!repos.has(b.slug) || b.batch == null) repos.set(b.slug, b);
+  return [...repos.values()].flatMap((r) => { const rec = readRefusal(standingDir(r)); return rec ? [codexRefusedItem(r, rec)] : []; });
+}
+// The item, in batch `r`, for the refusal readRefusal gave.
+export function codexRefusedItem(r, rec) {
+  const done = "the first review whose Codex call passes desk's policy drops this item; until one does, it stays";
+  return { r, dir: standingDir(r), t: { key: `${CODEX_STOP}:policy` }, item: { kind: CODEX_STOP, repoLevel: true,
+    need: `desk's own policy refuses the Codex call of ${r.slug}'s reviews, so no PR there is read by Codex. This is a desk fault, not a finding on any PR: ${one(rec.text)}. ${rec.fix ? `${one(rec.fix)}; if it is not yours, file` : 'File'} it as a bug in desk with that line`,
+    putOffNeed: `${rec.policy}: ${one(rec.why)}`,
+    actions: [['done', done], ['not-now']],
+    doneSays: `noted: ${done}; done records nothing.`,
+    since: timeOf(rec.at) } };
+}
 // One login's item, in batch `r`, for what loginStop says stops it.
 export function codexStopItem(r, login, stop) {
   const rm = `rm ${shellWord(stop.file)}`;
   const words = stop.kind === 'mismatch'
-    ? { need: `codex ${login.name} is blocked (${one(stop.reason)}): desk could not match the model or provider a call on it reported to the one asked for, so it refuses every Codex call on that login until you clear it. Check the login's Codex settings, then run: ${rm}`,
+    ? { need: `codex ${login.name} is blocked (${one(stop.reason)}): desk could not match the model or provider a call on it reported to the one asked for, so it refuses every Codex call on that login, reviews' included, until you clear it. This is a desk fault, not a finding on any PR. Check the login's Codex settings, then run: ${rm}`,
       done: 'once the file is removed, the next read finds the login clear and drops this item; until then it stays' }
-    : { need: `codex ${login.name} is held: its last calls, ${SLOW_STARTS} or more in a row, reported no model or provider as they started, so desk holds that login for ${SLOW_HOLD_MS / 60_000} minutes at a time and then tries one call. A busy computer does this and it clears by itself; if it stays, check that codex starts in a terminal. To lift it now, run: ${rm}`,
+    : { need: `codex ${login.name} is held: its last calls, ${SLOW_STARTS} or more in a row, reported no model or provider as they started, so desk holds that login for ${SLOW_HOLD_MS / 60_000} minutes at a time and then tries one call. This is a desk fault, not a finding on any PR. A busy computer does this and it clears by itself; if it stays, check that codex starts in a terminal. To lift it now, run: ${rm}`,
       note: `${stop.count} calls in a row so far; the next is tried from ${clock(stop.until)}.`,
       done: 'the first call that reports its model drops this item; until one does, it stays' };
   return { r, dir: deskHome(), t: { key: `${CODEX_STOP}:${login.name}` }, item: { kind: CODEX_STOP, repoLevel: true,
