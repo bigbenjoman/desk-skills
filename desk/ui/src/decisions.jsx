@@ -13,6 +13,7 @@ import { Evidence } from './health.jsx';
 import { clock } from './system.jsx';
 import { stateOf, TAG_TONE } from './ticket.jsx';
 import { ticketPath, workerPath } from './routes.js';
+import { ROUTING } from './routing.js';
 import { capital, decoded, stageName } from './words.js';
 
 const sinceText = (d) => (d.checkin ? `the ${clock(d.since)} check-in` : clock(d.since));
@@ -128,6 +129,7 @@ export function Decisions({ path = '/decisions', go, routes = {}, snapshot, get 
             </BoardTable>
           </Afresh>
         )}
+        {routes.models && <p className="m-0 text-[13px] text-muted-fg">These are the calls Desk took for you. <TextLink data-place="routing" onClick={() => go?.(ROUTING)}>See what each ticket waits for →</TextLink></p>}
       </div>
     </main>
   );

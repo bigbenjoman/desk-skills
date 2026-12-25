@@ -1,11 +1,11 @@
 // The Models screen (approved boards catalogue-v4 and compare): one catalogue in three views, Ranked (/models), Effort
 // levels (/models/efforts) and 8 local agents (/models/local), the models ticked in it side by side (/models/compare,
-// models-compare.jsx), where its figures come from, the source registry (/models/sources, board v3 `sources`), and My
-// performance (/models/performance, performance.jsx), which reads none of the catalogue. That is read from GET
-// /api/models and GET /api/sources, again whenever the change stream says another revision is in force or a source was
-// read. The server ranks and judges; the window only chooses among its rows (models-catalogue.js), so a model with no
-// rank never gets one here. A row's name opens its routes (models-route.jsx). A tab of a screen Desk does not have yet
-// (Routing & capacity) is not drawn.
+// models-compare.jsx), where its figures come from, the source registry (/models/sources, board v3 `sources`), and two
+// that read none of the catalogue: Routing & capacity (/models/routing, routing.jsx) and My performance
+// (/models/performance, performance.jsx). The catalogue is read from GET /api/models and GET /api/sources, again
+// whenever the change stream says another revision is in force or a source was read. The server ranks and judges; the
+// window only chooses among its rows (models-catalogue.js), so a model with no rank never gets one here. A row's name
+// opens its routes (models-route.jsx).
 //
 // What is wrong with a source, a plan's quota or a route is said over every view of the catalogue (Feed), with what to do next. Refresh
 // reads again what Desk has saved and nothing else: no read here asks a provider, runs a model or changes a subscription.
@@ -25,6 +25,8 @@ import { RouteDrawer } from './models-route.jsx';
 import { ageText, beforeCommand, commandOf, keptNotice, limitNotices, methodOf, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
 import { PERFORMANCE, Performance, usePerformance } from './performance.jsx';
 import { readAgain, readFailed, readPages, readTrusted } from './resources.js';
+import { ROUTING } from './routing.js';
+import { Routing, useRouting } from './routing.jsx';
 import { Button, useDialog } from './system.jsx';
 import { useNow } from './usage-figures.js';
 import { listed, plural } from './words.js';
@@ -447,13 +449,17 @@ export function Models({ sized = false, retry, ...props }) {
   if (props.snapshot) return <Screen key={props.snapshot.models?.scope ?? ''} {...props} />;
   return (
     <main aria-label="Models" className="px-4 pt-5 pb-6 min-[1200px]:px-6">{TITLE}
-      {sized ? <Unanswered className="mt-3" error="Desk’s server didn’t say whose models to show, so none are shown." retry={retry} /> : <Loading what={props.path === PERFORMANCE ? 'your results' : undefined} />}</main>
+      {sized ? <Unanswered className="mt-3" error="Desk’s server didn’t say whose models to show, so none are shown." retry={retry} /> : <Loading what={{ [PERFORMANCE]: 'your results', [ROUTING]: 'the last pass' }[props.path]} />}</main>
   );
 }
 const TITLE = <h1 className="m-0 text-2xl leading-[34px] font-semibold tracking-tight">Models</h1>;
 
+// What a refresh says it read of a page that reads none of the catalogue; undefined for any other path.
+const apartFrom = (path) => ({ [PERFORMANCE]: 'Your results were', [ROUTING]: 'The shadow router’s record was' })[path];
+
 function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
-  const own = path === PERFORMANCE, view = own ? null : viewOf(path);
+  // `own` is whether this is one of those pages.
+  const own = !!apartFrom(path), view = own ? null : viewOf(path), routing = path === ROUTING;
   const now = useNow();
   const [order, setOrder] = useKept('models-order', 'balance');
   const owner = snapshot.models?.scope ?? null;
@@ -462,19 +468,20 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const [picked, setPicked] = useKept('models-picked', []);
   // The Ranked view, and Compare after it, go by the order chosen: the others are about the balance.
   const rankedUrl = own ? null : urlOf(`order=${['ranked', 'compare'].includes(view) ? order : 'balance'}`, owner), localUrl = own ? null : urlOf('view=local', owner), sourcesUrl = own ? null : sourcesOf(owner);
-  const results = usePerformance(get, own, again, snapshot.models?.scope);
+  const results = usePerformance(get, path === PERFORMANCE, again, snapshot.models?.scope);
+  const routed = useRouting(get, routing, again, snapshot.models?.scope, snapshot);
   const ranked = useRead(get, rankedUrl, again, failed, { read: readList, keep: true });
   const local = useRead(get, localUrl, again, failed, { read: readList });
   const sources = useRead(get, sourcesUrl, again, "desk can't read where its figures come from.");
   const localOf = useMemo(() => new Map((local?.body?.items ?? []).map((m) => [m.id, m.local])), [local?.body]);
-  const [read, url] = own ? [results.read, results.url] : { local: [local, localUrl], sources: [sources, sourcesUrl] }[view] ?? [ranked, rankedUrl];
+  const [read, url] = routing ? [routed.shadow, routed.urls[1]] : own ? [results.read, results.url] : { local: [local, localUrl], sources: [sources, sourcesUrl] }[view] ?? [ranked, rankedUrl];
   const items = ranked?.body?.items;
   const held = useMemo(() => { const ids = new Set(items?.map((m) => m.id)); return picked.filter((p) => ids.has(pickedModel(p))); }, [items, picked]);
   const compared = useCompared({ on: view === 'compare', picks: held, items, order, owner, again, get });
   const at = ranked?.body?.ranking?.scores_read_at ?? null;
   const age = at ? daysOld(at, now) : 0;
   const none = !own && read?.body ? nothing(read.body, !['local', 'sources'].includes(view)) : null;
-  const ended = own ? read?.body?.asOf : null;
+  const ended = own && !routing ? read?.body?.asOf : null;
   const link = (to) => (e) => { e.preventDefault(); if (to !== path) go(to); };
   // `current` is aria-current's word for the tab this page is under, or undefined.
   const tab = (to, current, label) => (
@@ -488,18 +495,19 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const kept = keptNotice(reads.find((r) => r?.unanswered));
   const recovered = useRecovered(sources?.body?.items, ofSources.map((n) => n.id), !!kept, reads.every((r) => r?.body && !r.unanswered && r.body.state !== 'unreadable'));
   const [refreshing, setRefreshing] = useState(false);
-  // What the last refresh came to, said on the page it was of: { own, text }.
+  // What the last refresh came to, said on the page it was of (the catalogue's are one): { page, text }.
+  const page = own ? path : null;
   const [refreshed, setRefreshed] = useState(null);
-  const said = own ? [['refresh', refreshed?.own && refreshed.text]] : [['refresh', refreshed && !refreshed.own && refreshed.text], ['recovered', recovered]];
+  const said = [['refresh', refreshed?.page === page && refreshed.text], ['recovered', !own && recovered]];
   const refresh = async () => {
     if (refreshing) return;
-    const urls = [rankedUrl, localUrl, sourcesUrl, compared.url, compared.ownUrl, results.url].filter(Boolean);
+    const urls = [rankedUrl, localUrl, sourcesUrl, compared.url, compared.ownUrl, results.url, ...routed.urls].filter(Boolean);
     setRefreshing(true);
     setRefreshed(null);
     await Promise.all(urls.map(readAgain));
     setRefreshing(false);
     const when = readText(new Date().toISOString());
-    setRefreshed({ own, text: urls.some(readFailed) ? `Refresh failed on ${when}.` : `Refresh complete. ${own ? 'Your results were' : 'Desk’s saved catalogue was'} read on ${when}.` });
+    setRefreshed({ page, text: urls.some(readFailed) ? `Refresh failed on ${when}.` : `Refresh complete. ${apartFrom(page) ??'Desk’s saved catalogue was'} read on ${when}.` });
   };
   return (
     <main aria-label="Models" className="flex min-h-full flex-col px-4 pt-5 pb-6 min-[1200px]:px-6">
@@ -512,7 +520,7 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
         <button type="button" data-place="refresh" aria-disabled={refreshing || undefined} onClick={refresh} className={`${BTN} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}</button>
       </header>
       <nav aria-label="Models pages" className="mt-1.5 mb-[18px] flex gap-6 border-b border-border text-[13px]">
-        {tab('/models', own || view === 'compare' ? undefined : view === 'sources' ? 'true' : 'page', 'Catalogue')}{tab(COMPARE, view === 'compare' ? 'page' : undefined, 'Compare')}{tab(PERFORMANCE, own ? 'page' : undefined, 'My performance')}
+        {tab('/models', own || view === 'compare' ? undefined : view === 'sources' ? 'true' : 'page', 'Catalogue')}{tab(COMPARE, view === 'compare' ? 'page' : undefined, 'Compare')}{tab(ROUTING, routing ? 'page' : undefined, 'Routing & capacity')}{tab(PERFORMANCE, path === PERFORMANCE ? 'page' : undefined, 'My performance')}
       </nav>
       <Feed path={path} notices={own ? [] : [kept, ...ofSources, ...(view === 'sources' ? [] : ofModels)].filter(Boolean)} said={said.filter(([, text]) => text)} go={go} retry={refresh} />
       {!own && !['compare', 'sources'].includes(view) && (
@@ -526,7 +534,8 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       {!own && !read && <Loading what={view === 'sources' ? 'sources' : undefined} />}
       {read?.error && <Unanswered error={read.error} retry={() => readAgain(url)} />}
       {none}
-      {own && <Performance page={results} go={go} />}
+      {routing && <Routing snapshot={snapshot} page={routed} now={now} go={go} />}
+      {own && !routing && <Performance page={results} go={go} />}
       {!own && read?.body && !none && (view === 'sources' ? <Registry items={read.body.items} owner={owner} now={now} /> : view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body?.ranking?.order === 'balance' ? ranked.body : null} />
         : view === 'efforts' ? <EffortLevels body={read.body} local={localOf} kept={!!read.unanswered} />
           : view === 'compare' ? <Compare picks={held} {...compared} go={go} />

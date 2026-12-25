@@ -18,7 +18,7 @@ import {
   repoConfigValues,
   repoPermission,
 } from './desk-env.mjs';
-import { parseHoldNote } from './desk-q-waits.mjs';
+import { parseHoldNote, samePr } from './desk-q-merge-holds.mjs';
 import {
   approvalHand,
   approvalOnly,
@@ -141,8 +141,7 @@ function approvalHold(t) {
 }
 // Ticket t with its PR under merge hold note `hold` alone.
 const underHold = (t, hold) => ({ ...t, merge_blocked: hold, hold_read: { pr: t.result?.pr, hold } });
-// Whether two PR numbers are one PR's: an adopted PR's is kept as text until a fix try writes it as a number.
-export const samePr = (a, b) => a != null && b != null && Number(a) === Number(b);
+export { samePr };
 // The reason of an approval wait, without who approves it.
 export const approvalReason = (s) => String(s ?? '').replace(/: a person approves it before desk merges it$/, '');
 // What the approval that holds the person's own PR is for, or null: not their PR, or not held by an

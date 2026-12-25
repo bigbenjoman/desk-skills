@@ -76,7 +76,8 @@ const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 function screen(start, { reply = () => ({ code: 0, out: 'res R-1: recorded.\n', err: '' }), list = LIST } = {}) {
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
-  const output = { buf: '', columns: 160, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  // Wide enough that a repo's keys are one line, where a narrower screen splits them into move and act lines.
+  const output = { buf: '', columns: 200, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
   const calls = [];
   const needsYouWith = (args, done) => {
     calls.push(args);

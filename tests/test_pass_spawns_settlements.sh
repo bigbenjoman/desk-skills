@@ -511,6 +511,7 @@ q set L-9 'follow_on=[{"step":"Issue link not made: earlier","row":"jira-edit"}]
 : > "$T/jira-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-557 AC2 with §3 jira-edit ask, nothing is linked and the ticket parks with the exact command" \
   '! grep -q "^link" "$T/jira-calls" && kept L-7 "config §3 jira-edit is \\\"ask\\\", so the pass did not make it: desk-jira link L-7 relates-to L-2" && [ "$(field L-7 result.pr)" = 47 ]'
+check "its park carries the links act code" '[ "$(field L-7 park.act)" = "\"links\"" ]'
 # The person runs the command: the next pass reads the link on Jira and L-7 is done again on its PR.
 echo '[{"type":{"name":"Relates","inward":"relates to","outward":"relates to"},"outwardIssue":{"key":"L-2"}}]' > "$T/jira-links-L-7.json"
 out=$(node "$B/pass.mjs" 2>&1)

@@ -5,6 +5,14 @@ import { resolve } from 'node:path';
 
 // Text on one line, its runs of whitespace as single spaces.
 export const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+// Recorded text in the person's words: no commit SHA, fix try or review-verdict wording, those being the
+// pass's, for its log. A URL in it is kept untouched.
+const URL_PART = /(https?:\/\/\S+)/;
+// A commit SHA standing on its own: hex inside a path or file name (fix-338f2164.md) is not one.
+const SHA = String.raw`(?<![\w./-])[0-9a-f]{7,40}(?![\w/-]|\.\w)`;
+const passWords = (s) => s.replace(new RegExp(String.raw`,\s*at ${SHA},`, 'g'), '').replace(new RegExp(String.raw`\s*\bat ${SHA}`, 'g'), '').replace(new RegExp(SHA, 'g'), 'its latest commit')
+  .replace(/\s*after \d+ fix tr(?:y|ies)/g, '').replace(/\bfix tr(?:y|ies)\b/g, 'repair').replace(/\breview verdict\b/g, 'review');
+export const plainWords = (s) => one(one(s).split(URL_PART).map((p, i) => (i % 2 ? p : passWords(p))).join(''));
 // `ms` as an age: 5m, 3h, 2d.
 export const since = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // A follow item's need from its first "Check: " on (needs-you.mjs followItem's wording), whitespace folded:
