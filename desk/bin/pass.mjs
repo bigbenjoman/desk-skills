@@ -970,6 +970,8 @@ import {
   SPEC_RUN_MS,
   acceptanceSpecsOf,
   archiveRunsHere,
+  baseFixHolds,
+  baseFixWaits,
   bootTime,
   cloudArchiveWait,
   cloudFixRoute,
@@ -5979,9 +5981,9 @@ const SIBLINGS = REPO_SLUG != null && listBatches(REPO_SLUG).some((b) => resolve
 let borrowLock = null, others = [], lockWhy = null;
 // A base gate that failed on a conflict, or a conflict fix try an earlier pass could not start, can
 // start a base conflict fix worker with no ticket to spawn, so it counts under the lock as a ticket's
-// spawn does. Pacing holds no fix try (below).
-const gateFixDue = E.batchBase() != null && !fresh.base_fix?.running
-  && ((fresh.gate?.state === 'failed' && Array.isArray(fresh.gate.conflict)) || startDue(fresh.base_fix));
+// spawn does. Pacing holds no fix try (below). CTX.baseHeld (limit-chain-run.mjs) holds every base worker.
+const gateFixDue = E.batchBase() != null && !CTX.baseHeld && (fresh.base_fix?.running ? baseFixWaits(fresh.base_fix) && (!REPO_GO?.why || !!CTX.baseMoved)
+  : (fresh.gate?.state === 'failed' && Array.isArray(fresh.gate.conflict)) || startDue(fresh.base_fix));
 const BASE = E.batchBase();
 const SOURCE = E.configValue('default-branch');
 const baseLines = [];
@@ -6002,7 +6004,7 @@ const promoPr = featureOn ? readPromotionPr(fresh) : null;
 const promoRed = promotionRed(fresh, promoPr);
 const baseWorkerHeld = held === PACE_HELD ? null : held;
 // The holds on a base worker that come before the slot count; baseFixRoom adds the budgets.
-const baseWorkerMay = !baseWorkerHeld && !lowMemory && !LOCK_QUEUE?.holds && running.length < concurrency;
+const baseWorkerMay = !CTX.baseHeld && !baseWorkerHeld && !lowMemory && !LOCK_QUEUE?.holds && running.length < concurrency;
 // A draft epic PR's review try is a worker with no ticket to spawn, so it claims its one slot as a due
 // gate conflict fix does, but only when this pass could start it: a claim it cannot use would keep the
 // slot from a sibling batch every pass. Only a clean review not yet acted on is counted wrongly, for
@@ -6014,7 +6016,7 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
 // A blind audit due in the repo (levers-audit.mjs) claims its one slot too, within the batch's own
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
 const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !CHAIN && !ENV_HOLD && !HEALTH.budgetHold && !TIMED.hold
-  && running.length + (fresh.base_fix?.running ? 1 : 0) < concurrency
+  && running.length + (baseFixHolds(fresh.base_fix) ? 1 : 0) < concurrency
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
 // Whether the person is using this computer, which lowers the local cap to person-use-floor and sends
 // cloud-able tickets only to the cloud, and its load against the machine profile's load-limit-per-core,
@@ -6233,7 +6235,7 @@ const SLOTS_SNAP = {
   borrowOn: BORROW.on, priority: BATCH_PRIORITY.value, slug: REPO_SLUG, concurrency, cap: LIMITS.cap, running: running.length, spawnable: spawnableLocal.length + cloudOverflow,
   others, machineCap: MACHINE_CAP, memory: { avail: availGB, start: MIN_AVAIL_GB }, spawnHeld, repairThrough: REPAIR_THROUGH, lockWhy,
   // This batch's own base conflict fix is a running worker too, as other batches count it (borrow.mjs).
-  ownBaseFix: fresh.base_fix?.running ? 1 : 0,
+  ownBaseFix: baseFixHolds(fresh.base_fix) ? 1 : 0,
   // So are the repo's blind audits (levers-audit.mjs), which belong to no batch's queue.
   // And its shadow reviews of cloud verdicts (shadow-review.mjs).
   auditWorkers: repoSideOf(REPO_SLUG),
@@ -6404,7 +6406,7 @@ const LOAD_ROOM = SLOTS.load?.room ?? Infinity;
 const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM && attempts < PRIORITY_ROOM && attempts < CAP_ROOM && attempts < LOAD_ROOM;
 const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts >= LOAD_ROOM ? 'the load limit left one start this pass, which is taken' : attempts >= PRIORITY_ROOM ? PRIORITY_LINE : attempts >= PERSON_ROOM ? PERSON_LINE : attempts >= CAP_ROOM ? `no room left under the §3b cap of ${LIMITS.cap}` : null);
 // Why no base worker may start this pass, the first of the holds baseFixRoom tests (machineWait: whose next slot).
-const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
+const noBaseFixRoom = () => CTX.baseHeld?.why ?? baseWorkerHeld ?? (harmWhy ? harmWhy
   : lowMemory ? `memory: ${availGB.toFixed(1)}G available, under the ${MIN_AVAIL_GB}G spawn gate`
   : LOCK_QUEUE?.holds ? LOCK_QUEUE.line
   : running.length >= concurrency ? `the batch's ${running.length} running worker(s) fill its number of ${concurrency}`
@@ -6455,7 +6457,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         (pr) => promotionMerge(pr)?.state === 'MERGED'),
       gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null) ?? (SLOTS.load && !LOAD_ONE ? SLOTS.load.line : null),
       registry: REGISTRY, fixKey: BASE_FIX_KEY, fixRoom: baseFixRoom, noFixRoom: noBaseFixRoom(), conflictPerm: E.permission('pr-conflict-unreviewed'),
-      push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,
+      pin: REPO_GO && { key_file: REPO_GO.sub.dir, why: REPO_GO.why, resetsAt: REPO_GO.resetsAt ?? null, moved: !!CTX.baseMoved }, push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, creditHeld: CTX.baseHeld?.paused ?? null, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,
     }),
     decide: decideBaseSync,
     handlers: {
@@ -6663,15 +6665,15 @@ const baselineBrief = () => {
 // tickets a pass; a slots that is not a number spawns nothing. A base conflict fix worker still at it
 // holds one of the batch's own number; the machine and repo budgets have counted it already. In a batch
 // of 1 it holds the batch's one worker, from the pass that starts it, and no ticket borrows a way round
-// that.
-const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots, plain: plainTicketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null, plainSlots, repair: !!EXPEDITE_SLOT?.repair });
+// that. One waiting for its credit holds none until it resumes, which counts in `attempts` (resumeBaseFix).
+const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots, plain: plainTicketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive: baseFixLive && baseFixHolds(bf), baseFixOn: baseFix != null || baseFixResume != null, plainSlots, repair: !!EXPEDITE_SLOT?.repair });
 // The person-use floor (PERSON_ROOM, above) caps the ticket slots too, but not a resume's or a handoff's,
 // nor a fronted start's that takes a pending one's slot in its place (shared.mjs frontSlotLedger).
 // The slots a blind audit or a shadow review may take this pass, counted with `attempts` (reviewRoom): the
 // batch's own number less its running tickets and a base conflict fix already running. One the pass starts
 // counts in `attempts` (spawnBaseFix), so it is not taken off here as well. reviewLimit adds the higher
 // Batch priority's claim. Both are held to the room the §3b cap leaves (CAP_ROOM), as a base try is.
-const reviewSlots = () => Math.min(concurrency - running.length - (baseFixLive ? 1 : 0), MACHINE.room, REPO.room, PERSON_ROOM, CAP_ROOM);
+const reviewSlots = () => Math.min(concurrency - running.length - (baseFixLive && baseFixHolds(bf) ? 1 : 0), MACHINE.room, REPO.room, PERSON_ROOM, CAP_ROOM);
 const reviewLimit = () => Math.min(reviewSlots(), PRIORITY_ROOM);
 // A shadow review holding a merge (shadow-review.mjs shadowAhead) starts before a new ticket takes a free
 // local slot (DS-1240): new tickets take one fewer than reviewLimit, and the review takes it after the
@@ -7017,7 +7019,7 @@ if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
 if (baseFixResume && !envStop) {
   const before = localSpawned();
   await resumeBaseFix(CTX, baseFixResume);
-  // It holds its slot already, so it is no attempt, but under the load limit it is the one start.
+  // It holds its slot already, so it is no attempt (one that waited for its credit counts its own), but under the load limit it is the one start.
   if (LOAD_ONE && localSpawned() > before) attempts += 1;
 }
 // The slots those took, which a red base's repair is given back (ticketsFor).
@@ -7799,12 +7801,12 @@ for (const x of Object.values(fresh.tickets)) if (x.priority_holds && !weighed.h
 const capFull = (b) => Number.isFinite(b.room) && b.room <= ticketSlots;
 // A cloud session holds no local slot, so only the workers on this computer are counted here.
 const localNow = localKeys();
-const capHolder = localNow.length + (baseFixLive ? 1 : 0) >= concurrency ? null
+const capHolder = localNow.length + (baseFixLive && baseFixHolds(bf) ? 1 : 0) >= concurrency ? null
   : capFull(MACHINE) ? (MACHINE.load ? "the computer's load limit" : MACHINE.line === memLine ? "the machine's memory reservations" : "the machine's worker cap")
   : capFull(REPO) ? "the repo's worker cap" : null;
-const slotHolders = [...localNow, ...(baseFixLive ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
+const slotHolders = [...localNow, ...(baseFixLive && baseFixHolds(bf) ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
 const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFrom.attempts;
-const slotsFull = capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency;
+const slotsFull = capHolder != null || localNow.length + (baseFixLive && baseFixHolds(bf) ? 1 : 0) >= concurrency;
 const slotsHeld = slotStopAt != null && slotsAllStarted && slotsFull;
 // A hold on every spawn is its own report, so a stop on slots under one holds nothing for a slot.
 const everyHeld = !!(spawnHeld || lowMemory || MAINT.hold || repoUnlocked);

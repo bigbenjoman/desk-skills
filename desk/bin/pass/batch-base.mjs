@@ -35,6 +35,9 @@
 //   passBy, passAt   who runs the pass, and when it started
 //   usageHold    the batch's usage hold as the pass found it, or null
 //   repoLogin    the repo's own login: only a limit there holds the batch
+//   pin          the repo's endpoint subscription at its start gate: { key_file, why it refuses a start or null,
+//                resetsAt, moved: whether new work on the base has moved to another provider }, or null
+//   creditHeld   the used-up credit no base worker may start for: { type, resets_at }, or null
 //   baselineOn   config §4 Baseline checks is on
 //   mainFirst    config §3b "Feature main first" as read: off, shadow or on;  mainFirstBad  the row
 //                said as unreadable, or null
@@ -73,14 +76,14 @@
 //                               gateConflict }
 //   baseline {path}             record the baseline checks in the base worktree (decideBaseline)
 import { workerMarkers, endedNormally, startFailure } from '../harvest.mjs';
-import { usageLimit, limitName } from '../usage-limit.mjs';
+import { creditKind, usageLimit, limitName } from '../usage-limit.mjs';
 import { wroteSince } from '../worker-cost.mjs';
 import { waitsForGo } from '../worker-endpoint.mjs';
 import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notStarted, tryOf } from '../base-fix.mjs';
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
+import { baseFixWaits, QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
 import { MAIN_FIRST_ROW } from '../main-first.mjs';
 import { REPEAT_WINDOW_MS } from '../conflict-record.mjs';
 
@@ -109,7 +112,7 @@ export function* decideBaseSync(s) {
   let baseFixResume = null;
   let gateConflict = null;
   // A try whose worker exited at a usage limit that has not lifted, waiting to resume on its own login:
-  // what the base's lines say in place of a try still merging. { limit, login }, or null.
+  // what the base's lines say in place of a try still merging. { limit, where, alone }, or null.
   let fixAtLimit = null;
   // plan-batch records the decision on the queue when it seeds; feature.json alone can name a spine
   // for a batch that runs as an ordinary one.
@@ -226,8 +229,14 @@ export function* decideBaseSync(s) {
     // instead (resumeBaseFix), and a resume that login refuses again, at that limit or another its log
     // does not name, ends the try the same way in the same pass (pass/start-basefix.mjs).
     const from = awaitsLift || paused ? yield { type: 'fix-login', login: bf.login } : null;
-    const up = awaitsLift && (yield { type: 'lifted', limit: atLimit, login: from });
-    const movedOff = awaitsLift && !up && !!s.repoLogin && !!from && !sameLogin(s.repoLogin, from);
+    // One gone at its endpoint subscription's used-up credit, weeks from its reset, is asked for by the repo's
+    // start gate rather than the login: it resumes once the gate takes a start, ends where new work on the
+    // base has moved to another provider (or the repo to another subscription), and else waits on no slot.
+    const onCredit = awaitsLift && creditKind(atLimit.type) != null;
+    const pin = onCredit && s.pin?.key_file === bf.go?.key_file ? s.pin : null;
+    const up = awaitsLift && (onCredit ? !!pin && !pin.why : yield { type: 'lifted', limit: atLimit, login: from });
+    const movedOff = awaitsLift && !up && (onCredit ? !pin || pin.moved : !!s.repoLogin && !!from && !sameLogin(s.repoLogin, from));
+    const where = onCredit ? bf.go?.label ?? 'its subscription' : loginText(from);
     // Its Go subscription refused the start after the pass recorded it running (worker-endpoint.mjs
     // runWorker): no worker ran, so its try ends spending none, and the next waits for Go at the pass's
     // start gate. The line alone says so, so it is read on the first pass that sees it, the registry unread
@@ -236,7 +245,7 @@ export function* decideBaseSync(s) {
     const goWait = waitsForGo(unstarted);
     const unspent = movedOff || goWait;
     const outcome = goWait ? `was refused at its start: ${unstarted}`
-      : movedOff ? `exited at ${limitName(atLimit.type)}${untilText(atLimit)} on ${loginText(from)}, which new work has moved off, so it ends`
+      : movedOff ? `exited at ${limitName(atLimit.type)}${untilText(atLimit)} on ${where}, which new work has moved off, so it ends`
       : awaitsLift ? null
       : idle >= WEDGE_PASSES && !said ? `was stopped as wedged, with no output for ${idle} passes`
         : reg.read && (said || exited) ? baseFixOutcome(markers)
@@ -251,8 +260,8 @@ export function* decideBaseSync(s) {
       const landed = mergeTry(trying) && trying?.source ? (yield { type: 'landed', sha: trying.source }) === true : false;
       const extra = { ...(lockWait ? { lock_wait: true } : unspent ? { usage_moved: true } : {}), ...(landed ? { landed: true } : {}) };
       // A try moved off its login carries the limit it was paused at, which the pass notes for that login
-      // (usage-probe.mjs noteLimit), as for a ticket's worker moved off it.
-      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra, ...(movedOff ? { left: { login: from, limit: atLimit } } : {}), ...(pid && !s.dry ? { reaped: true } : {}) };
+      // (usage-probe.mjs noteLimit), as for a ticket's worker moved off it. Used-up credit is no login's limit.
+      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra, ...(movedOff && !onCredit ? { left: { login: from, limit: atLimit } } : {}), ...(pid && !s.dry ? { reaped: true } : {}) };
       const ended = bf.tries[bf.tries.length - 1];
       yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${tryOf(tryNo(bf))} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : unspent ? '; it spends no try' : ''}${landed ? `; its push landed on ${BASE}, so the next conflict starts its tries afresh` : ''}`);
     } else {
@@ -260,23 +269,28 @@ export function* decideBaseSync(s) {
       // Its session ended at the limit: the stop row says so (once per wait, recordBaseStop), as a
       // ticket's worker's does when it is queued to resume.
       if (awaitsLift && !s.dry) yield { type: 'stop-row', resume: 'usage' };
-      // `usage_paused` marks one waiting at its limit, for the load limit's count (borrow.mjs pausedIn).
-      const waits = awaitsLift || !!paused;
-      if (idle !== (bf.idle_passes ?? 0) || bytes !== (bf.log_bytes ?? 0) || waits !== !!bf.usage_paused) {
+      // `usage_paused` marks one waiting at its limit, for the load limit's count (borrow.mjs pausedIn): the
+      // credit and its reset where it holds no slot meanwhile (pass/shared.mjs baseFixHolds), else true.
+      const freed = baseFixWaits(bf);
+      const mark = onCredit && !up ? { type: atLimit.type, resets_at: pin.resetsAt ?? atLimit.resetsAt ?? null }
+        : up && freed ? bf.usage_paused : awaitsLift || !!paused;
+      if (idle !== (bf.idle_passes ?? 0) || bytes !== (bf.log_bytes ?? 0) || JSON.stringify(mark) !== JSON.stringify(bf.usage_paused ?? false)) {
         const { usage_paused: _was, ...rest } = bf;
-        bf = { ...rest, log_bytes: bytes, idle_passes: idle, ...(waits ? { usage_paused: true } : {}) };
+        bf = { ...rest, log_bytes: bytes, idle_passes: idle, ...(mark ? { usage_paused: mark } : {}) };
         if (!s.dry) yield setBatch(`base_fix=${JSON.stringify(bf)}`);
       }
       // Resumed once its limit lifts (its reset passed, or the pass's one probe call succeeded) and
       // nothing else holds spawns: another limit, the maintenance window, the budget, memory.
-      const ended = up ? `exited at ${limitName(atLimit.type)}, which lifted (${liftedHow(atLimit, s.now)})` : null;
+      const ended = up ? `exited at ${limitName(atLimit.type)}, which lifted (${onCredit ? 'the credit is back' : liftedHow(atLimit, s.now)})` : null;
       // Until then it waits on its own login, whose folder holds its transcript.
-      if (up && !resumeHeld) baseFixResume = { wt: wt.ok ? wt.path : null, why: wt.ok ? null : wt.why, ended, clear: { resume_limits: usage.limits.length, usage_paused: null } };
-      else if (up) yield say('paused', `${KEY}: ${ended}; it resumes once nothing holds spawns (${resumeHeld})`);
+      // One that gave its slot up needs one again.
+      const noRoom = freed && !s.fixRoom ? s.noFixRoom : null;
+      if (up && !resumeHeld && !noRoom) baseFixResume = { wt: wt.ok ? wt.path : null, why: wt.ok ? null : wt.why, ended, clear: { resume_limits: usage.limits.length, usage_paused: null } };
+      else if (up) yield say('paused', `${KEY}: ${ended}; it resumes once nothing holds spawns (${resumeHeld ?? noRoom})`);
       else if (paused || awaitsLift) {
         // Alone on the repo's login: a try on another login has ended above.
-        if (awaitsLift) fixAtLimit = { limit: atLimit, login: from, alone: sameLogin(s.repoLogin, from) };
-        yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, ${resumeText(atLimit)}`);
+        if (awaitsLift) fixAtLimit = { limit: atLimit, where, alone: sameLogin(s.repoLogin, from) };
+        yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, ${resumeText(atLimit)}${onCredit ? ', on no worker slot' : ''}`);
         // On the repo's login its limit holds the batch, as a paused ticket's worker does.
         if (sameLogin(s.repoLogin, from) && !(yield { type: 'lifted', limit: atLimit, login: from })) {
           if (!s.usageHold) {
@@ -307,7 +321,7 @@ export function* decideBaseSync(s) {
     if (c.call === 'person' || c.call === 'stuck') return { person: `${said}. ${c.why[0].toUpperCase()}${c.why.slice(1)}: resolve it by hand in ${wt.path} and push`, start: !!c.start };
     if (c.call === 'wait') return { line: `${said}. ${Try} try ${c.try?.try ?? '?'} of ${tryOf(c.try?.try)} is resolving it (session ${bf.running}); the base is synced once it pushes`, fix: fix(c.try?.try, 'running') };
     if (!s.fixRoom) {
-      bf = notStarted(bf, c.fix, s.noFixRoom, { at: s.passAt });
+      bf = notStarted(bf, c.fix, s.noFixRoom, { at: s.passAt, paused: s.creditHeld });
       if (!s.dry) yield setBatch(`base_fix=${JSON.stringify(bf)}`);
       return { line: `${said}. ${Try} try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${s.noFixRoom})`, fix: fix(c.fix.try, 'waiting') };
     }
@@ -343,7 +357,7 @@ export function* decideBaseSync(s) {
     // The worktree is the fix worker's until it ends.
     metConflict = true;
     const last = bf.tries[bf.tries.length - 1];
-    const line = fixAtLimit ? `${tryWhat(last)} try ${tryNo(bf)} of ${tryOf(tryNo(bf))} in ${wt.path} exited at ${limitName(fixAtLimit.limit.type)}${untilText(fixAtLimit.limit)} on ${loginText(fixAtLimit.login)} (session ${bf.running})${fixAtLimit.alone ? ', and no other login takes new work' : ''}: it resumes its own session there once the limit lifts`
+    const line = fixAtLimit ? `${tryWhat(last)} try ${tryNo(bf)} of ${tryOf(tryNo(bf))} in ${wt.path} exited at ${limitName(fixAtLimit.limit.type)}${untilText(fixAtLimit.limit)} on ${fixAtLimit.where} (session ${bf.running})${fixAtLimit.alone ? ', and no other login takes new work' : ''}: it resumes its own session there once the limit lifts`
       : !mergeTry(last) ? `${tryWhat(last)} try ${last.try} is working in ${wt.path} (session ${bf.running}); the base is synced once it ends`
       : `${tryWhat(last)} try ${tryNo(bf)} of ${tryOf(tryNo(bf))} is merging ${SOURCE} into ${BASE} in ${wt.path} (session ${bf.running}); the base is synced once it pushes`;
     yield* heldForFix(line);

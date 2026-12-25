@@ -10,7 +10,9 @@ import {
 } from '../fallback-state.mjs';
 import { goStartGate } from '../go-usage.mjs';
 import { resumedStage } from '../handoff.mjs';
+import { subTitle } from '../logins.mjs';
 import { isEndpointVendor } from '../machine.mjs';
+import { creditType } from '../usage-limit.mjs';
 import { fullWindow } from '../usage-pace.mjs';
 import { readLoginUsage } from '../usage-probe.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
@@ -85,7 +87,7 @@ export async function chainBefore({ subs, repoSub, repoGo = null, tickets = [], 
 // policy has not held, nor slow starts (codex-holds.mjs), with a model it can fix, where config §3
 // codex-review is yes. `recorded` is the start gate of each other endpoint provider a ticket of `tickets`
 // started on, by vendor, while that provider is set up and allowed, whether or not the credit is back.
-//   -> { gate, fallback, walk, recorded } | null for any other repo
+//   -> { gate, fallback, walk, baseWalk: the walk for a worker on the batch base, recorded } | null for any other repo
 async function pinBefore({ subs, repoSub, repoGo, tickets, checkLogin }) {
   if (!repoGo || !pinnedToTokenPass(repoSub)) return null;
   const fallback = E.vendorFallback();
@@ -105,14 +107,17 @@ async function pinBefore({ subs, repoSub, repoGo, tickets, checkLogin }) {
     if (slow) return { ...s, unusable: slowWhy(slow) };
     return nativeModel(sub.dir) ? s : { ...s, unusable: 'has no model desk can fix a worker to' };
   };
-  const walk = repoGo.spent && fallback.on ? await walkChain({ fallback, subs, endpointGate, codexState: codex }) : null;
+  const walkOf = (order) => walkChain({ fallback: { ...fallback, order }, subs, endpointGate, codexState: codex });
+  const walk = repoGo.spent && fallback.on ? await walkOf(fallback.order) : null;
+  // A worker on the batch base commits and pushes, which Codex does not, so its walk passes Codex over.
+  const baseWalk = walk?.pick?.vendor === 'codex' ? await walkOf(fallback.order.filter((v) => v !== 'codex')) : walk;
   const recorded = {};
   for (const vendor of new Set(tickets.map((t) => recordedVendor(t, repoSub)).filter(Boolean))) {
     const route = vendorRoute(vendor, subs);
     // eslint-disable-next-line no-await-in-loop
     if (route) recorded[vendor] = await endpointGate(route.go);
   }
-  return { gate: repoGo, fallback, walk, recorded };
+  return { gate: repoGo, fallback, walk, baseWalk, recorded };
 }
 // Reading `r` (usage-pace.mjs newestReading's) shows the login free since ISO time `since`: read after
 // it, naming the 5-hour or 7-day window, with no window full.
@@ -136,7 +141,9 @@ function codexState(sub, checkLogin) {
 // as a stored hold would (`hold`), so everything the order does not take still waits for Claude.
 // A repo pinned to Token Pass has its own decision (decidePinned), recorded beside it as `pinned`: `moved`
 // is where its new coding work goes. The worker policy allows a start there only on that record, so one
-// not written (a dry run, a failed write) moves nothing. `ctx.pinStays` is why its work that waits does.
+// not written (a dry run, a failed write) moves nothing. `ctx.pinStays` is why its work that waits does, and
+// `ctx.baseMoved` where a worker on the batch base goes, or null (start-basefix.mjs), and `ctx.baseHeld` what
+// holds every such worker (baseCreditHeld).
 //   -> { chain: the vendor new coding work goes to, or null, hold: the usage hold to set, or null, moved,
 //        record: what the pass's decision record says of the Claude order (chainRecord), or null }
 export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
@@ -145,7 +152,8 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
   const p = before.pin ? decidePinned({ ...before.pin, prev: before.prev.pinned }) : null;
   let moved = p?.chain ?? null;
   ctx.pinStays = p?.stays ?? null;
-  const unrecorded = (why) => { if (moved) ctx.pinStays = `its move to ${moved.label} was not recorded (${why})`; moved = null; };
+  ctx.baseMoved = p?.base ?? null;
+  const unrecorded = (why) => { if (moved) ctx.pinStays = `its move to ${moved.label} was not recorded (${why})`; moved = null; ctx.baseMoved = null; };
   if (d.line) report.advanced.push(d.line);
   if (dry) unrecorded('dry run');
   else {
@@ -156,7 +164,14 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
     }
   }
   if (p?.line && (moved || !p.chain)) report.advanced.push(p.line);
+  ctx.baseHeld = baseCreditHeld(ctx);
   return { chain: d.chain, hold: !usageHold && before.still ? before.still : null, moved, record: chainRecord({ applies: before.applies, claude, walk: before.walk, decision: d }) };
+}
+// What holds every worker on the batch base: the repo's Token Pass pin at its credit limit, with nowhere for
+// such a worker to move.   -> { why, paused: the credit and its reset, as a queue row keeps them } | null
+function baseCreditHeld(ctx) {
+  const gate = pinnedToTokenPass(ctx.repoSub) && ctx.repoGo?.kind === 'limit' && !ctx.baseMoved ? ctx.repoGo : null;
+  return gate && { why: `${subTitle(gate.sub)} is ${gate.why}; ${ctx.pinStays}`, paused: { type: creditType(gate.sub.tool), resets_at: gate.resetsAt ?? null } };
 }
 // The pick for ticket `t` where the pinned repo's order takes it (`moved`, chainAfter's), or undefined
 // where it does not: new coding work only, as chainTakes reads it. One an older order marked as moved

@@ -54,17 +54,22 @@ export function vendorRoute(vendor, subs = L.readSubscriptions(E.subscriptionsPa
   return servesModel(kind, sub.model) && !E.endpointModelWhy(kind, sub.model) ? { go: sub } : null;
 }
 
+// Whether `ticket` is the key of the batch base's own worker (a base fix, epic review or check try).
+const onBase = (ticket) => { try { const base = ticket ? E.batchBase() : null; return !!base && ticket === E.baseFixKey(base); } catch { return false; } };
+
 // Where new work of a repo pinned to Token Pass `route` moved to, as the pass recorded it, its credit used
 // up (fallback-state.mjs `pinned`). The record names only the vendor: the pin, the setting, the order and
 // that vendor's subscription and permission are read again here, so neither the record nor the
-// environment supplies a key, a login or a model.   -> vendorRoute's, or null
-export function movedRoute(route) {
+// environment supplies a key, a login or a model. The batch base's worker (`ticket` its key) goes
+// to `base_to` where the record has one, as it never moves to Codex.   -> vendorRoute's, or null
+export function movedRoute(route, ticket = null) {
   try {
     if (!pinnedToTokenPass(route)) return null;
     const { pinned } = readFallbackState();
     const { on, order } = E.vendorFallback();
-    if (!pinned?.to || pinned.key_file !== route.go.dir || !on || !order.includes(pinned.to)) return null;
-    return vendorRoute(pinned.to);
+    const to = onBase(ticket) ? pinned?.base_to ?? pinned?.to : pinned?.to;
+    if (!to || pinned.key_file !== route.go.dir || !on || !order.includes(to)) return null;
+    return vendorRoute(to);
   } catch { return null; }
 }
 
@@ -76,13 +81,14 @@ export function recordedVendor(t, route) {
 }
 
 // Where a later session of `ticket` runs once it started on another vendor than its Token Pass pin
-// `route`: the vendor its own queue row records, and nothing else of that row, read again as movedRoute
-// reads its own. It needs no move recorded now, as credit coming back clears that record.
+// `route`: the vendor its own queue row (the batch base's worker: the queue's base_fix) records, and nothing
+// else of that row, read again as movedRoute reads its own. It needs no move recorded now, as credit coming back clears that record.
 //   -> { go } | null
 export function recordedRoute(route, ticket) {
   try {
     if (!ticket || !pinnedToTokenPass(route)) return null;
-    const vendor = recordedVendor(E.readQueueOrNull()?.tickets?.[ticket], route);
+    const q = E.readQueueOrNull();
+    const vendor = recordedVendor(onBase(ticket) ? { login: { go: q?.base_fix?.go } } : q?.tickets?.[ticket], route);
     return vendor ? vendorRoute(vendor) : null;
   } catch { return null; }
 }
@@ -138,7 +144,8 @@ export function workerHold(env, route = configuredRoute(), modelOf = nativeModel
   const hold = routeHold(env, route, modelOf);
   if (!hold) return null;
   const later = ['RESUME', 'START_STAGE', 'TASK'].some((k) => env['AUTOPILOT_' + k]);
-  const others = [...(later ? [] : [movedRoute]), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute] : [])];
+  const starts = !later || (!env.AUTOPILOT_RESUME && !env.AUTOPILOT_START_STAGE && onBase(ticket));
+  const others = [...(starts ? [movedRoute] : []), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute] : [])];
   return others.some((of) => { const r = of(route, ticket); return r && !routeHold(env, r, modelOf); }) ? null : hold;
 }
 // Why a start was refused before any worker ran, from its output, without its FAIL mark: this check's hold, or

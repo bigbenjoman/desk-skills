@@ -135,12 +135,15 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
 //   gate       the pin's own start gate (go-usage.mjs goStartGate): { sub, why, spent, resetsAt }
 //   fallback   desk-env vendorFallback()
 //   walk       walkChain's result, or null where it was not walked
+//   baseWalk   the same walk without Codex, for a worker on the batch base, which commits and pushes
 //   prev       the record's `pinned` (fallback-state.mjs)
 // -> { pinned: what to record, or null, chain: walk.pick with `from`, what a start line says it left, or
-//      null, line: what a switch says, or null, stays: why work that waits is not moved }
-export function decidePinned({ gate, fallback, walk, prev }) {
+//      null, base: the same for a worker on the batch base, line: what a switch says, or null, stays: why
+//      work that waits is not moved }
+export function decidePinned({ gate, fallback, walk, baseWalk = walk, prev }) {
   const left = subTitle(gate.sub);
   const pick = gate.spent && fallback.on ? walk?.pick ?? null : null;
+  const basePick = pick && isEndpointVendor(baseWalk?.pick?.vendor) ? baseWalk.pick : null;
   const was = prev?.key_file === gate.sub.dir ? prev.to : null;
   const skipped = (walk?.skipped ?? []).map((s) => s.why).join('; ');
   const from = `${left}, out of credit ${gate.resetsAt == null ? 'with no reset date known' : `until ${iso(gate.resetsAt).slice(0, 10)}`}`; // cut-ok: an ISO time's date
@@ -151,7 +154,7 @@ export function decidePinned({ gate, fallback, walk, prev }) {
   let line = null;
   if (pick && pick.vendor !== was) line = `fallback: new coding work moves from ${from}, to ${pick.label}${skipped ? ` (skipped: ${skipped})` : ''}`;
   else if (!pick && was) line = `fallback: new coding work ${gate.why ? 'waits for' : 'goes back to'} ${left}${gate.why ? `: ${stays}` : ', which has credit again'}; ${isEndpointVendor(was) ? `tickets that started on ${vendorLabel(was)} finish there` : `workers already running on ${vendorLabel(was)} finish their stage there`}`;
-  return { pinned: pick ? { key_file: gate.sub.dir, to: pick.vendor } : null, chain: pick && { ...pick, from }, line, stays };
+  return { pinned: pick ? { key_file: gate.sub.dir, to: pick.vendor, ...(basePick && basePick !== pick ? { base_to: basePick.vendor } : {}) } : null, chain: pick && { ...pick, from }, base: basePick && { ...basePick, from }, line, stays };
 }
 
 // A ticket whose next start the chain takes, while it is active: new coding work only. A resume, a fix
