@@ -16,6 +16,8 @@
 // desk_may_act `no`), less any put off or already with a live session, and needs-you's checks after merge
 // that need a person, which have no root there. Two asks join where their action code is the same
 // (step-acts.mjs), or where both wait on the same other person. Beside those:
+//   - the candidates a repo's free slot refused on a question only the person settles are one ask, which
+//     recommends desk's drafts (unblock-backlog.mjs)
 //   - a repo's merged tickets with a deploy step still to run are one deploy window (deployStep)
 //   - a repo where a production step waits with no session on it, and whose §4 Production owner names no
 //     one, is asked who that is, and the answer is written to that row
@@ -34,6 +36,7 @@ import { fileURLToPath } from 'node:url';
 import { EXIT, approveOf, asksApproval, crashShowsPerson, designHold, personStepPark, readQueueSeen } from './batch-state.mjs';
 import { bumpLevel, isDependabot, untended, untendedMode } from './dependabot.mjs';
 import * as E from './desk-env.mjs';
+import { triageOf } from './desk-q-model.mjs';
 import { dollars, readLedger, repoName, reservations, utcDay } from './desk-spend.mjs';
 import { digestDir, markPage } from './digest.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
@@ -45,12 +48,11 @@ import { logRecordRun } from './needs-you-records.mjs';
 import { itemPr, one } from './needs-you-shared.mjs';
 import { deadlineOf, expired, putOffFor, readRegister } from './not-now.mjs';
 import { cap, plural } from './page-words.mjs';
-import { listsPath } from './pass/pr-lists.mjs';
-import { openCache } from './read-cache.mjs';
+import { keptOpenPrs } from './pass/pr-lists.mjs';
 import { personName, unsetRow } from './route-step.mjs';
 import { actName } from './step-acts.mjs';
-import { actionOf, byRank, unblockView } from './unblock-view.mjs';
-import { TRACKER_KEY } from './wait-graph.mjs';
+import { ASK_PREFIX } from './unblock-backlog.mjs';
+import { actionOf, askedOf, byRank, unblockView } from './unblock-view.mjs';
 
 const VERSION = 1;
 const KEEP_MS = 14 * 24 * 60 * 60 * 1000;
@@ -124,6 +126,16 @@ const checkAsks = (items) => items.filter((i) => i.kind === 'follow' && !forSess
   return { sig: who ? othersSig(who) : act === 'deploy' ? `you ${i.r.slug} deploy` : `you ${act}`, act, who, authority: 'person:', holds_worker: false, startable: [], closes: [id], since: [since],
     members: [{ id, kind: 'follow', act, repos: [i.r.slug], batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, production: i.steps.some(onProduction), since, what: act === 'deploy' ? `run the deploy steps of ${i.ticket}` : `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
 });
+
+// The question of `i`, a repo's one item for the candidates its free slot refused on a topic only the person
+// settles (unblock-backlog.mjs), without the reasons and recommendation needs-you prints after it.
+const refusedText = (i) => one(i.need.split(` Blocked: ${i.blocked}`)[0]);
+// Those items as asks: the item recommends desk's drafts, and answering it lets each ticket it names start. The
+// map has the repo's backlog root only while a slot is free.
+const refusedAsks = (view, items) => items.filter((i) => i.kind === 'ask' && i.need.startsWith(ASK_PREFIX) && !i.theirs).map((i) => ({
+  sig: `you ${i.r.slug} refused`, act: 'refused', who: null, authority: 'person:', holds_worker: view.repos.some((r) => r.roots.some((x) => x.id === `backlog:${i.r.slug}`)), startable: i.until.map((k) => `${i.r.slug}\t${k}`), closes: [], since: [isoOf(i.since)],
+  members: [{ id: `refused:${i.r.slug}`, kind: 'refused', act: 'refused', repos: [i.r.slug], batch: i.r.batch ?? null, key: 'refused candidates', pr: null, item: i.t.key, since: isoOf(i.since), what: 'settle what holds the refused candidates', detail: refusedText(i) }],
+}));
 
 // An ask of the person about `m`, a member needs-you has no item for: it frees no ticket.
 const loneAsk = (sig, m) => ({ sig, act: m.act, who: null, authority: 'person:', holds_worker: false, startable: [], closes: [], since: [m.since], members: [{ batch: null, pr: null, item: null, ...m }] });
@@ -219,7 +231,7 @@ function asksAbout(m, items, keys, verb, words) {
 // alone names it, as any other key or number means that repo's own.
 function asksElse(i, m) {
   if (['follow', 'plan-first'].includes(i.kind) || i.t.key.startsWith('stuck-pr:') || (i.t.key === m.key && i.kind !== 'duplicate')) return false;
-  const here = m.repos.includes(i.r.slug), names = namesOf(m).filter((k) => here || TRACKER_KEY.test(k));
+  const here = m.repos.includes(i.r.slug), names = namesOf(m).filter((k) => here || E.JIRA_KEY.test(k));
   const named = [i.step, i.finished, i.ticket, i.blocker, i.waitsOn, i.lifts, i.on, i.deadRoot, ...(i.outside ?? []), ...(i.until ?? []), ...(i.openPr?.match(/#\d+/g) ?? [])];
   return named.some((k) => names.includes(k)) || (here && !!m.pr && (itemPr(i) === m.pr || ownsPr(i, m.pr)));
 }
@@ -235,10 +247,14 @@ function whyLeft(m, i, keys, verb) {
   if (personStepPark(i.t)) return `${i.t.key} is your own step, which no worker takes. Once it is Done in Jira, drop it from the batch on its own.`;
   return `${verb} does not answer ${i.t.key}, which takes ${i.actions.map(([a]) => a).join(', ')}. Answer that one on its own.`;
 }
-// Whether item `i` still asks what member `m` was listed as asking: a ticket may have parked again since.
-const asksSame = (m, i) => (m.item ? stepsText(i) === m.detail : i.t.key !== m.key || (one(i.t.park?.question) || null) === m.detail);
+// Whether item `i` still asks what member `m` was listed as asking: a ticket may have parked again since, or
+// triage may have left it another question.
+function asksSame(m, i) {
+  if (m.item) return (m.kind === 'refused' ? refusedText(i) : stepsText(i)) === m.detail;
+  return i.t.key !== m.key || (one(askedOf(i.t, triageOf(i.r, i.t.key))) || null) === m.detail;
+}
 // Whether member `m` is one needs-you lists, so an answer with no item to record on is not recorded at all.
-const listed = (m) => ['ticket', 'pr', 'epic-pr', 'follow'].includes(m.kind);
+const listed = (m) => ['ticket', 'pr', 'epic-pr', 'follow', 'refused'].includes(m.kind);
 
 // The action of item `i` that records answer `verb`, with `words` or none: its own, or for a parked question
 // the one its line takes in place of done, answer or approve. Null where it takes none: a check never reads as
@@ -247,8 +263,10 @@ const STANDS_FOR = { answer: ['resume'], resume: ['answer'], done: ['resume', 'a
 // Whether item `i` is a park on a write awaiting approval, its text on it or, where the park is incomplete, missing.
 // A feature's spine asks for approval in the same words, and takes `approve` as its own answer.
 const holdsWrite = (i) => !!approveOf(i.t) || (asksApproval(i.t.park?.question) && !i.actions?.some(([a]) => a === 'approve'));
+// The answers that put an ask off.
+const PUTS_OFF = ['not-now', 'waiting'];
 // The answers that never send such a write on. Any other is given on the ticket itself.
-const SENDS_NOTHING = ['not-now', 'waiting', 'drop'];
+const SENDS_NOTHING = [...PUTS_OFF, 'drop'];
 function actionFor(i, verb, words = '') {
   if (holdsWrite(i) && !SENDS_NOTHING.includes(verb)) return null;
   const takes = (i.actions ?? []).map(([a]) => a.split(' ')[0]);
@@ -329,15 +347,14 @@ const APPROVALS = ['signoff', 'prod', 'priced'];
 // Dependabot PR leaves the list once GitHub shows it merged or closed.
 const LONE_ANSWERS = { 'prod-owner': ['answer'], bump: [], 'bump-review': [] };
 const OWNER_NAME = { verb: 'answer', words: '"me", or the name of who does' };
-// Which of `verbs` the app offers for group `g`: [{ verb, needs_text, hint }], those every member takes, in
-// every repo that asks about it, with nothing beside it left unanswered. `needs_text` where a member's item
-// refuses it without words, as it does one that puts off an item others wait behind with no owner named, or its
-// recommendation asks for them (`hint`).
-const PUTS_OFF = ['not-now', 'waiting'];
 // Whether `was`, member `m`'s answer, put it off until a time now past. An item has a deadline of its own in the
 // not-now register, so this is for a member that has none.
 const lapsed = (m, was, now) => PUTS_OFF.includes(was.action) && !m.asked.length && !listed(m) && expired({ deadline: deadlineOf(was.at, putOffFor(was.text).days) }, now);
 const holdsOthers = (i) => Math.max(i.behind ?? 0, i.r.q ? heldBehind(i.r, i.t.key) : 0) > 0;
+// Which of `verbs` the app offers for group `g`: [{ verb, needs_text, hint }], those every member takes, in
+// every repo that asks about it, with nothing beside it left unanswered. `needs_text` where a member's item
+// refuses it without words, as it does one that puts off an item others wait behind with no owner named, or its
+// recommendation asks for them (`hint`).
 function answersOf(g, items, verbs) {
   const keys = g.members.flatMap(namesOf), each = g.members.flatMap(inEach), own = each.map((m) => itemFor(m, items)), found = own.filter(Boolean);
   const { verb: named = 'done', words: hint = '' } = (g.act === 'prod-owner' ? OWNER_NAME : RECOMMENDED[g.act]) ?? {}, lone = LONE_ANSWERS[g.act];
@@ -379,7 +396,7 @@ export function buildAsks(view, items = [], { spend = [], last = null, now = Dat
   const label = (m) => (slugs.length > 1 ? `${m.key} (${m.repos.map((repo) => names[slugs.indexOf(repo)] ?? repo).join(', ')})` : m.key);
   const bySig = new Map();
   const waiting = [...mapAsks(view, items), ...checkAsks(items)];
-  for (const a of [...waiting, ...ownerAsks(slugs, waiting, items, unowned, claimed), ...bumpAsks(slugs, bumps)]) bySig.set(a.sig, [...(bySig.get(a.sig) ?? []), a]);
+  for (const a of [...waiting, ...refusedAsks(view, items), ...ownerAsks(slugs, waiting, items, unowned, claimed), ...bumpAsks(slugs, bumps)]) bySig.set(a.sig, [...(bySig.get(a.sig) ?? []), a]);
   const answered = {};
   const groups = [...bySig.values()].map((asks) => {
     const all = (k) => [...new Set(asks.flatMap((a) => a[k]))];
@@ -443,11 +460,11 @@ function heldBySession(m) {
   const [slug] = m.repos, { queue, state } = E.batchPaths(slug, m.batch);
   try { return pushClaim({ slug, stateDir: state }, readQueueSeen(queue), readRegister(state, { write: false }))(m.key) != null; } catch { return false; }
 }
-// Repo `slug`'s open PRs as its passes last listed them, or, where they keep no list now (a batch at rest), as
-// GitHub has them, under §3 read-others.
-function openPrs(slug, now) {
-  const kept = openCache(listsPath(join(E.batchPaths(slug).state, 'cache'), rowOf(slug, 'gh-repo')), { now }).get('open')?.prs;
-  if (kept) return kept;
+// Repo `slug`'s open PRs as its passes last listed them, or, where they keep no list now (a batch at rest) and
+// `live` is set, as GitHub has them, under §3 read-others.
+function openPrs(slug, now, live) {
+  const kept = keptOpenPrs(E.batchPaths(slug).state, rowOf(slug, 'gh-repo'), now);
+  if (kept || !live) return kept ?? [];
   try { return E.repoPermissionOrUnset(slug, 'read-others') === 'yes' ? READS.othersPrs({ slug }) : []; } catch { return []; }
 }
 // What PR `p` waits on a person for, where the merge driver last held it only for want of a clean review at its
@@ -461,17 +478,17 @@ function reviewAct(slug, p) {
 }
 // Its Dependabot PRs to ask about: `bump`, one desk never merges, or `bump-review`, one the merge driver tries
 // under the untended rule and holds for a review, as no worker reviews it.
-function dependabotBumps(slug, now) {
+function dependabotBumps(slug, now, live) {
   const late = untendedMode((id) => rowOf(slug, id)) === 'on';
-  return openPrs(slug, now).filter((p) => isDependabot(p.author?.login)).flatMap((p) => {
+  return openPrs(slug, now, live).filter((p) => isDependabot(p.author?.login)).flatMap((p) => {
     const act = bumpLevel(p.title) === 'major' ? 'bump' : late && untended(p, now) ? reviewAct(slug, p) : null;
     return act ? [{ number: p.number, title: p.title, createdAt: p.createdAt, act }] : [];
   });
 }
-// What buildAsks asks about beside the map and needs-you's items, over the repos of `view`. It may ask GitHub,
-// but never in a list read from the mirror alone (needs-you-mirror.mjs setMirror).
-function besideMap(view, now) {
-  const found = new Map(view.repos.map((r) => [r.slug, dependabotBumps(r.slug, now)]));
+// What buildAsks asks about beside the map and needs-you's items, over the repos of `view`. It asks GitHub only
+// where `live` is set.
+function besideMap(view, now, { live = false } = {}) {
+  const found = new Map(view.repos.map((r) => [r.slug, dependabotBumps(r.slug, now, live)]));
   return { unowned: ownerUnset, claimed: heldBySession, bumps: (slug) => found.get(slug) };
 }
 
@@ -481,7 +498,7 @@ export function askList({ dir = digestDir(), now = Date.now() } = {}) {
   const view = unblockView({ now, dir: viewDir(dir) });
   const { items } = collect({ now, reads: null });
   // Read before the lock is taken: it may ask GitHub.
-  const beside = besideMap(view, now);
+  const beside = besideMap(view, now, { live: true });
   mkdirSync(dir, { recursive: true });
   return withDirLock(lockIn(dir), () => {
     const asks = buildAsks(view, items, { spend: readLedger(), last: readAsks(dir), now, ...beside });
@@ -490,8 +507,15 @@ export function askList({ dir = digestDir(), now = Date.now() } = {}) {
   });
 }
 
-// The person's own groups over needs-you's `items` (collect), as the desk app's Inbox draws them, or null with no
-// repo configured. Writes nothing: an answer to one names its `seen` (answerSeen).
+// The groups the desk app shows, over needs-you's `items` (collect), or null with no repo configured. Writes nothing
+// and never asks GitHub, so the list and the check of an answer to it (answerSeen) are built from the same reads.
+function appGroups(items, { dir, now }) {
+  if (!E.configuredRepos().length) return null;
+  const view = unblockView({ now, dir: viewDir(dir), keep: false });
+  return buildAsks(view, items, { spend: readLedger(), last: readAsks(dir), now, ...besideMap(view, now) }).groups;
+}
+
+// The person's own of those as the app's Inbox draws them, or null: an answer to one names its `seen`.
 // -> [{ seen, act, title, tickets, price, recommendation, answers, recommended, put_off, answered, members }]
 //   tickets     how many it frees, as the map counts them
 //   answers     answersOf's; `recommended` the verb of the one its recommendation names, or null
@@ -502,10 +526,7 @@ export function askList({ dir = digestDir(), now = Date.now() } = {}) {
 //               the ids of the list's own items for it, and `map` the slug of the repo whose unblock map has it as
 //               a root, null for one with none
 export function inboxAsks(items, { dir = digestDir(), now = Date.now() } = {}) {
-  if (!E.configuredRepos().length) return null;
-  const view = unblockView({ now, dir: viewDir(dir), keep: false });
-  const { groups } = buildAsks(view, items, { spend: readLedger(), last: readAsks(dir), now, ...besideMap(view, now) });
-  return groups.filter((g) => !g.who).map((g) => {
+  return appGroups(items, { dir, now })?.filter((g) => !g.who).map((g) => {
     const [m] = g.members, answers = answersOf(g, items, OFFERED), [off] = answersOf(g, items, ['not-now']), done = g.members.every((x) => x.answered && !x.asked.length);
     return {
       seen: seenOf(g), act: g.act, title: g.members.length > 1 ? `${cap(actName(g.act) ?? m.what)}, ${g.members.length} together` : cap(m.what),
@@ -515,14 +536,14 @@ export function inboxAsks(items, { dir = digestDir(), now = Date.now() } = {}) {
       members: g.members.map((x) => ({ id: x.id, key: x.key, label: x.label, repos: x.repos, detail: x.detail ?? x.what, items: inEach(x).map((y) => itemFor(y, items)).filter(Boolean).map(itemId),
         map: x.map ?? null, answered: x.answered })),
     };
-  });
+  }) ?? null;
 }
 
 // answerGroup for the group whose code the app was given, `seen`, over a list built now.
 export function answerSeen({ seen, verb, text = '', dir = digestDir(), now = Date.now() }) {
-  const g = askList({ dir, now })?.groups.find((x) => seenOf(x) === seen);
+  const { items } = collect({ now, reads: null }), g = appGroups(items, { dir, now })?.find((x) => seenOf(x) === seen);
   if (!g) return { ok: false, lines: ['What this group asks has changed since it was shown, so nothing was recorded. Read it again, then answer it.'] };
-  const { items } = collect({ now, reads: null }), offered = answersOf(g, items, [verb])[0];
+  const offered = answersOf(g, items, [verb])[0];
   if (!offered || !(OFFERED.includes(verb) || verb === 'not-now')) return { ok: false, lines: [`${verb} does not answer every part of this group, so nothing was recorded. Answer each one on its own.`] };
   if (offered.needs_text && !text) return { ok: false, lines: [`${verb} needs words to go with it, so nothing was recorded.`] };
   return answerGroup({ n: g.n, group: g, verb, text, dir, now });
@@ -549,7 +570,7 @@ export function answerGroup({ n, group = null, verb, text = '', dir = digestDir(
   const g = group ?? readAsks(dir)?.groups.find((x) => x.n === n);
   if (!g) return { ok: false, lines: [`No group ${n} is on the last list, so nothing was recorded. Run list again.`] };
   const mark = () => markPage(dir, (l) => l.startsWith(`- [ ] **${n}.** `), `answered ${new Date(now).toISOString()}`);
-  if (g.act === 'prod-owner' && !['not-now', 'waiting'].includes(verb)) {
+  if (g.act === 'prod-owner' && !PUTS_OFF.includes(verb)) {
     const res = nameOwner(g, verb, text);
     if (res.ok) mark();
     return res;
@@ -600,7 +621,8 @@ export function answerGroup({ n, group = null, verb, text = '', dir = digestDir(
   withDirLock(lockIn(dir), () => {
     const kept = readAsks(dir) ?? {}, at = new Date(now).toISOString();
     const answered = { ...kept.answered, ...Object.fromEntries(Object.values(took).map((m) => [m.id, { at, action: verb, text: words, since: m.since, repos: m.repos }])) };
-    writeJsonAtomic(fileIn(dir), { ...kept, answered });
+    // The app may answer before any list was kept.
+    writeJsonAtomic(fileIn(dir), { v: VERSION, at, groups: [], numbers: {}, ...kept, answered });
   });
   if (ok) mark();
   return { ok, lines };

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { addAsk, readAsks, removeAsk } from './asks.mjs';
 import { clipText } from './cut-text.mjs';
 import { reservedQuestions } from './decisions.mjs';
+import * as E from './desk-env.mjs';
 import { isEpic } from './desk-q-eta.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { draftedCriteria, noTestableOutcome } from './ticket-fill.mjs';
@@ -34,23 +35,21 @@ const ADMIT_MS = 14 * 60 * 1000;
 export const refusedKeys = (mine) => (repoRefusals(mine)?.reasons ?? []).map((r) => r.key);
 
 // intake.mjs admit on `key` into the repo's standing batch, whichever batch this process is pinned to:
-// { ran: false } where another intake holds the lock, else { admitted, wrote, why }, `wrote` whether it wrote
-// the criteria.
+// { ran: false } where another intake holds the lock or a usage limit stopped its triage, as neither refused
+// it, else { admitted, wrote, why }, `wrote` whether it wrote the criteria.
 function runAdmit(key) {
   const { DESK_DEFAULT_BRANCH: _b, DESK_BATCH: _n, DESK_QUEUE: _q, DESK_AUTOPILOT_STATE: _s, ...env } = process.env;
   const r = spawnSync(process.execPath, [join(HERE, 'intake.mjs'), 'admit', key, '--by', 'unblock', '--draft-criteria', '--assign', 'no', '--json'], { encoding: 'utf8', env, timeout: ADMIT_MS, maxBuffer: 64 << 20 });
   if (r.error?.code === 'ETIMEDOUT') return { admitted: false, why: `its triage ran past ${ADMIT_MS / 60000} minutes and was stopped` };
-  let res = null;
-  try { res = JSON.parse(String(r.stdout).split('\n').filter((l) => l.startsWith('{')).pop() ?? ''); } catch { /* said below */ }
-  if (!res) return { admitted: false, why: `the admit gave no answer (${String(r.stderr ?? '').trim().split('\n').pop() || `exited ${r.status ?? r.signal}`})` };
-  if (res.ran === false && !res.error) return { ran: false };
-  const said = (res.lines ?? []).filter((l) => l.startsWith(`not admitted ${key}: `) || l.startsWith('admits nothing: ')).pop() ?? res.error ?? (res.lines ?? []).at(-1) ?? 'the admit said nothing';
-  return { admitted: !!res.admitted?.includes(key), wrote: (res.lines ?? []).some((l) => l.startsWith(`fill: wrote Acceptance criteria`)), why: said.replace(`not admitted ${key}: `, '') };
+  const { ok, busy, limited, why = '' } = E.admitResult(r, key);
+  if (busy || limited) return { ran: false };
+  // The line as the report's JSON quotes it.
+  return { admitted: ok, wrote: String(r.stdout).includes('"fill: wrote Acceptance criteria'), why: why.replace(`not admitted ${key}: `, '') };
 }
 
 // ---- the batched ask ---------------------------------------------------------------------------
 
-const ASK_PREFIX = 'Refused for a free slot on a question only you settle:';
+export const ASK_PREFIX = 'Refused for a free slot on a question only you settle:';
 const WORDS = 400;
 const askOf = (t) => `${t.key}: ${clipText(t.questions.join(' · ').replace(/\s+/g, ' '), WORDS)}`;
 const draftOf = (t) => `${t.key}: ${t.drafts.map((c, i) => `AC${i + 1}: ${c}`).join(' · ').replace(/\s+/g, ' ')}`;

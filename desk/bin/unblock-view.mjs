@@ -109,6 +109,14 @@ const ACTIONS = [
 ];
 export const actionOf = (question) => ACTIONS.find(([, re]) => re.test(String(question ?? '')))?.[0] ?? null;
 
+// What ticket `t` asks its person, in full, given its triage record `rec`: its park's own question, or every
+// question triage left open, which a hold's text beside them never stands for. Null where it asks nothing.
+export function askedOf(t, rec) {
+  const park = t?.park?.question ?? null;
+  if (!((t?.open_questions ?? 0) > 0) || (t.state === 'parked' && !isHeld(t))) return park;
+  return openUnknowns(rec?.unknowns, t).join(' · ') || (park ?? `${t.open_questions} triage question(s) open`);
+}
+
 // The code root `n` shares, from the words it has. A question of triage's: the one all of those still
 // open share, as an answer to one leaves the rest. The person's own step, or a ticket in no batch: the first
 // its question, its own triage summary or its summary as a blocker names; a step parked by its label says
@@ -306,7 +314,7 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
     const epic = n.kind === 'pr' && into.some((e) => e.kind === 'epic-merge');
     roots.push({ id, kind: epic ? 'epic-pr' : n.kind, key: n.key, label: `${epic ? 'epic ' : ''}${n.key}`, repo: n.repo ?? null, batch: n.batch ?? null, action: c.action, act: c.act ?? null, who: c.who, authority: c.authority,
       desk_may_act: mayAct(c.authority), holds_worker: f.holdsWorker, frees: f.frees, since, age_hours: since == null ? null : Math.max(0, Math.round((now - Date.parse(since)) / HOUR_MS * 10) / 10),
-      dead: dead(id), state: n.t?.state ?? null, ticket: n.kind === 'pr' ? prOf(n).t?.key ?? null : null, question: n.t?.park?.question ?? null, together: c.together });
+      dead: dead(id), state: n.t?.state ?? null, ticket: n.kind === 'pr' ? prOf(n).t?.key ?? null : null, question: askedOf(n.t, n.b?.triage?.(n.key)), together: c.together });
   }
   roots.sort((a, b) => byRank(a, b) || a.id.localeCompare(b.id));
 

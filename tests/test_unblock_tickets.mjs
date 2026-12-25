@@ -29,7 +29,7 @@ const json = (f) => JSON.parse(readFileSync(f, 'utf8'));
 // ---- the stand-ins -------------------------------------------------------------------------------
 // The scripts that find a neighbour by their own path are copies, so they run the fake triage.sh.
 for (const f of ['unblock-pass.mjs', 'unblock-acts.mjs', 'unblock-backlog.mjs', 'intake.mjs', 'epic-plan.mjs']) copyFileSync(join(REAL, f), join(bin, f));
-writeFileSync(join(bin, 'triage.sh'), `#!/bin/sh\necho "$1 fills=$DESK_TRIAGE_FILLS" >> "${T}/triage.calls"\ncp "${T}/recs/$1.json" "${state}/triage/$1.json"\n`, { mode: 0o755 });
+writeFileSync(join(bin, 'triage.sh'), `#!/bin/sh\necho "$1 fills=$DESK_TRIAGE_FILLS" >> "${T}/triage.calls"\nif [ -f "${T}/recs/$1.limit" ]; then cat "${T}/recs/$1.limit"; exit 3; fi\ncp "${T}/recs/$1.json" "${state}/triage/$1.json"\n`, { mode: 0o755 });
 for (const f of readdirSync(REAL)) if (f !== 'triage.sh' && !existsSync(join(bin, f))) symlinkSync(join(REAL, f), join(bin, f));
 const store = join(T, 'jira.json'), calls = join(T, 'jira.calls');
 writeFileSync(join(fakes, 'desk-jira'), `#!${process.execPath}
@@ -314,6 +314,13 @@ execFileSync('git', ['init', '-q', '-b', 'main', main]);
   fresh(); rec('LOOM-6', { lane: 'C', lane_reason: 'needs a plan' }); refused({ 'LOOM-6': BARE }); jira({ 'LOOM-1': { description: '' }, 'LOOM-6': { description: text } });
   step(); step();
   t('DS-1815 AC1 one the admit refuses for another reason keeps its criteria, is not admitted, and is not tried again that day', [/AC1: Given a warp/.test(desc('LOOM-6')), json(join(queueDir, 'queue.json')).tickets['LOOM-6'] ?? null, root('LOOM-6'), triaged().length, /^its criteria were written, but it was not admitted: lane C/.test(ledger().find((e) => e.kind === 'regroom')?.detail)], [true, null, ['failed regroom:LOOM-6'], 1, true]);
+
+  // Its triage stopped at the usage limit: nothing refused it, so the next step tries it again.
+  fresh(); writeFileSync(join(recs, 'LOOM-6.limit'), 'triage stopped at the weekly usage limit, which resets at 2027-01-15 08:00 UTC\n');
+  refused({ 'LOOM-6': BARE }); jira({ 'LOOM-1': { description: '' }, 'LOOM-6': { description: text } });
+  step(); step();
+  t('DS-1815 AC1 one whose triage a usage limit stopped is not recorded as failed, and is tried again', [root('LOOM-6'), triaged().length], [[], 2]);
+  rmSync(join(recs, 'LOOM-6.limit'));
 
   // An open question that is no reserved topic, only one triage had no recommendation for.
   const NAME = 'Which of two names?';

@@ -64,7 +64,7 @@ const POST_LAUNCH = /\bpost[\s_-]?launch\b/i;
 // Park kinds desk clears by itself: a date, or a step desk runs.
 const DESK_KINDS = ['date', ...DESK_STEP_KINDS];
 // A tracker key (PROJ-123) names one ticket in every repo; an issue-<n> or a work id only within its own.
-export const TRACKER_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+const TRACKER_KEY =/^[A-Z][A-Z0-9_]*-\d+$/;
 
 const OUTSIDE = '';
 const idOf = (batch, key) => `${batch}\t${key}`;

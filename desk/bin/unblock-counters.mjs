@@ -30,8 +30,7 @@ import { issueTitled } from './gh-confirm.mjs';
 import { jiraSearch } from './jira-search.mjs';
 import { withBodyFile } from './jira-writer.mjs';
 import { andList } from './needs-you-contract.mjs';
-import { listsPath } from './pass/pr-lists.mjs';
-import { openCache } from './read-cache.mjs';
+import { keptOpenPrs } from './pass/pr-lists.mjs';
 import { isLockfile } from './test-scope.mjs';
 import { lastLine } from './ticket-fill.mjs';
 import { entry as ledgerEntry, print as inputsOf } from './unblock-entry.mjs';
@@ -88,7 +87,7 @@ export function collisions(root, prs, globs = []) {
 
 // The repo's open PRs as the passes last listed them, with the batches' own, less any a batch knows has closed.
 function openPrs({ mine, dir, repo, now }) {
-  const kept = openCache(listsPath(join(dir, 'cache'), repo), { now }).get('open')?.prs ?? [];
+  const kept = keptOpenPrs(dir, repo, now) ?? [];
   const recorded = mine.flatMap((b) => Object.values(b.q?.tickets ?? {})).map(prStatusOf).filter(Boolean);
   const prs = new Map(kept.filter((p) => !p.isCrossRepository).map((p) => [Number(p.number), { number: Number(p.number), head: p.headRefOid, base: p.baseRefName }]));
   for (const s of recorded) { if (s.state === 'OPEN') prs.set(Number(s.pr), { number: Number(s.pr), head: s.head, base: s.base }); else prs.delete(Number(s.pr)); }

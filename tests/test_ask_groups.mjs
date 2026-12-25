@@ -22,7 +22,8 @@ const { buildView } = await import('../desk/bin/unblock-view.mjs');
 const { checkin, digestDir } = await import('../desk/bin/digest.mjs');
 const { addClaim, putOffEntry } = await import('../desk/bin/not-now.mjs');
 const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
-const { labelPark } = await import('../desk/bin/batch-state.mjs');
+const { ASK_PREFIX } = await import('../desk/bin/unblock-backlog.mjs');
+const { labelPark } =await import('../desk/bin/batch-state.mjs');
 const { ROUTED_FILE } = await import('../desk/bin/route-step.mjs');
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -217,6 +218,29 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('AC5 the group left keeps its number', other.n, l.groups.find((g) => keys(g).includes('S-3')).n);
   const no = cli('answer', String(other.n), 'approve-all');
   t('an action it does not know is refused with the usage', [no.code, no.out.startsWith('usage: ')], [11, true]);
+}
+{
+  // A ticket waiting on triage's own questions has no park, so the group shows those, and an answer reaches one
+  // only while it still asks them.
+  const triage = (k, unknowns) => writeFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__ready', 'triage', `${k}.json`), JSON.stringify({ unknowns }));
+  const waits = { state: 'triaged', lane: 'A', open_questions: 1, added_at: ago };
+  place('acme__ready', { 'R-1': waits, 'R-2': waits, 'R-3': { ...held('R-1'), lane: 'A', open_questions: 1 } });
+  triage('R-1', ['OK to run the migration on production?']); triage('R-2', ['Approve the production flag?']); triage('R-3', ['OK to deploy the menu to production?']);
+  const g = askList().groups.find((x) => keys(x).includes('R-1')), shown = Object.fromEntries(g.members.map((m) => [m.key, m.detail]));
+  t('a group of triage questions shows each in full, beside a hold too', shown, { 'R-1': 'OK to run the migration on production?', 'R-2': 'Approve the production flag?', 'R-3': 'OK to deploy the menu to production?' });
+  triage('R-2', ['Approve the production price?']);
+  const res = cli('answer', String(g.n), 'approve'), left = JSON.parse(readFileSync(queueOf('acme__ready'), 'utf8')).tickets;
+  t('and approving it reaches no question triage has asked since', [res.code, /R-2[^\n]*: not recorded, as it asks something else/.test(res.out), left['R-1'].open_questions, left['R-2'].open_questions], [11, true, 0, 1]);
+}
+{
+  // DS-1815 AC2: the refused candidates' one item is a numbered ask, with the drafts as its recommendation.
+  place('acme__slot', {});
+  const slot = join(process.env.HOME, '.desk-autopilot', 'acme__slot');
+  addAsk(slot, `${ASK_PREFIX} K-1: What does a bolt cost?`, Date.now(), { until: ['K-1'], settles: 'admit', contract: { blocked: 'a worker slot is free and K-1 cannot start', why_you: 'it is a price', recommendation: 'take the criteria desk drafted (K-1: AC1: Given a bolt)', if_silent: 'it stays refused' } });
+  const g = group(askList(), 'refused');
+  t('DS-1815 AC2 refused candidates are one numbered ask that recommends the drafts', [Number.isInteger(g?.n), g?.members[0].detail, g?.recommendation, g?.frees.startable], [true, `${ASK_PREFIX} K-1: What does a bolt cost?`, 'take the criteria desk drafted (K-1: AC1: Given a bolt)', ['acme__slot\tK-1']]);
+  const res = cli('answer', String(g?.n), 'done', 'Answered on the ticket.');
+  t('DS-1815 AC2 and an answer to its number takes the item off the list', [res.code, readAsks(slot).length, group(askList(), 'refused') ?? null], [0, 0, null]);
 }
 {
   // What a group's answer is never recorded on: a question asked since, and a ticket outside the group that
