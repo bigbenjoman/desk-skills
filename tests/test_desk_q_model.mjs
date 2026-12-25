@@ -1,6 +1,6 @@
 // suite: desk-q's model builds the home view's JSON on its own and loads no terminal code, with the health watchdog's failing checks
 // layer: L2
-// covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs
+// covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs tests/desk_q_env.mjs
 // A Node process that imports desk-q-model.mjs alone builds home's JSON for a fixture repo under a
 // throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT, and it matches `desk-q --json home` for the same
 // state; and a resolve hook in that process sees every module it loads, through the build too, and
@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { LOGIN_VARS, cleanEnv } from './desk_q_env.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -25,9 +26,12 @@ mkdirSync(BIN);
 const fake = (name, body) => writeFileSync(join(BIN, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 fake('vm_stat', `echo 'Mach Virtual Memory Statistics: (page size of 4096 bytes)'; echo 'Pages free: 1000000.'`);
 fake('launchctl', 'exit 1');
+// A login of the caller's own, as a worker's shell has.
+process.env.CLAUDE_CONFIG_DIR = join(T, 'caller-login');
 // Each process reads available memory for itself, so a live reading would differ between the two builds.
-const env = { ...process.env, HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
-  DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), DESK_REPO_DIR: T, DESK_MEM_AVAIL_GB: '12', PATH: `${BIN}${delimiter}${process.env.PATH}` };
+const env = cleanEnv({ HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
+  DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), DESK_REPO_DIR: T, DESK_MEM_AVAIL_GB: '12', PATH: `${BIN}${delimiter}${process.env.PATH}` });
+t('a desk-q run is given no login of the shell that runs the suite', LOGIN_VARS.filter((k) => k in env), []);
 writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 
 // One repo with a batch: a running ticket and a triaged one.

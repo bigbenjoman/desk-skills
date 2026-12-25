@@ -173,7 +173,7 @@ export function withRulings(rf, rulings) {
   const esc = all.filter((r) => r.outcome !== 'uphold');
   if (esc.length) {
     const items = esc.map((r) => `${findingLine(r)} [the fix try's dispute: "${clip(r.dispute?.reasoning, SAID_MAX)}"; ${judgeSaid(r)}]`);
-    const lead = `${DISPUTED}a fix try disputed ${esc.length === 1 ? 'a review finding' : `${esc.length} review findings`} and the judge escalated ${esc.length === 1 ? 'it' : 'them'}, so ${esc.length === 1 ? 'it is' : 'they are'} yours to rule on`;
+    const lead = `${DISPUTED}a fix try disputed ${esc.length === 1 ? 'a review finding' : `${esc.length} review findings`} and the judge escalated ${esc.length === 1 ? 'it' : 'them'}, so a person rules on ${esc.length === 1 ? 'it' : 'them'}`;
     return { call: 'stuck', why: `${lead}: ${items.join('; ')}${rf.call === 'stuck' ? `. Also: ${rf.why}` : ''}` };
   }
   if (rf.call !== 'requeue') return { ...rf, why: `${rf.why} (the judge upheld ${up.map(findingLine).join('; ')})` };

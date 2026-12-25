@@ -281,7 +281,8 @@ const ownRedOf = (mine, base, checks) => {
 // on the base), else the split, whose `record` the ticket keeps as `base_red`, with the checks left
 // to a person (`notMine`) joined by those red on the base too. A `held` call says, as `theirs`, the red
 // checks beside the base's that a person clears, `notMine` and the §4 State checks (`state`) a caller keeps
-// apart from them: the base's repair turns none of them green.
+// apart from them: the base's repair turns none of them green. `beside` says them apart from the base, for a
+// ticket that is someone else's: { why, checks }, a stuck call's, and `base`, the hold's reason without them.
 function againstBase(t, head, mine, notMine, ctx, state = []) {
   if (!ctx.baseRead) return null;
   const s = baseSplit(mine, head, t.base_red, ctx.baseRead), branch = ctx.base ?? 'the base';
@@ -294,8 +295,11 @@ function againstBase(t, head, mine, notMine, ctx, state = []) {
     ...(b.latest.length ? [`${names(b.latest)} red on ${b.branch}'s latest run of ${b.latest.length === 1 ? 'that job' : 'those jobs'} since the merge base${sha}`] : [])].join(', and ');
   const red = [...notMine, ...state.map((f) => ({ name: f.name, kind: f.kind, command: stateClears(f.kind) }))];
   const theirs = [...new Map(red.filter((f) => !f.held && personClears(f.kind)).map((f) => [f.name, f])).values()];
-  return { held: { call: 'held', class: 'base red', base_red: b.record, ...(theirs.length ? { theirs: theirs.map((f) => f.name) } : {}),
-    why: `base red: ${where}, so no fix try is spent on it; it goes to a fix try once that job passes on ${b.branch}${theirs.length ? `. Red beside it and yours to clear now: ${stuckWhy({ checks: theirs })}` : ''}` } };
+  const why = `base red: ${where}, so no fix try is spent on it; it goes to a fix try once that job passes on ${b.branch}`;
+  if (!theirs.length) return { held: { call: 'held', class: 'base red', base_red: b.record, why } };
+  const beside = stuckWhy({ checks: theirs });
+  return { held: { call: 'held', class: 'base red', base_red: b.record, theirs: theirs.map((f) => f.name), beside: { why: beside, checks: theirs, base: why },
+    why: `${why}. Red beside it and yours to clear now: ${beside}` } };
 }
 // Whether a person clears a red check by its §4 State check kind: not one that reads the review verdict,
 // which a review try posts, or an outside reviewer's review. A check of no kind a worker can't fix is theirs.

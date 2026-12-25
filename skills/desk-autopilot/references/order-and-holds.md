@@ -323,7 +323,7 @@ requeued by the next pass to build through to its PR, once: a second park on the
 parked for the person (lane C and D parks excepted).
 
 **A ticket carrying one of config §4 Person-step labels is the person's step itself.** It is admitted
-parked on it (`the person's step: labelled …`) whatever its lane, so no worker spawns, and requeue
+parked on it (`a person's step: labelled …`) whatever its lane, so no worker spawns, and requeue
 refuses it. A blocker carrying one, in the batch or out of it, is a person's step as above: the
 ticket it blocks merges after it.
 

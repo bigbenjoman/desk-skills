@@ -139,7 +139,6 @@ import {
   DROP_W,
   FAINT,
   GREY,
-  LABEL,
   LOCAL_KINDS,
   OPT_BOLD,
   OPT_GOOD,
@@ -148,7 +147,6 @@ import {
   REREAD_MS,
   R_ROLE,
   SELECT_BG,
-  STATE_SGR,
   SUPPLIER_BILL,
   SUPPLIER_LABEL,
   UNDERLINE,
@@ -223,7 +221,6 @@ import {
   settledRun,
   settles,
   shownRepos,
-  shownState,
   spawnHoldLines,
   staleReleaseLines,
   stateStamp,
@@ -248,6 +245,7 @@ import {
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
+import { ticketAs } from './desk-q-owner.mjs';
 import {
   profileLines,
   profileOf,
@@ -750,8 +748,8 @@ export function interactive({
       const lines = readFileSync(p, 'utf8').split('\n');
       if (lines.at(-1) === '') lines.pop();
       const last = lines.slice(-LOG_LINES).map(printable);
-      const k = shownState(r.q, r.q.tickets[view.key], r.ctx);
-      return { head: [segLine([[view.key, BOLD], ['  ', null], [LABEL[k], STATE_SGR[k] ?? null]]), dim(`Last ${last.length} lines of ${p}`), ''], rows: [], foot: last, keys: '↑↓ scroll · esc back · q quit', bottom: true };
+      const as = ticketAs(r, view.key);
+      return { head: [segLine([[view.key, BOLD], ['  ', null], [as.label, as.sgr]]), dim(`Last ${last.length} lines of ${p}`), ''], rows: [], foot: last, keys: '↑↓ scroll · esc back · q quit', bottom: true };
     }
     const jira = jiraUrlFor(r.slug, view.key);
     const s = ticketParts(r, view.key, { width: w, jiraUrl: jira, now, checkin, open: unfold });

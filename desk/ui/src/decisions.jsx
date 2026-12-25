@@ -29,7 +29,8 @@ function byTicket(items) {
 }
 
 // The states that ask for the person. A row in one that is put off, or held behind another item, says so
-// only in its group, which the Queue shows in the state's place (desk-q-model needsGroups).
+// only in its group, which the Queue shows in the state's place (desk-q-model needsGroups). One whose step
+// is someone else's carries their name (`owner`), and stateOf says it waits on them.
 const ASKS = new Set(['needs', 'stuck', 'failed', 'unadmitted']);
 // Where a ticket is now, from the snapshot's rows: { stage, word, tone, running }. One the snapshot does
 // not hold is Unknown, never guessed from its decision.
@@ -56,7 +57,8 @@ function Decision({ d, now, snapshot, go, routes }) {
       </td>
       <td className={`${CELL} truncate align-top`}><RepoLink name={d.repo} snapshot={snapshot} routes={routes} go={go} /></td>
       <td className={`${CELL} truncate align-top`} title={now.stage} data-stage="">{now.stage}</td>
-      <td className={`${CELL} align-top`}><Tag tone={now.tone} data-disposition="">{now.word}</Tag></td>
+      {/* A tag naming who a ticket waits on wraps in its column rather than run into the next. */}
+      <td className={`${CELL} align-top`}><Tag tone={now.tone} data-disposition="" style={{ whiteSpace: 'normal' }}>{now.word}</Tag></td>
       <td className={`${CELL} align-top break-words`}>
         <p className="m-0 leading-5" data-question="">{d.question}</p>
         <p className="m-0 mt-1 leading-5" data-chose="">

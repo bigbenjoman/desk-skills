@@ -47,7 +47,7 @@ export function linkCall(r, { ticket, perm, onJira }) {
   const own = projectOf(ticket);
   const outside = [r.key, r.other].find((k) => projectOf(k) !== own);
   if (outside) return { make: false, why: `${outside} is not in ${ticket}'s project ${own}, so the pass does not link it: ${linkCommand(r)}` };
-  if (BLOCKS.has(norm(r.type))) return { make: false, why: `a Blocks link changes the order tickets spawn in, so it is yours to make: ${linkCommand(r)}` };
+  if (BLOCKS.has(norm(r.type))) return { make: false, why: `a Blocks link changes the order tickets spawn in, so a person makes it: ${linkCommand(r)}` };
   if (perm !== 'yes') return { make: false, why: `config §3 jira-edit is "${perm}", so the pass did not make it: ${linkCommand(r)}` };
   return { make: true };
 }

@@ -344,6 +344,42 @@ t('DS-280 AC8 the page\'s count line says so', page11.includes('; 2 merging PR(s
   t('DS-1005 AC4 the push says so', /1 wait\(s\) holding tickets/.test(r1005.push?.text), true);
 }
 
+// DS-1861 AC2: a park or triage question on a ticket assigned to someone else is not asked of the person.
+{
+  mkdirSync(join(root, 'cfg', 'repos', 'acme__o'), { recursive: true });
+  writeFileSync(join(root, 'cfg', 'repos', 'acme__o', 'config.md'), '# desk config\n\n## 1. Who you are\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n');
+  const O = repo('acme__o', { 'O-1': parked('O-1', 'which plan name?'), 'O-2': parked('O-2', 'which tier?'), 'O-3': { key: 'O-3', state: 'triaged', open_questions: 1 }, 'O-4': { key: 'O-4', state: 'triaged', open_questions: 1 } });
+  const assigned = { 'O-1': 'Chris Anthony', 'O-2': 'Avery Dev', 'O-3': 'Chris Anthony', 'O-4': 'Avery Dev' };
+  for (const [k, assignee] of Object.entries(assigned)) writeFileSync(join(O.state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, assignee, unknowns: [`${k} unknown?`] }));
+  const r1861 = await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861'), list: [O], bin: BIN, self: 'acme__o', promote: () => null, checkJira: () => null });
+  const page1861 = readFileSync(r1861.page, 'utf8');
+  t('DS-1861 AC2 the digest asks the person\'s own park and triage question, and neither of another assignee\'s', Object.keys(assigned).filter((k) => page1861.includes(`\`${k}\` (`)).join(), 'O-2,O-4');
+  t('DS-1861 AC2 and its push counts only those', r1861.push?.text.includes('2 question(s)'), true);
+  // The same of the PRs a later push put under a merge hold, and of the checks after merge.
+  const held = (key, pr) => ({ key, state: 'done', result: { pr }, pr_status: { pr, state: 'OPEN', url: `https://github.com/acme/h/pull/${pr}` }, new_holds: ['infra/main.tf'] });
+  mkdirSync(join(root, 'cfg', 'repos', 'acme__m'), { recursive: true });
+  writeFileSync(join(root, 'cfg', 'repos', 'acme__m', 'config.md'), readFileSync(join(root, 'cfg', 'repos', 'acme__o', 'config.md'), 'utf8'));
+  const M = repo('acme__m', { 'M-1': held('M-1', 31), 'M-2': held('M-2', 32) });
+  for (const [k, assignee] of [['M-1', 'Chris Anthony'], ['M-2', 'Avery Dev']]) writeFileSync(join(M.state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, assignee }));
+  const pageM = readFileSync((await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861m'), list: [M], bin: BIN, self: 'acme__m', promote: () => null, checkJira: () => null })).page, 'utf8');
+  // One held for an approval of the person's own PR, whose reviewer requested changes, says so.
+  mkdirSync(join(root, 'cfg', 'repos', 'acme__a'), { recursive: true });
+  writeFileSync(join(root, 'cfg', 'repos', 'acme__a', 'config.md'), '# desk config\n\n## 1. Who you are\n| Field | Value |\n|---|---|\n| GitHub handle | `acme-dev` |\n\n## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | `Chris Anthony (@mousedown)` | `yes` |\n');
+  const own = held('A-1', 41);
+  const A = repo('acme__a', { 'A-1': { ...own, merge_blocked: 'merge hold: a code owner must approve it — `infra/**`', approval_asked: { pr: 41, head: 'a1', to: ['mousedown'], at: '2026-11-26T08:00:00.000Z' }, pr_status: { ...own.pr_status, head: 'a1', author: 'acme-dev', approvals: [], answers: [{ by: 'mousedown', state: 'CHANGES_REQUESTED', at: '2026-11-26T09:00:00Z' }] } } });
+  const pageA = readFileSync((await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861a'), list: [A], bin: BIN, self: 'acme__a', promote: () => null, checkJira: () => null })).page, 'utf8');
+  // A draft of the person's own that a later push put under a code owner's approval, which the merge driver notes nothing on.
+  const draft = (key, pr, hold) => { const x = held(key, pr); return { ...x, hold_read: { pr, hold }, pr_status: { ...x.pr_status, isDraft: true, author: 'acme-dev', approvals: [] } }; };
+  const D = repo('acme__a', { 'D-1': draft('D-1', 51, 'merge hold: code-owner approval — `infra/**`'), 'D-2': draft('D-2', 52, 'merge hold: apply the migration first — `infra/**`') });
+  const pageD = readFileSync((await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861d'), list: [D], bin: BIN, self: 'acme__a', promote: () => null, checkJira: () => null })).page, 'utf8');
+  t('DS-1861 AC1 a draft whose new hold wants its reviewer\'s approval is not counted as the person\'s merge, and one held for another step is', [pageD.includes('/pull/51'), pageD.includes('/pull/52'), pageD.includes('1 PR(s) that now need your merge')].join(), 'false,true,true');
+  t('DS-1861 AC1 and one whose reviewer requested changes says what they answered', pageA.includes('It waits first on its approval, which you cannot give, as your account opened it: @mousedown requested changes, so settle them, then ask @mousedown to review it again'), true);
+  t('DS-1861 AC2 "Now needs your merge" lists and counts the PR on the person\'s ticket alone', `${pageM.includes('1 PR(s) that now need your merge')} ${pageM.includes('`M-2` [#32]')} ${pageM.includes('`M-1`')}`, 'true true false');
+  const { followsOf } = await import('../desk/bin/digest.mjs');
+  const check = (key, more) => ({ t: { key: `follow:${key}` }, item: { kind: 'follow', ticket: key, need: `${key} is on main. Check: look.`, ...more } });
+  t('DS-1861 AC2 a check after merge handed to someone else is not among the person\'s', followsOf({ slug: 'acme__w', state: '/nonexistent', queue: '/nonexistent/q.json' }, { ok: true, entries: new Map() }, () => [check('M-1', { fyi: true, owner: 'Chris Anthony' }), check('M-2')]).map((f) => f.ticket).join(), 'M-2');
+}
+
 // issue-1384: a page whose only news is work a session claimed still shows it, and counts it.
 {
   const { renderPage } = await import('../desk/bin/digest.mjs');
