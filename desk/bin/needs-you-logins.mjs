@@ -106,7 +106,7 @@ export function codexStopItem(r, login, stop) {
   const words = stop.kind === 'mismatch'
     ? { need: `codex ${login.name} is blocked (${one(stop.reason)}): desk could not match the model or provider a call on it reported to the one asked for, so it refuses every Codex call on that login, reviews' included, until you clear it. This is a desk fault, not a finding on any PR. Check the login's Codex settings, then run: ${rm}`,
       done: 'once the file is removed, the next read finds the login clear and drops this item; until then it stays' }
-    : { need: `codex ${login.name} is held: its last calls, ${SLOW_STARTS} or more in a row, reported no model or provider as they started, so desk holds that login for ${SLOW_HOLD_MS / 60_000} minutes at a time and then tries one call. A busy computer does this and it clears by itself; if it stays, check that codex starts in a terminal. To lift it now, run: ${rm}`,
+    : { need: `codex ${login.name} is held: its last calls, ${SLOW_STARTS} or more in a row, reported no model or provider as they started, so desk holds that login for ${SLOW_HOLD_MS / 60_000} minutes at a time and then tries one call. This is a desk fault, not a finding on any PR. A busy computer does this and it clears by itself; if it stays, check that codex starts in a terminal. To lift it now, run: ${rm}`,
       note: `${stop.count} calls in a row so far; the next is tried from ${clock(stop.until)}.`,
       done: 'the first call that reports its model drops this item; until one does, it stays' };
   return { r, dir: deskHome(), t: { key: `${CODEX_STOP}:${login.name}` }, item: { kind: CODEX_STOP, repoLevel: true,

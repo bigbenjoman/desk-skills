@@ -101,7 +101,7 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   results file where its cold read was the call refused. Record the line, from `config fault:`, as
   `codex.fault` as above and carry on same-vendor: the verdict then names the policy and the arguments.
   It is desk's fault, never a finding on the PR, and desk lists it once for the repo in needs-you.
-  With the lever off, a call on a login desk has blocked exits 127 and prints `codex did not start:
+  With the lever off, a call on a login desk has blocked or holds exits 127 and prints `codex did not start:
   codex-holds.mjs refused the Codex call: …`: record that line the same way, from `codex-holds.mjs`.
   needs-you lists it once, as that login's.
 - Off, everything here and in Phases 3 and 4 runs exactly as written.

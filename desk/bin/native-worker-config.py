@@ -29,7 +29,8 @@ def refuse(what, names=()):
     """Stop, naming the settings and the file at fault. A review may post the line, so it holds no setting's
     value, and a setting's name only where it is a plain word: a quoted one can be a path or a link."""
     plain = sorted({name if re.fullmatch('[A-Za-z0-9_-]+', name) else 'a name with other characters' for name in names})
-    sys.exit(f"refused: {what}{f' ({', '.join(plain)})' if plain else ''} in {where}")
+    named = f" ({', '.join(plain)})" if plain else ''
+    sys.exit(f'refused: {what}{named} in {where}')
 
 
 def table(config, name):

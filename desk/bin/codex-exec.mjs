@@ -69,15 +69,18 @@ const NOT_CODEX = { policy: 'codex-exec.mjs', why: "the repo's reviews subscript
 //      it runs under in place of a sandbox mode (triage-profile.mjs). A call that reports no model or
 //      provider within `startLimit` is ended and fails, and counts towards the login's slow-start hold
 //      (codex-holds.mjs). A call refused by that hold also has `heldUntil`, when it lifts (epoch ms):
-//      nothing ran, and its caller waits rather than fails. A call desk's policy refused, or a blocked
-//      login's, has the error HOLD and `refused`, what refused it (codex-refusals.mjs refusal).
+//      nothing ran, and its caller waits rather than fails. A call desk refused has `refused`, what refused
+//      it (codex-refusals.mjs refusal), and, but for that hold, the error HOLD.
 export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null, startLimit = START_LIMIT_MS }) {
   const { args: pinned, refused } = fixedExec(args, env, cwd, review, profile);
   const quarantine = pinned && routeGuard(env);
   if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD, refused: refusal(refused ?? BLOCKED, args) };
   const home = env.CODEX_HOME || join(env.HOME, '.codex');
   const until = takeStart(home, { limit: startLimit });
-  if (until) return { code: 1, timedOut: false, message: '', tail: '', error: `this Codex login ${slowWhy(until)}`, heldUntil: until };
+  if (until) {
+    const why = `this Codex login ${slowWhy(until)}`;
+    return { code: 1, timedOut: false, message: '', tail: '', error: why, heldUntil: until, refused: refusal({ ...BLOCKED, why }, args) };
+  }
   const since = Date.now();
   const r = await groupExec({ bin: 'codex', args: pinned, env, cwd, timeout, quarantine, startLimit, reported: () => startReported(home) });
   if (!r.error || r.silent) {

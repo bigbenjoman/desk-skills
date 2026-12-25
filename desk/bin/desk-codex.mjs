@@ -217,8 +217,10 @@ function fallBack(cat, refused, roles) {
     const to = fallbackModel(cat, conf, role, gone);
     if (to) cfg = { ...cfg, [role]: { ...cfg[role], model: to } };
     if (!roles.includes(role)) continue;
+    // A fault is posted on the PR, so it never takes notListed's text, which names the catalog's path.
+    const unlisted = catalogRefusal(cat, m);
     if (to) say(`model fallback: ${why}, so the ${role} runs at ${to}; set a model this login offers, or default`);
-    else faults.push(why);
+    else faults.push(unlisted ? settingsFault(unlisted, role, m) : why);
   }
   return faults;
 }

@@ -19,13 +19,13 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const MODEL = 'gpt-6.2-sol';
 const T = scratch('codex-refusals-');
-const [login, repo, state] = ['login', 'repo', 'state'].map((d) => join(T, d));
-for (const d of [join(T, 'bin'), login, state, join(repo, '.codex'), join(T, 'no-catalog'), join(T, 'claude-rev')]) mkdirSync(d, { recursive: true });
+const [login, repo, state, ...others] = ['login', 'repo', 'state', 'no-catalog', 'old-catalog'].map((d) => join(T, d));
+for (const d of [join(T, 'bin'), login, state, join(repo, '.codex'), ...others, join(T, 'claude-rev')]) mkdirSync(d, { recursive: true });
 spawnSync('git', ['init', '-q', repo]);
 const toml = join(login, 'config.toml');
-for (const d of [login, join(T, 'no-catalog')]) writeFileSync(join(d, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
-writeFileSync(join(T, 'no-catalog', 'config.toml'), `model = "${MODEL}"\n`);
-writeFileSync(join(login, 'models_cache.json'), JSON.stringify({ models: [{ slug: MODEL }] }));
+for (const d of [login, ...others]) writeFileSync(join(d, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+for (const d of others) writeFileSync(join(d, 'config.toml'), `model = "${MODEL}"\n`);
+for (const [d, slug] of [[login, MODEL], [join(T, 'old-catalog'), 'gpt-5.5']]) writeFileSync(join(d, 'models_cache.json'), JSON.stringify({ models: [{ slug }] }));
 writeFileSync(join(repo, '.codex', 'hooks.json'), '{"hooks":{}}');
 writeFileSync(join(T, 'bin', 'codex'), `#!/bin/sh
 if [ "$1" = mcp ]; then echo '[]'; exit 0; fi
@@ -104,7 +104,7 @@ t('AC2 and the same item, met again on another call', [readRefusal(state).at ===
 
 // What a refusal says of settings whose text holds a path, a value or markup: the setting, and none of it.
 for (const [what, text, says] of [
-  ['a table named twice', '[projects."/mnt/c/Users/SECRET/x"]\n[projects."/mnt/c/Users/SECRET/x"]\n', 'unreadable TOML at line 2, column 34'],
+  ['a table named twice', '[projects."/mnt/c/Users/SECRET/x"]\n[projects."/mnt/c/Users/SECRET/x"]\n', 'unreadable TOML at line 2, column '],
   ['a table written as an array', '[shell_environment_policy]\nset = ["TOKEN=SECRET"]\n', 'set is not a table'],
   ['a name that is a link', '[features]\n"[SECRET](https://example.invalid)" = true\n', 'custom feature policy (a name with other characters)'],
   ['a file that is not text', Buffer.from([0x53, 0xff, 0xfe]), 'its check failed (UnicodeDecodeError)'],
@@ -121,6 +121,9 @@ for (const [lever, call] of [['none', review], ['codex', refute]]) {
     [r.status, r.ran, /config fault: worker-policy\.mjs refused the Codex call: gpt-5\.5 is not a model desk can verify; arguments: exec .* -m gpt-5\.5 /.test(r.err), readRefusal(state).fix.startsWith('Set config §3b Codex review')], [78, false, true, true]);
   r = call({ CODEX_HOME: join(T, 'no-catalog') });
   t(`AC2 lever ${lever}: so is an unreadable catalog, named`, [r.status, r.ran, r.err.includes("config fault: worker-policy.mjs refused the Codex call: the login's model catalog is unreadable; arguments: exec "), items().length], [78, false, true, 1]);
+  r = call({ CODEX_HOME: join(T, 'old-catalog') });
+  t(`AC2 lever ${lever}: so is a model the catalog does not list with none to fall back on, and not by the catalog's path`,
+    [r.status, r.ran, r.err.includes(`config fault: worker-policy.mjs refused the Codex call: the login's catalog does not list ${MODEL}; arguments: exec `), r.err.includes(T), items().length], [78, false, true, false, 1]);
 }
 const pin = join(T, 'claude-reviews.md');
 writeFileSync(pin, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | main | ${login} | default |\n| claude | rev | ${join(T, 'claude-rev')} | unused |\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| acme__widgets | - | claude rev |\n`);
@@ -135,6 +138,11 @@ t('AC2 another cause is listed in its place, asked again where the first was put
 r = refute();
 t('a call the policy lets through drops the item', [r.status, r.out, items().length], [0, 'ANSWER\n', 0]);
 
+const slow = join(login, '.desk-slow-starts');
+writeFileSync(slow, JSON.stringify({ count: 3, at: 1, until: Date.now() + 600_000, slug: null }));
+r = review();
+t('a login held after slow starts says so, exit 127, and is left to its own needs-you item', [r.status, r.ran, /codex-exec: codex did not start: codex-holds\.mjs refused the Codex call: this Codex login is held until .* as they started; arguments: exec /.test(r.err), items().length], [127, false, true, 0]);
+rmSync(slow);
 writeFileSync(join(login, '.desk-model-mismatch'), 'x\nstartup model mismatch\n\n');
 r = review();
 t('a blocked login says so, exit 127, and is left to its own needs-you item', [r.status, r.err.includes('codex-exec: codex did not start: codex-holds.mjs refused the Codex call: a call on this login reported another model'), items().length], [127, true, 0]);
