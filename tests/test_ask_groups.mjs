@@ -1,5 +1,6 @@
 // suite: what only a person can do, as ranked, numbered groups, and one answer recorded on every member
 // layer: L2
+// budget: 60 DS-1813 (each answer runs the real commands over fixture queues; 35 and 43 CPU s on two CI runs, 2026-12-25)
 // covers: desk/bin/ask-groups.mjs desk/bin/digest.mjs desk/bin/step-acts.mjs
 // buildAsks over in-memory maps, then the real list, an answer and a check-in over fixture queues under a
 // throwaway HOME, DESK_HOME and config root. Nothing touches your real ~/.claude or state.
