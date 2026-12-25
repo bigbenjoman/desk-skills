@@ -681,6 +681,8 @@ export function groupByAccount(items, accountOfItem) {
 }
 // The provider each kind of subscription is an allowance of, as a Models route names it.
 export const PROVIDER_OF = Object.freeze({ claude: 'anthropic', codex: 'openai', [GO]: GO });
+// The kind of subscription a pass's line (pass-decisions.mjs) calls each vendor.
+export const VENDOR_KIND = Object.freeze({ claude: 'claude', codex: 'codex', go: GO });
 // The allowances the listed subscriptions draw on: one per kind and account, however many logins are
 // signed in to it.  -> [{ kind, names, account }], `account` its loginAccount key, null where it cannot be read
 export const subscriptionPools = (subs) => KINDS.flatMap((kind) => groupByAccount(numbered(subs).filter((s) => s.tool === kind), (s) => loginAccount(s))

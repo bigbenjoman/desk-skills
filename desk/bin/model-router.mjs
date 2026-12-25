@@ -96,6 +96,12 @@ export function parseRoute(id) {
   if (!m || !m.slice(1).every((p) => PART.test(p))) return null;
   return { provider: m[1], model: m[2], harness: m[3], effort: m[4] };
 }
+// The route id of a session on record, or null where its model is not known or is not one a route can name.
+export function routeOfRun({ provider, model, effort }) {
+  if (!model) return null;
+  const id = routeId({ provider, model: model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model, harness: provider === 'codex' ? 'codex' : 'claude-code', effort: effort ?? 'default' });
+  return parseRoute(id) ? id : null;
+}
 // The worker-model lever value a route runs: a bare model on Claude or Codex, `<provider>/<model>` elsewhere.
 export const leverOf = (r) => (metered(r.provider) ? r.model : `${r.provider}/${r.model}`);
 

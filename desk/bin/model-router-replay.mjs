@@ -11,7 +11,8 @@
 //     window: { from, until, days, covered_days (how many of them the pass log reaches) },
 //     comparators: [{ policy, name, version, licence, source, unsupported: [<text>] }],   one for each policy
 //     closures: [{ provider, from, until (null: it never reopened), kind: 'limit' | 'outage' }], wakes: [<time>],
-//     cases: [{ id: 'c1', kind, size, ready, start, ran, settled, accepted, first_time, attempts, elapsed_ms, usd,
+//     unread (how many more tickets started in the window with no finished session on record),
+//     cases: [{ id: 'c1', kind, size, ready, start, ran, settled, accepted, first_time, elapsed_ms, usd,
 //               picks: { <policy but current>: { route: <route id> | null, reason } } }] }
 // A case is one ticket, with every attempt at it: `accepted` that a head of it merged, `first_time` that its first
 // attempt was that head, `elapsed_ms` and `usd` (API prices, notional on a plan) over them all. `ran` is null where
@@ -32,7 +33,7 @@
 // it left the slots is measured from the starts it made alone (measure), never taken from the scheduler.
 import { createHash } from 'node:crypto';
 import { stable } from './desk-ci.mjs';
-import { bootstrap, seedOf } from './lever-stats.mjs';
+import { bootstrap, middle95, seedOf } from './lever-stats.mjs';
 import { only, plain } from './model-router-classify.mjs';
 import { isoTime, parseRoute } from './model-router.mjs';
 import { isFable } from './models-common.mjs';
@@ -53,6 +54,7 @@ const MINUTE_MS = 60_000;
 export const NOTES = Object.freeze({
   outages_unrecorded: 'no record says how long a provider outage lasted, so only usage limits close a provider',
   model_limits_left_out: 'limits on one model rather than a whole plan were left out',
+  login_limits_left_out: 'limits that no new session was seen to wait for, as on a login only one ticket used, were left out',
   slots_now: 'the worker slots are the repo\'s cap when this was frozen',
   policy_changed: 'the router\'s policy changed inside the window, so its picks are of more than one version',
   passes_missing: 'no pass was recorded in the window, so no ticket has a time it was ready',
@@ -75,9 +77,9 @@ export function digestOf({ digest, ...body }) {
 // ---- the evidence ---------------------------------------------------------------------------------
 const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k));
 const pickOk = (p) => has(p, ['route', 'reason']) && CODE.test(p.reason ?? '') && (p.route === null || (!!parseRoute(p.route) && !isFable(p.route)));
-const caseOk = (c) => has(c, ['id', 'kind', 'size', 'ready', 'start', 'ran', 'settled', 'accepted', 'first_time', 'attempts', 'elapsed_ms', 'usd', 'picks'])
+const caseOk = (c) => has(c, ['id', 'kind', 'size', 'ready', 'start', 'ran', 'settled', 'accepted', 'first_time', 'elapsed_ms', 'usd', 'picks'])
   && /^c\d+$/.test(c.id) && CODE.test(c.kind) && CODE.test(c.size) && (c.ready === null || (time(c.ready) && c.ready <= c.start)) && time(c.start)
-  && (c.ran === null || !!parseRoute(c.ran)) && typeof c.settled === 'boolean' && Number.isInteger(c.attempts) && c.attempts > 0
+  && (c.ran === null || !!parseRoute(c.ran)) && typeof c.settled === 'boolean'
   && (c.settled ? typeof c.accepted === 'boolean' && typeof c.first_time === 'boolean' && !(c.first_time && !c.accepted) : c.accepted === null && c.first_time === null)
   && amount(c.elapsed_ms) && amount(c.usd) && has(c.picks, PICKED) && PICKED.every((p) => pickOk(c.picks[p]));
 const comparatorOk = (c) => has(c, ['policy', 'name', 'version', 'licence', 'source', 'unsupported']) && text(c.name)
@@ -88,7 +90,8 @@ const closureOk = (c) => has(c, ['provider', 'from', 'until', 'kind']) && text(c
 // Evidence checked. A field it does not know is refused, so nothing unredacted is read past.  -> null | why it is invalid
 export function checkReplay(e) {
   if (!plain(e) || e.v !== REPLAY_VERSION) return 'version';
-  if (!has(e, ['v', 'digest', 'seed', 'slots', 'fx', 'notes', 'window', 'comparators', 'closures', 'wakes', 'cases'])) return 'fields';
+  if (!has(e, ['v', 'digest', 'seed', 'slots', 'fx', 'notes', 'window', 'comparators', 'closures', 'wakes', 'unread', 'cases'])) return 'fields';
+  if (!Number.isInteger(e.unread) || e.unread < 0) return 'unread';
   if (!Number.isInteger(e.seed)) return 'seed';
   if (!Number.isInteger(e.slots) || e.slots < 1) return 'slots';
   if (!has(e.fx, ['gbp', 'as_of']) || !(num(e.fx.gbp) && e.fx.gbp > 0) || !text(e.fx.as_of)) return 'fx';
@@ -105,18 +108,16 @@ export function checkReplay(e) {
 
 // ---- the simulation ------------------------------------------------------------------------------
 const closed = (closures, provider, t) => closures.some((c) => c.provider === provider && c.from <= t && t < (c.until ?? Infinity));
-// What wakes the scheduler. The recorded passes (`wake`) come on top of what happens in the simulation itself, a
-// provider closing among it: an outage frees the slots of the runs it ends.
-const WAKES = Object.freeze(['ready', 'end', 'open', 'close', 'wake']);
 
 // `cases` ([{ id, ready, route, ms }]) started on `slots` slots, first ready first, each on its one route and only
 // while that route's provider is open: a policy whose route is closed holds the ticket, and never moves it to another.
-// Every wake at one moment decides from what was waiting as that moment began, as two passes at once do, so only the
+// Every event wakes it, a provider closing too, as an outage frees the slots of the runs it ends, and the recorded passes
+// (`wakes`) come on top. Every wake at one moment decides from what was waiting as that moment began, as two passes at once do, so only the
 // claim, whose epoch rises with each one taken, keeps the second from starting a ticket again. An outage ends the runs
 // on its provider: their tickets wait again, and what such a run says at its old end is stale. A limit ends none.
-//   opts: closures and wakes as the evidence has them, on: which of WAKES do wake it
+//   opts: closures and wakes as the evidence has them
 //   -> { runs: [{ id, route, epoch, from, to, cut }], refused: starts a held claim refused, stale: ends of a lost claim }
-export function simulate(cases, { slots, closures = [], wakes = [], on = WAKES }) {
+export function simulate(cases, { slots, closures = [], wakes = [] }) {
   const events = new Map();
   const at = (t, e) => { if (events.has(t)) events.get(t).push(e); else events.set(t, [e]); };
   for (const c of cases) at(c.ready, { type: 'ready', c });
@@ -141,7 +142,7 @@ export function simulate(cases, { slots, closures = [], wakes = [], on = WAKES }
     }
     for (const { c } of now.filter((e) => e.type === 'ready')) waiting.set(c.id, c);
     const seen = [...waiting.values()].sort((a, b) => a.ready - b.ready || (a.id < b.id ? -1 : 1));
-    for (const _ of now.filter((e) => on.includes(e.type))) {
+    for (const _ of now) {
       for (const c of seen) {
         if (claims.size >= slots) break;
         if (closed(closures, providerOf(c.route), t)) continue;
@@ -219,8 +220,8 @@ const METRICS = Object.freeze({
 
 // The middle 95% of `values`, or null with none, or where too many draws left a pick with nothing to go by.
 function middle(values) {
-  const v = values.filter((x) => x !== null).sort((a, b) => a - b);
-  return !v.length || v.length < 0.95 * values.length ? null : [v[Math.floor(0.025 * v.length)], v[Math.ceil(0.975 * v.length) - 1]];
+  const v = values.filter((x) => x !== null);
+  return v.length < 0.95 * values.length ? null : middle95(v);
 }
 
 // `current` picks what ran: null, for a case's own result whatever it ran on.
@@ -288,7 +289,7 @@ function recordedQueue(e) {
 const queueFor = (q, key) => (q.why ? { delay_min: null, idle_min: null } : { delay_min: q.delay_min[key]?.length ? sum(q.delay_min[key]) / q.delay_min[key].length : null, idle_min: q.delay_min[key] || q.idle_by[key] ? q.idle_by[key] ?? 0 : null });
 
 // Every policy over the same frozen cases, by cohort (the ticket's kind and size), its intervals from `draws` draws.
-//   -> { invalid: <why>, cohorts: [] } for evidence that cannot be used, else { invalid: null, window, notes, comparators (each with its
+//   -> { invalid: <why>, cohorts: [] } for evidence that cannot be used, else { invalid: null, window, notes, unread, comparators (each with its
 //      `limits`), simulation: { <policy>: { why, idle_min, duplicates, held, refused, stale } }, cohorts: [{ cohort, tickets,
 //      settled, unsettled, recorded: { delay_min, idle_min }, policies: { <policy>: { observed, estimated, missing: { <reason>: n },
 //      figures: { <metric>: { value, interval, against: { value, interval } } } | null, queue: { delay_min, idle_min }, verdict, why } } }] }
@@ -315,7 +316,7 @@ export function replayReport(e, { draws = DRAWS } = {}) {
     return { cohort: key, tickets: its.length, settled: cases.length, unsettled: its.length - cases.length, recorded: queueFor(recorded, key), policies };
   });
   const simulation = Object.fromEntries(Object.entries(queues).map(([p, { why, idle_min = null, duplicates = null, held = null, refused = null, stale = null }]) => [p, { why, idle_min, duplicates, held, refused, stale }]));
-  return { invalid: null, digest: e.digest, window: e.window, slots: e.slots, fx: e.fx, notes: e.notes, comparators, simulation, cohorts };
+  return { invalid: null, digest: e.digest, window: e.window, slots: e.slots, fx: e.fx, notes: e.notes, unread: e.unread, comparators, simulation, cohorts };
 }
 
 // ---- rendering -----------------------------------------------------------------------------------
@@ -339,6 +340,7 @@ export function renderReplay(r) {
     out.push(s.why ? `    ${p}: not simulated, ${s.why}`
       : `    ${p}: avoidable idle ${fmt(s.idle_min, 0)} min, tickets claimed twice ${s.duplicates.length}, repeat starts refused ${s.refused}, stale results refused ${s.stale}, still held ${s.held.length}`);
   }
+  if (r.unread) out.push(`  ${r.unread} more ticket(s) started in the window with no finished session on record, so they are in no cohort`);
   if (!r.cohorts.length) out.push('  No ticket started in the window.');
   for (const c of r.cohorts) {
     out.push(`  Cohort ${c.cohort}: ${c.tickets} ticket(s), ${c.settled} finished, ${c.unsettled} with no verified result yet and left out`);

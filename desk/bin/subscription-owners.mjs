@@ -18,7 +18,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { claudeLogins } from './claude-logins.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { defaultLogin, GO, goKeyPath, goRow, KIND_LABEL, KINDS, login, loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, subscriptionPools, toolDefault, withBenchGo } from './logins.mjs';
+import { defaultLogin, GO, goKeyPath, goRow, KIND_LABEL, KINDS, login, loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, subscriptionPools, toolDefault, VENDOR_KIND, withBenchGo } from './logins.mjs';
 import { othersHere, sessionOwner } from './models-owner.mjs';
 import { accountHash, claimsOf } from './models-store.mjs';
 
@@ -233,7 +233,6 @@ export function ownWords(ran, owners) {
 
 // A login a pass's line names (pass-decisions.mjs), { vendor, login }: hidden where it is not known to be yours, as
 // one with no name is.
-const VENDOR_KIND = { claude: 'claude', codex: 'codex', go: GO };
 const passHides = (on, owners) => on.login == null || owners.hides(VENDOR_KIND[on.vendor] ?? on.vendor, on.login);
 // What a ticket does next (next-activity.mjs) without another owner's login: its pool and route keep their vendor. A
 // limit's window and reset, and when it was read, are kept only with a pool of yours that the limit is on, as a ticket

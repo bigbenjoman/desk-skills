@@ -6,9 +6,9 @@
 //   node model-router-trial.mjs prepare --spec <spec.json> --tasks <tasks.json> --out <dir> [--audit <audit.json>]
 //   node model-router-trial.mjs run     --out <dir> --synthetic <endpoint.json>
 //   node model-router-trial.mjs report  --out <dir> [--json]
-//   node model-router-trial.mjs freeze  --out <dir> --opus <route id> --kimi <route id> [--days <n>]
+//   node model-router-trial.mjs freeze  --out <dir> --opus <route id> --kimi <route id>
 //
-// freeze runs no trial: it writes <out>/replay.json, the redacted evidence of this repo's last 14 days (or --days)
+// freeze runs no trial: it writes <out>/replay.json, the redacted evidence of this repo's last 14 days
 // that `model-router-report.mjs --replay` compares every routing policy on, the two fixed routes named here
 // among them (model-router-freeze.mjs). Evidence already there is never replaced.
 //
@@ -66,7 +66,7 @@ import { FILE_SAFE, readTasks } from './skill-eval.mjs';
 const USAGE = 'usage: model-router-trial.mjs prepare --spec <spec.json> --tasks <tasks.json> --out <dir> [--audit <audit.json>]\n'
   + '       model-router-trial.mjs run --out <dir> --synthetic <endpoint.json>\n'
   + '       model-router-trial.mjs report --out <dir> [--json]\n'
-  + '       model-router-trial.mjs freeze --out <dir> --opus <route id> --kimi <route id> [--days <n>]';
+  + '       model-router-trial.mjs freeze --out <dir> --opus <route id> --kimi <route id>';
 const SHA = /^[0-9a-f]{40}$/;
 const MAX_RETRIES = 5;
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -371,7 +371,7 @@ export function reportTrial({ out }) {
 // ---- the command --------------------------------------------------------------------------------
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  const flags = { prepare: ['--spec', '--tasks', '--out', '--audit'], run: ['--out', '--synthetic'], report: ['--out', '--json'], freeze: ['--out', '--opus', '--kimi', '--days'] }[cmd];
+  const flags = { prepare: ['--spec', '--tasks', '--out', '--audit'], run: ['--out', '--synthetic'], report: ['--out', '--json'], freeze: ['--out', '--opus', '--kimi'] }[cmd];
   if (!flags) throw new Error(USAGE);
   const o = { cmd };
   for (let i = 0; i < rest.length; i++) {
@@ -380,11 +380,10 @@ export function parseArgs(argv) {
     if (f === '--json') { o.json = true; continue; }
     if (i + 1 >= rest.length) throw new Error(`${f} needs a value`);
     const v = rest[++i];
-    o[f.slice(2)] = ['--opus', '--kimi'].includes(f) ? v : f === '--days' ? Number(v) : resolve(v);
+    o[f.slice(2)] = ['--opus', '--kimi'].includes(f) ? v : resolve(v);
   }
   const need = { prepare: ['spec', 'tasks', 'out'], run: ['out', 'synthetic'], report: ['out'], freeze: ['out', 'opus', 'kimi'] }[cmd].filter((k) => !o[k]);
   if (need.length) throw new Error(`${cmd} needs --${need.join(' and --')}\n${USAGE}`);
-  if (o.days !== undefined && !(Number.isInteger(o.days) && o.days > 0 && o.days <= 90)) throw new Error(`--days must be a whole number from 1 to 90\n${USAGE}`);
   return o;
 }
 
@@ -405,7 +404,7 @@ if (isMain()) {
       console.log(`${r.records.length} attempt record(s): ${r.path}`);
       if (r.stopped) console.log(`stopped: ${r.stopped}`);
     } else if (o.cmd === 'freeze') {
-      const evidence = readEvidence({ fixed: { opus: o.opus, kimi: o.kimi }, days: o.days });
+      const evidence = readEvidence({ fixed: { opus: o.opus, kimi: o.kimi } });
       const path = writeEvidence(o.out, evidence);
       console.log(`evidence ${evidence.digest}: ${path}\n  ${evidence.cases.length} ticket(s), ${evidence.cases.filter((c) => c.settled).length} finished, records reaching ${evidence.window.covered_days} of ${evidence.window.days} days`);
     } else {

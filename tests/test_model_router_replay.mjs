@@ -4,7 +4,7 @@
 // Made-up evidence in the frozen shape, made-up schedules for the simulation, and made-up records for the freeze:
 // first as plain rows, then on a throwaway HOME as the ledger, pass log and observer store the two commands read.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchAttempt } from '../desk/bin/model-router-evidence.mjs';
@@ -31,17 +31,17 @@ const FROM = '2026-12-01T00:00:00.000Z', UNTIL = '2026-12-15T00:00:00.000Z';
 
 // ---- evidence ------------------------------------------------------------------------------------
 const pick = (route, reason = route ? 'order' : 'not_observed') => ({ route, reason });
-const kase = (i, over = {}) => ({ id: `c${i}`, kind: 'story', size: 'M', ready: i * HOUR, start: i * HOUR + 10 * MIN, ran: OPUS, settled: true, accepted: true, first_time: true, attempts: 1,
+const kase = (i, over = {}) => ({ id: `c${i}`, kind: 'story', size: 'M', ready: i * HOUR, start: i * HOUR + 10 * MIN, ran: OPUS, settled: true, accepted: true, first_time: true,
   elapsed_ms: 2 * HOUR, usd: 20, ...over,
   picks: { opus: pick(OPUS, 'fixed'), kimi: pick(KIMI, 'fixed'), deterministic: pick(OPUS), jev: pick(KIMI, 'rule'), hybrid: pick(OPUS), auto_router: pick(null, 'not_run'), ...over.picks } });
 const comparator = (policy, over = {}) => ({ policy, name: `the ${policy} policy`, version: '1', licence: 'MIT', source: null, unsupported: [], ...over });
 const freeze = (body) => ({ ...body, digest: digestOf(body) });
 const evidence = ({ cases, comparators = POLICIES.map((p) => comparator(p)), ...over }) => freeze({ v: 1, seed: 7, slots: 2, fx: { gbp: 0.5, as_of: '2026-12-01' }, notes: [],
-  window: { from: FROM, until: UNTIL, days: 14, covered_days: 14 }, comparators, closures: [], wakes: [], cases, ...over });
+  window: { from: FROM, until: UNTIL, days: 14, covered_days: 14 }, comparators, closures: [], wakes: [], unread: 0, cases, ...over });
 // Twenty tickets that ran on Opus, half of them accepted first time, and twenty on Kimi, all of them: Kimi took half the time
 // at a quarter of the price.
 const kimiRan = { ran: KIMI, elapsed_ms: HOUR, usd: 5 };
-const both = Array.from({ length: 40 }, (_, i) => kase(i + 1, i % 2 ? kimiRan : { first_time: i % 4 === 0, attempts: i % 4 === 0 ? 1 : 2 }));
+const both = Array.from({ length: 40 }, (_, i) => kase(i + 1, i % 2 ? kimiRan : { first_time: i % 4 === 0 }));
 
 {
   const e = evidence({ cases: both });
@@ -102,6 +102,7 @@ const both = Array.from({ length: 40 }, (_, i) => kase(i + 1, i % 2 ? kimiRan : 
   t('no evidence at all is refused', [null, [], {}].map((x) => replayReport(x).invalid), Array(3).fill('the evidence is invalid: version'));
   const open = replayReport(evidence({ cases: [...both, kase(41, { settled: false, accepted: null, first_time: null, elapsed_ms: 9 * HOUR })] })).cohorts[0];
   t('work with no verified result is counted as left out, and is in no figure', [open.unsettled, open.settled, round(open.policies.current.figures.heads_per_hour.value)], [1, 40, round(40 / 60)]);
+  t('tickets with nothing read of them are said', renderReplay(replayReport(evidence({ cases: both, unread: 3 }))).filter((l) => /^ {2}3 more ticket\(s\) started in the window/.test(l)).length, 1);
   t('evidence with no ticket is a report of none', renderReplay(replayReport(evidence({ cases: [] }))).some((l) => /No ticket started in the window/.test(l)), true);
 }
 
@@ -121,8 +122,8 @@ const sim = (cases, o) => { const s = simulate(cases, o); return { ...s, ...meas
   const jobs = [job('c1', 30, OPUS, 60), job('c2', 300, CODEX, 10)], limit = { slots: 2, closures: [shut('claude', 0, 120, 'limit')] };
   const reset = sim(jobs, limit);
   t('AC2 a reset with no worker running starts the waiting ticket at once', [ran(reset.runs)[0], reset.idle_min, reset.delay_min['story M']], [['c1', 120, 180, false], 0, [90, 0]]);
-  const asleep = sim(jobs, { ...limit, on: ['ready', 'end'] });
-  t('... and a scheduler no reset wakes is measured idle for the three hours it slept', [ran(asleep.runs)[0], asleep.idle_min, asleep.idle_by], [['c1', 300, 360, false], 180, { 'story M': 180 }]);
+  const asleep = measure(jobs, [{ id: 'c1', route: OPUS, from: 300 * MIN, to: 360 * MIN, cut: false }, { id: 'c2', route: CODEX, from: 300 * MIN, to: 310 * MIN, cut: false }], limit);
+  t('... and starts that slept through the reset would be measured idle for those three hours', [asleep.idle_min, asleep.idle_by], [180, { 'story M': 180 }]);
   const running = sim([job('c1', 0, OPUS, 60)], { slots: 1, closures: [shut('claude', 30, 90, 'limit')] });
   t('a limit ends no run already going', ran(running.runs), [['c1', 0, 60, false]]);
 
@@ -145,30 +146,58 @@ const FIXED = { opus: OPUS, kimi: KIMI };
 const decision = { policy_digest: 'p1', control: { route: OPUS, reason: 'order' }, jev: { status: 'recommended', route: CODEX, reason: 'rule' },
   economic: { route: null, basis: 'hold', reason: 'order_absent', ranked: [], excluded: [] }, rejections: [{ route: KIMI, reasons: ['sensitive_disallowed', 'bench_unpassed'] }] };
 {
-  const attempt = (ticket, d, outcome, over = {}) => ({ ticket, activity: 'build', outcome, retry: false, size: 'M', effort: 'high', elapsed_ms: HOUR, usd: 2_000_000, before: [], ...over,
-    run: { attempt: `${ticket}-${d}`, runner: 'claude', actual_model: 'claude-opus-5-5', started_at: day(d, 1), ...over.run } });
+  // An attempt as route-performance.mjs gives it: `run` its first session's ledger line, `runs` them all, `more` the later ones.
+  // A Codex session's line names no model, so its attempt is `unverified` whether or not it merged.
+  const attempt = (ticket, d, outcome, { run = {}, more = [], ...over } = {}) => {
+    const line = (n, l) => ({ attempt: `${ticket}-${d}${n || ''}`, session: `${ticket}-${d}${n || ''}`, runner: 'claude', actual_model: 'claude-opus-5-5', effort: 'high', started_at: day(d, 1 + n), ...l });
+    const runs = [run, ...more].map((l, n) => line(n, l));
+    return { ticket, activity: 'build', outcome, retry: false, size: 'M', all_runs: true, elapsed_ms: HOUR, usd: 2_000_000, before: [], ...over, run: runs[0], runs };
+  };
+  const codex = { runner: 'codex', actual_model: null };
   const attempts = [
     attempt('RS-1', 5, 'checks'), attempt('RS-1', 6, 'accepted', { retry: true }), attempt('RS-1', 8, 'open', { retry: true }), attempt('RS-1', 5, 'accepted', { activity: 'review' }),
     attempt('RS-2', 7, 'open'), attempt('RS-3', 9, 'accepted', { run: { runner: 'opencode-go', actual_model: 'opencode-go/kimi-k3.1-pro' } }),
-    attempt('RS-4', 4, 'accepted', { retry: true }), attempt('RS-5', 10, 'failed', { run: { actual_model: null } }), attempt('RS-6', 11, 'accepted', { before: [{ run: null, activity: 'build' }] }),
+    attempt('RS-4', 4, 'accepted', { retry: true }), attempt('RS-5', 10, 'unverified', { run: { actual_model: null } }), attempt('RS-6', 11, 'accepted', { retry: true, before: [{ run: null, activity: 'build' }] }),
+    attempt('RS-7', 12, 'unverified', { run: codex }), attempt('RS-7', 14, 'open', { run: codex, retry: true }), attempt('RS-8', 12, 'unverified', { run: { ...codex, started_at: day(12, 2) } }),
+    attempt('RS-9', 13, 'accepted', { run: codex, more: [{}] }), attempt('RS-10', 13, 'accepted', { run: { started_at: day(13, 2) }, more: [{}] }),
+    attempt('RS-11', 13, 'accepted', { run: { started_at: day(13, 3) }, all_runs: false }),
   ];
-  const passes = [{ at: '2026-11-20T00:00:00Z', candidates: [] }, { at: day(5, 0, 30), candidates: [{ key: 'RS-1', verdict: 'held' }] }, { at: day(5, 1), candidates: [{ key: 'RS-1', verdict: 'started', vendor: 'claude' }] },
-    { at: day(7, 0), candidates: [{ key: 'RS-2', verdict: 'skipped' }], usage: { vendor: 'claude', resets_at: day(7, 5) } }, { at: day(7, 1), candidates: [], usage: { vendor: 'claude', resets_at: day(7, 5) } },
-    { at: day(7, 3), candidates: [{ key: 'RS-2', verdict: 'started', vendor: 'claude' }] }];
+  const held = (key, over = {}) => ({ key, kind: 'new', verdict: 'held', reason: 'slots', ...over });
+  const limited = { reason: 'usage', pool: { vendor: 'claude', login: 'default' } }, usage = { vendor: 'claude', login: 'default', resets_at: day(7, 5) };
+  const passes = [{ at: '2026-11-20T00:00:00Z', batch: 'A', candidates: [] }, { at: day(3), batch: 'A', candidates: [held('RS-1')] }, { at: day(4), batch: 'A', candidates: [{ key: 'RS-1', kind: 'new', verdict: 'skipped', reason: 'question' }] },
+    { at: day(5, 0, 30), batch: 'A', candidates: [held('RS-1')] }, { at: day(5, 0, 40), batch: 'B', candidates: [] }, { at: day(5, 1), batch: 'A', candidates: [{ key: 'RS-1', kind: 'new', verdict: 'started', vendor: 'claude' }] },
+    { at: day(7, 0), batch: 'A', candidates: [held('RS-2', limited)], usage }, { at: day(7, 1), batch: 'A', candidates: [held('RS-2', limited)], usage },
+    { at: day(7, 2), batch: 'A', candidates: [{ key: 'RS-1', kind: 'resume', verdict: 'started', vendor: 'claude' }] },
+    { at: day(7, 3), batch: 'A', candidates: [{ key: 'RS-2', kind: 'new', verdict: 'started', vendor: 'claude' }] }];
   const lines = [{ attempt: 'RS-1-5', status: 'observed', decision }, { attempt: 'RS-3-9', status: 'skipped', skip: 'policy_invalid' }];
-  const make = (over = {}) => freezeEvidence({ attempts, launches: new Map([['RS-1-5', { kind: 'story', observed_model: null }]]), lines, passes, ended: new Map([['RS-5', 'not_merged']]), slots: 3, fixed: FIXED, now: NOW, ...over });
+  const seen = { kind: 'story', observed_model: 'gpt-6.1-sol' };
+  const launches = new Map([['RS-1-5', { kind: 'story', observed_model: null }], ...['RS-7-12', 'RS-7-14', 'RS-8-12', 'RS-9-13'].map((id) => [id, seen])]);
+  const begun = (ticket, at) => [ticket, [{ attempt: `${ticket}-lost`, session: `${ticket}-lost`, at }]];
+  const starts = new Map([begun('RS-4', '2026-11-28T00:00:00Z'), begun('RS-6', day(10, 12)), begun('RS-12', day(9)), begun('RS-13', '2026-11-28T00:00:00Z')]);
+  const ended = new Map([['RS-5', null], ['RS-7', Date.parse(day(13))], ['RS-8', null]]);
+  const make = (over = {}) => freezeEvidence({ attempts, launches, starts, lines, passes, ended, slots: 3, fixed: FIXED, now: NOW, ...over });
   const e = make();
-  const [one, second, three, five, six] = e.cases;
-  t('a ticket is one case with every attempt to its merge, in cost, time and count; one begun before the window is left out', [e.cases.length, one.id, one.attempts, one.elapsed_ms, one.usd, one.accepted, one.first_time], [5, 'c1', 2, 2 * HOUR, 4, true, false]);
-  t('it was ready at the first pass that had it to start', [one.ready, one.start].map((x) => x / MIN), [4 * 1440 + 30, 4 * 1440 + 60]);
+  const [one, second, three, five, six, seven, eight, nine, ten, eleven] = e.cases;
+  t('a ticket is one case with every attempt to its merge, in cost and time; one begun before the window is left out', [e.cases.length, one.id, one.elapsed_ms, one.usd, one.accepted, one.first_time], [10, 'c1', 2 * HOUR, 4, true, false]);
+  t('a merge counts on a route that proves no model as a failure does, up to the merge', [seven, eight].map((c) => [c.ran, c.settled, c.accepted, c.first_time, c.usd]), [[CODEX, true, true, true, 2], [CODEX, true, false, false, 2]]);
+  t('one whose sessions ran on two routes ran on neither, and two on one route ran on it', [nine.ran, nine.usd, ten.ran], [null, 2, OPUS]);
+  t('one with a session missing from its attempt has no route, cost or time', [eleven.accepted, eleven.ran, eleven.usd, eleven.elapsed_ms], [true, null, null, null]);
+  t('one whose first session left no line starts there, and is not accepted first time', [six.start / MIN, six.accepted, six.first_time], [(9 * 24 + 12) * 60, true, false]);
+  t('a ticket with nothing read of it is counted, and one begun before the window is not', e.unread, 1);
+  t('it was ready from the first pass since it last stopped waiting, whatever another batch passed over', [one.ready, one.start].map((x) => x / MIN), [4 * 1440 + 30, 4 * 1440 + 60]);
   t('each policy\'s pick is the shadow record\'s: a refused fixed route is no pick, nor is a hold', one.picks,
     { opus: { route: OPUS, reason: 'fixed' }, kimi: { route: null, reason: 'sensitive_disallowed' }, deterministic: { route: OPUS, reason: 'order' }, jev: { route: CODEX, reason: 'rule' }, hybrid: { route: null, reason: 'order_absent' }, auto_router: { route: null, reason: 'not_run' } });
   t('a start the observer has no decision for has no pick at all', [second, three].map((c) => PICKED.map((p) => c.picks[p].reason)), Array(2).fill([...Array(5).fill('not_observed'), 'not_run']));
   t('one still open has no result; one that ended with no merge has', [second.settled, second.accepted, five.settled, five.accepted], [false, null, true, false]);
   t('the route is the proven model\'s, and none where nothing proved it or an attempt left no line', [one.ran, three.ran, five.ran, six.ran, six.usd, six.first_time], [OPUS, KIMI, null, null, null, false]);
-  t('a usage limit closes its provider once, until a start shows it open', e.closures, [{ provider: 'claude', from: 6 * 24 * HOUR, until: (6 * 24 + 3) * HOUR, kind: 'limit' }]);
+  t('a usage limit closes its provider once, until new work starts there, and a resume shows nothing', e.closures, [{ provider: 'claude', from: 6 * 24 * HOUR, until: (6 * 24 + 3) * HOUR, kind: 'limit' }]);
+  const other = { vendor: 'claude', login: 'login-2', resets_at: day(9) };
+  const alone = make({ passes: [...passes, { at: day(8), batch: 'A', usage: other, candidates: [held('RS-1', { kind: 'resume', reason: 'usage', pool: { vendor: 'claude', login: 'login-2' } }), held('RS-3', { pool: limited.pool })] }] });
+  t('... one on a login that only kept its own session waiting closes nothing, and is said', [alone.closures.length, alone.notes], [1, ['outages_unrecorded', 'slots_now', 'login_limits_left_out']]);
+  const moved = make({ passes: [...passes, { at: day(8), batch: 'A', usage: { ...usage, resets_at: day(8, 2) }, fallback: { decision: 'codex', skipped: [] }, candidates: [{ key: 'RS-3', kind: 'new', verdict: 'started', vendor: 'codex' }] }] });
+  t('... and one the fallback order took new work past closes it, though none was held', moved.closures.slice(1), [{ provider: 'claude', from: 7 * 24 * HOUR, until: (7 * 24 + 2) * HOUR, kind: 'limit' }]);
   t('it says how far the records reach, and what they lack', [e.window, e.notes], [{ from: FROM, until: UNTIL, days: 14, covered_days: 14 }, ['outages_unrecorded', 'slots_now']]);
-  t('... and where the pass log begins inside the window, only that much', make({ passes: passes.slice(1) }).window.covered_days, 9.9);
+  t('... and where the pass log begins inside the window, only that much', make({ passes: passes.slice(1) }).window.covered_days, 12);
   t('no ticket key, session or attempt id is in it', /RS-|attempt"/.test(JSON.stringify(e)), false);
   const auto = e.comparators.find((c) => c.policy === 'auto_router');
   t('Auto Model Router is recorded with its version, licence and what it cannot do here', [auto.version, auto.licence, auto.unsupported.length > 0], ['0.5.1 at 80a09591', 'MIT', true]);
@@ -188,7 +217,8 @@ const decision = { policy_digest: 'p1', control: { route: OPUS, reason: 'order' 
     DESK_MERGE_LOG: join(HOME, 'merges.jsonl'), DESK_BILLING: join(HOME, 'billing.md'), DESK_GH_REPO: 'acme/app' };
   // A worker's own session names its batch and state folder, which would stand in for this fixture's.
   for (const k of ['DESK_AUTOPILOT_STATE', 'DESK_QUEUE', 'DESK_BATCH', 'DESK_REPO_DIR', 'DESK_CONFIG']) delete env[k];
-  writeFileSync(queue, JSON.stringify({ tickets: {} }));
+  const HELD = { state: 'parked', park: { kind: 'question', question: 'its result is not verified' } }, queued = JSON.stringify({ tickets: { 'APP-2': HELD } });
+  writeFileSync(queue, queued);
   const began = Date.now() - 24 * HOUR, iso = (x) => new Date(x).toISOString();
   const a = launchAttempt(state, { key: 'APP-1' }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now: () => began });
   a.end('spawned', { session: 's1' });
@@ -212,10 +242,14 @@ const decision = { policy_digest: 'p1', control: { route: OPUS, reason: 'order' 
   t('the report prints the cohort and its limits', [report.status, /^Frozen policy replay/.test(report.stdout), /Cohort unknown unknown: 1 ticket/.test(report.stdout), /auto_router: not_comparable/.test(report.stdout)], [0, true, true, true]);
   const json = run('model-router-report.mjs', '--replay', file, '--json');
   t('--json carries the same verdicts', json.status === 0 && JSON.parse(json.stdout).cohorts[0].policies.kimi.verdict, 'not_comparable');
+  // Rolled back is the evidence set aside: the report has nothing to say, and the queue a start reads never knew of it.
+  renameSync(file, `${file}.aside`);
+  const gone = run('model-router-report.mjs', '--replay', file);
+  t('rollback: with the evidence set aside there is no report, and the unverified ticket is still held as it was', [gone.status, gone.stdout, readFileSync(queue, 'utf8') === queued, JSON.parse(readFileSync(queue, 'utf8')).tickets['APP-2']], [1, '', true, HELD]);
   writeFileSync(join(HOME, 'garbled.json'), '{"v": 1, ');
   t('evidence that is not JSON is inconclusive, and a missing file an error', [run('model-router-report.mjs', '--replay', join(HOME, 'garbled.json')), run('model-router-report.mjs', '--replay', join(HOME, 'none.json'))].map((r) => [r.status, /verdict: inconclusive/.test(r.stdout)]), [[0, true], [1, false]]);
   t('a replay is reported alone, not beside a plan', run('model-router-report.mjs', '--replay', file, '--plan', file, '--results', file).status, 2);
-  t('freeze needs both fixed routes and a whole number of days', [['--out', 'x', '--opus', OPUS], ['--out', 'x', '--opus', OPUS, '--kimi', KIMI, '--days', 'two']].map((args) => /needs --kimi|--days must be/.test(throws(() => parseArgs(['freeze', ...args])))), [true, true]);
+  t('freeze needs both fixed routes', /needs --kimi/.test(throws(() => parseArgs(['freeze', '--out', 'x', '--opus', OPUS]))), true);
 }
 
 console.log(fails ? `\n${fails} failure(s)` : '\nall ok');

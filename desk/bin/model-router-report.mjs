@@ -41,7 +41,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
 import { queueFile, stateDir } from './desk-env.mjs';
-import { bootstrap, seedOf } from './lever-stats.mjs';
+import { bootstrap, middle95, seedOf } from './lever-stats.mjs';
 import { plain } from './model-router-classify.mjs';
 import { fellBack, ticketOutcomes } from './model-router-evidence.mjs';
 import { auditJoin } from './model-router-observe.mjs';
@@ -187,8 +187,8 @@ export function pairedInterval(diffs, seed) {
   const n = diffs.length;
   const mean = n ? sum(diffs) / n : null;
   if (n < MIN_INTERVAL_PAIRS) return { n, mean, interval: null, why: `fewer than ${MIN_INTERVAL_PAIRS} pairs` };
-  const means = bootstrap([diffs], (s) => sum(s) / s.length, { random: seededRandom(seed), replicates: DRAWS }).sort((a, b) => a - b);
-  return { n, mean, interval: { low: means[Math.floor(0.025 * DRAWS)], high: means[Math.ceil(0.975 * DRAWS) - 1], level: 0.95 }, why: null };
+  const [low, high] = middle95(bootstrap([diffs], (s) => sum(s) / s.length, { random: seededRandom(seed), replicates: DRAWS }));
+  return { n, mean, interval: { low, high, level: 0.95 }, why: null };
 }
 
 const ROUTED = (r) => r.arm !== 'shared' && r.phase !== 'classifier';

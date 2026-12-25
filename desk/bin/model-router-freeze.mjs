@@ -8,8 +8,14 @@
 // of that start shows it passed every check, and is `not_judged` where the record does not name it. A start the
 // observer has no record of has no counterfactual under any policy.
 //
-// A ticket is settled once a head of it merged or its queue says it ended without one. Its attempts after the merge
-// are left out, and one whose first attempt came before the window is not in it.
+// A ticket is settled once a head of it merged or its queue says it ended without one, whatever proof its sessions left:
+// a rule that asked a merged one for more would keep only the failures of a route that leaves less. Its attempts after
+// the merge are left out, and one whose first attempt came before the window is not in it. A session with no ledger line
+// leaves its ticket's cost, time and route unknown, and a ticket with no other session is only counted (`unread`).
+//
+// A ticket was ready from the first of the unbroken passes that had it to start: one a pass of its batch passed over, as
+// while it was parked, was not waiting. A limit closes a provider where it stopped new work there, which starts on the
+// one subscription the repo codes on; one that only kept a session waiting for its own login is left out.
 //
 // Auto Model Router is described from its published source at one commit and is never run here: its picks need its own
 // classifier, model catalogue and benchmark data, which are not this evidence.
@@ -17,27 +23,28 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readQueue } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
-import { GO } from './bench-quota.mjs';
 import { repoCap } from './borrow.mjs';
 import { addMonths, monthOf } from './day-keys.mjs';
 import { repoSlug } from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { mergeSpans } from './gate-conditions.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
+import { VENDOR_KIND } from './logins.mjs';
 import { MODEL, QUESTION_VERSION } from './model-router-classify.mjs';
-import { UNKNOWN, attemptEvidence, ticketOutcomes } from './model-router-evidence.mjs';
+import { NO_CODE, UNKNOWN, attemptEvidence, launchKeys, ticketOutcomes } from './model-router-evidence.mjs';
 import { auditLines } from './model-router-observe.mjs';
 import { PICKED, REPLAY_DAYS, REPLAY_VERSION, checkReplay, digestOf } from './model-router-replay.mjs';
-import { parseRoute, routeId } from './model-router.mjs';
+import { parseRoute, routeOfRun } from './model-router.mjs';
 import { FX, isFable } from './models-common.mjs';
 import { decisionsPath } from './next-activity.mjs';
 import { spawnRecords } from './phase0-report.mjs';
+import { everyTicket } from './queue-store.mjs';
 import { readPerformance } from './route-performance.mjs';
 import { usageDir } from './usage-pace.mjs';
 
 const DAY_MS = 86_400_000;
 const SEED = 1896;
 const ms = (iso) => Date.parse(iso ?? '');
-const PROVIDER = Object.freeze({ claude: 'claude', codex: 'codex', go: GO });
 
 const AUTO_ROUTER = Object.freeze({
   policy: 'auto_router', name: 'Auto Model Router', version: '0.5.1 at 80a09591', licence: 'MIT',
@@ -78,77 +85,92 @@ function picksOf(line, { opus, kimi }) {
   return { opus: fixedPick(opus, d), kimi: fixedPick(kimi, d), deterministic: taken(d.control), jev: taken(d.jev), hybrid: d.economic ? taken(d.economic) : none('not_observed'), auto_router };
 }
 
-// The route an attempt ran on, or null where nothing confirmed its model.
-function routeOf(a, launch) {
-  const provider = a.run.runner ?? 'claude';
-  const model = a.run.actual_model ?? launch?.observed_model ?? null;
-  if (!model) return null;
-  const id = routeId({ provider, model: model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model, harness: provider === 'codex' ? 'codex' : 'claude-code', effort: a.effort ?? 'default' });
-  return parseRoute(id) ? id : null;
-}
 const whole = (xs) => (xs.every(Number.isFinite) ? xs.reduce((a, b) => a + b, 0) : null);
 
 // ---- the passes ----------------------------------------------------------------------------------
-// When each usage limit closed a provider: from the pass that recorded it to its reset, or the first later pass that
-// started something there. Spans that touch are one.
-function closuresOf(passes, at) {
-  const spans = [];
-  for (const [i, p] of passes.entries()) {
-    const provider = PROVIDER[p.usage?.vendor];
-    if (!provider || p.usage.limit) continue;
-    const ends = [ms(p.usage.resets_at), ms(passes.slice(i + 1).find((x) => (x.candidates ?? []).some((c) => c.verdict === 'started' && c.vendor === p.usage.vendor))?.at)].filter((t) => t > ms(p.at));
-    // With neither, it is known closed only until the next pass looked.
-    const until = ends.length ? Math.min(...ends) : ms(passes[i + 1]?.at);
-    if (!(until > ms(p.at))) continue;
-    const last = spans.findLast((s) => s.provider === provider);
-    if (last && ms(p.at) <= last.until) last.until = Math.max(last.until, until);
-    else spans.push({ provider, from: ms(p.at), until });
+// The first of the unbroken passes, up to `start`, that had `ticket` to start, or null. Only a pass of the batch that had
+// it last breaks them, as every batch's passes are in `log`.
+function readySince(log, ticket, start) {
+  let batch, since = null;
+  for (const p of log) {
+    if (ms(p.at) > start) break;
+    if ((p.candidates ?? []).some((c) => c.key === ticket && c.verdict !== 'skipped')) { since ??= ms(p.at); batch = p.batch; } else if (p.batch === batch) since = null;
   }
-  return spans.map((s) => ({ provider: s.provider, from: at(s.from), until: at(s.until), kind: 'limit' }));
+  return since;
+}
+
+// Whether pass `p`'s limit stopped new work on its provider: a new session was held for it on that login, which is the
+// repo's own, or the fallback order, which only a limit on that login starts, was walked past Claude.
+const stopsNew = ({ usage: u, candidates = [], fallback = null }) => candidates.some((c) => c.kind !== 'resume' && c.verdict === 'held' && c.reason === 'usage' && c.pool?.vendor === u.vendor && c.pool.login === u.login)
+  || (u.vendor === 'claude' && !!fallback && fallback.decision !== 'none');
+const wholePlan = (p) => !!VENDOR_KIND[p.usage?.vendor] && !p.usage.limit;
+
+// When each usage limit closed a provider: from the pass that recorded it to its reset, or the first later pass that
+// started new work there. Spans that touch are one.
+function closuresOf(passes, at) {
+  const spans = {};
+  for (const [i, p] of passes.entries()) {
+    if (!wholePlan(p) || !stopsNew(p)) continue;
+    const reopened = passes.slice(i + 1).find((x) => (x.candidates ?? []).some((c) => c.verdict === 'started' && c.kind !== 'resume' && c.vendor === p.usage.vendor));
+    const ends = [ms(p.usage.resets_at), ms(reopened?.at)].filter((t) => t > ms(p.at));
+    // With neither, it is known closed only until the next pass looked.
+    (spans[VENDOR_KIND[p.usage.vendor]] ??= []).push({ from: ms(p.at), to: ends.length ? Math.min(...ends) : ms(passes[i + 1]?.at) });
+  }
+  return Object.entries(spans).flatMap(([provider, its]) => mergeSpans(its).map((s) => ({ provider, from: at(s.from), until: at(s.to), kind: 'limit' })));
 }
 
 // ---- the evidence --------------------------------------------------------------------------------
-// The evidence of `days` days up to `now`, from records already read.
-//   attempts: readPerformance's, launches: Map attempt id -> { kind, observed_model }, lines: the observer's audit
-//   lines, passes: every pass on record, ended: Map ticket -> ticketOutcomes' word, fixed: { opus, kimi }
-export function freezeEvidence({ attempts, launches, lines, passes, ended, slots, fixed, days = REPLAY_DAYS, now }) {
+// The evidence of the REPLAY_DAYS days up to `now`, from records already read.
+//   attempts: readPerformance's, launches: Map attempt id -> { kind, observed_model }, starts: Map ticket -> [{ attempt,
+//   session, at }], every session started to change its code, lines: the observer's audit lines, passes: every pass on
+//   record, ended: Map ticket -> when it merged, or null where it ended without, fixed: { opus, kimi }
+export function freezeEvidence({ attempts, launches, starts, lines, passes, ended, slots, fixed, now }) {
   for (const p of ['opus', 'kimi']) {
     if (!parseRoute(fixed?.[p])) throw new Error(`the ${p} baseline needs a route id, <provider>/<model>@<harness>:<effort>`);
     if (isFable(fixed[p])) throw new Error(`the ${p} baseline names a Fable route, which no policy may use`);
   }
-  const from = now - days * DAY_MS;
+  const from = now - REPLAY_DAYS * DAY_MS;
   const at = (t) => Math.round(t - from);
   const log = passes.filter((p) => Number.isFinite(ms(p.at)) && ms(p.at) <= now).sort((a, b) => ms(a.at) - ms(b.at));
   const inside = log.filter((p) => ms(p.at) >= from);
   const audit = new Map(lines.filter((l) => !l.dry_run).map((l) => [l.attempt, l]));
-  const readyAt = (ticket, start) => log.find((p) => ms(p.at) <= start && (p.candidates ?? []).some((c) => c.key === ticket && c.verdict !== 'skipped'))?.at;
+  const inWindow = (t) => t >= from && t <= now;
+  const routeOf = (l) => routeOfRun({ provider: l.runner ?? 'claude', model: l.actual_model ?? launches.get(l.attempt)?.observed_model, effort: l.effort });
   const digests = new Set();
   const cases = [];
+  const every = Map.groupBy(attempts, (a) => a.ticket);
   const builds = Map.groupBy(attempts.filter((a) => a.activity === 'build'), (a) => a.ticket);
   for (const [ticket, its] of builds) {
     const all = [...its].sort((a, b) => ms(a.run.started_at) - ms(b.run.started_at));
-    const [first] = all, start = ms(first.run.started_at);
-    // One that is itself a retry had its first attempt in records before these.
-    if (!(start >= from && start <= now) || first.retry) continue;
-    const won = all.findIndex((a) => a.outcome === 'accepted');
+    const read = new Set(every.get(ticket).flatMap((a) => [a.run, ...a.runs]).map((l) => l.session));
+    const unread = (starts.get(ticket) ?? []).filter((s) => !read.has(s.session)).sort((a, b) => ms(a.at) - ms(b.at));
+    const earlier = ms(unread[0]?.at) < ms(all[0].run.started_at) ? unread[0] : null;
+    const { attempt, at: began } = earlier ?? { attempt: all[0].run.attempt, at: all[0].run.started_at };
+    const start = ms(began);
+    // A retry with no start on record before it had its first attempt before these records.
+    if (!inWindow(start) || (all[0].retry && !earlier)) continue;
+    const merged = ended.get(ticket) ?? null;
+    const credited = all.findIndex((a) => a.outcome === 'accepted');
+    const won = credited >= 0 || merged === null ? credited : all.findLastIndex((a) => ms(a.run.started_at) <= merged);
     const mine = won < 0 ? all : all.slice(0, won + 1); // cut-ok: a list of attempts
-    // An attempt with no ledger line is only in the `before` of the acceptance it led to, its cost and time unknown.
-    const unread = mine.flatMap((a) => a.before ?? []).filter((b) => !b.run).length;
-    const settled = won >= 0 || ended.get(ticket) === 'not_merged';
-    const routes = new Set(unread ? [null] : mine.map((a) => routeOf(a, launches.get(a.run.attempt))));
-    const line = audit.get(first.run.attempt), launch = launches.get(first.run.attempt), ready = ms(readyAt(ticket, start));
+    const end = won < 0 ? Infinity : Math.max(merged ?? 0, ms(all[won].run.started_at));
+    const missing = unread.some((s) => ms(s.at) <= end), known = !missing && mine.every((a) => a.all_runs);
+    const settled = won >= 0 || (ended.has(ticket) && merged === null);
+    const routes = new Set(known ? mine.flatMap((a) => a.runs.map(routeOf)) : [null]);
+    const line = audit.get(attempt), ready = readySince(log, ticket, start);
     if (line?.decision?.policy_digest) digests.add(line.decision.policy_digest);
-    cases.push({ kind: launch?.kind ?? UNKNOWN, size: first.size ?? UNKNOWN, ready: Number.isFinite(ready) ? at(ready) : null, start: at(start),
-      ran: routes.size === 1 ? [...routes][0] : null, settled, accepted: settled ? won >= 0 : null, first_time: settled ? won >= 0 && mine.length + unread === 1 : null,
-      attempts: mine.length + unread, elapsed_ms: unread ? null : whole(mine.map((a) => a.elapsed_ms ?? NaN)), usd: unread ? null : whole(mine.map((a) => (a.usd === null ? NaN : a.usd / 1e6))),
+    cases.push({ kind: launches.get(attempt)?.kind ?? UNKNOWN, size: all[0].size ?? UNKNOWN, ready: ready === null ? null : at(ready), start: at(start),
+      ran: routes.size === 1 ? [...routes][0] : null, settled, accepted: settled ? won >= 0 : null, first_time: settled ? won === 0 && !missing : null,
+      elapsed_ms: known ? whole(mine.map((a) => a.elapsed_ms ?? NaN)) : null, usd: known ? whole(mine.map((a) => (a.usd === null ? NaN : a.usd / 1e6))) : null,
       picks: picksOf(line, fixed) });
   }
   cases.sort((a, b) => a.start - b.start);
+  const unread = [...starts].filter(([ticket, its]) => !builds.has(ticket) && its.length && inWindow(Math.min(...its.map((s) => ms(s.at))))).length;
   const covered = log.length ? (now - Math.max(from, ms(log[0].at))) / DAY_MS : 0;
   const body = {
     v: REPLAY_VERSION, seed: SEED, slots, fx: { gbp: FX.USD.gbp, as_of: FX.USD.as_of },
-    notes: ['outages_unrecorded', 'slots_now', ...(inside.some((p) => p.usage?.limit) ? ['model_limits_left_out'] : []), ...(digests.size > 1 ? ['policy_changed'] : []), ...(inside.length ? [] : ['passes_missing'])],
-    window: { from: new Date(from).toISOString(), until: new Date(now).toISOString(), days, covered_days: Math.floor(covered * 10) / 10 },
+    notes: ['outages_unrecorded', 'slots_now', ...(inside.some((p) => p.usage?.limit) ? ['model_limits_left_out'] : []), ...(inside.some((p) => wholePlan(p) && !stopsNew(p)) ? ['login_limits_left_out'] : []), ...(digests.size > 1 ? ['policy_changed'] : []), ...(inside.length ? [] : ['passes_missing'])],
+    window: { from: new Date(from).toISOString(), until: new Date(now).toISOString(), days: REPLAY_DAYS, covered_days: Math.floor(covered * 10) / 10 }, unread,
     comparators: comparators(fixed, [...digests].sort()), closures: closuresOf(inside, at), wakes: inside.map((p) => at(ms(p.at))),
     cases: cases.map((c, i) => ({ id: `c${i + 1}`, ...c })),
   };
@@ -159,23 +181,31 @@ export function freezeEvidence({ attempts, launches, lines, passes, ended, slots
 }
 
 // This repo's records, read and frozen. It writes nothing.
-export function readEvidence({ fixed, days = REPLAY_DAYS, now = Date.now(), slug = repoSlug(), dir = usageDir() }) {
+export function readEvidence({ fixed, now = Date.now(), slug = repoSlug(), dir = usageDir() }) {
   const batches = allBatches(slug);
   const attempts = [];
   const last = monthOf(new Date(now).toISOString());
-  for (let m = monthOf(new Date(now - days * DAY_MS).toISOString()); m <= last; m = addMonths(m, 1)) attempts.push(...readPerformance({ repos: [slug], month: m, now }).attempts);
-  const tickets = new Set(attempts.map((a) => a.ticket));
-  const launches = new Map(), ended = new Map(), passes = [];
+  for (let m = monthOf(new Date(now - REPLAY_DAYS * DAY_MS).toISOString()); m <= last; m = addMonths(m, 1)) attempts.push(...readPerformance({ repos: [slug], month: m, now }).attempts);
+  const launches = new Map(), starts = new Map(), ended = new Map(), passes = [];
   for (const { state, queue } of batches) {
     const spawns = spawnRecords(state);
     // No worker log is read here: the ledger line already has the model an init event named.
-    for (const t of tickets) for (const a of attemptEvidence(state, t, spawns, new Map())) {
+    for (const t of new Set([...launchKeys(state), ...spawns.map((r) => r.ticket)])) for (const a of attemptEvidence(state, t, spawns, new Map())) {
       if (a.attempt) launches.set(a.attempt, { kind: a.pilot?.projection?.issue_type ?? UNKNOWN, observed_model: a.observed_model });
+      if (!a.started || a.kind === NO_CODE) continue;
+      if (!starts.has(t)) starts.set(t, []);
+      starts.get(t).push({ attempt: a.attempt, session: a.session, at: a.at });
     }
     passes.push(...jsonlRows(decisionsPath(state)));
-    try { for (const [t, word] of ticketOutcomes(readQueue(queue))) if (ended.get(t) !== 'merged') ended.set(t, word); } catch { /* an unreadable queue leaves its tickets unsettled */ }
+    try {
+      const q = readQueue(queue), tickets = everyTicket(q);
+      for (const [t, word] of ticketOutcomes(q)) {
+        const at = word === 'merged' ? ms(tickets[t].merged_at) : null;
+        if (!ended.get(t) && !Number.isNaN(at)) ended.set(t, at);
+      }
+    } catch { /* an unreadable queue leaves its tickets unsettled */ }
   }
-  return freezeEvidence({ attempts, launches, lines: auditLines(slug, dir), passes, ended, slots: repoCap(slug), fixed, days, now });
+  return freezeEvidence({ attempts, launches, starts, lines: auditLines(slug, dir), passes, ended, slots: repoCap(slug), fixed, now });
 }
 
 export const replayPath = (out) => join(out, 'replay.json');
