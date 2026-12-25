@@ -1,5 +1,6 @@
 // suite: desk-ui Usage & costs figures and the server's usage probe loop
 // layer: L2
+// budget: 80 DS-1884 (65 logins of another owner's, each through desk-env's own commands and the server; 43 CPU s in a local run)
 // covers: desk/bin/desk-ui-probes.mjs desk/bin/desk-q-model.mjs desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs desk/bin/desk-q.mjs desk/bin/subscription-owners.mjs desk/bin/models-owner.mjs desk/bin/desk-ui-models.mjs
 // desk-q-model's subscriptionsJson against a subscriptions file, each Claude login's .claude.json and
 // probe log and each repo's Subscription row, on a fixed clock under a throwaway HOME; the probe loop's
@@ -325,7 +326,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   const { makeServer } = await import(join(BIN, 'desk-ui.mjs'));
   const PORT = await freePort();
   const ORIGIN = `http://127.0.0.1:${PORT}`;
-  const srv = makeServer({ p: PORT, log: () => {}, events: { now: () => FIXED, build: async () => { throw new Error('no model here'); }, onError: () => {}, roots: () => [] } });
+  const srv = makeServer({ p: PORT, log: () => {}, signin: async () => 0, events: { now: () => FIXED, build: async () => { throw new Error('no model here'); }, onError: () => {}, roots: () => [] } });
   await new Promise((r) => srv.listen(PORT, '127.0.0.1', r));
   const ex = await callPort(PORT, 'POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
   const auth = { Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
@@ -618,6 +619,10 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     const withGo = JSON.parse(JSON.stringify({ v: 1, owner: 'employer', ...none, models: [e.model(2, 'secret-model')], routes: [e.route(13, 2, 'anthropic', 'secret/path', 'high'), e.route(14, 2, 'openai', 'secret/codex', 'high'), { ...e.route(15, 2, 'opencode-go', 'secret/go', 'high'), harness: 'opencode' }],
       pools: [e.pool(22, 'anthropic'), e.pool(23, 'openai'), e.pool(24, 'opencode-go')], entitlements: [e.draws(33, 13, 22, 'claude', 'work'), e.draws(34, 14, 23, 'codex', 'cx1'), e.draws(35, 15, 24, 'opencode-go', 'theirs-go')] }));
     t('DS-1884 the made-up snapshot naming an OpenCode Go one is sound', publish('employer', withGo, { now: FIXED }).problems, []);
+    // While employer's has no row, acme's gmail stays shown as acme's own snapshot names it.
+    const goToo = publish('acme', { v: 1, owner: 'acme', ...none, models: [a.model(1, 'pro')], routes: [a.route(11, 1, 'anthropic', 'glint/pro', 'high'), a.route(12, 1, 'anthropic', 'glint/pro', 'low'), { ...a.route(16, 1, 'opencode-go', 'glint/pro', 'high'), harness: 'opencode' }],
+      pools: [a.pool(21, 'anthropic'), a.pool(26, 'opencode-go')], entitlements: [a.draws(31, 11, 21, 'claude', 'personal'), a.draws(32, 12, 21, 'claude', 'personal'), a.draws(36, 16, 26, 'opencode-go', 'gmail')] }, { now: FIXED });
+    t('DS-1884 the made-up snapshot naming acme\'s own OpenCode Go one is sound', goToo.problems, []);
     key('theirs-go', 'good-key\n');
     for (const base of ['work-kimi', 'theirs-go']) {
       bench(base);
@@ -680,6 +685,122 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
 
     rmSync(modelsDir('employer'), { recursive: true });
     t('DS-1884 control: with one owner here every subscription is its own', [(await list()).subscriptions.some((r) => r.restricted), (await api('GET', '/api/subscriptions/2')).status, await drawn().then((x) => [x.claude.length, x.codex.length])], [false, 200, [3, 2]]);
+
+    // One login of employer's, for each tool, through every way desk can hold it. Whatever the way, neither the list,
+    // its detail, the live snapshot, a write by its number nor a write by its name shows or takes it, nor does a sign-in
+    // on its account, and acme's own three stay as they are. Everything of employer's has `theirs` in its name, folder
+    // or account; `b` is a second login on the same account.
+    const { spawnSync } = await import('node:child_process');
+    const { benchGoKeyFile } = await import(join(BIN, 'desk-env.mjs'));
+    const L = await import(join(BIN, 'logins.mjs'));
+    writeFileSync(join(T, 'bin', 'codex'), '#!/bin/sh\n[ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ]\n', { mode: 0o755 });
+    const roots = { claude: join(H, '.claude-logins'), codex: join(H, '.codex-logins') };
+    const ownDir = { claude: join(H, '.claude'), codex: join(H, '.codex') };
+    const signIn = (tool, dir, email) => {
+      mkdirSync(dir, { recursive: true });
+      if (tool === 'codex') { writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { id_token: `x.${Buffer.from(JSON.stringify({ email })).toString('base64url')}.x` } })); return; }
+      account(dir === ownDir.claude ? join(H, '.claude.json') : join(dir, '.claude.json'), email, 'Pro');
+      writeFileSync(join(dir, 'status.json'), JSON.stringify({ loggedIn: true, email }));
+    };
+    const signOut = (tool, dir) => { for (const f of tool === 'codex' ? [join(dir, 'auth.json')] : [join(dir, 'status.json'), dir === ownDir.claude ? join(H, '.claude.json') : join(dir, '.claude.json')]) rmSync(f, { force: true }); };
+    const naming = (owner, subs) => {
+      rmSync(modelsDir(owner), { recursive: true, force: true });
+      const m = made(owner);
+      return publish(owner, { v: 1, owner, ...none, models: [m.model(1, 'pro')],
+        routes: subs.map(([kind], i) => ({ ...m.route(10 + i, 1, L.PROVIDER_OF[kind], 'glint/pro', 'high'), ...(kind === L.GO ? { harness: 'opencode' } : {}) })),
+        pools: subs.map(([kind], i) => m.pool(20 + i, L.PROVIDER_OF[kind])), entitlements: subs.map(([kind, name], i) => m.draws(30 + i, 10 + i, 20 + i, kind, name)) }, { now: FIXED }).problems;
+    };
+    const deskEnv = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), ...args], { env: process.env, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`desk-env ${args.join(' ')}: ${r.stderr}`); };
+    const editRow = (tool, name, change) => writeFileSync(env.DESK_SUBSCRIPTIONS, lines(snapOf(), (l) => (l.startsWith(`| \`${tool}\` | \`${name}\` |`) || (tool === L.GO && l.startsWith(`| \`${name}\` |`)) ? change(l) : [l])));
+    const deleteRow = (tool, name) => editRow(tool, name, () => []);
+    const breakRow = (tool, name) => editRow(tool, name, (l) => [l.replace(/ `[^`]*` \|$/, '')]);
+    const removeIt = (tool, name) => (tool === L.GO ? deskEnv('subscription', 'remove', String(L.numbered(L.readSubscriptions(env.DESK_SUBSCRIPTIONS)).find((s) => s.tool === tool && s.name === name).n)) : deskEnv('logins', 'remove', tool, name));
+    // A write to one of acme's: it saves every login desk found by itself as a row.
+    const writeYours = () => deskEnv('subscription', 'model', String(L.numbered(L.readSubscriptions(env.DESK_SUBSCRIPTIONS)).find((s) => s.name === 'gmail').n), 'opencode-go/kimi-k3.1-pro');
+    const LOGINS = ['claude', 'codex'], ALL = [...LOGINS, L.GO];
+    // [the way desk holds it, the tools it can happen to, how the file gets there from it being listed (a = { tool, name }),
+    //  where it starts: `named` (its name, `theirs` if not said), `base` (its folder's or key file's name, its own if not
+    //  said, null for the tool's own folder, or for OpenCode Go the bench's key), `b` (listed or only found)]
+    const WAYS = [
+      ['listed', ALL, () => {}],
+      ['listed, with b listed', ALL, () => {}, { b: 'listed' }],
+      ['listed, with b found', LOGINS, () => {}, { b: 'found' }],
+      ['listed as the tool\'s own default', LOGINS, () => {}, { named: 'default', base: null, b: 'found' }],
+      ['listed, then its row renamed by hand', ALL, (a) => editRow(a.tool, a.name, (l) => [l.replace('`theirs`', '`theirs-now`')])],
+      ['found, its row deleted', ALL, (a) => deleteRow(a.tool, a.name)],
+      ['found by its folder\'s own name', ALL, (a) => deleteRow(a.tool, a.name), { base: 'theirs-dir' }],
+      ['found in the tool\'s own folder, or by the bench\'s key', ALL, (a) => deleteRow(a.tool, a.name), { base: null }],
+      ['its row deleted, with b listed', ALL, (a) => deleteRow(a.tool, a.name), { b: 'listed' }],
+      ['saved as default by a write to another', ALL, (a) => { deleteRow(a.tool, a.name); writeYours(); }, { base: null }],
+      ['unreadable', ALL, (a) => breakRow(a.tool, a.name)],
+      ['unreadable, its folder with a name of its own', ALL, (a) => breakRow(a.tool, a.name), { base: 'theirs-dir' }],
+      ['unreadable, in the tool\'s own folder', ALL, (a) => breakRow(a.tool, a.name), { base: null }],
+      ['unreadable, with b listed', ALL, (a) => breakRow(a.tool, a.name), { b: 'listed' }],
+      ['removed', ALL, (a) => removeIt(a.tool, a.name)],
+      ['removed, with b listed', ALL, (a) => removeIt(a.tool, a.name), { b: 'listed' }],
+      ['removed, with b found', LOGINS, (a) => removeIt(a.tool, a.name), { b: 'found' }],
+      ['removed and signed out, with b listed', LOGINS, (a) => { removeIt(a.tool, a.name); signOut(a.tool, a.dir); }, { b: 'listed' }],
+      ['removed and signed in to another account, with b found', LOGINS, (a) => { removeIt(a.tool, a.name); signIn(a.tool, a.dir, 'theirs-too@other.example'); }, { b: 'found' }],
+      ['its row deleted, then removed by its folder\'s own name', LOGINS, (a) => { deleteRow(a.tool, a.name); removeIt(a.tool, 'theirs-dir'); }, { base: 'theirs-dir' }],
+      ['removed, then its Removed row deleted', ALL, (a) => { removeIt(a.tool, a.name); deleteRow(a.tool, a.name); }],
+      ['moved by logins migrate', ['claude'], () => deskEnv('logins', 'migrate'), { named: 'default', base: null, b: 'found' }],
+      ['moved by logins migrate, ~/.claude signed out since', ['claude'], (a) => { deskEnv('logins', 'migrate'); signOut(a.tool, a.dir); }, { named: 'default', base: null, b: 'found' }],
+      ['moved by logins pin on b', ['claude'], () => deskEnv('logins', 'pin', 'claude', 'theirs-b'), { named: 'default', base: null, b: 'found' }],
+      ['listed and pinned by logins migrate', ['claude'], () => deskEnv('logins', 'migrate')],
+      ['its row deleted, then listed by logins migrate', ['claude'], (a) => { deleteRow(a.tool, a.name); deskEnv('logins', 'migrate'); }, { base: 'theirs-dir' }],
+    ];
+    const MINE = [['claude', 'personal'], ['codex', 'mine'], [L.GO, 'gmail']];
+    const goPath = (name) => join(keys, `${name}.key`), folderOf = (tool, name) => (tool === L.GO ? goPath(name) : join(roots[tool], name));
+    for (const [way, tools, move, { named = 'theirs', base = named, b = null } = {}] of WAYS) for (const tool of tools) {
+      for (const d of [...Object.values(roots), ...Object.values(ownDir), join(H, '.claude.json'), keys, providers]) rmSync(d, { recursive: true, force: true });
+      mkdirSync(keys, { recursive: true });
+      const a = { tool, name: named, dir: base !== null ? folderOf(tool, base) : tool === L.GO ? goPath('theirs-bench') : ownDir[tool] };
+      const seconds = b ? [{ tool, name: 'theirs-b', dir: folderOf(tool, 'theirs-b') }] : [];
+      for (const [k, name] of MINE) if (k === L.GO) key(name, 'good-key\n'); else signIn(k, folderOf(k, name), 'ben@studia.example');
+      for (const s of [a, ...seconds]) if (tool === L.GO) writeFileSync(s.dir, 'good-key\n', { mode: 0o600 }); else signIn(tool, s.dir, 'theirs@other.example');
+      if (tool === L.GO && base === null) bench('theirs-bench');
+      const rowsAt = [...MINE.map(([k, name]) => [k, name, folderOf(k, name), k === L.GO ? 'unused' : 'default']), ...[a, ...(b === 'listed' ? seconds : [])].map((s) => [s.tool, s.name, s.dir, 'unused'])];
+      const goRows = rowsAt.filter(([k]) => k === L.GO).map(([, name]) => `| \`${name}\` | \`${name === 'gmail' ? 'ben@studia.example' : 'theirs@other.example'}\` | \`-\` | \`-\` |\n`).join('');
+      writeFileSync(env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n${rowsAt.map((r) => `| ${r.map((c) => `\`${c}\``).join(' | ')} |\n`).join('')}\n| Name | Account | Plan | Model |\n|---|---|---|---|\n${goRows}\n| Repo | Coding | Reviews |\n|---|---|---|\n${repoRows}\n`);
+      const sound = [L.readSubscriptions(env.DESK_SUBSCRIPTIONS).errors, naming('acme', MINE), naming('employer', [[tool, named]])].flat();
+      let failed = null;
+      try { move(a); } catch (e) { failed = e.message; }
+      const at = snapOf(), dirs = [a, ...seconds].map((s) => s.dir), leaks = (x) => /theirs/.test(JSON.stringify(x));
+      const theirs = L.numbered(L.withBenchGo(L.readSubscriptions(env.DESK_SUBSCRIPTIONS), benchGoKeyFile())).filter((s) => s.tool === tool && dirs.includes(s.dir));
+      const l = await list(), live = (await E.buildModel(FIXED)).body;
+      // A tool's own folder is always drawn, so where it is not theirs it may be there, signed in to nothing.
+      const names = (k) => live.subscriptions?.[k]?.map((x) => x.name).filter((x) => x !== 'default' || (k === tool && a.dir === ownDir[k]));
+      const refused = [], by = async (what, method, path, body) => { const r = await api(method, path, body); if (r.status !== 403 || r.json?.error?.code !== 'restricted' || leaks(r.json)) refused.push(`${what}: ${r.status} ${JSON.stringify(r.json)}`); };
+      for (const s of theirs) {
+        await by(`detail #${s.n}`, 'GET', `/api/subscriptions/${s.n}`);
+        await by(`role #${s.n}`, 'POST', `/api/subscriptions/${s.n}/role`, { role: 'reviews', kind: s.tool, name: s.name });
+        if (tool === L.GO) await by(`models #${s.n}`, 'GET', `/api/subscriptions/${s.n}/models`);
+      }
+      // By name: the one it is listed or was removed under, and its folder's.
+      const byName = [...new Set([...theirs.map((s) => s.name), ...L.readSubscriptions(env.DESK_SUBSCRIPTIONS).removed.filter((r) => r.tool === tool && dirs.includes(r.dir)).map((r) => r.name), named, ...[a, ...seconds].filter((s) => s.dir !== ownDir[tool]).map((s) => s.dir.split('/').at(-1).replace(/\.key$/, ''))])];
+      for (const name of byName) {
+        if (tool === L.GO) await by(`add ${name}`, 'POST', '/api/subscriptions', { kind: tool, name });
+        if (tool === 'claude') for (const op of [{ op: 'default' }, { op: 'set', rule: 'unused' }, { op: 'remove' }]) await by(`${op.op} ${name}`, 'POST', '/api/logins', { tool, name, ...op });
+        if (tool === 'codex' && (await api('POST', '/api/logins', { op: 'set', tool, name, rule: 'unused' })).status !== 400) refused.push(`set ${name}`);
+      }
+      // A new folder signed in to its account. The file's unreadable row refuses the add itself.
+      let signedIn = null;
+      if (tool !== L.GO) {
+        const added = await api('POST', '/api/logins', { op: 'add', tool, ...(tool === 'codex' ? { name: 'new' } : {}) });
+        if (added.status === 200) {
+          signIn(tool, folderOf(tool, added.json.name), 'theirs@other.example');
+          const c = (await api('POST', '/api/logins', { op: 'check', tool, name: added.json.name })).json;
+          signedIn = c.state === 'failed' && c.why === 'same' && !leaks(c) ? null : c;
+        } else if (added.status !== 409 || leaks(added.json)) signedIn = added;
+      }
+      t(`DS-1884 AC3 another owner's ${tool} login ${way} is neither shown nor taken`,
+        { sound, failed, list: [theirs.filter((s) => !l.subscriptions?.find((x) => x.n === s.n)?.restricted).map((s) => s.name), leaks(l)], live: [names('claude'), names('codex'), leaks([live.subscriptions, live.usage])], refused, signedIn, changed: snapOf() !== at },
+        { sound: [], failed: null, list: [[], false], live: [['personal'], ['mine'], false], refused: [], signedIn: null, changed: false });
+      t(`DS-1884 control: with ${tool} ${way}, yours are shown`, MINE.map(([k, name]) => l.subscriptions?.some((s) => s.kind === k && s.name === name && !s.restricted)), [true, true, true]);
+    }
+    const again = await api('POST', '/api/logins', { op: 'add', tool: 'codex', name: 'again' });
+    signIn('codex', folderOf('codex', again.json.name), 'ben@studia.example');
+    t('DS-1884 control: a sign-in on your own account is still taken', (await api('POST', '/api/logins', { op: 'check', tool: 'codex', name: again.json.name })).json.state, 'signed-in');
   }
   srv.close(); opencode.close();
   for (const k of ['DESK_OPENCODE_USAGE_URL', 'DESK_OPENCODE_MODELS_URL']) delete process.env[k];

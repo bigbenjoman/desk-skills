@@ -1448,9 +1448,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (clock() - a.at >= ADD_WAIT_MS) { end(); return send(res, 200, { ...base, state: 'failed', why: 'timeout' }); }
       return send(res, 200, { ...base, state: 'waiting', since: a.at });
     }
-    if (l.sameAs) {
+    // desk-env names no login a Codex sign-in shares its account with, nor a removed one, so that is asked here.
+    const onTheirs = owners.onTheirs(a.tool, a.dir);
+    if (l.sameAs || onTheirs) {
       end();
-      const theirs = owners.hides(a.tool, l.sameAs);
+      const theirs = onTheirs || owners.hides(a.tool, l.sameAs);
       return send(res, 200, { ...base, state: 'failed', why: 'same', email: theirs ? null : l.liveEmail ?? l.email, same_as: theirs ? null : l.sameAs });
     }
     const { addWrite } = await import('./logins.mjs');
