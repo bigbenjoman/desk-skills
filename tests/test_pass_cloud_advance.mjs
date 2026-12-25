@@ -51,6 +51,7 @@ const cloudCtx = (state, { view, perm = {} }) => {
     conflictHandle: 'bigbenjoman',
     CLOUD_IDLE: new Set(),
     UNREADS: prUnreads(() => null),
+    cloudLoginHold: () => null,
     ...['cloudEnv', 'cloudOn', 'prVerdict', 'closesOnPr', 'addDisputes', 'deleteOnOrigin', 'previewSlot', 'keepSlot', 'freeSlot']
       .reduce((o, k) => ({ ...o, [k]: () => { throw new Error(`${k} is not reached on a scrub`); } }), {}),
   };
