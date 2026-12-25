@@ -131,7 +131,7 @@ export function freezeEvidence({ attempts, launches, lines, passes, ended, slots
     // One that is itself a retry had its first attempt in records before these.
     if (!(start >= from && start <= now) || first.retry) continue;
     const won = all.findIndex((a) => a.outcome === 'accepted');
-    const mine = won < 0 ? all : all.slice(0, won + 1);
+    const mine = won < 0 ? all : all.slice(0, won + 1); // cut-ok: a list of attempts
     // An attempt with no ledger line is only in the `before` of the acceptance it led to, its cost and time unknown.
     const unread = mine.flatMap((a) => a.before ?? []).filter((b) => !b.run).length;
     const settled = won >= 0 || ended.get(ticket) === 'not_merged';
