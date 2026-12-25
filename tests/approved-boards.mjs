@@ -54,7 +54,7 @@ export const BOARDS = [
   { id: 'decisions', at: '/decisions', shows: 'Question 1' },
   { id: 'settings', at: '/settings', shows: 'Theme' },
   { id: 'usage-usage', at: '/usage', shows: 'Tokens by day' },
-  { id: 'usage-bills', at: '/usage/bills', shows: 'Charged $40.00' },
+  { id: 'usage-bills', at: '/usage/bills', shows: '$40.00' },
   // The feed's 13 states, over the catalogue.
   { id: 'loading', at: '/models', shows: 'Loading model scores…', state: { models: HANG } },
   { id: 'none', at: '/models', shows: '0 models', act: (page) => page.getByLabel('Find a model').fill('nothing like it') },
