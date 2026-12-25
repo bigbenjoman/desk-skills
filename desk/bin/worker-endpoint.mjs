@@ -36,7 +36,7 @@ import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { endpointModelWhy, parseConfig } from './desk-env.mjs';
-import { checkGoKey, endpointSubscriptions, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
+import { checkGoKey, endpointSubscriptions, goReading, goStanding, readGoForStart, readGoHold, subscriptionLimit } from './go-usage.mjs';
 import { KIND_LABEL, aKind, subTitle } from './logins.mjs';
 import { ENDPOINT_KINDS, VERCEL_TOKEN_PASS, endpointRow, isEndpointKind, servesModel, splitModel } from './endpoint-subscriptions.mjs';
 import { checkTokenPassKey, creditSpentWhy, tokenPassGate } from './token-pass-usage.mjs';
@@ -80,18 +80,21 @@ export function subscriptionAccount(model, keyFile, { rows = null, results, plan
   if (l.why) return { why: `the allowance of ${subTitle(sub)} cannot be read: ${l.why}` };
   return { account: accountFor(GO, process.env, { model }), limit: l.limit, sub: { ...sub, model } };
 }
-// Why a worker may not start on endpoint subscription `sub` with `limit` now: its key refused or missing,
-// or a window of its own at its limit. OpenCode's figures decide, from the caller's `check` (go-usage.mjs
-// checkGoKey); the ledger decides only where that check carries no usage, as at the pass's start gate
-// (goStartGate). Only a Go subscription has windows desk reads: another kind's is null.
-export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = null } = {}) {
-  if (sub.tool && sub.tool !== GO) return null;
-  const why = goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, now }), now);
-  return why ? `${subTitle(sub)} is ${why}` : null;
+const isGoSub = (sub) => !sub.tool || sub.tool === GO;
+// How endpoint subscription `sub` with `limit` stands at a start now (go-usage.mjs goStanding), `why` naming it:
+// its key refused or missing, or a window of its own at its limit. OpenCode's figures decide, from the caller's
+// `check` (go-usage.mjs checkGoKey); where that check does not answer a limit OpenCode gave, that limit
+// still holds (readGoHold), and only with none does the ledger decide, as at the pass's start gate (goStartGate).
+// Only a Go subscription has windows desk reads: another kind stands with nothing against it here.
+export function subscriptionStanding(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = null } = {}) {
+  if (!isGoSub(sub)) return { why: null, resetsAt: null, window: null, claude: null };
+  const s = goStanding(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, hold: readGoHold(sub), now }), now);
+  return { ...s, why: s.why ? `${subTitle(sub)} is ${s.why}` : null };
 }
-// `check` (checkGoKey) of endpoint subscription `sub`, which sends its key to OpenCode, so it is made of a
-// Go one alone; null for any other kind.
-const liveCheck = async (sub, check) => (sub.tool && sub.tool !== GO ? null : check(sub));
+// The key check of subscription account `a` (subscriptionAccount) before a start, its hold settled by it
+// (go-usage.mjs readGoForStart). `check` sends the key to OpenCode, so it is made of a Go one alone; null
+// for any other kind.
+const liveCheck = async (a, { check, ledger, now }) => (isGoSub(a.sub) ? (await readGoForStart(a.sub, { limit: a.limit }, { check, ledger, now })).check : null);
 
 // The ledger account the model's spend is held to and its monthly limit, read as the gate reads them:
 // the bench's own spelling of the model, from its passing bench row.  -> { account, limit, standing } | { why }
@@ -126,18 +129,19 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   if (ep.why) return ep.why;
   if (keyFile) {
     const s = subscriptionAccount(model, keyFile, { rows, results, plansOf, subs });
-    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now, check });
+    return s.why ?? subscriptionStanding(s.sub, s.limit, { ledger, now, check }).why;
   }
   const a = endpointAccount(model, { rows, results, plansOf, env });
   if (a.why) return a.why;
   return allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now });
 }
 
-// Resumes read the current subscription meter before the synchronous endpoint guard. A Token Pass one is
-// asked what the pass's start gate asks (tokenPassGate): its key's scope and its credit, `onCheck` told
-// { state: 'refused' | 'limit', why, resetsAt } where that refuses.
+// Resumes read the current subscription meter before the synchronous endpoint guard, settling a Go one's
+// hold as the start gate does: a session's subscription need not be the one the repo's gate reads. A Token
+// Pass one is asked what the pass's start gate asks (tokenPassGate): its key's scope and its credit,
+// `onCheck` told { state: 'refused' | 'limit', why, resetsAt } where that refuses.
 export async function endpointResumeWhy(model, options = {}, check = checkGoKey, tokenPass = checkTokenPassKey) {
-  const { keyFile, rows, results, plansOf, subs } = options;
+  const { keyFile, rows, results, plansOf, subs, ledger, now } = options;
   const a = keyFile ? subscriptionAccount(model, keyFile, { rows, results, plansOf, subs }) : null;
   if (a && !a.why && a.sub.tool === VERCEL_TOKEN_PASS.kind) {
     // The repo's §3 row first, so a key is not checked for a model its content may not go to.
@@ -148,7 +152,7 @@ export async function endpointResumeWhy(model, options = {}, check = checkGoKey,
     options.onCheck?.({ state: gate.kind === 'key' ? 'refused' : 'limit', why: gate.why, resetsAt: gate.resetsAt });
     return `${subTitle(a.sub)} ${gate.kind === 'key' ? 'has' : 'is'} ${gate.why}`;
   }
-  const checked = a && !a.why ? await liveCheck(a.sub, check) : null;
+  const checked = a && !a.why ? await liveCheck(a, { check, ledger, now }) : null;
   options.onCheck?.(checked);
   return endpointStartWhy(model, { ...options, check: checked });
 }
@@ -225,11 +229,11 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   // the allowance may have filled since. A Token Pass key is asked for its scope and credit, as the pass's
   // gate asks; credit that cannot be read refuses nothing here, and credit that runs out later is read
   // once the run ends (runEnding).
-  const checked = !keyFile ? null : vendor === VERCEL_TOKEN_PASS.kind ? await tokenPass(a.sub, { scope: true }) : await liveCheck(a.sub, check);
+  const checked = !keyFile ? null : vendor === VERCEL_TOKEN_PASS.kind ? await tokenPass(a.sub, { scope: true }) : await liveCheck(a, { check, ledger, now: now() });
   if (checked && ['refused', 'missing'].includes(checked.state)) return refuse(`key_unusable: ${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
   const spent = vendor === VERCEL_TOKEN_PASS.kind && checked ? creditSpentWhy(checked) : null;
   if (spent) return refuse(`usage_limit_reached: ${subTitle(a.sub)} is at its credit limit (${spent})`);
-  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: checked }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
+  const full = keyFile ? subscriptionStanding(a.sub, a.limit, { ledger, now: now(), check: checked }).why : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);

@@ -835,6 +835,17 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
 }
 
 {
+  // The idle-with-work table on the local Trends page.
+  const weeks = [{ week: '2026-12-07', idle_hours: null, counted_hours: 0, reason: 'no pass ran in it' }, { week: '2026-12-14', idle_hours: 0, counted_hours: 168 }, { week: '2026-12-21', idle_hours: 40.5, counted_hours: 60, so_far: true }];
+  const page = (repos) => sec(P.renderPages({ ...six, panels: { ...six.panels, idle_work: { state: 'ok', repos } } })['trends.html'], 't-idle');
+  const card = page([{ name: 'web', weeks }]);
+  t('DS-1818 AC1 a column a week, the one in progress so far', [...card.matchAll(/<th scope="col"[^>]*>([^<]*)/g)].map((m) => m[1]).join(' | '), 'Repo | 7 Dec | 14 Dec | 21 Dec, so far');
+  t('DS-1818 AC1 AC3 a week with no pass draws no data, a week with none idle 0, each beside the hours counted',
+    card.includes('web</th><td class="n"><span class="muted">No data</span></td><td class="n">0.0h<br><span class="note">of 168h</span></td><td class="n">41h<br><span class="note">of 60h</span></td>'), true);
+  t('DS-1818 with no repo set up the table says so', page([]).includes('no repo is set up for desk'), true);
+}
+
+{
   // The usage-limit cards on the local Trends page, and their absence from any render meant for sharing.
   const Q = await import('../desk/bin/quota-per-ticket.mjs');
   const HR = 3_600_000, M = 'claude-opus-test', A = 'a@example.com', T0 = NOW2 - 30 * HR;

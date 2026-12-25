@@ -107,7 +107,7 @@ export function* decideSpawn(s) {
   // A resume asked of a Codex build (codex-attempt.mjs) waits with its reason, before any slot, login or
   // setup: a Codex session cannot be resumed, and neither another Codex build nor a Claude worker may
   // start on its worktree.
-  if (s.resume && codexAttemptOf(t)) return yield { type: 'park-ask', key, line: resumeRefusedLine(t) };
+  if (s.resume && codexAttemptOf(t)) return yield { type: 'park-ask', key, act: 'requeue', line: resumeRefusedLine(t) };
   // A fix try on a cloud PR sent to its live session takes no slot of either kind: that session is
   // running already. The checks that stop any fix try's spawn stop the send too.
   if (s.cloudFix === 'send') {
@@ -201,7 +201,7 @@ export function* decideSpawn(s) {
   if (away) return yield { type: 'hand-away', key, placement: away };
   // A row it needs that the config lacks is asked for now, not after its PR opens, without taking a slot.
   const needs = fresh ? yield { type: 'rows-needed', key } : null;
-  if (needs) return yield { type: 'park-ask', key, line: needs };
+  if (needs) return yield { type: 'park-ask', key, act: 'setup', line: needs };
   // Held without taking a slot: another ticket may spawn in its place. `busy` is { why, cause }: the hold,
   // and whose it is (pass.mjs busyWorktree).
   const busy = yield { type: 'busy', key };
@@ -244,7 +244,7 @@ export function* decideSpawn(s) {
       // Takes the slot its worker would have: a bad refresh parks no more tickets than the pass would have started.
       yield { type: 'take-slot', key };
       yield set(key, 'handoff=null');
-      return yield { type: 'park', key, line: `${failure}. Once it is reachable: queue.mjs requeue ${key}` };
+      return yield { type: 'park', key, act: 'requeue', line: `${failure}. Once it is reachable: queue.mjs requeue ${key}` };
     }
   }
   // A new session starts on the repo's subscription, a cloud one too; a resumed one has its own, so it still goes ahead.

@@ -82,7 +82,7 @@ const LINES = {
   'pass/fix-tries-run.mjs': [['${apart ? c.beside.base : ','the base\'s red alone, or beside it only what stepCause read as the person\'s'], ['a worker on the PR posts the verdict again', GAP], ["own === 'step' ? 'answer' : own", HERE]],
   'pass/fix-tries.mjs': [['OUTAGE — ', BASE], ["if (line) yield waitOn(null, 'step', line)", BASE]],
   'pass/promotion-pr.mjs': [
-    ['was closed without merging', BASE], ['stays draft: ${step.why}', BASE], ['has a clean review at its head, but config', BASE], ['stays draft: ${c.why}. Review it yourself', BASE], ['is back in draft', BASE], ['but no merge driver merges it', BASE],
+    ['was closed without merging', BASE], ['stays draft: ${step.why}', BASE], ['has a clean review at its head, but config', BASE], ['stays draft: ${why}. Review it yourself', BASE], ['is back in draft', BASE], ['but no merge driver merges it', BASE],
     ["waiting(s.approval ?? 'step'", HERE], ['no merge driver is running to merge it', BASE],
   ],
   'pass/reconcile.mjs': [['its worktree ${d.path} is kept', MACHINE], ["type: 'failed', key: t.key, cause: 'step'", QUEUE]],
@@ -131,11 +131,12 @@ const PUSHES = {
 const REPO = 'the repo\'s default branch or its production, which no ticket\'s assignee has';
 const ITEMS = {
   'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['codexStopItem(', MACHINE]],
+  'needs-you-promotion.mjs': [['promotionItems(', BASE], ['epicReviewItems(', BASE]],
   'needs-you-uploads.mjs': [['pageItems(', MACHINE], ['faultItems(', MACHINE]],
   'needs-you.mjs': [
     ['unsetItem(', MACHINE], ['gapItem(', MACHINE], ['artifactsItem(', 'a design only the person\'s session can read'], ['templatesItem(', MACHINE], ['noPrItem(', QUEUE],
     ['planFirstItems(', 'only the person\'s own: planFirstHeld leaves another person\'s to its own row'], ['followItem(', 'handed on by ownedFollow, which makes every one'], ['itemFor(', 'handed on by itemOf, its only caller'],
-    ['promotionItems(', BASE], ['prodGateItems(', BASE], ['standingPromotionItems(', REPO], ['baseRedItems(', REPO], ['baseNoCiItems(', REPO], ['repairWaitItems(', REPO], ['offlineRunnerItems(', MACHINE],
+    ['prodGateItems(', BASE], ['standingPromotionItems(', REPO], ['baseRedItems(', REPO], ['baseNoCiItems(', REPO], ['repairWaitItems(', REPO], ['offlineRunnerItems(', MACHINE],
     ['duplicateItem(', QUEUE], ['unpromotedItem(', QUEUE], ['reviewerItems(', MACHINE], ['macosWaitItems(', MACHINE], ['leaseTrialItems(', MACHINE], ['proposalItems(', 'the priority of the person\'s own queue'],
     ['ciRedItems(', 'an issue assigned to the person'], ['ticketlessItems(', 'a PR no ticket owns, under the person\'s account'], ['othersPrItems(', 'for information: no step'], ['cloudItems(', MACHINE], ['routedItems(', 'names who it was routed to'],
     ['stalledItems(', QUEUE], ['repoStalledItems(', QUEUE], ['personHoldItems(', MACHINE], ['deadRootItems(', QUEUE],
@@ -143,7 +144,7 @@ const ITEMS = {
   'desk-q-owner.mjs': [['stalledItem(', QUEUE]],
 };
 // The scripts whose lines about a ticket the person reads. Not fix-tries.mjs, whose words are nearly all a worker's briefing.
-const WORDED = ['answer.mjs', 'batch-state.mjs', 'codex-attempt.mjs', 'dispute-judge.mjs', 'intake.mjs', 'link-requests.mjs', 'merge-driver.sh', 'needs-you.mjs', 'new-holds.mjs', 'plan-batch.mjs',
+const WORDED = ['answer.mjs', 'batch-state.mjs', 'codex-attempt.mjs', 'dispute-judge.mjs', 'intake.mjs', 'link-requests.mjs', 'merge-driver.sh', 'needs-you.mjs', 'needs-you-promotion.mjs', 'new-holds.mjs', 'plan-batch.mjs',
   'queue.mjs', 'recorded-answers.mjs', 'step-label.mjs', 'step-owner.mjs', 'stuck-time.mjs', 'supervisor.mjs', 'undraft.mjs'];
 const TOTAL = 'heads or counts a list each of whose lines was looked up';
 const WORKER = 'words to a worker, not the person';
@@ -169,10 +170,11 @@ const WORDS = {
   'needs-you.mjs': [
     ['only you can accept: ', GAPS], ['only you can settle: ', GAPS], ['const yours = [settleYours', GAPS], ['code review left ${yours}', GAPS], ['It also left ${yours}', GAPS],
     ["yours = str.endsWith('+yours')", VARIABLE], ['str.length - yours.length', VARIABLE], ['}${yours}`;', VARIABLE], ["? '+yours' : ''", VARIABLE], ['${yours(o)}', VARIABLE],
-    ['merging it stays yours', BATCH_PR], ['The queue commands here are yours', QUEUE], ['const ASK_USAGE', 'a command\'s usage'], ['it is yours again once the review', NO_TICKET], ['is yours to merge or close', NO_TICKET], ['yours again once it is answered', NO_TICKET],
+    ['The queue commands here are yours', QUEUE], ['const ASK_USAGE', 'a command\'s usage'], ['it is yours again once the review', NO_TICKET], ['is yours to merge or close', NO_TICKET], ['yours again once it is answered', NO_TICKET],
     ['desk-env subscription set ${r.slug} for you', MACHINE], ['unused for you and shows', MACHINE], ['you put it back to draft', 'a draft the person put back'], ['not yours to queue here', QUEUE], ["['done', 'only you can do this step; once you have", QUEUE],
     ['admitting a ticket is yours', ADMIT], ['nothing for you to do', TOTAL], ['Nothing needs you', TOTAL], ['yours was not saved', REPLY], ['yours is saved in its briefing', REPLY], ['once your step shows', REPLY],
   ],
+  'needs-you-promotion.mjs': [['merging it stays yours', BATCH_PR]],
   'step-label.mjs': [['id_as: ', 'an id, which nothing shows']],
   'step-owner.mjs': [["'your'} step ${k}", HERE], ['its approval is not yours to give', HERE], ['`Its approval is not yours to give: ${i.askNext}`', HERE], ["is ${o.name}'s step, not yours: ${o.why}`;", HERE]],
   'plan-batch.mjs': [['your input step: the build reads', PLAN], ['NOT YOURS', PLAN], ['  ! your step: ', PLAN], ['YOUR STEPS (', PLAN]],

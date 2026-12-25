@@ -24,9 +24,11 @@ import {
 } from '../worker-policy.mjs';
 import {
   chainApplies,
+  chainRecord,
   chainTakes,
   decideChain,
   decidePinned,
+  stageWait,
   walkChain,
 } from './limit-chain.mjs';
 import {
@@ -39,6 +41,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 export { chainTakes };
+export { storedReading, withReading } from './hold-reading.mjs';
 export { chainPick } from './start-login.mjs';
 
 // Before the usage-limit step. The order is walked only where it could act this pass: the setting on,
@@ -67,10 +70,11 @@ export async function chainBefore({ subs, repoSub, repoGo = null, tickets = [], 
   const back = prev.claude_back_at ? Math.floor(Date.parse(prev.claude_back_at) / 1000) : null;
   const resetsAt = Number.isFinite(back) ? back : null;
   const held = applies && recorded && !stale && !lifted({ resetsAt }, repoLogin);
-  const still = held && !freeSince(reading(repoLogin), prev.since)
-    ? { type: 'unknown', resetsAt, preflight: null, login: repoLogin } : null;
+  const judged = held ? reading(repoLogin) : null;
+  const still = held && !freeSince(judged, prev.since)
+    ? { type: 'unknown', resetsAt, preflight: null, login: repoLogin, reading: judged } : null;
   const walk = fallback.on && fallback.order.length && applies && ((stored && here(stored)) || pausedHere || still)
-    ? await walkChain({ fallback, subs, endpointGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin) })
+    ? await walkChain({ fallback, subs, endpointGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin), goConfig: E.parseConfig(), since: prev.since })
     : null;
   return { fallback, applies, prev, still, walk, pin: await pinBefore({ subs, repoSub, repoGo, tickets, checkLogin }) };
 }
@@ -122,7 +126,8 @@ export function freeSince(r, since, now = Date.now()) {
 function codexState(sub, checkLogin) {
   const c = checkLogin(sub);
   const unusable = c?.state === 'signed in' ? null : c?.state === 'signed out' ? 'is signed out' : `could not be checked (${c?.why ?? 'no answer'})`;
-  return { unusable, until: codexReading(sub).until };
+  const { until, claude } = codexReading(sub);
+  return { unusable, until, claude };
 }
 
 // After the usage-limit step: the decision (decideChain), recorded every pass for desk-q and the Desk
@@ -132,9 +137,11 @@ function codexState(sub, checkLogin) {
 // A repo pinned to Token Pass has its own decision (decidePinned), recorded beside it as `pinned`: `moved`
 // is where its new coding work goes. The worker policy allows a start there only on that record, so one
 // not written (a dry run, a failed write) moves nothing. `ctx.pinStays` is why its work that waits does.
-//   -> { chain: the vendor new coding work goes to, or null, hold: the usage hold to set, or null, moved }
+//   -> { chain: the vendor new coding work goes to, or null, hold: the usage hold to set, or null, moved,
+//        record: what the pass's decision record says of the Claude order (chainRecord), or null }
 export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
-  const d = decideChain({ applies: before.applies, fallback: before.fallback, claude: usageHold ?? before.still, walk: before.walk, prev: before.prev });
+  const claude = usageHold ?? before.still;
+  const d = decideChain({ applies: before.applies, fallback: before.fallback, claude, walk: before.walk, prev: before.prev });
   const p = before.pin ? decidePinned({ ...before.pin, prev: before.prev.pinned }) : null;
   let moved = p?.chain ?? null;
   ctx.pinStays = p?.stays ?? null;
@@ -149,7 +156,7 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
     }
   }
   if (p?.line && (moved || !p.chain)) report.advanced.push(p.line);
-  return { chain: d.chain, hold: !usageHold && before.still ? before.still : null, moved };
+  return { chain: d.chain, hold: !usageHold && before.still ? before.still : null, moved, record: chainRecord({ applies: before.applies, claude, walk: before.walk, decision: d }) };
 }
 // The pick for ticket `t` where the pinned repo's order takes it (`moved`, chainAfter's), or undefined
 // where it does not: new coding work only, as chainTakes reads it. One an older order marked as moved
@@ -188,6 +195,10 @@ export function chainFacts(t, worktrees) {
   return { resume: toResume(t), handoff: toHandoff(t), fixing: !!(t.fix && !t.fix.finished),
     pr: t.result?.pr != null || t.draft_pr != null, kept, later: kept && resumedStage(t) != null };
 }
+
+// What of ticket `t`'s stage keeps it off the order (stageWait), for the pass's decision record: null where
+// the order names no vendor (`chain`).
+export const recordedWait = (t, { chain, worktrees }) => (chain ? stageWait(chain.vendor, t, chainFacts(t, worktrees)) : null);
 
 // The order's move marker (login_moved.to) is spent once the endpoint provider's start it was for is
 // running: a later handoff of that ticket waits for Claude. A start deferred or refused keeps it for the

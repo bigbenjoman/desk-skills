@@ -3,8 +3,32 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideConflictReads, decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
-import { adoptedCall, parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, withVerdictHead, renamesFix, feedbackFix, diffHunks, addressedThreads, answerable, answeredOpen, ANSWER_LEAD } from '../desk/bin/fix-tries.mjs';
+import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { actCodes, coded } from './act_codes.mjs';
+
+const {
+  adoptedCall,
+  parseOperatorChecks,
+  confirmMergeable,
+  outageRerunsMax,
+  hostFull,
+  frozenLine,
+  hostSpells,
+  baseSpells,
+  withFinish,
+  heldSpell,
+  captureTry,
+  reviewTry,
+  withVerdictHead,
+  renamesFix,
+  feedbackFix,
+  diffHunks,
+  addressedThreads,
+  answerable,
+  answeredOpen,
+  ANSWER_LEAD,
+} = coded(FIX_TRIES_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -193,7 +217,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
     const second = pass(reviewed, clean, clean);
     const c = applied(second.as)[0]?.call;
     t(`DS-1668 F1 ${route}: on the second pass it is the person's, not another wait`, j([c, lines(second.as), second.as.some((a) => a.type === 'feedback' && a.fresh)]),
-      j([{ call: 'stuck', why: `a review verdict is posted at PR #697's head ${HEAD.slice(0, 12)}, and a head is reviewed once, so no review runs there again, yet ${yet}` }, [], false]));
+      j([{ call: 'stuck', act: 'review', why: `a review verdict is posted at PR #697's head ${HEAD.slice(0, 12)}, and a head is reviewed once, so no review runs there again, yet ${yet}` }, [], false]));
     const lag = applied(pass(reviewed, kept, clean).as)[0]?.call;
     t(`DS-1668 F1 ${route}: so it is where the kept read still lags`, lag?.call, 'stuck');
     const found = pass(tk(), kept, { ...clean, verdict: null, review: P1 });
@@ -676,6 +700,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const rowPark = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }));
   const pk = rowPark.find((x) => x.type === 'park');
   t('issue-1669 under a conflict row that is not yes it is parked, no try sent and no files read', j([types(rowPark), pk?.question]), j([['base-at', 'human-seen', 'park', 'report'], 'CONFLICT — PR #1655 conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it and it is not resumed at Stage 7: resolve it on the PR\'s branch and push']));
+  t('and its park carries the conflict act code', pk?.act, 'conflict');
   t('issue-1669 and the report says it is parked', lines(rowPark, 'report')[0], `T-1: ${pk?.question}`);
   t('issue-1669 a PR a person has seen reads the reviewed row', applied(rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }), { 'human-seen': true })).length, 1);
   const parkedRow = rDrive(rSnap([[parkedT, conflicting, { parked: true }]], { conflictRows: ask }));
@@ -1128,6 +1153,11 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1923 AC2 and its escalation goes to the person with both sides', j([lastCall?.call, /^DISPUTED — /.test(lastCall?.why ?? ''), (lastCall?.why ?? '').includes(sameDispute.reasoning), (lastCall?.why ?? '').includes('it loops')]), j(['stuck', true, true, true]));
   const lastLater = applied(drive(snap([[tk({ ...lastTry, rulings: [sameRuling('escalate')] }), green]]), { feedback: inlineFb, reads: inlineReads, judge: () => { throw new Error('judged twice'); } }))[0]?.call;
   t('issue-1923 AC2 on the next pass that escalation keeps its two sides in the stuck reason', j([lastLater?.call, /^DISPUTED — /.test(lastLater?.why ?? ''), (lastLater?.why ?? '').includes(sameDispute.reasoning)]), j(['stuck', true, true]));
+}
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }

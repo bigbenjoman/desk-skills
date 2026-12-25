@@ -13,7 +13,7 @@ import * as E from './desk-env.mjs';
 //   claude_login?: string | null,    // the folder of the Claude login that limit is on (null: the default
 //                                    // folder); a record without it is read as the pass's own login
 //   hold: null | { first_back: { vendor: 'claude' | vendor, at: ISO | null } },  // every vendor in the order is full
-//   skipped: [{ vendor, why: string }],  // vendors in the order passed over, and why
+//   skipped: [{ vendor, why: string, kind?: 'config' }],  // vendors in the order passed over, and why; 'config': the repo's §3 row
 //   pinned: null | { key_file, to: vendor },  // a repo pinned to Token Pass, its credit used up: the key file of
 //                                    // the subscription it left, and the vendor its new coding work goes to now
 //                                    // (worker-policy.mjs movedRoute allows a start there)

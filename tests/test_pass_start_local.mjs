@@ -12,6 +12,7 @@ import {
   spawnHandoff,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
+import { resumeRefusal } from '../desk/bin/pass/shared.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
@@ -272,11 +273,11 @@ for (const [what, out, extra] of [
       j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
     t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
     unlinkSync(keyFile);
-    ctx.goFullWhy = () => '#1 Go Plus is no key (missing)';
+    ctx.goStanding = () => ({ why: '#1 Go Plus is no key (missing)', window: null, resetsAt: null, claude: null });
     ctx.heldBy = () => { throw new Error('a missing key must not record an intentional hold'); };
     await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resumes: 0,
       login: { name: 'own', config_dir: loginDir, email: null, go } });
-    t('DS-1855 a missing resume key waits without an intentional hold', ctx.loginHeld ?? null, null);
+    t('DS-1855 a missing resume key waits without an intentional hold', j([ctx.loginHeld ?? null, ctx.subscriptionHolds?.[0] ?? null]), j([null, null]));
   } finally {
     if (meter.exitCode == null) meter.kill();
     await meterExit;
@@ -321,6 +322,7 @@ for (const [what, out, extra] of [
 // is not among them, and a refusal that is not the subscription's limit records no hold.
 {
   const { passCtx } = await import('../desk/bin/pass/ctx.mjs');
+  const { holdUsage } = await import('../desk/bin/pass/hold-reading.mjs');
   const EP = 'opencode-go/kimi-k3.1-pro';
   const go = { n: 1, name: 'plus', key_file: join(T, 'no-such.key'), model: EP, label: '#1 Go Plus' };
   const run = async (full, before = (c) => c) => {
@@ -329,7 +331,7 @@ for (const [what, out, extra] of [
     mkdirSync(loginDir, { recursive: true });
     const p = passCtx({ env: {}, state, writer: () => ({}), run: () => null, flushLines: () => [] });
     const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
-      goFullWhy: () => full, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
+      goStanding: () => full && { why: full, window: 'monthly', resetsAt: 1900000000, claude: { five_hour: null, seven_day: null, at: Date.now(), none: [], others: { monthly: { utilization: 1, resetsAt: 1900000000 } } } }, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
     before(ctx);
     await resumeKilled(ctx, { key: 'DS-20', worktree: wt, branch: 'feat/DS-20-x', session_id: 'sid-go', model: EP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
       login: { name: 'own', config_dir: loginDir, email: null, go } });
@@ -338,6 +340,8 @@ for (const [what, out, extra] of [
   const held = await run('#1 Go Plus is at its monthly limit');
   t('DS-1751 the resume waits and starts nothing', j([held.rec.waits.length, held.rec.spawns.length]), j([1, 0]));
   t('DS-1751 AC1 a Go resume at its limit is among the tickets the hold refused', j(held.ctx.loginHeldRec()?.tickets), j(['DS-20']));
+  const { login: heldOn, vendor, window, pct } = holdUsage(held.ctx.subscriptionHolds[0]);
+  t('DS-1829 AC1 and the decision record names that subscription, its window and percent', j([heldOn, vendor, window, pct]), j(['plus', 'go', 'monthly', 100]));
   const accident = await run('#1 Go Plus is at its monthly limit', (c) => { c.noLoginWhy = 'o/r: signed out of work'; c.loginRefused.push('ABC-9'); });
   t('DS-1751 AC3 a ticket an accidental no-login stopped is left out', j(accident.ctx.loginHeldRec()?.tickets), j(['DS-20']));
   const refused = await run(null);
@@ -351,6 +355,21 @@ for (const [what, out, extra] of [
   await resumeKilled(ctx, { key: 'DS-6', worktree: join(T, 'gone'), resume: 'killed' });
   t('AC3 a gone worktree fails the resume', j(rec.failed), j([['DS-6', `killed before it finished, and could not be resumed: its worktree ${join(T, 'gone')} is gone. Requeue it for a fresh worker with queue.mjs requeue DS-6`]]));
   t('AC3 and starts nothing', rec.spawns.length, 0);
+}
+
+// A killed worker that is not resumed parks with the act code of what the person does about it.
+{
+  const { state, wt } = dirs();
+  const loginDir = join(T, 'login-park');
+  mkdirSync(loginDir, { recursive: true });
+  const parkOf = async (extra) => {
+    const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: join(T, 'other'), configDir: null }, ...extra });
+    await resumeKilled(ctx, { key: 'DS-7', worktree: wt, branch: 'fix/DS-7', session_id: 'sid-7', model: 'opus', resume: 'killed', resumes: 2 });
+    return rec.q.filter(([verb]) => verb === 'park').map((a) => a.slice(1, 4));
+  };
+  t('one resumed as often as allowed parks to be requeued', j(await parkOf({ resumeRefusal: (tk, why) => resumeRefusal({ row: 'Resume a killed worker (times)', limit: 2, bad: null }, tk, why) })), j([['DS-7', '--act', 'requeue']]));
+  t('one on a login desk no longer falls back to parks to be requeued', j(await parkOf({ subs: { logins: [{ tool: 'claude', stored: 'fallback', dir: resolve(loginDir) }] } })), j([['DS-7', '--act', 'requeue']]));
+  t('one whose login is signed out parks to be signed in', j(await parkOf({ checkLogin: () => ({ state: 'signed out' }) })), j([['DS-7', '--act', 'signin']]));
 }
 
 // AC4: a ticket handed off, started in a fresh session at the stage it named.
@@ -442,7 +461,7 @@ for (const [what, out, extra] of [
   const why = 'handed off to "2", which no session starts at, so no session was spawned';
   const { ctx, rec } = spawnCtx(state, { handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: why }) });
   await spawnHandoff(ctx, { key: 'DS-8', worktree: wt, handoff_stage: '2' }, { vars: {}, row: 'login=null', line: '' });
-  t('AC4 a refused start parks with the merge-base\'s writes', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', why]]));
+  t('AC4 a refused start parks, to be requeued', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', '--act', 'requeue', why]]));
   t('AC4 and its report line', j(ctx.report.parked), j([`DS-8: ${why}`]));
   t('AC4 and starts nothing', rec.spawns.length, 0);
 }

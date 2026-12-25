@@ -441,7 +441,7 @@ function cloudNudged(ctx, t, c, where) {
     if (DRY) { report.stalled.push(`${t.key}: ${head} (dry run: not parked)`); return true; }
     const done = abandonCloud(ctx, t, null);
     const line = `${head}, so ${done}. Open the session to see what stopped it; queue.mjs requeue ${t.key} starts the ticket again in a new session`;
-    q('park', t.key, line);
+    q('park', t.key, '--act', 'requeue', line);
     report.parked.push(`${t.key}: ${line}`);
     return true;
   }

@@ -209,6 +209,12 @@ writeFileSync(ledger2, `${JSON.stringify({ id: 'w', account: `opencode-go:${EP}`
 t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the start, naming its reset', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2, check: full }) ?? ''), true);
 t('a stale ledger cannot override the live usage reading', endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }), null);
 t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, check: async () => full, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
+// Each case below that starts from no kept hold ends the one an earlier case left.
+const { goRetryAt, readGoHold, settleGoHold } = await import('../desk/bin/go-usage.mjs');
+const allRoom = Object.fromEntries(['five_hour', 'seven_day', 'monthly'].map((k) => [k, { used: 0, resetsAt: 2e9, limited: false }]));
+const noHold = () => settleGoHold(subs[0], { state: 'accepted', usage: allRoom, at: Date.now() });
+t('DS-1868 AC3 a limit the worker\'s own start check read is kept', readGoHold(subs[0])?.window, 'monthly');
+noHold();
 const roomCheck = { state: 'accepted', usage: { seven_day: { used: 40, limited: false } } };
 t('DS-1855 resumes use OpenCode room over a full ledger', await endpointResumeWhy(EP, { ...onSub, keyFile: keyFile2 }, async () => roomCheck), null);
 const fullCheck = { state: 'accepted', usage: { seven_day: { used: 100, limited: true, resetsAt: 2e9 } } };
@@ -237,14 +243,34 @@ try {
 // Each start on a config folder of its own: a fresh start is refused in one an earlier start filled.
 const onFresh = (session) => start({ ...onSub, keyFile: keyFile2, session, configDir: join(dir, 'endpoint', 'DS-9', session), check: async () => ({ state: 'error', why: 'timeout' }) });
 refusal = '';
+noHold();
 console.error = (s) => { refusal = s; };
 try {
   t('DS-1855 a failed usage check still respects a full ledger', await onFresh('s-full-ledger'), 1);
 } finally { console.error = oldError; }
 t('DS-1855 and that refusal is the ledger\'s usage limit', refusal.includes('usage_limit_reached'), true);
 t('DS-1855 which the start waits on too', waitsForGo(refusal), true);
+t('DS-1868 AC3 and it is kept as a limit the ledger gave', [readGoHold(subs[0])?.ledger, readGoHold(subs[0])?.tries], [true, 1]);
 writeFileSync(ledger2, '');
+noHold();
 t('DS-1855 a failed usage check with ledger room starts the worker', await onFresh('s-ledger-room'), 0);
+// A paused session's subscription need not be the one the repo's start gate reads: its own read keeps the
+// limit past the reset while OpenCode cannot be read, asks again at growing waits, and ends it on an answer.
+const T0 = Date.parse('2026-12-24T12:00:00Z');
+let asked = 0;
+const resumeAt = (at, answer) => endpointResumeWhy(EP, { ...onSub, keyFile: keyFile2, now: at }, async () => { asked += 1; return answer; });
+const down = { state: 'error', why: 'timeout' };
+const usageAt = (at, w) => ({ state: 'accepted', at, usage: { ...allRoom, five_hour: { ...allRoom.five_hour, ...w } } });
+await resumeAt(T0, usageAt(T0, { used: 100, limited: true, resetsAt: (T0 + H) / 1000 }));
+const past = T0 + 2 * H;
+t('DS-1868 AC3 a resume waits past the reset while OpenCode cannot be read, the ledger showing room', /at its 5-hour limit until OpenCode confirms its reset/.test(await resumeAt(past, down) ?? ''), true);
+const firstWait = goRetryAt('plus', subs) - past;
+t('DS-1868 AC3 its next read is put off, and a resume before then holds with no read', [firstWait > 0, await resumeAt(past + 1, down) != null, asked], [true, true, 2]);
+const again = past + firstWait;
+await resumeAt(again, down);
+t('DS-1868 AC3 a second failed read counts toward a longer wait', [readGoHold(subs[0]).tries, asked], [2, 3]);
+const answered = goRetryAt('plus', subs);
+t('DS-1868 AC3 OpenCode showing room lets it resume and ends the hold', [await resumeAt(answered, usageAt(answered, {})), readGoHold(subs[0])], [null, null]);
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
 t('DS-1764 AC4 a key file for a provider with no table row is refused, naming the kinds that take one', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
   `zai/glm-5 is on zai, which is no endpoint subscription's provider, so no subscription's key is sent to it: only ${(await import('../desk/bin/endpoint-subscriptions.mjs')).ENDPOINT_KINDS.join(', ')} models take one`);

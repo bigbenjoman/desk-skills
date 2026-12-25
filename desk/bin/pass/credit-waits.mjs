@@ -13,7 +13,7 @@ import { pinnedToTokenPass, recordedVendor } from '../worker-policy.mjs';
 import { recordedGate } from './limit-chain-run.mjs';
 import { readyToStart, runsInCloud, toHandoff, toResume } from './shared.mjs';
 import { shippedDone } from './spawn-loop.mjs';
-import { repoLogin } from './start-login.mjs';
+import { goResumeHeld, repoLogin } from './start-login.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -81,7 +81,7 @@ export function* decideCreditWait({ t, rerun }) {
 // read is not one.
 export function sayResumeWait(ctx, t, model, { why, check }) {
   const go = t.login?.go ?? null;
-  const full = !go || ['refused', 'missing'].includes(check?.state) ? null : check?.state === 'limit' ? why : ctx.goFullWhy?.(go, check);
+  const full = go ? goResumeHeld(ctx, go, check) : null;
   if (full) ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full}`));
   ctx.sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${why}; it waits to resume on the next pass`);
 }

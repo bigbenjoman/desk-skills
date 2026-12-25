@@ -22,7 +22,7 @@ import {
 } from 'node:os';
 import { join } from 'node:path';
 import { withDirLock } from './dir-lock.mjs';
-import { ENDPOINT_KINDS, OPENCODE_GO } from './endpoint-subscriptions.mjs';
+import { ENDPOINT_KINDS, OPENCODE_GO, splitModel } from './endpoint-subscriptions.mjs';
 
 export const HARDWARE_KEYS = Object.freeze([
   'model', 'chip', 'cpu-cores', 'performance-cores', 'efficiency-cores', 'gpu-cores',
@@ -147,6 +147,12 @@ export const vendorWord = (kind) => (kind === OPENCODE_GO.kind ? 'go' : kind);
 export const vendorKind = (vendor) => (vendor === 'go' ? OPENCODE_GO.kind
   : vendor === 'codex' || (vendor !== OPENCODE_GO.kind && ENDPOINT_KINDS.includes(vendor)) ? vendor : null);
 export const isEndpointVendor = (vendor) => vendor !== 'codex' && vendorKind(vendor) != null;
+// The vendor word of endpoint subscription `sub`: a subscriptions file row by its kind, or a queue row's
+// `login.go`, which keeps no kind, by its model's provider; `go` where neither names one.
+export function subVendor(sub) {
+  const kind = sub?.tool ?? splitModel(sub?.model).provider;
+  return ENDPOINT_KINDS.includes(kind) ? vendorWord(kind) : 'go';
+}
 export const FALLBACK_VENDORS = Object.freeze(['go', 'codex', ...ENDPOINT_KINDS.map(vendorWord).filter((w) => w !== 'go')]);
 export const DEFAULT_VENDOR_ORDER = Object.freeze(['go', 'codex']);
 const vendorList = () => (FALLBACK_VENDORS.length > 2 ? `${FALLBACK_VENDORS.slice(0, -1).join(', ')} and ${FALLBACK_VENDORS.at(-1)}` : FALLBACK_VENDORS.join(' and '));

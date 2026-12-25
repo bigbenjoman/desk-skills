@@ -438,15 +438,15 @@ t('DS-1281 a window left out is no data', JSON.stringify(G.parseGoUsage({ usage:
 const notJson = await G.checkGoKey(subA, { fetch: async () => ({ status: 200, ok: true, json: async () => { throw new SyntaxError('x'); } }) });
 t('DS-1281 a 200 that is not JSON still accepts the key, with no usage', JSON.stringify([notJson.state, notJson.usage]), JSON.stringify(['accepted', null]));
 // The walk and the synchronous start share the key check despite an overfull ledger.
-const { subscriptionFullWhy } = await import("../desk/bin/worker-endpoint.mjs");
+const { subscriptionStanding } = await import("../desk/bin/worker-endpoint.mjs");
 const disagreementLedger = join(T, "disagreement.jsonl");
 Q.record({ id: "overcount", account: "opencode-go:" + subA.model, keyFile: subA.dir,
   at: new Date(now).toISOString(), ended: new Date(now).toISOString(), allowance: 200 }, disagreementLedger);
 const gateOpts = { subs: [subA], ledger: disagreementLedger, rows: [], now };
 const openGate = await G.goStartGate(subA, { ...gateOpts, check: async () => withUsage });
-t("DS-1855 AC1 the ledger alone refuses Go", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now }) != null, true);
+t("DS-1855 AC1 the ledger alone refuses Go", subscriptionStanding(subA, 15, { ledger: disagreementLedger, now }).why != null, true);
 t("DS-1855 AC1 the gate accepts OpenCode figures", openGate.why, null);
-t("DS-1855 AC1 its retained check lets the start through", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now, check: openGate.check }), null);
+t("DS-1855 AC1 its retained check lets the start through", subscriptionStanding(subA, 15, { ledger: disagreementLedger, now, check: openGate.check }).why, null);
 const { walkChain } = await import("../desk/bin/pass/limit-chain.mjs");
 const chainSubs = { go: [subA], logins: [{ tool: "codex", name: "cx", dir: "/cx", rule: "default" }] };
 const walkGo = (gate) => walkChain({ fallback: { order: ["go", "codex"] }, subs: chainSubs,

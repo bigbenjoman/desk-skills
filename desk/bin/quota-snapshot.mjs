@@ -32,7 +32,7 @@ import { deskConfigRoot, expandHome, readSubs, subscriptionsPath } from './desk-
 import { utcDay } from './desk-spend.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { VERCEL_TOKEN_PASS } from './endpoint-subscriptions.mjs';
-import { GO_KEYS, checkGoKey } from './go-usage.mjs';
+import { GO_KEYS, checkGoKey, settleGoHold } from './go-usage.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import * as Logins from './logins.mjs';
 import { columns, splitRow, unquote } from './machine.mjs';
@@ -93,9 +93,11 @@ function readCodex(login, { now }) {
 }
 
 // A Go subscription's windows as OpenCode's usage endpoint gives them. Desk's own ledger counts only what
-// desk spent on the key, so it never stands in for a failed reading.
-async function readGo(sub, { checkGo }) {
+// desk spent on the key, so it never stands in for a failed reading. The reading sets or ends the hold the
+// start gate keeps on it (go-usage.mjs settleGoHold), as the gate's own does.
+async function readGo(sub, { checkGo, now }) {
   const c = await checkGo(sub);
+  settleGoHold(sub, c, { now: now() });
   const why = c.why ?? c.usageWhy ?? 'its usage response does not give this window';
   return { at: c.usage ? c.at : null, windows: Object.fromEntries(GO_KEYS.map((k) => [k, c.usage?.[k] ? windowAt(c.usage[k].used, c.usage[k].resetsAt) : unread(why)])) };
 }
