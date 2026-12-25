@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, rmSync }
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { POLICY_FLAGS } from '../desk/bin/host-eligibility.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -34,6 +35,8 @@ catalog(LISTED_MODELS);
 // per call were part of their CPU.
 const fake = join(T, 'bin', 'codex');
 writeFileSync(fake, `#!/usr/bin/env bash
+if [ "$1 $2" = "exec --help" ]; then printf '%s\\n' "$(<"${T}/help")"; exit 0; fi
+if [ "$1" = --version ]; then printf '%s\\n' "$(<"${T}/version")"; exit 0; fi
 if [ "$1 $2" = "mcp list" ]; then [ -f "${T}/latehold" ] && cp "${T}/latehold" "$CODEX_HOME/.desk-slow-starts"; echo '[]'; exit 0; fi
 m=""; out=""; wd="$PWD"; prev=""
 for a in "$@"; do
@@ -65,6 +68,12 @@ case "$mode" in
 esac
 `);
 chmodSync(fake, 0o755);
+// The fake's version and the flags its `exec --help` lists, less `drop`.
+export const cliAt = (version, drop = []) => {
+  writeFileSync(join(T, 'version'), `codex-cli ${version}\n`);
+  writeFileSync(join(T, 'help'), `Usage: codex exec [OPTIONS] [PROMPT]\n${POLICY_FLAGS.codex.filter((f) => !drop.includes(f)).map((f) => `      ${f} <VALUE>\n`).join('')}`);
+};
+cliAt('0.180.0');
 export const mode = (m) => writeFileSync(join(T, 'mode'), `${m}\n`);
 export const config = (name, levers, row = '') => {
   const p = join(T, `${name}.md`);
@@ -93,7 +102,7 @@ export const env = (cfg) => {
   for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete e[k];
   // No subscriptions file, whatever this computer has: the call keeps the caller's environment
   // (test_codex_login.mjs covers the subscriptions).
-  return { ...e, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(T, 'state'),
+  return { ...e, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_HOME: join(T, 'desk'), DESK_AUTOPILOT_STATE: join(T, 'state'),
     DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md'), CODEX_HOME: join(T, 'codex') };
 };
 export const codex = (args, { cfg = ON, input } = {}) => {

@@ -130,7 +130,7 @@ const PUSHES = {
 };
 const REPO = 'the repo\'s default branch or its production, which no ticket\'s assignee has';
 const ITEMS = {
-  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['codexStopItem(', MACHINE]],
+  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexStopItem(', MACHINE]],
   'needs-you-promotion.mjs': [['promotionItems(', BASE], ['epicReviewItems(', BASE]],
   'needs-you-uploads.mjs': [['pageItems(', MACHINE], ['faultItems(', MACHINE]],
   'needs-you.mjs': [

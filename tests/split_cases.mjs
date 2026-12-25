@@ -277,6 +277,9 @@ export const SPLITS = [
       ['issue-1561', 'heading from the results file, tested by', 1],
       // a seat the rereview-seats lever drops but samples in shadow is recorded `shadow`
       ['DS-1438', 'each `ran` or `died` (Phase 3).', 1],
+      // the lever-off probe is codex-exec.mjs review, the finder's and refuter's own call, and it may exit 78
+      ['DS-1935', '- The probe, as **one `codex`-prefixed command**', 1],
+      ['DS-1935', 'Exit 0 with `CODEX_OK` is usable.', 1],
     ],
   },
   {
@@ -387,6 +390,9 @@ export const SPLITS = [
       ['DS-1531', 'The code reviewer (config §4 People) reads findings on the PR.', 1],
       ['DS-1588', '```bash desk-env test-scope # scope=related|full|none', 1], // test-scope also says full-ci
       ['DS-1644', 'The typecheck takes the same lock, so typecheck and tests never overlap.', 1], // shortened for lint-scope's pre-push line
+      // the lever-off probe is codex-exec.mjs review, the finder's and refuter's own call, which never reads stdin
+      ['DS-1935', '**Keep every codex call a single `codex`-prefixed command.**', 1],
+      ['DS-1935', '- **No output at all**: the harness denied it', 1],
     ],
   },
 ];

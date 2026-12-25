@@ -3,10 +3,12 @@
 // covers: desk/bin/codex-holds.mjs desk/bin/codex-exec.mjs desk/bin/worker-policy.mjs desk/bin/desk-codex.mjs desk/bin/needs-you-logins.mjs desk/bin/review-wait.mjs
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codexExec, execArgs } from '../desk/bin/codex-exec.mjs';
 import { SILENT, SLOW_HOLD_MS, START_LIMIT_MS, loginStop, mismatchFile, slowFile, slowHold, startSilent, takeStart } from '../desk/bin/codex-holds.mjs';
+import { POLICY_FLAGS, codexCliFault } from '../desk/bin/host-eligibility.mjs';
 import { repoLogin } from '../desk/bin/pass/start-login.mjs';
 import { reviewWaitOf, reviewWaitQuestion, reviewWaitText } from '../desk/bin/review-wait.mjs';
 import { HOLD, routeGuard } from '../desk/bin/worker-policy.mjs';
@@ -139,6 +141,42 @@ const again = items().filter((i) => i.key === 'codex-stop:a');
 t('AC2 held again it is the same single item, a put-off one staying put off', [again.length, again[0]?.off === item('a')[0]?.off, again[0]?.need === item('a')[0]?.need], [1, true, true]);
 rmSync(mismatchFile(c.dir));
 t('AC4 cleared, the item goes', items().some((i) => i.key === 'codex-stop:c'), false);
+
+// DS-1935 AC1: this host's codex CLI lacking a flag desk passes, found by a review in acme__one.
+{
+  const bin = join(T, 'codex');
+  const was = readFileSync(bin, 'utf8');
+  const install = (version, help) => writeFileSync(bin, was.replace('#!/bin/sh\n', `#!/bin/sh\n[ "$1" = --version ] && { echo "codex-cli ${version}"; exit 0; }\n[ "$1 $2" = "exec --help" ] && { echo "Usage: codex exec"; echo "${help}"; exit 0; }\n`));
+  const cli = () => items().filter((i) => i.key === 'codex-stop:host-cli');
+  const every = POLICY_FLAGS.codex.join(' ');
+  install('0.150.1', every.replace('--no-subagents', ''));
+  t('DS-1935 a host no review has checked lists nothing', cli(), []);
+  const file = join(T, 'desk', 'hosts', `${hostname()}.codex-cli.json`);
+  codexCliFault({ env: { PATH }, file });
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), slug: 'acme__one' }));
+  const [one, ...more] = cli();
+  t('DS-1935 AC1 one item, in the batch of the repo that found it, names the version, the flag and the upgrade command',
+    [more.length, one?.slug, one?.need.startsWith("this computer's codex-cli 0.150.1 does not accept --no-subagents, "), one?.need.endsWith('in a terminal: codex update')], [0, 'acme__one', true, true]);
+  install('0.151.0', every.replace('--no-subagents', ''));
+  t('DS-1935 AC1 an upgrade that still lacks it stays listed, naming the new version, and a put-off one is asked again', cli().map((i) => [i.slug, i.need.includes('codex-cli 0.151.0'), i.off === one?.off]), [['acme__one', true, false]]);
+  install('0.180.0', every);
+  t('DS-1935 AC1 one that accepts every flag drops it', cli(), []);
+  // A version manager's shim: PATH's codex is a launcher whose own file no upgrade touches.
+  const real = join(T, 'real-codex');
+  const upgradeTo = (version, help) => { install(version, help); writeFileSync(real, readFileSync(bin, 'utf8'), { mode: 0o700 }); writeFileSync(bin, `#!/bin/sh\nexec "${real}" "$@"\n`); };
+  upgradeTo('0.150.1', every.replace('--no-subagents', ''));
+  const shim = () => codexCliFault({ env: { PATH }, file })?.version ?? null;
+  const lacking = [shim(), cli().length];
+  writeFileSync(real, readFileSync(real, 'utf8').replaceAll('0.150.1', '0.180.0').replace(every.replace('--no-subagents', ''), every));
+  const upgraded = [cli().length, shim()];
+  writeFileSync(real, readFileSync(real, 'utf8').replaceAll('0.180.0', '0.150.1').replace(every, every.replace('--no-subagents', '')));
+  t('DS-1935 AC1 behind a launcher an upgrade does not rewrite, a fault clears and a new one is found', [lacking, upgraded, shim()], [['codex-cli 0.150.1', 1], [0, null], 'codex-cli 0.150.1']);
+  t('DS-1935 the upgrade command follows how codex was installed', ['Caskroom/codex/0.150.1', 'lib/node_modules/@openai/codex/bin'].map((d) => {
+    mkdirSync(join(T, d), { recursive: true });
+    writeFileSync(join(T, d, 'codex'), '#!/bin/sh\n', { mode: 0o700 });
+    return codexCliFault({ env: { PATH: join(T, d) }, run: (c, a) => (a.includes('--help') ? 'Usage: codex' : 'codex-cli 1'), file: join(T, 'other.json') }).upgrade;
+  }), ['brew upgrade --cask codex', 'npm install -g @openai/codex@latest']);
+}
 
 const until = '2026-12-03T16:10:00.000Z';
 const wait = reviewWaitOf({ question: reviewWaitQuestion('#4 Codex Pro', `this Codex login is held until ${until}: its last calls`) });
