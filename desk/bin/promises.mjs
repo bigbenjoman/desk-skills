@@ -22,8 +22,8 @@
 //             naming each (liveRow). `words` say what is promised.
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
 // `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
-// checkout, `<home>` the user's home folder, `<queue>` the folder holding this repo's standing queue.json
-// (its ledger beside it, each named batch's queue under batches/). A `repo` is `owner/name`,
+// checkout, `<worktrees>` its §2 Worktrees directory, `<home>` the user's home folder, `<queue>` the
+// folder holding this repo's standing queue.json (its ledger beside it, each named batch's queue under batches/). A `repo` is `owner/name`,
 // `<gh-repo>` (this repo, the default) or `<home-repo>` (desk's home repo, the origin of the checkout
 // desk installs from).
 //
@@ -79,7 +79,10 @@
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
 import { isHeld } from './batch-state.mjs';
-import { driverOwed, listBatches } from './batches.mjs';
+import {
+  driverOwed,
+  listBatches,
+} from './batches.mjs';
 import {
   BATCHES_DIR,
   REPO_DRIVER_LOCK,
@@ -87,13 +90,13 @@ import {
   slugOf,
 } from './desk-env.mjs';
 import { jiraFor } from './desk-findings.mjs';
-import { dragFiles } from './evidence.mjs';
 import {
   lock,
   tryLock,
   unlock,
   writeJsonAtomic,
 } from './dir-lock.mjs';
+import { dragFiles } from './evidence.mjs';
 import {
   addFindings,
   findingEntry,
@@ -159,6 +162,8 @@ const LOOP_TICKS = ['<state>/loop-tick.json', '<state>/batches/*/loop-tick.json'
 // The findings log and its runs log, the standing batch's and each named batch's (findings-log.mjs).
 const FINDINGS_LOGS = ['<state>/findings.jsonl', '<state>/batches/*/findings.jsonl'];
 const FINDINGS_RUNS = ['<state>/findings-runs.jsonl', '<state>/batches/*/findings-runs.jsonl'];
+// The hook writes at the root of the checkout its session runs in: the main one, or a worktree of it.
+const HANDOFFS = ['<checkout>/.handoffs/*.md', '<checkout>/.claude/worktrees/*/.handoffs/*.md', '<worktrees>/*/.handoffs/*.md'];
 // The uploader's line for images it placed in a PR, bounded so a dry run or a wait (busy profile,
 // throttle, upload queue) is not read as an upload: pr-images and upload-retry both read it.
 const IMAGES_PLACED = 'images → #\\d+(?=$| \\||, \\d+ cell)';
@@ -251,7 +256,7 @@ export const FLOWS = Object.freeze([
     window: '2d', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #(?<pr>\\d+)', green: true }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
   { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md "write `.handoffs/<date>.md` once its context passes"',
-    window: '14d', evidence: { kind: 'file', path: '<checkout>/.handoffs/*.md' } },
+    window: '14d', evidence: { kind: 'file', path: HANDOFFS } },
   // supervisor.mjs install --reload rewrites the agent's unit or plist, after the record step wrote installed.json.
   { id: 'install-reload', what: 'an install rewrites and reloads each loaded supervisor agent on the current node', source: 'docs/guide/autopilot.md "reloads each loaded supervisor agent with the current node"',
     window: '1h', evidence: { kind: 'file', path: ['<home>/.config/systemd/user/com.desk-skills.supervisor.*.service', '<home>/Library/LaunchAgents/com.desk-skills.supervisor.*.plist'] },
@@ -407,12 +412,12 @@ export function rowErrors(f) {
   return out;
 }
 
-// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot, checkout, home, queue }).
+// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot, checkout, worktrees, home, queue }).
 // A placeholder with no folder known (no checkout) leaves the path naming nothing.
 function expand(path, dirs) {
   if (Array.isArray(path)) return path.map((p) => expand(p, dirs));
   const fill = (s, key) => s.replace(`<${key}>`, dirs[key] ?? '\0');
-  return ['state', 'desk', 'autopilot', 'checkout', 'home', 'queue'].reduce(fill, path);
+  return ['state', 'desk', 'autopilot', 'checkout', 'worktrees', 'home', 'queue'].reduce(fill, path);
 }
 
 // The files a path names: itself, or with a `*` in any of its parts, each match of that part in its
@@ -1349,7 +1354,7 @@ export function liveContext(E) {
   const queueDir = quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null);
   return {
     dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null, home,
-      queue: queueDir },
+      worktrees: quiet(() => E.worktreesDir(), null), queue: queueDir },
     platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
     homeRepo,
     ticketDone: (key) => {
