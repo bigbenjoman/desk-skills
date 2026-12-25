@@ -1993,7 +1993,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // What pass/start-local.mjs reads off the context by its name here, each read at the call, as this pass
 // declares some later.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  E, DEFAULT_BRANCH, GH_REPO,
+  E, DEFAULT_BRANCH, GH_REPO, UNREADS,
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
@@ -7267,14 +7267,14 @@ function fixTryStale(t) {
   const what = `${tryLabel(f)} on PR #${f.pr}`;
   let v = null;
   try { v = JSON.parse(readOrThrow(`gh pr view ${f.pr}`, 'gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', `state,headRefOid,mergedAt${f.kind === 'rereview' ? ',reviews' : ''}`], { proven: true })); } catch (e) {
-    sayWait('rerun', `${t.key}: its ${what} was not ${verb}: the PR could not be read to check it is still open${headBound ? ' at the try\'s head' : ''} (${e.message}). The next pass reads it again`);
+    UNREADS.note({ key: t.key, pr: f.pr }, e.message); sayWait('rerun', `${t.key}: its ${what} was not ${verb}: the PR could not be read to check it is still open${headBound ? ' at the try\'s head' : ''} (${e.message}). The next pass reads it again`);
     return true;
   }
   if (!v?.state || (headBound && !v.headRefOid)) {
-    sayWait('rerun', `${t.key}: its ${what} was not ${verb}: gh gave no ${v?.state ? 'head' : 'state'} for the PR, so it is not known to be open${headBound ? ' at the try\'s head' : ''}. The next pass reads it again`);
+    UNREADS.note({ key: t.key, pr: f.pr }, `GitHub gave no ${v?.state ? 'head' : 'state'} for it`); sayWait('rerun', `${t.key}: its ${what} was not ${verb}: gh gave no ${v?.state ? 'head' : 'state'} for the PR, so it is not known to be open${headBound ? ' at the try\'s head' : ''}. The next pass reads it again`);
     return true;
   }
-  const merged = v.state === 'MERGED';
+  const merged = v.state === 'MERGED'; UNREADS.got({ key: t.key, pr: f.pr });
   const posted = v.state === 'OPEN' && redraftable(f) && verdictPosted(t, f, v, conflictHandle, ran);
   const ended = merged ? `PR #${f.pr} merged${v.mergedAt ? ` at ${v.mergedAt}` : ''}`
     : v.state === 'CLOSED' ? `PR #${f.pr} was closed unmerged`
@@ -7452,7 +7452,7 @@ const SPAWN_HANDLERS = {
   'archive-watch': (a, s) => {
     const c = s.t.cloud ?? {};
     if (c.abandoned_head || DRY) return { ok: true };
-    const got = cloudFixHead(CTX, s.t.fix.pr);
+    const got = cloudFixHead(CTX, s.t);
     if (!got.head) return { ok: false, why: got.why };
     const cloud = { ...c, abandoned_head: got.head };
     q('set', s.t.key, `cloud=${JSON.stringify(cloud)}`);

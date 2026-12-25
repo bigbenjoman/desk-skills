@@ -68,12 +68,16 @@ t('AC3 a record outlives a pass that read nothing of its PR, still open or on a 
 t('AC3 so does one on a done ticket\'s own PR beside its closed one', unread(waits('done', { result: { pr: 6 }, ...status(6, 'CLOSED') })), 'untouched');
 t('a PR no longer open drops it', unread(waits('parked'), { open: [] }), 'dropped');
 t('and so does a worker taking the ticket', unread(waits('running')), 'dropped');
+const inCloud = { location: 'cloud', cloud: { session: 's', pr_at: AT, fix: { pr: 7 } } };
+t('AC3 but not a cloud session, whose PR the pass still reads: only a read that answers ends it', [unread(waits('running', inCloud)), unread(waits('running', inCloud), { read: true })], ['untouched', 'dropped']);
+t('AC3 a cloud session\'s PR, or one a fix try is queued on, is the person\'s at the hour', [{ state: 'running', ...inCloud }, { state: 'triaged', fix: { pr: 7 } }]
+  .map((x) => { const p = pass({ key: 'K-7', ...x, pr_unread: spell(7, UNREAD_LIMIT_MS) }, 'HTTP 504', { pr: 7 }); return [p.rec.asked, p.waits.length]; }), [[AT, 1], [AT, 1]]);
 t('but a finished one whose PR is not read yet has its spell', pass({ key: 'K-7', state: 'running' }, 'HTTP 502', { pr: 7, type: 'pr-conflict' }).rec.pr, 7);
-t('a failed read before one that answered counts for nothing, and a draft\'s after it does', [['read-pr', 'got'], ['got', 'read-pr'], ['got', 'pr-view']].map((order) => {
+t('a failed read before one that answered counts for nothing, and a draft\'s or a fix try\'s next one after it does', [['read-pr', 'got'], ['got', 'read-pr'], ['got', 'pr-view'], ['got', 'pr-next']].map((order) => {
   const u = prUnreads(() => null);
   for (const o of order) if (o === 'got') u.got({ key: 'K-7', pr: 7 }); else u.note({ key: 'K-7', pr: 7, type: o }, 'x');
   return u.notes.size;
-}), [0, 0, 1]);
+}), [0, 0, 1, 1]);
 
 // ---- a pass GitHub's budget holds ----------------------------------------------------------------------------
 const held = () => 'GitHub reads are held until 10:00';

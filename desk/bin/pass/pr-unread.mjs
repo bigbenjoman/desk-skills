@@ -7,22 +7,26 @@
 import { reworked } from '../batch-state.mjs';
 import { samePr } from '../desk-q-merge-holds.mjs';
 import { owesReopen } from '../queue-store.mjs';
-import { set, waitOn } from './shared.mjs';
+import { runsInCloud, set, waitOn } from './shared.mjs';
 import { minute } from './stuck-prs.mjs';
 
 export const UNREAD_LIMIT_MS = 60 * 60 * 1000;
 export const PR_UNREAD = 'pr-unread';
 export const BATCH_PR = 'promotion';
 
+// The reads made after another read of the PR answered, so they count though it did: a draft's, and what a
+// fix try or cloud session needs next (its head, commits, checks or body).
+const LATER_READS = new Set(['pr-view', 'pr-next']);
 // What this pass's PR reads came to. `note` keeps, by ticket key, the first read that failed: its PR, the
-// last line of its reason, whether it was a draft's (`pr-view`, made after the status read), and `hold`, why
-// GitHub's budget holds reads (`held()`), which says nothing of the PR. `got` is a status read that answered.
+// last line of its reason, whether it was a draft's (`pr-view`), and `hold`, why GitHub's budget holds
+// reads (`held()`), which says nothing of the PR. `got` is a read that answered: the status read, or, for a
+// ticket whose fix try is queued or whose cloud session is running, the one made instead of it.
 // `unread` is every PR whose status was not read, those left for the budget included: the outage hold keeps
 // what it holds of them (fix-tries.mjs outagePlan).
 export function prUnreads(held) {
   const notes = new Map(), read = new Set();
   const note = ({ key, pr, type }, why) => {
-    if (notes.has(key) || (type !== 'pr-view' && read.has(String(pr)))) return;
+    if (notes.has(key) || (!LATER_READS.has(type) && read.has(String(pr)))) return;
     notes.set(key, { pr, draft: type === 'pr-view', hold: held() || null, why: String(why || 'the read gave no reason').trim().split('\n').pop() });
   };
   return { notes, read, note, got: ({ key, pr }) => { notes.delete(key); read.add(String(pr)); }, unread: new Set() };
@@ -32,9 +36,9 @@ export function prUnreads(held) {
 // is still to reopen, and a reworked ticket's merge was an earlier PR's.
 const over = (t, n) => (t.state === 'done' && t.merged_at != null && samePr(t.result?.pr, n) && !reworked(t))
   || (samePr(t.pr_status?.pr, n) && (t.pr_status.state === 'MERGED' || (t.pr_status.state === 'CLOSED' && !owesReopen(t))));
-// Whether the ticket has left PR n, which nothing read this pass: a worker has it, or it is done on another
-// PR still open.
-const left = (t, n, holding) => (t.state === 'running' ? !holding
+// Whether the ticket has left PR n, which nothing read this pass: a worker here has it (a cloud session's
+// PR is still the pass's to read), or it is done on another PR still open.
+const left = (t, n, holding) => (t.state === 'running' ? !holding && !runsInCloud(t)
   : t.state === 'done' && t.result?.pr != null && !samePr(t.result.pr, n) && !over(t, t.result.pr));
 
 // The tickets of queue `q`, and its own promotion or epic PR where it has one open, as one more.
