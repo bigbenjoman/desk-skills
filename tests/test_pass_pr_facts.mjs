@@ -73,7 +73,7 @@ mirror('fresh', [[value(1)], [value(2, { draft: false })]]);
   t('AC7 a parked ticket\'s condition read throws, so it is unread rather than false', [/unread this pass/.test(throws(() => F.parked(live).pr(1))), F.state(1), F.openOf('b1', 'number'), calls.length], [true, null, null, 0]);
   t('AC7 with a refresh asked', !!S.readRequest(SLUG, 1, root), true);
 }
-// DS-1942: a draft is read live, once, where its copy is past the mirror's own cadence, so it always undrafts.
+// A draft is read live, once, where its copy is past the mirror's own cadence, so it always undrafts.
 const DRAFT_FIELDS = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
 const cadence = (root, ms) => S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), cadence_ms: ms }, root);
 {
@@ -135,7 +135,7 @@ mirror('down', [[value(1)]], { beat: 11 * 60 * 1000 });
   const { F, calls } = facts({ state: 'OPEN' });
   F.draft(1); F.parked(live).pr(1); F.openOf('b1', 'number');
   t('AC8 with no heartbeat for over 10 minutes, each is read live, marked degraded', calls.map((c) => c[1]), ['degraded', 'degraded', 'degraded']);
-  const ticked = new Map([[1, Object.fromEntries('headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup'.split(',').map((f) => [f, `tick ${f}`]))]]);
+  const ticked = new Map([[1, Object.fromEntries(DRAFT_FIELDS.split(',').map((f) => [f, `tick ${f}`]))]]);
   t('AC3 AC8 with the mirror down a draft the supervisor tick holds is still read live, so ready follows one confirming read', [F.draft(1, ticked).headRefOid ?? null, calls.length], [null, 4]);
 }
 
@@ -220,9 +220,8 @@ mirror('off', [[value(1)]]);
   F.draft(1);
   const p = F.parked(live);
   const before = F.onBranch({ branch: 'b1' }, 'number', () => 'decided', { clear: true, before: () => 'as before' });
-  const fields = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
-  t('AC6 with mirror reads off, a draft and a branch\'s PR are read as before', [before, calls], ['as before', [[`pr view 1 --repo o/r --json ${fields}`, null]]]);
-  const ticked = Object.fromEntries(fields.split(',').map((f) => [f, `tick ${f}`]));
+  t('AC6 with mirror reads off, a draft and a branch\'s PR are read as before', [before, calls], ['as before', [[`pr view 1 --repo o/r --json ${DRAFT_FIELDS}`, null]]]);
+  const ticked = Object.fromEntries(DRAFT_FIELDS.split(',').map((f) => [f, `tick ${f}`]));
   t('with mirror reads off, a draft the supervisor tick holds is not read again', [F.draft(1, new Map([[1, ticked]])).headRefOid, calls.length], ['tick headRefOid', 1]);
   const asked = [];
   const R = prFacts({ repo: () => 'o/r', run: (args, opts) => { asked.push([args.join(' '), !!opts?.proven, !!opts?.fresh]); return { ok: true, out: JSON.stringify({ state: 'OPEN', headRefOid: 'h1', reviews: [{ id: 'r' }] }) }; } });

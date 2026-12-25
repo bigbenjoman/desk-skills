@@ -93,6 +93,14 @@ check "DS-1942 AC3 and the next pass keeps when it began and says nothing of it"
 
 # With mirror reads off, a checks-pass park is read by the pass's own reader, over GitHub.
 export DESK_MACHINE="$T/no-machine.md"
+# A status read that fails live, on a PR never read before, keeps what gh said.
+mv "$T/stub/gh" "$T/stub/gh-ok"
+printf '#!/bin/sh\nif [ "$1 $2" = "pr view" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi\nexec "%s" "$@"\n' "$T/stub/gh-ok" > "$T/stub/gh"; chmod +x "$T/stub/gh"
+q set K-1 undraft=null pr_status=null 'pr_unread={"pr":741,"since":"2026-01-01T00:00:00.000Z","why":"x"}'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1942 AC3 past the hour a status that cannot be read live is the person's, with what gh said" \
+  '[ "$(field K-1 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ] && [ "$(field K-1 pr_unread.asked)" != null ] && [ "$(field K-1 pr_status)" = null ]'
+mv "$T/stub/gh-ok" "$T/stub/gh"
 q add K-2; q set K-2 state=parked lane=A branch=fix/K-2 'park={"question":"waiting on CI","clears_when":{"kind":"checks-pass","pr":742,"checks":["tests"]}}'
 frx 742 "$H" "$H" 'p0=0 p1=0 p2=0'; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1267 AC6 with mirror reads off, a park waiting on a PR's checks clears once they pass" '[ "$(field K-2 park)" = null ]'

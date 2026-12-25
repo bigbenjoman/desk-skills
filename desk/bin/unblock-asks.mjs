@@ -69,7 +69,7 @@ export function prAsk(label, t, why) {
     case 'blocked': return byNote(label, why.text);
     case 'trigger': return onBase('trigger', label, why.base);
     case 'behind': return onBase('sync', label, why.base);
-    default: return byAct(null, label, why?.code === 'unread' ? `no pass can read it: ${why.text}` : null);
+    default: return byAct(null, label, null);
   }
 }
 

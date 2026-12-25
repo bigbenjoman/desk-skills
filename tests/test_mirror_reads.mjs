@@ -108,7 +108,7 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
   t('AC5 a fresh copy fetched before `since` is unread, and a copy fetched after it is asked of the mirror',
     [RD.prRead('acme/widgets', 1, { root, now: NOW, mode: ON, since: NOW - 30000 }), !!S.readRequest(SLUG, 1, root)],
     [{ source: 'unread', why: `its copy fetched at ${iso(NOW - 60000)}, not after ${iso(NOW - 30000)}` }, true]);
-  // DS-1942: the pass's draft read may take a copy as old as the mirror's own cadence leaves it.
+  // The pass's draft read may take a copy as old as the mirror's own cadence leaves it.
   const wide = mirror('pr-wide', { 1: { node: fixture(1).node, fetchedAgo: 330000 } });
   const window = (more) => { S.writeRepo(SLUG, { ...S.readRepo(SLUG, wide), ...more }, wide); return RD.draftWindowMs('acme/widgets', { root: wide }); };
   t('DS-1942 AC2 a draft\'s window is the repo\'s cadence and a cycle, never under 2 minutes', [window({}), window({ cadence_ms: S.CYCLE_MS }), window({ cadence_ms: S.SNAPSHOT_IDLE_MS })], [120000, 120000, 360000]);

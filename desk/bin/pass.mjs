@@ -8348,9 +8348,9 @@ const UNREADS = PUN.prUnreads(() => holdWhy({ identity: identityOf(process.env) 
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
 // answered from the tick's batched read, the GitHub mirror's copy or a live read (pass/pr-read.mjs
 // prView); each keys the PR's kept review threads (PR_FINGERPRINTS), resolved only after a live read.
-function readPrStatus(n, { finished = null, unread = null, gone = null } = {}) {
+function readPrStatus(n, { finished = null, unread = null, gone = null, failed = null } = {}) {
   const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
-  const r = PRR.prView(n, { repo: GH_REPO, args, tick: PR_TICK, finished, unread, gone, before: (a) => PR_READS.before('gh', a), run: (a, o) => sh('gh', a, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'], ...o }) });
+  const r = PRR.prView(n, { repo: GH_REPO, args, tick: PR_TICK, finished, unread, gone, before: (a) => PR_READS.before('gh', a), run: (a, o) => { const x = shOut('gh', a, o); if (!x.ok) failed?.(x.out); return x.ok ? x.out : ''; } });
   const { v, live } = r ?? {};
   if (!v?.state) return null;
   if (v.headRefOid && v.updatedAt) PR_FINGERPRINTS.set(String(n), { head: v.headRefOid, updated: v.updatedAt });
@@ -8587,10 +8587,10 @@ runSteps({
     adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
-      const lost = (why) => UNREADS.note(a.pr, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost });
+      const lost = (why) => UNREADS.note(a, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost, failed: lost });
       // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
       if (!s) { lost('GitHub gave no status for it'); const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
-      return withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
+      UNREADS.read.add(a.key); return withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `pr_status=${JSON.stringify(a.status)}`, ...(a.seen ? [`fix.seen=${JSON.stringify(a.seen)}`] : [])); if (a.seen && t?.fix) t.fix.seen = a.seen; },
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
@@ -8901,7 +8901,7 @@ const UNDRAFT_HANDLERS = {
   'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix, { status: [...drafts, ...undrafted].find((e) => e.t.key === a.key)?.s ?? null, undraft: a.undraft ?? null }),
   judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
-  'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK, (why) => UNREADS.note(a.pr, why))),
+  'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK, (why) => UNREADS.note(a, why))),
   'gate-hold': (a) => markGateHold(CTX, a.t, a.s, a.on),
   'pr-files': (a) => prFiles(a.pr, a.head),
   'conflict-files': (a) => conflictFiles(CTX, a.branch),
@@ -9070,7 +9070,7 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
-runSteps({ name: 'unread PRs', decide: PUN.decideUnread, handlers: OUT_HANDLERS, report, snapshot: () => ({ ...UNREADS, tickets: queue().tickets, dry: DRY, at: PASS_AT, causeOf: (t) => whoseStep(t, 'step', { code: 'unread' }) }) });
+runSteps({ name: 'unread PRs', decide: PUN.decideUnread, handlers: OUT_HANDLERS, report, snapshot: () => ({ ...UNREADS, tickets: queue().tickets, dry: DRY, at: PASS_AT }) });
 // The last step that uploads has run.
 settleUploadFaults(CTX);
 // A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,

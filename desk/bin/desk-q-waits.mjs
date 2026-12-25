@@ -1,4 +1,3 @@
-import { samePr } from './desk-q-merge-holds.mjs';
 import { RATE_LIMIT_LEAD, roundWaitText, roundWaiting } from './fix-tries.mjs';
 
 // What desk-q's draft line says after `draft` for a check re-run once rather than sent to a fix worker
@@ -51,15 +50,4 @@ export const onTestLock = (r, key) => r.passLine?.test_lock_waiting === true && 
 
 // A review try the pass holds until something changes on its PR (config §3b review-round-change on), as
 // desk-q-model.mjs prNeed's row for PR status ps: it waits on no one, and says what it watches. Else null.
-const roundNeed = (t, ps) => (roundWaiting(t, ps) ? { k: 'waiting', segs: [[roundWaitText(ps.head), null]] } : null);
-
-// Ticket t's `pr_unread` once its PR has gone unread for so long that it is the person's (pass/pr-unread.mjs), or null.
-export const unreadAsked = (t) => (t?.pr_unread?.asked && samePr(t.pr_unread.pr, t.result?.pr) ? t.pr_unread : null);
-
-// prNeed's row for a PR that stays as it is: one no pass can read, which is the person's (`needs` is prNeed's
-// own, `warn` its colour) unless they hold it in draft, or a held review try (roundNeed). Else null.
-export function heldUp(t, ps, needs, { draftHeld, warn }) {
-  const lost = draftHeld ? null : unreadAsked(t);
-  if (lost) return needs({ code: 'unread', text: lost.why, since: lost.since }, [`not read since ${lost.since}: ${lost.why}`, warn], [' · check it on GitHub', null]);
-  return roundNeed(t, ps);
-}
+export const roundNeed = (t, ps) => (roundWaiting(t, ps) ? { k: 'waiting', segs: [[roundWaitText(ps.head), null]] } : null);
