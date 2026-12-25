@@ -20,6 +20,7 @@ import {
   isNone,
   parseCommandItem,
 } from './config-schema.mjs';
+import { clipText } from './cut-text.mjs';
 import {
   appendDecisions,
   decisionEntry,
@@ -221,7 +222,7 @@ export function changeOf(was, now) {
   const a = was.split(' '), b = now.split(' ');
   while (a.length && b.length && a[0] === b[0]) { a.shift(); b.shift(); }
   while (a.length && b.length && a.at(-1) === b.at(-1)) { a.pop(); b.pop(); }
-  const said = (ws) => { const s = ws.join(' '); return `"${s.length > SAID_MAX ? `${s.slice(0, SAID_MAX)}…` : s}"`; };
+  const said = (ws) => `"${clipText(ws.join(' '), SAID_MAX)}"`;
   if (!a.length) return `now also says ${said(b)}`;
   return b.length ? `said ${said(a)}, now says ${said(b)}` : `no longer says ${said(a)}`;
 }
