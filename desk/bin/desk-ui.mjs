@@ -75,6 +75,10 @@
 //   POST /api/repos/<slug>/levers {op, lever, choice?}  levers.mjs decide <repo> <lever> <choice> (op decide)
 //                                 or levers.mjs undo <repo> <lever> (op undo); levers' refusal (exit 2,
 //                                 nothing written) is 409. One that took tells the change stream at once
+//   POST /api/asks {seen, action, text?}   ask-groups.mjs answer --seen <seen> <action> [text]: one answer
+//                                 recorded on every member of the Inbox's group <seen> (its `asks`), in the lane
+//                                 of each repo it is about. One any member refused is 409, as is a group that asks
+//                                 anything else by now; its lines say what was recorded
 //   POST /api/levers/rebuild {}   levers-view.mjs build, one at a time across the machine: 200 on exit 0,
 //                                 else 500. One that took tells the change stream at once
 // Subscription writes (Usage & costs, screen-spec §11.4) run desk-env, one at a time across the machine;
@@ -158,6 +162,7 @@
 // recorded ({ at, batch, key, action, line }, at most MAX_RECORDED, newest last). The items end with the
 // levers waiting on a decision in the last Levers build (desk-ui-levers.mjs inboxItems), which needs-you
 // does not list. The items put off are apart from them, in `put_off_items` (bring-back takes one back).
+// `asks` is the same items as the groups one answer covers (ask-groups.mjs inboxAsks), null where they could not be read.
 // ?settle=1 first checks GitHub, then, while it answers, runs the settling list, live: at most once a
 // minute, and a request while one runs gets that one's answer.
 // A record (POST …/record) reads the one item it answers again first (needs-you.mjs list --item); one the
@@ -184,6 +189,9 @@
 //                                   lever-<name>): its slice, the parts the static page draws from it and
 //                                   its age; an unreadable slice answers with the last good copy and why
 //   GET /api/levers/ops             the Repos screen's merge time by stage and time parked by cause
+//
+// The unblock map (desk-ui-unblock.mjs): GET /api/unblock/<slug> is what one repo's map says, from the view its page
+// was last drawn from; a map that is due is rebuilt behind the read (unblock-refresh.mjs).
 //
 // First run: GET /api/setup is { installed, checkout, repos, found }: whether desk's commands are
 // installed, the checkout install.sh last ran from (~-relative), how many repos are configured, and,
@@ -323,7 +331,7 @@ const version = () => { try { return runningVersion() ?? 'unknown'; } catch { re
 // ---- the request guard -----------------------------------------------------------------------
 
 const CSP = "default-src 'self'; connect-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'";
-const BASE_HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+export const BASE_HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY', 'Content-Security-Policy': CSP };
 
 const digest = (s) => createHash('sha256').update(String(s)).digest();
@@ -438,6 +446,8 @@ const CHOICE = /^[A-Za-z0-9][A-Za-z0-9.+_/-]{0,79}$/;
 const LEVER_STATUS = { 0: 200, 2: 409 };
 // The Levers rebuild runs one at a time across the machine.
 const LEVERS_LANE = ':levers';
+const ASK_FIELDS = new Set(['seen', 'action', 'text']);
+const ASKS_LANE = ':asks';
 // The By caller split reads every session transcript, which takes seconds: once per window this often.
 const CALLERS_MS = 5 * 60 * 1000;
 const binDir =() => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
@@ -508,7 +518,7 @@ const probeGitHub = () => new Promise((resolve) => {
 // ---- the app build ---------------------------------------------------------------------------
 
 const appDir = () => join(E.deskHome(), 'ui', 'dist');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+export const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.txt': 'text/plain; charset=utf-8' };
 // A file of the installed build for a request path (/ is its index.html), or null: only a file of a
@@ -761,6 +771,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const l = await leversOf();
     return page === 'ops' ? l.ops() : l.page(page);
   };
+  // The unblock map's reads (desk-ui-unblock.mjs), loaded with the first one: they import desk-q's JSON views.
+  let maps = null;
+  const mapsOf = async () => (maps ??= (await import('./desk-ui-unblock.mjs')).makeUnblock({ now: clock, rebuild: async () => {
+    const r = await run(join(binDir(), 'unblock-refresh.mjs'), [], { env: E.otherRepoEnv() });
+    if (r.exit !== 0) throw new Error(`unblock-refresh exited ${r.exit}: ${cutText(r.stderr.trim(), 300)}`);
+  } }));
   const prs = makePrReader(pr);
   const preloader = makePreloader(preload);
   const streams = makeWorkerStreams({ tilde, ...workers });
@@ -1065,6 +1081,34 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const args = op === 'decide' ? ['decide', repo, lever, choice] : ['undo', repo, lever];
       return { args, shown: args, at: { env: E.otherRepoEnv() }, changed: true, statuses: LEVER_STATUS };
     });
+  }
+
+  // POST /api/asks {seen, action, text?}: ask-groups answer, in its own lane and then each lane of the repos the
+  // held list's group is about, so no write to one of them runs beside it. The command checks the group and the
+  // action against a list it builds then. Even a refused one may have recorded some members, so the list is
+  // always read again.
+  async function answerAsk(req, res, path, query) {
+    const body = await jsonOnly(req, res, query, ASK_FIELDS, MAX_WRITE_BODY);
+    if (!body) return;
+    const { seen, action, text } = body;
+    if (typeof seen !== 'string' || !/^[0-9a-f]{16}$/.test(seen)) return refuse(res, 400, 'seen', 'seen is the group\'s code, as the Inbox lists it.');
+    if (typeof action !== 'string' || !VERB.test(action) || NOT_HERE.has(action)) return refuse(res, 400, 'action', 'That action is not one this route records.');
+    if (text !== undefined && (typeof text !== 'string' || text.length > MAX_TEXT)) return refuse(res, 400, 'text', `The text must be a string of at most ${MAX_TEXT} characters.`);
+    const free = text?.trim() ? [text] : [];
+    const group = [heldInbox()?.list, inboxState.before].flatMap((l) => l?.asks ?? []).find((g) => g.seen === seen);
+    const ran = async () => {
+      const r = await run(join(binDir(), 'ask-groups.mjs'), ['answer', '--seen', seen, action, ...free], { env: E.otherRepoEnv() });
+      audit(path, ['ask-groups.mjs', 'answer', '--seen', seen, action, ...free.map(() => '<redacted>')], r.exit);
+      feed.changed();
+      relistInbox();
+      return r;
+    };
+    // Always taken in one order, so two groups about the same repos never wait on each other.
+    const slugs = [ASKS_LANE, ...new Set((group?.members ?? []).flatMap((m) => m.repos))].sort();
+    try {
+      const r = await slugs.reduceRight((job, slug) => () => inLane(slug, job), ran)();
+      return send(res, STATUS[r.exit] ?? 500, r);
+    } catch (e) { console.error(`desk-ui: asks: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
   }
 
   // POST /api/levers/rebuild {}: levers-view build, one at a time across the machine (the build takes
@@ -1788,7 +1832,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // list reads GitHub only from the mirror (--mirror) and writes nothing.
   let lists = Promise.resolve();
   async function needsYouList(settle) {
-    const args = ['list', '--json', ...(settle ? [] : ['--mirror'])];
+    const args = ['list', '--json', '--asks', ...(settle ? [] : ['--mirror'])];
     const ran = lists.then(() => (needsYou.run ?? run)(join(HERE, 'needs-you.mjs'), args, { env: E.otherRepoEnv() }, READ_TIMEOUT_MS));
     lists = ran.then(() => {}, () => {});
     const listed = await ran;
@@ -2755,6 +2799,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (path === '/api/costs/refresh') return method === 'POST' ? refreshCosts(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       const lw = path.match(/^\/api\/repos\/([^/]+)\/levers$/);
       if (lw) return method === 'POST' ? leverWrite(req, res, path, lw[1], query) : refuse(res, 405, 'method', 'POST only.');
+      if (path === '/api/asks') return method === 'POST' ? answerAsk(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/levers/rebuild') return method === 'POST' ? rebuildLevers(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
         if (method === 'POST') return startConversation(req, res, query);
@@ -2805,6 +2850,15 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           const r = await leversRead(lv[1]);
           return send(res, r.status, r.json);
         } catch (e) { console.error(`desk-ui: levers: ${e.message}`); return refuse(res, 500, 'read', "Could not read the Levers pages; see the server log."); }
+      }
+      const um = path.match(/^\/api\/unblock\/([^/]+)$/);
+      if (um) {
+        const slug = queueId(um[1])?.id;
+        if (!slug) return refuse(res, 400, 'repo', 'That is not a repo.');
+        try {
+          const r = (await mapsOf()).read(slug);
+          return send(res, r.status, r.json);
+        } catch (e) { console.error(`desk-ui: unblock map: ${e.message}`); return refuse(res, 500, 'read', 'Could not read the unblock map; see the server log.'); }
       }
       if (path === '/api/snapshot') {
         try { return send(res, 200, await snapshot()); } catch (e) { console.error(`desk-ui: snapshot: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }

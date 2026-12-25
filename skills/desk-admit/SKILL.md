@@ -211,7 +211,8 @@ under the criteria heading), writes the criteria triage drafted and `No UI.` its
 under a missing Out of scope and §4 Unit tests (`desk-env cmds test-cmd`) under a missing
 Verification, prints the `ISSUE EDIT` (or `TICKET FILE EDIT`) block marked `posted`, lints the ticket
 again and places it on that. On Jira under §3 `jira-edit` `yes` it does so for `No UI.` and an unset
-Size (triage's, in §4 Size field), never criteria, printing the `JIRA EDIT` block and its read-back.
+Size (triage's, in §4 Size field), never criteria (only the unblock pass's own admit writes those),
+printing the `JIRA EDIT` block and its read-back.
 At any other grant a `desk drafted … but wrote nothing` line follows the block marked `awaiting
 approval`: at `ask`, show it, ask, and on yes run the edit it names, then step 1 again; at `no`, hand
 the person the sections. Any other Jira finding goes in as below.

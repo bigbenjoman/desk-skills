@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Usage } from './usage.jsx';
 import { CREDIT_RESERVE_USD, level, paceOf, step, usageBadge } from './usage-figures.js';
-import { fallbackChain, stubServer } from './test-server.js';
+import { fallbackChain } from './pass.fixture.js';
+import { stubServer } from './test-server.js';
 
 // Sunday 29 November 2026, 20:00 local: 132 h into a 7-day window that resets Tuesday 1 December at
 // 08:00, so 88% used fills it at Monday 14:00, 18 h before the reset.
