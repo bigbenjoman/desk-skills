@@ -40,9 +40,13 @@ t('a worker, a review or a bench run on an endpoint', endpointEnv({}, { model: '
 const { armEnv } = await import('../desk/bin/bench.mjs');
 t('every bench run', armEnv()[VAR], '1');
 
-const { cloudPrompt } = await import('../desk/bin/cloud-worker.mjs');
+const { cloudFixPrompt, cloudPrompt } = await import('../desk/bin/cloud-worker.mjs');
 const cloud = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'See @a.txt', tests: ['npx x@latest'] });
 t('a cloud prompt spaces the ticket\'s text, and none of desk\'s own', [cloud.includes('See @ a.txt'), cloud.includes('See @a.txt'), cloud.includes('npx x@latest')], [true, false, true]);
+const cloudFix = cloudFixPrompt({ key: 'K-1', repo: 'acme/widgets', pr: 7, branch: 'feat/K-1-x', fix: { kind: 'review', pr: 7 }, text: 'See @a.txt' });
+t('so does a fix try\'s', [cloudFix.includes('See @ a.txt'), cloudFix.includes('See @a.txt')], [true, false]);
+const { probeEnv } = await import('../desk/bin/usage-probe.mjs');
+t('a usage probe and a quota calibration call', probeEnv({ [VAR]: '0' })[VAR], '1');
 // A real start and follow-up of the stub, with the policy hold lifted for them alone (cloud-fixture-hook.mjs).
 const seen = join(T, 'seen');
 writeFileSync(claude, `#!/bin/sh\necho "\${${VAR}:-unset}" >> "${seen}"\n`);

@@ -1098,7 +1098,7 @@ export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, desk =
     '',
     `## The ticket`,
     '',
-    String(text ?? '').trim(),
+    outsideText(String(text ?? '').trim()),
     // A fix try's session is a session desk started too: its usage hook pushes its usage as a first start's does.
     ...(usage ? ['', briefMark({ installer: usage, branch })] : []),
   ].join('\n');

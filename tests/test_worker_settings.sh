@@ -305,6 +305,7 @@ check "AC4 git -C <own worktree> reads allowed"            'ok "git -C $W status
 check "AC5 git -C <another worktree> refused"              'no "git -C $T/other status" "git -C $T/other log" "git -C ../other status" "git -C $W/../other status"'
 check "a worker's git grep starts no program, however the option is written" 'no "git grep -O x" "git grep --open-files-in-pager=x y" "git grep --open=x y" "git grep --op=x y" && ok "git grep -n x"'
 check "nor does a fetch or a push" 'no "git fetch --upload-pack=x origin" "git fetch --upl=x origin" "git fetch --upl x origin" "git fetch \"--upl=x\" origin" "git -C $W fetch --upl=x origin" "git push --rece=x origin fix/fix-thing" "git push --e=x origin fix/fix-thing" "git push --e x origin fix/fix-thing" && ok "git fetch origin" "git fetch --update-shallow origin"'
+check "a push has its own deny rule for it, beside the exact pushes allowed" 'jq -e ".permissions.deny | index(\"Bash(git *--rece*)\")" "$T/ws.json" >/dev/null'
 check "AC5 git -C <own worktree> push and config refused"  'no "git -C $W push origin fix/fix-thing" "git -C $W push" "git -C $W config user.name x" "git -C $W stash" "git -C $W grep -O x"'
 check "AC6 jira-transition ask: transitions allowed"       'ok "desk-jira transitions DS-1"'
 check "AC6 jira-transition ask: transition refused"        'no "desk-jira transition DS-1 Done" "desk-jira transition"'
