@@ -630,8 +630,9 @@ const readingJson = (r, now) => (r?.at == null ? null : { five_hour: windowJson(
 // repo on the default while the default is off has none, logins.mjs repoSubscription). `unread`: its
 // Subscription row could not be read (`sub` null: the rows failed), so nothing is known about where it
 // runs, and the screen draws a dash, as desk-q's Usage table does, never an account named null.
+// `workers` run on this Mac; `cloud` counts the repo's cloud sessions.
 export const repoSubJson = (r) => ({ slug: r.slug, name: r.name, email: subLabel(r.sub), source: r.sub?.source ?? null, known: !!r.sub?.login, unread: !r.sub,
-  on: r.sub?.login?.name ?? null, off: r.sub?.off ? loginLabel(r.sub.off) : null, workers: r.workers, ready: r.ready });
+  on: r.sub?.login?.name ?? null, off: r.sub?.off ? loginLabel(r.sub.off) : null, workers: r.workers, cloud: r.cloud, ready: r.ready });
 export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   const u = usageTable(repos, now);
   const email = (x) => accountOf(x.login).email ?? x.login.account ?? null;

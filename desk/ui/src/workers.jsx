@@ -12,7 +12,7 @@ import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
 import { resetOf, windowWord } from './usage-figures.js';
-import { decoded, listed, plural, runningSplit, stageName } from './words.js';
+import { decoded, listed, ms, plural, runningSplit, stageName } from './words.js';
 import { rememberAnswer, savedBody, ticketUrl, useSaved } from './resources.js';
 import { ticketPath, workerPath } from './routes.js';
 import { ROUTING } from './routing.js';
@@ -48,7 +48,6 @@ const modelWord = (m) => {
   const w = /(opus|sonnet|haiku|fable)/i.exec(m);
   return w ? w[1].toLowerCase() : /codex|gpt/i.test(m) ? 'codex' : m;
 };
-const ms = (iso) => { const t = Date.parse(iso ?? ''); return Number.isNaN(t) ? null : t; };
 
 function useNow(every = 1000) {
   const [now, setNow] = useState(() => Date.now());

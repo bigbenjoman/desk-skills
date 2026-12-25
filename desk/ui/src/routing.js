@@ -3,11 +3,10 @@
 // worker runs. The pass judged all of it (next-activity.mjs); this only words it, and never calls a ticket ready to
 // start: a limit whose reset has gone by is due another look, no more.
 import { readText } from './models-catalogue.js';
-import { plural } from './words.js';
+import { windowWord } from './usage-figures.js';
+import { ms, plural, VENDOR_NAME as VENDOR } from './words.js';
 
 export const ROUTING = '/models/routing';
-const VENDOR = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex' };
-const ms = (iso) => { const t = Date.parse(iso ?? ''); return Number.isFinite(t) ? t : null; };
 const reposOf = (snapshot) => snapshot?.subscriptions?.repos ?? [];
 const passesOf = (snapshot) => reposOf(snapshot).flatMap((r) => r.passes ?? []);
 // The newest pass's time, or null with none recorded.
@@ -22,13 +21,16 @@ export const TASKS = [
   { id: 'commit', name: 'Commit / handoff', rule: 'Hold if session bound', gate: 'Preserve gate ownership' },
 ];
 const taskOf = (a) => (a.kind === 'resume' || a.stage === 'fix' ? 'resume' : a.stage === '4b' ? 'review' : ['0', null].includes(a.stage ?? null) ? 'build' : 'commit');
-// Every ticket the last passes considered and that is still to start or running, each with its repo's name and its task.
-export const ticketsOf = (snapshot) => reposOf(snapshot).flatMap((r) => (r.next ?? []).filter((a) => a.state !== 'settled').map((a) => ({ ...a, repo: r.name, task: taskOf(a) })));
+// One that started runs until the queue says otherwise (batchActivities drops it then), however old its pass's record is.
+const stillRunning = (a) => (a.reason === 'started' && a.state === 'unknown' ? { ...a, state: 'running', route: a.pool, next: { event: 'worker-ends', at: null } } : a);
+// Every ticket the last passes considered and that is still to start or running, each with its repo's name, its task and
+// when its own pass looked (`looked`, ms, null from a server that sends no passes).
+export const ticketsOf = (snapshot) => reposOf(snapshot).flatMap((r) => (r.next ?? []).filter((a) => a.state !== 'settled')
+  .map((a) => ({ ...stillRunning(a), repo: r.name, task: taskOf(a), looked: ms(r.passes?.find((p) => p.batch === (a.batch ?? null))?.at) })));
 export const stageText = (a) => (a.stage == null ? 'Stage not recorded' : a.stage === 'fix' ? 'Fix try' : `Stage ${a.stage}`);
 
 const byLimit = (a) => ['usage', 'no-login'].includes(a.reason);
-const LIMIT = { five_hour: '5-hour', seven_day: '7-day', monthly: 'monthly', seven_day_overage_included: 'separate 7-day overage' };
-const limitName = (type) => LIMIT[type] ?? (type ? type.replaceAll('_', ' ') : 'usage');
+const limitName = (type) => (type === 'seven_day_overage_included' ? 'separate 7-day overage' : windowWord(type) ?? (type ? type.replaceAll('_', ' ') : 'usage'));
 const STAGE_WAIT = { resume: 'a resumed session stays on its own subscription', fix: 'a fix waits for it', 'go-only': 'only OpenCode Go can carry this work on', handoff: 'a handoff waits for it', 'later-stage': 'a later stage waits for it', 'open-pr': 'work on an open PR waits for it' };
 const REASON = {
   pacing: 'Held to slow its subscription’s use', memory: 'This Mac is short of memory', load: 'This Mac is busy', lock: 'Another job holds the lock it needs', maintenance: 'The maintenance window is open',
@@ -38,15 +40,21 @@ const REASON = {
   'login-hold': 'Codex is resting after slow starts', preflight: 'Its checks before starting failed', 'spawn-refused': 'Its start was refused', 'setup-failed': 'Its worktree couldn’t be set up', question: 'It waits for your answer',
 };
 const UNKNOWN = {
-  'record-stale': 'No pass has looked at it lately', 'reading-missing': 'The pass had no allowance reading', 'reading-expired': 'The limit was due to reset and hasn’t been read since',
+  'record-stale': 'No pass has looked at it lately', 'reading-missing': 'The pass had no allowance reading', 'reading-expired': 'The allowance reading is too old to go by',
   'plan-ambiguous': 'The pass didn’t record which allowance ran out', 'hold-unmatched': 'The pass gave a reason Desk doesn’t know',
 };
+// Whether `a`'s own pass looked after the reset it waits for: a limit the provider hasn't confirmed lifted is held past it.
+const lookedSince = (a) => a.looked != null && ms(a.pool?.resets_at) != null && a.looked >= ms(a.pool.resets_at);
+// Whether that reset has gone by with no pass since. Null `looked` can't say, so it is not.
+const recheckDue = (a, now) => byLimit(a) && a.looked != null && ms(a.pool?.resets_at) != null && ms(a.pool.resets_at) <= now && !lookedSince(a);
+const unknownText = (a) => (a.why !== 'reading-expired' || ms(a.pool?.resets_at) == null ? UNKNOWN[a.why] ?? UNKNOWN['hold-unmatched']
+  : lookedSince(a) ? 'The limit was due to reset, but a pass since then couldn’t confirm it' : 'The limit was due to reset and hasn’t been read since');
 const STATE = { running: ['Running', 'good'], stage: ['Held', 'warn'], pool: ['Held', 'warn'], waiting: ['Waiting', 'plain'], unknown: ['Unconfirmed', 'warn'] };
 export const stateOf = (a) => { const [word, tone] = STATE[a.state] ?? STATE.unknown; return { word, tone }; };
 export function holdText(a) {
   const on = VENDOR[a.pool?.vendor] ?? 'Its subscription';
   if (a.state === 'running') return `On ${VENDOR[a.route?.vendor] ?? 'a subscription that wasn’t recorded'}`;
-  if (a.state === 'unknown') return UNKNOWN[a.why] ?? UNKNOWN['hold-unmatched'];
+  if (a.state === 'unknown') return unknownText(a);
   if (!byLimit(a) || !a.pool?.window) return byLimit(a) && a.next?.event === 'usage-reset' ? 'Another subscription’s limit holds every start' : REASON[a.reason] ?? `Held by: ${a.reason.replaceAll('-', ' ')}`;
   return `${on} is at its ${limitName(a.pool.limit ?? a.pool.window)} limit${a.stage_wait ? `, and ${STAGE_WAIT[a.stage_wait] ?? 'this stage waits for it'}` : ''}`;
 }
@@ -80,34 +88,40 @@ export function taskText(tickets) {
 // ---- why nothing runs ------------------------------------------------------------------------------------
 // The supervisor's check of a reset comes up to 30 s after it, and its pass takes a little: later than this, it was missed.
 const WAKE_MS = 2 * 60_000;
-export const spanText = (n) => { const min = Math.max(1, Math.floor(n / 60_000)); return min < 60 ? `${min} min` : min < 48 * 60 ? `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}` : `${Math.floor(min / 1440)} days`; };
+const spanText = (n) => { const min = Math.max(1, Math.floor(n / 60_000)); return min < 60 ? `${min} min` : min < 48 * 60 ? `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}` : `${Math.floor(min / 1440)} days`; };
 
 // The page's first line, by whether workers run and what waits:
 //   busy      workers are running
 //   none      nothing is ready, so nothing should run
-//   eligible  no worker runs though a ticket could be looked at now: since the reset that has gone by (`since`), or
-//             with no pass yet (null)
+//   eligible  no worker runs though a ticket could be looked at now: its limit's reset has gone by with no pass since,
+//             or no pass has looked at its repo yet
 //   held      no worker runs and something still holds every ticket
-// -> { kind, title, body, since }
+// Workers are this Mac's and the cloud's. -> { kind, title, body }
 export function standing(snapshot, now) {
-  const repos = reposOf(snapshot), waits = ticketsOf(snapshot).filter((a) => a.state !== 'running');
-  const running = snapshot?.machine?.running ?? repos.reduce((n, r) => n + (r.workers ?? 0), 0);
-  const ready = Math.max(repos.reduce((n, r) => n + (r.ready ?? 0), 0), waits.length);
+  const repos = reposOf(snapshot), tickets = ticketsOf(snapshot), waits = tickets.filter((a) => a.state !== 'running');
+  const sum = (xs, k) => xs.reduce((n, r) => n + (r[k] ?? 0), 0);
+  // A server from before `cloud` still gives each cloud ticket the last passes started.
+  const running = Math.max((snapshot?.machine?.running ?? sum(repos, 'workers')) + sum(repos, 'cloud'), tickets.length - waits.length);
+  const ready = Math.max(sum(repos, 'ready'), waits.length);
   const workers = plural(running, 'worker');
-  const where = repos.filter((r) => r.ready > 0).map((r) => `${r.name} ${r.ready}`).join(' · ');
+  const list = (xs) => xs.map((r) => `${r.name} ${r.ready}`).join(' · ');
+  const where = list(repos.filter((r) => r.ready > 0));
   const next = waits.map(lookAt).filter((t) => t > now).sort((a, b) => a - b)[0] ?? null;
   const check = next == null ? 'no time known for the next check' : `next check ${readText(next)}`;
   const counts = `${[where, running > 0 && `${workers} running`].filter(Boolean).join(' · ')}. Ready counts alone cannot establish how many can launch.`;
-  if (running > 0) return { kind: 'busy', since: null, title: ready ? `${ready} ready · ${check}` : `0 ready · ${workers} running`, body: ready ? counts : 'No ticket is waiting to start.' };
-  if (!ready) return { kind: 'none', since: null, title: '0 workers · 0 ready · legitimate idle', body: 'Nothing can start until a ticket is admitted or a blocker clears. This isn’t lost time.' };
-  const due = waits.filter((a) => byLimit(a) && ms(a.pool?.resets_at) != null && ms(a.pool.resets_at) <= now);
+  if (running > 0) return { kind: 'busy', title: ready ? `${ready} ready · ${check}` : `0 ready · ${workers} running`, body: ready ? counts : 'No ticket is waiting to start.' };
+  if (!ready) return { kind: 'none', title: '0 workers · 0 ready · legitimate idle', body: 'Nothing can start until a ticket is admitted or a blocker clears. This isn’t lost time.' };
+  const due = waits.filter((a) => recheckDue(a, now));
+  const unseen = waits.length ? repos.filter((r) => r.ready > 0 && !r.passes?.length && !r.next?.length) : repos.filter((r) => r.ready > 0), fresh = sum(unseen, 'ready');
+  const seen = fresh ? `${list(unseen)}. No pass has considered these tickets yet, so nothing is known to hold them.` : '';
+  const held = waits.length - due.length, rest = held ? ` ${held} more held, ${check}.` : '';
   if (due.length) {
     const first = due.reduce((a, b) => (ms(b.pool.resets_at) < ms(a.pool.resets_at) ? b : a)), since = ms(first.pool.resets_at), late = now - since > WAKE_MS;
-    return { kind: 'eligible', since, title: `0 workers · ${due.length} eligible · ${late ? 'missed wake' : 'recheck due'}`,
-      body: `${VENDOR[first.pool.vendor] ?? 'A subscription'}’s limit reset at ${readText(since)} and no pass has looked since. Eligible time idle: ${spanText(now - since)}. The next pass reads the allowance again before anything starts.` };
+    return { kind: 'eligible', title: `0 workers · ${due.length + fresh} eligible · ${late ? 'missed wake' : 'recheck due'}`,
+      body: `${VENDOR[first.pool.vendor] ?? 'A subscription'}’s limit reset at ${readText(since)} and no pass has looked since. Eligible time idle: ${spanText(now - since)}. The next pass reads the allowance again before anything starts.${seen && ` ${seen}`}${rest}` };
   }
-  if (!waits.length) return { kind: 'eligible', since: null, title: `0 workers · ${ready} eligible · not looked at yet`, body: `${where}. No pass has considered these tickets yet, so nothing is known to hold them.` };
-  return { kind: 'held', since: null, title: `0 workers · ${ready} ready · held, ${check}`, body: counts };
+  if (fresh) return { kind: 'eligible', title: `0 workers · ${fresh} eligible · not looked at yet`, body: `${seen}${rest}` };
+  return { kind: 'held', title: `0 workers · ${ready} ready · held, ${check}`, body: counts };
 }
 
 // ---- the subscriptions -----------------------------------------------------------------------------------
@@ -117,22 +131,27 @@ const readings = (r) => [['weekly', r?.seven_day], ['five-hour', r?.five_hour]].
 const HELD = { word: 'Held', tone: 'warn' }, OLD = { word: 'Unread', tone: 'warn' }, ELIGIBLE = { word: 'Eligible', tone: 'good' };
 const STARTS = {
   claude: 'Any stage may start here. Desk checks its sign-in, the repo’s policy and the seat before each launch.',
-  codex: 'New builds only, when Claude is full. Desk checks its sign-in, the repo’s policy and the seat before each launch.',
-  go: 'New builds only, when Claude is full. Desk checks its key, the repo’s policy and the seat before each launch.',
+  codex: 'In the fallback order, for new builds only. Room here isn’t a start: Desk checks its sign-in, the repo’s policy and the seat before each launch.',
+  go: 'In the fallback order, for new builds only. Room here isn’t a start: Desk checks its key, the repo’s policy and the seat before each launch.',
 };
+// Why no new build may move from Claude to `vendor`, by the fallback setting alone, or null where one may.
+const noFallback = (chain, vendor) => (!chain ? 'No fallback order is known' : !chain.on ? 'Fallback is off' : !chain.order.includes(vendor) ? 'The fallback order leaves it out' : null);
+const notFallback = (why, vendor) => ({ status: { word: 'Not a fallback', tone: 'plain' }, text: `${why}, so no new build moves to it from Claude. ${vendor === 'codex' ? 'Reviews, and any repo set to code on Codex, still use it.' : 'A repo set to code on it still does.'}` });
 
-// How one subscription stands: `held` is the limit on it ({ type, until, pct }), or null; `why` what else keeps it from
-// use, and `over` why the last pass passed it over. A limit whose own window was last read below 100%, or a pass that
-// passed over one that now seems to have room, is in dispute, which is a reason to hold it, never to start.
+// How one subscription stands: `held` is the limit on it ({ type, until, pct, separate }), or null; `why` what else keeps
+// it from use, and `over` why the last pass passed it over. A limit whose own window was last read below 100%, or a pass
+// that passed over one that now seems to have room, is in dispute, which is a reason to hold it, never to start. A limit
+// apart from the whole windows (`separate`) is read by the pass alone, so nothing newer says it has room: it stays spent.
 function cardOf({ vendor, id, name, account = null, reading = null, held, why = null, over = null }) {
   const now = readings(reading), base = { id, vendor, name, account, dispute: null };
   if (held) {
     const last = reading?.[held.type]?.pct ?? held.pct, until = held.until ? ` until ${readText(held.until)}` : '', limit = limitName(held.type);
+    const spent = { word: 'Exhausted', tone: 'warn' };
     if (last != null && last < 100) {
-      return { ...base, status: HELD, text: `${now ? `${now}. ` : ''}Its ${limit} hold${until} is disputed: that allowance last read ${last}%.`,
+      return { ...base, status: held.separate ? spent : HELD, text: `${now ? `${now}. ` : ''}${held.separate ? `At its ${limit} limit${until}, though the pass last read that allowance at ${last}%.` : `Its ${limit} hold${until} is disputed: that allowance last read ${last}%.`}`,
         dispute: { hold: `${limit} limit${until}`, pass: held.pct == null ? 'No figure recorded' : `${held.pct}% used`, latest: now || 'No newer reading', at: reading?.at ?? null } };
     }
-    return { ...base, status: { word: 'Exhausted', tone: 'warn' }, text: `${now ? `${now}. ` : ''}At its ${limit} limit${until}.` };
+    return { ...base, status: spent, text: `${now ? `${now}. ` : ''}At its ${limit} limit${until}.` };
   }
   if (why) return { ...base, status: HELD, text: `${now ? `${now}. ` : ''}${why}.` };
   if (over) {
@@ -149,22 +168,23 @@ export function poolsOf(snapshot, now) {
   const holds = [...passesOf(snapshot).map((p) => p.usage), ...ticketsOf(snapshot).filter((a) => a.pool?.window).map((a) => a.pool)].filter((u) => u && (u.resets_at == null || ms(u.resets_at) > now));
   const heldOn = (vendor, login, limit = null) => {
     const u = holds.find((x) => x.vendor === vendor && x.login === login);
-    return u ? { type: u.limit ?? u.window, until: u.resets_at, pct: u.limit && u.limit !== u.window ? null : u.pct ?? null } : limit ? { type: limit.type, until: limit.at, pct: null } : null;
+    return u ? { type: u.limit ?? u.window, until: u.resets_at, pct: u.pct ?? null, separate: !!u.limit } : limit ? { type: limit.type, until: limit.at, pct: null } : null;
   };
   // Only while a ticket still waits on that pass: one with none says nothing of the vendor.
   const skipped = ticketsOf(snapshot).flatMap((a) => a.alternatives ?? []);
   const over = (vendor) => { const s = skipped.find((x) => x.vendor === vendor && ['limited', 'stale_reading'].includes(x.reason)); return s ? PASSED_OVER[s.reason] : null; };
   const own = (vendor, s) => {
     const inOrder = vendor === 'codex' ? chain?.vendors?.find((v) => v.vendor === vendor) : null;
-    const held = heldOn(vendor, s.name, s.limit), why = inOrder && !inOrder.usable ? inOrder.why : null;
+    const held = heldOn(vendor, s.name, s.limit), why = inOrder && !inOrder.usable ? inOrder.why : null, unused = vendor === 'codex' ? noFallback(chain, vendor) : null;
     const card = cardOf({ vendor, id: `${vendor} ${s.name}`, name: [VENDOR[vendor], vendor === 'claude' && s.plan].filter(Boolean).join(' '), account: s.email ?? s.label, reading: s.reading, held, why, over: over(vendor) });
+    if (card.status === ELIGIBLE && unused) return { ...card, ...notFallback(unused, vendor) };
     if (card.status !== ELIGIBLE || (s.reading?.at != null && now - s.reading.at <= OLD_MS)) return card;
     return { ...card, status: OLD, text: s.reading?.at == null ? 'Its allowance hasn’t been read yet, so nothing shows it has room.' : `Its allowance was last read ${readText(s.reading.at)}, too long ago to show it has room.` };
   };
   const go = [...(chain?.vendors ?? []), ...(chain?.unused ?? [])].find((v) => v.vendor === 'go' && v.subscription);
   const goCard = () => {
-    const card = { vendor: 'go', id: 'go', name: VENDOR.go, account: go.subscription.name };
-    if (!chain.on || !chain.order.includes('go')) return { ...card, dispute: null, status: { word: 'Not in use', tone: 'plain' }, text: 'It isn’t in the fallback order, so no new build moves to it.' };
+    const card = { vendor: 'go', id: 'go', name: VENDOR.go, account: go.subscription.name }, unused = noFallback(chain, 'go');
+    if (unused) return { ...card, dispute: null, ...notFallback(unused, 'go') };
     return cardOf({ ...card, held: heldOn('go', go.subscription.name), why: go.usable ? null : go.why, over: over('go') });
   };
   return [

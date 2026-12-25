@@ -27,7 +27,11 @@ const CASES = {
   empty: [record({ candidates: [], usageHold: null, fallback: null }), NOW],
   disputed: [record({ candidates: [], usageHold: { vendor: 'go', type: 'seven_day', resetsAt: F.hold.resetsAt, login: { name: 'plus' }, seen: NOW, reading: { seven_day: { utilization: 0.4, resetsAt: F.hold.resetsAt }, five_hour: null, at: NOW - MIN, none: [] } } }), NOW],
   started: [record({ usageHold: null, fallback: null, candidates: [{ key: 'B-9', kind: 'new', verdict: 'started', reason: 'started', vendor: 'claude', login: 'login-a', stage: '0' }] }), NOW],
+  // A Go limit whose reset has gone by, which a pass ten minutes after it still couldn't confirm lifted.
+  unconfirmed: [record({ at: new Date(RESET + 10 * MIN).toISOString(), candidates: [{ key: 'A-1', kind: 'new', verdict: 'held', reason: 'usage', stage: '0', pool: { vendor: 'go', login: 'plus' } }], fallback: null,
+    usageHold: { vendor: 'go', type: 'monthly', resetsAt: F.hold.resetsAt, login: { name: 'plus' }, seen: RESET + 10 * MIN, reading: null } }), RESET + 12 * MIN],
 };
+CASES.startedLongAgo = [CASES.started[0], NOW + 60 * MIN];
 const PASS = JSON.parse(execFileSync('node', ['--input-type=module', '-e', `
   import { mkdtempSync, rmSync } from 'node:fs';
   import { tmpdir } from 'node:os';
@@ -101,7 +105,10 @@ describe('Routing & capacity', () => {
 
   it('the board’s cards: a spent separate allowance reads Exhausted, one with room Eligible', async () => {
     await show(snap(incident()));
-    expect(pool('claude login-a').textContent).toBe('Claude UltraExhaustedlogin-a@example.com55% weekly · 1% five-hour. At its separate 7-day overage limit until 27 Dec 2026, 17:00 UTC.');
+    expect(pool('claude login-a').textContent).toContain('Claude UltraExhaustedlogin-a@example.com55% weekly · 1% five-hour. At its separate 7-day overage limit until 27 Dec 2026, 17:00 UTC, though the pass last read that allowance at 93%.');
+    // Spent, yet last read with room: its details compare the two and say that is no start.
+    expect(pool('claude login-a').textContent).toContain('The pass read93% used');
+    expect(within(pool('claude login-a')).getByText('Not a start')).toBeTruthy();
     expect(pool('codex pro').textContent).toContain('CodexEligible');
     // The pass passed it over as full, so room read since then is a dispute, not a start.
     expect(pool('go').textContent).toContain('OpenCode GoHeldplusDisputed: the last pass passed it over, at its own limit, but it now seems to have room.');
@@ -113,8 +120,17 @@ describe('Routing & capacity', () => {
     stale.reading.at = NOW - 7 * 60 * MIN;
     const chain = { ...CHAIN, order: ['codex'], vendors: [{ ...CHAIN.vendors[1], usable: false, why: 'Codex is signed out' }], unused: [CHAIN.vendors[0]] };
     await show(snap([repo('desk', 'empty')], { fallback_chain: chain, subscriptions: { claude: [stale], codex: [sub('pro', null, 6, 2)], repos: [repo('desk', 'empty')], waiting: [] } }));
-    expect(['claude login-a', 'codex pro', 'go'].map((id) => pool(id).querySelector('[data-verdict]').textContent)).toEqual(['Unread', 'Held', 'Not in use']);
+    expect(['claude login-a', 'codex pro', 'go'].map((id) => pool(id).querySelector('[data-verdict]').textContent)).toEqual(['Unread', 'Held', 'Not a fallback']);
     expect(pool('codex pro').textContent).toContain('Codex is signed out.');
+  });
+
+  it('with fallback off, or Codex out of the order, no card says a new build may move there', async () => {
+    for (const [chain, why] of [[{ ...CHAIN, on: false }, 'Fallback is off'], [{ ...CHAIN, order: ['go'], vendors: [CHAIN.vendors[0]], unused: [CHAIN.vendors[1]] }, 'The fallback order leaves it out']]) {
+      await show(snap([repo('desk', 'empty')], { fallback_chain: chain }));
+      expect(pool('codex pro').textContent).toBe(`CodexNot a fallbackpro@example.com${why}, so no new build moves to it from Claude. Reviews, and any repo set to code on Codex, still use it.`);
+      expect(pool('go').querySelector('[data-verdict]').textContent).toBe(chain.on ? 'Eligible' : 'Not a fallback');
+      cleanup(); client.clear();
+    }
   });
 
   it('AC2 with no worker, eligible time idle since a reset that has gone by is told from having no ready work', async () => {
@@ -143,6 +159,37 @@ describe('Routing & capacity', () => {
     cleanup(); client.clear();
     await show(snap([repo('desk', null, 2)]));
     expect(said().textContent).toContain('0 workers · 2 eligible · not looked at yet');
+  });
+
+  it('AC2 a repo no pass has looked at is eligible beside one that is held or due, and each is counted', async () => {
+    const both = (pass) => snap([repo('desk', pass, 14), repo('web', null, 3)]);
+    await show(both('incident'));
+    expect(said().dataset.standing).toBe('eligible');
+    expect(said().textContent).toBe('0 workers · 3 eligible · not looked at yetweb 3. No pass has considered these tickets yet, so nothing is known to hold them. 14 more held, next check 27 Dec 2026, 17:00 UTC.');
+    cleanup(); client.clear();
+    vi.setSystemTime(RESET + 12 * MIN);
+    await show(both('missed'));
+    expect(said().textContent).toMatch(/^0 workers · 17 eligible · missed wake.*web 3\. No pass has considered these tickets yet/);
+  });
+
+  it('AC2 a limit a pass since its reset couldn’t confirm lifted is held, not a missed wake', async () => {
+    vi.setSystemTime(RESET + 12 * MIN);
+    await show(snap([repo('desk', 'unconfirmed', 1)]));
+    expect(said().dataset.standing).toBe('held');
+    expect(said().textContent).not.toContain('no pass has looked since');
+    expect(rows()['A-1'][2]).toContain('The limit was due to reset, but a pass since then couldn’t confirm it');
+  });
+
+  it('AC2 a cloud worker, or one whose pass has gone quiet, is a worker running and not a ticket waiting', async () => {
+    await show(snap([{ ...repo('desk', 'empty'), cloud: 1 }]));
+    expect(said().textContent).toBe('0 ready · 1 worker runningNo ticket is waiting to start.');
+    cleanup(); client.clear();
+    vi.setSystemTime(NOW + 60 * MIN);
+    const { go } = await show(snap([repo('web', 'startedLongAgo')], { machine: { running: 1 } }));
+    expect(said().textContent).toBe('0 ready · 1 worker runningNo ticket is waiting to start.');
+    expect(rows()['B-9'].slice(2)).toEqual(['Running On Claude', '–', 'Its worker ends']);
+    fireEvent.click(screen.getByRole('link', { name: 'B-9' }));
+    expect(go).toHaveBeenLastCalledWith('/workers/web/B-9');
   });
 
   it('AC3 a disputed allowance stays Held, and its open details say it is not a start', async () => {
