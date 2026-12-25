@@ -105,7 +105,7 @@ const calls = () => (existsSync(join(T, 'calls')) ? readFileSync(join(T, 'calls'
 
 const env = (extra) => {
   const e = { ...process.env };
-  for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_|CLAUDE_CONFIG_DIR$)/.test(k)) delete e[k];
+  for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_|CLAUDE|ANTHROPIC_)/.test(k)) delete e[k];
   return { ...e, HOME: join(T, 'home'), GIT_CONFIG_NOSYSTEM: '1', PATH: `${join(T, 'stub')}:${process.env.PATH}`,
     DESK_CONFIG: ON, DESK_HOME: join(T, 'deskhome'), DESK_STATE: join(T, 'state'), DESK_AUTOPILOT_STATE: join(T, 'state'),
     DESK_QUEUE: join(T, 'queue.json'), DESK_SKILLS_DIR: join(root, 'skills'),
@@ -542,7 +542,7 @@ say('reply', result(GOOD));
   writeFileSync(join(T, 'stub', 'codex'), `#!/usr/bin/env bash
 [ "$1" = --version ] && { echo "codex-cli 1.0.0"; exit 0; }
 [ "$1 $2" = "exec --help" ] && { [ "$(cat "${T}/codex-mode")" = old ] && echo "Usage: codex exec [OPTIONS]"; exit 0; }
-[ "$1 $2" = "mcp list" ] && { echo '[]'; exit 0; }
+[ "$1 $2" = "mcp list" ] && { [ "$(cat "${T}/codex-mode")" = nomcp ] && exit 1; echo '[]'; exit 0; }
 out=""; prev=""; model=""
 for a in "$@"; do [ "$prev" = --output-last-message ] && out="$a"; [ "$prev" = -m ] && model="$a"; prev="$a"; done
 echo "provider: openai" >&2
@@ -570,6 +570,12 @@ esac
   r = probed('old');
   t('DS-1935 a codex CLI lacking a flag desk passes does not stop the spawn, which says reviews run same-vendor', [r.status, r.passed, codexCalls(), /CODEXM skipped +\(config fault: this host's codex-cli 1\.0\.0 does not accept .*--no-subagents.*reviews will be same-vendor\)/.test(r.out)], [0, true, [], true]);
   rmSync(join(T, 'deskhome', 'hosts'), { recursive: true, force: true });
+  r = probed('nomcp');
+  t('DS-1933 desk\'s policy refusing the probe\'s call does not stop the spawn, which names the policy', [r.status, r.passed, codexCalls(), /CODEXM skipped +\(config fault: worker-policy\.mjs refused the Codex call: .*reviews will be same-vendor\)/.test(r.out)], [0, true, [], true]);
+  writeFileSync(join(catHome, 'config.toml'), 'model = "gpt-6.1-sol"\nmodel_provider = "other"\n');
+  r = probed('ok');
+  t('DS-1933 login settings desk\'s policy refuses still stop the spawn, naming the policy and the role', [r.status, codexCalls(), /CODEXM FAIL +\(config fault: native-worker-config\.py refused the Codex call: .*\(the finder's\)\)/.test(r.out)], [1, [], true]);
+  writeFileSync(join(catHome, 'config.toml'), 'model = "gpt-6.1-sol"\n');
   // With the preflight lever on, a pass stands only for the Codex review row it probed.
   const CROSS_ON = join(T, 'cross-on.md');
   writeFileSync(CROSS_ON, readFileSync(CROSS, 'utf8').replace('| `none` | `codex` |', '| `none` | `preflight` `codex` |'));
