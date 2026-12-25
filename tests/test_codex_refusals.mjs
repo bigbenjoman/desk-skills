@@ -29,6 +29,7 @@ for (const [d, slug] of [[login, MODEL], [join(T, 'old-catalog'), 'gpt-5.5']]) w
 writeFileSync(join(repo, '.codex', 'hooks.json'), '{"hooks":{}}');
 writeFileSync(join(T, 'bin', 'codex'), `#!/bin/sh
 if [ "$1" = mcp ]; then [ -e "${T}/block-first" ] && echo x > "${login}/.desk-model-mismatch"; echo '[]'; exit 0; fi
+if [ "$1 $2" = "exec --help" ]; then exit 0; fi
 echo x >> "${T}/calls"
 echo "provider: openai" >&2
 [ -e "${T}/wrong-model" ] && { echo "model: gpt-other" >&2; sleep 20; }
