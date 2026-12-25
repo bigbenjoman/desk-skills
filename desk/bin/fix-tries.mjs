@@ -1868,7 +1868,7 @@ const runIt = (cmd) => `run \`${cmd}\` and reply with the number`;
 // What says which credentials a measurement gap needs: its command, and why no worker can run it. null for any other gap.
 export function measureNeeds(gap) {
   const cmd = measureOf(gap);
-  return cmd && { cmd, why: gap.slice(gap.search(/\bMEASURE:\s*`/)).split(`\`${cmd}\``).slice(1).join(' ').split(` [${MEASURE_ASK}`)[0].split(' (after the diagnosis try')[0] };
+  return cmd && { cmd, why: gap.slice(gap.search(/\bMEASURE:\s*`/)).split(`\`${cmd}\``).slice(1).join(' ').split(` [${MEASURE_ASK}`)[0].replace(DIAGNOSED, '') };
 }
 // A measurement gap whose command needs credentials the person lacks, asking for the one who has them to run
 // it: `taker` is step-owner.mjs measureTaker's. The gap as it is with none, or for any other gap.
