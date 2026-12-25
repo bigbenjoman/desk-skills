@@ -104,7 +104,7 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
 // A codex call reporting another model or provider is ended and quarantined; one reporting neither within
 // `startLimit` ms, or by the time it exits 0, is ended as `silent`; `reported` runs once it has reported both.
 //   -> Promise<{ code, timedOut, stdout, tail, error, silent }>
-function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, quarantine = null, startLimit = START_LIMIT_MS, reported = null, out = false }) {
+export function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, quarantine = null, startLimit = START_LIMIT_MS, reported = null, out = false }) {
   if (bin === 'codex' && !quarantine) throw new Error(HOLD);
   return new Promise((resolve) => {
     const child = spawn(bin, args, { stdio: ['ignore', out ? 'pipe' : 'ignore', 'pipe'], detached: true, env, cwd });

@@ -1,9 +1,9 @@
 // The lines desk itself writes to a ticket's triage log ($DESK_STATE/triage/<TICKET>.log), beside what
-// each Codex call printed. Codex's own session is kept in its login's folder, so these are what the
-// readers of the log go by: the usage ledger and runs.jsonl a call (usage-ledger.mjs recordCalls,
+// each call printed. A Claude call's stream-json is read as it stands (usage-ledger.mjs recordCalls), and
+// has no `desk_call` line. Codex's own session is kept in its login's folder, so these are what the readers of the log go by: the usage ledger and runs.jsonl a call (usage-ledger.mjs recordCalls,
 // triage-runs.mjs sessionsIn), desk-q how the triage ended (desk-q-seen.mjs triageEnd).
 //
-//   {"type": "desk_call", call_id, session_id, runner, login, model, effort, tokens}   each call, failed or not
+//   {"type": "desk_call", call_id, session_id, runner, login, model, effort, tokens}   each Codex call, failed or not
 //   {"type": "desk_triage_limit", resets_at}   a usage limit that stopped it, epoch seconds or null
 //   {"type": "desk_triage_end", outcome}       finished | failed | limit, as triage.sh exits
 //
@@ -21,6 +21,10 @@ const add = (path, event) => { try { appendFileSync(path, `${JSON.stringify(even
 // Starts this triage's log afresh, before its first call.
 export function startLog() { if (logPath()) writeFileSync(logPath(), ''); }
 export function logCall(call) { if (logPath()) add(logPath(), { type: 'desk_call', ...call }); }
+// What a Claude call printed, its stream-json: whole lines, so the event desk writes next stands on its own.
+export function logStream(text) {
+  if (logPath() && text) try { appendFileSync(logPath(), text.endsWith('\n') ? text : `${text}\n`); } catch { /* unwritten: the call goes on */ }
+}
 export function logLimit(resetsAt) { if (logPath()) add(logPath(), { type: 'desk_triage_limit', resets_at: resetsAt ?? null }); }
 
 // Touches the log every minute while a call runs, as Codex writes nothing to it until it ends.

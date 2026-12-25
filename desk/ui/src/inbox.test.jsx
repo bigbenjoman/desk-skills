@@ -1345,7 +1345,7 @@ describe('items that answer differently', () => {
       artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], 'base-no-ci': ['done', 'not-now'], 'repair-wait': ['done', 'not-now'], 'offline-runner': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
       'browser-signin': ['done', 'not-now'], 'upload-page': ['done', 'not-now'], 'upload-fault': ['done', 'not-now'], 'lease-trial': ['done', 'not-now'], 'macos-wait': ['done', 'not-now'], ask: ['Plan2', 'A', 'done', 'not-now'],
       proposal: ['promote', 'reject', 'not-now'], 'ci-red': ['done', 'not-now'], ticketless: ['done', 'not-now'], 'cloud-archive': ['done', 'not-now'], routed: ['done', 'not-now'], stalled: ['done', 'not-now'],
-      'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'], 'login-owner': ['done', 'not-now'], 'codex-stop': ['done', 'not-now'],
+      'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'], 'login-owner': ['done', 'not-now'], 'codex-stop': ['done', 'not-now'], 'triage-route': ['done', 'not-now'],
       'person-use-hold': ['done', 'not-now'], 'dead-root': ['done', 'not-now'], promote: ['go', 'not-now'], 'promotion-refused': ['done', 'not-now'],
       'approve-batch': ['approve'], 'others-prs': ['done', 'not-now'], unadmitted: ['drop', 'not-now'], 'repo-stalled': ['done', 'not-now'] };
     // Every kind needs-you.mjs, needs-you-logins.mjs, needs-you-uploads.mjs and desk-q-owner.mjs set, as a literal or through
