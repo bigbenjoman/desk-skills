@@ -641,7 +641,7 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
     is_default: use(x).default, off: use(x).off, pinned: use(x).pinned, workers: x.workers ?? null, reading: readingJson(x.reading, now),
     limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) });
   const def = u.claude.find((x) => x.use?.isDefault && x.login.rule !== 'off') ?? null;
-  const entry = (w) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
+  const entry = (w) => ({ email: email(w.x) ?? loginLabel(w.x.login), kind: w.x.tool, name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
     repos: w.repos.map((r) => ({ name: r.name, ready: r.ready })), back: false, via: null });
   return {
     claude: u.claude.map(sub),
