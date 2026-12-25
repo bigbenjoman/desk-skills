@@ -1,6 +1,6 @@
 // suite: model router shadow observer (assessments and recommendations recorded beside actual starts)
 // layer: L2
-// covers: desk/bin/model-router-observe.mjs desk/bin/model-router-classify.mjs desk/bin/model-router.mjs
+// covers: desk/bin/model-router-observe.mjs desk/bin/model-router-activity.mjs desk/bin/model-router-classify.mjs desk/bin/model-router.mjs
 // Synthetic state and usage directories: launch evidence written through model-router-evidence.mjs,
 // worker logs with and without an init event, settings with the observer off, on, dry, before its
 // activation and past its window, and a stand-in transport that answers, stalls or counts. Nothing is
@@ -13,6 +13,7 @@ import { ORIGIN, PROJECTION_VERSION, assessProjection, auditPath, cachePath, led
 import { evidencePath, launchAttempt } from '../desk/bin/model-router-evidence.mjs';
 import { checkPolicy, takeSnapshot } from '../desk/bin/model-router.mjs';
 import { assessmentKey, auditFile, auditJoin, auditLines, observe, storeDir } from '../desk/bin/model-router-observe.mjs';
+import { decisionsPath } from '../desk/bin/next-activity.mjs';
 import { scratch } from './scratch.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -311,6 +312,74 @@ const P = { issue_type: 'story', size_band: 'M', planned_files: '1', coverage: '
   sent = 0;
   const later = await run(S, U, { now: () => NOON + 40 * DAY });
   t('AC7 a start older than the window is not observed at all', [later.observed, later.skipped, lineOf(U, late) ?? null, sent], [0, 0, null, 0]);
+}
+
+// ---- DS-1895: the activities of each recorded pass --------------------------------------------------
+const passLine = (S, at, candidates = []) => writeFileSync(decisionsPath(S), `${JSON.stringify({ at: new Date(at).toISOString(), repo: 'acme__widgets', batch: null, candidates, counts: {} })}\n`, { flag: 'a' });
+const passesOf = (U) => readFileSync(auditFile('acme__widgets', U), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === 'activities');
+const spent = () => ({ allowance: 'exhausted', resets_at: new Date(NOON + H).toISOString() });
+const REVIEWED = { ...ROUTER, activities: { review: { routes: [OPUS] }, research: { routes: [SONNET, OPUS] } } };
+{
+  const { U, S } = world({ router: REVIEWED });
+  passLine(S, NOON - 8 * H);
+  passLine(S, NOON - 2 * H);
+  passLine(S, NOON - H);
+  sent = 0;
+  const r = await run(S, U, { tickets: () => ({}), snapshotOpts: { standing: spent } });
+  const [line, ...more] = passesOf(U);
+  t('DS-1895 AC1 the empty passes since the observer\'s activation are recorded together', [r.passes, line.pass.count, line.empty, more.length], [2, 2, true, 0]);
+  const ds = line.tickets[0].decisions;
+  t('DS-1895 AC1 ... with every activity', ds.map((d) => d.activity).join(), 'intake,research,planning,build,review,refutation,tests,repairs,release,recovery');
+  t('DS-1895 AC1 ... and, no model being eligible, every rejection and its next check',
+    ds.find((d) => d.activity === 'research').rejections.map((x) => [x.route, x.reasons.join(), x.next.event, x.next.at]),
+    [SONNET, OPUS].map((id) => [id, 'allowance_exhausted', 'usage-reset', new Date(NOON + H).toISOString()]));
+  t('DS-1895 AC1 ... with nothing sent', sent, 0);
+  await run(S, U, { tickets: () => ({}) });
+  t('DS-1895 AC1 a pass is observed once', passesOf(U).length, 1);
+  passLine(S, NOON - 60_000);
+  await run(S, U, { tickets: () => ({}) });
+  t('DS-1895 AC1 ... and a later empty one is recorded on its own', passesOf(U).map((l) => l.pass.count), [2, 1]);
+  t('DS-1895 a pass\'s line is no start\'s, so the readers of starts never see it', auditLines('acme__widgets', U).length, 0);
+}
+{
+  const { U, S } = world({ router: REVIEWED });
+  const wrote = start(S, 'OB-1', NOON - 4 * H, { session: 'wrote' });
+  init(S, 'OB-1', 'wrote', 'claude-opus-5-5');
+  const reviews = start(S, 'OB-1', NOON - H + 1000, { kind: 'restarted', session: 'reviews' });
+  passLine(S, NOON - H, [{ key: 'OB-1', kind: 'handoff', verdict: 'started', reason: 'started', vendor: 'claude', stage: '4b' }, { key: 'OB-2', kind: 'new', verdict: 'held', reason: 'slots', stage: '0' }]);
+  const files = [evidencePath(S, 'OB-1'), decisionsPath(S)];
+  const before = files.map((f) => readFileSync(f, 'utf8'));
+  const head = 'c'.repeat(40);
+  await run(S, U, { tickets: () => ({ 'OB-1': { key: 'OB-1', pr_status: { head } } }) });
+  const [ob1, ob2] = passesOf(U)[0].tickets;
+  t('DS-1895 AC2 Claude\'s own work is not Claude\'s to review', [ob1.decisions[0].activity, ob1.decisions[0].basis, ob1.decisions[0].rejections.find((x) => x.route === OPUS).reasons], ['review', 'hold', ['self_review']]);
+  t('DS-1895 AC2 ... judged at the commit and the start it belongs to', [ob1.head, ob1.attempt === reviews, ob1.attempt === wrote], [head, true, false]);
+  t('DS-1895 AC3 the recommendation is recorded beside what the pass did', [ob1.real, ob2.real], [{ verdict: 'started', reason: 'started', vendor: 'claude' }, { verdict: 'held', reason: 'slots', vendor: null }]);
+  t('DS-1895 AC3 a held ticket\'s activities take the static order, its prior unknown', ob2.decisions.filter((d) => d.basis === 'static_order').map((d) => [d.activity, d.route, d.prior]), [['research', SONNET, 'unknown'], ['build', OPUS, 'unknown']]);
+  t('DS-1895 AC3 ... and neither the start\'s evidence nor the pass\'s record is changed', files.map((f) => readFileSync(f, 'utf8')).every((x, i) => x === before[i]), true);
+  writeFileSync(join(S, 'triage', 'OB-2.json'), JSON.stringify({ ticket: 'OB-2', type: 'Story', files_in_scope: ['apps/auth/session.ts'], inputs_hash: 'a1b2c3d4e5f60718' }));
+  passLine(S, NOON - 60_000, [{ key: 'OB-2', kind: 'new', verdict: 'held', reason: 'slots', stage: '3' }]);
+  await run(S, U, { tickets: () => ({}) });
+  const sensitive = passesOf(U).at(-1).tickets[0];
+  t('DS-1895 AC2 a ticket whose files are sensitive is held', [sensitive.sensitivity, sensitive.decisions[0].activity, sensitive.decisions[0].basis], ['sensitive', 'build', 'hold']);
+  t('DS-1895 AC1 a build\'s own decision records its rejections too', Array.isArray(lineOf(U, wrote).decision.rejections), true);
+}
+{
+  const { U, S } = world(null);
+  passLine(S, NOON - H);
+  t('DS-1895 with the observer off no pass is read', [(await run(S, U)).passes ?? null, existsSync(auditFile('acme__widgets', U))], [null, false]);
+  const { U: U2, S: S2 } = world();
+  passLine(S2, NOON - H);
+  await run(S2, U2, { dry: true });
+  t('DS-1895 a dry run leaves the passes for the next', existsSync(auditFile('acme__widgets', U2)), false);
+  setSettings(U2, (s) => { s.router = { ...ROUTER, candidates: [] }; });
+  await run(S2, U2, { tickets: () => ({}) });
+  t('DS-1895 with no usable policy the pass is a skip that recommends nothing', passesOf(U2).map((l) => [l.status, l.skip, l.why, l.tickets ?? null]), [['skipped', 'policy_invalid', 'candidates', null]]);
+  const { U: U3, S: S3 } = world();
+  for (let i = 0; i < 3; i++) passLine(S3, NOON - H + i, [{ key: 'OB-1', kind: 'new', verdict: 'held', reason: 'slots', stage: '0' }]);
+  const first = await run(S3, U3, { max: 2, tickets: () => ({}) });
+  const second = await run(S3, U3, { max: 2, tickets: () => ({}) });
+  t('DS-1895 a run takes no more passes with candidates than its bound, the rest at the next', [first.passes, first.passes_left, second.passes, second.passes_left], [2, 1, 1, 0]);
 }
 
 // ---- the run is bounded and single ------------------------------------------------------------------

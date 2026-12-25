@@ -295,6 +295,11 @@ recorded. The ticket's cost is unknown while any part of it is. Terminal only: i
 lines and records the model router's assessment and both recommendations beside each fresh local build,
 once `model-router.json` has an `observe` block naming its activation and retention. Every other
 start gets a skip, and so does every start while it is off, before its activation or past its window.
+Each run also reads the passes recorded since the last, those that started nothing included, and records
+a route for every activity from intake to recovery (`desk/bin/model-router-activity.mjs`): software where
+it needs no model, else the first route `model-router.json`'s `router.activities` approves for it that
+passes every check, else a hold with each route's reasons and next check. It sends nothing for them and
+changes no start.
 `--audit [<KEY>]` joins each start with what was recorded, the effective route `unobserved` where no
 init confirmed one.
 Each recorded route also carries its plan's `allowance_price` (`desk/bin/allowance-price.mjs`): the share

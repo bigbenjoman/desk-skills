@@ -15,7 +15,14 @@
 //     "rules": [{"id": "hard-builds", "when": {"complexity": ["high"], "ambiguity": {"max": 0.5}},
 //                "prefer": "claude/claude-opus-5-5@claude-code:high"}],
 //     "threshold": 0.6,
+//     "activities": {"review": {"routes": ["codex/gpt-6.1-sol@codex:high"], "tools": ["bash"]}},
+//     "sensitive": {"data_handling": ["zero-retention"]},
 //     "allowance": {"reserve": 0.65, "band": 0.15}}   (allowance-price.mjs ALLOWANCE_DEFAULTS, each optional)
+// `activities` and `sensitive` are optional and read by model-router-activity.mjs alone. An activity's
+// `routes` are the only ones approved for it, in its static order, and its `tools`, `context_tokens` and
+// `data_handling` stand in for the requirements'. One not named has no approved route, but for `build`,
+// which every candidate may do. `sensitive` names the data handling a sensitive ticket may go to; without
+// it no route may take one.
 // Candidates are in the control's order. A rule's conditions all hold for it to match, `min` and `max`
 // inclusive; rules are tried in order and the first whose route is eligible wins. The threshold gates
 // complexity's confidence, the one answer that carries one; with a threshold set, a missing confidence
@@ -36,7 +43,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { readQueue, readTriage } from './batch-state.mjs';
 import { endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
-import { armVendor, metered } from './bench-quota.mjs';
+import { GO, armVendor, metered } from './bench-quota.mjs';
 import { allowancePrice, allowanceSettings, codexAllowance, unknownPrice } from './allowance-price.mjs';
 import { stable } from './desk-ci.mjs';
 import { SAFE_ID, queueFile, stateDir, subscriptionsPath } from './desk-env.mjs';
@@ -45,6 +52,7 @@ import { loginOf } from './claude-logins.mjs';
 import { localProblems } from './local-inference.mjs';
 import { QUESTIONS, SKIP, assess, only, plain, settingsPath, unit } from './model-router-classify.mjs';
 import { contextWindow } from './model-windows.mjs';
+import { isFable } from './models-common.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import { readSubscriptions, toolDefault } from './logins.mjs';
@@ -61,6 +69,15 @@ export const SKIP_ROUTE = Object.freeze({
   reservation_pending: 'fallback',
 });
 if (SKIP.some((s) => !Object.hasOwn(SKIP_ROUTE, s))) throw new Error('model-router: a classifier skip has no route in SKIP_ROUTE');
+
+// Each activity: whether desk's own software does it (`only`) or tries first and a model takes what it
+// cannot settle (`first`), whether it works on one fixed commit (`head`), and whether its model must
+// come from another maker than the work's author (`independent`).
+export const ACTIVITIES = Object.freeze({
+  intake: { software: 'first' }, research: {}, planning: {}, build: {},
+  review: { head: true, independent: true }, refutation: { head: true, independent: true },
+  tests: { software: 'only', head: true }, repairs: {}, release: { software: 'only', head: true }, recovery: { software: 'first' },
+});
 
 const COMPLEXITY = Object.keys(QUESTIONS.complexity.criteria);
 const PART = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/;
@@ -110,13 +127,21 @@ function checkRule(r, routes) {
   return ['ambiguity', 'verifiability'].every((k) => w[k] === undefined || bound(w[k]));
 }
 
+const contextTokens = (n) => Number.isInteger(n) && n > 0;
+function checkActivity([name, a], routes) {
+  if (!Object.hasOwn(ACTIVITIES, name) || ACTIVITIES[name].software === 'only') return false;
+  if (!only(a, ['routes', 'tools', 'context_tokens', 'data_handling'])) return false;
+  if (!Array.isArray(a.routes) || !a.routes.length || new Set(a.routes).size !== a.routes.length || !a.routes.every((r) => routes.has(r))) return false;
+  return ['tools', 'data_handling'].every((k) => a[k] === undefined || tokens(a[k])) && (a.context_tokens === undefined || contextTokens(a.context_tokens));
+}
+
 // A router block checked.  -> { policy, digest } | { invalid: <why> }
 export function checkPolicy(block) {
   if (block === undefined) return { invalid: 'policy_absent' };
-  if (!only(block, ['requirements', 'candidates', 'rules', 'threshold', 'allowance'])) return { invalid: 'policy_fields' };
+  if (!only(block, ['requirements', 'candidates', 'rules', 'threshold', 'allowance', 'activities', 'sensitive'])) return { invalid: 'policy_fields' };
   const q = block.requirements;
   if (!has(q, ['harnesses', 'tools', 'context_tokens', 'data_handling']) || !tokens(q.harnesses) || !tokens(q.tools)
-    || !tokens(q.data_handling) || !Number.isInteger(q.context_tokens) || q.context_tokens <= 0) return { invalid: 'requirements' };
+    || !tokens(q.data_handling) || !contextTokens(q.context_tokens)) return { invalid: 'requirements' };
   if (!Array.isArray(block.candidates) || !block.candidates.length) return { invalid: 'candidates' };
   const candidates = block.candidates.map(checkCandidate);
   if (candidates.includes(null)) return { invalid: 'candidates' };
@@ -127,7 +152,11 @@ export function checkPolicy(block) {
   if (block.threshold !== undefined && !unit(block.threshold)) return { invalid: 'threshold' };
   const allowance = allowanceSettings(block.allowance);
   if (!allowance) return { invalid: 'allowance' };
-  const policy = { requirements: q, candidates, rules, threshold: block.threshold ?? null, allowance };
+  const { activities, sensitive } = block;
+  if (activities !== undefined && !(plain(activities) && Object.entries(activities).every((a) => checkActivity(a, routes)))) return { invalid: 'activities' };
+  if (sensitive !== undefined && !(has(sensitive, ['data_handling']) && tokens(sensitive.data_handling))) return { invalid: 'sensitive' };
+  // Each only where set, so a policy without them keeps the digest its recorded decisions carry.
+  const policy = { requirements: q, candidates, rules, threshold: block.threshold ?? null, allowance, ...(activities ? { activities } : {}), ...(sensitive ? { sensitive } : {}) };
   return { policy, digest: digest(policy) };
 }
 
@@ -182,7 +211,7 @@ export function subscriptionStanding(c, at, { claude = claudeReading, codex = co
     const r = codex(at);
     const price = allowancePrice(codexAllowance(r?.reading), at, pricing);
     if (!someWindow(r?.reading)) return { allowance: 'unread', price };
-    return r.until != null && r.until * 1000 > at ? { allowance: 'exhausted', why: `at its limit until ${resetAt(r.until)}`, price } : { allowance: 'ok', price };
+    return r.until != null && r.until * 1000 > at ? { allowance: 'exhausted', why: `at its limit until ${resetAt(r.until)}`, resets_at: resetAt(r.until), price } : { allowance: 'ok', price };
   }
   const reading = claude(at);
   if (reading?.missing) return { allowance: 'no_login', why: reading.missing, price: unknownPrice('no_login') };
@@ -190,7 +219,7 @@ export function subscriptionStanding(c, at, { claude = claudeReading, codex = co
   if (!someWindow(reading)) return { allowance: 'unread', price };
   const asOf = Number.isFinite(reading.at) ? { as_of: new Date(reading.at).toISOString() } : {};
   const full = fullWindow(reading, at);
-  return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}`, ...asOf, price } : { allowance: 'ok', ...asOf, price };
+  return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}`, resets_at: resetAt(full.resetsAt), ...asOf, price } : { allowance: 'ok', ...asOf, price };
 }
 
 // A candidate's standing read now from local files, with no probe. An endpoint model's through the gate
@@ -201,7 +230,7 @@ export function subscriptionStanding(c, at, { claude = claudeReading, codex = co
 //   gate's plansOf, ledger, settings and env
 // A local route has no allowance to read, and its host is never asked.
 //   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login' | 'none', bench?: 'passed' | 'unpassed', why?,
-//        price?: a Claude or Codex route's }
+//        resets_at?: when an exhausted Claude or Codex login's window resets (ISO), price?: a Claude or Codex route's }
 export function readStanding(c, at, { rows = null, results, providers, readings, pricing, ...opts } = {}) {
   if (isLocal(c)) return { allowance: 'none' };
   const lever = leverOf(c);
@@ -258,7 +287,8 @@ const windowOf = (c) => (isLocal(c) ? c.local?.context_tokens ?? null : contextW
 // Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time. The
 // reasons, in the order checked: not_in_snapshot, evidence_missing, evidence_unverified (verified after
 // the snapshot), evidence_expired, bench_unpassed, endpoint_unusable, harness_unsupported,
-// tools_insufficient, context_unknown, context_insufficient, handling_disallowed, login_missing,
+// tools_insufficient, context_unknown, context_insufficient, handling_disallowed, model_prohibited (any
+// Fable), spend_unapproved (a provider that is no plan of the person's, so paid per use), login_missing,
 // allowance_exhausted, then for a local route licence_unknown, host_unpinned, boundary_unknown and
 // local_inactive, which every local route has. A Claude route this repo's subscription has no login here to run on is
 // login_missing. A Claude or Codex route whose login has a window at its limit is allowance_exhausted,
@@ -282,6 +312,8 @@ export function eligibility(policy, snapshot) {
     if (window == null) why.push('context_unknown');
     else if (window < q.context_tokens) why.push('context_insufficient');
     if (!q.data_handling.includes(c.data_handling)) why.push('handling_disallowed');
+    if (isFable(c.model)) why.push('model_prohibited');
+    if (!metered(c.provider) && c.provider !== GO && !isLocal(c)) why.push('spend_unapproved');
     if (s?.allowance === 'no_login') why.push('login_missing');
     if (s?.allowance === 'exhausted') why.push('allowance_exhausted');
     if (isLocal(c)) why.push(...localProblems(c.local), 'local_inactive');
@@ -308,13 +340,19 @@ function assessmentOf(a) {
 function jevArm(policy, ranked, a, fallback, work) {
   if (work !== 'build') return { status: 'skipped', reason: 'out_of_scope' };
   if (a?.status === 'skipped' && SKIP_ROUTE[a.reason] !== 'fallback') return { status: 'skipped', reason: 'disclosure_denied' };
-  const fall = (reason) => (isLocal(parseRoute(fallback)) ? { status: 'fallback', route: null, reason: 'local_inactive' } : { status: 'fallback', route: fallback, reason });
+  const first = ranked.find((e) => e.eligible);
+  // A fallback the snapshot does not find eligible is not recommended: the first eligible route in order
+  // is, or none, marked `unqualified`.
+  const fall = (reason) => {
+    if (isLocal(parseRoute(fallback))) return { status: 'fallback', route: null, reason: 'local_inactive' };
+    if (ranked.find((e) => e.route === fallback)?.eligible) return { status: 'fallback', route: fallback, reason };
+    return { status: 'fallback', route: first?.route ?? null, reason, unqualified: true };
+  };
   if (!assessed(a)) return fall('classification_unavailable');
   if (policy.threshold != null && !(unit(a.complexity.confidence) && a.complexity.confidence >= policy.threshold)) return fall('below_threshold');
   const eligible = new Set(ranked.filter((e) => e.eligible).map((e) => e.route));
   const rule = policy.rules.find((r) => eligible.has(r.prefer) && matches(r.when, a));
   if (rule) return { status: 'recommended', route: rule.prefer, reason: 'rule', rule: rule.id };
-  const first = ranked.find((e) => e.eligible);
   return first ? { status: 'recommended', route: first.route, reason: 'order' } : { status: 'recommended', route: null, reason: 'none_eligible' };
 }
 
