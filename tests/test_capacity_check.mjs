@@ -18,6 +18,7 @@ const G = await import('../desk/bin/go-usage.mjs');
 const { record } = await import('../desk/bin/bench-quota.mjs');
 const { goRow } = await import('../desk/bin/logins.mjs');
 const { goWait } = await import('../desk/bin/codex-login.mjs');
+const { reviewWaitOf, reviewWaitQuestion } = await import('../desk/bin/review-wait.mjs');
 const { subscriptionStanding } = await import('../desk/bin/worker-endpoint.mjs');
 
 const fx = JSON.parse(readFileSync(new URL('./fixtures/capacity-recheck.json', import.meta.url), 'utf8'));
@@ -118,12 +119,17 @@ writeFileSync(sub.dir, 'sk-test-key\n', { mode: 0o600 });
 const review = (ms) => goWait(sub, { ledger: join(T, 'ledger.jsonl'), now: ms });
 await gate(now, full);
 assert.deepEqual(review(now + 1000), { why: `is at its limit until ${iso(reset)}`, until: reset / 1000 }, 'the reset still ahead');
-assert.equal(review(reset + 1000).until, null, 'the reset passed, with no read of it tried yet');
+const parkedUntil = (w) => Date.parse(reviewWaitOf({ question: reviewWaitQuestion('#4 OpenCode Go Plus', w.why) }).until) / 1000;
+const noRead = review(reset + 1000);
+assert.equal(noRead.until, Math.ceil((reset + 1000 + 15 * MIN) / 1000), 'the reset passed, with no read of it tried yet: 15 minutes on');
+assert.equal(parkedUntil(noRead), noRead.until, 'and its park names that time, so a pass requeues it');
 await gate(reset + 1000, down);
 const held = review(reset + 2000);
 assert.match(held.why, /^is at its 5-hour limit until OpenCode confirms its reset \(due /);
 assert.equal(held.until, Math.ceil(G.goRetryAt('main', [sub]) / 1000), 'and once one failed, until the next read');
-assert.equal(review(G.goRetryAt('main', [sub]) + 1000).until, null, 'which is not given once it has passed either');
+assert.equal(parkedUntil(held), held.until);
+const late = G.goRetryAt('main', [sub]) + 1000;
+assert.equal(review(late).until, Math.ceil((late + 15 * MIN) / 1000), 'and 15 minutes on once that has passed too');
 
 // The refusal reaches the worker guard and a resume too, whatever the ledger says.
 assert.match(subscriptionStanding(sub, 15, { ledger: join(T, 'ledger.jsonl'), now: now + 2 * HOUR, check: down }).why, /5-hour limit until OpenCode confirms its reset/);
