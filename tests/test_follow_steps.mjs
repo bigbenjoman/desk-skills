@@ -4,7 +4,7 @@
 // Pure functions, plus scratch output files under a throwaway directory.
 import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, harvestFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
+import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, harvestFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
@@ -47,6 +47,16 @@ t('AC3 a step carrying a person-step label is the person\'s', kind('needs-ben: r
 t('DS-1159 a step from a criterion typed ops or person is the person\'s, however it reads',
   ['ops', 'person'].map((type) => kind('the release manager reviews the GitHub Actions run on main and signs off', { type })).join(), 'person,person');
 t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for the cost', {}, ['needs-ben']), 'runnable');
+// DS-1816 AC5: a deploy is only ever the person's, so no checker or session is handed one.
+{
+  const DEPLOYS = [
+    'run `cdk deploy WorkerStack`', '`pulumi up` in infra/', '`terraform apply` the queue module', 'helm upgrade the grader chart', '`npx vercel --prod`',
+    'Deploy the worker stack.', 'Set the flag, then deploy the API', 'redeploy the crons', 'run the deploy workflow on main', 'trigger a production deploy', 'promote the build to production',
+  ];
+  for (const s of DEPLOYS) t(`DS-1816 AC5 a deploy is nobody's but the person's: ${s}`, [deployStep(s), kind(s), followWho([{ step: s, row: null }])].join(), 'true,unknown,person');
+  const READS = ['check the page loads after the deploy', 'the deploy went out on main', 'check the build, deploy logs and alarms', 'the deploy workflow run is green', 'check deploy-notes.md names the ticket', 'cdk diff shows no change'];
+  for (const s of READS) t(`DS-1816 AC2 reading what a deploy did is no deploy: ${s}`, deployStep(s), false);
+}
 // issue-1936 AC1 AC3: who can do a follow item. A session where every step names a command, a record or
 // a PR's checks; a person where any step needs a sign-in, a judgement, a row or a person-step label.
 {

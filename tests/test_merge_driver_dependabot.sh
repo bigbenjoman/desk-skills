@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: Dependabot PRs (offline, fake gh)
 # layer: L3
-# budget: 230 DS-1418 (188 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+# budget: 300 DS-1816 (188 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08, before its 7-day cases added a quarter more loops)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: an open
 # Dependabot PR into main merges when §4 Dependabot merge admits its bump (read from its title's
 # "from X to Y") and it is green and clean-reviewed at its head, outside §4 Merge holds. `patch` admits
@@ -177,6 +177,44 @@ RV_CONFIG="$T/config-db-format.md"; rvloop
 check "DS-1503: with §4 Format set, a BEHIND Dependabot PR is still updated with gh pr update-branch, and the log says so" \
   '[ "$(grep -c "^pr update-branch 401 --repo acme/widgets" "$T/gh.log")" = 1 ] && [ -e "$SD/updated-401-$SHA401" ] && [ "$(cut -d" " -f2 "$SD/update-count-401")" = 1 ] && echo "$out" | grep -qF "#401 BEHIND -> gh pr update-branch (new head and fresh checks follow)"'
 check "DS-1503: no sync try is asked for it" '! ls "$SD"/format-sync-401-* >/dev/null 2>&1 && [ "$(qf T-1 .base_sync)" = null ] && ! echo "$out" | grep -q "sync try"'
+
+# ---- DS-1816: a patch or minor PR open for over 7 days, under §3b "Unblock: untended Dependabot PRs" ----
+ago(){ node -p "new Date(Date.now() - $1 * 24 * 3600 * 1000).toISOString()"; }
+# late_config <name> <dependabot row or -> <main-deploys-prod> <Auto-unblock> <the rule's row or ->
+late_config(){
+  db_config "$1" "$2" "$3"
+  printf '\n## 3b. Cost and autonomy\n| Field | Your setting |\n|---|---|\n| Auto-unblock | `%s` |\n' "$4" >> "$RV_CONFIG"
+  [ "$5" = - ] || printf '| Unblock: untended Dependabot PRs | `%s` |\n' "$5" >> "$RV_CONFIG"
+}
+# aged <n> <days>: PR #n was opened that many days ago.
+aged(){ jq --arg n "$1" --arg at "$(ago "$2")" '.[$n].createdAt = $at' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; }
+
+db_prs late "402|$SHA402|false|SUCCESS|$MINOR_T"; aged 402 8
+late_config late none no on on; rvloop; rvloop
+check "DS-1816 AC3: at on, a green, clean-reviewed minor PR open over 7 days merges though §4 Dependabot merge is none" \
+  '[ "$(merged)" = 402 ] && echo "$out" | grep -qF "a Dependabot minor bump, merged under §3b \"Unblock: untended Dependabot PRs\""'
+
+db_prs young "402|$SHA402|false|SUCCESS|$MINOR_T" "403|$SHA403|false|SUCCESS|$MAJOR_T"; aged 402 6; aged 403 30
+late_config young patch no on on; rvloop; rvloop
+check "DS-1816 AC3: one open for 6 days is left to §4 Dependabot merge" '[ -z "$(merged)" ] && echo "$out" | grep -q "#402 a Dependabot minor bump: §4 Dependabot merge is patch, so desk does not merge it"'
+check "DS-1816 AC4: a major bump is never merged, however long it has been open" '[ -z "$(merged)" ] && echo "$out" | grep -q "#403 a Dependabot major bump"'
+
+db_prs lateshadow "402|$SHA402|false|SUCCESS|$MINOR_T"; aged 402 8
+late_config lateshadow none no on -; rvloop; rvloop
+check "DS-1816 AC3: with the row unset, the log names it and nothing merges" '[ -z "$(merged)" ] && echo "$out" | grep -qF "#402 a Dependabot minor bump open for over 7 days: §3b \"Unblock: untended Dependabot PRs\" is at shadow, so desk would try it and does not"'
+late_config lateoff none no off on; rvloop
+check "DS-1816 AC3: with Auto-unblock off, it is not read" '[ -z "$(merged)" ] && ! echo "$out" | grep -q "#402"'
+
+db_prs lategate "401|$SHA401|false|FAILURE|$PATCH_T" "402|$SHA402|false|SUCCESS|$MINOR_T"; aged 401 8; aged 402 8
+vp 402 "$SHA402" -
+late_config lategate none no on on; rvloop; rvloop
+check "DS-1816 AC3: the gate is the same: red, or with no clean review at its head, it is held" '[ -z "$(merged)" ] && echo "$out" | grep -q "#401 red at" && echo "$out" | grep -q "#402 green at d40222222, HELD with no clean review at its head"'
+
+db_prs lateprod "402|$SHA402|false|SUCCESS|$MINOR_T"; aged 402 8
+late_config lateprod none yes on on; rvloop; rvloop
+check "DS-1816 AC5: where merging deploys production, it waits on the person's merge or leave" '[ -z "$(merged)" ] && [ "$(asks 402)" = 1 ] && echo "$out" | grep -q "waiting on the person'"'"'s merge or leave"'
+late_config lateprodoff none yes on shadow; rvloop
+check "DS-1816: back at shadow, its open ask goes" '[ "$(asks 402)" = 0 ] && [ ! -f "$SD/dependabot-ask-402" ]'
 RV_CONFIG=""
 
 finish dependabot

@@ -311,6 +311,9 @@ import { settledCriteria } from './decisions-change.mjs';
 import {
   admits as dependabotAdmits,
   bumpLevel as dependabotLevel,
+  isDependabot,
+  untended,
+  untendedMode,
 } from './dependabot.mjs';
 import { workflowCallers } from './desk-ci.mjs';
 import {
@@ -2619,12 +2622,13 @@ function othersListed(r, read, now) {
   } catch { return []; /* an unreadable config grants no read */ }
   if (!handle) return [];
   // The merge driver tries a Dependabot PR only into its own base and only where §4 Dependabot merge admits
-  // its bump level, so only such a PR is not left untouched; any other is listed.
+  // its bump level, or the untended rule does, so only such a PR is not left untouched; any other is listed.
   let row = '';
   let base = '';
-  try { row = String(repoConfigValue(r.slug, 'dependabot-merge') ?? '').trim().toLowerCase(); base = r.q?.base ?? defaultOf(r); } catch { /* unread: listed as before */ }
-  const dependabot = (p) => /^(app\/)?dependabot(\[bot\])?$/i.test(p.author.login) && base !== '' && p.baseRefName === base
-    && dependabotAdmits(row, dependabotLevel(p.title));
+  let late = false;
+  try { row = String(repoConfigValue(r.slug, 'dependabot-merge') ?? '').trim().toLowerCase(); late = untendedMode((id) => repoConfigValue(r.slug, id)) === 'on'; base = r.q?.base ?? defaultOf(r); } catch { /* unread: listed as before */ }
+  const dependabot = (p) => isDependabot(p.author.login) && base !== '' && p.baseRefName === base
+    && (dependabotAdmits(row, dependabotLevel(p.title)) || (late && untended(p, now)));
   const prs = read(r) ?? [];
   const listed = prs.filter((p) => p.author?.login && p.author.login.toLowerCase() !== handle && !dependabot(p) && readyOrStuck(p))
     .sort((a, b) => a.number - b.number)

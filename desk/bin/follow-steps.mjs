@@ -98,14 +98,25 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Whether `text` carries `label` whole: `needs-ben` is not carried by `needs-bento`.
 const carries = (text, label) => new RegExp(`(?<![\\w-])${escape(label)}(?![\\w-])`, 'i').test(text);
 
+// Whether step `text` is itself a deploy to run: a deploy tool's command, an instruction to deploy or to
+// start a deploy, or one to take something to production. A step that only reads what a deploy did is not.
+const DEPLOY = new RegExp([
+  String.raw`\b(?:cdk|sam|serverless|sls|wrangler|firebase|fly|flyctl|copilot|eb|kamal|sst) deploy\b`,
+  String.raw`\b(?:terraform|tofu|kubectl) apply\b`, String.raw`\bpulumi up\b`, String.raw`\bhelm (?:install|upgrade)\b`, String.raw`\bvercel\b[^.\n]*\s--prod\b`,
+  String.raw`(?:^|[.;:,(]\s*|\b(?:please|then|and|must|needs? to|ha(?:s|ve) to)\s+)(?:re-?)?deploy\b(?!-|\s+(?:logs?|status|history|records?|runs?|jobs?|workflows?|time|is|has|was|went|succeed\w*|finish\w*|pass\w*|fail\w*)\b)`,
+  String.raw`\b(?:run|start|trigger|dispatch)\s+(?:(?:the|a|its|this)\s+)?(?:[\w-]+\s+)?deploy(?:ment)?\b(?!\s+(?:checks?|tests?|logs?)\b)`,
+  String.raw`(?:^|[.;:,(]\s*|\b(?:please|then|and|must|needs? to|ha(?:s|ve) to)\s+)(?:promote|release|ship|roll out|push)\b[^.;\n]{0,60}\bto prod(?:uction)?\b`,
+].join('|'), 'i');
+export const deployStep = (text) => DEPLOY.test(String(text ?? '').replace(/[`*]/g, ''));
+
 // A follow step `s` ({ step, row, after, type }) as a checker would take it: 'person' where a review
 // criterion typed it ops or person (undraft.mjs postMergeSteps) or it carries one of `labels` (the
 // repo's §4 Person-step labels), 'runnable' where it only reads CI, desk's logs, desk's state or desk's
-// reports, and 'unknown' otherwise, a step naming a §3 row or gated on production included.
+// reports, and 'unknown' otherwise, a deploy, a step naming a §3 row or one gated on production included.
 export function followKind(s, labels = []) {
   const text = String(s?.step ?? '');
   if (s?.type || labels.some((l) => l && carries(text, l))) return 'person';
-  if (s?.row || (s?.after ?? 'merge') === 'production') return 'unknown';
+  if (deployStep(text) || s?.row || (s?.after ?? 'merge') === 'production') return 'unknown';
   const report = namesReport(text);
   const rest = report ? withoutReports(text) : text;
   if (ELSEWHERE.test(rest)) return 'unknown';
@@ -141,7 +152,7 @@ const COMMAND =/`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\
 export function followWho(steps, labels = []) {
   const agent = (s) => {
     const text = String(s?.step ?? '');
-    if (s?.row) return false;
+    if (s?.row || deployStep(text)) return false;
     const kind = followKind(s, labels);
     if (kind === 'person') return false;
     const rest = (namesReport(text) ? withoutReports(text) : text).replace(DESK_OWN, ' ');

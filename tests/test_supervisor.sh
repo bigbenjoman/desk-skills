@@ -692,6 +692,10 @@ check "DS-1228 an empty standing queue with nothing to merge and §4 Dependabot 
 SECTION4='| Dependabot merge | `patch` |'; config yes yes
 out=$(tick); waitlines "$T/driver.calls" "$(started)"
 check "DS-1228 AC1 with §4 Dependabot merge admitting a bump, an empty standing queue starts the merge driver" '[ "$(started)" = $((n + 1)) ]'
+n=$(started); SECTION4=""; SECTION3B=$'| Auto-unblock | `on` |\n| Unblock: untended Dependabot PRs | `on` |'; config yes yes
+out=$(tick); waitlines "$T/driver.calls" "$(started)"
+check "DS-1816 AC3 so does the rule for untended Dependabot PRs, with §4 Dependabot merge unset" '[ "$(started)" = $((n + 1)) ]'
+SECTION3B=""; SECTION4='| Dependabot merge | `patch` |'
 n=$(started); config yes ask; out=$(tick)
 check "DS-1228 nor does it under only a batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
 SECTION4=""; config yes yes
