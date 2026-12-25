@@ -35,16 +35,17 @@
 // valid evidence misses a threshold; otherwise `eligible_for_confirmation`, never a go.
 //
 //   node model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]
-import { createHash } from 'node:crypto';
+//   node model-router-report.mjs --replay <replay.json> [--json]     the frozen policy replay alone, from evidence
+//       `model-router-trial.mjs freeze` wrote (model-router-replay.mjs has its shape, policies and verdicts)
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
-import { stable } from './desk-ci.mjs';
 import { queueFile, stateDir } from './desk-env.mjs';
 import { bootstrap, seedOf } from './lever-stats.mjs';
 import { plain } from './model-router-classify.mjs';
 import { fellBack, ticketOutcomes } from './model-router-evidence.mjs';
 import { auditJoin } from './model-router-observe.mjs';
+import { digestOf, renderReplay, replayReport } from './model-router-replay.mjs';
 import { leverOf, parseRoute } from './model-router.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
@@ -128,10 +129,7 @@ export function shadowSummary(rows, { selected = new Set(), outcomes = new Map()
 
 // ---- the frozen plan and paired results ---------------------------------------------------------
 // A plan's digest: of every field but `digest`, keys sorted.
-export function planDigest(plan) {
-  const { digest, ...body } = plan;
-  return createHash('sha256').update(stable(body)).digest('hex');
-}
+export const planDigest = digestOf;
 
 const threshold = (v) => v === null || num(v);
 // A plan checked.  -> null | why it is invalid
@@ -400,15 +398,28 @@ const isMain = () => {
 };
 if (isMain()) {
   const args = process.argv.slice(2);
-  const usage = () => { console.error('usage: model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]'); process.exit(2); };
+  const usage = () => { console.error('usage: model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]\n       model-router-report.mjs --replay <replay.json> [--json]'); process.exit(2); };
   const opt = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json') opt.json = true;
-    else if (['--plan', '--results'].includes(a) && args[i + 1]) opt[a.slice(2)] = args[++i];
+    else if (['--plan', '--results', '--replay'].includes(a) && args[i + 1]) opt[a.slice(2)] = args[++i];
     else usage();
   }
-  if (!opt.plan !== !opt.results) usage();
+  if (!opt.plan !== !opt.results || (opt.replay && opt.plan)) usage();
+  if (opt.replay) printReplay(opt); else printReport(opt);
+}
+
+function printReplay(opt) {
+  let evidence = null;
+  try { evidence = readFileSync(opt.replay, 'utf8'); } catch (e) { console.error(`model-router-report: ${e.message}`); process.exit(1); }
+  // Evidence that is not JSON is evidence that cannot be used: an inconclusive report, not a crash.
+  try { evidence = JSON.parse(evidence); } catch { evidence = null; }
+  const r = replayReport(evidence);
+  console.log(opt.json ? JSON.stringify(r, null, 2) : renderReplay(r).join('\n'));
+}
+
+function printReport(opt) {
   let planText = null;
   let results = null;
   if (opt.plan) {
