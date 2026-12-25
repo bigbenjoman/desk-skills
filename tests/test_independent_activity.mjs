@@ -166,6 +166,31 @@ for (const [name, opt, why] of [
   t('checks hold a claim with no pool, a test slot and nothing spent', [ran, last(r).pool, last(r).slots, last(r).spend], [{ ok: true }, null, { process: 1, test: 1 }, {}]);
 }
 
+// The claimed command itself, codex a fake that runs what its sandbox command names, or fails its probe.
+{
+  const r = repo(), bin = join(r.at, 'bin'), locks = join(r.at, 'locks'), calls = join(r.at, 'codex.log');
+  mkdirSync(bin); mkdirSync(locks);
+  const codex = (probe) => { writeFileSync(join(bin, 'codex'), `#!/bin/sh\necho "$1 home=$HOME" >> "${calls}"\nwhile [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; shift\ncase "$*" in *desk-sandbox-probe*) for a; do prev=$last; last=$a; done; ${probe}; exit 0;; esac\nexec "$@"\n`); chmodSync(join(bin, 'codex'), 0o755); };
+  const work = (o) => {
+    const file = join(r.at, 'work.json'), out = join(r.at, 'work.out');
+    writeFileSync(file, JSON.stringify({ ...specOf(r), snap: r.wt, out, ...o }));
+    const ran = spawnSync(process.execPath, [BIN, 'work', file], { encoding: 'utf8', cwd: r.wt, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_LOCK_DIR: locks, SECRET_KEY: 'sk-x' } });
+    return [ran.status, JSON.parse(readFileSync(out, 'utf8'))];
+  };
+  const checks = (...cmds) => work({ activity: 'checks', commands: cmds.map((cmd) => ({ dir: '.', cmd })) });
+  codex(': > "$prev"; echo wrote');
+  t('checks that pass are an answer', checks('test -f work.txt', 'test -z "$SECRET_KEY"'), [0, { answer: 'passed', passed: true, commands: ['test -f work.txt', 'test -z "$SECRET_KEY"'] }]);
+  const [, failed] = checks('true', 'echo broke; exit 3');
+  t('and so is one that fails, with its output', [failed.passed, failed.answer.startsWith('`echo broke; exit 3` exited 3:'), failed.answer.includes('broke')], [false, true, true]);
+  t('each ran in the sandbox, with none of this HOME', readFileSync(calls, 'utf8').trim().split('\n').every((l) => l.startsWith('sandbox home=') && !l.endsWith(`home=${process.env.HOME}`)), true);
+  codex(': > "$prev"; : > "$last"');
+  t('a sandbox that lets a write out runs no check, and that is no answer', (([, x]) => [x.answer, typeof x.why])(checks('true')), [null, 'string']);
+  writeFileSync(calls, '');
+  writeFileSync(CONFIG, '## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `codex-review` | x | `yes` | `no` |\n');
+  t('AC3 a review config §3 refuses reaches no codex call', [work({ activity: 'review' }), readFileSync(calls, 'utf8')], [[0, { answer: null, why: 'codex-exec: config §3 codex-review is no' }], '']);
+  setMode('on');
+}
+
 // ---- the pass's step --------------------------------------------------------------------------------------
 const runsLine = (r, runner) => writeFileSync(join(r.state, 'workers', `${r.key}.runs.jsonl`), `${JSON.stringify({ ticket: r.key, session: 's', desk_commit: 'c', ...(runner ? { runner } : {}) })}\n`);
 const row = (r, o = {}) => ({ key: r.key, state: 'triaged', handoff: 'pending', handoff_stage: '4b', worktree: r.wt, branch: r.branch, ...o });

@@ -33,7 +33,9 @@ import { branchHead, factsFor, finish, release, reserve, run as runClaimed } fro
 export const ACTIVITIES = Object.freeze(['review', 'checks']);
 // Runs started for one commit before it waits for the coding session: a run that gives no answer is tried once more.
 const MAX_TRIES = 2;
-const CHECKS_MS = 30 * 60_000;
+// How long one check waits for the test lock, and how long it has with that wait.
+const LOCK_WAIT_S = 20 * 60;
+const CHECKS_MS = 50 * 60_000;
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 const dirOf = (state) => join(state, 'independent');
@@ -173,7 +175,9 @@ function checksWork(spec) {
   const failed = [];
   for (const { dir, cmd } of spec.commands) {
     const c = sb.box(['/bin/sh', '-c', `cd "$1" && ${cmd}`, 'sh', dir || '.']);
-    const r = run('bash', [join(HERE, 'with-lock.sh'), 'tsc', '--', c.bin, ...c.args], { cwd: spec.snap, env: sb.env, timeout: CHECKS_MS });
+    // The lock is taken in this process's own environment: the sandbox's HOME is empty, and would name another lock.
+    const boxed = ['env', '-i', ...Object.entries(sb.env).map(([k, v]) => `${k}=${v}`), c.bin, ...c.args];
+    const r = run('bash', [join(HERE, 'with-lock.sh'), 'tsc', '--timeout', String(LOCK_WAIT_S), '--', ...boxed], { cwd: spec.snap, timeout: CHECKS_MS });
     if (r.code === null || r.code === 75) return { answer: null, why: `\`${cmd}\` ${r.code === null ? 'was cut off' : 'was not started: the test lock stayed busy'}` };
     if (!r.ok) failed.push(`\`${cmd}\` exited ${r.code}:\n${r.out.split('\n').slice(-40).join('\n')}`);
   }
