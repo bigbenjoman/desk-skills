@@ -1,7 +1,9 @@
 // The Inbox (screen-spec §4): every needs-you item in needs-you's order, each question word for word
 // beside its evidence, worked from the keyboard. An answer runs needs-you's own record command through
 // desk-ui's record route, the exact command shown under the options as "Runs: …" (and copyable for
-// Terminal); e puts the item off at once, with ⌘Z to take it back for 10 s. Items needs-you gives one
+// Terminal); e puts the item off at once, with ⌘Z to take it back for 10 s. The items one answer settles
+// are one card, by the root that holds the tickets and the action it takes (asks.jsx), above the rest, and
+// that answer is recorded on every one through desk-ui's asks route. Of the rest, items needs-you gives one
 // cause are answered as a group, one record per checked member in turn; drop takes an inline confirm. A
 // park holding a Jira or GitHub write is approved as written (answer.mjs --approve through the answer
 // route), and a grant for a whole batch (a base push's approve, merging every green PR) goes only once the
@@ -21,6 +23,7 @@ import { client, INBOX_KEY, rememberAnswer, ticketUrl, useSaved } from './resour
 import { usePreload } from './preload.js';
 import { AnswerHelp, Blank, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
+import { AskCard, AskDetail, askLead } from './asks.jsx';
 import { capital } from './words.js';
 
 export const KIND_TIPS = {
@@ -55,7 +58,7 @@ const SORTS = { oldest: 'Oldest first', held: 'Most held behind', repo: 'Repo' }
 // An argument as the shell reads it back: bare when it is plain, else in single quotes, inside which
 // neither sh nor zsh expands anything (zsh's history expansion of ! included). A leading = is quoted too,
 // as zsh expands =word to that command's path.
-const shellArg = (s) => (/^[\w.,:/@%+-][\w.,:/@%+=-]*$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
+export const shellArg = (s) => (/^[\w.,:/@%+-][\w.,:/@%+=-]*$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
 // The record command for one answer, or null while the text it needs is missing.
 export function recordCommand(item, action, text = '') {
   const typed = text.trim();
@@ -531,9 +534,20 @@ const questionKey = (item) => {
   return `${item.id}:${(h >>> 0).toString(36)}`;
 };
 
-// A detail's keys: ⏎ presses (except on a button, link or text field), and while not `blocked` a number
-// key chooses its card; `more` takes any other key.
-function useAnswerKeys({ press, options, choose, blocked, more }) {
+// A detail's keys, and the hint beside its answer: ⏎ presses (except on a button, link or text field), and while
+// not `blocked` a number key chooses its card; `more` takes any other key. A press answers (`act`, or `why` it
+// cannot, as the hint) only once the question has been read, which is a second after it opened and once it is
+// `seen`; before that it says so, after `unread` has run. While `closed` it does nothing.
+export function useAnswerKeys({ act, why, closed, seen = true, unread, options, setChosen, blocked, more }) {
+  const [hint, setHint] = useState(null);
+  const opened = useRef(Date.now());
+  const choose = (id) => { setChosen(id); setHint(null); };
+  const press = () => {
+    if (closed) return;
+    if (Date.now() - opened.current < READ_MS || !seen) { unread?.(); setHint('Read the question first, then press ⏎.'); return; }
+    setHint(why);
+    act();
+  };
   useEffect(() => {
     const key = (e) => {
       if (e.key === 'Enter') {
@@ -552,12 +566,13 @@ function useAnswerKeys({ press, options, choose, blocked, more }) {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   });
+  return { hint, setHint, choose, press };
 }
 
 // One answer card: its radio, label, Recommended, number key and why, and the text its action asks for
 // once chosen (⌘⏎ presses from it). `name` names the radio group; `free` is the text field's placeholder
 // where the action names none of its own.
-function AnswerCard({ c, on, name, choose, text, setText, press, field, free }) {
+export function AnswerCard({ c, on, name, choose, text, setText, press, field, free }) {
   return (
     <label className={`flex cursor-default gap-3 rounded-lg border bg-background px-3 py-2.5 ${on ? 'border-foreground shadow-[0_0_0_1px_var(--foreground)]' : 'border-border'}`}>
       <input type="radio" name={`answer ${name}`} value={c.id} checked={on} onChange={choose} className="mt-0.5 size-4 accent-foreground" />
@@ -610,7 +625,6 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
   const [chosen, setChosenRaw] = useKept(`inbox:chosen:${questionKey(item)}`, null);
   const [confirm, setConfirm] = useState(false);
   const [text, setText] = useKept(`inbox:draft:${questionKey(item)}`, '');
-  const [hint, setHint] = useState(null);
   const setChosen = (id) => { setChosenRaw(id); setConfirm(false); };
   // A park holding a write is approved as written, unless answered instead.
   const [instead, setInstead] = useState(false);
@@ -622,7 +636,6 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
   const field = useRef(null);
   const question = useRef(null);
   const article = useRef(null);
-  const opened = useRef(Date.now());
   const repo = repoOf(snapshot, item.repo);
   const gh = ghRepo(repo);
   const ticket = item.ticket;
@@ -679,22 +692,12 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
     requestAnimationFrame(() => article.current?.querySelector('input[type="radio"][value="drop"]')?.focus());
   };
   const drop = () => { if (!busy) record(item, o, undefined).finally(() => setConfirm(false)); };
-  // ⏎ answers only once the question has been read: shown for a second, and on screen.
-  const press = () => {
-    if (busy || done || confirm || asking) return;
-    if (Date.now() - opened.current < READ_MS || !seen) {
-      question.current?.scrollIntoView?.({ block: 'nearest' });
-      setHint('Read the question first, then press ⏎.');
-      return;
-    }
-    setHint(why);
-    act();
-  };
   // Back to the options, which a park holding a write shows only once it is answered instead.
   const again = () => { setInstead(true); setFocusOptions(true); };
 
   // While a typed confirmation is open, its own keys are the only ones; a park's write takes no number key.
-  useAnswerKeys({ press, options, choose: (id) => { setChosen(id); setHint(null); }, blocked: busy || confirm || gate || !!asking,
+  const { hint, setHint, choose, press } = useAnswerKeys({ act, why, closed: busy || done || confirm || !!asking, seen, unread: () => question.current?.scrollIntoView?.({ block: 'nearest' }),
+    options, setChosen, blocked: busy || confirm || gate || !!asking,
     more: (e) => { if (!asking && e.key === 'a' && field.current) { e.preventDefault(); field.current.focus(); } } });
   // Esc during the confirm keeps the ticket wherever the focus is, before the Inbox reads it as leaving.
   useEffect(() => {
@@ -763,7 +766,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
           <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
           <div role="radiogroup" aria-labelledby="your-answer" className={`flex flex-col gap-2 ${busy ? 'opacity-60' : ''}`}>
             {options.map((c) => (
-              <AnswerCard key={c.id} c={c} on={chosen === c.id} name={item.id} choose={() => { setChosen(c.id); setHint(null); }}
+              <AnswerCard key={c.id} c={c} on={chosen === c.id} name={item.id} choose={() => choose(c.id)}
                 text={text} setText={setText} press={press} field={field} free="Say what to do, in the worker's terms. It's passed on word for word." />
             ))}
           </div>
@@ -808,6 +811,9 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
 // ---- cause groups ------------------------------------------------------------------------------
 
 const GROUP = 'group:';
+const ASK = 'ask:';
+// The question an ask group is marked read by (questionKey): what it asks, so one that asks anything else is new.
+const askItem = (ask) => ({ id: ASK + ask.seen, question: ask.title });
 // The text a cause names, by the key needs-you builds (<slug>:<kind>:<what>), where it reads as words.
 const CAUSE_WORDS = { approval: (w) => w, 'pr-gate': (w) => w, 'pr-hold': (w) => w, 'person-step': (w) => w,
   outside: (w) => `Held by ${w.split('|').join(', ')}, outside the batch.` };
@@ -883,8 +889,6 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
   const [shownQ, setShownQ] = useState(() => new Set());
   const [chosen, setChosen] = useState(null);
   const [text, setText] = useState('');
-  const [hint, setHint] = useState(null);
-  const opened = useRef(Date.now());
   const busy = run?.phase === 'busy';
   const list = run ? run.members : members;
   const repo = repoOf(snapshot, list[0].repo);
@@ -900,13 +904,7 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
   const first = o && picked[0] ? recordCommand(picked[0], o.action, o.needs_text ? text : '') : null;
   // One apply per opening: once it has run, nothing here records again (Apply to all starts over).
   const go = () => { if (!why && !run) apply(cause, picked, o, o.needs_text ? text : undefined); };
-  const press = () => {
-    if (run) return;
-    if (Date.now() - opened.current < READ_MS) { setHint('Read the question first, then press ⏎.'); return; }
-    setHint(why);
-    go();
-  };
-  useAnswerKeys({ press, options, choose: (id) => { setChosen(id); setHint(null); }, blocked: !!run });
+  const { hint, choose, press } = useAnswerKeys({ act: go, why, closed: !!run, options, setChosen, blocked: !!run });
   const flip = (set, id) => set((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const ran = run ? run.members.filter((m) => run.status[m.id]) : [];
@@ -943,7 +941,7 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
             {!options.length && <p className="text-[13px] text-muted-fg">These have no answer in common that Desk records. Open each one to answer it.</p>}
             <div role="radiogroup" aria-labelledby="group-answer" className="flex flex-col gap-2">
               {options.map((c) => (
-                <AnswerCard key={c.id} c={c} on={chosen === c.id} name={cause} choose={() => { setChosen(c.id); setHint(null); }}
+                <AnswerCard key={c.id} c={c} on={chosen === c.id} name={cause} choose={() => choose(c.id)}
                   text={text} setText={setText} press={press} free="Say what to do, in the worker's terms. Each one gets it word for word." />
               ))}
             </div>
@@ -1127,7 +1125,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       if (settling && body.github?.ok) lastSettle.current = started;
       rememberAnswer(INBOX_KEY, r, body);
       setFailed(false);
-    } catch { setFailed(true); }
+      return body;
+    } catch { setFailed(true); return null; }
     finally { setReadHere(true); if (settling) { busy.current = false; setChecking(false); } }
   }, [get]);
 
@@ -1150,16 +1149,40 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const shown = useMemo(() => (pointer ? keepOrder(sorted, drawn.current) : sorted), [sorted, pointer]);
   useEffect(() => { drawn.current = shown.map((i) => i.id); }, [shown]);
   const broken = shown.filter((i) => i.production_broken);
-  const rest = shown.filter((i) => !i.production_broken);
+  // The groups one answer settles, in the server's order. Narrowed to one kind, the list is that kind's items instead.
+  // One answered here stays, where it was, once the server's next list has dropped it.
+  const [askRuns, setAskRuns] = useState({});
+  const asks = useMemo(() => {
+    const out = [...(data?.asks ?? [])];
+    for (const r of Object.values(askRuns)) if (r.phase === 'done' && !out.some((a) => a.seen === r.ask.seen)) out.splice(r.at_index, 0, r.ask);
+    const slug = repoF && repoOf(snapshot, repoF)?.slug;
+    return kindF ? [] : out.filter((a) => !repoF || a.members.some((m) => m.repos.includes(slug)));
+  }, [data, askRuns, repoF, kindF, snapshot]);
+  const isListed = (id) => items.some((i) => i.id === id);
+  // The one item a group of one stands for, which is answered in its own detail; null for any other group.
+  const loneItem = (a) => (a.members.length === 1 && a.members[0].items.length === 1 ? (data?.items ?? []).find((i) => i.id === a.members[0].items[0]) ?? null : null);
+  // The action a group has been answered with: here, on its item, or before this list was read.
+  const askedAs = (a) => {
+    const lone = loneItem(a), own = lone && results[lone.id];
+    return (askRuns[a.seen]?.phase === 'done' ? askRuns[a.seen].action : null) ?? (own?.phase === 'done' && !own.left ? own.action : null) ?? a.answered?.action ?? null;
+  };
+  // An item its group's card stands for has no card of its own, but where it says production is broken. A group the
+  // server no longer lists stands for none: an item of it still listed is still asked.
+  const covered = new Set((kindF ? [] : data?.asks ?? []).flatMap((a) => a.members.flatMap((m) => m.items)));
+  const rest = shown.filter((i) => !i.production_broken && !covered.has(i.id));
   // Items needs-you gives one cause, two or more, sit together at their first member's place: open when
   // five or fewer, folded when more, until Ben turns them.
   const groups = useMemo(() => {
     const by = new Map();
-    for (const i of shown) if (i.cause && !i.production_broken) by.set(i.cause, [...(by.get(i.cause) ?? []), i]);
+    for (const i of rest) if (i.cause) by.set(i.cause, [...(by.get(i.cause) ?? []), i]);
     return new Map([...by].filter(([, m]) => m.length > 1));
-  }, [shown]);
+  }, [shown, asks]);
   const isOpen = (cause) => folded[cause] ?? groups.get(cause).length <= 5;
-  const visible = shown.filter((i) => !(groups.has(i.cause) && !isOpen(i.cause)));
+  const visible = [...broken, ...rest].filter((i) => i.production_broken || !(groups.has(i.cause) && !isOpen(i.cause)));
+  // What j and k walk: the cards as drawn, a group by the item or the detail its card opens.
+  const askSel = (a) => { const lone = loneItem(a); return lone && isListed(lone.id) ? lone.id : ASK + a.seen; };
+  const cards = [...broken, ...asks.filter((a) => !askedAs(a)).map((a) => ({ id: askSel(a), holds: [ASK + a.seen, ...a.members.flatMap((m) => m.items)] })), ...visible.filter((i) => !i.production_broken)]
+    .filter((c, n, all) => all.findIndex((x) => x.id === c.id) === n);
   // The items j and k reach from the open one, two each way, the nearest first: each one's ticket page and
   // PR are preloaded (preload.js), so j or k lands on an item whose ticket is already held. The detail
   // itself draws from the list, which is held already.
@@ -1187,11 +1210,25 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       }
       return changed ? out : r;
     });
+    // And so for a group answered here: one listed unanswered, or again once a read has dropped it, is asked afresh.
+    const asked = new Map((data.asks ?? []).map((a) => [a.seen, !!a.answered]));
+    setAskRuns((r) => {
+      let changed = false;
+      const out = { ...r };
+      for (const [seen, x] of Object.entries(r)) {
+        if (x.phase !== 'done') continue;
+        if (!asked.has(seen) && !x.left) { out[seen] = { ...x, left: true }; changed = true; }
+        else if (asked.has(seen) && (x.left || !asked.get(seen))) { delete out[seen]; changed = true; }
+      }
+      return changed ? out : r;
+    });
     // Desk's own record (sent, or still sending) is not "elsewhere"; one it was refused or failed is,
     // but for a lever answer some of whose repos it recorded: that spent the item, and the detail keeps
     // each repo's result and the retry of the rest. A group's detail stays open: its members come and go.
     const own = ['done', 'busy'].includes(results[sel]?.phase) || !!results[sel]?.runs?.some((x) => x.phase === 'done');
-    if (sel && !sel.startsWith(GROUP) && !listed.has(sel) && !offItems.some((i) => i.id === sel) && !own) {
+    // An ask group that now asks something else is another group, so its detail closes; one answered here stays.
+    if (sel?.startsWith(ASK) && !askRuns[sel.slice(ASK.length)] && !(data.asks ?? []).some((a) => ASK + a.seen === sel)) setSel(null);
+    if (sel && !sel.startsWith(GROUP) && !sel.startsWith(ASK) && !listed.has(sel) && !offItems.some((i) => i.id === sel) && !own) {
       const was = before.current.find((i) => i.id === sel);
       if (was) {
         // Only a record made since the last read that still listed it answered this question.
@@ -1231,9 +1268,11 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const select = (id, focus = false) => {
     picked.current = true;
     setGone(null);
+    setOffAsk(null);
     setSel(id);
     // A put-off item opened again is stepped from where it is listed, not from where it was put off.
     setResults((r) => (r[id]?.late || r[id]?.phase === 'done' ? { ...r, [id]: { ...r[id], late: false, next: null } } : r));
+    if (id?.startsWith(ASK)) setAskRuns((r) => { const seen = id.slice(ASK.length); return r[seen]?.late ? { ...r, [seen]: { ...r[seen], late: false } } : r; });
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
   // /inbox/<item id>, the popover's row, opens that item, then the route goes back to the Inbox's own.
@@ -1258,6 +1297,18 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     go?.('/inbox', { replace: true });
     if (repo) { setRepoF(repo); setKindF(''); }
   }, [path]);
+  // /inbox/root/<id>, the unblock map's Answer in Inbox, opens the group that holds that root, waiting for this
+  // screen's own read as a ticket's link does.
+  useEffect(() => {
+    const m = /^\/inbox\/root\/([^/]+)$/.exec(path ?? '');
+    if (!m || !data) return;
+    let id = null;
+    try { id = decodeURIComponent(m[1]); } catch { /* opens nothing */ }
+    const ask = (data.asks ?? []).find((a) => a.members.some((x) => x.id === id));
+    if (!ask && id && !readHere) return;
+    if (ask) { setRepoF(''); setKindF(''); select(askSel(ask), true); }
+    go?.('/inbox', { replace: true });
+  }, [path, data, readHere]);
   // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
   // item once the list is read: a production break first, then one of that kind, then any of the
   // ticket's. <repo> is the repo's slug or its name. A saved list without the item may predate it, so
@@ -1275,12 +1326,13 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   }, [path, data, readHere]);
   // j and k walk the list, then the put-off items beneath it while they are shown.
   const step = (by) => {
-    const walk = offOpen ? [...visible, ...offItems] : visible;
+    const walk = offOpen ? [...cards, ...offItems] : cards;
     if (!walk.length) return;
     // From an item that just left the list, j goes to the one that was after it.
     const after = results[sel]?.phase === 'done' ? results[sel].next : gone ? gone.next : undefined;
     if (by > 0 && after && visible.some((i) => i.id === after.id)) return select(after.id, true);
-    const at = walk.findIndex((i) => i.id === sel);
+    // One of a group's items, opened on its own, is stepped from the group's card.
+    const own = walk.findIndex((i) => i.id === sel), at = own >= 0 ? own : walk.findIndex((i) => i.holds?.includes(sel));
     const next = walk[at < 0 ? (by > 0 ? 0 : walk.length - 1) : Math.min(walk.length - 1, Math.max(0, at + by))];
     select(next.id, true);
   };
@@ -1363,6 +1415,35 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       if (res.phase === 'refused' || res.phase === 'failed') break;
     }
     setGroupRun((g) => ({ ...g, phase: 'over', at: new Date().toISOString() }));
+  };
+  // A group's answer, sent once: ask-groups records it on every member, and refuses it where the group has come to
+  // ask anything else. The list is read again whatever came of it, as a refused one may have recorded some, and one
+  // recorded that this read still lists unanswered is `kept`: needs-you took the words, and still asks.
+  const answerAsk = async (ask, action, text = '') => {
+    if (askRuns[ask.seen]?.phase === 'busy') return;
+    const at_index = Math.max(0, (data?.asks ?? []).findIndex((a) => a.seen === ask.seen));
+    const put = (more) => setAskRuns((r) => ({ ...r, [ask.seen]: { ask, action, text, at_index, ...more } }));
+    put({ phase: 'busy' });
+    let res;
+    if (blocked) res = { phase: 'failed', out: '', message: blocked };
+    else try {
+      res = await resultOf(await get('/api/asks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seen: ask.seen, action, ...(text.trim() ? { text } : {}) }) }));
+    } catch { res = { phase: 'failed', out: '', message: "Desk couldn't reach its server, so nothing was recorded. Try again once it's back." }; }
+    // A failure is said in the group's detail, which opens by itself only where nothing else is open: from anything
+    // else, whose answer may be half typed, it is `late`.
+    const at = new Date().toISOString(), own = ASK + ask.seen, late = res.phase !== 'done' && selNow.current != null && selNow.current !== own;
+    put({ ...res, late, at });
+    if (res.phase !== 'done' && !late) select(own);
+    // This read is the one that says what the answer left, over any begun before it was recorded.
+    const read = await load(false), listed = read?.asks?.find((a) => a.seen === ask.seen);
+    if (res.phase === 'done' && read) put({ ...res, phase: listed && !listed.answered ? 'kept' : 'done', at });
+  };
+  // Not now from a group's card: at once, or in its detail where it takes the name of who owns it meanwhile.
+  const [offAsk, setOffAsk] = useState(null);
+  const askNotNow = (ask, lone) => {
+    if (ask.put_off.needs_owner) { select(ASK + ask.seen); setOffAsk({ seen: ask.seen }); }
+    else if (lone && isListed(lone.id)) putOff(lone);
+    else answerAsk(ask, 'not-now');
   };
   // A lever item's answer: levers decide in each repo the option names, one after another, each with its
   // own result. It is recorded once every repo's run is; until then the item stays, and running the same
@@ -1497,12 +1578,21 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // left, so what Ben has typed stays too.
   const groupMembers = groupCause ? shown.filter((i) => i.cause === groupCause && !i.production_broken) : [];
   const groupRunOf = groupCause && groupRun?.cause === groupCause ? groupRun : null;
-  const lateIds = Object.entries(results).filter(([id, r]) => r.late && id !== sel).map(([id]) => id);
+  // One still being sent, or whose answer was refused, stays open with what each member said, though the list now asks something else.
+  const askRun = sel?.startsWith(ASK) ? askRuns[sel.slice(ASK.length)] ?? null : null, askHere = sel?.startsWith(ASK) ? asks.find((a) => ASK + a.seen === sel) ?? null : null;
+  const askOpen = askHere ?? (['busy', 'refused', 'failed', 'nothing'].includes(askRun?.phase) ? askRun.ask : null);
+  const repoName = (slug) => (snapshot?.repos ?? []).find((r) => r.slug === slug)?.name ?? slug.split('__').at(-1);
+  const askRows = asks.map((a) => {
+    const lone = loneItem(a), id = askSel(a), marks = askItem(a);
+    return <AskCard key={ASK + a.seen} ask={a} name={repoName} on={sel === id || sel === ASK + a.seen} read={isRead(marks)} toggleRead={() => toggleRead(marks)} answered={askedAs(a)} kept={askRuns[a.seen]?.phase === 'kept'} busy={askRuns[a.seen]?.phase === 'busy'}
+      select={() => select(id)} notNow={() => askNotNow(a, lone)} go={go} rowRef={rowRef(id)} />;
+  });
+  const lateIds = [...Object.entries(results), ...Object.entries(askRuns).map(([seen, r]) => [ASK + seen, r])].filter(([id, r]) => r.late && id !== sel).map(([id]) => id);
 
   const readList = () => { if (!data) setFailed(false); load(false); };
   // Beside the list only while there is something to show in it: at rest the cards have the whole width.
   const detailed = !data ? !failed && (!!sel || /^\/inbox\/(?!repo\/)/.test(path))
-    : !!(current || gone || groupRunOf || (groupCause && groupMembers.length));
+    : !!(current || gone || askOpen || groupRunOf || (groupCause && groupMembers.length));
   const pad = compact ? 'px-4' : 'px-6';
 
   let list;
@@ -1512,7 +1602,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     </ul>;
   } else if (!data) {
     list = <Blank alert title="The Inbox couldn't be read" action="Try again" onAction={readList}>Desk couldn't read needs-you's list, so anything waiting on you isn't shown. The server log says why.</Blank>;
-  } else if (!items.length) {
+  } else if (!items.length && !asks.length) {
     list = (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 p-10 text-center" data-empty="">
         <span aria-hidden="true" className="text-[28px] text-done">✓</span>
@@ -1528,7 +1618,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         )}
       </div>
     );
-  } else if (!shown.length) {
+  } else if (!shown.length && !asks.length) {
     const others = items.length;
     list = (
       <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-10 text-center" data-filtered-empty="">
@@ -1542,6 +1632,10 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       <ul aria-label="Needs you" className={`flex flex-col gap-3.5 pb-5 ${pad}`} onMouseEnter={() => setPointer(true)} onMouseLeave={() => setPointer(false)}>
         {broken.length > 0 && <li role="presentation" className="flex items-center gap-2 text-xs font-medium text-fail"><span aria-hidden="true">!</span>Production broken · {broken.length}</li>}
         {broken.map((i) => rowOf(i))}
+        {asks.length > 0 && <li role="presentation" data-ask-lead="" className="text-[13px] text-muted-fg">{askLead(asks, askedAs)}</li>}
+        {askRows}
+        {asks.length > 0 && <li role="presentation" className="text-[13px] text-muted-fg">Your answer is recorded on every ticket in the group. Desk never takes a production, money or credential step without your answer here.</li>}
+        {asks.length > 0 && restRows.length > 0 && <li role="presentation" className="mt-1.5 text-[13px] font-medium">Also waiting on you</li>}
         {restRows}
       </ul>
     );
@@ -1608,6 +1702,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         {detailed && (
           <div className={`flex min-h-0 flex-col overflow-hidden border-t border-border ${panel ? 'min-w-0 flex-1' : `border-l ${compact ? 'min-w-0 flex-1' : 'w-130 shrink-0'}`}`} data-detail="">
             {!data ? <DetailSkeleton />
+              : askOpen ? <AskDetail key={sel} ask={askOpen} compact={compact} answered={askedAs(askOpen)} result={askRun} changed={!(data.asks ?? []).some((a) => a.seen === askOpen.seen)} off={offAsk?.seen === askOpen.seen ? offAsk : null}
+                send={(action, text) => answerAsk(askOpen, action, text)} open={(id) => select(id, true)} has={isListed} />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
               : current && offItems.some((i) => i.id === current.id) ? <PutOffDetail key={current.id} item={current} result={results[current.id]?.bringing ? results[current.id] : null} bringBack={bringBack} />

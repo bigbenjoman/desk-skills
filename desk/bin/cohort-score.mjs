@@ -40,6 +40,7 @@ import { SIZES } from './desk-q-eta.mjs';
 import { utcDay } from './desk-spend.mjs';
 import { GUARDRAILS } from './lever-registry.mjs';
 import { GUARDS, withOutcomes } from './levers-evaluate.mjs';
+import { plural } from './page-words.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { FAILED_RUNS_MAX, failedRuns, ticketRows } from './phase0-report.mjs';
 import { ghPr } from './phase2-metrics.mjs';
@@ -438,7 +439,6 @@ export function quotaAndCash(week, { subs, snapshots, billing }) {
 // ---- text ----------------------------------------------------------------------------------------------------
 const money = (n) => (n == null ? UNKNOWN : usd(n));
 const pct = (x) => `${Math.round(100 * x)}%`;
-const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 function cohortLines(c) {
   if (c.status !== 'mature') return [`  ${c.repo}: ${c.status === 'empty' ? c.why : `${c.status.toUpperCase()}, no figure: ${c.why}`}`];

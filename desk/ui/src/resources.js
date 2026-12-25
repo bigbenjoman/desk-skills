@@ -26,11 +26,13 @@ export const INBOX_KEY = '/api/inbox';
 // A Queue's url and a ticket's, each the key its answer is held under: a screen and a preload of it share one.
 export const queueUrl = (id) => `/api/repos/${encodeURIComponent(id)}`;
 export const ticketUrl = (slug, key) => `${queueUrl(slug)}/tickets/${encodeURIComponent(key)}`;
+export const mapUrl = (slug) => `/api/unblock/${encodeURIComponent(slug)}`;
 const SAVED = [
   /^\/api\/snapshot$/,
   /^\/api\/repos$/,
   /^\/api\/repos\/[^/]+$/,
   /^\/api\/repos\/[^/]+\/tickets\/[^/]+(\/(pr|jira|cost))?$/,
+  /^\/api\/unblock\/[^/]+$/,
   /^\/api\/inbox$/,
   /^\/api\/workers$/,
   /^\/api\/health$/,
