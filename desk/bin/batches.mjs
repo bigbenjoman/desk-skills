@@ -353,8 +353,10 @@ export function batchFingerprint(q) {
 // (supervisor.json `idle`). That pass read each of its tickets' PRs merged or closed on GitHub, which the
 // queue may not record yet, so nothing there waits on the merge driver.
 export function foundIdle(state, q) {
-  try { return JSON.parse(readFileSync(join(state, 'supervisor.json'), 'utf8')).idle === batchFingerprint(q); } catch { return false; }
+  try { return idleAs(JSON.parse(readFileSync(join(state, 'supervisor.json'), 'utf8')), q); } catch { return false; }
 }
+// foundIdle's rule, for a caller that holds the batch's supervisor.json, `s`.
+export const idleAs = (s, q) => Boolean(s.idle) && s.idle === batchFingerprint(q);
 // The PRs of batch `b` (queue `q`, merge grant `grant`) that wait on the repo's merge driver: the unmerged
 // ones on its record, where the driver's sweep covers it (sweepSkip) and its last pass did not find it idle
 // (foundIdle). A batch the sweep leaves out has no driver promised it. -> ['#12', …]

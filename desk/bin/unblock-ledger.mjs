@@ -2,6 +2,7 @@
 // unblock-pass.mjs writes and says the lines of. A line with a `result` is something desk did about a root.
 //
 //   ledgerLines(file)              -> every line that parses, oldest first
+//   lineKey(line)                  -> its key: a line is not written twice, nor a repair made twice, under one
 //   clearedRoots(lines, { now })   -> the roots desk cleared in the last CLEARED_DAYS, newest first, as the
 //                                     unblock map lists them: { id, kind, key, label, batch, action, who,
 //                                     desk_may_act, frees, freed, detail, at }, `frees` how many tickets it
@@ -14,6 +15,8 @@ export const CLEARED_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const ledgerFile = (repoState) => join(repoState, 'unblock-ledger.jsonl');
+// What makes two lines the same root in the same case.
+export const lineKey = (e) => `${e.root}\n${e.inputs}`;
 
 export function ledgerLines(file) {
   let raw = '';

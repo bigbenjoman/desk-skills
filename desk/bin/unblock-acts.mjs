@@ -39,6 +39,7 @@ import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { restorePlaceholders } from './env-secrets.mjs';
 import { HEALTH_TTL_MS, health, healthFixes, readRecord, standingFix } from './health.mjs';
 import { notNowPath, readRegister, registerMerges } from './not-now.mjs';
+import { lineKey } from './unblock-ledger.mjs';
 import { buildView } from './unblock-view.mjs';
 import { graphOptions, loadBatches } from './wait-graph.mjs';
 
@@ -61,7 +62,7 @@ async function heldAsPass(stateDir, fn) {
 
 // ---- the merge driver --------------------------------------------------------------------------
 
-const live = (slug, b) => E.mergeDriverHolder(b.stateDir) != null || E.mergeDriverHolder(E.batchPaths(slug).state, E.REPO_DRIVER_LOCK) != null;
+const live = (slug, b) => E.batchDriverHolder(slug, b.stateDir) != null;
 
 // The ledger's line for each batch whose stopped driver is to be started: none for one found idle, unless it
 // is `wanted`, one the supervisor starts the driver for whatever its record says.
@@ -230,8 +231,8 @@ export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatc
   let fresh = null;
   const rootOf = (id) => view?.roots.find((r) => r.id === id) ?? (fresh ??= viewOf(batches, slug, now)).roots.find((r) => r.id === id) ?? null;
   const at = { slug, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows, idle, wanted };
-  const had = new Set(past.filter((e) => e.result && e.result !== 'asked').map((e) => `${e.root}\n${e.inputs}`));
-  const isNew = (e) => !had.has(`${e.root}\n${e.inputs}`);
+  const had = new Set(past.filter((e) => e.result && e.result !== 'asked').map(lineKey));
+  const isNew = (e) => !had.has(lineKey(e));
   // A driver's ask and its clearing share their inputs, so one cleared before is not taken for this one.
   const driver = drivers(at), rest = [checks(at), envs(at), registers(at)];
   return {
@@ -243,7 +244,7 @@ export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatc
 // A driver's start is one repair, however many batches it is asked for.
 export function actsMade(past, tick) {
   const mine = tick == null ? [] : past.filter((e) => e.result && e.tick === tick);
-  return new Set(mine.map((e) => (e.result === 'asked' ? `asked ${e.at}` : `${e.root}\n${e.inputs}`))).size;
+  return new Set(mine.map((e) => (e.result === 'asked' ? `asked ${e.at}` : lineKey(e)))).size;
 }
 
 export async function takeActs({ records, todo, made = 0 }) {

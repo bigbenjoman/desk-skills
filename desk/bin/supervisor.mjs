@@ -156,7 +156,7 @@ import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, openTicketPrs, waitingOnRun } from './batch-state.mjs';
 import { readyToStart } from './pass/shared.mjs';
-import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen, driverOwed, batchFingerprint as fingerprint, foundIdle } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen, driverOwed, batchFingerprint as fingerprint, foundIdle, idleAs } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -455,7 +455,7 @@ function outsideSig(q) {
 // Whether a handed-over batch is at rest: idle, or left unchanged by a pass that had nothing to start
 // (s.unchanged, unchangedSig). Its tick skips the pass on either, and keepAwake reads it as no work.
 function restOf(q, s) {
-  const idle = Boolean(s.idle) && s.idle === fingerprint(q);
+  const idle = idleAs(s, q);
   const outside = idle ? null : outsideSig(q);
   const unchanged = !idle && Boolean(s.unchanged) && s.unchanged.sig === unchangedSig(q, outside);
   return { idle, unchanged, outside };
@@ -2337,9 +2337,8 @@ function status() {
     if (existsSync(qf)) {
       try {
         const q = readQueue(qf);
-        const s = readState(state);
         batch = `batch ${q.batch ?? '?'}: ${q.supervised !== true ? 'not handed over (queue.mjs set-batch supervised=true at Stage 4)'
-          : s.idle === fingerprint(q) ? 'idle, nothing runs until a new batch starts' : 'handed over'}`;
+          : foundIdle(state, q) ? 'idle, nothing runs until a new batch starts' : 'handed over'}`;
       } catch (e) { batch = `queue unreadable: ${describeCrash(e)}`; }
     }
     console.log(`${lead}${batch}`);

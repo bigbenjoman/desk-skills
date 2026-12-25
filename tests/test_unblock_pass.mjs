@@ -384,6 +384,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   resting(ALL);
   const three = step();
   t('DS-1812 AC4 with 4 fixes due, one step runs 3', [fixes(), did().length, three.lines?.includes('1 more repair(s) wait for the next tick')], [['gh', 'claude', 'codex'], 3, true]);
+  t('DS-1812 AC3 a root the step\'s own new map had is listed once, whoever saw it go', cleared().map((c) => c.id.replace(`:${SLUG}`, '')).sort(), ['health:claude', 'health:codex', 'health:gh']);
   health({ ...JSON.parse(readFileSync(join(state, 'health.json'), 'utf8')), at: ago(1) });
   step();
   t('DS-1812 AC4 and the fourth runs once the checks are next due', [fixes(), did().at(-1)], [ALL, 'cleared health:database']);

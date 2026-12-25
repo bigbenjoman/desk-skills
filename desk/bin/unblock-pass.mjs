@@ -47,7 +47,7 @@ import { itemTicket } from './needs-you-shared.mjs';
 import { runningSince } from './pass-metrics.mjs';
 import { appendTrimmed } from './supervisor-ticks.mjs';
 import { actsMade, driverStarts, MAX_ACTS, takeActs, tierOne } from './unblock-acts.mjs';
-import { ledgerFile, ledgerLines } from './unblock-ledger.mjs';
+import { ledgerFile, ledgerLines, lineKey } from './unblock-ledger.mjs';
 import { unblockView } from './unblock-view.mjs';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -121,8 +121,8 @@ const LEDGER_KEEP = 5000;
 // Keeps the `entries` the ledger `file` does not hold yet, and gives them back.
 export function logNew(file, entries, { mode, now }) {
   return withDirLock(`${file}.lock`, () => {
-    const id = (e) => `${e.root}\n${e.inputs}`, had = new Set(ledgerLines(file).map(id));
-    const fresh = entries.filter((e) => !had.has(id(e)));
+    const had = new Set(ledgerLines(file).map(lineKey));
+    const fresh = entries.filter((e) => !had.has(lineKey(e)));
     for (const e of fresh) appendTrimmed(file, { at: new Date(now).toISOString(), mode, ...e }, LEDGER_KEEP);
     return fresh;
   });
@@ -144,8 +144,9 @@ async function repairs({ slug, repo, file, mode, now, idle, wanted, tick }) {
     return { lines: logNew(file, entries, { mode, now }).map((e) => wouldLine(e, now)), driver: false, roots: about(entries) };
   }
   const { entries, driver, left } = await takeActs({ ...found, made: actsMade(past, tick) });
-  logDone(file, entries, { mode, now, tick });
-  return { lines: [...entries.map((e) => didLine(e, now)), ...(left ? [`${left} more repair(s) wait for the next tick`] : [])], driver, roots: about(entries) };
+  // Dated once they are made: the map this step read still has the roots they cleared (withHistory).
+  logDone(file, entries, { mode, now: Date.now(), tick });
+  return { lines: [...entries.map((e) => didLine(e, now)),...(left ? [`${left} more repair(s) wait for the next tick`] : [])], driver, roots: about(entries) };
 }
 
 // When a step last found a worker running, in ms, from <repo state>/unblock-busy.json: { at }.
