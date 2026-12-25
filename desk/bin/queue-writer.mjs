@@ -14,6 +14,7 @@ import { parkCauseOf } from './park-cause.mjs';
 import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, keys as keysIn, LedgerRefusal } from './queue-store.mjs';
 import { STATES, FINISHED, PARK_KINDS, blockersOf, isBaseRedRepair } from './queue-states.mjs';
 import { parkKindOf, bareHold, blockedQuestion, capacityHold, capacityText, CAPACITY_PREFIX } from './batch-state.mjs';
+import { wakePromoted } from './unblock-wake.mjs';
 import { isAct } from './step-acts.mjs';
 
 export { STATES, FINISHED };
@@ -426,6 +427,7 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
       ops = []; conflicts = []; guards = []; mine = structuredClone(base);
       return { ok: false, why: e.message, lost };
     }
+    let promotions = null;
     try {
       rebase();
       const skipped = undoUnmet();
@@ -449,9 +451,13 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
         return { ok: false, why: e.message, lost };
       }
       const r = { ok: true, wrote: true, version, conflicts: kept, skipped: skipped.map((s) => s.key), archived, archiveError, ops, ledgerMissed: ledger?.missed ? ledger.why : null, ledgerLegacy: ledger?.legacy ?? 0 };
+      promotions = [base.promotion, out.promotion];
       base = out; baseText = readFileSync(file, 'utf8'); mine = structuredClone(out); ops = []; conflicts = []; guards = [];
       return r;
-    } finally { unlock(dir); }
+    } finally {
+      unlock(dir);
+      if (promotions) wakePromoted(file, ...promotions);
+    }
   }
 
   return { view, apply, flush, pending: () => ops.length };

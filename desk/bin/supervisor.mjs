@@ -102,6 +102,13 @@
 // none), and leaves each other feature batch to its timer: the first round an interval after the last
 // that passed every batch passes every batch again, whatever started it (exitBatches, wokenSkips).
 //
+// A subscription's limit holding a batch's waiting tickets wakes a tick too, at its reset, with no worker
+// running (capacity-check.mjs): each pass leaves the batch's next check in <batch state>/supervisor.check.json,
+// and the tick that ends with one due before the next interval waits for it. The pass it starts reads an
+// OpenCode Go pool again before anything may start; one that cannot be read stays held and is tried again at
+// growing waits. A Claude limit has no reader but a model call, and Codex's logs hold nothing newer with no
+// worker running, so for either that pass goes by the known reset.
+//
 // Before the round's passes, each tick reads every open ticket, epic and promotion PR of the round's batches in batched
 // GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
 // pass reads those PRs' status from it rather than one `gh pr view` each.
@@ -174,6 +181,10 @@ import {
   writeTick,
 } from './pr-status-batch.mjs';
 import { checkCond } from './clears-when.mjs';
+import { checkDue, deferCheck, nextCheck, readCheck, writeCheck } from './capacity-check.mjs';
+import { goRetryAt } from './go-usage.mjs';
+import { decisionsPath } from './next-activity.mjs';
+import { lastJsonLine } from './pass-metrics.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -641,8 +652,8 @@ const title = () => `desk: ${E.repoSlug()}${E.batchName() ? ` ${E.batchName()}` 
 // ---- one interval ----------------------------------------------------------------------------
 // launchd or systemd runs `tick`, which starts the interval's work detached and returns at once: neither
 // starts a tick while one runs, so a pass still going at the next interval could not otherwise be logged.
-function tick() {
-  const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit' });
+function tick(args = []) {
+  const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground', ...args], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit' });
   child.unref();
 }
 // A foreground tick, however it was started, runs gh through desk's gh wrapper, and so does everything
@@ -730,7 +741,7 @@ function recordTick(state, record, { kept = false, ...wake } = {}, batch = E.bat
     const waiting = exitFiles(exitsDir()).some((f) => kept || !roundRead.has(f.file));
     appendTick(state, { now, repo: E.repoSlug(), batch, ...record, ...nextWake({
       now, everyMs: tickEveryMs(), exitAt: waiting ? Math.max(now, wakeAt('round') + WAKE_GAP_MS) : null,
-      intake: pushWaiting(pushState ?? E.stateDir()), ...wake,
+      checkAt: readCheck(state)?.due_at, intake: pushWaiting(pushState ?? E.stateDir()), ...wake,
     }) });
   } catch { /* evidence is advisory */ }
 }
@@ -760,8 +771,15 @@ function exitFiles(dir) {
 }
 // The tickets whose workers left `files`, each named <KEY>.<ts>.json.
 const exitKeys = (files) => new Set(files.map((f) => basename(f.file).replace(/\.[^.]*\.json$/, '')));
-// A lock offer's wake (desk-env.mjs wakeBatch, <KEY>.<ts>w.json): it wakes a round as an exit does, but no worker exited.
+// A lock offer's wake, or a merge's for a ticket it unblocks (desk-env.mjs wakeBatch, <KEY>.<ts>w.json): it wakes a round as an exit does, but no worker exited.
 const isOffer = (f) => /\.\d+w\.json$/.test(f.file);
+// The tickets of queue `q`, still held, that this round's wakes say a merge may have unblocked (queue.mjs wakeUnblocked).
+const unblockedIn = (q) => [...roundRead].filter((file) => isOffer({ file })).flatMap((file) => {
+  try {
+    const w = JSON.parse(readFileSync(file, 'utf8'));
+    return w.wake === 'unblocked' && isHeld(q.tickets?.[w.ticket]) ? [q.tickets[w.ticket]] : [];
+  } catch { return []; }
+});
 // The state folders of the batches a round woken by exits `keys` passes, or null for every batch: a
 // batch holding one of those tickets, or whose worker left that ticket's exit record in its state, and
 // every batch where a key is in none, since nothing then says which batch it came from. The rest wait
@@ -879,7 +897,9 @@ function sideRound() {
 // a lock consumes nothing: the run holding it sees the exits when its own round ends. A tick woken by an
 // exit while another tick runs rounds waits for it, then runs only for exits that one left. Every woken
 // round starts WAKE_GAP_MS after the last round any tick started, so a burst runs at most two.
-function interval() {
+// `early` is a tick a capacity check coming due started (awaitCheck): it runs as a woken one does, for the
+// batches whose check is due, and runs nothing once another tick's pass has read that pool since.
+function interval(early = false) {
   // Every tick renews the keep-awake first, whatever it then runs or skips, so one held up behind
   // a long round never lets it lapse while work remains.
   // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
@@ -888,7 +908,9 @@ function interval() {
   try { keepAwake(tickBatches(named)); } catch { /* the round's own renewal tries again */ }
   noteTickLock();
   const exits = exitsDir();
-  const woken = exitFiles(exits).length > 0;
+  const checksDue = () => dueChecks(tickBatches(named)).length > 0;
+  if (early && !checksDue()) return;
+  const woken = early || exitFiles(exits).length > 0;
   // A round that passes every batch, once due, runs though a woken round has just consumed exits: that
   // one may have left batches to this timer. A pinned tick passes its one batch whatever woke it, so it
   // is never owed one.
@@ -901,7 +923,7 @@ function interval() {
     }
   };
   // A push's lines waiting mean intake push started this tick, which runs whenever it lands.
-  if (!woken && !pushWaiting(E.stateDir()) && !fullOwed() && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) {
+  if (!woken && !pushWaiting(E.stateDir()) && !fullOwed() && !checksDue() && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) {
     recordSkipped({ outcome: 'wake_consumed' }); return;
   }
   // An interval's tick that finds the lock held runs as it always has; it takes the lock when free, so a
@@ -914,7 +936,7 @@ function interval() {
   }
   try {
     if (woken) sleep(wakeAt('round') + WAKE_GAP_MS - Date.now());
-    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir()) && !fullOwed()) {
+    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir()) && !fullOwed() && !(early && checksDue())) {
       recordSkipped({ outcome: 'wake_consumed' }); return;
     }
     for (let round = 1; ; round += 1) {
@@ -940,6 +962,51 @@ function interval() {
   } finally {
     if (held) unlockFile(tickLock());
   }
+}
+
+// ---- the capacity check (capacity-check.mjs) ---------------------------------------------------
+// The batches of `batches` whose check is due: a limit's reset has come, or a pool that could not be read is
+// to be tried again.
+const dueChecks = (batches) => batches.filter((b) => checkDue(readCheck(b.state)));
+// Keeps the check the pass started at `startedAt` leaves. One that recorded no decision leaves the old one.
+function armCheck(state, startedAt) {
+  try {
+    const line = lastJsonLine(decisionsPath(state));
+    if (Date.parse(line?.at) >= Date.parse(startedAt)) writeCheck(state, nextCheck(readCheck(state), line, { retryAt: (pool) => goRetryAt(pool.login) }));
+  } catch { /* the interval's ticks still pass the batch */ }
+}
+// The checks due as a tick starts, by batch state folder: each one's `set_at`.
+const checksOwed = () => new Map(dueChecks(tickBatches(batchPinned())).map((b) => [b.state, readCheck(b.state)?.set_at]));
+// As a tick ends: a check it owed (`owed`, checksOwed) that is still there had no pass record its answer,
+// so it is put off, never dropped. Then, where a check falls due before the interval's next tick, waits for
+// it and starts a tick for it. One process waits for the repo (supervisor.check.wait), reading the checks
+// again as it does; one killed meanwhile loses nothing, as the next tick finds the check on disk. With
+// `installed`, the supervisor was installed as the tick began: once it is not, no tick is waited for or started.
+const CHECK_POLL_MS = 5000;
+const isInstalled = () => installedInterval(E.repoSlug()) != null;
+function awaitCheck(owed, installed) {
+  const named = batchPinned();
+  const batches = () => tickBatches(named).filter((b) => existsSync(b.queue));
+  for (const [state, setAt] of owed) {
+    const check = readCheck(state);
+    if (check?.set_at === setAt) writeCheck(state, deferCheck(check));
+  }
+  const until = Date.now() + tickEveryMs();
+  const file = repoFile('supervisor.check.wait');
+  let mine = false;
+  try {
+    for (;;) {
+      if (installed && !isInstalled()) return;
+      const at = Math.min(...batches().map((b) => Date.parse(readCheck(b.state)?.due_at ?? '')).filter(Number.isFinite));
+      const due = dueChecks(batches()).length > 0;
+      if (!due && !(at < until)) return;
+      mine ||= tryLockFile(file) === true;
+      if (!mine) return; // another process waits
+      if (due) break;
+      sleep(Math.min(CHECK_POLL_MS, Math.max(1, at - Date.now())));
+    }
+  } finally { if (mine) unlockFile(file); }
+  tick(['--due']);
 }
 
 // The round's batches in the order they pass: those with a ticket ready to start and a worker slot of
@@ -993,7 +1060,7 @@ function startDriver(batches) {
 
 // <repo state>/supervisor.rounds.jsonl: one line per round, { at, pinned, woken, exits, offers, steps, first_pass_ms,
 // total_ms }, `pinned` the one batch a pinned tick runs, `woken` and `exits` the worker exits that woke it, `offers`
-// the tickets whose lock offer woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
+// the tickets whose lock offer or unblocking woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
 // and first_pass_ms null when no batch was passed. The newest ROUNDS_KEEP are kept. A step over
 // ROUND_SLOW_MS also gets a line in the standing batch's log.
 const ROUNDS_KEEP = 500;
@@ -1044,6 +1111,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   timed('graduation', () => graduationDaily(batches[0].state));
   timed('pr_status', () => prStatusTick(batches));
   const own = keys ? timed('exit_batches', () => exitBatches(batches, keys)) : null;
+  if (own) for (const b of dueChecks(batches)) own.add(b.state);
   timed('pass_order', () => passOrder(batches)).forEach((b) => {
     // A waiting tick's pass that began after this round did (sideRound) saw every exit this round answers,
     // so the batch is not passed again. The standing batch always is: its pass reports the intake lines.
@@ -1405,6 +1473,8 @@ function batchInterval(intake) {
         log([`== ${stamp()} batch ${q.batch ?? '?'} is not handed over: ${t.wait ?? 'no pass until Stage 4 runs queue.mjs set-batch supervised=true'}`]);
         writeState(state, { ...s, unsupervised: `${q.batch ?? null}${t.wait ? '|session' : ''}` });
       }
+      // No pass of the supervisor's will answer a check left from when it ran this batch.
+      writeCheck(state, null);
       recordTick(state, { outcome: 'not_supervised' });
       return;
     }
@@ -1466,7 +1536,11 @@ function batchInterval(intake) {
   // And the repo's daily design ref sweep falling due while this batch holds a ticket a design ref lists:
   // only a pass sweeps. Read last, as it reads the clone's refs.
   const designDue = () => { try { return designRefSweepDue(E.repoStateOf(state)) && ownsDesignRef(E.repoRoot(), q); } catch { return false; } };
-  if ((idle || unchanged) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue && !designDue()) {
+  // And its capacity check falling due: only a pass reads the pool again.
+  const check = readCheck(state), capacityDue = checkDue(check);
+  // And a merge that may have unblocked a ticket held here: the blocker's own state need not have changed.
+  const unblocked = unblockedIn(q);
+  if ((idle || unchanged) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue && !capacityDue && !unblocked.length && !designDue()) {
     intakeAlone();
     const retryAt = unchanged ? s.unchanged.next : s.idle_next;
     const parkAt = all.filter((t) => t.state === 'parked' && t.park?.clears_when?.kind === 'after')
@@ -1494,6 +1568,10 @@ function batchInterval(intake) {
     if (!configRefused(state, s, log, intake)) {
       // The pass may start workers, so sleep is held off before it begins, not only after the round.
       try { keepAwake(roundBatches, true); } catch { /* the round's end tries again */ }
+      if (capacityDue) log([`== ${stamp()} capacity check due (${check.event}): ${check.pool.vendor} ${check.pool.login ?? '?'}${check.resets_at ? `, reset ${check.resets_at}` : ''}; this pass judges it again`]);
+      // The pass asks whether a blocker outside the batch landed at most once an interval (pass/parks.mjs
+      // decideOutsideHolds): a merge since then is asked about now.
+      for (const t of unblocked) if (t.outside_read) spawnSync(process.execPath, [join(HERE, 'queue.mjs'), 'set', t.key, 'outside_read=null'], { cwd: process.cwd(), env: process.env, stdio: 'ignore' });
       runPass(state, q, s, log, stamp, intake, outside);
     } else recordTick(state, { outcome: 'config_refused' });
   } finally { dropLock(state); }
@@ -1857,6 +1935,7 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
   });
   const killed = killedPass(r, startedAt);
   if (killed) recordTick(state, killed);
+  armCheck(state, startedAt);
   let v;
   try { v = JSON.parse(String(r.stdout ?? '').trim()); }
   catch {
@@ -2324,6 +2403,13 @@ try {
     install(n, rest.includes('--reload'));
   } else if (cmd === 'uninstall') { recordInterval(); uninstall(); }
   else if (cmd === 'status') status();
-  else if (cmd === 'tick') { if (rest.includes('--foreground')) { backgroundGh(); interval(); } else tick(); }
+  else if (cmd === 'tick') {
+    if (rest.includes('--foreground')) {
+      backgroundGh();
+      const owed = checksOwed(), installed = isInstalled();
+      interval(rest.includes('--due'));
+      awaitCheck(owed, installed);
+    } else tick();
+  }
   else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);
 } catch (e) { die(describeCrash(e)); }

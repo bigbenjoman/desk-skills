@@ -3664,10 +3664,10 @@ function limitOf(x, now) {
 export const loginLimit = (repos, login, now = Date.now()) =>
   limitOf({ out: holdOut(repos, login, now), reading: readUsage({ dirs: stateDirs({ self: usageDir() }), login, now }) }, now);
 // An OpenCode Go subscription's limit, the window the start gate holds it on (go-usage.mjs goFullWindow).
-//   -> { type, at } (`at` epoch seconds) | null
+//   -> { type, at } (`at` epoch seconds, or null where its reset has passed and OpenCode has not confirmed it) | null
 function goLimit(x, now) {
   const k = goFullWindow(x.reading, now);
-  return k ? { type: k, at: x.reading[k].resetsAt } : null;
+  return k ? { type: k, at: x.reading[k].resetsAt * 1000 > now ? x.reading[k].resetsAt : null } : null;
 }
 
 // Each subscription at its limit that repos run on, earliest reset first (the default first on a tie):
