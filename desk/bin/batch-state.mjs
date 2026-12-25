@@ -164,6 +164,8 @@ const through = (t) => t.state === 'done' && (t.result?.pr == null || prStatusOf
 export const awaitingWorker = (t) => ['triaged', 'running'].includes(t.state)
   || (t.state === 'parked' && String(t.park?.question ?? '').startsWith('held by orchestrator') && blockersOf(t).length > 0)
   || (t.state === 'failed' && t.spawn_failed === true && !t.session_id);
+// The states of a ticket with work left and no worker on it.
+export const RESTING = new Set(['queued', 'triaged', 'parked', 'failed']);
 const openLater = (t) => prStatusOf(t)?.state === 'OPEN' && Date.parse(t.pr_status.at) > Date.parse(t.merged_at);
 // Done on a PR other than the one its status names: that status is from an earlier round.
 const otherRound = (t) => t.state === 'done' && t.result?.pr != null && t.pr_status?.pr != null && Number(t.pr_status.pr) !== Number(t.result.pr);

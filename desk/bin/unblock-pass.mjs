@@ -19,7 +19,9 @@
 //   node unblock-pass.mjs push           the one item to push while nothing runs: prints JSON
 //                                        { push: {key, text} | null }
 // Nothing is read from GitHub: both are built from the batches' own state, but for the machine's checks
-// where a failing one's fix is due, and origin's refs where a PR is (unblock-designs.mjs).
+// where a failing one's fix is due, origin's refs where a PR is (unblock-designs.mjs), the admit of a
+// refused candidate, and whether a counter has its issue already before one is filed. Jira is asked which
+// waiting tickets changed.
 //
 // Its repairs are looked for on every step. It says what it would do about the other roots where no worker
 // has run for "Unblock pass: idle passes" of a batch's passes and a ticket is
@@ -32,10 +34,9 @@
 // mode, trigger, root, kind, key, batch, action, act, who, authority, desk_may_act, frees: { startable,
 // closes }, since, inputs }. `inputs` hashes what the action rests on (its words, whose it is and the
 // question asked), so the same action on the same root is logged once, however often a tick finds it. What
-// it did has a line of its own with `result` (asked, opened, cleared or failed), `detail` and `tick` too, which
-// the map's already-cleared list is read from (unblock-ledger.mjs), with `diff`, the file holding what it
-// discarded, or `pr`, the PR it opened, where there is one.
-import { createHash } from 'node:crypto';
+// it did has a line of its own with `result` (asked, opened, raised, cleared or failed), `detail` and `tick`
+// too, which the map's already-cleared list is read from (unblock-ledger.mjs), with `diff`, the file holding
+// what it discarded, or `pr`, the PR it opened, where there is one.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +49,7 @@ import { itemTicket } from './needs-you-shared.mjs';
 import { runningSince } from './pass-metrics.mjs';
 import { appendTrimmed } from './supervisor-ticks.mjs';
 import { actsMade, driverStarts, MAX_ACTS, takeActs, tierOne } from './unblock-acts.mjs';
+import { print as inputsOf } from './unblock-entry.mjs';
 import { didDetail, ledgerFile, ledgerLines, lineKey } from './unblock-ledger.mjs';
 import { unblockView } from './unblock-view.mjs';
 
@@ -92,7 +94,7 @@ function wouldLine(r, now) {
   const frees = freesWords(r, now);
   return `would do: ${does}${frees ? `: ${frees}` : ''}`;
 }
-const DID = { asked: 'asked for', opened: 'opened', cleared: 'cleared', failed: 'failed' };
+const DID = { asked: 'asked for', opened: 'opened', raised: 'put on needs-you', cleared: 'cleared', failed: 'failed' };
 function didLine(e, now) {
   const frees = e.result === 'cleared' ? freesWords(e, NaN) : freesWords(e, now), said = didDetail(e);
   return `${DID[e.result]}: ${e.action}${said ? ` (${said})` : ''}${frees ? `: ${frees}` : ''}`;
@@ -113,7 +115,7 @@ export function wouldDo({ repo, busy, busyAt, passes, limits, now }) {
     entries: roots.map((r) => ({
       trigger, root: r.id, kind: r.kind, key: r.key, batch: r.batch, action: r.action, act: r.act, who: r.who, authority: r.authority, desk_may_act: r.desk_may_act,
       frees: { startable: r.frees.startable, closes: r.frees.closes }, since: r.since,
-      inputs: createHash('sha256').update(JSON.stringify([r.action, r.authority, r.question])).digest('hex').slice(0, 16),
+      inputs: inputsOf(r.action, r.authority, r.question),
     })),
   };
 }
@@ -142,12 +144,12 @@ async function repairs({ slug, repo, file, mode, now, idle, wanted, tick }) {
   const about = (entries) => new Set(entries.map((e) => e.root));
   if (mode !== 'on') {
     const entries = found.todo.flatMap((a) => a.entries);
-    return { lines: logNew(file, entries, { mode, now }).map((e) => wouldLine(e, now)), driver: false, roots: about(entries) };
+    return { lines: [...logNew(file, entries, { mode, now }).map((e) => wouldLine(e, now)), ...found.unread], driver: false, roots: about(entries) };
   }
   const { entries, driver, left } = await takeActs({ ...found, made: actsMade(past, tick) });
   // Dated once they are made: the map this step read still has the roots they cleared (withHistory).
   logDone(file, entries, { mode, now: Date.now(), tick });
-  return { lines: [...entries.map((e) => didLine(e, now)),...(left ? [`${left} more repair(s) wait for the next tick`] : [])], driver, roots: about(entries) };
+  return { lines: [...entries.map((e) => didLine(e, now)), ...(left ? [`${left} more repair(s) wait for the next tick`] : []), ...found.unread], driver, roots: about(entries) };
 }
 
 // When a step last found a worker running, in ms, from <repo state>/unblock-busy.json: { at }.
