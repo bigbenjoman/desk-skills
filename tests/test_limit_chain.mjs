@@ -17,6 +17,7 @@ import {
   freeSince,
   laterStart,
   movedStart,
+  offPinSub,
   spendMoveMarks,
   stagePick,
 } from '../desk/bin/pass/limit-chain-run.mjs';
@@ -362,6 +363,10 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const late = make({ goStanding: goFull });
   const wait = goWaitWhy(late, pick);
   t('filled mid-pass, it holds that ticket alone: the pin and new work go on', j([/M-1's next session waits, as #3 Go is at its 5-hour limit until 14:00; its ticket started there and finishes there$/.test(wait), late.repoGo.why, late.noLoginWhy]), j([true, null, null]));
+  const drawn = (x, moved = null, gate = {}) => { const s = offPinSub(make(), pin(gate), moved, x, dir); return s && [Object.keys(s)[0], Object.values(s)[0].name]; };
+  t('DS-1762 the record\'s subscription for a ticket is where its next session runs: where it started, where it moved to, or the pin',
+    j([drawn(M, null, FULL), drawn({ key: 'N-1' }, { vendor: 'go', sub: goRow }), drawn({ key: 'N-1' }, { vendor: 'codex', sub: codexRow }), drawn({ key: 'N-1' }), drawn({ key: 'N-1', handoff: 'pending' }, { vendor: 'go', sub: goRow })]),
+    j([['go', 'go1'], ['go', 'go1'], ['codex', 'cx'], null, null]));
   t('and the hold is recorded on that provider, for the decision record', j(late.subscriptionHolds.map((h) => [h.vendor, h.login.name, h.type])), j([['go', 'go1', 'five_hour']]));
 }
 

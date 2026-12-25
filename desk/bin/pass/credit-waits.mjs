@@ -42,7 +42,7 @@ function pinRefuses(ctx, t, elsewhere, later) {
 // Before the candidates are read. `pin` is limit-chain-run.mjs pinBefore's, `worktrees` the folder that
 // holds each ticket's. Sets ctx.resumeGates, which a resume reads rather than ask again, and
 // ctx.handoffWaits(t), whether another batch's handed-off ticket waits for the same pin.
-//   -> Map: ticket key -> { why, check, resetsAt, resume }
+//   -> Map: ticket key -> { why, check, limited: at the credit limit, not a refused key, resetsAt, resume }
 export async function creditWaits(ctx, pin, tickets, worktrees) {
   const waits = new Map();
   ctx.resumeGates = new Map();
@@ -54,12 +54,14 @@ export async function creditWaits(ctx, pin, tickets, worktrees) {
       // eslint-disable-next-line no-await-in-loop
       const asked = await resumeGate(ctx, t, model);
       ctx.resumeGates.set(gateKey(t, model), asked);
-      if (asked.why) waits.set(t.key, { ...asked, resetsAt: asked.check?.state === 'limit' ? asked.check.resetsAt ?? null : null, resume: true });
+      const limited = asked.check?.state === 'limit';
+      if (asked.why) waits.set(t.key, { ...asked, limited, resetsAt: limited ? asked.check.resetsAt ?? null : null, resume: true });
       continue;
     }
     const later = existsSync(join(worktrees, t.key)) && resumedStage(t) != null;
     const gate = pinRefuses(ctx, t, recordedGate(ctx, pin, t), later);
-    if (gate) waits.set(t.key, { why: gate.why, check: null, resetsAt: gate.kind === 'limit' ? gate.resetsAt ?? null : null, resume: false });
+    const limited = gate?.kind === 'limit';
+    if (gate) waits.set(t.key, { why: gate.why, check: null, limited, resetsAt: limited ? gate.resetsAt ?? null : null, resume: false });
     else if (creditKind(t.usage_paused?.type) && !toResume(t)) ctx.q('set', t.key, 'usage_paused=null');
   }
   return waits;
@@ -97,3 +99,6 @@ export function creditWait(ctx, t, w) {
   else if (!repoLogin(ctx)) ctx.loginRefused.push(t.key);
   return `its ${VERCEL_TOKEN_PASS.label} subscription refuses a start now: ${w.why}`;
 }
+// The wait's row in the pass's decision record (pass-decisions.mjs): held at the credit limit, or, with the
+// key or its config §3 row refused, until a person puts that right.
+export const heldRow = (w) => ({ verdict: 'held', reason: w.limited ? 'usage' : 'no-login' });

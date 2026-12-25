@@ -7489,7 +7489,7 @@ const startedNow = new Set();
 // records them under `priority` (pass-metrics.mjs heldBy), and desk-q names the higher key from it.
 const priorityHeld = {};
 // Each candidate's row for the pass's decision record (pass-decisions.mjs decisionLog): its last verdict in the loop, a start's written again once that start ends.
-const DEC = decisionLog({ resume: toResume, handoff: toHandoff, started: (k) => runningKeys.has(k), spawned: () => localSpawned(), holds: () => ({ spawnHeld, memory: memStop || lowMemory, maintenance: MAINT.hold, lock: repoUnlocked }), rooms: () => ({ machine: WORKER_ROOM, repo: REPO.room, memory: memBudget(MEM_POOL).room, load: LOAD_ROOM }), loginName: (t) => loginOf(loginDirOf(t)).name, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, stageWait: (t) => LC.recordedWait(t, { chain: CHAIN, worktrees: WORKTREES }) });
+const DEC = decisionLog({ resume: toResume, handoff: toHandoff, started: (k) => runningKeys.has(k), spawned: () => localSpawned(), holds: () => ({ spawnHeld, memory: memStop || lowMemory, maintenance: MAINT.hold, lock: repoUnlocked }), rooms: () => ({ machine: WORKER_ROOM, repo: REPO.room, memory: memBudget(MEM_POOL).room, load: LOAD_ROOM }), loginName: (t) => loginOf(loginDirOf(t)).name, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, drawsOn: (t) => LC.offPinSub(CTX, CHAIN_IN.pin, PIN_MOVED, t, WORKTREES), stageWait: (t) => LC.recordedWait(t, { chain: CHAIN, worktrees: WORKTREES }) });
 const blockerSucc = {};
 for (const x of Object.values(fresh.tickets)) for (const p of blockersOf(x)) (blockerSucc[p] ??= []).push(x.key);
 // A front ticket goes first for a file ahead of the pending handoffs it names here (#1667), so a higher
@@ -7541,7 +7541,7 @@ PASS_CLOCK.mark('spawn loop'); // ----------------------------------------------
 let softStop = false; // set where the soft deadline stopped the loop below, which the why-idle line names as its reason
 // What held each red base's repair the loop read and did not start (REPAIR_WAIT, below).
 const REPAIR_HELD = new Map();
-for (const t of ELIGIBILITY.creditWaiting) runSteps({ name: 'credit waits', snapshot: () => ({ t, rerun: rerunAllowed.has(t.key) }), decide: CW.decideCreditWait, handlers: { ...SPAWN_HANDLERS, 'credit-wait': () => { REPAIR_HELD.set(t.key, CW.creditWait(CTX, t, CREDIT_WAITS.get(t.key))); } }, report });
+for (const t of ELIGIBILITY.creditWaiting) runSteps({ name: 'credit waits', snapshot: () => ({ t, rerun: rerunAllowed.has(t.key) }), decide: CW.decideCreditWait, handlers: { ...SPAWN_HANDLERS, 'credit-wait': () => { const w = CREDIT_WAITS.get(t.key); REPAIR_HELD.set(t.key, CW.creditWait(CTX, t, w)); DEC.decided(t, CW.heldRow(w)); } }, report });
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Past the soft deadline no further ticket is started: each start can take a minute and more (its
   // worktree, its preflight), and the ones not reached stay queued for the next pass, as at a usage stop.
@@ -10488,7 +10488,7 @@ if (!DRY) {
   // A warning whose line was not written was not given: the next pass gives it.
   collisionRec = { collision_streak: step.streak, collision_warned: step.warn && !wrote.ok ? false : step.warned };
   // The pass's decision record (pass-decisions.mjs): each ticket it considered, with whether it started and the one reason it did not.
-  lines.push(...DEC.write(STATE, { at: PASS_AT, repo: SLUG, batch, eligible, heldBack, spawnable, held, full: running.length >= concurrency, tickets: Object.values(qEnd.tickets), usageHold: USAGE_HOLD, limits: CTX.subscriptionHolds, slowStart: CTX.slowStartWait, fallback: CHAIN_RECORD,
+  lines.push(...DEC.write(STATE, { at: PASS_AT, repo: SLUG, batch, eligible, waiting: ELIGIBILITY.creditWaiting, heldBack, spawnable, held, full: running.length >= concurrency, tickets: Object.values(qEnd.tickets), usageHold: USAGE_HOLD, limits: CTX.subscriptionHolds, slowStart: CTX.slowStartWait, fallback: CHAIN_RECORD,
     loopStop: softStop ? 'soft-deadline' : baseHold ? 'base' : usageStop && !CHAIN ? 'usage' : envStop ? 'environment' : null, outside: CHAIN ? 'usage' : PACED ? 'pacing' : null, everyMs: PASS_BY === 'supervisor' ? (Number(installedInterval(E.repoSlug())) || DEFAULT_PASS_INTERVAL_S) * 1000 : null }));
   // The time stuck by cause (stuck-time.mjs stuckStep): each parked ticket's park, and each ticket a hold
   // kept waiting this pass (the spawn hold counted above on the eligible tickets left unspawned, a

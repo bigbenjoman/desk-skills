@@ -161,7 +161,8 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
 // The pick for ticket `t` where the pinned repo's order takes it (`moved`, chainAfter's), or undefined
 // where it does not: new coding work only, as chainTakes reads it. One an older order marked as moved
 // (login_moved.to) carries a session's work, so it is not new.
-export const movedStart = (ctx, moved, t, worktrees) => (moved && !t.login_moved?.to && chainTakes(moved, t, chainFacts(t, worktrees)) ? movedPick(ctx, moved) : undefined);
+export const movedStart = (ctx, moved, t, worktrees) => (takesMoved(moved, t, chainFacts(t, worktrees)) ? movedPick(ctx, moved) : undefined);
+const takesMoved = (moved, t, is) => !!moved && !t.login_moved?.to && chainTakes(moved, t, is);
 // The pick for a later session of ticket `t` (a handoff, a fix try, a round resumed at a later stage) that
 // started on another endpoint provider than the repo's Token Pass pin: that provider's, by its gate in `pin`
 // (pinBefore's `recorded`). So is one with a PR and its worktree kept, while that provider takes a start: it
@@ -170,10 +171,9 @@ export const movedStart = (ctx, moved, t, worktrees) => (moved && !t.login_moved
 // where that provider is no longer set up or allowed: its next session is the pinned subscription's.
 export function laterStart(ctx, pin, t, worktrees) {
   const gate = recordedGate(ctx, pin, t);
-  if (!gate) return undefined;
-  const is = chainFacts(t, worktrees);
-  return is.handoff || is.fixing || is.later || (is.pr && is.kept && !gate.why) ? recordedPick(ctx, gate, t.key) : undefined;
+  return gate && runsLater(gate, chainFacts(t, worktrees)) ? recordedPick(ctx, gate, t.key) : undefined;
 }
+const runsLater = (gate, is) => is.handoff || is.fixing || is.later || (is.pr && is.kept && !gate.why);
 export const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
 // The spawn loop's pick `pick` once the start's `stage` is known (null is Stage 0): a later stage of a ticket
 // that started on another endpoint provider is that provider's, waiting where it refuses a start, and any
@@ -186,6 +186,15 @@ export function stagePick(ctx, pin, t, pick, { stage, fixing }) {
 export function offPinStart(ctx, pin, moved, t, worktrees) {
   const later = laterStart(ctx, pin, t, worktrees);
   return later === undefined ? movedStart(ctx, moved, t, worktrees) : later;
+}
+// The subscription such a ticket's next session draws on, by offPinStart's rules, for the pass's decision
+// record: { go } or { codex }, as `ctx.repoSub` holds one, or null where it is the repo's own.
+export function offPinSub(ctx, pin, moved, t, worktrees) {
+  const gate = recordedGate(ctx, pin, t);
+  const is = chainFacts(t, worktrees);
+  if (gate && runsLater(gate, is)) return { go: gate.sub };
+  if (!takesMoved(moved, t, is)) return null;
+  return moved.vendor === 'codex' ? { codex: moved.sub } : { go: moved.sub };
 }
 
 // What chainTakes and laterStart read of ticket `t`: whether it resumes, hands off, runs a fix try, has a PR

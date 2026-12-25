@@ -189,6 +189,10 @@ went('M-1', 'stage 4b', GO_MODEL, goKey, 'a ticket that moved carries on there w
 stayed('P-1', 'triaged', /new work waits for #\d+ Token Pass, which is at its credit limit/, 'one on the pin waits for its credit, saying so');
 stayed('C-1', 'triaged', /new work waits for #\d+ Token Pass, which is at its credit limit/, 'so does one that moved to Codex');
 stayed('P-3', 'triaged', /P-3: its session runs on #2 Token Pass .* is at its credit limit/, 'and a resume');
+const decided = () => JSON.parse(readFileSync(join(state, 'pass-decisions.jsonl'), 'utf8').trim().split('\n').at(-1));
+const rowOf = (k) => { const r = decided().candidates.find((c) => c.key === k); return r && [r.verdict, r.reason, r.vendor ?? r.pool?.vendor, r.login ?? r.pool?.login]; };
+t('DS-1762 the decision record holds each ticket waiting for credit on Token Pass, and the one that moved on the provider it runs on', [['P-1', 'P-3', 'C-1', 'M-1'].map(rowOf), decided().usage?.vendor, decided().usage?.window, Date.parse(decided().usage?.resets_at)],
+  [[...Array(3).fill(['held', 'usage', TP, 'tp']), ['started', 'started', 'go', 'plus']], TP, 'monthly', Date.parse(TPFX.exhausted.token_pass.resets_at)]);
 
 standard.push('pin');
 await later('active', { 'P-1': [TP_LOGIN, HANDOFF], 'P-2': [TP_LOGIN, FIX], 'P-3': [TP_LOGIN, RESUME] });
@@ -196,6 +200,7 @@ for (const [k, what] of [['P-1', 'a handoff'], ['P-2', 'a fix try'], ['P-3', 'a 
   stayed(k, 'triaged', k === 'P-3' ? /P-3: its session runs on .*only a Token Pass-scoped key is accepted/ : /codes on #\d+ Token Pass, which has .*only a Token Pass-scoped key is accepted.*so nothing new starts for/,
     `AC6 ${what} never starts on a key not scoped to Token Pass, and waits with the reason`);
 }
+t('DS-1762 a refused key is recorded as a sign-in to put right, not a limit', [['P-1', 'P-2', 'P-3'].map(rowOf), decided().usage ?? null], [Array(3).fill(['held', 'no-login', TP, 'tp']), null]);
 standard.length = 0;
 
 // Workers that met the used-up credit, as their logs hold it once worker-endpoint.mjs has ended the run:
