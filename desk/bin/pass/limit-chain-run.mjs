@@ -167,7 +167,7 @@ export function laterStart(ctx, pin, t, worktrees) {
   const is = chainFacts(t, worktrees);
   return is.handoff || is.fixing || is.later || (is.pr && is.kept && !gate.why) ? recordedPick(ctx, gate, t.key) : undefined;
 }
-const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
+export const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
 // The spawn loop's pick `pick` once the start's `stage` is known (null is Stage 0): a later stage of a ticket
 // that started on another endpoint provider is that provider's, waiting where it refuses a start, and any
 // other start is freshPick's.

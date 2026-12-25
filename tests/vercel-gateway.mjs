@@ -2,21 +2,24 @@
 // records, so no suite's key check reaches Vercel. `keys` maps a case name to the key a file holds,
 // `credits` a case to its credits answer (a case with none is a key Vercel refuses, 401), `standard` the
 // cases that are standard AI Gateway keys (served any model, so their scope check succeeds and is billed),
-// and `served` the models a scoped key is served (any other is the recorded 403).
+// `served` the models a scoped key is served (any other is the recorded 403), and `usedUp` the cases whose
+// credit runs out at the request itself: any model but the scope check's is the recorded credit-used-up 403.
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { SCOPE_PROBE_MODEL } from '../desk/bin/token-pass-usage.mjs';
 
 export const TPFX = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
 const REFUSED = { error: { message: 'Invalid API key', type: 'authentication_error' } };
 const REPLY = { type: 'message', role: 'assistant', content: [{ type: 'text', text: '.' }] };
 
 // The answer to one request.  -> [case name or undefined, status, body]
-export function gatewayAnswer({ keys, credits, standard = [], served = [] }) {
+export function gatewayAnswer({ keys, credits, standard = [], served = [], usedUp = [] }) {
   return (method, path, auth, model) => {
     const name = Object.keys(keys).find((k) => auth === `Bearer ${keys[k]}`);
     if (!name || !credits[name]) return [name, 401, REFUSED];
     if (method === 'GET' && path === '/v1/credits') return [name, 200, credits[name]];
     if (method === 'POST' && path === '/v1/messages') {
+      if (usedUp.includes(name) && model !== SCOPE_PROBE_MODEL) return [name, TPFX.credit_used_up.status, TPFX.credit_used_up.body];
       return standard.includes(name) || served.includes(model) ? [name, 200, REPLY] : [name, TPFX.scoped_probe.status, TPFX.scoped_probe.body];
     }
     return [name, 404, {}];

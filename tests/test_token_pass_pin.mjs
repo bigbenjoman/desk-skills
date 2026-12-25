@@ -1,6 +1,6 @@
 // suite: a repo pinned to Token Pass (its workers start there, and new work moves along the fallback order while its credit is used up)
 // layer: L3
-// budget: 60 DS-1926 (41 CPU s here for twelve passes; no CI runs yet)
+// budget: 150 DS-1956 (80 CPU s here; no CI runs yet)
 // covers: desk/bin/pass/limit-chain-run.mjs desk/bin/worker-policy.mjs
 // The real pass.mjs against a local stand-in for Vercel's credits read (vercel-gateway.mjs) and a stub
 // spawn-worker.sh that asks the real worker policy, as the real one does, and records what it was given.
@@ -11,6 +11,8 @@ import { execFile, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runningIn } from '../desk/bin/borrow.mjs';
+import { endpointLimitLine } from '../desk/bin/usage-limit.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -22,8 +24,10 @@ const H = join(T, 'home'), deskHome = join(T, 'deskhome'), root = join(T, 'confi
 const slug = 'acme__widgets';
 const state = join(H, '.desk-autopilot', slug), QF = join(deskHome, 'repos', slug, 'queue.json'), CONFIG = join(root, 'repos', slug, 'config.md');
 const CALLS = join(T, 'calls');
+// The sessions `claude agents` lists, and, while it exists, a preflight refused at the usage limit.
+const LIVE = join(T, 'live.json'), REFUSE = join(T, 'preflight-limit');
 for (const d of [join(H, '.claude'), join(deskHome, 'bin'), dirname(QF), dirname(CONFIG), usage, stub, join(T, 'locks'), join(T, 'wt')]) mkdirSync(d, { recursive: true });
-const env = { ...process.env, HOME: H, DESK_HOME: deskHome, DESK_CONFIG_ROOT: root, DESK_CONFIG: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_LOCK_DIR: join(T, 'locks'),
+const env = { ...process.env, AUTOPILOT_LOCK_QUEUE: 'off', HOME: H, DESK_HOME: deskHome, DESK_CONFIG_ROOT: root, DESK_CONFIG: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_LOCK_DIR: join(T, 'locks'),
   DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'), DESK_USAGE_DIR: usage, DESK_QUEUE: QF, DESK_AUTOPILOT_STATE: state, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/', WT_DIR: join(T, 'wt'),
   GIT_CONFIG_GLOBAL: join(T, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', PATH: `${stub}:${process.env.PATH}`,
   AUTOPILOT_MIN_AVAIL_GB: '0', AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_PORT_FLOOR: '47900' };
@@ -34,8 +38,10 @@ writeFileSync(join(deskHome, 'bin', 'setup-worktree.sh'), 'mkdir -p "$WT_DIR/$2"
 writeFileSync(join(deskHome, 'bin', 'spawn-worker.sh'), `model="$(node "${BIN}/worker-policy.mjs" "$@" </dev/null)" || { echo "[preflight] FAILED"; exit 1; }
 how="\${AUTOPILOT_START_STAGE:+stage \$AUTOPILOT_START_STAGE}\${AUTOPILOT_TASK:+task}\${AUTOPILOT_RESUME:+resume}"
 printf '%s|%s|%s|%s\\n' "$1" "$([ "$3" = preflight ] && echo preflight || echo "\${how:-start}")" "$model" "\${AUTOPILOT_GO_KEY-}" >> "${CALLS}"
+if [ "$3" = preflight ] && [ -e "${REFUSE}" ]; then echo "[preflight] cost=unknown turns=unknown"; echo "[preflight] usage-limit: the account is at its usage limit (used up)"; echo "[preflight] FAILED"; exit 1; fi
 if [ "$3" = preflight ]; then echo "[preflight] pass"; else echo "[spawn] ticket=$1"; fi\n`);
-writeFileSync(join(stub, 'claude'), '#!/bin/sh\ncase "$1" in agents) echo "[]" ;; auth) echo \'{"loggedIn":true,"email":"me@example.com"}\' ;; esac\n');
+writeFileSync(LIVE, '[]');
+writeFileSync(join(stub, 'claude'), '#!/bin/sh\ncase "$1" in agents) cat "' + LIVE + '" ;; auth) echo \'{"loggedIn":true,"email":"me@example.com"}\' ;; esac\n');
 writeFileSync(join(stub, 'gh'), '#!/bin/sh\ncase "$*" in *"pr view"*) echo \'{"state":"OPEN","headRefOid":"0000000000000000000000000000000000000009"}\' ;; esac\nexit 0\n');
 for (const f of ['claude', 'gh']) chmodSync(join(stub, f), 0o755);
 writeFileSync(env.GIT_CONFIG_GLOBAL, '[user]\n  email = t@example.com\n  name = t\n');
@@ -84,7 +90,8 @@ const credits = { pin: TPFX.active }, standard = [];
 const { server, url } = await startGateway({ keys: { pin: 'vck-pin' }, credits, standard });
 env.DESK_TEST_VERCEL_GATEWAY_URL = url;
 const pass = () => new Promise((done) => { execFile('node', [join(BIN, 'pass.mjs')], { env, cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 }, (_e, out, err) => done(`${out}${err}`)); });
-const fallback = (on, order = 'go') => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`vendor-fallback\` | \`${on}\` | x |\n| \`vendor-fallback-order\` | \`${order}\` | x |\n`);
+let machineRows = '';
+const fallback = (on, order = 'go') => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n${machineRows}| \`vendor-fallback\` | \`${on}\` | x |\n| \`vendor-fallback-order\` | \`${order}\` | x |\n`);
 // Pinned to the worker-model lever's baseline, as tickets are while it is on trial.
 const NEW = (k) => ({ key: k, state: 'triaged', open_questions: 0, branch: `fix/${k}`, levers: { set: [], values: { 'worker-model': 'config' }, at: '2026-12-20T00:00:00.000Z' } });
 const queue = () => JSON.parse(readFileSync(QF, 'utf8'));
@@ -143,7 +150,7 @@ const CX_LOGIN = own({ codex: { name: 'cx' } });
 const HANDOFF = { handoff: 'pending', handoff_stage: '4b' };
 const FIX = { fix: { pr: 9, try: 1, of: 2, kind: 'checks', what: 'red: tests', checks: [{ name: 'tests', url: null }] } };
 const RESUME = { resume: 'usage', resume_why: 'its credit reset' };
-const later = async (answer, rows) => {
+const later = async (answer, rows, then = () => {}) => {
   world('on', answer);
   mkdirSync(join(state, 'handoffs'), { recursive: true });
   const tickets = {};
@@ -154,6 +161,7 @@ const later = async (answer, rows) => {
     tickets[k] = { ...NEW(k), lane: 'A', worktree: wt, session_id: `sid-${k}`, model: login.go?.model ?? 'opus', login, ...next };
   }
   writeFileSync(QF, JSON.stringify({ version: 1, batch: slug, tickets }));
+  then();
   out = await pass();
 };
 const about = (k) => out.split('\n').filter((l) => l.includes(k));
@@ -189,6 +197,117 @@ for (const [k, what] of [['P-1', 'a handoff'], ['P-2', 'a fix try'], ['P-3', 'a 
     `AC6 ${what} never starts on a key not scoped to Token Pass, and waits with the reason`);
 }
 standard.length = 0;
+
+// Workers that met the used-up credit, as their logs hold it once worker-endpoint.mjs has ended the run:
+// claude's own 403 result, then the endpoint's limit line. One worker at once.
+const RESET = Date.parse(TPFX.exhausted.token_pass.resets_at) / 1000;
+const ONE = { concurrency: 1 };
+const stopped = async (more, live = []) => {
+  await later('exhausted', {}, () => {
+    const q = queue();
+    const wt = join(T, 'wt', 'S-1');
+    if (!existsSync(wt)) spawnSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'fix/S-1', wt], { env });
+    q.tickets['S-1'] = { ...NEW('S-1'), state: 'running', lane: 'A', worktree: wt, session_id: 'sid-S-1', model: TP_MODEL, login: TP_LOGIN, log_bytes: 0, stage: '4' };
+    for (const k of more) q.tickets[k] = NEW(k);
+    writeFileSync(QF, JSON.stringify({ ...q, ...ONE }));
+    writeFileSync(join(state, 'logs', 'S-1.log'), `${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 403, session_id: 'sid-S-1', result: 'API Error: 403' })}\n${endpointLimitLine(TP, RESET)}\n`);
+    writeFileSync(LIVE, JSON.stringify(live.map((sessionId) => ({ sessionId, pid: 999999 }))));
+  });
+  writeFileSync(LIVE, '[]');
+};
+const finish = (k) => { const q = queue(); q.tickets[k].state = 'done'; writeFileSync(QF, JSON.stringify(q)); };
+const waiting = () => { const s = queue().tickets['S-1']; return [s.state, s.resume, s.usage_paused, runningIn({ tickets: { 'S-1': s } })]; };
+const WAITS = ['triaged', 'usage', { type: `credit:${TP}`, resets_at: RESET }, 0];
+
+await stopped(['Y-1']);
+t('DS-1956 AC1 one slot, held by a worker that exited at its used-up credit: the new ticket starts on the next provider in that pass', [started('Y-1'), calls('Y-1')], [['running', 'plus'], on(GO_MODEL, goKey)]);
+t('DS-1956 AC2 the stopped ticket waits to resume, on no slot, and nothing of it starts', [waiting(), calls('S-1')], [WAITS, []]);
+finish('Y-1');
+add('Y-2');
+out = await pass();
+t('DS-1956 AC1 a pass later its waiting resume, read first, leaves the one slot to the next new ticket', [started('Y-2'), waiting(), calls('S-1')], [['running', 'plus'], WAITS, []]);
+finish('Y-2');
+credits.pin = TPFX.active;
+out = await pass();
+t('DS-1956 AC2 the credit back, before the reset it recorded: it resumes on the subscription it started on', [started('S-1'), calls('S-1')], [['running', 'tp'], [`preflight|${TP_MODEL}|${tpKey}`, `resume|${TP_MODEL}|${tpKey}`]]);
+
+await stopped(['Y-1'], ['sid-S-1']);
+t('DS-1956 AC3 a worker whose session still runs keeps its slot, paused', [queue().tickets['S-1'].state, queue().tickets['S-1'].usage_paused?.type, started('Y-1'), calls('Y-1')], ['running', `credit:${TP}`, ['triaged', null], []]);
+
+writeFileSync(REFUSE, '');
+await later('active', { 'P-3': [TP_LOGIN, RESUME] });
+t('DS-1956 AC5 credit that runs out by a resume\'s preflight: it waits, not failed', [queue().tickets['P-3'].state, queue().tickets['P-3'].resume, calls('P-3').length], ['triaged', 'usage', 1]);
+world('on', 'active');
+out = await pass();
+t('DS-1956 AC5 nor is a new ticket, which waits with no session', [started('Y-1')[0], queue().tickets['Y-1'].session_id ?? null, calls('Y-1').length, /preflight was refused at its usage limit/.test(out)], ['triaged', null, 1, true]);
+rmSync(REFUSE);
+
+// Tickets out of Token Pass credit are asked about before any ticket is a candidate, so none takes what
+// another could use. `number` is the batch's own; each row's worktree is there, as its worker left it.
+const PAUSED = { ...RESUME, usage_paused: { type: `credit:${TP}`, resets_at: RESET }, stage: '4' };
+const crowd = async (answer, number, rows, extra = {}, live = []) => {
+  await later(answer, rows, () => {
+    const q = queue();
+    writeFileSync(QF, JSON.stringify({ ...q, concurrency: number, tickets: { ...q.tickets, ...extra } }));
+    writeFileSync(LIVE, JSON.stringify(live.map((sessionId) => ({ sessionId, pid: 999999 }))));
+  });
+};
+const runningNow = () => Object.values(queue().tickets).filter((x) => x.state === 'running').length;
+for (const [name, mark] of [["a red base's repair", { admitted_by: 'base-red' }], ['an expedited ticket', { expedited: true }]]) {
+  const others = Object.fromEntries(['N-1', 'N-2', 'N-3'].map((k) => [k, NEW(k)]));
+  await crowd('exhausted', 1, { 'L-1': [GO_LOGIN, { state: 'running', running_at: new Date().toISOString() }], 'S-1': [TP_LOGIN, { ...PAUSED, ...mark }] }, others, ['sid-L-1']);
+  const counts = [runningNow()];
+  for (let i = 0; i < 2; i++) { out = await pass(); counts.push(runningNow()); }
+  t(`DS-1956 AC1 ${name} waiting for credit gives its extra slot to no other ticket, over three passes`, [counts, queue().tickets['S-1'].state, calls('S-1')], [[1, 1, 1], 'triaged', []]);
+  credits.pin = TPFX.active;
+  out = await pass();
+  t(`DS-1956 AC2 ${name}, its credit back before the reset on its row, starts in that extra slot, and nothing else does`, [started('S-1'), runningNow()], [['running', 'tp'], 2]);
+  writeFileSync(LIVE, '[]');
+}
+
+const SS = ['S-1', 'S-2', 'S-3', 'S-4'];
+const lockWas = env.DESK_TEST_LOCK_SLOTS;
+Object.assign(env, { DESK_TEST_LOCK_SLOTS: '1', AUTOPILOT_LOCK_QUEUE: 'on' }); // tests/run.sh turns the gate off
+for (const [name, next] of [['resumes at Stage 4', PAUSED], ['handoffs to Stage 4b', HANDOFF], ['fix tries', FIX]]) {
+  await crowd('exhausted', 9, { ...Object.fromEntries(SS.map((k) => [k, [TP_LOGIN, next]])), 'M-3': [GO_LOGIN, { resume: 'pending', resume_why: 'reboot or crash', stage: '4' }] });
+  t(`DS-1956 four ${name} waiting for credit take no test lock room: a killed worker on another provider resumes`, [started('M-3'), SS.map((k) => queue().tickets[k].state)], [['running', 'plus'], Array(4).fill('triaged')]);
+  if (queue().tickets['M-3'].state !== 'running') console.log(about('M-3').join('\n'));
+}
+env.AUTOPILOT_LOCK_QUEUE = 'off';
+if (lockWas == null) delete env.DESK_TEST_LOCK_SLOTS; else env.DESK_TEST_LOCK_SLOTS = lockWas;
+
+const record = (k) => { mkdirSync(join(state, 'triage'), { recursive: true }); writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ key: k, files_in_scope: ['src/one.ts'] })); };
+// Whether the queue held a slot claim at any time while `run`'s pass ran: the pass clears its own as it ends.
+const claims = async (run) => {
+  let seen = false;
+  const watch = setInterval(() => { try { seen ||= !!queue().slot_claim; } catch { /* between writes */ } }, 3);
+  await run();
+  clearInterval(watch);
+  return seen;
+};
+machineRows = '| `autopilot-concurrency` | `9 / 9` | x |\n';
+let claimed = await claims(() => crowd('exhausted', 9, { 'P-1': [TP_LOGIN, HANDOFF] }));
+t('DS-1956 AC2 with only a ticket waiting for credit, a pass claims no slot', [claimed, queue().tickets['P-1'].usage_paused], [false, PAUSED.usage_paused]);
+claimed = await claims(() => crowd('exhausted', 9, { 'S-1': [TP_LOGIN, PAUSED] }));
+t('DS-1956 AC2 nor for a resume waiting for it', [claimed, queue().tickets['S-1'].state], [false, 'triaged']);
+// One place on the file, so a waiter that took it would hold the other ticket back.
+const configWas = readFileSync(CONFIG, 'utf8');
+writeFileSync(CONFIG, `${configWas.trimEnd()}\n| Per-file collision budget | \`2\` | \`2; serial: src/one.ts\` |\n`);
+claimed = await claims(() => later('exhausted', { 'P-1': [TP_LOGIN, HANDOFF] }, () => { add('Y-1'); for (const k of ['P-1', 'Y-1']) record(k); }));
+t('DS-1956 a handoff waiting for credit holds its files against no new ticket, whose start is claimed', [started('Y-1'), queue().tickets['P-1'].state, claimed], [['running', 'plus'], 'triaged', true]);
+if (queue().tickets['Y-1'].state !== 'running') console.log(about('Y-1').join('\n'));
+machineRows = '';
+await later('exhausted', { 'S-1': [TP_LOGIN, { ...FIX, placed: true }], 'M-1': [GO_LOGIN, HANDOFF] }, () => { for (const k of ['S-1', 'M-1']) record(k); });
+t('DS-1956 a placed fix try waiting for credit goes first for its files over no handoff', [queue().tickets['S-1'].state, started('M-1')], ['triaged', ['running', 'plus']]);
+writeFileSync(CONFIG, configWas);
+
+await later('active', { 'C-2': [own({}), { state: 'running', stage: '4', model: 'opus' }] }, () => {
+  add('Y-1');
+  writeFileSync(QF, JSON.stringify({ ...queue(), ...ONE }));
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  writeFileSync(join(state, 'logs', 'C-2.log'), `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset } })}\n${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'limit' })}\n`);
+});
+t('DS-1956 AC6 a worker that exited at a Claude limit stays running, paused, in its slot', [queue().tickets['C-2'].state, queue().tickets['C-2'].usage_paused?.type, queue().tickets['C-2'].resume ?? null, started('Y-1')[0]], ['running', 'five_hour', null, 'triaged']);
 
 const SUBS = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
 const cx = join(T, 'cx');

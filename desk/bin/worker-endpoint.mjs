@@ -39,7 +39,7 @@ import { endpointModelWhy, parseConfig } from './desk-env.mjs';
 import { checkGoKey, endpointSubscriptions, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
 import { KIND_LABEL, aKind, subTitle } from './logins.mjs';
 import { ENDPOINT_KINDS, VERCEL_TOKEN_PASS, endpointRow, isEndpointKind, servesModel, splitModel } from './endpoint-subscriptions.mjs';
-import { checkTokenPassKey, tokenPassGate } from './token-pass-usage.mjs';
+import { checkTokenPassKey, creditSpentWhy, tokenPassGate } from './token-pass-usage.mjs';
 import { endpointLimitLine } from './usage-limit.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
@@ -135,7 +135,7 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
 
 // Resumes read the current subscription meter before the synchronous endpoint guard. A Token Pass one is
 // asked what the pass's start gate asks (tokenPassGate): its key's scope and its credit, `onCheck` told
-// { state: 'refused' | 'limit' } where that refuses.
+// { state: 'refused' | 'limit', why, resetsAt } where that refuses.
 export async function endpointResumeWhy(model, options = {}, check = checkGoKey, tokenPass = checkTokenPassKey) {
   const { keyFile, rows, results, plansOf, subs } = options;
   const a = keyFile ? subscriptionAccount(model, keyFile, { rows, results, plansOf, subs }) : null;
@@ -145,7 +145,7 @@ export async function endpointResumeWhy(model, options = {}, check = checkGoKey,
     if (row) return row;
     const gate = await tokenPassGate(a.sub, { check: tokenPass });
     if (!gate.why) return null;
-    options.onCheck?.({ state: gate.kind === 'key' ? 'refused' : 'limit', why: gate.why });
+    options.onCheck?.({ state: gate.kind === 'key' ? 'refused' : 'limit', why: gate.why, resetsAt: gate.resetsAt });
     return `${subTitle(a.sub)} ${gate.kind === 'key' ? 'has' : 'is'} ${gate.why}`;
   }
   const checked = a && !a.why ? await liveCheck(a.sub, check) : null;
@@ -200,7 +200,7 @@ export async function runEnding(values, { kind, keyFile, ticket, check = checkTo
   const resetsAt = c.state === 'accepted' && c.credit.resetsAt != null ? c.credit.resetsAt : Math.floor(now / 1000) + CREDIT_RECHECK_S;
   return { out: endpointLimitLine(kind, resetsAt) };
 }
-// Whether `line` is runWorker's refusal of a start on a repo's OpenCode Go subscription at its limit, or on
+// Whether `line` is runWorker's refusal of a start on a repo's endpoint subscription at its limit, or on
 // an endpoint subscription whose key its provider will not take: both pass, so the start waits
 // (pass/advance.mjs). Any other refusal needs a fix.
 export const waitsForGo = (line) => /^worker-endpoint: refusing to start \S+ on \S+: (usage_limit_reached|key_unusable): /.test(line ?? '');
@@ -222,10 +222,13 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   const a = keyFile ? subscriptionAccount(model, keyFile, { results, plansOf, subs }) : endpointAccount(model, { results, plansOf, env });
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
-  // the allowance may have filled since. A Token Pass key is asked for its scope, as the pass's gate asks:
-  // only the key can refuse it here, as its credit running out is read once the run ends (runEnding).
+  // the allowance may have filled since. A Token Pass key is asked for its scope and credit, as the pass's
+  // gate asks; credit that cannot be read refuses nothing here, and credit that runs out later is read
+  // once the run ends (runEnding).
   const checked = !keyFile ? null : vendor === VERCEL_TOKEN_PASS.kind ? await tokenPass(a.sub, { scope: true }) : await liveCheck(a.sub, check);
   if (checked && ['refused', 'missing'].includes(checked.state)) return refuse(`key_unusable: ${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
+  const spent = vendor === VERCEL_TOKEN_PASS.kind && checked ? creditSpentWhy(checked) : null;
+  if (spent) return refuse(`usage_limit_reached: ${subTitle(a.sub)} is at its credit limit (${spent})`);
   const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: checked }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);
   const dir = resolve(configDir);

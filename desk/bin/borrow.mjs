@@ -41,6 +41,7 @@ import {
   runningHere,
   startsInCloud,
   unverifiedStart,
+  waitsForCredit,
 } from './pass/shared.mjs';
 import { attachArchive } from './queue-store.mjs';
 import {
@@ -370,7 +371,8 @@ export function machineSpawnedLine(line, { all, spawned }) {
 // to finish, and not one stopped for a planned reboot that its own pass still holds
 // (pass/eligibility.mjs rebootWaits, pass/shared.mjs rebootReady): until the restart or its repo's
 // drain limit it starts nothing. Nor one whose last triage did not finish (pass/shared.mjs
-// unverifiedStart), which otherBatches leaves out.
+// unverifiedStart), or that waits to resume until its subscription's credit resets (waitsForCredit),
+// which otherBatches leaves out.
 //   held     that batch's last metrics line's held_by, { <key>: <cause> }
 //   reboot   { bootMs, drainMins, now } as that repo's pass reads them
 const rebootWaiting = (t, reboot) => t.resume === 'reboot' && !!rebootReady(t, { ...reboot, drainRow: DRAIN_ROW }).wait;
@@ -468,7 +470,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
     const drainMins = () => { try { return drainLimit(E.repoConfigValue(slug, 'maintenance-drain')).minutes; } catch { return drainLimit(null).minutes; } };
     let reboot = null;
     const ready = (t) => isReady(t, held, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null)
-      && !unverifiedStart(t, (k) => triageUnfinished(dir, k));
+      && !waitsForCredit(t, now) && !unverifiedStart(t, (k) => triageUnfinished(dir, k));
     const limits = E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'));
     // An idle batch runs no pass until something changes, so nothing it holds ready starts: it keeps no slot.
     const idle = idlePass(q);

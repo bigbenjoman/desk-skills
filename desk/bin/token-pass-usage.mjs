@@ -120,6 +120,9 @@ export function creditWhy(c, reserve = CREDIT_RESERVE_USD) {
   return `${L} has ${usd(remaining)} of credit left, under the ${usd(reserve)} reserve${reset}`;
 }
 
+// The same for credit read as under the reserve alone: null where it could not be read.
+export const creditSpentWhy = (c) => (c.state === 'accepted' && c.credit?.remaining != null ? creditWhy(c) : null);
+
 // The start gate's reading of Token Pass subscription `sub`, as go-usage.mjs goStartGate returns it:
 // its key refused or missing (`kind` 'key'), or its credit under the reserve or not readable ('limit'),
 // held until the credit resets (`resetsAt`, epoch seconds, or null where not known). The key's scope is
@@ -134,8 +137,7 @@ export async function tokenPassGate(sub, { check = checkTokenPassKey } = {}) {
   if (c.state === 'missing') return { why: `no key (${c.why})`, kind: 'key', resetsAt: null };
   const why = creditWhy(c);
   if (!why) return { why: null, kind: null, resetsAt: null };
-  const read = c.state === 'accepted' && c.credit.remaining != null;
-  if (read) return { why: `at its credit limit (${why})`, kind: 'limit', resetsAt: c.credit.resetsAt, spent: true };
+  if (creditSpentWhy(c)) return { why: `at its credit limit (${why})`, kind: 'limit', resetsAt: c.credit.resetsAt, spent: true };
   return { why: `unreadable, so held as at its limit (${why})`, kind: 'limit', resetsAt: c.state === 'accepted' ? c.credit.resetsAt : null };
 }
 
