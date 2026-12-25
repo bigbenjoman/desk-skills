@@ -107,7 +107,10 @@ Object.assign(tickets, {
 tickets['B-5'].pr_status.isDraft = true;
 tickets['B-6'].pr_status.author = 'chris-a';
 const BESIDE = { 'B-1': 'clearing "lint"', 'B-2': 'clearing "lint"', 'B-3': 'clearing "lint"', 'B-4': "fixing the review's findings", 'B-5': "fixing the review's findings", 'B-6': "the merge hold's step (deploys to staging)" };
-const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'T-1', 'F-1','O-1', 'G-1', 'Y-1', 'A-1', 'A-2', 'A-3', 'A-4', ...Object.keys(BESIDE)];
+// A browser read no worker can do, parked on a ticket of Chris's, on a lane C one of theirs, and on the person's own.
+const READ = 'No worker has a browser: open the Zendesk ticket SV-2295 in Chrome and read what the customer asked.';
+Object.assign(tickets, { 'X-1': parked(READ), 'X-2': parked(READ), 'X-3': { ...parked(READ), lane: 'C' } });
+const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1', 'X-1', 'X-3'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'T-1', 'F-1','O-1', 'G-1', 'Y-1', 'A-1', 'A-2', 'A-3', 'A-4', ...Object.keys(BESIDE)];
 const STATE = join(HOME, '.desk-autopilot', SLUG), QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 write(QUEUE, JSON.stringify({ version: 1, batch: 'own', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { key: k, added_at: minsAgo(600), ...x }])) }));
 write(join(STATE, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'own', pid: 1, at: minsAgo(60) }));
@@ -258,7 +261,19 @@ t('DS-1861 AC2 refusing a claim says whom the ticket needs', ['P-1', 'P-2'].map(
   spawnSync('git', ['-C', join(T, 'checkout'), 'remote', 'add', 'origin', 'https://github.com/acme/own.git']);
   const table = spawnSync(process.execPath, [join(BIN, 'queue.mjs'), 'render'], { cwd: join(T, 'checkout'), encoding: 'utf8', env: { ...process.env, DESK_QUEUE: QUEUE, DESK_AUTOPILOT_STATE: STATE } }).stdout;
   const parks = Object.keys(r.q.tickets).filter((k) => r.q.tickets[k].state === 'parked' && N.itemOwner(batch, k));
-  t('DS-1861 AC2 the status table counts another\'s parks as theirs, not among the person\'s', [parks.length, /(\d+) ticket\(s\) waiting on Chris Anthony\./.exec(table)?.[1], /(\d+) ticket\(s\) waiting on you\./.test(table)], [6, '5', true]);
+  t('DS-1861 AC2 the status table counts another\'s parks as theirs, not among the person\'s', [parks.length, /(\d+) ticket\(s\) waiting on Chris Anthony\./.exec(table)?.[1], /(\d+) ticket\(s\) waiting on you\./.test(table)], [8, '7', true]);
+}
+{
+  // A browser read is its ticket's assignee's too, and in the session-end list only where it is the person's.
+  const { handed } = await import(join(BIN, 'step-owner.mjs'));
+  const atEnd = N.queuedText({ word: 'own', repos, now: NOW }).split('\n'), QUEUED = 'queued for your next interactive session, ', SAID = `a browser read no worker can do: ${READ}`;
+  const of = (k) => [itemOn(k).need, !!itemOn(k).fyi, itemOn(k).owner ?? null, page(k).owner, N.itemOwner(batch, k), N.theirTicket(batch, r.q.tickets[k]), atEnd.some((l) => l.includes(` ${k}: `))];
+  t('DS-1861 AC2 a browser read parked on someone else\'s ticket is theirs in every lookup, not queued for the person\'s session', ['X-1', 'X-3'].map(of),
+    Array(2).fill([`${SAID} This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira.`, true, 'Chris Anthony', 'Chris Anthony', 'Chris Anthony', true, false]));
+  t('DS-1861 AC2 and one on the person\'s own ticket stays theirs, queued for their next session', [...of('X-2'), atEnd[0].startsWith('desk: 1 item queued')], [QUEUED + SAID, false, null, null, null, false, true, true]);
+  // Where config names an environment the person lacks and who has it, a read's words do not hand it on, as another park's do.
+  write(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__lacks', 'config.md'), `## 1. Who you are\n\n${table({ 'Jira display name': 'Avery Dev' })}## 4. Repo\n\n${table({ 'Environments you cannot reach': 'production', 'Production owner': 'Pat Prod' })}`);
+  t('DS-1861 AC2 whatever credentials its words name', [{ queued: 'browser-read' }, {}].map((q) => handed({ slug: 'acme__lacks' }, r.q.tickets['X-2'], { need: 'x', actions: [], ...q }, { assignee: 'Avery Dev', text: 'It needs the production credentials.' }).owner ?? 'the person'), ['the person', 'Pat Prod']);
 }
 
 // ---- the ships list and the dated views

@@ -371,8 +371,10 @@ function mineBeside(slug, t, item, w, assignee) {
 // The kinds of ticket item whose step an assignee takes, and those whose words can name credentials. The
 // rest (a stopped worker, a busy worktree, a held start) are what the person does to their own queue.
 export const HANDED_KINDS = ['pr', 'parked', 'session', 'spine', 'triage'];
+// How the need of a read queued for the person's own session starts (needs-you.mjs `queued`), dropped once it is handed on.
+export const NEXT_SESSION = 'queued for your next interactive session, ';
 // Ticket t's item, handed to whoever takes its step. A write awaiting the person's approval, a route
-// drafted for them, a live outage and a read queued for their session stay theirs, as does a park on their own config
+// drafted for them and a live outage stay theirs, as does a park on their own config
 // (`mine()`). `w` is prWhy's for a PR, `text` a park's words, `assignee` the ticket's as triage read it.
 export function handed(r, t, item, { w = null, assignee = null, text = '', mine = () => false } = {}) {
   if (ownApproval(r.slug, t, w)) {
@@ -380,13 +382,14 @@ export function handed(r, t, item, { w = null, assignee = null, text = '', mine 
     if (!end || due) return handItem(item, { name: who.length ? andList(who) : null, said: `It is not yours to approve: your account opened the PR. ${askedText(r.slug, t)}` });
     item = answeredItem(item, end); // no longer the reviewers', so whose step it is, is read as any other's
   }
-  if (item.queued || t.park?.approve || t.park?.route || /^\s*production broken\b/i.test(text) || t.pr_status?.state === 'CLOSED') return item;
+  if (t.park?.approve || t.park?.route || /^\s*production broken\b/i.test(text) || t.pr_status?.state === 'CLOSED') return item;
   if (w && onlyMine(r.slug, t, w)) return mineBeside(r.slug, t, item, w, assignee);
   // A draft whose evidence run needs one fix for the whole repo (pass/evidence-failures.mjs) asks for that fix, not for a step on t.
   if (t.pr_status?.isDraft === true && t.undraft?.repo_step) return item;
-  const step = w ? [w.code === 'hold' ? parseHoldNote(holdNote(t))?.why : '', ...(w.stuck?.outside ?? []).map((c) => c.command)].filter(Boolean).join('; ') : text;
+  // A browser read queued for the person's session goes by the assignee alone, not by credentials its words name.
+  const step = item.queued ? '' : w ? [w.code === 'hold' ? parseHoldNote(holdNote(t))?.why : '', ...(w.stuck?.outside ?? []).map((c) => c.command)].filter(Boolean).join('; ') : text;
   const o = ownerOfStep(r.slug, { key: t.key, assignee, text: step });
-  return o && !mine() ? handItem(item, o) : item;
+  return o && !mine() ? handItem({ ...item, need: item.need.replace(NEXT_SESSION, '') }, o) : item;
 }
 // Ticket t's PR handed as its needs-you item would be, `w` standing in for prWhy's, `rec` its triage record.
 const handedPr = (slug, t, rec, w) => handed({ slug }, t, { need: '', actions: [] }, { w, assignee: rec?.assignee });

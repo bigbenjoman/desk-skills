@@ -670,7 +670,7 @@ const SESSION_WHY = "it needs a plan or design agreed with a person first, which
 // An item queued for the next interactive session (its `queued`), never pushed: a browser read a worker
 // parked, or the artifacts item's design snapshots.
 const QUEUED_READ = 'browser-read';
-const QUEUED_WORDS = 'queued for your next interactive session, a browser read no worker can do';
+const QUEUED_WORDS = `${SO.NEXT_SESSION}a browser read no worker can do`;
 // Why a session park is one: a step no worker is ever allowed, or its lane.
 const sessionWhy = (q) => { const s = neverStep(q); return s ? `a worker can't ${s === '.claude/ write' ? 'write under .claude/' : `run ${s} commands`}, so it needs a person` : SESSION_WHY; };
 // Once the person has done a lane C or D park's step, resume hands it back to a worker that starts at
@@ -4467,11 +4467,11 @@ export function leftText({ word = null, now = Date.now(), repos = loadRepos(now,
 
 // The items queued for an interactive session (an item's `queued`) that no session has taken, as a
 // session ending leaves them (hooks/desk-handoff.py, on SessionEnd): a heading line and one line each, or
-// '' with none. A park a session claimed is that session's, so collect lists it nowhere, and one put off
-// with not-now waits for its inputs to change.
+// '' with none. One handed to its ticket's assignee is not the person's to take. A park a session claimed is
+// that session's, so collect lists it nowhere, and one put off with not-now waits for its inputs to change.
 export function queuedText({ word = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
   // The copies are read, so a design published or saved since its park is worded as copied, as list words it.
-  const left = collect({ word, now, repos, reads: null, ciRed: null, copies: READS.copies }).items.filter((i) => i.queued);
+  const left = collect({ word, now, repos, reads: null, ciRed: null, copies: READS.copies }).items.filter((i) => i.queued && !forInfo(i));
   if (!left.length) return '';
   const n = left.length;
   return [`desk: ${n === 1 ? '1 item' : `${n} items`} queued for an interactive session ${n === 1 ? 'was' : 'were'} not taken in this one, so ${n === 1 ? 'it waits' : 'they wait'} for the next; /desk-needs-you lists ${n === 1 ? 'it' : 'them'}:`,
