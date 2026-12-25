@@ -678,14 +678,15 @@ $CHECKS" ;;
   # refuses runs at its fallback, and one with no fallback served (exit 78) is a configuration fault
   # naming the setting and the role, and the worker is not
   # spawned, rather than every review it runs falling to same-vendor unsaid. This host's codex lacking a
-  # flag desk passes is no reason to stop work: needs-you lists it and each verdict names it. Any other probe outcome
-  # (a limit, a wait, signed out) is the review's own to meet, as it was.
+  # flag desk passes, or desk's policy refusing the probe's own call, is no reason to stop work: needs-you lists it
+  # and each verdict names it. A refusal that ends in a role's name is of that role's configured model or
+  # login settings, a configuration fault. Any other probe outcome (a limit, a wait, signed out) is the review's own to meet.
   if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
     PROBE_RC=0
     PROBE_ERR="$(cd "$WT" && desk_timeout 300 node "$BIN/desk-codex.mjs" probe 2>&1 >/dev/null </dev/null)" || PROBE_RC=$?
     case "$PROBE_RC" in
       0) printf '  %-6s %-8s ok\n' CODEXM probe ;;
-      78) if grep -q "^desk-codex: config fault: this host's " <<< "$PROBE_ERR"; then
+      78) if grep -qE "^desk-codex: config fault: (this host's |[a-z.-]+ refused the Codex call: )" <<< "$PROBE_ERR" && ! grep -qE "\(the (finder|refuter)'s\)$" <<< "$PROBE_ERR"; then
             echo "  CODEXM skipped  ($(grep -m 1 "config fault: " <<< "$PROBE_ERR" | cut -c13-400); reviews will be same-vendor)"
           else while IFS= read -r line; do
             case "$line" in "desk-codex: config fault: "*) echo "  CODEXM FAIL     (${line#desk-codex: })" ;; esac

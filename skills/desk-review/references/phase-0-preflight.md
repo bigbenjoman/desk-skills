@@ -101,6 +101,16 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   `codex` keys SKILL.md's results file lists), so the verdict says why it ran same-vendor, and tell the
   user to fix the row, or to run the upgrade the line names. A worker does not park on it as on exit 76: it falls back to the same-vendor
   refuter, records `codex.fault` the same way, and names the fault in `AUTOPILOT_DONE`.
+- **Desk's own policy can refuse a codex call**, with the lever on or off, at the probe or at a finder's or
+  refuter's call: it exits 78 and prints `config fault: <policy file> refused the Codex call: <why>;
+  arguments: <the call's>`. Codex never started, so do not re-run it, and leave the codex seat out of the
+  results file where its cold read was the call refused. Record the line, from `config fault:`, as
+  `codex.fault` as above and carry on same-vendor: the verdict then names the policy and the arguments.
+  It is desk's fault, never a finding on the PR, and desk lists it once for the repo in needs-you.
+  A call whose login desk blocks during it, or with the lever off had already blocked or holds, exits 127
+  and prints `codex did not start: codex-holds.mjs refused the Codex call: …`: record that line the same
+  way, from `codex-holds.mjs`.
+  needs-you lists it once, as that login's.
 - Off, everything here and in Phases 3 and 4 runs exactly as written.
 
 **If codex is unusable, or §3 says `no`, stop and ask** (a worker does not ask; it falls back and
