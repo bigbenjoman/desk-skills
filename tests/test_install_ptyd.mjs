@@ -20,17 +20,24 @@ const T = scratch('desk-ptyd-install-');
 const UID = process.getuid();
 const H = join(T, 'home');
 const DH = join(H, '.claude', 'desk');
-const env = { HOME: H, DESK_HOME: DH, DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_PLATFORM: 'darwin', PATH: `${join(T, 'bin')}:${process.env.PATH}` };
+const env = { HOME: H, DESK_HOME: DH, DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_PLATFORM: 'darwin', DESK_BOOTSTRAP_BACKOFF_MS: '20', PATH: `${join(T, 'bin')}:${process.env.PATH}` };
 mkdirSync(join(T, 'bin'), { recursive: true });
 mkdirSync(H, { recursive: true });
 // launchd, one job per label: `print` answers while loaded, `bootstrap` loads, `bootout` unloads and
-// fails when not loaded.
+// fails when not loaded. With N in linger.n, a bootout returns while the job is still torn down: the next
+// N prints still find it. With N in bsfail, the next N bootstraps fail with launchd's error 5.
 writeFileSync(join(T, 'bin', 'launchctl'), `#!/bin/sh
 echo "$@" >> "${T}/launchctl.calls"
 case "$1" in
-  print) [ -f "${T}/loaded.\${2##*/}" ] ;;
-  bootstrap) l="\${3##*/}"; : > "${T}/loaded.\${l%.plist}" ;;
-  bootout) [ -f "${T}/loaded.\${2##*/}" ] || exit 3; rm -f "${T}/loaded.\${2##*/}" ;;
+  print) [ -f "${T}/loaded.\${2##*/}" ] || exit 113
+    [ -f "${T}/linger" ] || exit 0
+    n=$(cat "${T}/linger")
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "${T}/linger"; else rm -f "${T}/linger" "${T}/loaded.\${2##*/}"; exit 113; fi ;;
+  bootstrap) n=$(cat "${T}/bsfail" 2>/dev/null || echo 0)
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "${T}/bsfail"; echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; fi
+    l="\${3##*/}"; : > "${T}/loaded.\${l%.plist}" ;;
+  bootout) [ -f "${T}/loaded.\${2##*/}" ] || exit 3
+    if [ -f "${T}/linger.n" ]; then mv "${T}/linger.n" "${T}/linger"; else rm -f "${T}/loaded.\${2##*/}"; fi ;;
 esac
 `, { mode: 0o755 });
 const LOADED = join(T, 'loaded.com.desk-skills.ptyd');
@@ -92,6 +99,25 @@ clear();
 const again = shFn('install_desk_ptyd');
 t('again: no rebuild, and the running daemon (and its terminals) is not restarted',
   [again.code, /already running/.test(again.out), read(join(T, 'npm.calls')).length, calls().filter((c) => /^(bootout|bootstrap) /.test(c)).length], [0, true, 0, 0]);
+
+// ---- DS-1953: a changed plist (another PATH) reloads the job, though launchd is slow to unload the old
+// one or refuses a bootstrap
+const reload = (dir) => { clear(); return spawnSync('node', [PTYD, 'install', '--src', SRC], { env: { ...env, PATH: `${env.PATH}:${join(T, dir)}` }, encoding: 'utf8', timeout: 60000 }); };
+const verbs = () => calls().map((c) => c.split(' ')[0]);
+writeFileSync(join(T, 'bsfail'), '1');
+const retried = reload('path1');
+t('DS-1953 AC1 a first bootstrap that fails with error 5 is tried again, and the job is loaded',
+  [retried.status, /com\.desk-skills\.ptyd loaded/.test(retried.stdout), retried.stderr, existsSync(LOADED), verbs().filter((v) => v === 'bootstrap').length], [0, true, '', true, 2]);
+writeFileSync(join(T, 'linger.n'), '2');
+const slow = reload('path2');
+t('DS-1953 AC2 the first bootstrap waits until launchd no longer reports the old job',
+  [slow.status, verbs().slice(verbs().indexOf('bootout')), existsSync(LOADED)], [0, ['bootout', 'print', 'print', 'print', 'bootstrap'], true]);
+writeFileSync(join(T, 'bsfail'), '99');
+const refused = reload('path3');
+t('DS-1953 AC4 a bootstrap launchd always refuses is tried four times, then exits 1 with launchd\'s error',
+  [refused.status, /Bootstrap failed: 5: Input\/output error/.test(refused.stderr), refused.stdout, verbs().filter((v) => v === 'bootstrap').length], [1, true, '', 4]);
+writeFileSync(join(T, 'bsfail'), '0');
+t('DS-1953 AC4 and the next install loads it', [shFn('install_desk_ptyd').code, existsSync(LOADED)], [0, true]);
 
 // A changed lockfile whose build fails keeps the previous node-pty and the running job.
 const SRC2 = join(T, 'src2');
