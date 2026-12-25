@@ -108,6 +108,7 @@ const s = seen();
 t('DS-1200 AC1 the start runs and ends with claude\'s code', code, 0);
 t('DS-1200 AC1 claude calls the local proxy, which sends the call on to the endpoint with the key', [s.status, /^http:\/\/127\.0\.0\.1:\d+$/.test(s.base), readFileSync(upstreamLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1)],
   [200, true, { url: '/inference/go/anthropic/v1/messages', auth: `Bearer ${KEY}` }]);
+t('an @path in its prompt stays text', JSON.parse(s.env).CLAUDE_CODE_DISABLE_FILE_MENTIONS, '1');
 t('DS-1200 AC1 on the model after the slash', s.model, 'kimi-k3.1-pro');
 t('DS-1200 AC2 its config folder is its own, not the login\'s', s.config, join(dir, 'endpoint', 'DS-9', 's1'));
 t('DS-1200 AC2 no Claude credential reaches it', [s.apiKey, s.oauth], [null, null]);
