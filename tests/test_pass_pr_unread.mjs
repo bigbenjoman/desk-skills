@@ -15,23 +15,24 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const T = scratch('pr-unread-');
 for (const k of Object.keys(process.env)) if (k.startsWith('DESK_') || k === 'CLAUDE_CODE_SESSION_ID' || k === 'CLAUDE_CONFIG_DIR') delete process.env[k];
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'), DESK_PLATFORM: 'none', DESK_LOCK_DIR: join(T, 'locks') });
-const { UNREAD_LIMIT_MS, decideUnread, prUnreads } = await import(join(BIN, 'pass', 'pr-unread.mjs'));
+const { BATCH_PR, UNREAD_LIMIT_MS, decideUnread, prUnreads } = await import(join(BIN, 'pass', 'pr-unread.mjs'));
 
 const NOW = Date.now();
 const ago = (ms) => new Date(NOW - ms).toISOString();
 const AT = ago(0);
 const done = (pr, more = {}) => ({ key: `K-${pr}`, state: 'done', lane: 'A', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: true, head: `h${pr}`, checks: [] }, ...more });
 // One pass over ticket `x`, whose read of PR `pr` failed for `why` (undefined: none failed). `rec` is what
-// was written, 'dropped' for a record cleared and 'untouched' for none written; `read` false is a ticket
-// whose status no read answered, and `other` another ticket's read in the same pass.
-function pass(x, why, { pr = x.result?.pr, type = 'read-pr', read = why === undefined, other = false, dry = false, held = () => null } = {}) {
+// was written, 'dropped' for a record cleared and 'untouched' for none written; `read` is whether the PR's
+// status was read, `other` another ticket's read in the same pass, `open` the PRs on the pass's open-PR
+// list (null: the list could not be read), and `promotion` the queue's.
+function pass(x, why, { pr = x?.result?.pr, type = 'read-pr', read = why === undefined, other = false, open = [pr], promotion = null, dry = false, held = () => null } = {}) {
   const u = prUnreads(held);
-  if (why !== undefined) u.note({ key: x.key, pr, type }, why);
+  if (read) u.got({ key: x?.key, pr });
+  if (why !== undefined) u.note({ key: x?.key ?? BATCH_PR, pr, type }, why);
   if (other) u.note({ key: 'K-other', pr: 99, type: 'read-pr' }, 'x');
-  if (read) u.read.add(x.key);
-  const acts = [...decideUnread({ ...u, tickets: { [x.key]: x }, dry, at: AT })];
-  const field = acts.find((a) => a.type === 'set')?.fields[0];
-  const rec = field === undefined ? 'untouched' : JSON.parse(field.slice('pr_unread='.length)) ?? 'dropped';
+  const acts = [...decideUnread({ ...u, tickets: x ? { [x.key]: x } : {}, promotion, openPrs: () => open?.map((number) => ({ number })) ?? null, dry, at: AT })];
+  const field = acts.find((a) => /^set/.test(a.type))?.fields[0];
+  const rec = field === undefined ? 'untouched' : JSON.parse(field.slice(field.indexOf('=') + 1)) ?? 'dropped';
   return { rec, out: acts.filter((a) => a.type === 'out').map((a) => a.line), waits: acts.filter((a) => a.type === 'report' && a.list === 'waiting').map((a) => a.line) };
 }
 
@@ -54,7 +55,25 @@ t('AC3 so has one whose ticket still holds an earlier PR\'s status, closed or me
 t('AC3 so has the open PR of a ticket that is not done', pass({ key: 'K-7', state: 'parked' }, 'HTTP 502', { pr: 7 }).rec.pr, 7);
 t('a PR known merged or closed keeps none, though a later read of it fails', ['CLOSED', 'MERGED'].map((s) => pass(done(7, { pr_unread: past.rec, ...status(7, s) }), 'x').rec), ['dropped', 'dropped']);
 t('one closed to start its CI, and still to reopen, does', pass(done(7, { reopening: 7, ...status(7, 'CLOSED') }), 'HTTP 502').rec.pr, 7);
-t('a requeued ticket whose PR nothing read keeps none', pass({ key: 'K-7', state: 'queued', pr_unread: past.rec }, undefined, { read: false }).rec, 'dropped');
+const merged = { merged_at: ago(5000), pr_status: { pr: 7, state: 'OPEN', at: ago(9000) } };
+t('AC3 a reworked ticket\'s open PR has one, though its first PR merged', [pass(done(7, { ...merged, merged_pr: 6 }), 'HTTP 502').rec.pr, pass(done(7, { ...merged, ...status(6, 'MERGED') }), 'HTTP 502').rec.pr], [7, 7]);
+t('a ticket recorded merged on that PR keeps none', pass(done(7, { ...merged, pr_unread: past.rec }), 'x').rec, 'dropped');
+const promo = (more) => ({ promotion: { pr: 5, ...more }, pr: 5 });
+t('AC3 the batch\'s own promotion or epic PR has one, kept on its promotion', [pass(null, 'HTTP 502', promo()).rec, pass(null, 'x', promo({ merged_at: AT })).rec], [{ pr: 5, since: AT, why: 'HTTP 502' }, 'untouched']);
+
+// ---- a pass that did not read the PR -------------------------------------------------------------------------
+const waits = (state, more = {}) => ({ key: 'K-7', state, pr_unread: past.rec, ...more });
+const unread = (x, o = {}) => pass(x, undefined, { pr: 7, read: false, ...o }).rec;
+t('AC3 a record outlives a pass that read nothing of its PR, still open or on a list that could not be read', ['parked', 'queued', 'triaged'].flatMap((s) => [unread(waits(s)), unread(waits(s), { open: null })]), Array(6).fill('untouched'));
+t('AC3 so does one on a done ticket\'s own PR beside its closed one', unread(waits('done', { result: { pr: 6 }, ...status(6, 'CLOSED') })), 'untouched');
+t('a PR no longer open drops it', unread(waits('parked'), { open: [] }), 'dropped');
+t('and so does a worker taking the ticket', unread(waits('running')), 'dropped');
+t('but a finished one whose PR is not read yet has its spell', pass({ key: 'K-7', state: 'running' }, 'HTTP 502', { pr: 7, type: 'pr-conflict' }).rec.pr, 7);
+t('a failed read before one that answered counts for nothing, and a draft\'s after it does', [['read-pr', 'got'], ['got', 'read-pr'], ['got', 'pr-view']].map((order) => {
+  const u = prUnreads(() => null);
+  for (const o of order) if (o === 'got') u.got({ key: 'K-7', pr: 7 }); else u.note({ key: 'K-7', pr: 7, type: o }, 'x');
+  return u.notes.size;
+}), [0, 0, 1]);
 
 // ---- a pass GitHub's budget holds ----------------------------------------------------------------------------
 const held = () => 'GitHub reads are held until 10:00';
@@ -78,12 +97,12 @@ const tickets = {
   'K-11': asked(11, status(3, 'CLOSED')), 'K-12': asked(12, { gate_hold: { head: 'h12' } }), 'K-13': asked(13, status(13, 'MERGED')),
 };
 const QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
-write(QUEUE, JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { added_at: ago(9 * UNREAD_LIMIT_MS), ...x }])) }));
+write(QUEUE, JSON.stringify({ version: 1, batch: 'w', concurrency: 2, promotion: { pr: 20, pr_unread: { ...past.rec, pr: 20 } }, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { added_at: ago(9 * UNREAD_LIMIT_MS), ...x }])) }));
 write(join(process.env.HOME, '.desk-autopilot', SLUG, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'w', pid: 1, at: ago(60000) }));
 const { collect } = await import(join(BIN, 'needs-you.mjs'));
 const items = collect({ now: NOW }).items.filter((i) => i.kind === 'pr-unread');
 t('AC3 needs-you lists each PR unread past the hour once: with no status, an earlier PR\'s, or held at its gate too, but not one inside the hour, merged or on a second ticket',
-  items.map((i) => [i.t.key, i.pr, i.since]).sort((a, b) => a[1] - b[1]), [7, 10, 11, 12].map((n) => [`pr-unread:K-${n}`, n, NOW - UNREAD_LIMIT_MS]));
+  items.map((i) => [i.t.key, i.pr, i.since]).sort((a, b) => a[1] - b[1]), [7, 10, 11, 12, 20].map((n) => [`pr-unread:${n === 20 ? BATCH_PR : `K-${n}`}`, n, NOW - UNREAD_LIMIT_MS]));
 const seven = items.find((i) => i.pr === 7);
 t('AC3 with the read\'s reason and the command that shows it', [/^PR #7 \(K-7\) has not been read by any pass since .*Z, so nothing moves it on: HTTP 504\./.test(seven?.need), seven?.need.includes('gh pr view 7 --repo acme/w'), seven?.actions.map((a) => a[0])], [true, true, ['done', 'not-now']]);
 
