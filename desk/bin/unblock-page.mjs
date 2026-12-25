@@ -47,13 +47,15 @@ export function mapRows(r) {
 }
 
 // The map in figures: { roots, held, needs_you, unexplained, top }. `held` counts the tickets a root holds, a
-// put-off one apart; `top` is the first row: { label, frees, who, holds_worker }, or null.
+// put-off one apart; `top` is the first row: { label, frees, who, holds_worker }, or null; and
+// `capped` is the view's.
 export function mapFigures(r) {
   const rows = mapRows(r), first = rows[0];
   return {
     roots: rows.length, held: r.items.filter((i) => i.state !== PUT_OFF).length, needs_you: rows.filter((x) => x.side === 'you').length, unexplained: r.unexplained.length,
     top: first ? { label: first.roots.length === 1 && (isPr(first.roots[0]) || ['ticket', 'outside'].includes(first.roots[0].kind)) ? first.roots[0].label : clip(titleOf(first.step), 40), frees: first.step.frees.count, holds_worker: first.step.holds_worker,
       who: first.side === 'off' ? 'put off' : first.side === 'desk' ? 'desk' : first.side === 'you' ? 'you' : first.step.who } : null,
+    ...(r.capped ? { capped: r.capped } : {}),
   };
 }
 

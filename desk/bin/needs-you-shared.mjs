@@ -1,5 +1,5 @@
 // The small helpers needs-you.mjs and the modules holding its items share.
-import { ownPr, readQueueSeen } from './batch-state.mjs';
+import { EXIT, ownPr, readQueueSeen } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { resolve } from 'node:path';
 
@@ -29,6 +29,9 @@ export const approvalLines = (key, a) => [
   ...String(a.body).split('\n'),
   `--- end of ${key}'s text awaiting approval ---`,
 ];
+// Whether a queue.mjs command did what was asked, from `q` (desk-q-model.mjs queueRun): exit 11 with nothing
+// on stderr is queue.mjs having recorded it and naming what is left for the person, on stdout.
+export const queueDid = (q) => q.ok || (q.code === EXIT.SHOW_PERSON && !q.err && !!q.out.trim());
 // n, or null where it is no finite number: the earliest of a list of times that holds none.
 export const finite = (n) => (Number.isFinite(n) ? n : null);
 // Whether batch `b` could be read: it loaded with no error and has a queue.

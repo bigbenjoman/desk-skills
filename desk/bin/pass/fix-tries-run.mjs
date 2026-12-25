@@ -385,21 +385,32 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   // in the report's recovered group.
   const tell = (line) => (instead ? ctx.report.recovered : ctx.out).push(line);
   if (ctx.dry) { tell(`fix try (dry run): would ${requeue ? 'requeue' : 'send'} ${t.key} for ${f.kind === 'capture' ? 'a capture try' : f.extra ? `an extra ${f.kind === 'rereview' ? 'review' : 'fix'} try` : `try ${f.try} of ${f.of}`} on PR #${n} — ${f.what}${insteadOf}`); return; }
-  // The try is written first, so the spawn that follows the requeue reads it; a refused requeue takes it
-  // back, and puts back the fields written with it.
-  const pairs = Object.entries(fields);
-  const prevFix = t.fix;
-  q('set', t.key, `fix=${JSON.stringify({ ...f, at: PASS_AT })}`, ...pairs.map(([k, v]) => `${k}=${v ?? 'null'}`));
-  const rq = requeue ? ctx.qRun(['requeue', t.key]) : { ok: true };
-  if (!rq.ok) {
-    q('set', t.key, `fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
-    ctx.sayWait('rerun', `${t.key}: STUCK — PR #${n} ${f.what}, and its fix try could not be requeued (${rq.out.split('\n').pop()})`);
+  const no = sendFixTry(t, f, { at: PASS_AT, fields, set: (...pairs) => { q('set', t.key, ...pairs); return null; },
+    requeue: () => { const rq = requeue ? ctx.qRun(['requeue', t.key]) : { ok: true }; return rq.ok ? null : rq.out.split('\n').pop(); } });
+  if (no != null) {
+    ctx.sayWait('rerun', `${t.key}: STUCK — PR #${n} ${f.what}, and its fix try could not be requeued (${no})`);
     return;
   }
-  const quoted = fixTryQuote(f);
-  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.red ? { red: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
+}
+
+// Sends fix try `f`, made at `at`, to ticket `t`, with the queue `fields` written beside it: writes it on the
+// ticket, requeues it and records it among the PR's tries. The try is written first, so the spawn that
+// follows the requeue reads it; a refused requeue takes it back, and puts back the fields. `set(...pairs)`
+// writes the ticket's fields and `requeue()` requeues it, each giving why it was refused, else null.
+// -> null, or why no try was sent.
+export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
+  const pairs = Object.entries(fields);
+  const prevFix = t.fix;
+  const no = set(`fix=${JSON.stringify({ ...f, at })}`, ...pairs.map(([k, v]) => `${k}=${v ?? 'null'}`)) ?? requeue();
+  if (no != null) {
+    set(`fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
+    return no;
+  }
+  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh'].filter((k) => f[k]).map((k) => [k, true]));
+  set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null');
+  return null;
 }
 
 // What ticket t's fix tries so far cost, from its worker logs as rework.mjs ticketTries matches a start to a

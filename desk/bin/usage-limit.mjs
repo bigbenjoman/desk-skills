@@ -8,6 +8,7 @@
 // A rate_limit_event that matches neither the traffic under the limit nor a rejection is reported as
 // unrecognised and never parsed by guesswork, so the pass falls back to the stall check.
 import { cutText } from './cut-text.mjs';
+import { utc } from './utc.mjs';
 
 const TYPE = 'rate_limit_event';
 // Traffic under the limit: one of these follows most API calls and says nothing about a pause.
@@ -124,4 +125,4 @@ export function limitName(type) {
 }
 
 // The reset time as the report prints it, in UTC so every reader sees the same instant.
-export const resetText = (resetsAt) => `${new Date(resetsAt * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+export const resetText = (resetsAt) => utc(resetsAt * 1000);

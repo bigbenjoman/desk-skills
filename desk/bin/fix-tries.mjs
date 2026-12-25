@@ -113,7 +113,8 @@ import {
   plainLines,
   statesPhrase,
 } from './review-plain.mjs';
-import { stepFits } from './workflow-yaml.mjs';
+import { utc } from './utc.mjs';
+import { parseOperatorChecks, stepFits } from './workflow-yaml.mjs';
 import {
   existsSync,
   readFileSync,
@@ -148,7 +149,7 @@ export function rerunGate(failing, reasons = []) {
   return runs.length ? { runs, gate: { pending: [], failedRuns: runs, reasons, failing: failing.map((f) => ({ name: f.name, runId: f.runId ? String(f.runId) : null })) } } : null;
 }
 
-export { parseOperatorChecks } from './workflow-yaml.mjs';
+export { parseOperatorChecks };
 
 export const runUrl = (repo, id) => (id ? `https://github.com/${repo}/actions/runs/${id}` : null);
 export const tries = (n) => `${n} fix ${n === 1 ? 'try' : 'tries'}`;
@@ -208,6 +209,11 @@ function splitFailing(failing, ctx) {
 // Of a gate's failing checks, those a worker fixes (splitFailing's `mine`): what the pass hands staleBase,
 // and stale-base.mjs hands staleCall, so the merge driver decides on the same checks.
 export const workerChecks = (failing, ctx) => splitFailing(failing, ctx).mine;
+// The §4 rows workerChecks splits by, as the config has them: a row that cannot be read names no check.
+export function ownerRows() {
+  const row = (id) => { try { return parseOperatorChecks(configValues(id)).checks; } catch { return []; } };
+  return { builds: row('check-builds'), operator: row('operator-checks'), premerge: row('pre-merge-steps') };
+}
 
 // Every `stuck` call carries `act`, what the person does about it as its code (step-acts.mjs), which the
 // unblock map joins steps by. This is the code of a try no worker takes, by its kind.
@@ -371,7 +377,7 @@ const REFRESH_WAIT_MS = 30 * 60 * 1000;
 export function staleCall(t, head, names, read, { base = 'the base', now = Date.now() } = {}) {
   const r = t?.base_refresh?.head === head ? t.base_refresh : null;
   if (r?.ok === true && now - Date.parse(r.at ?? '') < REFRESH_WAIT_MS) {
-    return { call: 'wait', why: `its branch was updated from ${base} at ${String(r.at).slice(0, 16).replace('T', ' ')} UTC, as it was red only where ${base} was; it waits for the run at its new head, with no re-run and no fix try` };
+    return { call: 'wait', why: `its branch was updated from ${base} at ${utc(r.at)}, as it was red only where ${base} was; it waits for the run at its new head, with no re-run and no fix try` };
   }
   if (r || !names.length) return null;
   const stale = staleChecks(t, head, names, read);
@@ -445,7 +451,7 @@ function rateLimitCall(mine, notMine, checks, r, ctx) {
   if (used === 'refused') return stuck(`GitHub refused desk's ${RERUNS_MAX} re-runs at this head`);
   const failed = mine.map((f) => completedOf(of(f))).filter(Number.isFinite);
   const due = failed.length ? Math.max(...failed) + RATE_LIMIT_WAIT_S * 1000 : NaN;
-  if ((ctx.now ?? Date.now()) < due) return { call: 'wait', why: `${RATE_LIMIT_LEAD}${said}, so ${one ? 'it is' : 'they are'} re-run once at ${new Date(due).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${mins} minutes after failing, rather than sent to a fix worker` };
+  if ((ctx.now ?? Date.now()) < due) return { call: 'wait', why: `${RATE_LIMIT_LEAD}${said}, so ${one ? 'it is' : 'they are'} re-run once at ${utc(due)}, ${mins} minutes after failing, rather than sent to a fix worker` };
   return { call: 'rerun', why: `${RATE_LIMIT_LEAD}${said}, so ${one ? 'its run is' : 'their runs are'} re-run once at this head, ${mins} minutes after failing, rather than sent to a fix worker`, gate: rerun.gate };
 }
 // A red check's error lines, as pr_status keeps them: its job's annotations, else what its failed log
@@ -1011,6 +1017,11 @@ function reviewTriesLeft(done) {
 }
 // Whether no review fix try is left (reviewTriesLeft).
 export const reviewTriesSpent = (done) => reviewTriesLeft(done) <= 0;
+// Whether ticket t's PR is out of review tries at `head`: recorded stuck there on a review not clean
+// (reviewFix), or on none readable (reviewTry), after the tries for it. One stuck on the person's gaps alone
+// (personGapsCall) is not: another review only finds them again.
+const OUT_OF_REVIEWS = /^(?:review not clean|no review verdict readable at its head) after \d+ /;
+export const outOfReviewTries = (t, head) => !!head && t?.stuck?.head === head && OUT_OF_REVIEWS.test(t.stuck.why ?? '');
 // A finding or gap as compared across heads: its first file:line, the path whole, so one holding
 // `[id]` or `(shop)` is not another file's, and its claim, the text with the markup, `F1 ·` label,
 // severity, that file:line, the seat in brackets after it and spacing taken out.
@@ -2638,6 +2649,10 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
     what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}), ...(target ? { target } : {}), ...(t.adopted ? { adopted: true } : {}) } };
 }
 
+// The unblock pass's one fresh review (unblock-tries.mjs) of a PR out of review tries, at its head: `fresh`,
+// so it goes to a head that has a verdict already, which no other review try does (reviewOnlyRefusal).
+export const freshReviewFix = ({ pr, head, ready, why }) => ({ try: 1, of: 1, pr, head, kind: 'rereview', fresh: true, what: `review its head: ${why}`, ...(ready ? { ready: true } : {}) });
+
 // A review round with nothing new to act on (config §3b review-round-change): the PR's last try is a
 // finished review try at this head, and its head, reviews and check states are as the first read of the
 // PR after that try ended found them (fix.seen). A head moved, a review posted or a check that changed
@@ -2688,12 +2703,13 @@ export const withVerdictHead = (t, pr, head) => (verdictAt(t, pr, head) ? null
   : [...(t?.verdict_heads ?? []), { pr: Number(pr), head }].slice(-VERDICT_HEADS_KEPT));
 const verdictStands = (pr, head) => `a review verdict is posted at PR #${pr}'s head ${String(head).slice(0, 12)}, and a head is reviewed once, so no review runs there again`;
 // Why queue.mjs requeue refuses t's review-only try (a rereview fix not finished), or null: a verdict is
-// posted at its head, or the PR is adopted and another review-only try already ran at that head. The
+// posted at its head, or the PR is adopted and another review-only try already ran at that head. Neither
+// refuses a `fresh` one (freshReviewFix), which is for a head reviewed already. The
 // try's own entry, which the pass writes once its first requeue succeeds, is not another: a paused or
 // failed worker's try is requeued again as the same try.
 export function reviewOnlyRefusal(t) {
   const f = t?.fix;
-  if (!f || f.finished || f.kind !== 'rereview' || !f.head) return null;
+  if (!f || f.finished || f.kind !== 'rereview' || !f.head || f.fresh) return null;
   if (verdictAt(t, f.pr, f.head)) return verdictStands(f.pr, f.head);
   const others = reviewTriesAt(t.fix_tries, f.head).filter((x) => !(f.at && x.at === f.at && !x.finished));
   if (t.adopted && others.length >= ADOPTED_REVIEW_TRIES) return `adopted PR #${f.pr} already had its review-only try at its head ${String(f.head).slice(0, 12)}, and an adopted PR gets ${ADOPTED_REVIEW_TRIES} per head`;
@@ -3231,12 +3247,13 @@ export function syncFix(t, { pr, head, base, why, draft = true }) {
 // green PR (§4 Re-check on a newer base), so it spends none of the PR's fix tries (`extra`, as ownCount
 // reads it): one per head, with the driver's day cap (MERGE_DRIVER_UPDATE_MAX) its only other bound.
 // A red PR behind its base (redSync, `red`) takes the same extra try before its next red-check try, even
-// with tries already made at its head; only a sync try there already made makes it the person's.
-export function formatSyncFix(t, { pr, head, base, why, draft = false, red = false, format = true }) {
+// with tries already made at its head; only a sync try there already made makes it the person's, unless its
+// base has a commit that try did not have (`again`, unblock-tries.mjs).
+export function formatSyncFix(t, { pr, head, base, why, draft = false, red = false, format = true, again = false }) {
   if (!head) return null;
   const done = t.fix_tries ?? [];
   const lead = `still behind ${base} after a try at ${String(head).slice(0, 9)} that did not move it`;
-  const tried = red ? done.some((x) => x.head === head && x.kind === 'sync' && x.extra && !x.withdrawn && !x.refunded) : fixedAt(done, head);
+  const tried = again ? false : red ? done.some((x) => x.head === head && x.kind === 'sync' && x.extra && !x.withdrawn && !x.refunded) : fixedAt(done, head);
   if (tried) return { call: 'stuck', act: 'update', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
   const what = red ? 'merged by a worker before its red checks are fixed' : 'merged by a worker so §4 Format runs on the merge';
   return { call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, ${what}`, base, format: red ? format : true, ...(red ? { red: true } : {}), behind: why } };
@@ -3401,14 +3418,16 @@ export function fixBrief(t, review = null) {
   }
   if (f.kind === 'rereview') {
     return [`## Review try ${f.try} of ${f.of}: PR #${f.pr}`, '',
-      f.owed
+      f.fresh
+        ? `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and ${f.what.replace(/^review its head[^:]*: /, '')}. So desk reviews its head ${String(f.head).slice(0, 12)} once more, whatever verdict stands there: make it a new run over the whole change, as round 1 with no \`since\`, never the last verdict counted again.`
+        : f.owed
         ? `Your PR #${f.pr} is open and out of draft on this branch, and the fix try before this one pushed its head ${String(f.head).slice(0, 12)} with no review of its own; CI is green on it, so you review it here: ${f.what.replace(/^review its head[^:]*: /, '')}.`
         : f.held
         ? `Your PR #${f.pr} is open and out of draft on this branch, and the merge driver will not merge it without a clean review at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`
         : f.ready
         ? `Your PR #${f.pr} is open and out of draft on this branch, and the merge driver will not rerun the check that reads its review at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`
         : `Your PR #${f.pr} is a draft on this branch, and the pass reads no review verdict at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`,
-      `${ownReview(review) ? cap(reviewStep(review, 'that head')) : 'Review that head with desk-review and post the review on the PR (desk-review Phase 7)'}, so its verdict marker is on the head. Change no code in this try: a P0, a P1, a listed P2 or a gap the review finds goes to a fix worker at the next pass.`, '',
+      `${ownReview(review) ? cap(reviewStep(review, 'that head')) : 'Review that head with desk-review and post the review on the PR (desk-review Phase 7)'}, so its verdict marker is on the head. Change no code in this try: ${f.fresh ? 'with its review tries spent, what the review still finds goes to the person' : 'a P0, a P1, a listed P2 or a gap the review finds goes to a fix worker at the next pass'}.`, '',
       ...targetedBrief(ownReview(review) ? null : f.targeted),
       ...adoptedFirstBrief(f, ownReview(review)),
       ...savedChecksBrief(f.target, ownReview(review)),

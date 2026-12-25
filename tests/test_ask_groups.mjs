@@ -1,5 +1,6 @@
 // suite: what only a person can do, as ranked, numbered groups, and one answer recorded on every member
 // layer: L2
+// budget: 60 DS-1813 (each answer runs the real commands over fixture queues; 35 and 43 CPU s on two CI runs, 2026-12-25)
 // covers: desk/bin/ask-groups.mjs desk/bin/digest.mjs desk/bin/step-acts.mjs
 // buildAsks over in-memory maps, then the real list, an answer and a check-in over fixture queues under a
 // throwaway HOME, DESK_HOME and config root. Nothing touches your real ~/.claude or state.
@@ -351,11 +352,13 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
 }
 {
   // Tickets in a batch with more than one item: a step of the person's others merge after, one whose review gaps
-  // were routed to someone and whose PR an ask waits on, and a question beside a proposal and an ask about it.
+  // were routed to someone, whose PR an ask waits on and desk has stopped trying, and a question beside a proposal
+  // and an ask about it.
   const open = (pr) => ({ state: 'done', lane: 'A', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', head: 'a'.repeat(40), base: 'main', checks: [] } });
   place('acme__both', {
     'DP-1': { state: 'parked', lane: 'A', park: { question: labelPark({ labels: ['sam-step'] }, ['sam-step']), since: ago } }, 'DP-2': { ...open(21), merge_after: 'DP-1' },
-    'DR-1': { ...open(22), gap_step: { pr: 22, routed: { to: 'Joni Park', role: 'designer', at: ago, ask: 'Which layout?' } } },
+    'DR-1': { ...open(22), gap_step: { pr: 22, routed: { to: 'Joni Park', role: 'designer', at: ago, ask: 'Which layout?' } },
+      unblock_stop: { pr: 22, head: 'a'.repeat(40), holds: [], tried: [{ what: 'a fresh review', at: ago }, { what: 'a fresh review', at: ago }], at: ago } },
     'DQ-1': asks('Which colour?', ago, { lane: 'A' }),
     'DS-1': { state: 'parked', lane: 'C', park: { question: labelPark({ labels: ['sam-step'] }, ['sam-step']), since: ago } }, 'DS-2': { ...open(23), merge_after: 'DS-1' },
     'DW-1': asks('Which size?', ago, { lane: 'A', result: { pr: 31 } }), 'DX-1': asks('Which font?', ago, { lane: 'A' }),
@@ -373,6 +376,8 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   const done = cli('answer', String(step.n), 'not-now', 'Sam Person');
   t('AC3 an answer on a person\'s step reaches its row and the item of what waits on it', [done.code, /both DP-1: put off/.test(done.out), /both step:DP-1: put off/.test(done.out)], [0, true, true]);
   t('AC3 a PR whose gaps were routed to someone is asked of them, and its answer is not refused', [gaps?.who, gaps?.recommendation], ['Joni Park', 'send Joni Park one message about all of it, then answer not-now']);
+  const listed = spawnSync(process.execPath, [join(BIN, 'needs-you.mjs'), 'list', '--json', '--no-settle', 'both'], { encoding: 'utf8', env: process.env, cwd: T }).stdout;
+  t('DS-1813 AC3 that note says what desk tried on the PR, which has no second item', [/DR-1 waits on Joni Park[^\n]*Desk has stopped trying this PR itself: 2 tries/.test(listed), listed.includes('unblock-stop:DR-1')], [true, false]);
   const off = cli('answer', String(gaps.n), 'not-now');
   t('AC3 not-now reaches the note that it was routed, and an ask that waits on its ticket', [off.code, /routed:DR-1: put off/.test(off.out), new RegExp(`ask:${wait}: put off`).test(off.out)], [0, true, true]);
   const said = cli('answer', String(question.n), 'answer', 'Blue.');

@@ -9,9 +9,12 @@
 //                                     tickets it freed and `freed` which: { startable, closes }; `diff` is the
 //                                     file holding what desk discarded, and `pr` the PR it opened, else null
 //   didDetail(line)                -> what a line says came of it, naming its saved diff
+//   cappedToday(lines, now)        -> { at, cap } where the repo's review and fix tries for the UTC day are used
+//                                     up (unblock-tries.mjs), else null
 //   triesOf(lines, root, now)      -> how many times desk has tried `root`, or null where it did in the last day
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { utcDay } from './desk-spend.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
 
 export const CLEARED_DAYS = 7;
@@ -31,6 +34,12 @@ export function ledgerLines(file) {
   let raw = '';
   try { raw = readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return jsonEvents(raw);
+}
+
+// A try sent since the last `capped` line had a higher cap to go out under.
+export function cappedToday(lines, now = Date.now()) {
+  const last = lines.findLast((e) => e.result === 'sent' || e.result === 'capped');
+  return last?.result === 'capped' && utcDay(last.at) === utcDay(now) ? { at: last.at, cap: last.cap } : null;
 }
 
 export function clearedRoots(lines, { now = Date.now() } = {}) {

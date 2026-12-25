@@ -5561,6 +5561,11 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC1 AC2 a stuck PR\'s item by its assignee, by its reviewers where only an approval holds it, and the person\'s on their own ticket or one they hold',
     JSON.stringify(itemOwners('stuck1861', 'stuck-pr:U-2', 'stuck-pr:U-1', 'stuck-pr:U-3', 'stuck-pr:U-4')), JSON.stringify(['Chris Anthony', 'Chris Anthony', null, null]));
   t('DS-1861 AC2 a stalled PR\'s item by its assignee', JSON.stringify(itemOwners('stalls1861', 'merge-stall:V-1', 'merge-stall:V-2', 'merge-stall:V-3')), JSON.stringify(['Chris Anthony', null, null]));
+  {
+    const { stateDir, q } = world('stalls1861'), v = q.tickets['V-1'], stop = { pr: v.pr_status.pr, head: v.pr_status.head, holds: [], tried: [], at: v.pr_status.at };
+    const stopped = { slug: 'acme__stalls1861', stateDir, q: { ...q, tickets: { ...q.tickets, 'V-1': { ...v, unblock_stop: stop } } } };
+    t('DS-1813 AC3 and by its assignee once desk stops trying it, as is the stop\'s own item', JSON.stringify(['merge-stall:V-1', 'unblock-stop:V-1'].map((k) => N.itemOwner(stopped, k))), JSON.stringify(['Chris Anthony', 'Chris Anthony']));
+  }
   // A step only a named batch's ticket waits on, and an ask about a named batch's ticket, are both put off in the
   // standing batch's folder, so its pass reads the repo's other batches for whose each is.
   put('named1861', { port: 4873, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['production'], people: { 'Production owner': 'Pat Prod (pat-prod)' }, tickets: { 'M-1': parked('A', 30, 'Which plan name goes on the invoice?') } });
