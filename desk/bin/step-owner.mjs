@@ -19,6 +19,7 @@ import {
   repoPermission,
 } from './desk-env.mjs';
 import { parseHoldNote, samePr } from './desk-q-merge-holds.mjs';
+import { ENV_OWNERS, lackedEnv } from './env-access.mjs';
 import {
   approvalHand,
   approvalOnly,
@@ -26,6 +27,8 @@ import {
 } from './feedback-options.mjs';
 import {
   draftHasGaps,
+  measureGapFor,
+  measureNeeds,
   personGapsIn,
   stuckFindings,
 } from './fix-tries.mjs';
@@ -275,11 +278,30 @@ export function ownerOfStep(slug, { key = null, assignee = null, text = '', opts
   if (who) return { name: who, why: `its ticket is assigned to them ${isIssue(key) ? 'on GitHub' : 'in Jira'}` };
   const people = peopleOf(slug), role = envRole(text, people.lacks, opts);
   if (!role) return null;
-  const names = myNames(slug), o = ownerOf(role, people, { me: names.at(-1) });
+  const o = holderOf(slug, role, people);
   const lacks = `it needs ${role.replace('-owner', '')} credentials, which config §4 says you do not have`;
-  if (o && !names.some((n) => same(n, o.name))) return { name: o.name, why: `${lacks}, and gives to them as ${o.label}` };
+  if (o) return { name: o.name, why: `${lacks}, and gives to them as ${o.label}` };
   return { none: `${lacks[0].toUpperCase()}${lacks.slice(1)}, and names no one else for: name who has them on the ${ROLES[role]} row with /desk-setup.` };
 }
+// Who but the person config gives the credentials of `role`'s environment to (route-step.mjs ownerOf), or null.
+function holderOf(slug, role, people) {
+  const names = myNames(slug), o = ownerOf(role, people, { me: names.at(-1) });
+  return o && !names.some((n) => same(n, o.name)) ? o : null;
+}
+// Who runs measurement gap `gap`'s command where it needs credentials the person lacks: { env, row, name, label },
+// `name` null where config names no one, or null where it needs none of them. The gap stays the person's to answer,
+// so words that make a step theirs (envRole) change nothing here. `$STAGING_DATABASE_URL` is read as its words.
+function measureTaker(slug, gap) {
+  const need = measureNeeds(gap);
+  if (!need) return null;
+  const people = peopleOf(slug), cmd = need.cmd.replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, (v) => v.replace(/_/g, ' '));
+  const env = lackedEnv(`${cmd}\n${need.why}`, people.lacks);
+  if (!env) return null;
+  const role = ENV_OWNERS[env], o = holderOf(slug, role, people);
+  return { env, row: ROLES[role], name: o?.name ?? null, label: o?.label ?? null };
+}
+// Review gap `gap` as needs-you lists it: a measurement says who runs its command where the person cannot.
+export const measureGap = (slug, gap) => measureGapFor(gap, measureTaker(slug, gap));
 // Who but the person takes step ticket `key`, from what the tickets waiting on it ([batch, ticket] pairs)
 // last read of it: its assignee, the pass's read before triage's, and its summary.
 export const stepOwner = (slug, waits, key, triageOf) => ownerOfStep(slug, { key, ...readOf(waits, key, triageOf) });

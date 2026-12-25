@@ -182,7 +182,7 @@ export function* decideUndraft(snap) {
   for (const { t, s } of snap.drafts) {
     const n = s.pr;
     const v = yield { type: 'pr-view', key: t.key, pr: n };
-    if (!v || typeof v !== 'object') { yield out(`undraft: PR #${n} (${t.key}) could not be read; the next pass tries again`); continue; }
+    if (!v || typeof v !== 'object') continue; // pass/pr-unread.mjs says it, with the read's reason
     const head = v.headRefOid;
     const spine = t.key === snap.spine || t.spine_check != null || t.approved === true;
     // A verdict for an older head holds at this one when only clean merges of the base and empty commits came since.

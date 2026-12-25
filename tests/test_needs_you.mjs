@@ -109,6 +109,7 @@ function put(name, r) {
     // Plan-first work is listed at once unless a world sets its own wait.
     `| Plan-first wait before needs-you (hours) | \`4\` | \`${r.planFirstWait ?? 0}\` |\n` +
     (r.levers ? `| Phase 0 levers | \`none\` | \`${r.levers}\` |\n` : '') +
+    (r.auto ? `| Auto-unblock | \`shadow\` | \`${r.auto}\` |\n| Unblock: untended Dependabot PRs | \`shadow\` | \`${r.auto}\` |\n` : '') +
     (r.deadRoots ? `| Wait graph: dead roots | \`shadow\` | \`${r.deadRoots}\` |\n` : '') +
     (r.required ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Required checks | ${r.required.map((c) => `\`${c}\``).join(', ')} |\n` : '') +
     (r.dependabot ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Dependabot merge | \`${r.dependabot}\` |\n` : '') +
@@ -854,6 +855,25 @@ t('#1434 AC1 it offers no answer desk would post, and no default', acc['AC-1']?.
 t('#1434 AC1 beside a gap the person settles another way, answer stays for that one and the ready comment is still given', `${acc['AC-2']?.actions.map((a) => a[0])[0]} ${acc['AC-2']?.need.includes('settle: PERSON\'S CALL · AC4')} ${acc['AC-2']?.need.includes('It also left a requirement gap only you can accept: AC3')} ${acc['AC-2']?.need.includes('gh pr comment 72 --repo acme/acc')}`, 'answer true true true');
 t('#1434 AC2 where the PR body cannot be read, the need still says where the evidence is', `${acc['AC-2']?.need.includes('and the PR\'s evidence for it')} ${acc['AC-2']?.need.includes('Testing and Evidence sections on https://github.com/acme/acc/pull/72')}`, 'false true');
 t('#1434 AC2 a draft on such a gap gives the ready comment too, and offers no answer', `${acc['AC-3']?.need.includes('The gap only you can accept: AC3 ("the pass requeues it")')} ${acc['AC-3']?.need.includes('gh pr comment 73 --repo acme/acc')} ${acc['AC-3']?.actions.map((a) => a[0]).join()} ${acc['AC-3']?.actions.some((a) => a[1] != null)}`, 'true true resume,not-now false');
+
+// ---- DS-1937: a gap asking for a number whose command needs credentials the person lacks names who has them.
+{
+  const MG = (why) => `PERSON'S CALL · AC3: "under 300 rows" — MEASURE: \`node count.mjs\`: ${why}`;
+  const STAGING = MG('it needs staging credentials'), ASK = '[no worker can run this measurement: run `node count.mjs` and reply with the number';
+  const world = (people) => put('mg', { handle: 'me', port: 4212, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['staging'], people, tickets: {
+    'MG-1': draftPr(74, passed, { call: 'person', why: `its review verdict at ${SHA586.slice(0, 9)} is not clean (gaps=2)`, action: 'settle the gaps on #74' }),
+    'MG-2': readyPr(75, { stuck: { why: `review gaps only you can settle: ${STAGING} ${ASK}]; ${MG('refused for workers')} ${ASK}]`, pr: 75, head: 'h75' } }),
+  } });
+  onGitHub(74, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: SHA586, reviews: [review586('me', SHA586, [STAGING, MG('refused for workers')])] });
+  // Each item: whether it is the person's, its first action, who it names, and that the other gap is asked as before.
+  const seen = (words) => N.collect({ word: 'mg' }).items.map((i) => `${i.t.key} ${!i.fyi && !i.theirs} ${i.actions[0][0]} ${i.need.includes(words)} ${i.need.split(ASK).length - 1}`).sort().join(' | ');
+  const counted = () => { const c = NY.needsCount(loadRepos(Date.now(), 'mg').find((r) => r.slug === 'acme__mg')); return [...c.rows, ...c.items].map((x) => x.t.key).sort().join(); };
+  world({ 'Staging owner': 'Sam Ops' });
+  t('DS-1937 AC1 a draft\'s gap and a ready PR\'s name the Staging owner to run the command, and stay the person\'s to answer', seen('so ask Sam Ops, the Staging owner, to run `node count.mjs`'), 'MG-1 true answer true 1 | MG-2 true answer true 1');
+  t('DS-1937 AC1 and both are counted as theirs', counted(), 'MG-1,MG-2');
+  world({ 'Staging owner': 'none' });
+  t('DS-1937 AC2 with no owner named each says so and names the config row', seen('no owner is named for them: fill in the Staging owner row of config §4 People with /desk-setup'), 'MG-1 true answer true 1 | MG-2 true answer true 1');
+}
 
 put('instr', { port: 4210, beat: 1, supervised: true, tickets: {
   'SG-1': { ...draftPr(91, passed, { call: 'person', why: 'its review verdict at abc123456 is not clean (gaps=1)', action: 'settle the gaps on #91' }), branch: 'fix/SG-1-x' },
@@ -5561,6 +5581,11 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC1 AC2 a stuck PR\'s item by its assignee, by its reviewers where only an approval holds it, and the person\'s on their own ticket or one they hold',
     JSON.stringify(itemOwners('stuck1861', 'stuck-pr:U-2', 'stuck-pr:U-1', 'stuck-pr:U-3', 'stuck-pr:U-4')), JSON.stringify(['Chris Anthony', 'Chris Anthony', null, null]));
   t('DS-1861 AC2 a stalled PR\'s item by its assignee', JSON.stringify(itemOwners('stalls1861', 'merge-stall:V-1', 'merge-stall:V-2', 'merge-stall:V-3')), JSON.stringify(['Chris Anthony', null, null]));
+  {
+    const { stateDir, q } = world('stalls1861'), v = q.tickets['V-1'], stop = { pr: v.pr_status.pr, head: v.pr_status.head, holds: [], tried: [], at: v.pr_status.at };
+    const stopped = { slug: 'acme__stalls1861', stateDir, q: { ...q, tickets: { ...q.tickets, 'V-1': { ...v, unblock_stop: stop } } } };
+    t('DS-1813 AC3 and by its assignee once desk stops trying it, as is the stop\'s own item', JSON.stringify(['merge-stall:V-1', 'unblock-stop:V-1'].map((k) => N.itemOwner(stopped, k))), JSON.stringify(['Chris Anthony', 'Chris Anthony']));
+  }
   // A step only a named batch's ticket waits on, and an ask about a named batch's ticket, are both put off in the
   // standing batch's folder, so its pass reads the repo's other batches for whose each is.
   put('named1861', { port: 4873, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['production'], people: { 'Production owner': 'Pat Prod (pat-prod)' }, tickets: { 'M-1': parked('A', 30, 'Which plan name goes on the invoice?') } });
@@ -6283,6 +6308,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const depOpen = [dep(21, 'Bump x from 1.2.3 to 1.2.4'), dep(22, 'Bump y from 1.2.3 to 2.0.0'), dep(23, 'Bump z from 1.2.3 to 1.3.0'), dep(24, 'Bump w from 1.2.3 to 1.2.4', 'release')];
   t('DS-1156 AC3 a Dependabot PR the row admits is left out; a major bump, a minor at patch and one on another base are listed',
     N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => depOpen } }).items.filter((i) => i.kind === 'others-prs').flatMap((i) => i.need.match(/#2\d(?= by)/g) ?? []).filter((x, n, a) => a.indexOf(x) === n).join(), '#22,#23,#24');
+  // DS-1816: one the untended rule has the driver try, open over 7 days, is left out too; a younger one is listed.
+  put('oth1156', { port: 5156, beat: 1, handle: 'Me', dependabot: 'patch', auto: 'on', rows: { 'read-others': 'yes' }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
+  const old = (p) => ({ ...p, createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() });
+  t('DS-1816 AC3 a minor Dependabot PR open over 7 days is the driver\'s where the rule is on',
+    N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => [old(dep(25, 'Bump z from 1.2.3 to 1.3.0')), dep(26, 'Bump z from 1.2.3 to 1.3.0'), old(dep(27, 'Bump y from 1.2.3 to 2.0.0'))] } }).items.filter((i) => i.kind === 'others-prs').flatMap((i) => i.need.match(/#2\d(?= by)/g) ?? []).filter((x, n, a) => a.indexOf(x) === n).join(), '#26,#27');
   // A queue whose base differs from the default branch: the driver tries Dependabot PRs into that base.
   put('oth1156', { port: 5156, beat: 1, handle: 'Me', dependabot: 'patch', rows: { 'read-others': 'yes' }, batch: { base: 'integration' }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
   const baseOpen = [dep(31, 'Bump x from 1.2.3 to 1.2.4', 'integration'), dep(32, 'Bump y from 1.2.3 to 1.2.4', 'main')];

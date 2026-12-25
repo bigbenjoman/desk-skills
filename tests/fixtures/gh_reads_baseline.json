@@ -49,7 +49,7 @@
   "desk/bin/pass/fix-tries-run.mjs": 2,
   "desk/bin/pass/holds-run.mjs": 1,
   "desk/bin/pass/merge-stall-run.mjs": 1,
-  "desk/bin/pass/pr-facts.mjs": 6,
+  "desk/bin/pass/pr-facts.mjs": 5,
   "desk/bin/pass/pr-lists.mjs": 5,
   "desk/bin/pass/pr-read.mjs": 6,
   "desk/bin/pass/promotion-open.mjs": 2,

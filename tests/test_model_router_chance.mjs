@@ -39,16 +39,16 @@ const put = (file, row) => appendFileSync(file, `${JSON.stringify(row)}\n`);
 // One ticket whose attempts started an hour apart from `start`, merged an hour after the last unless `merged` is
 // false (its PR then closed unmerged) or null (still open).
 //   each attempt: { kind, path, model (its init event's, null for none), effort, outcome (one that never
-//   started), stop (its stop row's fields, null for no row), fix (the kind of fix try it is) }
+//   started), stop (its stop row's fields, null for no row), fix (the kind of fix try it is), runner }
 function ticket(b, key, attempts, { start = daysAgo(10), merged = true, size = 'M', type = 'Story' } = {}) {
   writeFileSync(join(b.S, 'triage', `${key}.json`), JSON.stringify({ ticket: key, type, size, files_in_scope: ['a.mjs'], existing_coverage: [], unknowns: [], inputs_hash: 'abcdef0123456789' }));
-  attempts.forEach(({ kind = 'fresh', path = 'main', model = OPUS, effort = 'high', outcome = 'spawned', stop = {}, fix = 'checks' }, i) => {
+  attempts.forEach(({ kind = 'fresh', path = 'main', model = OPUS, effort = 'high', outcome = 'spawned', stop = {}, fix = 'checks', runner = 'claude' }, i) => {
     const at = start + i * HOUR;
     const session = outcome === 'spawned' ? `${key}-s${i}` : null;
     const a = launchAttempt(b.S, { key, fix: kind === 'fix' ? { kind: fix } : null }, { kind, path, configured: 'opus', drawn: 'opus', now: () => at });
     a.end(outcome, { preflight: 'opus', session });
     if (!session) return;
-    put(join(b.S, 'workers', `${key}.runs.jsonl`), { at: iso(at), ticket: key, session, attempt: a.attempt, runner: 'claude', stage: '0', model: 'opus', effort, desk_commit: 'x' });
+    put(join(b.S, 'workers', `${key}.runs.jsonl`), { at: iso(at), ticket: key, session, attempt: a.attempt, runner, stage: '0', model: 'opus', effort, desk_commit: 'x' });
     if (model) put(join(b.S, 'logs', `${key}.log`), { type: 'system', subtype: 'init', session_id: session, model });
     if (stop) put(join(b.S, 'workers', `${key}.stops.jsonl`), { session, class: 'done', reaped: false, host_action: 'record-done', at: iso(at + HOUR / 2), ...stop });
   });
@@ -238,6 +238,17 @@ const later = (o) => ({ kind: 'resumed', path: 'handoff', ...o });
   t('a ticket whose starts or merge are not fully recorded is left out, saying which', chanceReport(read(b), { settings: small, now: NOW }).left_out,
     { model_unconfirmed: 3, several_models: 1, launch_unrecorded: 1, merge_unrecorded: 1 });
   t('and the report says each reason in words', renderReport(chanceReport(read(b), { settings: small, now: NOW })).filter((l) => /^ {2}left out, \d+: [a-z].+ .+/.test(l) && !l.includes('undefined')).length, 4);
+}
+
+{
+  // A Codex session logs no init event, and its stop row holds the model its own session log named, or null.
+  const b = batch();
+  const codex = (model) => [{ runner: 'codex', model: null, stop: { class: 'parked', host_action: 'park', observed: { model, effort: 'high' } } }];
+  ticket(b, 'CX-1', codex('gpt-6.1-sol'));
+  ticket(b, 'CX-2', codex(null));
+  const r = chanceReport(read(b), { settings: small, now: NOW });
+  t('DS-1908 a Codex ticket counts for the model its session log named, and one whose log named none is left out',
+    [r.chances.map((c) => [c.route, c.chance, c.tickets]), r.left_out], [[['codex/gpt-6.1-sol@codex:high', 1, 1]], { model_unconfirmed: 1 }]);
 }
 
 // ---- the settings, and the command ------------------------------------------------------------------

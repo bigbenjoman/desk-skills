@@ -3,30 +3,25 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chartOf, deskOf, paretoOf, PLOT } from './models-compare.js';
+import { model, modelsAt, route } from './models.fixture.js';
 import { Models } from './models.jsx';
 import { client } from './resources.js';
 import { json } from './test-server.js';
 
-const AT = new Date().toISOString();
-const SOURCE = { site: 'bench.example', licence: 'Example terms', attribution: 'Example Bench' };
+const { ago, effort, page, priced, rankedBody, compareBody: compared } = modelsAt(Date.now());
 const FX = { USD: { gbp: 0.5, as_of: '2026-12-23' } };
-const figures = (index, usd, minutes, more = {}) => ({ effort: 'high', measured: true, harness: 'claude', version: '2.1', basis: 'independent', coding_index: index, cost_micro: usd == null ? null : usd * 1e6,
-  currency: usd == null ? null : 'USD', cost_caveat: false, time_s: minutes == null ? null : minutes * 60, as_of: AT, read_at: AT, source: SOURCE, ...more });
-const priced = (at_0, at_100) => ({ gbp: { at_0, at_100 }, why: null, path: 'x', source: { site: 'prices.example', attribution: 'Example Prices' }, as_of: AT });
+const figures = (index, usd, minutes, more = {}) => { const { score, exact, ...own } = effort('high', index, usd, minutes, null, { as_of: ago(0), read_at: ago(0), ...more }); return own; };
 // Ace is best at everything but cost, Bolt the cheapest, Crux beaten by Bolt, Dune the fastest.
 const ALL = {
   Ace: { figures: figures(60, 4, 10), example: priced(2, 1) }, Bolt: { figures: figures(50, 1, 12), example: priced(1.4, 0.6) },
   Crux: { figures: figures(45, 2, 20), example: priced(3, 2.5) }, Dune: { figures: figures(40, 3, 5), example: priced(0.5, 0.1) },
   Free: { figures: figures(30, 0, 30), example: priced(0, 0) }, Aged: { figures: figures(70, 1, 1, { version: '1.0' }), example: priced(1, 1) }, Bare: { figures: { ...figures(null, null, null), measured: false, harness: null, version: null, source: null }, example: { gbp: null, why: 'no_price', path: null, source: null, as_of: null } },
 };
-const catalogue = () => ({ v: 1, rev: 1, asOf: AT, stale: false, state: 'current', next: null, total: 6, fx: FX,
-  ranking: { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, version: '2.1', currency: 'USD', scores_read_at: AT, sources: ['bench.example'] },
-  items: Object.entries(ALL).map(([id, x], i) => ({ id, publisher: 'Glint', release: id, weights: 'closed', weight_licence: null, runnable: true, prohibited: false, desk_default: null, best_effort: 'high', rank: i + 1,
-    efforts: [{ ...x.figures, score: 90 - i, exact: 90 - i }], routes: [{ id: `r-${id}`, provider: 'anthropic', path: id, effort: 'high', harness: 'claude', region: 'eu', tools: [], covered: true, runnable: true, plans: [{ kind: 'claude', plan: null }], held: [] }] })) });
+const catalogue = () => rankedBody('balance', Object.entries(ALL).map(([id, x], i) => model(id, [{ ...x.figures, score: 90 - i, exact: 90 - i }], { rank: i + 1, routes: [route('claude', { id: `r-${id}`, path: id, effort: 'high', tools: [], plans: [{ kind: 'claude', plan: null }] })] })), { fx: FX });
 const compareBody = (ids) => {
   const items = ids.map((id) => ({ id, effort: 'high', model: { id: id.split(':')[0], release: id.split(':')[0] }, routes: [], ...ALL[id.split(':')[0]] }));
   const versions = new Set(items.filter((i) => i.figures.measured).map((i) => i.figures.version));
-  return { v: 1, rev: 1, state: 'current', items, differs: versions.size > 1 ? ['version'] : [], unmeasured: [], example: { input: 1000000, output: 100000 }, fx: FX };
+  return compared(items, { differs: versions.size > 1 ? ['version'] : [], fx: FX });
 };
 const row = (id, more) => ({ id, attempts: 0, retries: 0, accepted: 0, unverified: 0, ms: null, per_task_usd: null, status: 'insufficient_evidence', why: ['no_attempts'], ...more });
 const HOUR = 3_600_000;

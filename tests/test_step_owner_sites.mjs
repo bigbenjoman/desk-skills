@@ -81,6 +81,7 @@ const LINES = {
   'pass/evidence-failures.mjs': [['fail the same way and wait on this', BASE]],
   'pass/fix-tries-run.mjs': [['${apart ? c.beside.base : ','the base\'s red alone, or beside it only what stepCause read as the person\'s'], ['a worker on the PR posts the verdict again', GAP], ["own === 'step' ? 'answer' : own", HERE]],
   'pass/fix-tries.mjs': [['OUTAGE — ', BASE], ["if (line) yield waitOn(null, 'step', line)", BASE]],
+  'pass/pr-unread.mjs': [['PR UNREAD — ', MACHINE]],
   'pass/promotion-pr.mjs': [
     ['was closed without merging', BASE], ['stays draft: ${step.why}', BASE], ['has a clean review at its head, but config', BASE], ['stays draft: ${why}. Review it yourself', BASE], ['is back in draft', BASE], ['but no merge driver merges it', BASE],
     ["waiting(s.approval ?? 'step'", HERE], ['no merge driver is running to merge it', BASE],
@@ -120,6 +121,7 @@ const ASKS = {
   'release-watch.mjs': [['addAsk(state, text, now)', MACHINE]],
   'roadmap-sync.mjs': [['Roadmap: ${words}', MACHINE], ['measures table', MACHINE]],
   'tmp-sweep.mjs': [["settles: 'tmpfs'", MACHINE]],
+  'unblock-backlog.mjs': [["settles: 'admit', contract", ADMIT]],
 };
 const ENDED = 'a check its `end` just read as the person\'s: one with another owner is pushed to nobody';
 const PUSHES = {
@@ -133,6 +135,7 @@ const REPO = 'the repo\'s default branch or its production, which no ticket\'s a
 const ITEMS = {
   'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['loginOwnerItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['triageRouteItem(', MACHINE], ['codexStopItem(', MACHINE]],
   'needs-you-promotion.mjs': [['promotionItems(', BASE], ['epicReviewItems(', BASE]],
+  'needs-you-unblock.mjs': [['stopItems(', 'handed on by needs-you.mjs unblockStops, its only caller']],
   'needs-you-uploads.mjs': [['pageItems(', MACHINE], ['faultItems(', MACHINE]],
   'needs-you.mjs': [
     ['unsetItem(', MACHINE], ['gapItem(', MACHINE], ['artifactsItem(', 'a design only the person\'s session can read'], ['templatesItem(', MACHINE], ['noPrItem(', QUEUE],

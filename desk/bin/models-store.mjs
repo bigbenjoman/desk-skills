@@ -202,8 +202,10 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
 // Every record revision `was` or one before it held, as last published.  -> [{ table, record }]
 const everRecorded = (was) => [...tablesOf(was.snapshot).flatMap(([table, rows]) => rows.map((record) => ({ table, record }))), ...was.retired];
 
+// The hash a revision records account `account` (loginAccount's key) of a `kind` subscription by.
+export const accountHash = (kind, account) => sha256(`${kind} ${account}`);
 // The account each listed subscription spends, hashed, by its kind and name; none where it cannot be read.
-const accountHashes = (subs) => new Map((subs.errors.length ? [] : subscriptionPools(subs)).filter((a) => a.account).flatMap((a) => a.names.map((n) => [`${a.kind} ${n}`, sha256(`${a.kind} ${a.account}`)])));
+const accountHashes = (subs) => new Map((subs.errors.length ? [] : subscriptionPools(subs)).filter((a) => a.account).flatMap((a) => a.names.map((n) => [`${a.kind} ${n}`, accountHash(a.kind, a.account)])));
 // The account each entitled pool is the allowance of, hashed, where it can be read.  -> { <pool id>: hash }
 function poolAccounts(entitlements, subs) {
   const hashes = accountHashes(subs);
@@ -295,6 +297,16 @@ export function amend(owner, make, { usage, now = Date.now() } = {}) {
   });
 }
 
+// What `owner`'s revision in force says is theirs: each subscription it entitles a route to, as `<kind> <name>`, and
+// the account each one's pool was published for, hashed (accountHash), where it could be read then.
+//   -> { names: Set, accounts: Set }, or null where the revision cannot be read
+export function claimsOf(owner, { usage } = {}) {
+  const got = revisionNow(checkedDir(owner, usage), owner);
+  if (got.state === 'unreadable') return null;
+  const mine = got.body?.snapshot.entitlements ?? [];
+  return { names: new Set(mine.map((e) => `${e.subscription.kind} ${e.subscription.name}`)), accounts: new Set(mine.map((e) => got.body.accounts[e.pool_id]).filter(Boolean)) };
+}
+
 // ---- the read model ------------------------------------------------------------------------------------
 // Whether model `m`'s weights are `open`, its `weight_licence` the licence they are under, or `closed`, else `unknown`.
 export const weightsOf = (m) => (m.weight_licence !== null ? 'open' : m.missing?.weight_licence === 'not_applicable' ? 'closed' : 'unknown');
@@ -313,8 +325,9 @@ function heldBy(e, windows, sub, spends, published, now) {
   ];
 }
 
-// `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each
-// pool once with its windows and the routes that draw on it. `held` says why a route may not be used,
+// `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each of those
+// with the `windows` of its pool that limit the route's model, and each pool once with all of its windows and
+// the routes that draw on it. `held` says why a route may not be used,
 // empty only where one of its entitlements stands and no source's catalogue that has listed its path holds
 // it (models-catalogue.mjs catalogueHolds), whose reasons alone are `catalogue_held`.
 // `price_changed_at` is when one of them last saw its price move, null where none has. With no snapshot to trust there
@@ -333,7 +346,7 @@ export function readModels(owner, { usage, subs = readSubscriptions(E.subscripti
     const sub = listed.find((x) => x.tool === e.subscription.kind && x.name === e.subscription.name) ?? null;
     const mine = windows.filter((w) => w.pool_id === e.pool_id && (w.model_ids === null || w.model_ids.includes(modelOf.get(e.route_id))));
     const spends = accounts.get(`${e.subscription.kind} ${e.subscription.name}`);
-    return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, mine, sub, spends, got.body.accounts[e.pool_id], now) };
+    return { ...e, plan: sub ? planOf(sub) : null, windows: mine, held: heldBy(e, mine, sub, spends, got.body.accounts[e.pool_id], now) };
   });
   const models = new Map(s.models.map((m) => [m.id, { ...m, weights: weightsOf(m) }])), entitled = new Map(s.routes.map((r) => [r.id, []]));
   for (const e of entitlements) entitled.get(e.route_id).push(e);
