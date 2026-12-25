@@ -560,6 +560,12 @@ import {
   standingDir,
 } from './needs-you-shared.mjs';
 import {
+  UNBLOCK_STOP,
+  stopItems,
+  stopOf,
+  stopWords,
+} from './needs-you-unblock.mjs';
+import {
   FAULT,
   PAGE,
   faultItems,
@@ -2172,7 +2178,7 @@ export function itemOwner(r, key, register = undefined) {
 }
 const STUCK = `${SP.STUCK_PR}:`;
 // Batch `r`'s items of the kind `key` is, where needs-you can hand that kind to someone else (a ticket's own and a step apart).
-const ownedItems = (r, key, register) => [[FOLLOW, (b) => followItems(b, null, register)], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])], [`${MERGE_STALL}:`, (b) => mergeStalls([b])],
+const ownedItems = (r, key, register) => [[FOLLOW, (b) => followItems(b, null, register)], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])], [`${MERGE_STALL}:`, (b) => mergeStalls([b])], [`${UNBLOCK_STOP}:`, (b) => mergeStalls([b])],
   [ASK, (b) => askItems(repoBatches(b).map((x) => ({ ...x, asks: x.batch == null ? readAsks(x.stateDir) : [] })))]].find(([kind]) => key.startsWith(kind))?.[1](r) ?? [];
 // Who but the person takes step `key`, by name, or null, from the tickets of any of the repo's batches that wait on it.
 const stepTaker = (r, key) => SO.stepOwner(r.slug, repoBatches(r).flatMap((b) => Object.values(b.q?.tickets ?? {})
@@ -2884,10 +2890,12 @@ const stuckItems = (batches, now) => SP.stuckPrItems(batches, triageOf, now).fla
   if (SO.ownApproval(r.slug, t, w)) return [];
   return [{ ...s, item: SO.handed(r, t, s.item, { w, assignee: triageOf(r, t.key)?.assignee, mine: () => t.state === 'parked' && ownRowPark(r, t) }) }];
 });
-// The stalled PRs' items (pass/merge-stall.mjs), each handed the same way; one no ticket has is kept on a ticket waiting behind it, so it stays the person's.
-const mergeStalls = (batches) => mergeStallItems(batches).map((s) => {
+// The stalled PRs' items (pass/merge-stall.mjs), and those the unblock pass stopped trying (needs-you-unblock.mjs), each
+// handed the same way; a stalled one no ticket has is kept on a ticket waiting behind it, so it stays the person's.
+const rowKeys = (r) => new Set(needsRows(r).map((x) => x.t.key));
+const mergeStalls = (batches) => [...mergeStallItems(batches), ...stopItems(batches, rowKeys)].map((s) => {
   const { r } = s, t = r.q.tickets[s.item.ticket];
-  return t.merge_stall.ticketless || holdsKept(t) ? s : { ...s, item: SO.handed(r, t, s.item, { w: prWhy(r, t), assignee: triageOf(r, t.key)?.assignee }) };
+  return (s.item.kind === MERGE_STALL && t.merge_stall.ticketless) || holdsKept(t) ? s : { ...s, item: SO.handed(r, t, s.item, { w: prWhy(r, t), assignee: triageOf(r, t.key)?.assignee }) };
 });
 const ownRowPark = (r, t) =>!!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
@@ -2959,7 +2967,7 @@ function itemFor(r, x, reads, finds) {
   if (x.pr) {
     const stuck = stuckOf(t, r.ctx);
     const gapLines = reads && draftHasGaps(t) ? draftGapsOf(r, t, reads) : null;
-    const need = prPlain(r, t, gapLines, reads), note = [captureNote(stuck), doneNote(t), routeNote(t)].filter(Boolean).join(' ');
+    const need = prPlain(r, t, gapLines, reads), note = [stopWords(stopOf(t)), captureNote(stuck), doneNote(t), routeNote(t)].filter(Boolean).join(' ');
     // Closed unmerged: nothing merges it, so the ticket leaves the batch, or goes back for a new PR.
     if (t.pr_status?.state === 'CLOSED') return { kind: 'pr', need, note, actions: [['drop', 'its PR was closed without merging, so nothing will merge it; drop takes the ticket out of the batch and removes its clean worktree'], ['requeue'], ['not-now']] };
     const openPr = (...actions) => ({ kind: 'pr', need, note, actions: [...actions, SEND_BACK, ['not-now']] });
@@ -3644,7 +3652,7 @@ export function causeOf(i) {
 // ticket's PR, and `approve` the write its park waits for the person to approve, its body verbatim.
 // A key record answers through recordRepoItem: an item of the repo's own, not a queue ticket's.
 function repoItem(ticket) {
-  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK);
+  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket.startsWith(`${UNBLOCK_STOP}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK);
 }
 // Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
 // item's only for an ask's answer (never a choice, whose options are named by the session that asked)

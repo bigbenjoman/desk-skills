@@ -238,15 +238,26 @@ export function epicAcceptCall(rec, v, accepted) {
   return { call: 'spawn', fix: { kind: 'review', try: n, of: n, head: v.head, pr: v.pr, accepted } };
 }
 
+// An epic PR out of review tries that the unblock pass granted one fresh review (unblock-tries.mjs), on `stuck`
+// (promotion.review_stuck) as `fresh`: { at, why }. One try per grant, known by its time, outside
+// FIX_TRIES_MAX too. -> null, or spawn (fix)
+export function epicFreshCall(rec, v, stuck) {
+  const fresh = stuck?.pr === v.pr ? stuck.fresh : null;
+  const tries = (rec?.tries ?? []).filter((x) => x.kind === 'review' && x.pr === v.pr);
+  if (!fresh || tries.some((x) => x.fresh === fresh.at)) return null;
+  const n = tries.filter(countedTry).length + 1;
+  return { call: 'spawn', fix: { kind: 'review', try: n, of: n, head: v.head, pr: v.pr, fresh } };
+}
+
 // Whether a review try of the epic PR `v` ({ pr, head, state, isDraft }, or null) is due, for the pass to
 // claim its slot: it is an open draft whose head was read, no try of the base is running, and it is one
-// of its FIX_TRIES_MAX, or, once they are spent, the one more an acceptance an earlier pass recorded on
-// `stuck` (promotion.review_stuck, as pass/promotion-pr.mjs writes it) starts.
+// of its FIX_TRIES_MAX, or, once they are spent, the one more that `stuck` (promotion.review_stuck, as
+// pass/promotion-pr.mjs writes it) starts: by an acceptance an earlier pass recorded, or by a fresh grant.
 export function epicTryDue(rec, v, stuck) {
   if (v?.state !== 'OPEN' || !v.isDraft || v.head == null || rec?.running) return false;
   const c = epicReviewCall(rec, v, { alive: false }).call;
   const acc = stuck?.pr === v.pr ? stuck.accepted : null;
-  return c === 'spawn' || (c === 'stuck' && !!acc && epicAcceptCall(rec, v, acc).call === 'spawn');
+  return c === 'spawn' || (c === 'stuck' && ((!!acc && epicAcceptCall(rec, v, acc).call === 'spawn') || epicFreshCall(rec, v, stuck) != null));
 }
 
 const acceptedBy = (a) => `${a.by} accepted ${a.gaps.join(', ')} on the PR at ${a.at}${a.url ? ` (${a.url})` : ''}`;
@@ -269,6 +280,7 @@ export function epicReviewBrief({ base, source, epic, fix }) {
     `Epic PR #${fix.pr} for ${epic} merges ${base} (at ${short(fix.head)}) into ${source}. Every child has merged into ${base}, so this PR is the whole epic as one change.`,
     fix.accepted
       ? `Its ${FIX_TRIES_MAX} review tries are spent, and ${acceptedBy(fix.accepted)}, so this one more try reviews its head with those gaps accepted: put each in the results file's \`accepted\` list, linked to that comment (desk-review Phase 5, "A gap the person accepted"). A head with no clean review after it goes to the person.`
+      : fix.fresh ? `Its ${FIX_TRIES_MAX} review tries are spent, and ${fix.fresh.why}, so desk reviews its head once more, whatever verdict stands there: make it a new run over the whole change, as round 1 with no \`since\`. A head with no clean review after it goes to the person.`
       : `This is try ${fix.try} of ${fix.of}. A head with no clean review after a try, or after try ${fix.of}, goes to the person.`, '',
   ].join('\n');
 }

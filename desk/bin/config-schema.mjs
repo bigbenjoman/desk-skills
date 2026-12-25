@@ -1058,6 +1058,7 @@ export const ROWS = Object.freeze([
   v('unblock-idle-passes', '3b', 'Unblock pass: idle passes', 'whole', '2', dflt('2')),
   v('unblock-held-tickets', '3b', 'Unblock pass: tickets held', 'whole', '3', dflt('3')),
   v('unblock-held-hours', '3b', 'Unblock pass: hours held', 'number', '4', dflt('4')),
+  v('unblock-daily-tries', '3b', 'Unblock pass: tries a day', 'whole', '4', dflt('0')),
   v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-base-format', '3b', 'Settle: format and codegen on a red base', 'off-shadow-on', 'shadow', dflt('off')),
   v('wait-graph-dead-roots', '3b', 'Wait graph: dead roots', 'off-shadow-on', 'shadow', dflt('off')),

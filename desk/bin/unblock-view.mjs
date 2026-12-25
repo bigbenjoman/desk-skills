@@ -10,7 +10,8 @@
 // A view: { v, at, fingerprint, unread, repos: [{ slug, me, headline, counts, roots, path, items, unexplained,
 // cleared }] }. `me` is the person whose steps are the reader's own. A kept view has `cleared` and each root's
 // `returned` (withHistory, and `whole` and `whole_at` while a queue is unread); buildView alone, which reads
-// no ledger and has no earlier build to compare with, has neither.
+// no ledger and has no earlier build to compare with, has neither. Nor has it `capped`, which a kept view has
+// while the repo's review and fix tries for the day are used up (unblock-ledger.mjs cappedToday).
 //   counts       { waiting, needs, putoff, running }: ticket rows, as desk-q groups them, and the tickets a
 //                worker is on. A needs-you item that is no ticket's row (a check after merge, an ask of the
 //                repo) has no node in the graph, so none here
@@ -62,7 +63,7 @@ import { archivePath } from './queue-store.mjs';
 import { approvalCovers } from './standing.mjs';
 import { stepAct } from './step-acts.mjs';
 import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
-import { CLEARED_DAYS, clearedRoots, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
+import { CLEARED_DAYS, cappedToday, clearedRoots, ledgerFile, ledgerLines, utcDay } from './unblock-ledger.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
 const VERSION = 3;
@@ -538,9 +539,9 @@ function inputFiles(repos) {
 // on where the caller runs.
 const fingerprint = (repos, person) => inputsPrint(inputFiles(repos), [fileURLToPath(import.meta.url), person ?? '']);
 
-// What the ledger says desk cleared in repo `slug`. One that cannot be read lists none.
-function clearedIn(slug, now) {
-  try { return clearedRoots(ledgerLines(ledgerFile(E.batchPaths(slug).state)), { now }); } catch { return []; }
+// The ledger's lines for repo `slug`: none where it cannot be read.
+function ledgerIn(slug) {
+  try { return ledgerLines(ledgerFile(E.batchPaths(slug).state)); } catch { return []; }
 }
 
 // The entries of a view's `unread` that are repo `slug`'s: loadBatches names each by the repo or its queue's path.
@@ -552,8 +553,8 @@ export const unreadOf = (unread, slug) => (unread ?? []).filter((u) => u.startsW
 // waits cross repos: such a view adds no missing root to `cleared`, and keeps the repos of the last build that
 // read every queue as `whole`, and its time as `whole_at`, for the next to compare with. `ledgerOf(slug)` is
 // what desk recorded clearing there: a line of it stands for the missing root it names, where it is later than
-// the last build that had that root.
-export function withHistory(view, last, ledgerOf = () => []) {
+// the last build that had that root. `cappedOf(slug)` is cappedToday's answer there.
+export function withHistory(view, last, ledgerOf = () => [], cappedOf = () => null) {
   const day = (iso) => String(iso).slice(0, 10); // cut-ok: a date
   const known = last?.v === VERSION, whole = known ? last.whole ?? last.repos ?? [] : [], seen = known ? last.whole_at ?? last.at : null;
   const was = new Map(whole.map((r) => [r.slug, r])), blind = !!view.unread?.length;
@@ -564,7 +565,8 @@ export function withHistory(view, last, ledgerOf = () => []) {
     const recorded = (x) => ledger.some((l) => l.id === x.id && l.at > (x.seen ?? ''));
     const missing = [...gone.map(({ id, key, label, kind, action, who, desk_may_act, frees }) => ({ id, key, label, kind, action, who, desk_may_act, frees: frees.count, at: view.at, seen })), ...(before?.cleared ?? []).filter((x) => !x.freed)]
       .filter((x) => day(x.at) === day(view.at) && !here.has(x.id) && !recorded(x));
-    return { ...r, roots: r.roots.map((x) => ({ ...x, returned: returned(x) })), cleared: [...ledger, ...missing].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)) };
+    const capped = cappedOf(r.slug);
+    return { ...r, ...(capped ? { capped } : {}), roots: r.roots.map((x) => ({ ...x, returned: returned(x) })), cleared: [...ledger, ...missing].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)) };
   }) };
 }
 
@@ -579,7 +581,7 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
   };
   const build = (fp) => {
     const { batches, unread } = loadBatches({ slugs: repos.map((r) => r.slug) });
-    return withHistory({ ...buildView(batches, { now, slugs: repos.map((r) => r.slug), ...options }), fingerprint: fp, unread }, readJson(file), (slug) => clearedIn(slug, now));
+    return withHistory({ ...buildView(batches, { now, slugs: repos.map((r) => r.slug), ...options }), fingerprint: fp, unread }, readJson(file), (slug) => clearedRoots(ledgerIn(slug), { now }), (slug) => cappedToday(ledgerIn(slug), now));
   };
   let fp = fingerprint(repos, options.person);
   const last = kept(fp);
@@ -603,11 +605,15 @@ function clearedLine(c) {
   const at = c.at.slice(0, 16).replace('T', ' '); // cut-ok: a time
   return `${at} UTC ${c.action}${c.detail ? ` (${c.detail})` : ''}: freed ${freed.length ? `${freed.length} (${freed.join(', ')})` : 'no ticket'}`;
 }
-// A repo's view as plain lines: its headline, then its path, then what desk recorded clearing.
-export function unblockLines(r) {
+// What `capped` says while its UTC day lasts, or null: a view is kept past midnight.
+export const cappedWords = (capped, now = Date.now()) => (capped && utcDay(capped.at) === utcDay(now) ? `the day's ${capped.cap} review and fix tries are used, so desk sends no more until 00:00 UTC` : null);
+
+// A repo's view as plain lines: its headline, the day's tries used up, its path, then what desk recorded clearing.
+export function unblockLines(r, now = Date.now()) {
   const byDesk = (r.cleared ?? []).filter((c) => c.freed);
   const n = (list, word) => (list.length ? `${word} ${list.length}` : null);
-  return [r.headline, ...r.path.map((s) => {
+  const capped = cappedWords(r.capped, now);
+  return [r.headline, ...(capped ? [`Unblock pass: ${capped}.`] : []), ...r.path.map((s) => {
     const does = [n(s.frees.startable, 'lets start'), n(s.frees.closes, 'closes'), n(s.frees.later, 'helps free')].filter(Boolean).join(', ');
     return `${s.step}. ${s.action} (${WHO[s.desk_may_act](s)})${does ? `: ${does}` : ''}${s.after.length ? `, after step ${s.after.join(', ')}` : ''}`;
   }), ...(r.unexplained.length ? [`Not explained: ${r.unexplained.map((u) => u.key).join(', ')}`] : []),

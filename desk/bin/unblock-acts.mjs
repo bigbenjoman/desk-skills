@@ -25,8 +25,8 @@
 //   actsMade(past, tick)                -> how many repairs the ledger has for the tick `tick`
 //   driverStarts({ slug, past, since, tick, idle, wanted }) -> { entries, hold }: the lines of a driver start
 //              the step did not ask for, or `hold` where MAX_ACTS are made and it waits for the next tick
-// A `result` is asked (the driver, not yet seen running), cleared or failed. A failed try is not made again
-// while its `inputs` stand.
+// A `result` is asked (the driver, not yet seen running), cleared or failed, and for the tries it takes from
+// unblock-tries.mjs, sent. A failed try is not made again while its `inputs` stand.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
@@ -46,15 +46,15 @@ import { graphOptions, loadBatches } from './wait-graph.mjs';
 export const MAX_ACTS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const print = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16); // cut-ok: a hash
+export const print = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16); // cut-ok: a hash
 const NONE = { startable: [], closes: [] };
-const entry = (e) => ({ trigger: 'tick', batch: null, act: null, who: 'desk', authority: 'desk-auto', desk_may_act: 'yes', frees: NONE, since: null, ...e });
+export const entry = (e) => ({ trigger: 'tick', batch: null, act: null, who: 'desk', authority: 'desk-auto', desk_may_act: 'yes', frees: NONE, since: null, ...e });
 const freesOf = (r) => (r ? { startable: r.frees.startable, closes: r.frees.closes } : NONE);
 const nameOf = (b) => b.batch ?? 'standing';
 
 // `fn` with the batch at `stateDir` held as a pass holds it, so none starts a worker or runs its checks
 // meanwhile. -> null where a pass holds it already.
-async function heldAsPass(stateDir, fn) {
+export async function heldAsPass(stateDir, fn) {
   const file = join(stateDir, 'orchestrator.lock');
   if (tryLockFile(file, { by: 'unblock-pass.mjs' }) !== true) return null;
   try { return await fn(); } finally { unlockFile(file); }

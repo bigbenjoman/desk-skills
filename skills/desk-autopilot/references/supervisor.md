@@ -104,7 +104,11 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   starts without the step's asking is recorded and counted too, and waits for the next tick where this
   one has made 3 repairs), a failing check's §4 Health fixes run, placeholder values put back in a waiting ticket's env file, and the put-off register's duplicate lines
   merged. Each has a ledger line with its result, and one that cleared is on the map as already cleared
-  for 7 days. At `report` it only says them;
+  for 7 days. After them, within the same 3, it sends review and fix tries (`unblock-tries.mjs`), at most
+  §3b "Unblock pass: tries a day" in a UTC day and none where that row is unset: one fresh review of a PR
+  out of review tries that 3 or more tickets wait behind, and a merge of the base into a red PR behind it.
+  Each is queued for the next pass to start in a worker slot. It stops on a PR after 2 tries that change
+  nothing it frees, and Needs you then says what was tried. At `report` it only says them;
 - after its batches, rebuilds each repo's unblock map (`unblock-refresh.mjs`) where an input has
   changed or the last build is 10 minutes old, for the page `w` opens in desk-q;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
