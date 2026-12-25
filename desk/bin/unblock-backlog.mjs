@@ -6,7 +6,7 @@
 //   asks     the refused tickets with an open question on a reserved topic (decisions.mjs reservedQuestions),
 //            in one needs-you item that recommends the drafts. Nothing is written to those
 //
-//   backlogActs({ slug, mine, view, past, now, dir, admit }) -> { records, todo }, as unblock-acts.mjs has them
+//   backlogActs({ slug, mine, view, past, now, dir }) -> { records, todo }, as unblock-acts.mjs has them
 //   refusedKeys(mine) -> the keys of every ticket the last runs that fill a free slot refused
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -50,13 +50,13 @@ function runAdmit(key) {
 
 // ---- the batched ask ---------------------------------------------------------------------------
 
-export const ASK_PREFIX = 'Refused for a free slot on a question only you settle:';
+const ASK_PREFIX = 'Refused for a free slot on a question only you settle:';
 const WORDS = 400;
 const askOf = (t) => `${t.key}: ${clipText(t.questions.join(' · ').replace(/\s+/g, ' '), WORDS)}`;
 const draftOf = (t) => `${t.key}: ${t.drafts.map((c, i) => `AC${i + 1}: ${c}`).join(' · ').replace(/\s+/g, ' ')}`;
 
 // The one needs-you item for refused tickets `asks` ([{ key, questions, drafts }]): { text, contract }.
-export function batchedAsk(asks) {
+function batchedAsk(asks) {
   const keys = asks.map((t) => t.key), drafted = asks.filter((t) => t.drafts.length);
   const admit = `/desk-admit ${keys.join(' ')}`;
   return {
@@ -87,7 +87,7 @@ function askAct({ slug, asks, dir, now }) {
 
 // ---- both --------------------------------------------------------------------------------------
 
-export function backlogActs({ slug, mine, view, past, now, dir, admit = runAdmit }) {
+export function backlogActs({ slug, mine, view, past, now, dir }) {
   // The map has the root only while a slot is free, and `dead` where the person put it off.
   const root = view?.roots.find((r) => r.id === `backlog:${slug}`);
   if (!root || root.dead) return { records: [], todo: [] };
@@ -98,14 +98,15 @@ export function backlogActs({ slug, mine, view, past, now, dir, admit = runAdmit
     if (!missing && !OPEN_QUESTIONS.test(why ?? '')) continue;
     const rec = standing?.triage?.(key) ?? null, questions = rec ? reservedQuestions(rec) : [];
     if (questions.length) asks.push({ key, questions, drafts: draftedCriteria(rec) ?? [] });
-    // Admitting an epic starts its batch, which a tidy-up of its text is no reason to do.
+    // Admitting an epic starts its batch, which a tidy-up of its text is no reason to do. One with no record
+    // yet is refused by the admit.
     else if (missing && !HAS_PR.test(why) && !(rec && (noTestableOutcome(rec) || isEpic({ name: rec.type })))) bare.push(key);
   }
   const due = bare.map((key) => ({ key, id: `regroom:${slug}:${key}` })).map((c) => ({ ...c, tries: triesOf(past, c.id, now) })).find((c) => c.tries != null);
   const regroom = due ? [{
     entries: [ledgerEntry({ root: due.id, kind: 'regroom', key: due.key, action: `write the criteria triage drafts into ${due.key} and admit it`, frees: { startable: [due.key], closes: [] }, inputs: inputsOf('regroom', due.key, due.tries) })],
     run: (es) => {
-      const r = admit(due.key);
+      const r = runAdmit(due.key);
       if (r.ran === false) return null;
       if (r.admitted) return es.map((e) => ({ ...e, result: 'cleared', detail: r.wrote ? 'its criteria were written and it was admitted' : 'it was admitted' }));
       return es.map((e) => ({ ...e, frees: FREES_NONE, result: 'failed', detail: `${r.wrote ? 'its criteria were written, but ' : ''}it was not admitted: ${clipText(r.why, WORDS)}` }));

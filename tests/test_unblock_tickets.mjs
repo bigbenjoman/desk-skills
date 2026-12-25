@@ -323,6 +323,10 @@ execFileSync('git', ['init', '-q', '-b', 'main', main]);
 
   // A triage that finds a reserved question writes nothing, and the next tick asks.
   const PRICE = 'What does a bolt cost? (recommended: £4)';
+  const plain = 'h2. Outcome\nThe loom weaves.\n';
+  fresh(); rec('LOOM-6', { unknowns: [PRICE], renders: false, lint: [...lint, { severity: 'blocking', rule: 'design', message: 'no design link and no "No UI." line' }] }); refused({ 'LOOM-6': BARE }); jira({ 'LOOM-1': { description: '' }, 'LOOM-6': { description: plain } });
+  step();
+  t('DS-1815 AC2 nor is the Design section of one that shows nothing', [desc('LOOM-6') === plain, sent('edit').length, root('LOOM-6')], [true, 0, ['failed regroom:LOOM-6']]);
   fresh(); rec('LOOM-6', { unknowns: [PRICE] }); refused({ 'LOOM-6': BARE }); jira({ 'LOOM-1': { description: '' }, 'LOOM-6': { description: text } });
   step();
   t('DS-1815 AC2 with a reserved question open nothing is written to the ticket', [desc('LOOM-6') === text, sent('edit').length, root('LOOM-6')], [true, 0, ['failed regroom:LOOM-6']]);
@@ -343,6 +347,9 @@ execFileSync('git', ['init', '-q', '-b', 'main', main]);
   refused({ 'LOOM-4': `${BARE}; open PR #5`, 'LOOM-5': BARE, 'LOOM-6': BARE });
   step();
   t('DS-1815 AC1 one with a PR open, an epic, and one with no testable outcome are left to the person', [triaged(), did()], [[], []]);
+  fresh(); rec('LOOM-5', { type: 'Epic' }); refused({ 'LOOM-5': BARE }); jira({ 'LOOM-1': { description: '' }, 'LOOM-5': { description: text } });
+  step();
+  t('DS-1815 AC1 an epic a rule refused, so with no record, has no batch started', [existsSync(join(queueDir, 'batches')), desc('LOOM-5') === text, ledger().find((e) => e.kind === 'regroom')?.detail], [false, true, 'it was not admitted: an epic: admitting it starts its feature batch, which the unblock pass never does: /desk-admit LOOM-5 starts it']);
   fresh(); rec('LOOM-6'); refused({ 'LOOM-6': BARE }); queue({ 'LOOM-1': { state: 'running', running_at: ago(0.1) }, 'LOOM-2': { state: 'running', running_at: ago(0.1) } });
   step();
   t('DS-1815 AC1 with no slot free nothing is done', [triaged(), did()], [[], []]);

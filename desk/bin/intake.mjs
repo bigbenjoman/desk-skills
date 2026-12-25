@@ -1291,7 +1291,8 @@ async function settle(key, rec, { state, reg, now, by, started, lines, admitted,
 // With `untilRelease`, each ticket is admitted held until queue.mjs release, whatever becomes of its
 // blockers: the same checks, with no worker started and no plan drafted, so an epic is refused.
 // With `draftCriteria` (the unblock pass, unblock-backlog.mjs) the criteria triage drafted are written into
-// a Jira ticket too, and into no ticket with an open question on a reserved topic.
+// a Jira ticket too. Nothing is written into a ticket with an open question on a reserved topic, and an epic
+// is refused, as admitting it starts its batch.
 export async function admitByHand(keys, { state = E.stateDir(), by = 'hand', front = false, into = null, base = null, session = false, assign = null, untilRelease = false, draftCriteria = false, now = new Date(), onLine = () => {} } = {}) {
   mkdirSync(state, { recursive: true });
   return withLock(state, () => byHand([...new Set(keys)], { state, by, front, into, base, session, assign, untilRelease, draftCriteria, now, onLine }));
@@ -1513,6 +1514,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
     }
     if (!t.rec) { (t.limit ? limited : triageFailed).add(key); return refuse(key, `${t.why}: ${triageAgain(t, key)}`); }
     if (isEpic({ name: t.rec.type })) {
+      if (draftCriteria) return refuse(key, `an epic: admitting it starts its feature batch, which the unblock pass never does: /desk-admit ${key} starts it`);
       if (untilRelease) return refuse(key, 'an epic: admitting it starts its feature batch and drafts its plan, which no hold keeps back: admit its children with --until-release instead');
       // Each epic runs as its own feature batch, beside the standing batch and any other epic's.
       if (liveFeatureBatches().some((b) => b.name === key)) return refuse(key, `an epic, and its feature batch ${key} is already running: admit its children, which join that batch`);
@@ -1541,11 +1543,13 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
     // Sections desk writes from the ticket itself go in, and the ticket is linted again, before it is
     // placed; one whose text states no testable outcome is asked of the person once, on needs-you.
     let rec = t.rec;
-    try {
-      const f = fillTicket(key, rec, { state, ...(draftCriteria ? { criteria: !reservedQuestions(rec).length, unasked: true } : {}) });
-      f.lines.forEach(say);
-      rec = f.rec;
-    } catch (e) { say(`fill: ${key} not filled: ${e.message}`); }
+    if (!draftCriteria || !reservedQuestions(rec).length) {
+      try {
+        const f = fillTicket(key, rec, { state, ...(draftCriteria ? { criteria: true, unasked: true } : {}) });
+        f.lines.forEach(say);
+        rec = f.rec;
+      } catch (e) { say(`fill: ${key} not filled: ${e.message}`); }
+    }
     if (noTestableOutcome(rec)) {
       const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit', on: key });
       say(`needs-you: ${added ? 'recorded' : 'already records'} writing acceptance criteria for ${key}`);

@@ -3,8 +3,8 @@
 // go through one at a time. Desk files one ticket for the repo to renumber or regenerate it at merge time,
 // once for each file.
 //
-//   counterTickets({ slug, mine, past, now, dir, root, globs, file }) -> { records, todo }, as unblock-acts.mjs
-//                             has them. `globs`: §4 Generated files' (unblock-generated.mjs generatedGlobs)
+//   counterTickets({ slug, mine, past, now, dir, root, globs }) -> { records, todo }, as unblock-acts.mjs has
+//                             them. `globs`: §4 Generated files' (unblock-generated.mjs generatedGlobs)
 //   collisions(root, prs, globs) -> [{ file, base, kind: 'generated' | 'counter', names, prs: [number] }] of the
 //                             open PRs `prs` ([{ number, head, base }]), those into one base read against each other
 //
@@ -13,9 +13,9 @@
 // in <repo state>/unblock-counters.json ({ print, found }) until a head, a base or the globs change.
 //
 // A file is generated where §4 Generated files names it, .gitattributes marks it linguist-generated, its path
-// says so, or its first lines do. A lockfile is not taken for one: its package manager settles a conflict in it. A version counter is a
-// line `<a name holding version, revision or counter>: <number>` whose number both PRs change, or the number
-// alone in a file so named.
+// says so, or its first lines do. A lockfile is not taken for one: its package manager settles a conflict in
+// it. A version counter is a line `<a name holding version, revision or counter>: <number>` whose number both
+// PRs change, or the number alone in a file so named.
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -108,7 +108,7 @@ function found({ prs, dir, root, globs }) {
 // ---- the ticket --------------------------------------------------------------------------------
 
 const list = (c) => andList(c.prs.map((n) => `#${n}`));
-export const summaryOf = (c) => (c.kind === 'generated' ? `Regenerate ${c.file} at merge time` : `Renumber the version in ${c.file} at merge time`);
+const summaryOf = (c) => (c.kind === 'generated' ? `Regenerate ${c.file} at merge time` : `Renumber the version in ${c.file} at merge time`);
 export function bodyOf(c, day) {
   const gen = c.kind === 'generated', what = gen ? 'the generated file' : `the version counter (${c.names.join(', ')})`;
   return [
@@ -181,7 +181,7 @@ function fileTicket(slug, c, now) {
   return `filed ${key} for ${list(c)}`;
 }
 
-export function counterTickets({ slug, mine, past, now, dir, root, globs = [], file = fileTicket }) {
+export function counterTickets({ slug, mine, past, now, dir, root, globs }) {
   const prs = root ? openPrs({ mine, dir, repo: row(slug, 'gh-repo'), now }) : [];
   if (prs.length < 2) return { records: [], todo: [] };
   const byFile = new Map(found({ prs, dir, root, globs }).map((c) => [c.file, c]));
@@ -190,7 +190,7 @@ export function counterTickets({ slug, mine, past, now, dir, root, globs = [], f
     if (tries == null || past.some((e) => e.root === id && e.result === 'cleared')) return [];
     return [{
       entries: [ledgerEntry({ root: id, kind: 'counter', key: c.file, action: `file a ticket to ${c.kind === 'generated' ? 'regenerate' : 'renumber'} ${c.file} at merge time, which ${list(c)} change`, inputs: inputsOf('counter', c.file, tries) })],
-      run: (es) => { const detail = file(slug, c, now); return es.map((e) => ({ ...e, result: 'cleared', detail })); },
+      run: (es) => { const detail = fileTicket(slug, c, now); return es.map((e) => ({ ...e, result: 'cleared', detail })); },
     }];
   });
   return { records: [], todo };
