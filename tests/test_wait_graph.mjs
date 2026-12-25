@@ -958,8 +958,10 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     const r = readiness(buildGraph([batch('acme__app', '/s/h', {
       'H-1': { state: 'running' }, 'H-2': { state: 'queued' }, 'H-3': todo({ open_questions: 1 }), 'H-4': todo({ cycle_link: 'H-1' }),
       'H-5': { state: 'parked', park: { question: 'Which copy?' } }, 'H-6': todo(), 'H-7': todo({ deferred: true }),
+      'H-8': todo({ usage_paused: { type: 'credit:vercel-token-pass', resets_at: null } }),
     })]));
     t('DS-1892 a deferred child no pass starts here is not ready', why(r, '/s/h\tH-7'), j(['state deferred']));
+    t('DS-1762 one waiting for its subscription\'s credit is not ready', why(r, '/s/h\tH-8'), j(['state out of credit']));
     t('DS-1892 only a triaged ticket with nothing open is ready', ready(r), j(['H-6']));
     // A ticket whose last triage did not finish, which the pass starts only on its own open PR.
     const dir = join(T, 'unfinished');

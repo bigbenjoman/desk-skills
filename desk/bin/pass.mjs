@@ -5411,7 +5411,7 @@ PASS_CLOCK.mark('trust pins'); // ----------------------------------------------
 PASS_CLOCK.mark('spawn'); // ---------------------------------------------------------------
 const fresh = CTX.fresh;
 const all = Object.values(fresh.tickets);
-const CREDIT_WAITS = await CW.creditWaits(CTX, CHAIN_IN.pin, all, WORKTREES);
+const CREDIT_WAITS = await CW.creditWaits(CTX, CHAIN_IN.pin, PIN_MOVED, all, WORKTREES);
 // Every running ticket, and of them those on this computer and those in a cloud session: a cloud
 // session holds no local slot, so only `running` counts toward the batch's number, the repo and machine
 // caps and the memory pool, while the cloud ones count toward §3b "Cloud sessions at once".
@@ -5898,7 +5898,7 @@ const atFront = (t) => placedFront(t) && !CREDIT_WAITS.has(t.key) && !runningKey
 const sweepGo = new Set();
 for (const t of all) {
   if (!isSweepKey(t.key) || !['queued', 'triaged', 'parked'].includes(t.state) || runningKeys.has(t.key) || toHandoff(t)) continue;
-  const ready = readyToStart(t) && !blockersOf(t).length;
+  const ready = readyToStart(t) && !CREDIT_WAITS.has(t.key) && !blockersOf(t).length;
   const holders = ready ? [...new Set(budgetHolds(CTX, t).flatMap((h) => [...h.by, ...h.handoff, ...h.elsewhere.map((o) => `${o.key} in ${batchLabel(o.batch)}`)]))] : [];
   const r = ready ? timedSweepWait(holders, { wait: t.sweep_wait, now: PASS_AT, maxH: SWEEP_WAIT.hours })
     : { wait: t.sweep_wait?.released ? t.sweep_wait : null, go: !!t.sweep_wait?.released, lapsed: null };
@@ -7496,7 +7496,7 @@ const firstFor = {};
 for (const { t, h } of handoffFronts()) for (const k of h.front) (firstFor[k] ??= new Set()).add(t.key);
 const heldBehind = (x, handoffs) => budgetHolds(CTX, x).some((h) => h.handoff.some((k) => handoffs.has(k)));
 // A higher ticket held anyway holds a lower one for a shared file only while it may start soon.
-const startsSoon = (k) => startsSoonOf(fresh.tickets[k], (t) => unverified(t) || collidesWithRunning(t));
+const startsSoon = (k) => startsSoonOf(fresh.tickets[k], (t) => CREDIT_WAITS.has(t.key) || unverified(t) || collidesWithRunning(t));
 // Each ticket's recorded holds (priority_holds, spawn-order.mjs timedPriorityHold), less those whose
 // higher ticket has started or left the queue since.
 const holdsLive = (t) => Object.fromEntries(Object.entries(t.priority_holds ?? {})
@@ -7646,7 +7646,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // A round asked for as a later stage that resumeRound sent back to Stage 0 is a fresh Codex build on a
   // Codex repo (stagePick): its login is that subscription's again, or it waits for it.
   pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) });
-  if (!pick) { loginRefused.push(t.key); launch.end('no_login', { preflight: null, pre: null }); continue; }
+  if (!pick) { CW.pinRefused(CTX, t); loginRefused.push(t.key); launch.end('no_login', { preflight: null, pre: null }); continue; }
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
   // (limitPreflight).
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
@@ -8172,7 +8172,7 @@ const admitCandidate = (key) => {
   const { admitted, limited, failed, untriaged, assigned, why } = intakeAdmit(key);
   return admitted ? { admitted: true, assigned } : { admitted: false, retry: limited || failed, stop: untriaged, why };
 };
-const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !lowMemory && !MAINT.hold && !TIMED.hold;
+const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !CW.newWorkWaits(CTX, PIN_MOVED) && !lowMemory && !MAINT.hold && !TIMED.hold;
 if (FREE_SLOT) {
   // Both listings read PRs through the pass's own lists and kept reads, the admit's open list brought up to date first.
   const listing = (now) => (o) => runList({ ...o, prs: passPrs({ lists: prListsNow(), view: (n) => keptPr(n, 'state,mergedAt'), now }) });
@@ -10019,8 +10019,8 @@ PASS_CLOCK.mark('deadlines'); // -----------------------------------------------
 // hung worker once per head at on, and only says it at shadow; "Progress clock pauses for test runs"
 // (unset is off) pauses the progress clock for a ticket's test runs (pass/deadlines-run.mjs reads both).
 const { handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, logRestart, logRunAware, closedRuns: closedRunsOf } = deadlineConfig(E, STATE);
-// Pacing holds no fix try, which stays spawnable under it.
-const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
+// Its subscription's used-up credit holds one first; pacing holds no fix try, which stays spawnable under it.
+const handoffHoldOf = (key) => (CREDIT_WAITS.has(key) ? `its subscription refuses a start: ${CREDIT_WAITS.get(key).why}` : held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
   ?? (baseHold ? 'the batch base holds every spawn this pass'
     : USAGE_HOLD || usageStop ? `${limitName(USAGE_HOLD?.type)} holds every spawn and resume`
     : envStop ? 'claude cannot start on this computer (an environment outage), so nothing spawns'

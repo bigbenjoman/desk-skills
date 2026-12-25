@@ -34,6 +34,7 @@ import {
   walkChain,
 } from './limit-chain.mjs';
 import {
+  creditMark,
   sameLogin,
   toHandoff,
   toResume,
@@ -171,7 +172,7 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
 // such a worker to move.   -> { why, paused: the credit and its reset, as a queue row keeps them } | null
 function baseCreditHeld(ctx) {
   const gate = pinnedToTokenPass(ctx.repoSub) && ctx.repoGo?.kind === 'limit' && !ctx.baseMoved ? ctx.repoGo : null;
-  return gate && { why: `${subTitle(gate.sub)} is ${gate.why}; ${ctx.pinStays}`, paused: { type: creditType(gate.sub.tool), resets_at: gate.resetsAt ?? null } };
+  return gate && { why: `${subTitle(gate.sub)} is ${gate.why}; ${ctx.pinStays}`, paused: creditMark(creditType(gate.sub.tool), gate.resetsAt ?? null) };
 }
 // The pick for ticket `t` where the pinned repo's order takes it (`moved`, chainAfter's), or undefined
 // where it does not: new coding work only, as chainTakes reads it. One an older order marked as moved

@@ -97,6 +97,8 @@ export function sectionsOf(rows) {
 export function shownHold(wait) {
   if (wait == null) return 'none';
   if (/^waits for you to archive cloud session /.test(wait)) return 'archive';
+  // The pass leaves a ticket out of its candidates while its subscription has no credit, so it records no hold.
+  if (/^waits for the .+ credit limit(, which resets |$)/.test(wait)) return 'none';
   if (/\(collides on |\(shared files\)/.test(wait)) return 'collision';
   if (/^workers set to 0$/.test(wait)) return 'slots';
   // The pass counts a ticket the test lock queue held under slots, as it would have started in one.
