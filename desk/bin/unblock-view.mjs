@@ -65,6 +65,7 @@ import { approvalCovers } from './standing.mjs';
 import { stepAct } from './step-acts.mjs';
 import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
 import { CLEARED_DAYS, cappedToday, clearedRoots, didDetail, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
+import { utc } from './utc.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
 const VERSION = 3;
@@ -602,9 +603,8 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
 
 function clearedLine(c) {
   const freed = [...new Set([...c.freed.startable, ...c.freed.closes])];
-  const at = c.at.slice(0, 16).replace('T', ' '); // cut-ok: a time
   const said = didDetail(c);
-  return `${at} UTC ${c.action}${said ? ` (${said})` : ''}: freed ${freed.length ? `${freed.length} (${freed.join(', ')})` : 'no ticket'}`;
+  return `${utc(c.at)} ${c.action}${said ? ` (${said})` : ''}: freed ${freed.length ? `${freed.length} (${freed.join(', ')})` : 'no ticket'}`;
 }
 // What `capped` says while its UTC day lasts, or null: a view is kept past midnight.
 export const cappedWords = (capped, now = Date.now()) => (capped && utcDay(capped.at) === utcDay(now) ? `the day's ${capped.cap} review and fix tries are used, so desk sends no more until 00:00 UTC` : null);

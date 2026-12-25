@@ -113,6 +113,7 @@ import {
   plainLines,
   statesPhrase,
 } from './review-plain.mjs';
+import { utc } from './utc.mjs';
 import { parseOperatorChecks, stepFits } from './workflow-yaml.mjs';
 import {
   existsSync,
@@ -376,7 +377,7 @@ const REFRESH_WAIT_MS = 30 * 60 * 1000;
 export function staleCall(t, head, names, read, { base = 'the base', now = Date.now() } = {}) {
   const r = t?.base_refresh?.head === head ? t.base_refresh : null;
   if (r?.ok === true && now - Date.parse(r.at ?? '') < REFRESH_WAIT_MS) {
-    return { call: 'wait', why: `its branch was updated from ${base} at ${String(r.at).slice(0, 16).replace('T', ' ')} UTC, as it was red only where ${base} was; it waits for the run at its new head, with no re-run and no fix try` };
+    return { call: 'wait', why: `its branch was updated from ${base} at ${utc(r.at)}, as it was red only where ${base} was; it waits for the run at its new head, with no re-run and no fix try` };
   }
   if (r || !names.length) return null;
   const stale = staleChecks(t, head, names, read);
@@ -450,7 +451,7 @@ function rateLimitCall(mine, notMine, checks, r, ctx) {
   if (used === 'refused') return stuck(`GitHub refused desk's ${RERUNS_MAX} re-runs at this head`);
   const failed = mine.map((f) => completedOf(of(f))).filter(Number.isFinite);
   const due = failed.length ? Math.max(...failed) + RATE_LIMIT_WAIT_S * 1000 : NaN;
-  if ((ctx.now ?? Date.now()) < due) return { call: 'wait', why: `${RATE_LIMIT_LEAD}${said}, so ${one ? 'it is' : 'they are'} re-run once at ${new Date(due).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${mins} minutes after failing, rather than sent to a fix worker` };
+  if ((ctx.now ?? Date.now()) < due) return { call: 'wait', why: `${RATE_LIMIT_LEAD}${said}, so ${one ? 'it is' : 'they are'} re-run once at ${utc(due)}, ${mins} minutes after failing, rather than sent to a fix worker` };
   return { call: 'rerun', why: `${RATE_LIMIT_LEAD}${said}, so ${one ? 'its run is' : 'their runs are'} re-run once at this head, ${mins} minutes after failing, rather than sent to a fix worker`, gate: rerun.gate };
 }
 // A red check's error lines, as pr_status keeps them: its job's annotations, else what its failed log

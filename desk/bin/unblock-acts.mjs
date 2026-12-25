@@ -51,7 +51,7 @@ import { notNowPath, readRegister, registerMerges } from './not-now.mjs';
 import { backlogActs, refusedKeys } from './unblock-backlog.mjs';
 import { counterTickets } from './unblock-counters.mjs';
 import { designCopies } from './unblock-designs.mjs';
-import { entry, freesOf, heldAsPass, nameOf, print } from './unblock-entry.mjs';
+import { entry, freesOf, heldAsPass, mainCheckout, nameOf, print } from './unblock-entry.mjs';
 import { fieldRepairs } from './unblock-fields.mjs';
 import { generated, generatedGlobs } from './unblock-generated.mjs';
 import { lineKey } from './unblock-ledger.mjs';
@@ -161,10 +161,8 @@ function checks({ slug, batches, mine, rootOf, now, fixes }) {
 
 // §4 Env files and Env placeholder prefixes, and the main checkout they are copied from.
 function envSource() {
-  const { envFiles, placeholders } = envRows(E), files = envFileRels(envFiles);
-  let main = null;
-  try { main = E.repoRoot(); } catch { /* no main checkout to copy from */ }
-  return { files, placeholders, main };
+  const { envFiles, placeholders } = envRows(E);
+  return { files: envFileRels(envFiles), placeholders, main: mainCheckout() };
 }
 const text = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
 // The env file `rel` of worktree `wt`, or null where it is missing, or resolves outside the worktree.
@@ -228,11 +226,9 @@ function registers({ slug, mine, now }) {
 function ticketParts(at) {
   const { slug, mine } = at, dir = E.batchPaths(slug).state, unread = [];
   const part = (what, look) => { try { return look(); } catch (e) { unread.push(`${what} could not be looked at: ${String(e?.message ?? e).split('\n')[0]}`); return { records: [], todo: [] }; } };
-  let root = null;
-  try { root = E.repoRoot(); } catch { /* no main checkout to read PRs from */ }
   const parts = [
     part('repeated ticket fields', () => fieldRepairs({ ...at, dir, refused: refusedKeys(mine) })),
-    part('PRs that change one counter', () => counterTickets({ ...at, dir, root })),
+    part('PRs that change one counter', () => counterTickets({ ...at, dir, root: mainCheckout() })),
     part('refused candidates', () => backlogActs({ ...at, dir })),
   ];
   return { parts, unread };

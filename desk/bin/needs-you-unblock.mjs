@@ -7,7 +7,7 @@ import { prStatusOf } from './batch-state.mjs';
 import { timeOf } from './desk-q-model.mjs';
 import { sameHead } from './merge-log.mjs';
 import { andList } from './needs-you-contract.mjs';
-import { utc } from './needs-you-shared.mjs';
+import { utc } from './utc.mjs';
 
 export const UNBLOCK_STOP = 'unblock-stop';
 

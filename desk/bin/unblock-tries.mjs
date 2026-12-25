@@ -28,7 +28,7 @@ import { formatSyncFix, freshReviewFix, outOfReviewTries, ownerRows, prInConflic
 import { evaluateGate, parseStateChecks, stateFailing } from './gate.mjs';
 import { queueDid } from './needs-you-shared.mjs';
 import { sendFixTry } from './pass/fix-tries-run.mjs';
-import { entry, heldAsPass, print } from './unblock-entry.mjs';
+import { entry, heldAsPass, mainCheckout, print } from './unblock-entry.mjs';
 import { lineKey } from './unblock-ledger.mjs';
 import { loadBatches } from './wait-graph.mjs';
 
@@ -184,7 +184,6 @@ function checkRows() {
   try { state = E.configValues('state-checks'); } catch { /* the row's default */ }
   return { state: parseStateChecks(state).checks, ...ownerRows() };
 }
-const mainCheckout = () => { try { return E.repoRoot(); } catch { return null; } };
 
 export function tierTwo({ slug, view, past, cap, now = Date.now(), batches = loadBatches({ slugs: [slug] }).batches, rows = checkRows(), repo = mainCheckout(), lagOf = prBaseLag }) {
   const prs = batches.filter((b) => b.repo === slug).flatMap((b) => openPrs(b, { slug, view, rows })).sort((a, b) => b.holds.length - a.holds.length || a.pr - b.pr);

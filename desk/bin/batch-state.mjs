@@ -38,6 +38,7 @@ import {
   keys as keysIn,
   mergedPrs,
 } from './queue-store.mjs';
+import { utc } from './utc.mjs';
 import {
   existsSync,
   readFileSync,
@@ -226,7 +227,7 @@ export function mergedTailPr(t) {
 // writeBrief).
 export function mergedTailSteps(t, pr, mergedAt = null) {
   const stage = t.handoff_stage != null ? [`handoff_stage=${t.handoff_stage}`] : [];
-  const at = mergedAt ? ` at ${String(mergedAt).slice(0, 16).replace('T', ' ')} UTC` : '';
+  const at = mergedAt ? ` at ${utc(mergedAt)}` : '';
   return {
     before: stage.length ? ['set', t.key, 'handoff_stage=null'] : null,
     refused: ['set', t.key, `merged_tail=${pr}`, ...stage],

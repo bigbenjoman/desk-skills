@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import * as S from './mirror/store.mjs';
 import { DEGRADED_ENV, FRESH_MS, VIEW_FIELDS, issuesRead, listRead, readMode, viewOf } from './mirror/reads.mjs';
 import { settledCopy } from './mirror/client.mjs';
-import { utc } from './needs-you-shared.mjs';
+import { utc } from './utc.mjs';
 
 const MIRROR_JS = join(dirname(fileURLToPath(import.meta.url)), 'mirror', 'mirror.mjs');
 // How long a read the mirror fetches on demand may wait for it.
