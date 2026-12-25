@@ -133,13 +133,21 @@ export function readerOf(root, rev, dir, name) {
   return null;
 }
 
-// A commit on <base> that deletes each <dir>/<name>/ and has .gitignore ignore <dir>/, built in a
-// temporary index so no checkout is touched. -> its sha.
-export function deleteCommit(root, base, dir, names, message) {
+// A commit on <base> with the paths <files> removed, built in a temporary index so no checkout is touched.
+// `also(env)` changes that index further. -> its sha.
+export function removeCommit(root, base, files, message, also = () => {}) {
   return withTempIndex((env) => {
     git(root, ['read-tree', base], { env });
-    const files = gitRaw(root, ['ls-files', '-z', '--', ...names.map((n) => `${dir}/${n}/`)], { env }).split('\0').filter(Boolean);
     if (files.length) gitRaw(root, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: `${files.join('\0')}\0` });
+    also(env);
+    const tree = git(root, ['write-tree'], { env });
+    return git(root, ['commit-tree', tree, '-p', base, '-m', message]);
+  });
+}
+// The same that deletes each <dir>/<name>/ and has .gitignore ignore <dir>/. -> its sha.
+export function deleteCommit(root, base, dir, names, message) {
+  const files = gitRaw(root, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', base, '--', ...names.map((n) => `${dir}/${n}/`)]).split('\0').filter(Boolean);
+  return removeCommit(root, base, files, message, (env) => {
     let ignore = '';
     try { ignore = gitRaw(root, ['show', `${base}:.gitignore`]); } catch { /* none yet */ }
     const d = dir.replace(/^\/+|\/+$/g, '');
@@ -148,8 +156,6 @@ export function deleteCommit(root, base, dir, names, message) {
       const sha = git(root, ['hash-object', '-w', '--stdin'], { input: text });
       git(root, ['update-index', '--add', '--cacheinfo', `100644,${sha},.gitignore`], { env });
     }
-    const tree = git(root, ['write-tree'], { env });
-    return git(root, ['commit-tree', tree, '-p', base, '-m', message]);
   });
 }
 

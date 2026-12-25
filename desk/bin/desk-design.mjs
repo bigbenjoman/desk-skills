@@ -1709,13 +1709,39 @@ function refBlobs(root, refName) {
 // README.md is never one: a render does not read it. None where any of them has a change in this worktree.
 function staleTracked(root, refName, relGit, tracked) {
   if (!tracked.length) return [];
-  const entries = (args) => gitRaw(root, args).split('\0').filter(Boolean).map((l) => { const [head, path] = l.split('\t'); return [path, head.split(' ')]; });
-  const newest = new Map(entries(['ls-tree', '-r', '-z', refName]).map(([path, head]) => [path, head[2]]));
-  const mine = new Map(entries(['ls-files', '-s', '-z', '--full-name', '--', `${relGit}/`]).map(([path, head]) => [path.slice(relGit.length + 1), head[1]]));
-  const held = refBlobs(root, refName);
-  const stale = tracked.filter((f) => f !== 'README.md' && (held.has(f) || kindOfFiles([f])) && mine.get(f) !== newest.get(f));
+  const mine = new Map(gitRaw(root, ['ls-files', '-s', '-z', '--full-name', '--', `${relGit}/`]).split('\0').filter(Boolean)
+    .map((l) => { const [head, path] = l.split('\t'); return [path.slice(relGit.length + 1), head.split(' ')[1]]; }));
+  const stale = staleAgainst(root, refName, mine, tracked);
   const changed = new Set(gitRaw(root, ['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--', `${relGit}/`]).split('\0'));
   return stale.some((f) => changed.has(`${relGit}/${f}`)) ? [] : stale;
+}
+
+// The same by blob alone: `mine` is what each file holds, path -> blob, in a worktree's index or on a branch.
+function staleAgainst(root, refName, mine, tracked = [...mine.keys()]) {
+  const newest = blobsAt(root, refName), held = refBlobs(root, refName);
+  return tracked.filter((f) => f !== 'README.md' && (held.has(f) || kindOfFiles([f])) && mine.get(f) !== newest.get(f));
+}
+// The files of the tree at <rev>, path -> blob.
+const blobsAt = (root, rev) => new Map(gitRaw(root, ['ls-tree', '-r', '-z', rev]).split('\0').filter(Boolean).map((l) => { const [head, path] = l.split('\t'); return [path, head.split(' ')[2]]; }));
+
+// Of the design folder whose tree is <tree>, as a branch tracks it, the files that hide design ref <refName>'s
+// newest version from a reader of that branch, as unpackDesign's shadow judges a worktree's: every file where
+// it tracks a source.json, else those staleAgainst finds. `unheld`: those of them at a path no version of the
+// ref has. -> { files, unheld }, or null where nothing is hidden.
+export function shadowingFiles(root, refName, tree) {
+  const mine = blobsAt(root, tree);
+  let files;
+  if (mine.has('source.json')) {
+    const tmp = mkdtempSync(join(tmpdir(), 'desk-design-shadow-'));
+    try {
+      const at = join(tmp, 'copy');
+      unpackTree(root, tree, at);
+      files = treeOf(root, at).tree === gitOut(root, ['rev-parse', `${refName}^{tree}`]) ? [] : [...mine.keys()];
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  } else files = staleAgainst(root, refName, mine);
+  if (!files.length) return null;
+  const held = refBlobs(root, refName);
+  return { files, unheld: files.filter((f) => !held.has(f)) };
 }
 
 // Undoes unpackDesign's shadow in this worktree: each file under <dir> marked skip-worktree is unmarked

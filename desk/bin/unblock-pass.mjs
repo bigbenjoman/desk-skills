@@ -19,7 +19,7 @@
 //   node unblock-pass.mjs push           the one item to push while nothing runs: prints JSON
 //                                        { push: {key, text} | null }
 // Nothing is read from GitHub: both are built from the batches' own state, but for the machine's checks
-// where a failing one's fix is due.
+// where a failing one's fix is due, and origin's refs where a PR is (unblock-designs.mjs).
 //
 // Its repairs are looked for on every step. It says what it would do about the other roots where no worker
 // has run for "Unblock pass: idle passes" of a batch's passes and a ticket is
@@ -32,8 +32,9 @@
 // mode, trigger, root, kind, key, batch, action, act, who, authority, desk_may_act, frees: { startable,
 // closes }, since, inputs }. `inputs` hashes what the action rests on (its words, whose it is and the
 // question asked), so the same action on the same root is logged once, however often a tick finds it. What
-// it did has a line of its own with `result` (asked, cleared or failed), `detail` and `tick` too, which the
-// map's already-cleared list is read from (unblock-ledger.mjs).
+// it did has a line of its own with `result` (asked, opened, cleared or failed), `detail` and `tick` too, which
+// the map's already-cleared list is read from (unblock-ledger.mjs), with `diff`, the file holding what it
+// discarded, or `pr`, the PR it opened, where there is one.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -47,7 +48,7 @@ import { itemTicket } from './needs-you-shared.mjs';
 import { runningSince } from './pass-metrics.mjs';
 import { appendTrimmed } from './supervisor-ticks.mjs';
 import { actsMade, driverStarts, MAX_ACTS, takeActs, tierOne } from './unblock-acts.mjs';
-import { ledgerFile, ledgerLines, lineKey } from './unblock-ledger.mjs';
+import { didDetail, ledgerFile, ledgerLines, lineKey } from './unblock-ledger.mjs';
 import { unblockView } from './unblock-view.mjs';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -91,10 +92,10 @@ function wouldLine(r, now) {
   const frees = freesWords(r, now);
   return `would do: ${does}${frees ? `: ${frees}` : ''}`;
 }
-const DID = { asked: 'asked for', cleared: 'cleared', failed: 'failed' };
+const DID = { asked: 'asked for', opened: 'opened', cleared: 'cleared', failed: 'failed' };
 function didLine(e, now) {
-  const frees = e.result === 'cleared' ? freesWords(e, NaN) : freesWords(e, now);
-  return `${DID[e.result]}: ${e.action}${e.detail ? ` (${e.detail})` : ''}${frees ? `: ${frees}` : ''}`;
+  const frees = e.result === 'cleared' ? freesWords(e, NaN) : freesWords(e, now), said = didDetail(e);
+  return `${DID[e.result]}: ${e.action}${said ? ` (${said})` : ''}${frees ? `: ${frees}` : ''}`;
 }
 
 // What the pass would do for `repo` (an unblock-view.mjs repo): { why, entries }, `why` null where nothing

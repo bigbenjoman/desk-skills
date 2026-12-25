@@ -150,6 +150,8 @@ export const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\
 const fetchBoth = (path, base, branch, opts) => git(path, ['fetch', '-q', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`, ...(branch ? [`+refs/heads/${branch}:refs/remotes/origin/${branch}`] : [])], opts);
 const fetchFailed = (base, branch, f) => `could not fetch ${branch ? `${base} and ${branch}` : base} from origin: ${firstLine(f.out)}`;
 export const catchUp = (path, base, branch, opts = {}) => catchUpWith(path, base, branch, opts).why;
+// Its reason where the base worktree has uncommitted changes, as unblock-generated.mjs reads it on the queue.
+export const BASE_DIRTY = /^the base worktree .+ has uncommitted changes: /;
 // catchUp, and what a merged promotion let it set aside: { why, promoted? }. `promoted` (opts) is a
 // function giving the newest PR from <base> into <branch> that has merged: { pr, mergedAt, head }, null with
 // none, or { error } unread. It is asked only when the worktree holds commits origin's base does not.

@@ -8,6 +8,7 @@
 //     links    { pr(slug, n), ticket(key), inbox(key) }: each a URL, or null for a link this computer cannot open
 //     others   [{ name, file }]: the other repos' pages
 //     failed   { at, why, detail } where a later build failed: `why` ends "The 13:50 update failed because"
+import { pathToFileURL } from 'node:url';
 import { cutText } from './cut-text.mjs';
 import { ageWords, cap, esc, plural } from './levers-page.mjs';
 import { andList } from './needs-you-contract.mjs';
@@ -138,7 +139,11 @@ function clearedOf(r, links, at) {
   const head = '<h2>Cleared today</h2>', day = (iso) => new Date(iso).toISOString().slice(0, 10), here = new Set(r.roots.map((x) => x.id)); // cut-ok: a date
   const today = (r.cleared ?? []).filter((x) => day(x.at) === day(at) && !here.has(x.id));
   if (!today.length) return `${head}<p>No root has cleared since 00:00 UTC.</p>`;
-  const evidence = (x) => { const url = rootUrl(x, r.slug, links); return url ? link(url, isPr(x) ? 'Pull request' : 'Ticket') : ''; };
+  const evidence = (x) => {
+    if (x.diff) return link(pathToFileURL(x.diff).href, 'Saved diff');
+    const url = x.pr ? links.pr(r.slug, x.pr) : rootUrl(x, r.slug, links);
+    return url ? link(url, x.pr || isPr(x) ? 'Pull request' : 'Ticket') : '';
+  };
   const whose = (x) => (x.desk_may_act === 'yes' ? 'It was with desk' : x.who === r.me ? 'It was with you' : `It was with ${x.who}`);
   return `${head}${table(['Time UTC', 'What cleared', 'Freed', 'Evidence'], today.map((x) => tr([clock(x.at), `${esc(cap(x.action))}<small>${esc(whose(x))}</small>`, String(x.frees), evidence(x)])), 'cleared', 'Cleared today')}`;
 }
