@@ -2,10 +2,11 @@
 // worktree whose sync is stuck on uncommitted changes, which holds every spawn, or a ticket's worktree held
 // for them. Where every path that freezes it matches §4 Generated files, their diff is saved under
 // <repo state>/unblock-diffs/ and those paths alone are put back as HEAD has them. Where one does not, or the
-// row is unset, nothing is touched: the freeze stays the item needs-you already lists for it.
+// row is unset, nothing is touched: the freeze stays the item needs-you already lists for it. A version that
+// was staged and then changed again is saved too, in a patch of its own that the line's detail names.
 //
-//   generated({ slug, mine, rootOf, globs })  -> { records, todo }, as unblock-acts.mjs tierOne takes them.
-//              A line of it carries `diff`, the saved patch's path, which `git apply` puts back
+//   generated({ slug, mine, rootOf, past, globs })  -> { records, todo }, as unblock-acts.mjs tierOne takes
+//              them. A line of it carries `diff`, the saved patch's path, which `git apply` puts back
 //   generatedGlobs()   -> §4 Generated files' globs, [] where it is unset or `none`
 //
 // What freezes a worktree is what its own hold reads: anything git status lists in the base worktree
@@ -21,6 +22,7 @@ import { queueRun, worktreeBusy } from './desk-q-model.mjs';
 import { globToRegExp } from './gate.mjs';
 import { readyToStart } from './pass/shared.mjs';
 import { recordUnlessTalk } from './pass/talk-holds.mjs';
+import { withBaseSyncLock } from './promotion-owner.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { execGit } from './remote-git.mjs';
 import { NONE, entry, freesOf, heldAsPass, nameOf, print } from './unblock-entry.mjs';
@@ -39,7 +41,7 @@ const git = (wt, args, opts = {}) => execGit('git', ['-C', wt, '--literal-pathsp
   { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 30, ...opts });
 const quiet = (wt) => (args) => { try { return git(wt, args).trim(); } catch { return null; } };
 
-// The paths that freeze `wt`, [{ path, untracked }], where every one is generated, else null: also null where
+// The paths that freeze `wt`, [{ path, untracked, twice }], `twice` one staged and then changed again, where every one is generated, else null: also null where
 // one is in conflict or is a nested repository, and where git cannot say.
 function onlyGenerated(wt, { untracked, globs }) {
   let out;
@@ -47,26 +49,29 @@ function onlyGenerated(wt, { untracked, globs }) {
   const found = out.split('\0').filter(Boolean).map((l) => ({ code: l.slice(0, 2), path: l.slice(3) })); // cut-ok: git's two-letter code
   const res = globs.map(globToRegExp);
   const ok = ({ code, path }) => !/U|AA|DD/.test(code) && !path.endsWith('/') && res.some((re) => re.test(path));
-  return found.length && found.every(ok) ? found.map(({ code, path }) => ({ path, untracked: code === '??' })) : null;
+  return found.length && found.every(ok) ? found.map(({ code, path }) => ({ path, untracked: code === '??', twice: /^[^ ?][^ ?]$/.test(code) })) : null;
 }
 
 const named = (paths) => `${paths.slice(0, 3).map((p) => p.path).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}`;
 const nul = (paths) => `${paths.map((p) => p.path).join('\0')}\0`;
 
-// Saves how `paths` differ from HEAD in `wt`, untracked ones included, and gives the patch's file. The
-// worktree's own index is not touched. Throws where the patch would hold nothing.
+// Saves how `paths` differ from HEAD in `wt`, untracked ones included, and gives the patch's file, then that of
+// what was staged where the first does not hold it. The worktree's own index is not touched. Throws where
+// there is nothing to save.
 function saveDiff(wt, paths, { dir, name, now }) {
-  const patch = withTempIndex((tmp) => {
+  const patchOf = (env) => git(wt, ['diff', '--cached', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD'], { env, encoding: 'buffer' });
+  const work = withTempIndex((tmp) => {
     const env = { ...process.env, ...tmp };
     git(wt, ['read-tree', 'HEAD'], { env });
     git(wt, ['add', '-A', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], { env, input: nul(paths) });
-    return git(wt, ['diff', '--cached', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD'], { env, encoding: 'buffer' });
+    return patchOf(env);
   });
-  if (!patch.length) throw new Error('its diff came out empty, so nothing was discarded');
+  const staged = !work.length || paths.some((p) => p.twice) ? patchOf(process.env) : '';
+  if (!work.length && !staged.length) throw new Error('its diff came out empty, so nothing was discarded');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, `${name.replace(/[^A-Za-z0-9._-]/g, '-')}-${new Date(now).toISOString().replace(/[:.]/g, '-')}.patch`);
-  writeFileSync(file, patch, { mode: 0o600, flag: 'wx' });
-  return file;
+  const file = join(dir, `${name.replace(/[^A-Za-z0-9._-]/g, '-')}-${new Date(now).toISOString().replace(/[:.]/g, '-')}`);
+  return [[`${file}.patch`, work], [`${file}-staged.patch`, staged]].filter(([, patch]) => patch.length)
+    .map(([f, patch]) => { writeFileSync(f, patch, { mode: 0o600, flag: 'wx' }); return f; });
 }
 
 function putBack(wt, paths) {
@@ -82,15 +87,15 @@ const why = (e) => String(e?.stderr || e?.message || e).trim().split('\n')[0];
 function discard(es, wt, { untracked, globs, dir, name }) {
   const paths = onlyGenerated(wt, { untracked, globs });
   if (!paths) return [];
-  let diff;
+  let diff, staged;
   const failed = (e) => es.map((x) => ({ ...x, ...(diff ? { diff } : {}), result: 'failed', detail: why(e) }));
-  try { diff = saveDiff(wt, paths, { dir, name, now: Date.now() }); } catch (e) { return failed(e); }
+  try { [diff, staged] = saveDiff(wt, paths, { dir, name, now: Date.now() }); } catch (e) { return failed(e); }
   try {
     putBack(wt, paths);
     const list = git(wt, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', ...paths.slice(0, 200).map((p) => p.path)]); // cut-ok: a list
     if (list) throw new Error(`git still lists changes to ${named(paths)}`);
   } catch (e) { return failed(e); }
-  return es.map((x) => ({ ...x, diff, result: 'cleared', detail: `discarded ${named(paths)}` }));
+  return es.map((x) => ({ ...x, diff, result: 'cleared', detail: `discarded ${named(paths)}${staged ? `; what was staged is saved in ${staged}` : ''}` }));
 }
 
 // `fn()`, or null where a conversation or another process works in worktree `wt`: it is left to that one, and
@@ -108,10 +113,12 @@ function frozenTicket(t) {
   return wt && existsSync(wt) ? wt : null;
 }
 
-export function generated({ slug, mine, rootOf, globs }) {
+export function generated({ slug, mine, rootOf, past, globs }) {
   if (!globs.length) return { records: [], todo: [] };
   const dir = join(E.repoStateOf(E.stateDir()), DIFFS);
-  const line = (paths, e) => entry({ ...e, inputs: print(e.kind, e.since, paths.map((p) => p.path)) });
+  // `since` outlives a freeze that was cleared while its sync stays stuck, so the last clearing counts too.
+  const clearedAt = (root) => past.findLast((e) => e.root === root && e.result === 'cleared')?.at ?? null;
+  const line = (paths, e) => entry({ ...e, inputs: print(e.kind, e.since, clearedAt(e.root), paths.map((p) => p.path)) });
   const bases = mine.flatMap((b) => {
     const s = frozenBase(b.q), paths = s && onlyGenerated(s.path, { untracked: true, globs });
     if (!paths) return [];
@@ -119,9 +126,13 @@ export function generated({ slug, mine, rootOf, globs }) {
     return [{
       entries: [line(paths, { root: `base:${slug}:${name}`, kind: 'base', key: `base worktree ${name}`, batch: b.batch ?? null, frees: { startable, closes: [] }, since: s.since ?? null,
         action: `save the diff of ${paths.length} generated file(s) in the base worktree of ${s.base ?? name}, and discard them` })],
+      // Under the lock every base sync takes as well: the merge driver syncs a base with no pass running.
       run: (es) => heldAsPass(b.stateDir, () => {
-        if (frozenBase(readQueue(b.queue))?.path !== s.path) return [];
-        return unlessUsed(name, s.path, () => discard(es, s.path, { untracked: true, globs, dir, name: `base-${name}` }));
+        const did = withBaseSyncLock(b.stateDir, s.base, () => {
+          if (frozenBase(readQueue(b.queue))?.path !== s.path) return [];
+          return unlessUsed(name, s.path, () => discard(es, s.path, { untracked: true, globs, dir, name: `base-${name}` }));
+        }, { waitMs: 0 });
+        return Array.isArray(did) ? did : null;
       }),
     }];
   });

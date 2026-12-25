@@ -1400,7 +1400,7 @@ export function treeOf(root, folder, skip = new Set()) {
 }
 
 // The tree at <rev> with the paths in <skip> left out (its own tree where <skip> is empty).
-function treeWithout(root, rev, skip) {
+export function treeWithout(root, rev, skip) {
   if (!skip.size) return gitOut(root, ['rev-parse', `${rev}^{tree}`]);
   return withTempIndex((env) => {
     gitRaw(root, ['read-tree', rev], { env });
@@ -1693,9 +1693,7 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
 function refBlobs(root, refName) {
   const blobs = new Map();
   for (const c of gitOut(root, ['log', '--format=%H', refName]).split('\n').filter(Boolean)) {
-    for (const l of gitRaw(root, ['ls-tree', '-r', '-z', c]).split('\0').filter(Boolean)) {
-      const [head, path] = l.split('\t'); const [, type, sha] = head.split(' ');
-      if (type !== 'blob') continue;
+    for (const [path, sha] of blobsAt(root, c)) {
       if (!blobs.has(path)) blobs.set(path, new Set());
       blobs.get(path).add(sha);
     }
@@ -1722,7 +1720,7 @@ function staleAgainst(root, refName, mine, tracked = [...mine.keys()]) {
   return tracked.filter((f) => f !== 'README.md' && (held.has(f) || kindOfFiles([f])) && mine.get(f) !== newest.get(f));
 }
 // The files of the tree at <rev>, path -> blob.
-const blobsAt = (root, rev) => new Map(gitRaw(root, ['ls-tree', '-r', '-z', rev]).split('\0').filter(Boolean).map((l) => { const [head, path] = l.split('\t'); return [path, head.split(' ')[2]]; }));
+const blobsAt = (root, rev) => new Map(gitRaw(root, ['ls-tree', '-r', '-z', rev]).split('\0').filter(Boolean).flatMap((l) => { const [head, path] = l.split('\t'), [, type, sha] = head.split(' '); return type === 'blob' ? [[path, sha]] : []; }));
 
 // Of the design folder whose tree is <tree>, as a branch tracks it, the files that hide design ref <refName>'s
 // newest version from a reader of that branch, as unpackDesign's shadow judges a worktree's: every file where

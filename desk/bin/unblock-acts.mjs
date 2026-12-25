@@ -227,7 +227,7 @@ export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatc
   const isNew = (e) => !had.has(lineKey(e));
   // A driver's ask and its clearing share their inputs, so one cleared before is not taken for this one. So do
   // a PR's opening and the clearing it brings.
-  const driver = drivers(at), designs = designCopies({ slug, past, main: rows.main }), rest = [generated(at), checks(at), envs(at), registers(at), { records: [], todo: designs.todo }];
+  const driver = drivers(at), designs = designCopies({ slug, past, main: rows.main, now }), rest = [generated(at), checks(at), envs(at), registers(at), { records: [], todo: designs.todo }];
   return {
     records: [...driver.records, ...designs.records, ...rest.flatMap((p) => p.records).filter(isNew).map((r) => (r.line ? r.line() : r))],
     todo: [...driver.todo, ...rest.flatMap((p) => p.todo).map((a) => ({ ...a, entries: a.entries.filter(isNew) })).filter((a) => a.entries.length)],
