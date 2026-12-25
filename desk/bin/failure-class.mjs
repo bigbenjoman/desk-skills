@@ -51,7 +51,7 @@ export function parkClass(question) {
 export const runnerOrResource = (lines) => (lines ?? []).some((l) => parkClass(l).class === 'runner or resource');
 
 // Whether a red check's error lines say every test passed and only suites' CPU budgets failed it
-// (tests/run.sh's closing line), which a run on another runner can pass with nothing changed.
+// (tests/run.sh's first error line), which a run on another runner can pass with nothing changed.
 export const budgetsOnly = (lines) => (lines ?? []).some((l) => /^only CPU budgets failed: \S/.test(String(l)));
 
 // An item a fix try quotes (a gap, a thread, a finding) that only a person can settle.
