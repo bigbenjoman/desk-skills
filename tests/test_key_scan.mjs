@@ -376,12 +376,32 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
       ['rg -n --heading KEY | tail -1', `3:KEY=${other}`], ['rg -n --heading -C1 KEY', `a.ts\n3:KEY=x\n\n2026-12-25/b.ts\n3:KEY=${other}`], ['rg -n --heading KEY src; rg -n --heading KEY lib', `src/a.ts\n3:x\nlib/b.ts\n1:KEY=${other}`], ['cat a; rg -n --heading KEY', `${WORD}\n3:KEY=${other}`], ['grep -n --heading KEY a b', `${WORD}\n3:KEY=${other}`],
       ['rg -n --heading KEY', other], ['rg --heading KEY src missing', `Exit code 2\nrg: missing: No such file or directory (os error 2)\nsrc/a.ts\nKEY=${other}`], ['rg --heading KEY src', `src/a.ts\nKEY=${other}`],
       ['rg -n --heading KEY src missing', `Exit code 2\n3:KEY=${other}`], ['rg -n --heading KEY src missing', `src/a.ts\n3:KEY=x\nrg: missing: No such file or directory (os error 2)\n5:KEY=${other}`], ['rg -n --heading KEY', `... [12 lines truncated] ...\n5:KEY=${other}`]].map(([c, text]) => named('/w', c, text)), Array(16).fill([]));
+  t('DS-1955 AC3 a folder searched is never shown as the file, whatever its name, where its line names no file for certain (F17)',
+    [['rg -A2 token .github', '.github/workflows/ci.yml:token:\n.github/workflows/ci.yml-  value: '], ['rg -C2 token ~/.config', '/Users/me/.config/a.yml-  value: '], ['rg -C2 token .github', '.github/workflows/ci-main.yml:token: '],
+      ['rg -C2 token ./conf.d/', './conf.d/a-b.yml:token: '], ['rg KEY .github | cut -d: -f2-', 'KEY='], ['rg -n KEY src | cut -d: -f2-', '3:KEY='], ['rg KEY .github | sed s/x/y/', '.github/a:KEY='], ['rg KEY .github | grep -n KEY', '1:.github/a-b:KEY=']]
+      .map(([c, before]) => named('/w', c, `${before}${other}`)), Array(8).fill([]));
+  t('DS-1955 AC3 the one file searched is named with lines beside a match, and past a last command that prints no key',
+    ['rg -C2 KEY .env', 'rg KEY .env || true', 'grep KEY .env || echo "none"', 'cat .env; true', 'rg KEY .env | head -5; echo done'].map((c) => named('/w', c, `KEY=${other}`)), Array(5).fill(['in the file /w/.env']));
+  const proc = `901 ${NODE}`;
+  t('DS-1955 AC3 a process list is named through every filter that keeps the start of a line',
+    ['ps -axo pid,command | sort -k2 -nr | head -20', 'ps -axo pid,command | grep -E "node|python"', 'pgrep -fl "node|python"', 'ps -axo pid,command | cut -c1-200', 'ps -axo pid,command | cut -c 1-200', 'ps -axo pid,command | grep node || true',
+      'ps -axo pid,command | grep node; true', 'ps -axo pid,command | grep node || echo "none"', 'cd /w && ps -axo pid,command', 'ps -p $PID -o pid,command', 'ps -p $(pgrep node) -o pid,command', 'ps -axo pid,command | grep "node$" | grep -v "$X"',
+      'ps -axo pid,command | grep node\\.js # mine', 'ps -axo pid,command | tail -n +2', 'ps -axo pid,command | grep -e node -e python | uniq'].map((c) => named('/w', c, proc)), Array(15).fill(['in the command line of node']));
+  t('DS-1955 AC3 a process list given by its sorted columns, quoted columns, a group or a line number names the program',
+    [['ps -Ao pid=,rss=,etime=,args= | sort -k2 -nr | head -20', `901 5120 01:02 ${NODE}`], ['ps -axo "pid user command"', `901 ben node --key=${other}`], ['ps -axo user,group,command', `ben staff node --key=${other}`], ['ps -axo pid,user,command | grep -n node', `12:  901 ben node --key=${other}`]].map(([c, l]) => named('/w', c, l)),
+    Array(4).fill(['in the command line of node']));
+  t('DS-1955 AC3 a process list cut, joined to another command, or with columns the shell fills in shows no word as the program',
+    ['ps -axo pid,command | grep -o "n.*"', 'ps -axo pid,command | cut -d/ -f3', 'ps -axo pid,command | cut -c20-', 'ps -axo pid,command | tail -c 90', 'ps -axo pid,command; cat x', 'ps -axo pid,command | grep KEY notes.txt', 'ps -axo pid,command; echo $KEY',
+      `ps -axo pid,command; echo "12 ${WORD} ${other}"`, 'ps -axo $F', 'ps $FLAGS', 'ps -axo pid,command | sort x', 'ps -axo pid,command | sed s/a/b/'].map((c) => named('/w', c, `12 ${WORD} --key=${other}`)), Array(12).fill([]));
   const origin = (text) => transcriptSources(text).map((s) => s.from ?? []);
-  const inGrep = (input, text, cwd = null) => origin((cwd ? line({ type: 'system', cwd }) : '') + toolUse('g1', 'Grep', input) + resultOf('g1', text));
+  const inGrep =(input, text, cwd = null) => origin((cwd ? line({ type: 'system', cwd }) : '') + toolUse('g1', 'Grep', input) + resultOf('g1', text));
   t('DS-1955 AC3 the Grep tool\'s line beside a match that was cut off is named by its file alone, and a word of the one file searched is not',
     [inGrep({ pattern: 'URL', '-B': 2, head_limit: 20 }, `k.yml-4-${WORD}:${other}`), inGrep({ pattern: 'URL', '-B': 2, '-n': false }, `k.yml-${WORD}:${other}`), inGrep({ pattern: 'KEY', path: '/w/creds', '-n': false }, `${WORD}:${other}`, '/w'),
       inGrep({ pattern: 'KEY', path: '/w/src' }, `src/a.ts:3:KEY=${other}`, '/w'), inGrep({ pattern: 'KEY', path: '/v/src' }, `/v/src/a.ts:3:KEY=${other}`, '/w'), inGrep({ pattern: 'KEY', path: '/w' }, `Dockerfile:3:KEY=${other}`, '/w')],
     [[['in the file k.yml']], [[]], [[]], [['in the file src/a.ts']], [['in the file /v/src/a.ts']], [['in the file Dockerfile']]]);
+  t('DS-1955 AC3 the Grep tool\'s search of a folder never shows the folder as the file (F17)',
+    [inGrep({ pattern: 'token', path: '.github', '-n': false, '-A': 2 }, `.github/workflows/ci.yml-  value: ${other}`, '/w'), inGrep({ pattern: 'token', path: '/w/.github', '-n': false, '-A': 2 }, `.github/ci-main.yml:token: ${other}`, '/w'),
+      inGrep({ pattern: 'token', path: '/w/.github', '-n': false, '-A': 2 }, `ci-main.yml:token: ${other}`, '/w/.github'), inGrep({ pattern: 'KEY', path: '/w/.env', '-n': false }, `KEY=${other}`, '/w')], [[[]], [[]], [[]], [['in the file /w/.env']]]);
   t('DS-1955 AC3 the Grep tool\'s output names its file, or the one file it searched',
     [inGrep({ pattern: 'KEY' }, `app/maps.js:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/.env' }, `3:KEY=${other}`), inGrep({ pattern: 'KEY', '-C': 2 }, `app/Dockerfile-3-KEY=${other}`),
       inGrep({ pattern: 'KEY' }, `my docs/app.yml:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/my docs', '-n': false }, `my docs/app.yml:KEY=${other}`, '/w')],

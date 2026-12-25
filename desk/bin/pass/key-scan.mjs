@@ -108,27 +108,31 @@ export function callLabel(name, input) {
 }
 
 // The program whose command line a process list's `line` is, or null where it cannot be told: what follows the
-// list's own columns (ids, sizes, times, a terminal, a state, and a user where `command`, the ps, puts one).
-// Only the program's own name is shown, never an argument. One given by its path is named by its last part, a
-// macOS app's by its bundle where that is its name (`Google Drive`). Unless `command` prints a process list's
-// lines whole, a line may start at an argument, so it must look like a whole one: a time among four columns or
-// more, seven where the program has no path.
-const LISTS = /^\s*(?:\S*\/)?(ps|pgrep)(?=\s|$)([^|;&\n]*)((?:\|[^|;&\n]*)*)$/;
-const LINES = /^\|\s*(?:[ef]?grep|rg|head|tail|sort|cat)(?=\s|$)(?!.*\s-(?:-only|-bytes|-replace|[A-Za-z]*[orbc]))/;
+// list's own columns (ids, sizes, times, a terminal, a state, and a user where `run` (shellParts), the ps, puts
+// one). Only the program's own name is shown, never an argument. One given by its path is named by its last part,
+// a macOS app's by its bundle where that is its name (`Google Drive`). Unless `run` is one process list whose
+// lines keep their start (keepsStart), a line may start at an argument, so it must look like a whole one: a time
+// among four columns or more, seven where the program has no path.
 const BARE = /^[a-z._/][a-z._/-]{0,39}(?:\d{1,2}(?:\.\d{1,2})?)?$/;
 const COLUMN = /^(?:[\d.:,-]+|\?\??|(?:tty)?s?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}(?:\d{1,2}(?:[AP]M)?)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
-const PS_FIELDS = /\s(?:-[A-Za-z]*o\s*|[A-Za-z]*o\s+)["']?([\w%=,]+)/g;
-const PS_USER = /^(?:r?user|uname|logname)$/;
-function listedProgram(line, command) {
-  const [, lister, flags, piped] = LISTS.exec(command.replace(/\s2>(?:&1|\/dev\/null)/g, '')) ?? [];
-  const lists = !!lister && (piped.match(/\|[^|]*/g) ?? []).every((p) => LINES.test(p));
-  // The columns ps -o names, a start time (`lstart`) being five words.
-  const fields = lists && lister === 'ps' ? [...flags.matchAll(PS_FIELDS)].flatMap((m) => m[1].split(','))
-    .map((f) => f.replace(/=.*/, '')).flatMap((f) => (f === 'lstart' ? Array(5).fill(f) : [f])) : [];
-  const words = line.trim().split(/\s+/);
-  const user = fields.length ? fields.findIndex((f) => PS_USER.test(f)) : COLUMN.test(words[1]) ? 0 : -1;
+const PS_NAME = /^(?:[res]?user|[res]?group|uname|logname)$/;
+// The columns a ps's words name with -o (`-o pid=,user=`, `-axo "pid user"`, `axo pid`), a start time (`lstart`)
+// being five words.
+const psFields = (words) => words.flatMap((w, i) => {
+  const value = (i ? /^-[A-Za-z]*?o(.*)$/ : /^-?[A-Za-z]*?o(.*)$/).exec(w)?.[1];
+  return value === undefined ? [] : (value || (words[i + 1] ?? '')).split(/[\s,]+/).filter(Boolean);
+}).map((f) => f.replace(/[=:].*/, '')).flatMap((f) => (f === 'lstart' ? Array(5).fill(f) : [f]));
+function listedProgram(line, { parts } = { parts: [[]] }) {
+  const [[lister = '', ...flags], ...piped] = parts;
+  const kept = piped.map((p, i) => (i % 2 ? keepsStart(p) : p === '|'));
+  const program = lister.split('/').at(-1);
+  const fields = program === 'ps' ? psFields(flags) : [];
+  // Columns the shell fills in (`-o $F`, `ps $FLAGS`) are not known.
+  const lists = /^(?:ps|pgrep)$/.test(program) && kept.every(Boolean) && ![flags[0] ?? '', ...fields].some((w) => /^[$`]/.test(w));
+  const words = (lists && kept.some((k) => k.numbered) ? line.replace(/^\d+[:-]/, '') : line).trim().split(/\s+/);
+  const isName = (n) => (lists && fields.length ? PS_NAME.test(fields[n]) : n === 0 && COLUMN.test(words[1]));
   let n = 0;
-  while (n < words.length && (n === user || COLUMN.test(words[n]))) n++;
+  while (n < words.length && (isName(n) || COLUMN.test(words[n]))) n++;
   if (!lists && (n < 4 || !words.slice(0, n).some((w) => /\d:\d\d/.test(w)))) return null;
   const run = words.slice(n).join(' ');
   if (!run.startsWith('/')) {
@@ -140,25 +144,74 @@ function listedProgram(line, command) {
   const name = bundle && `${inner} `.startsWith(`${bundle} `) ? bundle : (inner ?? path.split(' ')[0].split('/').at(-1)).split(' ')[0];
   return name && name.split(' ').every((w) => shownPart(w.replace(/[()]/g, ''))) ? name : null;
 }
-// A Bash command as { parts, dir }: its parts, a list of words and then each operator (`|`, `;`, `&&`) and the words
-// after it, and the directory it runs in, `cwd` or where the `cd`s it opens with go. A word is all its quoted and
-// plain pieces with nothing between them, its quotes off, so a value joined to a pattern (`PASS="…"`) is never a
-// word of its own. Null where the shell would do more than run those words: a redirect, a `$`, an unquoted escape but of
-// a space.
-const TOKEN = /[ \t]*(?:2>(?:&1|\/dev\/null)(?![^\s|;&])|([|;&]+)|(?!#)((?:'[^']*'|"(?:[^"`$\\]|\\[^`$\n])*"|\\ |[^\s|;&<>`$()'"\\])+))[ \t]*/y;
-const PIECE = /'([^']*)'|"((?:[^"\\]|\\.)*)"|\\( )/gs;
+// A Bash command as { parts, dir, expands }: its parts, a list of words and then each operator (`|`, `;`, `&&`) and
+// the words after it, the directory it runs in, `cwd` or where the `cd`s it opens with go, and whether the shell
+// fills in any of a word (`$X`, `$(…)`). A word is all its quoted and plain pieces with nothing between them, its
+// quotes off, so a value joined to a pattern (`PASS="…"`) is never a word of its own. A command that prints nothing
+// (`|| true`), and a last `echo` of words that hold no key, is left out, since no line with a key is its. Null
+// where the shell would do more than run those words: a redirect, a group, a second line.
+const EXPANSION = /\$[\w$!?#@*-]|\$\{[^}]*\}|\$\([^()]*\)|`[^`]*`/.source;
+const QUOTED = `'[^']*'|"(?:[^"\`$\\\\]|\\\\[^\\n]|\\$(?![\\w({$!?#@*-])|${EXPANSION})*"`;
+const TOKEN = new RegExp(`[ \\t]*(?:2>(?:&1|/dev/null)(?![^\\s|;&])|#[^\\n]*|([|;&]+)|((?:${QUOTED}|\\\\[^\\n]|\\$(?![\\w({$!?#@*'"-])|${EXPANSION}|[^\\s|;&<>\`$()'"\\\\])+))[ \\t]*`, 'y');
+const PIECE = /'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/gs;
+const expandsIn = (word) => /`|\$[\w({$!?#@*-]/.test(word.replace(PIECE, (_, single, double) => (double ?? '').replace(/\\./gs, '')));
+const THEN = /^(?:;|&&|\|\|)$/;
+const silent = ([run, ...words], last) => run === 'true' || run === ':'
+  || (last && (!run || (run === 'echo' && !words.some((w) => /[$`]/.test(w)) && !keyPrefixesIn(words.join(' ')).length)));
 function shellParts(command, cwd = null) {
   const parts = [[]], text = command.trim();
+  let expands = false;
   TOKEN.lastIndex = 0;
   while (TOKEN.lastIndex < text.length) {
     const token = TOKEN.exec(text);
     if (!token) return null;
     if (token[1]) parts.push(token[1], []);
-    else if (token[2]) parts.at(-1).push(token[2].replace(PIECE, (_, single, double, space) => single ?? space ?? double.replace(/\\(["\\])/g, '$1')));
+    else if (token[2]) {
+      expands ||= expandsIn(token[2]);
+      parts.at(-1).push(token[2].replace(PIECE, (_, single, double, plain) => single ?? plain ?? double.replace(/\\(["\\$`])/g, '$1')));
+    }
   }
   let dir = cwd;
   while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[1] === '&&') { dir = absolute(parts[0][1], dir ?? '/'); parts.splice(0, 2); }
-  return { parts, dir };
+  for (let i = parts.length - 1; i > 0; i -= 2) {
+    const last = i === parts.length - 1;
+    if (THEN.test(parts[i - 1]) && (last || THEN.test(parts[i + 1])) && silent(parts[i], last)) parts.splice(i - 1, 2);
+  }
+  return { parts, dir, expands };
+}
+// What a filter, as its words, does to the lines piped into it, where each one it prints still starts as it did:
+// { program, numbered }, `numbered` where it puts a number before the line. Else null: it prints a part of a line,
+// has a flag not known here, or reads a file of its own. Each: its flags, those that take a value, and how many
+// words it takes.
+const GREPS = [/[ivwEFGPxnsah]/, /[ABCme]/, 1];
+const KEEPS = { grep: GREPS, egrep: GREPS, fgrep: GREPS, rg: [/[ivwFPxnNsSau]/, /[ABCme]/, 1], head: [/q/, /n/, 0], tail: [/q/, /n/, 0],
+  sort: [/[nrufgbdihsVM]/, /[kt]/, 0], uniq: [/[diu]/, /[fs]/, 0], cat: [/[uv]/, /(?!)/, 0], cut: [/(?!)/, /[cb]/, 0] };
+const KEEPS_LONG = /^--(?:line-buffered|color=(?:never|auto)|invert-match|ignore-case|fixed-strings|extended-regexp|perl-regexp|word-regexp|line-number|numeric-sort|reverse|unique|key=.+|lines=\d+)$/;
+function keepsStart([run = '', ...args]) {
+  const program = run.split('/').at(-1);
+  if (!Object.hasOwn(KEEPS, program)) return null;
+  const [plain, valued, takes] = KEEPS[program];
+  let words = 0, pattern = false, numbered = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') { words += args.length - i - 1; break; }
+    if (a.startsWith('--')) {
+      if (!KEEPS_LONG.test(a)) return null;
+      numbered ||= a === '--line-number';
+    } else if (/^[-+]\d+$/.test(a)) continue; // `head -20`
+    else if (!/^-./.test(a)) words++;
+    else for (let j = 1; j < a.length; j++) {
+      if (valued.test(a[j])) {
+        const value = a.slice(j + 1) || (args[++i] ?? ''); // cut-ok: a flag's value, whole
+        if (program === 'cut' && !/^1?-\d+$/.test(value)) return null;
+        pattern ||= a[j] === 'e';
+        break;
+      }
+      if (!plain.test(a[j])) return null;
+      numbered ||= takes === 1 && a[j] === 'n';
+    }
+  }
+  return words > (pattern ? 0 : takes) ? null : { program, numbered };
 }
 // The one file a Bash command (shellParts) prints, by its path, where its output does not say: a plain read
 // (readerFile), a program of ONE_FILE given one file or a `git show <commit>:<file>`, after a `cd` or piped through
@@ -186,8 +239,7 @@ function printedFile({ parts, dir }) {
   return only(absolute(operands[before], dir));
 }
 // How the lines a Bash command prints open with their file's name, where it is one search, or several, that puts a
-// name on every line, piped at most through filters that keep a line whole (KEEPS: their flags and words): each
-// search as { files, sure, revs, context, numbered, heading, cut, clipped }, else null.
+// name on every line, piped at most through filters that keep the start of a line (keepsStart): each search as { files, sure, revs, context, numbered, heading, cut, clipped }, else null.
 //   files     the paths it was given: a name it prints opens with one of them, as typed (but for a git grep)
 //   sure      whether it puts a name on every line. One given a single path may not: that may be a file.
 //   revs      the words of a git grep that may be a commit, each { rev, sure }: one that is no commit is a path
@@ -200,9 +252,6 @@ function printedFile({ parts, dir }) {
 const SEARCHES = { grep: [/[nicEFGPwHsovxabIrR]/, /[ABCmef]/], rg: [/[nicFPwHsovxaNULuS.]/, /[ABCmefgtTEMj]/], git: [/[nicEFGPwHsovaIr]/, /[ABCmef]/] };
 const LONG_PLAIN = /^--(?:hidden|no-ignore|no-heading|with-filename|ignore-case|smart-case|fixed-strings|extended-regexp|perl-regexp|line-number|no-line-number|recursive|word-regexp|no-messages|text|follow|only-matching|untracked|cached|color=never|heading|break)$/;
 const LONG_VALUED = /^--(glob|iglob|type|type-not|include|exclude|exclude-dir|regexp|file|max-count|max-depth)(=|$)|^--(?:after-|before-)?context=/;
-const KEEPS = { grep: [/^-[ivwEFPx]+$/, 1], egrep: [/^-[ivwx]+$/, 1], fgrep: [/^-[ivwx]+$/, 1], rg: [/^-[ivwFPx]+$/, 1],
-  head: [/^-n?\d*$/, 0], tail: [/^-n?\d*$/, 0], sort: [/^-[nruf]+$/, 0], cat: [/^$/, 0],
-  cut: [/^-[cb]1?-\d+$/, 0] };
 // A commit by its text. A branch's name may be a file's too.
 const REV = /^(?:HEAD|(?=[a-f]*\d)[\da-f]{7,40})(?:[~^]\d*)*$/;
 function searchNames([run = '', ...args]) {
@@ -259,21 +308,14 @@ function searchNames([run = '', ...args]) {
 function namedLines({ parts }) {
   const found = [];
   for (let i = 0; i < parts.length; i += 2) {
-    const [run, ...words] = parts[i];
-    // `cut -c 1-200` as `cut -c1-200`.
-    const args = run === 'cut' ? [words.join('')] : words;
     if (i && parts[i - 1] === '|') {
       // Nothing is known of a filter's input where no search feeds it (`true | tail -1`), nor of where a name is once a
-      // filter may drop or move the line it has to itself.
-      const search = found.at(-1);
-      if (!search || !Object.hasOwn(KEEPS, run ?? '') || (search.heading && !/^(?:cat|head|tail)$/.test(run))) return null;
-      const [flags, takes] = KEEPS[run];
-      const given = args.filter((a) => !/^\+?\d+$/.test(a) || takes);
-      if (given.some((a) => a.startsWith('-') && !flags.test(a)) || given.filter((a) => !a.startsWith('-')).length > takes) return null;
-      if (run === 'cut') search.clipped = true;
-      else if (!/^(?:cat|head)$/.test(run)) search.cut = true; // `head` drops lines at the end only
-    } else if (i && !/^(?:;|&&|\|\|)$/.test(parts[i - 1])) return null;
-    else if (run === 'true' || (!run && i && i === parts.length - 1)) continue;
+      // filter puts a number before it, or may drop or move the line it has to itself.
+      const search = found.at(-1), filter = keepsStart(parts[i]);
+      if (!search || !filter || filter.numbered || (search.heading && !/^(?:cat|head|tail)$/.test(filter.program))) return null;
+      if (filter.program === 'cut') search.clipped = true;
+      else if (!/^(?:cat|head)$/.test(filter.program)) search.cut = true; // `head` drops lines at the end only
+    } else if (i && !THEN.test(parts[i - 1])) return null;
     else {
       const search = searchNames(parts[i]);
       if (!search) return null;
@@ -369,11 +411,20 @@ function lineFile(line, command) {
   const path = PATH_LINE.exec(line)?.[1];
   return !path || /-\d+-/.test(path) || (path.includes('-') && BESIDE.test(command)) ? null : path;
 }
+// The one path a search was given (`printed`, printedFile), where `line` shows that it is a file: null where the line
+// opens with a name in that path, which is then a folder, or where a filter may have taken that name off (`searches`
+// null). The line must open with its number, or the path have an extension.
+function searchedFile(line, printed, searches) {
+  if (!printed || searches?.length !== 1 || !searches[0].files.length) return null;
+  if (searches[0].files.some((f) => under(line, f.endsWith('/') ? f : `${f}/`))) return null;
+  return /^\d+[:-]/.test(line) || /\.\w+$/.test(printed.file) ? printed.file : null;
+}
 // Where in `text` each key sat, as far as it shows: the one file its call printed (`printed`, printedFile), else
 // the program of a process list's line, or the file the line or a diff names. `command` is the Bash command that
-// printed the text ('' for none), and `searches` how its lines name their file (namedLines). Each once.
+// printed the text ('' for none), `run` its words (shellParts), and `searches` how its lines name their file
+// (namedLines). Each once.
 const DIFF_FILE = /^(?:--- a|\+\+\+ b)\/([^\t\n]+)/;
-function keyOrigins(text, command, printed, searches) {
+function keyOrigins(text, { command = '', run, file: printed = null, search: searches = null }) {
   if (printed && !printed.folder) return [`in the file ${shownPath(printed.file)}`];
   const out = new Set();
   let diffed = null;
@@ -381,10 +432,8 @@ function keyOrigins(text, command, printed, searches) {
   for (const [at, line] of lines.entries()) {
     diffed = DIFF_FILE.exec(line)?.[1] ?? diffed;
     if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
-    const program = listedProgram(line, command);
-    // A search that names no file searched one, not a directory, and numbers its lines or was given a file's name.
-    const one = printed && (/^\d+[:-]/.test(line) || /\.\w+$/.test(printed.file)) ? printed.file : null;
-    const file = (searches ? openingFile(at, lines, searches) : lineFile(line, command)) ?? ((/^[ +-]/.test(line) && diffed) || one);
+    const program = listedProgram(line, run);
+    const file = (searches ? openingFile(at, lines, searches) : lineFile(line, command)) ?? ((/^[ +-]/.test(line) && diffed) || searchedFile(line, printed, searches));
     if (program) out.add(`in the command line of ${program}`);
     else if (file) out.add(`in the file ${shownPath(file)}`);
   }
@@ -421,15 +470,15 @@ export function transcriptSources(text, cwd = null) {
   const reads = new Map();
   const found = new Map();
   const held = new Map();
-  const prints = new Map(); // what each call prints: { command, file, search }, or { named } where its label names the file
+  const prints = new Map(); // what each call prints: { command, run, file, search }, or { named } where its label names the file
   const from = new Map();
   let at = null;
-  const note = (source, strings, call = null, { command = '', file = null, search = null, named = false } = prints.get(call) ?? {}) => {
+  const note = (source, strings, call = null, print = prints.get(call) ?? {}) => {
     const holding = strings.filter((s) => keyPrefixesIn(s).length);
     if (!holding.length) return;
     held.set(source, [...(held.get(source) ?? []), { root: cwd, strings: holding, file: reads.get(call) ?? null, at }]);
     found.set(source, [...new Set([...(found.get(source) ?? []), ...holding.flatMap(keyPrefixesIn)])]);
-    const origins = named ? [] : holding.flatMap((s) => keyOrigins(s, command, file, search));
+    const origins = print.named ? [] : holding.flatMap((s) => keyOrigins(s, print));
     if (origins.length) from.set(source, [...new Set([...(from.get(source) ?? []), ...origins])]);
   };
   const strings = (v) => transcriptStrings(JSON.stringify(v ?? null));
@@ -447,8 +496,10 @@ export function transcriptSources(text, cwd = null) {
       const file = fileRead(c.name, c.input, cwd);
       if (file) reads.set(c.id, file);
       if (c.name === 'Bash' && typeof c.input?.command === 'string') {
-        const run = shellParts(c.input.command, cwd);
-        prints.set(c.id, { command: c.input.command, file: run && printedFile(run), search: run && namedLines(run) });
+        const run = shellParts(c.input.command, cwd) ?? undefined;
+        // A word that the shell fills in may be a flag, or several words.
+        const typed = run && !run.expands ? run : null;
+        prints.set(c.id, { command: c.input.command, run, file: typed && printedFile(typed), search: typed && namedLines(typed) });
       } else if (c.name === 'Grep') {
         const { path, context, ...i } = c.input ?? {};
         // The tool prints a name from the session's directory where it is in there, else whole.
