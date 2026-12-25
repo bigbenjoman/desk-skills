@@ -12,7 +12,7 @@ const byKey = (...ts) => Object.fromEntries(ts.map((x) => [x.key, x]));
 const snap = (tickets, more = {}) => ({ tickets: byKey(...tickets), isRepair, base: 'main', dry: false, ...more });
 // The runner with stub handlers: each action answers from `answers` (a value, or a function of it).
 function drive(s, answers = {}) {
-  const READS = { superseded: null, 'push-fix': null, 'pr-close': { ok: true, out: '' }, 'pr-state': null, merged: true, write: true, 'drop-worktree': 'its worktree was removed', report: undefined };
+  const READS = { superseded: null, 'push-fix': null, 'pr-close': { ok: true, out: '' }, 'pr-state': null, 'flaky-ticket': undefined, 'flaky-pr': { ok: true }, merged: true, write: true, 'drop-worktree': 'its worktree was removed', report: undefined };
   const handlers = Object.fromEntries(Object.keys(READS).map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
     return typeof v === 'function' ? v(a) : v;
@@ -125,6 +125,28 @@ t('a dry run says what it would do and changes nothing',
     [greenRead({ red: null, greenRec, base: 'main', began, closedGreen: 'b9276a8' }).green, greenRead({ red: null, greenRec: { ...greenRec, sha: 'c0ffee1' }, base: 'main', began, closedGreen: 'b9276a8' }).green].join(), 'false,true');
   t('#1532 greenRead: red on a failure, or green before it began, is not green; a record with no sha marks by its time',
     [greenRead({ red: { branch: 'main', checks: [{ name: 'tests' }] }, greenRec, base: 'main', began }).green, greenRead({ red: null, greenRec: { ...greenRec, at: '2026-11-26T17:00:00Z' }, base: 'main', began }).green, greenRead({ red: null, greenRec: { at: greenRec.at, sha: null }, base: 'main', began }).mark].join(), `false,false,${greenRec.at}`);
+}
+
+// A repair whose red run passed on a rerun is kept, to fix the flaky check.
+{
+  const flaky = { base: 'main', check: 'tests', run: '9', url: null, sha: 'abc', failed: 1, passed: 2 };
+  const read = { superseded: { why: 'flaky', flaky } };
+  const as = drive(snap([draft]), read);
+  t('DS-1943 AC1 a base green only on a rerun: the repair is not closed, its row and ticket file say the check is flaky',
+    `${as.map((a) => a.type).join()} ${of(as, 'write')[0]?.fields.join()}`, `superseded,write,flaky-ticket,report,flaky-pr,write flaky=${j(flaky)}`);
+  t('DS-1943 AC3 the line names the check and the attempts that disagree', `${of(as, 'report')[0]?.list} ${lines(as)[0]}`,
+    'recovered base-red-main-20261123080000: main went green on a rerun, not on a fix ("tests" is a flaky check on main: attempt 1 of run 9 failed and attempt 2 passed, both at commit abc): kept open to fix the check');
+  t('DS-1943 AC3 its PR\'s body is given the words, and the row keeps which PR says so', `${of(as, 'flaky-pr')[0]?.pr} ${of(as, 'write')[1]?.fields.join()}`, `3560 flaky=${j({ ...flaky, pr: 3560 })}`);
+  const noted = { ...draft, flaky: { ...flaky, pr: 3560 } };
+  t('DS-1943 a repair whose PR says so already is left alone', j(drive(snap([noted]), { superseded: { why: 'flaky', flaky: noted.flaky } }).map((a) => a.type)), '["superseded"]');
+  const denied = drive(snap([{ ...draft, flaky }]), { ...read, 'flaky-pr': { ok: false, denied: true, out: 'config §3 pr-edit is "ask"' } });
+  t('DS-1943 a body it may not edit is said, as a grant to give, and nothing is recorded as noted', `${of(denied, 'write').length} ${of(denied, 'report')[0]?.cause} ${lines(denied)[0]}`,
+    '0 grant base-red-main-20261123080000: PR #3560\'s body does not say its check is flaky yet (config §3 pr-edit is "ask")');
+  t('DS-1943 a dry run keeps it and changes nothing', j(drive(snap([draft], { dry: true }), read).map((a) => a.type)), '["superseded","report"]');
+  const left = { key: 'base-red-main-20261126175511', state: 'failed', branch: 'fix/x', flaky };
+  const pushed = drive(snap([left]), { 'push-fix': { pr: '3813' } });
+  t('DS-1943 AC1 a kept repair that left an unpushed fix has it pushed with the base green', lines(pushed)[0],
+    'base-red-main-20261126175511: its worker left an unpushed fix while a check on main is still flaky: pushed fix/x and opened draft PR #3813');
 }
 
 // Which repairs are read at all.

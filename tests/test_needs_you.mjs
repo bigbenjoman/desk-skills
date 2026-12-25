@@ -559,6 +559,17 @@ put('holds1015', { port: 3730, beat: 1, merge: 'yes', holds: ['backend/**: build
 t('DS-1015 a granted batch with merge holds and no merge driver says a hold covering its files makes the PR the person\'s',
   N.listText(N.collect({ word: 'holds1015' })),
   'Nothing needs you in holds1015. Moves without you: PR #71 (G-1), 1 check passed · waits on whoever merges for the batch, or on a person where a merge hold covers its files.');
+// A red-base repair kept for a flaky check says so, and names the attempts, whether or not it needs the person.
+const flaky1943 = { flaky: { base: 'main', check: 'build', run: '9', url: null, sha: 'abc', failed: 1, passed: 2 } };
+const words1943 = '"build" is a flaky check on main: attempt 1 of run 9 failed and attempt 2 passed, both at commit abc';
+put('flaky1943', { port: 3740, beat: 1, merge: 'yes', tickets: {
+  'base-red-main': { ...green1015, ...flaky1943 },
+  'base-red-main-20261201000000': { state: 'parked', lane: 'A', park: { question: 'Which way?' }, ...flaky1943 },
+} });
+const f1943 = N.collect({ word: 'flaky1943' });
+t('DS-1943 AC3 a repair kept for a flake says so where it moves without the person, and on its item where it is theirs',
+  `${f1943.moving.map((m) => `${m.key} ${m.text}`).join(' | ')} || ${f1943.items.map((i) => `${i.t.key} ${i.note.endsWith(`${words1943}.`)}`).join(' | ')}`,
+  `base-red-main 1 check passed · waits on whoever merges for the batch; ${words1943} || base-red-main-20261201000000 true`);
 const rq1 = N.record({ word: 'eta', ticket: 'E-1', action: 'requeue' });
 t('DS-279 requeue sends a stopped worker\'s ticket back, under the supervisor', `${rq1.ok} ${queueOf('eta').tickets['E-1'].state !== 'failed'} ${N.collect({ word: 'eta' }).items.some((i) => i.t.key === 'E-1')}`, 'true true false');
 // DS-554: a failed ticket's item quotes the reason the pass recorded on it, and one with none says so.
