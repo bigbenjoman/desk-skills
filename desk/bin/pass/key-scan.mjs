@@ -3,8 +3,8 @@
 // when it finds the worker exited (pass.mjs recordWorkerHead), or ends a blind audit or shadow review,
 // before its worktree is removed (pass.mjs endReview), and a session whose log holds a key
 // gets one security ask on needs-you naming the session, its ticket, each key's prefix and the command
-// that printed it (transcriptSources, by its program and flags only): never more of a key than its
-// prefix, so the ask itself is safe to show and keep.
+// that printed it (transcriptSources, by its program and flags only), with the program or file the key sat
+// in where the output shows it (keyOrigins): never more of a key than its prefix, so the ask itself is safe to show and keep.
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
@@ -32,12 +32,20 @@ export const exposureLog = (stateDir) => join(stateDir, 'key-exposures.jsonl');
 // A thinking block's opaque field, which the model's API wrote and nobody printed: a `thinking` block's
 // signature, a `redacted_thinking` block's encrypted data. Its base64 can hold a key's prefix by chance.
 const OPAQUE = { thinking: 'signature', redacted_thinking: 'data' };
-// Every string in stream-json text but those opaque fields: each line parsed, so an escape (`\n`) never
-// joins a key to the word before it; a line that does not parse is read as it is.
-export function transcriptStrings(text) {
+// Google Drive's crash reporter carries two of Google's own public client keys in its command line, which any
+// process list prints. Those two annotations of that program are cut from the text before it is read for keys;
+// the same key anywhere else, or another kind in them, stays. A command line ends at a newline, real or written.
+const CRASH_REPORTER = /\/crashpad_handler[ \t]+--(?:(?!\\n)[^\r\n])*/g;
+const CLIENT_KEY = /([ \t]--annotation=(anonymous_feedback_submit_api_key|survey_api_key)=)AIza[\w-]{35}(?![\w+/=.-])/g;
+// `text` less those keys, the annotation of each added to the set `passed`.
+const lessClientKeys = (text, passed) => text.replace(CRASH_REPORTER, (command) => command.replace(CLIENT_KEY, (_, flag, name) => { passed.add(name); return flag; }));
+// Every string in stream-json text but those opaque fields, less the crash reporter's keys (`passed` as above):
+// each line parsed, so an escape (`\n`) never joins a key to the word before it; a line that does not parse is
+// read as it is.
+export function transcriptStrings(text, passed = new Set()) {
   const out = [];
   const walk = (v) => {
-    if (typeof v === 'string') out.push(v);
+    if (typeof v === 'string') out.push(lessClientKeys(v, passed));
     else if (Array.isArray(v)) v.forEach(walk);
     else if (v && typeof v === 'object') {
       const opaque = Object.hasOwn(OPAQUE, v.type) ? OPAQUE[v.type] : null;
@@ -46,13 +54,13 @@ export function transcriptStrings(text) {
   };
   for (const line of String(text ?? '').split('\n')) {
     if (!line.trim()) continue;
-    try { walk(JSON.parse(line)); } catch { out.push(line); }
+    try { walk(JSON.parse(line)); } catch { out.push(lessClientKeys(line, passed)); }
   }
   return out;
 }
 
 // The prefixes of the keys stream-json text holds, each once (env-secrets.mjs keyPrefixesIn).
-export const transcriptKeys = (text) => [...new Set(transcriptStrings(text).flatMap(keyPrefixesIn))];
+export const transcriptKeys = (text, passed) => [...new Set(transcriptStrings(text, passed).flatMap(keyPrefixesIn))];
 
 // Longest a command is shown in an ask: enough to tell one from another, short enough for needs-you.
 const SHOWN = 120;
@@ -70,6 +78,7 @@ const SHELL = /^(\|\|?|&&?|;|[<>]{1,2})$/;
 // digits (`DS-1375`) but is too short for a generated key.
 const shownPart = (p) => (/^[a-z._-]{1,40}$/.test(p) || /^[\w.-]{1,15}$/.test(p)) && !isSecret('', p);
 const runs = (parts) => parts.filter((w, n) => w !== '…' || parts[n - 1] !== '…');
+const shownPath = (path) => runs(path.split('/').map((p) => (!p || shownPart(p) ? p : '…'))).join('/');
 // A tool call as the ask names it: a file read or edit by its path, a command by its programs, their
 // flags and the names of the variables it sets, each other run of words as `…`, else the tool's name.
 // A command's arguments may hold a credential no key detector knows, so none is shown.
@@ -89,9 +98,46 @@ export function callLabel(name, input) {
     return (program ? PROGRAM.test(bare) : FLAG.test(bare)) && !isSecret('', bare) ? bare : '…';
   };
   const path = raw === i.file_path || raw === i.path;
-  const shown = path ? runs(raw.trim().split('/').map((p) => (!p || shownPart(p) ? p : '…'))).join('/')
+  const shown = path ? shownPath(raw.trim())
     : runs(raw.trim().split(/\s+/).map(word)).join(' ');
   return `${tool} \`${shown.length > SHOWN ? `${cutText(shown, SHOWN)}…` : shown}\``;
+}
+
+// The program whose command line a process list's `line` is, or null where it cannot be told: what follows the
+// list's own columns (a user before a pid; ids, sizes, times, a terminal, a state). One given by its path is
+// named by its last part, a macOS app's whole (`Google Drive`); a bare name only after a column.
+const COLUMN = /^(?:[\d.:,-]+|\?\??|ttys?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}\d{1,2})$/;
+function listedProgram(line) {
+  const words = line.trim().split(/\s+/);
+  const user = COLUMN.test(words[0]) ? 0 : 1;
+  let n = user;
+  while (n < words.length && COLUMN.test(words[n])) n++;
+  if (user && n < 3) n = 0;
+  const command = words.slice(n).join(' ');
+  if (!command.startsWith('/')) return n && PROGRAM.test(words[n] ?? '') && !isSecret('', words[n]) ? words[n] : null;
+  const path = command.split(/ [-/]/)[0];
+  const name = (path.includes('.app/') ? path : path.split(' ')[0]).split('/').at(-1);
+  return name && name.split(' ').every(shownPart) ? name : null;
+}
+// Where in the output `text` of the Bash command `command` each key sat, as far as the output shows it: the
+// program of a process list's line, or the file a grep's line or a diff names. Each once.
+const LISTS = /(?:^|[\s;|&(])(?:ps|pgrep)(?=\s|$)/;
+const GREPS = /(?:^|[\s;|&(])(?:[ef]?grep|rg)(?=\s|$)/;
+const GREP_FILE = /^(?:([^\s:]+):\d+:|(\.{0,2}\/[^\s:]+|[^\s:]*\.\w{1,8}):(?!\s))/;
+const DIFF_FILE = /^(?:--- a|\+\+\+ b)\/([^\t]+)/;
+function keyOrigins(text, command) {
+  const out = new Set();
+  let diffed = null;
+  for (const line of text.split('\n')) {
+    diffed = DIFF_FILE.exec(line)?.[1] ?? diffed;
+    if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
+    const program = LISTS.test(command) ? listedProgram(line) : null;
+    const grep = GREPS.test(command) ? GREP_FILE.exec(line) : null;
+    const file = grep ? grep[1] ?? grep[2] : /^[ +-]/.test(line) ? diffed : null;
+    if (program) out.add(`in the command line of ${program}`);
+    else if (file) out.add(`in the file ${shownPath(file)}`);
+  }
+  return [...out];
 }
 
 // When a log line was written, as it says, or null.
@@ -116,24 +162,30 @@ function sessionStart(text) {
 // directory, the strings, the one file printed where the call was a plain read of one (fileRead), and the
 // timestamp of its line, a line with none taking the one before it (null where there was none by then).
 // `strings` hold key material: they are for looking for the key in the repo only, and scanSession keeps
-// none of them. `cwd` is the session's working directory where `text` starts after its init line.
+// none of them. `from` is the programs and files its keys sat in, where a Bash command was a plain read of one
+// file or its output shows them (keyOrigins). `cwd` is the session's working directory where `text` starts after its init line.
 export function transcriptSources(text, cwd = null) {
   const calls = new Map();
   const reads = new Map();
   const found = new Map();
   const held = new Map();
+  const commands = new Map();
+  const from = new Map();
   let at = null;
   const note = (source, strings, call = null) => {
     const holding = strings.filter((s) => keyPrefixesIn(s).length);
     if (!holding.length) return;
     held.set(source, [...(held.get(source) ?? []), { root: cwd, strings: holding, file: reads.get(call) ?? null, at }]);
     found.set(source, [...new Set([...(found.get(source) ?? []), ...holding.flatMap(keyPrefixesIn)])]);
+    if (!commands.has(call)) return;
+    const origins = reads.has(call) ? [`in the file ${shownPath(reads.get(call))}`] : holding.flatMap((s) => keyOrigins(s, commands.get(call)));
+    if (origins.length) from.set(source, [...new Set([...(from.get(source) ?? []), ...origins])]);
   };
   const strings = (v) => transcriptStrings(JSON.stringify(v ?? null));
   for (const line of String(text ?? '').split('\n')) {
     if (!line.trim()) continue;
     let o;
-    try { o = JSON.parse(line); } catch { note('a log line that is not JSON', [line]); continue; }
+    try { o = JSON.parse(line); } catch { note('a log line that is not JSON', transcriptStrings(line)); continue; }
     at = lineTime(o) ?? at;
     if (o?.type === 'system' && typeof o.cwd === 'string') cwd = o.cwd;
     // A message's content is a list of blocks, or its text alone.
@@ -143,6 +195,7 @@ export function transcriptSources(text, cwd = null) {
       calls.set(c.id, callLabel(c.name, c.input));
       const file = fileRead(c.name, c.input, cwd);
       if (file) reads.set(c.id, file);
+      if (c.name === 'Bash' && typeof c.input?.command === 'string') commands.set(c.id, c.input.command);
     }
     // A result line's top-level copy of the output (tool_use_result) is the same call's.
     const results = content.filter((c) => c?.type === 'tool_result');
@@ -157,7 +210,7 @@ export function transcriptSources(text, cwd = null) {
     const only = results.length === 1 ? results[0].tool_use_id : null;
     note(results.length === 1 ? `the output of ${callOf(only)}` : `a ${o.type || 'log'} line`, strings(rest), only);
   }
-  return [...found].map(([source, prefixes]) => ({ prefixes, source, held: held.get(source) }));
+  return [...found].map(([source, prefixes]) => ({ prefixes, source, ...(from.has(source) ? { from: from.get(source) } : {}), held: held.get(source) }));
 }
 
 // The one file a tool call prints, as an absolute path, else null: a Read call's file_path, or a Bash
@@ -282,11 +335,13 @@ function judgeKey(strings, { repo, root, began, prefixes, history }) {
 // The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`,
 // printed where `sources` (transcriptSources) says: the first few, then how many more.
 const SOURCES_SHOWN = 5;
+const ORIGINS_SHOWN = 3;
+const originText = (from = []) => (from.length ? `, ${from.slice(0, ORIGINS_SHOWN).join(' and ')}${from.length > ORIGINS_SHOWN ? ` and ${from.length - ORIGINS_SHOWN} more` : ''}` : '');
 const quoted = (ps) => ps.map((p) => `"${p}"`).join(', ');
 // A source whose key is committed in the repo says so (`committed`), and when every source is one the ask
 // says the key is committed in the repo, not leaked to the worker.
 export const securityText = (session, key, prefixes, sources = []) => {
-  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source}${s.committed ? ', a key committed in the repo' : ''} (${quoted(s.prefixes)})`);
+  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source}${s.committed ? ', a key committed in the repo' : ''} (${quoted(s.prefixes)}${originText(s.from)})`);
   const more = sources.length > SOURCES_SHOWN ? `; and ${sources.length - SOURCES_SHOWN} more` : '';
   const printed = shown.length ? ` Printed by: ${shown.join('; ')}${more}.` : '';
   if (sources.length && sources.every((s) => s.committed)) {
@@ -301,7 +356,8 @@ const inside = (root, file) => {
   return !!path && path.split('/')[0] !== '..' && !isAbsolute(path);
 };
 // The keys that stream-json `text`, a part of the log `whole`, holds: { prefixes, sources, committed,
-// times, leaked, unchecked }, or no more than `prefixes` where it holds none. Each text that held a key is
+// times, leaked, unchecked, passed }, or no more than `prefixes` and `passed` where it holds none; `passed` is
+// the crash reporter's annotations whose keys were passed over (lessClientKeys). Each text that held a key is
 // judged by itself (judgeKey):
 //   committed  whether every one is the repo's own; a source is where all it printed are
 //   unchecked  where any could not be settled, which source printed each and why it could not
@@ -313,8 +369,10 @@ const inside = (root, file) => {
 // the main checkout `repo` nor a working directory in the log, there is no commit to look in and every key
 // is taken for leaked.
 function readKeys(text, whole, fallback, repo = null, history = new Map()) {
-  const prefixes = transcriptKeys(text);
-  if (!prefixes.length) return { prefixes };
+  const over = new Set();
+  const prefixes = transcriptKeys(text, over);
+  const passed = [...over];
+  if (!prefixes.length) return { prefixes, passed };
   const { began, cwd } = sessionStart(whole);
   const checked = new Map(); // each text judged once
   const look = (root, strings, away) => {
@@ -346,8 +404,8 @@ function readKeys(text, whole, fallback, repo = null, history = new Map()) {
   if (prefixes.some((p) => !sources.some((s) => s.prefixes.includes(p)))) shown.leaked.add(start);
   const times = (is) => [...shown[is]].sort();
   const leaked = times('leaked');
-  if (!open.size) return { prefixes, sources, committed: !leaked.length, times: leaked.length ? leaked : times('committed') };
-  return { prefixes, sources, committed: false, times: times('unchecked'), ...(leaked.length ? { leaked } : {}), unchecked: [...open].join('; and ') };
+  if (!open.size) return { prefixes, passed, sources, committed: !leaked.length, times: leaked.length ? leaked : times('committed') };
+  return { prefixes, passed, sources, committed: false, times: times('unchecked'), ...(leaked.length ? { leaked } : {}), unchecked: [...open].join('; and ') };
 }
 
 // What exposure line `e`, the log's or one unscanned() gives, says of its session: { leaked, open }, when the
@@ -399,7 +457,7 @@ export function unscanned(stateDir, since = 0, repo = null) {
     if (!session) return [];
     const from = resumeAt(stateDir, session, Number(seen[session]?.bytes) || 0, buf);
     if (from === buf.length) return [];
-    const { sources, unchecked, ...found } = readKeys(buf.subarray(from).toString('utf8'), whole, mtimeMs, repo, history);
+    const { sources, passed, unchecked, ...found } = readKeys(buf.subarray(from).toString('utf8'), whole, mtimeMs, repo, history);
     if (!found.prefixes.length) return [];
     if (!unchecked) return [{ key, session, ...found }];
     // Up to the last whole line, so one still being written is read again once it is all there.
@@ -417,14 +475,15 @@ export function unscanned(stateDir, since = 0, repo = null) {
 // the log to be read again rather than lost. Each key is looked for in the commits of the main checkout
 // `repo`, and one that cannot be settled says so on its exposure line (`unchecked`), so the Phase 2 gate
 // is not decided on it. What a person settled already (unscanned) is not asked about again.
-export function scanSession({ stateDir, key, session, log, ask, repo = null, now = Date.now() }) {
+// Keys passed over (lessClientKeys) are one line to `say(text)`, once what was read is saved.
+export function scanSession({ stateDir, key, session, log, ask, say = () => {}, repo = null, now = Date.now() }) {
   if (!session || !log) return null;
   const seen = readSeen(stateDir);
   let buf, mtimeMs;
   try { ({ mtimeMs } = statSync(log)); buf = readFileSync(log); } catch { return null; }
   const was = Number(seen[session]?.bytes) || 0;
   if (buf.length === was) return null;
-  const { sources, ...found } = readKeys(buf.subarray(resumeAt(stateDir, session, was, buf)).toString('utf8'), buf.toString('utf8'), mtimeMs, repo);
+  const { sources, passed, ...found } = readKeys(buf.subarray(resumeAt(stateDir, session, was, buf)).toString('utf8'), buf.toString('utf8'), mtimeMs, repo);
   const { prefixes } = found;
   const text = prefixes.length ? securityText(session, key, prefixes, sources) : null;
   if (text) {
@@ -436,14 +495,15 @@ export function scanSession({ stateDir, key, session, log, ask, repo = null, now
   const names = Object.keys(seen);
   for (const n of names.slice(0, Math.max(0, names.length - KEPT))) delete seen[n];
   writeJsonAtomic(keyScanPath(stateDir), seen);
+  if (passed.length) say(`${key}: the key scan passed over Google's own client keys in the command line of crashpad_handler (${passed.join(', ')})`);
   return text ? { prefixes, sources, text } : null;
 }
 
 // scanSession for worker `key`'s session, its log under batch state `stateDir`, that never throws: what a
-// pass says of it goes to `say(text)`, the key it asked about or the scan that did not finish. -> scanSession's.
+// pass says of it goes to `say(text)`: the key it asked about, keys passed over, or the scan that did not finish. -> scanSession's.
 export function scanWorker({ stateDir, key, session, repo = null, ask, say }) {
   try {
-    const found = scanSession({ stateDir, key, session, repo, log: join(stateDir, 'logs', `${key}.log`), ask });
+    const found = scanSession({ stateDir, key, session, repo, log: join(stateDir, 'logs', `${key}.log`), ask, say });
     if (found) say(`${key}: ${found.text}; on needs-you`);
     return found;
   } catch (e) {

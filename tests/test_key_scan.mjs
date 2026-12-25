@@ -224,6 +224,49 @@ writeFileSync(leaky, toolUse('toolu_7', 'Bash', { command: `API_SECRET=${PW} nod
 scanSession({ stateDir: state, key: 'AA-67', session: 'cmd2', log: leaky, ask });
 t('the ask holds no credential from the command that printed a key', [asks.at(-1)?.includes('API_SECRET=…'), asks.at(-1)?.includes(PW)], [true, false]);
 
+// DS-1955: Google Drive's crash reporter carries two of Google's own client keys in its command line, so a
+// process list prints them. Those are passed over there and nowhere else, and an ask names where a key sat.
+{
+  const own = scratch('key-scan-crashpad-');
+  mkdirSync(join(own, 'logs'));
+  const [feedback, survey, other] = [b36, [...b36].reverse().join(''), `${b36.slice(9)}${b36}`].map((b) => `AIza${b.slice(0, 35)}`);
+  const HANDLER = '/Applications/Google Drive.app/Contents/MacOS/crashpad_handler';
+  const flags = (a, b) => `--database=/Users/me/Library/Crashpad --annotation=anonymous_feedback_submit_api_key=${a} --annotation=prod=Drive --annotation=survey_api_key=${b} --handshake-fd=5`;
+  const handler = `ben   812   0.0  0.1 34150000  9000   ??  S    Mon09AM   0:00.05 ${HANDLER} ${flags(feedback, survey)}`;
+  const HEADER = 'USER  PID  %CPU %MEM  VSZ  RSS  TT  STAT STARTED  TIME COMMAND';
+  let n = 0;
+  const scan = (...calls) => {
+    const key = `CC-${++n}`, asked = [], said = [];
+    writeFileSync(join(own, 'logs', `${key}.log`), calls.map(([command, text], i) => toolUse(`c${i}`, 'Bash', { command }) + resultOf(`c${i}`, text)).join(''));
+    scanWorker({ stateDir: own, key, session: key, ask: (text) => asked.push(text), say: (text) => said.push(text) });
+    return { asked, said };
+  };
+  const only = scan(['ps aux', [HEADER, handler, 'ben 900 0.0 0.1 1 1 ?? S 9:01AM 0:01.00 /usr/bin/ssh-agent -l'].join('\n')]);
+  t('DS-1955 AC1 the crash reporter\'s two keys in a ps listing raise no ask, and one line says what was passed over',
+    [only.asked, only.said], [[], ['CC-1: the key scan passed over Google\'s own client keys in the command line of crashpad_handler (anonymous_feedback_submit_api_key, survey_api_key)']]);
+  t('DS-1955 AC1 nor is there an exposure line', existsSync(exposureLog(own)), false);
+  t('DS-1955 AC1 a listing printed inside JSON, its newlines written, is passed over too',
+    scan(['cat worker.log', JSON.stringify({ out: `${handler}\n${handler}` })]).asked, []);
+  const from = (command, text) => { const { asked } = scan([command, text]); return [asked.length, /\("AIza"(.*?)\)/.exec(asked[0])?.[1], [feedback, survey, other].some((k) => asked[0]?.includes(k.slice(4, 12)))]; };
+  const node = `ben   901   0.0  0.1 34150000  9000 s001  S+   9:01AM   0:01.00 /usr/local/bin/node server.js --key=${feedback}`;
+  t('DS-1955 AC2 AC3 the same key in another program\'s command line, beside the crash reporter\'s or not, is asked, naming that program',
+    [from('ps aux', `${HEADER}\n${handler}\n${node}`), from('ps -axo pid,command', `901 node --key=${feedback}`), from('ps -axo command | cat', `/usr/local/bin/node x.js --key=${feedback}`)],
+    Array(3).fill([1, ', in the command line of node', false]));
+  t('DS-1955 AC2 AC3 a key in another annotation of the crash reporter is asked, as is one in another program\'s annotation of that name',
+    [from('ps aux', handler.replace('--annotation=prod=Drive', `--annotation=maps_api_key=${other}`)), from('ps aux', handler.replace('MacOS/crashpad_handler', 'MacOS/Google Drive'))],
+    [[1, ', in the command line of crashpad_handler', false], [1, ', in the command line of Google Drive', false]]);
+  t('DS-1955 AC2 a key under those names on a line of its own after the crash reporter\'s is asked, its newline real or written',
+    [`${handler}\n --annotation=survey_api_key=${other}`, JSON.stringify(`${handler}\n --annotation=survey_api_key=${other}`)].map((text) => scan(['ps aux', text]).asked.length), [1, 1]);
+  t('DS-1955 AC2 another kind of key in the crash reporter\'s own annotation is asked',
+    scan(['ps aux', handler.replace(survey, GATEWAY)]).asked.map((a) => a.includes('starting "sk-"')), [true]);
+  t('DS-1955 AC3 a key in a file is asked naming the file: a grep\'s line, a diff\'s, and a plain read',
+    [from('grep -rn KEY .', `./app/.env.example:3:KEY=${other}`), from('grep -r KEY .', `./app/.env.example:KEY=${other}`),
+      from('git diff', `--- a/app/maps.js\n+++ b/app/maps.js\n@@ -1 +1 @@\n+const KEY = '${other}';`), from('cat /w/app/maps.js', `KEY=${other}`)],
+    [[1, ', in the file ./app/.env.example', false], [1, ', in the file ./app/.env.example', false], [1, ', in the file app/maps.js', false], [1, ', in the file /w/app/maps.js', false]]);
+  t('DS-1955 AC3 where the output shows no program or file, the ask names the command alone, and no word beside the key',
+    [from('printenv', `KEY=${other}`), from('ps aux; cat x', `hunter ${other}`), from('ps aux', `ben 901 0.0 0.1 1 1 ?? S 9:01AM 0:01.00 ${other}`)], Array(3).fill([1, '', false]));
+}
+
 // DS-1431 AC1 and AC2, DS-1528 AC1: a PEM private key block is a key only where its body is a whole key
 // that parses. Every body that stands for a real key is generated here, never committed (DS-1528 AC5).
 const pem = (b) => ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' ') + `\n${b}\n` + ['-----END', 'RSA PRIVATE KEY-----'].join(' ');
