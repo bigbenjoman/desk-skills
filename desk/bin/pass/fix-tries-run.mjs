@@ -133,6 +133,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const calls = {
     // Out of draft, a §4 Check builds check is built as a draft's is, where §3 ci-rerun lets the pass.
     repo: ctx.GH_REPO, base: ctx.DEFAULT_BRANCH, ...ctx.gateLists(), mergeExtra: mergeExtra(), ...ctx.clearsRows, stateChecks: ctx.stateRow.checks,
+    behind,
     build: (failing, gate) => buildCall({ pending: gate?.pending ?? [], running: gate?.running, failing }, { builds: ctx.buildRow.checks, rerun: E.classPerm('ci-rerun'), built: (head) => buildRecord(ctx.BUILD_DIR, n, head), behind }, n, s.head, t),
     ...ctx.driverReruns(n, s.head),
     // Only a merge driver the grant covers reruns a red check, running or started by the supervisor,
@@ -348,7 +349,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     // A stopped repeat keeps its failing lines and tries spent, which desk-q and needs-you say (fix-tries.mjs repeatOf).
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks, ...(c.repeat ? { repeat: c.repeat } : {}) } : {};
-    if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
+    if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head || (t.stuck?.act ?? null) !== (c.act ?? null))) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, act: c.act, pr: n, head, at: PASS_AT, ...checks })}`);
     // Kept once the mark clears, so the levers evaluation reads a ticket that was ever stuck as not converged.
     const budget = !!t.was_stuck?.budget || /progress budget:/.test(c.why);
     if (!ctx.dry && (!t.was_stuck || (budget && !t.was_stuck.budget))) q('set', t.key, `was_stuck=${JSON.stringify({ at: t.was_stuck?.at ?? PASS_AT, budget })}`);
@@ -396,7 +397,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     return;
   }
   const quoted = fixTryQuote(f);
-  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
+  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.red ? { red: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
 }

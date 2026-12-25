@@ -96,7 +96,7 @@ let ran = calls();
 r = await call(b, 'ok', 8000);
 t('AC2 a held login starts no call, and says until when', [/^this Codex login is held until \d{4}-.*Z: /.test(r.error), r.message, calls() - ran], [true, '', 0]);
 const waits = [];
-const coding = { repoSub: { codex: { tool: 'codex', name: 'b', dir: b.dir } }, checkLogin: () => ({ state: 'signed in' }), codexUntil: () => null, nativeModel: () => MODEL, sayWait: (cause, line) => waits.push([cause, line]) };
+const coding = { repoSub: { codex: { tool: 'codex', name: 'b', dir: b.dir } }, checkLogin: () => ({ state: 'signed in' }), codexReading: () => ({ until: null }), nativeModel: () => MODEL, sayWait: (cause, line) => waits.push([cause, line]) };
 t('AC2 new coding work on a held login waits for it, and no ticket fails', [repoLogin(coding), waits.length, waits[0]?.[0], /new work waits: Codex b is held until /.test(waits[0]?.[1])], [null, 1, 'timer', true]);
 t('AC2 another login is not held', (await call(a, 'ok', 8000)).message.trim(), 'answer');
 t('AC3 a wrong model read during the hold still blocks the login', typeof routeGuard(b.env), 'function');

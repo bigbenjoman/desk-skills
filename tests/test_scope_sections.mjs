@@ -89,9 +89,10 @@ t('nothing changed', scope([]), 'none: ' + ALWAYS.join(' '));
 t('a script runs its suites and the always set', scope(M('desk/bin/lib.sh')), 'some: test_drive.sh test_lint.sh');
 // The suites checking every test file against the rules for them run on any change under tests/, a
 // helper included, since the layer check reads every helper a suite imports.
+const TEST_FILE_CHECKS = ['test_scope_sections.mjs', 'test_scratch_cleanup.mjs'];
 {
-  const checks = ['test_scope_sections.mjs', 'test_scratch_cleanup.mjs'];
-  const ctree = { ...tree, 'tests/helper.mjs': '', ...Object.fromEntries(checks.map((s) => [`tests/${s}`, '// suite: a check\n'])) };
+  const checks = TEST_FILE_CHECKS;
+  const ctree = { ...tree, ...Object.fromEntries(checks.map((s) => [`tests/${s}`, '// suite: a check\n'])) };
   const cmap = buildMap(Object.keys(ctree), (p) => ctree[p]);
   const cscope = (ch) => decide(ch, cmap).suites.filter((s) => checks.includes(s));
   t('a suite or helper added or changed runs the checks on every test file', [cscope([{ status: 'A', path: 'tests/test_skill_a.mjs' }]), cscope(M('tests/test_pass.mjs')), cscope([{ status: 'A', path: 'tests/helper.mjs' }])], [checks, checks, checks]);
@@ -493,7 +494,7 @@ t('merge-driver.sh reaches every merge driver suite', MERGE_DRIVER_SUITES.filter
 // DS-818 AC4 to AC6 on this repo: each runs the suites that claim it, not every suite.
 for (const f of ['desk-config.md', 'install.sh', 'tests/compare_pass.sh', 'tests/compare_pass.mjs', 'tests/pass_setup.sh']) {
   const d = decide(M(f), real);
-  t(`DS-818 ${f} runs the suites that claim it`, [d.scope, d.suites], ['some', real.suites.map((s) => s.file).filter((s) => ALWAYS.includes(s) || real.claims.get(f)?.has(s) || (f.startsWith('tests/') && ['test_scope_sections.mjs', 'test_scratch_cleanup.mjs'].includes(s)))]);
+  t(`DS-818 ${f} runs the suites that claim it`, [d.scope, d.suites], ['some', real.suites.map((s) => s.file).filter((s) => ALWAYS.includes(s) || real.claims.get(f)?.has(s) || (f.startsWith('tests/') && TEST_FILE_CHECKS.includes(s)))]);
 }
 // DS-884 AC5: a change only to a module the prose check imports, directly or through another, runs it.
 const proseGlobs = real.suites.find((s) => s.file === 'test_prose_code.mjs').covers.map(globRe);

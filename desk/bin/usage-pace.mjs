@@ -127,7 +127,8 @@ export const newestUsage = ({ dirs = stateDirs(), files = [probeLog()], now = Da
 // than an older event's reading; one it lists but cannot be read comes from the newest event that has it.
 // Every other window is chosen the same way and kept under its own key in `others`, present only when
 // some window is there, so a reading of the two windows alone is what it always was.
-//   -> { five_hour, seven_day, at, none: [window], others?: { [window]: { utilization, resetsAt } } }
+// A window read from an older file than `at` has its own time in `older`, present only where one is.
+//   -> { five_hour, seven_day, at, none: [window], others?: { [window]: { utilization, resetsAt } }, older?: { [window]: ms } }
 export function newestReading({ dirs = stateDirs(), files = [], login = null, now = Date.now(), recent = RECENT_MS } = {}) {
   const best = { five_hour: null, seven_day: null }, from = {}, others = {}, othersFrom = {};
   // An event of other windows alone never decides the 5-hour and 7-day ones: `newest` is the newest
@@ -160,8 +161,10 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   const none = newest ? WINDOWS.filter((k) => !newest.named.includes(k)) : [];
   for (const k of none) { best[k] = null; delete from[k]; }
   for (const k of Object.keys(others)) if (!latest.named.includes(k)) { delete others[k]; delete othersFrom[k]; }
-  const at = [...Object.values(from), ...Object.values(othersFrom)];
-  return { ...best, at: at.length ? Math.max(...at) : null, none, ...(Object.keys(others).length ? { others } : {}) };
+  const times = Object.entries({ ...from, ...othersFrom });
+  const at = times.length ? Math.max(...times.map(([, ms]) => ms)) : null;
+  const older = times.filter(([, ms]) => ms < at);
+  return { ...best, at, none, ...(Object.keys(others).length ? { others } : {}), ...(older.length ? { older: Object.fromEntries(older) } : {}) };
 }
 // Each login shares the build's recent logs, without walking the old records again.
 const logsIn = (dir, now, recent) => remember(['usage logs', dir, recent], () =>

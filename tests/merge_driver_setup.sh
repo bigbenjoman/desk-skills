@@ -311,6 +311,11 @@ export PATH="$T/stub:$PATH" DESK_CONFIG="$T/config.md" DESK_HOME="$SRC/desk" DES
 cd "$T/repo" || exit 1
 q(){ node "$B/queue.mjs" "$@" >/dev/null 2>&1; }
 qf(){ jq -r --arg k "$1" ".tickets[\$k]$2" "$DESK_QUEUE"; }
+# note_is <act code> <key|promotion>: whether the note the driver recorded there reads as that step (step-acts.mjs).
+note_is(){
+  local note; if [ "$2" = promotion ]; then note=$(jq -r .promotion.merge_blocked "$DESK_QUEUE"); else note=$(qf "$2" .merge_blocked); fi
+  [ "$(node --input-type=module -e "const { noteOf } = await import('$B/desk-q-merge-holds.mjs'); console.log(noteOf(process.argv[1])?.act)" -- "$note")" = "$1" ]
+}
 loop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2 T-4 T-5" 2>&1); rc=$?; }
 # One orchestrator pass, its verdict as JSON on stdout.
 pj(){ out=$(AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off node "$B/pass.mjs" --json 2>/dev/null); rc=$?; }
