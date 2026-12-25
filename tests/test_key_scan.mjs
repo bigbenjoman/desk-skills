@@ -310,10 +310,10 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
       ['git grep KEY HEAD', 'HEAD:config/.env.production:KEY='], ['git grep -n KEY HEAD:config', 'HEAD:config/.env.production:3:KEY='], ['git grep KEY Dockerfile', 'Dockerfile:ENV KEY='], ['git -C /w grep KEY', 'app/Dockerfile:KEY=']].map(([c, l]) => named('/w', c, `${l}${other}`)),
     ['./app/Dockerfile', 'config/.env.production', 'Dockerfile', 'config/.env.production', './Dockerfile', 'app/Dockerfile', 'config/.env.production', 'config/.env.production', 'config/.env.production',
       'config/.env.production', 'config/.env.production', 'Dockerfile', 'app/Dockerfile'].map((f) => [`in the file ${f}`]));
-  t('DS-1955 AC3 a line of context is named by its file too, with a line number or the match beside it',
-    [['rg -n -C2 KEY app', `app/Dockerfile-12-KEY=${other}`], ['git grep -n -A2 KEY HEAD', `HEAD:config/.env.production-4-KEY=${other}`], ['grep -r -A1 URL .', `./config/.env.production:URL=x\n./config/.env.production-KEY=${other}`],
+  t('DS-1955 AC3 a line of context is named by its file too, by its line number',
+    [['rg -n -C2 KEY app', `app/Dockerfile-12-KEY=${other}`], ['git grep -n -A2 KEY HEAD', `HEAD:config/.env.production-4-KEY=${other}`],
       ['rg -n -C1 URL', `app/Dockerfile:3:URL\napp/Dockerfile-dev:8:URL\napp/Dockerfile-dev-9-KEY: ${other}`], ['rg -n -C1 URL | head', `logs/2026-12-25/app-4-KEY=${other}`]].map(([c, text]) => named('/w', c, text)),
-    [['in the file app/Dockerfile'], ['in the file config/.env.production'], ['in the file ./config/.env.production'], ['in the file app/Dockerfile-dev'], []]);
+    [['in the file app/Dockerfile'], ['in the file config/.env.production'], ['in the file app/Dockerfile-dev'], []]);
   t('DS-1955 AC3 a word of the line is not shown as its file where the search may name none',
     [['grep -rh KEY .', ''], ['rg -I KEY', ''], ['rg KEY app/x', ''], ['cat a b | grep KEY', ''], ['printenv; rg KEY', ''], ['rg KEY | grep -v x y', ''], ['rg KEY | cut -d: -f2-', ''], ['rg -r x KEY', ''], ['grep KEY *', ''], ['git grep KEY f', 'f:'],
       ['rg -C1 URL | grep KEY', 'app/x-'], ['rg -C1 URL', 'app/x:URL\napp/x-']].map(([c, before]) => named('/w', c, `${before}${WORD}:${other}`)), Array(12).fill([]));
@@ -329,11 +329,25 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
   t('DS-1955 AC3 a line beside a match never has a word of it joined to its file\'s name',
     [['grep -r -A1 URL .', './config/app.yml:URL: x\n./config/app.yml-'], ['rg -C2 URL | tail -3', 'config/app.yml-'], ['rg -C2 URL', 'config/app.yml-'], ['rg -A2 URL | grep -v x', `x.yml-${WORD}:a\nx.yml-`], ['rg -n -C2 "$X" src', 'src/k.yml-4-'],
       ['rg -C2 "$X" src', 'src/k.yml-'], ['cat a b | grep KEY', 'hunter.pw:'], ['cat a b | grep KEY', 'db.host:5432:'], ['bash -c "rg KEY"', './']].map(([c, before]) => named('/w', c, `${before}${WORD}:${other}`)), Array(9).fill([]));
-  t('DS-1955 AC3 a line beside a match, in YAML or in a folder with a dash, is named by the match before it',
-    [['rg -A2 maps config', `config/app.yml:maps:\nconfig/app.yml-  key: ${other}`], ['rg -C2 maps config', `config/app.yml:maps:\nconfig/app.yml-  key: ${other}`], ['rg -A2 maps my-app | head -5', `my-app/app.yml:maps:\nmy-app/app.yml-  key: ${other}`],
-      ['rg -n -C2 maps my-app', `my-app/app.yml-4-  key: ${other}`], ['rg -n -C2 maps', `k.yml:3:maps:\nk.yml-4-a-5-key: ${other}`], ['rg -C2 maps', `src/app.yml:key: ${other}`],
-      ['rg -C2 maps', `src/app.yml:maps:\nsrc/app.yml-  maps.key: ${other}`], ['rg -C2 maps', `src/a.ts:maps\nsrc/a.ts-const key: string = ${other}`], ['rg -n -C2 maps | head -1', `src/app.yml-4-  # 2026-12-25 key: ${other}`]].map(([c, text]) => named('/w', c, text)),
-    ['config/app.yml', 'config/app.yml', 'my-app/app.yml', 'my-app/app.yml', 'k.yml', 'src/app.yml', 'src/app.yml', 'src/a.ts', 'src/app.yml'].map((f) => [`in the file ${f}`]));
+  t('DS-1955 AC3 a numbered line beside a match, in YAML or in a folder with a dash, is named, and so is a match with no number',
+    [['rg -n -A2 maps config', `config/app.yml:3:maps:\nconfig/app.yml-4-  key: ${other}`], ['rg -n -C2 maps my-app', `my-app/app.yml-4-  key: ${other}`], ['rg -n -C2 maps', `k.yml:3:maps:\nk.yml-4-a-5-key: ${other}`],
+      ['rg -C2 maps', `src/app.yml:key: ${other}`], ['rg -n -C2 maps | head -1', `src/app.yml-4-  # 2026-12-25 key: ${other}`]].map(([c, text]) => named('/w', c, text)),
+    ['config/app.yml', 'my-app/app.yml', 'k.yml', 'src/app.yml', 'src/app.yml'].map((f) => [`in the file ${f}`]));
+  t('DS-1955 AC3 a line beside a match with no line number names no file, whatever the match before it shows',
+    [['git grep -A2 maps config/app.yml', `config/app.yml:maps: x\nconfig/app.yml-  my ${WORD}: `], ['git grep -A2 maps config/app.yml', `config/app.yml:maps: x\nconfig/app.yml-${WORD}:`], ['git grep -A2 maps feature/foo', `feature/foo:a.ts:maps\nfeature/foo:a.ts-  my ${WORD}: `],
+      ['git grep -A2 maps feature/foo', 'feature/foo:a.ts:maps\nfeature/foo:a.ts-  KEY='], ['git grep -A2 maps main', `main:maps: x\nmain-  my ${WORD}: `], ['rg -A2 maps config', 'config/app.yml:maps:\nconfig/app.yml-  key: '], ['rg -C2 maps | head -3', 'my:maps\nmy-app.yml-  key: ']].map(([c, before]) => named('/w', c, `${before}${other}`)), Array(7).fill([]));
+  t('DS-1955 AC3 a word of git grep that may be a commit or a file never has the text after it shown as a file',
+    [['git grep KEY main', `main:${WORD}:`], ['git grep KEY feature/foo', `feature/foo:12:${WORD}:`], ['git grep KEY main --', 'main:src/a.ts:KEY='], ['git grep -n KEY feature/foo', 'feature/foo:src/a.ts:3:KEY='], ['git grep -n KEY src/a.ts', 'src/a.ts:3:KEY=']].map(([c, before]) => named('/w', c, `${before}${other}`)),
+    [[], [], ['in the file src/a.ts'], ['in the file src/a.ts'], ['in the file src/a.ts']]);
+  t('DS-1955 AC3 a number after the name proves it, wherever the path came from: a home folder, a glob, a line cut short',
+    [['grep -rn KEY ~/.config', '/Users/me/.config/app/x.json:3:KEY='], ['grep -r KEY ~/.config', '/Users/me/.config/app/Dockerfile:KEY='], ['grep -n KEY .env*', '.env.local:3:KEY='], ['grep -n KEY 2026*', '2026-12-25.log:3:KEY='], ['grep -rn KEY . | cut -c1-200', './Dockerfile:3:ENV KEY='], ['rg -n KEY | cut -c 1-200 | head -5', 'Dockerfile:3:ENV KEY='],
+      ['grep -r KEY . | cut -c-200', './Dockerfile:ENV KEY=']].map(([c, before]) => named('/w', c, `${before}${other}`)),
+    ['/Users/me/.config/app/x.json', '/Users/me/.config/app/Dockerfile', '.env.local', '2026-12-25.log', './Dockerfile', 'Dockerfile', './Dockerfile'].map((f) => [`in the file ${f}`]));
+  t('DS-1955 AC3 a glob, a home folder or a cut line with nothing to prove the name shows none',
+    [['grep KEY .env*', `${WORD}:`], ['grep KEY *', `${WORD}:`], ['grep -r KEY ~/.config', `${WORD}:`], ['grep -n KEY .env*', `3:${WORD}:`], ['grep -n KEY .env*', `3:12:${WORD}:`], ['grep -n -C2 KEY .env*', `3-my ${WORD}-4-x: `], ['grep hunter .env; rg -n KEY src', `${WORD}:3:`],
+      ['rg -n KEY | cut -c5-200', `${WORD}:`], ['rg -n KEY | cut -c1-200 x', `${WORD}:`], ['rg -n -C2 KEY | cut -c1-60', 'a-12-bc\na-12-b/x.ts:4:']].map(([c, before]) => named('/w', c, `${before}${other}`)), Array(10).fill([]));
+  t('DS-1955 AC3 a file read from the home folder is named as it was typed',
+    ['cat ~/.env', 'cd ~/app && cat .env', 'grep KEY ~/.env'].map((c) => named('/w', c, `KEY=${other}`)), [['in the file ~/.env'], ['in the file ~/app/.env'], ['in the file ~/.env']]);
   t('DS-1955 AC2 a filter that no search feeds never stops the scan, so a key another command printed is still asked',
     ['true | tail -1', 'true | sort', 'true | grep foo', 'true; true | rg foo'].map((c) => { const { asked, said } = scan([c, ''], ['printenv', `KEY=${other}`]); return [asked.length, said.some((s) => s.includes('did not finish'))]; }), Array(4).fill([1, false]));
   {
@@ -345,20 +359,23 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
   }
   t('DS-1955 AC3 a file or folder with a space in its name is named by a search',
     [['rg -n KEY', 'my docs/app.yml:3:KEY='], ['rg KEY', 'my docs/app.yml:KEY='], ['grep -rn KEY .', './my docs/app.yml:3:KEY='], ['rg KEY "my docs"', 'my docs/app.yml:KEY='], ['rg KEY my\\ docs', 'my docs/app.yml:KEY='], ['git grep KEY HEAD', 'HEAD:my docs/app.yml:KEY='],
-      ['rg -n KEY /w/*', '/w/my docs/app.yml:3:KEY='], ['rg -n -C2 KEY', 'my docs/app.yml-3-KEY: '], ['rg -C2 maps', 'my docs/app.yml:maps:\nmy docs/app.yml-  key: '], ['rg KEY | head -5', 'my docs/app.yml:KEY=']].map(([c, before]) => named('/w', c, `${before}${other}`)),
-    ['my docs/app.yml', 'my docs/app.yml', './my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', '/w/my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml'].map((f) => [`in the file ${f}`]));
+      ['rg -n KEY /w/*', '/w/my docs/app.yml:3:KEY='], ['rg -n -C2 KEY', 'my docs/app.yml-3-KEY: '], ['rg KEY | head -5', 'my docs/app.yml:KEY=']].map(([c, before]) => named('/w', c, `${before}${other}`)),
+    ['my docs/app.yml', 'my docs/app.yml', './my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', '/w/my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml'].map((f) => [`in the file ${f}`]));
   t('DS-1955 AC3 a few words of a file before a colon are not shown as its name',
     [['rg KEY app/x', `my ${WORD}:`], ['grep KEY /w/*', `/w/deploy --pw ${WORD}:`], ['grep KEY run.sh; rg KEY src', `src/deploy --pw ${WORD}:`], ['rg -C2 maps', `app.yml-  my ${WORD}:`], ['rg -n -C2 maps app/x', `3-my ${WORD}-4-x: `], ['rg -n -C2 maps /w/*', `3-my ${WORD}-4-x: `],
       ['rg -C2 maps', `my:maps\nmy-new ${WORD}.yml:`], ['rg -n -C2 maps', `app.yml-4-my ${WORD}-5-`], ['cat a b | grep KEY', `my ${WORD}:`]].map(([c, before]) => named('/w', c, `${before}${other}`)), Array(9).fill([]).with(4, ['in the file /w/app/x']));
   t('DS-1955 AC3 a file whose name a search prints on a line above its matches is named',
-    [['rg -n --heading KEY src', `src/a.ts\n3:KEY=${other}`], ['rg -n --heading KEY src', `src/a.ts\n3:KEY=x\n\nsrc/my docs/b.ts\n1:KEY=x\n4:KEY=${other}`], ['rg -n --heading -C1 KEY | head', `a.ts\n3:KEY=x\n--\n8-KEY=${other}`], ['rg --heading KEY src', `src/a.ts\nKEY=${other}`],
+    [['rg -n --heading KEY src', `src/a.ts\n3:KEY=${other}`], ['rg -n --heading KEY src', `src/a.ts\n3:KEY=x\n\nsrc/my docs/b.ts\n1:KEY=x\n4:KEY=${other}`], ['rg -n --heading -C1 KEY | head', `a.ts\n3:KEY=x\n--\n8-KEY=${other}`],
       ['rg -n --heading KEY | tail -3', `3:x\n\nb.ts\n1:KEY=${other}`], ['git grep -n --heading KEY HEAD', `HEAD:a.ts\n3:KEY=x\nHEAD:src/b.ts\n1:KEY=${other}`], ['git grep -n --heading --break KEY', `2026-12-25/b.ts\n1:KEY=${other}`], ['rg -n --heading KEY .env', `3:KEY=${other}`],
       ['rg --heading --no-heading KEY', `src/a.ts:KEY=${other}`]].map(([c, text]) => named('/w', c, text)),
-    ['src/a.ts', 'src/my docs/b.ts', 'a.ts', 'src/a.ts', 'b.ts', 'src/b.ts', '2026-12-25/b.ts', '.env', 'src/a.ts'].map((f) => [`in the file ${f}`]));
+    ['src/a.ts', 'src/my docs/b.ts', 'a.ts', 'b.ts', 'src/b.ts', '2026-12-25/b.ts', '.env', 'src/a.ts'].map((f) => [`in the file ${f}`]));
+  t('DS-1955 AC3 the name above numbered matches is read past the lines a failed command opens with',
+    named('/w', 'rg -n --heading KEY src missing', `Exit code 2\nrg: missing: No such file or directory (os error 2)\nsrc/a.ts\n3:KEY=${other}`), ['in the file src/a.ts']);
   t('DS-1955 AC3 a line above a match that may not be its file\'s name is not shown',
     [['rg --heading -C1 KEY', `a.ts\nx\n\n${WORD}\nKEY=${other}`], ['rg --heading KEY | tail -2', `${WORD}\nKEY=${other}`], ['rg --heading KEY app/x', `${WORD}\nKEY=${other}`], ['git grep --heading KEY', `a.ts\nx\n${WORD}\nKEY=${other}`], ['rg -n --heading KEY | sort', `${WORD}\n3:KEY=${other}`],
       ['rg -n --heading KEY | tail -1', `3:KEY=${other}`], ['rg -n --heading -C1 KEY', `a.ts\n3:KEY=x\n\n2026-12-25/b.ts\n3:KEY=${other}`], ['rg -n --heading KEY src; rg -n --heading KEY lib', `src/a.ts\n3:x\nlib/b.ts\n1:KEY=${other}`], ['cat a; rg -n --heading KEY', `${WORD}\n3:KEY=${other}`], ['grep -n --heading KEY a b', `${WORD}\n3:KEY=${other}`],
-      ['rg -n --heading KEY', other]].map(([c, text]) => named('/w', c, text)), Array(11).fill([]));
+      ['rg -n --heading KEY', other], ['rg --heading KEY src missing', `Exit code 2\nrg: missing: No such file or directory (os error 2)\nsrc/a.ts\nKEY=${other}`], ['rg --heading KEY src', `src/a.ts\nKEY=${other}`],
+      ['rg -n --heading KEY src missing', `Exit code 2\n3:KEY=${other}`], ['rg -n --heading KEY src missing', `src/a.ts\n3:KEY=x\nrg: missing: No such file or directory (os error 2)\n5:KEY=${other}`], ['rg -n --heading KEY', `... [12 lines truncated] ...\n5:KEY=${other}`]].map(([c, text]) => named('/w', c, text)), Array(16).fill([]));
   const origin = (text) => transcriptSources(text).map((s) => s.from ?? []);
   const inGrep = (input, text, cwd = null) => origin((cwd ? line({ type: 'system', cwd }) : '') + toolUse('g1', 'Grep', input) + resultOf('g1', text));
   t('DS-1955 AC3 the Grep tool\'s line beside a match that was cut off is named by its file alone, and a word of the one file searched is not',

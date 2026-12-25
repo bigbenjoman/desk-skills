@@ -82,7 +82,7 @@ const WORDS = /^(?=.{1,40}$)[a-z]*(?:[._-]?[A-Z][a-z]+|[._-][a-z]+)+$/;
 const shownPart = (p) => (/^[a-z._-]{1,40}$/.test(p) || WORDS.test(p) || /^[\w.-]{1,15}$/.test(p)) && !isSecret('', p);
 const runs = (parts) => parts.filter((w, n) => w !== '…' || parts[n - 1] !== '…');
 // A part of several words (`my docs`) is shown where each of them would be.
-const shownPath = (path) => runs(path.split('/').map((p) => (p.split(' ').every((w) => !w || shownPart(w)) ? p : '…'))).join('/');
+const shownPath = (path) => runs(path.split('/').map((p) => (p === '~' || p.split(' ').every((w) => !w || shownPart(w)) ? p : '…'))).join('/');
 // A tool call as the ask names it: a file read or edit by its path, a command by its programs, their
 // flags and the names of the variables it sets, each other run of words as `…`, else the tool's name.
 // A command's arguments may hold a credential no key detector knows, so none is shown.
@@ -157,7 +157,7 @@ function shellParts(command, cwd = null) {
     else if (token[2]) parts.at(-1).push(token[2].replace(PIECE, (_, single, double, space) => single ?? space ?? double.replace(/\\(["\\])/g, '$1')));
   }
   let dir = cwd;
-  while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[1] === '&&') { dir = resolve(dir ?? '/', parts[0][1]); parts.splice(0, 2); }
+  while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[1] === '&&') { dir = absolute(parts[0][1], dir ?? '/'); parts.splice(0, 2); }
   return { parts, dir };
 }
 // The one file a Bash command (shellParts) prints, by its path, where its output does not say: a plain read
@@ -187,20 +187,24 @@ function printedFile({ parts, dir }) {
 }
 // How the lines a Bash command prints open with their file's name, where it is one search, or several, that puts a
 // name on every line, piped at most through filters that keep a line whole (KEEPS: their flags and words): each
-// search as { files, sure, revs, context, around, numbered, heading, cut }, else null.
+// search as { files, sure, revs, context, numbered, heading, cut, clipped }, else null.
 //   files     the paths it was given: a name it prints opens with one of them, as typed (but for a git grep)
 //   sure      whether it puts a name on every line. One given a single path may not: that may be a file.
-//   context   whether it prints lines beside a match too, `around` where some come before their match
+//   revs      the words of a git grep that may be a commit, each { rev, sure }: one that is no commit is a path
+//   context   whether it prints lines beside a match too
 //   numbered  whether every line has its number after the name
 //   heading   whether it prints a file's name on a line of its own, above that file's lines, not on each of them
-//   cut       whether a filter may have dropped a match and kept a line beside it
+//   cut       whether a filter may have dropped a line and kept one below it
+//   clipped   whether a filter keeps only the start of each line, so another line's name may be a part of one
 // A flag not known here may change what a line opens with, or take the next word as its value, so it is null too.
 const SEARCHES = { grep: [/[nicEFGPwHsovxabIrR]/, /[ABCmef]/], rg: [/[nicFPwHsovxaNULuS.]/, /[ABCmefgtTEMj]/], git: [/[nicEFGPwHsovaIr]/, /[ABCmef]/] };
 const LONG_PLAIN = /^--(?:hidden|no-ignore|no-heading|with-filename|ignore-case|smart-case|fixed-strings|extended-regexp|perl-regexp|line-number|no-line-number|recursive|word-regexp|no-messages|text|follow|only-matching|untracked|cached|color=never|heading|break)$/;
 const LONG_VALUED = /^--(glob|iglob|type|type-not|include|exclude|exclude-dir|regexp|file|max-count|max-depth)(=|$)|^--(?:after-|before-)?context=/;
 const KEEPS = { grep: [/^-[ivwEFPx]+$/, 1], egrep: [/^-[ivwx]+$/, 1], fgrep: [/^-[ivwx]+$/, 1], rg: [/^-[ivwFPx]+$/, 1],
-  head: [/^-n?\d*$/, 0], tail: [/^-n?\d*$/, 0], sort: [/^-[nruf]+$/, 0], cat: [/^$/, 0] };
-const REV = /^(?:HEAD|main|master|origin\/[\w./-]+|[\da-f]{7,40})(?:[~^]\d*)*$/;
+  head: [/^-n?\d*$/, 0], tail: [/^-n?\d*$/, 0], sort: [/^-[nruf]+$/, 0], cat: [/^$/, 0],
+  cut: [/^-[cb]1?-\d+$/, 0] };
+// A commit by its text. A branch's name may be a file's too.
+const REV = /^(?:HEAD|(?=[a-f]*\d)[\da-f]{7,40})(?:[~^]\d*)*$/;
 function searchNames([run = '', ...args]) {
   let program = run.split('/').at(-1).replace(/^[ef]grep$/, 'grep');
   if (program === 'git') {
@@ -211,7 +215,7 @@ function searchNames([run = '', ...args]) {
   const [plain, valued] = SEARCHES[program];
   const files = [];
   let paths = null; // how many words came before a `--`
-  let pattern = false, context = false, around = false, numbered = false, heading = false, always = program === 'git', recursive = program !== 'grep';
+  let pattern = false, context = false, numbered = false, heading = false, always = program === 'git', recursive = program !== 'grep';
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '-') return null;
@@ -220,7 +224,7 @@ function searchNames([run = '', ...args]) {
     const long = LONG_VALUED.exec(a);
     if (long) {
       if (long[1] === 'regexp' || long[1] === 'file') pattern = true;
-      if (!long[1]) { context = true; around ||= !a.startsWith('--after-'); }
+      if (!long[1]) context = true;
       if (long[2] === '') i++;
     } else if (a.startsWith('--')) {
       if (!LONG_PLAIN.test(a)) return null;
@@ -228,13 +232,12 @@ function searchNames([run = '', ...args]) {
       recursive ||= a === '--recursive';
       if (/^--(?:no-)?line-number$/.test(a)) numbered = a === '--line-number';
       if (/^--(?:no-)?heading$/.test(a)) heading = a === '--heading';
-    } else if (/^-\d+$/.test(a) && program !== 'rg') context = around = true;
+    } else if (/^-\d+$/.test(a) && program !== 'rg') context = true;
     else for (let j = 1; j < a.length; j++) {
       const flag = a[j];
       if (valued.test(flag)) {
         pattern ||= flag === 'e' || flag === 'f';
         context ||= /[ABC]/.test(flag);
-        around ||= /[BC]/.test(flag);
         if (j === a.length - 1) i++;
         break;
       }
@@ -247,25 +250,28 @@ function searchNames([run = '', ...args]) {
   if (!pattern) { if (!files.length) return null; files.shift(); if (paths) paths--; }
   if (!files.length && !recursive) return null; // it reads its input
   const git = program === 'git';
-  // A git grep puts no blank line above a name, so it can be told from the file's lines only where each has its number.
-  if (heading && (program === 'grep' || (git && (context || !numbered)))) return null;
-  return { files: git ? [] : files, sure: always || files.length !== 1 || /^\.\.?$|\/$/.test(files[0]), context, around, numbered, heading, cut: false,
-    revs: git ? files.slice(0, paths ?? files.length) : [] }; // cut-ok: a list, the words before a `--`
+  // A git grep puts no blank line above a name, so one is not told from the lines beside a match.
+  if (heading && (program === 'grep' || (git && context))) return null;
+  const revs = git ? files.slice(0, paths ?? files.length) : []; // cut-ok: a list, the words before a `--`
+  return { files: git ? [] : files, sure: always || files.length !== 1 || /^(?:\.\.?|~)$|\/$/.test(files[0]), context, numbered, heading, cut: false, clipped: false,
+    revs: revs.map((r) => ({ rev: r.split(':')[0], sure: paths !== null || r.includes(':') || REV.test(r) })) };
 }
 function namedLines({ parts }) {
   const found = [];
   for (let i = 0; i < parts.length; i += 2) {
-    const [run, ...args] = parts[i];
+    const [run, ...words] = parts[i];
+    // `cut -c 1-200` as `cut -c1-200`.
+    const args = run === 'cut' ? [words.join('')] : words;
     if (i && parts[i - 1] === '|') {
       // Nothing is known of a filter's input where no search feeds it (`true | tail -1`), nor of where a name is once a
       // filter may drop or move the line it has to itself.
       const search = found.at(-1);
       if (!search || !Object.hasOwn(KEEPS, run ?? '') || (search.heading && !/^(?:cat|head|tail)$/.test(run))) return null;
-      const [flags, words] = KEEPS[run];
-      const given = args.filter((a) => !/^\+?\d+$/.test(a) || words);
-      if (given.some((a) => a.startsWith('-') && !flags.test(a)) || given.filter((a) => !a.startsWith('-')).length > words) return null;
-      // `head` drops lines at the end only, where a line after its match is dropped before the match is.
-      if (!/^(?:cat|head)$/.test(run)) search.cut = true;
+      const [flags, takes] = KEEPS[run];
+      const given = args.filter((a) => !/^\+?\d+$/.test(a) || takes);
+      if (given.some((a) => a.startsWith('-') && !flags.test(a)) || given.filter((a) => !a.startsWith('-')).length > takes) return null;
+      if (run === 'cut') search.clipped = true;
+      else if (!/^(?:cat|head)$/.test(run)) search.cut = true; // `head` drops lines at the end only
     } else if (i && !/^(?:;|&&|\|\|)$/.test(parts[i - 1])) return null;
     else if (run === 'true' || (!run && i && i === parts.length - 1)) continue;
     else {
@@ -277,64 +283,63 @@ function namedLines({ parts }) {
   return found.length ? found : null;
 }
 // Whether `name` is the path `given` to a search or under it, by its text: a search prints a name as its path was
-// typed, a glob's as the shell expanded it.
+// typed, a glob's and a `~`'s as the shell expanded it.
+const HOME = /^(?:\/(?:Users|home)\/[^/\s]+|\/root)(?=\/|$)/;
 function under(name, given) {
+  if (/^~(?:\/|$)/.test(given)) return HOME.test(name) && under(name.replace(HOME, '.'), given.replace('~', '.'));
   const fixed = given.split(/[*?[{]/)[0];
   if (fixed !== given) return fixed.includes('/') && name.startsWith(fixed) && name !== fixed;
   return name === given || name.startsWith(given.endsWith('/') ? given : `${given}/`);
 }
 // The file that line `at` of `lines`, all that a command's `searches` (namedLines) printed, opens with the name of or
 // has it above, or null where the output does not prove one: a word of the file must never be shown as its name. Any
-// of the searches may have printed the line, so each must read the same name for it; and where one may print no names,
-// the name must also be under a path that a search was given. A line of a file may open with a few words and a colon,
-// so a name with a space needs that proof of every search (printsName).
+// of the searches may have printed the line, so each must read the same name for it. Where one may print no names, each
+// must prove it (printsName) or the name be under a path that a search was given. A line of a file may open with a few
+// words and a colon, so a name with a space needs the proof of every search.
 function openingFile(at, lines, searches) {
   if (searches.length > 1 && searches.some((s) => s.heading)) return null;
   const names = new Set(searches.map((s) => (s.heading ? headingFile(at, lines, s) : readName(lines[at], lines, s))));
   const [name] = names;
   if (names.size !== 1 || !name || /^\d+$/.test(name)) return null;
-  if (/\s/.test(name) && !searches.every((s) => printsName(name, s))) return null;
-  return searches.every((s) => s.sure) || searches.some((s) => s.files.some((f) => under(name, f))) ? name : null;
+  if (searches.every((s) => printsName(name, s))) return name;
+  return !/\s/.test(name) && searches.some((s) => s.files.some((f) => under(name, f))) ? name : null;
 }
 // Whether `name`, read in what one search printed, is no text of a file: the search names every line, was given a path
-// that the name is under (no glob, which may be a folder that a command in the file starts with), or numbers its lines.
-const printsName = (name, { files, sure, numbered }) => sure || files.some((f) => !/[*?[{]/.test(f) && under(name, f)) || (numbered && !/^\d+-/.test(name));
-// The file whose name is above line `at` of `lines`, all that one search with a `heading` printed, or null.
-function headingFile(at, lines, { files, sure, revs, context, numbered, cut }) {
-  let name;
-  if (numbered) {
-    const result = context ? /^(?:\d+[:-]|--$)/ : /^\d+:/;
-    let n = at;
-    while (n >= 0 && result.test(lines[n])) n--;
-    if (n === at) return null;
-    // No name above the first line: the one file it was given.
-    if (n < 0) return sure || cut || context || /[*?[{]/.test(files[0]) ? null : files[0];
-    name = lines[n];
-  } else {
-    // The file may hold a blank line like the one above each later name, so only the first name is sure to be one.
-    if (cut || !at || lines.some((l, n) => !l && n < at)) return null;
-    name = lines[0];
-  }
-  const rev = revs.map((r) => r.split(':')[0]).find((r) => name.startsWith(`${r}:`));
-  return rev ? name.slice(rev.length + 1) : name;
+// that the name is under (no glob, which may be a folder that a command in the file starts with), or numbers its lines,
+// so that only a name comes before the number. A line beside a match in a file not named opens with its own number.
+const printsName = (name, { files, sure, context, numbered }) => sure || files.some((f) => !/[*?[{]/.test(f) && under(name, f)) || (numbered && !(context && /^\d+-/.test(name)));
+// The file whose name is above line `at` of `lines`, all that one search with a `heading` printed, or null. Only a line
+// with its number is told from a name: with none, a name may be a line of a file. A name holds no colon, as an error
+// (`rg: src: …`) does, nor is it a line that the Bash tool adds, for a command that failed or an output cut short.
+const TOOL_LINE = /^Exit code \d+$|^\.\.\. ?\[/;
+function headingFile(at, lines, { files, sure, revs, context, numbered, cut, clipped }) {
+  if (!numbered || clipped) return null;
+  const result = context ? /^(?:\d+[:-]|--$)/ : /^\d+:/;
+  let n = at;
+  while (n >= 0 && result.test(lines[n])) n--;
+  if (n === at) return null;
+  // No name above the first line: the one file it was given.
+  if (n < 0) return sure || cut || context || /[*?[{]/.test(files[0]) ? null : files[0];
+  const rev = revs.find((r) => lines[n].startsWith(`${r.rev}:`))?.rev;
+  const name = rev ? lines[n].slice(rev.length + 1) : lines[n];
+  return name.includes(':') || TOOL_LINE.test(name) ? null : name;
 }
 // The name `line` opens with if one search printed it, or null. A match is `<file>:…` and a line beside one
 // `<file>-…`; where lines are numbered, the number and the same mark again come next. A name holds no colon.
 const NUMBER = /(?=([:-])\d+\1)/g;
-function readName(line, lines, { revs, context, around, numbered, cut }) {
+function readName(line, lines, { revs, context, numbered, clipped }) {
+  // `l` less the commit it opens with, or '' where that may be a file's name and the rest its text.
   const lessRev = (l) => {
-    for (const r of revs) {
-      const rev = r.split(':')[0];
-      if (!l.startsWith(`${rev}:`)) continue;
-      if (r.includes(':') || REV.test(rev)) return l.slice(rev.length + 1);
-      // A branch or a path, which only what follows can tell apart.
-      if (/^[^:]*$|^\d+:/.test(l.slice(rev.length + 1))) return l;
-      return '';
-    }
-    return l;
+    const r = revs.find(({ rev }) => l.startsWith(`${rev}:`));
+    if (!r) return l;
+    const rest = l.slice(r.rev.length + 1);
+    if (r.sure) return rest;
+    // After a file's name comes the line's number, and after a commit another name and a colon, or a dash for a line
+    // beside a match.
+    if (numbered) return /^\d+:/.test(rest) ? l : rest;
+    return context || rest.includes(':') ? '' : l;
   };
   const text = lessRev(line);
-  const opens = (l) => /^([^:]+):/.exec(l)?.[1];
   if (numbered) {
     // Every place the name may end. One alone is where it ends; of several, the one another line proves. None is after
     // an indent, as in `app.yml-4-  # 2026-12-25`.
@@ -345,19 +350,15 @@ function readName(line, lines, { revs, context, around, numbered, cut }) {
     };
     const names = ends(text);
     if (names.length < 2) return names[0] ?? null;
+    if (clipped) return null;
     const proven = new Set(lines.map((l) => ends(lessRev(l))).filter((n) => n.length === 1).flat());
     const left = names.filter((n) => proven.has(n));
     return left.length === 1 ? left[0] : null;
   }
-  if (!context) return opens(text) ?? null;
-  // The names that this line or another opens with and this one may have. One alone is this line's name where every
-  // match was printed before the lines beside it, so its own is there. So is one with no dash: a line beside a match
-  // has a dash after its file's name, so only a match can open with that. A longer one that goes on from the shortest
-  // with an indent (`app.yml-  key`), or with a space and no file's ending, is text of that file.
-  const names = [...new Set(lines.map((l) => opens(lessRev(l))))].filter((n) => n && text.startsWith(n) && /[:-]/.test(text[n.length] ?? ''));
-  const [name, ...longer] = names.sort((a, b) => a.length - b.length);
-  if (!name || !longer.map((n) => n.slice(name.length)).every((more) => /^-\s/.test(more) || (/\s/.test(more) && !/\.\w{1,8}$/.test(more)))) return null; // cut-ok: what follows a name
-  return (!around && !cut) || !name.includes('-') ? name : null;
+  // With no number, nothing shows where the name of a line beside a match ends (`app.yml-  my key:`), whatever the lines
+  // around it say. It has a dash after its name, so only a match can open with a name that has none.
+  const name = /^([^:]+):/.exec(text)?.[1] ?? null;
+  return context && name?.includes('-') ? null : name;
 }
 // The file a line names itself, where no search known here printed it: a path with a folder, an extension and a line
 // number (`src/app.ts:12:`). Not one with a number between dashes, nor one with a dash where `command` may print the
@@ -455,7 +456,7 @@ export function transcriptSources(text, cwd = null) {
         const sure = !given[0]; // no path, or the session's directory
         const beside = !!(context || i['-A'] || i['-B'] || i['-C']);
         prints.set(c.id, { command: 'grep', file: typeof path === 'string' ? { file: path, folder: true } : null,
-          search: [{ files: sure ? [] : given, sure, revs: [], context: beside, around: beside, numbered: i['-n'] !== false, cut: true }] });
+          search: [{ files: sure ? [] : given, sure, revs: [], context: beside, numbered: i['-n'] !== false, cut: true }] });
       }
       else if (typeof c.input?.file_path === 'string') prints.set(c.id, { named: true });
     }
@@ -482,12 +483,15 @@ export function transcriptSources(text, cwd = null) {
 // Each reader, and whether its -n and -c take a value (head and tail; sed's -n takes none).
 const READERS = { cat: false, nl: false, head: true, tail: true, sed: false };
 const VALUED = /^-[nc]$/;
-const absolute = (file, cwd) => (!file ? null : isAbsolute(file) ? file : cwd ? resolve(cwd, file) : null);
+// A path in the home folder stays as typed, since the log may not say where that is.
+const HOMED = /^~[^/]*(?:\/|$)/;
+const absolute = (file, cwd) => (!file ? null : isAbsolute(file) || HOMED.test(file) ? file : !cwd ? null : HOMED.test(cwd) ? join(cwd, file) : resolve(cwd, file));
 export function fileRead(name, input, cwd = null) {
   if (name === 'Read') return typeof input?.file_path === 'string' ? absolute(input.file_path, cwd) : null;
   if (name !== 'Bash' || typeof input?.command !== 'string' || /[|;&<>`$()\n\\]/.test(input.command.trim())) return null;
   const words = shellParts(input.command)?.parts[0];
-  return words ? readerFile(words, cwd) : null;
+  const file = words ? readerFile(words, cwd) : null;
+  return file && HOMED.test(file) ? null : file;
 }
 // The one file a reader's `words` print, as above.
 function readerFile([cmd, ...args], cwd) {
