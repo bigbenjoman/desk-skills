@@ -188,7 +188,7 @@ const html = (slug) => readFileSync(join(dir, 'pages', `${slug}.html`), 'utf8');
   ctl(NOW).open('acme__none');
   t('a repo with no map after the build says why, and opens nothing', [opened.length, said.at(-1)], [2, "The unblock map isn't built yet: another build is still running. Try again in a moment."]);
 }
-// ---- DS-1809: /desk-unblock-map's script
+// ---- /desk-unblock-map's script
 {
   const own = join(T, 'opened'), bin = join(T, 'bin'), urls = join(T, 'urls');
   mkdirSync(join(own, '.desk-autopilot'), { recursive: true });
