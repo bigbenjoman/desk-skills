@@ -181,7 +181,9 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
   // line reads the server's own folder (desk-q-model usageOf), which no row says is yours.
   const claude = toolDefault(file, 'claude');
   const defaultHidden = !alone && !(claude &&[...mine, ...foundMine].some((s) => s.tool === 'claude' && s.dir === claude.dir));
-  return { restricted, yourAccount, hides, reaches, onTheirs, claudeDefaultHidden: () => defaultHidden, numbered: (n) => theirs.some((s) => s.n === n),
+  // Whether the Claude login of config folder `configDir`, null for the tool's own, is not known to be yours.
+  const hidesClaude = (configDir) => !alone && ![...mine, ...foundMine].some((s) => s.tool === 'claude' && (s.configDir ?? null) === configDir);
+  return { restricted, yourAccount, hides, hidesClaude, reaches, onTheirs, claudeDefaultHidden: () => defaultHidden, numbered: (n) => theirs.some((s) => s.n === n),
     pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names, mayName };
 }
 
@@ -195,7 +197,7 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
 export function ownersOverTime() {
   const read = [];
   const any = (ask) => (...given) => read.some((o) => o[ask](...given));
-  const over = { restricted: any('restricted'), hides: any('hides'), reaches: any('reaches'), onTheirs: any('onTheirs'), numbered: any('numbered'), names: any('names'), mayName: any('mayName'),
+  const over = { restricted: any('restricted'), hides: any('hides'), hidesClaude: any('hidesClaude'), reaches: any('reaches'), onTheirs: any('onTheirs'), numbered: any('numbered'), names: any('names'), mayName: any('mayName'),
     claudeDefaultHidden: any('claudeDefaultHidden'),
     yourAccount: (email) => read.every((o) => o.yourAccount(email)),
     theirs: (s) => over.restricted(s.kind, s.name) || over.names(s.account),
@@ -263,15 +265,19 @@ export function ownOnly(json, owners) {
 
 // The vendor fallback (fallback-chain.mjs fallbackChain) without another owner's: a vendor that would run on theirs
 // keeps that one's number alone, and why it is passed over can name it or its key file, so that is left out with it.
-// The folder and key file the pass keeps in `state` are for the pass, and the window draws neither. `owners` is null
-// where whose each is could not be read, when every vendor's is left out.
+// So is when a limit of theirs resets, Claude's by the login `state.claude_login` says it is on. The folder and key
+// file the pass keeps in `state` are for the pass, and the window draws neither. `owners` is null where whose each is
+// could not be read, when every vendor's is left out.
 export function ownChain(chain, owners) {
   if (!chain) return chain;
   const hidden = new Set([...chain.vendors, ...chain.unused].filter((v) => v.subscription && (!owners || owners.hides(vendorKind(v.vendor), v.subscription.name))).map((v) => v.vendor));
   const why = owners ? 'its subscription belongs to another owner' : 'whose subscription it is could not be read';
   const cut = (v) => ({ ...v, ...(v.subscription && hidden.has(v.vendor) ? { subscription: { n: v.subscription.n, name: null } } : {}),
     ...(v.why != null && (!owners || hidden.has(v.vendor) || owners.mayName(v.why)) ? { why } : {}) });
-  return { ...chain, vendors: chain.vendors.map(cut), unused: chain.unused.map(cut), state: { ...chain.state, claude_login: null, pinned: null, skipped: (chain.state.skipped ?? []).map(cut) } };
+  const { state } = chain, first = state.hold?.first_back;
+  if (!owners || owners.hidesClaude(state.claude_login)) hidden.add('claude');
+  return { ...chain, vendors: chain.vendors.map(cut), unused: chain.unused.map(cut), state: { ...state, claude_login: null, pinned: null, skipped: (state.skipped ?? []).map(cut),
+    claude_back_at: hidden.has('claude') ? null : state.claude_back_at, ...(first && (!owners || hidden.has(first.vendor)) ? { hold: { ...state.hold, first_back: { ...first, at: null } } } : {}) } };
 }
 
 // The snapshot's `usage` (desk-q-json usageJson) without another owner's: their rows of `defaults`, and the Claude

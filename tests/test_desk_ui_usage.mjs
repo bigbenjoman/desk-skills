@@ -811,6 +811,14 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       }
       writeFileSync(env.DESK_SUBSCRIPTIONS, withPass);
       t('DS-1884 control: and yours by its name', (await chainOf(['go', 'codex'])).map((c) => passOf(c)[0]), Array(2).fill({ n: 9, name: 'mine-pass' }));
+      // When a limit resets is the login's it is on: WORK is theirs, PERSONAL yours, and codex cx1 theirs.
+      const BACK = '2026-12-01T08:00:00.000Z', CLAUDE = { vendor: 'claude', at: BACK };
+      for (const [whose, login, first, back, firstAt] of [['their Claude login\'s', WORK, CLAUDE, null, null], ['a login\'s nobody recorded', undefined, CLAUDE, null, null],
+        ['their Codex login\'s, beside yours', PERSONAL, { vendor: 'codex', at: BACK }, BACK, null], ['yours', PERSONAL, CLAUDE, BACK, BACK]]) {
+        writeFallbackState({ claude_login: login, claude_back_at: BACK, hold: { first_back: first } }, statePath, new Date(FIXED));
+        t(`DS-1884 AC3 the fallback gives a reset only where it is of a login of yours: ${whose}`, (await chainOf(['go', 'codex'])).map(({ state: x }) => [x.claude_back_at, x.hold.first_back, x.claude_login]),
+          Array(2).fill([back, { vendor: first.vendor, at: firstAt }, null]));
+      }
       rmSync(statePath);
       writeFileSync(env.DESK_SUBSCRIPTIONS, alone);
       mkdirSync(tpKeys, { recursive: true });
