@@ -161,6 +161,16 @@ t('AC4 cleared, the item goes', items().some((i) => i.key === 'codex-stop:c'), f
   t('DS-1935 AC1 an upgrade that still lacks it stays listed, naming the new version, and a put-off one is asked again', cli().map((i) => [i.slug, i.need.includes('codex-cli 0.151.0'), i.off === one?.off]), [['acme__one', true, false]]);
   install('0.180.0', every);
   t('DS-1935 AC1 one that accepts every flag drops it', cli(), []);
+  // A version manager's shim: PATH's codex is a launcher whose own file no upgrade touches.
+  const real = join(T, 'real-codex');
+  const upgradeTo = (version, help) => { install(version, help); writeFileSync(real, readFileSync(bin, 'utf8'), { mode: 0o700 }); writeFileSync(bin, `#!/bin/sh\nexec "${real}" "$@"\n`); };
+  upgradeTo('0.150.1', every.replace('--no-subagents', ''));
+  const shim = () => codexCliFault({ env: { PATH }, file })?.version ?? null;
+  const lacking = [shim(), cli().length];
+  writeFileSync(real, readFileSync(real, 'utf8').replaceAll('0.150.1', '0.180.0').replace(every.replace('--no-subagents', ''), every));
+  const upgraded = [cli().length, shim()];
+  writeFileSync(real, readFileSync(real, 'utf8').replaceAll('0.180.0', '0.150.1').replace(every, every.replace('--no-subagents', '')));
+  t('DS-1935 AC1 behind a launcher an upgrade does not rewrite, a fault clears and a new one is found', [lacking, upgraded, shim()], [['codex-cli 0.150.1', 1], [0, null], 'codex-cli 0.150.1']);
   t('DS-1935 the upgrade command follows how codex was installed', ['Caskroom/codex/0.150.1', 'lib/node_modules/@openai/codex/bin'].map((d) => {
     mkdirSync(join(T, d), { recursive: true });
     writeFileSync(join(T, d, 'codex'), '#!/bin/sh\n', { mode: 0o700 });

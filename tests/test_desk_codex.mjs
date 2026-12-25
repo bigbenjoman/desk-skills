@@ -95,11 +95,10 @@ case "$(cat "${T}/mode")" in
 esac
 `);
 chmodSync(fake, 0o755);
-// The fake's version and the flags its \`exec --help\` lists, less \`drop\`; the binary's own file changes too, as an upgrade's does.
+// The fake's version and the flags its \`exec --help\` lists, less \`drop\`.
 const cliAt = (version, drop = []) => {
   writeFileSync(join(T, 'version'), `codex-cli ${version}\n`);
   writeFileSync(join(T, 'help'), `Usage: codex exec [OPTIONS] [PROMPT]\n${POLICY_FLAGS.codex.filter((f) => !drop.includes(f)).map((f) => `      ${f} <VALUE>\n`).join('')}`);
-  writeFileSync(fake, `${readFileSync(fake, 'utf8')}# ${version}\n`);
 };
 cliAt('0.180.0');
 const mode = (m) => writeFileSync(join(T, 'mode'), m);
@@ -486,7 +485,6 @@ rmSync(join(T, 'codex', '.desk-model-mismatch'));
   cliAt('0.180.0');
   t('DS-1935 AC3 one that lacks none runs again, with nothing to clear', [review(['x']).status, calls()], [0, true]);
   writeFileSync(join(T, 'help'), 'no help here\n');
-  writeFileSync(fake, `${readFileSync(fake, 'utf8')}# unreadable\n`);
   t('DS-1935 help that cannot be read is no fault: the call runs', review(['x']).status, 0);
   cliAt('0.180.1');
 }

@@ -144,45 +144,45 @@ export function recheck(host, { rights = readRights(), now = Date.now(), file = 
 }
 
 // ---- this host's codex CLI --------------------------------------------------------------------------------
-// Whether it accepts every flag desk passes, kept in <DESK_HOME>/hosts/<host>.codex-cli.json for the binary
-// it was read from: { at, slug, bin, flags, cli_version, flags_missing }, `slug` the repo whose call read it.
-// A replaced binary, or a flag desk adds, is read again.
+// Whether it accepts every flag desk passes, as last read, in <DESK_HOME>/hosts/<host>.codex-cli.json:
+// { at, slug, cli_version, flags_missing }, `at` when this version was first read lacking those flags and
+// `slug` the repo whose call read it. Only needs-you relies on it, to know a fault was found.
 export const codexCliFile = (name = hostname(), home = E.deskHome()) => hostFile(name, 'codex-cli.json', home);
 
-// The codex PATH finds, as the file it resolves to; an upgrade changes one of these.
-function codexBin(env) {
+// The command that upgrades the codex PATH finds, by where its file really is.
+function upgradeCommand(env) {
   for (const d of String(env.PATH ?? '').split(delimiter)) {
     if (!d) continue;
     try {
       const path = realpathSync(join(d, 'codex'));
       const s = statSync(path);
-      if (s.isFile() && s.mode & 0o111) return { path, size: s.size, changed: s.ctimeMs };
+      if (!s.isFile() || !(s.mode & 0o111)) continue;
+      return /\/Caskroom\//.test(path) ? 'brew upgrade --cask codex' : /\/node_modules\//.test(path) ? 'npm install -g @openai/codex@latest' : 'codex update';
     } catch { /* not in this folder */ }
   }
-  return null;
+  return 'codex update';
 }
-const upgradeCommand = (path) => (/\/Caskroom\//.test(path) ? 'brew upgrade --cask codex'
-  : /\/node_modules\//.test(path) ? 'npm install -g @openai/codex@latest' : 'codex update');
 
-// Why no codex call can run on this host, or null: its codex lacks a flag desk passes. Help that could not
-// be read says nothing, so it is neither a fault nor recorded. With `recorded`, only a fault already on
-// record is looked at again, so listing needs-you items starts no codex on a sound host.
+// Why no codex call can run on this host, or null: its codex lacks a flag desk passes. The CLI's help is read
+// each time, since a launcher (a version manager's shim, a wrapper script) can run another codex with its own
+// file unchanged. Help that could not be read says nothing, so it is neither a fault nor recorded. With
+// `recorded`, only a host whose record names a fault is read, so listing needs-you items starts no codex on a
+// sound one.
 //   -> { at, slug, version, flags, upgrade, why }
 export function codexCliFault({ env = process.env, run = (cli, args) => runCli(cli, args, env), file = codexCliFile(), now = Date.now(), recorded = false } = {}) {
-  const bin = codexBin(env);
-  if (!bin) return null;
   let rec = readJson(file);
   if (recorded && !rec?.flags_missing?.length) return null;
-  if (JSON.stringify([rec?.bin, rec?.flags]) !== JSON.stringify([bin, POLICY_FLAGS.codex])) {
-    const help = run('codex', HELP.codex);
-    if (!/^\s*Usage:/m.test(help ?? '')) return null;
-    rec = { at: new Date(now).toISOString(), slug: recorded ? rec.slug : ownSlug(), bin, flags: POLICY_FLAGS.codex, cli_version: cliVersion('codex', run), flags_missing: missingFrom(help, 'codex') };
-    try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${JSON.stringify(rec)}\n`); } catch { /* unrecorded: the next call reads it again */ }
+  const help = run('codex', HELP.codex);
+  if (!/^\s*Usage:/m.test(help ?? '')) return null;
+  const read = { cli_version: cliVersion('codex', run), flags_missing: missingFrom(help, 'codex') };
+  if (JSON.stringify([rec?.cli_version, rec?.flags_missing]) !== JSON.stringify([read.cli_version, read.flags_missing])) {
+    rec = { at: new Date(now).toISOString(), slug: recorded ? rec.slug : ownSlug(), ...read };
+    try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${JSON.stringify(rec)}\n`); } catch { /* unrecorded: the next call tries again */ }
   }
   if (!rec.flags_missing.length) return null;
   const version = rec.cli_version ?? 'codex (version unreadable)';
   const flags = rec.flags_missing.join(', ');
-  const upgrade = upgradeCommand(bin.path);
+  const upgrade = upgradeCommand(env);
   return { at: rec.at, slug: rec.slug ?? null, version, flags, upgrade, why: `this host's ${version} does not accept ${flags}, which desk passes on its codex calls, so none ran; upgrade it with: ${upgrade}` };
 }
 
