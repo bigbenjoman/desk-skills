@@ -887,6 +887,16 @@ rm -f "$T/jira.calls"; jira_issue DS-55 $'h2. Outcome\nRefunds show.'
 rec DS-55 A "\"renders\":true,\"size\":null,\"lint\":[$LINT_UI,$LINT_SIZE]"
 out=$(admit DS-55 --session); rc=$?
 check "DS-1230 one that may render, with no size triage judged, is written nothing and refused as before" '[ $rc -eq 11 ] && ! grep -q "^edit " "$T/jira.calls" && ! grep -q "JIRA EDIT" <<< "$out" && grep -qF "not admitted DS-55: lint (blocking): no design link" <<< "$out"'
+# DS-1815: only the unblock pass's admit (--draft-criteria) writes triage's criteria into a Jira ticket
+# (test_unblock_tickets.mjs runs it), and into no ticket with a reserved question.
+rm -f "$T/jira.calls"; jira_issue DS-57 $'h2. Outcome\nRefunds show.\n\nh2. Design\nNo UI.'
+rec DS-57 A "$DRAFTED,\"lint\":[$LINT_AC]"
+out=$(admit DS-57 --session); rc=$?
+check "DS-1815 AC1 an admit by hand still writes no criteria into a Jira ticket" '[ $rc -eq 11 ] && ! grep -q "^edit " "$T/jira.calls" && grep -qF "triage drafted 2 from its goal and proposal" <<< "$out"'
+issues_cfg yes; issue_body 74
+rec issue-74 A "$DRAFTED,\"renders\":true,\"unknowns\":[\"What does it cost?\"],\"lint\":[$LINT_AC]"
+B74="$(cat "$T/issues/74.md")"; out=$(admit issue-74 --session --draft-criteria); rc=$?
+check "DS-1815 AC2 with --draft-criteria a reserved question keeps them out of an issue too" '[ $rc -eq 11 ] && [ "$(cat "$T/issues/74.md")" = "$B74" ] && grep -qF "open question(s): What does it cost?" <<< "$out"'
 check "#1383 desk-admit says admit writes what it drafted itself, and how to write it at gh-issue-edit ask" 'grep -q "^\*\*Admit has already written what it could.\*\*" "$SK" && grep -q "triage drafted <n> from its goal and proposal" "$SK" && grep -q "its text states no testable outcome" "$SK"'
 config yes '`none`'
 AO="$S/../skills/desk-autopilot/references/ask-or-take.md"

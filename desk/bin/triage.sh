@@ -594,7 +594,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [out, bin, base] = process.argv.slice(2);
-const { triageCalls } = await import(pathToFileURL(join(bin, 'decisions.mjs')).href);
+const { triageCalls, unreservedQuestions } = await import(pathToFileURL(join(bin, 'decisions.mjs')).href);
 const { coverageOf, coverageLine } = await import(pathToFileURL(join(bin, 'batch-state.mjs')).href);
 const d = JSON.parse(readFileSync(out, 'utf8'));
 const onBase = (p) => spawnSync('git', ['cat-file', '-e', `${base}:${p.replace(/^\.\/+|\/+$/g, '')}`], { stdio: 'ignore' }).status === 0;
@@ -602,6 +602,8 @@ const coverage = coverageOf(d).filter((c) => onBase(c.path));
 d.existing_coverage = coverage.map(({ path, target, covered, total, share }) => ({ path, target, covered, total, share }));
 for (const c of coverage) console.log(`[triage] ${d.ticket}  existing coverage: ${coverageLine(c)}`);
 const { ask, taken } = triageCalls(d);
+// Which of them are on no reserved topic: left open only as triage had no recommendation.
+d.unreserved = unreservedQuestions(d);
 d.unknowns = ask;
 d.decided = taken;
 d.already_met = (Array.isArray(d.already_met) ? d.already_met : []).map(String).filter((s) => s.trim());

@@ -4,7 +4,8 @@
 // missing Out of scope and the repo's test command under a missing Verification. intake.mjs admit
 // writes them (a GitHub issue under config §3 gh-issue-edit, a ticket file always), lints the ticket
 // again and admits it on that. A Jira ticket (fillJira) gets "No UI." and its companions the same way,
-// and the size triage judged where §4 Size field is set, under §3 jira-edit; never criteria. The free-slot
+// and the size triage judged where §4 Size field is set, under §3 jira-edit; criteria only for the unblock
+// pass (unblock-backlog.mjs), which asks for them where no question is on a reserved topic. The free-slot
 // admit (candidates.mjs) writes a design link borrowed from a sibling ticket the same way (borrowDesign).
 import { sections } from './desk-design.mjs';
 import * as E from './desk-env.mjs';
@@ -32,10 +33,11 @@ const blocking = (rec, rule, re = null) => (rec.lint ?? []).some((f) => f.severi
 // Whether /desk-admit may fill lint finding `f` from triage's record for a ticket of `kind` (desk-env
 // ticketKind's), so a rule run before triage (triage-rules.mjs) leaves it for the model: a GitHub issue's
 // or a ticket file's criteria and design (fillTicket), and a Jira ticket's missing "No UI." line and, where
-// §4 Size field (`sizeField`) is set, its unset Size (fillJira).
-export function fillable(f, kind, { sizeField = null } = {}) {
+// §4 Size field (`sizeField`) is set, its unset Size, and with `criteria` its criteria (fillJira).
+export function fillable(f, kind, { sizeField = null, criteria = false } = {}) {
   if (['issue', 'work-id', 'slug'].includes(kind)) return f?.rule === 'criteria' || f?.rule === 'design';
   if (kind !== 'tracker') return false;
+  if (criteria && f?.rule === 'criteria') return true;
   return (f?.rule === 'design' && NO_DESIGN.test(String(f.message ?? ''))) || (f?.rule === 'size' && !!sizeField);
 }
 // Triage's drafted criteria: null where it drafted none (the ticket had criteria, or an older record),
@@ -71,7 +73,7 @@ export function testCommand(read = (id) => E.configValues(id)) {
 // The sections to write into `text` for triage record `rec`: [{name, body}], empty when the record's
 // blocking findings hold neither a missing criteria section triage drafted, nor a missing design on a
 // ticket that renders nothing.
-// `criteria: false` (a Jira ticket) leaves criteria to the person: only the Design section is drafted.
+// `criteria: false` leaves criteria to the person: only the Design section is drafted.
 export function fillSections(rec, text, { test = testCommand(), criteria = true } = {}) {
   const have = new Set(sections(text).filter((s) => s.lines.some((l) => l.text.trim())).map((s) => s.name.toLowerCase()));
   const has = (re) => [...have].some((n) => re.test(n));
@@ -114,6 +116,11 @@ export function withSections(text, secs, { wiki = false } = {}) {
 // markup reads as formatting escaped, so a path's hyphens never render as strikethrough.
 const wikiEscape = (s) => s.replace(/[-*_+^~{}[\]|!]/g, '\\$&');
 export const wikiBody = (s) => String(s).split(/(`[^`]*`)/).map((p, i) => (i % 2 ? `{{${wikiEscape(p.slice(1, -1))}}}` : wikiEscape(p))).join('');
+// A section fillSections drafted, as wiki markup: its list items and its italic note keep their marks.
+const wikiSection = (s) => ({ ...s, body: s.body.split('\n').map((l) => {
+  const note = /^_(.*)_$/.exec(l);
+  return note ? `_${wikiBody(note[1])}_` : l.startsWith('- ') ? `* ${wikiBody(l.replace(/^- /, ''))}` : wikiBody(l);
+}).join('\n') });
 
 // The printed record of the write, as gate 2's block is: what was written, where, verbatim.
 const block = (kind, key, target, said, secs) => [`${kind} ${key} — ${said}`, `target : ${target}`, '---',
@@ -131,10 +138,11 @@ export const issueBody = (n, repo) => {
 // record, its lint replaced by the written ticket's where something was written; otherwise it carries
 // `fill`, {path, why}: the whole new text left in `path` and why it was not written. `lines` is what
 // to say: the write's block, or why it waits.
-// A Jira ticket goes to fillJira.
-export function fillTicket(key, rec, { state, perm = (id) => E.permission(id) } = {}) {
+// A Jira ticket goes to fillJira. `criteria` says whether criteria may be written, and left out it is no
+// for a Jira ticket and yes for any other.
+export function fillTicket(key, rec, { state, perm = (id) => E.permission(id), criteria } = {}) {
   const kind = E.ticketKind(key);
-  if (kind.ok && kind.kind === 'tracker') return fillJira(key, rec, { state, perm });
+  if (kind.ok && kind.kind === 'tracker') return fillJira(key, rec, { state, perm, criteria });
   if (!kind.ok || !['issue', 'work-id', 'slug'].includes(kind.kind)) return { rec, lines: [] };
   const file = join(state, 'tickets', `${key}.md`);
   const n = key.replace(/^issue-/, '');
@@ -147,7 +155,7 @@ export function fillTicket(key, rec, { state, perm = (id) => E.permission(id) } 
     text = b.text;
   } else if (existsSync(file)) text = readFileSync(file, 'utf8');
   else return { rec, lines: [] };
-  const secs = fillSections(rec, text);
+  const secs = fillSections(rec, text, { criteria });
   if (!secs.length) return { rec, lines: [] };
   const next = withSections(text, secs);
   const names = secs.map((s) => s.name).join(', ');
@@ -192,19 +200,20 @@ const deskJira = (args, state) => spawnSync('desk-jira', args, { encoding: 'utf8
 // A Jira ticket refused only for what triage settled: "No UI." (with "None." and the test command
 // beside it) where nothing renders, and the size triage judged where §4 Size field is set. Under §3
 // jira-edit `yes` both go in one `desk-jira edit`, whose read-back is printed, and the ticket is linted
-// again; otherwise the JIRA EDIT block awaits approval and `fill` names the edit to run. Criteria are
-// never written here: the person writes those.
-export function fillJira(key, rec, { state, perm = (id) => E.permission(id), sizeField = E.jiraSizeFieldId() } = {}) {
+// again; otherwise the JIRA EDIT block awaits approval and `fill` names the edit to run. With `criteria`
+// the ones triage drafted, or numbered from the ticket's own, go in the same edit; without it the person
+// writes those.
+export function fillJira(key, rec, { state, perm = (id) => E.permission(id), sizeField = E.jiraSizeFieldId(), criteria = false } = {}) {
   const size = sizeField ? triageSize(rec) : null;
   const design = rec.renders === false && blocking(rec, 'design', NO_DESIGN);
-  if (!size && !design) return { rec, lines: [] };
+  if (!size && !design && !(criteria && blocking(rec, 'criteria'))) return { rec, lines: [] };
   let text = '';
   let secs = [];
-  if (design) {
+  if (design || criteria) {
     const d = jiraDescription(key, state);
     if (d.line) return { rec, lines: [d.line] };
     text = d.text;
-    secs = fillSections(rec, text, { criteria: false }).map((s) => ({ ...s, body: wikiBody(s.body) }));
+    secs = fillSections(rec, text, { criteria }).map(wikiSection);
   }
   if (!secs.length && !size) return { rec, lines: [] };
   return writeJira(key, rec, { text, secs, size, sizeField, state, perm });
