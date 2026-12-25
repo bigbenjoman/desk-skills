@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LIVE_MS, PASS_GRACE_MS } from '../desk/bin/borrow.mjs';
 import { nextCheck } from '../desk/bin/capacity-check.mjs';
-import { batchActivities, nextActivities } from '../desk/bin/next-activity.mjs';
+import { batchActivities, batchPasses, nextActivities } from '../desk/bin/next-activity.mjs';
 import { decisionLog, decisionsPath } from '../desk/bin/pass-decisions.mjs';
 import { toHandoff, toResume } from '../desk/bin/pass/eligibility.mjs';
 import { chainFacts, chainTakes, recordedWait } from '../desk/bin/pass/limit-chain-run.mjs';
@@ -56,6 +56,18 @@ const of = (view, key) => view.activities.find((a) => a.key === key);
   t('AC1 Usage reads the pass\'s line to the same answer', batchActivities([{ stateDir: state, batch: 'B', q: { tickets: Object.fromEntries(F.tickets.map((x) => [x.key, x])) } }], NOW),
     view.activities.map((a) => ({ batch: 'B', ...a })));
   t('AC1 no email reaches the line', j(line).includes('@'), false);
+  t('DS-1889 AC1 each names the vendor the order chose and what kept it off that vendor', Object.fromEntries(view.activities.map((a) => [a.key, a.alternatives])),
+    Object.fromEntries(F.tickets.map((x) => [x.key, [{ vendor: 'codex', reason: F.expected[x.key][2] ?? 'no-login' }]])));
+  const { reading_age_s: age, ...usage } = line.usage;
+  t('DS-1889 the pass gives its limit without the age of its reading, and its counts', [age, batchPasses([{ stateDir: state, batch: 'B' }, { stateDir: join(root, 'none') }, {}])],
+    [28_590, [{ batch: 'B', at: F.at, usage, counts: line.counts }]]);
+}
+{
+  const over = (line) => nextActivities(line, { now: NOW }).activities.map((a) => a.alternatives);
+  const skipped = [{ vendor: 'go', reason: 'limited' }, { vendor: 'codex', reason: 'stale_reading' }];
+  t('DS-1889 AC1 with every vendor passed over, each ticket has each one\'s own reason', over(pass({ chain: null, record: { decision: 'hold', skipped }, loopStop: 'usage' }).line), F.tickets.map(() => skipped));
+  t('DS-1889 with the order not consulted there is none', over(pass({ chain: null, record: null, loopStop: 'usage' }).line), F.tickets.map(() => []));
+  t('DS-1889 nor for a ticket no limit holds, or one that started', over({ at: F.at, fallback: { decision: 'codex', skipped }, candidates: [{ key: 'D-1', kind: 'new', verdict: 'held', reason: 'collision' }, { key: 'D-2', kind: 'new', verdict: 'started', reason: 'started', vendor: 'codex' }] }), [[], []]);
 }
 
 // ---- AC2: evidence that no longer says leaves eligibility unknown, and no other subscription is named
