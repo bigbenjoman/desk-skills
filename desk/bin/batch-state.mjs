@@ -1529,6 +1529,9 @@ export function promotionPr(q, t) {
   const m = all[0];
   return m ? { pr: m.pr, merged_at: m.merged_at, merge_commit: m.merge_commit ?? q?.promotion_commits?.[String(m.pr)] ?? null } : null;
 }
+// A feature batch's `promotion.merged` with its recorded promotion PR's merge added, `at` its time and `oid`
+// its commit, or null unread.
+export const sliceMerged = (p, at, oid = null) => [...(p.merged ?? []), { pr: p.pr, slice: p.slice ?? 1, merged_at: at ?? null, ...(oid ? { merge_commit: oid } : {}) }];
 // What the next epic PR's record carries from promotion `p`: the last merge as `since` and every merge
 // so far in `merged`, kept through a retry whose record has neither `pr` nor `merged_at`.
 export function epicCarry(p) {

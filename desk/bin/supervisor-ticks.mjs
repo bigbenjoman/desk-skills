@@ -1,6 +1,6 @@
 // Per-batch evidence of ticks that ran no pass, or whose pass timed out. Times are ISO dates,
 // ages are milliseconds. next_wake_at is the earliest known time a look is due: park/retry
-// deadlines are polled by the existing timer, and exits/intake may bring that look forward.
+// deadlines are polled by the existing timer, and exits, intake and a capacity check may bring that look forward.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { readLockFile, withDirLock, writeTextAtomic } from './dir-lock.mjs';
@@ -9,9 +9,9 @@ const iso = (ms) => new Date(ms).toISOString();
 export const ticksPath = (state) => join(state, 'supervisor.ticks.jsonl');
 const KEEP = 500;
 
-export function nextWake({ now, everyMs, retryAt, parkAt, passBy, exitAt, intake = false }) {
+export function nextWake({ now, everyMs, retryAt, parkAt, passBy, exitAt, checkAt, intake = false }) {
   const candidates = [
-    [intake ? now : null, 'intake'], [exitAt, 'exit'], [Date.parse(retryAt), 'retry'],
+    [intake ? now : null, 'intake'], [exitAt, 'exit'], [Date.parse(checkAt), 'capacity_check'], [Date.parse(retryAt), 'retry'],
     [Date.parse(parkAt), 'park_timer'], [passBy, 'timer'], [now + everyMs, 'timer'],
   ].filter(([at]) => Number.isFinite(at));
   const [at, cause] = candidates.sort(([a], [b]) => a - b)[0];

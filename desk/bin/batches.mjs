@@ -215,11 +215,11 @@ export async function readAsPass() {
   return reads;
 }
 // One field of PR `n`, or '' when it cannot be read.
-function prField(n, field) {
+function prField(n, field, path = field) {
   if (passView) { try { return passView(n, 'state,mergedAt')[field] ?? ''; } catch { return ''; } }
   let repo;
   try { repo = E.ghRepo(); } catch { return ''; }
-  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', field, '--jq', `.${field}`], { encoding: 'utf8' });
+  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', field, '--jq', `.${path}`], { encoding: 'utf8' });
   return r.status === 0 ? r.stdout.trim() : '';
 }
 export function prState(n) {
@@ -232,6 +232,8 @@ export function prState(n) {
 export const prOpen = (n) => !['MERGED', 'CLOSED'].includes(prState(n));
 // When PR `n` merged, or null.
 export const prMergedAt = (n) => prField(n, 'mergedAt') || null;
+// The commit PR `n` merged as, or null. A pass's kept reads do not hold it, so there it is null.
+export const prMergeCommit = (n) => { const oid = prField(n, 'mergeCommit', 'mergeCommit.oid'); return /^[0-9a-f]{40}$/.test(oid) ? oid : null; };
 // Ticket t's own PR as the queue records it, asking GitHub nothing: 'MERGED' or 'CLOSED' once the
 // ticket is finished on record (batch-state.mjs ticketFinished), else null and the caller reads it. A
 // PR the pass still owes a reopen is read: it may be open again. Only t's own record answers, so a
