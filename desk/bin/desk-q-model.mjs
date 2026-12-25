@@ -3768,7 +3768,7 @@ function otherLines(x, now) {
 // workers running on it ({ local, cloud }, null where desk does not count them, as for a Codex login); and
 // its limit while one holds ({ type, at }, epoch ms). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
 // account check's Map by checkKey: `unusable` is then { label, why } for a login desk won't use, else null.
-//   -> [{ n, plan_label, model_label, unusable, reading, workers, limit }]
+//   -> [{ n, kind, name, plan_label, model_label, unusable, reading, workers, limit }]
 export function subscriptionUsageJson(repos, { now = Date.now(), checked = null } = {}) {
   return usageTable(repos, now, checked).all.filter((x) => x.n != null).map((x) => {
     const reading = { none: [], why: x.reading?.why ?? null };
@@ -3780,7 +3780,7 @@ export function subscriptionUsageJson(repos, { now = Date.now(), checked = null 
     const kept = x.tool === 'codex' ? x.out : null;
     // With accounts pinned, a row desk won't use names no tier: its folder's may be another account's.
     const plan = planText(unusable(x) && x.multi ? { ...x, plan: null } : x);
-    return { n: x.n, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) };
+    return { n: x.n, kind: x.tool, name: x.login.name, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) };
   });
 }
 // `unusable` as the app reads it: the badge's words and what is wrong with the login, or null.

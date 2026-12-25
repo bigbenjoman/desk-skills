@@ -1171,13 +1171,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const goSubs = G.goSubscriptions();
     const checks = await Q.checkGoKeys(goSubs, G.checkGoKey);
     const checked = logins && new Map(logins.map((l) => [Q.checkKey(l.tool, l.configDir), l]));
-    const use = new Map(Q.subscriptionUsageJson(all, { now: clock(), checked }).map(({ n, ...u }) => [n, u]));
+    // Joined by kind and name: the numbers move where a row left the file since the list was read.
+    const use = new Map(Q.subscriptionUsageJson(all, { now: clock(), checked }).map(({ n, kind, name, ...u }) => [`${kind} ${name}`, u]));
     // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it.
     const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
       ...(s.kind === 'opencode-go' ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
     const owners = Owners.subscriptionOwners();
     const rows = json.subscriptions.map((s) => (owners.restricted(s.kind, s.name) ? Owners.restrictedRow(s)
-      : { ...s, ...(use.get(s.n) ?? gone(s)), pool: owners.pool(s.kind, s.name) ?? s.n }));
+      : { ...s, ...Owners.ownUnusable(use.get(`${s.kind} ${s.name}`) ?? gone(s), owners), pool: owners.pool(s.kind, s.name) ?? s.n }));
     // A limit met on one login is met on every login of its account.
     for (const r of rows) r.limit ??= rows.find((x) => x.pool === r.pool && x.limit)?.limit ?? null;
     return { body: { file: tilde(json.file), exists: json.exists, errors: Owners.ownErrors(json.errors, owners), subscriptions: rows, repos: json.repos, bench: Q.benchCommand() }, goSubs, checks };
@@ -1295,7 +1296,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       let workers = null;
       if (role === 'coding') try {
         const { Q, all } = await loadAll();
-        workers = Q.subscriptionUsageJson(all, { now: clock() }).find((u) => u.n === old.n)?.workers ?? null;
+        workers = Q.subscriptionUsageJson(all, { now: clock() }).find((u) => u.kind === old.kind && u.name === old.name)?.workers ?? null;
       } catch (e) { console.error(`desk-ui: role: workers: ${e.message}`); }
       was = { n: old.n, kind: old.kind, name: old.name, workers };
     }

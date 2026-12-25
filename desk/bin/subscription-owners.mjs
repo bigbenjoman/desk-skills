@@ -85,7 +85,7 @@ const unfiled = (kind, name, dir) => (kind === GO ? goRow({ name, dir, source: '
 //        `name` acts on a restricted one, onTheirs(kind, dir, email): whether the sign-in in folder `dir`, to
 //        `email` by its check, is on the account of one that is or may be another owner's, numbered(n): whether
 //        subscription #n is restricted, or for no number whether a found one is, pool(kind, name): the number of
-//        the first login on its account, names(text): whether a text names a restricted one, or while whose every login is cannot be told, none of yours, mayName(text): whether it
+//        the first login of yours on its account, names(text): whether a text names a restricted one, or while whose every login is cannot be told, none of yours, mayName(text): whether it
 //        could name one, by a word a login of yours of another kind has too, or by quoting a row of the file that
 //        cannot be read and is not known to be yours }
 // `subs` is the file as readSubscriptions gives it, which the snapshots are read against; what is judged and numbered
@@ -93,7 +93,6 @@ const unfiled = (kind, name, dir) => (kind === GO ? goRow({ name, dir, source: '
 export function subscriptionOwners({ subs: file = readSubscriptions(E.subscriptionsPath()) } = {}) {
   const benchKey = E.benchGoKeyFile();
   const subs = withBenchGo(file, benchKey);
-  const pools = subscriptionPools(subs);
   const { owner } = sessionOwner();
   const others = othersHere();
   const all = numbered(subs);
@@ -104,7 +103,6 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
   const known = own.names, untold = !others || !other.whole;
   const unlisted = [...other.names].filter((k) => !listed.has(k) && !known.has(k)).map((k) => ({ tool: k.slice(0, k.indexOf(' ')), name: k.slice(k.indexOf(' ') + 1) }));
   const at = new Map(all.map((s) => [keyOf(s.tool, s.name), s.n]));
-  const first = new Map(pools.flatMap(({ kind, names }) => names.map((n) => [keyOf(kind, n), Math.min(...names.map((x) => at.get(keyOf(kind, x))))])));
   // The kinds another owner's snapshot names a login of that the file does not list.
   const unplaced = new Set(unlisted.map((u) => u.tool));
   const namedTheirs = (kind, name) => unlisted.some((u) => u.tool === kind && u.name.toLowerCase() === name.toLowerCase());
@@ -133,6 +131,11 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
   // name is judged as a found one is.
   const theirs = all.filter((s) => mayBeTheirs(s, s.source === 'file')), mine = all.filter((s) => !theirs.includes(s));
   const shut = new Set(theirs.map((s) => keyOf(s.tool, s.name)));
+  // An allowance's first login is the first of yours on it: a restricted one shows no figures to stand for it.
+  const first = new Map(subscriptionPools(subs).flatMap(({ kind, names }) => {
+    const keys = names.map((n) => keyOf(kind, n)).filter((k) => !shut.has(k)), n = Math.min(...keys.map((k) => at.get(k)));
+    return keys.map((k) => [k, n]);
+  }));
   held = [...theirs, ...removed.filter((r) => mayBeTheirs(r, true))];
   const found = alone ? [] : [...claudeLogins(), ...codexLogins()].filter((l) => !all.some((s) => s.tool === l.tool && s.dir === l.dir));
   const foundTheirs = found.filter((l) => mayBeTheirs(l)), foundMine = found.filter((l) => !foundTheirs.includes(l));
@@ -179,6 +182,10 @@ export const ownErrors = (errors, owners) => errors.map((e) => (owners.mayName(e
 // role it is the default of, every other field empty.
 export const restrictedRow = (s) => ({ n: s.n, kind: s.kind, name: null, account: null, plan: null, model: null, coding: s.coding === 'default' ? 'default' : null, reviews: s.reviews === 'default' ? 'default' : null,
   coding_repos: [], reviews_repos: [], restricted: true, reading: null, workers: null, limit: null, unusable: null, plan_label: KIND_LABEL[s.kind] ?? s.kind, model_label: 'n/a', pool: s.n });
+
+// A row's usage (desk-q-model subscriptionUsageJson) without another owner's email: the sign-in check behind
+// `unusable` is kept a minute, so it can name the account of theirs a folder of yours was signed in to before.
+export const ownUnusable = (u, owners) => (u.unusable?.why.includes('@') && owners.names(u.unusable.why) ? { ...u, unusable: { ...u.unusable, why: 'is signed in to another account' } } : u);
 
 // A desk-env command's output ({ exit, stdout, stderr }) as this owner may read it: desk-env names the default or
 // the pin a write replaced, so an output naming another owner's subscription is left out. It can name one with no

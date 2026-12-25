@@ -307,8 +307,10 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   writeFileSync(join(env.DESK_USAGE_DIR, 'bench-results.jsonl'), `${JSON.stringify({ at: '2026-11-20T09:00:00Z', report: 'r1', arms: [{ arm: 'go-kimi', model: 'opencode-go/kimi-k3.1-pro' }] })}\n`);
   const models = join(T, 'models.json');
   writeFileSync(models, JSON.stringify({ object: 'list', data: [{ id: 'kimi-k3.1-pro', type: 'chat' }, { id: 'glm-5.3', type: 'chat' }, { id: 'text-embedding-3-small', type: 'embedding' }] }));
+  let whileOpenCodeAnswers = null;
   const opencode = createServer((req, res) => {
     const auth = req.headers.authorization;
+    whileOpenCodeAnswers?.(); whileOpenCodeAnswers = null;
     if (auth === 'Bearer good-key') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ usage: { rolling: { status: 'ok', percent: 40, resetsAt: new Date(2026, 10, 26, 14, 0).toISOString() } } })); return; }
     res.writeHead(401); res.end();
   });
@@ -753,6 +755,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       ['listed and signed out, with b found', LOGINS, (a) => signOut(a.tool, a.dir), { b: 'found' }],
       ['listed and signed in to another account, with b listed', LOGINS, (a) => signIn(a.tool, a.dir, 'theirs-too@other.example'), { b: 'listed' }],
       ['listed and signed in to yours', LOGINS, (a) => signIn(a.tool, a.dir, 'ben@studia.example')],
+      ['listed first and signed in to yours', LOGINS, (a) => signIn(a.tool, a.dir, 'ben@studia.example'), { ahead: true }],
       ['pinned, then signed in to yours', ['claude'], (a) => { deskEnv('logins', 'migrate'); signIn(a.tool, a.dir, 'ben@studia.example'); }],
       ['pinned, then signed in to another account, with b listed', ['claude'], (a) => { deskEnv('logins', 'migrate'); signIn(a.tool, a.dir, 'theirs-too@other.example'); }, { b: 'listed' }],
       // Your own login shows their account's figures while its folder is signed in to it, so it is theirs meanwhile.
@@ -761,7 +764,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     ];
     const MINE = [['claude', 'personal'], ['codex', 'mine'], [L.GO, 'gmail']];
     const goPath = (name) => join(keys, `${name}.key`), folderOf = (tool, name) => (tool === L.GO ? goPath(name) : join(roots[tool], name));
-    for (const [way, tools, move, { named = 'theirs', base = named, b = null, taken = false } = {}] of WAYS) for (const tool of tools) {
+    for (const [way, tools, move, { named = 'theirs', base = named, b = null, taken = false, ahead = false } = {}] of WAYS) for (const tool of tools) {
       for (const d of [...Object.values(roots), ...Object.values(ownDir), join(H, '.claude.json'), keys, providers]) rmSync(d, { recursive: true, force: true });
       mkdirSync(keys, { recursive: true });
       const a = { tool, name: named, dir: base !== null ? folderOf(tool, base) : tool === L.GO ? goPath('theirs-bench') : ownDir[tool] };
@@ -770,6 +773,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       for (const s of [a, ...seconds]) if (tool === L.GO) writeFileSync(s.dir, 'good-key\n', { mode: 0o600 }); else signIn(tool, s.dir, 'theirs@other.example');
       if (tool === L.GO && base === null) bench('theirs-bench');
       const rowsAt = [...MINE.map(([k, name]) => [k, name, folderOf(k, name), k === L.GO ? 'unused' : 'default']), ...[a, ...(b === 'listed' ? seconds : [])].map((s) => [s.tool, s.name, s.dir, 'unused'])];
+      if (ahead) rowsAt.reverse();
       const goRows = rowsAt.filter(([k]) => k === L.GO).map(([, name]) => `| \`${name}\` | \`${name === 'gmail' ? 'ben@studia.example' : 'theirs@other.example'}\` | \`-\` | \`-\` |\n`).join('');
       writeFileSync(env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n${rowsAt.map((r) => `| ${r.map((c) => `\`${c}\``).join(' | ')} |\n`).join('')}\n| Name | Account | Plan | Model |\n|---|---|---|---|\n${goRows}\n| Repo | Coding | Reviews |\n|---|---|---|\n${repoRows}\n`);
       const sound = [L.readSubscriptions(env.DESK_SUBSCRIPTIONS).errors, naming('acme', MINE), naming('employer', [[tool, named]])].flat();
@@ -807,11 +811,23 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       t(`DS-1884 AC3 another owner's ${tool} login ${way} is neither shown nor taken`,
         { sound, failed, list: [theirs.filter((s) => !l.subscriptions?.find((x) => x.n === s.n)?.restricted).map((s) => s.name), leaks(l)], live: [names('claude'), names('codex'), leaks([live.subscriptions, live.usage])], refused, signedIn, changed: snapOf() !== at },
         { sound: [], failed: null, list: [[], false], live: [...LOGINS.map((k) => yours.filter((m) => m[0] === k).map((m) => m[1])), false], refused: [], signedIn: null, changed: false });
-      t(`DS-1884 control: with ${tool} ${way}, yours are shown`, yours.map(([k, name]) => l.subscriptions?.some((s) => s.kind === k && s.name === name && !s.restricted)), yours.map(() => true));
+      t(`DS-1884 control: with ${tool} ${way}, yours are shown, sharing no figures with theirs`, yours.map(([k, name]) => l.subscriptions?.some((s) => s.kind === k && s.name === name && !s.restricted && !theirs.some((x) => x.n === s.pool))), yours.map(() => true));
     }
     // The last way left a repo pinned to their email, which no login here is signed in to.
     const unpinned = await api('PUT', '/api/repos/studia-web/coding', { subscription: 'default' });
     t('DS-1884 AC3 a write that replaces a repo\'s pin to their signed-out account does not name it', [unpinned.status, /theirs/.test(JSON.stringify(unpinned.json)), /theirs@/.test(snapOf())], [200, false, false]);
+    const wrong = (email) => O.ownUnusable({ unusable: { label: 'Wrong account', why: `is signed in to ${email}` } }, O.subscriptionOwners()).unusable.why;
+    t('DS-1884 AC3 a kept sign-in check names no account of theirs, and one of yours it does', [wrong('theirs@other.example'), wrong('ben@studia.example')], ['is signed in to another account', 'is signed in to ben@studia.example']);
+    // Another process takes your cx-gone out of the file while the read waits on OpenCode, so theirs takes mine's number.
+    const row = (k, name, dir, rule) => `| \`${k}\` | \`${name}\` | \`${dir}\` | \`${rule}\` |\n`, goneRow = row('codex', 'cx-gone', folderOf('codex', 'cx-gone'), 'unused');
+    signIn('codex', folderOf('codex', 'mine'), 'ben@studia.example'); signIn('codex', folderOf('codex', 'theirs'), 'theirs@other.example');
+    const before4 = `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n${row('claude', 'personal', folderOf('claude', 'personal'), 'default')}${goneRow}${row('codex', 'mine', folderOf('codex', 'mine'), 'default')}${row('codex', 'theirs', folderOf('codex', 'theirs'), 'unused')}${row(L.GO, 'gmail', goPath('gmail'), 'unused')}\n| Repo | Coding | Reviews |\n|---|---|---|\n${repoRows}\n`;
+    writeFileSync(env.DESK_SUBSCRIPTIONS, before4);
+    t('DS-1884 the made-up snapshot naming a Codex login is sound', naming('employer', [['codex', 'theirs']]), []);
+    whileOpenCodeAnswers = () => writeFileSync(env.DESK_SUBSCRIPTIONS, before4.replace(goneRow, ''));
+    const midRead = (await list()).subscriptions;
+    t('DS-1884 AC3 a row that leaves the file while a read waits puts no figures of theirs on yours', [snapOf().includes('cx-gone'), midRead.map((s) => [s.n, s.restricted ? null : s.name, s.model_label])],
+      [false, [[1, 'personal', 'n/a'], [2, null, 'n/a'], [3, 'mine', 'n/a'], [4, null, 'n/a'], [5, 'gmail', 'not set']]]);
     t('DS-1884 AC3 a row that left the file while the list was read is not shown', [O.subscriptionOwners().restricted('claude', 'gone-meanwhile'), O.subscriptionOwners().restricted('claude', 'personal')], [true, false]);
     const again = await api('POST', '/api/logins', { op: 'add', tool: 'codex', name: 'again' });
     signIn('codex', folderOf('codex', again.json.name), 'ben@studia.example');
