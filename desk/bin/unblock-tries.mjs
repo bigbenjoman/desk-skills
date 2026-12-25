@@ -28,7 +28,7 @@ import { formatSyncFix, freshReviewFix, outOfReviewTries, ownerRows, prInConflic
 import { evaluateGate, parseStateChecks, stateFailing } from './gate.mjs';
 import { queueDid } from './needs-you-shared.mjs';
 import { sendFixTry } from './pass/fix-tries-run.mjs';
-import { entry, heldAsPass, print } from './unblock-acts.mjs';
+import { entry, heldAsPass, print } from './unblock-entry.mjs';
 import { lineKey } from './unblock-ledger.mjs';
 import { loadBatches } from './wait-graph.mjs';
 

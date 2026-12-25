@@ -1160,6 +1160,7 @@ export const ROWS = Object.freeze([
   l('build-cmd', '4', 'Build', 'command', ['pnpm build']),
   l('format-cmd', '4', 'Format', 'command', ['pnpm prettier --write .']),
   l('codegen-cmd', '4', 'Codegen', 'command', ['pnpm prisma generate']),
+  l('generated-files', '4', 'Generated files', 'text', ['docs/reference/**', 'src/generated/'], dflt(['none'])),
   l('pre-push-checks', '4', 'Pre-push checks', 'command', ['pnpm prisma generate', 'pnpm lint', 'pnpm typecheck']),
   l('local-gate', '4', 'Local gate attestation', 'gate-suite', ['web = pnpm --filter web test', 'python = apps/api: uv run pytest'], dflt(['none'])),
   l('merged-tree-check-cmd', '4', 'Merged-tree check', 'command', ['apps/api: uv run python scripts/check_alembic_heads.py']),

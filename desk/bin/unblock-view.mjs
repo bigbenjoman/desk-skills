@@ -38,7 +38,7 @@
 //   unexplained  rows no root holds: { key, batch, row, why }
 //   cleared      the roots cleared, newest first: { id, key, label, kind, action, who, desk_may_act, frees, at },
 //                `frees` the count it had. Two sorts: what desk recorded clearing in the last 7 days, from the
-//                unblock pass's ledger (unblock-ledger.mjs clearedRoots, which adds batch, freed and detail);
+//                unblock pass's ledger (unblock-ledger.mjs clearedRoots, which adds batch, freed, detail, diff and pr);
 //                and any other root gone since an earlier build of the same UTC day, `at` the build that first
 //                found it gone and `seen` the last one that had it
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
@@ -64,7 +64,7 @@ import { archivePath } from './queue-store.mjs';
 import { approvalCovers } from './standing.mjs';
 import { stepAct } from './step-acts.mjs';
 import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
-import { CLEARED_DAYS, cappedToday, clearedRoots, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
+import { CLEARED_DAYS, cappedToday, clearedRoots, didDetail, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
 const VERSION = 3;
@@ -604,7 +604,8 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
 function clearedLine(c) {
   const freed = [...new Set([...c.freed.startable, ...c.freed.closes])];
   const at = c.at.slice(0, 16).replace('T', ' '); // cut-ok: a time
-  return `${at} UTC ${c.action}${c.detail ? ` (${c.detail})` : ''}: freed ${freed.length ? `${freed.length} (${freed.join(', ')})` : 'no ticket'}`;
+  const said = didDetail(c);
+  return `${at} UTC ${c.action}${said ? ` (${said})` : ''}: freed ${freed.length ? `${freed.length} (${freed.join(', ')})` : 'no ticket'}`;
 }
 // What `capped` says while its UTC day lasts, or null: a view is kept past midnight.
 export const cappedWords = (capped, now = Date.now()) => (capped && utcDay(capped.at) === utcDay(now) ? `the day's ${capped.cap} review and fix tries are used, so desk sends no more until 00:00 UTC` : null);

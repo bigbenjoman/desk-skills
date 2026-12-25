@@ -1,5 +1,5 @@
-// What the unblock pass (unblock-pass.mjs) does itself about a repo's roots, with no one asked: four
-// mechanical repairs, none of which touches a product repo's code.
+// What the unblock pass (unblock-pass.mjs) does itself about a repo's roots, with no one asked: six
+// mechanical repairs, none of which changes what a product repo's branches hold but by a PR.
 //   driver    a batch with unmerged PRs has no live merge driver: the supervisor is asked to start the
 //             repo's one driver, which serves every batch. Cleared once a later step finds it running. None
 //             is asked for where the batch's last pass found it idle, its PRs merged or closed (foundIdle)
@@ -9,6 +9,10 @@
 //   env       a ticket's kept worktree whose env file has lost a placeholder value to an earlier copy
 //             (env-secrets.mjs): put back from the main checkout's file, never while a worker runs there
 //   register  duplicate lines in a batch's put-off register (not-now.mjs): merged
+//   base, worktree   a base worktree or a ticket's, frozen by generated files alone: their diff is saved and
+//             they are put back (unblock-generated.mjs)
+//   design-copy      design folders the default branch tracks that hide a design ref's copy: one PR removes
+//             them (unblock-designs.mjs)
 //
 //   tierOne({ slug, view, past, now, idle, wanted })  -> { records, todo }, reading only; `idle` names the
 //              batches a pass has just found idle, whose state may not record it yet, and `wanted` those the
@@ -25,9 +29,8 @@
 //   actsMade(past, tick)                -> how many repairs the ledger has for the tick `tick`
 //   driverStarts({ slug, past, since, tick, idle, wanted }) -> { entries, hold }: the lines of a driver start
 //              the step did not ask for, or `hold` where MAX_ACTS are made and it waits for the next tick
-// A `result` is asked (the driver, not yet seen running), cleared or failed, and for the tries it takes from
-// unblock-tries.mjs, sent. A failed try is not made again while its `inputs` stand.
-import { createHash } from 'node:crypto';
+// A `result` is asked (the driver, not yet seen running), opened (a PR, not yet merged), cleared or failed, and
+// for the tries it takes from unblock-tries.mjs, sent. A failed try is not made again while its `inputs` stand.
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { readQueue } from './batch-state.mjs';
@@ -35,30 +38,19 @@ import { driverOwed, foundIdle } from './batches.mjs';
 import { envRows } from './codex-publish.mjs';
 import * as E from './desk-env.mjs';
 import { envFileRels } from './desk-lines.mjs';
-import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
+import { writeTextAtomic } from './dir-lock.mjs';
 import { restorePlaceholders } from './env-secrets.mjs';
 import { HEALTH_TTL_MS, health, healthFixes, readRecord, standingFix } from './health.mjs';
 import { notNowPath, readRegister, registerMerges } from './not-now.mjs';
+import { designCopies } from './unblock-designs.mjs';
+import { entry, freesOf, heldAsPass, nameOf, print } from './unblock-entry.mjs';
+import { generated, generatedGlobs } from './unblock-generated.mjs';
 import { lineKey } from './unblock-ledger.mjs';
 import { buildView } from './unblock-view.mjs';
 import { graphOptions, loadBatches } from './wait-graph.mjs';
 
 export const MAX_ACTS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-export const print = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16); // cut-ok: a hash
-const NONE = { startable: [], closes: [] };
-export const entry = (e) => ({ trigger: 'tick', batch: null, act: null, who: 'desk', authority: 'desk-auto', desk_may_act: 'yes', frees: NONE, since: null, ...e });
-const freesOf = (r) => (r ? { startable: r.frees.startable, closes: r.frees.closes } : NONE);
-const nameOf = (b) => b.batch ?? 'standing';
-
-// `fn` with the batch at `stateDir` held as a pass holds it, so none starts a worker or runs its checks
-// meanwhile. -> null where a pass holds it already.
-export async function heldAsPass(stateDir, fn) {
-  const file = join(stateDir, 'orchestrator.lock');
-  if (tryLockFile(file, { by: 'unblock-pass.mjs' }) !== true) return null;
-  try { return await fn(); } finally { unlockFile(file); }
-}
 
 // ---- the merge driver --------------------------------------------------------------------------
 
@@ -162,7 +154,7 @@ function checks({ slug, batches, mine, rootOf, now, fixes }) {
 function envSource() {
   const { envFiles, placeholders } = envRows(E), files = envFileRels(envFiles);
   let main = null;
-  try { main = files.length ? E.repoRoot() : null; } catch { /* no main checkout to copy from */ }
+  try { main = E.repoRoot(); } catch { /* no main checkout to copy from */ }
   return { files, placeholders, main };
 }
 const text = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
@@ -227,24 +219,25 @@ const viewOf = (batches, slug, now) => buildView(batches, { now, slugs: [slug], 
 
 // `view` is the repo's map, and `past` the ledger's lines. A driver that ended since the map was built is
 // not in it yet, so a root it lacks is looked for in one built now.
-export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatches().batches, fixes = healthFixes(), rows = envSource(), idle = [], wanted = [] }) {
+export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatches().batches, fixes = healthFixes(), rows = envSource(), globs = generatedGlobs(), idle = [], wanted = [] }) {
   let fresh = null;
   const rootOf = (id) => view?.roots.find((r) => r.id === id) ?? (fresh ??= viewOf(batches, slug, now)).roots.find((r) => r.id === id) ?? null;
-  const at = { slug, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows, idle, wanted };
+  const at = { slug, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows, globs, idle, wanted };
   const had = new Set(past.filter((e) => e.result && e.result !== 'asked').map(lineKey));
   const isNew = (e) => !had.has(lineKey(e));
-  // A driver's ask and its clearing share their inputs, so one cleared before is not taken for this one.
-  const driver = drivers(at), rest = [checks(at), envs(at), registers(at)];
+  // A driver's ask and its clearing share their inputs, so one cleared before is not taken for this one. So do
+  // a PR's opening and the clearing it brings.
+  const driver = drivers(at), designs = designCopies({ slug, past, main: rows.main, now }), rest = [generated(at), checks(at), envs(at), registers(at), { records: [], todo: designs.todo }];
   return {
-    records: [...driver.records, ...rest.flatMap((p) => p.records).filter(isNew).map((r) => (r.line ? r.line() : r))],
+    records: [...driver.records, ...designs.records, ...rest.flatMap((p) => p.records).filter(isNew).map((r) => (r.line ? r.line() : r))],
     todo: [...driver.todo, ...rest.flatMap((p) => p.todo).map((a) => ({ ...a, entries: a.entries.filter(isNew) })).filter((a) => a.entries.length)],
   };
 }
 
-// A driver's start is one repair, however many batches it is asked for.
+// A driver's start is one repair, however many batches it is asked for, and so is a PR, whatever it removes.
 export function actsMade(past, tick) {
   const mine = tick == null ? [] : past.filter((e) => e.result && e.tick === tick);
-  return new Set(mine.map((e) => (e.result === 'asked' ? `asked ${e.at}` : lineKey(e)))).size;
+  return new Set(mine.map((e) => (['asked', 'opened'].includes(e.result) ? `${e.result} ${e.at}` : lineKey(e)))).size;
 }
 
 export async function takeActs({ records, todo, made = 0 }) {
