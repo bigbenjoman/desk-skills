@@ -9,6 +9,7 @@ import { deskHome, subscriptionsPath, untrustedByLogin } from './desk-env.mjs';
 import { andList, clock, timeOf } from './desk-q-model.mjs';
 import { sessionFile } from './find-playwright.mjs';
 import { browserSignins } from './health.mjs';
+import { codexCliFault } from './host-eligibility.mjs';
 import { OWNER_COMMAND, ownerRule, unowned, unownedName } from './login-owners.mjs';
 import { readSubscriptions, repoSubscription, shellWord, untrustedRepos } from './logins.mjs';
 import { finite, one, readable } from './needs-you-shared.mjs';
@@ -100,15 +101,31 @@ export const loginOwnerItem = (r, list, dir = r.stateDir) => ({ r, dir, t: { key
 export const CODEX_STOP = 'codex-stop';
 export function codexStopItems(batches, home = () => null) {
   const live = batches.filter(readable);
+  const fault = codexCliFault({ recorded: true });
+  const found = (b) => b.slug === fault.slug;
+  const host = fault && (live.find(found) ?? home(found));
+  const cli = host ? [codexCliItem(host, fault)] : [];
   let logins;
-  try { logins = codexLogins(); } catch { return []; }
-  return logins.flatMap((login) => {
+  try { logins = codexLogins(); } catch { return cli; }
+  return cli.concat(logins.flatMap((login) => {
     const stop = loginStop(login.dir);
     if (!stop) return [];
     const mine = (b) => b.slug === stop.slug;
     const r = live.find(mine) ?? home(mine);
     return r ? [codexStopItem(r, login, stop)] : [];
-  });
+  }));
+}
+// This host's codex CLI lacks a flag desk passes (host-eligibility.mjs codexCliFault): one item for the
+// machine, whatever its logins, listed as a login's is. Put off for that version and flag, so an upgrade that still lacks one is
+// listed again. The first read that finds every flag accepted drops it.
+export function codexCliItem(r, fault) {
+  const done = 'once codex is upgraded, the next read finds every flag accepted and drops this item; until then it stays';
+  return { r, dir: deskHome(), t: { key: `${CODEX_STOP}:host-cli` }, item: { kind: CODEX_STOP, repoLevel: true,
+    need: `this computer's ${one(fault.version)} does not accept ${fault.flags}, which desk passes on its codex calls, so no review here runs Codex and each is same-vendor. Upgrade it, in a terminal: ${fault.upgrade}`,
+    putOffNeed: `${fault.version} lacks ${fault.flags}`,
+    actions: [['done', done], ['not-now']],
+    doneSays: `noted: ${done}; done records nothing.`,
+    since: timeOf(fault.at) } };
 }
 // One login's item, in batch `r`, for what loginStop says stops it.
 export function codexStopItem(r, login, stop) {

@@ -31,18 +31,21 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
 - `yes`: probe it. `ask`: ask before this run sends anything to codex (the whole run is one use:
   one diff, its cold read and its refutations), then probe on a yes. `no`: skip the probe; the run
   is same-vendor (below).
-- The probe, as **one `codex`-prefixed command**, bounded by your tool timeout (~120s), never by
+- The probe, as **one plain command**, bounded by your tool timeout (~120s), never by
   `timeout` (absent on stock macOS) and never grown a pipe, `if` or `$(…)` (a worker's `dontAsk`
-  refuses a compound command before the shell runs, printing nothing):
+  refuses a compound command before the shell runs, printing nothing). It is the call the finder and
+  refuter make, with every flag they pass, so it passes only where theirs start.
+  `<desk bin>` is the desk scripts folder, resolved before you run it: `desk/bin` under the plugin root
+  (SKILL.md's *Plugin root* line) when it reads as a path, else `desk/bin` under `~/.claude`, written out:
 
   ```bash
-  codex exec --sandbox read-only --skip-git-repo-check --disable hooks "Reply with exactly: CODEX_OK"
+  node <desk bin>/codex-exec.mjs review 'Reply with exactly: CODEX_OK'
   ```
 
   Exit 0 with `CODEX_OK` is usable. `codex login status` proves nothing: it reports logged in on a
-  seat that is out of usage. Non-zero names the cause (a usage reset date, `at capacity`). **No
-  output at all** in a worker means the harness denied a mis-shaped call; if it printed `Reading
-  additional input from stdin`, add `< /dev/null`.
+  seat that is out of usage. Non-zero names the cause (a usage reset date, `at capacity`), and 78 is a
+  configuration fault (below). **No output at all** in a worker means the harness denied a mis-shaped
+  call.
 
 - **With the `codex` lever on** (`desk-env levers codex` prints `on`), every codex call in this
   review goes through `desk-codex`, never `codex exec`, and the probe is `desk-codex probe`. It
@@ -89,11 +92,14 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   (a worker names it in `AUTOPILOT_DONE`).
 - **Exit 78 is a configuration fault with no fallback left**: every model the catalog lists was
   refused, or the catalog is unreadable and the login's own default was refused. Each refused one
-  prints `desk-codex: config fault: … <role> model <model> is not servable on …`.
+  prints `desk-codex: config fault: … <role> model <model> is not servable on …`. With the lever on or
+  off it is also this computer's codex lacking a flag desk passes: `config fault: this host's codex-cli
+  <version> does not accept <flag>, …; upgrade it with: <command>`. No codex call ran, so no seat died
+  and `partial` does not count one: leave the codex seat out of the results file.
   Codex is unusable for this run (below), and the review never drops to same-vendor unsaid: record the
   fault line, from `config fault:`, as the results file's `"codex": {"fault": "<line>"}` (beside the
   `codex` keys SKILL.md's results file lists), so the verdict says why it ran same-vendor, and tell the
-  user to fix the row. A worker does not park on it as on exit 76: it falls back to the same-vendor
+  user to fix the row, or to run the upgrade the line names. A worker does not park on it as on exit 76: it falls back to the same-vendor
   refuter, records `codex.fault` the same way, and names the fault in `AUTOPILOT_DONE`.
 - Off, everything here and in Phases 3 and 4 runs exactly as written.
 
