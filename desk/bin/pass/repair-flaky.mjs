@@ -79,3 +79,5 @@ export function flakyKept(batches, said) {
     .filter((t) => t.flaky && !keptOver(t) && !said.some((x) => x.r.slug === r.slug && x.key === t.key))
     .map((t) => ({ r, key: t.key, pr: openRepairPr(t), text: flakyWords(t.flaky) })));
 }
+// needs-you's line for them, each naming its batch unless the list is of one (`named`).
+export const flakyKeptText = (rows, named) => (rows ?? []).map((m) => ` Kept for a flaky check: ${m.key}${named ? '' : ` (${m.r.name})`}${m.pr == null ? '' : `, PR #${m.pr}`}, ${m.text}.`).join('');

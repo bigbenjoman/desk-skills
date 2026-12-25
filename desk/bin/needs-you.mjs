@@ -595,11 +595,7 @@ import {
   unreadPrItems,
 } from './pass/pr-unread.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
-import {
-  flakyKept,
-  flakyMoving,
-  flakyNote,
-} from './pass/repair-flaky.mjs';
+import * as RF from './pass/repair-flaky.mjs';
 import * as SP from './pass/stuck-prs.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
@@ -3526,7 +3522,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
   for (const i of items) {
     i.actions = notNowLast(i.actions);
-    if (i.t.flaky) i.note = flakyNote(i.t, i.note);
+    if (i.t.flaky) i.note = RF.flakyNote(i.t, i.note);
     i.cause = causeOf(i);
     i.contract = contractOf(i);
     if (i.kind === 'ask') i.contract.missing = checkItem(i).missing ?? [];
@@ -3537,10 +3533,10 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   items.sort((a, b) => (b.broken - a.broken) || (!!b.holdsAll - !!a.holdsAll) || ((b.behind ?? 0) - (a.behind ?? 0)) || heads(a, b) || ((a.since ?? Infinity) - (b.since ?? Infinity)) || a.t.key.localeCompare(b.t.key));
   // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items. So is a
   // repair kept for a flaky check whose row does not need the person.
-  const moving = flakyMoving([...inScope.flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)],
+  const moving = RF.flakyMoving([...inScope.flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)],
     inScope, [...items, ...inScope.flatMap((r) => needsRows(r).map((x) => ({ r, t: x.t })))]);
   // Any other repair kept for a flaky check, which no item or `moving` row says is flaky.
-  const flaky = flakyKept(inScope, [...moving, ...flakyItems]);
+  const flaky = RF.flakyKept(inScope, [...moving, ...flakyItems]);
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
   // Parked tickets a session has claimed: never the person's items, but listed with the resume their
@@ -3573,7 +3569,7 @@ const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left o
 // The PRs that move without the person, on the same line, in desk-q's words for its Merging row.
 // A claimed check something waits on says what, and for how long (holdingText).
 const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
-  + (c.flaky ?? []).map((m) => ` Kept for a flaky check: ${m.key}${c.named ? '' : ` (${m.r.name})`}${m.pr == null ? '' : `, PR #${m.pr}`}, ${m.text}.`).join('')
+  + RF.flakyKeptText(c.flaky, c.named)
   + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
   + (c.claimed ?? []).map((i) => ` Claimed by session ${i.session}: ${i.t.key}${c.named ? '' : ` (${i.r.name})`}, parked on "${i.need}"${i.resume
