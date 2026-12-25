@@ -298,10 +298,29 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
     [['in the file src/app.ts'], [], [], ['in the file ./a/b.js'], ['in the file src/app.ts'], ['in the file src/app.ts'], ['in the file config/app.yml']]);
   t('DS-1955 AC3 one file printed by a search with a count, a quoted escape, jq, awk or cut is named',
     ['grep -n -A 3 KEY .env', 'grep -n "KEY\\|TOKEN" .env', 'jq . .env', "awk '/KEY/' .env", 'cut -d= -f2 .env', '/usr/bin/grep KEY .env', 'rg KEY .env'].map((c) => named('/w', c, `KEY=${other}`)), Array(7).fill(['in the file /w/.env']));
+  t('DS-1955 AC3 a pattern with a quoted part joined on, or an escaped quote, is one word and never shown as the file',
+    [`rg -n PASS="${PWD}" | cut -d: -f2-`, `rg -n "PASS=\\"hunter.pw" | cut -d: -f2-`, `rg -n "PASS="${PWD}`, `grep -rn 'PASS='"hunter.pw"`, `rg "-tjs" hunter.pw`, `cat x | grep KEY"${PWD}"`, `sed "s/KEY="${PWD}`, `rg KEY #hunter.pw`]
+      .map((c) => named('/w', c, `12:KEY=${other}`)), Array(8).fill([]).with(5, ['in the file /w/x']));
+  t('DS-1955 AC3 a quoted part joined to a flag, a pattern or a path leaves the one file named',
+    [`cut -d'=' -f2 .env`, `grep -n KEY="x" .env`, `grep KEY "a"/.env`, `cat a/".env"`].map((c) => named('/w', c, `KEY=${other}`)),
+    [['in the file /w/.env'], ['in the file /w/.env'], ['in the file /w/a/.env'], ['in the file /w/a/.env']]);
+  t('DS-1955 AC3 a search\'s line is named by its file whatever the file is called',
+    [['grep -r KEY .', './app/Dockerfile:ENV KEY='], ['rg KEY', 'config/.env.production:KEY='], ['rg KEY', 'Dockerfile:ENV KEY='], ['rg -n KEY config', 'config/.env.production:3:KEY='], ['cd app && rg KEY . | head -5', './Dockerfile:KEY='],
+      ['grep KEY app/Dockerfile .env', 'app/Dockerfile:KEY='], ['rg -g "*.env*" KEY; true', 'config/.env.production:KEY='], ['grep -H KEY config/*', 'config/.env.production:KEY='], ['grep KEY config/*', 'config/.env.production:KEY='],
+      ['git grep KEY HEAD', 'HEAD:config/.env.production:KEY='], ['git grep -n KEY HEAD:config', 'HEAD:config/.env.production:3:KEY='], ['git grep KEY Dockerfile', 'Dockerfile:ENV KEY='], ['git -C /w grep KEY', 'app/Dockerfile:KEY=']].map(([c, l]) => named('/w', c, `${l}${other}`)),
+    ['./app/Dockerfile', 'config/.env.production', 'Dockerfile', 'config/.env.production', './Dockerfile', 'app/Dockerfile', 'config/.env.production', 'config/.env.production', 'config/.env.production',
+      'config/.env.production', 'config/.env.production', 'Dockerfile', 'app/Dockerfile'].map((f) => [`in the file ${f}`]));
+  t('DS-1955 AC3 a line of context is named by its file too, with a line number or the match beside it',
+    [['rg -C2 KEY app', `app/Dockerfile-12-KEY=${other}`], ['git grep -n -A2 KEY HEAD', `HEAD:config/.env.production-4-KEY=${other}`], ['grep -r -A1 URL .', `./config/.env.production:URL=x\n./config/.env.production-KEY=${other}`],
+      ['rg -n -C1 URL', `app/Dockerfile:3:URL\napp/Dockerfile-dev:8:URL\napp/Dockerfile-dev-9-KEY: ${other}`], ['rg -n -C1 URL | head', `logs/2026-12-25/app-4-KEY=${other}`]].map(([c, text]) => named('/w', c, text)),
+    [['in the file app/Dockerfile'], ['in the file config/.env.production'], ['in the file ./config/.env.production'], ['in the file app/Dockerfile-dev'], []]);
+  t('DS-1955 AC3 a word of the line is not shown as its file where the search may name none',
+    [['grep -rh KEY .', ''], ['rg -I KEY', ''], ['rg KEY app/x', ''], ['cat a b | grep KEY', ''], ['printenv; rg KEY', ''], ['rg KEY | grep -v x y', ''], ['rg KEY | cut -d: -f2-', ''], ['rg -r x KEY', ''], ['grep KEY *', ''], ['git grep KEY f', 'f:'],
+      ['rg -C1 URL | grep KEY', 'app/x-'], ['rg -C1 URL', 'app/x:URL\napp/x-']].map(([c, before]) => named('/w', c, `${before}${WORD}:${other}`)), Array(12).fill([]));
   const origin = (text) => transcriptSources(text).map((s) => s.from ?? []);
   const inGrep = (input, text) => origin(toolUse('g1', 'Grep', input) + resultOf('g1', text));
   t('DS-1955 AC3 the Grep tool\'s output names its file, or the one file it searched',
-    [inGrep({ pattern: 'KEY' }, `app/maps.js:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/.env' }, `3:KEY=${other}`)], [[['in the file app/maps.js']], [['in the file /w/.env']]]);
+    [inGrep({ pattern: 'KEY' }, `app/maps.js:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/.env' }, `3:KEY=${other}`), inGrep({ pattern: 'KEY', '-C': 2 }, `app/Dockerfile-3-KEY=${other}`)], [[['in the file app/maps.js']], [['in the file /w/.env']], [['in the file app/Dockerfile']]]);
   t('DS-1955 AC3 a process line or a file\'s line in a worker\'s own text or another command\'s output is named, and nothing else is',
     [origin(assistant(node)), origin(assistant(`app/maps.js:3:KEY=${other}`)), origin(assistant(`hunter 12 3 4 5 ${other}`)), origin(toolUse('w1', 'Write', { file_path: '/w/a.js', content: `b.js:3:${other}` }))],
     [[['in the command line of node']], [['in the file app/maps.js']], [[]], [[]]]);

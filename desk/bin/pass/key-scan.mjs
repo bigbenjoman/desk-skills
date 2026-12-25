@@ -139,8 +139,27 @@ function listedProgram(line, command) {
   const name = bundle && `${inner} `.startsWith(`${bundle} `) ? bundle : (inner ?? path.split(' ')[0].split('/').at(-1)).split(' ')[0];
   return name && name.split(' ').every((w) => shownPart(w.replace(/[()]/g, ''))) ? name : null;
 }
-// The one file the Bash command `command` prints, by its path, where its output does not say: a plain read
-// (fileRead), a program of ONE_FILE given one file or a `git show <commit>:<file>`, after a `cd` or piped through
+// A Bash command as { parts, dir }: its parts, a list of words and then each operator (`|`, `;`, `&&`) and the words
+// after it, and the directory it runs in, `cwd` or where the `cd`s it opens with go. A word is all its quoted and
+// plain pieces with nothing between them, its quotes off, so a value joined to a pattern (`PASS="…"`) is never a
+// word of its own. Null where the shell would do more than run those words: a redirect, a `$`, an unquoted escape.
+const TOKEN = /[ \t]*(?:2>(?:&1|\/dev\/null)(?![^\s|;&])|([|;&]+)|(?!#)((?:'[^']*'|"(?:[^"`$\\]|\\[^`$\n])*"|[^\s|;&<>`$()'"\\])+))[ \t]*/y;
+const PIECE = /'([^']*)'|"((?:[^"\\]|\\.)*)"/gs;
+function shellParts(command, cwd = null) {
+  const parts = [[]], text = command.trim();
+  TOKEN.lastIndex = 0;
+  while (TOKEN.lastIndex < text.length) {
+    const token = TOKEN.exec(text);
+    if (!token) return null;
+    if (token[1]) parts.push(token[1], []);
+    else if (token[2]) parts.at(-1).push(token[2].replace(PIECE, (_, single, double) => single ?? double.replace(/\\(["\\])/g, '$1')));
+  }
+  let dir = cwd;
+  while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[1] === '&&') { dir = resolve(dir ?? '/', parts[0][1]); parts.splice(0, 2); }
+  return { parts, dir };
+}
+// The one file a Bash command (shellParts) prints, by its path, where its output does not say: a plain read
+// (readerFile), a program of ONE_FILE given one file or a `git show <commit>:<file>`, after a `cd` or piped through
 // filters. A search's pattern may be a credential, so a flag not known here, which may take the next word as its
 // value, names nothing. -> { file, folder }, `folder` where the path may be a directory's, or null.
 const SEARCH = /^-(?:[nicEFGPwHhsovxa]+|[ABCm]\d+)$/;
@@ -148,29 +167,140 @@ const SEARCH = /^-(?:[nicEFGPwHhsovxa]+|[ABCm]\d+)$/;
 const ONE_FILE = { grep: [SEARCH, 1], egrep: [SEARCH, 1], fgrep: [SEARCH, 1], rg: [/^-(?:[nicFPwHsovxaN]+|[ABCm]\d+)$/, 1],
   jq: [/^-[rcMSej]+$/, 1], awk: [/^-F.+$/, 1], cut: [/^-[dfcb].+$/, 0], sort: [/^-[nrufb]+$/, 0], uniq: [/^-[cdu]+$/, 0] };
 const FILTERS = /^(?:head|tail|sort|uniq|[ef]?grep|rg|cut|tr|sed|awk|jq|cat|nl)$/;
-function printedFile(command, cwd) {
-  const plain = command.trim().replace(/\s2>(?:&1|\/dev\/null)/g, '');
-  if (/[<>`$()\n\\]/.test(plain.replace(/'[^']*'|"(?:[^"`$\\]|\\[^"`$\n])*"/g, ''))) return null;
-  const parts = [[]];
-  for (const w of plain.match(/'[^']*'|"[^"]*"|[|;&]+|[^\s|;&'"]+/g) ?? []) {
-    if (/^[|;&]/.test(w)) parts.push(w, []);
-    else parts.at(-1).push(w);
-  }
-  let dir = cwd;
-  while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[1] === '&&') { dir = resolve(dir ?? '/', parts[0][1]); parts.splice(0, 2); }
+function printedFile({ parts, dir }) {
   const [read, ...rest] = parts;
   if (!rest.every((p, i) => (i % 2 ? FILTERS.test(p[0]) : p === '|'))) return null;
   const [run = '', ...args] = read;
   const program = run.split('/').at(-1);
-  const only = (file) => (file ? { file, folder: program === 'rg' } : null);
+  // A glob may be several files.
+  const only = (file) => (file && !/[*?{]/.test(file) ? { file, folder: program === 'rg' } : null);
   if (program === 'git') return only(args[0] === 'show' && args.length === 2 && /^[^\s:]+:(.+)$/.exec(args[1])?.[1]);
-  if (!Object.hasOwn(ONE_FILE, program)) return only(fileRead('Bash', { command: [program, ...args].join(' ') }, dir));
+  if (!Object.hasOwn(ONE_FILE, program)) return only(readerFile([program, ...args], dir));
   const [known, before] = ONE_FILE[program];
   // `-A 3` as `-A3`, so a count is never taken for a word.
   const words = args.flatMap((a, i) => (/^-[ABCm]$/.test(a) && /^\d+$/.test(args[i + 1]) ? [a + args[i + 1]] : /^-[ABCm]$/.test(args[i - 1]) && /^\d+$/.test(a) ? [] : [a]));
   const operands = words.filter((a) => !a.startsWith('-'));
   if (operands.length !== before + 1 || operands[before].includes('=') || words.some((a) => a.startsWith('-') && !known.test(a))) return null;
-  return only(fileRead('Read', { file_path: operands[before].replace(/^(['"])(.*)\1$/, '$2') }, dir));
+  return only(absolute(operands[before], dir));
+}
+// How the lines a Bash command prints open with their file's name, where it is one search, or several, that puts a
+// name on every line, piped at most through filters that keep a line whole (KEEPS: their flags and words):
+// { within, revs, context, numbered, filtered }, else null. A flag not known here may change what a line opens
+// with, or take the next word as its value, so it is null too.
+const SEARCHES = { grep: [/[nicEFGPwHsovxabIrR]/, /[ABCmef]/], rg: [/[nicFPwHsovxaNULuS.]/, /[ABCmefgtTEMj]/], git: [/[nicEFGPwHsovaIrW]/, /[ABCmef]/] };
+const LONG_PLAIN = /^--(?:hidden|no-ignore|no-heading|with-filename|ignore-case|smart-case|fixed-strings|extended-regexp|perl-regexp|line-number|no-line-number|recursive|word-regexp|no-messages|text|follow|only-matching|untracked|cached|color=never)$/;
+const LONG_VALUED = /^--(glob|iglob|type|type-not|include|exclude|exclude-dir|regexp|file|max-count|max-depth)(=|$)|^--(?:after-|before-)?context=/;
+const KEEPS = { grep: [/^-[ivwEFPx]+$/, 1], egrep: [/^-[ivwx]+$/, 1], fgrep: [/^-[ivwx]+$/, 1], rg: [/^-[ivwFPx]+$/, 1],
+  head: [/^-n?\d*$/, 0], tail: [/^-n?\d*$/, 0], sort: [/^-[nruf]+$/, 0], cat: [/^$/, 0] };
+const REV = /^(?:HEAD|main|master|origin\/[\w./-]+|[\da-f]{7,40})(?:[~^]\d*)*$/;
+function searchNames([run = '', ...args], dir) {
+  let program = run.split('/').at(-1).replace(/^[ef]grep$/, 'grep');
+  if (program === 'git') {
+    while (args[0] === '--no-pager' || args[0] === '-C') args.splice(0, args[0] === '-C' ? 2 : 1);
+    if (args.shift() !== 'grep') return null;
+  }
+  if (!Object.hasOwn(SEARCHES, program)) return null;
+  const [plain, valued] = SEARCHES[program];
+  const files = [];
+  let paths = null; // how many words came before a `--`
+  let pattern = false, context = false, numbered = false, always = program === 'git', recursive = program !== 'grep';
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-') return null;
+    if (a === '--') { paths = files.length; files.push(...args.slice(i + 1)); break; }
+    if (!a.startsWith('-')) { files.push(a); continue; }
+    const long = LONG_VALUED.exec(a);
+    if (long) {
+      if (long[1] === 'regexp' || long[1] === 'file') pattern = true;
+      if (!long[1]) context = true;
+      if (long[2] === '') i++;
+    } else if (a.startsWith('--')) {
+      if (!LONG_PLAIN.test(a)) return null;
+      always ||= a === '--with-filename';
+      recursive ||= a === '--recursive';
+      numbered ||= a === '--line-number';
+    } else if (/^-\d+$/.test(a) && program !== 'rg') context = true;
+    else for (let j = 1; j < a.length; j++) {
+      const flag = a[j];
+      if (valued.test(flag)) {
+        pattern ||= flag === 'e' || flag === 'f';
+        context ||= /[ABC]/.test(flag);
+        if (j === a.length - 1) i++;
+        break;
+      }
+      if (!plain.test(flag)) return null;
+      always ||= flag === 'H';
+      recursive ||= /[rR]/.test(flag);
+      numbered ||= flag === 'n';
+      context ||= flag === 'W';
+    }
+  }
+  if (!pattern) { if (!files.length) return null; files.shift(); if (paths) paths--; }
+  if (!files.length && !recursive) return null; // it reads its input
+  // One path searched may be a file, whose name is on no line: a name counts only where it is under that path.
+  const [only] = files;
+  const fixed = only?.split(/[*?[{]/)[0];
+  const base = only && resolve(dir ?? '/', fixed);
+  const within = (name) => {
+    if (always || files.length !== 1) return true;
+    const at = resolve(dir ?? '/', name);
+    if (fixed !== only) return fixed.includes('/') && at.startsWith(fixed.endsWith('/') && base !== '/' ? `${base}/` : base);
+    return at === base || at.startsWith(base === '/' ? '/' : `${base}/`);
+  };
+  return { within, context, numbered, revs: program === 'git' ? files.slice(0, paths ?? files.length) : [] };
+}
+function namedLines({ parts, dir }) {
+  const found = [];
+  let filtered = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const [run, ...args] = parts[i];
+    if (i && parts[i - 1] === '|') {
+      if (!Object.hasOwn(KEEPS, run ?? '')) return null;
+      const [flags, words] = KEEPS[run];
+      const given = args.filter((a) => !/^\+?\d+$/.test(a) || words);
+      if (given.some((a) => a.startsWith('-') && !flags.test(a)) || given.filter((a) => !a.startsWith('-')).length > words) return null;
+      filtered = true;
+    } else if (i && !/^(?:;|&&|\|\|)$/.test(parts[i - 1])) return null;
+    else if (run === 'true' || (!run && i && i === parts.length - 1)) continue;
+    else {
+      const search = searchNames(parts[i], dir);
+      if (!search) return null;
+      found.push(search);
+    }
+  }
+  return found.length ? { filtered, within: (name) => found.some((s) => s.within(name)), revs: found.flatMap((s) => s.revs),
+    context: found.some((s) => s.context), numbered: found.every((s) => s.numbered) } : null;
+}
+// The file that `line` of `lines`, all that such a search printed, opens with the name of, or null. A match is
+// `<file>:…`. A line of context is `<file>-…`, where the name's end shows only by the match beside it, or by a
+// line number.
+function openingFile(line, lines, { within, revs, context, numbered, filtered }) {
+  const lessRev = (l) => {
+    for (const r of revs) {
+      const rev = r.split(':')[0];
+      if (!l.startsWith(`${rev}:`)) continue;
+      if (r.includes(':') || REV.test(rev)) return l.slice(rev.length + 1);
+      // A branch or a path, which only what follows can tell apart.
+      if (/^[^:]*$|^\d+:/.test(l.slice(rev.length + 1))) return l;
+      return '';
+    }
+    return l;
+  };
+  const text = lessRev(line);
+  const opens = (l) => /^([^:]+):/.exec(l)?.[1];
+  let name = opens(text);
+  if (context) {
+    const all = lines.map(lessRev);
+    const starts = (l, n) => l.startsWith(n) && /[:-]/.test(l[n.length] ?? '');
+    const names = [...new Set(all.map(opens))].filter((n) => n && starts(text, n) && (!filtered || all.filter((l) => starts(l, n)).length > 1))
+      .sort((a, b) => a.length - b.length);
+    const counted = names.filter((n) => /^([:-])\d+\1/.test(text.slice(n.length)));
+    name = counted[0] ?? (names.length === 1 ? names[0] : null);
+    // No match beside it: up to the line number, unless two could be it.
+    const [, before, after] = (!names.length && (numbered || !filtered) && /^([^:=\s]+?)-\d+(-\S*)/.exec(text)) || [];
+    if (before && !/-\d+-/.test(after)) name = before;
+  }
+  return name && !/^\d+$/.test(name) && within(name) ? name : null;
 }
 // The file a line names itself: a path and a line number, or, in the output of a `command` that searches, a path
 // alone or one before a context line's number, after the commit a git grep was given.
@@ -186,19 +316,20 @@ function lineFile(line, command) {
 }
 // Where in `text` each key sat, as far as it shows: the one file its call printed (`printed`, printedFile), else
 // the program of a process list's line, or the file the line or a diff names. `command` is the Bash command that
-// printed the text ('' for none). Each once.
+// printed the text ('' for none), and `search` how its lines name their file (namedLines). Each once.
 const DIFF_FILE = /^(?:--- a|\+\+\+ b)\/([^\t\n]+)/;
-function keyOrigins(text, command, printed) {
+function keyOrigins(text, command, printed, search) {
   if (printed && !printed.folder) return [`in the file ${shownPath(printed.file)}`];
   const out = new Set();
   let diffed = null;
-  for (const line of text.split('\n')) {
+  const lines = text.split('\n');
+  for (const line of lines) {
     diffed = DIFF_FILE.exec(line)?.[1] ?? diffed;
     if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
     const program = listedProgram(line, command);
     // A search that names no file searched one, not a directory, and numbers its lines or was given a file's name.
     const one = printed && (/^\d+[:-]/.test(line) || /\.\w+$/.test(printed.file)) ? printed.file : null;
-    const file = lineFile(line, command) ?? ((/^[ +-]/.test(line) && diffed) || one);
+    const file = (search && openingFile(line, lines, search)) ?? lineFile(line, command) ?? ((/^[ +-]/.test(line) && diffed) || one);
     if (program) out.add(`in the command line of ${program}`);
     else if (file) out.add(`in the file ${shownPath(file)}`);
   }
@@ -235,15 +366,15 @@ export function transcriptSources(text, cwd = null) {
   const reads = new Map();
   const found = new Map();
   const held = new Map();
-  const prints = new Map(); // what each call prints: { command, file }, or { named } where its label names the file
+  const prints = new Map(); // what each call prints: { command, file, search }, or { named } where its label names the file
   const from = new Map();
   let at = null;
-  const note = (source, strings, call = null, { command = '', file = null, named = false } = prints.get(call) ?? {}) => {
+  const note = (source, strings, call = null, { command = '', file = null, search = null, named = false } = prints.get(call) ?? {}) => {
     const holding = strings.filter((s) => keyPrefixesIn(s).length);
     if (!holding.length) return;
     held.set(source, [...(held.get(source) ?? []), { root: cwd, strings: holding, file: reads.get(call) ?? null, at }]);
     found.set(source, [...new Set([...(found.get(source) ?? []), ...holding.flatMap(keyPrefixesIn)])]);
-    const origins = named ? [] : holding.flatMap((s) => keyOrigins(s, command, file));
+    const origins = named ? [] : holding.flatMap((s) => keyOrigins(s, command, file, search));
     if (origins.length) from.set(source, [...new Set([...(from.get(source) ?? []), ...origins])]);
   };
   const strings = (v) => transcriptStrings(JSON.stringify(v ?? null));
@@ -260,8 +391,14 @@ export function transcriptSources(text, cwd = null) {
       calls.set(c.id, callLabel(c.name, c.input));
       const file = fileRead(c.name, c.input, cwd);
       if (file) reads.set(c.id, file);
-      if (c.name === 'Bash' && typeof c.input?.command === 'string') prints.set(c.id, { command: c.input.command, file: printedFile(c.input.command, cwd) });
-      else if (c.name === 'Grep') prints.set(c.id, { command: 'grep', file: typeof c.input?.path === 'string' ? { file: c.input.path, folder: true } : null });
+      if (c.name === 'Bash' && typeof c.input?.command === 'string') {
+        const run = shellParts(c.input.command, cwd);
+        prints.set(c.id, { command: c.input.command, file: run && printedFile(run), search: run && namedLines(run) });
+      } else if (c.name === 'Grep') {
+        const { path, context, ...i } = c.input ?? {};
+        const words = ['rg', '-e', '', ...(context || i['-A'] || i['-B'] || i['-C'] ? ['-C1'] : []), ...(i['-n'] === false ? [] : ['-n']), ...(typeof path === 'string' ? ['--', path] : [])];
+        prints.set(c.id, { command: 'grep', file: typeof path === 'string' ? { file: path, folder: true } : null, search: namedLines({ parts: [words], dir: cwd }) });
+      }
       else if (typeof c.input?.file_path === 'string') prints.set(c.id, { named: true });
     }
     // A result line's top-level copy of the output (tool_use_result) is the same call's.
@@ -287,25 +424,26 @@ export function transcriptSources(text, cwd = null) {
 // Each reader, and whether its -n and -c take a value (head and tail; sed's -n takes none).
 const READERS = { cat: false, nl: false, head: true, tail: true, sed: false };
 const VALUED = /^-[nc]$/;
+const absolute = (file, cwd) => (!file ? null : isAbsolute(file) ? file : cwd ? resolve(cwd, file) : null);
 export function fileRead(name, input, cwd = null) {
-  const abs = (f) => (isAbsolute(f) ? f : cwd ? resolve(cwd, f) : null);
-  if (name === 'Read') return typeof input?.file_path === 'string' && input.file_path ? abs(input.file_path) : null;
-  if (name !== 'Bash' || typeof input?.command !== 'string') return null;
-  const command = input.command.trim();
-  if (/[|;&<>`$()\n\\]/.test(command)) return null;
-  const words = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
-  const [cmd, ...args] = words;
-  if (!Object.hasOwn(READERS, cmd)) return null;
+  if (name === 'Read') return typeof input?.file_path === 'string' ? absolute(input.file_path, cwd) : null;
+  if (name !== 'Bash' || typeof input?.command !== 'string' || /[|;&<>`$()\n\\]/.test(input.command.trim())) return null;
+  const words = shellParts(input.command)?.parts[0];
+  return words ? readerFile(words, cwd) : null;
+}
+// The one file a reader's `words` print, as above.
+function readerFile([cmd, ...args], cwd) {
+  if (!Object.hasOwn(READERS, cmd ?? '')) return null;
   const operands = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (READERS[cmd] && VALUED.test(a)) { i++; continue; }
     if (a.startsWith('-')) continue;
-    operands.push(a.replace(/^(['"])(.*)\1$/, '$2'));
+    operands.push(a);
   }
   // sed's first operand is its script, not a file.
   const paths = cmd === 'sed' ? operands.slice(1) : operands;
-  return paths.length === 1 && paths[0] ? abs(paths[0]) : null;
+  return paths.length === 1 ? absolute(paths[0], cwd) : null;
 }
 
 // Whether a printed key is the repo's own is one question with one rule, however it was printed (judgeKey):
