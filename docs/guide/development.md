@@ -143,8 +143,8 @@ tested keeps it fresh), an issue labelled `ci-main-red` stays open, assigned to 
 owner, and `/desk-needs-you` lists it for them. The auto-release installs only a commit the macOS
 lane has passed, which means all of its shards succeeded on that commit. Until the lane passes one,
 the installed version stays where it is. When a macOS shard is cancelled at its 40-minute limit, the
-auto-release re-runs the shards that did not pass, once, as soon as no other macOS run on main is
-queued or running. If those timeouts were the run's only fault, the alarm waits for that re-run before
+auto-release re-runs the shards that did not pass, once, as soon as no other macOS run, on any
+branch, is queued or running. If those timeouts were the run's only fault, the alarm waits for that re-run before
 calling main red: it is red once the second attempt fails, or if none has started within 3 hours.
 
 The macOS shards are planned from `tests/suite_durations_macos.json`. When its times are over 7 days

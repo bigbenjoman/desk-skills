@@ -11,8 +11,11 @@ const shardsOf = (jobs) => (Array.isArray(jobs) ? jobs : []).filter(isShard);
 // holds this to the workflow's.
 export const MACOS_SHARD_TIMEOUT_MIN = 40;
 // A shard job's name ends ` on <sha>`, the commit it tested; a run from before the lane picked its commit
-// has none, and tested its head.
-export const TESTED_SHA = / on ([0-9a-f]{7,40})$/;
+// has none, and tested its head. A string, as maintenance.mjs's jq reads it too.
+export const TESTED_SHA = ' on (?<s>[0-9a-f]{7,40})$';
+const TESTED = new RegExp(TESTED_SHA);
+// The commit a run's shards tested, as their names say it, else null.
+export const testedSha = (jobs) => (Array.isArray(jobs) ? jobs : []).map((j) => TESTED.exec(String(j?.name ?? ''))?.groups.s).find(Boolean) ?? null;
 const TIMED_OUT = `timed out at ${MACOS_SHARD_TIMEOUT_MIN} min`;
 
 // The shard jobs of a finished macOS run that timed out or failed: [{name, why}], each name without
@@ -20,7 +23,7 @@ const TIMED_OUT = `timed out at ${MACOS_SHARD_TIMEOUT_MIN} min`;
 export function macosShardFaults(jobs) {
   return shardsOf(jobs).flatMap((j) => {
     const ran = (Date.parse(j.completedAt) - Date.parse(j.startedAt)) / 60e3;
-    const name = String(j.name).replace(TESTED_SHA, '');
+    const name = String(j.name).replace(TESTED, '');
     if (j.conclusion === 'timed_out' || (j.conclusion === 'cancelled' && ran >= MACOS_SHARD_TIMEOUT_MIN)) return [{ name, why: TIMED_OUT }];
     return j.conclusion === 'failure' ? [{ name, why: 'failed' }] : [];
   });

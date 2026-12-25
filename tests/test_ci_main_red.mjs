@@ -305,7 +305,7 @@ exit 0
   put('issues.json', [{ number: 9 }]);
   t('DS-1340 AC3 alarm: and an open issue gets no comment for it', cli(['alarm'], replaced).gh.some((l) => l.startsWith('issue comment')), false);
 
-  // DS-1954 AC4: run 61 timed out over the green run 60. It ended `h` hours ago, at `attempt`, its shard 2
+  // Run 61 timed out over the green run 60. It ended `h` hours ago, at `attempt`, its shard 2
   // timed out and its shard 3 with the given conclusion.
   const GREEN60 = { databaseId: 60, conclusion: 'success', event: 'schedule', url: 'u60', headSha: '6060606', createdAt: live(14), attempt: 1 };
   put('jobs-60.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard 1/3', conclusion: 'success' }] });

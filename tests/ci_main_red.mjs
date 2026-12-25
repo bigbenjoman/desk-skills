@@ -49,7 +49,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleepSync } from '../desk/bin/dir-lock.mjs';
-import { onlyTimedOut } from '../desk/bin/macos-shards.mjs';
+import { onlyTimedOut, testedSha as shardsTested } from '../desk/bin/macos-shards.mjs';
 import { expiring, futureStamps } from './fixture_dates.mjs';
 
 // The lane runs every 6 hours, so two missed runs read stale.
@@ -159,7 +159,7 @@ const lastTested = (runs) => runs.find((r) => (r.conclusion === 'success' && r.s
 export const nightlyDue = (runs, head) => { const r = lastTested(runs); return !head || (r?.tested ?? r?.headSha) !== head; };
 // The commit a run's shards tested: the ` on <sha>` its shard job names, and no other job's, end with,
 // else its head (a run from before the lane picked its commit).
-export const testedOf = (r, jobs) => jobs.map((j) => / on ([0-9a-f]{7,40})$/.exec(j.name)?.[1]).find(Boolean) ?? r.headSha;
+export const testedOf = (r, jobs) => shardsTested(jobs) ?? r.headSha;
 // The job that writes the `tests` check the auto-release reads (tests.yml).
 export const TESTS_JOB = 'tests';
 // The newest commit whose `tests` check passed, from main's completed tests push runs newest first: a

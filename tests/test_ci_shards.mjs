@@ -74,7 +74,7 @@ t('DS-1412 AC3 the macOS lane plans from the committed durations and runs only t
   [/--durations/.test(planCall), unquote(mapping(runStep?.env?.block ?? []).PASS_CMP_FULL?.value ?? '')], [false, '0']);
 t('DS-1412 AC5 no Linux workflow opts out of the full compare_pass replay', ['tests.yml', 'base-tests.yml'].filter((f) => /PASS_CMP_FULL/.test(readFileSync(join(W, f), 'utf8'))), []);
 
-// ---- DS-1954 AC3: the macOS plan says when its timings are old or incomplete ------------------------
+// ---- The macOS plan says when its timings are old or incomplete -------------------------------------
 const NOW = Date.parse('2020-01-10T12:00:00Z');
 const said = (recorded, unknown = []) => staleNotice({ recorded, unknown, now: NOW });
 t('DS-1954 AC3 fresh, complete timings: no notice', said('2020-01-04'), null);
