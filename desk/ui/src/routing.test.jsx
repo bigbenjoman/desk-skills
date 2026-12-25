@@ -108,7 +108,7 @@ describe('Routing & capacity', () => {
     const hidden = (r) => ({ ...r, passes: r.passes.map((p) => ({ ...p, usage: null })), next: r.next.map((a) => ({ ...a, pool: { vendor: 'claude', login: null }, evidence: { ...a.evidence, at: null }, next: { ...a.next, at: null } })) });
     await show(snap(incident().map(hidden)));
     expect(rows()['A-1'].slice(2)).toEqual(['Held Claude is at its usage limit, and a fix waits for it', rows()['A-1'][3], 'The limit resets']);
-    expect(rows()['B-4'][2]).toBe('Held Claude is at its usage limit');
+    expect(rows()['B-5'][2]).toBe('Held Claude is at its usage limit');
     expect(task('Review')[1]).toBe('5 held for Claude');
   });
 
