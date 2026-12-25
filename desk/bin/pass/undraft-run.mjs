@@ -27,6 +27,7 @@ import {
   unlessFailed,
   unreadFailure,
 } from '../read-cache.mjs';
+import { whoseSteps } from '../step-owner.mjs';
 import {
   mergedOnly,
   movedByBase,
@@ -81,6 +82,8 @@ export function markGateHold(ctx, t, s, on) {
   if (t.stuck && !ctx.dry) ctx.q('set', t.key, 'stuck=null');
   ctx.sayWait('step', `${t.key}: GATE — PR #${s.pr} is red only on its review gate, held by ${h.key}: ${h.why}. No review or fix try goes to it until that check passes${h.kind === 'mismatch' ? MISMATCH_WORDS : ''}`);
 }
+// Whose step a line on ticket t's PR is (step-owner.mjs whoseSteps), `stuck` its stuck fix call.
+export const stepCause = (ctx, t, stuck = null) => whoseSteps(() => ctx.E.repoSlug(), () => ctx.queue().tickets, (key) => ctx.triageRec(key)).whoseStep(t, 'step', stuck);
 // A PR's branch updated from its base (gh pr update-branch): a new head, so a new preview build, so it
 // takes the branch's preview-build unit first. -> { wait } while another build holds it, else shOut's answer.
 // Never where a base merge has fixes to run (formatOnMerge: §4 Format, or §4 Codegen for a check §4
@@ -147,7 +150,7 @@ export function startCheckBuild(ctx, t, n, head, c, rec, ready = false) {
   }
   const why = `its check build \`${c.command}\` could not start: ${failed}`;
   const action = `run \`${c.command}\` at the head of #${n}, then re-run ${c.checks.map((x) => `"${x}"`).join(', ')}`;
-  if (!ready) ctx.sayWait('step', `${t.key}: DRAFT — PR #${n} stays draft: ${why}. ${action[0].toUpperCase()}${action.slice(1)}`);
+  if (!ready) ctx.sayWait(stepCause(ctx, t), `${t.key}: DRAFT — PR #${n} stays draft: ${why}. ${action[0].toUpperCase()}${action.slice(1)}`);
   return { ...rec, call: 'person', act: 'checks', why, action, lead: `its check build \`${c.command}\` could not start: ${failed}` };
 }
 // A draft whose screenshot cells §4 Evidence workflow fills gets that workflow, on the default branch,
@@ -163,7 +166,7 @@ export function startEvidence(ctx, t, n, head, c, rec) {
   }
   const why = `its evidence workflow \`${c.workflow}\` could not start: ${r.out.split('\n').pop()}`;
   const action = `run \`gh workflow run ${c.workflow} -f pr=${n}\``;
-  ctx.sayWait('step', `${t.key}: DRAFT — PR #${n} stays draft: ${why}. ${action[0].toUpperCase()}${action.slice(1)}`);
+  ctx.sayWait(stepCause(ctx, t), `${t.key}: DRAFT — PR #${n} stays draft: ${why}. ${action[0].toUpperCase()}${action.slice(1)}`);
   return { ...rec, call: 'person', act: 'shots', why, action };
 }
 // Drafts whose evidence run failed, or filled no cell: decided in pass/evidence-failures.mjs, once every
@@ -179,7 +182,7 @@ export function settleEvidenceFailures(ctx, items) {
     name: 'evidence failures',
     snapshot: () => ({
       ...ctx.baseSnapshot(), at: ctx.PASS_AT, dry: ctx.dry, fixes: readFixes(ctx.EVIDENCE_DIR),
-      items: items.map((it) => ({ ...it, log: it.c.conclusion === 'failure' ? runLog(it.c.runId) : '' })),
+      causeOf: (t) => stepCause(ctx, t), items: items.map((it) => ({ ...it, log: it.c.conclusion === 'failure' ? runLog(it.c.runId) : '' })),
     }),
     decide: decideEvidenceFailures,
     handlers: {
@@ -286,7 +289,7 @@ export function rerunBuilt(ctx, t, n, head, c, rec, ready = false) {
   const checks = c.checks.map((x) => `"${x}"`).join(', ');
   const why = `its check build ran at ${String(head).slice(0, 9)}, but the re-run of ${checks} was refused: ${refused.join('; ')}`;
   const action = `re-run ${checks} on #${n}`;
-  if (!ready) ctx.sayWait('step', `${t.key}: DRAFT — PR #${n} stays draft: ${why}. ${action[0].toUpperCase()}${action.slice(1)}`);
+  if (!ready) ctx.sayWait(stepCause(ctx, t), `${t.key}: DRAFT — PR #${n} stays draft: ${why}. ${action[0].toUpperCase()}${action.slice(1)}`);
   return { ...rec, call: 'person', act: 'checks', why, action, lead: `its check build ran, but the re-run was refused: ${refused.join('; ')}` };
 }
 

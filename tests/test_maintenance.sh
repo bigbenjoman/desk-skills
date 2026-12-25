@@ -134,7 +134,7 @@ old=$(srchead); upstream two; new=$(git -C "$T/seed" rev-parse HEAD)
 pj 2026-09-07T07:01:00Z
 check "AC2 the worker is stopped at the limit"              '! alive'
 check "DS-1274 a Codex worker is stopped at the limit too, and waits for a requeue rather than resuming (DS-1315 AC8)" \
-  '! cxalive && grep -q "M-C: a Codex build on Codex codexmain cannot resume its session (resume=maintenance), so it waits for you" <<< "$out" && [ "$(field M-C state)" = parked ] && ! grep -q "M-C resumed" <<< "$out"'
+  '! cxalive && grep -q "M-C: a Codex build on Codex codexmain cannot resume its session (resume=maintenance), so it waits to be requeued" <<< "$out" && [ "$(field M-C state)" = parked ] && ! grep -q "M-C resumed" <<< "$out"'
 q set M-C state=done
 check "AC2 its session is kept and it is queued to resume"  '[ "$(field M-0 session_id)" = live-1 ] && [ "$(field M-0 resume_why)" = "stopped for the maintenance window" ]'
 check "AC2 the report names it"                             'grep -q "^maintenance: drained for 30 min, the 30 min limit: stopped M-0 (pid [0-9]*), M-C (pid [0-9]*), each with its session kept" <<< "$out"'

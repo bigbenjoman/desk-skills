@@ -821,7 +821,7 @@ const laneSize = (rec) => `lane ${rec.lane ?? '?'}${rec.size ? `, size ${rec.siz
 // `refused`, blockers this call did not admit, are named as such.
 const heldText = ({ held = [], outside = [], merge = [], gates = [], free = [], onBase = [], base = null, onRelease = false }, refused = new Set()) => {
   const steps = merge.filter((k) => !gates.includes(k));
-  const done = (ks) => `${ks.join(', ')}${ks === steps ? ` (${ks.length === 1 ? "the person's step" : "the person's steps"})` : ''} ${ks.length === 1 ? 'is' : 'are'} Done`;
+  const done = (ks) => `${ks.join(', ')}${ks === steps ? ` (${ks.length === 1 ? "a person's step" : 'steps a person takes'})` : ''} ${ks.length === 1 ? 'is' : 'are'} Done`;
   return `${onRelease ? ', held until its release' : ''}${held.length ? `, held behind ${held.join(', ')}` : ''}${outside.length
     ? `, waiting for ${outside.map((k) => (refused.has(k) ? `${k} (not admitted in this call)` : k)).join(', ')}, outside the batch, until ${outside.length === 1 ? 'it is' : 'each is'} Done and on ${base ?? 'its base'}` : ''}${steps.length
     ? `, built now and merged only once ${done(steps)}` : ''}${gates.length
@@ -1540,7 +1540,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
       rec = f.rec;
     } catch (e) { say(`fill: ${key} not filled: ${e.message}`); }
     if (noTestableOutcome(rec)) {
-      const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit' });
+      const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit', on: key });
       say(`needs-you: ${added ? 'recorded' : 'already records'} writing acceptance criteria for ${key}`);
     }
     const covered = coveredRefusal(rec, state);
@@ -1916,7 +1916,7 @@ function dropOvertaken(state, a, { updated, queuesOf, prsOf }) {
 // recorded at, after its Jira writes. -> {lines}
 export async function readmitCovered(state = E.stateDir(), { now = Date.now(), updatedOf = (k) => jiraIssue(k)?.fields?.updated ?? null,
   admit = (k) => admitByHand([k], { state, by: 'answer' }), drop = (k, finding) => dropCovered(k, finding),
-  close = (k, pr) => closeMerged(k, pr, { ask: (text) => addAsk(E.repoStateOf(state), text) }), queuesOf = repoQueues, prsOf = everyPr, clock = () => Date.now() } = {}) {
+  close = (k, pr) => closeMerged(k, pr, { ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { on: k }) }), queuesOf = repoQueues, prsOf = everyPr, clock = () => Date.now() } = {}) {
   const lines = [];
   for (const a of coveredDrops(state, now)) {
     const said = (text) => lines.push(`intake: ${a.key} answered drop on its already-covered question: ${text}`);

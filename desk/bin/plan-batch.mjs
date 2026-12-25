@@ -280,7 +280,7 @@ function outsideBlocker(t, r, b, k, also = '') {
     // labels are no longer read, so a step known only by its label falls to triage's call, which gates it
     // on landing (as pass/parks.mjs decideMergeHolds asks).
     if (hold.by === 'step' && !triageGate({ ...b, category: 'done', labels: undefined }, r, STEP_LABELS, INPUT_LABELS)) (stepAfter[t] ??= new Set()).add(k);
-    note(t, `${hold.by === 'step' ? `built now, merged only once ${k} (your step) is Done` : `built now, merged only once ${k} is Done (${said})`}${also}`);
+    note(t, `${hold.by === 'step' ? `built now, merged only once ${k} (a person's step) is Done` : `built now, merged only once ${k} is Done (${said})`}${also}`);
   } else if (hold && judgement) {
     note(t, `starts without blocker ${k} (${status}, not in this batch): triage found it is not needed (${hold.why})${also}`);
     taken.push({ ticket: t, decision: startWithout(t, k, status, hold.why) });
@@ -321,7 +321,7 @@ for (const r of planned) {
         // step whose Jira Repository this computer cannot place is asked about too.
         br && b.category !== 'done' && r.blockers.some((x) => x?.key === k) && !elsewhere(br) && stepParked(br) && !inputStep(br) && !buildCall) {
         (mergeAfter[t] ??= []).push(k);
-        note(t, `built now, merged only once ${k} (your step) is Done`);
+        note(t, `built now, merged only once ${k} (a person's step) is Done`);
       } else if (br) {
         const why = !ours.includes(br) ? `assigned to ${br.assignee}` : elsewhere(br) ? awayWhy(br) : inputStep(br) ? 'your input step: the build reads what it makes' : stepParked(br) && buildCall ? `your step, which triage found it needs to build: ${call.why}` : 'your step';
         ask(t, `${t} is blocked by ${k}, which this batch will not build (${why}): finish ${k} first, or confirm ${t} can start without it`);
@@ -899,7 +899,7 @@ for (const r of order) {
   // A step only the person can take is its own blocker ticket, not the ticket's lane.
   for (const s of Array.isArray(r.ben_steps) ? r.ben_steps : []) say(`  ! your step: ${s.step} — proposed blocker: ${s.blocker}`);
   // A planned file under a §4 Merge holds path (triage.sh merge_holds): the driver leaves the PR to the person.
-  for (const h of Array.isArray(r.merge_holds) ? r.merge_holds : []) say(`  ! needs your merge: ${(h.files ?? []).join(', ')} — its PR touches \`${h.glob}\` (${h.why}), so the merge driver leaves the merge to you`);
+  for (const h of Array.isArray(r.merge_holds) ? r.merge_holds : []) say(`  ! needs a person's merge: ${(h.files ?? []).join(', ')} — its PR touches \`${h.glob}\` (${h.why}), so the merge driver does not merge it`);
   for (const f of lintBlocking(r)) say(`  ! lint (blocking): ${f.message}`);
   if (r.lint_error) say(`  ! lint did not run: ${r.lint_error}`);
   if (r.lane_original) say(`  ~ lane ${r.lane_original} -> ${r.lane} at challenge: ${r.lane_challenge?.reason ?? ''}`);

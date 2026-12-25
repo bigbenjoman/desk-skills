@@ -68,6 +68,15 @@ q add T-53 Bug A; q set T-53 branch=fix/T-52 state=done result.pr=152
 out=$(DESK_CONFIG="$T/config-holds2.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-53 2>&1)
 out=$(DESK_CONFIG="$T/config-holds2.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-53 2>&1)
 check "DS-657 a PR under two holds with no routine: the record quotes the first and counts the other" '[ "$(qf T-53 .merge_blocked)" = "merge hold: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf (and 1 more merge hold(s))" ]'
+# DS-1861: whether every hold it counted wants only an approval is recorded with the note, afresh on each loop,
+# so a §4 Merge holds row edited with no push is read too.
+tworow(){ sed -e "s/| Merge holds | \`none\` |/| Merge holds | \`infra\/**: a code owner must approve it\` \`src\/**: $1\` |/" "$T/config.md" > "$T/config-holds3.md"
+  out=$(DESK_CONFIG="$T/config-holds3.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-53 2>&1); }
+COUNTS="merge hold: a code owner must approve it (no CODEOWNERS on main, so held) — infra/**, 1 file(s), e.g. infra/main.tf (and 1 more merge hold(s))"
+tworow "needs an approving review"
+check "DS-1861 AC1 two holds that each want an approval are recorded as wanting only that" '[ "$(qf T-53 .merge_blocked)" = "$COUNTS" ] && [ "$(qf T-53 .merge_blocked_approval)" = true ]'
+tworow "workflow change"
+check "DS-1861 AC1 the same note at the same commit, counting a hold that wants more, is recorded as not" '[ "$(qf T-53 .merge_blocked)" = "$COUNTS" ] && [ "$(qf T-53 .merge_blocked_approval)" = false ]'
 
 # DS-1097 AC3: a file list neither gh (after its retries) nor git can give leaves the PR unmerged and
 # unevaluated, with no hold and nothing for the person, and its armed auto-merge disarmed.
@@ -229,7 +238,8 @@ q add T-61 Story A; q set T-61 branch=fix/T-61 state=done result.pr=161 merge_af
 : > "$T/merges.log"
 sloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-61 2>&1); rc=$?; }
 confirmed 161; sloop
-check "DS-407 AC2: a clean, green PR whose ticket waits on the person's step is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#161 green at f11111111, HELD until the person.s step KAN-729 is Done in Jira"'
+check "DS-407 AC2: a clean, green PR whose ticket waits on the person's step is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#161 green at f11111111, HELD until step KAN-729 is Done in Jira"'
+check "DS-1861 AC2: and neither that line nor its turn says whose step it is, which the driver has not read" '! echo "$out" | grep "#161 " | grep -qE "the person|your "'
 check "DS-407 AC2: and it is not left for a person to merge by hand"     '[ "$(qf T-61 .merge_blocked)" = null ]'
 # DS-1221 AC1: a merge_after key that is a ticket of the batch still holds the merge, worded as merge order.
 q add T-60 Story A; q set T-61 merge_after=T-60

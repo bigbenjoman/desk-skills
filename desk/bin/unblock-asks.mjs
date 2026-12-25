@@ -10,10 +10,10 @@ import { NOBODY, prNeed } from './desk-q-model.mjs';
 import { RED_NOTE, noteOf } from './desk-q-merge-holds.mjs';
 import { approvalOnly } from './feedback-options.mjs';
 import { epicReviewItems, ownerItems, promotionItems } from './needs-you-promotion.mjs';
-import { approvalAsk } from './needs-you.mjs';
 import { stallOf } from './pass/merge-stall.mjs';
 import { REVIEW_STEP, UNDRAFT_STEP, draftStep, epicKept, mergeIsNext } from './promotion-owner.mjs';
 import { stepAct } from './step-acts.mjs';
+import { approvalAsk } from './step-owner.mjs';
 
 // The words before the PR, by what the person does to it (step-acts.mjs).
 const VERBS = {
@@ -106,7 +106,7 @@ function ticketWaits(b, t, label) {
 // (needs-you-promotion.mjs), and the driver's note as the pass tells it (pass/promotion-pr.mjs), which reads
 // none on a draft: the driver clears one only out of draft.
 function ownWaits(b, label) {
-  const { q } = b, p = q?.promotion ?? {}, r = { q };
+  const { q } = b, p = q?.promotion ?? {}, r = { q, slug: b.repo };
   if (epicReviewItems(r).length) return person(does('settle', label, p.review_stuck.why));
   if (promotionItems(r).length) return person(does('checks', label, p.red.why));
   const o = p.owner?.pr === p.pr ? p.owner : null, draft = draftStep(o?.next), merges = !!o && mergeIsNext(o);

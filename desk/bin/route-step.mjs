@@ -10,8 +10,9 @@
 //   node route-step.mjs route <KEY>   route <KEY>'s park as recorded (park.route), then record it routed;
 //                                     for a ticket in no batch, the route routeIdle recorded for it
 //
-// Which role a step needs: the role its worker named in the park file (`needs_role`), else a person of
-// §4 People the park text names, else the role its words read as (ROLE_WORDS). A step the person takes
+// Which role a step needs: the role its worker named in the park file (`needs_role`), else the owner of an
+// environment whose credentials it needs and the person lacks (env-access.mjs), else a person of §4 People
+// the park text names, else the role its words read as (ROLE_WORDS). A step the person takes
 // themselves (an answer, an approval, a sign-in or a run on their machine) needs no one else, and neither
 // does a role whose row is the person. Who takes it: the owner the ticket's description or comments name
 // for a step of that kind, only by an explicit owner field ("Copy owner: Joni Park") or a Jira account
@@ -24,6 +25,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import * as E from './desk-env.mjs';
+import { ENV_FALLBACK, ENV_OWNERS, lackedEnv, lackedEnvs } from './env-access.mjs';
 
 // The §4 People roles a step can need, by config id, with the words a comment names each by.
 export const ROLES = Object.freeze({
@@ -31,13 +33,18 @@ export const ROLES = Object.freeze({
   'product-owner': 'Product owner',
   'infra-owner': 'Infra and security owner',
   'code-reviewer': 'Code reviewer',
+  'staging-owner': 'Staging owner',
+  'production-owner': 'Production owner',
 });
+const ENV_ROLES = Object.values(ENV_OWNERS);
 // Why the person cannot take a step of each role, for the routing comment.
 const ROLE_WHY = Object.freeze({
   designer: 'it is a design call, which config §4 People gives to the Designer',
   'product-owner': 'it is a product or wording call, which config §4 People gives to the Product owner',
   'infra-owner': 'it needs access or infrastructure outside the repo, which config §4 People gives to the Infra and security owner',
   'code-reviewer': 'it needs the review account or a review only the Code reviewer runs',
+  'staging-owner': 'it needs staging credentials they do not have, which config §4 People gives to the Staging owner',
+  'production-owner': 'it needs production credentials they do not have, which config §4 People gives to the Production owner',
 });
 // The worker's word for a step the person takes themselves.
 export const PERSON_ROLE = 'you';
@@ -59,21 +66,32 @@ const ROLE_WORDS = [
 // A §4 People row's person, by name: "Ben Lavender (bigbenjoman)" is "Ben Lavender".
 export const nameOf = (row) => String(row ?? '').split(/\s*[(,;:]|\s+@|\s+[—–-]\s/)[0].trim();
 // A row naming no one: unset, `none` or a TODO.
-const unsetRow = (v) => { const s = String(v ?? '').trim(); return !s || E.isNone(s) || /^todo\b/i.test(s); };
+export const unsetRow = (v) => { const s = String(v ?? '').trim(); return !s || E.isNone(s) || /^todo\b/i.test(s); };
 // A row naming the person: `you`, or the person's own name.
 export const isPerson = (row, me = null) => /^you\b/i.test(String(row ?? '').trim()) || (!!me && nameOf(row).toLowerCase() === String(me).trim().toLowerCase());
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// The role that has the credentials step `text` needs, of the environments the person `lacks`: a role id, or
+// null where it needs none of them, or asks for the person's own answer or approval. `opts` is envsNeeded's.
+export function envRole(text, lacks, opts) {
+  const env = PERSON_STEP.test(String(text ?? '')) ? null : lackedEnv(text, lacks, opts);
+  return env ? ENV_OWNERS[env] : null;
+}
+
 // The role a parked step needs: `needsRole` (the park file's needs_role) where it names one of ROLES, or
-// PERSON_ROLE; else the role of a §4 People person `text` names, other than the person; else the role its
-// words read as. null for a step the person takes, or one no role's words name. `people` maps each role id
-// to its row's value.
+// PERSON_ROLE; else the owner of an environment of `people.lacks` whose credentials it needs (envRole),
+// which a `needsRole` of infra-owner gives way to; else the role of a §4 People person `text` names, other
+// than the person; else the role its words read as. null for a step the person takes, or one no role's
+// words name. `people` maps each role id to its row's value (peopleRows).
 export function stepRole({ needsRole = null, text = '', people = {}, me = null } = {}) {
   const n = String(needsRole ?? '').trim().toLowerCase();
   if (n === PERSON_ROLE) return null;
-  if (Object.hasOwn(ROLES, n) || n === TICKET_ROLE) return n;
   const q = String(text ?? '');
+  const env = envRole(q, people.lacks);
+  if (env && n === ENV_FALLBACK) return env;
+  if (Object.hasOwn(ROLES, n) || n === TICKET_ROLE) return n;
   if (PERSON_STEP.test(q)) return null;
+  if (env) return env;
   for (const id of Object.keys(ROLES)) {
     const row = people[id];
     if (unsetRow(row) || isPerson(row, me)) continue;
@@ -83,10 +101,16 @@ export function stepRole({ needsRole = null, text = '', people = {}, me = null }
   return ROLE_WORDS.find(([, re]) => re.test(q))?.[0] ?? null;
 }
 
-// Who takes a step of `role`: { role, label, name }, or null where its row names no one or names the
-// person. A design step goes to the product owner where the Designer row is `none`, as gate 1 has it.
+// The role whose row takes a step of `role`: a design step is the product owner's where the Designer row is
+// `none`, as gate 1 has it, and an environment's is the infra and security owner's where its own row names
+// no one, or names the person.
+const heldBy = (role, people, me) => (role === 'designer' && unsetRow(people.designer) ? 'product-owner'
+  : ENV_ROLES.includes(role) && (unsetRow(people[role]) || isPerson(people[role], me)) ? ENV_FALLBACK : role);
+
+// Who takes a step of `role`: { role, label, name }, or null where its row (heldBy) names no one or names
+// the person.
 export function ownerOf(role, people = {}, { me = null } = {}) {
-  const id = role === 'designer' && unsetRow(people.designer) ? 'product-owner' : role;
+  const id = heldBy(role, people, me);
   const row = people[id];
   if (!Object.hasOwn(ROLES, id) || unsetRow(row) || isPerson(row, me)) return null;
   return { role: id, label: ROLES[id], name: nameOf(row) || String(row).trim() };
@@ -96,8 +120,7 @@ export function ownerOf(role, people = {}, { me = null } = {}) {
 // where the ticket names someone else.
 export function rowIsPerson(role, people = {}, { me = null } = {}) {
   if (!Object.hasOwn(ROLES, role)) return false;
-  const id = role === 'designer' && unsetRow(people.designer) ? 'product-owner' : role;
-  return isPerson(people[id], me);
+  return isPerson(people[heldBy(role, people, me)], me);
 }
 
 // ---- the owner the ticket's own text names ------------------------------------------------------------
@@ -215,10 +238,15 @@ export function answerOf(comments, routed) {
 // The Decisions entry a routed person's answer is kept as, on one line.
 export const answerDecision = ({ text, by, at }) => `* ${String(at).slice(0, 10)} ${String(by ?? '').replace(/[:\s]+/g, ' ').trim()} answered on the ticket: ${oneLine(text)}`;
 
-// The §4 People rows, by role id.
-export function peopleRows(value = (id) => E.configValue(id)) {
+// The §4 People rows, by role id. Where §4 "Environments you cannot reach" (`values`) names any, `lacks` is
+// those environments, and each environment's owner row is read too.
+export function peopleRows(value = (id) => E.configValue(id), values = (id) => E.configValues(id)) {
   const out = {};
-  for (const id of Object.keys(ROLES)) { try { out[id] = value(id) ?? null; } catch { out[id] = null; } }
+  const read = (id) => { try { out[id] = value(id) ?? null; } catch { out[id] = null; } };
+  Object.keys(ROLES).filter((id) => !ENV_ROLES.includes(id)).forEach(read);
+  let lacks = [];
+  try { lacks = lackedEnvs(values('no-access-envs')); } catch { /* unread: none lacked */ }
+  if (lacks.length) { ENV_ROLES.forEach(read); out.lacks = lacks; }
   return out;
 }
 // The person, as §4 People and the routing comment name them: §1 Name, else §1 Jira display name.

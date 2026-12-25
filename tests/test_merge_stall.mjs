@@ -492,6 +492,40 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1929 a PR first in order is reported at the head it kept, but not once updated or at a newer head',
     j([front({}), front({ said: { 2965: { at: day('06:46:44'), lines: ['#2965 BEHIND -> gh pr update-branch (new head and fresh checks follow)'] } } }), front({ said }), front(list)]), j([[2965], [], [], []]));
 }
+// ---- DS-1921: #2816, judged at the head its sync try had just moved it off -------------------------------
+// Heads, times and the driver's line from its finding and merge-driver.log: the new head's checks started at
+// 17:05:06, the pass that took the try as finished looked at 17:05:57, and the driver next looked at 17:06:13.
+{
+  const day = (hms) => Date.parse(`2026-12-19T${hms}Z`);
+  const iso = (ms) => new Date(ms).toISOString();
+  const H = '7527cf845b2411a42b4cf5c06d5e8e87ab826670';
+  const now = day('17:05:57.712'), ended = day('17:05:17.059');
+  const wait = '#2816 green at 7527cf845, but main changed desk/bin/promise-holds.mjs, desk/bin/promises.mjs, docs/guide/autopilot.md and 1 more since its checks ran at 6ad756df7; update already requested at 7527cf845 — waiting for it';
+  const ticket = (fix = {}) => ({ ...ready('DS-1711', 2816, { head: H, at: iso(ended) }), base_sync: { head: H, next: true, at: iso(day('16:02:21')) }, fix: { kind: 'sync', format: true, pr: 2816, head: H, finished: iso(ended), ...fix } });
+  const said = (at) => ({ 2816: { at, lines: [wait], prev: [wait] } });
+  const run = ({ fix, at = day('17:05:09'), ...more } = {}) => mergeStalls({ tickets: [ticket(fix)], said: said(at), seen: { 2816: { head: H, since: day('16:03:25.011') } }, now, green, ...more }).stalls.map((x) => x.pr);
+  t('DS-1921 #2816, its sync try just finished and the driver not back to it since, is no stall', j(run()), j([]));
+  t('DS-1921 nor is one the driver has said something of from a copy that may predate the push', j(run({ now: ended + 180_000, at: ended + 120_000 })), j([]));
+  t('DS-1921 one the driver still finds at that head past that is a stall', j(run({ now: ended + 180_000, at: ended + 120_001 })), j([2816]));
+  t('DS-1921 as is one it says nothing of for 15 minutes after the try', j([run({ now: ended + STALL_MS - 1 }), run({ now: ended + STALL_MS })]), j([[], [2816]]));
+  t('DS-1921 nor does a try at another head, of another kind, or dropped before a worker ran it, account for it', j([{ head: 'b'.repeat(40) }, { kind: 'ci' }, { no_worker: true }].map((fix) => run({ fix }))), j([[2816], [2816], [2816]]));
+  const behind = '#2817 green at 2abdc84e5, but main changed a.mjs since its checks ran at 6ad756df7, and it is not next in order (#2816 is first) — HELD, not updated this loop';
+  const front = (fix) => mergeStalls({ tickets: [ticket(fix), ready('DS-1639', 2817, { head: '2abdc84e5'.padEnd(40, '0') })], said: { ...said(day('17:05:09')), 2817: { at: day('17:05:09'), lines: [behind] } }, seen: { 'front:2816': { head: H, since: now - TURN_MS } }, now, green }).stalls.map((x) => x.pr);
+  t('DS-1921 nor is it reported as the front ready PRs wait behind, unless the try was at another head', j([front(), front({ head: 'b'.repeat(40) })]), j([[], [2816]]));
+}
+// ---- DS-1921: #2801, ready while main was red --------------------------------------------------------------
+// The driver of 19 Dec said nothing of a PR it left untried on a red base, and its line holding every merge was
+// 41 lines back in its log when the pass looked.
+{
+  const day = (s) => Date.parse(`2026-12-${s}Z`);
+  const H = 'd106fef56e08e11dd3a58d463b805a5269bba8bf';
+  const now = day('19T00:32:15.144');
+  const held = '#2801 green at d106fef56, but main changed desk/bin/spawn-worker.sh, skills/desk-autopilot/references/concurrency-and-memory.md, tests/import_order.mjs and 2 more since its checks ran at 84ac076e5, and it is not next in order (#2797 is first) — HELD, not updated this loop';
+  const log = ['00:07:17Z HOLDING on red main: required check "tests" failed on its latest run there', ...Array.from({ length: 41 }, () => '00:31:34Z woken: the GitHub mirror recorded a change to the repo\'s PRs — looking again now')];
+  const run = (rec) => mergeStalls({ tickets: [ready('DS-1684', 2801, { head: H })], said: { 2801: rec }, seen: { 2801: { head: H, since: day('18T23:28:13.878') } }, log, now, green }).stalls.length;
+  t('DS-1921 #2801, last spoken of before main went red, read as a stall', run({ at: day('18T23:56:45'), lines: [held] }), 1);
+  t('DS-1921 with the hold the driver now says each loop of a PR it leaves untried, it is none', run({ at: day('19T00:31:50'), lines: ['#2801 not merging it this loop: main is red, and only its repair merges until it is green'] }), 0);
+}
 // ---- DS-1929: the driver's open-PR list, as the pass reads it ---------------------------------------
 {
   const dir = scratch('merge-stall-');

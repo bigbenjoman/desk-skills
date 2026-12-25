@@ -458,6 +458,11 @@ printf '%s\n' '{"epic":null,"blockers":[{"key":"X-16","category":"done"}]}' > "$
 resolved X-16 "Won't Do"; links J-16 X-16 'done' "Won't Do"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-717 a blocker read Done before its resolution was is read again, raised once, and the hold stays" \
   '[ "$(echo "$out" | grep -c "triage: J-16 is blocked by X-16, closed without landing")" = 1 ] && [ "$(field J-16 held_outside)" = "\"X-16\"" ] && [ "$(jq -c ".blockers[0].resolution" "$T/state-j/triage/J-16.json")" = "\"Won'"'"'t Do\"" ]'
+check "DS-1861 AC2 its assignee is kept with its resolution, null where it has none" '[ "$(jq -c ".blockers[0] | has(\"assignee\")" "$T/state-j/triage/J-16.json")" = true ]'
+printf '%s\n' '{"epic":null,"blockers":[{"key":"X-16","category":"done","resolution":"Done","resolved":null}]}' > "$T/state-j/triage/J-16.json"
+printf '%s\n' '{"fields":{"assignee":{"displayName":"Chris Anthony"},"resolution":{"name":"Done"}}}' > "$T/jira/X-16.json"
+links J-16 X-16 'done' Done; node "$B/ticket-facts.mjs" --blockers J-16 >/dev/null 2>&1
+check "DS-1861 AC2 a blocker read Done before its assignee was is read again, so a PR of it still open can go to them" '[ "$(jq -r ".blockers[0].assignee" "$T/state-j/triage/J-16.json")" = "Chris Anthony" ]'
 q drop J-16
 # Late blocker links, merge gates, person steps, the pass record's error count and everything after
 # are in test_pass_tracker_merge.sh.

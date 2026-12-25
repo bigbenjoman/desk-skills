@@ -158,6 +158,7 @@ export const epicPending = (s) => !!s.epicOn && !!s.due;
 //   promotion    the queue's `promotion` record, or null
 //   tickets      the queue's tickets, by key
 //   epicPr       the epic PR as readEpicPr read it, or null
+//   approval     whose step its approval is, where the person cannot give it (step-owner.mjs batchPrStep), or null
 //   bf           the batch's base_fix record, or null;  baseFixLive  its worker is live
 //   baseFix      a conflict fix starts in the base worktree this pass
 //   baseFixRoom  a base worker may start this pass;  noRoom  why not, when it may not
@@ -244,7 +245,7 @@ function* epicPrStep(s) {
     return;
   }
   if (!merger.driver) yield waiting('step', `EPIC PR: #${n} is out of draft, but no merge driver merges it (${merger.rows}): merge it yourself once it is green, pinned to its head (gh pr merge ${n} --repo ${repo} --match-head-commit <sha>). ${link}`);
-  else if (p.merge_blocked) yield waiting('step', `EPIC PR: #${n} is out of draft, but the merge driver holds it: ${p.merge_blocked}. ${link}`);
+  else if (p.merge_blocked) yield waiting(s.approval ?? 'step', `EPIC PR: #${n} is out of draft, but the merge driver holds it: ${p.merge_blocked}. ${s.approval ? `${s.approval.said} ` : ''}${link}`);
   else if (promotionHolds(Object.values(s.tickets), p.since ?? null).length) { /* said by promotionHoldLine (pass/report.mjs) */ }
   else if (!(yield { type: 'driver-running' })) yield waiting('step', `EPIC PR: #${n} is out of draft, and no merge driver is running to merge it: start one, or merge it yourself once it is green. ${link}`);
   else yield out(`epic PR #${n}: out of draft; the merge driver merges it once it is green`);
