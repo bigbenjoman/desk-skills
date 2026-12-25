@@ -287,6 +287,15 @@ search Q-1 X-1; out=$(intake)
 check "AC5: open triage questions are not admitted, and go to the digest" '[ "$(qget tickets.Q-1)" = undefined ] && [ "$(handed Q-1)" = "handed: open question(s): which plan tier?" ]'
 check "AC6: size XL is not admitted, and the digest item says it needs splitting" '[ "$(qget tickets.X-1)" = undefined ] && [ "$(handed X-1)" = "handed: size XL: it needs splitting before a worker takes it" ]'
 
+# ---- DS-1922: a promise finding another repo raised is kept out, whatever "Triage rules first" is ----
+rec PF-1 A '"raised_in":["acme__other"]'; rec PF-2 A '"raised_in":["acme__widgets"]'
+search PF-1 PF-2; out=$(intake)
+check "DS-1922 AC1: with the rules row unset, a promise finding another repo raised goes to the digest, naming that repo" \
+  '[ "$(qget tickets.PF-1)" = undefined ] && [[ "$(handed PF-1)" == "handed: its promise finding was raised in acme__other, not in acme__widgets, "* ]]'
+check "DS-1922 AC1: one this repo raised is admitted" '[ "$(qget tickets.PF-2.state)" = triaged ]'
+out=$(admit PF-1); rc=$?
+check "DS-1922 AC1: by hand it is refused with the same reason" '[ $rc -eq 11 ] && [ "$(qget tickets.PF-1)" = undefined ] && grep -q "^not admitted PF-1: its promise finding was raised in acme__other" <<< "$out"'
+
 # ---- DS-209: a ticket handed on that carries the expedite label is recorded expedited ----------
 EXPEDITE=expedite config yes
 printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Ticket key pattern | `[A-Z][A-Z0-9]*-[0-9]+` |\n' >> "$T/cfg/repos/acme__widgets/config.md"

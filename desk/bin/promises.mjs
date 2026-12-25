@@ -84,6 +84,7 @@ import {
   BATCHES_DIR,
   REPO_DRIVER_LOCK,
   SCREENSHOT_FILE,
+  slugOf,
 } from './desk-env.mjs';
 import { jiraFor } from './desk-findings.mjs';
 import { dragFiles } from './evidence.mjs';
@@ -992,7 +993,8 @@ function raisedWords(r) {
 // A finding for each broken flow no open ticket covers. Its id is stable while the flow stays broken
 // at the same last evidence, so a report run again adds nothing new. `raised` (the hourly watch's) keys
 // it by the check that raised it instead, so a flow that breaks again at the same last evidence, after
-// it cleared, is a new finding and not one already filed.
+// it cleared, is a new finding and not one already filed. `raised_in` is the raising repo's slug, which the
+// filed ticket names and triage checks (raised-in.mjs); absent when that repo is unknown.
 export function findingsFor(rows, flows, at = new Date().toISOString(), { raised = null } = {}) {
   return rows.filter((r) => owing(r) && !r.ticket).map((r) => {
     const f = flows.find((x) => x.id === r.id);
@@ -1004,6 +1006,7 @@ export function findingsFor(rows, flows, at = new Date().toISOString(), { raised
         evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source, ...raisedWords(r)],
         fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
         label: 'serious',
+        ...(r.raised_in?.repo ? { raised_in: slugOf(r.raised_in.repo) } : {}),
       },
     });
   });
