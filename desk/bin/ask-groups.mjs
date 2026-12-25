@@ -168,9 +168,9 @@ function unfolded(i, key) {
   return i.planFirst?.includes(key) ? as(i.r, i.r.q.tickets[key], 'session', ['open', 'drop', 'done', 'not-now']) : null;
 }
 // needs-you's item for member `m`, whose answer record takes, or null where no item stands for it. Another
-// item about the same ticket or PR (a proposal, a link, a copy, a stuck PR's notice) is not it.
+// item about the same ticket or PR (a proposal, a link, a copy, a notice that a PR is stuck or unread) is not it.
 function itemFor(m, items) {
-  const here = items.filter((i) => i.r.slug === m.repo && (m.item || !(['follow', 'duplicate'].includes(i.kind) || i.t.key.startsWith('stuck-pr:'))));
+  const here = items.filter((i) => i.r.slug === m.repo && (m.item || !(['follow', 'duplicate', 'pr-unread'].includes(i.kind) || i.t.key.startsWith('stuck-pr:'))));
   const pick = (found) => found.find((i) => (i.r.batch ?? null) === m.batch) ?? found[0] ?? null;
   if (m.item) return pick(here.filter((i) => i.t.key === m.item));
   if (m.kind === 'design') return pick(here.filter((i) => i.kind === 'artifacts'));

@@ -121,6 +121,14 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
     Object.assign(v.repos[0].roots[0], { kind: 'pr', key: 'PR #7', act: 'base-push:epic' });
     return buildAsks(v, [item('base-push', 'base-push', ['approve', 'not-now'], { contract: { recommendation: 'approve the push' } })], { now: NOW }).groups.map((g) => g.recommendation);
   })(), ['approve the push']);
+  t('the notice that a PR could not be read, listed first, never stands for the PR\'s own item, nor for the note that it was routed', (() => {
+    const v = structuredClone(map(batch({ 'A-5': asks('One?') })));
+    Object.assign(v.repos[0].roots[0], { kind: 'pr', key: 'PR #7', act: 'merge', ticket: 'B-7' });
+    const unread = item('pr-unread:B-7', 'pr-unread', ['done', 'not-now'], { ticket: 'B-7', pr: 7, contract: { recommendation: 'settle the read' } });
+    const row = item('B-7', 'pr', ['done', 'not-now'], { t: pr(7), contract: { recommendation: 'merge it' } });
+    const routed = item('routed:B-7', 'routed', ['done', 'not-now'], { ticket: 'B-7', contract: { recommendation: 'wait for them' } });
+    return [row, routed].map((x) => buildAsks(v, [unread, x], { now: NOW }).groups[0].recommendation);
+  })(), ['merge it', 'wait for them']);
   // A promotion PR's stale owner item stands beside what keeps it from moving, and asks for something else.
   const owner = item('promotion-owner:7', 'pr', ['done', 'not-now'], { promotionOwner: 7, contract: { recommendation: 'find what holds it' } });
   const saidOf = (act, items) => {
