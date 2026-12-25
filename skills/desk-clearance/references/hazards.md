@@ -238,12 +238,13 @@ ask the user which to cover.
 "Codex answers a real call?" is not `no`):
 
 ```bash
-codex exec --sandbox read-only --disable hooks "Reply with exactly: CODEX_OK"
+node ~/.claude/desk/bin/codex-exec.mjs review 'Reply with exactly: CODEX_OK'
 ```
 
-Not `codex login status` — it reports logged in on a seat that is out of usage. Exit 0 and the batch
+With the `codex` lever on (`desk-env levers codex`), run `desk-codex probe` instead. Not
+`codex login status` — it reports logged in on a seat that is out of usage. Exit 0 and the batch
 refutes cross-vendor. Anything else: stop and say so; `codex login` is interactive and the user's to
-run. Only if they say run it anyway does it fall back to a same-vendor refuter, every finding tagged
+run, and so is what a `config fault:` line names (exit 78), such as the command that upgrades codex. Only if they say run it anyway does it fall back to a same-vendor refuter, every finding tagged
 `(same-vendor)`.
 
 **A finding is a park, never an amendment to the merge bar.** A confirmed P0 parks the merge with its

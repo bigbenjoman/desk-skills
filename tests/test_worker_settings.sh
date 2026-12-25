@@ -781,9 +781,14 @@ check "DS-1933 AC3 codex lever off: a worker's settings allow the review's Codex
   'ok "node $B/codex-exec.mjs review '"'x'"'" "node $B/codex-exec.mjs review --cd $T/repo '"'x'"'"'
 # Every bare probe install.sh and the skills give turns hooks off, and a worker may run it as written.
 PROBES="$(cat "$SRC/install.sh" "$SRC"/skills/*/SKILL.md "$SRC"/skills/*/references/*.md | grep -oE 'codex exec [^"\]*\\?"Reply with exactly: CODEX_OK\\?"' | tr -d '\\')"
-probesOk(){ local p; [ "$(grep -c . <<< "$PROBES")" = 7 ] || { out="found: $PROBES"; return 1; }
+probesOk(){ local p; [ "$(grep -c . <<< "$PROBES")" = 3 ] || { out="found: $PROBES"; return 1; }
   while IFS= read -r p; do [[ "$p" == *" --disable hooks "* ]] && ok "$p" </dev/null || { out="not covered: $p"; return 1; }; done <<< "$PROBES"; }
 check "DS-1927 AC5 codex lever off: every bare codex probe carries --disable hooks and is allowed" 'probesOk'
+# A review's lever-off probe is codex-exec.mjs review, which turns hooks off itself; <desk bin> is this install's.
+REVIEW_PROBES="$(cat "$SRC"/skills/*/references/*.md | grep -oE "/codex-exec\.mjs review 'Reply with exactly: CODEX_OK'")"
+reviewProbesOk(){ local p; [ "$(grep -c . <<< "$REVIEW_PROBES")" = 4 ] || { out="found: $REVIEW_PROBES"; return 1; }
+  while IFS= read -r p; do ok "node $B$p" </dev/null || return 1; done <<< "$REVIEW_PROBES"; }
+check "DS-1935 AC2 codex lever off: every review probe is allowed as written" 'reviewProbesOk'
 settings '`bash tests/run.sh`' "$(lever3b codex)" "$(rows3 codex-review=yes)"
 check "DS-1927 AC5 codex lever on: the same" 'probesOk'
 check "DS-445 AC6 codex lever on: every codex deny rule the lever off has is kept" \
