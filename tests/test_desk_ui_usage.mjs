@@ -307,8 +307,11 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   writeFileSync(join(env.DESK_USAGE_DIR, 'bench-results.jsonl'), `${JSON.stringify({ at: '2026-11-20T09:00:00Z', report: 'r1', arms: [{ arm: 'go-kimi', model: 'opencode-go/kimi-k3.1-pro' }] })}\n`);
   const models = join(T, 'models.json');
   writeFileSync(models, JSON.stringify({ object: 'list', data: [{ id: 'kimi-k3.1-pro', type: 'chat' }, { id: 'glm-5.3', type: 'chat' }, { id: 'text-embedding-3-small', type: 'embedding' }] }));
-  let whileOpenCodeAnswers = null;
+  // What changes while the server waits: on OpenCode's answer, on a desk-env command (through the stand-in below, which
+  // asks here before and after it runs the real one), and as it next reads the clock.
+  let whileOpenCodeAnswers = null, whileDeskEnvRuns = null, onClock = null;
   const opencode = createServer((req, res) => {
+    if (req.url.startsWith('/desk-env?')) { whileDeskEnvRuns?.(decodeURIComponent(req.url.split('?')[1])); res.end(); return; }
     const auth = req.headers.authorization;
     whileOpenCodeAnswers?.(); whileOpenCodeAnswers = null;
     if (auth === 'Bearer good-key') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ usage: { rolling: { status: 'ok', percent: 40, resetsAt: new Date(2026, 10, 26, 14, 0).toISOString() } } })); return; }
@@ -328,7 +331,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   const { makeServer } = await import(join(BIN, 'desk-ui.mjs'));
   const PORT = await freePort();
   const ORIGIN = `http://127.0.0.1:${PORT}`;
-  const srv = makeServer({ p: PORT, log: () => {}, signin: async () => 0, events: { now: () => FIXED, build: async () => { throw new Error('no model here'); }, onError: () => {}, roots: () => [] } });
+  const srv = makeServer({ p: PORT, log: () => {}, signin: async () => 0, events: { now: () => { onClock?.(); return FIXED; }, build: async () => { throw new Error('no model here'); }, onError: () => {}, roots: () => [] } });
   await new Promise((r) => srv.listen(PORT, '127.0.0.1', r));
   const ex = await callPort(PORT, 'POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
   const auth = { Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
@@ -829,6 +832,141 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     t('DS-1884 AC3 a row that leaves the file while a read waits puts no figures of theirs on yours', [snapOf().includes('cx-gone'), midRead.map((s) => [s.n, s.restricted ? null : s.name, s.model_label])],
       [false, [[1, 'personal', 'n/a'], [2, null, 'n/a'], [3, 'mine', 'n/a'], [4, null, 'n/a'], [5, 'gmail', 'not set']]]);
     t('DS-1884 AC3 a row that left the file while the list was read is not shown', [O.subscriptionOwners().restricted('claude', 'gone-meanwhile'), O.subscriptionOwners().restricted('claude', 'personal')], [true, false]);
+
+    // A sign-in or the file changing while an answer waits, in each direction: whose a row is is read on both sides of
+    // the wait, and it is theirs if either reading says so. Rows, in order: another tool's, `theirs`, `gone`, yours,
+    // `mine-b`, your OpenCode Go one; `gone`, yours and `mine-b` are on your account, so they share one allowance.
+    const YOU = 'ben@studia.example', THEM = 'theirs@other.example';
+    const leak = (x) => /theirs/.test(JSON.stringify(x));
+    const fileOf = (tool, without = null) => {
+      const other = MINE.find(([k]) => k !== tool && k !== L.GO), own = MINE.find(([k]) => k === tool)[1];
+      const rowsOf = [[...other, 'default'], [tool, 'theirs', 'unused'], [tool, 'gone', 'unused'], [tool, own, 'default'], [tool, 'mine-b', 'unused'], [L.GO, 'gmail', 'unused']];
+      return `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n${rowsOf.filter(([, name]) => name !== without).map(([k, name, rule]) => row(k, name, folderOf(k, name), rule)).join('')}\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| \`gmail\` | \`${YOU}\` | \`-\` | \`opencode-go/kimi-k3.1-pro\` |\n\n| Repo | Coding | Reviews |\n|---|---|---|\n${repoRows}\n`;
+    };
+    const lay = (tool) => {
+      for (const d of [...Object.values(roots), ...Object.values(ownDir), join(H, '.claude.json')]) rmSync(d, { recursive: true, force: true });
+      const own = MINE.find(([k]) => k === tool)[1];
+      for (const [k, name] of MINE) if (k !== L.GO) signIn(k, folderOf(k, name), YOU);
+      for (const name of ['gone', 'mine-b']) signIn(tool, folderOf(tool, name), YOU);
+      signIn(tool, folderOf(tool, 'theirs'), THEM);
+      writeFileSync(env.DESK_SUBSCRIPTIONS, fileOf(tool));
+      return { own, dir: folderOf(tool, own), problems: [naming('acme', MINE), naming('employer', [[tool, 'theirs']])].flat() };
+    };
+    // [what changes, how it starts, what the wait does, the rows of the tool restricted by it, the numbers yours is listed
+    //  sharing with, null where it is restricted]
+    const MEANWHILE = [
+      ['yours is signed back in from their account', (tool, own) => signIn(tool, own.dir, THEM), (tool, own) => signIn(tool, own.dir, YOU), [2, 4], null],
+      ['yours is signed in to their account', () => {}, (tool, own) => signIn(tool, own.dir, THEM), [2, 4], null],
+      ['a row of theirs leaves the file', () => {}, (tool) => writeFileSync(env.DESK_SUBSCRIPTIONS, fileOf(tool, 'theirs')), [2], [3, 5]],
+      ['a row of yours leaves the file', () => {}, (tool) => writeFileSync(env.DESK_SUBSCRIPTIONS, fileOf(tool, 'gone')), [2, 3], [5]],
+      ['your own row leaves the file', () => {}, (tool, own) => writeFileSync(env.DESK_SUBSCRIPTIONS, fileOf(tool, own.own)), [2, 4], null],
+    ];
+    for (const [what, start, change, shut, sharing] of MEANWHILE) for (const tool of LOGINS) {
+      const set = () => { const own = lay(tool); start(tool, own); return own; };
+      let own = set(), happened = 0;
+      whileOpenCodeAnswers = () => { change(tool, own); happened += 1; };
+      const l = await list();
+      // Yours that are not restricted share the first of them's number.
+      const open = [3, 4, 5].filter((n) => !shut.includes(n));
+      t(`DS-1884 AC3 ${what} while the ${tool} list waits on OpenCode: nothing of theirs is sent, nor a row the readings disagree on`,
+        [own.problems, happened, l.subscriptions.filter((s) => s.restricted).map((s) => [s.n, s.name, s.account, s.plan, s.reading]), l.subscriptions.filter((s) => open.includes(s.n)).map((s) => [s.n, s.pool]), leak(l)],
+        [[], 1, shut.map((n) => [n, null, null, null, null]), open.map((n) => [n, open[0]]), false]);
+      const seen = async (r) => (r.status === 200 ? r.json.shared_with : [r.status, r.json?.error?.code]);
+      const want = sharing ?? [403, 'restricted'];
+      own = set();
+      whileOpenCodeAnswers = () => change(tool, own);
+      const onKeys = await api('GET', '/api/subscriptions/4');
+      own = set(); happened = 0;
+      // The clock is read for the rows' usage once OpenCode has answered, then as the routes are asked for.
+      whileOpenCodeAnswers = () => { let n = 0; onClock = () => { if (++n < 2) return; onClock = null; change(tool, own); happened += 1; }; };
+      const onRoutes = await api('GET', '/api/subscriptions/4');
+      onClock = null;
+      // One already restricted when the routes would be asked for is refused before them, so nothing changes there.
+      t(`DS-1884 AC3 and its detail, where ${what} during that wait, or while the ${tool} routes are read`, [await seen(onKeys), leak(onKeys.json), await seen(onRoutes), leak(onRoutes.json), happened], [want, false, want, false, what.includes('back') ? 0 : 1]);
+    }
+    whileOpenCodeAnswers = null;
+
+    // The same while a desk-env command runs: a stand-in says when it starts and ends, then runs the real one.
+    const standIn = join(T, 'stand-in');
+    mkdirSync(standIn, { recursive: true });
+    writeFileSync(join(standIn, 'desk-env.mjs'), `import { spawnSync } from 'node:child_process';
+const args = process.argv.slice(2), tell = (when) => fetch('http://127.0.0.1:${ocPort}/desk-env?' + encodeURIComponent([when, ...args].join(' ')));
+await tell('before');
+const r = spawnSync(process.execPath, [${JSON.stringify(join(BIN, 'desk-env.mjs'))}, ...args], { encoding: 'utf8' });
+await tell('after');
+process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode = r.status;
+`);
+    process.env.DESK_UI_TEST_BIN = standIn;
+    // `change` once, as the command starting so begins or has run.
+    const meanwhile = (at, change) => { whileDeskEnvRuns = (said) => { if (!said.startsWith(at)) return; whileDeskEnvRuns = null; change(); }; };
+    const REVIEWS = { role: 'reviews', ...GMAIL };
+    for (const tool of LOGINS) {
+      let own = lay(tool);
+      signIn(tool, own.dir, THEM);
+      meanwhile('after subscription list', () => signIn(tool, own.dir, YOU));
+      const l = await list();
+      t(`DS-1884 AC3 your ${tool} login signed back in as the list command ends is restricted, with nothing of theirs`, [whileDeskEnvRuns, l.subscriptions.filter((s) => s.restricted).map((s) => s.n), leak(l)], [null, [2, 4], false]);
+      signIn(tool, own.dir, THEM);
+      meanwhile('after subscription list', () => signIn(tool, own.dir, YOU));
+      const kept = snapOf(), byN = await api('POST', '/api/subscriptions/4/role', { role: 'coding', kind: tool, name: own.own });
+      t(`DS-1884 AC3 and a write by its number is refused`, [whileDeskEnvRuns, byN.status, byN.json?.error?.code, snapOf() === kept], [null, 403, 'restricted', true]);
+      // The role's default before is yours, on their account on one side of the write only.
+      const role = tool === 'claude' ? 'coding' : 'reviews';
+      for (const [way, from, at, to] of [['signed back in from their account', THEM, 'after subscription list', YOU], ['signed in to their account', YOU, 'after subscription default', THEM]]) {
+        own = lay(tool);
+        signIn(tool, own.dir, from);
+        meanwhile(at, () => signIn(tool, own.dir, to));
+        const r = await api('POST', '/api/subscriptions/6/role', { ...REVIEWS, role });
+        t(`DS-1884 AC3 a write that replaces your ${tool} login as a default, ${way} meanwhile, does not name it`, [whileDeskEnvRuns, r.status, r.json?.was, new RegExp(`\\b${own.own}\\b`).test(r.json?.stdout ?? ''), leak(r.json)], [null, 200, null, false, false]);
+      }
+      // A login of theirs on an account no snapshot records, which a new sign-in is on too.
+      own = lay(tool);
+      for (const [way, at, change] of [['signed out', 'after logins check', () => signOut(tool, folderOf(tool, 'theirs'))], ['signed in', 'after logins check', () => signIn(tool, folderOf(tool, 'theirs'), 'theirs-too@other.example')]]) {
+        signIn(tool, folderOf(tool, 'theirs'), way === 'signed out' ? 'theirs-too@other.example' : THEM);
+        const added = (await api('POST', '/api/logins', { op: 'add', tool, ...(tool === 'codex' ? { name: 'new' } : {}) })).json;
+        signIn(tool, folderOf(tool, added.name), 'theirs-too@other.example');
+        meanwhile(at, change);
+        const c = (await api('POST', '/api/logins', { op: 'check', tool, name: added.name })).json;
+        t(`DS-1884 AC3 a new ${tool} sign-in on their account is refused where theirs is ${way} while it is checked`, [whileDeskEnvRuns, c.state, c.why, leak(c)], [null, 'failed', 'same', false]);
+        rmSync(folderOf(tool, added.name), { recursive: true });
+      }
+    }
+    // A number's models: yours leaves the file as the command starts, so theirs has its number.
+    lay('codex');
+    key('theirs-go', 'good-key\n');
+    const yourGo = row(L.GO, 'gmail', goPath('gmail'), 'unused'), both = fileOf('codex').replace(yourGo, `${yourGo}${row(L.GO, 'theirs-go', goPath('theirs-go'), 'unused')}`);
+    writeFileSync(env.DESK_SUBSCRIPTIONS, both);
+    t('DS-1884 the made-up snapshot naming an OpenCode Go one again is sound', naming('employer', [['codex', 'theirs'], [L.GO, 'theirs-go']]), []);
+    meanwhile('before subscription models', () => writeFileSync(env.DESK_SUBSCRIPTIONS, both.replace(yourGo, '')));
+    const models6 = await api('GET', '/api/subscriptions/6/models');
+    t('DS-1884 AC3 the models of a number that becomes theirs while they are read are not sent', [whileDeskEnvRuns, models6.status, models6.json?.error?.code], [null, 403, 'restricted']);
+    delete process.env.DESK_UI_TEST_BIN;
+    rmSync(goPath('theirs-go'));
+
+    // And while the live snapshot is built, as it reads a batch's queue.
+    const fs = (await import('node:fs')).default, { syncBuiltinESMExports } = await import('node:module');
+    const builtWhile = async (change) => {
+      const real = fs.readFileSync;
+      let done = 0;
+      fs.readFileSync = function (p, ...rest) { if (!done && String(p).endsWith('queue.json')) { done = 1; change(); } return real.call(this, p, ...rest); };
+      syncBuiltinESMExports();
+      try { const { subscriptions: x, usage } = (await E.buildModel(FIXED)).body; return { done, claude: x.claude?.map((s) => s.name).filter((n) => n !== 'default'), codex: x.codex?.map((s) => s.name).filter((n) => n !== 'default'), leaks: leak([x, usage]) }; }
+      finally { fs.readFileSync = real; syncBuiltinESMExports(); }
+    };
+    for (const tool of LOGINS) {
+      const other = LOGINS.find((k) => k !== tool), rest = { done: 1, [tool]: ['gone', 'mine-b'], [other]: [MINE.find(([k]) => k === other)[1]], leaks: false };
+      const inOrder = (x) => ({ done: x.done, claude: x.claude, codex: x.codex, leaks: x.leaks });
+      let own = lay(tool);
+      signIn(tool, own.dir, THEM);
+      t(`DS-1884 AC3 the snapshot leaves out your ${tool} login signed back in from their account while it is built`, await builtWhile(() => signIn(tool, own.dir, YOU)), inOrder(rest));
+      own = lay(tool);
+      t(`DS-1884 AC3 and one signed in to their account meanwhile`, await builtWhile(() => signIn(tool, own.dir, THEM)), inOrder(rest));
+      rmSync(modelsDir('employer'), { recursive: true });
+      const seen = await builtWhile(() => naming('employer', [[tool, 'theirs']]));
+      t(`DS-1884 AC3 and their ${tool} login where their first snapshot arrives meanwhile`, [seen[tool].includes('theirs'), seen.leaks], [false, false]);
+    }
+    lay('codex');
+
     const again = await api('POST', '/api/logins', { op: 'add', tool: 'codex', name: 'again' });
     signIn('codex', folderOf('codex', again.json.name), 'ben@studia.example');
     t('DS-1884 control: a sign-in on your own account is still taken', (await api('POST', '/api/logins', { op: 'check', tool: 'codex', name: again.json.name })).json.state, 'signed-in');

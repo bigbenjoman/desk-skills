@@ -93,18 +93,27 @@ export async function buildModel(now, memory = null) {
   // and to say why it could not where it reads it.
   try { await (await import('./codex-worker.mjs')).readWorkersFresh(); } catch { /* read in the build */ }
   // Loaded only where another owner has a Models snapshot here, as it brings the whole store with it.
-  const Owners = othersHere()?.length === 0 ? null : await import('./subscription-owners.mjs');
+  const alone = () => othersHere()?.length === 0;
+  if (alone()) {
+    const model = newBuild(() => readAll(Q, H, now, memory, null));
+    if (alone()) return model; // else one arrived while it was built, so it is built again, judged
+  }
+  const Owners = await import('./subscription-owners.mjs');
   return newBuild(() => readAll(Q, H, now, memory, Owners));
 }
 function readAll(Q, H, now, memory, Owners) {
   E.forgetReads(); // the server outlives edits to the machine profile and configs
+  // Whose each login is is read on both sides of the build, which can take seconds (ownersOverTime).
+  let owners = null;
+  try { owners = Owners?.ownersOverTime(); } catch { /* read again below, where a failure blanks the figures */ }
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
   // An unreadable subscriptions file blanks only the Usage & costs figures, never every screen.
   // With another owner here, it blanks the usage lines too, as whose they are cannot be told.
   try {
     const subs = Q.subscriptionsJson(repos, { now });
-    const owners = Owners?.subscriptionOwners();
+    if (Owners && !owners) throw new Error('whose each subscription is could not be read');
+    owners?.again();
     body.subscriptions = owners ? Owners.ownOnly(subs, owners) : subs;
     if (owners) body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default), owners);
   } catch (e) {

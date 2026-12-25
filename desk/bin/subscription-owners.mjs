@@ -143,10 +143,12 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
     const is = (s) => s.tool === kind && s.name === name && (folder === null || s.folder === folder);
     return !alone && ([...theirs, ...foundTheirs].some(is) || ![...mine, ...foundMine].some(is));
   };
-  // The login in folder `dir` is left out, as a new sign-in is found by its folder too.
+  // The login in folder `dir` is left out, as a new sign-in is found by its folder too. Their accounts are read here,
+  // not when it is asked, so an earlier reading keeps what it read (ownersOverTime).
+  const theirAccounts = [...held, ...foundTheirs].map((o) => ({ tool: o.tool, dir: o.dir, on: accountsOf(o) }));
   const onTheirs = (kind, dir, email = null) => {
-    const s = { ...unfiled(kind, 'new', dir), account: email }, on = recorded(s);
-    return on.theirs || (!on.yours && [...held, ...foundTheirs].some((o) => o.dir !== s.dir && shareAccount(o, s)));
+    const s = { ...unfiled(kind, 'new', dir), account: email }, on = recorded(s), its = accountsOf(s);
+    return on.theirs || (!on.yours && theirAccounts.some((o) => o.tool === s.tool && o.dir !== s.dir && o.on.some((x) => its.includes(x))));
   };
   // A name the file does not list is a removed login's, its folder's, or `default`, the tool's own (logins.mjs writeRule).
   const reaches = (kind, name) => {
@@ -172,6 +174,32 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
   const restricted = (kind, name) => shut.has(keyOf(kind, name)) || (!alone && !at.has(keyOf(kind, name)));
   return { restricted, yourAccount, hides, reaches, onTheirs, numbered: (n) => (n == null ? foundTheirs.length > 0 : theirs.some((s) => s.n === n)),
     pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names, mayName };
+}
+
+// subscriptionOwners over an answer that waits on something (a command, OpenCode) between reading a row and sending
+// it, while a login can be signed in to another account or a row leave the file. Whose each is is read at the start
+// and by each again(), and what any one reading says is another owner's is theirs in the answer, so a row the readings
+// disagree on is restricted. Call again() after each wait, before anything read across it is judged.
+//   -> { again(): itself, theirs(row): whether a row of `desk-env subscription list --json` is another owner's, by its
+//        name or the account it was listed on, pools(rows): Map(n -> the first of those rows on its account that is
+//        not theirs), and restricted, hides, reaches, onTheirs, numbered, names, mayName and yourAccount as subscriptionOwners has them }
+export function ownersOverTime() {
+  const read = [];
+  const any = (ask) => (...given) => read.some((o) => o[ask](...given));
+  const over = { restricted: any('restricted'), hides: any('hides'), reaches: any('reaches'), onTheirs: any('onTheirs'), numbered: any('numbered'), names: any('names'), mayName: any('mayName'),
+    yourAccount: (email) => read.every((o) => o.yourAccount(email)),
+    theirs: (s) => over.restricted(s.kind, s.name) || over.names(s.account),
+    // Numbers move when a row leaves the file, so the last reading's only group the rows, which keep their own.
+    pools: (rows) => {
+      const first = new Map();
+      return new Map(rows.map((s) => {
+        const pool = over.theirs(s) ? null : read.at(-1).pool(s.kind, s.name);
+        if (pool != null && !first.has(pool)) first.set(pool, s.n);
+        return [s.n, first.get(pool) ?? s.n];
+      }));
+    },
+    again: () => { read.push(subscriptionOwners()); return over; } };
+  return over.again();
 }
 
 // The subscriptions file's errors as this owner may read them: one that may name another owner's subscription
