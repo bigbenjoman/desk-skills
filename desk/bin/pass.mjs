@@ -77,12 +77,12 @@ import {
   liveBaseRed,
   readBaseNow,
   readBaseRed,
-  readGreenRec,
   redNow,
   repairAfter,
   repairFields,
   repairTicket,
   repairTriage,
+  sameFailure,
   setupOnly,
 } from './base-red.mjs';
 import {
@@ -897,9 +897,14 @@ import {
   ruleModes,
 } from './pass/reconcile.mjs';
 import { dueSteps } from './pass/release-due.mjs';
+import { flakyWords, withFlakyNote } from './pass/repair-flaky.mjs';
+import {
+  noteFlakyPr,
+  noteFlakyTicket,
+  supersededRead,
+} from './pass/repair-reads.mjs';
 import {
   decideSupersededRepairs,
-  greenRead,
   unpushedRepair,
 } from './pass/repair-superseded.mjs';
 import { repoWatches } from './pass/repo-watches.mjs';
@@ -1027,7 +1032,6 @@ import {
 } from './pass/soft-deadline.mjs';
 import { decideSpawn } from './pass/spawn-loop.mjs';
 import {
-  baseFixer,
   noteConflict,
   resumeBaseFix,
   spawnBaseFix,
@@ -4291,10 +4295,11 @@ function pushRepairFix(t) {
   const head = branchHead(wt, t.branch);
   if (head && t.push_refused === head) return { why: `its push was refused at ${head.slice(0, 12)}, so it is not tried again until a new commit lands`, cause: 'step' };
   const checks = (readBaseRed(STATE)?.checks ?? []).map((c) => `"${c.name}"`).join(', ') || 'a required check';
+  const pushed = (when) => `The repair's worker (${t.key}) committed this fix and exited without opening a PR${when}, so the autopilot pass pushed ${t.branch} and opened this draft.\n\n(${t.key}/desk-autopilot repair-push)`;
   const r = pushDraft(t, {
-    body: `Repairs the red ${DEFAULT_BRANCH}: ${checks} failed on its latest run there.\n\n`
-      + `The repair's worker (${t.key}) committed this fix and exited without opening a PR while ${DEFAULT_BRANCH} was still red, so the autopilot pass pushed ${t.branch} and opened this draft.\n\n(${t.key}/desk-autopilot repair-push)`,
-    summary: (n) => `draft PR #${n} opened by the pass: its worker left an unpushed fix while ${DEFAULT_BRANCH} was red`,
+    body: t.flaky ? withFlakyNote(pushed(''), t.flaky)
+      : `Repairs the red ${DEFAULT_BRANCH}: ${checks} failed on its latest run there.\n\n${pushed(` while ${DEFAULT_BRANCH} was still red`)}`,
+    summary: (n) => `draft PR #${n} opened by the pass: its worker left an unpushed fix ${t.flaky ? `(${flakyWords(t.flaky)})` : `while ${DEFAULT_BRANCH} was red`}`,
     fields: ['handoff=null', 'park=null'],
   });
   if (r.unlisted != null) return { why: `its PRs could not be listed (${r.unlisted})`, cause: 'rerun' };
@@ -5124,8 +5129,9 @@ function capRepairs(chain) {
 // file, which its worker reads), once per spell.
 // Open: still being worked (parked included), or done with its PR neither merged nor closed. Where an
 // earlier spell has more than one (its repair stalled and a second was admitted), the one not stalled.
+// One kept for a flaky check fixes that check alone, so it holds back no repair of another failure.
 function openRepair(key, qB) {
-  const open = Object.values(qB.tickets).filter((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch)
+  const open = Object.values(qB.tickets).filter((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch) && (!x.flaky || sameFailure(x, BASE_RED))
     && (x.state !== 'done' || (x.result?.pr && !x.merged_at && !prClosed(x))));
   return (open.length > 1 ? open.find((x) => !repairStall(x, Date.now(), willPushFix, redOnFix)) : null) ?? open[0] ?? null;
 }
@@ -5241,52 +5247,16 @@ const baseRedHeld = [];
 const stuckWaits = [];
 
 PASS_CLOCK.mark('red-base repairs another PR made needless'); // ---- (pass/repair-superseded.mjs) --------------------
-// Before any spawn: a repair whose base has gone green since it began (the driver's last green read of
-// the tip, base-red.mjs readGreen, later than its admission, with no red record now), or whose changes
-// are all on the base already (each file it changed reads the same there), is closed and recorded done
-// by the PR that fixed the base, so no worker is spawned to find that out and park on it.
+// Before any spawn: a repair whose base has gone green since it began, or whose changes are all on the
+// base already (pass/repair-reads.mjs supersededRead), is closed and recorded done by the PR that fixed
+// the base, so no worker is spawned to find that out and park on it. One whose red run passed on a rerun
+// is kept, to fix the flaky check.
 const mainGit = (args) => shOut('git', ['-C', MAIN, ...args]);
 const REPAIR_HANDLERS = {
   ...PHASE_HANDLERS,
-  superseded: (a, s) => {
-    const t = s.tickets[a.key];
-    const since = t.added_at ?? t.spawned_at ?? null;
-    const began = Date.parse(since ?? '');
-    if (!Number.isFinite(began)) return null;
-    const g = greenRead({ red: readBaseRed(STATE), greenRec: readGreenRec(STATE, DEFAULT_BRANCH), base: DEFAULT_BRANCH, began, closedGreen: t.closed_green ?? null });
-    if (g.untested) return { why: 'untested', words: g.untested };
-    const { green, mark, at: greenAt } = g;
-    // Its own changes: its worktree's, else its branch's on origin, read into a ref of its own.
-    let files = [], onBase = false;
-    const ref = `refs/desk-repair/${a.key}`;
-    let dir = null, head = null;
-    // The base as it is on origin now: a stale tracking ref would miss a fix that has landed. Unread,
-    // only the driver's own green read (which reads the remote tip) can settle it, naming no PR.
-    const based = mainGit(['fetch', '-q', 'origin', `+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}`]).ok;
-    if (!based) return green ? { why: 'green', by: null, mark } : null;
-    if (t.worktree && existsSync(t.worktree)) { dir = t.worktree; head = 'HEAD'; }
-    else if (t.branch && mainGit(['fetch', '-q', 'origin', `+refs/heads/${t.branch}:${ref}`]).ok) { dir = MAIN; head = ref; }
-    try {
-      if (dir) {
-        const names = shOut('git', ['-C', dir, 'diff', '--name-only', `origin/${DEFAULT_BRANCH}...${head}`]);
-        if (!names.ok) return { error: `its changes could not be read (${names.out.split('\n').pop()})` };
-        files = names.out.split('\n').filter(Boolean);
-        // A repair with a PR whose branch changes nothing past its merge base (the base merged in, its
-        // own fix already there) is done too, however far the base has moved since; one with no PR may
-        // simply not have started.
-        const pr = t.result?.pr ?? t.draft_pr;
-        onBase = files.length > 0 ? shOut('git', ['-C', dir, 'diff', '--quiet', `origin/${DEFAULT_BRANCH}`, head, '--', ...files]).ok : pr != null;
-      }
-    } finally { if (head === ref) mainGit(['update-ref', '-d', ref]); }
-    if (!green && !onBase) return null;
-    // The base commit that holds its fix, kept on the closed repair (closed_tip): the newest first-parent
-    // commit on the base that touched its files, else the tip just fetched. Not the tip where it has files:
-    // a newer tip whose checks skip would leave a failure on the fix itself reading as below it.
-    const tip = mainGit(['log', '-1', '--first-parent', '--format=%H', `origin/${DEFAULT_BRANCH}`, ...(onBase && files.length ? ['--', ...files] : [])]);
-    // Its own files, where it has any, name the commit that fixed it in either case.
-    return { why: onBase ? 'on-base' : 'green', by: baseFixer(CTX, since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }),
-      ...(tip.ok && /^[0-9a-f]{40}$/.test(tip.out.trim()) ? { tip: tip.out.trim() } : {}) };
-  },
+  superseded: (a, s) => supersededRead(CTX, s.tickets[a.key]),
+  'flaky-ticket': (a) => noteFlakyTicket(CTX, a),
+  'flaky-pr': (a) => noteFlakyPr(CTX, a),
   'pr-close': (a) => FACTS.write('close', a, () => shOut('gh', ['pr', 'close', a.pr, '--repo', GH_REPO, '--comment', a.comment])),
   'pr-state': (a) => {
     const r = shOut('gh', ['pr', 'view', a.pr, '--repo', GH_REPO, '--json', 'state,mergedAt'], { fresh: true });

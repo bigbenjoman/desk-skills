@@ -6,7 +6,8 @@
 // unmerged, naming the PR that fixed the base, is recorded done by that PR (as a park on another's
 // merged PR is, parks.mjs doneByOther), and has its worktree removed. No worker is spawned and nothing
 // parks. A repair for which no fixing PR can be named is recorded done with its own PR, closed, so the
-// next red spell admits a repair afresh.
+// next red spell admits a repair afresh. A base gone green only because its red run passed on a rerun was
+// not fixed: that repair is kept and goes on as an ordinary fix PR for the flaky check (repair-flaky.mjs).
 //
 // The snapshot:
 //   tickets    the queue's tickets, by key
@@ -18,8 +19,11 @@
 // Actions:
 //   push-fix {key}              -> null (nothing of its own to push) | { pr } | { why } (not pushed)
 //   superseded {key}            -> null (still needed) | { error } | { why: 'untested', words } (the base is red only on
-//                                  passes that tested nothing: kept open) | { why: 'green' | 'on-base', by: { pr, at } | null,
+//                                  passes that tested nothing: kept open) | { why: 'flaky', flaky } (kept open: the
+//                                  row's `flaky`, repair-flaky.mjs) | { why: 'green' | 'on-base', by: { pr, at } | null,
 //                                  sha?, mark? } (mark: the green read it closes on, kept as closed_green)
+//   flaky-ticket {key, flaky}   says it in the repair's ticket file
+//   flaky-pr {key, pr, flaky}   says it in the PR's body -> { ok, denied?, out? }
 //   pr-close {key, pr, comment} -> { ok, out }
 //   pr-state {pr}               -> { state: OPEN | CLOSED | MERGED, mergedAt } as gh reads it now, or null unread
 //                                  (read only where the close was refused)
@@ -29,6 +33,7 @@
 //   report (say)
 import { say, waitOn } from './shared.mjs';
 import { doneByFields } from './parks.mjs';
+import { flakyWords, openRepairPr } from './repair-flaky.mjs';
 import { untestedChecks, untestedWords } from '../base-red.mjs';
 import { shippedSet } from '../batch-state.mjs';
 
@@ -45,14 +50,6 @@ export function greenRead({ red, greenRec, base, began, closedGreen = null }) {
   return { green: (!red || red.branch !== base) && Number.isFinite(at) && at > began && mark !== closedGreen, at, mark };
 }
 
-// The repair's PR while it is open: its result or draft PR, unless the PR status reads it closed or merged.
-export const openRepairPr = (t) => {
-  const n = t.result?.pr ?? t.draft_pr ?? null;
-  if (n == null) return null;
-  const st = t.pr_status;
-  return st && String(st.pr ?? n) === String(n) && ['CLOSED', 'MERGED'].includes(st.state) ? null : n;
-};
-
 // A repair a worker could still be spawned on: not running, not merged, not already done by another
 // PR, and not done unless its PR is still open (a fix try, a conflict or a merge waits on it).
 export const repairCandidate = (t, isRepair) => isRepair(t.key) && t.state !== 'running' && !t.merged_at && !t.done_by
@@ -64,24 +61,44 @@ const short = (sha) => String(sha ?? '').slice(0, 12);
 // committed and left unpushed is the fix, pushed and opened as its PR (push-fix) rather than asked about.
 // Only the live red spell's own repair (repairKey, or its second, secondKey): one from an earlier spell
 // fixed another failure. Not one this step closed itself (closed_superseded, cleared by a requeue),
-// whose commits it judged needless. A handoff's next session pushes its own.
-export const unpushedRepair = (t, s) => s.isRepair(t.key) && s.repairKey != null && (t.key === s.repairKey || (s.secondKey != null && t.key === s.secondKey))
+// whose commits it judged needless. A handoff's next session pushes its own. One kept for a flaky check is
+// pushed whether the base is red or green.
+export const unpushedRepair = (t, s) => s.isRepair(t.key) && (!!t.flaky || (s.repairKey != null && (t.key === s.repairKey || (s.secondKey != null && t.key === s.secondKey))))
   && !t.closed_superseded && !t.merged_at && !t.done_by && !t.handoff
   && (t.state === 'failed' || t.state === 'done') && t.result?.pr == null && t.draft_pr == null;
+
+// A repair kept for a flaky check: recorded on its row and in its ticket file once, and in its PR's body
+// once for each PR it has. An earlier close as superseded no longer says anything of it.
+function* keepFlaky(t, flaky, s) {
+  if (!t.flaky) {
+    const kept = `${s.base} went green on a rerun, not on a fix (${flakyWords(flaky)})`;
+    if (s.dry) { yield say(t.key, 'recovered', `${t.key} (dry run): ${kept}: would keep it open to fix the check`); return; }
+    if (!(yield { type: 'write', key: t.key, fields: [`flaky=${JSON.stringify(flaky)}`, ...(t.closed_superseded ? ['closed_superseded=null'] : [])] })) return;
+    yield { type: 'flaky-ticket', key: t.key, flaky };
+    yield say(t.key, 'recovered', `${t.key}: ${kept}: kept open to fix the check`);
+  }
+  const pr = openRepairPr(t);
+  if (s.dry || pr == null || String(flaky.pr) === String(pr)) return;
+  const n = yield { type: 'flaky-pr', key: t.key, pr: String(pr), flaky };
+  if (n?.ok) yield { type: 'write', key: t.key, fields: [`flaky=${JSON.stringify({ ...flaky, pr: Number(pr) })}`] };
+  else yield waitOn(t.key, n?.denied ? 'grant' : 'rerun', `${t.key}: PR #${pr}'s body does not say its check is flaky yet (${String(n?.out ?? '').split('\n').pop()})`);
+}
 
 export function* decideSupersededRepairs(s) {
   for (const t of Object.values(s.tickets)) {
     // Nothing of its own to push goes on to the check below, as before.
     if (unpushedRepair(t, s) && !s.dry) {
       const p = yield { type: 'push-fix', key: t.key };
-      if (p?.pr) { yield say(t.key, 'done', `${t.key}: its worker left an unpushed fix while ${s.base} is still red: pushed ${t.branch} and opened draft PR #${p.pr}`); continue; }
-      if (p?.why) { yield waitOn(t.key, p.cause ?? 'step', `${t.key}: its worker left a fix while ${s.base} is still red, but the pass did not push it: ${p.why}`); continue; }
+      const unfixed = t.flaky ? `a check on ${s.base} is still flaky` : `${s.base} is still red`;
+      if (p?.pr) { yield say(t.key, 'done', `${t.key}: its worker left an unpushed fix while ${unfixed}: pushed ${t.branch} and opened draft PR #${p.pr}`); continue; }
+      if (p?.why) { yield waitOn(t.key, p.cause ?? 'step', `${t.key}: its worker left a fix while ${unfixed}, but the pass did not push it: ${p.why}`); continue; }
     }
     if (!repairCandidate(t, s.isRepair)) continue;
     const r = yield { type: 'superseded', key: t.key };
     if (!r) continue;
     if (r.error) { yield waitOn(t.key, 'rerun',`${t.key}: could not tell whether the red base it repairs is fixed elsewhere (${r.error}): left as it is`); continue; }
     if (r.why === 'untested') { yield waitOn(t.key, 'rerun',`${t.key}: kept open: ${r.words}`); continue; }
+    if (r.why === 'flaky') { yield* keepFlaky(t, r.flaky, s); continue; }
     const how = r.why === 'green' ? `${s.base} has gone green since it began${r.sha ? `, at ${short(r.sha)}` : ''}` : `its changes are all on ${s.base} already`;
     const by = r.by?.pr != null ? r.by : null;
     const fixed = by ? `PR #${by.pr} fixed ${s.base}` : `${s.base} was fixed by a change no PR could be named for`;

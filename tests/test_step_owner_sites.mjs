@@ -86,7 +86,7 @@ const LINES = {
     ["waiting(s.approval ?? 'step'", HERE], ['no merge driver is running to merge it', BASE],
   ],
   'pass/reconcile.mjs': [['its worktree ${d.path} is kept', MACHINE], ["type: 'failed', key: t.key, cause: 'step'", QUEUE]],
-  'pass/repair-superseded.mjs': [['its worker left a fix while', BASE]],
+  'pass/repair-superseded.mjs': [['its worker left a fix while', BASE], ["'s body does not say its check is flaky yet", BASE]],
   'pass/report.mjs': [["waitOn(key ?? null, 'step', l)", QUEUE]],
   'pass/shared.mjs': [],
   'pass/spawn-loop.mjs': [['may still push to', QUEUE]],

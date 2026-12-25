@@ -591,6 +591,7 @@ import {
   mergeStallItems,
 } from './pass/merge-stall.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
+import { flakyMoving, flakyNote } from './pass/repair-flaky.mjs';
 import * as SP from './pass/stuck-prs.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
@@ -3516,6 +3517,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
   for (const i of items) {
     i.actions = notNowLast(i.actions);
+    if (i.t.flaky) i.note = flakyNote(i.t, i.note);
     i.cause = causeOf(i);
     i.contract = contractOf(i);
     if (i.kind === 'ask') i.contract.missing = checkItem(i).missing ?? [];
@@ -3524,8 +3526,10 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const built = (x) => Object.keys(x.r?.q?.tickets ?? {}).indexOf(x.t.key);
   const heads = (a, b) => (a.r === b.r && (a.behind ?? 0) > 0 && built(a) >= 0 && built(b) >= 0 ? built(a) - built(b) : 0);
   items.sort((a, b) => (b.broken - a.broken) || (!!b.holdsAll - !!a.holdsAll) || ((b.behind ?? 0) - (a.behind ?? 0)) || heads(a, b) || ((a.since ?? Infinity) - (b.since ?? Infinity)) || a.t.key.localeCompare(b.t.key));
-  // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items.
-  const moving = [...scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)];
+  // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items. So is a
+  // repair kept for a flaky check whose row does not need the person.
+  const moving = flakyMoving([...inScope.flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)],
+    inScope, [...items, ...inScope.flatMap((r) => needsRows(r).map((x) => ({ r, t: x.t })))]);
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
   // Parked tickets a session has claimed: never the person's items, but listed with the resume their
