@@ -73,6 +73,13 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
   t('one the person put off is not asked', l.groups.map(keys), [['P-2']]);
 }
 
+{
+  // A finished ticket of one repo that another repo's ticket is held behind is a root on that other repo's map alone.
+  const l = list([batch({ 'H-1': held('B-9') }), batch({ 'B-9': { state: 'done' } }, { repo: 'acme__web' })]);
+  const m = l.groups.flatMap((g) => g.members).find((x) => x.key === 'B-9');
+  t('a member names the repo whose map has it as a root', [m?.repos, m?.map], [['acme__web'], 'acme__app']);
+}
+
 // ---- AC2: numbered, most valuable first, each with a recommendation
 {
   const l = list(batch({ 'A-1': asks('Which colour?', '2026-12-19T10:00:00.000Z'), 'A-2': asks('Check it on a real phone.'), 'A-3': asks('Needs a phone session.'), 'H-1': held('A-2'), 'H-2': held('A-3') }), { items: ['A-1', 'A-2', 'A-3'].map((key) => ({ r: { slug: 'acme__app', batch: null }, t: { key }, kind: 'parked', actions: [['resume'], ['not-now']] })) });

@@ -10,7 +10,7 @@ import { Hold, Unanswered } from './loading.jsx';
 import { mapUrl, readAgain } from './resources.js';
 import { inboxRootPath, MAP_ITEMS, mapPath, queueName, ticketPath } from './routes.js';
 import { useNow } from './usage-figures.js';
-import { plural } from './words.js';
+import { passAgo, plural } from './words.js';
 
 // How often a map on screen is read again: nothing on the change stream says a new one was built.
 const AGAIN_MS = 60 * 1000;
@@ -36,11 +36,6 @@ export function useMap(get, slug, again) {
 }
 
 const utc = (iso) => new Date(iso).toISOString().slice(11, 16);
-// How long ago `iso` was: "just now", "12 min ago", "3 h ago".
-function ago(iso, now) {
-  const m = Math.max(0, Math.floor((now - Date.parse(iso)) / 60000));
-  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${Math.floor(m / 1440)} d ago`;
-}
 
 // The names a root's tickets, or its question, are told by (unblock-page.mjs whyOf).
 function Why({ why }) {
@@ -76,7 +71,7 @@ function Notes({ map, go, routes, now, items }) {
   const health = routes.health && <NoteLink onClick={() => go('/health')}>Check health<span aria-hidden="true"> →</span></NoteLink>;
   return <>
     {map.failed ? <Note note={map.failed}>{health}</Note>
-      : map.stale && <Note note={{ title: 'This map may be out of date', text: `It was built ${ago(map.at, now)}. ${map.updating ? 'Desk is updating it now.' : 'Desk updates it every few minutes while its supervisor runs.'}` }}>{health}</Note>}
+      : map.stale && <Note note={{ title: 'This map may be out of date', text: `It was built ${passAgo(map.at, now)}. ${map.updating ? 'Desk is updating it now.' : 'Desk updates it every few minutes while its supervisor runs.'}` }}>{health}</Note>}
     {map.lost && <Note note={map.lost}><NoteLink onClick={items}>{map.lost.link}</NoteLink></Note>}
   </>;
 }
@@ -198,7 +193,7 @@ export function UnblockMap({ slug, at = null, go, get = (u, o) => fetch(u, o), s
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <h1 className={TITLE}>Unblock map</h1>
-          {drawn && <p className="m-0 ml-auto text-xs text-muted-fg" data-built="">{name} · Built {utc(map.at)} UTC · {map.updating ? 'updating…' : ago(map.at, now)}</p>}
+          {drawn && <p className="m-0 ml-auto text-xs text-muted-fg" data-built="">{name} · Built {utc(map.at)} UTC · {map.updating ? 'updating…' : passAgo(map.at, now)}</p>}
         </div>
         <span><TextLink className="text-[13px]" onClick={() => go(`/repos/${encodeURIComponent(slug)}`)}><span aria-hidden="true">← </span>{name} queue</TextLink></span>
       </header>
@@ -282,7 +277,7 @@ export function ByRoot({ read, slug, batch = null, rows, go, routes, putOff }) {
       ))}
       {!groups.length && !lost.length && <p data-empty="" className="m-0 rounded-lg border border-border bg-card px-5 py-10 text-center text-[13px] text-muted-fg">Nothing is holding this queue.</p>}
       {off > 0 && <p className="m-0 text-[13px] text-muted-fg">{off} {groups.length || lost.length ? 'more ' : ''}ticket{off === 1 ? ' is' : 's are'} put off, so {off === 1 ? 'it holds' : 'they hold'} nothing. <TextLink onClick={putOff}>View {off === 1 ? 'it' : 'them'}</TextLink></p>}
-      <p className="m-0 text-xs text-muted-fg" data-built="">Map built {utc(map.at)} UTC · {map.updating ? 'updating…' : ago(map.at, now)}</p>
+      <p className="m-0 text-xs text-muted-fg" data-built="">Map built {utc(map.at)} UTC · {map.updating ? 'updating…' : passAgo(map.at, now)}</p>
     </div>
   );
 }

@@ -24,6 +24,9 @@ const card = (title) => cards().find((c) => c.getAttribute('aria-label') === tit
 const press = (name, scope = screen) => act(async () => { fireEvent.click(scope.getByRole('button', { name })); });
 const PRODS = 'One round of production OKs, 4 together', SIGN = 'Sign off the lesson scripts';
 const detail = () => document.querySelector('[data-ask-detail]');
+// The list once the production OKs have left it, and one where a member of theirs was answered, so the group is another.
+const LEFT = { ...INBOX, items: INBOX.items.slice(0, 2), asks: ASKS.slice(0, 2) };
+const FEWER = { ...INBOX, asks: [...ASKS.slice(0, 2), { ...ASKS[2], seen: 'd'.repeat(16), title: 'One round of production OKs, 3 together', members: ASKS[2].members.slice(1) }] };
 
 beforeEach(() => { globalThis.requestAnimationFrame = (f) => setTimeout(f, 0); Element.prototype.scrollIntoView = vi.fn(); });
 afterEach(() => { cleanup(); client.clear(); window.localStorage.clear(); });
@@ -39,7 +42,7 @@ describe('the Inbox grouped by root', () => {
   });
 
   it('AC3 one answer to a group is sent once, for every member', async () => {
-    const { posts } = await open();
+    const { posts } = await open({ next: LEFT });
     await press(`Review and answer: ${PRODS}`);
     expect([...detail().querySelectorAll('[data-member]')].map((m) => m.dataset.member)).toEqual(PROD.map((r) => r.key));
     expect(within(detail()).getByRole('radio', { name: /approve/ }).checked).toBe(true);
@@ -51,7 +54,7 @@ describe('the Inbox grouped by root', () => {
   });
 
   it('keeps an answered group where it was once the list has dropped it', async () => {
-    await open({ next: { ...INBOX, items: INBOX.items.slice(0, 2), asks: ASKS.slice(0, 2) } });
+    await open({ next: LEFT });
     await press(`Not now: ${PRODS}`);
     expect(cards().map((c) => c.getAttribute('aria-label'))).toEqual([SIGN, 'Check the app on a phone', PRODS]);
     expect(card(PRODS).textContent).toContain('Put off on all 4 tickets.');
@@ -64,6 +67,54 @@ describe('the Inbox grouped by root', () => {
     await press(/Record "approve"/);
     expect(document.querySelector('[data-ask-failed]').textContent).toContain('DEMO-502: not recorded');
     expect(card(PRODS).textContent).not.toContain('Answered');
+  });
+
+  it('a refusal stays open with what each member said once the list has another group in its place, and takes no answer', async () => {
+    await open({ answer: { exit: 11, stdout: 'DEMO-502: not recorded.', stderr: '' }, status: 409, next: FEWER });
+    await press(`Review and answer: ${PRODS}`);
+    fireEvent.click(within(detail()).getByRole('radio', { name: /answer/ }));
+    fireEvent.change(within(detail()).getByRole('textbox'), { target: { value: 'Yes, after 18:00.' } });
+    await press(/Record "answer"/);
+    await waitFor(() => expect(cards().map((c) => c.dataset.ask)).toEqual(FEWER.asks.map((a) => a.seen)));
+    expect(document.querySelector('[data-ask-failed]').textContent).toContain('DEMO-502: not recorded.');
+    expect(document.querySelector('[data-ask-failed]').textContent).toContain('You wrote: Yes, after 18:00.');
+    expect(within(detail()).queryByRole('radio')).toBeNull();
+  });
+
+  it('a recorded answer that leaves the group listed says so, and it can be answered again', async () => {
+    await open();
+    await press(`Review and answer: ${PRODS}`);
+    await press(/Record "approve"/);
+    await waitFor(() => expect(document.querySelector('[data-ask-kept]')).toBeTruthy());
+    expect(card(PRODS).textContent).toContain('Your answer is recorded, and this is still listed.');
+    expect(within(card(PRODS)).getByRole('button', { name: /Review and answer/ })).toBeTruthy();
+  });
+
+  it('an item still listed once its answered group has left has its own card', async () => {
+    await open({ next: { ...LEFT, items: INBOX.items.slice(0, 3) } });
+    await press(`Not now: ${PRODS}`);
+    await waitFor(() => expect([...document.querySelectorAll('[data-card]')].map((c) => c.dataset.card)).toEqual([INBOX.items[2].id]));
+  });
+
+  it('a failure never takes the place of what is open since: it is offered', async () => {
+    await open({ answer: { exit: 11, stdout: 'DEMO-501: not recorded.', stderr: '' }, status: 409 });
+    await press(`Review and answer: ${SIGN}`);
+    await press(`Not now: ${PRODS}`);
+    expect(screen.getByRole('article', { name: 'DEMO-301 detail' })).toBeTruthy();
+    await press('Review', within(document.querySelector('[data-late-failure]')));
+    expect(detail().dataset.askDetail).toBe(ASKS[2].seen);
+    expect(document.querySelector('[data-late-failure]')).toBeNull();
+  });
+
+  it('Not now asks who owns a group that other tickets wait behind', async () => {
+    const { posts } = await open({ list: { ...INBOX, asks: [...ASKS.slice(0, 2), { ...ASKS[2], put_off: { needs_owner: true } }] }, next: LEFT });
+    await press(`Not now: ${PRODS}`);
+    expect(posts).toEqual([]);
+    const go = () => within(detail()).getByRole('button', { name: /Record "not-now"/ });
+    expect(go().disabled).toBe(true);
+    fireEvent.change(within(detail()).getByRole('textbox'), { target: { value: 'Dana' } });
+    await act(async () => { fireEvent.click(go()); });
+    expect(posts).toEqual([['/api/asks', { seen: ASKS[2].seen, action: 'not-now', text: 'Dana' }]]);
   });
 
   it('an answer that needs words waits for them, and sends them', async () => {

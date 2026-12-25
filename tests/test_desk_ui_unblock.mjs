@@ -37,7 +37,8 @@ const place = (slug, tickets, port) => {
     + `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${port}\` |\n\n## 4. Tooling\n\n| Field | Value |\n|---|---|\n| Tracker | \`none\` |\n`);
 };
 place('acme__shop', { 'S-1': asks('Check the menu on a real phone.'), 'S-2': asks('Needs a phone session: does it ring?'), 'S-3': asks('Which colour?'), 'S-4': held('S-1') }, 3700);
-place('acme__app', { 'A-1': asks('Try the drawer on your phone.') }, 3800);
+const awaiting = (question, body) => { const x = asks(question); return { ...x, park: { ...x.park, approve: { kind: 'jira-comment', target: 'W-1', body } } }; };
+place('acme__app', { 'A-1': asks('Try the drawer on your phone.'), 'W-1': awaiting('Product sign-off on the comment, awaiting approval.', 'Signed off by Sam.'), 'W-2': asks('Product sign-off on the copy.') }, 3800);
 
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const { makeUnblock } = await import('../desk/bin/desk-ui-unblock.mjs');
@@ -85,14 +86,18 @@ const phone = of(list, 'S-1');
 t('AC2 the Inbox has its items by root and action, across repos', [phone.act, phone.members.map((m) => m.key).sort(), of(list, 'S-3').members.length], ['phone', ['A-1', 'S-1', 'S-2'], 1]);
 t('AC2 each member names the list\'s own item for it', phone.members.every((m) => list.items.some((i) => i.id === m.items[0] && i.key === m.key)), true);
 t('AC6 and the map it is a root of', [phone.members.find((m) => m.key === 'S-1').map, root.ids.includes(phone.members.find((m) => m.key === 'S-1').id)], ['acme__shop', true]);
-t('it offers the answers every member takes, and never a drop', [phone.answers.map((a) => a.verb), phone.recommended, phone.put_off], [['done', 'answer'], 'done', true]);
+t('it offers the answers every member takes, and never a drop', [phone.answers.map((a) => a.verb), phone.recommended, phone.put_off], [['done', 'answer'], 'done', { needs_owner: true }]);
 t('the group counts what the map says its roots free', phone.tickets, root.frees + 1);
 
-const state = () => Object.fromEntries(['acme__shop', 'acme__app'].flatMap((s) => Object.entries(JSON.parse(readFileSync(queueOf(s), 'utf8')).tickets).map(([k, v]) => [k, v.state])));
+const state = (...slugs) => Object.fromEntries((slugs.length ? slugs : ['acme__shop', 'acme__app']).flatMap((s) => Object.entries(JSON.parse(readFileSync(queueOf(s), 'utf8')).tickets).map(([k, v]) => [k, v.state])));
 const was = state();
 t('a body that is not the route\'s is refused', [(await post({ seen: 'x', action: 'done' })).status, (await post({ seen: phone.seen, action: 'move' })).status, (await post({ seen: phone.seen, action: 'done', repo: 'x' })).status], [400, 400, 400]);
 const drop = await post({ seen: phone.seen, action: 'drop' }), bare = await post({ seen: phone.seen, action: 'answer' });
 t('an answer the app does not offer on the group records nothing', [drop.status, /nothing was recorded/.test(drop.body.stdout), bare.status, /needs words/.test(bare.body.stdout), state()], [409, true, 409, true, was]);
+const unowned = await post({ seen: phone.seen, action: 'not-now' });
+t('nor does a put-off naming no owner, where a ticket waits behind one of them', [unowned.status, /needs words/.test(unowned.body.stdout), state()], [409, true, was]);
+const sign = of(list, 'W-1'), waved = await post({ seen: sign.seen, action: 'approve' }), worded = await post({ seen: sign.seen, action: 'answer', text: 'Yes.' });
+t('nor any answer that would send on a write one of them holds for approval', [sign.members.map((m) => m.key).sort(), sign.answers, waved.status, worded.status, state()], [['W-1', 'W-2'], [], 409, 409, was]);
 const gone = await post({ seen: '0'.repeat(16), action: 'done', text: 'It rings.' });
 t('nor does one to a group that asks something else by now', [gone.status, /has changed since it was shown/.test(gone.body.stdout), state()], [409, true, was]);
 const res = await post({ seen: phone.seen, action: 'answer', text: 'All three work on my phone.' });
@@ -101,6 +106,22 @@ t('AC3 one answer is recorded on every member, in each repo', [res.status, brief
 t('AC3 and on no other ticket', [state()['S-3'], state()['S-4']], [was['S-3'], was['S-4']]);
 t('the next list has the group gone', of(await inbox(), 'S-1') ?? null, null);
 t('the answer is audited without its words', readFileSync(join(HOME, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8').includes('All three work'), false);
+
+{
+  // A list another process builds between the check and the answer has a new ticket under the group's number.
+  const { answerGroup, askList, inboxAsks } = await import('../desk/bin/ask-groups.mjs'), { collect } = await import('../desk/bin/needs-you.mjs'),{ digestDir } = await import('../desk/bin/digest.mjs');
+  const staging = () => askList().groups.find((g) => g.act === 'staging'), late = { 'T-1': asks('Check the banner on staging.') };
+  place('acme__late', late, 3900);
+  const checked = staging();
+  place('acme__late', { ...late, 'T-2': asks('Open staging and check the menu.') }, 3900);
+  const now = staging(), said = answerGroup({ n: checked.n, group: checked, verb: 'answer', text: 'The banner shows.' });
+  t('an answer reaches only the members it was checked against', [now.n === checked.n, now.members.length, said.ok, state('acme__late')['T-2'], state('acme__late')['T-1'] === 'parked'], [true, 2, true, 'parked', false]);
+  // One still listed still asks, whatever was recorded on it: put off and brought back, say.
+  const file = join(digestDir(), 'asks.json'), kept = JSON.parse(readFileSync(file, 'utf8')), [m] = staging().members;
+  writeFileSync(file, JSON.stringify({ ...kept, answered: { ...kept.answered, [m.id]: { at: ago, action: 'not-now', text: '', since: m.since, repos: m.repos } } }));
+  const back = of({ asks: inboxAsks(collect({ reads: null }).items) }, 'T-2');
+  t('a group whose items are still listed is not answered, and says what was', [back.answered, back.members[0].answered.action], [null, 'not-now']);
+}
 
 server.close();
 console.log(fails ? `${fails} FAILED` : 'all ok');

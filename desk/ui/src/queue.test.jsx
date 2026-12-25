@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Queue, WAITING_SHOWN, passAgo } from './queue.jsx';
+import { Queue, WAITING_SHOWN } from './queue.jsx';
+import { passAgo } from './words.js';
 import { json } from './test-server.js';
 import { ALPHA, BETA } from './two-queues.fixture.js';
 

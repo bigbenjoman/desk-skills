@@ -13,8 +13,8 @@ import { mapDrawn, mapLinks, mapState } from './unblock-refresh.mjs';
 
 const RETRY_MS = 60 * 1000;
 
-// `rebuild()` runs the refresh (unblock-refresh.mjs) and resolves once it has ended; `dir` is where it writes.
-export function makeUnblock({ rebuild, now = Date.now, dir } = {}) {
+// `rebuild()` runs the refresh (unblock-refresh.mjs) and resolves once it has ended.
+export function makeUnblock({ rebuild, now = Date.now } = {}) {
   let running = null, tried = -Infinity;
   const behind = () => {
     if (running || now() - tried < RETRY_MS) return;
@@ -24,7 +24,7 @@ export function makeUnblock({ rebuild, now = Date.now, dir } = {}) {
   return {
     read(slug) {
       if (!E.configuredRepos().some((r) => r.slug === slug)) return { status: 404, json: { error: { code: 'repo', message: 'That is not a configured repo.' } } };
-      const state = mapState({ now: now(), dir }), r = state.repos.find((x) => x.slug === slug) ?? null, drawn = mapDrawn(slug, { dir }), failed = r?.failed ?? state.failed;
+      const state = mapState({ now: now() }), r = state.repos.find((x) => x.slug === slug) ?? null, drawn = mapDrawn(slug), failed = r?.failed ?? state.failed;
       if (!drawn || !r || r.old || failed) behind();
       const updating = !!running;
       if (!drawn) return { status: 200, json: { slug, name: r?.name ?? null, at: null, stale: false, lost: null, updating, failed: failed && { title: "The unblock map couldn't be built", text: `The last try failed because ${failed.why}. Desk tries again on its next check.`, detail: failed.detail } } };

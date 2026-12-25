@@ -14,6 +14,15 @@ export const stageName = (label) => String(label ?? '').replace(/^(\S+)\s+(\S)/,
 export const decoded = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 // A time as epoch ms, from an ISO string or as it came, or null with none.
 export const ms = (at) => { const t = typeof at === 'number' ? at : Date.parse(at ?? ''); return Number.isFinite(t) ? t : null; };
+// How long ago a pass ran or a map was built, as the screens say it: just now, 12m ago, 2h ago, 3d ago.
+export function passAgo(iso, now = Date.now()) {
+  if (!iso) return null;
+  const m = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000));
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m}m ago`;
+  if (m < 1440) return `${Math.floor(m / 60)}h ago`;
+  return `${Math.floor(m / 1440)}d ago`;
+}
 // Each vendor of the fallback order, Claude first, as the screens name it.
 export const VENDOR_NAME = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex' };
 // A commit as the window shows it: its first 8 characters.

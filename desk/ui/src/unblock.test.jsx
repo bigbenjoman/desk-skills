@@ -128,6 +128,14 @@ describe('the Queue by root', () => {
     expect([...document.querySelectorAll('[data-counts] [data-figure]')].map((f) => [f.dataset.figure, f.querySelector('dd').textContent])).toEqual([['running', '0'], ['ready', '0'], ['held', '60'], ['merging', '0'], ['done', '14']]);
   });
 
+  it("AC1 names it on the Board's cards too", async () => {
+    await open(`/repos/${SLUG}`);
+    await press('Board');
+    const cell = (key) => words(document.querySelector(`[data-card="${key}"] [data-held-by]`));
+    await waitFor(() => expect(cell('DEMO-143')).toBe('Held byEpic pull request, #40Desk'));
+    expect(cell('DEMO-302')).toBe('Held bySign off the lesson scriptsYou');
+  });
+
   it('AC1 groups the held tickets by root, the first open, with those put off apart', async () => {
     const { go } = await open(`/repos/${SLUG}`);
     await press('By root');

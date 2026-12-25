@@ -1,11 +1,11 @@
 // The Inbox's groups: what one answer settles, a card per action, the one that frees the most first (needs-you's list
 // `asks`, ask-groups.mjs inboxAsks). A group's answer is sent once, and ask-groups records it on every member; one
 // that is a single item of the list is answered in that item's own detail.
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { TextLink } from './boards.jsx';
 import { useWritesBlocked } from './connection.jsx';
 import { Kbd } from './frame.jsx';
-import { AnswerCard, READ_MS, shellArg, useAnswerKeys } from './inbox.jsx';
+import { AnswerCard, shellArg, useAnswerKeys } from './inbox.jsx';
 import { mapPath } from './routes.js';
 import { Button, clock, WriteButton } from './system.jsx';
 import { capital, counted, plural } from './words.js';
@@ -20,6 +20,7 @@ const DOES = {
   requeue: ['Each goes back to a worker.', null],
   start: ['Each starts once a worker is free.', null],
   reject: ['Each is turned down.', null],
+  'not-now': ['Put off with an owner named, as other tickets wait behind it.', 'Who owns it while it is put off?'],
 };
 const TICKET = /^[A-Z][A-Z0-9]*-\d+$/;
 const command = (ask, verb, text) => ['node', '~/.claude/desk/bin/ask-groups.mjs', ...['answer', '--seen', ask.seen, verb, ...(text.trim() ? [text] : [])].map(shellArg)].join(' ');
@@ -37,8 +38,9 @@ export function askLead(asks, answered) {
 }
 
 // One group's card, as the approved board draws it: what it frees, what it asks, what desk recommends, and the ways
-// on. `answered` is the action it has been answered with, else null.
-export function AskCard({ ask, name, on, read, answered, busy = false, toggleRead, select, notNow, go, rowRef }) {
+// on. `answered` is the action it has been answered with, else null; `kept` that an answer was recorded and it is
+// still listed.
+export function AskCard({ ask, name, on, read, answered, kept = false, busy = false, toggleRead, select, notNow, go, rowRef }) {
   const said = ask.members.slice(0, 3), more = ask.members.length - said.length, one = ask.members.length === 1;
   const root = ask.members.find((m) => m.map), repos = [...new Set(ask.members.flatMap((m) => m.repos))];
   return (
@@ -58,6 +60,7 @@ export function AskCard({ ask, name, on, read, answered, busy = false, toggleRea
           </div>
           {ask.price && <p className="m-0 text-[13px] leading-5"><b className="font-semibold">Price:</b> {ask.price}</p>}
           <p className="m-0 text-[13px] leading-5 break-words"><b className="font-semibold">Recommended:</b> {capital(ask.recommendation)}</p>
+          {kept && <p role="status" className="m-0 text-[13px] leading-5">Your answer is recorded, and this is still listed.</p>}
         </>}
         <div className="flex flex-wrap items-center gap-2">
           {!answered && <>
@@ -72,25 +75,20 @@ export function AskCard({ ask, name, on, read, answered, busy = false, toggleRea
 }
 
 // A group's detail: every member with its own question, then the one answer they all take. `result` is the last
-// answer sent, { phase, action, out, message, at }; `open(id)` shows one member's own item.
-export function AskDetail({ ask, compact, answered, result, send, open, has }) {
+// answer sent, { phase, action, text, out, message, at }; `open(id)` shows one member's own item. `changed` is
+// whether the list no longer has this group, so it takes no answer; `off`, new each time, is Not now chosen on its card.
+export function AskDetail({ ask, compact, answered, result, changed = false, off = null, send, open, has }) {
   const [chosen, setChosen] = useState(ask.recommended);
   const [text, setText] = useState('');
-  const [hint, setHint] = useState(null);
-  const opened = useRef(Date.now()), field = useRef(null), blocked = useWritesBlocked();
+  useEffect(() => { if (off) setChosen('not-now'); }, [off]);
+  const field = useRef(null), blocked = useWritesBlocked();
   const busy = result?.phase === 'busy', failed = ['refused', 'failed', 'nothing'].includes(result?.phase) ? result : null, n = ask.members.length;
-  const options = ask.answers.map((a, i) => ({ id: a.verb, action: a.verb, label: a.verb, run: 'record', n: i + 1, recommended: a.verb === ask.recommended, needs_text: a.needs_text,
+  const options = [...ask.answers, ...(ask.put_off?.needs_owner ? [{ verb: 'not-now', needs_text: true, hint: null }] : [])].map((a, i) => ({ id: a.verb, action: a.verb, label: a.verb, run: 'record', n: i + 1, recommended: a.verb === ask.recommended, needs_text: a.needs_text,
     why: DOES[a.verb]?.[0] ?? null, note: a.hint, ask: DOES[a.verb]?.[1] ?? undefined }));
   const o = options.find((x) => x.id === chosen) ?? null, words = o?.needs_text ? text : '';
   const why = blocked ?? (!o ? 'Choose an answer first.' : o.needs_text && !text.trim() ? 'Write your answer first.' : null);
-  const go = () => { if (!why && !busy && !answered) send(o.action, words); };
-  const press = () => {
-    if (answered || busy) return;
-    if (Date.now() - opened.current < READ_MS) { setHint('Read the question first, then press ⏎.'); return; }
-    setHint(why);
-    go();
-  };
-  useAnswerKeys({ press, options, choose: (id) => { setChosen(id); setHint(null); }, blocked: busy || !!answered });
+  const closed = busy || changed || !!answered, go = () => { if (!why && !closed) send(o.action, words); };
+  const { hint, choose, press } = useAnswerKeys({ act: go, why, closed, options, setChosen, blocked: closed });
   const LABEL = 'text-[11px] font-semibold tracking-[.07em] text-muted-fg uppercase';
   return (
     <article aria-label={`${ask.title} detail`} data-ask-detail={ask.seen} className="flex min-h-0 flex-1 flex-col">
@@ -123,10 +121,16 @@ export function AskDetail({ ask, compact, answered, result, send, open, has }) {
             <span id="ask-answer" className={LABEL}>Your answer</span>
             {ask.price && <p className="m-0 text-[13px] leading-5"><b className="font-semibold">Price:</b> {ask.price}</p>}
             <p className="m-0 text-[13px] leading-5 break-words"><b className="font-semibold">Recommended:</b> {capital(ask.recommendation)}</p>
-            {!options.length ? <p className="m-0 text-[13px] text-muted-fg">No one answer settles {n === 1 ? 'this' : 'all of these'} from here. {ask.members.some((m) => m.items.some(has)) ? 'Open each one to answer it.' : 'Desk takes it off the list once it sees it done.'}</p> : <>
+            {result?.phase === 'kept' && (
+              <div role="status" data-ask-kept="" className="flex flex-col gap-1.5 rounded-lg border border-border bg-subtle px-3.5 py-3 text-[13px] leading-[19px]">
+                <span className="font-semibold">Your answer is recorded, and this is still listed:</span>
+                <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap">{result.out}</pre>
+              </div>
+            )}
+            {changed ? <p data-ask-changed="" className="m-0 text-[13px] text-muted-fg">The list has changed since you answered. Anything still waiting on you is on it as it is now.</p> : !options.length ? <p className="m-0 text-[13px] text-muted-fg">No one answer settles {n === 1 ? 'this' : 'all of these'} from here. {ask.members.some((m) => m.items.some(has)) ? 'Open each one to answer it.' : 'Desk takes it off the list once it sees it done.'}</p> : <>
               <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
                 <div role="radiogroup" aria-labelledby="ask-answer" className={`flex flex-col gap-2 ${busy ? 'opacity-60' : ''}`}>
-                  {options.map((c) => <AnswerCard key={c.id} c={c} on={chosen === c.id} name={ask.seen} choose={() => { setChosen(c.id); setHint(null); }} text={text} setText={setText} press={press} field={field} free={c.note ? capital(c.note) : ''} />)}
+                  {options.map((c) => <AnswerCard key={c.id} c={c} on={chosen === c.id} name={ask.seen} choose={() => choose(c.id)} text={text} setText={setText} press={press} field={field} free={c.note ? capital(c.note) : ''} />)}
                 </div>
               </fieldset>
               <div className="mt-1 flex flex-wrap items-center gap-3" data-actions="">
@@ -143,6 +147,7 @@ export function AskDetail({ ask, compact, answered, result, send, open, has }) {
               <div role="alert" data-ask-failed="" className="flex flex-col gap-1.5 rounded-lg border border-fail-bd bg-fail-bg px-3.5 py-3 text-[13px] leading-[19px]">
                 <span className="font-semibold"><span aria-hidden="true" className="mr-2 text-fail">×</span>Desk didn't record that on every one. Each line says what happened:</span>
                 <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap">{failed.out || failed.message}</pre>
+                {changed && failed.text?.trim() && <p className="m-0 break-words whitespace-pre-wrap">You wrote: {failed.text}</p>}
               </div>
             )}
           </section>

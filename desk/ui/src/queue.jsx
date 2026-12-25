@@ -22,20 +22,11 @@ import { stageOf, STATE, StateTag, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
 import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers } from './queue-writes.jsx';
 import { ByRoot, useMap } from './unblock.jsx';
+import { passAgo } from './words.js';
 
 // Above this many, the Waiting group starts collapsed behind "Show all <n> waiting".
 export const WAITING_SHOWN = 20;
 export const LIVE_SESSION = 'A Claude session is running this batch instead of the supervisor.';
-
-// How long ago a pass was, as the Repos and Queue headers say it: just now, 12m ago, 2h ago, 3d ago.
-export function passAgo(iso, now = Date.now()) {
-  if (!iso) return null;
-  const m = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000));
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m}m ago`;
-  if (m < 1440) return `${Math.floor(m / 60)}h ago`;
-  return `${Math.floor(m / 1440)}d ago`;
-}
 
 // Who runs the passes and when the last was, as one line with its glyph's colour: { text, tone, title }.
 export function passLine({ supervisor_off: off, live, run_by: by, last, next }, lastPass = null, now = Date.now()) {
@@ -264,7 +255,7 @@ function List({ id, q, rows: listed, held, narrow, name, open, known, page, work
   );
 }
 
-function Board({ id, q, rows: listed, open, known, page }) {
+function Board({ id, q, rows: listed, held, open, known, page }) {
   const [box, focused] = useLeftFocus(id, 'data-card');
   const done = listed.filter((x) => x.group === 'done').length;
   return (
@@ -287,6 +278,7 @@ function Board({ id, q, rows: listed, open, known, page }) {
                   </span>
                   {x.title && <span className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
                   {x.need && <span className="text-muted-fg"><Need x={x} known={known} open={open} browse={q.jira_browse} /></span>}
+                  {isHeld(x) && held.has(heldKey(x)) && <div data-held-by=""><span className="block text-xs text-muted-fg">Held by</span><HeldBy item={held.get(heldKey(x))} /></div>}
                 </article>
               ))}
             </section>
