@@ -187,7 +187,7 @@ t('and a symlinked .desk-fixtures', `${existsSync(join(outside, 'F-1'))} ${readF
   const cp6 = copyFixtures({ state, key: 'P-1', worktree: join(dir, 'wt6') });
   t('DS-1904 a program already in the fixtures folder is not copied into the worktree', `${cp6.copied.join(' ')} | ${cp6.refused.map((r) => r.name).join(' ')}`, `${kept} | elf macho run.sh tool.exe universal`);
 }
-t('the repo state of a named batch\'s',`${repoStateOf(batchState) === repoState} ${repoStateOf(repoState) === repoState}`, 'true true');
+t('the repo state of a named batch\'s', `${repoStateOf(batchState) === repoState} ${repoStateOf(repoState) === repoState}`, 'true true');
 
 // Every place that describes §4 Live reads says where the command runs: a clean checkout of the
 // default branch, never the ticket's worktree.
