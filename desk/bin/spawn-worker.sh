@@ -679,19 +679,22 @@ $CHECKS" ;;
   # are cross-vendor (codex-review yes, codex installed, the codex lever on): a model the subscription
   # refuses runs at its fallback, and one with no fallback served (exit 78) is a configuration fault
   # naming the setting and the role, and the worker is not
-  # spawned, rather than every review it runs falling to same-vendor unsaid. Any other probe outcome
+  # spawned, rather than every review it runs falling to same-vendor unsaid. This host's codex lacking a
+  # flag desk passes is no reason to stop work: needs-you lists it and each verdict names it. Any other probe outcome
   # (a limit, a wait, signed out) is the review's own to meet, as it was.
   if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
     PROBE_RC=0
     PROBE_ERR="$(cd "$WT" && desk_timeout 300 node "$BIN/desk-codex.mjs" probe 2>&1 >/dev/null </dev/null)" || PROBE_RC=$?
     case "$PROBE_RC" in
       0) printf '  %-6s %-8s ok\n' CODEXM probe ;;
-      78) while IFS= read -r line; do
+      78) if grep -q "^desk-codex: config fault: this host's " <<< "$PROBE_ERR"; then
+            echo "  CODEXM skipped  ($(grep -m 1 "config fault: " <<< "$PROBE_ERR" | cut -c13-400); reviews will be same-vendor)"
+          else while IFS= read -r line; do
             case "$line" in "desk-codex: config fault: "*) echo "  CODEXM FAIL     (${line#desk-codex: })" ;; esac
           done <<EOF
 $PROBE_ERR
 EOF
-          fail=1; EXTRA_FAIL=1 ;;
+          fail=1; EXTRA_FAIL=1; fi ;;
       *) echo "  CODEXM skipped  (desk-codex probe exited $PROBE_RC, which the review meets itself: $(grep -m 1 . <<< "$PROBE_ERR" | cut -c1-200))" ;;
     esac
   fi

@@ -63,11 +63,12 @@
 // (DS-1474): `desk-codex: config fault: config §3b Codex review <role> model <model> is not servable
 // on <the subscription> …` on stderr for each refused model, no answer, exit 78. The review does not
 // run codex then: it records the fault line as the results file's `codex.fault`, so a verdict that ran
-// same-vendor for it says why.
+// same-vendor for it says why. A codex CLI that lacks a flag desk passes (host-eligibility.mjs
+// codexCliFault) is one too, `desk-codex: config fault: this host's <version> does not accept <flag> …`.
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
 // 76 the review waits for its subscription · 77 codex ran another model than the role runs at · 78 a
-// configured model the login cannot serve, with no fallback it serves · 2 usage · 3 lever
+// configured model the login cannot serve, with no fallback it serves, or a codex CLI lacking a flag · 2 usage · 3 lever
 // off or §3 refuses.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -84,6 +85,7 @@ import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 import { HOLD, isFixedNativeModel, nativeConfig, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
 import { slowHold, slowWhy } from './codex-holds.mjs';
+import { codexCliFault } from './host-eligibility.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
@@ -153,6 +155,8 @@ const choose = (role) => {
   const slug = ownSlug();
   try { pick = codexCallLogin({ slug, held: role === 'probe' ? null : readHeld(slug) }); } catch (e) { pick = { dead: `the review logins could not be read (${e.message})` }; }
   if (pick.dead) { say(`${pick.dead}, so no ${tool()} call ran`); process.exit(75); }
+  const cliFault = tool() === 'codex' && codexCliFault({ env: pick.env });
+  if (cliFault) { say(`config fault: ${cliFault.why}`); process.exit(EXIT_FAULT); }
   if (role === 'probe') writeHeld(slug, pick.sub);
   if (pick.wait) waitExit(pick.wait.why, pick.wait.until);
   if (pick.runner !== 'codex' || !routeGuard(pick.env)) waitExit(HOLD);

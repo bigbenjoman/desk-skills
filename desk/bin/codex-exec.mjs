@@ -14,7 +14,8 @@
 // `codex exec --sandbox read-only --skip-git-repo-check`, on Desk's fixed model,
 // ended at config §3b Codex review's timeout. Stdout is codex's final message alone. Exit: codex's own,
 // 124 timed out (`codex-exec: timed out after <n>s` on stderr: the review records the seat as died,
-// "timed out"), 127 codex did not start, 1 no final message, 2 usage. After the call it says the model
+// "timed out"), 127 codex did not start, 78 this host's codex lacks a flag desk passes, so none ran
+// (`codex-exec: config fault: …`), 1 no final message, 2 usage. After the call it says the model
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
 import { fixedExec, FIXED_MODEL, HOLD, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
@@ -299,6 +300,9 @@ async function review(rest) {
     if (E.permission('codex-review') === 'no') { say('config §3 codex-review is no'); process.exit(3); } } catch (e) { say(e.message); process.exit(2); }
   const { codexCallLogin } = await import('./codex-login.mjs');
   const pick = codexCallLogin({ slug: E.repoSlug() });
+  const { codexCliFault } = await import('./host-eligibility.mjs');
+  const cliFault = !pick.dead && pick.runner === 'codex' && codexCliFault({ env: pick.env });
+  if (cliFault) { say(`config fault: ${cliFault.why}`); process.exitCode = 78; return; }
   if (pick.dead || pick.wait || pick.runner !== 'codex') {
     say(pick.dead ?? pick.wait?.why ?? HOLD);
     process.exitCode = 1;

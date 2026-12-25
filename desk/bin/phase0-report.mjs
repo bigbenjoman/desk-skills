@@ -40,7 +40,7 @@ import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
 import { pinDisagrees } from './lever-pin.mjs';
 import { initModel, startModels } from './launched-model.mjs';
-import { checkEligibility, cliVersion, hostEvidence, readRights } from './host-eligibility.mjs';
+import { checkEligibility, cliVersion, codexCliFault, hostEvidence, readRights } from './host-eligibility.mjs';
 import { ticketRework, ticketStarts, stage7Of, reworkSummary } from './rework.mjs';
 import { toolOutcomes, codexCalls, waitCalls, deskReads, startOpener } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
@@ -857,7 +857,7 @@ if (isMain()) {
       // A Codex start's sign-in is its own login folder's, never the default ~/.codex.
       const codex = opt('--runner') === 'codex';
       let host = null;
-      try { host = hostEvidence({ runner: codex ? 'codex' : 'claude', model: start.model, env: codex ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') ?? '' } : process.env }); } catch { /* recorded as not read */ }
+      try { host = hostEvidence({ runner: codex ? 'codex' : 'claude', model: start.model, env: codex ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') ?? '' } : process.env }); if (codex) codexCliFault(); } catch { /* recorded as not read */ }
       const claude = host?.cli === 'claude' ? host.cli_version : claudeVersion();
       console.log(spawnLine({ ticket, ...start, claude, host, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
         finderFallback: opt('--finder-fallback'), escalate: opt('--escalate'), textStep: opt('--text-step'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));

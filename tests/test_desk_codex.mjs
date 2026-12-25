@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseCodexReview, parseCodexRiskyPaths } from '../desk/bin/desk-env.mjs';
 import { finderRun } from '../desk/bin/codex-exec.mjs';
+import { POLICY_FLAGS, codexCliFile } from '../desk/bin/host-eligibility.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -62,6 +63,8 @@ const catalog = (slugs) => {
 catalog(['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6.1-astra', 'gpt-6.1-terra']);
 const fake = join(T, 'bin', 'codex');
 writeFileSync(fake, `#!/usr/bin/env bash
+if [ "$1 $2" = "exec --help" ]; then cat "${T}/help"; exit 0; fi
+if [ "$1" = --version ]; then cat "${T}/version"; exit 0; fi
 if [ "$1 $2" = "mcp list" ]; then [ -f "${T}/latehold" ] && cp "${T}/latehold" "$CODEX_HOME/.desk-slow-starts"; echo '[]'; exit 0; fi
 m="$(printf '%s\\n' "$@" | grep -A1 -x -- -m | tail -1)"
 echo "provider: openai" >&2
@@ -92,6 +95,12 @@ case "$(cat "${T}/mode")" in
 esac
 `);
 chmodSync(fake, 0o755);
+// The fake's version and the flags its \`exec --help\` lists, less \`drop\`.
+const cliAt = (version, drop = []) => {
+  writeFileSync(join(T, 'version'), `codex-cli ${version}\n`);
+  writeFileSync(join(T, 'help'), `Usage: codex exec [OPTIONS] [PROMPT]\n${POLICY_FLAGS.codex.filter((f) => !drop.includes(f)).map((f) => `      ${f} <VALUE>\n`).join('')}`);
+};
+cliAt('0.180.0');
 const mode = (m) => writeFileSync(join(T, 'mode'), m);
 const config = (name, levers, row = '') => {
   const p = join(T, `${name}.md`);
@@ -121,7 +130,7 @@ const env = (cfg) => {
   for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete e[k];
   // No subscriptions file, whatever this computer has: the call keeps the caller's environment
   // (test_codex_login.mjs covers the subscriptions).
-  return { ...e, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(T, 'state'),
+  return { ...e, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_HOME: join(T, 'desk'), DESK_AUTOPILOT_STATE: join(T, 'state'),
     DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md'), CODEX_HOME: join(T, 'codex') };
 };
 const codex = (args, { cfg = ON, input } = {}) => {
@@ -455,6 +464,30 @@ t('DS-1856 lever-off review suppresses an unexpected model and quarantines the l
   [77, '', 'gpt-5.6-sol', true, false, true]);
 rmSync(join(T, 'ranmodel'));
 rmSync(join(T, 'codex', '.desk-model-mismatch'));
+
+// DS-1935: a codex CLI that lacks a flag desk passes runs no review call, lever on or off, and says why.
+{
+  const calls = () => existsSync(join(T, 'calls'));
+  const faultLine = (tool, version, flag) => `${tool}: config fault: this host's codex-cli ${version} does not accept ${flag}, which desk passes on its codex calls, so none ran; upgrade it with: codex update\n`;
+  mode('probe');
+  t('DS-1935 AC3 a CLI listing every flag runs the review, and is recorded with none missing',
+    [codex(['probe']).out, JSON.parse(readFileSync(codexCliFile(undefined, join(T, 'desk')), 'utf8')).flags_missing], ['CODEX_OK\n', []]);
+  cliAt('0.150.1', ['--no-subagents']);
+  for (const args of [['probe'], ['finder', 'x'], ['refuter', 'x']]) {
+    r = codex(args);
+    t(`DS-1935 AC2 ${args[0]}: exit 78, codex not called, the version, flag and upgrade named`, [r.status, r.out, r.calls, r.err], [78, '', 0, faultLine('desk-codex', '0.150.1', '--no-subagents')]);
+  }
+  rmSync(join(T, 'calls'), { force: true });
+  r = review(['x']);
+  t('DS-1935 AC2 the lever-off review form does the same', [r.status, r.out, calls(), r.err], [78, '', false, faultLine('codex-exec', '0.150.1', '--no-subagents')]);
+  cliAt('0.151.0', ['--no-subagents', '--cd']);
+  t('DS-1935 an upgrade that still lacks a flag stays ineligible, named at its own version', review(['x']).err, faultLine('codex-exec', '0.151.0', '--no-subagents, --cd'));
+  cliAt('0.180.0');
+  t('DS-1935 AC3 one that lacks none runs again, with nothing to clear', [review(['x']).status, calls()], [0, true]);
+  writeFileSync(join(T, 'help'), 'no help here\n');
+  t('DS-1935 help that cannot be read is no fault: the call runs', review(['x']).status, 0);
+  cliAt('0.180.1');
+}
 
 // DS-1279: a Claude or OpenCode Go reviewer's call command lines (codex-exec.mjs claudeReviewCall). A fake
 // claude, and a fake node standing in for worker-endpoint.mjs's, record their argv and answer as claude -p
