@@ -485,6 +485,11 @@ How to turn what you find into rows:
   needs, one span each in the Build form: a `generate` script, `prisma generate` where there is a
   `schema.prisma`, an OpenAPI or GraphQL codegen step. Workers may run exactly these and nothing
   wider, with no lock. `none` is a fine answer, and changes nothing.
+- **Generated files.** Propose the tracked files a command writes: what §4 Codegen, a docs or client
+  generator or a test run rewrites, and files whose header says they are generated, as the narrowest
+  globs that cover them (`` `docs/reference/**` ``). Say that with §3b "Unblock pass" `on` desk
+  discards uncommitted changes to them, their diff saved first, where they alone freeze a worktree, so
+  a file anyone edits by hand never goes in. `none` is the default, and discards nothing.
 - **Storybook.** Propose it where a package has a `.storybook/` folder: the static build (`storybook
   build`, often a `build-storybook` script), never `storybook dev`, in its directory and through the
   package manager as its scripts run it, e.g. `` `apps/web: pnpm build-storybook` ``. Workers run

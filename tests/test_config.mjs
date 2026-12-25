@@ -1316,6 +1316,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   const ADDED_ROWS = [
     'test-signin|4|Test sign-in', // DS-804
     'env-placeholders|4|Env placeholder prefixes', // DS-1801
+    'generated-files|4|Generated files', // DS-1814
     'tz-test-cmd|4|Timezone tests', // DS-1605
     'health-fixes|4|Health fixes', // DS-1800
     'roadmap-page|4|Roadmap page', // DS-1698
