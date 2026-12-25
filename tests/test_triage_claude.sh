@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: triage on a Claude coding login (DS-1941)
 # layer: L2
-# covers: desk/bin/triage-claude.mjs desk/bin/triage-hold.mjs desk/bin/triage-route.mjs desk/bin/triage.sh desk/bin/intake.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-settings.mjs
+# covers: desk/bin/triage-claude.mjs desk/bin/triage-hold.mjs desk/bin/triage-tool-check.mjs desk/bin/triage-route.mjs desk/bin/triage.sh desk/bin/intake.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-settings.mjs
 # The real triage.sh, route and admission with a stub claude on PATH: which login, model and read limits
 # each call gets, a usage limit, and a route that cannot run triage as one needs-you item for the repo.
 # Scratch HOME, repo and logins only.
@@ -33,6 +33,7 @@ for a in "$@"; do
   [ "$prev" != -p ] || prompt="$a"
   prev="$a"
 done
+printf '%s %s %s\n' "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM" "$GIT_CONFIG_VALUE_0" > "$T/gitenv"
 printf '%s %s %s\n' "$me" "${FORCE_PROMPT_CACHING_5M:-unset}" "${ANTHROPIC_API_KEY:-nokey}" >> "$T/logins"
 printf '{"type":"system","subtype":"init","session_id":"s-%s","model":"%s"}\n' "$n" "${STUB_MODEL:-claude-opus-5-6}"
 case "${STUB_CLAUDE:-}" in
@@ -81,8 +82,9 @@ check "AC1: the record holds the answer, the lane check and the route it ran on"
 claude_flags(){ has "$1" --setting-sources "" && has "$1" --strict-mcp-config && has "$1" --tools Bash,Read && has "$1" --model opus \
   && has "$1" --permission-mode dontAsk && has "$1" --max-budget-usd "$2" && has "$1" --output-format stream-json && ! has "$1" --allowedTools; }
 check "AC1: each pass has the read-only flags, its budget and the model family, never a version" 'claude_flags 0 3 && claude_flags 1 2'
-check "AC1: its settings allow git reads and no edit or write, and deny the env files and git writes" \
-  'jq -e ".permissions | (.allow | index(\"Bash(git show:*)\")) and (.allow | all(test(\"^(Edit|Write)\") | not)) and (.deny | index(\"Bash(git commit:*)\")) and (.deny | any(test(\"^Read.*[.]env\")))" "$T/settings.0.json" > /dev/null && jq -e ".model == \"opus\"" "$T/settings.1.json" > /dev/null'
+check "AC1: no tool is allowed by rule, one hook decides each call, and the refusals behind it stay" \
+  'jq -e "(.permissions.allow == []) and (.hooks.PreToolUse | length == 1) and (.permissions.deny | index(\"Bash(git commit:*)\")) and (.permissions.deny | any(test(\"^Read.*[.]env\")))" "$T/settings.0.json" > /dev/null && jq -e ".model == \"opus\"" "$T/settings.1.json" > /dev/null'
+check "AC1: git reads no config but the checkout's in the call" '[ "$(cat "$T/gitenv")" = "/dev/null 1 false" ]'
 check "AC1: the run is counted with its two sessions" '[ "$(tail -n1 "$T/state/triage/runs.jsonl" | jq -c "[.calls, .sessions]")" = "[2,[\"s-0\",\"s-1\"]]" ]'
 fresh; out=$(bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "AC1: unchanged inputs on the same login keep the record with no call" '[ $rc -eq 0 ] && [ "$(calls)" = 0 ] && [[ "$out" == *"record kept"* ]]'
@@ -146,6 +148,39 @@ sed 's/| `standby` |$/| `off` |/' "$T/pinned.md" > "$T/off.md"
 DESK_SUBSCRIPTIONS="$T/off.md" run
 check "AC3: a pin to a login set off runs on no other login, and names the repo's pin as the setting" \
   '[ $rc -eq 1 ] && [ "$(calls)" = 0 ] && jq -r .route "$HOLD" | grep -qx "Claude other" && jq -r .fix "$HOLD" | grep -q "coding pin in .*desk-env subscription set <repo> coding"'
+
+# A route that resolves but cannot run the call is the same: one line, one item, and no ticket blamed.
+for k in three-thing four-thing; do printf '# %s\n\nSource: the user\n\nFix it.\n\n## Acceptance criteria\n- AC1: Given x, when y, then z\n\n## Design\nNo UI.\n\n## Out of scope\nNothing.\n\n## Verification\nThe suite.\n' "$k" > "$T/state/tickets/$k.md"; done
+admit2(){ fresh; out=$(cd "$T/repo" && node "$B/intake.mjs" admit three-thing four-thing --by ben --json 2>&1); rc=$?; res=$(grep '^{' <<< "$out" | tail -1); }
+one_hold(){ [ "$(jq -r ".lines[]" <<< "$res" | grep -c "triage cannot run")" = 1 ] && [ "$(jq -c "[(.failed | sort), .untriaged]" <<< "$res")" = '[["four-thing","three-thing"],[]]' ] && ! grep -q '"handed"' "$T/state/intake.json" 2>/dev/null \
+  && [ "$(items | jq -c "[.[].key]")" = '["triage-route:repo"]' ] && items | jq -r ".[0].need" | grep -q "$1"; }
+rm -f "$HOLD"
+for i in 1 2 3; do STUB_CLAUDE=refused admit2; done
+check "AC3: a login refused at the call is one line and one item for two tickets, naming the sign-in, neither handed on after three tries" 'one_hold "HTTP 401.*Sign it in, in a terminal"'
+i=$(items); (cd "$T/repo" && node "$B/triage-route.mjs" resolve > /dev/null)
+check "AC3: the route resolving again does not drop it, as no call has worked" '[ "$(items)" = "$i" ]'
+STUB_CLAUDE=limit STUB_RESET=$RESET run
+check "AC3: nor does a usage limit" '[ $rc -eq 3 ] && [ "$(items)" = "$i" ]'
+admit2
+check "AC3: the next good call admits both and the item is gone" '[ "$(jq -c ".admitted | sort" <<< "$res")" = "[\"four-thing\",\"three-thing\"]" ] && [ "$(items)" = "[]" ]'
+STUB_CLAUDE=refused DESK_CONFIG="$T/config-sem.md" run
+check "AC3: a login refused at a semantic check is the same item, its reason in the failure" '[ $rc -eq 1 ] && [[ "$out" == *"semantic checks did not finish"*"triage route: the Claude API refused the login with HTTP 401"* ]] && [ "$(items | jq length)" = 1 ]'
+DESK_SUBSCRIPTIONS="$T/pinned.md" bash -c "cd '$T/repo' && node '$B/triage-route.mjs' resolve" > /dev/null
+check "AC3: a route that now names another login drops it" '[ "$(items)" = "[]" ]'
+out=$(cd "$T/repo" && STUB_CLAUDE=hang node "$B/triage-route.mjs" call "$(node "$B/triage-route.mjs" resolve)" 1 'Triage ticket x' 2>&1)
+check "AC3: a call that timed out is no fault of the route's" '[[ "$out" == *"timed out"* ]] && [ ! -f "$HOLD" ]'
+R="$(cd "$T/repo" && node "$B/triage-route.mjs" resolve)"; NODE="$(command -v node)"
+out=$(cd "$T/repo" && PATH=/usr/bin:/bin "$NODE" "$B/triage-route.mjs" call "$R" 20 'Triage ticket x' 2>&1)
+check "AC3: a claude that is not there is the route's" '[[ "$out" == *"could not run claude"* ]] && [ "$(items | jq length)" = 1 ]'
+# Without its tool check triage asks the model nothing.
+rm -f "$HOLD"; mkdir -p "$T/broken/desk"; cp -R "$SRC/desk/bin" "$T/broken/desk/bin"; ln -s "$SRC/desk/templates" "$T/broken/desk/templates"; ln -s "$SRC/skills" "$T/broken/skills"; BB="$T/broken/desk/bin"
+for how in missing broken open; do
+  case "$how" in missing) rm "$BB/triage-tool-check.mjs" ;; broken) echo 'throw new Error("x");' > "$BB/triage-tool-check.mjs" ;; open) echo 'process.exit(0);' > "$BB/triage-tool-check.mjs" ;; esac
+  fresh
+  out=$(cd "$T/repo" && node "$BB/triage-route.mjs" call "$R" 20 'Triage ticket x' 2>&1); rc=$?
+  check "a tool check that is $how holds triage before any call, and the item says so" '[ $rc -eq 1 ] && [ "$(calls)" = 0 ] && [[ "$out" == *"triage is held: the check on what it may read does not hold"* ]] && items | jq -r ".[0].need" | grep -q "triage-tool-check.mjs"'
+done
+rm -f "$HOLD"
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

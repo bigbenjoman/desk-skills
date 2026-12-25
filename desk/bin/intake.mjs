@@ -1112,18 +1112,20 @@ async function intake({ state, query, reg, now }) {
     else if (t.rec) recs[key] = t.rec;
     else triageFailed({ key, why: t.why, reg, now, lines, handed });
   }
-  sayHeld();
   writeIntake(state, reg);
   const order = blockersFirst(recs);
   let started = null;
   for (const key of order) {
     const s = await settle(key, recs[key], { state, reg, now, by: 'intake', started, lines, admitted, hand });
     started = s.started;
+    if (s.routeHeld) { held = s.routeHeld; routeHeld.push(key); }
     if (s.stop) {
+      sayHeld();
       if (s.result === 'start_failed') { reg.last_run = null; writeIntake(state, reg); }
       return done({ started });
     }
   }
+  sayHeld();
   return done({ started });
 }
 
@@ -1209,6 +1211,7 @@ async function settle(key, rec, { state, reg, now, by, started, lines, admitted,
       lines.push(`intake: ${key} held until ${hold.join(', ') || 'its blockers'} ${hold.length === 1 ? 'lands' : 'land'} on batch ${to}'s base, then joins it: ${r.elsewhere.why}`);
       return out('held');
     }
+    if (j.routeHeld) return out('retry', { routeHeld: j.routeHeld });
     if (j.why) {
       hand(key, `${r.elsewhere.why}, but it was not admitted there: ${j.why}`);
       // On needs-you too, with the refusal, until the ticket is admitted: intake never tries it again.
@@ -1280,7 +1283,7 @@ export async function admitByHand(keys, { state = E.stateDir(), by = 'hand', fro
 // blockers there, and every unfinished ticket there whose files it shares, so it waits for their PRs
 // to merge, and its blockers in no batch until each is Done and on the batch's base.
 // -> {batch, base, held, outside, rec} or {why}, with `limit` when that triage stopped at a usage limit,
-// `untriaged` when it failed short of one, and `failed` when a service did (its intake busy, its queue unread).
+// `routeHeld` when the route cannot run triage, `untriaged` when it failed short of either, and `failed` when a service did (its intake busy, its queue unread).
 async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false, untilRelease = false }) {
   const b = liveFeatureBatches().find((x) => x.name === epic);
   if (!b) return { why: `batch ${epic} is no longer live: run /desk-admit ${key} again` };
@@ -1299,7 +1302,7 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false, 
     // A hold also carries its typed condition (`hold`), so intake records the ticket held, not handed.
     return { why: s.routed ?? s.refuse ?? `${s.text}: run /desk-admit ${key} again once ${s.hold.length === 1 ? 'it has' : 'they have'} landed`, ...(s.hold ? { hold: s } : {}) };
   }
-  if (!t.rec) return { why: `${t.why} in feature batch ${epic}: ${triageAgain(t, key)}`, limit: t.limit ?? null, failed: !!t.held, untriaged: !t.limit && !t.held };
+  if (!t.rec) return { why: `${t.why} in feature batch ${epic}: ${triageAgain(t, key)}`, limit: t.limit ?? null, routeHeld: t.held ?? null, failed: !!t.held, untriaged: !t.limit && !t.held };
   let fq;
   try { fq = readQueueAt(b.queue); } catch (e) { return { why: `feature batch ${epic}'s queue cannot be read (${e.message})`, failed: true }; }
   const base = fq.base ?? (E.configValue('default-branch') || 'main');
@@ -1358,6 +1361,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
   // Those a coding route that cannot run triage left untriaged, said in one line at the end.
   const heldKeys = [];
   let routeHeld = null;
+  const routeStops = (key, held) => { routeHeld = held; heldKeys.push(key); failed.add(key); refused.push(key); };
   // The tickets ownTicket assigned to the person in this call, for a caller that says so (candidates.mjs admitRun).
   const assigned = [];
   const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], failed: [...failed], untriaged: [...triageFailed], plan, epics, assigned, ...extra });
@@ -1490,7 +1494,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
       routed.push(key);
       return say(`${key} ${s.routed}`);
     }
-    if (t.held) { routeHeld = t.held; heldKeys.push(key); failed.add(key); refused.push(key); return undefined; }
+    if (t.held) return routeStops(key, t.held);
     if (!t.rec) { (t.limit ? limited : triageFailed).add(key); return refuse(key, `${t.why}: ${triageAgain(t, key)}`); }
     if (isEpic({ name: t.rec.type })) {
       if (untilRelease) return refuse(key, 'an epic: admitting it starts its feature batch and drafts its plan, which no hold keeps back: admit its children with --until-release instead');
@@ -1564,6 +1568,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
     if (joinTo) {
       if (limit) return putOff(key);
       const j = await joinFeature(key, joinTo, { by, say, freeOnBase: !!onto, untilRelease });
+      if (j.routeHeld) return routeStops(key, j.routeHeld);
       limit ??= j.limit ?? null;
       if (j.limit) limited.add(key);
       if (j.failed) failed.add(key);
@@ -1793,6 +1798,7 @@ async function pushOne(key, { state, now }) {
     return result(t === 'handed' ? EXIT.SHOW_PERSON : EXIT.NOTHING_YET);
   }
   const s = await settle(key, rec, { state, reg, now, by: 'push', started: null, lines, admitted, hand });
+  if (s.routeHeld) lines.push(heldLine([key], s.routeHeld));
   const code = { admitted: EXIT.GO_ON, retry: EXIT.NOTHING_YET, start_failed: EXIT.NOTHING_YET, held: EXIT.NOTHING_YET }[s.result] ?? EXIT.SHOW_PERSON;
   return result(code, { admitted: s.result === 'admitted', batch: s.batch ?? null });
 }

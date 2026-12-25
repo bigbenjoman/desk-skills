@@ -6,21 +6,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { checkLogin } from './logins.mjs';
+import { SILENT } from './codex-holds.mjs';
+import { KIND_LABEL, checkLogin, signInCommand } from './logins.mjs';
 import { catalogPath } from './codex-catalog.mjs';
 import { codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { CODEX_EFFORT, outcome, workerEnv } from './codex-worker.mjs';
 import { codexReading, reviewCallEvidence } from './codex-usage.mjs';
 import { claudeTriageCall, claudeTriageRoute, claudeTriageUsage } from './triage-claude.mjs';
-import { noteTriageHold } from './triage-hold.mjs';
+import { noteRouteResolved, noteTriageHold, routeFault } from './triage-hold.mjs';
 import { keepFresh, logCall, logLimit } from './triage-log.mjs';
 import { profileFault, triageProfile } from './triage-profile.mjs';
 import { resetText } from './usage-limit.mjs';
 import { configuredRoute, nativeConfig } from './worker-policy.mjs';
 
+const overridden = () => !!process.env.DESK_SUBSCRIPTION?.trim();
 // The repo's coding subscription: its Codex login, or null where it codes on Claude.
 function codingSubscription() {
-  if (process.env.DESK_SUBSCRIPTION?.trim()) throw new Error('DESK_SUBSCRIPTION names another route, and triage runs only on the repo\'s own coding pin: unset it');
+  if (overridden()) throw new Error('DESK_SUBSCRIPTION names another route, and triage runs only on the repo\'s own coding pin: unset it');
   const picked = configuredRoute();
   if (!picked) throw new Error('the coding subscriptions could not be read');
   if (!picked.codex && !picked.go) return null;
@@ -75,8 +77,7 @@ export function triageRoute({ allowFull = false } = {}) {
 function holdFor(error) {
   const picked = configuredRoute();
   const row = picked?.codex ?? picked?.go ?? picked?.login ?? picked?.off;
-  const kind = picked?.codex ? 'Codex' : picked?.go ? 'OpenCode Go' : 'Claude';
-  const route = row ? `${kind} ${row.name}` : picked?.email ? `the Claude account ${picked.email}` : picked ? 'no Claude login' : 'which could not be read';
+  const route = row ? `${KIND_LABEL[row.tool]} ${row.name}` : picked?.email ? `the Claude account ${picked.email}` : picked ? 'no Claude login' : 'which could not be read';
   const setting = picked?.source === 'default' ? 'this computer\'s coding default (`desk-env subscription default coding <n>`)'
     : `${picked?.from ?? `the coding pin in ${E.subscriptionsPath()}`} (\`desk-env subscription set <repo> coding <n>\`)`;
   return { route, why: error.message, fix: `${error.fix ? `${error.fix}, or change` : 'Change'} ${setting} to a Claude or Codex login that is signed in` };
@@ -91,16 +92,32 @@ function readLimits(route) {
     skills: E.skillsDir(), creds: E.credsDir(), envFiles: envFiles && !E.isNone(envFiles) ? envFiles : [] });
 }
 
-// Recheck the same route and the read limits at each launch. Only the host writes the model's final JSON
-// to evidence. Every call asked of codex is a line of the triage log, whatever came of it.
+// One call on `route`, a fault of the route's own recorded for needs-you and a call that answers clearing it.
 export async function triageCall(route, prompt, timeout) {
-  if (JSON.stringify(triageRoute()) !== JSON.stringify(route)) throw new Error('the coding route changed during triage');
+  let on = null;
+  try {
+    const now = JSON.stringify(triageRoute());
+    if (now !== JSON.stringify(route)) throw Object.assign(new Error('the coding route changed during triage'), { routeFault: false });
+    on = now;
+    const message = await callOn(route, prompt, timeout);
+    noteTriageHold(null);
+    return message;
+  } catch (e) {
+    if (!e.usageLimit && !on && !overridden()) e.routeFault ??= true;
+    if (e.routeFault) noteTriageHold({ ...holdFor(e), ...(on ? { on } : {}) });
+    throw e;
+  }
+}
+
+// The read limits are checked at each launch. Only the host writes the model's final JSON
+// to evidence. Every call asked of codex is a line of the triage log, whatever came of it.
+async function callOn(route, prompt, timeout) {
   if (route.runner === 'claude') return claudeCall(route, prompt, timeout);
   // The limits deny the person's own git config, which git refuses to start without reading.
   const env = { ...workerEnv(process.env, route.home), GIT_CONFIG_GLOBAL: '/dev/null' };
   const limits = readLimits(route);
   const fault = profileFault(limits, env);
-  if (fault) throw new Error(`triage is held: ${fault}`);
+  if (fault) throw routeFault(`triage is held: ${fault}`);
   const dir = mkdtempSync(join(tmpdir(), 'desk-triage-'));
   const last = join(dir, 'last.json');
   const since = Date.now();
@@ -127,6 +144,13 @@ export async function triageCall(route, prompt, timeout) {
       until: () => (until = codexReading({ dir: route.home }).until), timeout });
     if (end.kind === 'limit') throw limitError(route.name, until);
     if (end.kind === 'held') throw limitError(route.name, Math.ceil(end.until / 1000), 'by a hold after slow starts');
+    // A slow start is waited out, and a prompt too long to pass is the ticket's.
+    if (r.error && r.error !== SILENT && !/E2BIG/.test(r.error)) throw routeFault(verdict.why);
+    // Read from what Codex ended on alone: what it printed before may be the ticket's words.
+    const ended = { ...r, tail: String(r.tail ?? '').trim().split('\n').at(-1) };
+    if (outcome(ended, { label: route.name, signIn: 'codex login', state: () => 'unknown', until: () => null, timeout }).kind === 'signed-out') {
+      throw routeFault('its sign-in is refused', `Sign it in, in a terminal: ${signInCommand(codingSubscription())}`);
+    }
     throw new Error(verdict.why);
   }
   if (!evidence.log || evidence.ran.model !== route.model || evidence.ran.effort !== route.effort) {
@@ -152,14 +176,15 @@ if (isMain) {
   const [cmd, route, seconds, prompt] = process.argv.slice(2);
   try {
     if (cmd === 'resolve') {
-      console.log(JSON.stringify(triageRoute({ allowFull: route === '--after' })));
-      noteTriageHold(null);
+      const now = triageRoute({ allowFull: route === '--after' });
+      console.log(JSON.stringify(now));
+      noteRouteResolved(now);
     }
     else if (cmd === 'call') process.stdout.write(await triageCall(JSON.parse(route), prompt, Number(seconds)));
     else throw new Error('expected resolve or call');
   } catch (e) {
     // An override in the caller's environment is no setting of the repo's.
-    if (cmd === 'resolve' && !process.env.DESK_SUBSCRIPTION?.trim()) noteTriageHold(e.usageLimit ? null : holdFor(e));
+    if (cmd === 'resolve' && !overridden()) { if (e.usageLimit) noteRouteResolved(); else noteTriageHold(holdFor(e)); }
     console.error(e.usageLimit ? `USAGE LIMIT: ${process.env.DESK_TRIAGE_TICKET} ${e.message}` : `FAIL: triage route: ${e.message}`);
     process.exitCode = e.usageLimit ? 3 : 1;
   }

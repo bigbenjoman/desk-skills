@@ -113,7 +113,7 @@ function eachRepo(batches) {
   return [...repos.values()];
 }
 // ---- a repo whose coding subscription cannot run triage (triage-hold.mjs): one item a repo -------------
-// No ticket there is triaged or admitted until its route resolves, which drops the item, so done records
+// No ticket there is triaged or admitted until a triage runs, which drops the item, so done records
 // nothing. Put off as the one cause it is.
 export const TRIAGE_ROUTE = 'triage-route';
 export function triageRouteItems(batches) {
@@ -121,7 +121,7 @@ export function triageRouteItems(batches) {
 }
 // The item, in batch `r`, for the hold readTriageHold gave.
 export function triageRouteItem(r, hold) {
-  const done = 'the next triage there whose route resolves drops this item; until one does, it stays';
+  const done = 'the next triage that runs there drops this item; until one does, it stays';
   return { r, dir: standingDir(r), t: { key: `${TRIAGE_ROUTE}:repo` }, item: { kind: TRIAGE_ROUTE, repoLevel: true,
     need: `${one(holdText(hold))}. No ticket of ${r.slug} is triaged or admitted until it can. ${one(hold.fix)}`,
     putOffNeed: `${hold.route}: ${one(hold.why)}`,

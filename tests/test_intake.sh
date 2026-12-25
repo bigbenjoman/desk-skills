@@ -128,7 +128,7 @@ sh "$T/gate.sh" "$T/gates/\$1\${DESK_BATCH:+@\$DESK_BATCH}"
 [ -n "\${DESK_BATCH:-}" ] && echo "\$1 \$DESK_BATCH \${DESK_DEFAULT_BRANCH:-unpinned}" >> "$T/triage.batch"
 rm -f "\$DESK_AUTOPILOT_STATE/triage/\$1.calls"
 [ -f "$T/recs/\$1.calls" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.calls" "\$DESK_AUTOPILOT_STATE/triage/\$1.calls"; }
-[ -f "$T/route.held" ] && { cp "$T/route.held" "\$DESK_AUTOPILOT_STATE/coding-route-hold.json"; echo "FAIL: triage route: signed out" >&2; exit 1; }
+{ [ -f "$T/route.held" ] || { [ -n "\${DESK_BATCH:-}" ] && [ -f "$T/recs/\$1.batchheld" ]; }; } && { echo '{"at":"2026-12-25T00:00:00Z","route":"Claude work","why":"signed out","fix":"Sign it in"}' > "\${DESK_AUTOPILOT_STATE%/batches/*}/coding-route-hold.json"; echo "FAIL: triage route: signed out" >&2; exit 1; }
 [ -f "$T/recs/\$1.fails" ] && { echo "triage: claude exited 1" >&2; exit 1; }
 [ -f "$T/recs/\$1.failonce" ] && { rm -f "$T/recs/\$1.failonce"; echo "FAIL: \$1 produced no triage record at \$DESK_AUTOPILOT_STATE/triage/\$1.json" >&2; exit 1; }
 [ -f "$T/recs/\$1.authfails" ] && { echo "FAIL: \$1 produced no triage record: HTTP 401. That is the login, not the session limit" >&2; exit 1; }
@@ -474,7 +474,7 @@ check "a triage that fails is not admitted, and is tried again next run" '[ "$(q
 out=$(intake); out=$(intake)
 check "after three failed triages it goes to the digest" 'grep -q "^handed: triage failed" <<< "$(handed F-1)"'
 # A coding route that cannot run any triage (triage-hold.mjs) is no ticket's fault.
-echo '{"at":"2026-12-25T00:00:00Z","route":"Claude work","why":"signed out","fix":"Sign it in"}' > "$T/route.held"
+touch "$T/route.held"
 rec R-1 A; rec R-2 A; search R-1 R-2; out=$(intake); out=$(intake); out=$(intake)
 check "DS-1941 AC3: a route that cannot run triage is said once a run for every ticket it holds, and none goes to the digest" \
   '[ "$(grep -c "R-1" <<< "$out")" = 1 ] && [ "$(grep -c "R-2" <<< "$out")" = 1 ] && grep -q "2 ticket(s) not triaged (R-1, R-2): triage cannot run on this repo.s coding subscription, Claude work: signed out" <<< "$out" && [ "$(handed R-1)" = none ]'
@@ -1085,6 +1085,13 @@ rec V-4 C '"epic":{"key":"V-1","summary":"a feature"}'; rm -f "$T/state/asks.jso
 search V-4; out=$(intake)
 check "DS-1222 AC4: a child whose join is refused is handed on with the reason" '[ "$(vget tickets.V-4)" = undefined ] && [ "$(handed V-4)" = "handed: V-4 is a child of epic V-1, whose feature batch V-1 is running: it joins that batch, never another, but it was not admitted there: lane C: needs a plan" ]'
 check "DS-1222 AC4: needs-you lists it with that reason until it is admitted" '[ "$(jq -c ".asks[] | select(.text == \"settle why V-4 could not join batch V-1, then /desk-admit V-4: lane C: needs a plan\") | [.until, .settles]" "$T/state/asks.json")" = "[[\"V-4\"],\"admit\"]" ] && grep -q "^needs-you: recorded V-4.s refusal from batch V-1$" <<< "$out"'
+# A route that stops running triage between the two triages is no refusal of the ticket's.
+rec V-6 A '"epic":{"key":"V-1","summary":"a feature"}'; touch "$T/recs/V-6.batchheld"; rm -f "$T/state/asks.json"
+search V-6; out=$(intake); out=$(intake); out=$(intake)
+check "DS-1941 AC3: a child whose feature batch's triage meets a route that cannot run is tried again, with one line and no refusal recorded" \
+  '[ "$(vget tickets.V-6)" = undefined ] && [ "$(handed V-6)" = none ] && [ ! -f "$T/state/asks.json" ] && [ "$(grep -c "V-6) *: triage cannot run\|(V-6): triage cannot run" <<< "$out")" = 1 ]'
+rm -f "$T/recs/V-6.batchheld" "$DESK_HOME/repos/acme__widgets/coding-route-hold.json" "$T/state/coding-route-hold.json"; out=$(intake)
+check "DS-1941 AC3: and joins the batch once the route works" '[ "$(vget tickets.V-6.state)" = triaged ]'
 # DS-1136: V-5's blocker landed on main but not on the feature batch's base, so a rule holds it there.
 rec V-5 A '"epic":{"key":"V-1","summary":"a feature"}'; rm -f "$T/state/asks.json"
 printf '{"ticket":"V-5","mode":"on","verdict":"hold","why":"blocked by X-8, outside any batch, not yet landed: held until it lands","until":["X-8"],"base":"feat/V-1","settles":true,"hard_lane":null,"model_calls":0}\n' > "$T/recs/V-5.batchrules.json"
@@ -2276,7 +2283,7 @@ check "push AC3: a lane C ticket is not admitted, is handed to the digest as int
 check "push AC3: so are a blocking lint finding, open questions and size XL" \
   '[ "$rc_PB_1$rc_PQ_1$rc_PX_1" = 111111 ] && [ "$(handed PB-1)" = "handed: lint (blocking): no acceptance criteria" ] && [ "$(handed PQ-1)" = "handed: open question(s): which plan tier?" ] && [ "$(handed PX-1)" = "handed: size XL: it needs splitting before a worker takes it" ]'
 check "push AC3: no tick is started for a ticket not admitted" '[ "$(count "$T/wake.calls")" = 0 ]'
-echo '{"at":"2026-12-25T00:00:00Z","route":"Claude work","why":"signed out","fix":"Sign it in"}' > "$T/route.held"
+touch "$T/route.held"
 rec PR-1 A; out=$(push PR-1); rc=$?; rm "$T/route.held" "$T/state/coding-route-hold.json"
 check "DS-1941 AC3: a push on a route that cannot run triage exits 10, to push again, and hands nothing to the digest" \
   '[ $rc -eq 10 ] && [ "$(handed PR-1)" = none ] && grep -q "1 ticket(s) not triaged (PR-1): triage cannot run" <<< "$out"'

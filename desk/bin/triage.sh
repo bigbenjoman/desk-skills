@@ -205,7 +205,7 @@ SEMANTIC="$STATE/triage/$TICKET.semantic.pending.json"
 SEMANTIC_CALLS="$STATE/triage/$TICKET.semantic.calls"
 rm -f "$SEMANTIC"
 semantic_checks() {
-  local rc=0 n=0
+  local rc=0 n=0 why=''
   rm -f "$SEMANTIC_CALLS"
   (cd "$MAIN" && node "$DESK_RUN_BIN/triage-checker.mjs" run "$TICKET" --base "$BASE" --pending "$@") 2> "$SEMANTIC_CALLS.log" || rc=$?
   if [ -f "$SEMANTIC_CALLS" ]; then
@@ -215,9 +215,10 @@ semantic_checks() {
   else
     cat "$SEMANTIC_CALLS.log" >&2
   fi
+  why="$(tail -n 1 "$SEMANTIC_CALLS.log")"
   rm -f "$SEMANTIC_CALLS" "$SEMANTIC_CALLS.log"
   if [ "$rc" -eq 3 ]; then grep '^USAGE LIMIT: ' "$LOG" >&2 || true
-  elif [ "$rc" -ne 0 ]; then echo "FAIL: $TICKET semantic checks did not finish (log: $LOG)" >&2; fi
+  elif [ "$rc" -ne 0 ]; then echo "FAIL: $TICKET semantic checks did not finish (log: $LOG): $why" >&2; fi
   return "$rc"
 }
 case "$RULES_RC" in

@@ -3,7 +3,7 @@
 //
 //   worker-settings.mjs worker --ticket <TICKET> --wt <worktree> --out <file>
 //                              [--branch <branch>] [--database <name|none|shared>] [--dry]
-//   worker-settings.mjs triage --out <file>
+//   worker-settings.mjs triage --policy <file> --out <file>
 //
 // Prints one `CONFIG_DENIED: <§3 key> (<setting>)` line per capability the user's config §3 does not
 // grant, so the spawner can tell the worker what it must park on instead of attempting; one
@@ -109,8 +109,8 @@ for (let i = 0; i < rest.length; i++) {
   if (k === '--dry') opt.dry = true;
   else if (k.startsWith('--')) opt[k.slice(2)] = rest[++i];
 }
-if (!['worker', 'triage'].includes(mode) || !opt.out || (mode === 'worker' && (!opt.ticket || !opt.wt))) {
-  console.error('usage: worker-settings.mjs worker --ticket <TICKET> --wt <worktree> --out <file> [--branch <b>] [--database <db|none|shared>] [--dry]\n       worker-settings.mjs triage --out <file>');
+if (!['worker', 'triage'].includes(mode) || !opt.out || (mode === 'worker' ? !opt.ticket || !opt.wt : !opt.policy)) {
+  console.error('usage: worker-settings.mjs worker --ticket <TICKET> --wt <worktree> --out <file> [--branch <b>] [--database <db|none|shared>] [--dry]\n       worker-settings.mjs triage --policy <file> --out <file>');
   process.exit(2);
 }
 if (mode === 'worker' && (!E.SAFE_ID.test(opt.ticket) || opt.ticket.includes('..'))) { console.error(`FAIL: ticket '${opt.ticket}' is not a safe id`); process.exit(2); }
@@ -314,7 +314,7 @@ const GIT_DENY = [
   ' config', ' -c*', ' -C*', ' --git-dir*', ' --work-tree*', ' --exec-path*', ' --namespace*', ' --config-env*',
   ' stash', ' worktree add', ' worktree remove', ' worktree move', ' submodule', ' filter-branch', ' update-ref',
   ' * --upload-pack*', ' * --receive-pack*', ' *--exec=*', ' rebase *--exec*', ...shortFlag(' rebase', '-x'),
-  ' *--output*', ' grep *--open-files-in-pager*', ...shortFlag(' grep', '-O'),
+  ' *--output*', ' grep *--op*', ...shortFlag(' grep', '-O'),
   // `git diff --no-index` prints any two files, an env file included; `--no-i` is its shortest prefix.
   // A path that climbs out of the tree (`git diff ../x .env`) implies it. `git blame --contents <file>`
   // prints any file too (`--con` is its shortest prefix).
@@ -342,27 +342,13 @@ const JIRA_TRANSITION_DENY = [...bash('desk-jira', ' transition *'), ...exact('d
 const JIRA_NEVER = [' link', ' unlink'];
 
 if (mode === 'triage') {
-  // Read-only by construction: no Edit and no Write, as the host writes the model's answer to the record.
-  // A triage call runs in the main checkout, beside the real env files, where a recursive search
-  // (`grep -rn KEY .`), a glob (`cat .e*`) or a list file (`file -f .e*`) names no env file for a
-  // deny rule to match, and the working-directory check allows it. So it gets no shell read command
-  // and no desk-jira command that reads a local file (`md2wiki`, `lint`): it reads files with the
-  // Read tool, which the env-file Read rules cover, and with git, which reads only
-  // tracked files: `--no-index` (and `git diff` given a path outside the tree, which implies it),
-  // `--untracked`, `--no-exclude-standard`, blame's revision and contents files, and input redirects
-  // are denied.
-  allow.push(
-    ...bash('git', ...GIT_READ), ...GIT_READ_EXACT.flatMap((t) => exact('git', t)),
-    ...bash('desk-jira', ...JIRA_READ),
-    ...bash('gh', ' pr list', ' pr view', ' issue view'),
-  );
+  // Every tool call is decided by triage-tool-check.mjs, the hook set below. No tool is allowed by rule,
+  // and these refusals stand behind it.
   deny.push(
     ...READ_DENY, ...CREDS_DENY, ...CLOUD_DENY, ...envDeny([MAIN_ROOT].filter(Boolean)),
     ...READS.flatMap((b) => bash(b)),
-    // git takes any unique prefix of a long option: `--u` is `--untracked`, `--no-e` `--no-exclude-standard`.
     ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree', ' grep *--u*', ' grep *--no-e*',
       ' diff /*', ' diff * /*', ' diff ~/*', ' diff * ~/*', ' blame *-S*', ' blame *--ignore-rev*'),
-    // Input read from a file (`git cat-file --batch-check < .env` echoes each line): no redirect at all.
     'Bash(*<*)',
     ...bash('gh', ...GH_DENY, ' pr create', ' pr edit', ' pr comment', ' pr review', ' issue comment', ' run rerun'),
     ...bash('desk-jira', ' edit', ' comment', ' create', ' attach', ' labels', ' md2wiki', ' lint', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
@@ -1002,6 +988,15 @@ if (mode === 'worker' && E.leverOn('meter') && existsSync(METER_HOOK)) {
   settings.hooks = { ...hooks, PostToolUse: [...(hooks.PostToolUse || []), { hooks: [{ type: 'command', command: `python3 "${METER_HOOK}" --meter "${join(E.binDir(), 'meter-cost.mjs')}"`, timeout: 10 }] }] };
 }
 // lever-part: meter end
+
+if (mode === 'triage') {
+  const quote = (w) => `'${String(w).replace(/'/g, `'\\''`)}'`;
+  const { root, folders } = JSON.parse(readFileSync(opt.policy, 'utf8'));
+  // Any end of the check but 0 is made a refusal, and its time limit is no shorter than a triage call's.
+  const command = `${[process.execPath, join(import.meta.dirname, 'triage-tool-check.mjs'), resolve(opt.policy)].map(quote).join(' ')} || exit 2`;
+  settings.hooks = { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command, timeout: 600 }] }] };
+  settings.permissions.additionalDirectories = [root, ...folders];
+}
 
 // Validate before writing: a silently-ignored settings file is full permissions.
 const p = JSON.parse(JSON.stringify(settings)).permissions;

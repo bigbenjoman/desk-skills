@@ -228,12 +228,16 @@ initial prompt as advice. A missing route, failed call or malformed reply leaves
 its previous triage evidence available for a verified retry; plan-batch lists it under HELD FOR TRIAGE.
 
 **A route that cannot run triage** (an OpenCode Go pin, a login signed out or set off, a model desk
-cannot verify) refuses before any model call and tries no other login. Needs-you lists one item for the
+cannot verify, or a login the API refuses at the call) tries no other login and counts against no ticket. Needs-you lists one item for the
 repo, `triage-route:repo`, naming the route and the setting to change, and intake says it in one line,
-however many tickets wait. The next triage whose route resolves drops the item.
+however many tickets wait. The next triage
+that runs drops the item.
 
-On Claude, each call runs on the read-only settings `worker-settings.mjs triage` writes: git, `gh` and
-`desk-jira` reads and the Read tool, no edit or write, the env files and credentials denied.
+On Claude, triage runs only the reads it needs. A hook, `triage-tool-check.mjs`, decides every tool call:
+one plain git read at a time, from a short list of subcommands and options, and the Read tool on the files
+git tracks, the triage records, the design snapshots and the routing rules, never an env file. It is checked
+before each call, and triage holds where it does not work. The refusals `worker-settings.mjs triage` writes
+stand behind it.
 
 On Codex, every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the
 home folder, desk's state, the credentials and the checkout's env files, and opens only the checkout,
