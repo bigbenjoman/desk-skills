@@ -104,9 +104,14 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   starts without the step's asking is recorded and counted too, and waits for the next tick where this
   one has made 3 repairs), a failing check's §4 Health fixes run, placeholder values put back in a waiting ticket's env file, the put-off register's duplicate lines
   merged, a worktree that §4 Generated files alone freeze freed (their diff is saved under
-  `<repo state>/unblock-diffs/` first, and one other changed file leaves it all to the person), and one
+  `<repo state>/unblock-diffs/` first, and one other changed file leaves it all to the person), one
   PR opened to remove the design folders the default branch tracks where a design ref has a different
-  copy (cleared once that branch no longer tracks them). Each has a ledger line with its result, and one that cleared is on the map as already cleared
+  copy (cleared once that branch no longer tracks them), a Jira description's field copies and repeated
+  design lines removed with a comment (`unblock-fields.mjs`), one ticket filed for each generated file
+  or version counter two open PRs both change (`unblock-counters.mjs`), and, while a slot is free and
+  its candidates were refused (`unblock-backlog.mjs`), one refused for missing criteria admitted with
+  the criteria triage drafts written in, and those with a question on a reserved topic put on needs-you
+  as one item. Each has a ledger line with its result, and one that cleared is on the map as already cleared
   for 7 days. At `report` it only says them;
 - after its batches, rebuilds each repo's unblock map (`unblock-refresh.mjs`) where an input has
   changed or the last build is 10 minutes old, for the page `w` opens in desk-q;
