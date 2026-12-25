@@ -523,7 +523,6 @@ import {
   heldByText,
   heldPast,
   holdingOf,
-  holdingText,
   liveClaim,
   parkClaim,
   parkHolder,
@@ -532,6 +531,10 @@ import {
 } from './needs-you-holds.mjs';
 import * as NL from './needs-you-logins.mjs';
 import * as NM from './needs-you-mirror.mjs';
+import {
+  movingLine,
+  putOffLine,
+} from './needs-you-moving.mjs';
 import * as NO from './needs-you-only.mjs';
 import {
   EPIC_REVIEW,
@@ -3574,19 +3577,6 @@ const runLine = (r) => {
     : w.by === 'session' ? `run by a live session${w.name ? ` (${w.name})` : ''}; resumes go to it by message`
       : `passes stopped; answers wait until they resume. To resume: ${w.resume}`}`;
 };
-
-// The put-off count, after the item count: they are not listed again until their inputs change.
-const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left out until ${c.putOff === 1 ? 'it changes' : 'they change'}.` : '');
-// The PRs that move without the person, on the same line, in desk-q's words for its Merging row.
-// A claimed check something waits on says what, and for how long (holdingText).
-const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
-  + RF.flakyKeptText(c.flaky, c.named)
-  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
-  + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
-  + (c.claimed ?? []).map((i) => ` Claimed by session ${i.session}: ${i.t.key}${c.named ? '' : ` (${i.r.name})`}, parked on "${i.need}"${i.resume
-    ? `; once its step is done, record ${i.r.word} ${i.t.key} resume "<what was done>" hands it back to a worker and drops the claim` : ''}.`).join('')
-  + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
-  + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');
 
 // Items of one batch sharing a cause (causeOf) are one listed item naming them all (byRoot); each
 // member's own need follows on a line of its own, as each may want its own step (a review at its own
