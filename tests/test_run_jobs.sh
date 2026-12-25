@@ -43,6 +43,10 @@ printf 'echo pass >> "$RUNS"; echo "ok pass"\n' > "$R/test_pass.sh"
 printf '# budget: 0 DS-1 a fixture\ni=0; while [ $i -lt 100000 ]; do i=$((i + 1)); done; echo "ok over"\n' > "$R/test_over.sh"
 # One whose pull-request budget is 0 and whose main one (a push or a local run) is 1000.
 printf '# budget: 0 (main 1000) DS-942 a fixture\ni=0; while [ $i -lt 100000 ]; do i=$((i + 1)); done; echo "ok split"\n' > "$R/test_split.sh"
+# One 20% to 100% over its budget of 1 on any machine: it burns its own CPU time, not a count.
+printf '// budget: 1 DS-1 a fixture\nfor (let u = process.cpuUsage(); u.user + u.system < 1.2e6;) u = process.cpuUsage();\nconsole.log("ok near");\n' > "$R/test_near.mjs"
+# The fixture suites use far less CPU than the least a runner's speed is read from.
+printf 'SLOW_BASE_MS=1\n' >> "$R/suite_env.sh"
 
 # The stub desk-env prints $CAP for test-cap, and exits 3 (unset) without it.
 STUB="$T/stub"; mkdir -p "$STUB"
@@ -223,6 +227,40 @@ checks(){ B=$1; v=$("$B" -c 'echo "${BASH_VERSINFO[0]}"'); at="(bash $v)"
   out=$(GITHUB_EVENT_NAME=pull_request DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-22 "$B" "$R/run.sh" --no-hook-test -j 1 test_split.sh 2>&1); rc=$?
   check "DS-942 AC2 $at enforce from the date, on a pull request: the same suite is held to its pull-request budget and fails" \
     '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -qxE "::error::test_split\.sh used [0-9]+\.[0-9]{3} CPU seconds, over its budget of 0" && printf "%s\n" "$out" | grep -qx "failed suites: test_split.sh"'
+  # A slow runner: test_burn.sh recorded at 10 ms, so the runner reads as many times slower than recorded.
+  fails_from(){ cpu=$1; shift; out=$(DESK_SUITE_CPU="$cpu" DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-22 "$B" "$R/run.sh" --no-hook-test -j 1 "$@" 2>&1); rc=$?; }
+  near='test_near\.mjs used 1\.[0-9]{3} CPU seconds, over its budget of 1'
+  fails_from "test_burn.sh=10 test_near.mjs=1000" test_burn.sh test_near.mjs
+  check "DS-1958 AC1 $at a slow runner: a suite over its budget by no more than the slowness warns, naming it, its CPU seconds and the slowness, and the run passes" \
+    '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qE "^::warning::$near, on a runner [0-9]+% slower than recorded: " && ! printf "%s\n" "$out" | grep -q "^::error::" && printf "%s\n" "$out" | grep -qx "all passed: 2 checks"'
+  fails_from "test_burn.sh=10 test_split.sh=900000" test_burn.sh test_near.mjs test_split.sh
+  check "DS-1958 AC1 $at a suite that does other work on main, with a main budget, does not hide the slow runner" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qE "^::warning::$near, on a runner "'
+  fails_from "test_burn.sh=600000 test_near.mjs=1" test_burn.sh test_near.mjs
+  check "DS-1958 AC2 $at a runner at normal speed: the suite over its budget fails the run, named, however low its own recorded CPU" \
+    '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -qxE "::error::$near" && printf "%s\n" "$out" | grep -qx "failed suites: test_near.mjs"'
+  check "DS-1958 AC4 $at a run failed on budgets alone says so in its first error line" \
+    '[ "$(printf "%s\n" "$out" | grep -m 1 "^::error::")" = "::error::only CPU budgets failed: test_near.mjs" ]'
+  fails_from "test_burn.sh=10" test_burn.sh test_over.sh
+  check "DS-1958 AC3 $at a slow runner: a suite over twice its budget fails the run" \
+    '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -qx "failed suites: test_over.sh"'
+  export RUNS="$T/runs$v-near"; : > "$RUNS"
+  fails_from "" test_broken.sh test_near.mjs
+  check "DS-1958 AC4 $at a run with a failing check too does not say only budgets failed" \
+    '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -qx "failed suites: test_broken.sh test_near.mjs" && ! printf "%s\n" "$out" | grep -q "only CPU budgets failed"'
+  # The rule on the figures of a real slow shard: every suite over its budget there is within the slowness.
+  out=$("$B" -c '. "$1"; used=""; rec=""
+    while read -r s c r b; do case "$s" in "#"*) ;; *) used="$used $s=$c"; rec="$rec $s=$r" ;; esac; done < "$2"
+    while read -r s c r b; do
+      case "$s" in "#"*) continue ;; esac
+      [ "$c" -gt $((b * 1000)) ] || continue
+      runner_slack "$s" "$used" "$rec"; within_slack "$c" "$b" "$slack" && echo "slow $s" || echo "slow $s fails"
+      [ "$slack" -ge 400 ] && [ "$slack" -le 500 ] || echo "slowness $slack"
+      runner_slack "$s" "$rec" "$rec"; within_slack "$c" "$b" "$slack" && echo "normal $s passes"
+      within_slack $((b * 2000 + 1)) "$b" 3000 && echo "twice $s passes"
+      runner_slack "$s" "$s=$c" "$rec"; [ "$slack" -eq 0 ] || echo "alone $s slack $slack"
+    done < "$2"; exit 0' slack "$S/suite_env.sh" "$S/fixtures/slow-shard-51750234338.txt" 2>&1)
+  check "DS-1958 AC1 AC2 AC3 $at run 51750234338's shard: its eight suites over budget pass there, each fails on a normal runner, and none passes over twice its budget" \
+    '[ "$(printf "%s\n" "$out" | tr "\n" " ")" = "slow test_batch.mjs slow test_bench_arm1.mjs slow test_health.sh slow test_install_releases.sh slow test_intake_features.sh slow test_lever_pin.mjs slow test_pass_spawns_files.sh slow test_pass_workers_handoffs.sh " ]'
   dur="$T/dur$v.json"; rm -f "$dur"
   out=$(DESK_SUITE_DURATIONS="$dur" "$B" "$R/run.sh" --no-hook-test -j 2 test_over.sh test_one.sh 2>&1); rc=$?
   check "DS-927 AC1 $at DESK_SUITE_DURATIONS gets each suite's seconds and CPU seconds, by file, as JSON" \

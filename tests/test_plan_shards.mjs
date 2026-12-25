@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { plan, matrix, describe, durationsFromLog, readDurations, chooseDurations, mergeDurations, fetchDurations, localGate, dropLocal, NEVER_LOCAL, SHARDS, ARTIFACT } from './plan_shards.mjs';
+import { plan, matrix, describe, durationsFromLog, readDurations, chooseDurations, mergeDurations, fetchDurations, fetchCpu, medianCpu, localGate, dropLocal, NEVER_LOCAL, SHARDS, ARTIFACT } from './plan_shards.mjs';
 import { CONTEXT, describe as gateDescription, gateItems } from '../desk/bin/local-gate.mjs';
 import { parseWorkflow, jobSteps, mapping, unquote } from '../desk/bin/workflow-yaml.mjs';
 import { repoMap } from './scope_sections.mjs';
@@ -206,6 +206,30 @@ try {
   };
   t('DS-927 AC2 fetch takes the newest push run on main that has the artifact', [fetchDurations(T, fakeGh(['20', '10'])), calls], [20, ['run list --workflow', 'run download 30', 'run download 20']]);
   t('DS-927 AC3 and finds none when no run has it', fetchDurations(T, fakeGh([])), null);
+
+  // ---- DS-1958: the recorded CPU a shard is given, the median of main's newest runs -------------------
+  const cpuOf = { 40: { 'test_a.sh': 100, 'test_new.sh': 5 }, 30: { 'test_a.sh': 220, 'test_new.sh': 6 }, 20: null, 10: { 'test_a.sh': 120 } };
+  const asked = [];
+  const cpuGh = (a) => {
+    if (a[1] === 'list') return JSON.stringify(Object.keys(cpuOf).map(Number).sort((x, y) => y - x).map((databaseId) => ({ databaseId })));
+    asked.push(a[2]);
+    if (!cpuOf[a[2]]) throw new Error('no artifact');
+    const at = a[a.indexOf('--dir') + 1]; mkdirSync(at, { recursive: true });
+    writeFileSync(join(at, 'suite_durations.json'), JSON.stringify({ seconds: {}, cpu: cpuOf[a[2]] }));
+    return '';
+  };
+  const records = fetchCpu(join(T, 'cpu'), cpuGh);
+  t('DS-1958 the CPU of each run on main that has the artifact is read', [records.length, asked], [3, ['40', '30', '20', '10']]);
+  t('DS-1958 a suite\'s recorded CPU is its median, and one fewer than three runs recorded has none', medianCpu(records), { 'test_a.sh': 120 });
+  t('DS-1958 the matrix gives a shard its suites\' recorded CPU in milliseconds, and none where none is recorded', matrix(few, { 'test_c.sh': 12.3456, 'test_z.sh': 9 }).include.map((x) => x.cpu), ['test_c.sh=12346', undefined]);
+  const cpuFile = join(T, 'suite_cpu.json'); writeFileSync(cpuFile, '{"test_lint.sh":140.5}');
+  writeFileSync(out, '');
+  const withCpu = spawnSync(process.execPath, [join(R, 'tests/plan_shards.mjs'), '--suites', 'test_lint.sh', '--cpu', cpuFile, '--github-output'], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
+  t('DS-1958 cli --cpu puts it in the matrix', [withCpu.status, JSON.parse(readFileSync(out, 'utf8').replace(/^matrix=/, '')).include[0].cpu], [0, 'test_lint.sh=140500']);
+  const noCpu = cli('--suites', 'test_lint.sh', '--cpu', join(T, 'none.json'));
+  t('DS-1958 with none to read the plan still goes ahead, and says so', [noCpu.status, noCpu.stdout.split('\n')[0]], [0, 'no recorded CPU from main could be read: a slow runner is not allowed for']);
+  const runStep = steps('shard').find(named('Run tests')) ?? {};
+  t('DS-1958 the plan step reads the fetched CPU, and the shard passes its own to run.sh', [onPr[onPr.indexOf('--cpu') + 1].endsWith('/durations/suite_cpu.json'), mapping(runStep.env?.block ?? []).DESK_SUITE_CPU?.value], [true, '${{ matrix.cpu }}']);
 
   // ---- tests/run.sh's flag for every shard but the first ------------------------------------------
   const run = spawnSync('bash', [join(R, 'tests/run.sh'), '--no-hook-test', 'test_review_verdict.mjs'], { encoding: 'utf8' });

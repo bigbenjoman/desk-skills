@@ -51,3 +51,20 @@ budget_of(){ local l n m
 # The M of that line's `(main M)`, or nothing where it has none or it is not well formed. The one
 # reading of the main figure: budget_of uses it, and test_lint.sh refuses a `(main` it cannot read.
 budget_main_of(){ head -n 10 "$1" | grep -m 1 -E '^(#|//) budget:' | grep -oE '^(#|//) budget: [0-9]+ \(main [0-9]+\)( |$)' | grep -oE '\(main [0-9]+' | grep -oE '[0-9]+'; }
+# How much slower than recorded this runner ran the suites beside suite $1, in thousandths of the
+# recorded time, into $slack. $2 and $3 are lists of `<suite>=<CPU ms>`: what each suite of the run used,
+# and its recorded figure; a suite with none counts in neither sum. $1 itself is left out, so a suite
+# that got slower never makes its own runner look slow. 0 where the runner is less than SLOW_FROM
+# thousandths slower, or where the other suites' recorded time is under SLOW_BASE_MS, too little to tell.
+SLOW_FROM=100; SLOW_BASE_MS=60000
+runner_slack(){ local w k r used=0 rec=0 known=" $3 "
+  for w in $2; do
+    k=${w%%=*}; [ "$k" != "$1" ] || continue
+    r=${known#*" $k="}; [ "$r" != "$known" ] || continue
+    used=$((used + ${w#*=})); rec=$((rec + ${r%% *}))
+  done
+  slack=0; [ "$rec" -ge "$SLOW_BASE_MS" ] || return 0
+  slack=$((used * 1000 / rec - 1000)); [ "$slack" -ge "$SLOW_FROM" ] || slack=0; }
+# Whether $1 CPU milliseconds is over a budget of $2 seconds by no more than $3 thousandths of it, the
+# runner's slowness, and is at most twice the budget, which no runner's speed excuses.
+within_slack(){ [ "$1" -le $(($2 * (1000 + $3))) ] && [ "$1" -le $(($2 * 2000)) ]; }

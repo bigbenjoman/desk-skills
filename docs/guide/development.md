@@ -169,7 +169,13 @@ Every suite has a CPU-second budget in CI: 30 for a `.mjs` suite and 150 for any
 name a ticket and caps at 600. A suite that does more on a main push than on a pull request (as
 `test_compare_pass.sh` replays every pass suite there) writes `# budget: N (main M) <ticket>`: N on a
 pull request, M on a main push or a local run, and the cap holds N only. A suite over its budget prints a `::warning::`; on a pull request it
-fails the run from the date `BUDGETS_FAIL_FROM` in `tests/run.sh` gives. A push to main never fails on
+fails the run from the date `BUDGETS_FAIL_FROM` in `tests/run.sh` gives. GitHub's runners differ in
+speed by about two times, so the plan gives each shard its suites' recorded CPU (the median of main's
+newest five push runs, for a suite at least three of them recorded). Where the shard's other suites
+used at least 10% more than recorded, a suite over its budget by no more than that share prints a
+`::warning::` with the runner's slowness and passes; one over twice its budget always fails. A shard
+that failed on budgets alone prints `only CPU budgets failed: <suite> …` as its first error, and desk
+re-runs it before any fix try. A push to main never fails on
 a budget: its `record` job opens or comments one issue labelled `ci-slow` for the suites over budget,
 and one labelled `ci-flaky` for those that failed and passed their retry, each assigned to the repo's
 owner. Neither is `ci-main-red`.

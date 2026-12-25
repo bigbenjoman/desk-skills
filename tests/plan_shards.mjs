@@ -13,12 +13,13 @@
 // plans from its own recorded timings (--macos), tests/suite_durations_macos.json.
 //
 // CLI (from anywhere in the repo):
-//   node tests/plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--macos] [--suites '<test_a.sh ...>'] [--alone '<test_a.sh ...>'] [--local-gate <sha>] [--json | --github-output]
+//   node tests/plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--macos] [--suites '<test_a.sh ...>'] [--alone '<test_a.sh ...>'] [--local-gate <sha>] [--cpu <file>] [--json | --github-output]
 //     plans the named suites (every suite without --suites) into at most n shards (SHARDS without
 //     --shards) of j lanes each (1 without --jobs), from the durations in <file> where it can be read
 //     (else the committed file, the macOS one with --macos, saying so), and prints each shard's suites and predicted minutes;
 //     --github-output appends matrix= to $GITHUB_OUTPUT, one entry per shard: { shard, of, suites,
-//     hook }, where hook is the shard that also runs run.sh's attribution hook self-test.
+//     hook, cpu }, where hook is the shard that also runs run.sh's attribution hook self-test, and cpu,
+//     with --cpu <file> (--fetch's suite_cpu.json), its suites' recorded CPU for run.sh's DESK_SUITE_CPU.
 //     With --local-gate <head sha> (tests.yml passes it on a pull request only), the suites a
 //     desk/local-gate status on that commit says passed on the tree checked out are left out and
 //     named as passed locally (localGate below); with no sha, or any doubt, every suite is planned.
@@ -28,6 +29,7 @@
 //   node tests/plan_shards.mjs --fetch <dir>
 //     saves the suite-durations artifact of the newest push run on main that has one into <dir>
 //     (gh, with GH_REPO set); says so, and still exits 0, when none of the last FETCH_RUNS runs has one.
+//     Also writes suite_cpu.json there: each suite's median CPU seconds over the newest CPU_RUNS of them.
 //   node tests/plan_shards.mjs --merge <dir> --of <n> --out <file>
 //     merges the durations-<k>.json files run.sh wrote (DESK_SUITE_DURATIONS) for shards 1 to n
 //     in <dir> into <file>, as { seconds, cpu }; writes nothing when a shard has none.
@@ -87,7 +89,12 @@ export function plan(suites, seconds, n, jobs = 1, alone = []) {
   return { shards, lanes: shards.length * each, total, longest: order.length ? cost(order[0]) : 0, guess, unknown: order.filter((s) => !known(s)).sort() };
 }
 
-export const matrix = (p) => ({ include: p.shards.map((x) => ({ shard: x.shard, of: p.shards.length, suites: x.suites.join(' '), hook: x.shard === 1 })) });
+// cpu: { <suite>: recorded CPU seconds }, given to each shard for its own suites, in milliseconds, as run.sh reads
+// DESK_SUITE_CPU; a shard with none recorded has no `cpu`.
+export const matrix = (p, cpu = {}) => ({ include: p.shards.map((x) => {
+  const known = x.suites.filter((s) => Number.isFinite(cpu[s])).map((s) => `${s}=${Math.round(cpu[s] * 1000)}`).join(' ');
+  return { shard: x.shard, of: p.shards.length, suites: x.suites.join(' '), hook: x.shard === 1, ...(known ? { cpu: known } : {}) };
+}) });
 
 const min = (s) => (s / 60).toFixed(1);
 export function describe(p) {
@@ -122,13 +129,40 @@ export function mergeDurations(dir, n) {
   return { seconds: sorted(seconds), cpu: sorted(cpu) };
 }
 
+const mainRuns = (gh) => JSON.parse(gh(['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', '--status', 'completed', '--limit', String(FETCH_RUNS), '--json', 'databaseId']));
 // Saves the artifact of the newest push run on main that has one into dir. -> the run id, or null.
-export function fetchDurations(dir, gh) {
-  const runs = JSON.parse(gh(['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', '--status', 'completed', '--limit', String(FETCH_RUNS), '--json', 'databaseId']));
+export function fetchDurations(dir, gh, runs = mainRuns(gh)) {
   for (const r of runs) {
     try { gh(['run', 'download', String(r.databaseId), '--name', ARTIFACT, '--dir', dir]); return r.databaseId; } catch { /* that run has none */ }
   }
   return null;
+}
+
+// Each suite's CPU on a normal runner: its median over main's newest CPU_RUNS runs that recorded it.
+// One run's figure is no measure, as GitHub's runners differ in speed by about two times, so a suite
+// fewer than CPU_RUNS_MIN of them recorded has none. records: each run's { <suite>: CPU seconds }.
+export const CPU_FILE = 'suite_cpu.json';
+export const CPU_RUNS = 5;
+export const CPU_RUNS_MIN = 3;
+export function medianCpu(records) {
+  const all = {};
+  for (const r of records) for (const [k, v] of Object.entries(r ?? {})) if (Number.isFinite(v) && v >= 0) (all[k] ??= []).push(v);
+  return Object.fromEntries(Object.entries(all).filter(([, v]) => v.length >= CPU_RUNS_MIN).map(([k, v]) => [k, quantile(v, 0.5)]));
+}
+// Reads the CPU of main's newest CPU_RUNS runs that have the artifact, each saved in a directory of its
+// own under dir. -> [{ <suite>: CPU seconds }], one per run read.
+export function fetchCpu(dir, gh, runs = mainRuns(gh)) {
+  const records = [];
+  for (const r of runs) {
+    if (records.length >= CPU_RUNS) break;
+    const at = join(dir, `run-${r.databaseId}`);
+    try {
+      gh(['run', 'download', String(r.databaseId), '--name', ARTIFACT, '--dir', at]);
+      const { cpu } = JSON.parse(readFileSync(join(at, 'suite_durations.json'), 'utf8'));
+      if (cpu && typeof cpu === 'object') records.push(cpu);
+    } catch { /* that run has none, or it does not read */ }
+  }
+  return records;
 }
 
 // A run's log, as `gh run view --log` prints it (`<job>\t<step>\t<timestamp> <text>`) or as one job's
@@ -223,8 +257,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     if (!dir) { console.error('usage: plan_shards.mjs --fetch <dir>'); process.exit(2); }
     mkdirSync(dir, { recursive: true });
     const gh = (a) => execFileSync('gh', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    let id = null;
-    try { id = fetchDurations(dir, gh); } catch (e) { console.log(`could not list main's runs: ${String(e.stderr || e.message).trim().split('\n')[0]}`); }
+    let id = null, records = [];
+    try { const runs = mainRuns(gh); id = fetchDurations(dir, gh, runs); records = fetchCpu(dir, gh, runs); } catch (e) { console.log(`could not list main's runs: ${String(e.stderr || e.message).trim().split('\n')[0]}`); }
+    const cpu = medianCpu(records);
+    writeFileSync(join(dir, CPU_FILE), `${JSON.stringify(cpu, null, 2)}\n`);
+    console.log(`recorded CPU for ${Object.keys(cpu).length} suite(s), the median of ${records.length} run(s) on main`);
     // None is not a failure: the plan then reads the committed file and says so.
     console.log(id ? `fetched the ${ARTIFACT} artifact of run ${id} on main` : `no ${ARTIFACT} artifact in the last ${FETCH_RUNS} push runs on main`);
     process.exit(0);
@@ -255,7 +292,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const n = args.includes('--shards') ? Number(opt('--shards')) : SHARDS;
   const j = args.includes('--jobs') ? Number(opt('--jobs')) : 1;
-  if (!Number.isInteger(n) || n < 1 || !Number.isInteger(j) || j < 1) { console.error('usage: plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--macos] [--suites \'<suite> ...\'] [--alone \'<suite> ...\'] [--local-gate <sha>] [--json | --github-output] | --order <suite>... | --fetch <dir> | --merge <dir> --of <n> --out <file> | --record [--macos] < log'); process.exit(2); }
+  if (!Number.isInteger(n) || n < 1 || !Number.isInteger(j) || j < 1) { console.error('usage: plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--macos] [--suites \'<suite> ...\'] [--alone \'<suite> ...\'] [--local-gate <sha>] [--cpu <file>] [--json | --github-output] | --order <suite>... | --fetch <dir> | --merge <dir> --of <n> --out <file> | --record [--macos] < log'); process.exit(2); }
   const names = args.includes('--suites') ? (opt('--suites') ?? '').split(/\s+/).filter(Boolean).map((s) => s.replace(/^.*\//, '')) : all.map((s) => s.file);
   const bad = names.filter((s) => !all.some((x) => x.file === s));
   if (bad.length) { console.error(`not a suite: ${bad.join(' ')}`); process.exit(2); }
@@ -275,11 +312,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const alone = (opt('--alone') ?? '').split(/\s+/).filter(Boolean);
   const p = plan(run, d.seconds, n, j, alone);
-  if (args.includes('--json')) console.log(JSON.stringify({ ...p, from: d.from, local, matrix: matrix(p) }, null, 2));
+  // Unread, no shard is told any recorded CPU, and its run.sh holds every budget as written.
+  let cpu = {};
+  if (opt('--cpu')) { try { cpu = JSON.parse(readFileSync(opt('--cpu'), 'utf8')) ?? {}; } catch { console.log('no recorded CPU from main could be read: a slow runner is not allowed for'); } }
+  if (args.includes('--json')) console.log(JSON.stringify({ ...p, from: d.from, local, matrix: matrix(p, cpu) }, null, 2));
   else console.log(`planned from ${d.from}${gateLine ? `\n${gateLine}` : ''}\n${describe(p)}`);
   if (args.includes('--github-output')) {
     const out = process.env.GITHUB_OUTPUT;
     if (!out || !existsSync(dirname(out))) { console.error('GITHUB_OUTPUT is not set'); process.exit(2); }
-    appendFileSync(out, `matrix=${JSON.stringify(matrix(p))}\n`);
+    appendFileSync(out, `matrix=${JSON.stringify(matrix(p, cpu))}\n`);
   }
 }

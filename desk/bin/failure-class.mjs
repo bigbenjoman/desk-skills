@@ -50,6 +50,10 @@ export function parkClass(question) {
 // rules, which cost a check so classed one rerun at most.
 export const runnerOrResource = (lines) => (lines ?? []).some((l) => parkClass(l).class === 'runner or resource');
 
+// Whether a red check's error lines say every test passed and only suites' CPU budgets failed it
+// (tests/run.sh's closing line), which a run on another runner can pass with nothing changed.
+export const budgetsOnly = (lines) => (lines ?? []).some((l) => /^only CPU budgets failed: \S/.test(String(l)));
+
 // An item a fix try quotes (a gap, a thread, a finding) that only a person can settle.
 const ASKS_PERSON = /\b(?:product|design|copy|legal|pricing) (?:call|decision|question|ruling)\b|\bneeds? (?:a |the )?(?:person|user|owner|product owner|PO)(?:'s)? (?:call|decision|ruling|answer)\b|\bask (?:the )?(?:person|user|product owner)\b/i;
 const quotedItems = (f) => [...(f.gaps ?? []), ...(f.findings ?? []).map((x) => x.text), ...(f.threads ?? []).map((x) => x.text)].map(String);
