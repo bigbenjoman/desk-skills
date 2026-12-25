@@ -59,7 +59,7 @@ export function parseArgs(argv) {
 
 export const outDir = (o) => resolve(o.out || join(dirname(resolve(o.tasks)), OUT_DIR));
 
-const gitOut = (root, ...args) => {
+export const gitOut = (root, ...args) => {
   const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: armEnv() });
   if (r.status !== 0) throw new Error(`git ${args[0]} failed in ${root}: ${(r.stderr || '').trim()}`);
   return r.stdout;
@@ -161,7 +161,8 @@ function runModel(task, side, prompt, opts, dir, env) {
 
 const key = (task, side, prompt, items) => createHash('sha256').update(JSON.stringify([task.base, task.merge, prompt, side.model, side.effort, items])).digest('hex').slice(0, 12);
 
-function stored(file) {
+// A run's result.json where it was written, else null.
+export function stored(file) {
   try { const r = JSON.parse(readFileSync(file, 'utf8')); return r.status === 'written' ? r : null; } catch { return null; }
 }
 
