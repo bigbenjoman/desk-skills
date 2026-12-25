@@ -34,8 +34,9 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
 - The probe, as **one plain command**, bounded by your tool timeout (~120s), never by
   `timeout` (absent on stock macOS) and never grown a pipe, `if` or `$(…)` (a worker's `dontAsk`
   refuses a compound command before the shell runs, printing nothing). It is the call the finder and
-  refuter make, with every flag they pass, so it passes only where theirs start (`<desk bin>` is
-  Phase 3's, written out):
+  refuter make, with every flag they pass, so it passes only where theirs start.
+  `<desk bin>` is the desk scripts folder, resolved before you run it: `desk/bin` under the plugin root
+  (SKILL.md's *Plugin root* line) when it reads as a path, else `desk/bin` under `~/.claude`, written out:
 
   ```bash
   node <desk bin>/codex-exec.mjs review 'Reply with exactly: CODEX_OK'
