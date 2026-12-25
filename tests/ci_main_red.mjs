@@ -11,15 +11,20 @@
 //           run (the schedule, skipping the suite because main's head was already tested) counts as no
 //           result, nor does a run cancelled before any shard started (a waiting run a newer one replaced);
 //           a skip on the commit that latest run tested keeps the lane fresh. A red run's line names
-//           the commits since the last green run, each run by the commit its shards tested.
+//           the commits since the last green run, each run by the commit its shards tested. A first attempt
+//           in which every shard passed but those cancelled at their time limit is not judged for
+//           RERUN_WAIT_MS after its last shard ended: the auto-release re-runs those shards once
+//           (desk/bin/maintenance.mjs rerunTimedOut). Meanwhile the lane is as the run before it left it,
+//           no comment is made for that attempt and an open issue is not closed. It is red once the
+//           second attempt fails, or none has started in that time, read at the next run of the alarm.
 // While one is red, one issue labelled ci-main-red is open and assigned to OWNER; it is commented when
 // a run goes red, and commented and closed once every lane is green and fresh.
 //
 // CLI (from anywhere in the repo):
 //   node tests/ci_main_red.mjs alarm
 //     opens, updates or closes the issue. The run that triggered it, if any, comes from RUN_ID,
-//     RUN_NAME, RUN_EVENT, RUN_URL, RUN_SHA, RUN_CONCLUSION and RUN_CREATED; OWNER is who it is
-//     assigned to.
+//     RUN_NAME, RUN_EVENT, RUN_URL, RUN_SHA, RUN_CONCLUSION, RUN_CREATED and RUN_ATTEMPT; OWNER is who
+//     it is assigned to.
 //   node tests/ci_main_red.mjs nightly-target --head <sha> [--github-output]
 //     prints sha=<the newest main commit whose tests check passed>, or <sha>, main's head, where
 //     none of the latest 20 push runs passed it: the commit a scheduled macOS run tests, so both lanes land on
@@ -44,17 +49,21 @@ import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleepSync } from '../desk/bin/dir-lock.mjs';
+import { onlyTimedOut } from '../desk/bin/macos-shards.mjs';
 import { expiring, futureStamps } from './fixture_dates.mjs';
 
 // The lane runs every 6 hours, so two missed runs read stale.
 const STALE_MS = 12 * 3600e3;
+// How long a timed-out first attempt waits for its re-run to start: the re-run waits for any lane run in
+// progress and the one queued behind it, about an hour each, then for a release step.
+export const RERUN_WAIT_MS = 3 * 3600e3;
 // The macOS runs the alarm reads, a page at a time: 500 is about 125 days of skips on a quiet main.
 const MACOS_PAGES = [50, 500];
 const LABEL = 'ci-main-red';
 const IN_FLIGHT = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
 const SILENT = new Set(['cancelled', 'skipped']);
-const FIELDS = 'databaseId,conclusion,event,url,headSha,createdAt';
+const FIELDS = 'databaseId,conclusion,event,url,headSha,createdAt,attempt';
 
 const at = (r) => Date.parse(r.createdAt);
 const hours = (ms) => `${Math.floor(ms / 3600e3)} h`;
@@ -79,6 +88,10 @@ export const ranSuite = (jobs) => jobs.some((j) => j.name !== PLAN_JOB && j.conc
 // One cancelled at its time limit started its shards, and stays red.
 export const shardStarted = (jobs) => jobs.some((j) => j.name !== PLAN_JOB && (j.steps?.length ?? 0) > 0);
 
+// Whether a finished macOS run waits for the one re-run of its timed-out shards.
+export const awaitsRerun = (r, jobs, now) => r.attempt === 1 && r.conclusion === 'cancelled' && onlyTimedOut(jobs)
+  && now - Math.max(...jobs.map((j) => Date.parse(j.completedAt) || 0)) < RERUN_WAIT_MS;
+
 // -> { red, line }
 export function testsLane(runs) {
   const r = runs.find((x) => !SILENT.has(x.conclusion));
@@ -97,9 +110,15 @@ function sinceGreen(ran, last, repo) {
 
 // `runs` newest first; a run with `skipped: true` skipped the suite, or was cancelled before a shard started. `running`: a run on main is queued or
 // in progress, so it is the latest run and the lane is not stale. `repo` (owner/name) links a red run's
-// commits since the last green run. -> { red, line }
+// commits since the last green run. A run marked `awaiting` (awaitsRerun) is not judged, and where it is the
+// latest the lane is `waiting` on it, as on a run in progress. -> { red, line, waiting? }
 export function macosLane(runs, now, running = false, repo = '') {
-  const ran = runs.filter((r) => !r.skipped && r.conclusion !== 'skipped');
+  const all = runs.filter((r) => !r.skipped && r.conclusion !== 'skipped');
+  const ran = all.filter((r) => !r.awaiting);
+  if (all[0]?.awaiting) {
+    const before = ran.length ? macosLane(ran, now, true, repo) : { red: false, line: 'macOS: no earlier run' };
+    return { ...before, line: `${before.line}; waiting for the re-run of the shards that timed out at ${sha7(all[0])} ${all[0].url}`, waiting: true };
+  }
   const last = ran[0];
   if (!last) return { red: true, line: 'macOS: no run on main that ran the suite' };
   const reds = [];
@@ -116,16 +135,18 @@ export function macosLane(runs, now, running = false, repo = '') {
 // What the alarm does with the open issue (null when none): { action: 'create' | 'comment' | 'assign' |
 // 'close' | 'none', body }. A run that passed while another lane stays red adds no comment, nor does
 // a scheduled check, nor a `replaced` trigger (cancelled before any shard started, so it finished
-// nothing), though the body still names it: only the scheduled check has no trigger.
+// nothing), though the body still names it: only the scheduled check has no trigger. Nor does a trigger
+// `awaiting` its re-run, and no issue closes while a lane is `waiting` on one.
 export function decide({ lanes, issue, trigger, replaced = false }) {
   const red = lanes.filter((l) => l.red).map((l) => `- ${l.line}`);
   const what = trigger ? `**${trigger.name}** finished **${trigger.conclusion}**${replaced ? ' before any shard started' : ''} on main at ${sha7(trigger)}: ${trigger.url}` : 'The daily check of main';
   if (red.length) {
     const body = `${what}\n\nRed now:\n${red.join('\n')}\n`;
     if (issue == null) return { action: 'create', body: `${body}\nThis issue closes itself when the latest run of each lane is green and fresh again (.github/workflows/ci-main-red.yml).` };
-    return { action: trigger && !replaced && trigger.conclusion !== 'success' ? 'comment' : 'assign', body };
+    return { action: trigger && !replaced && !trigger.awaiting && trigger.conclusion !== 'success' ? 'comment' : 'assign', body };
   }
   if (issue == null) return { action: 'none', body: 'main is green and no issue is open' };
+  if (lanes.some((l) => l.waiting)) return { action: 'none', body: 'the open issue stays until the re-run of the macOS lane finishes' };
   return { action: 'close', body: `Green again: ${trigger && !replaced ? `**${trigger.name}** passed at ${sha7(trigger)} (${trigger.url}), and ` : ''}the latest tests and macOS runs on main are green and fresh.` };
 }
 
@@ -285,7 +306,7 @@ const jobsOf = (r) => JSON.parse(gh(['run', 'view', String(r.databaseId), '--jso
 
 function triggerOf(env) {
   if (!env.RUN_ID) return null;
-  return { databaseId: Number(env.RUN_ID), name: env.RUN_NAME, event: env.RUN_EVENT, conclusion: env.RUN_CONCLUSION, url: env.RUN_URL, headSha: env.RUN_SHA, createdAt: env.RUN_CREATED };
+  return { databaseId: Number(env.RUN_ID), name: env.RUN_NAME, event: env.RUN_EVENT, conclusion: env.RUN_CONCLUSION, url: env.RUN_URL, headSha: env.RUN_SHA, createdAt: env.RUN_CREATED, attempt: Number(env.RUN_ATTEMPT) || undefined };
 }
 
 function alarm(env, now) {
@@ -297,14 +318,23 @@ function alarm(env, now) {
   // piles up skips, four a day, so read further back when the first page holds no such run.
   const jobs = new Map();
   const jobsOnce = (r) => { if (!jobs.has(r.databaseId)) jobs.set(r.databaseId, jobsOf(r)); return jobs.get(r.databaseId); };
-  const passedOver = (r) => { r.skipped = !shardStarted(jobsOnce(r)); };
+  // The lane's newest runs, whatever their state. The trigger's own row may lag its end; one at a later
+  // attempt is its re-run, already started, whose jobs `run view` now shows in place of the trigger's.
+  const live = JSON.parse(gh(['run', 'list', '--workflow', 'nightly-macos.yml', '--branch', 'main', '--limit', '10', '--json', 'databaseId,status,attempt']));
+  const rerunning = (r) => live.some((x) => x.databaseId === r.databaseId && x.attempt > r.attempt && IN_FLIGHT.has(x.status));
+  const cancelledRun = (r) => {
+    r.awaiting = r === trigger && rerunning(r);
+    r.skipped = !r.awaiting && !shardStarted(jobsOnce(r));
+    r.awaiting ||= !r.skipped && awaitsRerun(r, jobsOnce(r), now);
+  };
   const readTested = (r) => { r.tested ??= testedOf(r, jobsOnce(r)); };
   const settled = (runs) => {
     let latest = null, done = null;
     for (const r of runs) {
       if (r.conclusion === 'success') r.skipped = !ranSuite(jobsOnce(r));
-      else if (r.conclusion === 'cancelled') passedOver(r);
-      if (r.skipped || r.conclusion === 'skipped') continue;
+      else if (r.conclusion === 'cancelled') cancelledRun(r);
+      if (r.awaiting) readTested(r);
+      if (r.skipped || r.awaiting || r.conclusion === 'skipped') continue;
       latest ??= r;
       if (r.conclusion !== 'cancelled') done ??= r;
       // The runs macosLane names: the latest, the latest not cancelled and the last green one.
@@ -322,12 +352,14 @@ function alarm(env, now) {
   // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it. Pushes
   // to main share a concurrency group in both workflows, so either lane's waiting run can be replaced.
   const cut = (trigger?.name === 'macOS' || trigger?.name === 'tests') && trigger.conclusion === 'cancelled' ? trigger : null;
-  if (cut && cut.skipped === undefined) passedOver(cut);
+  if (cut && cut.skipped === undefined) cancelledRun(cut);
   const replaced = cut?.skipped === true;
   if (trigger?.name === 'macOS') readTested(trigger);
-  const running = JSON.parse(gh(['run', 'list', '--workflow', 'nightly-macos.yml', '--branch', 'main', '--limit', '10', '--json', 'databaseId,status']))
-    .some((r) => IN_FLIGHT.has(r.status) && r.databaseId !== trigger?.databaseId);
-  const lanes = [testsLane(tests), macosLane(macos, now, running, env.GH_REPO)];
+  const running = live.some((r) => IN_FLIGHT.has(r.status) && r.databaseId !== trigger?.databaseId);
+  const macosNow = macosLane(macos, now, running, env.GH_REPO);
+  // A re-run in progress has left the completed runs, so the lane reads as the run before it: no close on that.
+  if (live.some((r) => r.attempt > 1 && IN_FLIGHT.has(r.status) && !(r.databaseId === trigger?.databaseId && r.attempt === trigger.attempt))) macosNow.waiting = true;
+  const lanes = [testsLane(tests), macosNow];
   for (const l of lanes) console.log(l.line);
   const row = openIssueRow(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
   const issue = row?.number ?? null;

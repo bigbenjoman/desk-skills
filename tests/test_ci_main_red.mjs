@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { testsLane, macosLane, withTrigger, ranSuite, shardStarted, decide, nightlyDue, nightlyTarget, testedOf, TESTS_JOB, PLAN_JOB, shardFindings, suiteIssue, fixtureIssue, stampKey, FIXTURE_ISSUE } from './ci_main_red.mjs';
-import { MACOS_SHARD } from '../desk/bin/maintenance.mjs';
+import { MACOS_SHARD } from '../desk/bin/macos-shards.mjs';
 import { scratch } from './scratch.mjs';
 import { parseWorkflow, mapping, keyOf, unquote, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 
@@ -158,6 +158,8 @@ t('DS-1308 AC1 the lane runs on its schedule and a dispatch, never a push', `${W
   const on = mapping(red.on.block), run = mapping(on.workflow_run?.block ?? []);
   t('DS-1361 AC1 a completed run starts the alarm only on main', `${run.workflows?.value} ${run.types?.value} ${run.branches?.value}`, '[tests, macOS] [completed] [main]');
   t('DS-1361 AC4 the daily schedule still runs it', `${Object.keys(on).join()} ${(on.schedule?.block ?? []).map(keyOf).map((kv) => kv && unquote(kv.value)).join()}`, "workflow_run,schedule 47 6 * * *");
+  const alarmStep = jobSteps(red.jobs.find((j) => j.id === 'track')).find((x) => String(x.run?.value ?? '').endsWith('ci_main_red.mjs alarm'));
+  t('DS-1954 AC4 the alarm is told which attempt finished', mapping(alarmStep?.env?.block ?? []).RUN_ATTEMPT?.value, '${{ github.event.workflow_run.run_attempt }}');
   const cond = red.jobs.find((j) => j.id === 'track')?.keys.if?.block.map((l) => l.text).join(' ') ?? '';
   const fstep = (jobSteps(red.jobs.find((j) => j.id === 'track')).find((x) => String(x.run?.value ?? '').includes('fixture-dates'))) ?? {};
   t('DS-1519 AC3 the daily run opens or extends the fixture-expiry issue, whether or not the alarm step reached GitHub', `${fstep.run?.value} | ${fstep.if?.value}`, "node tests/ci_main_red.mjs fixture-dates | ${{ !cancelled() && github.event_name == 'schedule' }}");
@@ -302,6 +304,43 @@ exit 0
   t('DS-1340 AC3 alarm: a new issue for a replaced run names it, not the daily check', /^issue create --label ci-main-red --title [^\n]* --body \*\*macOS\*\* finished \*\*cancelled\*\* before any shard started on main at 1111111: u11$/m.test(named.gh.join('\n')), true);
   put('issues.json', [{ number: 9 }]);
   t('DS-1340 AC3 alarm: and an open issue gets no comment for it', cli(['alarm'], replaced).gh.some((l) => l.startsWith('issue comment')), false);
+
+  // DS-1954 AC4: run 61 timed out over the green run 60. It ended `h` hours ago, at `attempt`, its shard 2
+  // timed out and its shard 3 with the given conclusion.
+  const GREEN60 = { databaseId: 60, conclusion: 'success', event: 'schedule', url: 'u60', headSha: '6060606', createdAt: live(14), attempt: 1 };
+  put('jobs-60.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard 1/3', conclusion: 'success' }] });
+  const timedOutRun = (h, attempt, { third = 'success', before = GREEN60 } = {}) => {
+    const conclusion = third === 'failure' ? 'failure' : 'cancelled';
+    const shard = (n, c, mins) => ({ name: `macOS shard ${n}/3`, conclusion: c, startedAt: live(h + mins / 60), completedAt: live(h), steps: [{ name: 'Set up job' }] });
+    put('jobs-61.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success', startedAt: live(h + 1), completedAt: live(h + 1), steps: [{ name: 'Set up job' }] }, shard(1, 'success', 25), shard(2, 'cancelled', 40.2), shard(3, third, 20)] });
+    put('runs-nightly-macos.yml.json', [{ databaseId: 61, conclusion, event: 'schedule', url: 'u61', headSha: '6161616', createdAt: live(h + 1), attempt }, before]);
+    return { RUN_ID: '61', RUN_NAME: 'macOS', RUN_EVENT: 'schedule', RUN_URL: 'u61', RUN_SHA: '6161616', RUN_CONCLUSION: conclusion, RUN_CREATED: live(h + 1), RUN_ATTEMPT: String(attempt) };
+  };
+  const wrote = (r) => r.gh.filter((l) => /^issue (create|comment|close)/.test(l)).map((l) => l.split(' ')[1]).join();
+  put('issues.json', []);
+  const first61 = cli(['alarm'], timedOutRun(0, 1));
+  t('DS-1954 AC4 alarm: a first attempt whose only faults are timed-out shards opens no issue, and says it waits, though the green run is over 12 h old', [wrote(first61), /^macOS: success at 6060606 u60; waiting for the re-run of the shards that timed out at 6161616 u61$/m.test(first61.out)].join(), ',true');
+  t('DS-1954 AC4 alarm: a later check inside the 3 hours waits too', wrote(cli(['alarm'], (timedOutRun(2.9, 1), {}))), '');
+  t('DS-1954 AC4 alarm: with no re-run 3 hours on, main is red', wrote(cli(['alarm'], (timedOutRun(3.1, 1), {}))), 'create');
+  t('DS-1954 AC4 alarm: a second attempt that times out is red at once', wrote(cli(['alarm'], timedOutRun(0, 2))), 'create');
+  t('DS-1954 AC4 alarm: a first attempt with a failed shard too is red at once', wrote(cli(['alarm'], timedOutRun(0, 1, { third: 'failure' }))), 'create');
+  t('DS-1954 AC4 alarm: so is one with a shard cancelled short of its limit', wrote(cli(['alarm'], timedOutRun(0, 1, { third: 'cancelled' }))), 'create');
+  put('issues.json', [{ number: 9 }]);
+  t('DS-1954 AC4 alarm: an open issue is neither closed nor commented on while the lane waits', wrote(cli(['alarm'], timedOutRun(0, 1))), '');
+  t('DS-1954 AC4 alarm: nor commented on over an earlier red run, which keeps the lane red', wrote(cli(['alarm'], timedOutRun(0, 1, { before: { ...GREEN60, databaseId: 12, conclusion: 'failure' } }))), '');
+  // The re-run started before the alarm ran: `run view` now shows the second attempt's jobs.
+  const early = timedOutRun(0, 1);
+  put('jobs-61.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success', steps: [{ name: 'Set up job' }] }, { name: 'macOS shard 1/3', conclusion: 'success', steps: [{ name: 'Set up job' }] }, { name: 'macOS shard 2/3', conclusion: '', steps: [] }] });
+  put('live-nightly-macos.yml.json', [{ databaseId: 61, status: 'queued', attempt: 2 }]);
+  put('issues.json', []);
+  t('DS-1954 AC4 alarm: a re-run already started is waited for', wrote(cli(['alarm'], early)), '');
+  put('issues.json', [{ number: 9 }]);
+  put('runs-nightly-macos.yml.json', [GREEN60]);
+  t('DS-1954 AC4 alarm: while it runs, a passed tests run closes no issue', wrote(cli(['alarm'], { RUN_ID: '62', RUN_NAME: 'tests', RUN_EVENT: 'push', RUN_URL: 'u62', RUN_SHA: '6262626', RUN_CONCLUSION: 'success', RUN_CREATED: live(0), RUN_ATTEMPT: '1' })), '');
+  put('live-nightly-macos.yml.json', [{ databaseId: 61, status: 'in_progress', attempt: 2 }]);
+  put('jobs-61.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard 1/3', conclusion: 'success' }] });
+  t('DS-1954 AC4 alarm: the second attempt passing closes it, its own row lagging', wrote(cli(['alarm'], { ...early, RUN_CONCLUSION: 'success', RUN_ATTEMPT: '2' })), 'comment,close');
+  put('live-nightly-macos.yml.json', []);
 
   // DS-1359: pushes to main share one tests group too, so a waiting tests run can be replaced.
   const testsCut = (id) => ({ RUN_ID: id, RUN_NAME: 'tests', RUN_EVENT: 'push', RUN_URL: `u${id}`, RUN_SHA: '3333333', RUN_CONCLUSION: 'cancelled', RUN_CREATED: live(0) });

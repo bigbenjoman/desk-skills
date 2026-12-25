@@ -78,7 +78,8 @@ jobs:
         if: steps.due.outputs.due == 'true'
         # --jobs as ci_shard.sh below runs them, and the durations this lane recorded (--macos), where
         # test_compare_pass.sh is its smoke replay: the only one it runs (PASS_CMP_FULL below).
-        # tests/test_ci_shards.mjs holds every planned shard to about 30 of its 40 minutes.
+        # tests/test_ci_shards.mjs holds every planned shard to about 30 of its 40 minutes. The job summary
+        # says when those durations are over 7 days old or lack a suite, and how to refresh them.
         run: node tests/plan_shards.mjs --shards 7 --jobs 2 --macos --github-output
 
   shard:

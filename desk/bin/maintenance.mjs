@@ -42,6 +42,7 @@ import { gitIn, mainCommitsBetween, readInstalled } from './installed.mjs';
 import { gitAnswer } from './git-answers.mjs';
 import { addAsk } from './asks.mjs';
 import { addFindings, findingEntry } from './findings-log.mjs';
+import { MACOS_SHARD, TESTED_SHA, macosShardFaults, timedOut } from './macos-shards.mjs';
 import { bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
 
 export const WINDOW_ROW = E.CONFIG_ROWS['maintenance-window'].row;
@@ -278,9 +279,10 @@ const restart = () => (process.env.DESK_RESTART_CMD
 // a window is open. Its state is release.json beside the window's: when origin was last fetched, the
 // last reason recorded for a commit, the last commit whose check failed with the repo that pushes it,
 // the wait on Stage 7 sessions, each tests run re-run and when the stall began, and the wait on macOS
-// with the shard that failed it (macos_wait, which desk-q and needs-you read). Tests stand in for
-// the check with DESK_RELEASE_CHECK_CMD (run with sh -c, the commit appended; it prints success,
-// pending, cancelled or failure).
+// with the shard that failed it (macos_wait, which desk-q and needs-you read), and the macOS run whose
+// timed-out shards it last re-ran (macos_rerun). Tests stand in for the check with
+// DESK_RELEASE_CHECK_CMD (run with sh -c, the commit appended; it prints success, pending, cancelled or
+// failure).
 export const RELEASE_CHECK = 'tests';
 export const FETCH_EVERY_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 60 * 1000;
@@ -338,10 +340,6 @@ function checkAnswer(r) {
 // with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit appended; it prints success for a commit the
 // lane passed). -> {state: 'success' | 'none'} | {error}
 export const MACOS_WORKFLOW = 'nightly-macos.yml';
-// Its shard jobs' names: `macOS picked shard` in a run that tested a commit other than its head. Tests
-// stand in for a desk older than a change to them with DESK_RELEASE_MACOS_SHARD.
-export const MACOS_SHARD = process.env.DESK_RELEASE_MACOS_SHARD || '^macOS (picked )?shard';
-const isShard = (j) => new RegExp(MACOS_SHARD).test(String(j?.name ?? ''));
 // The successful runs read, a step at a time: about 25 days of the lane on a busy main.
 const MACOS_RUNS = 100;
 // A listed run's attempt and update time: a verdict read at another stamp, or by a desk that did not know
@@ -359,6 +357,12 @@ const keptPass = (kept) => kept.pass === false || SHA.test(String(kept.pass));
 const parsed = (text) => { try { return JSON.parse(text); } catch { return null; } };
 // A `gh run list --json` read: its runs, each with an id, else null.
 const runList = (r) => { const list = parsed(r.stdout); return Array.isArray(list) && list.every((x) => x?.databaseId != null) ? list : null; };
+// A workflow's runs on main, newest first, whatever their state. -> {list} | {error}
+function workflowRuns(dir, workflow, ...more) {
+  const l = run('gh', ['run', 'list', '--workflow', workflow, '--branch', 'main', ...more, '--json', 'databaseId,status,conclusion'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+  const list = runList(l);
+  return l.ok && list ? { list } : { error: said(l) };
+}
 export function macosCheck(dir, sha, { runs, seen, near = null }) {
   if (process.env.DESK_RELEASE_MACOS_CMD) {
     const r = shell(`${process.env.DESK_RELEASE_MACOS_CMD} ${sha}`, { cwd: dir });
@@ -393,28 +397,13 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
   return { state: 'none' };
 }
 
-// A shard job cancelled at its timeout-minutes in nightly-macos.yml timed out; tests/test_ci_shards.mjs
-// holds this to the workflow's.
-export const MACOS_SHARD_TIMEOUT_MIN = 40;
-// A shard job's name ends ` on <sha>`, the commit it tested (as macosCheck reads it); a run from before
-// the lane picked its commit has none, and tested its head. testedSha: the first such commit, else null.
-const TESTED_SHA = / on ([0-9a-f]{7,40})$/;
+// The commit a run's shards tested, as their names say it, else null.
 const testedSha = (jobs) => (Array.isArray(jobs) ? jobs : []).map((j) => TESTED_SHA.exec(String(j?.name ?? ''))?.[1]).find(Boolean) ?? null;
-// The shard jobs of a finished macOS run that timed out or failed: [{name, why}], each name without
-// its ` on <sha>`. A job's {name, conclusion, startedAt, completedAt} as `gh run view --json jobs` gives it.
-export function macosShardFaults(jobs) {
-  return (Array.isArray(jobs) ? jobs : []).filter(isShard).flatMap((j) => {
-    const ran = (Date.parse(j.completedAt) - Date.parse(j.startedAt)) / 60e3;
-    const name = String(j.name).replace(TESTED_SHA, '');
-    if (j.conclusion === 'timed_out' || (j.conclusion === 'cancelled' && ran >= MACOS_SHARD_TIMEOUT_MIN)) return [{ name, why: `timed out at ${MACOS_SHARD_TIMEOUT_MIN} min` }];
-    return j.conclusion === 'failure' ? [{ name, why: 'failed' }] : [];
-  });
-}
 export const macosFaultText = (f) => `${f.shards.map((x) => `${x.name} ${x.why}`).join(', ')} in run ${f.run} on ${short(f.sha)}`;
 
 // The shards the newest finished run of the macOS lane that tested a commit in `line` (main's commits
-// after the installed one) timed out or failed: {run, sha, shards} | null | {error}, `sha` the commit
-// its shards tested (their names' ` on <sha>`, else the run's head). null when that run passed, or its
+// after the installed one) timed out or failed: {run, sha, shards, attempt} | null | {error}, `sha` the
+// commit its shards tested (their names' ` on <sha>`, else the run's head). null when that run passed, or its
 // shards ran without one timing out or failing. A run that tested the installed commit or an older one
 // is passed over, whatever its head: its failure is not what holds main's newer commits. So is a run in
 // which no shard ran, whatever its conclusion: one cancelled while waiting, or a plan-only run that
@@ -451,9 +440,35 @@ function macosFault(dir, line, faults) {
     if (!f) continue;
     const sha = line.has(f.sha) ? f.sha : [...line].find((c) => c.startsWith(f.sha));
     if (!sha) continue;
-    return f.shards.length ? { run: id, sha, shards: f.shards } : null;
+    return f.shards.length ? { run: id, sha, shards: f.shards, attempt: x.attempt } : null;
   }
   return null;
+}
+
+// A macOS run whose first attempt had a shard time out has the shards that did not pass run again, once
+// (`gh run rerun --failed`, which takes the cancelled jobs too and leaves the passed ones): a slow runner,
+// not the code, is the usual cause. Only while no run of the lane on main is queued or running, as they
+// share one concurrency group (as rerunTests waits). The run's attempt keeps it to once across computers,
+// and release.json's macos_rerun ({run, sha, at}) while GitHub's list still shows the first attempt. One
+// that cannot be read or started is tried again next pass; the red-main alarm waits for it only so long
+// (tests/ci_main_red.mjs RERUN_WAIT_MS). -> whether it started one
+function rerunTimedOut({ dir, src, fault, s, save, at, lines }) {
+  if (fault?.attempt !== 1 || !fault.shards?.some(timedOut) || s.macos_rerun?.run === fault.run) return false;
+  const what = `the shards of macOS run ${fault.run} on ${short(fault.sha)} that did not pass (${fault.shards.map((x) => x.name).join(', ')})`;
+  const live = workflowRuns(src, MACOS_WORKFLOW, '--limit', '20');
+  if (live.error) { lines.push(`release: could not re-run ${what}: the lane's runs could not be read (${live.error}); tried again next pass`); return false; }
+  if (live.list.some((x) => x.status !== 'completed')) {
+    lines.push(`release: ${what} are re-run once no macOS run on main is queued or running, unless a newer run settles it first`);
+    return false;
+  }
+  const r = run('gh', ['run', 'rerun', fault.run, '--failed'], { cwd: src, timeout: FETCH_TIMEOUT_MS });
+  if (!r.ok) { lines.push(`release: could not re-run ${what}: ${said(r)}; tried again next pass`); return false; }
+  s.macos_rerun = { run: fault.run, sha: fault.sha, at: at.toISOString() };
+  save();
+  const text = `re-ran ${what}, once`;
+  record(dir, at, `release: ${text}`);
+  lines.push(`release: ${text}`);
+  return true;
 }
 
 // When desk has been waiting on macOS this long behind main, desk-q and needs-you say so.
@@ -562,11 +577,7 @@ export function rerunTests(dir, sha) {
     const word = lastLine(r.stdout).trim().toLowerCase();
     return r.ok && ['rerun', 'running', 'busy', 'none'].includes(word) ? { state: word } : { error: said(r) };
   }
-  const runs = (...more) => {
-    const l = run('gh', ['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', ...more, '--json', 'databaseId,status,conclusion'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
-    const list = runList(l);
-    return l.ok && list ? { list } : { error: said(l) };
-  };
+  const runs = (...more) => workflowRuns(dir, 'tests.yml', '--event', 'push', ...more);
   const mine = runs('--commit', sha, '--limit', '5');
   if (mine.error) return { error: `the tests runs on ${short(sha)} could not be read (${mine.error})` };
   const x = mine.list[0];
@@ -838,7 +849,8 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
       if (f && !f.error && was?.fault?.run !== f.run) record(dir, at, `release: ${short(head)} not installed: the macOS lane failed: ${macosFaultText(f)}`);
       if (JSON.stringify(faults) !== JSON.stringify(s.macos_faults ?? {}) || JSON.stringify(wait) !== JSON.stringify(s.macos_wait ?? null)) { s.macos_faults = faults; s.macos_wait = wait; save(); }
       lines.push(`${ahead}; waiting on macOS: ${failed} passed no commit since the installed one${to !== head ? ` up to ${short(to)}, the newest whose ${RELEASE_CHECK} check passed` : ''}, so the installed version stays at ${short(base)}`);
-      dispatchStalled({ dir, src, base, head, to, check: c, wait, memo, s, save, at, ahead, lines });
+      // A dispatch would replace a re-run still waiting for its runner.
+      if (!rerunTimedOut({ dir, src, fault: f, s, save, at, lines })) dispatchStalled({ dir, src, base, head, to, check: c, wait, memo, s, save, at, ahead, lines });
       await unblock({ dir, git, src, base, head, to, memo, s, save, at, lines });
       return { lines };
     }
