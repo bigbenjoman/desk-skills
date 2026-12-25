@@ -370,8 +370,8 @@ for (const [what, out, extra] of [
   t('DS-1831 AC1 and the worker is given its attempt', rec.spawns[0].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
 }
 
-// DS-1869: a review that ran while the ticket waited is in its Stage 4b briefing at that commit only, and
-// its session waits while one still runs.
+// A review that ran while the ticket waited is in its Stage 4b briefing at that commit only, and its
+// session waits while one still runs.
 {
   const { state, wt } = dirs();
   const git = (...a) => execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' }).trim();

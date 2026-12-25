@@ -20,6 +20,7 @@ setMode('on');
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'independent-activity.mjs');
 const { answerAt, frozenHead, runActivity } = await import(BIN);
 const { buildersOf, independentStep, independentWait, reviewerNow, withAnswers } = await import('../desk/bin/pass/independent-run.mjs');
+const { checksBox } = await import('../desk/bin/pass/codex-checks.mjs');
 const { acknowledge, branchHead, claimOn, readClaims, recover, reserve } = await import('../desk/bin/run-claims.mjs');
 
 let fails = 0;
@@ -70,8 +71,7 @@ const CASES = [
   const r = spawnSync(process.execPath, [BIN, 'replay', file], { encoding: 'utf8', env: { ...process.env, PATH: fakes } });
   const got = r.stdout.trim().split('\n').map((l) => JSON.parse(l));
   CASES.forEach(([name, , want], i) => t(`replay: ${name}`, got.slice(2 * i, 2 * i + 2).map((d) => (d.state === 'due' ? 'due' : d.reason)), want));
-  t('AC1 the due review names the Codex review of that commit, and no coding worker', got[0], { key: 'T-1', activity: 'review', state: 'due', head: SHA, runs: 'codex-review', coding_worker: false });
-  t('AC1 nothing due anywhere asks for a coding worker', got.filter((d) => d.state === 'due').every((d) => d.coding_worker === false && ['codex-review', 'checks'].includes(d.runs)), true);
+  t('AC1 what is due is the review of that commit', got[0], { key: 'T-1', activity: 'review', state: 'due', head: SHA });
   t('each one held says why', got.filter((d) => d.state === 'held').every((d) => typeof d.why === 'string' && d.why !== ''), true);
   t('AC3 the replay called no command and wrote nothing', [r.status, existsSync(called), JSON.stringify(tree()) === JSON.stringify(before)], [0, false, true]);
   t('a replay of no file is a usage error', spawnSync(process.execPath, [BIN, 'replay']).status, 2);
@@ -183,6 +183,19 @@ for (const [name, opt, why] of [
   const [, failed] = checks('true', 'echo broke; exit 3');
   t('and so is one that fails, with its output', [failed.passed, failed.answer.startsWith('`echo broke; exit 3` exited 3:'), failed.answer.includes('broke')], [false, true, true]);
   t('each ran in the sandbox, with none of this HOME', readFileSync(calls, 'utf8').trim().split('\n').every((l) => l.startsWith('sandbox home=') && !l.endsWith(`home=${process.env.HOME}`)), true);
+  t('one stopped at its time limit is no answer, though the lock gives it an exit code', work({ activity: 'checks', checks_ms: 4000, commands: [{ dir: '.', cmd: 'echo begun; sleep 60' }] })[1], { answer: null, why: '`echo begun; sleep 60` was cut off' });
+  {
+    // The whole run, its command and test lock the real ones: the lock's caller watch is still up as the check ends.
+    const was = { PATH: process.env.PATH, DESK_LOCK_DIR: process.env.DESK_LOCK_DIR };
+    Object.assign(process.env, { PATH: `${bin}:${was.PATH}`, DESK_LOCK_DIR: locks });
+    const ran = await runActivity(specOf(r, { activity: 'checks', pool: null, debit: {}, owner: null, revision: 'no-model', commands: [{ dir: '.', cmd: 'sleep 1' }] }), { dir: r.lease, read: readFor(r, { pool: undefined, revision: 'no-model' }) });
+    for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    t('checks run through their claim and the test lock are answered', [ran, answerAt(r.state, r.key, 'checks', r.head)?.passed], [{ ok: true }, true]);
+  }
+  const profile = (key) => readFileSync(join(r.state, 'codex-checks', `${key}.codex-home`, 'config.toml'), 'utf8');
+  const own = profile(`${r.key}.independent`);
+  checksBox({ key: 'T-other', wt: r.wt, state: r.state, paths: {}, run: () => ({ ok: true, out: 'wrote' }) });
+  t('another ticket\'s sandbox leaves this one\'s limits as they were, and neither can write its own', [profile(`${r.key}.independent`) === own, own.includes(`${r.key}.independent.run"`), own.includes('codex-home')], [true, true, false]);
   codex(': > "$prev"; : > "$last"');
   t('a sandbox that lets a write out runs no check, and that is no answer', (([, x]) => [x.answer, typeof x.why])(checks('true')), [null, 'string']);
   writeFileSync(calls, '');

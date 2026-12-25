@@ -2,7 +2,7 @@
 // holds, the one run it starts, and what a Stage 4b session is told of the answers. Every fact is a getter,
 // so a ticket held for its stage costs no git, process or login read.
 import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { slowHold, slowWhy } from '../codex-holds.mjs';
@@ -12,6 +12,7 @@ import { isNone, parseCommandItem } from '../config-schema.mjs';
 import * as E from '../desk-env.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 import { ACTIVITIES, answerAt, briefedAt, decideActivity, frozenHead, runsLog, specFile } from '../independent-activity.mjs';
+import { jsonlRows } from '../jsonl-rows.mjs';
 import { sessionOwner } from '../models-owner.mjs';
 import { readModels } from '../models-store.mjs';
 import { launchKind } from '../pass-decisions.mjs';
@@ -29,16 +30,11 @@ const REVIEW_PERCENT = 5;
 const line = (e) => String(e?.message ?? e).split('\n')[0];
 // The row's mode: off, shadow or on, and off wherever it is unset or cannot be read.
 const mode = () => { try { return revertFirstMode(E.configValue('independent-activity'), 'off'); } catch { return 'off'; } };
-const jsonl = (file) => {
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch { return []; }
-  return text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
-};
 
 // The runner of every session that worked on `t`, from its start records and the queue's own: `unknown` for
 // a start that names none. Only a session's start record carries `desk_commit` (worker-stop.mjs startOf).
 export function buildersOf(state, t) {
-  const by = jsonl(runsFile(join(state, 'workers', `${t.key}.exit.json`))).filter((r) => r.desk_commit).map((r) => r.runner ?? 'unknown');
+  const by = jsonlRows(runsFile(join(state, 'workers', `${t.key}.exit.json`))).filter((r) => r.desk_commit).map((r) => r.runner ?? 'unknown');
   if (t.codex_built || t.login?.codex || t.checkpoint_from?.login?.codex) by.push('codex');
   return [...new Set(by)];
 }
@@ -113,7 +109,7 @@ function factsOf(ctx, t, of) {
       } catch (e) { return line(e); }
     },
     get answered() { return each((a) => answerAt(ctx.state, t.key, a, head().sha) !== null); },
-    get tries() { const runs = jsonl(runsLog(ctx.state, t.key)); return each((a) => runs.filter((r) => r.activity === a && r.head === head().sha).length); },
+    get tries() { const runs = jsonlRows(runsLog(ctx.state, t.key)); return each((a) => runs.filter((r) => r.activity === a && r.head === head().sha).length); },
     get reviewer() { return of.reviewer(); },
     get commands() { return of.commands(); },
   };

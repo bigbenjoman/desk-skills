@@ -28,7 +28,7 @@ import { writeJsonAtomic } from './dir-lock.mjs';
 import { deskConfigRoot, deskHome, skillsDir } from './desk-env.mjs';
 import { checksBox } from './pass/codex-checks.mjs';
 import { execGit } from './remote-git.mjs';
-import { branchHead, factsFor, finish, release, reserve, run as runClaimed } from './run-claims.mjs';
+import { branchHead, factsFor, finish, readClaims, release, reserve, run as runClaimed, runningOf, tokenOf } from './run-claims.mjs';
 
 export const ACTIVITIES = Object.freeze(['review', 'checks']);
 // Runs started for one commit before it waits for the coding session: a run that gives no answer is tried once more.
@@ -36,6 +36,8 @@ const MAX_TRIES = 2;
 // How long one check waits for the test lock, and how long it has with that wait.
 const LOCK_WAIT_S = 20 * 60;
 const CHECKS_MS = 50 * 60_000;
+// How long a command that ended has for the rest of its process group to end.
+const GROUP_MS = 15_000;
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 const dirOf = (state) => join(state, 'independent');
@@ -60,7 +62,7 @@ const short = (sha) => String(sha ?? '').slice(0, 9);
 //   reviewer  { why } | { name, model, pool, … }: the Codex subscription that would review it
 //   commands  { why } | { items: [{ dir, cmd }] }: the checks
 // They are read in this order and only as needed, so the pass gives them as getters.
-//   -> { key, activity, state: 'due', head, runs, coding_worker: false } | { key, activity, state: 'held', reason, why }
+//   -> { key, activity, state: 'due', head } | { key, activity, state: 'held', reason, why }
 export function decideActivity(f, activity) {
   const t = f.ticket;
   const held = (reason, why) => ({ key: t.key, activity, state: 'held', reason, why: why ?? `its ${reason} could not be read` });
@@ -79,13 +81,13 @@ export function decideActivity(f, activity) {
   if (!(f.tries?.[activity] < MAX_TRIES)) return held('tries', f.tries ? `${f.tries[activity]} runs at ${short(head)} gave no answer` : null);
   if (activity === 'checks') {
     if (!f.commands?.items?.length) return held('commands', f.commands?.why);
-    return { key: t.key, activity, state: 'due', head, runs: 'checks', coding_worker: false };
+    return { key: t.key, activity, state: 'due', head };
   }
   const by = t.built_by ?? [];
   if (by.includes('codex')) return held('not-independent', 'Codex wrote some of it, so a Codex review is not an independent one');
   if (!by.length || by.some((r) => r !== 'claude')) return held('builder', 'which vendor wrote it is not on record');
   if (!f.reviewer?.pool) return held('reviewer', f.reviewer?.why);
-  return { key: t.key, activity, state: 'due', head, runs: 'codex-review', coding_worker: false };
+  return { key: t.key, activity, state: 'due', head };
 }
 
 // ---- the snapshot ------------------------------------------------------------------------------------
@@ -115,6 +117,13 @@ function snapshot(spec) {
 }
 
 // ---- one run -----------------------------------------------------------------------------------------
+// Waits for the group of claim `token`'s ended command to empty, as finish() refuses while any of it runs:
+// a check's test lock leaves its caller watch there for up to one poll (lock-caller-watch.mjs).
+async function groupEmptied(token, dir) {
+  const c = readClaims(dir).claims.find((x) => tokenOf(x) === token);
+  for (const until = Date.now() + GROUP_MS; c && Date.now() < until && runningOf(c, { self: process.pid }) === 'orphan';) await new Promise((r) => { setTimeout(r, 500); });
+}
+
 // Runs `spec` (independent-run.mjs specOf) under its claim, and records its answer only as the claim ends as
 // done. A run with no answer, or whose claim refuses it, records nothing: its claim lapses, and the
 // supervisor ends it (run-claims.mjs recover). `read` gives reserve its facts, and `command` is what runs
@@ -142,6 +151,7 @@ export async function runActivity(spec, { dir, read = null, command = [process.e
     let got = null;
     try { got = JSON.parse(readFileSync(out, 'utf8')); } catch { /* it wrote none */ }
     if (code !== 0 || !got?.answer) return no(got?.why ?? `it ended with code ${code} and no answer`);
+    await groupEmptied(r.token, dir);
     const done = finish(r.token, { from: head, head, spend: { ...spec.debit }, read: branchHead, dir });
     if (!done.ok) return no(`its answer is not taken: ${done.why}`);
     writeJsonAtomic(answerFile(state, key, activity), { v: 1, key, activity, head, claim: r.token, at: new Date().toISOString(), ...got });
@@ -169,7 +179,7 @@ function reviewWork(spec) {
 // The checks run code the branch can change, so they run as a Codex patch's do (pass/codex-checks.mjs), and
 // behind the test lock. One that never started, for the lock or the sandbox, is no answer.
 function checksWork(spec) {
-  const run = (bin, args, opts = {}) => { const r = spawnSync(bin, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opts }); return { ok: r.status === 0, code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() || String(r.error?.message ?? '') }; };
+  const run = (bin, args, opts = {}) => { const r = spawnSync(bin, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opts }); return { ok: r.status === 0, code: r.status, timedOut: r.error?.code === 'ETIMEDOUT', out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() || String(r.error?.message ?? '') }; };
   const sb = checksBox({ key: `${spec.key}.independent`, wt: spec.snap, state: spec.state, run, paths: { DESK_HOME: deskHome(), DESK_CONFIG_ROOT: deskConfigRoot(), DESK_SKILLS_DIR: skillsDir() } });
   if (!sb.box) return { answer: null, why: sb.fault ?? `Codex has no sandbox command on ${process.platform}` };
   const failed = [];
@@ -177,8 +187,10 @@ function checksWork(spec) {
     const c = sb.box(['/bin/sh', '-c', `cd "$1" && ${cmd}`, 'sh', dir || '.']);
     // The lock is taken in this process's own environment: the sandbox's HOME is empty, and would name another lock.
     const boxed = ['env', '-i', ...Object.entries(sb.env).map(([k, v]) => `${k}=${v}`), c.bin, ...c.args];
-    const r = run('bash', [join(HERE, 'with-lock.sh'), 'tsc', '--timeout', String(LOCK_WAIT_S), '--', ...boxed], { cwd: spec.snap, timeout: CHECKS_MS });
-    if (r.code === null || r.code === 75) return { answer: null, why: `\`${cmd}\` ${r.code === null ? 'was cut off' : 'was not started: the test lock stayed busy'}` };
+    const r = run('bash', [join(HERE, 'with-lock.sh'), 'tsc', '--timeout', String(LOCK_WAIT_S), '--', ...boxed], { cwd: spec.snap, timeout: spec.checks_ms ?? CHECKS_MS });
+    // with-lock.sh ends a run its caller stops with an exit code of its own, so the time limit is read apart from the code.
+    const cut = r.timedOut || r.code === null;
+    if (cut || r.code === 75) return { answer: null, why: `\`${cmd}\` ${cut ? 'was cut off' : 'was not started: the test lock stayed busy'}` };
     if (!r.ok) failed.push(`\`${cmd}\` exited ${r.code}:\n${r.out.split('\n').slice(-40).join('\n')}`);
   }
   return { answer: failed.length ? failed.join('\n\n') : 'passed', passed: !failed.length, commands: spec.commands.map((c) => c.cmd) };
