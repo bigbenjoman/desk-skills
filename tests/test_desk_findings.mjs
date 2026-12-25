@@ -12,6 +12,7 @@ import {
 import { admitResult } from '../desk/bin/desk-env.mjs';
 import { tryLockFile, unlockFile } from '../desk/bin/dir-lock.mjs';
 import { workerMarkers } from '../desk/bin/harvest.mjs';
+import { raisedHash, raisedIn } from '../desk/bin/raised-in.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -532,6 +533,34 @@ t('findings waiting before any run', statusLines(seed().dir, NOW)[0], 'Desk find
   const st = step(d3, { perm: 'yes', deps: { admitLater: () => null }, now: clock(NOW + RETRY_ADMIT_MS) });
   t('DS-1406 AC2 the step retries it even with no filing due', j(st.lines), j(['desk findings: admitting DS-6 again, refused only for now before']));
   t('DS-1406 AC2 the step at no retries nothing', j(step(d3, { perm: 'no', deps: { admitLater: () => null }, now: clock(NOW + RETRY_ADMIT_MS) }).lines), j([]));
+}
+
+// DS-1922 AC1: the ticket filed for a promise finding names the repo that raised it: its slug in Jira, a
+// hash of it on the public home repo, whatever the scrub takes out of the model's text.
+{
+  const seeded = () => {
+    const dir = scratch('desk-findings-raised-');
+    const f = findingEntry({ finding: { ...F1, raised_in: 'acme__studia-web' }, source: 'promises', at: new Date(NOW - DAY_MS).toISOString() });
+    addFindings([f], dir);
+    return { dir, f };
+  };
+  const names = () => ['acme/studia-web', 'studia-web'];
+  const asNew = (f) => ({ payload: { groups: [{ ids: [f.id], title: 't', what: 'It stopped in studia-web.', acs: ['It runs.'] }] } });
+  const asComment = (f, match) => ({ payload: { groups: [{ ids: [f.id], match, comment: 'Seen again.' }] } });
+  const base = { target: () => 'acme/desk', privateNames: names, now: clock(NOW) };
+
+  const bodies = [];
+  const jira = { project: 'DS', search: () => ({ ok: true, out: [{ key: 'DS-40', title: 'x', state: 'Open' }] }), comment: (k, body) => { bodies.push(body); return { ok: true }; }, create: (title, body) => { bodies.push(body); return { ok: true, out: 'DS-101' }; } };
+  for (const m of [asNew, (f) => asComment(f, 'DS-40')]) { const { dir, f } = seeded(); file(dir, { ...base, gh: () => ({ ok: false }), jira, model: () => m(f) }); }
+  t('DS-1922 AC1 a Jira ticket and a Jira comment name the raising repo by its slug', j(bodies.map((x) => [x.includes('Raised in repo `acme__studia-web`'), raisedIn(x)])), j([[true, ['acme__studia-web']], [true, ['acme__studia-web']]]));
+  t('DS-1922 AC1 the model\'s own text is still scrubbed there', bodies[0].includes('It stopped in <private>.'), true);
+
+  const pub = [];
+  for (const m of [asNew, (f) => asComment(f, 40)]) { const { dir, f } = seeded(); const { gh, calls } = stubGh(); file(dir, { ...base, gh, model: () => m(f) }); pub.push(calls.find((c) => c.args[1] !== 'list').input); }
+  t('DS-1922 AC1 on the public home repo they carry a hash of it, never its name', j(pub.map((x) => [raisedIn(x), x.includes('studia-web')])), j([[[raisedHash('acme__studia-web')], false], [[raisedHash('acme__studia-web')], false]]));
+
+  t('DS-1922 a finding with no raising repo adds no line', issueText({ title: 't', what: 'w', acs: ['a'], design: 'd', outOfScope: 'o', verification: 'v', findings: [findingEntry({ finding: F1, source: 'worker' })] }).body.includes('Raised in'), false);
+  t('DS-1922 the marker is read back from Jira\'s wiki markup, its punctuation escaped', j(raisedIn('text\n\n<!\\-\\- desk-raised-in:acme__studia-web \\-\\->\n')), j(['acme__studia-web']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
