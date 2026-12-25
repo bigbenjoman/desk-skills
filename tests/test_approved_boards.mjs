@@ -1,6 +1,6 @@
 // suite: the 41 approved Dispatch boards in the built desk app (labels, names, keyboard focus, the comparison, an update)
 // layer: L3
-// budget: 150 DS-1891
+// budget: 220 DS-1891 (102 CPU s on an M5 Mac, about twice that allowed for a CI runner)
 // covers-file: tests/desk_ui_app.covers
 // Builds desk/ui with install.sh's own command into a throwaway home and draws it in desk's Chromium from made-up data
 // (approved-data.mjs). The approved renders are private and never here: the comparison is held to stand-ins it is
