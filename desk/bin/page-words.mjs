@@ -1,4 +1,4 @@
-// The words desk's static pages share (levers-page.mjs, unblock-page.mjs). It imports nothing, and each function
+// The words desk's static pages (levers-page.mjs, unblock-page.mjs) and its printed reports share. It imports nothing, and each function
 // uses nothing from outside its own body, as a page's script carries it by its source.
 
 // An age in seconds as words: "3 hours ago". `short` gives minutes as "min", as a page's header does.

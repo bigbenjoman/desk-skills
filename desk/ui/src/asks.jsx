@@ -8,7 +8,7 @@ import { Kbd } from './frame.jsx';
 import { AnswerCard, shellArg, useAnswerKeys } from './inbox.jsx';
 import { mapPath } from './routes.js';
 import { Button, clock, WriteButton } from './system.jsx';
-import { capital, counted, plural } from './words.js';
+import { capital, counted, plural, TICKET_KEY } from './words.js';
 
 // What choosing each answer does, under its name, and what to ask for where it takes words.
 const DOES = {
@@ -25,11 +25,10 @@ const DOES = {
 // The same for who owns production, which is kept as a setting and sent to no ticket.
 const NAMES_OWNER = ['Desk keeps the name as this repo\'s production owner. It runs nothing.', 'Who owns production? Write "me" or a name.'];
 const doesOf = (ask, verb) => (ask.act === 'prod-owner' && verb === 'answer' ? NAMES_OWNER : DOES[verb]);
-const TICKET = /^[A-Z][A-Z0-9]*-\d+$/;
 const command = (ask, verb, text) => ['node', '~/.claude/desk/bin/ask-groups.mjs', ...['answer', '--seen', ask.seen, verb, ...(text.trim() ? [text] : [])].map(shellArg)].join(' ');
 
 // The members as a count: "all 4 tickets", or the one by its key.
-const everyone = ({ act, members }) => (act === 'prod-owner' ? 'the production owner setting' : members.length === 1 ? members[0].key : `all ${members.length} ${members.every((m) => TICKET.test(m.key)) ? 'tickets' : 'asks'}`);
+const everyone = ({ act, members }) => (act === 'prod-owner' ? 'the production owner setting' : members.length === 1 ? members[0].key : `all ${members.length} ${members.every((m) => TICKET_KEY.test(m.key)) ? 'tickets' : 'asks'}`);
 export const askSaid = (ask, action) => `${action === 'not-now' ? 'Put off on' : 'Recorded on'} ${everyone(ask)}.`;
 
 // The one line over the groups: how many answers are left and what they cover.

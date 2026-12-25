@@ -145,6 +145,16 @@ t('the answer is audited without its words', readFileSync(join(HOME, '.desk-auto
   const conf = () => /^\| Production owner \| `(.*?)` \|/m.exec(readFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__prod', 'config.md'), 'utf8'))?.[1] ?? null;
   const no = [await post({ seen: owner.seen, action: 'done' }), await post({ seen: owner.seen, action: 'answer' }), await post({ seen: bump.seen, action: 'done' })];
   t('any other answer records nothing', [no.map((r) => r.status), conf()], [[409, 409, 409], null]);
+  // Put off, each is asked again a week later, or after the length it was given.
+  const off = [await post({ seen: owner.seen, action: 'not-now' }), await post({ seen: bump.seen, action: 'not-now', text: '2w' })];
+  const { digestDir } = await import('../desk/bin/digest.mjs'), file = join(digestDir(), 'asks.json');
+  const after = (days) => {
+    const kept = JSON.parse(readFileSync(file, 'utf8')), at = new Date(Date.now() - days * 24 * 60 * 60_000).toISOString();
+    for (const g of [owner, bump]) kept.answered[g.members[0].id].at = at;
+    writeFileSync(file, JSON.stringify(kept));
+    return ['prod-owner', 'bump'].map((act) => { const g = has(act); return g && (g.answered?.action ?? 'asked'); });
+  };
+  t('one put off is not asked again until its time is up', [off.map((r) => r.status), after(6), after(8), after(15)], [[200, 200], ['not-now', 'not-now'], ['asked', 'not-now'], ['asked', 'asked']]);
   const named = await post({ seen: owner.seen, action: 'answer', text: 'me' });
   t('a name given in the app is kept as §4 Production owner, and is not asked again', [named.status, conf(), has('prod-owner'), state('acme__prod')], [200, 'Sam Person', null, { 'P-1': 'parked' }]);
 }

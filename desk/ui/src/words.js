@@ -1,3 +1,5 @@
+// A tracker ticket's key, as against a GitHub issue's, a slug's or a PR's.
+export const TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 // "1 commit", "3 updates".
 export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // The workers holding a slot, split where some are paused at a usage limit: "3 running · 24 paused", else `whole`.

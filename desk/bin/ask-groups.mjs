@@ -43,7 +43,7 @@ import { READS, collect, forSession, heldBehind, itemId, needsText, run } from '
 import { pushClaim } from './needs-you-holds.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
 import { itemPr, one } from './needs-you-shared.mjs';
-import { readRegister } from './not-now.mjs';
+import { deadlineOf, expired, putOffFor, readRegister } from './not-now.mjs';
 import { cap, plural } from './page-words.mjs';
 import { listsPath } from './pass/pr-lists.mjs';
 import { openCache } from './read-cache.mjs';
@@ -334,6 +334,9 @@ const OWNER_NAME = { verb: 'answer', words: '"me", or the name of who does' };
 // refuses it without words, as it does one that puts off an item others wait behind with no owner named, or its
 // recommendation asks for them (`hint`).
 const PUTS_OFF = ['not-now', 'waiting'];
+// Whether `was`, member `m`'s answer, put it off until a time now past. An item has a deadline of its own in the
+// not-now register, so this is for a member that has none.
+const lapsed = (m, was, now) => PUTS_OFF.includes(was.action) && !m.asked.length && !listed(m) && expired({ deadline: deadlineOf(was.at, putOffFor(was.text).days) }, now);
 const holdsOthers = (i) => Math.max(i.behind ?? 0, i.r.q ? heldBehind(i.r, i.t.key) : 0) > 0;
 function answersOf(g, items, verbs) {
   const keys = g.members.flatMap(namesOf), each = g.members.flatMap(inEach), own = each.map((m) => itemFor(m, items)), found = own.filter(Boolean);
@@ -387,7 +390,7 @@ export function buildAsks(view, items = [], { spend = [], last = null, now = Dat
       // An answer stands while the ask is the same one: parked again, it has a new `since`, and a repo that has
       // come to wait on it since the answer has an item of its own the answer never reached.
       const was = last?.answered?.[m.id];
-      if (!was || was.since !== m.since || !m.repos.every((repo) => was.repos.includes(repo))) return { ...m, label: label(m), answered: null };
+      if (!was || lapsed(m, was, now) || was.since !== m.since || !m.repos.every((repo) => was.repos.includes(repo))) return { ...m, label: label(m), answered: null };
       answered[m.id] = was;
       return { ...m, label: label(m), answered: { at: was.at, action: was.action, text: was.text } };
     });

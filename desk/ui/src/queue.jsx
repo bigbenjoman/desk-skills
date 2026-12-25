@@ -22,7 +22,7 @@ import { stageOf, STATE, StateTag, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
 import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers } from './queue-writes.jsx';
 import { ByRoot, useMap } from './unblock.jsx';
-import { passAgo } from './words.js';
+import { passAgo, TICKET_KEY } from './words.js';
 
 // Above this many, the Waiting group starts collapsed behind "Show all <n> waiting".
 export const WAITING_SHOWN = 20;
@@ -61,7 +61,6 @@ function Need({ x, known, open, browse }) {
 }
 
 const stopping = (e) => e.stopPropagation();
-const TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
 // Where a row is in its work: a running ticket's stage opens its worker, where that screen exists.
 function Stage({ x, worker }) {
