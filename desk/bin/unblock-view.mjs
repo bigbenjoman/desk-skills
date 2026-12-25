@@ -101,7 +101,7 @@ function split(nodes, n) {
 const ACTIONS = [
   ['priced', /\b(?:priced|paid) (?:run|call)s?\b|\bspend (?:up to )?[£$€]\s?\d/i],
   ['phone', /\bphone (?:session|call|check|test)s?\b|\bon (?:an?|your|the) (?:real |physical )?(?:phone|handset|device|iphone|android)\b/i],
-  ['prod', /\b(?:ok|okay|approve|approval|go-ahead|sign-?off|grant|run|apply|deploy|promote|flip|set)\b[^.?!\n]{0,60}\bprod(?:uction)?\b/i],
+  ['prod', /\b(?:ok|okay|approve|approval|go-ahead|sign-?off|grant|run|apply|deploy|promote|flip|set)\b(?:[^.?!\n]|\.(?=\w)){0,60}\bprod(?:uction)?\b/i],
   ['staging', /\b(?:check|open|look|click|walk|try|test|verify|browse)\b[^.?!\n]{0,60}\bstaging\b/i],
   // An instruction to sign in, never a question about a product's own sign-in.
   ['signin', /(?:^|[.;:,(]\s*|\b(?:please|then|and|must|needs? to|ha(?:s|ve) to)\s+)(?:sign|log) in(?: again\b| (?:to|on|at)\b)(?![^.\n]*\?)|\bauth login\b/im],

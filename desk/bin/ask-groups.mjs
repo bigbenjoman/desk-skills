@@ -15,7 +15,13 @@
 // The asks are the unblock map's roots that desk may not clear, even after a yes (unblock-view.mjs
 // desk_may_act `no`), less any put off or already with a live session, and needs-you's checks after merge
 // that need a person, which have no root there. Two asks join where their action code is the same
-// (step-acts.mjs), or where both wait on the same other person.
+// (step-acts.mjs), or where both wait on the same other person. Beside those:
+//   - a repo's merged tickets with a deploy step still to run are one deploy window (deployStep)
+//   - a repo where a production step waits with no session on it, and whose §4 Production owner names no
+//     one, is asked who that is, and the answer is written to that row
+//   - the open Dependabot PRs desk never merges (dependabot.mjs), and those it tries under the untended rule
+//     that wait only for a review a person runs
+// Nothing here runs a step: a deploy or a production step is only ever named.
 //
 // A group keeps its number while it is listed and for KEEP_MS after, so "3" means the same action from one
 // day to the next; the list is in order of value, so its numbers need not run in order. The last list is
@@ -25,15 +31,23 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXIT, approveOf, asksApproval, crashShowsPerson, designHold, personStepPark } from './batch-state.mjs';
+import { EXIT, approveOf, asksApproval, crashShowsPerson, designHold, personStepPark, readQueueSeen } from './batch-state.mjs';
+import { bumpLevel, isDependabot, untended, untendedMode } from './dependabot.mjs';
 import * as E from './desk-env.mjs';
 import { dollars, readLedger, repoName, reservations, utcDay } from './desk-spend.mjs';
 import { digestDir, markPage } from './digest.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { collect, forSession, heldBehind, itemId, needsText, run } from './needs-you.mjs';
+import { envsNeeded } from './env-access.mjs';
+import { deployStep } from './follow-steps.mjs';
+import { READS, collect, forSession, heldBehind, itemId, needsText, run } from './needs-you.mjs';
+import { pushClaim } from './needs-you-holds.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
 import { itemPr, one } from './needs-you-shared.mjs';
+import { readRegister } from './not-now.mjs';
 import { cap, plural } from './page-words.mjs';
+import { listsPath } from './pass/pr-lists.mjs';
+import { openCache } from './read-cache.mjs';
+import { personName, unsetRow } from './route-step.mjs';
 import { actName } from './step-acts.mjs';
 import { actionOf, byRank, unblockView } from './unblock-view.mjs';
 import { TRACKER_KEY } from './wait-graph.mjs';
@@ -53,11 +67,15 @@ const NO_OWNER = ['unassigned', 'owner unknown'];
 // What a review said a check after merge needs, as an action code.
 const NEEDS = { device: 'phone', staging: 'staging' };
 const stepsText = (i) => i.steps.map((s) => one(s.step)).join('; ') || null;
-// The one code every step of check `i` has, or null.
+const stepAct = (s) => (deployStep(s.step) ? 'deploy' : NEEDS[s.needs] ?? (s.after === 'production' ? 'production' : actionOf(s.step)));
+// The one code every step of check `i` has, or null. One with a deploy step is a deploy, as its other steps wait on that.
 function checkAct(i) {
-  const acts = new Set(i.steps.map((s) => NEEDS[s.needs] ?? (s.after === 'production' ? 'production' : actionOf(s.step))));
-  return acts.size === 1 ? [...acts][0] : null;
+  const acts = new Set(i.steps.map(stepAct));
+  return acts.has('deploy') ? 'deploy' : acts.size === 1 ? [...acts][0] : null;
 }
+// Whether step `s` is one on production, by its words, gate or §3 row: a deploy that names staging alone is not.
+const onProduction = (s) => envsNeeded(s.step, s).includes('production')
+  || (['prod', 'production', 'deploy'].includes(stepAct(s)) && !(deployStep(s.step) && /\bstaging\b/i.test(s.step) && !/\bprod(?:uction)?\b/i.test(s.step)));
 // The code of map root `x`: a ticket for an interactive session has none there, so what its question asks for.
 function rootAct(x) {
   if (x.authority !== OPEN_SESSION) return x.act ?? x.id;
@@ -102,9 +120,32 @@ function mapAsks(view, items) {
 // Each check after merge that needs a person, of needs-you's `items` (collect).
 const checkAsks = (items) => items.filter((i) => i.kind === 'follow' && !forSession(i)).map((i) => {
   const id = `${i.r.slug}\t${i.t.key}`, act = checkAct(i) ?? `check:${id}`, since = isoOf(i.since), who = handedTo(i);
-  return { sig: who ? othersSig(who) : `you ${act}`, act, who, authority: 'person:', holds_worker: false, startable: [], closes: [id], since: [since],
-    members: [{ id, kind: 'follow', act, repos: [i.r.slug], batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, since, what: `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
+  // Each repo deploys on its own, so a deploy window is one repo's.
+  return { sig: who ? othersSig(who) : act === 'deploy' ? `you ${i.r.slug} deploy` : `you ${act}`, act, who, authority: 'person:', holds_worker: false, startable: [], closes: [id], since: [since],
+    members: [{ id, kind: 'follow', act, repos: [i.r.slug], batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, production: i.steps.some(onProduction), since, what: act === 'deploy' ? `run the deploy steps of ${i.ticket}` : `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
 });
+
+// An ask of the person about `m`, a member needs-you has no item for: it frees no ticket.
+const loneAsk = (sig, m) => ({ sig, act: m.act, who: null, authority: 'person:', holds_worker: false, startable: [], closes: [], since: [m.since], members: [{ batch: null, pr: null, item: null, ...m }] });
+
+// What waits on production in repo `slug` with no session on it: the production members of the person's `asks`
+// (a check with any step there), less a ticket a live session holds (`claimed(m)`: the map does not say so), and
+// the promotions needs-you lists there. A check a session holds is in neither.
+function productionItems(slug, asks, items, claimed) {
+  const members = asks.filter((a) => !a.who).flatMap((a) => a.members).filter((m) => (m.production ?? m.act === 'prod') && m.repos.includes(slug) && !claimed(m));
+  const promotions = items.filter((i) => i.r.slug === slug && !i.theirs).flatMap((i) => (i.kind === 'promote' ? [`the promotion to ${i.standing.target}`] : i.promotionApprove ? [`promotion PR #${i.promotionApprove}`] : []));
+  return [...new Set([...members.map((m) => m.key), ...promotions])];
+}
+// The one ask of each repo of `slugs` whose production no one is named for (`unowned`) and something waits on.
+const ownerAsks = (slugs, asks, items, unowned, claimed = () => false) => slugs.filter(unowned).flatMap((slug) => {
+  const waits = productionItems(slug, asks, items, claimed);
+  return waits.length ? [loneAsk(`you ${slug} prod-owner`, { id: `prod-owner:${slug}`, kind: 'prod-owner', act: 'prod-owner', repos: [slug], key: 'production', since: null,
+    what: `say who owns production in ${slug.replace('__', '/')}`, detail: `${plural(waits.length, 'item')} ${waits.length === 1 ? 'waits' : 'wait'} on it with no session on ${waits.length === 1 ? 'it' : 'them'} (${waits.join(', ')})` })] : [];
+});
+
+// The asks about the Dependabot PRs of each repo of `slugs`, `bumps(slug)` being [{ number, title, createdAt, act }].
+const bumpAsks = (slugs, bumps) => slugs.flatMap((slug) => bumps(slug).map((p) => loneAsk(`you ${p.act}`, { id: `dependabot:${slug}#${p.number}`, kind: 'dependabot', act: p.act, repos: [slug],
+  key: `PR #${p.number}`, pr: p.number, since: p.createdAt ?? null, what: `${p.act === 'bump' ? 'merge or close' : 'review'} Dependabot PR #${p.number}`, detail: one(p.title) })));
 // The members of `asks`, each once: one two repos wait on is asked about in both.
 function membersOf(asks) {
   const byId = new Map();
@@ -252,6 +293,10 @@ const RECOMMENDED = {
   admit: { what: 'admit them in one go with /desk-admit', verb: null },
   design: { what: 'open one interactive session for all of them' },
   session: { what: 'take each in an interactive session with /desk-ticket', verb: null },
+  deploy: { what: 'run them all in one deploy window, as desk runs none of them', verb: 'done', words: SAW },
+  bump: { what: 'read what each one changes, then merge or close it on GitHub', verb: null },
+  'bump-review': { what: 'run /desk-review on each, and the merge driver merges it once that is clean and its checks are green', verb: null },
+  'prod-owner': { what: 'answer "me", or the name of who does, which desk keeps as §4 Production owner', verb: null },
 };
 // The codes whose step done finds on an open PR (needs-you.mjs prDone); for any other it needs the merge.
 const DONE_ON_PR = ['merge', 'undraft', 'conflict', 'shots'];
@@ -280,6 +325,10 @@ const WORDS = { done: 'Done.', approve: 'Approved.' };
 const OFFERED = ['done', 'approve', 'waiting', 'answer', 'resume', 'requeue', 'start', 'reject'];
 // The codes an approval answers, where no member's own item takes one by that name.
 const APPROVALS = ['signoff', 'prod', 'priced'];
+// The ones it offers of those on the asks of this list alone, not-now apart: who owns production is a name, and a
+// Dependabot PR leaves the list once GitHub shows it merged or closed.
+const LONE_ANSWERS = { 'prod-owner': ['answer'], bump: [], 'bump-review': [] };
+const OWNER_NAME = { verb: 'answer', words: '"me", or the name of who does' };
 // Which of `verbs` the app offers for group `g`: [{ verb, needs_text, hint }], those every member takes, in
 // every repo that asks about it, with nothing beside it left unanswered. `needs_text` where a member's item
 // refuses it without words, as it does one that puts off an item others wait behind with no owner named, or its
@@ -288,9 +337,10 @@ const PUTS_OFF = ['not-now', 'waiting'];
 const holdsOthers = (i) => Math.max(i.behind ?? 0, i.r.q ? heldBehind(i.r, i.t.key) : 0) > 0;
 function answersOf(g, items, verbs) {
   const keys = g.members.flatMap(namesOf), each = g.members.flatMap(inEach), own = each.map((m) => itemFor(m, items)), found = own.filter(Boolean);
-  const { verb: named = 'done', words: hint = '' } = RECOMMENDED[g.act] ?? {};
+  const { verb: named = 'done', words: hint = '' } = (g.act === 'prod-owner' ? OWNER_NAME : RECOMMENDED[g.act]) ?? {}, lone = LONE_ANSWERS[g.act];
   const out = [];
   for (const verb of verbs) {
+    if (lone && verb !== 'not-now' && !lone.includes(verb)) continue;
     // Approving a base push grants every later one in the batch, so it is asked with the repo's name typed.
     if (verb === 'approve' && (found.some((i) => i.kind === 'base-push') || !(APPROVALS.includes(g.act) || found.some((i) => i.actions?.some(([a]) => a === 'approve'))))) continue;
     if (verb === 'done' && found.some((i) => i.kind === 'pr') && !DONE_ON_PR.includes(g.act)) continue;
@@ -319,11 +369,14 @@ function titleOf(g, label) {
 
 // The list over the map `view` (unblock-view.mjs) and needs-you's `items`: as asks.json keeps it. `spend` is the
 // spend ledger's events, and `last` the list before this one, whose numbers and answers it carries on.
-export function buildAsks(view, items = [], { spend = [], last = null, now = Date.now() } = {}) {
+// `unowned(slug)` is whether a repo's §4 Production owner names no one, `claimed(m)` whether a live session
+// holds member `m`, and `bumps(slug)` a repo's Dependabot PRs to ask about.
+export function buildAsks(view, items = [], { spend = [], last = null, now = Date.now(), unowned = () => false, claimed = () => false, bumps = () => [] } = {}) {
   const slugs = view.repos.map((r) => r.slug), names = E.shownNames(slugs), rows = reservations(spend, now);
   const label = (m) => (slugs.length > 1 ? `${m.key} (${m.repos.map((repo) => names[slugs.indexOf(repo)] ?? repo).join(', ')})` : m.key);
   const bySig = new Map();
-  for (const a of [...mapAsks(view, items), ...checkAsks(items)]) bySig.set(a.sig, [...(bySig.get(a.sig) ?? []), a]);
+  const waiting = [...mapAsks(view, items), ...checkAsks(items)];
+  for (const a of [...waiting, ...ownerAsks(slugs, waiting, items, unowned, claimed), ...bumpAsks(slugs, bumps)]) bySig.set(a.sig, [...(bySig.get(a.sig) ?? []), a]);
   const answered = {};
   const groups = [...bySig.values()].map((asks) => {
     const all = (k) => [...new Set(asks.flatMap((a) => a[k]))];
@@ -379,14 +432,56 @@ function readAsks(dir) {
   return last?.v === VERSION ? last : null;
 }
 
+const rowOf = (slug, id) => { try { return E.repoConfigValue(slug, id); } catch { return null; } };
+const ownerUnset = (slug) => unsetRow(rowOf(slug, 'production-owner'));
+// Whether a live session holds member `m`, a parked ticket.
+function heldBySession(m) {
+  if (m.kind !== 'ticket') return false;
+  const [slug] = m.repos, { queue, state } = E.batchPaths(slug, m.batch);
+  try { return pushClaim({ slug, stateDir: state }, readQueueSeen(queue), readRegister(state, { write: false }))(m.key) != null; } catch { return false; }
+}
+// Repo `slug`'s open PRs as its passes last listed them, or, where they keep no list now (a batch at rest), as
+// GitHub has them, under §3 read-others.
+function openPrs(slug, now) {
+  const kept = openCache(listsPath(join(E.batchPaths(slug).state, 'cache'), rowOf(slug, 'gh-repo')), { now }).get('open')?.prs;
+  if (kept) return kept;
+  try { return E.repoPermissionOrUnset(slug, 'read-others') === 'yes' ? READS.othersPrs({ slug }) : []; } catch { return []; }
+}
+// What PR `p` waits on a person for, where the merge driver last held it only for want of a clean review at its
+// head (merge-driver.sh dependabot_unreviewed), else null. A read of GitHub that names no head takes the
+// driver's word.
+function reviewAct(slug, p) {
+  try {
+    const [head, byHand] = readFileSync(join(E.batchPaths(slug).state, 'merge-driver', `unreviewed-${p.number}`), 'utf8').trim().split(' ');
+    return p.headRefOid && p.headRefOid !== head ? null : byHand ? 'bump' : 'bump-review';
+  } catch { return null; }
+}
+// Its Dependabot PRs to ask about: `bump`, one desk never merges, or `bump-review`, one the merge driver tries
+// under the untended rule and holds for a review, as no worker reviews it.
+function dependabotBumps(slug, now) {
+  const late = untendedMode((id) => rowOf(slug, id)) === 'on';
+  return openPrs(slug, now).filter((p) => isDependabot(p.author?.login)).flatMap((p) => {
+    const act = bumpLevel(p.title) === 'major' ? 'bump' : late && untended(p, now) ? reviewAct(slug, p) : null;
+    return act ? [{ number: p.number, title: p.title, createdAt: p.createdAt, act }] : [];
+  });
+}
+// What buildAsks asks about beside the map and needs-you's items, over the repos of `view`. It may ask GitHub,
+// but never in a list read from the mirror alone (needs-you-mirror.mjs setMirror).
+function besideMap(view, now) {
+  const found = new Map(view.repos.map((r) => [r.slug, dependabotBumps(r.slug, now)]));
+  return { unowned: ownerUnset, claimed: heldBySession, bumps: (slug) => found.get(slug) };
+}
+
 // The list built now over every configured repo and kept in `dir`, or null with no repo configured.
 export function askList({ dir = digestDir(), now = Date.now() } = {}) {
   if (!E.configuredRepos().length) return null;
   const view = unblockView({ now, dir: viewDir(dir) });
   const { items } = collect({ now, reads: null });
+  // Read before the lock is taken: it may ask GitHub.
+  const beside = besideMap(view, now);
   mkdirSync(dir, { recursive: true });
   return withDirLock(lockIn(dir), () => {
-    const asks = buildAsks(view, items, { spend: readLedger(), last: readAsks(dir), now });
+    const asks = buildAsks(view, items, { spend: readLedger(), last: readAsks(dir), now, ...beside });
     writeJsonAtomic(fileIn(dir), asks);
     return asks;
   });
@@ -405,7 +500,8 @@ export function askList({ dir = digestDir(), now = Date.now() } = {}) {
 //               a root, null for one with none
 export function inboxAsks(items, { dir = digestDir(), now = Date.now() } = {}) {
   if (!E.configuredRepos().length) return null;
-  const { groups } = buildAsks(unblockView({ now, dir: viewDir(dir), keep: false }), items, { spend: readLedger(), last: readAsks(dir), now });
+  const view = unblockView({ now, dir: viewDir(dir), keep: false });
+  const { groups } = buildAsks(view, items, { spend: readLedger(), last: readAsks(dir), now, ...besideMap(view, now) });
   return groups.filter((g) => !g.who).map((g) => {
     const [m] = g.members, answers = answersOf(g, items, OFFERED), [off] = answersOf(g, items, ['not-now']), done = g.members.every((x) => x.answered && !x.asked.length);
     return {
@@ -429,6 +525,17 @@ export function answerSeen({ seen, verb, text = '', dir = digestDir(), now = Dat
   return answerGroup({ n: g.n, group: g, verb, text, dir, now });
 }
 
+// Writes `said` as §4 Production owner of the repo group `g` asks about: { ok, lines }. `me` is the person's name in config §1.
+function nameOwner(g, verb, said) {
+  const [m] = g.members, [slug] = m.repos;
+  const refuse = (why) => ({ ok: false, lines: [`${m.label}: not recorded, as ${why}`] });
+  if (verb !== 'answer' || unsetRow(said)) return refuse('it asks who owns production. Answer it with a name, or "me".');
+  const name = /^(?:me|myself|i do)\.?$/i.test(said.trim()) ? personName((id) => E.repoConfigValue(slug, id)) : said.trim();
+  if (!name) return refuse('config §1 has no name for you. Answer it with your name.');
+  try { E.setConfigRow({ config: E.configuredRepos().find((r) => r.slug === slug)?.config, row: 'production-owner', value: name }); } catch (e) { return refuse(`the config could not be written (${one(e.message)}).`); }
+  return { ok: true, lines: [`${m.label}: ${name} is now §4 Production owner of ${slug.replace('__', '/')}, and this is not asked again. No production step was run.`] };
+}
+
 // Records answer `verb` ("<text>") on every member of group `n` of the last list built, as needs-you's record
 // does each: { ok, lines }, ok false where any member refused it. An item several members share is recorded
 // once. A member needs-you had no item for when the list was built (a blocker in no batch, a failing check) is
@@ -438,6 +545,12 @@ export function answerSeen({ seen, verb, text = '', dir = digestDir(), now = Dat
 export function answerGroup({ n, group = null, verb, text = '', dir = digestDir(), now = Date.now() }) {
   const g = group ?? readAsks(dir)?.groups.find((x) => x.n === n);
   if (!g) return { ok: false, lines: [`No group ${n} is on the last list, so nothing was recorded. Run list again.`] };
+  const mark = () => markPage(dir, (l) => l.startsWith(`- [ ] **${n}.** `), `answered ${new Date(now).toISOString()}`);
+  if (g.act === 'prod-owner' && !['not-now', 'waiting'].includes(verb)) {
+    const res = nameOwner(g, verb, text);
+    if (res.ok) mark();
+    return res;
+  }
   // Another person's asks are put off in their name, which an item with tickets behind it needs.
   const words = text || (verb === 'not-now' && g.who && g.sig !== 'owner' ? g.who : '');
   const { items } = collect({ now, reads: null });
@@ -486,7 +599,7 @@ export function answerGroup({ n, group = null, verb, text = '', dir = digestDir(
     const answered = { ...kept.answered, ...Object.fromEntries(Object.values(took).map((m) => [m.id, { at, action: verb, text: words, since: m.since, repos: m.repos }])) };
     writeJsonAtomic(fileIn(dir), { ...kept, answered });
   });
-  if (ok) markPage(dir, (l) => l.startsWith(`- [ ] **${n}.** `), `answered ${new Date(now).toISOString()}`);
+  if (ok) mark();
   return { ok, lines };
 }
 

@@ -1054,6 +1054,7 @@ export const ROWS = Object.freeze([
   v('settle-drop-worktree', '3b', 'Settle: remove finished worktrees', 'off-shadow-on', 'shadow', dflt('off')),
   v('auto-unblock', '3b', 'Auto-unblock', 'off-shadow-on', 'shadow', dflt('off')),
   v('unblock-base-move', '3b', "Unblock: move to the blocker's base", 'off-shadow-on', 'on', dflt('on')),
+  v('unblock-dependabot', '3b', 'Unblock: untended Dependabot PRs', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('unblock-pass', '3b', 'Unblock pass', 'off-report-on', 'report', dflt('off')),
   v('unblock-idle-passes', '3b', 'Unblock pass: idle passes', 'whole', '2', dflt('2')),
   v('unblock-held-tickets', '3b', 'Unblock pass: tickets held', 'whole', '3', dflt('3')),

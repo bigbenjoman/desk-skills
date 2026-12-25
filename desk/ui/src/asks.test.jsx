@@ -137,6 +137,18 @@ describe('the Inbox grouped by root', () => {
     expect(posts).toEqual([['/api/asks', { seen: ASKS[2].seen, action: 'answer', text: 'Yes, after 18:00.' }]]);
   });
 
+  it('who owns production is asked as a name to keep, never as words sent to a ticket', async () => {
+    const owner = { ...ASKS[2], seen: 'e'.repeat(16), act: 'prod-owner', title: 'Say who owns production in demo/shop', tickets: 0, recommended: null, put_off: { needs_owner: false },
+      answers: [{ verb: 'answer', needs_text: true, hint: '"me", or the name of who does' }], members: [{ id: `prod-owner:${SLUG}`, key: 'production', label: 'production', repos: [SLUG], detail: '1 item waits on it', items: [], map: null, answered: null }] };
+    const { posts } = await open({ list: { ...INBOX, asks: [...ASKS, owner] } });
+    await press(`Review and answer: ${owner.title}`);
+    expect(detail().textContent).toContain('Desk keeps the name as this repo\'s production owner. It runs nothing.');
+    fireEvent.click(within(detail()).getByRole('radio', { name: /answer/ }));
+    fireEvent.change(within(detail()).getByRole('textbox', { name: /Who owns production/ }), { target: { value: 'me' } });
+    await press(/Record "answer" on the production owner setting/);
+    expect(posts).toEqual([['/api/asks', { seen: owner.seen, action: 'answer', text: 'me' }]]);
+  });
+
   it('a group of one opens its own item, with its own answers', async () => {
     const { posts } = await open();
     await press(`Review and answer: ${SIGN}`);

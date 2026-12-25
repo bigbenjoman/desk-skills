@@ -144,7 +144,12 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   or `price unknown`. A group keeps its number from day to day, so the numbers need not run in order. A
   group that was not on the last page pushes the page, a check after merge included.
   `ask-groups.mjs answer <number> <action> "<text>"` records the answer on every member through needs-you's
-  `record`, and exits 11 naming each member that refused it.
+  `record`, and exits 11 naming each member that refused it. A repo's merged tickets with a deploy step
+  still to run are one deploy window listing each step. Where a production step or a deploy waits with
+  no session on it and §4 Production owner names no one, one line asks who owns production there, and
+  `answer <number> answer "<name>"` (or `"me"`) writes that row. Desk runs no production step from
+  this list. Dependabot PRs desk never merges, and the untended ones waiting on a review (`merging.md`),
+  are a line each.
 - **Merging PRs that stopped moving.** Per repo, under `Merging, no change for 2h or more`: each PR
   the last pass found in Merging whose head and check results have not changed for two hours, with
   how long and the check holding it. Listed, never pushed.

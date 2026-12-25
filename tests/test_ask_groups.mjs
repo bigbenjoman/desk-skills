@@ -1,6 +1,6 @@
 // suite: what only a person can do, as ranked, numbered groups, and one answer recorded on every member
 // layer: L2
-// budget: 60 DS-1813 (each answer runs the real commands over fixture queues; 35 and 43 CPU s on two CI runs, 2026-12-25)
+// budget: 75 DS-1816 (each answer runs the real commands over fixture queues; 35 and 43 CPU s on two CI runs, 2026-12-25, before its production cases added seven more)
 // covers: desk/bin/ask-groups.mjs desk/bin/digest.mjs desk/bin/step-acts.mjs
 // buildAsks over in-memory maps, then the real list, an answer and a check-in over fixture queues under a
 // throwaway HOME, DESK_HOME and config root. Nothing touches your real ~/.claude or state.
@@ -410,6 +410,74 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   const own = theirs({ r: { slug: 'acme__app', batch: null }, t: { key: 'A-1' }, kind: 'parked', actions: [['resume'], ['not-now']] });
   const l = list(batch({ 'A-1': asks('Which colour?'), 'A-2': asks('Check it on a real phone.') }), { items: [own, theirs(follow('A-3', [{ step: 'it rings', needs: 'device' }])), follow('A-4', [{ step: 'it rings', needs: 'device' }])] });
   t('AC1 a step needs-you lists as someone else\'s is in their group', l.groups.map((g) => [g.who, keys(g)]).sort(), [[null, ['A-2', 'A-4']], ['Dana Other', ['A-1', 'A-3']]]);
+}
+
+// ---- DS-1816: production's owner, one deploy window, and Dependabot PRs
+{
+  const item = (kind, key, extra) => ({ r: { slug: 'acme__app', batch: null }, t: { key }, kind, actions: [['not-now']], ...extra });
+  const items = [
+    follow('A-20', [{ step: 'run `cdk deploy WorkerStack`' }]), follow('A-21', [{ step: 'deploy the crons' }, { step: 'check the queue drains after it' }]),
+    follow('A-22', [{ step: 'the report shows the new column', after: 'production' }]), follow('A-23', [{ step: 'deploy the preview to staging' }]),
+    follow('B-20', [{ step: '`pulumi up` in infra/' }], { slug: 'acme__web' }), follow('A-24', [{ step: 'the menu opens', needs: 'device' }]),
+    item('promote', 'promote:acme__app:1@production', { standing: { target: 'production' } }),
+  ];
+  const at = [batch({ 'A-1': asks('OK to run the migration on production?'), 'A-2': asks('Which colour?'), 'A-3': asks('Approve the production flag?') }), batch({}, { repo: 'acme__web' })];
+  const of = (l, act, slug = 'acme__app') => l.groups.filter((g) => g.act === act && g.members.some((m) => m.repos.includes(slug)));
+  const l = list(at, { items, unowned: () => true, claimed: (m) => m.key === 'A-3' });
+  t('DS-1816 AC2 a repo\'s merged tickets with a deploy step are one deploy window, apart from another repo\'s', [of(l, 'deploy').map(keys), of(l, 'deploy', 'acme__web').map(keys)], [[['A-20', 'A-21', 'A-23']], [['B-20']]]);
+  t('DS-1816 AC2 which lists each step, and desk runs none', askLines(of(l, 'deploy')[0]), [
+    'one deploy window: A-20 (app), A-21 (app), A-23 (app). It clears 3 items. Recommended: run them all in one deploy window, as desk runs none of them, then answer done "<what you saw>".',
+    'A-20 (app): run `cdk deploy WorkerStack`', 'A-21 (app): deploy the crons; check the queue drains after it', 'A-23 (app): deploy the preview to staging']);
+  const [owner] = of(l, 'prod-owner');
+  t('DS-1816 AC1 one ask a repo asks who owns production, naming what waits with no session on it', of(l, 'prod-owner').length === 1 && askLines(owner), [
+    'say who owns production in acme/app: 5 items wait on it with no session on them (A-1, A-20, A-21, A-22, the promotion to production). Recommended: answer "me", or the name of who does, which desk keeps as §4 Production owner.']);
+  t('DS-1816 AC1 a repo whose row names someone is not asked', list(at, { items, unowned: (s) => s === 'acme__web' }).groups.filter((g) => g.act === 'prod-owner').map((g) => g.members[0].repos), [['acme__web']]);
+  t('DS-1816 AC1 nor is one with nothing waiting on production', list(at, { items: [follow('A-24', [{ step: 'the menu opens', needs: 'device' }])], unowned: (s) => s === 'acme__web' }).groups.some((g) => g.act === 'prod-owner'), false);
+  const mixed = [follow('A-25', [{ step: 'run scripts/backfill.mjs on production' }, { step: 'check the queue drains' }]), follow('A-26', [{ step: 'run scripts/backfill-grades.mjs', row: 'standing-prod-migration' }]),
+    follow('A-27', [{ step: 'Backfill the users table in production' }]), follow('A-28', [{ step: 'Backfill the users table on staging' }])];
+  t('DS-1816 AC1 a check with one step on production, by its words or its row, is named too', of(list(at, { items: mixed, unowned: () => true, claimed: (m) => m.kind === 'ticket' }), 'prod-owner').map((g) => g.members[0].detail), ['3 items wait on it with no session on them (A-25, A-26, A-27)']);
+  t('DS-1816 AC5 no production step is one desk may take, even after a yes', map(at).repos.flatMap((r) => r.roots).filter((r) => r.act === 'prod').map((r) => r.desk_may_act), ['no', 'no']);
+  const bumps = (slug) => (slug === 'acme__app' ? [{ number: 40, title: 'Bump react from 17.0.2 to 18.0.0', createdAt: '2026-12-19T10:00:00Z', act: 'bump' }, { number: 41, title: 'Bump the npm group with 3 updates', createdAt: '2026-12-18T10:00:00Z', act: 'bump' }] : []);
+  t('DS-1816 AC4 major Dependabot PRs are one group', askLines(group(list(at, { bumps }), 'bump')), [
+    'one round of Dependabot PRs desk never merges: PR #40 (app), PR #41 (app). Recommended: read what each one changes, then merge or close it on GitHub.',
+    'PR #40 (app): Bump react from 17.0.2 to 18.0.0', 'PR #41 (app): Bump the npm group with 3 updates']);
+}
+{
+  // Over a real queue and config: the row the answer is written to, and the PRs the last pass listed.
+  const state = join(process.env.HOME, '.desk-autopilot', 'acme__prod'), config = join(T, 'config', 'repos', 'acme__prod', 'config.md');
+  const merged = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: ago, pr_status: { pr, state: 'MERGED', merged_at: ago }, follow_on: [{ step, row: null }] });
+  place('acme__prod', { 'R-1': merged(51, 'run `cdk deploy WorkerStack`'), 'R-2': merged(52, 'deploy the API to production'),
+    'R-3': asks('Approve the production flag?', ago, { lane: 'A', park: { question: 'Approve the production flag?', since: ago, claim: { session: 's-1', at: new Date().toISOString() } } }), 'R-4': asks('Approve the production grant?', ago, { lane: 'A' }) });
+  const pr = (number, title, days, extra = {}) => ({ number, title, createdAt: new Date(Date.now() - days * DAY).toISOString(), baseRefName: 'main', author: { login: 'app/dependabot' }, ...extra });
+  const prs = [pr(60, 'Bump react from 17.0.2 to 18.0.0', 1), pr(61, 'Bump a from 1.0.0 to 1.1.0', 8, { headRefOid: 'a61' }), pr(62, 'Bump b from 1.0.0 to 1.0.1', 6, { headRefOid: 'a62' }), pr(63, 'Bump c from 1.0.0 to 1.1.0', 8, { headRefOid: 'a63' }), pr(64, 'Bump d from 1.0.0 to 2.0.0', 9, { author: { login: 'dana' } }), pr(65, 'Bump e from 1.0.0 to 1.1.0', 8, { headRefOid: 'b65' }), pr(66, 'Bump f from 1.0.0 to 1.1.0', 8, { headRefOid: 'a66' })];
+  // What the merge driver last held for a review: #63 is red, so not one, #65 has moved on since, and no
+  // review can be read on #66, so a person merges it.
+  mkdirSync(join(state, 'merge-driver'), { recursive: true });
+  for (const [n, head] of [[61, 'a61'], [62, 'a62'], [65, 'a65'], [66, 'a66 by-hand']]) writeFileSync(join(state, 'merge-driver', `unreviewed-${n}`), `${head}\n`);
+  mkdirSync(join(state, 'cache', 'pr-lists'), { recursive: true });
+  writeFileSync(join(state, 'cache', 'pr-lists', 'acme__prod.json'), JSON.stringify({ open: { value: { prs }, at: new Date().toISOString() } }));
+  const mine = (act) => askList().groups.filter((g) => g.act === act).flatMap((g) => g.members.filter((m) => m.repos.includes('acme__prod')).map((m) => m.key));
+  t('DS-1816 AC4 a major Dependabot PR the last pass listed is asked about, whatever its age', mine('bump'), ['PR #60']);
+  t('DS-1816 AC3 with the rule off, no untended one is', mine('bump-review'), []);
+  const base = readFileSync(config, 'utf8');
+  writeFileSync(config, `${base}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Auto-unblock | \`shadow\` | \`on\` |\n| Unblock: untended Dependabot PRs | \`shadow\` | \`on\` |\n`);
+  t('DS-1816 AC3 with it on, a minor one open over 7 days that the driver holds only for a review at its head is asked to be reviewed',mine('bump-review'), ['PR #61']);
+  t('DS-1816 AC3 and one no review can be read on is the person\'s to merge, beside the majors', mine('bump').sort(), ['PR #60', 'PR #66']);
+  const owner = () => askList().groups.find((g) => g.act === 'prod-owner' && g.members[0].repos[0] === 'acme__prod');
+  const n = String(owner()?.n);
+  t('DS-1816 AC1 a ticket a live session holds is not one waiting for an owner', owner()?.members[0].detail, '3 items wait on it with no session on them (R-4, R-1, R-2)');
+  const no = [cli('answer', n, 'done'), cli('answer', n, 'answer'), cli('answer', n, 'answer', 'none')];
+  t('DS-1816 AC1 an answer that names no one is refused', no.map((r) => [r.code, /not recorded, as it asks who owns production/.test(r.out)]), Array(3).fill([11, true]));
+  const off = cli('answer', n, 'not-now');
+  t('DS-1816 AC1 it can be put off, and is then shown as answered', [off.code, owner()?.members[0].answered?.action], [0, 'not-now']);
+  const queue = readFileSync(queueOf('acme__prod'), 'utf8');
+  const yes = cli('answer', n, 'answer', 'me');
+  t('DS-1816 AC1 the answer is stored as §4 Production owner, and is not asked again', [yes.code, /^\| Production owner \| `Sam Person` \|/m.test(readFileSync(config, 'utf8')), owner() ?? null], [0, true, null]);
+  t('DS-1816 AC5 no ticket or step moved on it', readFileSync(queueOf('acme__prod'), 'utf8') === queue, true);
+  const deploy = askList().groups.find((g) => g.act === 'deploy' && g.members[0].repos[0] === 'acme__prod');
+  t('DS-1816 AC2 the deploy window still lists each step', askLines(deploy).slice(1).map((x) => x.split(': ').at(-1)), ['run `cdk deploy WorkerStack`', 'deploy the API to production']);
+  const done = cli('answer', String(deploy.n), 'done', 'Both are out.');
+  t('DS-1816 AC2 done records each ticket\'s steps', [done.code, ['R-1', 'R-2'].every((k) => done.out.includes(`follow:${k}: `))], [0, true]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
