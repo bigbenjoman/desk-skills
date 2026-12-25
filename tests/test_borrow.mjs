@@ -228,6 +228,14 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   const q = JSON.parse(readFileSync(hq, 'utf8'));
   writeFileSync(hq, JSON.stringify({ ...q, pass: null, tickets: { ...q.tickets, 'Y-2': { ...q.tickets['Y-2'], cycle_link: ['Y-1'] } } }));
   t('a ticket linked in a cycle is not counted ready', B.otherBatches({ self: queuePath('acme__a'), now: NOW })[0].ready, 1);
+  const credit = (resetsMins) => {
+    const q1 = JSON.parse(readFileSync(hq, 'utf8'));
+    writeFileSync(hq, JSON.stringify({ ...q1, tickets: { 'Y-1': { ...q1.tickets['Y-1'], resume: 'usage', usage_paused: { type: 'credit:vercel-token-pass', resets_at: (NOW + resetsMins * 60000) / 1000 } } } }));
+    const o = B.otherBatches({ self: queuePath('acme__a'), now: NOW })[0];
+    return `${o.running} running, ${o.ready} ready`;
+  };
+  t('DS-1956 AC2 a ticket waiting to resume on a used-up credit counts neither as running nor as ready', credit(60), '0 running, 0 ready');
+  t('DS-1956 AC2 and claims its slot once the credit has reset', credit(-1), '0 running, 1 ready');
   // issue-1938: a ticket stopped for a planned reboot claims no slot while its own pass holds it
   // (resume=reboot, no restart since its stop, inside the drain limit), and does once it may resume.
   const boot = (stopMins, bootMins) => {

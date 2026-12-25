@@ -724,9 +724,17 @@ export function* decideAdvance(s) {
     // limit: a resume that
     // ends before the model answers, with no new rejection, leaves the same count of limits in the log,
     // and is then handled as any other exit below rather than resumed on every pass.
-    if (yield { type: 'lifted', key: t.key, limit }) {
+    // One whose endpoint subscription's credit is used up is queued to resume at once instead, as that
+    // credit can be weeks from its reset: it holds no worker slot while it waits, and its resume is
+    // refused until the credit is back (start-local.mjs resumeKilled).
+    const paused = `usage_paused=${JSON.stringify({ type: limit.type, resets_at: limit.resetsAt })}`;
+    if (creditKind(limit.type) && pausedOn(limit, s.now)) {
+      const why = `exited at ${limitName(limit.type)}${untilText(limit)}`;
+      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`, paused],
+        'paused', `${t.key} ${why}: its worker slot is free, and it resumes in its own session once the credit is back`);
+    } else if (yield { type: 'lifted', key: t.key, limit }) {
       const why = `exited at ${limitName(limit.type)}, which lifted (${liftedHow(limit, s.now)})`;
-      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`, ...(limitModel(limit.type) ? [`usage_paused=${JSON.stringify({ type: limit.type, resets_at: limit.resetsAt })}`] : [])],
+      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`, ...(limitModel(limit.type) ? [paused] : [])],
         'advanced', `${t.key} ${why}: queued to resume in its own session`);
     }
   } else {
@@ -952,7 +960,7 @@ export function* decideUsageLimit(s) {
   const running = [];
   for (const h of s.holds) {
     if (s.tickets[h.key]?.state !== 'running') {
-      if (s.tickets[h.key]?.usage_paused && !(modelOnly(h.limit) && s.tickets[h.key]?.resume === 'usage')) yield set(h.key, 'usage_paused=null');
+      if (s.tickets[h.key]?.usage_paused && !((modelOnly(h.limit) || creditKind(h.limit.type)) && s.tickets[h.key]?.resume === 'usage')) yield set(h.key, 'usage_paused=null');
       continue;
     }
     running.push(h);

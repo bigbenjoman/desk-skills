@@ -26,7 +26,7 @@ import {
   UPLOAD_STEP,
   registryView,
 } from '../desk/bin/pass/shared.mjs';
-import { resetText } from '../desk/bin/usage-limit.mjs';
+import { endpointLimitLine, resetText } from '../desk/bin/usage-limit.mjs';
 import { waitOnly } from '../desk/bin/worker-cost.mjs';
 import { workerProcs } from '../desk/bin/worker-stop.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -794,6 +794,16 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const exited = advance(snap(ticket('U-2', { log_bytes: log.raw.length }), { ...log, path: '/state/logs/U-2.log' }), { lifted: true });
   t('one that exited at the limit, once it lifts, is queued to resume in its own session', sets(exited).includes('resume=usage'), true);
   t('and until it lifts nothing moves it', j(finishes(advance(snap(ticket('U-3', { log_bytes: log.raw.length }), log))).map((a) => a.type)), '["worker-head"]');
+  // An endpoint subscription's used-up credit, in place of a login's own limit.
+  const spent = { ...logOf('U-4', '', [said('working')]) };
+  spent.text += `${endpointLimitLine('vercel-token-pass', reset)}\n`;
+  spent.raw = Buffer.from(spent.text);
+  const paused = { type: 'credit:vercel-token-pass', resets_at: reset };
+  const gone = advance(snap(ticket('U-4', { log_bytes: spent.raw.length }), spent));
+  t('DS-1956 AC2 one that exited at its used-up credit is queued to resume before the reset, off its slot', j(sets(gone).filter((f) => !f.startsWith('resume_why='))),
+    j(['state=triaged', 'resume=usage', 'resume_limits=1', `usage_paused=${j(paused)}`]));
+  const live = advance(snap(ticket('U-5', { log_bytes: spent.raw.length }), spent, { sessions: [{ sessionId: 'sid-U-5', pid: 3 }] }));
+  t('DS-1956 AC3 one whose session still runs is held in its slot', j([live.some((a) => a.type === 'hold'), sets(live).some((f) => /^(state|resume)=/.test(f))]), j([true, false]));
 }
 {
   const repo = { dir: '/home/.claude', name: 'own' };
@@ -1161,6 +1171,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const off = us({ tickets: { P: onTp }, holds: tpHold, chainTo: null }, { lifted: false, 'move-login': (a) => { offMoved.push(a.key); return 'x'; } });
   t('DS-1767 AC4 with the fallback off it stays paused on its credit limit until the reset, holding nothing else', j([offMoved, off.some((a) => a.type === 'usage-hold'), lines(off, 'paused').some((l) => /^P on the Token Pass credit limit/.test(l))]), j([[], false, true]));
   t('DS-1767 AC4 its pause is marked with the reset', sets(off).includes(`usage_paused=${JSON.stringify({ type: credit.type, resets_at: credit.resetsAt })}`), true);
+  const waits = us({ tickets: { P: { ...onTp, state: 'triaged', resume: 'usage', usage_paused: { type: credit.type, resets_at: credit.resetsAt } } }, holds: tpHold, chainTo: null });
+  t('DS-1956 AC2 one that exited keeps its credit pause on its row while it waits to resume', j(sets(waits)), '[]');
   const next = [];
   us({ tickets: { P: onTp, ...tickets }, holds: [...holds, ...tpHold], chainTo: GO_TO }, { lifted: false, 'move-login': (a) => { next.push(a.key); return 'at Stage 4'; } });
   t('DS-1932 AC10 a worker paused on its credit is never moved in the middle of its ticket', j(next), j(['A']));

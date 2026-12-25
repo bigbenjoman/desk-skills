@@ -37,6 +37,7 @@ import {
   EMPTY_STAGES,
   fixBrief,
 } from '../fix-tries.mjs';
+import { splitModel } from '../endpoint-subscriptions.mjs';
 import { loginIn } from '../gate.mjs';
 import {
   answersSince,
@@ -67,7 +68,7 @@ import {
   refreshTicket,
 } from '../ticket-refresh.mjs';
 import { parseVerdict } from '../undraft.mjs';
-import { limitName } from '../usage-limit.mjs';
+import { creditType, limitName } from '../usage-limit.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
 import { startRefusal } from '../worker-policy.mjs';
@@ -192,12 +193,18 @@ export async function resumeKilled(ctx, t) {
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
   let goCheck = null;
+  // A resume its endpoint refuses starts nothing, so the slot the loop took for it goes to the next ticket.
+  const slotBack = () => { ctx.attempts = Math.max(0, (ctx.attempts ?? 0) - 1); };
   const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null, onCheck: (check) => { goCheck = check; } }) : null;
   // A Go session at its subscription's own limit waits for a hold set on purpose (start-login.mjs
   // subscriptionWait), so the pass records it as one; a refused key or allowance read is not one.
   const full = !endpointWhy || !go || ['refused', 'missing'].includes(goCheck?.state) ? null : goCheck?.state === 'limit' ? endpointWhy : ctx.goFullWhy?.(go, goCheck);
   if (full) ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full}`));
-  if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
+  if (goCheck?.state === 'limit' && goCheck.resetsAt != null) {
+    const paused = JSON.stringify({ type: creditType(splitModel(model).provider), resets_at: goCheck.resetsAt });
+    if (JSON.stringify(t.usage_paused ?? null) !== paused) q('set', t.key, `usage_paused=${paused}`);
+  }
+  if (endpointWhy) { slotBack(); sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
   const drawn = !go && !t.model_fallback && !(t.fix && !t.fix.finished) && parseInt(t.stage, 10) >= 7 ? textModel(t, model)?.env : null;
   const textEffort = drawn?.AUTOPILOT_EFFORT && drawn.AUTOPILOT_MODEL === model ? { AUTOPILOT_EFFORT: drawn.AUTOPILOT_EFFORT } : {};
@@ -207,7 +214,7 @@ export async function resumeKilled(ctx, t) {
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
   model = workerEnv.AUTOPILOT_MODEL;
   if (pre.limit) {
-    if (go) goResumeHitLimit(ctx, t, pre.cost, go, pre.limitWhy);
+    if (go) { slotBack(); goResumeHitLimit(ctx, t, pre.cost, go, pre.limitWhy); }
     else preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails, null, null, { resume: true });
     return undefined;
   }

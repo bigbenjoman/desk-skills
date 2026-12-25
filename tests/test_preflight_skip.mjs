@@ -7,9 +7,10 @@
 // installed.json. Scratch HOME and repo only.
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, chmodSync, cpSync, symlinkSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { TPFX, startGateway } from './vercel-gateway.mjs';
 import { maskText } from '../desk/bin/preflight-fingerprint.mjs';
 
 let fails = 0;
@@ -95,6 +96,13 @@ if [ -e "${T}/write-reread" ] && [ "\${DESK_AUTOPILOT_WORKER-}" = 1 ] && [ "\${D
 case "$*" in *--input-format*) printf '{"type":"control_response","response":{"subtype":"success","request_id":"desk-model-list","response":{"models":[%s]}}}\\n' "$(cat "${T}/models")"; exit 0 ;; esac
 # While $T/reject-model exists, a call on the model it names is refused, as the CLI refuses a model it cannot start on.
 if [ -e "${T}/reject-model" ] && printf '%s' "$*" | grep -qE -- "--model (claude-)?$(cat "${T}/reject-model")(-5-5)?( |$)"; then echo "There's an issue with the selected model"; exit 1; fi
+# While $T/ask-endpoint exists, the session's one request goes through the endpoint proxy, and it ends as
+# Claude Code ends on a refused one: a result with the answer's status and body.
+if [ -e "${T}/ask-endpoint" ]; then
+  code=$(curl -s -o "${T}/answer" -w '%{http_code}' -X POST "$ANTHROPIC_BASE_URL/v1/messages" -H "authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -H 'content-type: application/json' -d '{"model":"zai/glm-5.3","max_tokens":1,"messages":[]}')
+  node -e 'const [c, f] = process.argv.slice(1); console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: Number(c), result: "API Error: " + c + " " + require("fs").readFileSync(f, "utf8"), total_cost_usd: 0, num_turns: 1 }))' "$code" "${T}/answer"
+  exit 1
+fi
 # $T/reply.first, while it exists, answers one call in place of $T/reply.
 if [ -e "${T}/reply.first" ]; then cat "${T}/reply.first"; rm -f "${T}/reply.first"; else cat "${T}/reply"; fi
 `);
@@ -401,6 +409,31 @@ say('reply', result(GOOD));
   r = start(onGo);
   t('DS-1926 AC3 and passes once the pass has recorded one', [r.status, r.passed, /--model kimi-k3\.1-pro( |$)/.test(r.calls[0] ?? '')], [0, true, true]);
   rmSync(chain);
+
+  // Vercel's credit run out since the pass read it, asked of the real spawn-worker.sh, endpoint and proxy.
+  // The stand-in answers from this process, so these preflights run without blocking it.
+  const credits = { pin: TPFX.active }, usedUp = ['pin'];
+  const { server, url } = await startGateway({ keys: { pin: 'vck-test-preflight' }, credits, usedUp });
+  const providersFile = join(usage, 'bench-providers.json');
+  const providersWas = readFileSync(providersFile, 'utf8');
+  writeFileSync(providersFile, JSON.stringify({ providers: { ...JSON.parse(providersWas).providers, [TP]: { base_url: url, key_file: tpKey } } }));
+  const credit = () => new Promise((done) => {
+    for (const f of [record, join(T, 'calls')]) rmSync(f, { force: true });
+    const p = spawn('bash', [join(root, 'desk/bin/spawn-worker.sh'), KEY, join(T, 'repo'), 'preflight'], { cwd: join(T, 'repo'), env: env({ ...pin, ...onTp, DESK_TEST_VERCEL_GATEWAY_URL: url }) });
+    let out = '';
+    for (const s of [p.stdout, p.stderr]) s.on('data', (d) => { out += d; });
+    p.on('close', (status) => done({ status, out, calls: calls().length }));
+  });
+  const waits = (x) => [x.status, x.calls, /^\[preflight\] usage-limit: /m.test(x.out), /^ .*FAIL/m.test(x.out)];
+  say('ask-endpoint', '');
+  r = await credit();
+  t('DS-1956 AC5 credit used up at the preflight\'s own request reads as a usage limit, not a failed check', waits(r), [1, 1, true, false]);
+  credits.pin = TPFX.exhausted;
+  r = await credit();
+  t('DS-1956 AC5 credit read as used up at the launch refuses it as a usage limit, before claude runs', waits(r), [1, 0, true, false]);
+  rmSync(join(T, 'ask-endpoint'));
+  writeFileSync(providersFile, providersWas);
+  server.close();
   rmSync(record, { force: true });
 }
 

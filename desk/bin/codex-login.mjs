@@ -1,8 +1,8 @@
 // The login a desk-codex call runs on: the repo's reviews subscription, its Repos table reviewer pin,
 // else the reviews default (logins.mjs repoRole), or the one a review already started on (`held`).
 // With no subscriptions file, or that subscription the Codex default of ~/.codex and no other Codex
-// folder, the call keeps the caller's environment, unless the file sets every Codex login it lists
-// off, when no call runs. Otherwise it runs on that subscription and only there: one at its limit,
+// folder, the call keeps the caller's environment, less an endpoint worker's own variables (codexOnly),
+// unless the file sets every Codex login it lists off, when no call runs. Otherwise it runs on that subscription and only there: one at its limit,
 // signed out, with its folder gone or, for OpenCode Go, with no key desk can use is never swapped for
 // another, Codex included, and `wait` says why the review waits. Off, a pin that names no subscription,
 // or a kind desk cannot review on: no call runs, and `dead` says why. `runner` says what runs the call:
@@ -58,6 +58,12 @@ export function goWait(sub, { ledger = ledgerPath(), now = Date.now() } = {}) {
 // call runs on that login alone.
 const claudeOnly = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !CLAUDE_REACH.test(k)));
 
+// The caller's environment for a Codex call: without what an endpoint worker's carries for its claude
+// (bench-endpoint.mjs endpointEnv), which worker-policy.mjs refuses a Codex call for. An OPENAI_* or CODEX_*
+// name stays, so that policy still refuses one that could change the model.
+const ENDPOINT_ONLY = /^CLAUDE_CODE_(?:.*MODEL|DISABLE_NONESSENTIAL_TRAFFIC)$/;
+const codexOnly = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !CLAUDE_REACH.test(k) && !ENDPOINT_ONLY.test(k)));
+
 // -> { login, sub, label, env, runner, dead, wait }: the login chosen (null when the caller's own is
 // kept), the numbered subscription the call is on and its label (reviewerLabel; both null where none
 // resolves), the environment the call runs in, what runs it (`codex` or `claude`), and, when no call may
@@ -74,7 +80,7 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   const role = kept ? { pinned: false, pin: null, sub: kept } : repoRole(subs, slug, 'reviews', all);
   const sub = role.sub;
   const named = (s) => ({ sub: s, label: s ? reviewerLabel(s, s.tool === 'codex' ? readCodexUsage({ login: s, now }) : null) : null });
-  const keep = { login: null, env, runner: 'codex', dead: null, wait: null, ...named(sub) };
+  const keep = { login: null, env: codexOnly(env), runner: 'codex', dead: null, wait: null, ...named(sub) };
   if (!subs.exists) return keep;
   const who = kept ? `the subscription this review started on, ${subLabel(sub)}`
     : role.pinned ? `${slug}'s reviewer pin, ${sub ? subLabel(sub) : pinWord(role.pin)}`
@@ -86,14 +92,14 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   if (sub.tool === GO) {
     if (!isGoModel(sub.model)) return dead(`has no OpenCode Go model to review with (${goModelCommand(sub.n)})`);
     const w = goWait(sub, { now });
-    return w ? wait(w.why, w.until) : { ...keep, runner: 'claude', login: sub };
+    return w ? wait(w.why, w.until) : { ...keep, env, runner: 'claude', login: sub };
   }
   // The default `logins list` shows (logins.mjs toolDefault). A file whose Codex rows are all off
   // picks an off one, and no call runs until a person names a default.
   if (sub.rule === 'off') return dead(`is off (${role.pinned || kept || sub.tool !== 'codex' ? `desk-env logins set ${sub.tool} ${sub.name} unused` : 'desk-env logins default codex <name>'})`);
   // A default of ~/.codex with no other Codex folder found runs as a sole login always has, unchecked.
   if (sub.tool === 'codex' && !sub.configDir && codexLogins().every((l) => l.dir === sub.dir)) return keep;
-  const callEnv = sub.tool === 'codex' ? env : claudeOnly(env);
+  const callEnv = sub.tool === 'codex' ? keep.env : claudeOnly(env);
   const check = checkLogin(sub, { env: callEnv });
   const { state, why } = check;
   // A Claude login that cannot be checked (claude not found, say) is one the review waits for: a

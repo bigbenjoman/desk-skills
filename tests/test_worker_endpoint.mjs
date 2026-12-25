@@ -340,6 +340,18 @@ t('DS-1764 a Go subscription\'s key is never sent with the fixture provider\'s m
   } finally { console.error = oldError; }
   t('DS-1932 AC9 a key Vercel refuses at the start is refused before claude runs', [code, refusal, readFileSync(claudeLog, 'utf8') === ran],
     [1, `worker-endpoint: refusing to start DS-9 on ${VTP}: key_unusable: #9 Token Pass: Vercel answered 401: the key is not valid`, true]);
+  const keyRefusal = refusal;
+  const reset = Math.floor(Date.now() / 1000) + 30 * 86400;
+  console.error = (s) => { refusal = s; };
+  try {
+    code = await start({ providers, ledger: ledger3, subs: [sub], keyFile: keyFile3, model: VTP, session: 's13', configDir: join(dir, 'endpoint', 'DS-9', 's13'), config, check: askOpenCode,
+      tokenPass: async () => ({ state: 'accepted', credit: { remaining: 0, granted: 150, resetsAt: reset } }) });
+  } finally { console.error = oldError; }
+  t('DS-1956 AC5 credit used up since the pass read it refuses the start before claude runs, in the words the pass waits on',
+    [code, refusal.startsWith(`worker-endpoint: refusing to start DS-9 on ${VTP}: usage_limit_reached: #9 Token Pass is at its credit limit (`), refusal.includes(`until it resets ${new Date(reset * 1000).toISOString().slice(0, 10)}`), waitsForGo(refusal), readFileSync(claudeLog, 'utf8') === ran], [1, true, true, true, true]);
+  const { creditSpentWhy } = await import('../desk/bin/token-pass-usage.mjs');
+  t('DS-1956 credit that cannot be read is not read as used up', [creditSpentWhy({ state: 'error', why: 'x' }), creditSpentWhy({ state: 'accepted', credit: { remaining: null } }), creditSpentWhy(room)], [null, null, null]);
+  refusal = keyRefusal;
   t('DS-1932 AC9 which the pass waits on, or parks on at a preflight', [waitsForGo(refusal), startRefusal(`  MODEL  FAIL     (no check answered; the CLI said: ${refusal})`)], [true, refusal]);
 }
 
