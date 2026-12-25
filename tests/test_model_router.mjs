@@ -115,6 +115,11 @@ t('AC2 exhausted allowance', reasons({}, () => ({ allowance: 'exhausted', bench:
 t('AC2 disallowed provider handling', reasons({ data_handling: 'trains-on-input' }).excluded.join(), 'handling_disallowed');
 t('DS-1895 AC2 a Fable route is prohibited', reasons({ model: 'claude-fable-5-1' }).excluded.join(), 'model_prohibited');
 t('DS-1895 AC2 a provider paid per use has no approved spend', reasons({ provider: 'gateway', model: 'glm-5' }, () => ({ allowance: 'ok', bench: 'passed' })).excluded.join(), 'context_unknown,spend_unapproved');
+{
+  const both = (sensitivity) => { const r = run(P, S, null, { sensitivity }); return [r.control.route, r.jev.route, r.eligibility[0].excluded.join()]; };
+  t('DS-1895 AC2 neither arm recommends a route for a sensitive ticket, or one not known to be ordinary, the policy naming none', JSON.stringify(['sensitive', 'unknown'].map(both)), JSON.stringify(Array(2).fill([null, null, 'sensitive_disallowed'])));
+  t('DS-1895 AC2 ... and both do for an ordinary one', both('ordinary').join(), `${OPUS},${OPUS},`);
+}
 t('AC2 a bench that has not passed', reasons({ provider: 'opencode-go', model: 'glm-5' }, () => ({ allowance: 'unread', bench: 'unpassed', why: 'no bench report' })).excluded.join(), 'bench_unpassed,context_unknown');
 t('AC2 every failing check is reported, in order', reasons({ evidence: undefined, harness: 'x', tools: [] }).excluded.join(), 'evidence_missing,harness_unsupported,tools_insufficient');
 t('AC2 an endpoint whose key or allowance cannot be read is unusable', reasons({}, () => ({ allowance: 'unusable', bench: 'passed', why: 'no key' })).excluded.join(), 'endpoint_unusable');

@@ -9,10 +9,8 @@
 //
 // Beside model-router.mjs eligibility's reasons, a route is excluded for an activity by:
 //   role_unapproved       the policy does not approve it for this activity
-//   sensitive_disallowed  the ticket is sensitive, or not known not to be, and the policy's `sensitive`
-//                         does not name how the route handles data
 //   head_unknown          the activity works on one commit, and none is recorded
-//   head_moved            the pull request's recorded commit is not the one its worktree is at
+//   head_moved            the recorded commit is not the one its worktree is at, or came after the pass
 //   author_unknown        the activity checks work, and what model wrote some of it was not confirmed
 //   self_review           its model's maker wrote some of the work
 //   reviewer_unknown      a refutation with no review recommended for it to check
@@ -30,23 +28,18 @@ export function makerOf(model) {
 }
 const makerOfRoute = (id) => { const r = parseRoute(id); return r ? makerOf(`${r.provider}/${r.model}`) : null; };
 
-// The activities a session starting where a pass's candidate row says goes through: a fix try repairs, a
-// resume recovers first, and any other carries on from its stage to its next handoff.
+// The activities a session starting where a pass's candidate row says goes through: a resume recovers
+// first, a fix try does what its kind (`fix`, a fix-tries.mjs kind) is for, and any other carries on from
+// its stage to its next handoff.
 const FROM_STAGE = Object.freeze({
   0: ['intake', 'research', 'planning', 'build', 'tests'], 1: ['research', 'planning', 'build', 'tests'], 2: ['research', 'planning', 'build', 'tests'],
   3: ['build', 'tests'], 4: ['tests'], '4b': ['review', 'refutation'], 5: ['tests'], 6: ['tests'], 7: ['release'], 8: ['release'], 9: ['release'],
-  fix: ['repairs', 'tests'],
 });
-export const activitiesOf = ({ stage, kind } = {}) => [...(kind === 'resume' ? ['recovery'] : []), ...(FROM_STAGE[stage] ?? Object.keys(ACTIVITIES).filter((a) => a !== 'recovery'))];
-
-const SENSITIVE = /(^|[^a-z])(o?auth|authentication|authorization|logins?|credentials?|secrets?|passwords?|payments?|billing|legal|privacy|permissions?|migrations?)([^a-z]|$)/i;
-// Whether a triage record's planned files touch sensitive ground.  -> 'sensitive' | 'ordinary' | 'unknown'
-// with no record, or none that names its files
-export function sensitivityOf(record) {
-  const files = record?.files_in_scope;
-  if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === 'string')) return 'unknown';
-  return files.some((f) => SENSITIVE.test(f)) ? 'sensitive' : 'ordinary';
-}
+// A `rereview` only reviews the head and a `capture` only takes screenshots; every other kind changes code.
+// One of no known kind could be any of them.
+const ofFix = (kind) => (kind === 'rereview' ? ['review', 'refutation'] : kind === 'capture' ? ['tests'] : kind ? ['repairs', 'tests'] : ['review', 'refutation', 'repairs', 'tests']);
+export const activitiesOf = ({ stage, kind, fix } = {}) => [...(kind === 'resume' ? ['recovery'] : []),
+  ...(stage === 'fix' ? ofFix(fix) : FROM_STAGE[stage] ?? Object.keys(ACTIVITIES).filter((a) => a !== 'recovery'))];
 
 // ---- when to look again ---------------------------------------------------------------------------
 const EVENTS = Object.freeze({
@@ -86,7 +79,7 @@ function soonest(rejections) {
 }
 
 // ---- one activity ---------------------------------------------------------------------------------
-const headReasons = (spec, f) => (!spec.head ? [] : !f.head ? ['head_unknown'] : f.at && f.at !== f.head ? ['head_moved'] : []);
+const headReasons = (spec, f) => (!spec.head ? [] : !f.head ? ['head_unknown'] : f.moved ? ['head_moved'] : []);
 
 function independenceReasons(activity, route, f) {
   const maker = makerOfRoute(route);
@@ -104,11 +97,9 @@ function independenceReasons(activity, route, f) {
 function rankFor(policy, snapshot, activity, f) {
   const own = policy.activities?.[activity];
   const { routes = activity === 'build' ? policy.candidates.map((c) => c.route) : [], ...needs } = own ?? {};
-  const handling = new Map(policy.candidates.map((c) => [c.route, c.data_handling]));
   const place = (e) => { const i = routes.indexOf(e.route); return i < 0 ? routes.length : i; };
-  return eligibility({ ...policy, requirements: { ...policy.requirements, ...needs } }, snapshot).map((e) => {
+  return eligibility({ ...policy, requirements: { ...policy.requirements, ...needs } }, snapshot, { sensitivity: f.sensitivity }).map((e) => {
     const excluded = [...e.excluded, ...(routes.includes(e.route) ? [] : ['role_unapproved']),
-      ...(f.sensitivity !== 'ordinary' && !policy.sensitive?.data_handling.includes(handling.get(e.route)) ? ['sensitive_disallowed'] : []),
       ...headReasons(ACTIVITIES[activity], f), ...(ACTIVITIES[activity].independent ? independenceReasons(activity, e.route, f) : [])];
     return { ...e, eligible: !excluded.length, excluded };
   }).sort((a, b) => place(a) - place(b));
@@ -131,8 +122,9 @@ function evaluate(policy, snapshot, activity, f) {
 
 // Each of `activities` for one ticket, in order, a refutation judged against the review recommended here.
 //   policy, snapshot: model-router.mjs loadPolicy's and takeSnapshot's, of one digest
-//   facts: { sensitivity (sensitivityOf), head (the commit its work is recorded at, or null), at (the
-//          commit its worktree is at, or null), authors ([makerOf], null for one not confirmed) }
+//   facts: { sensitivity (model-router.mjs sensitivityOf's), head (the commit its work is recorded at, or
+//          null), moved (whether the work has left that commit, or reached it only after `authors` were
+//          read), authors ([makerOf], null for one not confirmed) }
 //   -> [{ activity, route: <route id> | 'software' | null, basis: 'deterministic' | 'static_order' | 'hold',
 //         escalation? (the model's own { route, basis } where software goes first), prior?, caveats?,
 //         rejections: [{ route, reasons, next }], next_check: { event, at } | null with nothing held }]

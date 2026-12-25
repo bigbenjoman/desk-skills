@@ -18,7 +18,7 @@
 //     "activities": {"review": {"routes": ["codex/gpt-6.1-sol@codex:high"], "tools": ["bash"]}},
 //     "sensitive": {"data_handling": ["zero-retention"]},
 //     "allowance": {"reserve": 0.65, "band": 0.15}}   (allowance-price.mjs ALLOWANCE_DEFAULTS, each optional)
-// `activities` and `sensitive` are optional and read by model-router-activity.mjs alone. An activity's
+// `activities` and `sensitive` are optional, `activities` read by model-router-activity.mjs alone. An activity's
 // `routes` are the only ones approved for it, in its static order, and its `tools`, `context_tokens` and
 // `data_handling` stand in for the requirements'. One not named has no approved route, but for `build`,
 // which every candidate may do. `sensitive` names the data handling a sensitive ticket may go to; without
@@ -103,7 +103,8 @@ export const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(
 
 const isLocal = (r) => r?.provider === 'local';
 const LOCAL_FACTS = ['licence', 'host', 'host_key', 'boundary', 'context_tokens'];
-const checkLocal = (l) => only(l, LOCAL_FACTS) && Object.entries(l).every(([k, v]) => v === null || (k === 'context_tokens' ? Number.isInteger(v) && v > 0 : typeof v === 'string'));
+const contextTokens = (n) => Number.isInteger(n) && n > 0;
+const checkLocal = (l) => only(l, LOCAL_FACTS) && Object.entries(l).every(([k, v]) => v === null || (k === 'context_tokens' ? contextTokens(v) : typeof v === 'string'));
 
 function checkCandidate(c) {
   if (!only(c, ['provider', 'model', 'harness', 'effort', 'tools', 'data_handling', 'evidence', 'local'])) return null;
@@ -127,7 +128,6 @@ function checkRule(r, routes) {
   return ['ambiguity', 'verifiability'].every((k) => w[k] === undefined || bound(w[k]));
 }
 
-const contextTokens = (n) => Number.isInteger(n) && n > 0;
 function checkActivity([name, a], routes) {
   if (!Object.hasOwn(ACTIVITIES, name) || ACTIVITIES[name].software === 'only') return false;
   if (!only(a, ['routes', 'tools', 'context_tokens', 'data_handling'])) return false;
@@ -284,17 +284,31 @@ export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(
 // any other model's as model-windows.json records it under `<provider>/<model>`.
 const windowOf = (c) => (isLocal(c) ? c.local?.context_tokens ?? null : contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`));
 
-// Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time. The
+const SENSITIVE = /(^|[^a-z])(o?auth|authentication|authorization|logins?|credentials?|secrets?|passwords?|payments?|billing|legal|privacy|permissions?|migrations?)([^a-z]|$)/i;
+// A path with a break wherever its case starts a new word: `useAuth.ts` as `use-Auth.ts`, `JWTAuth` as `JWT-Auth`.
+const wordsApart = (path) => path.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z])([A-Z][a-z])/g, '$1-$2');
+// Whether a triage record's planned files touch sensitive ground.  -> 'sensitive' | 'ordinary' | 'unknown'
+// with no record, or none that names its files
+export function sensitivityOf(record) {
+  const files = record?.files_in_scope;
+  if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === 'string')) return 'unknown';
+  return files.some((f) => SENSITIVE.test(wordsApart(f))) ? 'sensitive' : 'ordinary';
+}
+
+// Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time, for a
+// ticket of `sensitivity` (sensitivityOf's; null judges none). The
 // reasons, in the order checked: not_in_snapshot, evidence_missing, evidence_unverified (verified after
 // the snapshot), evidence_expired, bench_unpassed, endpoint_unusable, harness_unsupported,
-// tools_insufficient, context_unknown, context_insufficient, handling_disallowed, model_prohibited (any
+// tools_insufficient, context_unknown, context_insufficient, handling_disallowed, sensitive_disallowed (the
+// ticket is sensitive, or not known not to be, and the policy's `sensitive` does not name how the route
+// handles data), model_prohibited (any
 // Fable), spend_unapproved (a provider that is no plan of the person's, so paid per use), login_missing,
 // allowance_exhausted, then for a local route licence_unknown, host_unpinned, boundary_unknown and
 // local_inactive, which every local route has. A Claude route this repo's subscription has no login here to run on is
 // login_missing. A Claude or Codex route whose login has a window at its limit is allowance_exhausted,
 // read from that login's newest local reading. An eligible one with no local reading at all carries the caveat
 // allowance_unread: only a probe, which this does not run, would read it.
-export function eligibility(policy, snapshot) {
+export function eligibility(policy, snapshot, { sensitivity = null } = {}) {
   const at = Date.parse(snapshot.at);
   const q = policy.requirements;
   return policy.candidates.map((c) => {
@@ -312,6 +326,7 @@ export function eligibility(policy, snapshot) {
     if (window == null) why.push('context_unknown');
     else if (window < q.context_tokens) why.push('context_insufficient');
     if (!q.data_handling.includes(c.data_handling)) why.push('handling_disallowed');
+    if (sensitivity !== null && sensitivity !== 'ordinary' && !policy.sensitive?.data_handling.includes(c.data_handling)) why.push('sensitive_disallowed');
     if (isFable(c.model)) why.push('model_prohibited');
     if (!metered(c.provider) && c.provider !== GO && !isLocal(c)) why.push('spend_unapproved');
     if (s?.allowance === 'no_login') why.push('login_missing');
@@ -358,15 +373,16 @@ function jevArm(policy, ranked, a, fallback, work) {
 
 // Both arms' recommendations for one ticket.
 //   opts: policy ({ policy, digest } from loadPolicy), snapshot (takeSnapshot), assessment (assess()'s
-//   result, or null), fallback (the configured pre-draw route id), work ('build' is in scope), ticket
+//   result, or null), fallback (the configured pre-draw route id), work ('build' is in scope), ticket,
+//   sensitivity (the ticket's, as eligibility takes it)
 //   -> { decision_id, ticket, policy_digest, snapshot: { id, at }, fallback, assessment, eligibility,
 //        control, jev, diverges }
-export function recommend({ policy: loaded, snapshot, assessment = null, fallback, work, ticket = null }) {
+export function recommend({ policy: loaded, snapshot, assessment = null, fallback, work, ticket = null, sensitivity = null }) {
   const { policy, digest: policyDigest } = loaded;
   if (snapshot.policy_digest !== policyDigest) throw new Error('model-router: the snapshot was taken for another policy');
   const fb = parseRoute(fallback);
   if (!fb) throw new Error(`model-router: the fallback ${JSON.stringify(fallback)} is not a route id`);
-  const ranked = eligibility(policy, snapshot);
+  const ranked = eligibility(policy, snapshot, { sensitivity });
   const first = ranked.findIndex((e) => e.eligible);
   const control = first < 0 ? { route: null, reason: 'none_eligible' } : { route: ranked[first].route, reason: 'order', rank: first + 1 };
   const jev = jevArm(policy, ranked, assessment, fallback, work);
@@ -400,7 +416,7 @@ if (isMain()) {
   const queue = existsSync(queueFile()) ? readQueue(queueFile()) : { tickets: {} };
   // A classifier that fails (its reservation lock or ledger unwritable) leaves the Jev arm on the fallback,
   // never the control unprinted.
-  let assessment = null;
-  try { assessment = await assess(readTriage(stateDir(), key), { ticket: queue.tickets?.[key] }); } catch (e) { console.error(`model-router: no assessment: ${e.message}`); }
-  console.log(JSON.stringify(recommend({ policy: loaded, snapshot: takeSnapshot(loaded), assessment, fallback, work: 'build', ticket: key })));
+  let assessment = null, record = null;
+  try { record = readTriage(stateDir(), key); assessment = await assess(record, { ticket: queue.tickets?.[key] }); } catch (e) { console.error(`model-router: no assessment: ${e.message}`); }
+  console.log(JSON.stringify(recommend({ policy: loaded, snapshot: takeSnapshot(loaded), assessment, fallback, work: 'build', ticket: key, sensitivity: sensitivityOf(record) })));
 }

@@ -3,8 +3,8 @@
 // covers: desk/bin/model-router-activity.mjs desk/bin/model-router.mjs
 // Hand-written policies, snapshots and ticket facts: what software does, the static order, each gate's
 // refusal, and when a held activity is worth checking again. Nothing is read or sent.
-import { activitiesOf, evaluateActivities, makerOf, sensitivityOf } from '../desk/bin/model-router-activity.mjs';
-import { ACTIVITIES, checkPolicy, takeSnapshot } from '../desk/bin/model-router.mjs';
+import { activitiesOf, evaluateActivities, makerOf } from '../desk/bin/model-router-activity.mjs';
+import { ACTIVITIES, checkPolicy, sensitivityOf, takeSnapshot } from '../desk/bin/model-router.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -26,7 +26,7 @@ const load = (over = {}) => {
 const ALL = Object.keys(ACTIVITIES);
 const EVERYWHERE = Object.fromEntries(ALL.filter((a) => ACTIVITIES[a].software !== 'only').map((a) => [a, { routes: [OPUS, KIMI] }]));
 const HEAD = 'a'.repeat(40);
-const FACTS = { sensitivity: 'ordinary', head: HEAD, at: HEAD, authors: ['codex'] };
+const FACTS = { sensitivity: 'ordinary', head: HEAD, moved: false, authors: ['codex'] };
 const judge = (loaded, activities, facts = {}, standing = () => ({ allowance: 'ok' })) =>
   evaluateActivities({ policy: loaded.policy, snapshot: takeSnapshot(loaded, { now: NOW, rows: [], standing }), activities, facts: { ...FACTS, ...facts } });
 const one = (...a) => judge(...a).at(-1);
@@ -71,9 +71,9 @@ const has = (d, route, reason) => reasonsOf(d, route).includes(reason);
   const refute = one(p, ['review', 'refutation']);
   t('AC2 a refutation may not be by the maker of the review it checks', [refute.basis, reasonsOf(refute, OPUS)], ['hold', ['same_reviewer']]);
   t('AC2 ... and with no review to check is held', reasonsOf(one(p, ['refutation']), OPUS), ['reviewer_unknown']);
-  t('AC2 head: with no commit recorded, neither tests nor release goes ahead', judge(p, ['tests', 'release'], { head: null, at: null }).map((d) => [d.basis, d.next_check.event]), [['hold', 'head-recorded'], ['hold', 'head-recorded']]);
-  t('AC2 ... nor a review', reasonsOf(one(p, ['review'], { head: null, at: null }), OPUS), ['head_unknown']);
-  t('AC2 ... nor any of them once the branch has moved off it', [reasonsOf(one(p, ['release'], { at: 'b'.repeat(40) }), 'software'), reasonsOf(one(p, ['review'], { at: 'b'.repeat(40) }), OPUS)], [['head_moved'], ['head_moved']]);
+  t('AC2 head: with no commit recorded, neither tests nor release goes ahead', judge(p, ['tests', 'release'], { head: null }).map((d) => [d.basis, d.next_check.event]), [['hold', 'head-recorded'], ['hold', 'head-recorded']]);
+  t('AC2 ... nor a review', reasonsOf(one(p, ['review'], { head: null }), OPUS), ['head_unknown']);
+  t('AC2 ... nor any of them once the branch has moved off it', [reasonsOf(one(p, ['release'], { moved: true }), 'software'), reasonsOf(one(p, ['review'], { moved: true }), OPUS)], [['head_moved'], ['head_moved']]);
   t('AC2 rights: a sensitive ticket has no route until the policy names one', judge(p, ['build', 'research'], { sensitivity: 'sensitive' }).map((d) => d.basis), ['hold', 'hold']);
   t('AC2 ... nor does one not known to be ordinary', reasonsOf(one(p, ['build'], { sensitivity: 'unknown' }), OPUS), ['sensitive_disallowed']);
   const zero = load({ requirements: { harnesses: ['claude-code'], tools: ['bash'], context_tokens: 200000, data_handling: ['no-training', 'zero-retention'] },
@@ -98,13 +98,17 @@ const has = (d, route, reason) => reasonsOf(d, route).includes(reason);
 
 // ---- what a session goes through, who made a model, what is sensitive -----------------------------
 t('a session at Stage 4b reviews and refutes', activitiesOf({ stage: '4b', kind: 'handoff' }), ['review', 'refutation']);
-t('a fix try repairs, and a resume recovers first', [activitiesOf({ stage: 'fix', kind: 'fix' }), activitiesOf({ stage: '7', kind: 'resume' })], [['repairs', 'tests'], ['recovery', 'release']]);
+t('a fix try repairs, and a resume recovers first', [activitiesOf({ stage: 'fix', kind: 'fix', fix: 'checks' }), activitiesOf({ stage: '7', kind: 'resume' })], [['repairs', 'tests'], ['recovery', 'release']]);
+t('... but one that only reviews is a review, one that only takes screenshots repairs nothing, and one of no known kind could be any',
+  ['rereview', 'capture', null].map((fix) => activitiesOf({ stage: 'fix', kind: 'fix', fix })), [['review', 'refutation'], ['tests'], ['review', 'refutation', 'repairs', 'tests']]);
 t('a stage the row does not say could be any', activitiesOf({ kind: 'resume' }).toSorted(), ALL.toSorted());
 t('the stages between them reach every activity', [...new Set(['0', '4b', '7', 'fix'].flatMap((stage) => activitiesOf({ stage, kind: 'resume' })))].toSorted(), ALL.toSorted());
 t('a model\'s maker is its own whoever serves it, and unknown for a bare name of neither', ['claude-opus-5-5', 'gateway/claude-opus-5-5', 'gpt-6.1-sol', 'opencode-go/kimi-k3.1-pro', 'kimi-k3.1-pro', 'unknown', null].map(makerOf),
   ['claude', 'claude', 'codex', 'opencode-go', null, null, null]);
 t('sensitivity comes from the planned files, unknown with none', [['src/auth/session.ts'], ['db/migrations/01.sql'], ['src/author.ts'], []].map((f) => sensitivityOf({ files_in_scope: f })).concat(sensitivityOf(null)),
   ['sensitive', 'sensitive', 'ordinary', 'unknown', 'unknown']);
+t('... in a name joined by its case alone too', ['src/LoginForm.tsx', 'src/hooks/useAuth.ts', 'lib/paymentIntent.ts', 'src/JWTAuth.ts', 'src/OAuthClient.ts', 'src/AuthorCard.tsx', 'src/useAuthor.ts'].map((f) => sensitivityOf({ files_in_scope: [f] })),
+  ['sensitive', 'sensitive', 'sensitive', 'sensitive', 'sensitive', 'ordinary', 'ordinary']);
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

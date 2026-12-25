@@ -62,7 +62,7 @@ const world = (over) => {
   mkdirSync(join(S, 'logs'), { recursive: true });
   for (const k of ['OB-1', 'OB-2', 'OB-3']) {
     writeFileSync(join(S, 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Story', summary: 'Refund the damaged widget order', size: 'M',
-      files_in_scope: ['apps/billing/refund.ts'], existing_coverage: [], unknowns: [], inputs_hash: 'a1b2c3d4e5f60718' }));
+      files_in_scope: ['apps/orders/refund.ts'], existing_coverage: [], unknowns: [], inputs_hash: 'a1b2c3d4e5f60718' }));
   }
   return { U, S };
 };
@@ -164,7 +164,7 @@ const lineOf = (U, attempt, slug = 'acme__widgets') => auditLines(slug, U).filte
     [ja.assessment.status, ja.projection, ja.launch_fallback, ja.observation, ja.skip], ['assessed', { known: 5, of: 5 }, 'none', 'observed', null]);
   t('AC3 a start whose worker logged no init: its effective route is unobserved, not its configured one',
     j.find((x) => x.attempt === b).routes.effective, 'unobserved');
-  t('AC3 the audit store holds no ticket text, path or key', ['Refund', 'apps/billing', KEY].filter((s) => readFileSync(auditFile('acme__widgets', U), 'utf8').includes(s)), []);
+  t('AC3 the audit store holds no ticket text, path or key', ['Refund', 'apps/orders', KEY].filter((s) => readFileSync(auditFile('acme__widgets', U), 'utf8').includes(s)), []);
   writeFileSync(join(S, 'triage', 'OB-3.json'), JSON.stringify({ ticket: 'OB-3', type: 'Story' }));
   start(S, 'OB-3', NOON - 8 * H);
   await run(S, U);
@@ -318,6 +318,8 @@ const P = { issue_type: 'story', size_band: 'M', planned_files: '1', coverage: '
 const passLine = (S, at, candidates = []) => writeFileSync(decisionsPath(S), `${JSON.stringify({ at: new Date(at).toISOString(), repo: 'acme__widgets', batch: null, candidates, counts: {} })}\n`, { flag: 'a' });
 const passesOf = (U) => readFileSync(auditFile('acme__widgets', U), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === 'activities');
 const spent = () => ({ allowance: 'exhausted', resets_at: new Date(NOON + H).toISOString() });
+// A pull request's status as a pass records it (pass/pr-status.mjs statusOfView), its head committed at `at`.
+const status = (pr, head, at = NOON - 3 * H) => ({ pr, state: 'OPEN', head, head_at: new Date(at).toISOString() });
 const REVIEWED = { ...ROUTER, activities: { review: { routes: [OPUS] }, research: { routes: [SONNET, OPUS] } } };
 {
   const { U, S } = world({ router: REVIEWED });
@@ -343,8 +345,6 @@ const REVIEWED = { ...ROUTER, activities: { review: { routes: [OPUS] }, research
 }
 {
   const { U, S } = world({ router: REVIEWED });
-  // The shared record's one file is billing code, so sensitive; these two plan an ordinary one.
-  for (const k of ['OB-1', 'OB-2']) writeFileSync(join(S, 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Story', files_in_scope: ['apps/widgets/list.ts'], inputs_hash: 'a1b2c3d4e5f60718' }));
   const wrote = start(S, 'OB-1', NOON - 4 * H, { session: 'wrote' });
   init(S, 'OB-1', 'wrote', 'claude-opus-5-5');
   const reviews = start(S, 'OB-1', NOON - H + 1000, { kind: 'restarted', session: 'reviews' });
@@ -352,7 +352,7 @@ const REVIEWED = { ...ROUTER, activities: { review: { routes: [OPUS] }, research
   const files = [evidencePath(S, 'OB-1'), decisionsPath(S)];
   const before = files.map((f) => readFileSync(f, 'utf8'));
   const head = 'c'.repeat(40);
-  await run(S, U, { tickets: () => ({ 'OB-1': { key: 'OB-1', pr_status: { head } } }) });
+  await run(S, U, { tickets: () => ({ 'OB-1': { key: 'OB-1', result: { pr: 7 }, pr_status: status(7, head) } }) });
   const [ob1, ob2] = passesOf(U)[0].tickets;
   t('DS-1895 AC2 Claude\'s own work is not Claude\'s to review', [ob1.decisions[0].activity, ob1.decisions[0].basis, ob1.decisions[0].rejections.find((x) => x.route === OPUS).reasons], ['review', 'hold', ['self_review']]);
   t('DS-1895 AC2 ... judged at the commit and the start it belongs to', [ob1.head, ob1.attempt === reviews, ob1.attempt === wrote], [head, true, false]);
@@ -364,7 +364,60 @@ const REVIEWED = { ...ROUTER, activities: { review: { routes: [OPUS] }, research
   await run(S, U, { tickets: () => ({}) });
   const sensitive = passesOf(U).at(-1).tickets[0];
   t('DS-1895 AC2 a ticket whose files are sensitive is held', [sensitive.sensitivity, sensitive.decisions[0].activity, sensitive.decisions[0].basis], ['sensitive', 'build', 'hold']);
-  t('DS-1895 AC1 a build\'s own decision records its rejections too', Array.isArray(lineOf(U, wrote).decision.rejections), true);
+  const build = start(S, 'OB-3', NOON - H);
+  await run(S, U, { tickets: () => ({}), snapshotOpts: { standing: spent } });
+  t('DS-1895 AC1 a build\'s own decision records its rejections too', lineOf(U, build).decision.rejections.map((x) => [x.route, x.reasons.join(), x.next.event, x.next.at]),
+    [OPUS, SONNET].map((id) => [id, 'allowance_exhausted', 'usage-reset', new Date(NOON + H).toISOString()]));
+  const secret = start(S, 'OB-2', NOON - H);
+  await run(S, U, { tickets: () => ({}) });
+  t('DS-1895 AC2 ... and no route is recommended for a sensitive ticket\'s', [lineOf(U, secret).sensitivity, lineOf(U, secret).decision.control.route, lineOf(U, secret).decision.jev.route], ['sensitive', null, null]);
+}
+{
+  // A Claude route reviews what another maker wrote, for one ticket whose only earlier start is `wrote`.
+  const judged = async (ticket, { wrote = () => {}, candidate = {}, later = () => {} } = {}) => {
+    const { U, S } = world({ router: REVIEWED });
+    wrote(S);
+    passLine(S, NOON - H, [{ key: 'OB-1', kind: 'handoff', verdict: 'held', reason: 'slots', stage: '4b', ...candidate }]);
+    const more = later(S);
+    await run(S, U, { tickets: () => ({ 'OB-1': { key: 'OB-1', ...ticket } }) });
+    const line = passesOf(U)[0].tickets[0];
+    return { ...line, more, why: line.decisions.find((d) => d.activity === 'review')?.rejections.find((x) => x.route === OPUS)?.reasons ?? null, review: line.decisions.find((d) => d.activity === 'review')?.route };
+  };
+  const byCodex = (S) => {
+    start(S, 'OB-1', NOON - 4 * H, { session: 'codex-1' });
+    writeFileSync(join(S, 'workers', 'OB-1.runs.jsonl'), `${JSON.stringify({ at: new Date(NOON - 4 * H).toISOString(), ticket: 'OB-1', session: 'codex-1', runner: 'codex', stage: '0' })}\n`);
+    writeFileSync(join(S, 'logs', 'OB-1.log'), `${JSON.stringify({ type: 'system', subtype: 'codex_progress' })}\n`, { flag: 'a' });
+  };
+  const head = 'c'.repeat(40);
+  const onPr = { result: { pr: 7 }, pr_status: status(7, head) };
+  const codex = await judged(onPr, { wrote: byCodex });
+  t('DS-1895 AC2 what Codex wrote, whose log names no model, Claude may review', [codex.review, codex.head], [OPUS, head]);
+  const unproved = await judged(onPr, { wrote: (S) => { start(S, 'OB-1', NOON - 4 * H, { session: 'quiet' }); } });
+  t('DS-1895 AC2 ... but not what a start wrote whose model nothing names', unproved.why, ['author_unknown']);
+  t('DS-1895 AC2 a head committed since the pass, by an author the pass did not know, is not reviewed', (await judged({ result: { pr: 7 }, pr_status: status(7, head, NOON - H + 60_000) }, { wrote: byCodex })).why, ['head_moved']);
+  const old = await judged({ result: null, draft_pr: 9, pr_status: status(7, head) }, { wrote: byCodex });
+  t('DS-1895 AC2 a status kept from an earlier pull request gives no head', [old.head, old.why], [null, ['head_unknown']]);
+
+  const W = scratch('mro-worktree-');
+  const git = (...a) => spawnSync('git', ['-C', W, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: new Date(NOON - 2 * H).toISOString() } }).stdout.trim();
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '--no-verify', '-m', 'work');
+  const local = git('rev-parse', 'HEAD');
+  const own = await judged({ worktree: W, pr_status: status(7, head) }, { wrote: byCodex });
+  t('DS-1895 AC2 ... its worktree\'s own commit is the head', [own.head, own.review], [local, OPUS]);
+  t('DS-1895 AC2 ... and one its pull request does not have yet has moved', (await judged({ ...onPr, worktree: W }, { wrote: byCodex })).why, ['head_moved']);
+
+  const fixing = { kind: 'fix', stage: 'fix' };
+  const tries = [{ kind: 'checks', at: new Date(NOON - 3 * H).toISOString(), finished: new Date(NOON - 2 * H).toISOString() }, { kind: 'rereview', at: new Date(NOON - H).toISOString() }];
+  const rereview = await judged({ ...onPr, fix_tries: tries, fix: { ...tries[1], pr: 7 } }, { wrote: byCodex, candidate: fixing });
+  t('DS-1895 AC2 a fix try that only reviews is judged as a review', [rereview.fix, rereview.decisions.map((d) => d.activity), rereview.review], ['rereview', ['review', 'refutation'], OPUS]);
+  const since = { kind: 'checks', at: new Date(NOON - 30 * 60_000).toISOString() };
+  t('DS-1895 AC2 ... by the try the pass had before it, not a later one', (await judged({ ...onPr, fix_tries: [...tries, since], fix: { ...since, pr: 7 } }, { wrote: byCodex, candidate: fixing })).fix, 'rereview');
+
+  const handedOn = (S) => { passLine(S, NOON - H / 2, []); return start(S, 'OB-1', NOON - H / 2 + 1000, { kind: 'restarted', session: 'next' }); };
+  const resumed = await judged(onPr, { wrote: byCodex, candidate: { kind: 'resume', verdict: 'started', reason: 'started', vendor: 'claude' }, later: handedOn });
+  const unrecorded = await judged(onPr, { wrote: byCodex, candidate: { verdict: 'started', reason: 'started', vendor: 'claude' }, later: handedOn });
+  t('DS-1895 AC3 a start a pass recorded none of, a resume or not, is never given a later pass\'s', [resumed.attempt, unrecorded.attempt, typeof resumed.more], [null, null, 'string']);
 }
 {
   const { U, S } = world(null);

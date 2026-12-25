@@ -23,11 +23,12 @@
 // (model-router-activity.mjs), with no request sent. One line per pass with candidates, at most MAX_PER_RUN
 // a run, and one for all the passes with none, whose activities are judged with no ticket:
 //   { v, type: 'activities', at, batch, pass: { from, to, count }, status: 'observed', policy_digest,
-//     snapshot: { id, at, timing }, tickets: [{ ticket, stage, attempt, real: { verdict, reason, vendor }, head,
-//     sensitivity, decisions (evaluateActivities') }] }
-// `attempt` is the start that pass made, and `real` what the pass did: the recommendation changes neither.
-// The facts are those at the observer's time, so the snapshot is observational here too. With no usable
-// policy the line is a skip and recommends nothing.
+//     snapshot: { id, at, timing }, tickets: [{ ticket, stage, fix? (the try's kind), attempt,
+//     real: { verdict, reason, vendor }, head, sensitivity, decisions (evaluateActivities') }] }
+// `attempt` is the start that pass made, null where it recorded none (a resume of a session), and `real`
+// what the pass did: the recommendation changes neither. The authors are those before the pass, so a head
+// committed since is `head_moved`; every other fact is the one at the observer's time, and the snapshot is
+// observational here too. With no usable policy the line is a skip and recommends nothing.
 //
 // An assessment is keyed by repo, provider, the approved projection, the question and model versions
 // and the grant (the approval in force), so a repeated start with the same projection under the same
@@ -36,6 +37,7 @@
 //
 //   node model-router-observe.mjs [--dry-run]      observe this repo's new starts, and its passes unless dry
 //   node model-router-observe.mjs --audit [<KEY>]  each observed start joined with its launch evidence
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -45,15 +47,15 @@ import { stable } from './desk-ci.mjs';
 import { SAFE_ID, queueFile, repoSlug, stateDir } from './desk-env.mjs';
 import { tryLock, unlock, withDirLock } from './dir-lock.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
-import { worktreeHead } from './live-read.mjs';
-import { activitiesOf, evaluateActivities, makerOf, rejectionsOf, sensitivityOf } from './model-router-activity.mjs';
+import { activitiesOf, evaluateActivities, makerOf, rejectionsOf } from './model-router-activity.mjs';
 import {
   MODEL, PROJECTION_VERSION, PROVIDER, QUESTION_VERSION, SCHEMA, assessProjection, keepLines, only, plain, prune, rowsOf, settingsPath,
   validProjection,
 } from './model-router-classify.mjs';
 import { NO_CODE, launchEvidence, launchKeys } from './model-router-evidence.mjs';
-import { ACTIVITIES, isoTime, leverOf, loadPolicy, parseRoute, recommend, takeSnapshot } from './model-router.mjs';
+import { ACTIVITIES, isoTime, leverOf, loadPolicy, parseRoute, recommend, sensitivityOf, takeSnapshot } from './model-router.mjs';
 import { decisionsPath } from './next-activity.mjs';
+import { spawnRecords } from './phase0-report.mjs';
 import { usageDir } from './usage-pace.mjs';
 
 export const AUDIT_VERSION = 1;
@@ -155,8 +157,11 @@ const decisionOf = (d) => ({
 const baseLine = (start, now) => ({ v: AUDIT_VERSION, at: new Date(now()).toISOString(), attempt: start.attempt, ticket: start.ticket,
   session: start.session, start_at: start.at, case_revision: start.case_revision, projection: completeness(start.pilot) });
 
+// How sensitive `key`'s triage record makes it now, unknown with none readable.
+const sensitivityNow = (state, key) => { try { return sensitivityOf(readTriage(state, key)); } catch { return 'unknown'; } };
+
 // One start observed.  -> its audit line
-async function observeOne(start, { cfg, slug, dir, fetch, now, snapshotOpts }) {
+async function observeOne(start, { state, cfg, slug, dir, fetch, now, snapshotOpts }) {
   const base = baseLine(start, now);
   const loaded = loadPolicy(dir);
   if (loaded.invalid) return { ...base, status: 'skipped', skip: 'policy_invalid', why: loaded.invalid };
@@ -170,42 +175,68 @@ async function observeOne(start, { cfg, slug, dir, fetch, now, snapshotOpts }) {
   let assessment;
   try { assessment = await assessProjection(valid ? p.projection : null, { key, dir, fetch, now }); } catch { assessment = { status: 'unavailable', reason: 'classifier_error' }; }
   const snapshot = takeSnapshot(loaded, { now: now(), startedAt: Date.parse(start.at), ...snapshotOpts });
-  const d = recommend({ policy: loaded, snapshot, assessment, fallback, work: 'build', ticket: start.ticket });
-  return { ...base, status: 'observed', assessment_key: key, assessment: d.assessment, decision: { ...decisionOf(d), rejections: rejectionsOf(d.eligibility, snapshot), provenance: snapshot.provenance } };
+  const sensitivity = sensitivityNow(state, start.ticket);
+  const d = recommend({ policy: loaded, snapshot, assessment, fallback, work: 'build', ticket: start.ticket, sensitivity });
+  return { ...base, status: 'observed', sensitivity, assessment_key: key, assessment: d.assessment, decision: { ...decisionOf(d), rejections: rejectionsOf(d.eligibility, snapshot), provenance: snapshot.provenance } };
 }
 
 // ---- the passes ---------------------------------------------------------------------------------
 const activityLines = (slug, dir) => jsonlRows(auditFile(slug, dir)).filter((l) => l.v === AUDIT_VERSION && l.type === 'activities');
-// The recorded passes not yet observed that the window takes in, oldest first.
+// The recorded passes not yet observed that the window takes in, oldest first, each with `until`, when the
+// pass after it began (Infinity for the last).
 function newPasses(state, { cfg, slug, dir, cutoff }) {
   const { activatedAt, until } = cfg.observe;
   const lines = activityLines(slug, dir);
   // The passes with no candidates are taken together, so the last one taken marks those before it.
   const seen = (p) => lines.some((l) => l.batch === (p.batch ?? null)
     && (p.candidates.length ? !l.empty && l.pass?.to === p.at : l.empty && Date.parse(l.pass?.to) >= Date.parse(p.at)));
-  return jsonlRows(decisionsPath(state)).filter((p) => {
+  const all = jsonlRows(decisionsPath(state)).filter((p) => Number.isFinite(Date.parse(p.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return all.map((p, i) => ({ ...p, until: all[i + 1] ? Date.parse(all[i + 1].at) : Infinity })).filter((p) => {
     const at = Date.parse(p.at);
     return at >= Math.max(activatedAt, cutoff) && (until == null || at < until) && Array.isArray(p.candidates) && !seen(p);
-  }).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  });
 }
 
-// Who wrote the work of `launches`: each start that could change code, by the model its init event proved,
-// null where none did. An endpoint's init may name its model with no provider, which the start's route has.
-function authorOf(l) {
-  if (l.init !== 'confirmed') return null;
+// Who wrote the work of a start that could change code: by the model its init event proved, else Codex
+// where its record says Codex ran it (which logs no init event), else null. An endpoint's init may name its
+// model with no provider, which the start's route has.
+function authorOf(l, records) {
+  if (l.init !== 'confirmed') return records.some((r) => r.runner === 'codex' && r.session === l.session) ? 'codex' : null;
   const route = String(l.preflight ?? '');
   return makerOf(route.endsWith(`/${l.effective}`) ? route : l.effective);
 }
-// What the gates read of one candidate, now. A fact that cannot be read is unknown, which every gate that
-// needs it refuses.
-function factsOf(state, key, ticket, passAt) {
-  let record = null;
-  try { record = readTriage(state, key); } catch { /* unknown */ }
-  const { launches, historical } = launchEvidence(state, key);
-  const before = [...launches.filter((l) => l.outcome === 'spawned' && l.kind !== NO_CODE), ...historical].filter((l) => !(Date.parse(l.at) >= passAt));
-  const made = launches.filter((l) => Date.parse(l.at) >= passAt).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
-  const at = ticket?.worktree ? worktreeHead(ticket.worktree) : null;
-  return { sensitivity: sensitivityOf(record), head: ticket?.pr_status?.head ?? at, at, authors: [...new Set(before.map(authorOf))], attempt: made?.attempt ?? null };
+// The kind of the fix try a pass had before it: the last one queued by then and not finished, else the
+// first queued before the next pass.  -> a fix-tries.mjs kind, or null
+function fixKindAt(ticket, { at, until }) {
+  const passAt = Date.parse(at);
+  const tries = [...(ticket?.fix_tries ?? []), ticket?.fix].filter((x) => Date.parse(x?.at) < until && !(Date.parse(x.finished) <= passAt))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return (tries.findLast((x) => Date.parse(x.at) <= passAt) ?? tries[0])?.kind ?? null;
+}
+// The commit `ticket`'s work is at, and whether it left it or reached it only after `passAt`: its current
+// pull request's, else its worktree's. One with no known time is unknown.  -> { head, moved }
+function headOf(ticket, passAt) {
+  const log = ticket?.worktree ? spawnSync('git', ['-C', ticket.worktree, 'log', '-1', '--format=%H %cI'], { encoding: 'utf8' }) : null;
+  const [local = null, localAt] = log?.status === 0 ? log.stdout.trim().split(' ') : [];
+  const pr = (ticket?.fix && !ticket.fix.finished ? ticket.fix.pr : null) ?? ticket?.result?.pr ?? ticket?.draft_pr ?? null;
+  // A status kept from an earlier pull request says nothing of this one.
+  const status = pr !== null && Number(ticket.pr_status?.pr) === Number(pr) ? ticket.pr_status : null;
+  const head = status?.head ?? local;
+  const committed = Date.parse(head === local ? localAt : status?.head_at);
+  if (!head || !Number.isFinite(committed)) return { head: null, moved: false };
+  // Git keeps whole seconds, so one in the pass's own second may have come after it.
+  return { head, moved: (local !== null && local !== head) || committed + 1000 > passAt };
+}
+// What the gates read of candidate `c` of `pass`, and the start the pass made of it. A fact that cannot be
+// read is unknown, which every gate that needs it refuses. A resume carries its session on and records no
+// start, but for one from a checkpoint.
+function factsOf(state, c, ticket, pass, records) {
+  const passAt = Date.parse(pass.at);
+  const { launches, historical } = launchEvidence(state, c.key, records);
+  const spawned = launches.filter((l) => l.outcome === 'spawned');
+  const before = [...spawned.filter((l) => l.kind !== NO_CODE), ...historical].filter((l) => !(Date.parse(l.at) >= passAt));
+  const made = c.verdict === 'started' ? spawned.find((l) => Date.parse(l.at) >= passAt && Date.parse(l.at) < pass.until && (c.kind !== 'resume' || l.path === 'checkpoint')) : null;
+  return { sensitivity: sensitivityNow(state, c.key), ...headOf(ticket, passAt), authors: [...new Set(before.map((l) => authorOf(l, records)))], attempt: made?.attempt ?? null };
 }
 
 // The activities of every pass not yet observed, each line appended as it is made.
@@ -219,6 +250,7 @@ function observePasses(state, { cfg, slug, dir, cutoff, now, snapshotOpts, max, 
   const loaded = loadPolicy(dir);
   const snapshot = loaded.invalid ? null : takeSnapshot(loaded, { now: now(), startedAt: Date.parse(fresh.at(-1).at), ...snapshotOpts });
   const queued = loaded.invalid ? {} : tickets();
+  const records = loaded.invalid ? [] : spawnRecords(state);
   const judge = (activities, facts) => evaluateActivities({ policy: loaded.policy, snapshot, activities, facts });
   for (const group of groups) {
     const [pass] = group;
@@ -226,12 +258,13 @@ function observePasses(state, { cfg, slug, dir, cutoff, now, snapshotOpts, max, 
       pass: { from: pass.at, to: group.at(-1).at, count: group.length }, ...(pass.candidates.length ? {} : { empty: true }) };
     if (loaded.invalid) { appendAudit(slug, dir, { ...base, status: 'skipped', skip: 'policy_invalid', why: loaded.invalid }); continue; }
     const rows = pass.candidates.map((c) => {
-      const { attempt, ...facts } = factsOf(state, c.key, queued[c.key], Date.parse(pass.at));
-      return { ticket: c.key, stage: c.stage ?? null, attempt: c.verdict === 'started' ? attempt : null, real: { verdict: c.verdict, reason: c.reason, vendor: c.vendor ?? null },
-        head: facts.head, sensitivity: facts.sensitivity, decisions: judge(activitiesOf(c), facts) };
+      const { attempt, ...facts } = factsOf(state, c, queued[c.key], pass, records);
+      const fix = c.stage === 'fix' ? fixKindAt(queued[c.key], pass) : null;
+      return { ticket: c.key, stage: c.stage ?? null, ...(fix ? { fix } : {}), attempt, real: { verdict: c.verdict, reason: c.reason, vendor: c.vendor ?? null },
+        head: facts.head, sensitivity: facts.sensitivity, decisions: judge(activitiesOf({ ...c, fix }), facts) };
     });
     // With no candidate there is no ticket to be sensitive, and no work to have a head or an author.
-    const none = () => [{ ticket: null, decisions: judge(Object.keys(ACTIVITIES), { sensitivity: 'ordinary', head: null, at: null, authors: [] }) }];
+    const none = () => [{ ticket: null, decisions: judge(Object.keys(ACTIVITIES), { sensitivity: 'ordinary', head: null, moved: false, authors: [] }) }];
     appendAudit(slug, dir, { ...base, status: 'observed', policy_digest: loaded.digest, snapshot: { id: snapshot.id, at: snapshot.at, timing: snapshot.timing }, tickets: rows.length ? rows : none() });
   }
   return { passes: groups.reduce((n, g) => n + g.length, 0), passes_left: Math.max(0, busy.length - max) };
@@ -259,7 +292,7 @@ export async function observe(state = stateDir(), { dir = usageDir(), dry = fals
       const line = skip
         ? { ...baseLine(start, now), status: 'skipped', skip, ...(dry ? { dry_run: true } : {}) }
         // eslint-disable-next-line no-await-in-loop
-        : await observeOne(start, { cfg, slug, dir, fetch, now, snapshotOpts });
+        : await observeOne(start, { state, cfg, slug, dir, fetch, now, snapshotOpts });
       appendAudit(slug, dir, line);
       out[line.status === 'observed' ? 'observed' : 'skipped'] += 1;
     }
