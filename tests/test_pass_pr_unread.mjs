@@ -1,5 +1,5 @@
 // suite: pass phase: a PR no pass can read (its spell, and the one needs-you item it becomes)
-// layer: L2
+// layer: L1
 // covers: desk/bin/pass/pr-unread.mjs desk/bin/desk-q-waits.mjs desk/bin/unblock-asks.mjs desk/bin/needs-you.mjs
 // The decision over plain tickets, then one repo's queue holding the record it writes, listed by
 // needs-you's own collect. Scratch HOME only; nothing reads GitHub.
