@@ -950,7 +950,7 @@ process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode
       let done = 0;
       for (const [name, read] of Object.entries(real)) fs[name] = function (p, ...rest) { if (!done && String(p).endsWith(at)) { done = 1; change(); } return read.call(this, p, ...rest); };
       syncBuiltinESMExports();
-      try { const { subscriptions: x, usage } = (await E.buildModel(FIXED)).body; return shown ? { done, ...shown(usage) } : { done, claude: x.claude?.map((s) => s.name).filter((n) => n !== 'default'), codex: x.codex?.map((s) => s.name).filter((n) => n !== 'default'), leaks: leak([x, usage]) }; }
+      try { const { subscriptions: x, usage, inputs } = (await E.buildModel(FIXED)).body; return shown ? { done, ...shown(usage, inputs) } : { done, claude: x.claude?.map((s) => s.name).filter((n) => n !== 'default'), codex: x.codex?.map((s) => s.name).filter((n) => n !== 'default'), leaks: leak([x, usage]) }; }
       finally { Object.assign(fs, real); syncBuiltinESMExports(); }
     };
     // The Claude default's reading has no name on it: here the default moves between their login and yours, as its
@@ -962,10 +962,10 @@ process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode
       claudeReading('theirs', [0.77, at(26, 13, 10)], [0.66, at(1 + 30, 8, 0)], ago);
       claudeReading('personal', [0.11, at(26, 13, 10)], [0.22, at(1 + 30, 8, 0)], ago);
     };
-    const figures = (usage) => ({ pct: usage.pct, five: usage.reading.five_hour?.utilization ?? null, theirs: /0?\.?(?:77|66)\b/.test(JSON.stringify([usage.reading, usage.pct, usage.defaults])) });
+    const figures = (usage, inputs) => ({ timed: inputs.usage.as_of !== null, pct: usage.pct, five: usage.reading.five_hour?.utilization ?? null, theirs: /0?\.?(?:77|66)\b/.test(JSON.stringify([usage.reading, usage.pct, usage.defaults])) });
     const ruled = (theirs, yours) => fileOf('claude').replace(/(`theirs` \|.*)`unused` \|/, `$1\`${theirs}\` |`).replace(/(`personal` \|.*)`default` \|/, `$1\`${yours}\` |`);
     const theirRow = /^\| `claude` \| `theirs` .*\n/m;
-    const NOTHING = { done: 1, pct: null, five: null, theirs: false };
+    const NOTHING = { done: 1, timed: false, pct: null, five: null, theirs: false };
     for (const [way, from, when, to] of [
       ['moves from their login to yours once it is read', ruled('default', 'unused'), 'probe.theirs.log', ruled('unused', 'default')],
       ['is their login, whose row leaves the file once it is read', ruled('default', 'unused'), 'probe.theirs.log', ruled('unused', 'default').replace(theirRow, '')],
@@ -976,7 +976,28 @@ process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode
       t(`DS-1884 AC3 the snapshot shows no reading of theirs where the Claude default ${way}`, await builtWhile(() => writeFileSync(env.DESK_SUBSCRIPTIONS, to), { at: when, shown: figures }), NOTHING);
     }
     lay('claude'); logs();
-    t('DS-1884 control: with your login the Claude default throughout, its reading is shown', await builtWhile(() => {}, { shown: figures }), { done: 1, pct: { five_hour: 11, seven_day: 22 }, five: 0.11, theirs: false });
+    t('DS-1884 control: with your login the Claude default throughout, its reading is shown', await builtWhile(() => {}, { shown: figures }), { done: 1, timed: true, pct: { five_hour: 11, seven_day: 22 }, five: 0.11, theirs: false });
+    // With accounts pinned, desk adds no Claude default of its own: here theirs, in ~/.claude, is the only Claude row.
+    lay('codex');
+    rmSync(roots.claude, { recursive: true });
+    signIn('claude', ownDir.claude, THEM);
+    const pinnedFile = (claudeRow, more = '') => `| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n${claudeRow}| \`codex\` | \`mine\` | \`${folderOf('codex', 'mine')}\` | \`-\` | \`default\` |\n${more}`;
+    const theirOwn = `| \`claude\` | \`theirs\` | \`~/.claude\` | \`${THEM}\` | \`default\` |\n`;
+    writeFileSync(env.DESK_SUBSCRIPTIONS, pinnedFile(theirOwn));
+    t('DS-1884 the made-up snapshot naming the login in ~/.claude is sound', naming('employer', [['claude', 'theirs']]), []);
+    logs();
+    renameSync(join(env.DESK_USAGE_DIR, 'probe.theirs.log'), join(env.DESK_USAGE_DIR, 'probe.log'));
+    delete process.env.CLAUDE_CONFIG_DIR; // as the server starts
+    writeFileSync(env.DESK_SUBSCRIPTIONS, pinnedFile(theirOwn.replace('`default`', '`no-such-rule`')));
+    t('DS-1884 AC3 nor where the only Claude row, theirs, cannot be read', await builtWhile(() => {}, { shown: figures }), NOTHING);
+    process.env.CLAUDE_CONFIG_DIR = PERSONAL;
+    rmSync(join(env.DESK_USAGE_DIR, 'probe.log'));
+    // Their default's row moved to the Removed table once its figures are read, so it has no number to be judged by.
+    writeFileSync(env.DESK_SUBSCRIPTIONS, pinnedFile(theirOwn));
+    const across = O.ownersOverTime();
+    writeFileSync(env.DESK_SUBSCRIPTIONS, pinnedFile('', '\n## Removed\n\n| Tool | Name | Folder | Removed |\n|---|---|---|---|\n| `claude` | `theirs` | `~/.claude` | `2026-11-20` |\n'));
+    const kept_ = O.ownUsage({ defaults: [{ n: null, account: THEM }, { n: 2, account: YOU }], reading: null, pct: null }, undefined, across.again()).defaults;
+    t('DS-1884 AC3 a default of theirs whose row left the file is not shown, and yours is', kept_.map((d) => d.account), [YOU]);
     for (const tool of LOGINS) {
       const other = LOGINS.find((k) => k !== tool), rest = { done: 1, [tool]: ['gone', 'mine-b'], [other]: [MINE.find(([k]) => k === other)[1]], leaks: false };
       const inOrder = (x) => ({ done: x.done, claude: x.claude, codex: x.codex, leaks: x.leaks });

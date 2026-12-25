@@ -120,6 +120,8 @@ function readAll(Q, H, now, memory, Owners) {
     body.subscriptions = { error: e.message };
     if (Owners) body.usage = Owners.ownUsage(body.usage, null, null);
   }
+  // The time of a reading left out goes with it.
+  if (Owners) body.inputs = { ...body.inputs, usage: Q.inputAge(body.usage?.reading?.at, now) };
   const tickets = {};
   for (const s of body.repos ?? []) {
     const r = s.error ? null : Q.repoPlace(repos, s.id);

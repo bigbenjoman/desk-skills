@@ -173,9 +173,10 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
   const mayName = (text) => named(text) || theirEmail(text) || (!alone && (String(text ?? '').match(FILE_ERROR) ?? []).some((e) => quotesRow(withKinds(e)) && !isYours(e)));
   // A row read before this one can name a login that has left the file since, whose owner can no longer be told.
   const restricted = (kind, name) => shut.has(keyOf(kind, name)) || (!alone && !at.has(keyOf(kind, name)));
-  // The Claude default, whose reading the usage line shows with no name to judge it by (ownUsage).
+  // The Claude default, whose reading the usage line shows with no name to judge it by (ownUsage). With none, that
+  // line reads the server's own folder (desk-q-model usageOf), which no row says is yours.
   const claude = toolDefault(file, 'claude');
-  const defaultHidden = !alone && !!claude && ![...mine, ...foundMine].some((s) => s.tool === 'claude' && s.dir === claude.dir);
+  const defaultHidden = !alone && !(claude &&[...mine, ...foundMine].some((s) => s.tool === 'claude' && s.dir === claude.dir));
   return { restricted, yourAccount, hides, reaches, onTheirs, claudeDefaultHidden: () => defaultHidden, numbered: (n) => (n == null ? foundTheirs.length > 0 : theirs.some((s) => s.n === n)),
     pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names, mayName };
 }
@@ -243,9 +244,10 @@ export function ownOnly(json, owners) {
 // The snapshot's `usage` (desk-q-json usageJson) without another owner's: their rows of `defaults`, and the Claude
 // default's reading where that is theirs. `claude` is the default's row of `subscriptions`, null where it cannot be
 // told, when nothing is shown. The usage was read before that row was, so it is another's too where any reading's
-// Claude default is (ownersOverTime).
+// Claude default is (ownersOverTime). A default has no number only where its row left the file meanwhile, so whose
+// it was cannot be told.
 export function ownUsage(usage, claude, owners) {
   if (!usage) return usage;
   const hide = !owners || claude === null || owners.claudeDefaultHidden() || (claude !== undefined && owners.hides('claude', claude.name, claude.folder));
-  return { ...usage, defaults: owners ? usage.defaults.filter((d) => !owners.numbered(d.n)) : [], ...(hide ? { reading: { five_hour: null, seven_day: null, at: null, none: [] }, pct: null } : {}) };
+  return { ...usage, defaults: owners ? usage.defaults.filter((d) => d.n != null && !owners.numbered(d.n)) : [], ...(hide ? { reading: { five_hour: null, seven_day: null, at: null, none: [] }, pct: null } : {}) };
 }
