@@ -351,11 +351,13 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
 }
 {
   // Tickets in a batch with more than one item: a step of the person's others merge after, one whose review gaps
-  // were routed to someone and whose PR an ask waits on, and a question beside a proposal and an ask about it.
+  // were routed to someone, whose PR an ask waits on and desk has stopped trying, and a question beside a proposal
+  // and an ask about it.
   const open = (pr) => ({ state: 'done', lane: 'A', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', head: 'a'.repeat(40), base: 'main', checks: [] } });
   place('acme__both', {
     'DP-1': { state: 'parked', lane: 'A', park: { question: labelPark({ labels: ['sam-step'] }, ['sam-step']), since: ago } }, 'DP-2': { ...open(21), merge_after: 'DP-1' },
-    'DR-1': { ...open(22), gap_step: { pr: 22, routed: { to: 'Joni Park', role: 'designer', at: ago, ask: 'Which layout?' } } },
+    'DR-1': { ...open(22), gap_step: { pr: 22, routed: { to: 'Joni Park', role: 'designer', at: ago, ask: 'Which layout?' } },
+      unblock_stop: { pr: 22, head: 'a'.repeat(40), holds: [], tried: [{ what: 'a fresh review', at: ago }, { what: 'a fresh review', at: ago }], at: ago } },
     'DQ-1': asks('Which colour?', ago, { lane: 'A' }),
     'DS-1': { state: 'parked', lane: 'C', park: { question: labelPark({ labels: ['sam-step'] }, ['sam-step']), since: ago } }, 'DS-2': { ...open(23), merge_after: 'DS-1' },
     'DW-1': asks('Which size?', ago, { lane: 'A', result: { pr: 31 } }), 'DX-1': asks('Which font?', ago, { lane: 'A' }),

@@ -26,6 +26,7 @@ import { utcDay } from './desk-spend.mjs';
 import { fixClass } from './failure-class.mjs';
 import { formatSyncFix, freshReviewFix, outOfReviewTries, ownerRows, prInConflict, workerChecks } from './fix-tries.mjs';
 import { evaluateGate, parseStateChecks, stateFailing } from './gate.mjs';
+import { plural } from './levers-page.mjs';
 import { queueDid } from './needs-you-shared.mjs';
 import { sendFixTry } from './pass/fix-tries-run.mjs';
 import { entry, heldAsPass, mainCheckout, print } from './unblock-entry.mjs';
@@ -41,7 +42,6 @@ export const dailyTries = (raw) => { const s = String(raw ?? '').trim(); return 
 const sentToday = (past, now) => past.filter((e) => e.result === 'sent' && utcDay(e.at) === utcDay(now)).length;
 
 const short = (sha) => String(sha).slice(0, 9); // cut-ok: a commit
-const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // ---- what each PR is stuck on --------------------------------------------------------------------
 
@@ -133,7 +133,7 @@ function baseTry(c, { repo, lagOf, sent }) {
   if (!c.red.length || !c.base || !repo) return null;
   const lag = lagOf({ repo, base: c.base, pr: c.pr, head: c.head });
   if (lag.result !== 'behind' || syncedSince(c, lag.tip_at, sent)) return null;
-  const tip = `${c.base} at ${short(lag.tip)}`, why = `its red checks are ${c.red.join(', ')}, and it lacks ${many(lag.commits, 'commit')} of ${c.base}, up to ${short(lag.tip)}`;
+  const tip = `${c.base} at ${short(lag.tip)}`, why = `its red checks are ${c.red.join(', ')}, and it lacks ${plural(lag.commits,'commit')} of ${c.base}, up to ${short(lag.tip)}`;
   return act(c, {
     action: `merge ${tip} into ${nameOf(c)}, which is red and behind it`, detail: `a worker sent to merge ${tip} into it`, inputs: print('base', c.pr, lag.tip),
     send: (_, t, at) => sendTry(c.b, t, formatSyncFix(t, { pr: c.pr, head: c.head, base: c.base, why, draft: prStatusOf(t).isDraft === true, red: true, format: false, again: true }).fix, at),
@@ -142,7 +142,7 @@ function baseTry(c, { repo, lagOf, sent }) {
 
 function reviewTryOf(c) {
   if (!c.spent || c.holds.length < REVIEW_HOLDS) return null;
-  const why = `its review tries are spent and ${many(c.holds.length, 'ticket')} wait behind it`;
+  const why = `its review tries are spent and ${plural(c.holds.length,'ticket')} wait behind it`;
   return act(c, {
     action: `review ${nameOf(c)} afresh at its head, as ${why}`, detail: `a fresh review of it at ${short(c.head)}`, inputs: print('review', c.pr, c.head),
     send: (q, t, at) => (c.t ? sendTry(c.b, t, freshReviewFix({ pr: c.pr, head: c.head, ready: prStatusOf(t).isDraft === false, why }), at)

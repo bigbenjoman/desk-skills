@@ -3,7 +3,7 @@
 // tried: [{ what, at }], at }. A PR needs-you lists already says it there (stopWords); any other gets an item
 // of its own, `unblock-stop:<KEY>`. It goes once the PR merges or closes, while a try is on it, and once the
 // unblock pass clears the record, as the PR is stuck no longer or frees something else. done records nothing.
-import { prStatusOf } from './batch-state.mjs';
+import { prStatusOf, routedOpen } from './batch-state.mjs';
 import { timeOf } from './desk-q-model.mjs';
 import { sameHead } from './merge-log.mjs';
 import { andList } from './needs-you-contract.mjs';
@@ -22,8 +22,9 @@ export function stopOf(t) {
 }
 
 // The items of the stopped PRs of `batches` that have no row of their own: `listed(r)` gives the keys that do.
+// One routed to someone has none until they answer: the note that it was routed stands for the PR.
 export const stopItems = (batches, listed) => batches.filter((r) => !r.error && r.q).flatMap((r) => {
-  const stopped = Object.values(r.q.tickets ?? {}).filter(stopOf);
+  const stopped = Object.values(r.q.tickets ?? {}).filter((t) => stopOf(t) && !routedOpen(t));
   if (!stopped.length) return [];
   const rows = listed(r);
   return stopped.filter((t) => !rows.has(t.key)).map((t) => {
