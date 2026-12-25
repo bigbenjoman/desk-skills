@@ -11,7 +11,6 @@ import { ASK_BY_ENV } from './ask-ledger.mjs';
 import { readAsks } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
-  EXIT,
   HOST_ACTION,
   badLabelText,
   bareHold,
@@ -6417,9 +6416,6 @@ export function queueRun(r, args, at = { env: process.env }) {
     return { ok: false, code: e.status ?? null, out: String(e.stdout ?? ''), err, why: err || describeCrash(e) };
   }
 }
-// Whether queueRun's `q` did what was asked: exit 11 with nothing on stderr is queue.mjs having recorded it
-// and naming what is left for the person, on stdout.
-export const queueDid = (q) => q.ok || (q.code === EXIT.SHOW_PERSON && !q.err && !!q.out.trim());
 function queueCmd(r, args) {
   const q = queueRun(r, args);
   if (!q.ok) throw new Usage(q.why);
