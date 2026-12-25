@@ -21,6 +21,7 @@
 //
 //   node investigator.mjs <sentry issue id>
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { outsideText } from './claude-policy.mjs';
 import { clipText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -288,7 +289,7 @@ export async function investigate(id, { state = E.stateDir(), claude = 'claude',
     const { names } = priorityOf(E.configValues('jira-priority'));
     const facts = eventFacts(issue, latest.json ?? {});
     const prompt = investigatorPrompt({ slug: E.repoSlug(), short, facts, sha, branch, priorities: names });
-    const call = headlessCall({ state, kind: 'investigators', id, settings: investigatorSettings(tr), prompt, addDirs: [tr], effort: EFFORT });
+    const call = headlessCall({ state, kind: 'investigators', id, settings: investigatorSettings(tr), prompt: outsideText(prompt), addDirs: [tr], effort: EFFORT });
     if (call.wait) return fail(`no session could start: ${call.wait}`, `no investigator session could start: ${call.wait}`);
     const fd = openSync(call.out, 'w');
     let ran;

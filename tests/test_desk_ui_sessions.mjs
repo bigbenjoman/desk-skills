@@ -81,7 +81,7 @@ const dir = process.env.DESK_UI_STUB_DIR;
 // an empty one, and no conversation, so it is not counted among the starts or the exits.
 if (process.argv[2] === 'agents') { process.stdout.write('[]\\n'); process.exit(0); }
 appendFileSync(dir + '/starts.jsonl', JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), configDir: process.env.CLAUDE_CONFIG_DIR ?? null,
-  apiKey: process.env.ANTHROPIC_API_KEY ?? null, cwd: process.cwd() }) + '\\n');
+  apiKey: process.env.ANTHROPIC_API_KEY ?? null, noMentions: process.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS ?? null, cwd: process.cwd() }) + '\\n');
 let buf = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => {
@@ -262,6 +262,7 @@ t('AC1 the turn completes and the conversation waits for the next message', [(aw
 // ---- AC2: studia-web's pin picks the login folder
 t('AC2 Claude runs with ops@studia.example\'s login folder', s1?.configDir, OPS);
 t('AC2 with no API key from the server\'s environment', s1?.apiKey, null);
+t('an @path in what the person sends attaches no file', s1?.noMentions, '1');
 t('AC2 in studia-web\'s checkout', s1?.cwd.endsWith('/checkouts/acme__studia-web'), true);
 
 // ---- AC8: the command never skips permissions; DS-704 AC7: and names Desk's relay as its permission-prompt tool
