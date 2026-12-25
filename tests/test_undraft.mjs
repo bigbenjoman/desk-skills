@@ -29,8 +29,31 @@ import {
   unreadableFollowOn,
 } from '../desk/bin/harvest.mjs';
 import { verdictHandle } from '../desk/bin/pass/shared.mjs';
-import { undraftWrite } from '../desk/bin/pass/undraft.mjs';
+import * as PASS_UNDRAFT_MOD from '../desk/bin/pass/undraft.mjs';
+import * as UNDRAFT_MOD from '../desk/bin/undraft.mjs';
+import { render } from '../skills/desk-review/bin/verdict.mjs';
 import {
+  PULLBOT_APPROVAL,
+  PULLBOT_CLEAN_COUNTS,
+  PULLBOT_SHA,
+  pullbotRound,
+} from './fixtures/pullbot-review.mjs';
+import { scratch } from './scratch.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { actCodes, coded } from './act_codes.mjs';
+
+const {
   DESK_REVIEW_CLEAN,
   QUEUED_MARK,
   UPLOAD_CRASHED,
@@ -53,27 +76,8 @@ import {
   undraftComment,
   verdictCarries,
   withQueuedNote,
-} from '../desk/bin/undraft.mjs';
-import { render } from '../skills/desk-review/bin/verdict.mjs';
-import {
-  PULLBOT_APPROVAL,
-  PULLBOT_CLEAN_COUNTS,
-  PULLBOT_SHA,
-  pullbotRound,
-} from './fixtures/pullbot-review.mjs';
-import { scratch } from './scratch.mjs';
-import {
-  execFileSync,
-  spawnSync,
-} from 'node:child_process';
-import {
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+} = coded(UNDRAFT_MOD);
+const { undraftWrite } = coded(PASS_UNDRAFT_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -160,6 +164,11 @@ t('AC3 and still ignore a plain review', call('p0=0 p1=0 gaps=0', [review(CLEAN_
 for (const clean of [null, '', 'TODO (how the local review says clean)', 'none']) {
   const c = call(clean, [review(marker(ALL_ZERO))]);
   t(`AC4 ${JSON.stringify(clean)} is the person's, set with /desk-setup`, `${c?.call} ${c?.action}`, 'person set it with /desk-setup');
+}
+// So is one with no local review to read, or no handle whose verdict counts.
+for (const [row, act] of [[{ localReview: 'none' }, 'review'], [{ handle: null }, 'setup']]) {
+  const c = undraftCall(tk, { number: 701, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews: [], checks: [] }, { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], ...row });
+  t(`a draft with ${JSON.stringify(row)} is the person's, with its act code`, `${c?.call} ${c?.act}`, `person ${act}`);
 }
 
 // DS-323 AC3: checks a workflow skips on a draft are not "not green". DS-1368: once the rest holds, the
@@ -1294,6 +1303,11 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
   t('issue-1556 a cloud ticket\'s PR opener\'s verdict reads at the head on its done line', byOpener('7'),
     'review read from the PR: round 1 at aaaaaaaaa, p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0');
   t('issue-1556 the opener\'s verdict on another PR is not read', byOpener('8'), 'review read from the PR: the head aaaaaaaaa has no review verdict');
+}
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
 }
 
 process.exit(fails ? 1 : 0);

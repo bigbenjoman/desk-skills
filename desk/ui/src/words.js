@@ -10,5 +10,9 @@ export const capital = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 export const stageName = (label) => String(label ?? '').replace(/^(\S+)\s+(\S)/, (_, n, c) => `${n} ${c.toUpperCase()}`);
 // A path's segment as its name, or as it came where it does not decode.
 export const decoded = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+// A time as epoch ms, from an ISO string or as it came, or null with none.
+export const ms = (at) => { const t = typeof at === 'number' ? at : Date.parse(at ?? ''); return Number.isFinite(t) ? t : null; };
+// Each vendor of the fallback order, Claude first, as the screens name it.
+export const VENDOR_NAME = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex' };
 // A commit as the window shows it: its first 8 characters.
 export const short = (sha) => String(sha ?? '').slice(0, 8);

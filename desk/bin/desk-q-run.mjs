@@ -48,11 +48,13 @@ function nodeRun(script, args, done, env = process.env, cwd = undefined, onLine 
 }
 // The Levers page's refresh (levers-refresh.mjs) in the background, so the screen keeps drawing while it
 // builds. done() once it has ended, whatever it did: the page and build.json say.
-const LEVERS_REFRESH_MJS = join(dirname(fileURLToPath(import.meta.url)), 'levers-refresh.mjs');
-export function rebuildLevers(done) {
+export const rebuildLevers = (done) => refreshRun('levers-refresh.mjs', done);
+// The unblock map's (unblock-refresh.mjs), the same way: its pages and pages.json say.
+export const rebuildMap = (done) => refreshRun('unblock-refresh.mjs', done);
+function refreshRun(script, done) {
   let ended = false;
   const end = () => { if (!ended) { ended = true; done(); } };
-  const p = spawn(process.execPath, [LEVERS_REFRESH_MJS], { stdio: 'ignore' });
+  const p = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), script)], { stdio: 'ignore' });
   p.on('error', end);
   p.on('close', end);
 }

@@ -136,6 +136,7 @@ check "AC8 in shadow with the store unreadable it merges as before, and says lea
 fresh on; touch "$T/gh.hang"
 out=""; for _ in 1 2; do out="$out$(DESK_LEVERS=ledger MERGE_DRIVER_MERGE_SECS=1 MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2" 2>&1)"$'\n'; done
 check "AC10 a merge call past its bound releases the lease and logs the PR as unconfirmed" '[ -z "$(merged)" ] && [ "$(events)" = "grant release" ] && echo "$out" | grep -q "#501 merge UNCONFIRMED: gh pr merge did not return in 1s" && qf T-1 .merge_blocked | grep -q "^merge unconfirmed:"'
+check "an unconfirmed merge's note reads as desk's to confirm" 'note_is confirm T-1'
 check "AC10 the lease TTL follows the merge bound it covers" '[ "$(jq -r "select(.event == \"grant\") | .ttl" "$LLOG")" = 61 ]'
 fresh shadow; echo 3 > "$T/gh.hang"
 out=""; for _ in 1 2; do out="$out$(DESK_LEVERS=ledger MERGE_DRIVER_MERGE_SECS=1 MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2" 2>&1)"$'\n'; done

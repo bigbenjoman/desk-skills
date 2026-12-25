@@ -157,7 +157,7 @@ const { threw, calls } = withNoIo(() => {
   // #1361: a ticket starting fresh that needs a config row the config lacks is asked for it, no slot taken.
   {
     const { actions, verdict } = step(snap(ticket('A')), { 'rows-needed': 'NEEDS ROW — A renders' });
-    t('#1361 a fresh ticket needing a missing row parks with the question', j(verdict), j({ type: 'park-ask', key: 'A', line: 'NEEDS ROW — A renders' }));
+    t('#1361 a fresh ticket needing a missing row parks with the question', j(verdict), j({ type: 'park-ask', key: 'A', act: 'setup', line: 'NEEDS ROW — A renders' }));
     t('#1361 and takes no slot', types(actions).includes('take-slot'), false);
     const later = step(snap(ticket('A', { result: { pr: 3 } })), { fresh: false, 'rows-needed': () => { throw new Error('read'); } });
     t('#1361 a ticket that does not start fresh is not checked for its rows', later.verdict.type, 'start');
@@ -180,6 +180,7 @@ const { threw, calls } = withNoIo(() => {
   {
     const codex = { login: { name: 'a', codex: { n: 4, name: 'pro', folder: '/codex/pro', label: '#4 Codex Pro' } }, worktree: '/wt/A' };
     const r = step(snap(ticket('A', { resume: 'pending', ...codex }), { resume: true }), { fresh: false });
+    t('and it parks with the requeue act code', r.verdict.act, 'requeue');
     t('DS-1315 AC8 a resume on a Codex build is a park-ask, saying why', `${r.verdict.type} ${/a Codex build on #4 Codex Pro cannot resume its session/.test(r.verdict.line)}`, 'park-ask true');
     t('DS-1315 AC8 with no slot, login, setup or start: neither Codex nor Claude is launched',
       types(r.actions).filter((x) => ['take-slot', 'take-cloud-slot', 'login', 'setup', 'start', 'place'].includes(x)).length, 0);
@@ -202,7 +203,7 @@ const { threw, calls } = withNoIo(() => {
   {
     const bad = [{ repo: 'o/lib', why: 'fetch failed' }];
     const { actions, verdict } = step(snap(ticket('A')), { 'read-repos': bad });
-    t('AC8 the candidate is parked', j(verdict), j({ type: 'park', key: 'A', line: 'read-only repo could not be refreshed, so no worker was spawned to read a stale copy — o/lib: fetch failed. Once it is reachable: queue.mjs requeue A' }));
+    t('AC8 the candidate is parked', j(verdict), j({ type: 'park', key: 'A', act: 'requeue', line: 'read-only repo could not be refreshed, so no worker was spawned to read a stale copy — o/lib: fetch failed. Once it is reachable: queue.mjs requeue A' }));
     t('AC8 taking a slot, and its handoff cleared, before the park', j(types(actions).slice(-3)), j(['take-slot', 'set', 'park']));
     t('AC8 the handoff is cleared', j(sets(actions)), j(['handoff=null']));
     const resumed = step(snap(ticket('A', { resume: 'pending' }), { resume: true }), { fresh: false, 'read-repos': bad });

@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, callsHome, unbound, storyEntries, matchStories, widthSuffix, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, readCopies, refsFor, prepare, renderUnderLock, restoreBinaries } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, callsHome, unbound, storyEntries, matchStories, widthSuffix, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unshadowDesigns, unpackTree, readCopies, refsFor, prepare, renderUnderLock, restoreBinaries } from '../desk/bin/desk-design.mjs';
 import { publishedLinks } from '../desk/bin/pass/start-cloud.mjs';
 import { designStep } from '../desk/bin/cloud-worker.mjs';
 import { designGap, designPark } from '../desk/bin/batch-state.mjs';
@@ -774,6 +774,180 @@ t('DS-1291 AC6 prepare: screens already of its version are not rendered again', 
   t('DS-1291 C13 unpack again: the copy is already the ref\'s version, the tracked file kept', `${k2.state} ${k2.kept.join()}`, 'current README.md');
   put(join(kRoot, DIR, 'DS-1300/extra.html'), '<p>not published</p>');
   t('DS-1291 C13 unpack: a save beside the tracked file that no version has is left alone', unpackDesign(kRoot, DIR, 'DS-1300').state, 'local');
+}
+// DS-1804: a copy the base tracks at the ref's folder, differing from the ref, no longer shadows it in a worker's worktree.
+{
+  const sRoot = clone('design-shadow');
+  const sDir = join(sRoot, DIR, 'DS-1300');
+  put(join(sDir, 'source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '1' }));
+  put(join(sDir, 'project/index.html'), '<h1>stale copy</h1>');
+  git(sRoot, 'add', '-A'); git(sRoot, 'commit', '-q', '-m', 'an old tracked copy');
+  const headTree = git(sRoot, 'rev-parse', `HEAD:${DIR}/DS-1300`).trim();
+  const sRenders = [];
+  const s1 = prepare(hIssue, { root: sRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, sRoot, DIR), renderDir: (abs) => { sRenders.push(abs); return okRender(abs); } });
+  const refVersion = sourceOf(sRoot, 'refs/desk/designs/DS-1300').version;
+  t('DS-1804 AC1 prepare: the worker renders the ref, not the tracked copy',
+    `${s1.park} ${json(join(sDir, 'source.json')).version === refVersion} ${existsSync(join(sDir, 'project/index.html')) && read(join(sDir, 'project/index.html')).includes('stale copy')} ${sRenders.join()}`, `null true false ${join(sRoot, DIR, 'DS-1300/')}`);
+  t('DS-1804 AC1 prepare: the folder is byte for byte the ref\'s', (() => { const ref = join(T, 'design-shadow-ref'); unpackTree(sRoot, 'refs/desk/designs/DS-1300', ref); return files(ref).every((f) => readFileSync(join(ref, f)).equals(readFileSync(join(sDir, f)))) && files(sDir).filter((f) => !f.startsWith('screens')).join() === files(ref).join(); })(), true);
+  t('DS-1804 AC2 prepare: the mismatch is named, with the tracked copy\'s tree on HEAD',
+    s1.shadowed.map((s) => `${s.path} ${s.ref} ${s.tree === headTree} ${s.sha === git(sRoot, 'rev-parse', 'refs/desk/designs/DS-1300').trim()}`).join(), 'docs/design/DS-1300/ refs/desk/designs/DS-1300 true true');
+  t('DS-1804 prepare: the tracked files are skip-worktree in this worktree, so git status shows nothing',
+    `${git(sRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').map((l) => l[0]).join('')} ${git(sRoot, 'status', '--porcelain', '--untracked-files=all').trim()}`, 'SS ');
+  git(sRoot, 'add', '-A');
+  t('DS-1804 prepare: and the worker\'s commit carries no design file', git(sRoot, 'diff', '--cached', '--name-only').trim(), '');
+  const s2 = prepare(hIssue, { root: sRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, sRoot, DIR), renderDir: (abs) => { sRenders.push(abs); return okRender(abs); } });
+  t('DS-1804 prepare again: still named, and its render is not redone', `${s2.shadowed.map((s) => s.tree === headTree).join()} ${sRenders.length}`, 'true 1');
+  t('DS-1804 fetch: an interactive checkout still reads the tracked copy', unpackDesign(sRoot, DIR, 'DS-1300').state, 'tracked');
+  // The base then changes the tracked copy (its clean-up PR): git refuses to merge it over a shadowed file
+  // until unshadowDesigns restores it.
+  const upRoot = join(T, 'design-shadow-up');
+  execFileSync('git', ['clone', '-q', sRoot, upRoot], { stdio: 'ignore' });
+  git(upRoot, 'rm', '-q', '-r', `${DIR}/DS-1300`); git(upRoot, 'commit', '-q', '-m', 'the stale copy removed');
+  git(sRoot, 'fetch', '-q', upRoot, 'HEAD');
+  const upTip = git(sRoot, 'rev-parse', 'FETCH_HEAD').trim();
+  const merge = () => { try { git(sRoot, 'merge', '-q', '--ff-only', upTip); return 'merged'; } catch (e) { return /overwritten/.test(String(e.stderr)) ? 'refused' : `failed: ${e.stderr}`; } };
+  t('DS-1804 a shadowed copy: git refuses a merge that changes it', merge(), 'refused');
+  const unshadowed = () => `${unshadowDesigns(sRoot, DIR).restored.length} ${read(join(sDir, 'project/index.html'))} ${git(sRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').map((l) => l[0]).join('')} ${files(sDir).filter((f) => !f.startsWith('screens')).join()} ${git(sRoot, 'status', '--porcelain').trim()}`;
+  t('DS-1804 unshadow: restores the tracked files, unmarked, and takes the ref\'s own files away', unshadowed(), '2 <h1>stale copy</h1> HH project/index.html,source.json ');
+  const again = unpackDesign(sRoot, DIR, 'DS-1300', { shadow: true });
+  t('DS-1804 unshadow then prepare: the copy is shadowed afresh', `${again.state} ${again.shadowed === headTree} ${json(join(sDir, 'source.json')).version === refVersion}`, 'fetched true true');
+  // The worker's own commands around a merge: unshadow before it, shadow after it, and the ref is read again.
+  {
+    const issueFile = join(T, 'DS-1301.md'); put(issueFile, onRefs.text);
+    const cliS = (...a) => { const r = spawnSync('node', [BIN, ...a], { cwd: sRoot, env: baseEnv, encoding: 'utf8' }); return `${r.status} ${r.stdout.trim()}${r.stderr.trim()}`; };
+    const refDir = join(T, 'design-shadow-ref');
+    const isRef = () => files(sDir).filter((f) => !f.startsWith('screens')).join() === files(refDir).join() && files(refDir).every((f) => readFileSync(join(refDir, f)).equals(readFileSync(join(sDir, f))));
+    const undone = cliS('unshadow');
+    const stale = read(join(sDir, 'project/index.html'));
+    const redone = cliS('shadow', issueFile);
+    t('DS-1804 cli unshadow: the stale copy is back for the merge', `${undone} ${stale}`, '0 unshadowed: 2 tracked design file(s) restored as the branch has them <h1>stale copy</h1>');
+    t('DS-1804 cli shadow after the merge: the worker reads the ref again, and git status is clean', `${redone.split(' ')[0]} ${isRef()} [${git(sRoot, 'status', '--porcelain').trim()}]`, '0 true []');
+    t('DS-1804 cli shadow: names the mismatch and the copy left to render, rendering nothing', `${redone.includes('shadowed: docs/design/DS-1300/')} ${redone.includes('not rendered: docs/design/DS-1300/')} ${existsSync(join(sDir, 'screens'))}`, 'true true false');
+    t('DS-1804 cli shadow again: already the ref\'s, so nothing changes', `${cliS('shadow', issueFile).split(' ')[0]} ${isRef()}`, '0 true');
+    const logged = read(join(T, 'base-state/design-refs.jsonl')).trim().split('\n').map((l) => JSON.parse(l));
+    t('DS-1804 AC2 cli: the mismatch met twice is one line in the log', logged.map((r) => `${r.kind} ${r.path} ${r.ref} ${r.tree === headTree}`).join('|'), 'shadow docs/design/DS-1300/ refs/desk/designs/DS-1300 true');
+    // A save written over the shadowed files (still marked, so git status shows nothing) is never overwritten.
+    put(join(sDir, 'source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '100' }));
+    put(join(sDir, 'project/index.html'), '<h1>my save</h1>');
+    const whole = files(sDir).join();
+    const held = cliS('unshadow');
+    t('DS-1804 cli unshadow: a save over the shadowed files is refused, naming each file', `${held.slice(0, 1)} ${held.includes('held: docs/design/DS-1300/')} ${held.includes('project/index.html, source.json')}`, '3 true true');
+    t('DS-1804 cli unshadow: and the save is left whole, still marked', `${read(join(sDir, 'project/index.html'))} ${json(join(sDir, 'source.json')).version} ${files(sDir).join() === whole} ${git(sRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').map((l) => l[0]).join('')}`, '<h1>my save</h1> 100 true SS');
+    const said = cliS('shadow', issueFile);
+    t('DS-1804 cli shadow: nor does it overwrite the save, and it says so', `${said.includes('holds a save not on refs/desk/designs/DS-1300')} ${read(join(sDir, 'project/index.html'))}`, 'true <h1>my save</h1>');
+    // An edit to a marked file alone, with no ref in this clone to compare it with, is held too.
+    git(sRoot, 'update-ref', '-d', 'refs/desk/designs/DS-1300');
+    t('DS-1804 unshadow with the ref gone: the save is still held', unshadowDesigns(sRoot, DIR).held.map((h) => h.path).join(), 'docs/design/DS-1300/');
+    fetchDesignRefs(sRoot);
+    unpackTree(sRoot, 'refs/desk/designs/DS-1300', sDir);
+  }
+  // The design is republished (the refs are shared by every worktree) between prepare and unshadow, to a
+  // version holding none of the files on disk but source.json: the older version's files still go.
+  {
+    const refName = 'refs/desk/designs/DS-1300';
+    const old = git(sRoot, 'rev-parse', refName).trim();
+    const env = { ...process.env, GIT_INDEX_FILE: join(T, 'design-shadow-republish.index') };
+    const g = (args, input) => execFileSync('git', ['-C', sRoot, ...args], { env, input, encoding: 'utf8' }).trim();
+    g(['read-tree', '--empty']);
+    const src = g(['hash-object', '-w', '--stdin'], JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '99' }));
+    const page = g(['hash-object', '-w', '--stdin'], '<h1>republished</h1>');
+    g(['update-index', '--add', '--cacheinfo', `100644,${src},source.json`, '--cacheinfo', `100644,${page},project/new.html`]);
+    const next = g(['commit-tree', g(['write-tree']), '-p', old, '-m', 'design: DS-1300, version 99']);
+    git(sRoot, 'update-ref', refName, next);
+    const before = files(sDir).filter((f) => !f.startsWith('screens') && f !== 'project/index.html' && f !== 'source.json').length > 0;
+    t('DS-1804 unshadow after a republish: the older version\'s files go too', `${before} ${unshadowed()}`, 'true 2 <h1>stale copy</h1> HH project/index.html,source.json ');
+    const re = unpackDesign(sRoot, DIR, 'DS-1300', { shadow: true });
+    t('DS-1804 unshadow after a republish: so the next prepare shadows the copy with the new version', `${re.state} ${re.shadowed === headTree} ${json(join(sDir, 'source.json')).version}`, 'fetched true 99');
+    unshadowDesigns(sRoot, DIR);
+    git(sRoot, 'update-ref', refName, old);
+    unpackDesign(sRoot, DIR, 'DS-1300', { shadow: true });
+  }
+  put(join(sDir, 'mine.md'), 'a note of mine\n');
+  const noted = unshadowDesigns(sRoot, DIR);
+  t('DS-1804 unshadow: a folder with a file that is not the ref\'s beside the marked ones is left whole', `${noted.restored.length} ${noted.held.map((h) => h.files.join()).join()} ${read(join(sDir, 'mine.md')).trim()} ${json(join(sDir, 'source.json')).version === refVersion}`, '0 mine.md a note of mine true');
+  git(sRoot, 'clean', '-q', '-f', '-x', '--', `${DIR}/DS-1300/mine.md`);
+  t('DS-1804 unshadow: with that file gone it is restored', unshadowed(), '2 <h1>stale copy</h1> HH project/index.html,source.json ');
+  t('DS-1804 unshadow: and the merge goes ahead', merge(), 'merged');
+  const after = unpackDesign(sRoot, DIR, 'DS-1300', { shadow: true });
+  t('DS-1804 the base removed the copy: the ref is read as for any untracked copy', `${after.state} ${after.shadowed ?? 'none'} ${json(join(sDir, 'source.json')).version === refVersion}`, 'fetched none true');
+  t('DS-1804 unshadow: nothing shadowed is a no-op', JSON.stringify(unshadowDesigns(sRoot, DIR)), '{"restored":[],"held":[]}');
+  // AC3: a tracked copy that is the ref's newest version is read as before: nothing marked, nothing named.
+  const eRoot = clone('design-shadow-equal');
+  fetchDesignRefs(eRoot);
+  unpackTree(eRoot, 'refs/desk/designs/DS-1300', join(eRoot, DIR, 'DS-1300'));
+  git(eRoot, 'add', '-f', '-A'); git(eRoot, 'commit', '-q', '-m', 'the ref\'s copy, tracked');
+  const e1 = prepare(hIssue, { root: eRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, eRoot, DIR), renderDir: okRender });
+  t('DS-1804 AC3 prepare: a tracked copy the same as the ref is read as before, nothing named',
+    `${e1.park} ${e1.shadowed.length} ${git(eRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').every((l) => l[0] === 'H')}`, 'null 0 true');
+  // A tracked copy changed in this worktree is never overwritten.
+  const dRoot = clone('design-shadow-dirty');
+  put(join(dRoot, DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '1' }));
+  git(dRoot, 'add', '-A'); git(dRoot, 'commit', '-q', '-m', 'an old tracked copy');
+  put(join(dRoot, DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '1', note: 'edited here' }));
+  fetchDesignRefs(dRoot);
+  t('DS-1804 unpack: a tracked copy with a change in this worktree is left as it is',
+    `${unpackDesign(dRoot, DIR, 'DS-1300', { shadow: true }).state} ${json(join(dRoot, DIR, 'DS-1300/source.json')).note}`, 'tracked edited here');
+  // Nor one beside a file the branch does not track: a save not yet published is never deleted.
+  const uRoot = clone('design-shadow-untracked');
+  put(join(uRoot, DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '1' }));
+  git(uRoot, 'add', '-A'); git(uRoot, 'commit', '-q', '-m', 'an old tracked copy');
+  put(join(uRoot, DIR, 'DS-1300/README.md'), 'not published yet\n');
+  fetchDesignRefs(uRoot);
+  t('DS-1804 unpack: a tracked copy beside an untracked save is left as it is, the save kept',
+    `${unpackDesign(uRoot, DIR, 'DS-1300', { shadow: true }).state} ${read(join(uRoot, DIR, 'DS-1300/README.md')).trim()} ${git(uRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim()[0]}`, 'tracked not published yet H');
+  const uSaid = [];
+  readCopies(onRefs.text, { root: uRoot, dir: DIR, ref: 'origin/main', state: gState, refs: refsFor(onRefs.text, uRoot, DIR), shadow: true, warn: (m) => uSaid.push(m) });
+  t('DS-1804 readCopies: a stale copy left in place is said to be read instead of the ref', uSaid.filter((m) => m.includes('files the branch does not track (README.md)') && m.includes('not the ref')).length, 1);
+  // A tracked copy with no source.json (as an old hand-committed folder has) shadows the ref too: its own files
+  // that differ are replaced by the ref's, and the files beside them that no render reads are kept.
+  {
+    const nRoot = clone('design-shadow-no-source');
+    fetchDesignRefs(nRoot);
+    const nDir = join(nRoot, DIR, 'DS-1300');
+    const refDir = join(T, 'design-shadow-ref-n');
+    unpackTree(nRoot, 'refs/desk/designs/DS-1300', refDir);
+    // One of the ref's own files, tracked with stale content; one tracked just as the ref has it.
+    const [staleFile, sameFile] = files(refDir).filter((f) => f.startsWith('project/')).sort((a, b) => /\.html$/.test(b) - /\.html$/.test(a));
+    put(join(nDir, staleFile), '<h1>stale copy</h1>');
+    mkdirSync(join(nDir, sameFile, '..'), { recursive: true }); writeFileSync(join(nDir, sameFile), readFileSync(join(refDir, sameFile)));
+    put(join(nDir, 'canvas.json'), '{"boards":[]}');
+    put(join(nDir, 'README.md'), 'hand-written\n'); put(join(nDir, 'notes.md'), 'our notes\n');
+    git(nRoot, 'add', '-f', '-A'); git(nRoot, 'commit', '-q', '-m', 'an old tracked copy with no source.json');
+    const nTree = git(nRoot, 'rev-parse', `HEAD:${DIR}/DS-1300`).trim();
+    const flags = () => git(nRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').filter((l) => l[0] === 'S').map((l) => l.slice(2 + DIR.length + '/DS-1300/'.length)).sort().join();
+    // A ref whose blob this clone cannot read leaves the copy as it was, unmarked, so a later setup shadows it.
+    const blob = git(nRoot, 'rev-parse', `refs/desk/designs/DS-1300:${staleFile}`).trim();
+    const goodRef = git(nRoot, 'rev-parse', 'refs/desk/designs/DS-1300').trim();
+    const lost = blob.replace(/^./, (c) => (c === '0' ? '1' : '0'));
+    const badTree = execFileSync('git', ['-C', nRoot, 'mktree', '--missing'], { input: `100644 blob ${lost}\tsource.json\n100644 blob ${lost}\tcanvas.json\n`, encoding: 'utf8' }).trim();
+    git(nRoot, 'update-ref', 'refs/desk/designs/DS-1300', git(nRoot, 'commit-tree', badTree, '-p', goodRef, '-m', 'a version with a lost blob').trim());
+    const lostSaid = throws(() => unpackDesign(nRoot, DIR, 'DS-1300', { shadow: true }));
+    t('DS-1804 a ref that cannot be read: the tracked copy stays as it was, unmarked', `${/left as it was/.test(lostSaid)} [${flags()}] ${read(join(nDir, staleFile))}`, 'true [] <h1>stale copy</h1>');
+    git(nRoot, 'update-ref', 'refs/desk/designs/DS-1300', goodRef);
+    const nRenders = [];
+    const go = () => prepare(hIssue, { root: nRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, nRoot, DIR), renderDir: (abs) => { nRenders.push(abs); return okRender(abs); } });
+    const isRef = () => files(refDir).filter((f) => f !== 'README.md').every((f) => existsSync(join(nDir, f)) && readFileSync(join(refDir, f)).equals(readFileSync(join(nDir, f))));
+    const n1 = go();
+    t('DS-1804 AC1 no source.json tracked: the worker renders the ref, with no stale file or board left beside it',
+      `${n1.park} ${isRef()} ${existsSync(join(nDir, 'canvas.json'))} ${nRenders.length}`, 'null true false 1');
+    t('DS-1804 AC2 no source.json tracked: the mismatch is named, with the tracked copy\'s tree',
+      n1.shadowed.map((s) => `${s.path} ${s.ref} ${s.tree === nTree}`).join(), 'docs/design/DS-1300/ refs/desk/designs/DS-1300 true');
+    t('DS-1804 no source.json tracked: only the differing files are marked, the others kept, and git status is clean',
+      `${flags() === ['canvas.json', staleFile].sort().join()} ${read(join(nDir, 'README.md')).trim()} ${read(join(nDir, 'notes.md')).trim()} [${git(nRoot, 'status', '--porcelain', '--untracked-files=all').trim()}]`, 'true hand-written our notes []');
+    const n2 = go();
+    t('DS-1804 no source.json tracked, prepare again: still named, and not rendered again', `${n2.shadowed.map((s) => s.tree === nTree).join()} ${nRenders.length}`, 'true 1');
+    t('DS-1804 no source.json tracked, unshadow: the branch\'s files are back, and none it tracks is taken away',
+      `${unshadowDesigns(nRoot, DIR).restored.length} ${read(join(nDir, staleFile))} ${existsSync(join(nDir, sameFile))} ${existsSync(join(nDir, 'source.json'))} [${git(nRoot, 'status', '--porcelain').trim()}]`, '2 <h1>stale copy</h1> true false []');
+    // The worktree an earlier setup unpacked around the stale copy is put right by the next prepare.
+    unpackDesign(nRoot, DIR, 'DS-1300');
+    const mixed = !isRef() && existsSync(join(nDir, 'source.json'));
+    const n3 = unpackDesign(nRoot, DIR, 'DS-1300', { shadow: true });
+    t('DS-1804 no source.json tracked: a folder already unpacked around the stale copy is shadowed', `${mixed} ${n3.state} ${n3.shadowed === nTree} ${isRef()}`, 'true fetched true true');
+    unshadowDesigns(nRoot, DIR);
+    put(join(nDir, staleFile), '<h1>edited here</h1>');
+    const n4 = unpackDesign(nRoot, DIR, 'DS-1300', { shadow: true });
+    t('DS-1804 no source.json tracked: a design file changed in this worktree is never overwritten', `${n4.shadowed ?? 'none'} ${read(join(nDir, staleFile))} [${flags()}]`, 'none <h1>edited here</h1> []');
+  }
 }
 // The command line's renderDir: render with no --widths (each board once, at its drawn width), under the browser lock.
 const lockStub = join(T, 'lock-stub.sh');

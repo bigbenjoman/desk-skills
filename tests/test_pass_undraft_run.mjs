@@ -1,6 +1,12 @@
 // suite: pass undraft effects: what the undraft step does once pass/undraft.mjs has decided, against a fake context
 // layer: L1
-import {
+import * as UNDRAFT_RUN_MOD from '../desk/bin/pass/undraft-run.mjs';
+import { scratch } from './scratch.mjs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { actCodes, coded } from './act_codes.mjs';
+
+const {
   cancelStuck,
   markGateHold,
   outageRerunRun,
@@ -11,10 +17,7 @@ import {
   startCheckBuild,
   startEvidence,
   updateBranch,
-} from '../desk/bin/pass/undraft-run.mjs';
-import { scratch } from './scratch.mjs';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+} = coded(UNDRAFT_RUN_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -162,6 +165,11 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
     ['evidence workflow that could not start', (ctx) => startEvidence(ctx, ticket(), 701, HEAD, { workflow: 'evidence.yml', why: 'w' }, {})],
     ['re-run that was refused', (ctx) => rerunBuilt(ctx, ticket(), 701, HEAD, { runs: ['7'], checks: ['image'], why: 'w' }, {})],
   ]) t(`DS-1861 AC2 a ${what} is the person's on their ticket, and its assignee's on another's`, j([causeOf('Avery Dev', start), causeOf('Chris Anthony', start)]), j([['step'], theirs]));
+}
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

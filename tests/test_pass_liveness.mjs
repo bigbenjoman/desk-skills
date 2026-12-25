@@ -79,7 +79,7 @@ const H = 'tokens in=10 out=20 notional=$1.25';
 }
 
 // AC3: the third handoff in a row partway through one stage, with no commit of its own since the last,
-// parks the ticket with the merge-base's writes and line.
+// parks the ticket, to be requeued, with the merge-base's line.
 {
   const state = stateDir();
   brief(state, { left: ['finish the review round'], context: 52, threshold: 45 });
@@ -90,8 +90,8 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   const next = raisedThreshold(60);
   const why = 'handed off partway through Stage 4b 3 times in a row on context (52% used; handoff-threshold 45), so no session was spawned: its sessions leave Stage 4b no further. ' +
     `${RESUME_OR_ZERO(tk, '4b', next != null && next <= 60 ? { cap: 60 } : { next })}`;
-  t('AC3 a repeat clears its run and parks, as at the merge-base', j(rec.q),
-    j([['set', 'K-1', 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_stuck=null'], ['park', 'K-1', why]]));
+  t('AC3 a repeat clears its run and parks, to be requeued', j(rec.q),
+    j([['set', 'K-1', 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_stuck=null'], ['park', 'K-1', '--act', 'requeue', why]]));
   t('AC3 and is reported parked', j(ctx.report.parked), j([`K-1: ${why}`]));
   t('AC3 its own commits since the last handoff were counted', j(rec.git[1]?.slice(0, 5)), j(['rev-list', '--count', '--no-merges', '--cherry-pick', '--right-only']));
 }
@@ -112,7 +112,8 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   const state = stateDir();
   const { ctx, rec } = liveCtx(state);
   handedOff(ctx, { key: 'K-1' }, 'lunch', { log: LOG, h: H, imgs: null, stopped: '' });
-  t('AC3 an unknown stage parks', rec.q[0]?.[0] === 'park' && rec.q[0][2].startsWith('handed off to "lunch", which no session starts at'), true);
+  const [verb, key, flag, act, why] = rec.q[0] ?? [];
+  t('AC3 an unknown stage parks, to be requeued', j([verb, key, flag, act, String(why).startsWith('handed off to "lunch", which no session starts at')]), j(['park', 'K-1', '--act', 'requeue', true]));
 }
 
 // A finished ticket is recorded done with its cost so far, its decisions, its closing line and its scope.

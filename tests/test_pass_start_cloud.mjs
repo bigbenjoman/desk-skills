@@ -144,7 +144,7 @@ calls();
   const { ctx, rec } = cloudCtx(state);
   spawnCloud(ctx, { key: 'K-1', branch: 'task/K-1-x' }, pick);
   t('DS-1856 a cloud ticket is parked before it is marked running', `${rec.running.length} ${ctx.report.parked.length} ${calls().length}`, '0 1 0');
-  t('DS-1856 its park names the policy hold', rec.q.some((a) => a[0] === 'park' && a[2].includes('fixed non-Fable model cannot be verified')), true);
+  t('DS-1856 its park names the policy hold', rec.q.some(([verb, , flag, act, why]) => verb === 'park' && flag === '--act' && act === 'requeue' && why.includes('fixed non-Fable model cannot be verified')), true);
   t('DS-1856 no cloud slot or launch evidence was consumed', `${ctx.cloudSpawned} ${ctx.runningKeys.has('K-1')} ${launchLines(state, 'K-1').length}`, '0 false 0');
 }
 
@@ -174,7 +174,7 @@ calls();
 {
   const { ctx, rec } = cloudCtx(stateDir(), { leverFor: (name) => name === 'effort' });
   spawnCloud(ctx, { key: 'K-1', branch: 'task/K-1-x' }, pick);
-  t('AC2 an effort-pinned ticket parks with the merge-base\'s line', rec.q.length === 1 && rec.q[0][0] === 'park' && rec.q[0][2].startsWith('cloud worker did not start — '), true);
+  t('AC2 an effort-pinned ticket parks, to be requeued, with the merge-base\'s line', rec.q.length === 1 && j(rec.q[0].slice(0, 4)) === j(['park', 'K-1', '--act', 'requeue']) && rec.q[0][4].startsWith('cloud worker did not start — '), true);
   t('AC2 and starts nothing', `${rec.running.length} ${calls().length}`, '0 0');
 }
 

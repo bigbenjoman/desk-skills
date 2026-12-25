@@ -30,6 +30,7 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import { passCap } from './desk-q-cap.mjs';
+import { parseHoldNote } from './desk-q-merge-holds.mjs';
 import {
   AFTER,
   FAIL,
@@ -77,7 +78,6 @@ import {
   needsGroups,
   oldestNeed,
   overviewParts,
-  parseHoldNote,
   personHeld,
   placeless,
   portLeaseOf,
@@ -152,6 +152,7 @@ import { keysOf } from './pass/shared.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { mergedPrs } from './queue-store.mjs';
+import { unblockLines, unblockView } from './unblock-view.mjs';
 import { windowUse } from './usage-pace.mjs';
 import { PROBE_EVERY_MS } from './usage-probe.mjs';
 import { spawnStarts } from './worker-cost.mjs';
@@ -256,7 +257,7 @@ import {
  */
 
 export const JSON_VERSION = 1;
-const JSON_VIEWS = ['home', 'repo', 'ticket', 'usage', 'costs'];
+const JSON_VIEWS = ['home', 'repo', 'ticket', 'usage', 'costs', 'unblock'];
 const msOf = (t) => (typeof t === 'number' ? (Number.isFinite(t) ? t : null) : t == null ? null : ((n) => (Number.isNaN(n) ? null : n))(Date.parse(t)));
 const isoOf = (t) => ((ms) => (ms == null ? null : new Date(ms).toISOString()))(msOf(t));
 // When an input was read, and how many seconds old that is now.
@@ -412,7 +413,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false, needs = 
   const usage = usageOf(repos, now, [r]);
   const nc = r.error ? null : needs ?? needsCount(r);
   const parts = repoParts(r, { now, usage, title: true, needs: nc });
-  const groupKey = new Map(GROUPS.map(([name, k]) => [name, k]));
+  const groupKey = new Map(GROUPS.map(([name, k]) => [name, k === 'behindoff' ? PUT_OFF : k]));
   const all = [...(r.rows ?? []), ...(r.prs ?? [])];
   const tickets = [];
   let group = null;
@@ -616,8 +617,9 @@ export function usageViewJson(repos, { now = Date.now() } = {}) {
 // The subscriptions desk-ui's Usage & costs screen draws, as figures and no clock text: each
 // Claude and Codex subscription with its rule, the repos pinned to it and both windows; each repo with the
 // account it runs on and whether a subscription here is signed in to it (`off`: the login set off that
-// is, where only one set off is); each subscription at its limit with the repos waiting for it. Every
-// time is epoch ms. A window is { pct, resets_at } (pct 0 once it has reset), null with no reading of it.
+// is, where only one set off is), and what each ticket its last passes considered does next (`next`,
+// next-activity.mjs, its times ISO), with those passes' own facts (`passes`, batchPasses); each subscription at its limit with the repos waiting for it. Every
+// other time is epoch ms. A window is { pct, resets_at } (pct 0 once it has reset), null with no reading of it.
 // Nothing here names a standby, a rotation or the most room: desk never moves work to a second Claude
 // login.
 const secMs = (s) => (s == null ? null : s * 1000);
@@ -628,8 +630,9 @@ const readingJson = (r, now) => (r?.at == null ? null : { five_hour: windowJson(
 // repo on the default while the default is off has none, logins.mjs repoSubscription). `unread`: its
 // Subscription row could not be read (`sub` null: the rows failed), so nothing is known about where it
 // runs, and the screen draws a dash, as desk-q's Usage table does, never an account named null.
+// `workers` run on this Mac; `cloud` counts the repo's cloud sessions.
 export const repoSubJson = (r) => ({ slug: r.slug, name: r.name, email: subLabel(r.sub), source: r.sub?.source ?? null, known: !!r.sub?.login, unread: !r.sub,
-  on: r.sub?.login?.name ?? null, off: r.sub?.off ? loginLabel(r.sub.off) : null, workers: r.workers, ready: r.ready });
+  on: r.sub?.login?.name ?? null, off: r.sub?.off ? loginLabel(r.sub.off) : null, workers: r.workers, cloud: r.cloud, ready: r.ready });
 export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   const u = usageTable(repos, now);
   const email = (x) => accountOf(x.login).email ?? x.login.account ?? null;
@@ -644,7 +647,8 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
     claude: u.claude.map(sub),
     codex: u.codex.map(sub),
     default_email: def ? email(def) ?? loginLabel(def.login) : null,
-    repos: u.repos.map(repoSubJson),
+    // The evidence's time without its age, which would make every rebuild of the model a change.
+    repos: u.repos.map((r) => ({ ...repoSubJson(r), passes: r.passes, next: r.next.map((a) => ({ ...a, evidence: { from: a.evidence.from, at: a.evidence.at } })) })),
     waiting: waitingFor(u, u.repos).map(entry),
     probe_every_ms: PROBE_EVERY_MS,
   };
@@ -663,12 +667,20 @@ export function costsJson(repos, v, { now = Date.now(), costs = readCosts(costsP
   return envelope('costs', now, inputs, { name: v.name ?? null, charges, ...(v.name !== undefined ? {} : { listPrice: use && { period: use.period, repos: use.repos, other: use.other, unpriced: use.unpriced }, fees, cloud: cloudCosts(repos), cloudEnded: cloudEnded(repos, now) }) }, parts);
 }
 
-const JSON_USAGE = 'Which view? desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>].';
+// Repo `slug`'s unblock map (unblock-view.mjs), the last one built while its inputs stand: `inputs.view` is
+// its age, and `unread` each queue that could not be read, whose tickets it leaves out.
+export function unblockJson(slug, { now = Date.now(), view = unblockView({ now }) } = {}) {
+  const r = view.repos.find((x) => x.slug === slug);
+  if (!r) throw new Usage(`The unblock map has no repo ${slug}: its config could not be read.`);
+  return { v: JSON_VERSION, view: 'unblock', generated_at: new Date(now).toISOString(), inputs: { view: inputAge(view.at, now) }, unread: view.unread ?? [], ...r, lines: unblockLines(r) };
+}
+
+const JSON_USAGE = 'Which view? desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>] | unblock <repo>.';
 export function jsonCommand(repos, argv, now, costWith = startRefresh) {
   const [view, ...rest] = argv.filter((a) => !a.startsWith('--'));
   const k = view?.toLowerCase();
   if (!JSON_VIEWS.includes(k)) throw new Usage(JSON_USAGE);
-  const arity = { home: [0, 0], repo: [1, 1], ticket: [2, 2], usage: [0, 0], costs: [0, 1] }[k];
+  const arity = { home: [0, 0], repo: [1, 1], ticket: [2, 2], usage: [0, 0], costs: [0, 1], unblock: [1, 1] }[k];
   if (rest.length < arity[0] || rest.length > arity[1]) throw new Usage(JSON_USAGE);
   let out;
   if (k === 'home') out = homeJson(repos, { all: argv.includes('--all'), now });
@@ -679,6 +691,7 @@ export function jsonCommand(repos, argv, now, costWith = startRefresh) {
     out = ticketJson(repos.find((x) => x.id === t.slug), t.key, { now });
   }
   else if (k === 'usage') out = usageViewJson(repos, { now });
+  else if (k === 'unblock') out = unblockJson(resolveRepo(repos, rest[0]).slug, { now });
   else {
     const v = target(repos, ['costs', ...rest]);
     costCheck(costWith, now);

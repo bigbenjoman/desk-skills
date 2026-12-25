@@ -243,7 +243,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const park = (why) => {
     const line = `cloud worker did not start — ${why}. It is not run here instead: requeue it to try the cloud again (queue.mjs requeue ${t.key}), ` +
       `or run it on this computer with queue.mjs local ${t.key}, then queue.mjs requeue ${t.key}`;
-    q('park', t.key, line);
+    q('park', t.key, '--act', 'requeue', line);
     report.parked.push(`${t.key}: ${line}`);
   };
   // Placed before the effort lever went on for it, or with a malformed row: the plan keeps these local
@@ -287,7 +287,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   if (handoff) {
     const { stage, refused } = handoffStart(t);
     if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return; }
-    if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, refused); report.parked.push(`${t.key}: ${refused}`); return; }
+    if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, '--act', 'requeue', refused); report.parked.push(`${t.key}: ${refused}`); return; }
     handedOn = renderHandoff({ key: t.key, stage, data: readHandoff(STATE, t.key).data, branch: t.branch, worktree: 'origin', base: `origin/${DEFAULT_BRANCH}`,
       commits: branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`), pr: null });
   }

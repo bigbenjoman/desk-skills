@@ -166,6 +166,13 @@ kill -9 -- "-$WPID" 2>/dev/null
 wait "$stopper"; wait "$WPID" 2>/dev/null
 check "a pass started while a stop holds the lock refuses, naming it"    '[ $prc -ne 0 ] && [[ "$out" == *"queue.mjs stop S-13"* ]] && [ "$(f S-13 state)" = "\"parked\"" ]'
 
+# The same refusal of a pass another pass holds the lock against, as the supervisor reads it.
+sleep 60 & HOLDER=$!
+printf '{"pid":%s,"since":"%s"}\n' "$HOLDER" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$T/state/orchestrator.lock"
+out=$(DESK_REPO_ROOT="$T/repo" node "$B/pass.mjs" --json 2>/dev/null)
+check "DS-1828 AC3: a pass refused on the lock names the running pass and its age in its verdict" 'jq -e --argjson pid "$HOLDER" ".status == \"error\" and .held.outcome == \"pass_running\" and .held.pid == \$pid and .held.age_ms >= 0" <<< "$out" >/dev/null'
+kill "$HOLDER"; wait "$HOLDER" 2>/dev/null; rm -f "$T/state/orchestrator.lock"
+
 # issue-1553 comment 2: a ticket worked in a cloud session has no process here. stop records its session
 # abandoned and hands it to needs-you's archive list, holding the ticket; requeue refuses it running, and
 # after the stop sends it back with no session, so the pass starts a new one.

@@ -5,14 +5,17 @@ import {
   decideEligibility,
   decideSlots,
   expediteLine,
+  fairOrder,
   machineWait,
   runningHereOf,
+  startTurn,
   strainHeld,
   ticketSlotsOf,
   toHandoff,
   toResume,
 } from '../desk/bin/pass/eligibility.mjs';
 import { heldHoldOf, holdOf } from '../desk/bin/pass/report.mjs';
+import { readyOrder } from '../desk/bin/pass/ready-order.mjs';
 import {
   runPhase,
   runSteps,
@@ -28,6 +31,7 @@ import {
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
 import { holdUntilRelease, releaseCapacity } from '../desk/bin/queue-writer.mjs';
 import { firstTier } from '../desk/bin/spawn-order.mjs';
+import { buildGraph } from '../desk/bin/wait-graph.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -757,6 +761,71 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   const front = syncing({ fronted: true, placed: true });
   t('DS-1555 fronted, its first held pass already promises the next free slot',
     /1 pass in a row \(N1 hold the slots\); it takes the next free local slot/.test(frontWaitsPass(byKey(front), { spawnable: [front], slotStopAt: 0, slotsHeld: true, holders: 'N1' }).lines[0]), true);
+}
+
+// ---- DS-1892: ready tickets of several repos in fair order ----
+{
+  const day = (n) => new Date(Date.UTC(2026, 10, 1) + n * 3600_000).toISOString();
+  const entry = (repo, key, more = {}) => ({ id: `${repo}\t${key}`, key, repo, ready: true, since: day(0), hours: 2, path: 2, ...more });
+  const line = (r) => keys(r.order).join();
+  const mixed = [entry('a', 'A1', { since: day(1) }), entry('a', 'A2', { since: day(2) }), entry('a', 'A3', { since: day(3) }), entry('b', 'B1', { since: day(9) })];
+  t('DS-1892 repos take turns whatever their queues\' lengths and ages', line(fairOrder(mixed)), 'A1,B1,A2,A3');
+  t('DS-1892 within a repo: oldest first, then the longest critical path, then id', line(fairOrder([
+    entry('a', 'Z'), entry('a', 'P', { path: 9 }), entry('a', 'N', { since: day(5), path: 99 }), entry('a', 'B')])), 'P,B,Z,N');
+  t('DS-1892 the order does not depend on the order read in', line(fairOrder([...mixed].reverse())), line(fairOrder(mixed)));
+  t('DS-1892 one not ready has no place', line(fairOrder([...mixed, entry('b', 'B0', { ready: false })])), line(fairOrder(mixed)));
+  const four = ['A1', 'A2', 'A3', 'A4'].map((k) => entry('a', k)).concat(['B1', 'B2'].map((k) => entry('b', k)));
+  // AC1: a ticket held again, or released, moves no other.
+  const all = fairOrder(four);
+  const less = fairOrder(four.filter((e) => e.key !== 'A1'), all.share);
+  t('DS-1892 AC1 with one ticket held again the rest keep their order', line(less), keys(all.order).filter((k) => k !== 'A1').join());
+  const back = fairOrder([entry('a', 'A0', { since: day(-9) }), ...four], all.share);
+  t('DS-1892 AC1 one released since joins behind its repo\'s, and moves none of them', keys(back.order).filter((k) => k !== 'A0').join(), line(all));
+  // A repo idle through many starts of another's comes back to the next turn, not to a run of them.
+  let idle = null;
+  for (let i = 0; i < 50; i += 1) idle = startTurn(idle, entry('a', `X${i}`));
+  t('DS-1892 a repo idle for 50 starts gets the next turn and then alternates', line(fairOrder(four, idle)), 'B1,A1,B2,A2,A3,A4');
+  // A ticket admitted and started between two passes is first seen running.
+  {
+    const at = (tickets, kept) => readyOrder(buildGraph([{ repo: 'a', batch: null, stateDir: '/s/a', q: { tickets }, triage: () => null }], { rows: false }), kept);
+    const [A1, A2] = ['A1', 'A2'].map((key) => ({ key, state: 'running', added_at: day(0) }));
+    const none = at({}, null), one = at({ A1 }, none);
+    t('DS-1892 AC3 a ticket first seen running is charged to its repo, once', j([one, at({ A1 }, one), at({ A1, A2 }, one)].map((r) => r.share.used.a / one.share.used.a)), j([1, 1, 2]));
+    t('DS-1892 with nothing kept, what runs already is charged to nobody', j(at({ A1 }, null).share.used), j({}));
+  }
+
+  // AC3: a long replay over the real graph. The unequal queues (12 ready tickets and 2) are those P0.md's
+  // evidence ledger records for 22 December; both repos stay busy, one ticket added for each started. 5 slots.
+  const replay = () => {
+    const q = { big: {}, small: {} };
+    let n = 0;
+    const add = (repo, at, size) => { n += 1; q[repo][`${repo}-${n}`] = { key: `${repo}-${n}`, state: 'triaged', added_at: day(at) }; sizes[`${repo}-${n}`] = { size }; };
+    const sizes = {};
+    for (let i = 0; i < 12; i += 1) add('big', i, i % 3 ? 'M' : 'L');
+    for (let i = 0; i < 2; i += 1) add('small', 20 + i, 'S');
+    const seen = { big: 0, small: 0 }, hours = { big: 0, small: 0 }, gap = { big: 0, small: 0 }, waited = [];
+    let kept = null, running = [];
+    for (let step = 0; step < 600; step += 1) {
+      const graph = buildGraph(Object.entries(q).map(([repo, tickets]) => ({ repo, batch: null, stateDir: `/s/${repo}`, q: { tickets }, triage: (k) => sizes[k] ?? null })), { rows: false });
+      kept = readyOrder(graph, kept);
+      const e = kept.readiness.entries[kept.order[0]];
+      q[e.repo][e.key].state = 'running';
+      running.push(e);
+      if (running.length > 5) { const done = running.shift(); delete q[done.repo][done.key]; }
+      seen[e.repo] += 1; hours[e.repo] += e.hours;
+      for (const r of Object.keys(gap)) gap[r] = r === e.repo ? 0 : gap[r] + 1;
+      waited.push(Math.max(...Object.values(gap)));
+      add(e.repo, 30 + step, e.repo === 'big' ? (step % 3 ? 'M' : 'L') : 'S');
+    }
+    // The oldest ticket still waiting, by its place in the order they were added.
+    const oldest = Object.fromEntries(Object.entries(q).map(([r, ts]) => [r, Object.values(ts).filter((x) => x.state === 'triaged').map((x) => x.added_at).sort()[0]]));
+    return { seen, hours, longest: Math.max(...waited), oldest };
+  };
+  const run = withNoIo(replay);
+  t('DS-1892 AC3 600 starts over two busy repos start no process, and so call no model', j([run.threw, run.calls]), j([null, []]));
+  t('DS-1892 AC3 neither repo waits more than 4 starts for its turn', run.out?.longest <= 4, true);
+  t('DS-1892 AC3 the two repos\' worker hours stay within one ticket of each other', Math.abs(run.out?.hours.big - run.out?.hours.small) <= 4, true);
+  t('DS-1892 AC3 no ticket is left behind: every one still waiting was added near the end', Object.values(run.out?.oldest ?? {}).every((at) => at > day(500)), true);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

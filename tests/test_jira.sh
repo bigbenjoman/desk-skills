@@ -602,6 +602,13 @@ n0=$((n0 + 1))
 cp "$M/ok.md" "$C/ok.md"
 err=$(cd "$C" && "$J" create Story s ok.md customfield_10208=M customfield_10207=P2 2>&1); rc=$?
 check "a first-line Size is refused where §4 names a Size field" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "refusing line 1" && [ "$(creates)" -eq $((n0 + 1)) ]'
+# facts prints the lines those checks refuse, for a writer that removes them first.
+printf 'Size: M\n\nh2. Context\nStatus: Done\n{code}\nsize: 3\n{code}\n' > "$M/facts.wiki"
+out=$(cd "$A" && "$J" facts md/facts.wiki 2>&1); rc=$?
+check "facts names each refused line, not a first-line Size with no §4 Size field, nor code" '[ $rc -eq 0 ] && [ "$out" = "4:Status: Done" ]'
+cp "$M/facts.wiki" "$C/facts.wiki"
+out=$(cd "$C" && "$J" facts facts.wiki 2>&1); rc=$?
+check "facts names a first-line Size where §4 names a Size field" '[ $rc -eq 0 ] && [ "$out" = "$(printf "1:Size: M\n4:Status: Done")" ]'
 
 # link takes any type the site has, by name or by its wording from KEY's side; unlink removes one.
 # The stub keeps posted links on both issues and drops a deleted one from both.
