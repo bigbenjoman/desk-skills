@@ -122,7 +122,7 @@ export function runStalls(ctx, { stalls, seen, wake, now = Date.now(), read = re
     seen[seenKey(x)] = { head: at, since, ...(left ? { left } : {}), ...rec };
     if (rec.outcome?.kind === 'needs-you') {
       if (!listed.has(holder.key)) listed.set(holder.key, { pr: x.pr, head: x.head, ...(left ? { left } : {}), why: rec.outcome.why, said: x.said, since: x.since, at: rec.outcome.at, ...(x.blocking ? { blocking: x.blocking } : {}), ...(t ? {} : { ticketless: true }) });
-      lines.push(`${head}: listed in Needs you, as ${rec.outcome.why}; the driver last logged of it: ${x.said ?? 'nothing'}`);
+      lines.push(`${head}: listed on needs-you, as ${rec.outcome.why}; the driver last logged of it: ${x.said ?? 'nothing'}`);
     }
   }
   for (const t of Object.values(ctx.queue().tickets)) {

@@ -98,8 +98,13 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   blocked, or one root has held enough tickets for long enough (the two rows after it) whatever else
   runs, it logs a `would do` line for each root of the unblock map in the standing batch's
   `supervisor.log`, and keeps it in `<repo state>/unblock-ledger.jsonl`, once for the same root, action
-  and question. While a queue of the repo's cannot be read it names that queue instead. It does nothing
-  else, at `on` too;
+  and question. While a queue of the repo's cannot be read it names that queue instead. At `on` it also
+  makes desk's own repairs on every tick, at most 3 (`unblock-acts.mjs`): a stopped merge driver
+  started again (the first of the 3, by this tick, straight after the step; a driver the supervisor
+  starts without the step's asking is recorded and counted too, and waits for the next tick where this
+  one has made 3 repairs), a failing check's §4 Health fixes run, placeholder values put back in a waiting ticket's env file, and the put-off register's duplicate lines
+  merged. Each has a ledger line with its result, and one that cleared is on the map as already cleared
+  for 7 days. At `report` it only says them;
 - after its batches, rebuilds each repo's unblock map (`unblock-refresh.mjs`) where an input has
   changed or the last build is 10 minutes old, for the page `w` opens in desk-q;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
@@ -217,10 +222,12 @@ what fails a check comes back to the person with why, not to the digest.
 **Rules before the model.** config §3b "Triage rules first" runs the checks that need no model
 before triage's model reads the ticket (`triage-rules.mjs`, run by `triage.sh`). At `on`, an
 admission settles a ticket with no model call where its Jira Repository field names another repo set
-up for desk (admitted there, as plan-batch does), names a repo not set up (refused, saying so), it has
-a blocking lint finding (refused with the line), or a Blocks link names a ticket in no batch that has
-not landed (intake holds it, register outcome `held`, and settles it again each run until the blocker
-lands; by hand it is refused, to admit again then). Size L or XL, or a pending priority proposal,
+up for desk (admitted there, as plan-batch does), names a repo not set up (refused, saying so), it was
+filed for a promise finding another repo raised (refused, naming that repo; intake refuses it at
+`shadow` and `off` too, after the model), it has a blocking lint finding
+(refused with the line), or a Blocks link names a ticket in no batch that has not landed (intake
+holds it, register outcome `held`, and settles it again each run until the blocker lands; by hand it
+is refused, to admit again then). Size L or XL, or a pending priority proposal,
 sets lane C in code with no lane challenge, and a required field §4 Field defaults fills is written
 first (`desk-jira fill-defaults`, under §3 `jira-edit`). Facts that could not be read settle nothing.
 A session's own triage and an epic's children always get the model's record. At `shadow`, the

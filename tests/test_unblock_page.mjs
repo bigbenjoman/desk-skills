@@ -111,6 +111,19 @@ const page = (repo, opts = {}) => renderMap(repo, { at: AT, name: 'shop', links,
   t('and a root still there keeps when it came back', withHistory(v('2026-12-20T10:20:00.000Z', [r('B', 'no')]), withHistory(v('2026-12-20T10:17:00.000Z', [], { unread: ['b: bad'] }), blind)).repos[0].roots[0].returned, '2026-12-20T10:10:00.000Z');
   t('a first build with a queue unread is no build to compare with', withHistory(v('2026-12-20T10:20:00.000Z', []), withHistory(v('2026-12-20T10:17:00.000Z', [r('outside', 'no')], { unread: ['b: bad'] }), null)).repos[0].cleared, []);
   t('another UTC day starts an empty list', withHistory(v('2026-12-21T00:01:00.000Z', [r('B', 'no')]), two).repos[0].cleared, []);
+
+  // What the unblock pass recorded clearing, which goes back 7 days.
+  const line = (id, at) => ({ id, key: id, kind: 'driver', action: `restart ${id}`, who: 'desk', desk_may_act: 'yes', frees: 1, freed: { startable: ['T-1'], closes: [] }, at });
+  const listed = (view) => view.repos[0].cleared.map((x) => [x.id, x.at, !!x.freed]), of = (...lines) => () => lines;
+  const old = line('Z', '2026-12-18T09:00:00.000Z'), own = line('A', '2026-12-20T10:12:00.000Z');
+  t('DS-1812 AC3 what desk recorded is listed for days, beside a root that went missing today', listed(withHistory(v('2026-12-20T10:10:00.000Z', [r('B', 'no')]), one, of(old))), [['A', '2026-12-20T10:10:00.000Z', false], ['Z', '2026-12-18T09:00:00.000Z', true]]);
+  const next = withHistory(v('2026-12-20T10:20:00.000Z', [r('B', 'no')]), two, of(own));
+  t('DS-1812 AC3 a missing root that desk then records clearing is listed once, as desk recorded it', listed(next), [['A', '2026-12-20T10:12:00.000Z', true]]);
+  t('DS-1812 AC3 and once over later builds', listed(withHistory(v('2026-12-20T10:30:00.000Z', [r('B', 'no')]), next, of(own))), [['A', '2026-12-20T10:12:00.000Z', true]]);
+  t('DS-1812 AC3 a line from before that root came back does not stand for its next clearing', listed(withHistory(v('2026-12-20T10:10:00.000Z', [r('B', 'no')]), one, of(line('A', '2026-12-20T09:00:00.000Z')))), [['A', '2026-12-20T10:10:00.000Z', false], ['A', '2026-12-20T09:00:00.000Z', true]]);
+  t('DS-1812 AC3 nor where a queue was unread since: the last build that had it counts', listed(withHistory(v('2026-12-20T10:20:00.000Z', []), blind, of(line('B', '2026-12-20T10:12:00.000Z')))), [['B', '2026-12-20T10:12:00.000Z', true], ['A', '2026-12-20T10:10:00.000Z', false]]);
+  const shown = rowsIn(page(mapRepo({ cleared: [line('Y', '2026-12-20T13:00:00.000Z'), line(mapRepo().roots[0].id, '2026-12-20T12:00:00.000Z'), old] })), 'cleared');
+  t('DS-1812 AC3 the page lists today\'s with what each freed, and none that is a root again', shown, ['13:00 Restart Y It was with desk 1']);
 }
 
 // ---- AC2, AC3: the refresh

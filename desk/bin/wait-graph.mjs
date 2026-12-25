@@ -1116,8 +1116,7 @@ export function driverState(repo, stateDir, q, { batch = null, queue = null } = 
     try { at = JSON.parse(readFileSync(marker, 'utf8'))?.at ?? null; } catch { /* no time in it */ }
     return { state: 'archived', source: marker, since: at ?? mtime(marker) };
   }
-  if (batchSkip(repo, batch, q, stateDir) != null || E.mergeDriverHolder(stateDir) != null) return null;
-  if (repo && E.mergeDriverHolder(E.batchPaths(repo, null).state, E.REPO_DRIVER_LOCK) != null) return null;
+  if (batchSkip(repo, batch, q, stateDir) != null || E.batchDriverHolder(repo, stateDir) != null) return null;
   const log = join(stateDir, 'merge-driver.log');
   const source = existsSync(log) ? log : queue;
   return { state: 'dead', source, since: mtime(source) };

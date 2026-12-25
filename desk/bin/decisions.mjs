@@ -120,10 +120,11 @@ export const prLink = (pr, repo) => {
   return /^\d+$/.test(String(pr)) && repo ? `https://github.com/${repo}/pull/${pr}` : null;
 };
 
-// One run taking one call, or making one check, is one entry, however often its log is read.
-export function decisionEntry({ decision, ticket, run, repo, pr, at = new Date().toISOString(), source }) {
+// One run taking one call, or making one check, is one entry, however often its log is read. A call's `id_as`,
+// which is not kept, stands in for its question in the id: a question reworded since keeps the id its undo names.
+export function decisionEntry({ decision: { id_as: idAs, ...decision }, ticket, run, repo, pr, at = new Date().toISOString(), source }) {
   const said = decision.kind === 'check' ? `check\0${decision.checked}` : decision.chose;
-  const id = createHash('sha256').update([ticket, run ?? '', decision.question, said].join('\0')).digest('hex').slice(0, 16);
+  const id = createHash('sha256').update([ticket, run ?? '', idAs ?? decision.question, said].join('\0')).digest('hex').slice(0, 16);
   return { id, at, repo, ticket, ...decision, pr: prLink(pr, repo), source, run: run ?? null };
 }
 

@@ -27,6 +27,15 @@ const dir = scratch('asks-');
   t('#1341 asked again with no --until, the kept list stands', `${bare.until?.join()} ${readAsks(dir).find((a) => a.id === bare.id)?.until?.join()}`, 'DS-3 DS-3');
 }
 
+{
+  const on = scratch('asks-');
+  addAsk(on, 'move DS-4 to Done');
+  addAsk(on, 'move DS-4 to Done', Date.now(), { on: 'DS-4' });
+  addAsk(on, 'merge #5', Date.now(), { on: 'DS-5', hold: 'merge hold: x — `a/**`' });
+  addAsk(on, 'merge #6', Date.now(), { hold: 'merge hold: x — `a/**`' });
+  t('DS-1861 AC2 an ask keeps the ticket whose step it is, set when asked again, and its hold only with one', JSON.stringify(readAsks(on).map((a) => [a.on ?? null, a.hold ?? null])), JSON.stringify([['DS-4', null], ['DS-5', 'merge hold: x — `a/**`'], [null, null]]));
+}
+
 const raced = scratch('asks-');
 {
   addAsk(raced, 'say whether to admit DS-1', Date.now(), { until: ['DS-1'] });

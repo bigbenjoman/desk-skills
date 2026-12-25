@@ -6,6 +6,7 @@ import { andList, timeOf } from './desk-q-model.mjs';
 import { followOnPending } from './harvest.mjs';
 import { plainWords } from './needs-you-shared.mjs';
 import { ownerWords, staleOwner } from './promotion-owner.mjs';
+import * as SO from './step-owner.mjs';
 
 // A child of a feature or epic batch merged into the base, not the default branch: its code is out once
 // a promotion PR merged after it, as the pass records each (promotion.merged, merged_at, since) or the
@@ -68,7 +69,9 @@ export function epicReviewItems(r) {
 // under §3b "Promotion owner" on, is one `pr` item, `promotion-owner:<n>`, naming the owner and the
 // step. done records nothing: the item goes once the driver records the state moving. A PR that already
 // has a `promotion:<n>` item (red, its check tries spent) or an `epic-review:<n>` one gets no second one,
-// and an epic PR whose gaps the person accepted gets none until the review try that starts has ended.
+// and an epic PR whose gaps the person accepted gets none until the review try that starts has ended. One
+// held by an approval the person cannot give, as their account opened it, is the reviewers' once they are
+// asked, and until then the person's to ask them (step-owner.mjs batchPrStep).
 export const PROMOTION_OWNER = 'promotion-owner:';
 // The acceptance is on promotion.review_stuck until the try starts, then on the running base_fix try.
 function acceptanceTry(q) {
@@ -79,10 +82,11 @@ function acceptanceTry(q) {
 export function ownerItems(r) {
   const o = staleOwner(r.q);
   if (!o || promotionItems(r).length || epicReviewItems(r).length || acceptanceTry(r.q)) return [];
-  const base = r.q.base ?? 'the base';
+  const base = r.q.base ?? 'the base', s = SO.batchPrStep(r.slug, r.q);
+  const next = s?.sent ? '' : ` ${s ? `${s.said} Then` : 'Take that step, or find what holds it, then'} say done`;
   return [{ r, t: { key: `${PROMOTION_OWNER}${o.pr}` }, behind: 0,
-    item: { kind: 'pr', promotionOwner: o.pr, head: o.head ?? '', owner: o.owner, next: o.next,
-      need: `promotion PR #${o.pr} (${base} into the default branch) has not moved for ${o.hours} hours. Its owner is ${ownerWords(o.owner)}, and its next step is: ${o.next}. Take that step, or find what holds it, then say done`,
+    item: SO.handItem({ kind: 'pr', promotionOwner: o.pr, head: o.head ?? '', owner: o.owner, next: o.next,
+      need: `promotion PR #${o.pr} (${base} into the default branch) has not moved for ${o.hours} hours. Its owner is ${ownerWords(o.owner)}, and its next step is: ${o.next}.${next}`,
       actions: [['done', 'once its state moves, the merge driver records it and this item goes'], ['not-now']],
-      since: timeOf(o.since) } }];
+      since: timeOf(o.since) }, s?.sent ? { name: s.who, said: s.said } : null) }];
 }

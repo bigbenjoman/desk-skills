@@ -64,6 +64,7 @@ assert.deepEqual(wake({ intake: true, exitAt: now }), { next_wake_at: iso(now), 
 assert.deepEqual(wake({ parkAt: iso(now + 15_000), retryAt }), { next_wake_at: iso(now + 15_000), wake_cause: 'park_timer' });
 assert.deepEqual(wake({ retryAt }), { next_wake_at: retryAt, wake_cause: 'retry' });
 assert.equal(wake({ passBy: now + 1000 }).next_wake_at, iso(now + 1000));
+assert.deepEqual(wake({ checkAt: iso(now + 5000), retryAt }), { next_wake_at: iso(now + 5000), wake_cause: 'capacity_check' });
 
 // Trim at the same threshold as the round log, retaining the newest 500 entries.
 writeFileSync(ticksPath(state), rows().map(JSON.stringify).join('\n').concat('\n').repeat(120));

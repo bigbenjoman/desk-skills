@@ -327,7 +327,8 @@ waiting(){ HOLDER=$(sh -c 'sleep 5 >/dev/null 2>&1 & echo $!')
   printf '{}\n' > "$SS/exits/A.8.json"; touch -t 202001010000 "$SS/exits/A.8.json"; : > "$T/pass.batches"
   ( sleep 4; [ -e "$SS/exits/A.8.json" ] && touch "$T/exit.kept"; rm -f "$SS/exits/A.8.json" ) &
   out=$(DESK_WAKE_GAP_MS=0 mtick); wait; }
-out=$(mtick); late "$XS"; rm -f "$T/exit.kept"; waiting
+out=$(mtick); late "$XS"; rm -f "$T/exit.kept"; : > "$T/unblock-starting.calls"; : > "$T/unblock-step.calls"; waiting
+check "DS-1812 AC1: a driver that tick starts for the batch it passed is recorded, though it ran no unblock step" '[ "$(count "$T/unblock-starting.calls")" = 1 ] && grep -q -- " --wanted=X-1$" "$T/unblock-starting.calls" && [ ! -s "$T/unblock-step.calls" ]'
 check "a tick waiting behind a long round passes the overdue batch once, and no other" '[ "$(cat "$T/pass.batches")" = "X-1 feat/x" ]'
 check "and leaves the exit file to that round" '[ -e "$T/exit.kept" ]'
 check "and the batch it passed reads as ticked, its lock and the waiting tick's released" '[ "$(ticked_age "$XS")" -lt 60 ] && [ ! -e "$SS/supervisor.tick.wait" ] && [ ! -e "$XS/supervisor.lock" ]'

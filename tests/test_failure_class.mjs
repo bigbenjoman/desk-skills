@@ -580,6 +580,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const theirs = beside(['Flows image', 'PR title', 'approval', 'verdict', 'bot']);
   t('DS-1567 AC6 a draft held on the base names the checks beside it that a person clears, not one a review does', `${theirs?.call} ${JSON.stringify(theirs?.theirs)}`, 'held ["Flows image","PR title","approval"]');
   t('DS-1567 AC6 and its reason gives the person\'s step', /yours to clear now: Flows image · rebuild it; PR title · /.test(theirs?.why ?? ''), true);
+  t('DS-1861 AC2 and gives that step apart from the base\'s, for a ticket that is someone else\'s', `${theirs?.why === `${theirs?.beside?.base}. Red beside it and yours to clear now: ${theirs?.beside?.why}`} ${/yours/.test(theirs?.beside?.base ?? 'yours')} ${theirs?.beside?.checks.map((c) => `${c.name}: ${c.command}`)[0]}`, 'true false Flows image: rebuild it');
   t('DS-1567 AC6 the hold itself names only the base\'s check', JSON.stringify(theirs?.base_red?.checks), '["base tests / tests"]');
   t('DS-1567 AC6 held on the base alone, or beside a review\'s check, it names none', `${beside([])?.theirs} ${beside(['verdict', 'bot'])?.theirs}`, 'undefined undefined');
   const ready = fixCall({ key: 'T-1' }, pr([ok('tests'), ...['base tests / tests', 'PR title', 'approval', 'verdict', 'bot'].map((n) => red(n))]), up({ baseRead: redBase, stateChecks }));

@@ -6,6 +6,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LIVE_MS, PASS_GRACE_MS } from '../desk/bin/borrow.mjs';
+import { nextCheck } from '../desk/bin/capacity-check.mjs';
 import { batchActivities, nextActivities } from '../desk/bin/next-activity.mjs';
 import { decisionLog, decisionsPath } from '../desk/bin/pass-decisions.mjs';
 import { toHandoff, toResume } from '../desk/bin/pass/eligibility.mjs';
@@ -109,6 +110,14 @@ const of = (view, key) => view.activities.find((a) => a.key === key);
   };
   t('a start a slow-start hold stopped waits for the hold to end, whichever step met it', read({ codex: { name: 'pro' } }, true), ['login-hold', 'login-hold waiting hold-ends', 'login-hold waiting hold-ends']);
   t('without that hold, or on another vendor, each keeps its own reason', [read({ codex: { name: 'pro' } }, false), read({ go: { name: 'plus' } }, true)].map((r) => r[0]), ['no-login', 'no-login']);
+  // DS-1868: the same pass met a limit on another subscription, which alone sets the batch's next check.
+  const log = decisionLog({ resume: () => false, handoff: () => false, started: () => false, spawned: () => 0, holds: () => ({}), rooms: () => ({ machine: 2, repo: 2, memory: 4, load: Infinity }), repoSub: { codex: { name: 'pro' } } });
+  log.verdict(tickets[0], { type: 'skip', why: 'no login could start a new session' });
+  log.decided(tickets[1], { verdict: 'held', reason: 'usage', pool: { login: 'plus', vendor: 'go' } });
+  log.write(state, { at: F.at, repo: 'acme__w', batch: null, eligible: tickets, heldBack: [], spawnable: tickets, tickets, slowStart: true, limits: [hold({ vendor: 'go', login: { name: 'plus' } })], everyMs: F.every_ms });
+  const line = JSON.parse(readFileSync(decisionsPath(state), 'utf8').trim().split('\n').at(-1));
+  const check = nextCheck(null, line, { now: NOW, random: () => 0 });
+  t('DS-1868 a slow-start hold beside a Go limit keeps its own reason, and the next check is Go\'s', [line.candidates.map((r) => r.reason), check?.pool.vendor, check?.resets_at], [['login-hold', 'usage'], 'go', RESET]);
 }
 
 // ---- the other pools and states

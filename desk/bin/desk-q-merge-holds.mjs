@@ -68,12 +68,14 @@ export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state ==
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
 export const NOW_NEEDS = 'now needs your merge';
-// "now needs your merge: <files>" while the ticket has new holds (new-holds.mjs), else null.
-export const nowNeedsText = (t) => (t?.new_holds?.length ? `${NOW_NEEDS}: ${t.new_holds.join(', ')}` : null);
+// "now needs your merge: <files>" while the ticket has new holds (new-holds.mjs), else null; `who` takes that step in place of the user.
+export const nowNeedsText = (t, who = null) => (t?.new_holds?.length ? `${who ? `now needs ${who}` : NOW_NEEDS}: ${t.new_holds.join(', ')}` : null);
+// Whether two PR numbers are one PR's: an adopted PR's is kept as text until a fix try writes it as a number.
+export const samePr = (a, b) => a != null && b != null && Number(a) === Number(b);
 // The files of its PR the pass's first read found under §4 Merge holds (new-holds.mjs hold_read.files),
 // read on drafts too: the merge driver never merges that PR, so a person must, though no merge_blocked
 // note says so until the driver tries. [] for none, or a read of another PR.
-export const ownHolds = (t) => (t?.hold_read && t.hold_read.pr === t.result?.pr && Array.isArray(t.hold_read.files) ? t.hold_read.files : []);
+export const ownHolds = (t) => (samePr(t?.hold_read?.pr, t?.result?.pr) && Array.isArray(t.hold_read.files) ? t.hold_read.files : []);
 // Held own files, where no merge_blocked hold note (desk-q-model.mjs prNeed) already says the merge is the person's.
 export const personMerge = (t) => (ownHolds(t).length && !parseHoldNote(t.merge_blocked) ? `${PERSON_MERGES}: ${ownHolds(t).join(', ')}` : null);
-export const holdText = (t) => [nowNeedsText(t), personMerge(t)].filter(Boolean).join(' · ') || null;
+export const holdText = (t, who = null) => [nowNeedsText(t, who), personMerge(t)].filter(Boolean).join(' · ') || null;

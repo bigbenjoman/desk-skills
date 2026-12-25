@@ -425,7 +425,7 @@ const CAUSE_NAMES = {
   'suite starts this pass': 'waiting for the test suite', 'test lock queue': 'queued for the test lock', collision: 'waiting on shared files',
   'base red': 'base branch red', 'gate reviewer down': 'outside reviewer down', usage: 'usage limit', lock: "waiting for the repo's shared-cap lock",
   'memory: low available': 'low memory', maintenance: 'maintenance window', 'spawn hold': 'timed spawn hold', budget: 'batch budget', 'health check': 'health check failing', config: 'a config row',
-  [MERGE_HELD]: 'held for a merge', [PERSON_WAIT]: 'waiting on your step', [PUT_OFF]: 'question put off', [UNPROMOTED]: 'blocker not yet on the default branch',
+  [MERGE_HELD]: 'held for a merge', [PERSON_WAIT]: "waiting on a person's step", [PUT_OFF]: 'question put off', [UNPROMOTED]: 'blocker not yet on the default branch',
   [REVIEW_WAITS]: 'review waiting on its subscription',
   [USAGE_CAUSES.login]: 'login usage limit', [USAGE_CAUSES.model]: 'model usage limit', [USAGE_CAUSES.pacing]: 'usage pacing',
   [USAGE_CAUSES.both]: 'both logins past the switch share', [USAGE_CAUSES.escalation]: 'escalation waiting on usage',

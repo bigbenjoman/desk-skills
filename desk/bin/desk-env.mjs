@@ -1282,6 +1282,8 @@ export function mergeDriverHolder(state, lock = 'merge-driver.lock.d') {
   if (pid) { try { process.kill(pid, 0); return pid; } catch (e) { return e.code === 'EPERM' ? pid : null; } }
   try { return Date.now() - statSync(d).mtimeMs < 60_000 ? 'starting' : null; } catch { return null; }
 }
+// The driver that merges for the batch at `state` of repo `slug`: its own, else the repo's one.
+export const batchDriverHolder = (slug, state) => mergeDriverHolder(state) ?? (slug ? mergeDriverHolder(batchPaths(slug, null).state, REPO_DRIVER_LOCK) : null);
 // The command that releases a held ticket by hand, as the merge driver releases one whose blockers
 // merged. `queue` is how the caller names queue.mjs.
 export const releaseCommand = (key, queue = 'queue.mjs') => `${queue} set ${key} state=triaged park=null held_by=null, then ${queue} front ${key}`;
@@ -1778,13 +1780,14 @@ export const exitsDir = () => join(repoStateOf(stateDir()), 'exits');
 // Wakes repo `slug`'s supervisor for `ticket` as a worker's exit does: a <ticket>.<ts>w.json file in that
 // repo's exits folder (the `w` keeps it from sharing a name with a worker exit's in the same second).
 // The woken round passes the batch holding the ticket (supervisor.mjs exitBatches). A repo with no state
-// folder here has no supervisor to wake, and throws. -> the file.
-export function wakeBatch(slug, ticket) {
+// folder here has no supervisor to wake, and throws. `why` is what woke it: a lock offer, or a merge that
+// unblocked the ticket. -> the file.
+export function wakeBatch(slug, ticket, why = 'lock-offer') {
   if (!SAFE_ID.test(String(slug)) || !SAFE_ID.test(String(ticket)) || `${slug}${ticket}`.includes('..')) throw new Error(`not a repo and ticket to wake: ${slug} ${ticket}`);
   if (!existsSync(batchPaths(slug).state)) throw new Error(`${slug} has no autopilot state on this computer (${batchPaths(slug).state})`);
   const at = new Date();
   const file = join(batchPaths(slug).state, 'exits', `${ticket}.${Math.floor(at.getTime() / 1000)}w.json`);
-  writeJsonAtomic(file, { wake: 'lock-offer', ticket, at: at.toISOString() });
+  writeJsonAtomic(file, { wake: why, ticket, at: at.toISOString() });
   return file;
 }
 // The repo's cache folder on disk, whichever batch this is: a worker's Node compile cache, Jest cache
