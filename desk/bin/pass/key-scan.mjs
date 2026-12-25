@@ -109,16 +109,21 @@ export function callLabel(name, input) {
 // The program whose command line a process list's `line` is, or null where it cannot be told: what follows the
 // list's own columns (ids, sizes, times, a terminal, a state, and a user where `command`, the ps, puts one).
 // Only the program's own name is shown, never an argument. One given by its path is named by its last part, a
-// macOS app's by its bundle where that is its name (`Google Drive`). Where `command` is no process list, the line
-// must look like one: four columns or more, a time among them.
-const LISTS = /(?:^|[\s;|&(/])(?:ps|pgrep)(?=\s|$)/;
+// macOS app's by its bundle where that is its name (`Google Drive`). Unless `command` prints a process list's
+// lines whole, a line may start at an argument, so it must look like a whole one: a time among four columns or
+// more, seven where the program has no path.
+const LISTS = /^\s*(?:\S*\/)?(ps|pgrep)(?=\s|$)([^|;&\n]*)((?:\|[^|;&\n]*)*)$/;
+const LINES = /^\|\s*(?:[ef]?grep|rg|head|tail|sort|cat)(?=\s|$)(?!.*\s-(?:-only|-bytes|-replace|[A-Za-z]*[orbc]))/;
+const BARE = /^[a-z._/][a-z._/-]{0,39}(?:\d{1,2}(?:\.\d{1,2})?)?$/;
 const COLUMN = /^(?:[\d.:,-]+|\?\??|(?:tty)?s?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}(?:\d{1,2}(?:[AP]M)?)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
-const PS = /(?:^|[\s;|&(/])ps\s[^|;&\n]*/;
-const PS_FIELDS =/\s-[A-Za-z]*o\s*["']?([\w%=,]+)/g;
+const PS_FIELDS = /\s(?:-[A-Za-z]*o\s*|[A-Za-z]*o\s+)["']?([\w%=,]+)/g;
 const PS_USER = /^(?:r?user|uname|logname)$/;
 function listedProgram(line, command) {
-  const lists = LISTS.test(command);
-  const fields = lists ? [...(PS.exec(command)?.[0] ?? '').matchAll(PS_FIELDS)].flatMap((m) => m[1].split(',')).map((f) => f.replace(/=.*/, '')) : [];
+  const [, lister, flags, piped] = LISTS.exec(command.replace(/\s2>(?:&1|\/dev\/null)/g, '')) ?? [];
+  const lists = !!lister && (piped.match(/\|[^|]*/g) ?? []).every((p) => LINES.test(p));
+  // The columns ps -o names, a start time (`lstart`) being five words.
+  const fields = lists && lister === 'ps' ? [...flags.matchAll(PS_FIELDS)].flatMap((m) => m[1].split(','))
+    .map((f) => f.replace(/=.*/, '')).flatMap((f) => (f === 'lstart' ? Array(5).fill(f) : [f])) : [];
   const words = line.trim().split(/\s+/);
   const user = fields.length ? fields.findIndex((f) => PS_USER.test(f)) : COLUMN.test(words[1]) ? 0 : -1;
   let n = 0;
@@ -126,8 +131,8 @@ function listedProgram(line, command) {
   if (!lists && (n < 4 || !words.slice(0, n).some((w) => /\d:\d\d/.test(w)))) return null;
   const run = words.slice(n).join(' ');
   if (!run.startsWith('/')) {
-    const bare = n || (fields.length && !/[;&\n]/.test(command)) ? words[n] ?? '' : '';
-    return PROGRAM.test(bare) && !isSecret('', bare) ? bare : null;
+    const bare = (lists ? n || fields.length : n >= 7) ? words[n] ?? '' : '';
+    return BARE.test(bare) && !isSecret('', bare) ? bare : null;
   }
   const path = run.split(/ [-/]/)[0].replace('/Application Support/', '/');
   const [, bundle, inner] = /^\/(?:[^/]+\/)*?([^/]+)\.app\/Contents\/(?:[^/ ]+\/)+(.*)$/.exec(path) ?? [];
@@ -135,11 +140,17 @@ function listedProgram(line, command) {
   return name && name.split(' ').every((w) => shownPart(w.replace(/[()]/g, ''))) ? name : null;
 }
 // The one file the Bash command `command` prints, by its path, where its output does not say: a plain read
-// (fileRead), a grep of one file or a `git show <commit>:<file>`, after a `cd` or piped through filters.
+// (fileRead), a program of ONE_FILE given one file or a `git show <commit>:<file>`, after a `cd` or piped through
+// filters. A search's pattern may be a credential, so a flag not known here, which may take the next word as its
+// value, names nothing. -> { file, folder }, `folder` where the path may be a directory's, or null.
+const SEARCH = /^-(?:[nicEFGPwHhsovxa]+|[ABCm]\d+)$/;
+// Each program: the flags it may have, and the words it takes before the file.
+const ONE_FILE = { grep: [SEARCH, 1], egrep: [SEARCH, 1], fgrep: [SEARCH, 1], rg: [/^-(?:[nicFPwHsovxaN]+|[ABCm]\d+)$/, 1],
+  jq: [/^-[rcMSej]+$/, 1], awk: [/^-F.+$/, 1], cut: [/^-[dfcb].+$/, 0], sort: [/^-[nrufb]+$/, 0], uniq: [/^-[cdu]+$/, 0] };
 const FILTERS = /^(?:head|tail|sort|uniq|[ef]?grep|rg|cut|tr|sed|awk|jq|cat|nl)$/;
 function printedFile(command, cwd) {
   const plain = command.trim().replace(/\s2>(?:&1|\/dev\/null)/g, '');
-  if (/[<>`$()\n\\]/.test(plain.replace(/'[^']*'/g, ''))) return null;
+  if (/[<>`$()\n\\]/.test(plain.replace(/'[^']*'|"(?:[^"`$\\]|\\[^"`$\n])*"/g, ''))) return null;
   const parts = [[]];
   for (const w of plain.match(/'[^']*'|"[^"]*"|[|;&]+|[^\s|;&'"]+/g) ?? []) {
     if (/^[|;&]/.test(w)) parts.push(w, []);
@@ -149,29 +160,45 @@ function printedFile(command, cwd) {
   while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[1] === '&&') { dir = resolve(dir ?? '/', parts[0][1]); parts.splice(0, 2); }
   const [read, ...rest] = parts;
   if (!rest.every((p, i) => (i % 2 ? FILTERS.test(p[0]) : p === '|'))) return null;
-  const [program, ...args] = read;
-  if (program === 'git' && args[0] === 'show' && args.length === 2) return /^[^\s:]+:(.+)$/.exec(args[1])?.[1] ?? null;
-  if (!/^(?:[ef]?grep|rg)$/.test(program)) return fileRead('Bash', { command: read.join(' ') }, dir);
-  const operands = args.filter((a) => !a.startsWith('-'));
-  if (operands.length !== 2 || args.some((a) => /^-[A-Za-z]*[rR]/.test(a))) return null;
-  return fileRead('Read', { file_path: operands[1].replace(/^(['"])(.*)\1$/, '$2') }, dir);
+  const [run = '', ...args] = read;
+  const program = run.split('/').at(-1);
+  const only = (file) => (file ? { file, folder: program === 'rg' } : null);
+  if (program === 'git') return only(args[0] === 'show' && args.length === 2 && /^[^\s:]+:(.+)$/.exec(args[1])?.[1]);
+  if (!Object.hasOwn(ONE_FILE, program)) return only(fileRead('Bash', { command: [program, ...args].join(' ') }, dir));
+  const [known, before] = ONE_FILE[program];
+  // `-A 3` as `-A3`, so a count is never taken for a word.
+  const words = args.flatMap((a, i) => (/^-[ABCm]$/.test(a) && /^\d+$/.test(args[i + 1]) ? [a + args[i + 1]] : /^-[ABCm]$/.test(args[i - 1]) && /^\d+$/.test(a) ? [] : [a]));
+  const operands = words.filter((a) => !a.startsWith('-'));
+  if (operands.length !== before + 1 || operands[before].includes('=') || words.some((a) => a.startsWith('-') && !known.test(a))) return null;
+  return only(fileRead('Read', { file_path: operands[before].replace(/^(['"])(.*)\1$/, '$2') }, dir));
 }
-// Where in `text` each key sat, as far as it shows: the program of a process list's line, or the file a grep's
-// line or a diff names, else `file`, the one file its call printed. `command` is the Bash command that printed
-// the text ('' for none): a line from no grep must name its file as a path, with a line number. Each once.
+// The file a line names itself: a path and a line number, or, in the output of a `command` that searches, a path
+// alone or one before a context line's number, after the commit a git grep was given.
 const GREPS = /(?:^|[\s;|&(/])(?:[ef]?grep|rg)(?=\s|$)/;
-const GREP_FILE = /^(?!\d[\dT:-]*:)(?:([^\s:]+):\d+:|(\.{0,2}\/[^\s:]+|[^\s:]*\.\w{1,8}):(?!\s))/;
-const PATH_LINE = /^((?=[^\s:]*[/.])[^\s:]*[A-Za-z][^\s:]*):\d+:/;
+const SEARCHED = /^(?:([^\s:]*?\.\w{1,8})-\d+-|(\.{0,2}\/[^\s:]+|[^\s:]*\/[^\s:]*\.\w{1,8}):|([^\s:]*\.\w{1,8}):(?!\s))/;
+function lineFile(line, command) {
+  const searched = GREPS.test(command);
+  const rev = searched && /\bgit\s+grep\s/.test(command) ? /^([^\s:]+):(?=[^\s:]+:)/.exec(line)?.[1] : null;
+  const named = rev && command.split(/\s+/).includes(rev) ? line.slice(rev.length + 1) : line;
+  const path = /^([^\s:]+):\d+:/.exec(named)?.[1];
+  if (path && /[/.]/.test(path) && /[A-Za-z]/.test(path)) return path;
+  return (searched && SEARCHED.exec(named)?.slice(1).find(Boolean)) || null;
+}
+// Where in `text` each key sat, as far as it shows: the one file its call printed (`printed`, printedFile), else
+// the program of a process list's line, or the file the line or a diff names. `command` is the Bash command that
+// printed the text ('' for none). Each once.
 const DIFF_FILE = /^(?:--- a|\+\+\+ b)\/([^\t\n]+)/;
 function keyOrigins(text, command, printed) {
+  if (printed && !printed.folder) return [`in the file ${shownPath(printed.file)}`];
   const out = new Set();
   let diffed = null;
   for (const line of text.split('\n')) {
     diffed = DIFF_FILE.exec(line)?.[1] ?? diffed;
     if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
     const program = listedProgram(line, command);
-    const grep = (GREPS.test(command) ? GREP_FILE : PATH_LINE).exec(line);
-    const file = grep ? grep[1] ?? grep[2] : (/^[ +-]/.test(line) && diffed) || printed;
+    // A search that names no file searched one, not a directory, and numbers its lines or was given a file's name.
+    const one = printed && (/^\d+[:-]/.test(line) || /\.\w+$/.test(printed.file)) ? printed.file : null;
+    const file = lineFile(line, command) ?? ((/^[ +-]/.test(line) && diffed) || one);
     if (program) out.add(`in the command line of ${program}`);
     else if (file) out.add(`in the file ${shownPath(file)}`);
   }
@@ -234,7 +261,7 @@ export function transcriptSources(text, cwd = null) {
       const file = fileRead(c.name, c.input, cwd);
       if (file) reads.set(c.id, file);
       if (c.name === 'Bash' && typeof c.input?.command === 'string') prints.set(c.id, { command: c.input.command, file: printedFile(c.input.command, cwd) });
-      else if (c.name === 'Grep') prints.set(c.id, { command: 'grep', file: typeof c.input?.path === 'string' ? c.input.path : null });
+      else if (c.name === 'Grep') prints.set(c.id, { command: 'grep', file: typeof c.input?.path === 'string' ? { file: c.input.path, folder: true } : null });
       else if (typeof c.input?.file_path === 'string') prints.set(c.id, { named: true });
     }
     // A result line's top-level copy of the output (tool_use_result) is the same call's.

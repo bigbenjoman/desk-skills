@@ -283,6 +283,21 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
     [', in the file /w/.env', ', in the file /w/.env', ', in the file /w/.env', '', '', '']);
   t('DS-1955 AC3 a file git show prints is named, and one whose name is words with capitals',
     [from('git show HEAD:app/GoogleService-Info.plist', `<string>${other}</string>`)[1], from('grep KEY app.log', `2026-12-25T10:00:00Z KEY=${other}`)[1]], [', in the file app/GoogleService-Info.plist', '']);
+  const PWD = 'hunter2pw', WORD = 'hunterpw';
+  const named = (cwd, command, text) => transcriptSources(line({ type: 'system', cwd }) + toolUse('n1', 'Bash', { command }) + resultOf('n1', text)).flatMap((s) => s.from ?? []);
+  t('DS-1955 AC3 a search\'s pattern is never shown as a file, whatever its flags',
+    [`rg -C 3 ${PWD}`, `rg -t js ${PWD}`, `rg -I -g '*.env' ${PWD}`, `rg -e KEY -e ${PWD}`, `rg --glob x ${PWD}`, `grep -f x ${PWD}`, `rg ${PWD}`, `rg -C 3 KEY ${PWD}`].map((c) => named('/w', c, `  KEY=${other}`)), Array(8).fill([]));
+  t('DS-1955 AC3 a word left first by a filter, or by another command, is never shown as the program',
+    [`ps -axo command | grep -oE '[^ ]+ --key=.*'`, 'ps -axo pid,command | cut -d/ -f3', 'ps -axo command | tail -c 90', `ps -axo command; cat x`].map((c) => named('/w', c, `12 ${WORD} --key=${other}\n${WORD} --key=${other}`)), Array(4).fill([]));
+  t('DS-1955 AC3 a user after a start time, or in ps fields given no dash, is not the program',
+    [named('/w', 'ps -axo pid,lstart,user,command | grep -v grep', `901 Fri Dec 25 10:10:36 2026 ben ${NODE}`), named('/w', 'ps axo pid,user,command', `901 ben ${NODE}`), named('/w', 'ps -axo pid,command', `901 python3.11 s.py --key=${other}`)],
+    [['in the command line of node'], ['in the command line of node'], ['in the command line of python3.11']]);
+  t('DS-1955 AC3 a directory searched is not the file, and a line beside a match names its own',
+    [named('/w', 'rg -C2 KEY src', `src/app.ts-12-KEY=${other}`), named('/w', 'rg --no-filename KEY src', `KEY=${other}`), named('/w', 'rg KEY src', `KEY=${other}`), named('/w', 'grep -rn -C2 KEY .', `./a/b.js-4-KEY=${other}`),
+      named('/w', 'git grep KEY HEAD', `HEAD:src/app.ts:KEY=${other}`), named('/w', 'git grep -n KEY HEAD', `HEAD:src/app.ts:12:KEY=${other}`), named('/w', 'rg KEY', `config/app.yml:  key: ${other}`)],
+    [['in the file src/app.ts'], [], [], ['in the file ./a/b.js'], ['in the file src/app.ts'], ['in the file src/app.ts'], ['in the file config/app.yml']]);
+  t('DS-1955 AC3 one file printed by a search with a count, a quoted escape, jq, awk or cut is named',
+    ['grep -n -A 3 KEY .env', 'grep -n "KEY\\|TOKEN" .env', 'jq . .env', "awk '/KEY/' .env", 'cut -d= -f2 .env', '/usr/bin/grep KEY .env', 'rg KEY .env'].map((c) => named('/w', c, `KEY=${other}`)), Array(7).fill(['in the file /w/.env']));
   const origin = (text) => transcriptSources(text).map((s) => s.from ?? []);
   const inGrep = (input, text) => origin(toolUse('g1', 'Grep', input) + resultOf('g1', text));
   t('DS-1955 AC3 the Grep tool\'s output names its file, or the one file it searched',
