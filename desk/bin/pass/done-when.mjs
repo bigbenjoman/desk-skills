@@ -36,7 +36,7 @@
 //   { type: 'transitions', key }           → { ok, list: [{ id, to }], out }
 //   { type: 'transition', key, id }        → { ok, out }
 //   { type: 'close-issues', key }          → nothing: the GitHub issues its web links name are closed
-import { set, say, waitOn, sameState as same, transitionTo } from './shared.mjs';
+import { set, say, stepOn, sameState as same, transitionTo } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
 import { mergedPr, prMergedAt, WATCH_DAYS } from '../post-merge.mjs';
 
@@ -66,13 +66,13 @@ export function* decideDoneWhen(s) {
       // default branch.
       if (s.promotes === false) {
         yield set(t.key, 'done_when=expired');
-        yield waitOn(t.key, 'step', `${t.key}: PR #${pr} merged into ${s.base}, a branch desk opens no promotion PR for, so it cannot tell when it reaches the default branch and it is not moved to ${s.done}: once it is there, move it with desk-jira transition ${t.key} "${s.done}"`);
+        yield stepOn(t.key, `${t.key}: PR #${pr} merged into ${s.base}, a branch desk opens no promotion PR for, so it cannot tell when it reaches the default branch and it is not moved to ${s.done}: once it is there, move it with desk-jira transition ${t.key} "${s.done}"`);
         continue;
       }
       // Merged into the base after the batch's last promotion, no promotion PR will carry it.
       if (s.finished) {
         yield set(t.key, 'done_when=expired');
-        yield waitOn(t.key, 'step', `${t.key}: PR #${pr} merged into the batch base after its last promotion PR, so no promotion takes it to the default branch and it is not moved to ${s.done}: once it is there, move it with desk-jira transition ${t.key} "${s.done}"`);
+        yield stepOn(t.key, `${t.key}: PR #${pr} merged into the batch base after its last promotion PR, so no promotion takes it to the default branch and it is not moved to ${s.done}: once it is there, move it with desk-jira transition ${t.key} "${s.done}"`);
       }
       continue;
     }
@@ -81,7 +81,7 @@ export function* decideDoneWhen(s) {
       // A child's watch runs from its promotion, the merge that put it on the default branch.
       if (Date.parse(s.now) - Date.parse(landed?.merged_at ?? prMergedAt(t, pr)) >(WATCH_DAYS + 1) * DAY_MS) {
         yield set(t.key, 'done_when=expired');
-        yield waitOn(t.key, 'step', `${t.key}: ${landed ? `promotion PR #${landed.pr}` : `PR #${pr}`} merged over ${WATCH_DAYS} days ago and no deployment record shows it live on production, so it is not moved to ${s.done} (config §4 Done when is production): once it is live, move it with desk-jira transition ${t.key} "${s.done}"`);
+        yield stepOn(t.key, `${t.key}: ${landed ? `promotion PR #${landed.pr}` : `PR #${pr}`} merged over ${WATCH_DAYS} days ago and no deployment record shows it live on production, so it is not moved to ${s.done} (config §4 Done when is production): once it is live, move it with desk-jira transition ${t.key} "${s.done}"`);
       }
       continue;
     }
@@ -89,7 +89,7 @@ export function* decideDoneWhen(s) {
     if (s.dry) { yield say(t.key, 'advanced', `${t.key} done when (dry run): would move it to ${s.done}, PR #${pr} is ${why}`); continue; }
     if (s.close !== 'yes') {
       yield set(t.key, 'done_when=asked');
-      yield waitOn(t.key, 'grant', `${t.key}: PR #${pr} is ${why}, but config §3 ${s.closeRow} is "${s.close}": move it with desk-jira transition ${t.key} "${s.done}"`);
+      yield stepOn(t.key, `${t.key}: PR #${pr} is ${why}, but config §3 ${s.closeRow} is "${s.close}": move it with desk-jira transition ${t.key} "${s.done}"`, 'grant');
       continue;
     }
     const open = yield { type: 'open-prs', key: t.key, pr };
@@ -105,7 +105,7 @@ export function* decideDoneWhen(s) {
       const to = transitionTo(ts.list, s.done);
       if (!to) {
         yield set(t.key, 'done_when=asked');
-        yield waitOn(t.key, 'step', `${t.key}: PR #${pr} is ${why}, but no transition from ${st.status} leads to ${s.done}: move it with desk-jira transition ${t.key} <the transition to ${s.done}> (desk-jira transitions ${t.key} lists them)`);
+        yield stepOn(t.key, `${t.key}: PR #${pr} is ${why}, but no transition from ${st.status} leads to ${s.done}: move it with desk-jira transition ${t.key} <the transition to ${s.done}> (desk-jira transitions ${t.key} lists them)`);
         continue;
       }
       const r = yield { type: 'transition', key: t.key, id: to.id };

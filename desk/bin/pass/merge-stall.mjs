@@ -8,8 +8,11 @@
 // driver accounts for it: a merge or a hold, of no head or of this one, among what the driver said of it
 // (below), a loop line in the log's last LOOP_TAIL lines holding every merge (a red base, merges paused,
 // the base or the PR list unreadable), or the sync try the driver asked for at this head was asked within
-// STALL_MS or is running. A stall is a desk finding naming the PR and what the driver last
-// said of it, and the pass wakes the driver to look again. One per PR and head.
+// STALL_MS or is running. One that has just finished accounts for it too, for up to STALL_MS, until the
+// driver says something of the PR more than FRESH_MS (the age of the oldest copy it reads) after that: the
+// head it pushed may be in neither the status nor the driver's list yet. A stall is a desk finding naming
+// the PR and what the driver last said of it, and the pass wakes the driver to look again. One per PR and
+// head.
 //
 // What the driver said of a PR is `said[<pr>]` (driver-said.mjs), its record of the PR's lines in the last
 // loop that logged one, kept whether the line reached the log or was left out as a repeat (merge-driver.sh
@@ -32,7 +35,7 @@
 // is not ready, so of two heads the older is known without their times: a status's is when the pass took it,
 // which can be after the read it came from (pr-read.mjs). An update of its branch the record says was asked
 // for in the driver's last loop on it accounts for it too; the next loop's line, that it still waits for one,
-// does not, nor does an ask made again because the first gave no new head.
+// does so only where the driver logs that wait HELD, as it does a gh update's and not a sync try's (behind).
 //
 // A line saying a PR waits behind the PR first in order ("not next in order (#<front> is first)") holds
 // it, and names the front: once ready PRs have waited behind one front for TURN_MS (kept in `seen` as
@@ -43,7 +46,9 @@ import {
   prStatusOf,
   recordedPrs,
 } from '../batch-state.mjs';
+import { workerFinished } from '../fix-tries.mjs';
 import { sameHead } from '../merge-log.mjs';
+import { FRESH_MS } from '../mirror/reads.mjs';
 import { prNames } from '../recoveries.mjs';
 import {
   finishingTry,
@@ -70,7 +75,7 @@ const ACCOUNTED = /\bMERGED\b| — merging \(pinned to that commit\)$| — read 
 // The PR a line says this one waits behind.
 const FRONT = /\bnot next in order \(#([0-9]+) is first\)/;
 // A line of a PR past its wait behind another: its branch's update asked for or awaited, or its confirmation.
-const TURN_TAKEN = / -> (?:sync try asked of the pass|gh pr update-branch)\b| — (?:waiting for it$|confirming\b|(?:looked at|tried) again next loop$)/;
+const TURN_TAKEN = / -> (?:sync try asked of the pass|gh pr update-branch)\b| — (?:waiting for it$|HELD for it to land\b|confirming\b|(?:looked at|tried) again next loop$)/;
 // A loop's line that holds every PR, naming none.
 const LOOP_HOLD = /\bHOLDING on red\b|\bmerges paused: |\bbase unreadable on\b|\bcould not list (the open )?PRs\b|\bthe open PRs are unread this (loop|sweep)\b|\bgh is signed out\b|Z held: |\bGitHub reads are held for the budget\b/;
 const LOOP_TAIL = 40;
@@ -106,6 +111,12 @@ const keep = (was, s, now) => {
 // A sync try of the PR at this head that was asked within STALL_MS, or whose worker is running.
 const syncing = (t, head, now) => t.base_sync?.head === head && (now - Date.parse(t.base_sync.at) < STALL_MS
   || (t.state === 'running' && finishingTry(t) && t.fix.kind === 'sync' && t.fix.head === head));
+// A sync try of the PR at this head that finished under STALL_MS ago, where the driver's last line of the PR,
+// written at `at`, can rest on a copy of it from before the try's push.
+const justSynced = (t, head, at, now) => {
+  const ended = t?.fix?.kind === 'sync' && workerFinished(t.fix) && sameHead(t.fix.head, head) ? Date.parse(t.fix.finished) : NaN;
+  return now - ended < STALL_MS && !(at - ended > FRESH_MS);
+};
 
 // GitHub's mergeStateStatus values a green PR merges from: CLEAN, and HAS_HOOKS and UNSTABLE (a check no
 // branch rule requires is failing or pending), which GitHub merges too. BEHIND, BLOCKED, DIRTY, DRAFT and
@@ -207,7 +218,7 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
     const behind = freshLines(pr).some((l) => TURN_TAKEN.test(l)) ? null : read.find((l) => FRONT.test(l));
     const front = Number(FRONT.exec(behind)?.[1]);
     if (front && front !== pr) fronts.set(front, [...(fronts.get(front) ?? []), { pr, line: behind }]);
-    if (now - since < STALL_MS || holdingAll || syncing(t, s.head, now)) continue;
+    if (now - since < STALL_MS || holdingAll || syncing(t, s.head, now) || justSynced(t, s.head, rec?.at, now)) continue;
     if (accounts(read, s.head) || confirming(read, rec?.green, s.head, now) || updated(pr, s.head)) continue;
     stalls.push({ key: t.key, pr, head: s.head, since, last: rec?.lines?.at(-1) ?? logged ?? lines.at(-1) ?? null });
   }
@@ -216,7 +227,7 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
     const { t, s: read } = found.get(pr) ?? frontOf(pr, tickets, list, listed);
     const { head, since } = next[`front:${pr}`] = keep(was, latest(pr, read, was), now);
     if (now - since < TURN_MS || holdingAll || stalls.some((x) => x.pr === pr)) continue;
-    if (updated(pr, head ?? '')) continue;
+    if (updated(pr, head ?? '') || justSynced(t, head, said?.[pr]?.at, now)) continue;
     stalls.push({ key: t?.key ?? null, pr, head: head ?? '', since, last: behind[0].line, blocking: behind.map((b) => b.pr) });
   }
   return { seen: next, stalls };

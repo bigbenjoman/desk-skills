@@ -663,7 +663,7 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   const unsent = { images_reported: true, images_uploaded: null };
   const approve = shotDraft(unsent, EVB, { ...ranSome, ...have(['a-before.png', 'a-after.png']) });
   t('DS-492 AC3 a run that left cells whose files wait for the upload approval: the person approves it', `${approve?.call} ${approve?.action.startsWith('approve it with `DESK_UPLOAD_APPROVED=1')}`, 'person true');
-  t('DS-492 AC5 and done says the same', plan(unsent, EVB, { ...ranSome, ...have(['a-before.png', 'a-after.png']) }).endsWith('a-after.png: its file is saved, and config §3 pr-images leaves its upload to you'), true);
+  t('DS-492 AC5 and done says the same', plan(unsent, EVB, { ...ranSome, ...have(['a-before.png', 'a-after.png']) }).endsWith('a-after.png: its file is saved, and config §3 pr-images leaves its upload to a person'), true);
   t('DS-492 negative control: approved, the run\'s own call stands', /^its evidence workflow/.test(shotDraft(part, EVB, { ...ranSome, ...have(['a-before.png', 'a-after.png']) })?.why), true);
   const stuckCell = shotDraft(part, 'x _drag a.png_ _drag b.png_', { evidence: null, ...have(['a.png', 'b.png']) });
   t('DS-492 AC3 a cell nothing fills is named, with why', stuckCell?.why, '2 screenshot cell(s) left: a.png, b.png, whose files desk holds but could not put in the body');
@@ -735,7 +735,7 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
     { perm: 'yes', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], missingShots: shots([]) })?.call, 'capture');
   const unapproved = undraftCall({ key: 'T-1', images_reported: true }, { number: 740, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '_drag a.png_', reviews: [review(marker(ALL_ZERO))], checks: green },
     { perm: 'yes', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], missingShots: shots(['a.png']) });
-  t('DS-379 AC4 every file taken but the upload not approved: the person, naming the cell and the row', `${unapproved?.call} ${unapproved?.why}`, 'person 1 screenshot cell(s) left: a.png, whose files are saved, but config §3 pr-images leaves their upload to you');
+  t('DS-379 AC4 every file taken but the upload not approved: the person, naming the cell and the row', `${unapproved?.call} ${unapproved?.why}`, 'person 1 screenshot cell(s) left: a.png, whose files are saved, but config §3 pr-images leaves their upload to a person');
   t('DS-379 AC4 and what approves it', unapproved?.action.includes('DESK_UPLOAD_APPROVED=1 node ~/.claude/desk/bin/upload-images.mjs 740'), true);
   t('DS-379 an evidence workflow that fills the cells comes before a capture worker', ev(EVB, { missingShots: shots([]) })?.call, 'evidence');
   t('DS-379 a review not clean comes before a capture worker', undraftCall(tk, { number: 740, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '_drag a.png_', reviews: [review(marker(ALL_ZERO.replace('p2=0', 'p2=1')))], checks: green },

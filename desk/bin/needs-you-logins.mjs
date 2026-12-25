@@ -36,6 +36,7 @@ export function signinItems(batches, home = () => null) {
       need: `the browser profile's saved GitHub login is not signed in (${one(s.why)}), so no repo's screenshot upload with it runs; workers still start. ${display.ok ? `Sign it in, in a terminal on this machine's screen: ${SIGNIN_CMD}` : `The sign-in window has no X display (${display.why}), so first ${display.fix}`}`,
       note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
       actions: [['done', 'once it is signed in, the next pass finds the login passing, drops this item and uploads what waits'], ['not-now']],
+      doneSays: 'noted: the next pass checks the login again; once it passes this item goes and the upload queue resumes.',
       since: timeOf(s.at) } }];
   });
 }
@@ -61,6 +62,7 @@ export function trustItems(batches, home = () => null) {
 export const trustItem = (r, login, repos) => ({ r, dir: deskHome(), t: { key: `${TRUST}:${login.name}` }, item: { kind: TRUST, repoLevel: true,
   need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
   actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
+  doneSays: 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.',
   since: null } });
 
 // ---- Claude subscriptions with no owner while an owner rule is set (login-owners.mjs): one item -----
@@ -85,6 +87,7 @@ export function loginOwnerItems(home, dir, now = Date.now()) {
 export const loginOwnerItem = (r, list, dir = r.stateDir) => ({ r, dir, t: { key: OWNER_UNSET }, item: { kind: OWNER_UNSET, repoLevel: true,
   need: `${andList(list.map(unownedName))} ${list.length === 1 ? 'has' : 'have'} no owner, so this computer's login-owners rule ${list.length === 1 ? 'does not permit it' : 'permits none of them'} for pooling. Only you know whose each account is: run ${OWNER_COMMAND} for each`,
   actions: [['done', 'once each has an owner, the next read finds it and drops this item; while any has none, it stays'], ['not-now']],
+  doneSays: 'noted: the next read checks the owners again; once every Claude subscription has one this item goes; done records nothing.',
   since: null } });
 
 // ---- a Codex login desk's calls are stopped on (codex-holds.mjs loginStop): one item a login ----------

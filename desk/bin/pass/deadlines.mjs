@@ -86,7 +86,7 @@
 // `restart-log` {entry}: a line for stall-restart.jsonl, and `run-aware-log` {entry}: a line for
 // progress-run-aware.jsonl.
 import { basename } from 'node:path';
-import { set, say, waitOn, SUITE_WAIT_CEILING_MS } from './shared.mjs';
+import { set, say, stepOn, waitOn, SUITE_WAIT_CEILING_MS } from './shared.mjs';
 import { requeueStage } from '../handoff.mjs';
 import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
@@ -331,7 +331,8 @@ const slotLine = (t, w) => `${t.key}: ${slotWaitWords(w.held_by)} — its Stage 
 const collisionLine = (t, w) => `${t.key}: ${collisionWaitWords(w.collision)} — its Stage ${w.stage} session starts once that ticket stops running, ` +
   `and its ${WAITS.handoff.ms / MIN}-minute deadline runs from then`;
 
-// Ticket `t`'s waits after this pass, the lines for those escalated at `at`, and `held`, the lines for
+// Ticket `t`'s waits after this pass, the lines for those escalated at `at` (`onPr`, those of them that are a
+// step on its PR, so whoever has the ticket takes it), and `held`, the lines for
 // those full slots or a collision hold. A wait still open keeps its start, deadline and escalation; a
 // wait on another PR or stage is a new one. One past its deadline, or made the person's by its owner, is
 // escalated once, and its line said while it stays open. A wait held by full slots or a collision has no
@@ -347,6 +348,7 @@ export function nextWaits(t, at, heldBy = null, collision = null, { requeue = fa
   const was = t.waits && typeof t.waits === 'object' ? t.waits : {};
   const next = {};
   const lines = [];
+  const onPr = [];
   const held = [];
   const requeues = [];
   const logs = [];
@@ -379,9 +381,10 @@ export function nextWaits(t, at, heldBy = null, collision = null, { requeue = fa
     }
     const line = w.escalated && !logged ? escalation(t, on, w, said, at) : null;
     if (line) lines.push(line);
+    if (line && on === 'mergeability') onPr.push(line);
     next[on] = w;
   }
-  return { waits: next, lines, held, requeues, logs };
+  return { waits: next, lines, onPr, held, requeues, logs };
 }
 
 // The red base under a batch (pass/base-gate.mjs decideBaseRed) is a wait of the batch's, kept as the
@@ -530,13 +533,14 @@ export function decideDeadlines(snap) {
     const swept = nextWaits(t, snap.at, snap.slotHeld?.[t.key] ?? null, snap.collisionHeld?.[t.key] ?? null,
       { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null, runs, answer: snap.mergeAnswers?.[t.key] ?? null,
         runHold: runAware === 'on' ? rp.pause?.since ?? null : null });
-    const { lines, held, requeues, logs } = swept;
+    const { lines, onPr, held, requeues, logs } = swept;
     // A hung worker (the restart check): its line, or its restart, once the waits' own lines are said.
     const check = restartCheck(t, swept.waits, snap.at, mode, snap.dry, snap.registryRead !== false);
     const shadow = runAware === 'shadow' ? sparedCheck(t, check.waits, rp.pause, snap.at, snap.dry) : { waits: check.waits, actions: [] };
     const { waits } = shadow;
-    // An escalated wait is made the person's; one held by full slots or a file's budget waits on a slot.
-    for (const line of lines) actions.push(waitOn(t.key, 'step', line));
+    // An escalated wait is made the person's, one on its PR the ticket's assignee's; one held by full slots or
+    // a file's budget waits on a slot.
+    for (const line of lines) actions.push(onPr.includes(line) ? stepOn(t.key, line) : waitOn(t.key, 'step', line));
     for (const line of held) actions.push(waitOn(t.key, 'slot', line));
     // A wait escalated to the log goes where its cause says, or on its own list where it names none.
     for (const { list, cause, line } of logs) actions.push(cause ? waitOn(t.key, cause, line) : say(t.key, list, line));

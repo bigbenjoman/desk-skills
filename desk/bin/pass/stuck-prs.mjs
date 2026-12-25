@@ -49,7 +49,7 @@ import {
   stoppedShortPark,
 } from './shared.mjs';
 
-const STUCK_PR = 'stuck-pr';
+export const STUCK_PR = 'stuck-pr';
 const STUCK_MS = 2 * 60 * 60 * 1000;
 const stageOf = (t) => Math.max(...[t?.stage, t?.handoff_stage].map((x) => parseInt(String(x ?? ''), 10)).filter(Number.isFinite), 0);
 const tryUnderWay = (t) => t?.state === 'running' || !!(t?.fix && !t.fix.finished);
@@ -108,7 +108,7 @@ const closedRecorded = (t) => t.result?.pr != null && Number(t.pr_status?.pr) ==
 // with a clean review verdict at its head (readyToMerge), is recorded done on it so it goes to the merge
 // without waiting for a worker slot, the undraft step's Stage 7 rules deciding whether it leaves draft.
 const SENT_BACK = 'sent back to a worker that resumes the stage its last one stopped short of Stage 7 at';
-const STOPPED_PARK = 'parked after its worker stopped short of Stage 7, for the person to resume';
+const STOPPED_PARK = 'parked after its worker stopped short of Stage 7, until its park is answered';
 const fromSelfReview = (stage) => { const s = String(stage ?? '').trim(), n = parseInt(s, 10); return n > 4 || /^4b$/i.test(s); };
 function routeOf(t) {
   if (!t || tryUnderWay(t)) return null;

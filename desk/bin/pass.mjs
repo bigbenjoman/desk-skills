@@ -150,7 +150,6 @@ import {
   prParkWaits,
   promotionPr,
   readQueue,
-  readTriage,
   routedOpen,
   shippedSet,
   spinePark,
@@ -222,7 +221,6 @@ import {
   pruneTrees,
 } from './check-build.mjs';
 import {
-  CLAIM_ROW,
   claimHours,
   claimLive,
   claimQuestion,
@@ -664,11 +662,11 @@ import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
-  heldPast,
-  holdingOf,
+  itemOwner,
   keptBySession,
   outAt,
   pushClaim,
+  theirTicket,
 } from './needs-you.mjs';
 import {
   sessionProcs,
@@ -680,8 +678,6 @@ import {
 } from './new-holds.mjs';
 import {
   NOT_NOW,
-  claimsIn,
-  clearClaim,
   clearPutOff,
   expiredUnsurfaced,
   lookup,
@@ -708,6 +704,7 @@ import {
   decideUsageLimit,
   logMarkers,
 } from './pass/advance.mjs';
+import { askApprovalsStep } from './pass/ask-approvals.mjs';
 import {
   capAsksOf,
   checkTryRed,
@@ -740,8 +737,10 @@ import {
 } from './pass/budget.mjs';
 import {
   reportAction,
+  saidCause,
   unknownFindings,
 } from './pass/causes.mjs';
+import { endCheckClaims } from './pass/check-claims.mjs';
 import { childEnv } from './pass/child-reads.mjs';
 import { PASS_CLOCK } from './pass/clock.mjs';
 import {
@@ -1348,6 +1347,7 @@ import {
   undoOf,
   undoSets,
 } from './step-label.mjs';
+import * as SO from './step-owner.mjs';
 import {
   recordBaseStop,
   recordSessionStop,
@@ -1808,14 +1808,14 @@ const PHASE_HANDLERS = {
     if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
     return w.ok && !w.skipped ? w.out : '';
   },
-  report: reportAction(report),
+  report: reportAction(report, (key, mine) => whoseKey(key, mine)),
 };
 // A line under WAITING ON YOU or "waiting, nothing for you to do", by its cause.
 const sayWait = (cause, line) => report.say(cause, line);
-// The same line said by two steps (the clears step and the reconcile step, of a ticket Done in Jira
-// with its PR open) is one item: said the first time only.
-const saidWaits = new Set();
-const sayWaitOnce = (cause, line) => { if (!saidWaits.has(line)) { saidWaits.add(line); sayWait(cause, line); } };
+const { whoseStep, whoseKey } = SO.whoseSteps(() => E.repoSlug(), () => queue().tickets, triageRec); // whose step a line on a ticket is: `mine`, the person's cause, or another's
+const ownedCause = (key, mine) => { const who = itemOwner({ get slug() { return E.repoSlug(); }, stateDir: STATE, q: queue() }, key ?? ''); return who ? { cause: 'others-step', who } : mine; }; // the same for a needs-you item, by its key
+const saidWaits = new Set(); // one line said by two steps (clears and reconcile, of a ticket Done in Jira with its PR open) is said once
+const sayWaitOnce = (a) => { if (!saidWaits.has(a.line)) { saidWaits.add(a.line); sayWait(saidCause(a, whoseKey), a.line); } };
 // The soft deadline (pass/soft-deadline.mjs), from the hard limit the supervisor kills this pass at and
 // the time this process started, as the supervisor's timer did: past it, SOFT.defer(what) is true for
 // the work that can wait for the next pass, and says so once, as waiting on the next pass.
@@ -1872,7 +1872,7 @@ if (!DRY) {
   const clearing = ruleModes((id) => E.configValue(id))['reconcile-put-off-cleared'] === 'on';
   for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT)).filter((x) => !keptBySession(x) && !(clearing && putOffCleared(x, tickets)))) {
     try { if (!markResurfaced(e, STATE, PASS_AT)) continue; } catch (err) { report.failed.push(`not-now register: ${e.ticket || '-'}'s resurfacing not recorded (${err.message})`); continue; }
-    sayWait('answer', `${e.ticket || '-'}: ${e.question} — ${resurfacedLine(e, heldCount(e.ticket), Date.parse(PASS_AT))} It is no longer put off.`);
+    sayWait(ownedCause(e.ticket, 'answer'), `${e.ticket || '-'}: ${e.question} — ${resurfacedLine(e, heldCount(e.ticket), Date.parse(PASS_AT))} It is no longer put off.`);
   }
 }
 // A park the person put off with the same inputs: it stays parked, and is not asked again.
@@ -2323,9 +2323,9 @@ function keepLinks(t, needs, pr) {
   if (!needs.length) return;
   const have = queue().tickets[t.key]?.follow_on ?? [];
   const add = needs.map((why) => ({ step: CT.cutText(`${LINK_STEP}${why}`, FOLLOW_ON_MAX), row: 'jira-edit' }))
-    .filter((s) => !have.some((h) => h?.step === s.step));
+    .filter((s) => !have.some((h) => String(h?.step).split(': ').at(-1) === s.step.split(': ').at(-1))); // by its command: why it was not made may be worded otherwise now
   if (add.length) q('set', t.key, `follow_on=${JSON.stringify([...have, ...add])}`);
-  report.advanced.push(`${t.key}: ${linksLine(needs)}. Kept as follow-on steps, listed for you once ${pr ? `PR #${pr}` : 'its PR'} merges`);
+  report.advanced.push(`${t.key}: ${linksLine(needs)}. Kept as follow-on steps, listed in needs-you once ${pr ? `PR #${pr}` : 'its PR'} merges`);
 }
 
 // A worker's park against the "not now" register: the inputs the question depends on, from the
@@ -2385,7 +2385,7 @@ function clearsWhenOf(t, log, question) {
   };
   const circular = parsed.ok ? ownDraftWhy(parsed.cond, t, own) : null;
   if (circular) {
-    report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${circular}`);
+    report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, to wait for an answer: ${circular}`);
     return { kind: 'none' };
   }
   if (parsed.ok && parsed.cond.kind === 'checks-pass') {
@@ -2393,7 +2393,7 @@ function clearsWhenOf(t, log, question) {
     try { checks = headOf(parsed.cond.pr)?.checks ?? null; } catch { /* unread: nothing is refused */ }
     const bad = checksWhy(parsed.cond, { checks, preMerge: parseOperatorChecks(E.configValues('pre-merge-steps')).checks });
     if (bad?.person) {
-      report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${bad.why}`);
+      report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, to wait for an answer: ${bad.why}`);
       return { kind: 'none' };
     }
     if (bad) parsed = { ok: false, why: bad.why };
@@ -2419,7 +2419,7 @@ function clearsWhenOf(t, log, question) {
   const onGitHub = wait?.cond.kind === 'after' && githubWait(question);
   const timer = onGitHub ? { ...wait.cond, github_wait: step } : wait?.cond ?? null;
   if (onGitHub && step > SERVER_BACKOFF_STEPS) {
-    report.clears.push(`${t.key}: its park waits only on GitHub again, after ${step - 1} timers in a row on it: the ${SERVER_BACKOFF_STEPS} backoffs are spent, so it is the person's`);
+    report.clears.push(`${t.key}: its park waits only on GitHub again, after ${step - 1} timers in a row on it: the ${SERVER_BACKOFF_STEPS} backoffs are spent, so it waits for an answer`);
     return { kind: 'none' };
   } else if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
     const backoff = wait.why ? `; no reset used (${wait.why}), so it backs off ${serverDelay(step) / 60000} minutes, step ${step} of ${SERVER_BACKOFF_STEPS}` : '';
@@ -2653,9 +2653,9 @@ function closesOnPr(t, pr, body) {
   if (n == null || pr == null || (body != null && closesIssue(body, n))) return;
   const ask = (why) => {
     const text = `add "Closes #${n}" on a line of its own to PR #${pr}'s body (${t.key}), so GitHub closes #${n} at merge: ${why}`;
-    if (DRY) { sayWait('step', `${t.key}: ${text} (dry run: not put on needs-you)`); return; }
-    try { addAsk(E.repoStateOf(STATE), text); sayWait('step', `${t.key}: ${text}; on needs-you`); }
-    catch (e) { sayWait('step', `${t.key}: ${text}; it could not be put on needs-you (${lastLine(e.message)})`); }
+    if (DRY) { sayWait(whoseStep(t), `${t.key}: ${text} (dry run: not put on needs-you)`); return; }
+    try { addAsk(E.repoStateOf(STATE), text, Date.now(), { on: t.key }); sayWait(whoseStep(t), `${t.key}: ${text}; on needs-you`); }
+    catch (e) { sayWait(whoseStep(t), `${t.key}: ${text}; it could not be put on needs-you (${lastLine(e.message)})`); }
   };
   const got = shOut('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'body'], { fresh: true });
   let live = null;
@@ -3198,7 +3198,7 @@ for (const t of Object.values(queue().tickets)) {
   const done = actionRecord(HOST_DIR, t.key, c.head, c.handler);
   if (done) {
     // Desk handles a request once per head: a ran, refused or asked one is the person's from then on.
-    const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'put to you' : done.outcome}, without running,`;
+    const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'asked about' : done.outcome}, without running,`;
     toPerson(`host action ${c.handler} ${how} at ${String(c.head).slice(0, 9)}`);
     continue;
   }
@@ -3472,7 +3472,7 @@ const CLEARS_HANDLERS = {
   'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
   // Whether a park's "ticket <KEY> done" has a PR of KEY still open, as the reconcile step reads it.
   landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, String(E.configValue('default-branch') ?? '').trim() || 'main'),
-  wait: (a) => { sayWaitOnce(a.cause, a.line); },
+  wait: sayWaitOnce,
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
   'tail-after-merge': (a, s) => tailAfterMerge(s.tickets[a.key]),
   'other-merged': (a, s) => {
@@ -3542,11 +3542,10 @@ function recordAnswer(key, text, at, by) {
     given: answerDecision({ text, by, at }) });
   if (!rulingPlaced(r)) report.failed.push(`${key}: ${by}'s answer is in its briefing, but not in its Decisions (${r?.tracker?.why ?? r?.fileWhy ?? 'desk keeps no ticket file for it'})`);
 }
-// The decision is pass/route-steps.mjs decideRouteSteps: a park whose step config §4 People gives another
-// role is routed to that person under §3 jira-route, and its answer on the ticket brings it back.
-// Every Jira read and write is one of the handlers below (route-step.mjs). The routing's own reads are
-// made only for a park whose step names another person. A ticket done on an open PR held on review gaps
-// a person's call settles is routed the same way (route-steps.mjs), its gaps read from the PR's review.
+runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gateLists, perm: E.permission, dry: DRY, passAt: PASS_AT, shOut, handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) }, report }));
+// The decision is pass/route-steps.mjs decideRouteSteps: a park, or the review gaps of a done ticket's open
+// PR, whose step config §4 People gives another role is routed to that person under §3 jira-route, and their
+// answer on the ticket brings it back. Every Jira read and write is one of the handlers below (route-step.mjs).
 // The routable review gaps of ticket `key` done on an open PR (fix-tries.mjs routableGaps): a draft's
 // from desk's own review at the PR's head, read from GitHub. -> {gaps} or {why}.
 const routeGapsOf = (key) => {
@@ -3757,7 +3756,7 @@ if (anyRule(RECONCILE_MODES)) {
       const putOffs = putOffsHere();
       const keyed = RECONCILE_MODES[KEYED_WAITS] !== 'off' ? askSnapshot() : { asks: [], finished: new Set() };
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, deadRoots: DEAD_ROOTS, ledger, passAt: PASS_AT,
-        base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, putOffDir: STATE, ...keyed,
+        base: DEFAULT_BRANCH, ownerOf: (key) => ownedCause(key, null)?.who ?? null, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, putOffDir: STATE, ...keyed,
         prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT), ...worktreeSnapshot(),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },
@@ -3781,7 +3780,7 @@ if (anyRule(RECONCILE_MODES)) {
         if (!r.ok) return /^HTTP 404 /m.test(r.out) ? { exists: false } : null;
         try { return issueOf(JSON.parse(r.out)); } catch { return null; }
       },
-      wait: (a) => { sayWaitOnce(a.cause, a.line); },
+      wait: sayWaitOnce,
       'edge-owner': edgeOwner,
       contains: (a) => headContains((args) => shOut('git', ['-C', MAIN, ...args], { fresh: true }), a),
       evidence: (a, s) => {
@@ -4516,7 +4515,7 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
     const was = undoOf(t, overrides);
     if (!was) continue;
     q('set', t.key, ...undoSets(was));
-    report.advanced.push(`${t.key}: you replied undo to its relabel, so its park is yours again (${was}), and that step is not relabelled again`);
+    report.advanced.push(`${t.key}: you replied undo to its relabel, so its park is ${((o) => (o ? `${o.who}'s` : 'yours'))(ownedCause(t.key, null))} again (${was}), and that step is not relabelled again`);
   }
 }
 // What a parked ticket's worktree holds that origin does not, kept on its park for needs-you's note:
@@ -4536,7 +4535,7 @@ PASS_CLOCK.mark('claims by idle sessions'); // ---------------------------------
 // uncommitted changes it stays claimed, and its park says so once, which the digest shows as new.
 const CLAIMS = claimHours();
 const claimPush = [];
-if (CLAIMS.bad) sayWait('step', `${CLAIMS.bad} — no claim is released until it is fixed`);
+if (CLAIMS.bad) sayWait('step', `${CLAIMS.bad} — no idle claim is released until it is fixed`);
 for (const t of CLAIMS.hours > 0 ? Object.values(queue().tickets) : []) {
   const c = t.park?.claim;
   if (t.state !== 'parked' || !c?.session) continue;
@@ -4566,7 +4565,7 @@ for (const t of CLAIMS.hours > 0 ? Object.values(queue().tickets) : []) {
   if (!tr && c.dirty_at && !plan && !session) continue;
   if (!tr || plan || session) {
     q('set', t.key, 'park.claim=null');
-    const then = plan ? 'plan-first work, it waits for a session again' : session ? 'only a session takes it on, so its park stays and it needs you again' : 'its park stays and it needs you again';
+    const again = `its park stays and it needs ${ownedCause(t.key, null)?.who ?? 'you'} again`, then = plan ? 'plan-first work, it waits for a session again' : session ? `only a session takes it on, so ${again}` : again;
     report.clears.push(`${t.key}: ${tr ? idle : `session ${c.session}'s transcript is gone`}, so its claim is dropped: ${then}`);
     continue;
   }
@@ -4590,20 +4589,10 @@ for (const t of CLAIMS.hours > 0 ? Object.values(queue().tickets) : []) {
   report.clears.push(`${t.key}: ${idle}, and its worktree is clean: back to the workers, branch ${t.branch ?? 'none recorded'} kept`);
   claimPush.push({ key: `claim:${E.repoSlug()}:${t.key}:${c.at}`, text: `desk ${E.repoSlug()}: ${t.key} went back to the workers, since session ${c.session}, which claimed it, has been idle past ${CLAIMS.hours}h` });
 }
-// A check after merge claimed (needs-you.mjs claim) while the batch's archive waits on it (holdingOf) goes
-// back to the person once the claim has held that wait past the same hours, however active its session
-// is: a session that runs every few minutes would otherwise hold it for good. needs-you lists it again.
-for (const c of CLAIMS.hours > 0 ? claimsIn(REGISTER) : []) {
-  const holding = holdingOf(queue(), c.item);
-  if (!heldPast(c, holding, CLAIMS.hours)) continue;
-  const who = c.session ? `session ${c.session}'s` : `${c.person}'s`;
-  const why = `has held ${holding.flow} past ${CLAIMS.hours}h (§3b ${CLAIM_ROW})`;
-  if (!DRY) {
-    try { clearClaim(c.item, STATE); } catch (e) { report.clears.push(`${c.item}: ${who} claim ${why}, but it could not be released (${e.message}); the next pass tries again`); continue; }
-  }
-  report.clears.push(`${c.item}: ${DRY ? 'would release' : 'released'} ${who} claim: it ${why}, so needs-you lists the check for you again`);
-  if (!DRY) claimPush.push({ key: `claim:${E.repoSlug()}:${c.item}:${c.at}`, text: `desk ${E.repoSlug()}: ${c.item} is yours again: ${who} claim ${why}` });
-}
+// Claims on checks after merge (needs-you.mjs claim) that have lasted too long: pass/check-claims.mjs.
+const CHECK_CLAIMS = endCheckClaims({ register: REGISTER, q: queue(), slug: E.repoSlug(), state: STATE, hours: CLAIMS.hours, dry: DRY });
+report.clears.push(...CHECK_CLAIMS.clears);
+claimPush.push(...CHECK_CLAIMS.push);
 
 PASS_CLOCK.mark('maintenance window'); // ------------------------------------------------------
 // The weekly window (maintenance.mjs), one per computer, holds every spawn, resumes included, while it
@@ -4773,7 +4762,7 @@ const linkLines = [];
       if (failed.length) linkLines.push(`blocker link: ${key}: linked as blocked by ${failed.join(', ')}, which failed in this batch: not held, as nothing would release it: requeue or drop ${failed.length === 1 ? 'it' : 'them'}, then hold ${key} with queue.mjs hold if it still needs ${failed.length === 1 ? 'it' : 'them'}`);
       if (steps.length) {
         q('set', key, `merge_after=${[...keysOf(t.merge_after), ...steps].join('|')}`);
-        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${steps.join(', ')}, your step: built as before, merges only once ${steps.length === 1 ? 'it is' : 'they are'} Done`);
+        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${SO.stepWords(steps, SO.stepNamer(E.repoSlug(), t, rec))}: built as before, merges only once ${steps.length === 1 ? 'it is' : 'they are'} Done`);
       }
       if (!holds.length) return;
       const all = [...by, ...holds];
@@ -6552,8 +6541,8 @@ function readBasePr(qx, extra, { fresh = false } = {}) {
   const p = qx.promotion;
   if (p?.pr == null || p.merged_at) return null;
   let v = null;
-  try { v = JSON.parse(sh('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,${extra}`], { tolerant: true, fresh, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { /* unreadable */ }
-  return v?.state ? { p, v } : { pr: p.pr, unreadable: true };
+  try { v = JSON.parse(sh('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,author,reviews,${extra}`], { tolerant: true, fresh, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { /* unreadable */ }
+  return v?.state ? { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v } : { pr: p.pr, unreadable: true };
 }
 // The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
 // still to merge into the base is not red yet: the base gate takes it out of draft once they have. A
@@ -7928,7 +7917,7 @@ for (const t of Object.values(queue().tickets)) {
   const perm = E.permission('jira-comment');
   if (perm !== 'yes') {
     q('set', t.key, 'follow_on_comment=asked');
-    sayWait('grant', `${t.key}: its follow-on for after PR #${pr} merges is not on the ticket: config §3 ${E.permissionKey('jira-comment')} is "${perm}". Post it with desk-jira comment ${t.key} and this text: ${body}`);
+    sayWait(whoseStep(t, 'grant'), `${t.key}: its follow-on for after PR #${pr} merges is not on the ticket: config §3 ${E.permissionKey('jira-comment')} is "${perm}". Post it with desk-jira comment ${t.key} and this text: ${body}`);
     continue;
   }
   const posted = postOnce(t.key, mark, body);
@@ -8576,7 +8565,7 @@ runSteps({
     },
     // A ticket whose PR is not its own parks, and the steps after this one in the pass see it parked.
     park: (a) => { q('park', a.key, a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
-    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
+    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
       const s = prStatusReads[a.pr] ?? readPrStatus(a.pr);
@@ -8667,8 +8656,8 @@ runSteps({
     ...DONE_HANDLERS,
     out: (a) => out.push(a.line),
     ask: (a) => {
-      try { addAsk(E.repoStateOf(STATE), a.text); sayWait('step', `${a.key}: ${a.text}; on needs-you`); }
-      catch (e) { sayWait('step', `${a.key}: ${a.text}; it could not be put on needs-you (${lastLine(e.message)})`); }
+      try { addAsk(E.repoStateOf(STATE), a.text, Date.now(), { on: a.key }); sayWait(whoseKey(a.key), `${a.key}: ${a.text}; on needs-you`); }
+      catch (e) { sayWait(whoseKey(a.key), `${a.key}: ${a.text}; it could not be put on needs-you (${lastLine(e.message)})`); }
     },
   },
   report,
@@ -8686,7 +8675,7 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
 // digest, said in the report, and put to the person as one ask recommending keeping the change. Asks
 // are the repo's (asks.mjs), in the standing batch's folder, and one whose files are held no more goes.
 {
-  const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs your merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
+  const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs ${((o) => (o.who ? `${o.who}'s` : 'your'))(whoseStep(t))} merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
   let handle = null;
   try { handle = E.githubHandle(); } catch { handle = null; }
   const heldAt = (n) => {
@@ -8695,7 +8684,7 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
     try { return JSON.parse(r.out); } catch { return null; }
   };
   for (const { t, s } of [...drafts, ...undrafted]) {
-    const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, read: () => heldAt(s.pr) });
+    const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, read: () => heldAt(s.pr), waitOf: (hold, held) => SO.heldWait(REPO_SLUG, { hold, t: held, rec: triageRec(t.key) }) });
     if (!r || DRY) continue;
     const record = writeHoldAsks(STATE, r, (what, e) => askFailed(t, what, e));
     q('set', t.key, `hold_read=${JSON.stringify(record)}`,...(r.changed ? [`new_holds=${JSON.stringify(r.holds)}`] : []));
@@ -8891,7 +8880,7 @@ const UNDRAFT_HANDLERS = {
   fetch: (a) => git(['fetch', '-q', 'origin', DEFAULT_BRANCH, a.branch]).ok,
   'child-renames': (a) => childRenames({ head: a.head, base: `origin/${DEFAULT_BRANCH}`, git }),
   events: (a) => draftHold(a.t, a.pr),
-  'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix, { status: [...drafts, ...undrafted].find((e) => e.t.key === a.key)?.s ?? null }),
+  'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix, { status: [...drafts, ...undrafted].find((e) => e.t.key === a.key)?.s ?? null, undraft: a.undraft ?? null }),
   judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
   'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK)),
@@ -9039,7 +9028,7 @@ runSteps({
       upload: uploadPerm === 'yes' || process.env.DESK_UPLOAD_APPROVED ? 'yes' : uploadPerm,
     },
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
-    gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
+    causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
       untriggered: untriggeredOf, runOf, fault: faultOf,
       // A reopen already made at this base head is not waited on again: the check is the person's then.
@@ -9579,11 +9568,11 @@ if (onEpic.length) {
   out.push(`WAITING ON EPIC PR: ${onEpic.map((t) => `${t.key} (${epicsOf(t).map((e) => `${e}: ${e === EPIC ? ownEpic : epicStateOf(epicQueue(e), false)}`).join('; ')})`).join(', ')}`);
 }
 for (const t of Object.values(qNow.tickets).filter((r) => spinePark(r) === 'approval')) {
-  sayWait('answer', `${t.key}: SPINE APPROVAL — PR #${t.result?.pr ?? '?'} lands a strict expected-fail spec per criterion and stays draft. ` +
-    `Review them read-only first (node ${join(SHOWN_BIN, 'spine-review.mjs')} brief ${t.key}), then put one question per spec to the person (spine-review.mjs questions ${t.key} <reply>): approved, node ${join(SHOWN_BIN, 'queue.mjs')} approve ${t.key}; rejected, node ${join(SHOWN_BIN, 'queue.mjs')} reject ${t.key} "<their note>"`);
+  sayWait(whoseStep(t, 'answer'), `${t.key}: SPINE APPROVAL — PR #${t.result?.pr ?? '?'} lands a strict expected-fail spec per criterion and stays draft. ` +
+    `Review them read-only first (node ${join(SHOWN_BIN, 'spine-review.mjs')} brief ${t.key}), then ask one question per spec (spine-review.mjs questions ${t.key} <reply>): approved, node ${join(SHOWN_BIN, 'queue.mjs')} approve ${t.key}; rejected, node ${join(SHOWN_BIN, 'queue.mjs')} reject ${t.key} "<their note>"`);
 }
 for (const t of Object.values(qNow.tickets).filter((r) => spinePark(r) === 'specs')) {
-  sayWait('step', `${t.key}: SPINE SPECS — ${(t.spine_check?.problems ?? []).join('; ') || 'the check failed'}. No approval is offered: ` +
+  sayWait(whoseStep(t), `${t.key}: SPINE SPECS — ${(t.spine_check?.problems ?? []).join('; ') || 'the check failed'}. No approval is offered: ` +
     `send it back with what to fix, node ${join(SHOWN_BIN, 'queue.mjs')} reject ${t.key} "<note>"`);
 }
 // An approved spine merges under the batch's merge rules: the merge driver where §3 grants it, else
@@ -9593,12 +9582,7 @@ const merger = spineMerger(qNow);
 // (DS-1221): the person's steps; tickets in no batch nothing builds, to admit; and the merge order, a
 // ticket a worker builds in one of the repo's batches or another ticket's code triage gated the merge on.
 let batchKeysNow;
-const mergeWaits = (t) => {
-  let rec = null;
-  try { rec = readTriage(STATE, t.key); } catch { /* no record: no key reads as a step from it */ }
-  const m = mergeAfterKinds(t, { keys: (batchKeysNow ??= repoBatchKeys(REPO_SLUG, [qNow])), rec, ...personLabels() });
-  return { steps: m.steps, admit: m.admit, order: [...m.order, ...m.gate] };
-};
+const mergeWaits = (t, rec = triageRec(t.key)) => SO.mergeSteps(REPO_SLUG, t, rec, mergeAfterKinds(t, { keys: (batchKeysNow ??= repoBatchKeys(REPO_SLUG, [qNow])), rec, ...personLabels() }));
 const admitWords = (keys) => `${keys.join(', ')}, in no batch, so nothing builds ${keys.length === 1 ? 'it' : 'them'}: admit ${keys.length === 1 ? 'it' : 'them'} with /desk-admit ${keys.join(' ')}`;
 for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true && r.state === 'done' && r.result?.pr != null)) {
   const n = t.result.pr;
@@ -9606,7 +9590,7 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
   if (readPr(n) === 'MERGED') continue;
   const w = mergeWaits(t);
   if (w.steps.length) {
-    sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after your step ${w.steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold`);
+    sayWait(w.cause, `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${w.words} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold`);
     continue;
   }
   if (w.admit.length) {
@@ -9617,7 +9601,7 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
     sayWait('priority', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${w.order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${w.order.length === 1 ? 'it' : 'them'} done lifts the hold`);
     continue;
   }
-  sayWait('step', `${t.key}: SPINE APPROVED — merge PR #${n} once it is green (${merger.rows}, so no merge driver merges it); what is held behind it is released once it merges`);
+  sayWait(whoseStep(t), `${t.key}: SPINE APPROVED — merge PR #${n} once it is green (${merger.rows}, so no merge driver merges it); what is held behind it is released once it merges`);
 }
 // Out of draft and green with no merge driver to merge it (config §3, or the batch declined at Stage 3):
 // the person merges it, so it is put to them, and handed to the check-in digest under a supervisor.
@@ -9632,70 +9616,70 @@ if (!merger.driver && undrafted.length) {
   const shadowHolds = (() => { try { return REPO_SLUG == null ? {} : shadowItems(REPO_SLUG); } catch { return {}; } })();
   for (const { t, s } of undrafted) {
     if (t.approved === true || s.mergeable === 'CONFLICTING') continue;
-    const g = evaluateGate(s.checks, gateCfg);
+    const g = evaluateGate(s.checks, gateCfg), whose = whoseStep(t), taker = whose.who ?? 'you'; // who merges it once nothing holds it
     if (g.state !== 'pass') {
       // Green but for an extra check: said, naming it, so nobody merges it on the required checks alone.
       // Every reason the gate gives is an extra check's: read off the full gate, so a head whose only
       // success is a passed extra check is still held by name rather than said nothing about.
       const extraWaits = g.reasons.filter((r) => r.startsWith('merge extra check '));
       if (extraWaits.length && extraWaits.length === g.reasons.length) {
-        sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and its required checks are green, but ${extraWaits.join('; ')} (§4 Merge extra checks): do not merge it yet; the pass that reads it passed puts it to you to merge`);
+        sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and its required checks are green, but ${extraWaits.join('; ')} (§4 Merge extra checks): do not merge it yet; the pass that reads it passed puts it to ${taker} to merge`);
       }
       continue;
     }
     const shadowHeld = shadowHeldLabel(shadowHolds, s.pr);
     if (shadowHeld) {
       // Nobody's step: a later pass logs the local review (rerun), as a merge-order hold waits on another PR.
-      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but ${shadowHeld}: do not merge it yet; the pass that logs a clean shadow review puts it to you to merge`);
+      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but ${shadowHeld}: do not merge it yet; the pass that logs a clean shadow review puts it to ${taker} to merge`);
       continue;
     }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
     // and the PR is put to them to merge only once the pass has lifted the last one.
-    const { steps, admit, order } = mergeWaits(t);
+    const { steps, admit, order, words, cause } = mergeWaits(t);
     if (steps.length) {
-      sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after your step ${steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold and puts it to you to merge`);
+      sayWait(cause, `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${words} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold and puts it to ${taker} to merge`);
       continue;
     }
     if (admit.length) {
-      sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${admitWords(admit)}: do not merge it yet; the pass that reads ${admit.length === 1 ? 'it' : 'them'} Done lifts the hold and puts it to you to merge`);
+      sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${admitWords(admit)}: do not merge it yet; the pass that reads ${admit.length === 1 ? 'it' : 'them'} Done lifts the hold and puts it to ${taker} to merge`);
       continue;
     }
     if (order.length) {
-      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${order.length === 1 ? 'it' : 'them'} done lifts the hold and puts it to you to merge`);
+      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${order.length === 1 ? 'it' : 'them'} done lifts the hold and puts it to ${taker} to merge`);
       continue;
     }
     const firsts = keysOf(t.merge_order);
     if (firsts.length) {
-      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after the PR of ${firsts.join(', ')} (merge order): do not merge it yet; the pass that reads that PR merged lifts the hold and puts it to you to merge`);
+      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after the PR of ${firsts.join(', ')} (merge order): do not merge it yet; the pass that reads that PR merged lifts the hold and puts it to ${taker} to merge`);
       continue;
     }
     // A head a fix try pushed CI-first still owes its desk review whatever route the fix tries step took:
     // a review-thread read that failed, or a review try picked but not requeued, sets no sentNow, and must
     // not put an unreviewed head to the person to merge. A clean verdict read at it this pass lifts that; the
     // next pass reads the head again and sends its review try, so the wait is not the person's.
-    const sent = sentNow.get(t.key);
+    const sent = sentNow.get(t.key), merges = whose.who ? `${whose.who} merges it` : 'merge it yourself';
     const owed = !sent && reviewOwedHold(t, s, { grant: !!E.mergeGrant(queue()).by, review: localReviewSet(E.configValue('local-review')), cleanNow, stateChecks: stateRow.checks });
     // Changes requested are put to the person first, a try sent or not, and the line keeps whichever hold
     // applies: they are told to merge only where no try was sent and no review is owed. A stuck owed review
     // is said as its own hold.
     if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED' && sent !== 'stuck') {
-      const then = sent ? `, and this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to you to merge`
+      const then = sent ? `, and this pass sent it a ${sent} try: do not merge it yet; once that try is done, ${whose.who ? merges : 'the pass puts it to you to merge'}`
         : owed ? ', and a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head'
-          : `, and no merge driver merges it (${merger.rows}): work the feedback first, then merge it yourself`;
-      sayWait('step', `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it${then}`);
+          : `, and no merge driver merges it (${merger.rows}): work the feedback first, then ${merges}`;
+      sayWait(whose, `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it${then}`);
       continue;
     }
     // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
     if (sent) {
-      if (sent === 'stuck') sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
-      else sayWait('handoff', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
+      if (sent === 'stuck') sayWait(whose, `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
+      else sayWait('handoff', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to ${taker} to merge`);
       continue;
     }
     if (owed) {
       sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head`);
       continue;
     }
-    sayWait('step', `${t.key}: READY TO MERGE — PR #${s.pr} is out of draft and green, and no merge driver merges it (${merger.rows}): merge it yourself${feedbackFirst ? ' once no review thread is left unresolved' : ''}, pinned to its head (gh pr merge ${s.pr} --repo ${GH_REPO} --match-head-commit <sha>)`);
+    sayWait(whose, `${t.key}: READY TO MERGE — PR #${s.pr} is out of draft and green, and no merge driver merges it (${merger.rows}): ${merges}${feedbackFirst ? ' once no review thread is left unresolved' : ''}, pinned to its head (gh pr merge ${s.pr} --repo ${GH_REPO} --match-head-commit <sha>)`);
   }
 }
 // A live driver gets one pass to release its planned holds; ones it excludes or misses are ours.
@@ -9761,7 +9745,7 @@ const parkNotes = new Map();
     const [owner, ...rest] = w.path;
     const holds = w.path.slice(0, -1).map((k, i) => `${k} is held behind ${rest[i]}`);
     sayWait('step', `${w.park}: CYCLE — ${andList([w.park, ...w.path.slice(0, -1)])} wait on each other: ${w.park} is parked until PR #${w.pr} (${owner}) merges, and ${andList(holds)}` +
-      `${conflict ? `. ${conflict}` : ''}. Neither moves until you answer ${w.park}'s park or release ${owner} (${E.releaseCommand(owner)})`);
+      `${conflict ? `. ${conflict}` : ''}. Neither moves until ${w.park}'s park is answered or you release ${owner} (${E.releaseCommand(owner)})`);
   }
   // A park on another repo's PR merging (prParkWaits reads only this repo's) is noted once that PR
   // is closed unmerged, through the read the park check already made. A read that fails leaves it
@@ -9911,7 +9895,7 @@ const epicNow = (() => {
   const due = epicOn && epicDue(qx);
   if (!due) return { epicOn, due };
   return {
-    epicOn, due, promotion: qx.promotion ?? null, tickets: qx.tickets, epicPr,
+    epicOn, due, promotion: qx.promotion ?? null, tickets: qx.tickets, epicPr, approval: SO.batchPrStep(REPO_SLUG, qx),
     // The person-use floor is re-read here: the tickets and audits this pass started may have taken it.
     bf, baseFixLive, baseFix: baseFix != null, baseFixRoom: baseTryRoom(), noRoom: noBaseTryRoom(), baseWt,
     readyPerm: E.classPerm('undraft'), readyKey: E.classKey('undraft'), base: BASE, source: SOURCE, repo: GH_REPO, dry: DRY,
@@ -10136,7 +10120,7 @@ let capDropFailed = false, spellFailed = false;
 // The report's lines after the ledger (pass/report.mjs decideReportLines): a §4 Merge hold on the
 // promotion, overridden calls, the review rows, WAITING ON YOU, BLOCKED ON ANSWERS, the held-back,
 // resume and reboot waits, put-off parks asked again, PARKED and the rest, and the base drift.
-const blocked = blockedOf(all);
+const isTheirs = (t) => theirTicket({ slug: E.repoSlug(), stateDir: STATE }, t), blocked = blockedOf(all).filter((r) => !isTheirs(r)); // another person's question is not the person's
 const heldBack = all.filter((r) => r.state === 'triaged' && (r.open_questions ?? 0) === 0 && collidesWithRunning(r));
 // A put-off park whose inputs changed (pass/report.mjs decidePutOffRefresh) gets its refreshed inputs
 // only onto the park it read: a requeue or answer landing during the remote read stands. Each park's
@@ -10176,7 +10160,7 @@ runPhase({
     try { reviewClash = E.reviewRows().clash; } catch { /* no rows to compare */ }
     return {
       ...baseSnapshot(), tickets: qx.tickets, report, drift, answerBin: join(SHOWN_BIN, 'answer.mjs'),
-      base: BASE, source: SOURCE, promotion: qx.promotion,
+      base: BASE, source: SOURCE, promotion: qx.promotion, approval: SO.batchPrStep(REPO_SLUG, qx),
       overrides: readDecisions(STATE).overrides, overridesSeen: seenRead('overrides-reported.json', JSON.parse, []),
       reviewClash, reviewSeen: reviewClash ? seenRead('review-rows-reported.txt', (x) => x, '') : '',
       blocked, heldBack: heldBack.map((r) => ({
@@ -10223,7 +10207,7 @@ PASS_CLOCK.mark('verdict'); // -------------------------------------------------
 const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
-  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
+  theirs: SO.theirParks(Object.values(qEnd.tickets), isTheirs, (t) => answered(STATE, { ticket: t.key, at: t.park.since })), parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
   clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);
@@ -10236,7 +10220,7 @@ const SLUG = E.repoSlug();
 const push = [];
 runPhase({
   name: 'verdict',
-  snapshot: () => ({ ...verdictSnap, slug: SLUG, isRepair: (k) => [DEFAULT_BRANCH, BASE].some((b) => b && E.isBaseRedKey(k, b)) }),
+  snapshot: () => ({ ...verdictSnap, slug: SLUG, heldWait: (x) => SO.heldWait(SLUG, { ...x, rec: x.t && triageRec(x.t.key) }), isRepair: (k) => [DEFAULT_BRANCH, BASE].some((b) => b && E.isBaseRedKey(k, b)) }),
   decide: decideVerdict,
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,

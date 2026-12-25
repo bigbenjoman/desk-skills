@@ -499,7 +499,7 @@ check "DS-557 AC3 a link to another project is not made: the ticket parks on its
 check "DS-557 AC3 a link to a ticket that does not exist keeps desk-jira's reason" \
   'kept L-4 "desk-jira refused it (desk-jira: Issue Does Not Exist (404)): desk-jira link L-4 relates-to L-404"'
 check "DS-557 a Blocks link is never made by the pass, and is kept for the person" \
-  '! grep -q "^link L-5" "$T/jira-calls" && kept L-5 "a Blocks link changes the order tickets spawn in, so it is yours to make: desk-jira link L-5 blocked-by L-2"'
+  '! grep -q "^link L-5" "$T/jira-calls" && kept L-5 "a Blocks link changes the order tickets spawn in, so a person makes it: desk-jira link L-5 blocked-by L-2"'
 check "DS-557 AC3 a request that does not read parks with the reason, waiting for an answer" \
   '[ "$(field L-10 state)" = "\"parked\"" ] && field L-10 park.question | grep -qF "Issue links not made: the request does not read" && [ "$(field L-10 park.clears_when.kind)" = "\"none\"" ]'
 export DESK_CONFIG="$T/config-la.md"

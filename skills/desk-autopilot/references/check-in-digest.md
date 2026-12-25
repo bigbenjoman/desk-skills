@@ -228,7 +228,8 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   base-red repair. Red or rerunning at that head, its key is in `push_keep` instead: never send one,
   and keep it among the remembered keys only if it is there already, adding none that is not. So a
   held PR pushed as green is not pushed again when it turns green at that head once more, and one
-  never pushed is pushed once it is.
+  never pushed is pushed once it is. One that is someone else's step is not pushed: its ticket is
+  assigned to them, or it waits on an approval of a PR the person's own account opened.
 - **Applied by default, on `batched`.** Where a ticket's pin sets `question-handling` to `batched`, a
   park recommending a call desk may not take for its worker (`AUTOPILOT_PARK_RECOMMENDS`, a design
   or wording call without §3 `autopilot-judgement` `yes`) takes its recommendation once this page has
