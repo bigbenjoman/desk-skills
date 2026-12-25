@@ -133,6 +133,18 @@ describe('Routing & capacity', () => {
     }
   });
 
+  it('a limit on Go still shows with fallback off or Go out of the order, for the repos set to code on it', async () => {
+    const { usable: _, why: __, ...unused } = CHAIN.vendors[0];
+    for (const chain of [{ ...CHAIN, on: false }, { ...CHAIN, order: ['codex'], vendors: [CHAIN.vendors[1]], unused: [unused] }]) {
+      await show(snap([repo('desk', 'disputed', 1)], { fallback_chain: chain }));
+      expect(pool('go').textContent).toContain('OpenCode GoHeldplusIts 7-day hold until 27 Dec 2026, 17:00 UTC is disputed');
+      cleanup(); client.clear();
+      await show(snap([repo('desk', 'empty')], { fallback_chain: chain }));
+      expect(pool('go').textContent).toContain('OpenCode GoNot a fallback');
+      cleanup(); client.clear();
+    }
+  });
+
   it('AC2 with no worker, eligible time idle since a reset that has gone by is told from having no ready work', async () => {
     vi.setSystemTime(RESET + 12 * MIN);
     const { rerender, go, get } = await show(snap(incident('missed')));

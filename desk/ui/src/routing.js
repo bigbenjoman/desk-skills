@@ -184,8 +184,9 @@ export function poolsOf(snapshot, now) {
   const go = [...(chain?.vendors ?? []), ...(chain?.unused ?? [])].find((v) => v.vendor === 'go' && v.subscription);
   const goCard = () => {
     const card = { vendor: 'go', id: 'go', name: VENDOR.go, account: go.subscription.name }, unused = noFallback(chain, 'go');
-    if (unused) return { ...card, dispute: null, ...notFallback(unused, 'go') };
-    return cardOf({ ...card, held: heldOn('go', go.subscription.name), why: go.usable ? null : go.why, over: over('go') });
+    // A limit on it holds the repos set to code on it, whatever the fallback order says. One out of the order has no `usable`.
+    const read = cardOf({ ...card, held: heldOn('go', go.subscription.name), why: go.usable === false ? go.why : null, over: over('go') });
+    return read.status === ELIGIBLE && unused ? { ...read, ...notFallback(unused, 'go') } : read;
   };
   return [
     ...(subs?.claude ?? []).filter((s) => !s.off && (s.is_default || s.pinned?.length)).map((s) => own('claude', s)),
