@@ -46,7 +46,7 @@ function settingsWhy(e, home, cwd) {
   if (e.code === 'ENOENT') return 'python3 did not start';
   const last = String(e.stderr ?? '').trim().split('\n').at(-1).replace(/^\w+(?:Error|Exception): /, '');
   const shown = [[home, "the login's folder"], [cwd, 'the checkout'], [E.HOME, '~']].reduce((s, [path, name]) => (path.length > 1 ? s.replaceAll(path, name) : s), last);
-  return shown.replace(/[^\x20-\x7e]|[`<>@]/g, "'").slice(0, 160) || 'its check failed and said nothing';
+  return shown.replace(/[^\x20-\x7e]|[`<>@]/g, "'") ||'its check failed and said nothing';
 }
 // nativeConfig's reading, or which policy file refused the login's settings and why.
 //   -> { cfg } | { refused: { policy, why, fix } }
@@ -119,10 +119,10 @@ export function fixedExec(args, env, cwd, review = false, profile = null) {
   const no = (why, fix = null) => ({ refused: { policy: POLICY, why, fix } });
   if (!Array.isArray(args) || args[0] !== 'exec' || args.at(-2) !== '--') return no('it is not one codex exec call that ends in a prompt');
   const inherited = inheritedNames(env);
-  if (inherited.length) return no(`the environment sets ${inherited.join(', ').slice(0, 120)}, which could change the model or where it runs`, `Unset ${inherited.join(', ')} where desk starts`);
+  if (inherited.length) return no(`the environment sets ${inherited.join(', ')}, which could change the model or where it runs`, `Unset ${inherited.join(', ')} where desk starts`);
   const codingWorker = env.DESK_AUTOPILOT_WORKER === '1' && !review;
   if (codingWorker && !qualifiedRoute(configuredRoute(), env.CODEX_HOME)) return no("a coding worker's call is not on the repo's coding subscription");
-  const badFlag = (flag) => no(`it passes ${String(flag).slice(0, 60)} in a form the policy does not allow`);
+  const badFlag = (flag) => no(`it passes ${flag} in a form the policy does not allow`);
   let model;
   let sandbox = profile ? 'read-only' : undefined;
   for (let i = 1; i < args.length - 2; i++) {
@@ -143,7 +143,7 @@ export function fixedExec(args, env, cwd, review = false, profile = null) {
   const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
   const native = readNative(home, cwd, sandbox === 'read-only' && !codingWorker ? model : null);
   if (native.refused) return native;
-  if (!isFixedNativeModel(model)) return no(model ? `${model.slice(0, 60)} is not a model desk can verify` : 'it names no model');
+  if (!isFixedNativeModel(model)) return no(model ? `${model} is not a model desk can verify` : 'it names no model');
   if (!readCatalog({ CODEX_HOME: home }).models?.includes(model)) return no(`the login's catalog does not list ${model}`);
   if (codingWorker && model !== native.cfg.model) return no(`a coding worker runs on the login's own model, ${native.cfg.model}`);
   if (profile && native.cfg.sandboxMode !== false) return no('the Codex settings name a sandbox_mode, which would drop the permission profile it runs under');

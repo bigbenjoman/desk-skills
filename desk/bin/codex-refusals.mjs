@@ -3,6 +3,7 @@
 // state directory until a review's call there passes the policy.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
 
 // The flags whose value is a path on this computer, which no PR text may carry.
@@ -12,14 +13,16 @@ const PATHS = ['--cd', '--output-last-message'];
 function shownArgs(args) {
   if (!Array.isArray(args)) return 'none';
   const at = args.indexOf('--');
-  return (at < 0 ? args.slice(0, 1) : args.slice(0, at)).map((a, i) => (PATHS.includes(args[i - 1]) ? '…' : String(a))).join(' ').slice(0, 140);
+  const own = args.filter((_, i) => i < (at < 0 ? 1 : at));
+  return own.map((a, i) => (PATHS.includes(own[i - 1]) ? '…' : a)).join(' ');
 }
+const line = (s, n) => clipText(s.replace(/\s+/g, ' ').trim(), n);
 
 // What stopped a call: `policy` the file that refused it, `why`, and `fix` the person's step where the
 // cause is a setting of theirs. `blocked` marks a login's own block, which needs-you lists as the login's.
 //   -> { policy, why, fix, blocked, text }, `text` within the 400 characters verdict.mjs takes as a fault
 export const refusal = ({ policy, why, fix = null, blocked = false }, args) => ({ policy, why, fix, blocked,
-  text: `${policy} refused the Codex call: ${why.slice(0, 180)}; arguments: ${shownArgs(args)}` });
+  text: `${policy} refused the Codex call: ${line(why, 180)}; arguments: ${line(shownArgs(args), 140)}` });
 
 const refusalPath = (state) => join(state, 'codex-policy-refusal.json');
 
