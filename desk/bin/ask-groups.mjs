@@ -52,7 +52,7 @@ import { keptOpenPrs } from './pass/pr-lists.mjs';
 import { personName, unsetRow } from './route-step.mjs';
 import { actName } from './step-acts.mjs';
 import { ASK_PREFIX } from './unblock-backlog.mjs';
-import { actionOf, askedOf, byRank, unblockView } from './unblock-view.mjs';
+import { actionOf, askedOf, byRank, unblockView, unreadAsks } from './unblock-view.mjs';
 
 const VERSION = 1;
 const KEEP_MS = 14 * 24 * 60 * 60 * 1000;
@@ -244,6 +244,7 @@ function whyLeft(m, i, keys, verb) {
   if (verb !== 'not-now' && waitAsk(i, m)) return `${i.t.key} waits on ${m.key} but asks something of its own, which ${verb} here does not say. Answer that one on its own.`;
   if (verb !== 'not-now' && heldOn(i, m.key)) return `${i.t.key} is held behind ${m.key} and asks whether to start without it, which ${verb} here does not say. Answer that one on its own.`;
   if (holdsWrite(i)) return `${i.t.key} waits for you to approve the exact text of a write, which ${verb} here does not show. Answer that one on its own.`;
+  if (hidesAsk(i)) return `${i.t.key} has an open question desk cannot read now, so ${verb} here would settle one you were not shown. Answer that one on its own.`;
   if (personStepPark(i.t)) return `${i.t.key} is your own step, which no worker takes. Once it is Done in Jira, drop it from the batch on its own.`;
   return `${verb} does not answer ${i.t.key}, which takes ${i.actions.map(([a]) => a).join(', ')}. Answer that one on its own.`;
 }
@@ -263,12 +264,14 @@ const STANDS_FOR = { answer: ['resume'], resume: ['answer'], done: ['resume', 'a
 // Whether item `i` is a park on a write awaiting approval, its text on it or, where the park is incomplete, missing.
 // A feature's spine asks for approval in the same words, and takes `approve` as its own answer.
 const holdsWrite = (i) => !!approveOf(i.t) || (asksApproval(i.t.park?.question) && !i.actions?.some(([a]) => a === 'approve'));
+// Whether item `i` is a ticket with an open question desk cannot read, so no list has shown it (unreadAsks).
+const hidesAsk = (i) => (i.t.open_questions ?? 0) > 0 && unreadAsks(i.t, triageOf(i.r, i.t.key)) > 0;
 // The answers that put an ask off.
 const PUTS_OFF = ['not-now', 'waiting'];
-// The answers that never send such a write on. Any other is given on the ticket itself.
+// The answers that never send such a write on, nor settle such a question. Any other is given on the ticket itself.
 const SENDS_NOTHING = [...PUTS_OFF, 'drop'];
 function actionFor(i, verb, words = '') {
-  if (holdsWrite(i) && !SENDS_NOTHING.includes(verb)) return null;
+  if (!SENDS_NOTHING.includes(verb) && (holdsWrite(i) || hidesAsk(i))) return null;
   const takes = (i.actions ?? []).map(([a]) => a.split(' ')[0]);
   // Done on a ticket for a session says the person finished it; what they saw goes to its worker instead.
   if (i.kind === 'session' && verb === 'done' && words && !i.t.park?.session_step) return takes.includes('resume') ? 'resume' : null;

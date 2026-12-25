@@ -5,7 +5,7 @@
 // buildAsks over in-memory maps, then the real list, an answer and a check-in over fixture queues under a
 // throwaway HOME, DESK_HOME and config root. Nothing touches your real ~/.claude or state.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -231,6 +231,14 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   triage('R-2', ['Approve the production price?']);
   const res = cli('answer', String(g.n), 'approve'), left = JSON.parse(readFileSync(queueOf('acme__ready'), 'utf8')).tickets;
   t('and approving it reaches no question triage has asked since', [res.code, /R-2[^\n]*: not recorded, as it asks something else/.test(res.out), left['R-1'].open_questions, left['R-2'].open_questions], [11, true, 0, 1]);
+  // The plan's own question beside triage's is shown too, and one whose record is gone settles nothing unseen.
+  place('acme__ready', { 'R-1': { ...waits, open_questions: 2, plan_questions: ['R-1 is blocked by K-9: confirm it can start without it'] }, 'R-2': waits, 'R-3': { ...held('R-1'), lane: 'A', open_questions: 1 } });
+  for (const k of ['R-2', 'R-3']) rmSync(join(process.env.HOME, '.desk-autopilot', 'acme__ready', 'triage', `${k}.json`));
+  const l = askList(), of = (k) => l.groups.find((x) => keys(x).includes(k)), said = (k) => of(k).members.find((m) => m.key === k).detail;
+  t('a question the plan added is shown beside triage\'s, and is in no production group', [said('R-1'), of('R-1').act === 'prod'], ['OK to run the migration on production? · R-1 is blocked by K-9: confirm it can start without it', false]);
+  t('one desk cannot read is said to be, never a hold\'s text in its place', [said('R-2'), said('R-3')], Array(2).fill('1 open question(s) desk cannot read now'));
+  const blind = ['approve', 'done', 'answer'].map((verb) => cli('answer', String(of('R-2').n), verb, ...(verb === 'answer' ? ['Yes.'] : [])));
+  t('and takes no answer that would settle it', [blind.map((r) => [r.code, r.out.includes('cannot read now')]), JSON.parse(readFileSync(queueOf('acme__ready'), 'utf8')).tickets['R-2'].open_questions], [Array(3).fill([11, true]), 1]);
 }
 {
   // DS-1815 AC2: the refused candidates' one item is a numbered ask, with the drafts as its recommendation.

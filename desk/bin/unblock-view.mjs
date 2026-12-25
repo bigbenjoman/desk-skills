@@ -45,7 +45,7 @@
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isHeld, openUnknowns, personStepPark, promotedAt, promotionHolds, promotionReadiness, RESTING, routedOpen, unfinishedPark } from './batch-state.mjs';
+import { isHeld, openQuestionList,personStepPark, promotedAt, promotionHolds, promotionReadiness, RESTING, routedOpen, unfinishedPark } from './batch-state.mjs';
 import { archiveMarker, listBatches } from './batches.mjs';
 import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
@@ -109,12 +109,16 @@ const ACTIONS = [
 ];
 export const actionOf = (question) => ACTIONS.find(([, re]) => re.test(String(question ?? '')))?.[0] ?? null;
 
-// What ticket `t` asks its person, in full, given its triage record `rec`: its park's own question, or every
-// question triage left open, which a hold's text beside them never stands for. Null where it asks nothing.
+// Whether ticket `t` asks the questions its triage and plan left open, rather than its park's own.
+const asksTriage = (t) => (t?.open_questions ?? 0) > 0 && !(t.state === 'parked' && !isHeld(t));
+// How many of those cannot be read, its triage record `rec` being gone or short of them (triage runs again).
+export const unreadAsks = (t, rec) => (asksTriage(t) ? Math.max(0, t.open_questions - openQuestionList(rec?.unknowns, t).length) : 0);
+// What ticket `t` asks its person, in full, given `rec`: its park's own question, or every question left open,
+// saying how many cannot be read. A hold's text never stands for those. Null where it asks nothing.
 export function askedOf(t, rec) {
-  const park = t?.park?.question ?? null;
-  if (!((t?.open_questions ?? 0) > 0) || (t.state === 'parked' && !isHeld(t))) return park;
-  return openUnknowns(rec?.unknowns, t).join(' · ') || (park ?? `${t.open_questions} triage question(s) open`);
+  if (!asksTriage(t)) return t?.park?.question ?? null;
+  const unread = unreadAsks(t, rec);
+  return [...openQuestionList(rec?.unknowns, t), ...(unread ? [`${unread} open question(s) desk cannot read now`] : [])].join(' · ');
 }
 
 // The code root `n` shares, from the words it has. A question of triage's: the one all of those still
@@ -124,8 +128,8 @@ export function askedOf(t, rec) {
 function sharedAction(n, { step = false, why = null } = {}) {
   const rec = n.outside ? null : n.b?.triage?.(n.key), question = n.t && !personStepPark(n.t) ? n.t.park?.question : null;
   if (why === 'triage-questions') {
-    const all = new Set(openUnknowns(rec?.unknowns, n.t).map(actionOf));
-    return all.size === 1 ? [...all][0] : null;
+    const all = new Set(openQuestionList(rec?.unknowns, n.t).map(actionOf));
+    return all.size === 1 && !unreadAsks(n.t, rec) ? [...all][0] : null;
   }
   const words = step || n.outside ? [question, rec?.summary, ...blockerEntries(n).map((e) => e.summary)] : [question];
   return words.map(actionOf).find(Boolean) ?? null;

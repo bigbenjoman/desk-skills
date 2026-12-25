@@ -121,6 +121,11 @@ export const openUnknowns = (unknowns, t) => {
   return unknownsOf(unknowns).filter((u) => !done.has(u));
 };
 
+// Every question ticket `t` has open, each once: its triage record's `unknowns` not yet answered, then the ones
+// plan-batch added when it seeded the queue entry (`plan_questions`).
+export const openQuestionList = (unknowns, t) => [...new Set([...openUnknowns(unknowns, t), ...(Array.isArray(t?.plan_questions) ? t.plan_questions : [])]
+  .map((s) => String(s).replace(/\s*\n\s*/g, ' ').trim()).filter(Boolean))];
+
 // The PR state the last pass recorded for a done ticket's PR (pr_status), or null when none was read.
 // Nothing here calls GitHub.
 export const prStatusOf = (t) => (t?.state === 'done' && t.result?.pr != null && t.pr_status?.pr === t.result.pr ? t.pr_status : null);
