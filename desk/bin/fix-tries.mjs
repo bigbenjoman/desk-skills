@@ -113,7 +113,7 @@ import {
   plainLines,
   statesPhrase,
 } from './review-plain.mjs';
-import { stepFits } from './workflow-yaml.mjs';
+import { parseOperatorChecks, stepFits } from './workflow-yaml.mjs';
 import {
   existsSync,
   readFileSync,
@@ -148,7 +148,7 @@ export function rerunGate(failing, reasons = []) {
   return runs.length ? { runs, gate: { pending: [], failedRuns: runs, reasons, failing: failing.map((f) => ({ name: f.name, runId: f.runId ? String(f.runId) : null })) } } : null;
 }
 
-export { parseOperatorChecks } from './workflow-yaml.mjs';
+export { parseOperatorChecks };
 
 export const runUrl = (repo, id) => (id ? `https://github.com/${repo}/actions/runs/${id}` : null);
 export const tries = (n) => `${n} fix ${n === 1 ? 'try' : 'tries'}`;
@@ -208,6 +208,11 @@ function splitFailing(failing, ctx) {
 // Of a gate's failing checks, those a worker fixes (splitFailing's `mine`): what the pass hands staleBase,
 // and stale-base.mjs hands staleCall, so the merge driver decides on the same checks.
 export const workerChecks = (failing, ctx) => splitFailing(failing, ctx).mine;
+// The §4 rows workerChecks splits by, as the config has them: a row that cannot be read names no check.
+export function ownerRows() {
+  const row = (id) => { try { return parseOperatorChecks(configValues(id)).checks; } catch { return []; } };
+  return { builds: row('check-builds'), operator: row('operator-checks'), premerge: row('pre-merge-steps') };
+}
 
 // Every `stuck` call carries `act`, what the person does about it as its code (step-acts.mjs), which the
 // unblock map joins steps by. This is the code of a try no worker takes, by its kind.
@@ -1012,10 +1017,10 @@ function reviewTriesLeft(done) {
 // Whether no review fix try is left (reviewTriesLeft).
 export const reviewTriesSpent = (done) => reviewTriesLeft(done) <= 0;
 // Whether ticket t's PR is out of review tries at `head`: recorded stuck there on a review not clean
-// (reviewFix), or on none readable (reviewTry), after the tries for it. Not where a gap still open is the
-// person's call, which another review only finds again.
+// (reviewFix), or on none readable (reviewTry), after the tries for it. One stuck on the person's gaps alone
+// (personGapsCall) is not: another review only finds them again.
 const OUT_OF_REVIEWS = /^(?:review not clean|no review verdict readable at its head) after \d+ /;
-export const outOfReviewTries = (t, head) => !!head && t?.stuck?.head === head && OUT_OF_REVIEWS.test(t.stuck.why ?? '') && !personGapsIn(t.stuck.why).length;
+export const outOfReviewTries = (t, head) => !!head && t?.stuck?.head === head && OUT_OF_REVIEWS.test(t.stuck.why ?? '');
 // A finding or gap as compared across heads: its first file:line, the path whole, so one holding
 // `[id]` or `(shop)` is not another file's, and its claim, the text with the markup, `F1 ·` label,
 // severity, that file:line, the seat in brackets after it and spacing taken out.
@@ -2697,13 +2702,14 @@ export const withVerdictHead = (t, pr, head) => (verdictAt(t, pr, head) ? null
   : [...(t?.verdict_heads ?? []), { pr: Number(pr), head }].slice(-VERDICT_HEADS_KEPT));
 const verdictStands = (pr, head) => `a review verdict is posted at PR #${pr}'s head ${String(head).slice(0, 12)}, and a head is reviewed once, so no review runs there again`;
 // Why queue.mjs requeue refuses t's review-only try (a rereview fix not finished), or null: a verdict is
-// posted at its head (but for a `fresh` one, freshReviewFix), or the PR is adopted and another review-only try already ran at that head. The
+// posted at its head, or the PR is adopted and another review-only try already ran at that head. Neither
+// refuses a `fresh` one (freshReviewFix), which is for a head reviewed already. The
 // try's own entry, which the pass writes once its first requeue succeeds, is not another: a paused or
 // failed worker's try is requeued again as the same try.
 export function reviewOnlyRefusal(t) {
   const f = t?.fix;
-  if (!f || f.finished || f.kind !== 'rereview' || !f.head) return null;
-  if (!f.fresh && verdictAt(t, f.pr, f.head)) return verdictStands(f.pr, f.head);
+  if (!f || f.finished || f.kind !== 'rereview' || !f.head || f.fresh) return null;
+  if (verdictAt(t, f.pr, f.head)) return verdictStands(f.pr, f.head);
   const others = reviewTriesAt(t.fix_tries, f.head).filter((x) => !(f.at && x.at === f.at && !x.finished));
   if (t.adopted && others.length >= ADOPTED_REVIEW_TRIES) return `adopted PR #${f.pr} already had its review-only try at its head ${String(f.head).slice(0, 12)}, and an adopted PR gets ${ADOPTED_REVIEW_TRIES} per head`;
   return null;

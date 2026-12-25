@@ -371,6 +371,7 @@ import {
   outsideOf,
   personStepOf,
   prWhy,
+  queueDid,
   queueRun,
   resolveRepo,
   resumeOf,
@@ -558,6 +559,7 @@ import {
   repoBatches,
   since,
   standingDir,
+  utc,
 } from './needs-you-shared.mjs';
 import {
   UNBLOCK_STOP,
@@ -836,8 +838,6 @@ function trackerTicket(r, key) {
   return !!pattern && !isNone(pattern) && fullMatch(pattern, key);
 }
 const ticketWords = (key, status) => (status === 'done' ? `${key} is done in Jira` : status ? `${key} is not done in Jira yet` : `${key}'s Jira status could not be read`);
-// A time, in ms or as an ISO string, to the minute in UTC: "2026-11-09 19:40 UTC".
-const utc = (at) => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 const mergedWords = (pr, v) => (pr == null ? 'it has no PR' : `PR #${pr} merged${v?.mergedAt ? ` at ${utc(v.mergedAt)}` : ''}`);
 const recordShipped = (r, t, how, pr, v) => queueCmd(r, shippedSet(t, how, pr, v?.mergedAt ?? null));
 // A park waiting on issue links only the person makes holds them in its clears_when alone: the pass
@@ -3716,13 +3716,12 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
-// are that repo's, not those of the repo this session is in: { ok, out }. Exit 11 with nothing on
-// stderr is queue.mjs having recorded it and naming what is left for the person, on stdout.
+// are that repo's, not those of the repo this session is in: { ok, out }.
 function queueCmd(r, args) {
   let at;
   try { at = checkoutOf(r, 'record it'); } catch (e) { return { ok: false, out: e.message }; }
   const q = queueRun(r, args, at);
-  if (q.ok || (q.code === EXIT.SHOW_PERSON && !q.err && q.out.trim())) return { ok: true, out: one(q.out) };
+  if (queueDid(q)) return { ok: true, out: one(q.out) };
   return { ok: false, out: one(q.why) };
 }
 

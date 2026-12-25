@@ -7,14 +7,13 @@ import { prStatusOf } from './batch-state.mjs';
 import { timeOf } from './desk-q-model.mjs';
 import { sameHead } from './merge-log.mjs';
 import { andList } from './needs-you-contract.mjs';
+import { utc } from './needs-you-shared.mjs';
 
 export const UNBLOCK_STOP = 'unblock-stop';
 
-const minute = (iso) => `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} UTC`; // cut-ok: a time
-
 // What desk tried on a PR it stopped trying, or '' with no record.
 export const stopWords = (stop) => (stop?.tried?.length
-  ? `Desk has stopped trying this PR itself: ${stop.tried.length} tries changed nothing it frees (${stop.tried.map((x) => `${x.what}, ${minute(x.at)}`).join('; ')}).` : '');
+  ? `Desk has stopped trying this PR itself: ${stop.tried.length} tries changed nothing it frees (${stop.tried.map((x) => `${x.what}, ${utc(x.at)}`).join('; ')}).` : '');
 
 // Ticket `t`'s stop while it stands, else null.
 export function stopOf(t) {

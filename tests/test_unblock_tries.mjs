@@ -49,10 +49,13 @@ const moveBase = (name) => { sh(main, 'checkout', '-q', 'main'); const sha = com
 
 // ---- the fixture's queue, config and commands ----------------------------------------------------
 const row = (mode, tries) => writeFileSync(join(conf, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/loom\` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${main}\` |\n\n## 3b. Cost and autonomy\n\n| Field | Your setting |\n|---|---|\n| Unblock pass | \`${mode}\` |\n${tries == null ? '' : `| Unblock pass: tries a day | \`${tries}\` |\n`}`);
-const queue = (tickets, more = {}) => {
-  writeFileSync(queueFile, JSON.stringify({ version: 1, batch: 'b1', tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, lane: 'A', added_at: ago(9), ...v }])), ...more }));
-};
 const read = () => JSON.parse(readFileSync(queueFile, 'utf8'));
+const edit = (fn) => { const q = read(); fn(q); writeFileSync(queueFile, JSON.stringify(q)); };
+// A ticket keeps the fix tries the queue already records for it, unless its row gives its own.
+const queue = (tickets, more = {}) => {
+  const was = existsSync(queueFile) ? read().tickets : {};
+  writeFileSync(queueFile, JSON.stringify({ version: 1, batch: 'b1', tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, lane: 'A', added_at: ago(9), ...(was[k]?.fix_tries ? { fix_tries: was[k].fix_tries } : {}), ...v }])), ...more }));
+};
 const run = (cmd, ...args) => {
   const r = spawnSync(process.execPath, [join(BIN, cmd), ...args], { cwd: main, encoding: 'utf8', env: { ...process.env, DESK_REPO_OVERRIDE: 'acme/loom' } });
   try { return JSON.parse(r.stdout); } catch { return { status: r.status, out: `${r.stdout}${r.stderr}` }; }
@@ -65,7 +68,10 @@ const due = () => {
   const { batches } = loadBatches({ slugs: [SLUG] });
   return tierTwo({ slug: SLUG, view: buildView(batches, { slugs: [SLUG] }).repos[0], past: ledger(), cap: 4, batches, repo: main }).todo.map((a) => a.entries[0].key);
 };
-const reset = () => { for (const f of [file, join(process.env.HOME, '.desk-autopilot', 'unblock', 'view.json')]) rmSync(f, { force: true }); };
+const reset = () => {
+  for (const f of [file, join(process.env.HOME, '.desk-autopilot', 'unblock', 'view.json')]) rmSync(f, { force: true });
+  edit((q) => { for (const x of Object.values(q.tickets)) delete x.fix_tries; });
+};
 
 const heldOn = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by} — starts once their PRs merge`, since: ago(5) } });
 const behind = (by, n, from = 1) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`H-${from + i}`, heldOn(by)]));
@@ -87,14 +93,14 @@ t('AC5 the try is queued for the next pass, which starts it in a slot as it does
 t('AC1 it is recorded as a try made', sent.fix_tries.at(-1).kind, 'rereview');
 step();
 t('AC1 a second tick sends no other while it waits', did(), ['sent pr:7']);
-const back = (extra = {}) => { const q = read(); Object.assign(q.tickets['D-1'], pr(7, { ...spentAt(), ...extra }), { fix: { ...q.tickets['D-1'].fix, finished: ago(0) } }); writeFileSync(queueFile, JSON.stringify(q)); };
-back();
+edit((q) => { const { fix, fix_tries } = q.tickets['D-1']; Object.assign(q.tickets['D-1'], pr(7, spentAt()), { fix_tries, fix: { ...fix, finished: ago(0) } }); });
 t('AC1 nor once it has run and the head is where it was', due(), []);
 
 reset();
 const reviewDue = (fields, held = 3) => { queue({ 'D-1': pr(7, fields), ...behind('D-1', held) }); return due(); };
 t('AC1 one holding 3 is due one, one holding 2 is not', [reviewDue(spentAt()), reviewDue(spentAt(), 2)], [['D-1'], []]);
-t('AC1 nor one with a gap only the person settles', reviewDue(spentAt(HEAD, "; PERSON'S CALL: which colour")), []);
+t('AC1 so is one with a gap only the person settles beside a finding, and an adopted one', [reviewDue(spentAt(HEAD, "; PERSON'S CALL: which colour")), reviewDue({ ...spentAt(), adopted: true, adopted_ticket: true })], [['D-1'], ['D-1']]);
+t('AC1 but not one stuck on the person\'s gaps alone', reviewDue({ ...spentAt(), stuck: { ...spentAt().stuck, why: "review gaps only you can settle: PERSON'S CALL: which colour" } }), []);
 t('AC1 nor one with review tries left', reviewDue({ fix_tries: REVIEWS.slice(0, 1) }), []);
 t('AC1 nor one the person put back to draft', reviewDue({ ...spentAt(), undraft: { call: 'held', pr: 7 } }), []);
 t('AC1 none is out of tries at another head', outOfReviewTries(spentAt('b'.repeat(40)), HEAD), false);
@@ -102,6 +108,7 @@ t('AC1 none is out of tries at another head', outOfReviewTries(spentAt('b'.repea
 // The guards that keep a second review off a reviewed head let this one through, and only this one.
 const fresh = { kind: 'rereview', pr: 7, head: HEAD, fresh: true }, plain = { kind: 'rereview', pr: 7, head: HEAD };
 t('AC1 the queue refuses another review of a reviewed head, but not the fresh one', [fresh, plain].map((fix) => reviewOnlyRefusal({ ...spentAt(), fix }) == null), [true, false]);
+t('AC1 nor on an adopted PR that had its one review-only try there', [fresh, plain].map((fix) => reviewOnlyRefusal({ adopted: { at: ago(9) }, fix_tries: [{ kind: 'rereview', head: HEAD, at: ago(3), finished: ago(2) }], fix }) == null), [true, false]);
 const seen = { headRefOid: HEAD, reviews: [{ author: { login: 'me' }, authorAssociation: 'OWNER', submittedAt: ago(2), body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${HEAD} p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex round=3 -->` }] };
 t('AC1 and a verdict already there ends another before it starts, but not the fresh one', [fresh, plain].map((f) => verdictPosted({ key: 'D-1' }, f, seen, 'me')), [false, true]);
 t('AC1 its brief asks for a new run over the whole change', /once more, whatever verdict stands there: make it a new run over the whole change, as round 1/.test(fixBrief(sent)), true);
@@ -121,6 +128,11 @@ t('AC5 which the pass counts as a try due, so it claims a worker slot for it', [
 t('AC1 the item in Needs you goes while it is under way', epicReviewItems({ q: granted, stateDir: state }).length, 0);
 const ran = { tries: [...granted.base_fix.tries, { kind: 'review', try: 3, pr: 9, head: HEAD, fresh: granted.promotion.review_stuck.fresh.at }] };
 t('AC1 one grant is one try', epicFreshCall(ran, draft, granted.promotion.review_stuck), null);
+const moved = { tries: ran.tries.map((x) => (x.fresh ? { ...x, usage_moved: true } : x)) };
+t('AC1 but a try that spent none leaves the grant for the next', epicFreshCall(moved, draft, granted.promotion.review_stuck)?.fix.try, 3);
+// The record cleared of its grant, the ledger's line counts only where the try it granted was made.
+const regrant = (base_fix) => { edit((q) => { q.promotion.review_stuck = epicStuck; q.base_fix = { ...base_fix, running: null }; }); return due(); };
+t('AC1 a grant whose try was made is not granted again at that head, one whose try never was is', [regrant(ran), regrant(granted.base_fix)], [[], ['#9']]);
 
 // ---- AC2: the base merged into a red PR behind it, once per base commit ----------------------------
 reset();
@@ -136,22 +148,27 @@ t('AC2 and the step names the commit', merges.lines?.some((l) => l.includes(`mer
 t('AC2 its brief tells the worker to merge, never to rebase', /merge origin\/main into your branch \(git merge, never a rebase or a force push\)/.test(fixBrief(sync)), true);
 redPr();
 t('AC2 the same base commit is merged in once', due(), []);
-const lastTry = ledger().at(-1).try_at;
-redPr({ fix: { kind: 'sync', pr: 7, at: lastTry, finished: ago(0), no_worker: true } });
+const lastTry = ledger().at(-1).try_at, tried = read().tickets['D-1'].fix_tries;
+redPr({ fix_tries: tried.map((x) => ({ ...x, withdrawn: ago(0) })) });
+t('AC2 nor is one the person withdrew sent again', due(), []);
+redPr({ fix_tries: [], fix: { kind: 'sync', pr: 7, at: lastTry, finished: ago(0), no_worker: true } });
 t('AC2 but one dropped before a worker ran it is due again', due(), ['D-1']);
+redPr({ fix_tries: [], fix: { kind: 'checks', pr: 7, at: ago(0), finished: ago(0) } });
+t('AC2 also once another try has taken its place on the ticket', due(), ['D-1']);
 moveBase('three');
-redPr();
+redPr({ fix_tries: tried });
 step();
 t('AC2 the next base commit is another, though the head has not moved', did(), ['sent pr:7', 'sent pr:7']);
 
 reset();
-const syncDue = (fields = {}) => { redPr(fields); return due(); };
+const syncDue = (fields = {}) => { redPr({ fix_tries: [], ...fields }); return due(); };
 const synced = (ms) => ({ fix_tries: [{ kind: 'sync', head: HEAD, extra: true, red: true, at: new Date(Date.now() + ms).toISOString() }] });
 t('AC2 a base commit made since the pass\'s own sync try is due, one that try had already is not', [syncDue(synced(-3600_000)), syncDue(synced(60_000))], [['D-1'], []]);
 t('AC2 nor is a base that is red itself', syncDue({ base_red: { head: HEAD, checks: ['tests'] } }), []);
 {
-  const { batches } = loadBatches({ slugs: [SLUG] }), rows = { state: [], operator: [{ name: 'tests', command: 'ask Sam' }] };
-  t('AC2 nor for a check no worker can clear', tierTwo({ slug: SLUG, view: null, past: [], cap: 4, batches, repo: main, rows }).todo.length, 0);
+  redPr({ fix_tries: [] });
+  const { batches } = loadBatches({ slugs: [SLUG] }), sends = (operator) => tierTwo({ slug: SLUG, view: null, past: [], cap: 4, batches, repo: main, rows: { state: [], operator } }).todo.length;
+  t('AC2 nor for a check no worker can clear', [sends([]), sends([{ name: 'tests', command: 'ask Sam' }])], [1, 0]);
 }
 t('AC2 nor while its checks still run', syncDue({ checks: [...red, { name: 'lint', status: 'in_progress' }] }), []);
 t('AC2 nor for a check that reads the review and not the code', syncDue({ checks: [{ name: 'desk-review verdict', status: 'completed', conclusion: 'failure' }] }), []);
@@ -184,6 +201,25 @@ t('AC3 a later tick says and writes nothing more', did().length, 3);
   t('AC3 once it frees something else desk tries again, and the record goes', [read().tickets['D-1'].unblock_stop ?? null, did().at(-1)], [null, 'sent pr:7']);
 }
 
+reset();
+again('drop one');
+again('drop two', 3, { fix_tries: [] });
+again('drop three');
+t('AC3 a try dropped before a worker ran it is not one of the two, though another has taken its place', did(), ['sent pr:7', 'sent pr:7', 'sent pr:7']);
+again('drop four');
+t('AC3 and after two a worker ran desk stops', [did().at(-1), read().tickets['D-1'].unblock_stop?.tried.length], ['stopped pr:7', 2]);
+{
+  const checksNow = (checks) => { edit((q) => { q.tickets['D-1'].pr_status.checks = checks; }); return step(); };
+  checksNow([{ name: 'tests', status: 'in_progress' }]);
+  t('AC3 while its checks run the stop stands', [did().length, !!read().tickets['D-1'].unblock_stop], [4, true]);
+  const eased = checksNow([{ name: 'tests', status: 'completed', conclusion: 'success' }]);
+  t('AC3 once it is stuck no longer the record goes, and the step says so', [did().at(-1), read().tickets['D-1'].unblock_stop ?? null, eased.lines?.some((l) => l.startsWith('stuck no longer: count any later try on PR #7 (D-1) afresh'))], ['eased pr:7', null, true]);
+  step();
+  t('AC3 once', did().length, 5);
+  again('red again');
+  t('AC3 and red again, freeing the same tickets, it gets its tries afresh', did().at(-1), 'sent pr:7');
+}
+
 // ---- AC4: the day's cap --------------------------------------------------------------------------
 reset();
 row('on', 1);
@@ -206,7 +242,13 @@ t('AC4 nor once a higher cap has let another go', cappedToday([capAt, { result: 
 {
   const past = [{ result: 'sent', root: 'x', at: new Date(now - 48 * 3600000).toISOString() }];
   const at = { slug: SLUG, view: null, now, batches: [{ repo: SLUG, batch: null, stateDir: state, queue: queueFile, q: { tickets: { 'D-1': { key: 'D-1', ...pr(7, { checks: red }) } } } }], rows: { state: [] }, repo: main, lagOf: () => ({ result: 'behind', commits: 1, tip: 'f'.repeat(40), tip_at: now }) };
-  t('AC4 the tries of an earlier day do not count', tierTwo({ ...at, past, cap: 1 }).todo.length, 1);
+  // A commit's time is a whole second, so one made just after a try can read as made before it.
+  const mine = structuredClone(at.batches), tryAt = new Date(now + 400).toISOString();
+  mine[0].q.tickets['D-1'].fix_tries = [{ kind: 'sync', head: HEAD, extra: true, red: true, at: tryAt }];
+  const next = (sent) => tierTwo({ ...at, batches: mine, past: sent, cap: 4 }).todo.length;
+  t('AC2 a base commit made in the second of the step\'s own try is another, where the pass\'s own try has it', [next([{ result: 'sent', root: `pr:${SLUG}#7`, inputs: 'the commit before', at: tryAt, try_at: tryAt }]), next([])], [1, 0]);
+  t('AC4 the tries of an earlier day do not count',tierTwo({ ...at, past, cap: 1 }).todo.length, 1);
+  t('AC4 the cap reached is said with no other try due too', tierTwo({ ...at, batches: [], past: [{ result: 'sent', root: 'x', at: new Date(now).toISOString() }], cap: 1 }).capped?.result, 'capped');
   t('AC4 at 0 nothing is looked for, and no cap is said', (({ todo, stops, capped }) => [todo, stops, capped])(tierTwo({ ...at, past, cap: 0 })), [[], [], null]);
 }
 t('AC4 the row is a whole number, and none is 0', ['4', ' 2 ', null, '', 'lots', '-1', '1.5'].map(dailyTries), [4, 2, 0, 0, 0, 0, 0]);

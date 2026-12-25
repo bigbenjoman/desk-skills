@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import * as S from './mirror/store.mjs';
 import { DEGRADED_ENV, FRESH_MS, VIEW_FIELDS, issuesRead, listRead, readMode, viewOf } from './mirror/reads.mjs';
 import { settledCopy } from './mirror/client.mjs';
+import { utc } from './needs-you-shared.mjs';
 
 const MIRROR_JS = join(dirname(fileURLToPath(import.meta.url)), 'mirror', 'mirror.mjs');
 // How long a read the mirror fetches on demand may wait for it.
@@ -194,7 +195,7 @@ export function runView(repo, pr, id, readLive, { root = S.mirrorRoot(), now = D
 
 // The facts line list prints under its items: each fact read this run and the time it is as of, those
 // from the mirror first. '' with none noted (the row off and nothing asked live).
-const hm = (at) => (at ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'an unknown time');
+const hm = (at) => (at ? utc(at) : 'an unknown time');
 export function factsLine(list = facts()) {
   if (!list.length) return '';
   const said = (src) => list.filter((f) => f.source === src).map((f) => `${f.fact} as of ${hm(f.as_of)}`).join(', ');

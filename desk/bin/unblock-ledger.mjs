@@ -8,10 +8,10 @@
 //                                     desk_may_act, frees, freed, detail, at }, `frees` how many tickets it
 //                                     freed and `freed` which: { startable, closes }
 //   cappedToday(lines, now)        -> { at, cap } where the repo's review and fix tries for the UTC day are used
-//                                     up and more are due (unblock-tries.mjs), else null
-//   utcDay(when)                   -> its UTC day, as yyyy-mm-dd
+//                                     up (unblock-tries.mjs), else null
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { utcDay } from './desk-spend.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
 
 export const CLEARED_DAYS = 7;
@@ -26,8 +26,6 @@ export function ledgerLines(file) {
   try { raw = readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return jsonEvents(raw);
 }
-
-export const utcDay = (when) => new Date(when).toISOString().slice(0, 10); // cut-ok: a date
 
 // A try sent since the last `capped` line had a higher cap to go out under.
 export function cappedToday(lines, now = Date.now()) {

@@ -50,6 +50,7 @@ import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
 import { ownHolds } from './desk-q-merge-holds.mjs';
 import { stalledHandoff } from './desk-q-model.mjs';
+import { utcDay } from './desk-spend.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { healthFile } from './health.mjs';
 import { intakePath } from './intake.mjs';
@@ -63,7 +64,7 @@ import { archivePath } from './queue-store.mjs';
 import { approvalCovers } from './standing.mjs';
 import { stepAct } from './step-acts.mjs';
 import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
-import { CLEARED_DAYS, cappedToday, clearedRoots, ledgerFile, ledgerLines, utcDay } from './unblock-ledger.mjs';
+import { CLEARED_DAYS, cappedToday, clearedRoots, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
 const VERSION = 3;

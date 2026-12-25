@@ -240,12 +240,12 @@ export function epicAcceptCall(rec, v, accepted) {
 
 // An epic PR out of review tries that the unblock pass granted one fresh review (unblock-tries.mjs), on `stuck`
 // (promotion.review_stuck) as `fresh`: { at, why }. One try per grant, known by its time, outside
-// FIX_TRIES_MAX too. -> null, or spawn (fix)
+// FIX_TRIES_MAX too; one that spent none (countedTry) leaves the grant for the next. -> null, or spawn (fix)
 export function epicFreshCall(rec, v, stuck) {
   const fresh = stuck?.pr === v.pr ? stuck.fresh : null;
-  const tries = (rec?.tries ?? []).filter((x) => x.kind === 'review' && x.pr === v.pr);
+  const tries = (rec?.tries ?? []).filter((x) => x.kind === 'review' && x.pr === v.pr && countedTry(x));
   if (!fresh || tries.some((x) => x.fresh === fresh.at)) return null;
-  const n = tries.filter(countedTry).length + 1;
+  const n = tries.length + 1;
   return { call: 'spawn', fix: { kind: 'review', try: n, of: n, head: v.head, pr: v.pr, fresh } };
 }
 

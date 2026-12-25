@@ -15,6 +15,8 @@ const passWords = (s) => s.replace(new RegExp(String.raw`,\s*at ${SHA},`, 'g'), 
 export const plainWords = (s) => one(one(s).split(URL_PART).map((p, i) => (i % 2 ? p : passWords(p))).join(''));
 // `ms` as an age: 5m, 3h, 2d.
 export const since = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
+// A time, in ms or as an ISO string, to the minute in UTC: "2026-11-09 19:40 UTC".
+export const utc = (at) => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`; // cut-ok: a time
 // A follow item's need from its first "Check: " on (needs-you.mjs followItem's wording), whitespace folded:
 // what desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
 export function followCheckText(item) {

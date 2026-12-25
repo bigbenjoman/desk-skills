@@ -33,8 +33,8 @@
 // closes }, since, inputs }. `inputs` hashes what the action rests on (its words, whose it is and the
 // question asked), so the same action on the same root is logged once, however often a tick finds it. What
 // it did has a line of its own with `result` (asked, cleared, sent or failed), `detail` and `tick` too, which
-// the map's already-cleared list is read from (unblock-ledger.mjs). So has a PR it stops trying (stopped), and
-// a day whose tries are used up (capped), neither with a `tick`.
+// the map's already-cleared list is read from (unblock-ledger.mjs). So has a PR it stops trying (stopped), one
+// stuck no longer after a try (eased), and a day whose tries are used up (capped), none with a `tick`.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -93,7 +93,7 @@ function wouldLine(r, now) {
   const frees = freesWords(r, now);
   return `would do: ${does}${frees ? `: ${frees}` : ''}`;
 }
-const DID = { asked: 'asked for', cleared: 'cleared', failed: 'failed', sent: 'sent', stopped: 'stopped, now in Needs you', capped: 'capped' };
+const DID = { asked: 'asked for', cleared: 'cleared', failed: 'failed', sent: 'sent', stopped: 'stopped, now in Needs you', eased: 'stuck no longer', capped: 'capped' };
 function didLine(e, now) {
   const frees = e.result === 'cleared' ? freesWords(e, NaN) : freesWords(e, now);
   return `${DID[e.result]}: ${e.action}${e.detail ? ` (${e.detail})` : ''}${frees ? `: ${frees}` : ''}`;
