@@ -1,5 +1,6 @@
 // suite: unblock pass, review and fix tries (DS-1813: a fresh review, a stale base merged in, the stop after two, the day's cap)
 // layer: L2
+// budget: 60 DS-1813 (each case runs the real step over a fixture queue and a real git repo; 41 CPU s on one CI run, 2026-12-25)
 // covers: desk/bin/unblock-tries.mjs desk/bin/needs-you-unblock.mjs desk/bin/unblock-pass.mjs desk/bin/unblock-ledger.mjs
 // The step runs over a fixture queue and a real git repo under a throwaway HOME, DESK_HOME and config root.
 // Nothing touches your real ~/.claude or state, and no worker is started.
