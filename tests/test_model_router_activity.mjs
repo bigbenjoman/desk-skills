@@ -109,6 +109,8 @@ t('sensitivity comes from the planned files, unknown with none', [['src/auth/ses
   ['sensitive', 'sensitive', 'ordinary', 'unknown', 'unknown']);
 t('... in a name joined by its case alone too', ['src/LoginForm.tsx', 'src/hooks/useAuth.ts', 'lib/paymentIntent.ts', 'src/JWTAuth.ts', 'src/OAuthClient.ts', 'src/LogIn.tsx', 'src/PassWord.ts', 'src/AuthorCard.tsx', 'src/useAuthor.ts'].map((f) => sensitivityOf({ files_in_scope: [f] })),
   ['sensitive', 'sensitive', 'sensitive', 'sensitive', 'sensitive', 'sensitive', 'sensitive', 'ordinary', 'ordinary']);
+t('... and in a name whose word is itself split by case, or by a dash, and joined to another', ['src/LogInForm.tsx', 'src/hooks/useLogIn.ts', 'src/PassWordField.tsx', 'src/log-in-form.tsx', 'src/PASSword.ts', 'src/LogInput.tsx', 'src/LogInsights.tsx'].map((f) => sensitivityOf({ files_in_scope: [f] })),
+  ['sensitive', 'sensitive', 'sensitive', 'sensitive', 'sensitive', 'ordinary', 'ordinary']);
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

@@ -284,7 +284,8 @@ export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(
 // any other model's as model-windows.json records it under `<provider>/<model>`.
 const windowOf = (c) => (isLocal(c) ? c.local?.context_tokens ?? null : contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`));
 
-const SENSITIVE = /(^|[^a-z])(o?auth|authentication|authorization|logins?|credentials?|secrets?|passwords?|payments?|billing|legal|privacy|permissions?|migrations?)([^a-z]|$)/i;
+// `login` and `password` may hold a break of their own, as `LogInForm` does once split into `Log-In-Form`.
+const SENSITIVE = /(^|[^a-z])(o?auth|authentication|authorization|log[-_]?ins?|credentials?|secrets?|pass[-_]?words?|payments?|billing|legal|privacy|permissions?|migrations?)([^a-z]|$)/i;
 // A path with a break wherever its case starts a new word: `useAuth.ts` as `use-Auth.ts`, `JWTAuth` as `JWT-Auth`.
 const wordsApart = (path) => path.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z])([A-Z][a-z])/g, '$1-$2');
 // Whether a triage record's planned files touch sensitive ground.  -> 'sensitive' | 'ordinary' | 'unknown'
@@ -292,7 +293,7 @@ const wordsApart = (path) => path.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace
 export function sensitivityOf(record) {
   const files = record?.files_in_scope;
   if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === 'string')) return 'unknown';
-  // As written too: `LogIn.tsx` holds its word only whole.
+  // As written too: `PASSword.ts` splits inside its word, as `PAS-Sword`.
   return files.some((f) => SENSITIVE.test(f) || SENSITIVE.test(wordsApart(f))) ? 'sensitive' : 'ordinary';
 }
 
