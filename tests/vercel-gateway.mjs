@@ -6,9 +6,9 @@
 // credit runs out at the request itself: any model but the scope check's is the recorded credit-used-up 403.
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { SCOPE_PROBE_MODEL } from '../desk/bin/token-pass-usage.mjs';
 
 export const TPFX = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
-const SCOPE_PROBE = 'anthropic/claude-haiku-4.5';
 const REFUSED = { error: { message: 'Invalid API key', type: 'authentication_error' } };
 const REPLY = { type: 'message', role: 'assistant', content: [{ type: 'text', text: '.' }] };
 
@@ -19,7 +19,7 @@ export function gatewayAnswer({ keys, credits, standard = [], served = [], usedU
     if (!name || !credits[name]) return [name, 401, REFUSED];
     if (method === 'GET' && path === '/v1/credits') return [name, 200, credits[name]];
     if (method === 'POST' && path === '/v1/messages') {
-      if (usedUp.includes(name) && model !== SCOPE_PROBE) return [name, TPFX.credit_used_up.status, TPFX.credit_used_up.body];
+      if (usedUp.includes(name) && model !== SCOPE_PROBE_MODEL) return [name, TPFX.credit_used_up.status, TPFX.credit_used_up.body];
       return standard.includes(name) || served.includes(model) ? [name, 200, REPLY] : [name, TPFX.scoped_probe.status, TPFX.scoped_probe.body];
     }
     return [name, 404, {}];
