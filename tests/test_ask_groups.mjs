@@ -426,6 +426,8 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
     'say who owns production in acme/app: 5 items wait on it with no session on them (A-1, A-20, A-21, A-22, the promotion to production). Recommended: answer "me", or the name of who does, which desk keeps as §4 Production owner.']);
   t('DS-1816 AC1 a repo whose row names someone is not asked', list(at, { items, unowned: (s) => s === 'acme__web' }).groups.filter((g) => g.act === 'prod-owner').map((g) => g.members[0].repos), [['acme__web']]);
   t('DS-1816 AC1 nor is one with nothing waiting on production', list(at, { items: [follow('A-24', [{ step: 'the menu opens', needs: 'device' }])], unowned: (s) => s === 'acme__web' }).groups.some((g) => g.act === 'prod-owner'), false);
+  const mixed = [follow('A-25', [{ step: 'run scripts/backfill.mjs on production' }, { step: 'check the queue drains' }])];
+  t('DS-1816 AC1 a check with one step on production among others is named too', of(list(at, { items: mixed, unowned: () => true, claimed: (m) => m.key !== 'A-25' }), 'prod-owner').map((g) => g.members[0].detail), ['1 item waits on it with no session on it (A-25)']);
   t('DS-1816 AC5 no production step is one desk may take, even after a yes', map(at).repos.flatMap((r) => r.roots).filter((r) => r.act === 'prod').map((r) => r.desk_may_act), ['no', 'no']);
   const bumps = (slug) => (slug === 'acme__app' ? [{ number: 40, title: 'Bump react from 17.0.2 to 18.0.0', createdAt: '2026-12-19T10:00:00Z', act: 'bump' }, { number: 41, title: 'Bump the npm group with 3 updates', createdAt: '2026-12-18T10:00:00Z', act: 'bump' }] : []);
   t('DS-1816 AC4 major Dependabot PRs are one group', askLines(group(list(at, { bumps }), 'bump')), [
@@ -439,7 +441,10 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   place('acme__prod', { 'R-1': merged(51, 'run `cdk deploy WorkerStack`'), 'R-2': merged(52, 'deploy the API to production'),
     'R-3': asks('Approve the production flag?', ago, { lane: 'A', park: { question: 'Approve the production flag?', since: ago, claim: { session: 's-1', at: new Date().toISOString() } } }), 'R-4': asks('Approve the production grant?', ago, { lane: 'A' }) });
   const pr = (number, title, days, extra = {}) => ({ number, title, createdAt: new Date(Date.now() - days * DAY).toISOString(), baseRefName: 'main', author: { login: 'app/dependabot' }, ...extra });
-  const prs = [pr(60, 'Bump react from 17.0.2 to 18.0.0', 1), pr(61, 'Bump a from 1.0.0 to 1.1.0', 8), pr(62, 'Bump b from 1.0.0 to 1.0.1', 6), pr(63, 'Bump c from 1.0.0 to 1.1.0', 8, { baseRefName: 'release' }), pr(64, 'Bump d from 1.0.0 to 2.0.0', 9, { author: { login: 'dana' } })];
+  const prs = [pr(60, 'Bump react from 17.0.2 to 18.0.0', 1), pr(61, 'Bump a from 1.0.0 to 1.1.0', 8, { headRefOid: 'a61' }), pr(62, 'Bump b from 1.0.0 to 1.0.1', 6, { headRefOid: 'a62' }), pr(63, 'Bump c from 1.0.0 to 1.1.0', 8, { headRefOid: 'a63' }), pr(64, 'Bump d from 1.0.0 to 2.0.0', 9, { author: { login: 'dana' } }), pr(65, 'Bump e from 1.0.0 to 1.1.0', 8, { headRefOid: 'b65' })];
+  // What the merge driver last held for a review: #63 is red, so not one, and #65 has moved on since.
+  mkdirSync(join(state, 'merge-driver'), { recursive: true });
+  for (const [n, head] of [[61, 'a61'], [62, 'a62'], [65, 'a65']]) writeFileSync(join(state, 'merge-driver', `unreviewed-${n}`), `${head}\n`);
   mkdirSync(join(state, 'cache', 'pr-lists'), { recursive: true });
   writeFileSync(join(state, 'cache', 'pr-lists', 'acme__prod.json'), JSON.stringify({ open: { value: { prs }, at: new Date().toISOString() } }));
   const mine = (act) => askList().groups.filter((g) => g.act === act).flatMap((g) => g.members.filter((m) => m.repos.includes('acme__prod')).map((m) => m.key));
@@ -447,7 +452,7 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('DS-1816 AC3 with the rule off, no untended one is', mine('bump-review'), []);
   const base = readFileSync(config, 'utf8');
   writeFileSync(config, `${base}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Auto-unblock | \`shadow\` | \`on\` |\n| Unblock: untended Dependabot PRs | \`shadow\` | \`on\` |\n`);
-  t('DS-1816 AC3 with it on, a minor one open over 7 days into the base is asked to be reviewed', mine('bump-review'), ['PR #61']);
+  t('DS-1816 AC3 with it on, a minor one open over 7 days that the driver holds only for a review at its head is asked to be reviewed',mine('bump-review'), ['PR #61']);
   const owner = () => askList().groups.find((g) => g.act === 'prod-owner' && g.members[0].repos[0] === 'acme__prod');
   const n = String(owner()?.n);
   t('DS-1816 AC1 a ticket a live session holds is not one waiting for an owner', owner()?.members[0].detail, '3 items wait on it with no session on them (R-4, R-1, R-2)');

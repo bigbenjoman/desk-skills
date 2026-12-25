@@ -16,12 +16,13 @@
 //   untended({ title, createdAt }, now)   whether the PR is a patch or minor bump open for over UNTENDED_MS
 //   untendedMode(read)      off, shadow or on, from `read(rowId)`: the lower of §3b "Auto-unblock" (unset is
 //                           off) and the rule's own row (unset is shadow, as `on` merges past §4's row)
+//   admitted({ row, mode, title, createdAt }, now)   whether the driver tries the PR: `yes` by the row or an
+//                           `on` mode, `shadow` where only an `on` mode would, else `no`
 //
 // CLI (merge-driver.sh):
 //   node dependabot.mjs untended       prints this repo's untendedMode
 //   node dependabot.mjs list <row> [<untended mode>]   stdin: gh pr list's JSON (number, title, isDraft,
-//                                      createdAt); one line per PR, `<n>\t<level>\t<admitted>\t<isDraft>`,
-//                                      admitted `yes`, `no`, or `shadow` where only an `on` mode would admit it
+//                                      createdAt); one line per PR, `<n>\t<level>\t<admitted>\t<isDraft>`
 //   node dependabot.mjs admits <row> <title> [<untended mode> <created at>]   prints the level; exit 0 when
 //                                      the row, or the mode, admits it, else 1
 //   node dependabot.mjs tap <state dir> <n> <title> <level> <base> <prod row> [<ask id>]
@@ -65,6 +66,11 @@ const UNTENDED_MS = 7 * 24 * 60 * 60 * 1000;
 const UNTENDED_ROW = 'unblock-dependabot';
 export const untended = ({ title, createdAt }, now = Date.now()) => bumpLevel(title) !== 'major' && now - Date.parse(createdAt ?? '') > UNTENDED_MS;
 export const untendedMode = (read) => modesUnder(read, 'auto-unblock', [UNTENDED_ROW], 'shadow')[UNTENDED_ROW];
+export function admitted({ row, mode = 'off', title, createdAt }, now = Date.now()) {
+  if (admits(row, bumpLevel(title))) return 'yes';
+  if (mode === 'off' || !untended({ title, createdAt }, now)) return 'no';
+  return mode === 'on' ? 'yes' : 'shadow';
+}
 
 const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
@@ -97,19 +103,16 @@ function main([cmd, ...rest]) {
     return 0;
   }
   if (cmd === 'list' && (rest.length === 1 || rest.length === 2)) {
-    const [row, mode = 'off'] = rest;
+    const [row, mode] = rest;
     let prs = [];
     try { prs = JSON.parse(readFileSync(0, 'utf8')); } catch { return 1; }
-    for (const p of prs) {
-      const level = bumpLevel(p.title), late = mode !== 'off' && untended(p);
-      console.log([p.number, level, admits(row, level) || (late && mode === 'on') ? 'yes' : late ? 'shadow' : 'no', p.isDraft === true].join('\t'));
-    }
+    for (const p of prs) console.log([p.number, bumpLevel(p.title), admitted({ row, mode, ...p }), p.isDraft === true].join('\t'));
     return 0;
   }
   if (cmd === 'admits' && (rest.length === 2 || rest.length === 4)) {
-    const [row, title, mode, createdAt] = rest, level = bumpLevel(title);
-    console.log(level);
-    return admits(row, level) || (mode === 'on' && untended({ title, createdAt })) ? 0 : 1;
+    const [row, title, mode, createdAt] = rest;
+    console.log(bumpLevel(title));
+    return admitted({ row, mode, title, createdAt }) === 'yes' ? 0 : 1;
   }
   if (cmd === 'tap' && (rest.length === 6 || rest.length === 7)) {
     const [stateDir, n, title, level, base, prod, id] = rest;

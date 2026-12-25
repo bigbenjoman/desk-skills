@@ -51,10 +51,13 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
 {
   const DEPLOYS = [
     'run `cdk deploy WorkerStack`', '`pulumi up` in infra/', '`terraform apply` the queue module', 'helm upgrade the grader chart', '`npx vercel --prod`',
+    'run `./scripts/deploy.sh`', 'run `bash scripts/deploy.sh production`', '`./scripts/promote.sh {sha}`', 'run scripts/deploy-api.mjs', '`make deploy`', '`pnpm deploy:prod`', '`yarn deploy`',
+    '`npx cdk --profile prod deploy WorkerStack`', 'run `npx prisma migrate deploy`', 'After the merge, deploy the API', 'Once it is merged, run the migration and deploy the crons',
     'Deploy the worker stack.', 'Set the flag, then deploy the API', 'redeploy the crons', 'run the deploy workflow on main', 'trigger a production deploy', 'promote the build to production',
   ];
   for (const s of DEPLOYS) t(`DS-1816 AC5 a deploy is nobody's but the person's: ${s}`, [deployStep(s), kind(s), followWho([{ step: s, row: null }])].join(), 'true,unknown,person');
-  const READS = ['check the page loads after the deploy', 'the deploy went out on main', 'check the build, deploy logs and alarms', 'the deploy workflow run is green', 'check deploy-notes.md names the ticket', 'cdk diff shows no change'];
+  const READS = ['check the page loads after the deploy', 'the deploy went out on main', 'check the build, deploy logs and alarms', 'the deploy workflow run is green', 'check deploy-notes.md names the ticket', 'cdk diff shows no change',
+    'After merge and deploy, check the settings page', 'once the PR is merged and deployed, open the page', 'Confirm CI is green and deploy previews load', 'run scripts/check-deploy.sh', 'read scripts/deploy.sh for the flag'];
   for (const s of READS) t(`DS-1816 AC2 reading what a deploy did is no deploy: ${s}`, deployStep(s), false);
 }
 // issue-1936 AC1 AC3: who can do a follow item. A session where every step names a command, a record or

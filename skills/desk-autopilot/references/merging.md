@@ -71,7 +71,7 @@ One left open for over 7 days is not left to that row alone. With §3b "Auto-unb
 untended Dependabot PRs" both `on` (`desk-env get auto-unblock`, `unblock-dependabot`; at `shadow`,
 or unset, the driver's log names each and tries none), the driver tries a patch or minor one whatever
 §4 Dependabot merge says, through the same gate and the same merge or leave. As no worker reviews one,
-the check-in's `Only you can do` list asks for its review, and asks about every major bump, grouped
+the check-in's `Only you can do` list asks for its review once only that holds it, and asks about every major bump, grouped
 update or unreadable title, which desk never merges.
 
 **This section applies as written where config §3 `autopilot-merge` and `pr-merge-green` are both

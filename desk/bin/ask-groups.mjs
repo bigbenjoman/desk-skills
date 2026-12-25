@@ -15,8 +15,8 @@
 //   - a repo's merged tickets with a deploy step still to run are one deploy window (deployStep)
 //   - a repo where a production step waits with no session on it, and whose §4 Production owner names no
 //     one, is asked who that is, and the answer is written to that row
-//   - the open Dependabot PRs desk never merges (dependabot.mjs), and those it tries only for their age,
-//     which wait for a review a person runs
+//   - the open Dependabot PRs desk never merges (dependabot.mjs), and those it tries under the untended rule
+//     that wait only for a review a person runs
 // Nothing here runs a step: a deploy or a production step is only ever named.
 //
 // A group keeps its number while it is listed and for KEEP_MS after, so "3" means the same action from one
@@ -40,7 +40,7 @@ import { itemPr, one } from './needs-you-shared.mjs';
 import { readRegister } from './not-now.mjs';
 import { listsPath } from './pass/pr-lists.mjs';
 import { openCache } from './read-cache.mjs';
-import { unsetRow } from './route-step.mjs';
+import { personName, unsetRow } from './route-step.mjs';
 import { actName } from './step-acts.mjs';
 import { actionOf, byRank, unblockView } from './unblock-view.mjs';
 import { TRACKER_KEY } from './wait-graph.mjs';
@@ -61,12 +61,14 @@ const NO_OWNER = ['unassigned', 'owner unknown'];
 // What a review said a check after merge needs, as an action code.
 const NEEDS = { device: 'phone', staging: 'staging' };
 const stepsText = (i) => i.steps.map((s) => one(s.step)).join('; ') || null;
+const stepAct = (s) => (deployStep(s.step) ? 'deploy' : NEEDS[s.needs] ?? (s.after === 'production' ? 'production' : actionOf(s.step)));
 // The one code every step of check `i` has, or null. One with a deploy step is a deploy, as its other steps wait on that.
 function checkAct(i) {
-  if (i.steps.some((s) => deployStep(s.step))) return 'deploy';
-  const acts = new Set(i.steps.map((s) => NEEDS[s.needs] ?? (s.after === 'production' ? 'production' : actionOf(s.step))));
-  return acts.size === 1 ? [...acts][0] : null;
+  const acts = new Set(i.steps.map(stepAct));
+  return acts.has('deploy') ? 'deploy' : acts.size === 1 ? [...acts][0] : null;
 }
+// Whether step `s` is one on production: a deploy that names staging alone is not.
+const onProduction = (s) => ['prod', 'production', 'deploy'].includes(stepAct(s)) && !(deployStep(s.step) && /\bstaging\b/i.test(s.step) && !/\bprod(?:uction)?\b/i.test(s.step));
 // The code of map root `x`: a ticket for an interactive session has none there, so what its question asks for.
 function rootAct(x) {
   if (x.authority !== OPEN_SESSION) return x.act ?? x.id;
@@ -113,19 +115,17 @@ const checkAsks = (items) => items.filter((i) => i.kind === 'follow' && !forSess
   const id = `${i.r.slug}\t${i.t.key}`, act = checkAct(i) ?? `check:${id}`, since = isoOf(i.since), who = handedTo(i);
   // Each repo deploys on its own, so a deploy window is one repo's.
   return { sig: who ? othersSig(who) : act === 'deploy' ? `you ${i.r.slug} deploy` : `you ${act}`, act, who, authority: 'person:', holds_worker: false, startable: [], closes: [id], since: [since],
-    members: [{ id, kind: 'follow', act, repos: [i.r.slug], batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, since, what: act === 'deploy' ? `run the deploy steps of ${i.ticket}` : `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
+    members: [{ id, kind: 'follow', act, repos: [i.r.slug], batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, production: i.steps.some(onProduction), since, what: act === 'deploy' ? `run the deploy steps of ${i.ticket}` : `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
 });
 
 // An ask of the person about `m`, a member needs-you has no item for: it frees no ticket.
 const loneAsk = (sig, m) => ({ sig, act: m.act, who: null, authority: 'person:', holds_worker: false, startable: [], closes: [], since: [m.since], members: [{ batch: null, pr: null, item: null, ...m }] });
 
-const PRODUCTION = ['prod', 'production', 'deploy'];
-// What waits on production in repo `slug` with no session on it: the production members of the person's `asks`,
-// less a ticket a live session holds (`claimed(m)`: the map does not say so), and the promotions needs-you lists
-// there. A deploy to staging alone is none. A check a session holds is in neither.
+// What waits on production in repo `slug` with no session on it: the production members of the person's `asks`
+// (a check with any step there), less a ticket a live session holds (`claimed(m)`: the map does not say so), and
+// the promotions needs-you lists there. A check a session holds is in neither.
 function productionItems(slug, asks, items, claimed) {
-  const members = asks.filter((a) => !a.who).flatMap((a) => a.members).filter((m) => PRODUCTION.includes(m.act) && m.repos.includes(slug) && !claimed(m)
-    && !(m.act === 'deploy' && /\bstaging\b/i.test(m.detail) && !/\bprod(?:uction)?\b/i.test(m.detail)));
+  const members = asks.filter((a) => !a.who).flatMap((a) => a.members).filter((m) => (m.production ?? m.act === 'prod') && m.repos.includes(slug) && !claimed(m));
   const promotions = items.filter((i) => i.r.slug === slug && !i.theirs).flatMap((i) => (i.kind === 'promote' ? [`the promotion to ${i.standing.target}`] : i.promotionApprove ? [`promotion PR #${i.promotionApprove}`] : []));
   return [...new Set([...members.map((m) => m.key), ...promotions])];
 }
@@ -392,14 +392,17 @@ function openPrs(slug, now) {
   if (kept) return kept;
   try { return E.repoPermissionOrUnset(slug, 'read-others') === 'yes' ? READS.othersPrs({ slug }) : []; } catch { return []; }
 }
-// Its Dependabot PRs to ask about: `bump`, one desk never merges, or `bump-review`, one into the standing batch's
-// base that the merge driver tries only for its age (untendedMode), as no worker reviews it.
+// Whether the merge driver last held PR `p` only for want of a clean review at its head (merge-driver.sh
+// dependabot_unreviewed). A read of GitHub that names no head takes the driver's word.
+function unreviewed(slug, p) {
+  try { const head = readFileSync(join(E.batchPaths(slug).state, 'merge-driver', `unreviewed-${p.number}`), 'utf8').trim(); return !p.headRefOid || p.headRefOid === head; } catch { return false; }
+}
+// Its Dependabot PRs to ask about: `bump`, one desk never merges, or `bump-review`, one the merge driver tries
+// under the untended rule and holds for a review, as no worker reviews it.
 function dependabotBumps(slug, now) {
   const late = untendedMode((id) => rowOf(slug, id)) === 'on';
-  let base = rowOf(slug, 'default-branch') || 'main';
-  try { base = readQueueSeen(E.batchPaths(slug).queue)?.base || base; } catch { /* no standing batch */ }
   return openPrs(slug, now).filter((p) => isDependabot(p.author?.login)).flatMap((p) => {
-    const act = bumpLevel(p.title) === 'major' ? 'bump' : late && p.baseRefName === base && untended(p, now) ? 'bump-review' : null;
+    const act = bumpLevel(p.title) === 'major' ? 'bump' : late && untended(p, now) && unreviewed(slug, p) ? 'bump-review' : null;
     return act ? [{ number: p.number, title: p.title, createdAt: p.createdAt, act }] : [];
   });
 }
@@ -421,13 +424,13 @@ export function askList({ dir = digestDir(), now = Date.now() } = {}) {
 
 const WORDS = { done: 'Done.', approve: 'Approved.' };
 
-// Writes `said` as §4 Production owner of the repo group `g` asks about: { ok, lines }. `me` is §1's own name.
+// Writes `said` as §4 Production owner of the repo group `g` asks about: { ok, lines }. `me` is the person's name in config §1.
 function nameOwner(g, verb, said) {
   const [m] = g.members, [slug] = m.repos;
   const refuse = (why) => ({ ok: false, lines: [`${m.label}: not recorded, as ${why}`] });
   if (verb !== 'answer' || unsetRow(said)) return refuse('it asks who owns production. Answer it with a name, or "me".');
-  const name = /^(?:me|myself|i do)\.?$/i.test(said.trim()) ? rowOf(slug, 'name') : said.trim();
-  if (unsetRow(name)) return refuse('config §1 Name is unset. Answer it with your name.');
+  const name = /^(?:me|myself|i do)\.?$/i.test(said.trim()) ? personName((id) => E.repoConfigValue(slug, id)) : said.trim();
+  if (!name) return refuse('config §1 has no name for you. Answer it with your name.');
   try { E.setConfigRow({ config: E.configuredRepos().find((r) => r.slug === slug)?.config, row: 'production-owner', value: name }); } catch (e) { return refuse(`the config could not be written (${one(e.message)}).`); }
   return { ok: true, lines: [`${m.label}: ${name} is now §4 Production owner of ${slug.replace('__', '/')}, and this is not asked again. No production step was run.`] };
 }

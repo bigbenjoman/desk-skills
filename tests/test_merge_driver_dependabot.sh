@@ -209,12 +209,15 @@ db_prs lategate "401|$SHA401|false|FAILURE|$PATCH_T" "402|$SHA402|false|SUCCESS|
 vp 402 "$SHA402" -
 late_config lategate none no on on; rvloop; rvloop
 check "DS-1816 AC3: the gate is the same: red, or with no clean review at its head, it is held" '[ -z "$(merged)" ] && echo "$out" | grep -q "#401 red at" && echo "$out" | grep -q "#402 green at d40222222, HELD with no clean review at its head"'
+check "DS-1816 AC3: the green one's wait for a review is recorded with its head, for the check-in's list, and the red one's is not" '[ "$(cat "$SD/unreviewed-402")" = "$SHA402" ] && [ ! -e "$SD/unreviewed-401" ]'
+vp 402 "$SHA402" "$CLEAN"; rvloop
+check "DS-1816 AC3: once it is clean-reviewed there, that record goes" '[ ! -e "$SD/unreviewed-402" ] && echo "$out" | grep -q "#402 green at d40222222"'
 
 db_prs lateprod "402|$SHA402|false|SUCCESS|$MINOR_T"; aged 402 8
 late_config lateprod none yes on on; rvloop; rvloop
 check "DS-1816 AC5: where merging deploys production, it waits on the person's merge or leave" '[ -z "$(merged)" ] && [ "$(asks 402)" = 1 ] && echo "$out" | grep -q "waiting on the person'"'"'s merge or leave"'
-late_config lateprodoff none yes on shadow; rvloop
-check "DS-1816: back at shadow, its open ask goes" '[ "$(asks 402)" = 0 ] && [ ! -f "$SD/dependabot-ask-402" ]'
+late_config lateprodoff patch yes on shadow; rvloop
+check "DS-1816: back at shadow, its open ask goes, though §4 Dependabot merge still admits patch bumps" '[ "$(asks 402)" = 0 ] && [ ! -f "$SD/dependabot-ask-402" ]'
 RV_CONFIG=""
 
 finish dependabot
