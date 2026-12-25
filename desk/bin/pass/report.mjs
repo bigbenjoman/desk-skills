@@ -43,6 +43,7 @@ import { limitName } from '../usage-limit.mjs';
 import {
   causeByLine,
   listOf,
+  saidLine,
   yoursText,
 } from './causes.mjs';
 import { waitOn } from './shared.mjs';
@@ -149,6 +150,8 @@ export function* decidePutOffRefresh(s) {
 //   report, drift           the report lists (`waiting` the person's, `waits` nobody's), and the drift lines
 //   answerBin               answer.mjs, as the person runs it
 //   base, source, promotion the batch base, the default branch, and the queue's `promotion`
+//   approval                whose step that PR's approval is, where the person cannot give it
+//                           (step-owner.mjs batchPrStep), or null
 //   overrides, overridesSeen  the digest's overridden calls (digest.mjs readDecisions), and the ids
 //                           already listed: a call the person overrode is listed once, on the next pass,
 //                           for the orchestrator to act on, as the work may need redoing to the new choice
@@ -168,12 +171,17 @@ export function* decidePutOffRefresh(s) {
 //   baseRed                 the red base's one line for the batch (base-red.mjs batchLine), or null
 export function decideReportLines(s) {
   const acts = [];
-  // Both lines here are a person's step: a merge only they make, and work to redo to their new choice.
-  // Each is a report action said through its cause when it runs, and listed below by that cause.
-  const said = [];
+  // Both lines here are a person's step: a merge only they make, but where its approval is another's to give
+  // first (`approval`), and work to redo to their new choice. Each is a report action said through its cause
+  // when it runs, and listed below by that cause.
+  const said = [], others = [];
   const wait = (l, key) => { const a = waitOn(key ?? null, 'step', l); said.push(a); acts.push(a); };
-  const hold = promotionHoldLine(s);
-  if (hold) wait(hold);
+  const hold = promotionHoldLine(s), held = hold && s.approval ? `${hold}. ${s.approval.said}` : hold;
+  // The reviewers' only once their review is, or is about to be, requested: until then asking them is the person's.
+  if (hold && listOf(s.approval?.cause) === 'waits') {
+    acts.push(waitOn(null, s.approval, held));
+    others.push(saidLine(s.approval, held));
+  } else if (hold) wait(held);
   const fresh = [];
   for (const e of s.overrides) {
     // A lever's override is applied by the override itself (lever-changes.mjs): no ticket waits on it.
@@ -194,7 +202,8 @@ export function decideReportLines(s) {
   const waiting = [...s.report.waiting, ...mine.map((a) => a.line)];
   if (waiting.length) acts.push(out(`WAITING ON YOU:\n  ${waiting.map((l) => `${l} ${yoursText(causeOf.get(l))}`).join('\n  ')}`));
   // What waits on a slot or the next pass moves without the person, so it is listed apart and never in the verdict.
-  if (s.report.waits?.length) acts.push(out(`waiting, nothing for you to do:\n  ${s.report.waits.join('\n  ')}`));
+  const waits = [...(s.report.waits ?? []), ...others];
+  if (waits.length) acts.push(out(`waiting, nothing for you to do:\n  ${waits.join('\n  ')}`));
 
   if (s.blocked.length) acts.push(out(`BLOCKED ON ANSWERS: ${s.blocked.map((b) => `${b.key} (${b.open_questions})`).join(', ')}\n  answer with: node ${s.answerBin} <TICKET> "<answer>"`));
   const budgetText = (h) => {
@@ -226,6 +235,19 @@ export function decideReportLines(s) {
   return acts;
 }
 
+// ---- the "not now" register's migration ----------------------------------------
+// The lines for the `entries` a migration of the register moved and the duplicate lines it `merged`,
+// or, with `dry`, would: a migration's record as readRegister's `unreported` gives it.
+export function migrationLines({ entries, merged, unmerged }, dry = false) {
+  const moved = `${entries} entr${entries === 1 ? 'y' : 'ies'} keyed by question alone`, lines = `${merged} duplicate line${merged === 1 ? '' : 's'}`;
+  const keys = 'to keys by ticket, cause and subject';
+  if (dry) return [...(entries ? [`not-now register (dry run): would move ${moved} ${keys}`] : []), ...(merged ? [`not-now register (dry run): would merge ${lines}`] : [])];
+  return [
+    ...(entries ? [`not-now register: ${moved} moved ${keys}, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`] : []),
+    ...(merged ? [`not-now register: ${lines} merged, so each put-off has one, with its earliest date and latest inputs; the file from before the first merge is kept as ${unmerged}`] : []),
+  ];
+}
+
 // ---- groups ------------------------------------------------------------------
 // Each row's group as desk-q shows it, and the pass that first found it there, kept on the ticket as
 // `group` ({g, at}): desk-q's STARTS says how long a row has sat in it, and the digest lists a Merging
@@ -254,6 +276,7 @@ export function decideGroups(s) {
 //   queue                    the queue as the pass ends
 //   report, blocked          the report lists, and blockedOf the pass's rows
 //   putOff                   a Set of the keys of put-off parks
+//   theirs                   a Set of the keys of parks that are another person's step (needs-you.mjs theirTicket)
 //   parkNotes                a Map of a parked ticket's note, by key
 //   prStates                 { [pr]: state } for each PR the pass read
 //   gatePending, epicPending, promotionPending   a base gate, epic PR or promotion still to come
@@ -283,6 +306,7 @@ const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state ===
 // hold. So is one that has waited past §3b's limit on something no PR or CI run settles, whatever its
 // note, and one whose condition no pass checks.
 const personsPark = ({ t, p }) => !!(p.note || p.ageing || !passChecks(t));
+const isTheirs = (s, t) => !!s.theirs?.has(t.key);
 export function verdictOf(s) {
   const r = s.report;
   const waiting = [
@@ -291,10 +315,12 @@ export function verdictOf(s) {
     ...r.personStalls,
     ...s.blocked.map((b) => `${b.key}: ${b.open_questions} question(s) open — answer with answer.mjs ${b.key} "<answer>"`),
   ];
-  const parked = ownParks(s).filter(personsPark).map(({ p }) => p);
+  // One that is another person's step is not the person's, and stays only while the decider is to restate it.
+  const parked = ownParks(s).filter((o) => personsPark(o) && (!isTheirs(s, o.t) || restating(o.t.park?.clears_when)))
+    .map(({ t, p }) => (isTheirs(s, t) ? { ...p, theirs: true } : p));
   const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending && !s.uploadFaultPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
-  const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];
+  const needsYou = [...parked.filter((p) => !p.theirs).map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];
   return { waiting, parked, idle, status, needsYou };
 }
 
@@ -339,30 +365,34 @@ const FINAL = new Set(['MERGED', 'CLOSED']);
 const ticketPrDone = (t, n) => Number(t.merge?.pr) === n || mergedPrs(t).some((x) => x.pr === n)
   || (!!t.merged_at && t.merge?.pr == null && !mergedPrs(t).length && (t.result?.pr == null || Number(t.result.pr) === n))
   || (FINAL.has(t.pr_status?.state) && (t.pr_status?.pr == null || Number(t.pr_status.pr) === n));
-export function heldGreenPushes(queue, slug, isRepair = () => false) {
+// `waitOf({ hold, t }, { hold, ticketless } or { hold, batch: queue })` is step-owner.mjs heldWait: a PR that is
+// someone else's step is not pushed, and one wanting an approval its opener cannot give is pushed as asking for
+// that. A Dependabot PR's author is never the person, so it is not asked about.
+export function heldGreenPushes(queue, slug, isRepair = () => false, waitOf = () => null) {
   const held = (g, hold) => !!g?.head && String(hold ?? '').startsWith('merge hold: ');
   const recs = Object.values(queue?.tickets ?? {})
     .filter((t) => held(t?.hold_green, t?.merge_blocked) && !ticketPrDone(t, Number(t.hold_green.pr)))
-    .map((t) => ({ id: t.key, g: t.hold_green, hold: t.merge_blocked }));
+    .map((t) => ({ id: t.key, g: t.hold_green, hold: t.merge_blocked, wait: waitOf({ hold: t.merge_blocked, t }) }));
   // The epic PR's hold is its own note, or the one its children carried, which only hold_green names. An
   // epic PR's merge is `merged_at`; a feature batch's promotion PR's, an entry in `merged`.
   const p = queue?.promotion;
   const epicHold = String(p?.merge_blocked ?? '').startsWith('merge hold: ') ? p.merge_blocked : p?.hold_green?.hold;
   if (held(p?.hold_green, epicHold) && p.pr === p.hold_green.pr && !p.merged_at && !(p.merged ?? []).some((m) => m.pr === p.pr)) {
-    recs.push({ id: 'epic', g: p.hold_green, hold: epicHold });
+    recs.push({ id: 'epic', g: p.hold_green, hold: epicHold, wait: waitOf({ hold: epicHold, batch: queue }) });
   }
-  const open = new Set((queue?.ticketless_prs ?? []).map((x) => Number(x.pr)));
+  const open = new Map((queue?.ticketless_prs ?? []).map((x) => [Number(x.pr), x]));
   for (const g of Object.values(queue?.ticketless_hold_green ?? {})) {
-    if (held(g, g?.hold) && open.has(Number(g.pr))) recs.push({ id: `pr-${g.pr}`, g, hold: g.hold, who: 'A desk PR no ticket owns' });
+    const ticketless = open.get(Number(g?.pr));
+    if (held(g, g?.hold) && ticketless) recs.push({ id: `pr-${g.pr}`, g, hold: g.hold, who: 'A desk PR no ticket owns', wait: waitOf({ hold: g.hold, ticketless }) });
   }
   for (const g of Object.values(queue?.dependabot_hold_green ?? {})) {
     if (held(g, g?.hold)) recs.push({ id: `dependabot-${g.pr}`, g, hold: g.hold, who: 'A Dependabot PR' });
   }
-  return recs.map(({ id, g, hold, who }) => {
-    const urgent = id !== 'epic' && isRepair(id);
+  return recs.filter((r) => !r.wait?.theirs).map(({ id, g, hold, who, wait }) => {
+    const urgent = id !== 'epic' && isRepair(id), waits = wait?.ask ? `waits on ${wait.ask}, then merge it,` : 'waits on you to merge it,';
     return {
       key: `${urgent ? 'urgent-hold' : 'hold'}:${slug}:${id}:${g.head}`,
-      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and waits on you to merge it, under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
+      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and ${waits} under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
       ...(g.green === false ? { keep: true } : {}),
     };
   });
@@ -383,8 +413,8 @@ export const verdictPushes = (all) => ({
 
 // The verdict's opening line, and what is pushed now rather than shown in the session (a park reading
 // production broken, whatever it waits on, and heldGreenPushes), given the snapshot verdictOf takes
-// plus `slug` and `isRepair`. An idle batch still holding a park a pass settles is not finished: the
-// line says how many wait.
+// plus `slug`, `isRepair` and `heldWait` (heldGreenPushes' waitOf). An idle batch still holding a park a
+// pass settles is not finished: the line says how many wait.
 export function decideVerdict(s) {
   const v = verdictOf(s);
   const acts = [];
@@ -394,8 +424,8 @@ export function decideVerdict(s) {
   else if (v.idle) acts.push(line('NOTIFY: the batch is finished — nothing left to run'));
   // An expedited ticket's park is pushed only once it is the person's: one a pass settles on its own (a
   // blocker's PR, a CI run) waits, and is pushed by a later pass if it becomes theirs.
-  for (const p of urgentParks(ownParks(s).map((o) => ({ ...o.p, expedited: !!o.t.expedited && personsPark(o) })), s.slug)) acts.push({ type: 'push', push: p });
-  for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair)) acts.push({ type: 'push', push: p });
+  for (const p of urgentParks(ownParks(s).map((o) => ({ ...o.p, expedited: !!o.t.expedited && personsPark(o) && !isTheirs(s, o.t) })), s.slug)) acts.push({ type: 'push', push: p });
+  for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair, s.heldWait)) acts.push({ type: 'push', push: p });
   return acts;
 }
 

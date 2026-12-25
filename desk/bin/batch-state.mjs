@@ -195,6 +195,20 @@ export const doneOnPr = (pr, { draft = false, summary }) => ['state=done', 'park
 // The PR a parked ticket recorded: the one it opened, else its draft. A PR that merged before the
 // ticket was requeued for more work (merged_at) belongs to that earlier work, not to this park.
 export const ownPr = (t) => { const earlier = t.merged_at ? Number(t.result?.pr) : NaN; return [t.result?.pr, t.draft_pr].find((n) => n != null && Number(n) !== earlier) ?? null; };
+// The PRs of the queues' tickets not recorded merged or closed: each ticket's own PR, unless its kept
+// status already has that PR merged or closed.
+export function openTicketPrs(queues) {
+  const out = new Set();
+  for (const q of queues) {
+    for (const t of Object.values(q?.tickets ?? {})) {
+      const n = t ? Number(ownPr(t)) : NaN;
+      if (!Number.isInteger(n) || n <= 0) continue;
+      if (Number(t.pr_status?.pr) === n && ['MERGED', 'CLOSED'].includes(t.pr_status?.state)) continue;
+      out.add(n);
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
 // Whether that PR is open, as far as its last read status says.
 export const onOpenPr = (t) => ownPr(t) != null && !['CLOSED', 'MERGED'].includes(t.pr_status?.state);
 // A parked ticket's own PR, when one merging leaves only its after-merge steps: none once a worker was
@@ -432,7 +446,7 @@ export function parkKindOf(question) {
   if (q.startsWith(`${HELD_PREFIX}: blocked until `) || q.startsWith(`${HELD_PREFIX}: its label `)) return 'date';
   if (q.startsWith(UNTIL_PREFIX)) return 'until';
   if (q.startsWith(HELD_PREFIX)) return 'hold';
-  if (q.startsWith(PERSON_STEP_PREFIX)) return 'person-step';
+  if (/^(?:a|the) person's step: /.test(q)) return 'person-step'; // a park already recorded may open with "the"
   return 'question';
 }
 // Ticket `t`'s park kind: the one its park records, else the one its question opens as.
@@ -501,6 +515,23 @@ export function heldBehindOf(q, key, { merges = false } = {}) {
   }
   return behind;
 }
+
+// The queues of every readable batch of a repo, by each one's queue, as a listing binds them
+// (desk-q-model.mjs loadRepos): -> `batches`, each { slug, q, error }.
+const repoQueues = new WeakMap();
+export function bindRepoQueues(batches) {
+  const bySlug = new Map();
+  for (const b of batches) {
+    if (b.error || !b.q) continue;
+    if (!bySlug.has(b.slug)) bySlug.set(b.slug, []);
+    bySlug.get(b.slug).push(b.q);
+    repoQueues.set(b.q, bySlug.get(b.slug));
+  }
+  return batches;
+}
+// The keys of the held tickets that wait behind `key` in any batch of `q`'s repo, sorted, a chain that
+// runs from one batch into another included. A queue no listing bound is read alone.
+export const heldInRepo = (q, key) => [...heldBehindOf({ tickets: (repoQueues.get(q) ?? [q]).flatMap((o) => Object.values(o?.tickets ?? {})) }, key)].sort();
 
 // A label that holds a ticket until a calendar day, read on this machine's local date.
 const UNTIL_LABEL = /^blocked-until-(.*)$/i;
@@ -808,9 +839,14 @@ function allReads(asked) {
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
 // snapshot too; one asking to confirm its lane is not.
 const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');
+// A park on a design no worker can read and a session can snapshot: a designPark, or such a lane D park.
+export const designHold = (question) => {
+  const q = String(question ?? '');
+  return !!designParkUrls(q)?.length || canvasGapPark(q);
+};
 export function browserStep(question) {
   const q = String(question ?? '');
-  if (designParkUrls(q)?.length || canvasGapPark(q)) return 'read';
+  if (designHold(q)) return 'read';
   if (!BROWSER.test(q)) return null;
   const asked = parkClauses(q).filter((c) => !listTail(c)).join(' ');
   if (BROWSER_WRITE.test(asked)) return 'write';
@@ -1123,7 +1159,7 @@ export function stepLabel(labels, stepLabels = []) {
 // The park for a ticket labelled as the person's own step, by §4 Person-step labels (`stepLabels`) or
 // Person-input labels (`inputLabels`) on its triage record's `labels`, or null. It is admitted parked on
 // it, beside lanePark and designPark, so no worker spawns and Needs you lists it.
-const PERSON_STEP_PREFIX ="the person's step: ";
+const PERSON_STEP_PREFIX = "a person's step: ";
 const INPUT_ROW = '(config §4 Person-input labels)';
 export function labelPark(r, stepLabels = [], inputLabels = []) {
   const input = stepLabel(r?.labels, inputLabels);
@@ -1198,7 +1234,7 @@ export function blockerHold(b, rec, stepLabels = [], inputLabels = []) {
   const step = personStep(b, rec, stepLabels, inputLabels);
   const call = blockerCall(rec, b?.key);
   if (call && BLOCKER_CALLS.indexOf(call.needs) < BLOCKER_CALLS.indexOf(step ?? 'none')) return { needs: call.needs, by: 'triage', why: call.why };
-  if (step) return { needs: step, by: 'step', why: step === 'build' ? 'your input step: the build reads what it makes' : 'your step' };
+  if (step) return { needs: step, by: 'step', why: step === 'build' ? "a person's input step: the build reads what it makes" : "a person's step" };
   return call ? { needs: call.needs, by: 'triage', why: call.why } : null;
 }
 // Whether blocker `b` holds rec's ticket's merge on triage's call alone (blockerHold 'merge' by
@@ -1344,17 +1380,18 @@ export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => 
 export const deferredChild = (t) => !!t?.deferred && !childDone(t);
 // One the pass may move to the standing batch: not started, and not parked, as a move keeps no park.
 export const deferredMovable = (t) => deferredChild(t) && ['queued', 'triaged'].includes(t.state) && !t.worktree && t.result?.pr == null;
-// The children holding batch `q`'s epic PR, each with why: [{ key, why }].
-export function epicHolders(q) {
-  return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t) }));
+// The children holding batch `q`'s epic PR, each with why: [{ key, why }]. `owner(t)` names who but the person
+// a parked one waits on (desk-q-owner.mjs needsOwner), or null.
+export function epicHolders(q, owner = () => null) {
+  return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t, owner) }));
 }
-function holderWhy(q, t) {
+function holderWhy(q, t, owner) {
   const b = blockersOf(t);
   if (t.state === 'done') return `PR #${t.result.pr} not merged into ${q.base}`;
   if (t.state === 'running') return 'running';
   if (t.state === 'failed') return 'failed';
   if (b.length) return `held behind ${b.join(', ')}`;
-  if (t.state === 'parked') return isHeld(t) ? 'held' : 'parked for you';
+  if (t.state === 'parked') return isHeld(t) ? 'held' : `parked for ${owner(t) ?? 'you'}`;
   return 'not started';
 }
 export const epicHoldersText = (hs) => hs.map((h) => `${h.key} (${h.why})`).join(', ');
@@ -1493,6 +1530,9 @@ export function promotionPr(q, t) {
   const m = all[0];
   return m ? { pr: m.pr, merged_at: m.merged_at, merge_commit: m.merge_commit ?? q?.promotion_commits?.[String(m.pr)] ?? null } : null;
 }
+// A feature batch's `promotion.merged` with its recorded promotion PR's merge added, `at` its time and `oid`
+// its commit, or null unread.
+export const sliceMerged = (p, at, oid = null) => [...(p.merged ?? []), { pr: p.pr, slice: p.slice ?? 1, merged_at: at ?? null, ...(oid ? { merge_commit: oid } : {}) }];
 // What the next epic PR's record carries from promotion `p`: the last merge as `since` and every merge
 // so far in `merged`, kept through a retry whose record has neither `pr` nor `merged_at`.
 export function epicCarry(p) {

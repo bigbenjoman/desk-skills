@@ -3,13 +3,14 @@
 // DS-1338 AC3: reads every .github/workflows/*.yml. A job that runs suites (tests/ci_shard.sh, run.sh or
 // related.sh, or ci_shard_run.sh) must take them from tests/plan_shards.mjs: a step of its own that writes the matrix, or a
 // matrix that is the output of the `needs` job whose step does. It must have timeout-minutes of 40 or less.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseWorkflow, jobSteps, mapping, unquote } from '../desk/bin/workflow-yaml.mjs';
-import { MACOS_DURATIONS, describe } from './plan_shards.mjs';
-import { MACOS_SHARD_TIMEOUT_MIN } from '../desk/bin/maintenance.mjs';
+import { MACOS_DURATIONS, REFRESH_MACOS, describe, durationsFromLog, mergeRecorded, staleNotice } from './plan_shards.mjs';
+import { MACOS_SHARD_TIMEOUT_MIN } from '../desk/bin/macos-shards.mjs';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
 const R = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -72,6 +73,36 @@ t('DS-1429 AC2 the release step reads a shard as timed out at the shard job\'s t
 t('DS-1412 AC3 the macOS lane plans from the committed durations and runs only the smoke compare_pass replay they record',
   [/--durations/.test(planCall), unquote(mapping(runStep?.env?.block ?? []).PASS_CMP_FULL?.value ?? '')], [false, '0']);
 t('DS-1412 AC5 no Linux workflow opts out of the full compare_pass replay', ['tests.yml', 'base-tests.yml'].filter((f) => /PASS_CMP_FULL/.test(readFileSync(join(W, f), 'utf8'))), []);
+
+// ---- The macOS plan says when its timings are old or incomplete -------------------------------------
+const NOW = Date.parse('2020-01-10T12:00:00Z');
+const said = (recorded, unknown = []) => staleNotice({ recorded, unknown, now: NOW });
+t('DS-1954 AC3 fresh, complete timings: no notice', said('2020-01-04'), null);
+t('DS-1954 AC3 timings over 7 days old: their date, age and the refresh command', said('2020-01-02'),
+  `stale timings: the macOS timings were recorded on 2020-01-02, 8 days ago (over 7). Refresh them from a macOS run in which every shard finished: ${REFRESH_MACOS}`);
+t('DS-1954 AC3 a planned suite with no time is named, with the refresh command', [said('2020-01-09', ['test_new.sh']).includes('1 suite(s) have no recorded macOS time: test_new.sh.'), said('2020-01-09', ['test_new.sh']).endsWith(REFRESH_MACOS)], [true, true]);
+t('DS-1954 AC3 timings with no date say so', /carry no recorded date/.test(said(undefined)), true);
+t('DS-1954 AC3 the committed macOS timings carry a date', /^\d{4}-\d\d-\d\d$/.test(JSON.parse(readFileSync(MACOS_DURATIONS, 'utf8')).recorded), true);
+{
+  // The lane's own plan command, over a timings file from 2020 that lacks one of its two suites.
+  const T = scratch('desk-ci-shards-');
+  const old = join(T, 'old.json'), out = join(T, 'out'), summary = join(T, 'summary');
+  writeFileSync(old, JSON.stringify({ recorded: '2020-01-02', seconds: { 'test_lint.sh': 5 } }));
+  writeFileSync(out, ''); writeFileSync(summary, '');
+  const planned = (...more) => spawnSync(process.execPath, [join(R, 'tests/plan_shards.mjs'), ...planCall.trim().split(/\s+/).filter((a) => a && a !== '--macos'), '--github-output', '--suites', 'test_lint.sh test_ci.mjs', '--durations', old, ...more], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary } });
+  const linux = planned();
+  t('DS-1954 AC3 a Linux plan writes no notice', [linux.status, /stale timings/.test(linux.stdout), readFileSync(summary, 'utf8')], [0, false, '']);
+  const r = planned('--macos');
+  const text = readFileSync(summary, 'utf8');
+  t('DS-1954 AC3 the lane\'s plan puts both, and the refresh command, in the job summary and its log',
+    [r.status, /recorded on 2020-01-02, \d+ days ago/.test(text), text.includes('no recorded macOS time: test_ci.mjs'), text.includes(`\`${REFRESH_MACOS}\``), r.stdout.includes('stale timings: ')], [0, true, true, true, true]);
+  t('DS-1954 AC3 and still writes the matrix', readFileSync(out, 'utf8').trim().split('\n').every((l) => l.startsWith('matrix={')), true);
+}
+// --record dates the file by its log, and keeps the older date while any time in it is older.
+const recLog = durationsFromLog('2020-01-08T23:59:00Z == a\n2020-01-09T00:01:00Z all passed: 1 checks', () => 'test_a.sh');
+const recFiles = new Set(['test_a.sh', 'test_b.sh']);
+t('DS-1954 AC3 a record of every timed suite takes the log\'s last day', mergeRecorded({ recorded: '2020-01-01', seconds: { 'test_a.sh': 5, 'test_gone.sh': 9 } }, recLog, recFiles), { recorded: '2020-01-09', seconds: { 'test_a.sh': 120 }, kept: [] });
+t('DS-1954 AC3 one that lacks a timed suite keeps its time and the older date', mergeRecorded({ recorded: '2020-01-01', seconds: { 'test_a.sh': 5, 'test_b.sh': 7 } }, recLog, recFiles), { recorded: '2020-01-01', seconds: { 'test_a.sh': 120, 'test_b.sh': 7 }, kept: ['test_b.sh'] });
 
 // The reader on fixtures: an unsharded job, a slow one, one whose plan step only fetches and one with a
 // block-list `needs` are told apart from a sharded one.

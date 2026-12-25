@@ -943,7 +943,7 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
 
 // ---- DS-1866: each host's worker policy and native CLI eligibility ----------------------------------------
 {
-  const { hostEvidence, checkEligibility, recheck, readRights, rightsFile, historyFile, POLICY_FILES, POLICY_FLAGS } = await import('../desk/bin/host-eligibility.mjs');
+  const { hostEvidence, checkEligibility, recheck, readRights, rightsFile, historyFile, codexCliFile, POLICY_FILES, POLICY_FLAGS } = await import('../desk/bin/host-eligibility.mjs');
   const { hostname } = await import('node:os');
   const { spawnSync } = await import('node:child_process');
   const H = join(T, 'hosts');
@@ -1054,6 +1054,16 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   const codexStart = (...extra) => JSON.parse(spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'phase0-report.mjs'), 'spawn-line', '--ticket', 'H-3', '--session', 'h3', '--runner', 'codex', ...extra],
     { encoding: 'utf8', env: { ...env(noRow), HOME: join(H, 'home-chatgpt'), PATH: join(T, 'no-bin'), DESK_HOME: DH } }).stdout).host.sign_in;
   t('DS-1866 a Codex start records its own login\'s sign-in, never the default ~/.codex', `${codexStart('--codex-home', keyed)} ${codexStart()}`, 'api_key null');
+  // DS-1935 AC1: a recheck of a codex CLI lacking a flag records it held, with its version and the flag.
+  const oldBin = dirOf('old-codex');
+  writeFileSync(join(oldBin, 'codex'), `#!/bin/sh\n[ "$1" = --version ] && echo "codex-cli 0.150.1" && exit 0\necho "Usage: codex exec"\necho "${POLICY_FLAGS.codex.filter((f) => f !== '--no-subagents').join(' ')}"\n`, { mode: 0o755 });
+  const oldHome = join(H, 'old-desk');
+  const old = spawnSync(process.execPath, [HBIN, 'recheck', '--runner', 'codex', '--codex-home', keyed], { encoding: 'utf8', env: { ...cliEnv, DESK_HOME: oldHome, PATH: `${oldBin}:/usr/bin:/bin` } });
+  const oldRow = JSON.parse(readFileSync(historyFile(hostname(), oldHome), 'utf8'));
+  const oldCli = JSON.parse(readFileSync(codexCliFile(hostname(), oldHome), 'utf8'));
+  t('DS-1935 AC1 a recheck marks native codex held on the host, naming the CLI version and the flag it lacks',
+    JSON.stringify([old.status, oldRow.held.includes('flags_unsupported'), oldRow.cli_version, oldRow.flags_missing, oldCli.cli_version, oldCli.flags_missing]),
+    JSON.stringify([1, true, 'codex-cli 0.150.1', ['--no-subagents'], 'codex-cli 0.150.1', ['--no-subagents']]));
   const re = run('recheck');
   t('DS-1866 AC2 a recheck with no CLI to read is held, exit 1, and recorded', `${re.status} ${JSON.parse(re.stdout).held.join(',')} ${readFileSync(historyFile(hostname(), DH), 'utf8').trim().split('\n').length}`,
     '1 terms_revoked,flags_unsupported 1');

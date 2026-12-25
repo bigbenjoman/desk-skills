@@ -15,6 +15,13 @@ export const claudeModel = (name = 'opus') => (name === 'default' ? 'opus' : CLA
 // What Fable's own setting points at: no model has the name, so nothing the name reaches can run on Fable.
 // A subagent that asks for Fable runs on the call's own model, which CLAUDE_CODE_SUBAGENT_MODEL sets.
 const NO_MODEL = 'desk-refuses-fable';
+// A headless prompt is text: the CLI attaches no file for an `@path` in it. A call that does not go through
+// fixedClaude puts this in its own environment.
+export const NO_FILE_MENTIONS = Object.freeze({ CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' });
+// The text with a space after each @, so it names no file whatever the CLI does with one; and the same for
+// a prompt or part of one that holds text from outside the team (Jira, Sentry), saying so at its end.
+export const asText = (text) => text.replace(/@/g, '@ ');
+export const outsideText = (text) => (text.includes('@') ? `${asText(text)}\n\n(In the text above, each at sign has had a space put after it. Leave that space out wherever you write the same text.)` : text);
 const competing = /^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$|OPENAI_API_KEY$)/;
 // True for a variable fixedClaude itself sets on every call, at a value it could have set.
 export const ownModelVar = (name, value) => (name === 'ANTHROPIC_DEFAULT_FABLE_MODEL' ? value === NO_MODEL
@@ -60,6 +67,7 @@ export function fixedClaude(args, env = process.env) {
   const out = [];
   let model = 'opus';
   let settings = {};
+  let mentions = true;
   let seenModel = false;
   let seenSettings = false;
   const reject = () => { throw new Error('Worker held: a fixed non-Fable Claude model cannot be verified'); };
@@ -72,6 +80,8 @@ export function fixedClaude(args, env = process.env) {
       if (args[i + 1] != null && !args[i + 1].startsWith('--')) out.push(args[++i]);
       continue;
     }
+    // desk's own flag: the CLI attaches nothing at all, its skill list and notices included.
+    if (arg === '--no-mentions') { mentions = false; continue; }
     if (arg === '--resume' || arg === '-r') {
       const id = args[++i];
       if (!canResume(id, env)) reject();
@@ -104,6 +114,8 @@ export function fixedClaude(args, env = process.env) {
     CLAUDE_CODE_SUBAGENT_MODEL: model,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_COMPACT: '1',
+    ...NO_FILE_MENTIONS,
+    ...(mentions ? {} : { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' }),
   };
   const settingsEnv = Object.fromEntries(Object.entries(settings.env ?? {}).filter(([name]) => !competing.test(name) && !['CLAUDE_CONFIG_DIR', 'HOME'].includes(name)));
   const configured = settings.availableModels;

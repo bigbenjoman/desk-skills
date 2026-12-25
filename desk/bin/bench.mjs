@@ -53,6 +53,7 @@
 // entry for it: Claude Code on that provider's Anthropic-compatible endpoint (bench-endpoint.mjs).
 // An OpenCode Go arm runs a task only where the config §3 opencode-go row of the task's repo names its
 // model: otherwise the bench is refused before any run.
+import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, mkdtempSync, rmSync, cpSync, openSync, closeSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -246,8 +247,8 @@ export function reachAttempts(transcript) {
 }
 
 // An arm's environment: another repo's, with no way to turn caching off and no token for GitHub.
-export const armEnv = () => Object.fromEntries(Object.entries(otherRepoEnv())
-  .filter(([k]) => !/^(DISABLE_PROMPT_CACHING|GH_TOKEN$|GITHUB_TOKEN$|DESK_AUTOPILOT_WORKER$|DESK_BATCH$)/.test(k)));
+export const armEnv = () => ({ ...Object.fromEntries(Object.entries(otherRepoEnv())
+  .filter(([k]) => !/^(DISABLE_PROMPT_CACHING|GH_TOKEN$|GITHUB_TOKEN$|DESK_AUTOPILOT_WORKER$|DESK_BATCH$)/.test(k))), ...NO_FILE_MENTIONS });
 
 export const both = (p) => [...new Set([p, realpathSync(p)])];
 export const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;

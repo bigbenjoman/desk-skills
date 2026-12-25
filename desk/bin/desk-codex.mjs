@@ -63,12 +63,16 @@
 // (DS-1474): `desk-codex: config fault: config §3b Codex review <role> model <model> is not servable
 // on <the subscription> …` on stderr for each refused model, no answer, exit 78. The review does not
 // run codex then: it records the fault line as the results file's `codex.fault`, so a verdict that ran
-// same-vendor for it says why.
+// same-vendor for it says why. A codex CLI that lacks a flag desk passes (host-eligibility.mjs
+// codexCliFault) is one too, `desk-codex: config fault: this host's <version> does not accept <flag> …`.
+// So is a call desk's own policy refused (worker-policy.mjs, native-worker-config.py), naming the policy
+// file, why and the arguments, and needs-you lists it for the repo.
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
 // 76 the review waits for its subscription · 77 codex ran another model than the role runs at · 78 a
-// configured model the login cannot serve, with no fallback it serves · 2 usage · 3 lever
-// off or §3 refuses.
+// configured model the login cannot serve, with no fallback it serves, a codex CLI lacking a flag, or a
+// call desk's policy refused · 127 codex did not start, or its login was blocked during the call · 2 usage ·
+// 3 lever off or §3 refuses.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -80,9 +84,11 @@ import { GO } from './logins.mjs';
 import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
-import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
-import { HOLD, isFixedNativeModel, nativeConfig, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
+import { cdAndPrompt, claudeReviewCall, diffFiles, execArgs, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
+import { noteReviewCall, refusal } from './codex-refusals.mjs';
+import { HOLD, catalogRefusal, isFixedNativeModel, ownSlug, readNative, routeGuard, unqualifiedModel } from './worker-policy.mjs';
 import { slowHold, slowWhy } from './codex-holds.mjs';
+import { codexCliFault } from './host-eligibility.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
@@ -123,6 +129,7 @@ const describe = () => { const f = runAt(cfg.finder), r = runAt(cfg.refuter); re
 // --cd worktree a PR review passes, else the one the call runs from, so two PR reviews started from one
 // checkout keep a subscription each.
 let cdDir = null;
+let baseRef = null;
 const checkout = () => {
   const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: cdDir ?? undefined, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : (cdDir ?? process.cwd());
@@ -152,6 +159,8 @@ const choose = (role) => {
   const slug = ownSlug();
   try { pick = codexCallLogin({ slug, held: role === 'probe' ? null : readHeld(slug) }); } catch (e) { pick = { dead: `the review logins could not be read (${e.message})` }; }
   if (pick.dead) { say(`${pick.dead}, so no ${tool()} call ran`); process.exit(75); }
+  const cliFault = tool() === 'codex' && codexCliFault({ env: pick.env });
+  if (cliFault) { say(`config fault: ${cliFault.why}`); process.exit(EXIT_FAULT); }
   if (role === 'probe') writeHeld(slug, pick.sub);
   if (pick.wait) waitExit(pick.wait.why, pick.wait.until);
   if (pick.runner !== 'codex' || !routeGuard(pick.env)) waitExit(HOLD);
@@ -178,10 +187,24 @@ const shown = (model) => model ?? 'default';
 function pinDefaults(env, roles) {
   const defaults = ['finder', 'refuter'].filter((role) => !conf[role].model);
   if (!defaults.length) return [];
-  const model = nativeModel(codexHome(env), cdDir ?? process.cwd());
-  if (!model) return defaults.filter((role) => roles.includes(role)).map((role) => `${REVIEW_ROW} ${role} default model cannot be verified`);
-  for (const role of defaults) cfg = { ...cfg, [role]: { ...cfg[role], model } };
+  const native = readNative(codexHome(env), cdDir ?? process.cwd());
+  if (native.refused) return defaults.filter((role) => roles.includes(role)).map((role) => settingsFault(native.refused, role, null));
+  for (const role of defaults) cfg = { ...cfg, [role]: { ...cfg[role], model: native.cfg.model } };
   return [];
+}
+// The fault line for `role`'s call at `model` (null: none resolved), which desk's policy refused before
+// it was made. needs-you lists it for the repo too.
+function settingsFault(refused, role, model) {
+  const { effort } = role === 'finder' ? finderFor(cdDir, baseRef) : cfg.refuter;
+  const r = refusal(refused, execArgs({ sandbox: 'read-only', cd: cdDir, model, effort, last: '', prompt: '' }));
+  noteReviewCall(r);
+  return `${r.text} (the ${role}'s)`;
+}
+// No role can run on a login whose catalog `cat` is unreadable: a configuration fault, exit 78.
+function unreadableExit(cat, roles) {
+  say(unreadableLine(cat));
+  for (const role of roles) say(`config fault: ${settingsFault(catalogRefusal(cat), role, conf[role].model)}`);
+  process.exit(EXIT_FAULT);
 }
 // Each role whose configured model the catalog `cat` does not list, or codex refused (one of
 // `refused`), runs at its fallback in `cfg`; for each of `roles` that is said on stderr.
@@ -193,15 +216,17 @@ function fallBack(cat, refused, roles) {
     const m = conf[role].model;
     if (!m || !gone(m)) continue;
     if (!isFixedNativeModel(m)) {
-      if (roles.includes(role)) faults.push(`${REVIEW_ROW} ${role} model ${m} is not qualified`);
+      if (roles.includes(role)) faults.push(settingsFault(unqualifiedModel(m), role, m));
       continue;
     }
     const why = notListed(cat, m, `${REVIEW_ROW} ${role} model`) ?? unservableLine(role, m);
     const to = fallbackModel(cat, conf, role, gone);
     if (to) cfg = { ...cfg, [role]: { ...cfg[role], model: to } };
     if (!roles.includes(role)) continue;
+    // A fault is posted on the PR, so it never takes notListed's text, which names the catalog's path.
+    const unlisted = catalogRefusal(cat, m);
     if (to) say(`model fallback: ${why}, so the ${role} runs at ${to}; set a model this login offers, or default`);
-    else faults.push(why);
+    else faults.push(unlisted ? settingsFault(unlisted, role, m) : why);
   }
   return faults;
 }
@@ -210,10 +235,11 @@ function fallBack(cat, refused, roles) {
 function vetModels(roles, refused = []) {
   if (pick.runner === 'claude') return;
   const cat = readCatalog(pick.env);
-  if (cat.unreadable) { say(`${unreadableLine(cat)}; ${HOLD}`); process.exit(78); }
+  if (cat.unreadable) unreadableExit(cat, roles);
   const faults = [...pinDefaults(pick.env, roles), ...fallBack(cat, refused.map((x) => x.model), roles)];
   if (!faults.length) for (const role of roles) {
-    if (!nativeConfig(codexHome(pick.env), cdDir ?? process.cwd(), cfg[role].model)) faults.push(`${REVIEW_ROW} ${role} model ${shown(cfg[role].model)} cannot be verified`);
+    const { refused: no } = readNative(codexHome(pick.env), cdDir ?? process.cwd(), cfg[role].model);
+    if (no) faults.push(settingsFault(no, role, cfg[role].model));
   }
   for (const f of faults) say(`config fault: ${f}`);
   if (faults.length) process.exit(78);
@@ -294,6 +320,17 @@ function faultExit(refused) {
   writeRecord(false, refused, true);
   process.exitCode = EXIT_FAULT;
 }
+// A Codex call desk's own policy refused: said as a configuration fault, exit 78, and recorded for
+// needs-you, which any call the policy lets through clears. A login blocked since `choose` read no block
+// is said as the call not starting, exit 127: needs-you lists that login.   -> whether it was refused
+function policyFault({ refused }) {
+  noteReviewCall(refused);
+  if (!refused) return false;
+  say(`${refused.blocked ? 'codex did not start' : 'config fault'}: ${refused.text}`);
+  writeRecord(false, refusedNow);
+  process.exitCode = refused.blocked ? 127 : EXIT_FAULT;
+  return true;
+}
 // After codex refused `model` for `roles`, each moves to its next fallback: false where one has none
 // left (the catalog unreadable, the row's `default` refused, or every model the catalog lists
 // refused). Each refusal rules a model out, so the retries end within the catalog.
@@ -312,6 +349,7 @@ function probe() {
   const since = Date.now();
   readOnlyCall({ prompt: PROBE_PROMPT, cd: cdDir, model: finder.model, effort: finder.effort, env: pick.env, timeout: cfg.timeout, review: true }).then((f) => {
     waitOnHold(f.heldUntil);
+    if (policyFault(f)) return;
     const answered = !f.error && !f.timedOut && f.code === 0 && f.message.includes('CODEX_OK');
     const ok = !f.error && observed('finder', { model: f.model, effort: finder.effort }, cdDir, since, PROBE_PROMPT, answered);
     if (process.exitCode === 77) { writeRecord(false, refusedNow); return; }
@@ -339,6 +377,7 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
     : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
   call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
     waitOnHold(r.heldUntil);
+    if (pick.runner !== 'claude' && policyFault(r)) return;
     // A call on a Claude or Go reviewer that could not start there waits for it, as one at its limit does.
     if (pick.runner === 'claude' && (r.error || r.refused || r.limit)) {
       writeRecord(false);
@@ -376,7 +415,7 @@ const [role, ...rest] = process.argv.slice(2);
 const riskyNote = (at) => (at.risky === undefined ? '' : ` risky=${at.risky ?? 'no'}`);
 if (role === 'settings') {
   const { cd, base } = cdAndPrompt(rest, say, usage, { base: true, prompt: false });
-  cdDir = cd;
+  [cdDir, baseRef] = [cd, base];
   // The subscription the review's calls run on, read without stopping: a dead or waiting one is said by
   // the probe, and settings prints the models the roles run at there.
   const slug = ownSlug();
@@ -385,7 +424,7 @@ if (role === 'settings') {
   const refused = pick.runner === 'claude' ? [] : readRecord()?.refused ?? [];
   if (pick.runner !== 'claude') {
     const cat = readCatalog(codexEnv);
-    if (cat.unreadable) { say(`${unreadableLine(cat)}; ${HOLD}`); process.exit(78); }
+    if (cat.unreadable) unreadableExit(cat, ['finder', 'refuter']);
     for (const f of pinDefaults(codexEnv, ['finder', 'refuter'])) say(`config fault: ${f}`);
     fallBack(cat, refused.map((x) => x?.model), ['finder', 'refuter']);
   }
@@ -413,7 +452,7 @@ if (role === 'settings') {
   } else probe();
 } else if (role === 'finder') {
   const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });
-  cdDir = cd;
+  [cdDir, baseRef] = [cd, base];
   choose(role);
   // Every refusal recorded on this login stands for a finder or refuter call, so it starts on the
   // fallback its review's probe proved.

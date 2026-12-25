@@ -205,7 +205,7 @@ SEMANTIC="$STATE/triage/$TICKET.semantic.pending.json"
 SEMANTIC_CALLS="$STATE/triage/$TICKET.semantic.calls"
 rm -f "$SEMANTIC"
 semantic_checks() {
-  local rc=0 n=0
+  local rc=0 n=0 why=''
   rm -f "$SEMANTIC_CALLS"
   (cd "$MAIN" && node "$DESK_RUN_BIN/triage-checker.mjs" run "$TICKET" --base "$BASE" --pending "$@") 2> "$SEMANTIC_CALLS.log" || rc=$?
   if [ -f "$SEMANTIC_CALLS" ]; then
@@ -215,9 +215,10 @@ semantic_checks() {
   else
     cat "$SEMANTIC_CALLS.log" >&2
   fi
+  why="$(tail -n 1 "$SEMANTIC_CALLS.log")"
   rm -f "$SEMANTIC_CALLS" "$SEMANTIC_CALLS.log"
   if [ "$rc" -eq 3 ]; then grep '^USAGE LIMIT: ' "$LOG" >&2 || true
-  elif [ "$rc" -ne 0 ]; then echo "FAIL: $TICKET semantic checks did not finish (log: $LOG)" >&2; fi
+  elif [ "$rc" -ne 0 ]; then echo "FAIL: $TICKET semantic checks did not finish (log: $LOG): $why" >&2; fi
   return "$rc"
 }
 case "$RULES_RC" in
@@ -544,7 +545,7 @@ cd "$MAIN"
 FIRST_RC=0
 [ "$CALLS" -gt 0 ] || : > "$LOG"
 CALLS=$((CALLS + 1))
-node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 600 "$PROMPT" > "$OUT" 2>> "$LOG" || FIRST_RC=$?
+DESK_TRIAGE_BUDGET_USD="${AUTOPILOT_TRIAGE_BUDGET_USD:-3}" node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 600 "$PROMPT" > "$OUT" 2>> "$LOG" || FIRST_RC=$?
 # A pass refused at a usage limit is not a failed triage: triage-route.mjs writes the limit, with its
 # login and any reset, to the log as a USAGE LIMIT line, which is said for exit 3.
 at_limit() {
@@ -781,7 +782,7 @@ CHALLENGE_END
   cd "$MAIN"
   CALLS=$((CALLS + 1))
   CHAL_RC=0
-  node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 420 "$CHALLENGE_PROMPT" > "$CHAL" 2>> "$LOG" || CHAL_RC=$?
+  DESK_TRIAGE_BUDGET_USD="${AUTOPILOT_CHALLENGE_BUDGET_USD:-2}" node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 420 "$CHALLENGE_PROMPT" > "$CHAL" 2>> "$LOG" || CHAL_RC=$?
   if [ "$CHAL_RC" -ne 0 ] || [ ! -s "$CHAL" ]; then
     at_limit && exit 3
     echo "FAIL: $TICKET lane challenge failed ($(tail -n 1 "$LOG"))" >&2
@@ -905,7 +906,7 @@ if (held.length) d.merge_holds = held;
 else if (!('merge_holds' in d)) process.exit(0);
 else delete d.merge_holds;
 writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
-if (held.length) console.log(`[triage] ${d.ticket}  needs your merge: ${held.flatMap((h) => h.files).join(', ')}`);
+if (held.length) console.log(`[triage] ${d.ticket}  needs a person's merge: ${held.flatMap((h) => h.files).join(', ')}`);
 HOLDS_END
 
 record_calls || { echo "FAIL: could not record $TICKET's model calls in $OUT" >&2; exit 1; }

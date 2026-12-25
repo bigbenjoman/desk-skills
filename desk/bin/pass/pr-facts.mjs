@@ -1,16 +1,16 @@
 // What a pass reads of a PR, and confirms before writing to it, with the machine's mirror reads on
 // (mirror/reads.mjs). Draft and parked PR facts come from the GitHub mirror's copy: one too old is
 // unread for this pass, a refresh asked and nothing read from GitHub; only a mirror that is down reads
-// live, marked degraded in the call log. A read of a body or comments that decides no write (memo) is
+// live, marked degraded in the call log, and a draft read before an undraft (draft, below). A read of a body or comments that decides no write (memo) is
 // answered from the mirror where the relay is in events mode and the copy is fresh, its comments whole
 // and not dirty (reads.mjs textRead); else, in polling mode too, it is read live. Before a PR is marked
 // ready, closed, reopened or has its branch updated, one live read says whether it still should be, and
 // after any write the mirror is told, so the next read by any process waits for a copy that shows it.
 // With mirror reads off every read is as the pass made it before, and no confirming read is added.
-import { beforeWrite, confirmPr } from '../gh-confirm.mjs';
+import { CONFIRM_ENV, beforeWrite, confirmPr } from '../gh-confirm.mjs';
 import { githubHandle } from '../desk-env.mjs';
 import { touch } from '../mirror/client.mjs';
-import { degradedRun, listRead, prRead, readMode, readsOn, textRead } from '../mirror/reads.mjs';
+import { FRESH_MS, degradedRun, draftWindowMs, listRead, prRead, readMode, readsOn, textRead } from '../mirror/reads.mjs';
 import { readPrs, slugOf } from '../mirror/store.mjs';
 import { FRESH_PR_FIELDS, prViewOf, pushedBranch } from '../pr-reads.mjs';
 import { prCopy, tickView, UNDRAFT_FIELDS } from './pr-read.mjs';
@@ -85,12 +85,23 @@ export function prFacts({ repo, run }) {
     // read through `run` (the pass's, which answers them as memo does), and `mirrored` tells stuckCall (../undraft.mjs) to read no run for a check still inside its
     // pending limit. With mirror reads off it is the supervisor tick's read (`tick`) where that holds it.
     // A down mirror reads live: the tick's read would add a head check to the confirming read.
-    draft(n, tick) {
-      const m = prRead(repo(), n);
-      if (m.source === 'unread' || m.source === 'gone') return null;
+    // The mirror's copy may be as old as its own cadence leaves it (reads.mjs draftWindowMs). One past that, one
+    // a newer copy was asked for since, or one past FRESH_MS at another head than the tick's is read live, as
+    // a confirming read, so a draft never waits on the mirror. `unread(why)` is called where it gives null.
+    draft(n, tick, unread = () => {}) {
+      const read = (fields, opts) => {
+        const r = run(['pr', 'view', String(n), '--repo', repo(), '--json', fields], opts), v = r.ok ? parse(r.out) : null;
+        if (!v) unread(r.ok ? 'GitHub gave no answer' : r.out);
+        return v;
+      };
+      const m = prRead(repo(), n, { maxAgeMs: draftWindowMs(repo()) });
+      if (m.source === 'gone') { unread(m.why); return null; }
       if (m.source === 'live' && m.mode === 'off') tick?.topUp?.([n]);
-      if (m.source === 'live') return (m.mode === 'off' ? tickView(tick, n, UNDRAFT_FIELDS) : null) ?? parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', UNDRAFT_FIELDS], degradedRun(m.mode)));
-      const text = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'body,comments']));
+      if (m.source === 'live') return (m.mode === 'off' ? tickView(tick, n, UNDRAFT_FIELDS) : null) ?? read(UNDRAFT_FIELDS, degradedRun(m.mode));
+      const ticked = tick?.get?.(Number(n))?.headRefOid;
+      const moved = m.source === 'mirror' && ticked && ticked !== m.view.headRefOid && !(Date.now() - Date.parse(m.fetched_at) <= FRESH_MS);
+      if (m.source === 'unread' || moved) return read(UNDRAFT_FIELDS, { env: { ...process.env, ...CONFIRM_ENV }, fresh: true });
+      const text = read('body,comments');
       return text ? { ...m.view, ...text, mirrored: true } : null;
     },
     // Open PR n's head and reviews, from one confirming read (never the mirror's or the tick's copy),

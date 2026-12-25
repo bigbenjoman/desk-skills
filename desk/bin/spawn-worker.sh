@@ -677,19 +677,23 @@ $CHECKS" ;;
   # are cross-vendor (codex-review yes, codex installed, the codex lever on): a model the subscription
   # refuses runs at its fallback, and one with no fallback served (exit 78) is a configuration fault
   # naming the setting and the role, and the worker is not
-  # spawned, rather than every review it runs falling to same-vendor unsaid. Any other probe outcome
-  # (a limit, a wait, signed out) is the review's own to meet, as it was.
+  # spawned, rather than every review it runs falling to same-vendor unsaid. This host's codex lacking a
+  # flag desk passes, or desk's policy refusing the probe's own call, is no reason to stop work: needs-you lists it
+  # and each verdict names it. A refusal that ends in a role's name is of that role's configured model or
+  # login settings, a configuration fault. Any other probe outcome (a limit, a wait, signed out) is the review's own to meet.
   if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
     PROBE_RC=0
     PROBE_ERR="$(cd "$WT" && desk_timeout 300 node "$BIN/desk-codex.mjs" probe 2>&1 >/dev/null </dev/null)" || PROBE_RC=$?
     case "$PROBE_RC" in
       0) printf '  %-6s %-8s ok\n' CODEXM probe ;;
-      78) while IFS= read -r line; do
+      78) if grep -qE "^desk-codex: config fault: (this host's |[a-z.-]+ refused the Codex call: )" <<< "$PROBE_ERR" && ! grep -qE "\(the (finder|refuter)'s\)$" <<< "$PROBE_ERR"; then
+            echo "  CODEXM skipped  ($(grep -m 1 "config fault: " <<< "$PROBE_ERR" | cut -c13-400); reviews will be same-vendor)"
+          else while IFS= read -r line; do
             case "$line" in "desk-codex: config fault: "*) echo "  CODEXM FAIL     (${line#desk-codex: })" ;; esac
           done <<EOF
 $PROBE_ERR
 EOF
-          fail=1; EXTRA_FAIL=1 ;;
+          fail=1; EXTRA_FAIL=1; fi ;;
       *) echo "  CODEXM skipped  (desk-codex probe exited $PROBE_RC, which the review meets itself: $(grep -m 1 . <<< "$PROBE_ERR" | cut -c1-200))" ;;
     esac
   fi
@@ -876,6 +880,13 @@ node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --s
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
   --agents-bytes "$(wc -c < "$AGENTS" 2>/dev/null | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true
+# The key variables each env file in the worktree is without, by name and never with a value, in the
+# worker's log: an app that fails for want of one can then be read back to it.
+LEFT_OUT="$(printf '%s\n' "$ENV_OUT" | sed -n 's/^\[copy-env\] \(.*\) already there (left out, as keys: \(.*\))$/\1: \2/p')"
+if [ -n "$LEFT_OUT" ]; then
+  LEFT_OUT="$LEFT_OUT" node -e 'console.log(JSON.stringify({ type: "desk_env_left_out", files: process.env.LEFT_OUT.split("\n"), at: new Date().toISOString() }))' \
+    >> "$LOG" 2>/dev/null </dev/null || true
+fi
 
 cd "$WT"
 # Marks the worker as headless for desk-jira, which then refuses config §4 Priorities only you set.

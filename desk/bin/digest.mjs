@@ -31,7 +31,6 @@ import {
   heldBehindOf,
   isHeld,
   leftToPass,
-  localDay,
   openUnknowns,
   planFirst,
   planFirstDue,
@@ -46,14 +45,16 @@ import {
 } from './batches.mjs';
 import { takeBorrowLock } from './borrow.mjs';
 import {
+  DEFAULT_TIMES,
+  checkinTimes,
+  latestSlot,
+  repoCheckinTimes,
+} from './checkin-slot.mjs';
+import {
   clearsWhenMaxMs,
   planFirstWaitMs,
 } from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
-import {
-  CHECKIN_TIME,
-  checkinTimesOf,
-} from './config-schema.mjs';
 import {
   readDeciderLog,
   readHanded,
@@ -69,6 +70,7 @@ import {
   baseFailingText,
   newHoldPrs,
   stalledPrs as stalledOf,
+  triageOf,
 } from './desk-q-model.mjs';
 import {
   digestLines as spendLines,
@@ -108,8 +110,10 @@ import { digestNotes } from './maintenance.mjs';
 import {
   followCheckText,
   followChecks,
+  forInfo,
   parkClaim,
   putOffItemsByState,
+  theirTicket,
 } from './needs-you.mjs';
 import {
   NOT_NOW,
@@ -146,6 +150,10 @@ import {
 import { handedBySentry } from './sentry-watch.mjs';
 import { readTaken } from './standing.mjs';
 import {
+  heldWait,
+  holdNote,
+} from './step-owner.mjs';
+import {
   compare as compareStops,
   readStopRows,
   reviewLines,
@@ -171,44 +179,14 @@ import {
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const DEFAULT_TIMES = ['08:00', '17:00'];
+// The §3b Check-in times and their slots live in checkin-slot.mjs; re-exported for this module's readers.
+export { DEFAULT_TIMES, checkinTimes, latestSlot, repoCheckinTimes };
 export { PRODUCTION_BROKEN };
 export const digestDir = () => E.expandHome(process.env.DESK_DIGEST_DIR ?? join(E.HOME, '.desk-autopilot', 'digest'));
 const stateRoot = () => join(E.HOME, '.desk-autopilot');
 
 // The row as read from config: every backtick span, since `08:00`, `17:00` is two of them.
 export const checkinRow = () => (E.configValues('checkin-times') ?? []).join(' ') || null;
-
-// The §3b row as sorted HH:MM strings: {ok, times} or {ok: false, why}. Unset is the default.
-export function checkinTimes(raw) {
-  if (raw == null || raw === '' || /^todo\b/i.test(raw)) return { ok: true, times: DEFAULT_TIMES };
-  const parts = checkinTimesOf(String(raw));
-  const bad = parts.filter((p) => !CHECKIN_TIME.test(p));
-  if (!parts.length || bad.length) {
-    return { ok: false, why: `config §3b "Check-in times" is "${raw}": want local HH:MM times, e.g. \`08:00, 17:00\`` };
-  }
-  return { ok: true, times: [...new Set(parts)].sort() };
-}
-// One repo's §3b Check-in times, or the default where its row is unset, unread or malformed.
-export function repoCheckinTimes(slug) {
-  let raw = null;
-  try { raw = [].concat(E.repoConfigValues(slug, 'checkin-times') ?? []).join(' ') || null; } catch { /* unread: the default times */ }
-  const c = checkinTimes(raw);
-  return c.ok ? c.times : DEFAULT_TIMES;
-}
-
-// The latest check-in slot at or before `now`, as {id: 'YYYY-MM-DDTHH:MM', at: Date}, local time.
-export function latestSlot(times, now = new Date()) {
-  for (let back = 0; back < 2; back++) {
-    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
-    for (const t of [...times].reverse()) {
-      const [h, m] = t.split(':').map(Number);
-      const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
-      if (at <= now) return { id: `${localDay(at)}T${t}`, at };
-    }
-  }
-  return null;
-}
 
 const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return fallback; } };
 const lastFile = (dir) => join(dir, 'last.json');
@@ -347,9 +325,10 @@ export function jiraLine(slug, j) {
 // The key the one plan-first question of a batch is answered under: it names no single ticket.
 const PLAN_FIRST_KEY = 'plan-first';
 // One repo's plan-first tickets waiting unclaimed past their wait, as needs-you's one item: their keys,
-// its lead words, and whether the person put it off there (planFirstPutOff). Null with none.
+// its lead words, and whether the person put it off there (planFirstPutOff). Null with none. One assigned to
+// someone else is theirs to plan (theirTicket), so it is left out.
 function planFirstAsk(r, q, register) {
-  const keys = Object.values(q?.tickets ?? {}).filter((t) => planFirstDue(t, planFirstWaitMs(r.slug))).map((t) => t.key);
+  const keys = Object.values(q?.tickets ?? {}).filter((t) => planFirstDue(t, planFirstWaitMs(r.slug)) && !theirTicket({ slug: r.slug, stateDir: r.state }, t)).map((t) => t.key);
   return keys.length ? { keys, lead: planFirstWaits(keys), l: lookup(register, planFirstPutOff(keys)) } : null;
 }
 // One repo's parked tickets a live interactive session has claimed, in any lane: [{ ticket, session }].
@@ -455,8 +434,16 @@ export const previousSlot = (times, slot) => (slot ? latestSlot(times, new Date(
 
 // One repo's Merging PRs with no change for desk-q's STALL_MS, as desk-q words them.
 const stalledPrs = (r, now) => stalledOf({ slug: r.slug, stateDir: r.state, queuePath: r.queue, q: readJson(r.queue, null), now: now.getTime() });
-// One repo's PRs a change pushed after they opened put under §4 Merge holds, as desk-q words them.
-const newHolds = (r) => newHoldPrs(readJson(r.queue, null));
+// One repo's PRs a change pushed after they opened put under §4 Merge holds, as desk-q words them, less
+// those whose step is another person's: needs-you names them.
+const newHolds = (r) => {
+  const q = readJson(r.queue, null);
+  return newHoldPrs(q).flatMap((h) => {
+    const t = q.tickets[h.ticket], hold = holdNote(t) ?? 'merge hold: §4 Merge holds';
+    const wait = heldWait(r.slug, { hold, t, rec: triageOf({ stateDir: r.state }, h.ticket) });
+    return wait?.theirs ? [] : [{ ...h, ...(wait?.ask ? { first: wait.ask } : {}) }];
+  });
+};
 
 // The Levers page the digest's Levers section links.
 export const leversPageUrl = (dir = leversDir()) => `file://${join(dir, 'index.html')}`;
@@ -669,7 +656,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     }
     if (g.held?.length) {
       lines.push('### Now needs your merge', '');
-      for (const h of g.held) lines.push(`- \`${h.ticket}\` ${h.url ? `[#${h.pr}](${h.url})` : `#${h.pr}`}: ${h.text}, changed after it opened under §4 Merge holds`);
+      for (const h of g.held) lines.push(`- \`${h.ticket}\` ${h.url ? `[#${h.pr}](${h.url})` : `#${h.pr}`}: ${h.text}, changed after it opened under §4 Merge holds${h.first ? `. It waits first on ${h.first}` : ''}`);
       lines.push('');
     }
     // Follow steps after everything that needs the person (questions, decisions, merges): each is a check
@@ -735,11 +722,12 @@ const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(readJson
   .map((t) => ({ at: t.follow_on_unreadable.at, text: `${t.key}: ${unreadableFollowOn(t.follow_on_unreadable.raw)}` }));
 
 // The batch's follow steps listed in needs-you (followChecks): {key, ticket, text, claim}, `text` from
-// its first check on, `claim` the session (or person) checking it or null. One that cannot be read lists none.
+// its first check on, `claim` the session (or person) checking it or null. One another person takes
+// (forInfo) is left out, as is a batch that cannot be read.
 export function followsOf(r, register = readRegister(r.state), checks = followChecks) {
   let fs;
   try { fs = checks({ slug: r.slug, stateDir: r.state, q: readJson(r.queue, null) }, register); } catch { return []; }
-  return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? item.claim?.person ?? null }));
+  return fs.filter(({ item }) => !forInfo(item)).map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? item.claim?.person ?? null }));
 }
 
 // `putOffs` reads needs-you's put-off items of every batch, by resolved state folder (putOffItemsByState).
@@ -805,10 +793,13 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
       let jira;
       try { jira = checkJira(r); } catch (e) { jira = { unchecked: e.message }; }
       const done = new Set(jira?.done ?? []);
+      // A park or triage question that is another person's step is not asked here: needs-you names its owner.
+      const held = readJson(r.queue, null)?.tickets ?? {};
+      const theirs = (q) => ['parked', 'triage'].includes(q.kind) && !!held[q.ticket] && theirTicket({ slug: r.slug, stateDir: r.state }, held[q.ticket]);
       return {
         slug: r.slug,
         batch: r.batch ?? null,
-        questions: openQuestions(r, answered, register).filter((q) => !(q.kind === 'parked' && done.has(q.ticket))),
+        questions: openQuestions(r, answered, register).filter((q) => !(q.kind === 'parked' && done.has(q.ticket)) && !theirs(q)),
         follows: followsOf(r, register),
         sessions: sessionWork(r).filter((s) => !done.has(s.ticket)),
         // A lever's adopt or revert is listed with its evidence under Levers instead.

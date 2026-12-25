@@ -34,9 +34,9 @@ const stubServer = (snapshot = fixture()) => stubWith(snapshot);
 const page = (name) => ({ path }) => <p data-page="">{name} page {path}</p>;
 const ROUTES = { inbox: page('Inbox'), workers: page('Workers'), ticket: page('Ticket') };
 
-async function open({ routes = ROUTES } = {}) {
+async function open({ routes = ROUTES, snapshot } = {}) {
   window.innerWidth = 1440;
-  const s = stubServer();
+  const s = stubServer(snapshot);
   render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes }} />);
   await screen.findByText(/^As of /);
   return s;
@@ -95,6 +95,19 @@ describe('the command palette', () => {
     expect(within(needs).getAllByRole('option')).toHaveLength(3);
     expect(within(needs).getAllByRole('option').map((o) => o.textContent.match(/[A-Z]+-\d+/)[0])).toEqual(['DS-585', 'DS-600', 'SV-3844']);
     expect(within(commands).getAllByRole('option').map((o) => o.textContent)).toEqual(['Go to Inbox⌘1', 'Go to Workers⌘3']);
+  });
+
+  it('DS-1861 a ticket whose step is someone else\'s says it waits on them, and is not listed under Needs you', async () => {
+    const snapshot = fixture();
+    Object.assign(snapshot.tickets['bigbenjoman__desk-skills'][2], { state: 'needs', group: 'fyi', owner: 'Chris Anthony' });
+    await open({ snapshot });
+    cmdK();
+    expect(within(screen.getAllByRole('group')[1]).getAllByRole('option').map((o) => o.textContent.match(/[A-Z]+-\d+/)[0])).toEqual(['DS-600', 'SV-3844', 'SV-3952']);
+    type('ds-585');
+    expect(options()[0].textContent).toContain('waiting on Chris Anthony');
+    expect(options()[0].textContent).not.toContain('needs you');
+    type('ds-600');
+    expect(options()[0].textContent).toContain('needs you');
   });
 
   it('AC4 #3113 puts PR #3113 first, Enter opens its PR tab and ⌘Enter opens it on GitHub', async () => {

@@ -119,6 +119,16 @@ its hold limit, and takes a pending resume's slot under the person-use floor. de
 merge`. One that has waited 15 minutes to start is the pass's merge-stall line, naming the try and what
 holds it: the workers in the slots, or a hold on every spawn. The mark goes when its PR loses the turn.
 
+**A PR that stays ready and unmerged, with no hold from the merge driver, is settled, not only logged.**
+The pass wakes the driver for it three times at one head, then reads the PR live. Where its base is
+stale (GitHub reads it behind, the base changed a file it changes since its checks ran, or it lacks a
+base commit 3 days old), a required check was skipped or no review stands at its head, a worker is
+queued with that reason, twice at most for a PR. Where the PR is clean, Needs you lists it
+(`merge-stall:<KEY>`) with the driver's own last word. A day after it first stalled, one still with
+neither is listed too, saying why. A hold from the driver, or its worker ending, starts the count
+again. A PR first in merge order that keeps others waiting is settled the
+same way (`desk/bin/pass/merge-stall.mjs`).
+
 **An expedited ticket goes first.** Where §3b "Expedite label" names a label, a ticket carrying it
 when intake, `/desk-admit` or a push admits it (`queue.mjs admit`) is recorded `expedited` and laid
 first among the unfinished tickets, ahead of one the user placed, behind only the tickets expedited
@@ -323,7 +333,7 @@ requeued by the next pass to build through to its PR, once: a second park on the
 parked for the person (lane C and D parks excepted).
 
 **A ticket carrying one of config §4 Person-step labels is the person's step itself.** It is admitted
-parked on it (`the person's step: labelled …`) whatever its lane, so no worker spawns, and requeue
+parked on it (`a person's step: labelled …`) whatever its lane, so no worker spawns, and requeue
 refuses it. A blocker carrying one, in the batch or out of it, is a person's step as above: the
 ticket it blocks merges after it.
 

@@ -119,9 +119,11 @@ q set CW-1 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.nudged_at 
 : > "$T/cloud-push-fail"
 out=$(node "$B/pass.mjs" --cloud-idle session_01Vy49H7Z4T3CSgAhSxsuhqj 2>&1)
 check "issue-1974 a failed read of its branch (a GitHub outage) neither parks nor abandons it" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.abandoned_at)" = null ] && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && echo "$out" | grep -qF "GitHub'"'"'s read of feat/CW-1 failed, so it is neither nudged nor parked this pass"'
+check "the pass's metrics line counts that cloud session apart from the workers here" 'tail -n 1 "$T/state-cl/passes.jsonl" | jq -e ".running == 0 and .cloud_running == 1" >/dev/null'
 rm -f "$T/cloud-push-fail"
 out=$(node "$B/pass.mjs" --cloud-idle session_01Vy49H7Z4T3CSgAhSxsuhqj 2>&1)
 check "issue-1974 AC2 AC4 a second idle window with no push parks it for needs-you as a stuck cloud start, with its session link" '[ "$(field CW-1 state)" = "\"parked\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && field CW-1 park.question | grep -F "stuck cloud start: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" | grep -qF "queue.mjs requeue CW-1"'
+check "its park carries the requeue act code" '[ "$(field CW-1 park.act)" = "\"requeue\"" ]'
 check "issue-1974 the stuck session is recorded abandoned and listed for archiving, as queue.mjs stop does" '[ "$(field CW-1 cloud.abandoned_at)" != null ] && grep -qF "session_01Vy49H7Z4T3CSgAhSxsuhqj" "$T/state-cl/cloud-archived.json"'
 rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/state-cl/cloud-archived.json"; q set CW-1 state=running park=null "cloud=$cl_was"
 # The session opens its PR 40 minutes after it started, on a branch of its own.
@@ -149,6 +151,7 @@ q set CW-3 result.pr=40 "$cw3_fix" "$cw3_cloud"
 echo '{}' > "$T/cloud-head.json"
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC3 with the PR's head unreadable the try is not sent, and the ticket stays queued" '[ ! -e "$T/cloud-sent" ] && [ "$(field CW-3 state)" = "\"triaged\"" ] && [ "$(field CW-3 cloud.fix)" = null ] && echo "$out" | grep -qF "CW-3: its fix try 1 of 2 was not sent to cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj, since PR #40'"'"'s head could not be read (no head in its reply)"'
+check "DS-1942 AC3 and the ticket keeps why, for needs-you to list after an hour" '[ "$(field CW-3 pr_unread.pr)" = 40 ] && [ "$(field CW-3 pr_unread.why)" = "\"no head in its reply\"" ]'
 # A push lands after the try's last read and before the send: the send is told from the head read just
 # before it, "y", so that push is not taken for the session's.
 echo '{"headRefOid":"y"}' > "$T/cloud-head.json"
@@ -160,6 +163,7 @@ printf -- '- [CW-3] the helper lives in lib/save.mjs\n' >> "$T/state-cl/batch-no
 out=$(node "$B/pass.mjs" 2>&1)
 rm -f "$T/cloud-head.json"
 check "issue-1779 a fix try sent to a cloud session relays the answers and notes recorded for its ticket" 'grep -qF "## Recorded for this ticket since desk last wrote to you" "$T/cloud-sent-msg" && grep -qF "Keep the wrapper design." "$T/cloud-sent-msg" && grep -qF -- "- [CW-3] the helper lives in lib/save.mjs" "$T/cloud-sent-msg" && [ "$(field CW-3 cloud.relayed.at)" != null ] && echo "$out" | grep -F "CW-3: fix try 1 of 2 on PR #40 sent to its cloud session" | grep -qF "with 1 answer(s) and 1 note(s) recorded for it"'
+check "DS-1942 AC3 the head read that answers drops that" '[ "$(field CW-3 pr_unread)" = null ]'
 check "issue-1552 AC1 a cloud ticket back for a fix try on its PR has the try sent to its session" '[ "$(cut -d"|" -f1 "$T/cloud-sent")" = "session_01Vy49H7Z4T3CSgAhSxsuhqj" ] && grep -qF "desk has a fix try for PR #40" "$T/cloud-sent-msg" && grep -qF "Lint" "$T/cloud-sent-msg"'
 check "issue-1552 AC1 the send is recorded: running at stage cloud, the try out to the session at the head read as it was sent, not the drafted one" '[ "$(field CW-3 state)" = "\"running\"" ] && [ "$(field CW-3 stage)" = "\"cloud\"" ] && [ "$(field CW-3 cloud.fix.try)" = 1 ] && [ "$(field CW-3 cloud.fix.head)" = "\"y\"" ] && echo "$out" | grep -qF "CW-3: fix try 1 of 2 on PR #40 sent to its cloud session"'
 check "issue-1552 AC1 no local worker and no new cloud session start for it" '[ ! -e "$T/cloud-prompt" ] && [ ! -e "$T/wt/CW-3" ] && ! echo "$out" | grep -q "CW-3 port="'

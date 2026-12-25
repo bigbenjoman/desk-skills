@@ -116,7 +116,7 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   const { E, state: STATE, DEFAULT_BRANCH, q, report, queue, sh, sayWait, logDecisions, handoffRefusal, handoffPr, prAtHandoff, applyFix } = ctx;
   logDecisions(t, log, null);
   const stage = handoffStage(said);
-  const parkIt = (why) => { q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
+  const parkIt = (why) => { q('park', t.key, '--act', 'requeue', why); report.parked.push(`${t.key}: ${why}`); };
   if (!stage) return parkIt(`handed off to "${said}", which no session starts at (only Stage ${HANDOFF_ORDER.join(', ')}), so no session was spawned. ${FROM_ZERO(t)}`);
   const refused = handoffRefusal(t, stage);
   // A rebuild try whose landing waits (fix-tries.mjs landAtHandoff) is queued as handed off: its spawn
@@ -345,7 +345,7 @@ export function recordUpload(ctx, t, prNo, imgDir, run, before) {
     const filled = before != null && after != null && after < before ? before - after : 0;
     const tries = (was?.tries ?? 0) + (filled ? 0 : 1);
     q('set', t.key, `upload_crash=${JSON.stringify({ pr: Number(prNo), dir: imgDir, tries, log: saved, ...(filled ? { filled } : {}) })}`);
-    const next = tries < UPLOAD_TRIES ? 'the next pass tries it again' : 'its cells go to the undraft step, which puts them to the person';
+    const next = tries < UPLOAD_TRIES ? 'the next pass tries it again' : 'its cells go to the undraft step, which asks for them by hand';
     const spent = filled ? `after filling ${filled} cell(s), so it spends no try (${tries} of ${UPLOAD_TRIES} spent)` : `(try ${tries} of ${UPLOAD_TRIES})`;
     report.failed.push(`${t.key}: image upload to PR #${prNo} crashed ${spent}, and ${next}; its whole output is saved in ${saved}`);
   }

@@ -46,7 +46,11 @@ import {
   lockGate,
   lockQueue,
 } from '../desk/bin/suite-wait.mjs';
+import * as SO from '../desk/bin/step-owner.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { scratch } from './scratch.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -161,6 +165,12 @@ const after = (fields = {}) => ({
   t('a merge hold since the last promotion is waiting on the person, after what was already waiting, each saying why it is theirs', j(acts), j([
     { type: 'report', list: 'waiting', cause: 'step', line: 'promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration' },
     { type: 'out', line: 'WAITING ON YOU:\n  W: earlier (yours: an answer only you can give)\n  promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration (yours: a step only you can take)' },
+  ]));
+  const approval = { cause: 'others-step', who: 'Chris Anthony', said: 'Its approval is not yours to give.' };
+  const held = 'promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration. Its approval is not yours to give.';
+  t('DS-1861 AC1 one whose approval the person cannot give is its reviewer\'s step, not under WAITING ON YOU', j(decideReportLines(after({ tickets, base: 'feat/x', promotion: { pr: 40, since: '2026-11-18T09:30:00Z' }, approval }))), j([
+    { type: 'report', list: 'waiting', cause: approval, line: held },
+    { type: 'out', line: `waiting, nothing for you to do:\n  ${held} (Chris Anthony's step, not yours)` },
   ]));
   t('with no promotion PR yet, the hold names the base and the default branch',
     lines(decideReportLines(after({ tickets, base: 'feat/x' })))[0].split(':')[0], 'WAITING ON YOU');
@@ -322,6 +332,13 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-209 AC4 an expedited park a pass settles (checks passing) is not pushed', j(decideVerdict(vsnap([exRun])).filter((a) => a.type === 'push')), '[]');
   t('DS-209 AC4 it is pushed once a note makes it the person\'s', j(decideVerdict(vsnap([exRun], { parkNotes: new Map([['X-2', 'PR #12 was closed unmerged']]) })).filter((a) => a.type === 'push')),
     j([{ type: 'push', push: { key: 'urgent:o__r:X-2', text: 'X-2 (expedited): X-2?' } }]));
+  // DS-1861: a park that is another person's step is not the person's: no NOTIFY names it and none is pushed.
+  const their = (tickets, more = {}) => vsnap(tickets, { theirs: new Set(['P-1']), ...more });
+  const [p1, p2] = ['P-1', 'P-2'].map((key) => ({ key, state: 'parked', lane: 'A', expedited: true, park: { question: `${key}?` } }));
+  t('DS-1861 AC2 another person\'s park is not parked for the person, and shows them nothing', j([verdictOf(their([p1])).parked, verdictOf(their([p1])).needsYou, verdictOf(their([p1])).status === 'show_person']), '[[],[],false]');
+  t('DS-1861 AC2 beside one of the person\'s, only theirs is named and pushed', j(decideVerdict(their([p1, p2])).map((a) => a.line ?? a.push.key)), j(['NOTIFY: 1 item(s) need you — P-2', 'urgent:o__r:P-2']));
+  const restate = verdictOf(their([waits('P-1', { kind: 'unreadable', text: 'when the deploy looks fine', at: '2026-11-20T10:00:00Z' })]));
+  t('DS-1861 one whose clears-when is to be restated stays for the decider, marked, and is not the person\'s', j([restate.parked, restate.needsYou]), j([[{ key: 'P-1', question: 'P-1?', theirs: true }], []]));
   // An idle batch whose only park waits on a run is not finished.
   const idleRun = vsnap([waits('S-1', { kind: 'run-completed', run: 44719886024 }), { key: 'D-1', state: 'done', result: { pr: 5 } }], { prStates: { 5: 'MERGED' } });
   t('DS-852 AC1 an idle batch waiting on a run is idle', verdictOf(idleRun).idle, true);
@@ -638,6 +655,45 @@ const vsnap = (tickets, fields = {}) => {
   const vs = vsnap(Object.values(tickets), { slug: 'acme__w', isRepair });
   t('DS-1157 decideVerdict pushes them', j(decideVerdict(vs).filter((a) => a.type === 'push').map((a) => a.push.key)),
     j(['hold:acme__w:H-1:a1b2c3d4e5f60718', 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef']));
+
+  // DS-1861: a held green PR waiting on someone else is not pushed: an approval of the person's own PR, a
+  // ticket assigned to another person, or a hold needing credentials the person lacks.
+  const root = scratch('desk-held-owner-');
+  process.env.DESK_CONFIG_ROOT = root;
+  mkdirSync(join(root, 'repos', 'acme__w'), { recursive: true });
+  const config = (reviewer) => writeFileSync(join(root, 'repos', 'acme__w', 'config.md'), `## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | \`Avery Dev\` |\n| GitHub handle | \`acme-dev\` |\n\n## 4. Stack\n\n| Field | Value |\n|---|---|\n| Code reviewer | \`${reviewer}\` |\n`);
+  config('Avery Dev (@acme-dev), Chris Anthony (@mousedown)');
+  const approve = 'merge hold: a code owner must approve it — db/**';
+  const heldOn = (author, note, approvals = []) => ({ ...tickets['H-1'], merge_blocked: note, pr_status: { pr: 41, state: 'OPEN', isDraft: false, author, approvals } });
+  const heldWait = (rec) => (x) => SO.heldWait('acme__w', { ...x, rec });
+  const sent = (ticket, rec = null) => decideVerdict(vsnap([ticket], { slug: 'acme__w', heldWait: heldWait(rec) })).filter((a) => a.type === 'push').length;
+  t('DS-1861 AC1 a green PR held for an approval is pushed on another\'s PR, not on the person\'s own until someone has approved it',
+    j([sent(heldOn('someone-else', approve)), sent(heldOn('acme-dev', approve)), sent(heldOn('acme-dev', approve, ['mousedown']))]), '[1,0,1]');
+  t('DS-1861 AC1 their own PR held for a step that is not an approval is still pushed', sent(heldOn('acme-dev', hold)), 1);
+  t('DS-1861 AC2 a held PR on a ticket assigned to someone else is not pushed, and one on the person\'s is', j([sent(heldOn('acme-dev', hold), { assignee: 'Chris Anthony' }), sent(heldOn('acme-dev', hold), { assignee: 'Avery Dev' })]), '[0,1]');
+  const free = (note, more = {}) => heldGreenPushes({ tickets: {}, ticketless_hold_green: { 80: { pr: 80, head: 'abababababab', hold: note } }, ticketless_prs: [{ pr: 80, ...more }] }, 'acme__w', undefined, heldWait(null)).map((p) => p.text);
+  t('DS-1861 AC1 the person\'s PR no ticket owns, held for an approval, is not pushed once a review is asked for', j(free(approve, { waiting_on: ['mousedown'] })), '[]');
+  t('DS-1861 AC1 and before that it is pushed as asking the reviewers, never as theirs to approve', free(approve)[0],
+    `A desk PR no ticket owns: PR #80 is green at ababababa and waits on its approval, which you cannot give, as your account opened it: ask Chris Anthony to review it, then merge it, under its ${approve}`);
+  const batch = (author, note, more = {}) => ({ tickets: {}, promotion: { ...epic, merge_blocked: note, review: { pr: 70, state: 'OPEN', draft: false, head: 'e1', author, approvals: [] }, ...more } });
+  const epicPush = (q) => heldGreenPushes(q, 'acme__w', undefined, heldWait(null)).map((p) => p.text);
+  t('DS-1861 AC1 the epic PR the person opened, held for an approval, is pushed as asking the reviewers until they are asked, then not at all',
+    j([epicPush(batch('acme-dev', approve)), epicPush(batch('acme-dev', approve, { approval_asked: { pr: 70, to: ['mousedown'] } }))]),
+    j([[`The epic PR: PR #70 is green at e1e1e1e1e and waits on its approval, which you cannot give, as your account opened it: ask Chris Anthony to review it, then merge it, under its ${approve}`], []]));
+  t('DS-1861 AC1 one another account opened, or held for another step, is still the person\'s to merge', j([batch('other', approve), batch('acme-dev', hold)].map((q) => epicPush(q)[0].includes('waits on you to merge it'))), '[true,true]');
+  // The line in the report, from batchPrStep's own answer: a draft nobody will be asked about stays the person's.
+  const reported = (draft, asked) => {
+    const q = batch('acme-dev', approve, asked ? { approval_asked: { pr: 70, to: ['mousedown'] } } : {});
+    q.promotion.review.draft = draft;
+    q.tickets = { A: { key: 'A', merged_at: '2026-12-02T00:00:00Z', promotion_hold: 'a code owner must approve it — `db/**`' } };
+    delete q.promotion.merge_blocked;
+    const out = decideReportLines(after({ tickets: q.tickets, base: 'feat/x', promotion: q.promotion, approval: SO.batchPrStep('acme__w', q) })).filter((a) => a.type === 'out').map((a) => a.line);
+    return [out.some((l) => l.startsWith('WAITING ON YOU:') && l.includes('ask Chris Anthony to review it')), out.some((l) => l.startsWith('waiting, nothing for you to do:'))];
+  };
+  t('DS-1861 AC1 the epic PR\'s hold is under WAITING ON YOU, saying whom to ask, until its review is requested, a draft too', j([reported(true, false), reported(false, false), reported(true, true)]), '[[true,false],[true,false],[false,true]]');
+  config('you');
+  t('DS-1861 AC1 or as naming a reviewer where config names no other', free(approve)[0].includes('name another reviewer in config §4 Code reviewer with /desk-setup and ask them, then merge it'), true);
+  t('DS-1861 one held for another step is pushed as before', free(hold)[0].includes('waits on you to merge it, under its'), true);
 }
 
 const { passHoldOn } = await import('../desk/bin/promise-holds.mjs');

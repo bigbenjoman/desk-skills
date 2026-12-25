@@ -7,6 +7,7 @@ import { scratch } from './scratch.mjs';
 import { newHolds, nowNeedsText, writeHoldAsks, NOW_NEEDS } from '../desk/bin/new-holds.mjs';
 import { readAsks, pruneAsks } from '../desk/bin/asks.mjs';
 import { newHoldPrs } from '../desk/bin/desk-q.mjs';
+import { ownHolds } from '../desk/bin/desk-q-merge-holds.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
 import { personHolds, matchHolds, parseHolds, routinePerm } from '../desk/bin/gate.mjs';
 import { scopeEntry, currentRepo } from '../desk/bin/desk-env.mjs';
@@ -17,7 +18,7 @@ const ci = { glob: '.github/**', why: 'workflow change', files: ['.github/workfl
 const s = (head, o = {}) => ({ state: 'OPEN', pr: 7, head, base: 'main', ...o });
 const opts = (r, calls = []) => ({ defaultBranch: 'main', read: () => { calls.push(1); return r; } });
 
-const rec = (o) => ({ pr: 7, head: 'a1', files: ['.github/workflows/ci.yml'], asked: [], asks: [], ...o });
+const rec = (o) => ({ pr: 7, head: 'a1', files: ['.github/workflows/ci.yml'], asked: [], asks: [], hold: 'merge hold: workflow change — `.github/**`', ...o });
 const J = JSON.stringify;
 
 // The first read is the PR's own: it records what it holds and flags nothing.
@@ -30,19 +31,52 @@ const src = { glob: 'infra/**', why: 'deploys the stack', files: ['infra/main.tf
 const t1 = { key: 'T-1', hold_read: rec() };
 r = newHolds(t1, s('b2'), opts({ head: 'b2', holds: [ci, src] }));
 t('AC2 a later head holding a new file names only it', r.fresh.join(','), 'infra/main.tf');
-t('AC2 the record keeps the first read\'s files and the file asked about', J(r.record), J(rec({ head: 'b2', asked: ['infra/main.tf'] })));
+t('AC2 the record keeps the first read\'s files, the file asked about and the hold it is under', J(r.record), J(rec({ head: 'b2', asked: ['infra/main.tf'], hold: 'merge hold: deploys the stack — `infra/**`' })));
 t('AC2 new_holds is the new file, and changed', `${J(r.holds)} ${r.changed}`, `${J(['infra/main.tf'])} true`);
 t('AC2 the report line says the PR now needs the person\'s merge and names the path', r.line,
   'T-1: PR #7 now needs your merge: infra/main.tf. A change pushed after the PR opened put it under §4 Merge holds (`infra/**`: deploys the stack), so the merge driver leaves the merge to you');
 t('AC3 the ask recommends keeping the change and leaving the merge to the person', r.ask,
   'PR #7 (T-1) now needs your merge: a change pushed after it opened touched infra/main.tf, under §4 Merge holds (`infra/**`: deploys the stack), so desk will not merge it. Recommended: keep the change and merge #7 yourself once it is green, then say done');
 
+// The step is someone else's: the line and the ask name them, and the ask keeps the ticket and hold it is about.
+{
+  const owned = scratch('new-holds-owner-');
+  const asked = [];
+  const o = newHolds(t1, s('b2'), { ...opts({ head: 'b2', holds: [ci, src] }), waitOf: (hold) => { asked.push(hold); return { theirs: true, who: 'Chris Anthony' }; } });
+  const answered = newHolds(t1, s('b2'), { ...opts({ head: 'b2', holds: [ci, src] }), waitOf: () => ({ ask: 'its approval: @mousedown requested changes' }) });
+  t('DS-1861 AC1 where a reviewer has answered, the line says what the merge waits on first', answered.line.endsWith('so the merge driver leaves the merge to you. It waits first on its approval: @mousedown requested changes'), true);
+  t('DS-1861 AC2 a new hold on another person\'s PR says it needs them, not the person', [o.line, o.ask].map((x) => `${x.includes('now needs Chris Anthony: ') || x.includes('now needs Chris Anthony:')} ${/you\b|your /.test(x)}`).join(), 'true false,true false');
+  writeHoldAsks(owned, o);
+  t('DS-1861 AC2 its ask keeps the ticket and the hold, for needs-you to list as theirs', J([asked, readAsks(owned).map((a) => [a.on, a.hold])]), J([['merge hold: deploys the stack — `infra/**`'], [['T-1', 'merge hold: deploys the stack — `infra/**`']]]));
+  const both = newHolds(t1, s('b2'), opts({ head: 'b2', holds: [{ glob: 'db/**', why: 'a code owner must approve it', files: ['db/m.sql'] }, src] }));
+  t('DS-1861 AC1 held for an approval and another step, it is judged by the other step', both.hold, 'merge hold: deploys the stack — `infra/**`');
+}
+
+// The hold kept is the whole PR's, so its step is its reviewers' only where every hold wants an approval.
+{
+  const co = { glob: 'billing/**', why: 'code-owner approval from @acme/finance', files: ['billing/a.ts'] }, APPROVAL = 'merge hold: code-owner approval from @acme/finance — `billing/**`';
+  const first = newHolds({ key: 'T-1' }, s('a1'), opts({ head: 'a1', holds: [co] }));
+  t('DS-1861 AC1 a PR held for an approval from its first read keeps that hold', first.record.hold, APPROVAL);
+  t('DS-1861 AC1 a later approval hold does not hide the hold it opened under', newHolds(t1, s('b2'), opts({ head: 'b2', holds: [ci, co] })).hold, 'merge hold: workflow change — `.github/**`');
+  t('DS-1861 AC1 one whose holds are all gone keeps none', newHolds(t1, s('b2'), opts({ head: 'b2', holds: [] })).record.hold, null);
+  // An adopted PR's number is text until a fix try writes it as a number.
+  const adopted = newHolds({ key: 'T-1', hold_read: rec({ pr: '7' }) }, s('b2'), opts({ head: 'b2', holds: [ci, src] }));
+  t('DS-1861 AC2 a held file a fix try pushed to an adopted PR is new, though its number was kept as text', adopted.fresh.join(), 'infra/main.tf');
+  t('DS-1861 AC2 desk-q reads that record too, and no other PR\'s', J(['7', 7, 8].map((pr) => ownHolds({ hold_read: rec({ pr }), result: { pr: 7 } }).length)), '[1,1,0]');
+  // A record made before the hold was kept is read once more at its head, and asks nothing again.
+  const { hold: _h, ...older } = rec({ head: 'b2', asked: ['infra/main.tf'], asks: [{ id: 4, files: ['infra/main.tf'] }] });
+  const again = newHolds({ key: 'T-1', hold_read: older, new_holds: ['infra/main.tf'] }, s('b2'), opts({ head: 'b2', holds: [ci, src] }));
+  t('DS-1861 AC1 an older record gains its hold at the same head, with no new ask', J([again.record.hold, again.fresh, again.drop, again.changed]), J(['merge hold: deploys the stack — `infra/**`', [], [], false]));
+  t('... and is not read again after', newHolds({ key: 'T-1', hold_read: again.record, new_holds: ['infra/main.tf'] }, s('b2'), opts({ head: 'b2', holds: [ci, src] })), null);
+}
+
 // A file already flagged is not flagged again at a later head, and its ask is kept.
 const a4 = { id: 4, files: ['infra/main.tf'] };
 const t2 = { ...t1, hold_read: rec({ head: 'b2', asked: ['infra/main.tf'], asks: [a4] }), new_holds: ['infra/main.tf'] };
 r = newHolds(t2, s('c3'), opts({ head: 'c3', holds: [ci, src] }));
 t('AC2 a file already flagged is not flagged again', r.fresh.length + (r.ask ? 1 : 0), 0);
-t('AC2 ... new_holds is unchanged', `${J(r.holds)} ${r.changed}`, `${J(['infra/main.tf'])} false`);
+t('DS-1861 AC1 ... the hold is still kept', r.record.hold, 'merge hold: deploys the stack — `infra/**`');
+t('AC2 ... new_holds is unchanged',`${J(r.holds)} ${r.changed}`, `${J(['infra/main.tf'])} false`);
 t('AC2 ... and its ask is kept, none dropped', `${J(r.record.asks)} ${J(r.drop)}`, `${J([a4])} []`);
 
 // Two later files asked about apart: reverting one drops its ask and keeps the other's.
@@ -62,7 +96,7 @@ t('... and forgets it was asked, so a later re-add asks again', `${J(r.record.as
 // A ticket's next PR (its earlier one closed) is read afresh: its own files are its own.
 r = newHolds(t2, s('e1', { pr: 8 }), opts({ head: 'e1', holds: [ci, src] }));
 t('a new PR\'s first read flags nothing of its own', r.fresh.length + r.holds.length + (r.ask ? 1 : 0), 0);
-t('... records the new PR', J(r.record), J({ pr: 8, head: 'e1', files: ['.github/workflows/ci.yml', 'infra/main.tf'], asked: [], asks: [] }));
+t('... records the new PR', J(r.record), J({ pr: 8, head: 'e1', files: ['.github/workflows/ci.yml', 'infra/main.tf'], asked: [], asks: [], hold: 'merge hold: workflow change — `.github/**`' }));
 t('... clears the earlier PR\'s new_holds and drops its ask', `${r.changed} ${J(r.drop)}`, 'true [4]');
 t('the same head of a new PR number is read, not skipped', newHolds(t2, s('b2', { pr: 8 }), opts({ head: 'b2', holds: [] })) != null, true);
 
@@ -115,7 +149,7 @@ t('a closed PR gives null', newHolds(t1, s('b2', { state: 'MERGED' }), opts({ he
 
 // AC4: a PR that touches no merge-hold path changes nothing beyond the head it was read at.
 r = newHolds({ key: 'T-2' }, s('a1'), opts({ head: 'a1', holds: [] }));
-t('AC4 a PR under no hold records only its read', `${J(r.record)} ${r.changed}`, `${J(rec({ files: [] }))} false`);
+t('AC4 a PR under no hold records only its read', `${J(r.record)} ${r.changed}`, `${J(rec({ files: [], hold: null }))} false`);
 r = newHolds({ key: 'T-2', hold_read: rec({ files: [] }) }, s('b2'), opts({ head: 'b2', holds: [] }));
 t('AC4 a later head under no hold flags nothing', r.fresh.length + r.drop.length + (r.changed ? 1 : 0) + (r.ask ? 1 : 0), 0);
 
