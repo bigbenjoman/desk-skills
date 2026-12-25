@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { armEnv, runClaude } from './bench.mjs';
 import { GO, armVendor, metered } from './bench-quota.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
+import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { expandHome } from './desk-env.mjs';
 import { readKey } from './logins.mjs';
 import { providersPath } from './usage-files.mjs';
@@ -66,7 +67,7 @@ export function endpointEnv(env, ep, configDir, session = randomUUID()) {
   const m = ep.model;
   return { ...kept, CLAUDE_CONFIG_DIR: configDir, ANTHROPIC_BASE_URL: ep.baseUrl,
     ANTHROPIC_DEFAULT_OPUS_MODEL: m, ANTHROPIC_DEFAULT_SONNET_MODEL: m, ANTHROPIC_DEFAULT_HAIKU_MODEL: m, ANTHROPIC_DEFAULT_FABLE_MODEL: m, ANTHROPIC_SMALL_FAST_MODEL: m,
-    CLAUDE_CODE_SUBAGENT_MODEL: m, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    CLAUDE_CODE_SUBAGENT_MODEL: m, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...NO_FILE_MENTIONS,
     ...(Object.keys(headers).length ? { ANTHROPIC_CUSTOM_HEADERS: Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join('\n') } : {}) };
 }
 

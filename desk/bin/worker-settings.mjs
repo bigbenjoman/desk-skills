@@ -313,7 +313,8 @@ const GIT_REBASE = [' rebase --continue', ' rebase --abort', ' rebase --skip', `
 const GIT_DENY = [
   ' config', ' -c*', ' -C*', ' --git-dir*', ' --work-tree*', ' --exec-path*', ' --namespace*', ' --config-env*',
   ' stash', ' worktree add', ' worktree remove', ' worktree move', ' submodule', ' filter-branch', ' update-ref',
-  ' * --upload-pack*', ' * --receive-pack*', ' *--exec=*', ' rebase *--exec*', ...shortFlag(' rebase', '-x'),
+  // `--upl` and `--rece` are the shortest prefixes git takes for the two pack programs.
+  ' *--upl*', ' *--rece*', ' *--exec=*', ' rebase *--exec*', ...shortFlag(' rebase', '-x'),
   ' *--output*', ' grep *--op*', ...shortFlag(' grep', '-O'),
   // `git diff --no-index` prints any two files, an env file included; `--no-i` is its shortest prefix.
   // A path that climbs out of the tree (`git diff ../x .env`) implies it. `git blame --contents <file>`

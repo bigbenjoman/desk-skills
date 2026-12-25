@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callLogin } from './call-login.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { claudeModel } from './claude-policy.mjs';
+import { asText, claudeModel } from './claude-policy.mjs';
 import { groupExec } from './codex-exec.mjs';
 import * as E from './desk-env.mjs';
 import { envFileRels } from './desk-lines.mjs';
@@ -48,10 +48,6 @@ export function claudeTriageRoute() {
 export const claudeTriageUsage = () => readUsage({ login: claudeLogin() }).seven_day;
 
 const RULES = 'Bash runs one plain git command at a time: show, log, grep, diff, ls-tree, for-each-ref, rev-parse or merge-base, each option written in full, patterns and formats in single quotes, with no pipe, redirect or other program. Use --max-count to shorten a log. Name a revision as a branch, a tag or a commit, put -- before any path, and print one file with git show <revision>:<path>. Read opens a file git tracks. A refusal says why: change the command to fit. In the prompt each @ has a space put after it: read "@ name" as "@name", and write it so.';
-
-// The CLI attaches the file an `@path` in the prompt names. With a space after each @ none is named, and
-// --no-mentions (claude-policy.mjs) turns the same thing off in the CLI.
-export const asText = (prompt) => prompt.replace(/@/g, '@ ');
 
 // What triage-tool-check.mjs allows a call in this checkout: the code git tracks, the triage records, the
 // design snapshots and the routing rules.

@@ -40,6 +40,7 @@
 // written only where its marker is in the repo, so a repo with none gets a no-op block. A step that
 // fails says so and the script goes on: a failing setup script stops the session from starting at all,
 // and the smoke session names what is missing.
+import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -717,7 +718,7 @@ async function main(cmd, args) {
     const refusedHint = `this Claude Code will not start a cloud session with --permission-mode ${mode}: update it (claude update), then run this again`;
     if (process.stdin.isTTY) {
       // Its output goes to the terminal, unread here, so a failed start names the one refusal that has a fix.
-      const status = spawnSync('claude', ['--cloud', prompt, '--name', name, ...modelArgs, ...envArgs, ...modeArgs], { stdio: 'inherit', env }).status ?? 1;
+      const status = spawnSync('claude', ['--cloud', prompt, '--name', name, ...modelArgs, ...envArgs, ...modeArgs], { stdio: 'inherit', env: { ...env, ...NO_FILE_MENTIONS } }).status ?? 1;
       if (status && mode) console.log(`the start did not finish. If it refused ${modeArgs.join(' ')}, ${refusedHint}`);
       return status;
     }
