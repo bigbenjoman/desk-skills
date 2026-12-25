@@ -136,6 +136,9 @@ t('AC2 and the step names the commit', merges.lines?.some((l) => l.includes(`mer
 t('AC2 its brief tells the worker to merge, never to rebase', /merge origin\/main into your branch \(git merge, never a rebase or a force push\)/.test(fixBrief(sync)), true);
 redPr();
 t('AC2 the same base commit is merged in once', due(), []);
+const lastTry = ledger().at(-1).try_at;
+redPr({ fix: { kind: 'sync', pr: 7, at: lastTry, finished: ago(0), no_worker: true } });
+t('AC2 but one dropped before a worker ran it is due again', due(), ['D-1']);
 moveBase('three');
 redPr();
 step();
@@ -146,6 +149,10 @@ const syncDue = (fields = {}) => { redPr(fields); return due(); };
 const synced = (ms) => ({ fix_tries: [{ kind: 'sync', head: HEAD, extra: true, red: true, at: new Date(Date.now() + ms).toISOString() }] });
 t('AC2 a base commit made since the pass\'s own sync try is due, one that try had already is not', [syncDue(synced(-3600_000)), syncDue(synced(60_000))], [['D-1'], []]);
 t('AC2 nor is a base that is red itself', syncDue({ base_red: { head: HEAD, checks: ['tests'] } }), []);
+{
+  const { batches } = loadBatches({ slugs: [SLUG] }), rows = { state: [], operator: [{ name: 'tests', command: 'ask Sam' }] };
+  t('AC2 nor for a check no worker can clear', tierTwo({ slug: SLUG, view: null, past: [], cap: 4, batches, repo: main, rows }).todo.length, 0);
+}
 t('AC2 nor while its checks still run', syncDue({ checks: [...red, { name: 'lint', status: 'in_progress' }] }), []);
 t('AC2 nor for a check that reads the review and not the code', syncDue({ checks: [{ name: 'desk-review verdict', status: 'completed', conclusion: 'failure' }] }), []);
 
@@ -198,7 +205,7 @@ t('AC4 not the next day', [cappedToday(ledger(), tomorrow), cappedWords(view.cap
 t('AC4 nor once a higher cap has let another go', cappedToday([capAt, { result: 'sent', at: capAt.at }], now), null);
 {
   const past = [{ result: 'sent', root: 'x', at: new Date(now - 48 * 3600000).toISOString() }];
-  const at = { slug: SLUG, view: null, now, batches: [{ repo: SLUG, batch: null, stateDir: state, queue: queueFile, q: { tickets: { 'D-1': { key: 'D-1', ...pr(7, { checks: red }) } } } }], stateChecks: [], repo: main, lagOf: () => ({ result: 'behind', commits: 1, tip: 'f'.repeat(40), tip_at: now }) };
+  const at = { slug: SLUG, view: null, now, batches: [{ repo: SLUG, batch: null, stateDir: state, queue: queueFile, q: { tickets: { 'D-1': { key: 'D-1', ...pr(7, { checks: red }) } } } }], rows: { state: [] }, repo: main, lagOf: () => ({ result: 'behind', commits: 1, tip: 'f'.repeat(40), tip_at: now }) };
   t('AC4 the tries of an earlier day do not count', tierTwo({ ...at, past, cap: 1 }).todo.length, 1);
   t('AC4 at 0 nothing is looked for, and no cap is said', (({ todo, stops, capped }) => [todo, stops, capped])(tierTwo({ ...at, past, cap: 0 })), [[], [], null]);
 }

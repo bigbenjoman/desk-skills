@@ -59,7 +59,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 // AC4: /desk-setup asks every §3b row of the template, its Recommended value first.
 {
   const rec = Object.fromEntries(readFileSync(join(HERE, '..', 'desk-config.md'), 'utf8').split('\n').filter((l) => l.startsWith('| Unblock pass')).map((l) => l.split('|').slice(1, 3).map((c) => c.trim())));
-  t('DS-1810 AC4 the template recommends report, and asks each threshold as a row', rec, { 'Unblock pass': '`report`', 'Unblock pass: idle passes': '`2`', 'Unblock pass: tickets held': '`3`', 'Unblock pass: hours held': '`4`' });
+  t('DS-1810 AC4 the template recommends report, and asks each threshold as a row', rec, { 'Unblock pass': '`report`', 'Unblock pass: idle passes': '`2`', 'Unblock pass: tickets held': '`3`', 'Unblock pass: hours held': '`4`', 'Unblock pass: tries a day': '`4`' });
 }
 
 // ---- DS-1810: the CLI over a repo's own queue, passes and config ---------------------------------

@@ -1,8 +1,8 @@
 // The PRs the unblock pass stopped trying (unblock-tries.mjs), as needs-you says them. The record is on the
 // PR's ticket (`unblock_stop`) or, for a batch's own epic PR, on `promotion.unblock_stop`: { pr, head, holds,
 // tried: [{ what, at }], at }. A PR needs-you lists already says it there (stopWords); any other gets an item
-// of its own, `unblock-stop:<KEY>`. It goes once the PR merges or closes, gets a new head or a try, or the
-// unblock pass finds it freeing something else and clears the record. done records nothing.
+// of its own, `unblock-stop:<KEY>`. It goes once the PR merges or closes, while a try is on it, and once the
+// unblock pass clears the record, as the PR is stuck no longer or frees something else. done records nothing.
 import { prStatusOf } from './batch-state.mjs';
 import { timeOf } from './desk-q-model.mjs';
 import { sameHead } from './merge-log.mjs';
@@ -31,8 +31,8 @@ export const stopItems = (batches, listed) => batches.filter((r) => !r.error && 
     const s = stopOf(t);
     return { r, dir: r.stateDir, t: { key: `${UNBLOCK_STOP}:${t.key}` }, item: { kind: UNBLOCK_STOP, repoLevel: true, ticket: t.key, pr: Number(s.pr),
       need: `${t.key}'s PR #${s.pr} is still stuck${s.holds?.length ? `, holding ${andList(s.holds)}` : ''}. ${stopWords(s)} Fix it yourself, or send it to a worker with what to change: queue.mjs handback ${t.key} "<what to fix>"`,
-      actions: [['done', null, 'records nothing: this item goes once the PR merges, gets a new head or a try, or frees something else'], ['not-now']],
-      doneSays: `noted: this item goes once PR #${s.pr} merges, gets a new head or a try, or frees something else; done records nothing.`,
+      actions: [['done', null, 'records nothing: this item goes once the PR merges, is stuck no longer, or frees something else'], ['not-now']],
+      doneSays: `noted: this item goes once PR #${s.pr} merges, is stuck no longer, or frees something else; done records nothing.`,
       since: timeOf(s.at) } };
   });
 });
