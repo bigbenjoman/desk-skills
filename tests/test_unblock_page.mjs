@@ -162,6 +162,15 @@ const html = (slug) => readFileSync(join(dir, 'pages', `${slug}.html`), 'utf8');
   t('AC3 a build stopped at its limit is recorded by a second run', [cli('--stopped', 'timeout', '60 seconds', new Date(NOW + 8 * min).toISOString()), html('acme__app').includes('update failed because it ran out of time')], [{ ran: true, ok: false, where: 'it ran out of time: 60 seconds' }, true]);
   t('one a later refresh has built after records nothing', recordStopped({ reason: 'timeout', startedAt: new Date(NOW).toISOString() }), { ran: false, why: 'superseded' });
   refresh({ now: NOW + 9 * min });
+  // Desk saved and discarded S-3's generated files, but its hold stands, so the ticket is a root still.
+  const state = join(process.env.HOME, '.desk-autopilot', 'acme__shop'), diff = join(state, 'diffs', 'S-3.diff');
+  const did = (action, more = {}) => JSON.stringify({ at: new Date(NOW + 9 * min).toISOString(), root: `${state}\tS-3`, kind: 'worktree', key: 'S-3', action, who: 'desk', desk_may_act: 'yes', frees: { startable: [], closes: [] }, result: 'cleared', ...more });
+  writeFileSync(join(state, 'unblock-ledger.jsonl'), `${did('save the diff of 2 generated files', { diff })}\n${did('restart its driver')}\n`);
+  refresh({ now: NOW + 10 * min });
+  const built = JSON.parse(readFileSync(join(dir, 'view.json'), 'utf8'));
+  t('DS-1814 AC4 what desk saved on a ticket that is a root still is listed, linking its diff, and an act with no diff there is not',
+    [built.repos.find((r) => r.slug === 'acme__shop').roots.map((r) => r.id), rowsIn(html('acme__shop'), 'cleared').filter((x) => !x.includes('S-1')), part(html('acme__shop'), 'cleared').includes(`href="${pathToFileURL(diff).href}">Saved diff</a>`)],
+    [[`${state}\tS-3`], ['14:11 Save the diff of 2 generated files It was with desk 0 Saved diff'], true]);
 }
 // Tickets no root holds are logged once for each change.
 {
