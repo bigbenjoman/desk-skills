@@ -155,7 +155,7 @@ const CAP = { config: 3, effective: 3, why: null };
     `${held.length > 1} ${Math.max(...held.map((l) => l.length)) <= 96} ${held.join(' ').match(/SH-2\d\d/g)?.length} ${held.at(-1)?.endsWith('wait on this ticket')}`, 'true true 14 true');
 }
 
-// ---- DS-1960: the worker cap notices and the free-slot admission notice, each cut with … at the
+// ---- the worker cap notices and the free-slot admission notice, each cut with … at the
 // screen's width where it is longer, and printed whole where it fits
 {
   const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE });
