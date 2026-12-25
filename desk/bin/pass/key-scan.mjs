@@ -107,7 +107,7 @@ export function callLabel(name, input) {
 // The program whose command line a process list's `line` is, or null where it cannot be told: what follows the
 // list's own columns (a user before a pid; ids, sizes, times, a terminal, a state). One given by its path is
 // named by its last part, a macOS app's whole (`Google Drive`); a bare name only after a column.
-const COLUMN = /^(?:[\d.:,-]+|\?\??|ttys?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}\d{1,2}(?:[AP]M)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
+const COLUMN = /^(?:[\d.:,-]+|\?\??|(?:tty)?s?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}\d{1,2}(?:[AP]M)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
 function listedProgram(line) {
   const words = line.trim().split(/\s+/);
   const user = COLUMN.test(words[0]) ? 0 : 1;
