@@ -6,7 +6,7 @@
 // DESK_GH_MIRROR it ran under. pr-watch runs as a child; the store is rewritten under it, as the daemon
 // would, its sequence number bumped. Scratch directory only: nothing touches GitHub or your real mirror.
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -202,10 +202,14 @@ const degradedLines = (w) => w.err().split('\n').filter((l) => l.includes('mirro
   store(root, [prValue(40, { contexts: [cx('test', 'IN_PROGRESS')], rollup: 'PENDING' })], { ago: 5 * 60000 });
   resetGh();
   const w = watch(['checks', '40'], { root });
-  const asked = () => (existsSync(join(root, 'requests')) ? readdirSync(join(root, 'requests')).filter((f) => f.startsWith(`${SLUG}@40`)) : []);
+  const asked = () => S.readRequests(root).filter((q) => q.slug === SLUG && q.number === 40);
   await until(() => asked().length >= 1);
   t('an old copy: a fresh one is asked of the mirror, no GitHub call', [w.running(), asked().length, ghCalls().length], [true, 1, 0]);
-  store(root, [prValue(40, { contexts: [cx('test', 'COMPLETED', 'SUCCESS')] })], { ago: 0 }); // fetched after the request
+  // The read asks, then the watch asks again: each ask newer than the copy is answered, as the daemon would.
+  await until(() => {
+    if (S.asksPast(asked()[0], S.storedPr(SLUG, 40, root).p)) store(root, [prValue(40, { contexts: [cx('test', 'COMPLETED', 'SUCCESS')] })], { ago: 0 });
+    return !w.running();
+  });
   const r = await w.done;
   t('the fresh copy decides it', [r.code, r.out], [0, 'PR #40 checks done on 1111111: none failed (1 checks)']);
 }

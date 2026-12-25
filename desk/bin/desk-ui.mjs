@@ -2909,8 +2909,8 @@ async function install() {
   for (let i = 0; taken && i < 10; i++) { await sleep(300); taken = await portTaken(p); }
   const claim = claimOn(p);
   if (claim && !taken) { console.error(claimMessage(p, claim)); return 3; }
-  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log') });
-  if (!r.ok) { console.error(`desk-ui: ${r.error}`); return 1; }
+  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log'), reload: true });
+  if (r.error) { console.error(`desk-ui: ${r.error}`); return 1; }
   // Loaded all the same, so launchd starts the server once the port frees. serve() also refuses a
   // claimed port, so a claim is named too: the server starts only once that repo moves off it.
   if (taken) { console.error(takenMessage(p)); if (claim) console.error(claimMessage(p, claim)); return 3; }
