@@ -1,6 +1,7 @@
 // suite: pass cloud advance: a running cloud ticket's PR read, and the scrub of one that breaks the repo's rules
 // layer: L1
 import { advanceCloud } from '../desk/bin/pass/cloud-advance.mjs';
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import { scratch } from './scratch.mjs';
 import {
   existsSync,
@@ -49,6 +50,8 @@ const cloudCtx = (state, { view, perm = {} }) => {
     mergedPrList: () => ({ prs: [] }),
     conflictHandle: 'bigbenjoman',
     CLOUD_IDLE: new Set(),
+    UNREADS: prUnreads(() => null),
+    cloudLoginHold: () => null,
     ...['cloudEnv', 'cloudOn', 'prVerdict', 'closesOnPr', 'addDisputes', 'deleteOnOrigin', 'previewSlot', 'keepSlot', 'freeSlot']
       .reduce((o, k) => ({ ...o, [k]: () => { throw new Error(`${k} is not reached on a scrub`); } }), {}),
   };
@@ -115,6 +118,36 @@ const pushed = (calls) => calls.filter((c) => c.includes('push')).length;
   t('an unread PR list is said quietly', j(ctx.report.quiet),
     j(['K-1: cloud session https://claude.ai/code/session_01: GitHub\'s read of its PRs failed, so it is neither nudged nor flagged this pass']));
   t('and nothing is recorded, nudged or flagged', `${rec.q.length} ${ctx.report.stalled.length} ${ctx.report.advanced.length}`, '0 0 0');
+  t('DS-1942 with no PR known, none is noted unread', ctx.UNREADS.notes.size, 0);
+}
+
+// DS-1942 AC3: each read of a running cloud ticket's PR that fails is noted with its reason. The PR status
+// step does not read these tickets, so no other step notes them.
+{
+  const BAD = { ok: false, out: 'gh: x\nHTTP 502' };
+  // One pass over ticket `tk`, whose reads naming `fields` fail and whose others give `v`: the PR and
+  // reason noted, and whether the PR counts as read.
+  const noted = (tk, fields, v = view({})) => {
+    const { ctx } = cloudCtx(stateDir(), { view: v });
+    const { sh, shOut } = ctx;
+    const fails1 = (args) => args.includes(fields);
+    ctx.sh = (cmd, args) => (fails1(args) ? 'ERROR: HTTP 502' : sh(cmd, args));
+    ctx.shOut = (cmd, args) => (fails1(args) ? BAD : shOut(cmd, args));
+    advanceCloud(ctx, tk);
+    return j([[...ctx.UNREADS.notes.values()].map((x) => [x.pr, x.why]), ctx.UNREADS.read.has('12')]);
+  };
+  const LIST = 'number,title,url,headRefName,createdAt', VIEW = 'body,commits,comments,baseRefName,headRefName,author,title,headRefOid';
+  const fixOut = { ...ticket(), cloud: { ...cloud, fix: { try: 1, of: 2, kind: 'checks', pr: 12, head: 'old', sent_at: new Date().toISOString() } } };
+  const FIX = 'number,state,headRefOid,headRefName,title,url,createdAt,comments,reviews';
+  const wip = view({ title: 'WIP: K-1 widgets' });
+  t('AC3 the PR its fix try is out on', noted(fixOut, FIX), j([[[12, 'HTTP 502']], false]));
+  t('AC3 the same PR answering is read, with nothing noted', noted({ ...fixOut, cloud: { ...fixOut.cloud, fix: { ...fixOut.cloud.fix, head: 'abc1234def5678' } } }, 'none', { ...wip, state: 'OPEN' }), j([[], true]));
+  t('AC3 its commits and body, after its fix try\'s read answered', noted(fixOut, VIEW, { ...wip, state: 'OPEN' }), j([[[12, 'HTTP 502']], true]));
+  t('AC3 those of a first session\'s PR', noted(ticket(), VIEW), j([[[12, 'HTTP 502']], false]));
+  t('AC3 the checks of a PR its session left unfinished', noted(ticket(), 'headRefOid,statusCheckRollup', wip), j([[[12, 'HTTP 502']], true]));
+  t('AC3 the body read again before attribution is stripped from it', noted(ticket(), 'body,comments', view({ body: 'x\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)' })), j([[[12, 'HTTP 502']], true]));
+  t('AC3 a failed PR list, for a PR an earlier pass left unfinished or unread', j([{ cloud: { ...cloud, unfinished: { pr: 12 } } }, { pr_unread: { pr: 12 } }].map((x) => noted({ ...ticket(), ...x }, LIST))),
+    j(Array(2).fill(j([[[12, 'ERROR: HTTP 502']], false]))));
 }
 
 // AC1:a session with no PR and nothing pushed, named idle, whose login is at its limit. It waits
