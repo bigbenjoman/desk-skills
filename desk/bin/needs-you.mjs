@@ -2703,9 +2703,9 @@ const routedItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap(
   ...Object.values(r.q.tickets ?? {}).filter(routedOpen).map((t) => ({ key: t.key, h: routedOpen(t) })),
   ...(r.batch == null ? routedWaiting(r.stateDir).filter((x) => !r.q.tickets?.[x.key]).map((x) => ({ key: x.key, h: x })) : []),
 ].map(({ key, h }) => {
-  const role = h.role ? roleLabel(h.role) : 'another person';
+  const role = h.role ? roleLabel(h.role) : 'another person', tried = stopWords(stopOf(r.q.tickets?.[key]));
   return { r, dir: r.stateDir, t: { key: `${ROUTED}${key}` }, item: { kind: 'routed', repoLevel: true, ticket: key, fyi: true,
-    need: `${key} waits on ${h.to} (${role}) since ${Number.isNaN(Date.parse(h.at)) ? 'an unrecorded time' : utc(h.at)}: desk routed it to them in Jira with the ask "${one(h.ask)}". It comes back to you, with their answer recorded, once they answer on the ticket`,
+    need: `${key} waits on ${h.to} (${role}) since ${Number.isNaN(Date.parse(h.at)) ? 'an unrecorded time' : utc(h.at)}: desk routed it to them in Jira with the ask "${one(h.ask)}". It comes back to you, with their answer recorded, once they answer on the ticket${tried ? `. ${tried}` : ''}`,
     actions: [['done', 'once they have answered, the next pass brings it back; done records nothing'], ['not-now']],
     since: timeOf(h.at) } };
 }));

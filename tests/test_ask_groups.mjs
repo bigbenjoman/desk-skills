@@ -375,6 +375,8 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   const done = cli('answer', String(step.n), 'not-now', 'Sam Person');
   t('AC3 an answer on a person\'s step reaches its row and the item of what waits on it', [done.code, /both DP-1: put off/.test(done.out), /both step:DP-1: put off/.test(done.out)], [0, true, true]);
   t('AC3 a PR whose gaps were routed to someone is asked of them, and its answer is not refused', [gaps?.who, gaps?.recommendation], ['Joni Park', 'send Joni Park one message about all of it, then answer not-now']);
+  const listed = spawnSync(process.execPath, [join(BIN, 'needs-you.mjs'), 'list', '--json', '--no-settle', 'both'], { encoding: 'utf8', env: process.env, cwd: T }).stdout;
+  t('DS-1813 AC3 that note says what desk tried on the PR, which has no second item', [/DR-1 waits on Joni Park[^\n]*Desk has stopped trying this PR itself: 2 tries/.test(listed), listed.includes('unblock-stop:DR-1')], [true, false]);
   const off = cli('answer', String(gaps.n), 'not-now');
   t('AC3 not-now reaches the note that it was routed, and an ask that waits on its ticket', [off.code, /routed:DR-1: put off/.test(off.out), new RegExp(`ask:${wait}: put off`).test(off.out)], [0, true, true]);
   const said = cli('answer', String(question.n), 'answer', 'Blue.');

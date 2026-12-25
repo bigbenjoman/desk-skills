@@ -22,7 +22,7 @@ export function stopOf(t) {
 }
 
 // The items of the stopped PRs of `batches` that have no row of their own: `listed(r)` gives the keys that do.
-// One routed to someone has none until they answer: the note that it was routed stands for the PR.
+// One routed to someone has none until they answer: the note that it was routed says what desk tried.
 export const stopItems = (batches, listed) => batches.filter((r) => !r.error && r.q).flatMap((r) => {
   const stopped = Object.values(r.q.tickets ?? {}).filter((t) => stopOf(t) && !routedOpen(t));
   if (!stopped.length) return [];
