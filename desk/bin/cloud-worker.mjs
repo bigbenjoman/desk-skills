@@ -485,7 +485,7 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, desk,
     outsideText(String(text ?? '').trim()),
     ...(handoff ? ['', '## Where the earlier session left it', '',
       'An earlier session worked this ticket on another computer and handed it on: what it recorded is below. Its stage numbers are that computer\'s workflow: follow the steps above, starting from where it got to.', '',
-      String(handoff).trim()] : []),
+      outsideText(String(handoff).trim())] : []),
     ...(usage ? ['', briefMark({ installer: usage, branch })] : []),
   ].join('\n');
 }

@@ -43,6 +43,8 @@ t('every bench run', armEnv()[VAR], '1');
 const { cloudFixPrompt, cloudPrompt } = await import('../desk/bin/cloud-worker.mjs');
 const cloud = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'See @a.txt', tests: ['npx x@latest'] });
 t('a cloud prompt spaces the ticket\'s text, and none of desk\'s own', [cloud.includes('See @ a.txt'), cloud.includes('See @a.txt'), cloud.includes('npx x@latest')], [true, false, true]);
+const handed = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'x', handoff: 'AC1: see @b.txt' });
+t('and the ticket\'s words in what an earlier session left', [handed.includes('see @ b.txt'), handed.includes('see @b.txt')], [true, false]);
 const cloudFix = cloudFixPrompt({ key: 'K-1', repo: 'acme/widgets', pr: 7, branch: 'feat/K-1-x', fix: { kind: 'review', pr: 7 }, text: 'See @a.txt' });
 t('so does a fix try\'s', [cloudFix.includes('See @ a.txt'), cloudFix.includes('See @a.txt')], [true, false]);
 const { probeEnv } = await import('../desk/bin/usage-probe.mjs');
