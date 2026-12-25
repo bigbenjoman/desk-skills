@@ -60,7 +60,7 @@ const of = (view, key) => view.activities.find((a) => a.key === key);
     Object.fromEntries(F.tickets.map((x) => [x.key, [{ vendor: 'codex', reason: F.expected[x.key][2] ?? 'no-login' }]])));
   const { reading_age_s: age, ...usage } = line.usage;
   t('DS-1889 the pass gives its limit without the age of its reading, and its counts', [age, batchPasses([{ stateDir: state, batch: 'B' }, { stateDir: join(root, 'none') }, {}])],
-    [28_590, [{ batch: 'B', at: F.at, next_pass_at: new Date(NOW + F.every_ms).toISOString(), usage, counts: line.counts }]]);
+    [28_590, [{ batch: 'B', at: F.at, usage, counts: line.counts }]]);
 }
 {
   const over = (line) => nextActivities(line, { now: NOW }).activities.map((a) => a.alternatives);

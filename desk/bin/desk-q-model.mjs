@@ -426,10 +426,7 @@ import {
   parkClaim,
 } from './needs-you.mjs';
 import { withUnstarted } from './never-started.mjs';
-import {
-  batchActivities,
-  batchPasses,
-} from './next-activity.mjs';
+import { batchesNext } from './next-activity.mjs';
 import {
   outsideStatus,
   outsideWait,
@@ -3718,7 +3715,7 @@ const repoUses = (repos, bySlug, roles = [], all = [], now = Date.now()) => byRe
   };
   const coding = role('coding'), reviews = role('reviews');
   return { slug: r.slug, name: r.repo, sub, coding, reviews, same: coding?.n != null && coding.n === reviews?.n,
-    workers: workersRunning(r), cloud: cloudRunning(r), ready: count(r, 'ready'), next: batchActivities(r.batches ?? [r], now), passes: batchPasses(r.batches ?? [r]) };
+    workers: workersRunning(r), cloud: cloudRunning(r), ready: count(r, 'ready'), ...batchesNext(r.batches ?? [r], now) };
 }).sort((a, b) => a.name.localeCompare(b.name));
 
 // Coloured runs cut and padded to `w` columns, on the right when `right`.

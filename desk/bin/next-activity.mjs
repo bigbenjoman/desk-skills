@@ -117,13 +117,13 @@ function nextCheck(activities) {
 
 const lastLine = (b) => (b.stateDir ? parsedFile('pass decisions', decisionsPath(b.stateDir), () => lastJsonLine(decisionsPath(b.stateDir))) : null);
 
-// The last pass of each of `batches` that wrote a line, as that line has it: { batch, at, next_pass_at, usage,
-// counts }, `usage` the limit it held starts on without its reading's age, or null.
+// The last pass of each of `batches` that wrote a line, as that line has it: { batch, at, usage, counts },
+// `usage` the limit it held starts on without its reading's age, or null.
 export const batchPasses = (batches) => batches.flatMap((b) => {
   const line = lastLine(b);
   if (!line) return [];
   const { reading_age_s: _, ...usage } = line.usage ?? {};
-  return [{ batch: b.batch ?? null, at: line.at ?? null, next_pass_at: line.next_pass_at ?? null, usage: line.usage ? usage : null, counts: line.counts ?? null }];
+  return [{ batch: b.batch ?? null, at: line.at ?? null, usage: line.usage ? usage : null, counts: line.counts ?? null }];
 });
 
 // The projection of the last pass of each of `batches` ({ stateDir, batch, q }), for Usage: each ticket
@@ -135,3 +135,6 @@ export const batchActivities = (batches, now = Date.now()) => batches.flatMap((b
     .filter((a) => b.q?.tickets?.[a.key]?.state === (started.has(a.key) ? 'running' : 'triaged'))
     .map((a) => ({ batch: b.batch ?? null, ...a }));
 });
+
+// Both, as a repo's row carries them (desk-q-model.mjs).
+export const batchesNext = (batches, now) => ({ next: batchActivities(batches, now), passes: batchPasses(batches) });
