@@ -523,7 +523,6 @@ import {
   heldByText,
   heldPast,
   holdingOf,
-  holdingText,
   liveClaim,
   parkClaim,
   parkHolder,
@@ -532,6 +531,10 @@ import {
 } from './needs-you-holds.mjs';
 import * as NL from './needs-you-logins.mjs';
 import * as NM from './needs-you-mirror.mjs';
+import {
+  movingLine,
+  putOffLine,
+} from './needs-you-moving.mjs';
 import * as NO from './needs-you-only.mjs';
 import {
   EPIC_REVIEW,
@@ -603,6 +606,7 @@ import {
 } from './pass/merge-stall.mjs';
 import * as PUN from './pass/pr-unread.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
+import * as RF from './pass/repair-flaky.mjs';
 import * as SP from './pass/stuck-prs.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
@@ -3528,11 +3532,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const item = r && !r.error ? templatesItem(r, templatesRecord(slug)) : null;
     if (item) repoItem(r, { key: TEMPLATES }, item, item.since);
   }
+  const flakyItems = items.filter((i) => i.t.flaky).map((i) => ({ r: i.r, key: i.t.key }));
   if (only) for (const l of [items, offList, checking]) l.splice(0, l.length, ...l.filter((i) => i.t.key === only));
   // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
   // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
   for (const i of items) {
     i.actions = notNowLast(i.actions);
+    if (i.t.flaky) i.note = RF.flakyNote(i.t, i.note);
     i.cause = causeOf(i);
     i.contract = contractOf(i);
     if (i.kind === 'ask') i.contract.missing = checkItem(i).missing ?? [];
@@ -3541,8 +3547,12 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const built = (x) => Object.keys(x.r?.q?.tickets ?? {}).indexOf(x.t.key);
   const heads = (a, b) => (a.r === b.r && (a.behind ?? 0) > 0 && built(a) >= 0 && built(b) >= 0 ? built(a) - built(b) : 0);
   items.sort((a, b) => (b.broken - a.broken) || (!!b.holdsAll - !!a.holdsAll) || ((b.behind ?? 0) - (a.behind ?? 0)) || heads(a, b) || ((a.since ?? Infinity) - (b.since ?? Infinity)) || a.t.key.localeCompare(b.t.key));
-  // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items.
-  const moving = [...scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)];
+  // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items. So is a
+  // repair kept for a flaky check whose row does not need the person.
+  const moving = RF.flakyMoving([...inScope.flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)],
+    inScope, [...items, ...inScope.flatMap((r) => needsRows(r).map((x) => ({ r, t: x.t })))]);
+  // Any other repair kept for a flaky check, which no item or `moving` row says is flaky.
+  const flaky = RF.flakyKept(inScope, [...moving, ...flakyItems]);
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
   // Parked tickets a session has claimed: never the person's items, but listed with the resume their
@@ -3554,7 +3564,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     try { resume = itemOf(r, x).actions.find(([a]) => a === 'resume') ?? null; } catch { /* no item: no resume offered */ }
     return [{ r, t: x.t, session: h.session, need: one(String(x.t.park?.question ?? '')), resume }];
   }));
-  return { repos, scope, items, named, putOff, off, offList, moving, checking, waiting, held, usage, claimed, only };
+  return { repos, scope, items, named, putOff, off, offList, moving, flaky, checking, waiting, held, usage, claimed, only };
 }
 
 // An item's actions with not-now last and never recommended: a reason an item gives it is kept as its
@@ -3569,18 +3579,6 @@ const runLine = (r) => {
     : w.by === 'session' ? `run by a live session${w.name ? ` (${w.name})` : ''}; resumes go to it by message`
       : `passes stopped; answers wait until they resume. To resume: ${w.resume}`}`;
 };
-
-// The put-off count, after the item count: they are not listed again until their inputs change.
-const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left out until ${c.putOff === 1 ? 'it changes' : 'they change'}.` : '');
-// The PRs that move without the person, on the same line, in desk-q's words for its Merging row.
-// A claimed check something waits on says what, and for how long (holdingText).
-const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
-  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
-  + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
-  + (c.claimed ?? []).map((i) => ` Claimed by session ${i.session}: ${i.t.key}${c.named ? '' : ` (${i.r.name})`}, parked on "${i.need}"${i.resume
-    ? `; once its step is done, record ${i.r.word} ${i.t.key} resume "<what was done>" hands it back to a worker and drops the claim` : ''}.`).join('')
-  + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
-  + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');
 
 // Items of one batch sharing a cause (causeOf) are one listed item naming them all (byRoot); each
 // member's own need follows on a line of its own, as each may want its own step (a review at its own
@@ -3715,6 +3713,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json), put_off_items: c.offList.map(NYOff.offJson),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
+    flaky: c.flaky.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
     checking: claimedChecks(c, followItems, now).map(claimedJson),

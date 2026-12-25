@@ -87,7 +87,7 @@ const LINES = {
     ["waiting(s.approval ?? 'step'", HERE], ['no merge driver is running to merge it', BASE],
   ],
   'pass/reconcile.mjs': [['its worktree ${d.path} is kept', MACHINE], ["type: 'failed', key: t.key, cause: 'step'", QUEUE]],
-  'pass/repair-superseded.mjs': [['its worker left a fix while', BASE]],
+  'pass/repair-superseded.mjs': [['its worker left a fix while', BASE], ["'s body does not say its check is flaky yet", BASE]],
   'pass/report.mjs': [["waitOn(key ?? null, 'step', l)", QUEUE]],
   'pass/shared.mjs': [],
   'pass/spawn-loop.mjs': [['may still push to', QUEUE]],
@@ -148,7 +148,7 @@ const ITEMS = {
   'desk-q-owner.mjs': [['stalledItem(', QUEUE]],
 };
 // The scripts whose lines about a ticket the person reads. Not fix-tries.mjs, whose words are nearly all a worker's briefing.
-const WORDED = ['answer.mjs', 'batch-state.mjs', 'codex-attempt.mjs', 'dispute-judge.mjs', 'intake.mjs', 'link-requests.mjs', 'merge-driver.sh', 'needs-you.mjs', 'needs-you-promotion.mjs', 'new-holds.mjs', 'plan-batch.mjs',
+const WORDED = ['answer.mjs', 'batch-state.mjs', 'codex-attempt.mjs', 'dispute-judge.mjs', 'intake.mjs', 'link-requests.mjs', 'merge-driver.sh', 'needs-you.mjs', 'needs-you-moving.mjs', 'needs-you-promotion.mjs', 'new-holds.mjs', 'plan-batch.mjs',
   'queue.mjs', 'recorded-answers.mjs', 'step-label.mjs', 'step-owner.mjs', 'stuck-time.mjs', 'supervisor.mjs', 'undraft.mjs'];
 const TOTAL = 'heads or counts a list each of whose lines was looked up';
 const WORKER = 'words to a worker, not the person';
@@ -174,10 +174,11 @@ const WORDS = {
   'needs-you.mjs': [
     ['only you can accept: ', GAPS], ['only you can settle: ', GAPS], ['const yours = [settleYours', GAPS], ['code review left ${yours}', GAPS], ['It also left ${yours}', GAPS],
     ["yours = str.endsWith('+yours')", VARIABLE], ['str.length - yours.length', VARIABLE], ['}${yours}`;', VARIABLE], ["? '+yours' : ''", VARIABLE], ['${yours(o)}', VARIABLE],
-    ['The queue commands here are yours', QUEUE], ['const ASK_USAGE', 'a command\'s usage'], ['it is yours again once the review', NO_TICKET], ['is yours to merge or close', NO_TICKET], ['yours again once it is answered', NO_TICKET],
+    ['The queue commands here are yours', QUEUE], ['const ASK_USAGE', 'a command\'s usage'], ['it is yours again once the review', NO_TICKET], ['is yours to merge or close', NO_TICKET],
     ['desk-env subscription set ${r.slug} for you', MACHINE], ['unused for you and shows', MACHINE], ['you put it back to draft', 'a draft the person put back'], ['not yours to queue here', QUEUE], ["['done', 'only you can do this step; once you have", QUEUE],
     ['admitting a ticket is yours', ADMIT], ['nothing for you to do', TOTAL], ['Nothing needs you', TOTAL], ['yours was not saved', REPLY], ['yours is saved in its briefing', REPLY], ['once your step shows', REPLY],
   ],
+  'needs-you-moving.mjs': [['yours again once it is answered', NO_TICKET]],
   'needs-you-promotion.mjs': [['merging it stays yours', BATCH_PR]],
   'step-label.mjs': [['id_as: ', 'an id, which nothing shows']],
   'step-owner.mjs': [["'your'} step ${k}", HERE], ['its approval is not yours to give', HERE], ['`Its approval is not yours to give: ${i.askNext}`', HERE], ["is ${o.name}'s step, not yours: ${o.why}`;", HERE]],

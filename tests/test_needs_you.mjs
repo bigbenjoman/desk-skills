@@ -1,7 +1,7 @@
 // suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
 // budget: 135 DS-1858 (110 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
-// covers: desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
+// covers: desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/needs-you-moving.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
 // that logs each call and then runs the real one. Nothing touches your real ~/.claude or state.
@@ -560,6 +560,29 @@ put('holds1015', { port: 3730, beat: 1, merge: 'yes', holds: ['backend/**: build
 t('DS-1015 a granted batch with merge holds and no merge driver says a hold covering its files makes the PR the person\'s',
   N.listText(N.collect({ word: 'holds1015' })),
   'Nothing needs you in holds1015. Moves without you: PR #71 (G-1), 1 check passed · waits on whoever merges for the batch, or on a person where a merge hold covers its files.');
+// A red-base repair kept for a flaky check says so, and names the attempts, whether or not it needs the person.
+const flaky1943 = { flaky: { base: 'main', check: 'build', run: '9', url: null, sha: 'abc', failed: 1, passed: 2 } };
+const words1943 = '"build" is a flaky check on main: attempt 1 of run 9 failed and attempt 2 passed, both at commit abc';
+put('flaky1943', { port: 3740, beat: 1, merge: 'yes', tickets: {
+  'base-red-main': { ...green1015, ...flaky1943 },
+  'base-red-main-20261201000000': { state: 'parked', lane: 'A', park: { question: 'Which way?' }, ...flaky1943 },
+} });
+const f1943 = N.collect({ word: 'flaky1943' });
+t('DS-1943 AC3 a repair kept for a flake says so where it moves without the person, and on its item where it is theirs',
+  `${f1943.moving.map((m) => `${m.key} ${m.text}`).join(' | ')} || ${f1943.items.map((i) => `${i.t.key} ${i.note.endsWith(`${words1943}.`)}`).join(' | ')}`,
+  `base-red-main 1 check passed · waits on whoever merges for the batch; ${words1943} || base-red-main-20261201000000 true`);
+// One that no item or moving row covers is said on a line of its own: done with its push refused, or put off.
+put('flakynopr1943', { port: 3750, beat: 1, merge: 'yes', tickets: {
+  'base-red-main': { state: 'done', lane: 'A', result: { pr: null }, push_owed: 'yes', ...flaky1943 },
+  'base-red-main-20261201000000': { state: 'parked', lane: 'A', park: { question: 'Which way?' }, ...flaky1943 },
+} });
+const n1943 = () => N.collect({ word: 'flakynopr1943' });
+const flakyKeys = (c) => c.flaky.map((m) => m.key).join();
+t('DS-1943 AC3 a kept repair with no PR is said to be flaky in the list and its JSON, and one with its own item only there',
+  `${N.listText(n1943()).includes(` Kept for a flaky check: base-red-main, ${words1943}.`)} ${JSON.stringify(N.listItems({ word: 'flakynopr1943', reads: null }).flaky)}`,
+  `true ${JSON.stringify([{ batch: 'flakynopr1943', key: 'base-red-main', pr: null, text: words1943 }])}`);
+N.record({ word: 'flakynopr1943', ticket: 'base-red-main-20261201000000', action: 'not-now' });
+t('DS-1943 AC3 a parked one put off, so no longer its own item, is said there too', `${n1943().items.length} ${flakyKeys(n1943())}`, '0 base-red-main,base-red-main-20261201000000');
 const rq1 = N.record({ word: 'eta', ticket: 'E-1', action: 'requeue' });
 t('DS-279 requeue sends a stopped worker\'s ticket back, under the supervisor', `${rq1.ok} ${queueOf('eta').tickets['E-1'].state !== 'failed'} ${N.collect({ word: 'eta' }).items.some((i) => i.t.key === 'E-1')}`, 'true true false');
 // DS-554: a failed ticket's item quotes the reason the pass recorded on it, and one with none says so.

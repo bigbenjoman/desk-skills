@@ -712,6 +712,15 @@ check "DS-1216 an idle batch owing a tracker Done step runs no pass before the r
 backdate 600
 out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-1216 once the interval has passed, it runs a pass, which makes the step" '[ "$(count "$T/pass.calls")" = 2 ]'
+# DS-1943: so does a repair kept for a flaky check whose fix is not pushed yet.
+SETTLED='{"base-red-main":{"key":"base-red-main","state":"done","result":{"pr":null},"push_owed":"yes"}}'
+tl_queue b1943 ''
+: > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1943 AC1 an idle batch whose kept repair owes a push runs no pass before the recheck interval" '[ "$(count "$T/pass.calls")" = 1 ] && grep -q "or a repair.s fix still to push" "$LOG"'
+backdate 600
+out=$(DESK_IDLE_RECHECK_MS=300000 tick)
+check "DS-1943 AC1 once the interval has passed, it runs a pass, which tries the push again" '[ "$(count "$T/pass.calls")" = 2 ]'
 SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7}}}'
 queue true '{}' "$DONE" b1216b
 
