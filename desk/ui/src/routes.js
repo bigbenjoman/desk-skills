@@ -30,8 +30,9 @@ export const SCREENS = [
   { id: 'conversations', path: '/conversations', label: 'Conversations', key: '4', icon: 'message-square' },
   { id: 'usage', path: '/usage', label: 'Usage & costs', key: '5', icon: 'chart-column' },
   // /models is the ranked catalogue, /models/efforts and /models/local its other views, /models/compare sets the
-  // models ticked in it side by side, and /models/performance is what your own attempts came to. Its shortcut is
-  // the next one free, so the screens after it keep theirs.
+  // models ticked in it side by side, /models/routing says why each waiting ticket has not started, and
+  // /models/performance is what your own attempts came to. Its shortcut is the next one free, so the screens after
+  // it keep theirs.
   { id: 'models', path: '/models', label: 'Models', key: '9', icon: 'layers' },
   // /levers is the Overview; /levers/levers, /levers/trends and /levers/changes[/<n>] its other tabs, and
   // /levers/<lever> one lever's page, titled by its name.

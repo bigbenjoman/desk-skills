@@ -1,0 +1,191 @@
+// What Routing & capacity (routing.jsx) says of the snapshot's `subscriptions` (desk-q-json subscriptionsJson) and
+// `fallback_chain`: what each ticket the last passes considered waits for, how each subscription stands, and why no
+// worker runs. The pass judged all of it (next-activity.mjs); this only words it, and never calls a ticket ready to
+// start: a limit whose reset has gone by is due another look, no more.
+import { readText } from './models-catalogue.js';
+import { plural } from './words.js';
+
+export const ROUTING = '/models/routing';
+const VENDOR = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex' };
+const ms = (iso) => { const t = Date.parse(iso ?? ''); return Number.isFinite(t) ? t : null; };
+const reposOf = (snapshot) => snapshot?.subscriptions?.repos ?? [];
+const passesOf = (snapshot) => reposOf(snapshot).flatMap((r) => r.passes ?? []);
+// The newest pass's time, or null with none recorded.
+export const lastPass = (snapshot) => passesOf(snapshot).map((p) => p.at).filter(Boolean).sort().at(-1) ?? null;
+
+// ---- the tickets -----------------------------------------------------------------------------------------
+// Each kind of next start, in the board's order, with the policy's rule for it and what every start of it must pass.
+export const TASKS = [
+  { id: 'build', name: 'New build', rule: 'Codex if eligible', gate: 'Fresh included pool and safe host' },
+  { id: 'review', name: 'Review', rule: 'Independent Codex or wait', gate: 'Verify pinned seat and exact head' },
+  { id: 'resume', name: 'Resume / fix', rule: 'Hold native session', gate: 'Recheck at verified reset' },
+  { id: 'commit', name: 'Commit / handoff', rule: 'Hold if session bound', gate: 'Preserve gate ownership' },
+];
+const taskOf = (a) => (a.kind === 'resume' || a.stage === 'fix' ? 'resume' : a.stage === '4b' ? 'review' : ['0', null].includes(a.stage ?? null) ? 'build' : 'commit');
+// Every ticket the last passes considered and that is still to start or running, each with its repo's name and its task.
+export const ticketsOf = (snapshot) => reposOf(snapshot).flatMap((r) => (r.next ?? []).filter((a) => a.state !== 'settled').map((a) => ({ ...a, repo: r.name, task: taskOf(a) })));
+export const stageText = (a) => (a.stage == null ? 'Stage not recorded' : a.stage === 'fix' ? 'Fix try' : `Stage ${a.stage}`);
+
+const byLimit = (a) => ['usage', 'no-login'].includes(a.reason);
+const LIMIT = { five_hour: '5-hour', seven_day: '7-day', monthly: 'monthly', seven_day_overage_included: 'separate 7-day overage' };
+const limitName = (type) => LIMIT[type] ?? (type ? type.replaceAll('_', ' ') : 'usage');
+const STAGE_WAIT = { resume: 'a resumed session stays on its own subscription', fix: 'a fix waits for it', 'go-only': 'only OpenCode Go can carry this work on', handoff: 'a handoff waits for it', 'later-stage': 'a later stage waits for it', 'open-pr': 'work on an open PR waits for it' };
+const REASON = {
+  pacing: 'Held to slow its subscription’s use', memory: 'This Mac is short of memory', load: 'This Mac is busy', lock: 'Another job holds the lock it needs', maintenance: 'The maintenance window is open',
+  budget: 'The batch’s budget is spent', config: 'The repo’s settings hold every start', 'spawn-hold': 'Every start is on hold', 'github-budget': 'GitHub’s request allowance is low', base: 'Its base branch is failing',
+  slots: 'Every slot in its batch is taken', 'machine-cap': 'This Mac runs as many workers as it may', 'repo-cap': 'Its repo runs as many workers as it may', 'cloud-slots': 'Every cloud slot is taken',
+  priority: 'A higher priority goes first', collision: 'Another ticket is changing the same files', worktree: 'Its worktree is in use', 'test-lock': 'The queue for the test lock is full', 'no-login': 'No subscription could start it',
+  'login-hold': 'Codex is resting after slow starts', preflight: 'Its checks before starting failed', 'spawn-refused': 'Its start was refused', 'setup-failed': 'Its worktree couldn’t be set up', question: 'It waits for your answer',
+};
+const UNKNOWN = {
+  'record-stale': 'No pass has looked at it lately', 'reading-missing': 'The pass had no allowance reading', 'reading-expired': 'The limit was due to reset and hasn’t been read since',
+  'plan-ambiguous': 'The pass didn’t record which allowance ran out', 'hold-unmatched': 'The pass gave a reason Desk doesn’t know',
+};
+const STATE = { running: ['Running', 'good'], stage: ['Held', 'warn'], pool: ['Held', 'warn'], waiting: ['Waiting', 'plain'], unknown: ['Unconfirmed', 'warn'] };
+export const stateOf = (a) => { const [word, tone] = STATE[a.state] ?? STATE.unknown; return { word, tone }; };
+export function holdText(a) {
+  const on = VENDOR[a.pool?.vendor] ?? 'Its subscription';
+  if (a.state === 'running') return `On ${VENDOR[a.route?.vendor] ?? 'a subscription that wasn’t recorded'}`;
+  if (a.state === 'unknown') return UNKNOWN[a.why] ?? UNKNOWN['hold-unmatched'];
+  if (!byLimit(a) || !a.pool?.window) return byLimit(a) && a.next?.event === 'usage-reset' ? 'Another subscription’s limit holds every start' : REASON[a.reason] ?? `Held by: ${a.reason.replaceAll('-', ' ')}`;
+  return `${on} is at its ${limitName(a.pool.limit ?? a.pool.window)} limit${a.stage_wait ? `, and ${STAGE_WAIT[a.stage_wait] ?? 'this stage waits for it'}` : ''}`;
+}
+const PASSED_OVER = {
+  not_permitted: 'not allowed here', no_subscription: 'no subscription it can use', limited: 'at its own limit', stale_reading: 'at its limit when last read, with nothing newer',
+  resume: 'can’t take a resumed session', fix: 'can’t take a fix', 'go-only': 'can’t take work moved to OpenCode Go', handoff: 'can’t take a handoff', 'later-stage': 'only takes work from its start', 'open-pr': 'can’t take work on an open PR',
+  'no-login': 'named, but no sign-in could start it', usage: 'named, but it reached its limit', 'login-hold': 'resting after slow starts',
+};
+// The vendors the pass passed over for `a`, each with why.
+export const passedOver = (a) => (a.alternatives ?? []).map(({ vendor, reason }) => `${VENDOR[vendor] ?? vendor}: ${PASSED_OVER[reason] ?? 'named, but it didn’t start'}`);
+const EVENT = {
+  'usage-reset': 'The limit resets', 'capacity-frees': 'A slot, memory or a lock frees', 'files-free': 'The files or worktree free', 'higher-priority-starts': 'The higher priority starts', 'hold-ends': 'The hold ends',
+  'pace-slows': 'The pace slows', 'base-green': 'The base passes again', 'person-acts': 'You act on it', 'worker-ends': 'Its worker ends', 'next-pass': 'The next pass looks',
+};
+// When `a` may be looked at again, in ms, or null: an out-of-date record's limit still stands until its reset.
+const lookAt = (a) => ms(a.next?.at) ?? (a.state === 'unknown' && byLimit(a) ? ms(a.pool?.resets_at) : null);
+// What `a` waits for, and when that is known to come: a limit's reset, else the pass that next looks for it.
+export function eventText(a, now) {
+  const reset = a.state === 'unknown' && byLimit(a) && ms(a.pool?.resets_at) > now;
+  const event = reset ? 'usage-reset' : a.next?.event, at = reset ? a.pool.resets_at : a.next?.at;
+  return { what: EVENT[event] ?? EVENT['next-pass'], when: !at ? null : event === 'usage-reset' ? readText(at) : `Next pass ${readText(at)}` };
+}
+
+// What the tickets of one task came to, for its row: "2 running on Codex · 3 wait for Claude".
+export function taskText(tickets) {
+  const count = (say) => [...Map.groupBy(tickets.map(say).filter(Boolean), (x) => x)].map(([text, xs]) => `${xs.length} ${text}`);
+  const said = count((a) => (a.state === 'running' ? `running on ${VENDOR[a.route?.vendor] ?? 'an unrecorded subscription'}` : ['stage', 'pool'].includes(a.state) ? `held for ${VENDOR[a.pool?.vendor] ?? 'a subscription'}` : a.state === 'waiting' ? 'waiting' : 'unconfirmed'));
+  return said.join(' · ') || 'None';
+}
+
+// ---- why nothing runs ------------------------------------------------------------------------------------
+// The supervisor's check of a reset comes up to 30 s after it, and its pass takes a little: later than this, it was missed.
+const WAKE_MS = 2 * 60_000;
+export const spanText = (n) => { const min = Math.max(1, Math.floor(n / 60_000)); return min < 60 ? `${min} min` : min < 48 * 60 ? `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}` : `${Math.floor(min / 1440)} days`; };
+
+// The page's first line, by whether workers run and what waits:
+//   busy      workers are running
+//   none      nothing is ready, so nothing should run
+//   eligible  no worker runs though a ticket could be looked at now: since the reset that has gone by (`since`), or
+//             with no pass yet (null)
+//   held      no worker runs and something still holds every ticket
+// -> { kind, title, body, since }
+export function standing(snapshot, now) {
+  const repos = reposOf(snapshot), waits = ticketsOf(snapshot).filter((a) => a.state !== 'running');
+  const running = snapshot?.machine?.running ?? repos.reduce((n, r) => n + (r.workers ?? 0), 0);
+  const ready = Math.max(repos.reduce((n, r) => n + (r.ready ?? 0), 0), waits.length);
+  const workers = plural(running, 'worker');
+  const where = repos.filter((r) => r.ready > 0).map((r) => `${r.name} ${r.ready}`).join(' · ');
+  const next = waits.map(lookAt).filter((t) => t > now).sort((a, b) => a - b)[0] ?? null;
+  const check = next == null ? 'no time known for the next check' : `next check ${readText(next)}`;
+  const counts = `${[where, running > 0 && `${workers} running`].filter(Boolean).join(' · ')}. Ready counts alone cannot establish how many can launch.`;
+  if (running > 0) return { kind: 'busy', since: null, title: ready ? `${ready} ready · ${check}` : `0 ready · ${workers} running`, body: ready ? counts : 'No ticket is waiting to start.' };
+  if (!ready) return { kind: 'none', since: null, title: '0 workers · 0 ready · legitimate idle', body: 'Nothing can start until a ticket is admitted or a blocker clears. This isn’t lost time.' };
+  const due = waits.filter((a) => byLimit(a) && ms(a.pool?.resets_at) != null && ms(a.pool.resets_at) <= now);
+  if (due.length) {
+    const first = due.reduce((a, b) => (ms(b.pool.resets_at) < ms(a.pool.resets_at) ? b : a)), since = ms(first.pool.resets_at), late = now - since > WAKE_MS;
+    return { kind: 'eligible', since, title: `0 workers · ${due.length} eligible · ${late ? 'missed wake' : 'recheck due'}`,
+      body: `${VENDOR[first.pool.vendor] ?? 'A subscription'}’s limit reset at ${readText(since)} and no pass has looked since. Eligible time idle: ${spanText(now - since)}. The next pass reads the allowance again before anything starts.` };
+  }
+  if (!waits.length) return { kind: 'eligible', since: null, title: `0 workers · ${ready} eligible · not looked at yet`, body: `${where}. No pass has considered these tickets yet, so nothing is known to hold them.` };
+  return { kind: 'held', since: null, title: `0 workers · ${ready} ready · held, ${check}`, body: counts };
+}
+
+// ---- the subscriptions -----------------------------------------------------------------------------------
+// A reading older than this says nothing of the allowance now (usage-pace.mjs RECENT_MS).
+const OLD_MS = 6 * 60 * 60_000;
+const readings = (r) => [['weekly', r?.seven_day], ['five-hour', r?.five_hour]].filter(([, w]) => w).map(([name, w]) => `${w.pct}% ${name}`).join(' · ');
+const HELD = { word: 'Held', tone: 'warn' }, OLD = { word: 'Unread', tone: 'warn' }, ELIGIBLE = { word: 'Eligible', tone: 'good' };
+const STARTS = {
+  claude: 'Any stage may start here. Desk checks its sign-in, the repo’s policy and the seat before each launch.',
+  codex: 'New builds only, when Claude is full. Desk checks its sign-in, the repo’s policy and the seat before each launch.',
+  go: 'New builds only, when Claude is full. Desk checks its key, the repo’s policy and the seat before each launch.',
+};
+
+// How one subscription stands: `held` is the limit on it ({ type, until, pct }), or null; `why` what else keeps it from
+// use, and `over` why the last pass passed it over. A limit whose own window was last read below 100%, or a pass that
+// passed over one that now seems to have room, is in dispute, which is a reason to hold it, never to start.
+function cardOf({ vendor, id, name, account = null, reading = null, held, why = null, over = null }) {
+  const now = readings(reading), base = { id, vendor, name, account, dispute: null };
+  if (held) {
+    const last = reading?.[held.type]?.pct ?? held.pct, until = held.until ? ` until ${readText(held.until)}` : '', limit = limitName(held.type);
+    if (last != null && last < 100) {
+      return { ...base, status: HELD, text: `${now ? `${now}. ` : ''}Its ${limit} hold${until} is disputed: that allowance last read ${last}%.`,
+        dispute: { hold: `${limit} limit${until}`, pass: held.pct == null ? 'No figure recorded' : `${held.pct}% used`, latest: now || 'No newer reading', at: reading?.at ?? null } };
+    }
+    return { ...base, status: { word: 'Exhausted', tone: 'warn' }, text: `${now ? `${now}. ` : ''}At its ${limit} limit${until}.` };
+  }
+  if (why) return { ...base, status: HELD, text: `${now ? `${now}. ` : ''}${why}.` };
+  if (over) {
+    return { ...base, status: HELD, text: `${now ? `${now}. ` : ''}Disputed: the last pass passed it over, ${over}, but it now seems to have room.`,
+      dispute: { hold: `Passed over, ${over}`, pass: 'No figure recorded', latest: now || 'Room, with no figure', at: reading?.at ?? null } };
+  }
+  return { ...base, status: ELIGIBLE, text: `${now ? `${now}. ` : ''}${STARTS[vendor]}` };
+}
+
+// A card for each Claude subscription a repo codes on, the Codex default, and OpenCode Go where this Mac has one.
+export function poolsOf(snapshot, now) {
+  const subs = snapshot?.subscriptions, chain = snapshot?.fallback_chain;
+  // A server from before `passes` still gives each held ticket the limit on its pool.
+  const holds = [...passesOf(snapshot).map((p) => p.usage), ...ticketsOf(snapshot).filter((a) => a.pool?.window).map((a) => a.pool)].filter((u) => u && (u.resets_at == null || ms(u.resets_at) > now));
+  const heldOn = (vendor, login, limit = null) => {
+    const u = holds.find((x) => x.vendor === vendor && x.login === login);
+    return u ? { type: u.limit ?? u.window, until: u.resets_at, pct: u.limit && u.limit !== u.window ? null : u.pct ?? null } : limit ? { type: limit.type, until: limit.at, pct: null } : null;
+  };
+  // Only while a ticket still waits on that pass: one with none says nothing of the vendor.
+  const skipped = ticketsOf(snapshot).flatMap((a) => a.alternatives ?? []);
+  const over = (vendor) => { const s = skipped.find((x) => x.vendor === vendor && ['limited', 'stale_reading'].includes(x.reason)); return s ? PASSED_OVER[s.reason] : null; };
+  const own = (vendor, s) => {
+    const inOrder = vendor === 'codex' ? chain?.vendors?.find((v) => v.vendor === vendor) : null;
+    const held = heldOn(vendor, s.name, s.limit), why = inOrder && !inOrder.usable ? inOrder.why : null;
+    const card = cardOf({ vendor, id: `${vendor} ${s.name}`, name: [VENDOR[vendor], vendor === 'claude' && s.plan].filter(Boolean).join(' '), account: s.email ?? s.label, reading: s.reading, held, why, over: over(vendor) });
+    if (card.status !== ELIGIBLE || (s.reading?.at != null && now - s.reading.at <= OLD_MS)) return card;
+    return { ...card, status: OLD, text: s.reading?.at == null ? 'Its allowance hasn’t been read yet, so nothing shows it has room.' : `Its allowance was last read ${readText(s.reading.at)}, too long ago to show it has room.` };
+  };
+  const go = [...(chain?.vendors ?? []), ...(chain?.unused ?? [])].find((v) => v.vendor === 'go' && v.subscription);
+  const goCard = () => {
+    const card = { vendor: 'go', id: 'go', name: VENDOR.go, account: go.subscription.name };
+    if (!chain.on || !chain.order.includes('go')) return { ...card, dispute: null, status: { word: 'Not in use', tone: 'plain' }, text: 'It isn’t in the fallback order, so no new build moves to it.' };
+    return cardOf({ ...card, held: heldOn('go', go.subscription.name), why: go.usable ? null : go.why, over: over('go') });
+  };
+  return [
+    ...(subs?.claude ?? []).filter((s) => !s.off && (s.is_default || s.pinned?.length)).map((s) => own('claude', s)),
+    ...(subs?.codex ?? []).filter((s) => !s.off && s.is_default).map((s) => own('codex', s)),
+    ...(go ? [goCard()] : []),
+  ];
+}
+
+// The tickets the last passes left to their own rules, which no model is asked about.
+export function graphText(snapshot) {
+  const sum = (k) => passesOf(snapshot).reduce((n, p) => n + (p.counts?.[k] ?? 0), 0);
+  return [[sum('blocked'), 'behind a blocker'], [sum('parked'), 'parked'], [sum('open_pr'), 'with a PR open']].filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(' · ');
+}
+
+// ---- the shadow router -----------------------------------------------------------------------------------
+const PICK = {
+  order: 'first eligible in the policy’s order', none_eligible: 'no route was eligible', classification_unavailable: 'not assessed, so the configured route', below_threshold: 'the assessment wasn’t sure enough, so the configured route',
+  disclosure_denied: 'nothing could be sent for assessment', out_of_scope: 'not a new build', local_inactive: 'local routes are off',
+};
+export const pickText = (p) => (!p ? 'Not recorded' : p.rule ? `rule ${p.rule}` : PICK[p.reason] ?? String(p.reason ?? 'no reason recorded').replaceAll('_', ' '));
+// The recorded decisions that hold a recommendation: a start it skipped has none.
+export const shadowsOf = (body) => (body?.items ?? []).filter((d) => d.status === 'observed');
+export const shadowRoute = (d) => d.jev?.route ?? d.control?.route ?? null;

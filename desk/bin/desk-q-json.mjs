@@ -618,7 +618,7 @@ export function usageViewJson(repos, { now = Date.now() } = {}) {
 // Claude and Codex subscription with its rule, the repos pinned to it and both windows; each repo with the
 // account it runs on and whether a subscription here is signed in to it (`off`: the login set off that
 // is, where only one set off is), and what each ticket its last passes considered does next (`next`,
-// next-activity.mjs, its times ISO); each subscription at its limit with the repos waiting for it. Every
+// next-activity.mjs, its times ISO), with those passes' own facts (`passes`, batchPasses); each subscription at its limit with the repos waiting for it. Every
 // other time is epoch ms. A window is { pct, resets_at } (pct 0 once it has reset), null with no reading of it.
 // Nothing here names a standby, a rotation or the most room: desk never moves work to a second Claude
 // login.
@@ -647,7 +647,7 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
     codex: u.codex.map(sub),
     default_email: def ? email(def) ?? loginLabel(def.login) : null,
     // The evidence's time without its age, which would make every rebuild of the model a change.
-    repos: u.repos.map((r) => ({ ...repoSubJson(r), next: r.next.map((a) => ({ ...a, evidence: { from: a.evidence.from, at: a.evidence.at } })) })),
+    repos: u.repos.map((r) => ({ ...repoSubJson(r), passes: r.passes, next: r.next.map((a) => ({ ...a, evidence: { from: a.evidence.from, at: a.evidence.at } })) })),
     waiting: waitingFor(u, u.repos).map(entry),
     probe_every_ms: PROBE_EVERY_MS,
   };

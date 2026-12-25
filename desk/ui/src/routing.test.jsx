@@ -1,0 +1,202 @@
+// Every owner, repo, ticket and login here is made up. The incident is tests/fixtures/zero-start-incident.json, written
+// and read by the pass's own code (pass-decisions.mjs, next-activity.mjs), so what the page says is held to what the
+// pass recorded; the other shapes are GET /api/policy's and /api/decisions's (tests/test_desk_ui_models.mjs).
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Models } from './models.jsx';
+import { client } from './resources.js';
+import { ROUTING } from './routing.js';
+import { fallbackChain, json } from './test-server.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+const F = JSON.parse(readFileSync(join(ROOT, 'tests/fixtures/zero-start-incident.json'), 'utf8'));
+const NOW = Date.parse(F.at), RESET = F.hold.resetsAt * 1000, MIN = 60_000;
+
+const kindOf = (t) => (t.resume ? 'resume' : t.handoff ? 'handoff' : t.fix ? 'fix' : 'new');
+const record = (more = {}) => ({ at: F.at, repo: 'acme__shop', everyMs: F.every_ms, binding: 'usage', tickets: [],
+  candidates: F.tickets.map((t) => { const [stage, , wait] = F.expected[t.key]; return { key: t.key, kind: kindOf(t), verdict: 'held', reason: wait ? 'usage' : 'no-login', stage, stage_wait: wait, pool: { vendor: 'claude', login: 'login-a' } }; }),
+  usageHold: { ...F.hold, reading: { ...F.hold.reading, at: Date.parse(F.hold.reading.at) }, seen: NOW }, fallback: { decision: 'codex', skipped: [{ vendor: 'go', reason: 'limited' }] }, ...more });
+// Each pass the tests need, [what it is given (passRecord), when it is read], as desk's own code writes and reads it: its
+// line's tickets and facts, as the snapshot has them. One child does all of them, since those modules need Node.
+const CASES = {
+  incident: [record(), NOW], missed: [record(), RESET + 12 * MIN], due: [record(), RESET + MIN], old: [record(), RESET - 60 * MIN],
+  empty: [record({ candidates: [], usageHold: null, fallback: null }), NOW],
+  disputed: [record({ candidates: [], usageHold: { vendor: 'go', type: 'seven_day', resetsAt: F.hold.resetsAt, login: { name: 'plus' }, seen: NOW, reading: { seven_day: { utilization: 0.4, resetsAt: F.hold.resetsAt }, five_hour: null, at: NOW - MIN, none: [] } } }), NOW],
+  started: [record({ usageHold: null, fallback: null, candidates: [{ key: 'B-9', kind: 'new', verdict: 'started', reason: 'started', vendor: 'claude', login: 'login-a', stage: '0' }] }), NOW],
+};
+const PASS = JSON.parse(execFileSync('node', ['--input-type=module', '-e', `
+  import { mkdtempSync, rmSync } from 'node:fs';
+  import { tmpdir } from 'node:os';
+  import { join } from 'node:path';
+  import { batchPasses, nextActivities } from './desk/bin/next-activity.mjs';
+  import { appendPassDecisions, passRecord } from './desk/bin/pass-decisions.mjs';
+  const root = mkdtempSync(join(tmpdir(), 'routing-'));
+  const read = ([name, [given, now]]) => { const line = passRecord(given), stateDir = join(root, name); appendPassDecisions(stateDir, line); return [name, { next: nextActivities(line, { now }).activities, passes: batchPasses([{ stateDir }]) }]; };
+  console.log(JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(process.argv[1])).map(read))));
+  rmSync(root, { recursive: true });
+`, JSON.stringify(CASES)], { cwd: ROOT, encoding: 'utf8' }));
+// A repo's row as the snapshot has it, from one of those passes, or with none.
+const repo = (name, pass, ready = 0, of = '') => ({ slug: `acme__${name}`, name, workers: 0, ready, next: (PASS[pass]?.next ?? []).filter((a) => a.key.startsWith(of)), passes: PASS[pass]?.passes ?? [] });
+const incident = (pass = 'incident') => [repo('desk', pass, 8, 'A-'), repo('web', pass, 6, 'B-')];
+const sub = (name, plan, seven, five, more = {}) => ({ name, email: `${name}@example.com`, label: name, plan, is_default: true, off: false, pinned: [], limit: null,
+  reading: { seven_day: { pct: seven, resets_at: RESET }, five_hour: { pct: five, resets_at: RESET }, at: NOW - MIN, none: [] }, ...more });
+const CHAIN = fallbackChain({ vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: true, why: null, subscription: { n: 3, name: 'plus' } }, { vendor: 'codex', label: 'Codex', usable: true, why: null, subscription: { n: 2, name: 'pro' } }] });
+const snap = (repos, more = {}) => ({ at: F.at, models: { v: 1, rev: 1, scope: 'acme' }, machine: { running: 0 }, fallback_chain: CHAIN,
+  subscriptions: { claude: [sub('login-a', 'Ultra', 55, 1)], codex: [sub('pro', null, 6, 2)], repos, waiting: [] }, ...more });
+
+const pick = (route, more = {}) => ({ status: 'recommended', route, reason: 'order', rule: null, ...more });
+const DECISION = { id: 'a1', at: '2026-12-22T07:50:00Z', repo: 'acme__web', ticket: 'B-9', status: 'observed', skip: null, fallback: 'claude/pro@claude-code:high', control: pick('codex/swift@codex:medium'), jev: pick('codex/swift@codex:high', { reason: 'rule', rule: 'hard-builds' }), diverges: { rule: 'hard-builds' } };
+const POLICY = { state: 'current', rev: '0123456789abcdef', items: [], next: null };
+function serve({ policy = POLICY, decisions = { state: 'current', items: [DECISION], next: null } } = {}) {
+  return vi.fn(async (url) => (url.startsWith('/api/policy') ? json(policy) : url.startsWith('/api/decisions?of=routing') ? (decisions instanceof Response ? decisions : json(decisions)) : json({ error: { code: 'not_found' } }, 404)));
+}
+async function show(snapshot, answers) {
+  const get = serve(answers), go = vi.fn();
+  const view = render(<Models path={ROUTING} go={go} get={get} snapshot={snapshot} />);
+  await waitFor(() => expect(document.querySelector('[data-policy]').textContent).not.toContain('Reading'));
+  return { get, go, ...view };
+}
+const said = () => document.querySelector('[data-standing]');
+const pool = (id) => document.querySelector(`[data-pool="${id}"]`);
+const rows = () => Object.fromEntries([...document.querySelectorAll('[data-ticket]')].map((r) => [r.dataset.ticket, [...r.children].map((c) => c.textContent)]));
+const stage = (name) => fireEvent.click(within(screen.getByRole('group', { name: 'Stage' })).getByRole('button', { name }));
+const task = (name) => [...document.querySelector(`[data-task="${name}"]`).children].map((c) => c.textContent);
+
+beforeEach(() => { window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })); vi.useFakeTimers({ toFake: ['Date'], now: NOW }); });
+afterEach(() => { cleanup(); client.clear(); sessionStorage.clear(); vi.useRealTimers(); });
+
+describe('Routing & capacity', () => {
+  it('is a tab of Models that reads the shadow router’s record and none of the catalogue, and writes nothing', async () => {
+    const { get } = await show(snap(incident()));
+    expect(within(screen.getByRole('navigation', { name: 'Models pages' })).getByRole('link', { current: 'page' }).textContent).toBe('Routing & capacity');
+    expect(get.mock.calls).toEqual([['/api/policy?owner=acme'], ['/api/decisions?of=routing&limit=200&owner=acme']]);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('[data-feed]').textContent).toMatch(/^Refresh complete\. The shadow router’s record was read on /));
+  });
+
+  it('AC1 as the stage chosen changes, each of the incident’s 14 tickets keeps the hold, the passed-over vendors and the next event of the pass', async () => {
+    await show(snap(incident()));
+    expect(said().textContent).toBe('0 workers · 14 ready · held, next check 27 Dec 2026, 17:00 UTCdesk 8 · web 6. Ready counts alone cannot establish how many can launch.');
+    const WAIT = { fix: 'a fix waits for it', handoff: 'a handoff waits for it', resume: 'a resumed session stays on its own subscription', 'later-stage': 'a later stage waits for it', 'open-pr': 'work on an open PR waits for it' };
+    const NOT = { fix: 'can’t take a fix', handoff: 'can’t take a handoff', resume: 'can’t take a resumed session', 'later-stage': 'only takes work from its start', 'open-pr': 'can’t take work on an open PR' };
+    const all = rows();
+    expect(Object.keys(all)).toEqual(F.tickets.map((t) => t.key));
+    for (const [key, [at, , wait]] of Object.entries(F.expected)) {
+      const [, next, hold, over, event] = all[key];
+      expect(next).toBe(at === 'fix' ? 'Fix try' : `Stage ${at}`);
+      expect(hold).toContain(`Held Claude is at its separate 7-day overage limit${wait ? `, and ${WAIT[wait]}` : ''}Allowance read 22 Dec 2026, 00:00 UTC`);
+      expect(over).toBe(`OpenCode Go: at its own limitCodex: ${wait ? NOT[wait] : 'named, but no sign-in could start it'}`);
+      expect(event).toBe('The limit resets27 Dec 2026, 17:00 UTC');
+    }
+    const by = {};
+    for (const name of ['New build', 'Review', 'Resume / fix', 'Commit / handoff']) { stage(name); by[name] = Object.keys(rows()); for (const k of by[name]) expect(rows()[k]).toEqual(all[k]); }
+    expect(by).toEqual({ 'New build': ['B-4', 'B-5', 'B-6'], Review: ['A-4', 'A-5', 'A-6', 'A-7', 'A-8'], 'Resume / fix': ['A-1', 'A-2', 'A-3', 'B-1'], 'Commit / handoff': ['B-2', 'B-3'] });
+    expect(screen.getByRole('button', { name: 'Commit / handoff' }).getAttribute('aria-pressed')).toBe('true');
+    expect(task('Review')).toEqual(['Review', '5 held for Claude', 'Independent Codex or wait', 'Verify pinned seat and exact head']);
+  });
+
+  it('the board’s cards: a spent separate allowance reads Exhausted, one with room Eligible', async () => {
+    await show(snap(incident()));
+    expect(pool('claude login-a').textContent).toBe('Claude UltraExhaustedlogin-a@example.com55% weekly · 1% five-hour. At its separate 7-day overage limit until 27 Dec 2026, 17:00 UTC.');
+    expect(pool('codex pro').textContent).toContain('CodexEligible');
+    // The pass passed it over as full, so room read since then is a dispute, not a start.
+    expect(pool('go').textContent).toContain('OpenCode GoHeldplusDisputed: the last pass passed it over, at its own limit, but it now seems to have room.');
+    expect(within(pool('go')).getByText('Not a start')).toBeTruthy();
+  });
+
+  it('a subscription with no recent reading, out of the order or that desk can’t use is never called Eligible', async () => {
+    const stale = sub('login-a', 'Ultra', 5, 1);
+    stale.reading.at = NOW - 7 * 60 * MIN;
+    const chain = { ...CHAIN, order: ['codex'], vendors: [{ ...CHAIN.vendors[1], usable: false, why: 'Codex is signed out' }], unused: [CHAIN.vendors[0]] };
+    await show(snap([repo('desk', 'empty')], { fallback_chain: chain, subscriptions: { claude: [stale], codex: [sub('pro', null, 6, 2)], repos: [repo('desk', 'empty')], waiting: [] } }));
+    expect(['claude login-a', 'codex pro', 'go'].map((id) => pool(id).querySelector('[data-verdict]').textContent)).toEqual(['Unread', 'Held', 'Not in use']);
+    expect(pool('codex pro').textContent).toContain('Codex is signed out.');
+  });
+
+  it('AC2 with no worker, eligible time idle since a reset that has gone by is told from having no ready work', async () => {
+    vi.setSystemTime(RESET + 12 * MIN);
+    const { rerender, go, get } = await show(snap(incident('missed')));
+    expect(said().dataset.standing).toBe('eligible');
+    expect(said().textContent).toBe('0 workers · 14 eligible · missed wakeClaude’s limit reset at 27 Dec 2026, 17:00 UTC and no pass has looked since. Eligible time idle: 12 min. The next pass reads the allowance again before anything starts.');
+    // None of them is called ready to start, or running.
+    expect(Object.values(rows()).every(([, , hold]) => hold.startsWith('Unconfirmed'))).toBe(true);
+    rerender(<Models path={ROUTING} go={go} get={get} snapshot={snap([repo('desk', 'empty')])} />);
+    expect(said().dataset.standing).toBe('none');
+    expect(said().textContent).toContain('0 workers · 0 ready · legitimate idle');
+    expect(said().textContent).not.toContain('Eligible time idle');
+  });
+
+  it('AC2 a recheck just due is not yet missed, a held queue is not eligible, and ready tickets no pass has seen are', async () => {
+    vi.setSystemTime(RESET + MIN);
+    await show(snap(incident('due')));
+    expect(said().textContent).toContain('0 workers · 14 eligible · recheck due');
+    cleanup(); client.clear();
+    // The record is days old, yet its limit stands until the reset it names.
+    vi.setSystemTime(RESET - 60 * MIN);
+    await show(snap(incident('old')));
+    expect(said().dataset.standing).toBe('held');
+    expect(rows()['A-1'][4]).toBe('The limit resets27 Dec 2026, 17:00 UTC');
+    cleanup(); client.clear();
+    await show(snap([repo('desk', null, 2)]));
+    expect(said().textContent).toContain('0 workers · 2 eligible · not looked at yet');
+  });
+
+  it('AC3 a disputed allowance stays Held, and its open details say it is not a start', async () => {
+    await show(snap([repo('desk', 'disputed', 1)]));
+    const go = pool('go');
+    expect(go.textContent).toContain('OpenCode GoHeld');
+    fireEvent.click(within(go).getByText('Compare readings'));
+    expect(go.textContent).toContain('Not a start');
+    expect(go.textContent).toContain('The pass read40% used');
+    expect(go.textContent).toContain('Room in one reading starts nothing.');
+    expect(go.textContent).not.toMatch(/Eligible|Running/);
+  });
+
+  it('AC3 each shadow pick says it is not a start, where the work it was for did start', async () => {
+    const { go } = await show(snap([repo('web', 'started')], { machine: { running: 1 } }));
+    expect(rows()['B-9'].slice(2)).toEqual(['Running On Claude', '–', 'Its worker ends']);
+    fireEvent.click(screen.getByRole('link', { name: 'B-9' }));
+    expect(go).toHaveBeenLastCalledWith('/workers/web/B-9');
+    expect(task('New build')).toEqual(['New build', '1 running on Claude', 'codex/swift@codex:highShadow pick for B-9, not a start', 'Fresh included pool and safe host']);
+    fireEvent.click(screen.getByText('Shadow decisions · 1'));
+    const row = document.querySelector('[data-shadow-of="a1"]');
+    expect([...row.children].map((c) => c.textContent)).toEqual(['B-922 Dec 2026, 07:50 UTCNot a start', 'claude/pro@claude-code:high', 'codex/swift@codex:mediumfirst eligible in the policy’s order', 'codex/swift@codex:highrule hard-builds']);
+    expect(within(row).queryByText('Running')).toBeNull();
+    expect(document.querySelector('[data-policy]').textContent).toBe('Policy 01234567 · shadow only · paid overflow off');
+  });
+
+  it('with no policy and no record it says so, and the holds still show', async () => {
+    await show(snap(incident()), { policy: { state: 'absent', rev: null, items: [], next: null }, decisions: json({ error: { code: 'x', message: 'The log is locked.' } }, 500) });
+    expect(document.querySelector('[data-policy]').textContent).toBe('No shadow policy set · paid overflow off');
+    expect(await screen.findByText(/The log is locked/)).toBeTruthy();
+    expect(task('New build')[2]).toBe('Codex if eligible');
+    expect(Object.keys(rows())).toHaveLength(14);
+  });
+
+  it('rolled back to a server without what this adds, every ticket and its subscription still read held', async () => {
+    const older = incident().map(({ passes: _, ...r }) => ({ ...r, next: r.next.map(({ alternatives: __, ...a }) => a) }));
+    await show(snap(older));
+    expect(said().dataset.standing).toBe('held');
+    expect(pool('claude login-a').textContent).toContain('Claude UltraExhausted');
+    expect(Object.values(rows()).every(([, , hold, over]) => hold.startsWith('Held') && over === 'None recorded')).toBe(true);
+  });
+
+  it('subscriptions that cannot be read say so, and no hold is guessed', async () => {
+    render(<Models path={ROUTING} go={vi.fn()} get={serve()} snapshot={snap([], { subscriptions: { error: 'EISDIR' } })} />);
+    expect(screen.getByRole('heading', { name: 'Desk can’t read this Mac’s subscriptions' })).toBeTruthy();
+    expect(said()).toBeNull();
+  });
+
+  it('links to the screens that hold the evidence, each control named and in reading order', async () => {
+    const { go } = await show(snap(incident()));
+    const links = within(screen.getByRole('navigation', { name: 'Related screens' })).getAllByRole('link');
+    for (const a of links) fireEvent.click(a);
+    expect(go.mock.calls.map(([to]) => to)).toEqual(['/workers', '/health', '/decisions', '/levers', '/repos', '/usage']);
+    expect(within(screen.getByRole('group', { name: 'Stage' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['All stages', 'New build', 'Review', 'Resume / fix', 'Commit / handoff']);
+    expect(['Task decisions', 'Waiting tickets'].map((name) => screen.getByRole('region', { name }).tabIndex)).toEqual([0, 0]);
+  });
+});

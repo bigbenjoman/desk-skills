@@ -11,7 +11,9 @@ import { AddSubscription } from './add-subscription.jsx';
 import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
 import { Icon } from './icons.jsx';
+import { TextLink } from './boards.jsx';
 import { ticketPath } from './routes.js';
+import { ROUTING } from './routing.js';
 import { Badge, Button, dayTime } from './system.jsx';
 import { CardActions, PickResult, postJson, RepoMenu, useRepoPicks } from './subscription-writes.jsx';
 import { defaultSub, level, paceOf, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
@@ -380,6 +382,7 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
             <SectionHead id="repos-on-subs" title="Repos on subscriptions">Each repo and the subscription its new workers start on.</SectionHead>
             <ReposTable subs={subs} picks={picks} onAdd={onAdd} />
             <p className="text-[12.5px] text-muted-fg" data-footer="">{chain?.on ? 'Pinning a waiting repo elsewhere is your choice, from its menu.' : "desk doesn't move a waiting repo to another subscription. Pinning it elsewhere is your choice, from its menu."}</p>
+            <p className="m-0 text-[13px]"><TextLink data-place="routing" onClick={() => go(ROUTING)}>See what each ticket waits for →</TextLink></p>
           </section>
         </div>
       )}

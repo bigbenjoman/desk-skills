@@ -426,7 +426,10 @@ import {
   parkClaim,
 } from './needs-you.mjs';
 import { withUnstarted } from './never-started.mjs';
-import { batchActivities } from './next-activity.mjs';
+import {
+  batchActivities,
+  batchPasses,
+} from './next-activity.mjs';
 import {
   outsideStatus,
   outsideWait,
@@ -3694,8 +3697,8 @@ function waitingLines(waiting, now, w) {
   return [...waiting.flatMap(note), ...leadLines('  ', [['Repos pinned elsewhere keep running. Nothing moves to another subscription on its own.', GREY]], w)];
 }
 
-// Every repo desk knows here, once each, by name: { slug, name, sub, workers, ready, next }. `sub` is its
-// repoSubscription (null when its row cannot be read); workers, ready and `next` (next-activity.mjs) add up its batches.
+// Every repo desk knows here, once each, by name: { slug, name, sub, workers, ready, next, passes }. `sub` is its
+// repoSubscription (null when its row cannot be read); workers, ready, `next` and `passes` (next-activity.mjs) add up its batches.
 // `coding` and `reviews` are what each role resolves to for the repo, `{ pinned, n }` (n the subscription's
 // number, null with none), from `roles` (subscriptionRoles' repos); `same` when one subscription does both.
 // A pin no subscription here has by number (an email no login is signed in to) carries `label`, what it
@@ -3715,7 +3718,7 @@ const repoUses = (repos, bySlug, roles = [], all = [], now = Date.now()) => byRe
   };
   const coding = role('coding'), reviews = role('reviews');
   return { slug: r.slug, name: r.repo, sub, coding, reviews, same: coding?.n != null && coding.n === reviews?.n,
-    workers: workersRunning(r), cloud: cloudRunning(r), ready: count(r, 'ready'), next: batchActivities(r.batches ?? [r], now) };
+    workers: workersRunning(r), cloud: cloudRunning(r), ready: count(r, 'ready'), next: batchActivities(r.batches ?? [r], now), passes: batchPasses(r.batches ?? [r]) };
 }).sort((a, b) => a.name.localeCompare(b.name));
 
 // Coloured runs cut and padded to `w` columns, on the right when `right`.

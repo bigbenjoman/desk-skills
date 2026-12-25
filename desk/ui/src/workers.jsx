@@ -15,6 +15,7 @@ import { resetOf, windowWord } from './usage-figures.js';
 import { decoded, listed, plural, runningSplit, stageName } from './words.js';
 import { rememberAnswer, savedBody, ticketUrl, useSaved } from './resources.js';
 import { ticketPath, workerPath } from './routes.js';
+import { ROUTING } from './routing.js';
 
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
 const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
@@ -429,6 +430,7 @@ function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
         <p data-capacity="" className="m-0 text-[13px] text-muted-fg">
           Running counts describe this snapshot. {free ? `Host headroom is ${free}.` : 'Host headroom is unknown.'}
           {routes.health && <> <TextLink data-place="capacity" onClick={() => go('/health')}>Check capacity →</TextLink></>}
+          {routes.models && <> <TextLink data-place="routing" onClick={() => go(ROUTING)}>See what each ticket waits for →</TextLink></>}
         </p>
       </div>
     </div>

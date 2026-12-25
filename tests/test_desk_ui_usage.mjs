@@ -133,6 +133,8 @@ t('AC3 desk-skills waits for ben@studia.example with its ready tickets, until th
     usageHold: { type: 'seven_day', resetsAt: reset, login: { name: 'personal' }, seen: FIXED - MIN, reading: { five_hour: null, seven_day: { utilization: 1, resetsAt: reset }, at: FIXED - 3 * MIN, none: [] } } }));
   t('DS-1867 AC1 Usage gives each waiting ticket its stage, pool, evidence time and reset, and none the queue no longer holds', next(FIXED).map(({ key, stage, state: is, pool, evidence, next: n }) => [key, stage, is, pool.login, evidence, n]),
     [['K-1', '0'], ['K-2', '4b']].map((x) => [...x, 'pool', 'personal', { from: 'usage-reading', at: ago(3 * MIN) }, { event: 'usage-reset', at: new Date(reset * 1000).toISOString() }]));
+  t('DS-1889 each repo carries its last passes\' own facts, and none where no pass wrote a line', Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED }).repos.map((r) => [r.name, r.passes.map((p) => [p.at, p.usage.login, p.usage.window, 'reading_age_s' in p.usage])]),
+    [['ai-agents', []], ['desk-skills', [[ago(MIN), 'personal', 'seven_day', false]]], ['studia-reports', []], ['studia-web', []]]);
   t('DS-1867 AC2 with no pass since, they read unknown', next(FIXED + 60 * MIN).map((a) => [a.state, a.why, a.route]), [['unknown', 'record-stale', null], ['unknown', 'record-stale', null]]);
   t('DS-1867 the figures hold still between passes, so the app is sent no change', JSON.stringify(next(FIXED)) === JSON.stringify(next(FIXED + 5000)), true);
 }
