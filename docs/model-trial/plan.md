@@ -1,8 +1,8 @@
 # Trial plan: which desk activities a smaller or local model can take
 
 DS-1836. Written 2026-12-23, before any trial run. The trial only reports: it switches no activity to
-another model. The one config row it needed changed, §3 `opencode-go`, is the person's and is in the report's
-limits.
+another model. The one config row it needed changed, §3 `opencode-go`, is the person's. It was put back after
+the trial, and the report's limits say so.
 
 The trial ran on 23 and 24 December, and `report.md` holds its results. The judging and the last section
 below were brought in line afterwards with what was done. The activities, arms and thresholds are as they

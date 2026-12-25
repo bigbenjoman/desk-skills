@@ -11,7 +11,7 @@ nothing in desk switches model because of it.
   refutation.** Refutation cannot move to any model until desk has a check that catches a finding wrongly
   rejected.
 - **A Mac Studio M5 Ultra would not pay for itself on these activities.** Triage is about 2% of a week's use on
-  the M5 Pro, so none of that Mac's subscriptions could be dropped. The M4 Pro's use was not read.
+  the M5 Pro, so none of that Mac's subscriptions could be dropped. The answer covers the M5 Pro only.
 - **Sonnet passes on refutation, triage and PR text.** That spends less of the same Claude allowance. It drops
   no subscription.
 - **Codex models look strong on CI-failure summaries and admission checks, but this is unconfirmed.** Only
@@ -22,15 +22,24 @@ nothing in desk switches model because of it.
 | Criterion | What is missing |
 |---|---|
 | AC3 | The Codex arms have no score from another vendor. `plan.md` had Claude score them. The person decided on 24 December to use no Claude judge, and accepted that these results stay unconfirmed |
+| AC5 | Whether a subscription on the M4 Pro could go. On 25 December the person accepted an answer for the M5 Pro only |
 
 ## Results
 
 A model is a candidate where, against Opus, its usable answers and its matches with the record are each
 no more than one lower, and its mean blind score is no more than 0.25 lower. These limits were set
-before any run. ChatGPT did all the scoring, without seeing which model wrote an answer. 116 inputs went
-to each of 14 models: 1,624 runs, of which 3 failed, all MiMo's. `results.md` in the trial's output folder,
-which is not in this repo, gives each model's rounds to clean, findings rightly confirmed and median
-seconds. It also names the version each arm ran as: Opus, Sonnet and Haiku ran on the newest of their family.
+before any run. ChatGPT did all the scoring, without seeing which model wrote an answer. The same 116 inputs
+went to each of 14 models: 1,624 runs, of which 3 failed, all MiMo's. `results.md` in the trial's output
+folder, which is not in this repo, gives each model's rounds to clean, findings rightly confirmed and median
+seconds.
+
+| Runs on | The versions that ran |
+|---|---|
+| Claude | `claude-opus-5-6` (the reference), `claude-sonnet-5-6`, `claude-haiku-5-5` |
+| Codex | `gpt-5.6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.3-astra` |
+| OpenCode Go Plus | `kimi-k3.1-pro`, `glm-5.3-flash`, `mimo-v2.6-flash` |
+
+The ticket asked for Sonnet 5.5. Desk runs the newest of each Claude family, so Sonnet 5.6 ran instead.
 
 Usable answers / matches with the record / blind score out of 5. **Bold** meets the rule.
 
@@ -119,7 +128,7 @@ and could not confirm that the 256 GB option can be ordered today.
 **What could move.** Over the seven days to 24 December, at API prices, sessions the usage ledger
 records as triage were 1.7% of the use on the M5 Pro. The follow-up checks and parked-item decisions, which
 are out of the trial, were 1.1%. Ticket workers were the other 97%. PR text and CI summaries are written inside worker
-sessions and are not counted apart. The M4 Pro's use was not read.
+sessions and are not counted apart.
 
 **What Kimi would cost.** Its 116 answers used 12% of the Go Plus plan's month (OpenCode's own meter, 3% to
 15%). So it could take some of this work, not all of it, on the one plan.
@@ -131,8 +140,9 @@ sessions and are not counted apart. The M4 Pro's use was not read.
 - OpenCode Go Plus: if the candidates moved, it would be used more. Kimi, the candidate for admission checks
   and PR text, is too large for the machine and runs only there.
 
-**On the M4 Pro** there are two Claude Ultra plans, one Codex Pro and one Go Plus. Its use was not read, so
-this report cannot say whether one of those could go.
+**On the M4 Pro** there are two Claude Ultra plans, one Codex Pro and one Go Plus. The Go Plus plan read 0%
+used on every snapshot from 17 to 21 December. The rest of that Mac's use was not measured. This is a limit of
+the report, not a saving: it does not say that any of those plans could go.
 
 | | Saving a month, M5 Pro | Payback |
 |---|---|---|
@@ -154,8 +164,8 @@ The case for the machine would have to come from building tickets, which this tr
 - The hosted open models may run at higher precision than a build that fits in 256 GB.
 - Each run used too little to move a subscription's meter, so the quota column of the raw results reads 0.
 - For the trial, the person allowed GLM-5.3-Flash and MiMo-V2.6-Flash in this repo's config §3
-  `opencode-go` on 23 December. The row still names both, so remove them if they were only for the trial.
-  On 24 December they let Kimi run past the bench's own limit, once, through a
+  `opencode-go` on 23 December. Both were removed on 25 December, so the row names only Kimi K3.1 Pro, as it
+  did before the trial. On 24 December the person let Kimi run past the bench's own limit, once, through a
   separate plan table, as OpenCode's meter showed 3% used. No other config row, lever or default was changed for it.
 
 ## Sources
