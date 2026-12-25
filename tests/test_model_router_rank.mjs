@@ -1,5 +1,5 @@
 // suite: the shadow router's economic pick (routes ranked by expected cost, time, allowance and measured chance)
-// layer: L2
+// layer: L1
 // covers: desk/bin/model-router-rank.mjs desk/bin/model-router.mjs desk/bin/model-router-chance.mjs desk/bin/models-store.mjs desk/bin/models-benchmarks.mjs
 // A made-up Models snapshot and benchmark document are published to a throwaway usage folder and read back
 // through the stores, with synthetic plan readings and finished tickets on a fixed clock. Nothing is read from
