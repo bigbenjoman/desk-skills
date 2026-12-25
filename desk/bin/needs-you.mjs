@@ -2178,7 +2178,7 @@ export function itemOwner(r, key, register = undefined) {
 }
 const STUCK = `${SP.STUCK_PR}:`;
 // Batch `r`'s items of the kind `key` is, where needs-you can hand that kind to someone else (a ticket's own and a step apart).
-const ownedItems = (r, key, register) => [[FOLLOW, (b) => followItems(b, null, register)], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])], [`${MERGE_STALL}:`, (b) => mergeStalls([b])], [`${UNBLOCK_STOP}:`, (b) => mergeStalls([b])],
+const ownedItems = (r, key, register) => [[FOLLOW, (b) => followItems(b, null, register)], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])], [`${MERGE_STALL}:`, (b) => mergeStalls([b])], [`${UNBLOCK_STOP}:`, (b) => unblockStops([b], () => new Set())],
   [ASK, (b) => askItems(repoBatches(b).map((x) => ({ ...x, asks: x.batch == null ? readAsks(x.stateDir) : [] })))]].find(([kind]) => key.startsWith(kind))?.[1](r) ?? [];
 // Who but the person takes step `key`, by name, or null, from the tickets of any of the repo's batches that wait on it.
 const stepTaker = (r, key) => SO.stepOwner(r.slug, repoBatches(r).flatMap((b) => Object.values(b.q?.tickets ?? {})
@@ -2884,19 +2884,21 @@ function itemOf(r, x, reads = null, finds = reads) {
 // The stuck PRs' items (pass/stuck-prs.mjs), each handed as its ticket's own item is, but for a held ticket,
 // which is the person's to let go. One held by nothing but the approval of the person's own PR is not listed
 // again: the PR's item says who gives it.
-const stuckItems = (batches, now) => SP.stuckPrItems(batches, triageOf, now).flatMap((s) => {
-  const { r } = s, t = r.q.tickets[s.item.ticket], w = prInConflict(prStatusOf(t)) ? null : prWhy(r, t);
+const stuckItems = (batches, now) => SP.stuckPrItems(batches, triageOf, now).flatMap((x) => {
+  const { r } = x, t = r.q.tickets[x.item.ticket], tried = stopWords(stopOf(t)), s = tried ? { ...x, item: { ...x.item, need: `${x.item.need}. ${tried}` } } : x, w = prInConflict(prStatusOf(t)) ? null : prWhy(r, t);
   if (holdsKept(t)) return [s];
   if (SO.ownApproval(r.slug, t, w)) return [];
   return [{ ...s, item: SO.handed(r, t, s.item, { w, assignee: triageOf(r, t.key)?.assignee, mine: () => t.state === 'parked' && ownRowPark(r, t) }) }];
 });
 // The stalled PRs' items (pass/merge-stall.mjs), and those the unblock pass stopped trying (needs-you-unblock.mjs), each
 // handed the same way; a stalled one no ticket has is kept on a ticket waiting behind it, so it stays the person's.
-const rowKeys = (r) => new Set(needsRows(r).map((x) => x.t.key));
-const mergeStalls = (batches) => [...mergeStallItems(batches), ...stopItems(batches, rowKeys)].map((s) => {
+const handStall = (s) => {
   const { r } = s, t = r.q.tickets[s.item.ticket];
   return (s.item.kind === MERGE_STALL && t.merge_stall.ticketless) || holdsKept(t) ? s : { ...s, item: SO.handed(r, t, s.item, { w: prWhy(r, t), assignee: triageOf(r, t.key)?.assignee }) };
-});
+};
+const mergeStalls = (batches) => mergeStallItems(batches).map(handStall);
+const listedKeys = (r) => new Set([...needsRows(r).map((x) => x.t.key), ...stuckItems([r]).map((s) => s.item.ticket)]);
+const unblockStops = (batches, listed = listedKeys) => stopItems(batches, listed).map(handStall);
 const ownRowPark = (r, t) =>!!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
 const handedPark = (r, t) => (OW.personsOwn(r, t) ? {} : SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) }));
@@ -3327,7 +3329,7 @@ export function needsCount(r) {
   for (const s of [...NL.signinItems(own), ...NL.trustItems(own), ...NL.codexStopItems(own),...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own)]) {
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...unblockStops(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own)]) {
     if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows };
@@ -3485,7 +3487,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     for (const s of [...reviewerItems(all), ...faultItems(all)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
   for (const s of stalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of mergeStalls(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...mergeStalls(inScope), ...unblockStops(inScope)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of repoStalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of personHoldItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);

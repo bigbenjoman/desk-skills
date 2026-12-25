@@ -194,8 +194,14 @@ t('AC3 a later tick says and writes nothing more', did().length, 3);
   writeFileSync(queueFile, JSON.stringify(q));
   const one = listed();
   t('AC3 where Needs you already has a row for the PR, that row says it, and there is no second', [one.length, one[0]?.kind, /Desk has stopped trying/.test(words(one[0] ?? {}))], [1, 'pr', true]);
-  delete q.tickets['H-3'];
+  // Red for hours with no try under way, it has a stuck-pr item and no row (pass/stuck-prs.mjs).
   q.tickets['D-1'].stuck = null;
+  Object.assign(q.tickets['D-1'].pr_status, { red_since: ago(5), held: true });
+  writeFileSync(queueFile, JSON.stringify(q));
+  const two = listed();
+  t('AC3 nor a second beside its stuck-pr item, which says it too', [two.length, two[0]?.kind, /Desk has stopped trying/.test(words(two[0] ?? {}))], [1, 'stuck-pr', true]);
+  delete q.tickets['H-3'];
+  delete q.tickets['D-1'].pr_status.red_since;
   writeFileSync(queueFile, JSON.stringify(q));
   step();
   t('AC3 once it frees something else desk tries again, and the record goes', [read().tickets['D-1'].unblock_stop ?? null, did().at(-1)], [null, 'sent pr:7']);
