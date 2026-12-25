@@ -73,7 +73,7 @@ const claudeOnly = (env) => Object.fromEntries(Object.entries(env).filter(([k]) 
 // The caller's environment for a Codex call: without what an endpoint worker's carries for its claude
 // (bench-endpoint.mjs endpointEnv), which worker-policy.mjs refuses a Codex call for. An OPENAI_* or CODEX_*
 // name stays, so that policy still refuses one that could change the model.
-const ENDPOINT_ONLY = /^CLAUDE_CODE_(?:.*MODEL|DISABLE_NONESSENTIAL_TRAFFIC)$/;
+const ENDPOINT_ONLY = /^CLAUDE_CODE_(?:.*MODEL|DISABLE_(?:FILE_MENTIONS|NONESSENTIAL_TRAFFIC))$/;
 const codexOnly = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !CLAUDE_REACH.test(k) && !ENDPOINT_ONLY.test(k)));
 
 // -> { login, sub, label, env, runner, dead, wait }: the login chosen (null when the caller's own is
