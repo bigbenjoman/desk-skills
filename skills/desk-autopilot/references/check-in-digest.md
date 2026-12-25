@@ -137,6 +137,14 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   ticket it does not block. It is pushed only when something is new (a question the last page did
   not list, or a call taken since); otherwise the page is written and nothing is pushed. A question
   pushed already when it was handed on (below) is listed but is not new, so it pushes nothing.
+- **What only the person can do.** First on the page, across every repo, under `Only you can do`: one
+  numbered list, most valuable first (`ask-groups.mjs`). Each line is one action that closes every ask
+  in it (a phone session, a session on staging, a round of approvals, the paid runs, one message to a
+  colleague), with a recommendation. A paid run's price is its last recorded cost in the spend ledger,
+  or `price unknown`. A group keeps its number from day to day, so the numbers need not run in order. A
+  group that was not on the last page pushes the page, a check after merge included.
+  `ask-groups.mjs answer <number> <action> "<text>"` records the answer on every member through needs-you's
+  `record`, and exits 11 naming each member that refused it.
 - **Merging PRs that stopped moving.** Per repo, under `Merging, no change for 2h or more`: each PR
   the last pass found in Merging whose head and check results have not changed for two hours, with
   how long and the check holding it. Listed, never pushed.

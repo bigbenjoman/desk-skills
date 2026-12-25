@@ -39,6 +39,7 @@ const ACTS = {
   release: 'one round of releases',
   worktree: 'one round of worktrees to free',
   design: 'one round of designs',
+  session: 'one round of interactive sessions', // tickets no worker takes (ask-groups.mjs)
   land: 'one round of code to land',
   links: 'one round of links to make',
   unlink: 'one round of links to remove',
@@ -48,6 +49,7 @@ const ACTS = {
   phone: 'one phone session',
   prod: 'one round of production OKs',
   staging: 'one session on staging',
+  production: 'one look at production', // a check after merge's (ask-groups.mjs); `prod` is an OK to give
   signin: 'one sitting of sign-ins',
   signoff: 'one sign-off sitting',
   connection: "one look at this machine's connection",
@@ -61,4 +63,9 @@ export const isAct = (act) => Object.hasOwn(ACTS, act ?? '');
 export function stepAct(act, on = null) {
   const name = ACTS[act];
   return { act: typeof name === 'string' ? act : `${act}:${on ?? ''}`, together: typeof name === 'function' ? name(on) : name ?? null };
+}
+// The name several steps of code `code` go by, as stepAct gave it (`trigger:main`), or null where it joins none.
+export function actName(code) {
+  const [act, ...on] = String(code ?? '').split(':');
+  return isAct(act) ? stepAct(act, on.join(':')).together : null;
 }
