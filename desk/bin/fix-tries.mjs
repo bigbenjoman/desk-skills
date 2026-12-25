@@ -73,6 +73,8 @@ import {
   isNone,
   levers,
   pairs,
+  parseLevers,
+  repoConfigValues,
   repoRoot,
   ticketlessLabel,
 } from './desk-env.mjs';
@@ -207,13 +209,16 @@ function splitFailing(failing, ctx) {
 // and stale-base.mjs hands staleCall, so the merge driver decides on the same checks.
 export const workerChecks = (failing, ctx) => splitFailing(failing, ctx).mine;
 
+// Every `stuck` call carries `act`, what the person does about it as its code (step-acts.mjs), which the
+// unblock map joins steps by. This is the code of a try no worker takes, by its kind.
+const TRY_ACTS = { checks: 'checks', renames: 'checks', conflict: 'conflict', sync: 'update', feedback: 'feedback', rereview: 'review', capture: 'shots', protected: 'approve' };
 // A try for an adopted PR (queue.mjs adopt) with no ticket (`ticketless`, desk-env.mjs
 // adoptedTicketless): no worker takes one, so the call is the person's instead, naming what the try was
 // for. One adopted with its ticket keeps the call, as any batch PR does, and so does any other call.
 export function adoptedCall(pr, c, ticketless) {
   if (!ticketless || c?.call !== 'requeue') return c;
   const items = [...(c.fix?.findings ?? []).map((f) => `${f.sev}: ${String(f.text ?? '').replace(/^-\s*/, '')}`), ...(c.fix?.gaps ?? []).map(String)];
-  return { call: 'stuck', why: `PR #${pr} was adopted with no ticket, so no worker takes its fix try and it needs you: ${c.fix?.what ?? 'what its fix try was for'}${items.length ? ` — ${items.join('; ')}` : ''}. Fix it on the PR itself, and the merge driver merges it once it is green` };
+  return { call: 'stuck', act: c.fix?.check ? 'tree' : TRY_ACTS[c.fix?.kind] ?? 'settle', why: `PR #${pr} was adopted with no ticket, so no worker takes its fix try and it needs you: ${c.fix?.what ?? 'what its fix try was for'}${items.length ? ` — ${items.join('; ')}` : ''}. Fix it on the PR itself, and the merge driver merges it once it is green` };
 }
 
 // A stuck reason's text: `lead` and the checks a worker could not fix, each with the step it failed at
@@ -231,7 +236,7 @@ function checksStuck(lead, mine, notMine, ctx) {
     const step = f.step ?? stepsOf(f, ctx)[0];
     return { name: f.name, ...(step ? { step } : f.unread ? { unread: true } : {}), ...(f.lines?.length ? { error: f.lines[0] } : {}), ...(f.command ? { command: f.command } : {}) };
   });
-  return { call: 'stuck', why: stuckWhy({ lead, checks }), lead, checks };
+  return { call: 'stuck', act: 'checks', why: stuckWhy({ lead, checks }), lead, checks };
 }
 const operatorStuck = (notMine, ctx) => checksStuck(null, [], notMine, ctx);
 // A red-checks fix: each check a worker fixes with its run, and those it leaves to a person. Read
@@ -634,6 +639,17 @@ export const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || 
 // The diagnosis try is no fix try, so it never spends the budget (as ownCount leaves it off the cap).
 const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && x.kind !== 'diagnosis' && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
+// Whether ticket `t` has a fix try left for a red check: under the progress budget (budgetOn, `row` its
+// repo's levers) fewer than PROGRESS_CEILING counted, else fewer than FIX_TRIES_MAX made.
+// Repo `slug`'s §3b Phase 0 levers, as parseLevers gives them; an unreadable row reads as every lever off.
+export const repoLevers = (slug) => { try { return parseLevers(repoConfigValues(slug, 'levers')); } catch { return { on: [], unknown: [] }; } };
+// What green means for repo `slug` and the levers it runs, as the fix tries read them: { required,
+// advisory, levers } (§4 Required and Advisory checks; a row that cannot be read is empty).
+export function repoGate(slug) {
+  const list = (id) => { try { const v = repoConfigValues(slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
+  return { required: list('required-checks'), advisory: list('advisory-checks'), levers: repoLevers(slug) };
+}
+export const fixTriesLeft = (t, row = null) => (budgetOn(t, row) ? budgetTries(t?.fix_tries).length < PROGRESS_CEILING : triesMade(t?.fix_tries) < FIX_TRIES_MAX);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
 // failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
@@ -767,7 +783,7 @@ function conflictEscalation(t, done, { pr, head, fix, now, stuck }) {
   if (!budgetOn(t)) return null;
   const s = conflictStall(done, { ...now, head });
   if (!s) return null;
-  if (s.park) return { call: 'stuck', why: `${stuck}; ${budgetText({ lead: `progress budget: ${s.park}`, report: budgetReport(done, null) })}` };
+  if (s.park) return { call: 'stuck', act: 'conflict', why: `${stuck}; ${budgetText({ lead: `progress budget: ${s.park}`, report: budgetReport(done, null) })}` };
   return budgetTry({ call: 'requeue', fix: { pr, head, ...withStep(fix, 'rebuild') } }, done, null);
 }
 // The budget's call on a PR still in conflict at `now` ({ head, base_sha, merge_base }): null where the
@@ -993,6 +1009,8 @@ const reviewTriesMade = (done) => (done ?? []).filter(isReviewTry).length;
 function reviewTriesLeft(done) {
   return Math.min(REVIEW_TRIES_CEILING - reviewTriesMade(done), FIX_TRIES_MAX - reviewTriesMade((done ?? []).filter((x) => !quoted(x))));
 }
+// Whether no review fix try is left (reviewTriesLeft).
+export const reviewTriesSpent = (done) => reviewTriesLeft(done) <= 0;
 // A finding or gap as compared across heads: its first file:line, the path whole, so one holding
 // `[id]` or `(shop)` is not another file's, and its claim, the text with the markup, `F1 ·` label,
 // severity, that file:line, the seat in brackets after it and spacing taken out.
@@ -1139,7 +1157,7 @@ export function resumeConflict(t, s, { base, files, notes, baseAt = null }) {
   // Under the budget a stalled conflict try is followed by its rebuild here too (conflictEscalation).
   const esc = conflictEscalation(t, done, { pr: s.pr, head: s.head, fix, now, stuck: `${why}, and it is ${stillInConflict(t, done, base, null, now)}` });
   if (esc) return { ...esc, why: esc.call === 'stuck' ? esc.why : why, noted };
-  if (conflictSpent(done, s.head, now)) return { call: 'stuck', why: `${why}, and it is ${stillInConflict(t, done, base, null, now)}${budgetNamed(t, done)}`, noted };
+  if (conflictSpent(done, s.head, now)) return { call: 'stuck', act: 'conflict', why: `${why}, and it is ${stillInConflict(t, done, base, null, now)}${budgetNamed(t, done)}`, noted };
   return { ...nextConflictTry(done, s.pr, s.head, fix, now), why, noted };
 }
 // A merged-tree failure goes the conflict's way, as a base's does (base-fix.mjs), with the check's output.
@@ -1152,8 +1170,9 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 // has had its gap to report), rerunsRun (false: no merge driver the grant covers runs, nor a supervisor
 // to start one, or §3 ci-rerun is not yes, so nothing reruns a red check and no try waits for reruns), waived(names) -> the driver merges past these as known flaky checks,
 // conflictFiles() -> [file] | null, baseRead (failure-class.mjs baseSplit's reads, which the pass
-// gives wherever it knows the head), refreshBase (§3 pr-update-branch is yes: a PR red only where its
-// base was red, the base green since, gets its branch updated, staleBase), formatBase (§4 Format names
+// gives wherever it knows the head), behind() -> the base's name when the head lacks its commits,
+// refreshBase (§3 pr-update-branch is yes: a PR red only where its base was red, the base green since,
+// gets its branch updated, staleBase), formatBase (§4 Format names
 // a command: that update, and the driver's `base_sync`, go to a sync try instead), build(failing, gate) -> undraft.mjs buildCall's answer for the red §4 Check builds
 // checks, or null where the pass builds none, setup(check) -> the runner's setup steps that alone failed
 // its run (base-red.mjs setupOnly) }. Besides the calls above it answers buildCall's `build`,
@@ -1227,7 +1246,7 @@ export function fixCall(t, s, ctx) {
       const others = rest.filter((x) => !keyed.some(([n]) => n === x.name));
       const bare = [...new Set(others.filter((x) => !x.kind).map((x) => `"${x.name}"`))];
       const kinded = [...new Map(others.filter((x) => x.kind).map((x) => [x.name, `red on "${x.name}", ${stateClears(x.kind)}`])).values()];
-      return withWaiver({ call: 'stuck', why: [...read.hit.map((f) => `red on "${f.name}", ${readClears(f, read.note)}`), ...keyed.map(([n, w]) => `red on "${n}", ${w}`), ...kinded,
+      return withWaiver({ call: 'stuck', act: 'checks', why: [...read.hit.map((f) => `red on "${f.name}", ${readClears(f, read.note)}`), ...keyed.map(([n, w]) => `red on "${n}", ${w}`), ...kinded,
         ...(bare.length ? [`red on ${bare.join(', ')}, a §4 State check: it reads the PR's state, not its code, so no rerun or fix try turns it green; a person clears what it reads`] : [])].join('; ') }, keyed.map(([n]) => n));
     }
     if (ctx.waived?.(mine.map((f) => f.name))) return null;
@@ -1268,6 +1287,8 @@ export function fixCall(t, s, ctx) {
     // A rate-limited check gets no try: past the driver's reruns it is the person's; with none to come, the pass re-runs it after a delay.
     const limited = rateLimitCall(base?.mine ?? mine, base?.notMine ?? notMine, s.checks, { perm: ctx.rerunPerm, reruns: ctx.reruns, rerunsOk: ctx.rerunsOk }, ctx);
     if (limited) return waiting ? settling(s.head) : withRecord(limited.call === 'rerun' ? { ...limited, ready: true } : limited, base?.record);
+    const sync = redSync(t, s, ctx, base?.mine ?? mine);
+    if (sync) return waiting && sync.call === 'requeue' ? settling(s.head) : withRecord(sync, base?.record);
     fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base, s.checks, ctx);
     if (fixedRed) {
       const lines = withLines(base?.mine ?? mine, s.checks).flatMap((f) => f.lines.map((line) => ({ name: f.name, line })));
@@ -1278,7 +1299,7 @@ export function fixCall(t, s, ctx) {
   if (conflict) {
     const esc = !tree && conflictEscalation(t, done, { pr: s.pr, head: s.head, fix, now, stuck: stillInConflict(t, done, ctx.base, undefined, now, fix.files, fix.check) });
     if (esc) return esc;
-    return conflictSpent(done, s.head, now) ? { call: 'stuck', why: `${stillInConflict(t, done, ctx.base, undefined, now, fix.files, fix.check)}${budgetNamed(t, done)}` } : nextConflictTry(done, s.pr, s.head, fix, now);
+    return conflictSpent(done, s.head, now) ? { call: 'stuck', act: tree ? 'tree' : 'conflict', why: `${stillInConflict(t, done, ctx.base, undefined, now, fix.files, fix.check)}${budgetNamed(t, done)}` } : nextConflictTry(done, s.pr, s.head, fix, now);
   }
   // A try beside a check the pass builds tells its worker to leave that check red. With no try left the
   // head is final, so its build runs beside the stuck answer (besideStuck).
@@ -1614,7 +1635,7 @@ function buildRead(failing, ctx, gate) {
 // checks already stuck beside them (`others`) follow. pass.mjs records a build that could not start here too.
 export function builtStuck(lead, names, each, others = []) {
   const checks = [...names.map((name) => ({ name, ...each })), ...others];
-  return { call: 'stuck', why: stuckWhy({ lead, checks }), lead, checks };
+  return { call: 'stuck', act: 'checks', why: stuckWhy({ lead, checks }), lead, checks };
 }
 // A ready PR whose only red checks a worker would take are ones the pass builds: the draft's path out
 // of draft too. Its build starts, or its checks re-run once the build succeeded; a build that failed at
@@ -1917,7 +1938,7 @@ export function reviewFix(t, review, opts = {}) {
   // the PR (diagnosisFix): once per PR, and after it the PR is stuck as before, saying it ran.
   const diagnosed = diagnosedIn(done);
   const stuckAfter = (why, left, found) => (diagnosed
-    ? { call: 'stuck', why: `${why}${diagnosed.head ? ` (after the diagnosis try at ${String(diagnosed.head).slice(0, 12)})` : ' (after the diagnosis try)'}${lastSaid(t, 'diagnosis')}` }
+    ? { call: 'stuck', act: 'settle', why: `${why}${diagnosed.head ? ` (after the diagnosis try at ${String(diagnosed.head).slice(0, 12)})` : ' (after the diagnosis try)'}${lastSaid(t, 'diagnosis')}` }
     : diagnosisFix(review, { why, left, findings: withChecks(found, checks), verdict: v }));
   // Under the progress budget its tries are the budget's, not REVIEW_TRIES_CEILING's or FIX_TRIES_MAX's.
   const budget = budgetOn(t);
@@ -1943,7 +1964,7 @@ export function reviewFix(t, review, opts = {}) {
         ? after.replace(/: /, ', the most review fix tries a PR may make: ') : after;
     const why = `${lead}${left.length ? ` — ${left.join('; ')}` : ''}`;
     // Withdrawn, or blind at this head, it was settled outside a try or no try quoted it: no diagnosis.
-    const c = pulled || blind ? { call: 'stuck', why } : stuckAfter(why, left, read);
+    const c = pulled || blind ? { call: 'stuck', act: 'settle', why } : stuckAfter(why, left, read);
     return judged ? withListed(c, read) : c;
   }
   const findings = readFindings();
@@ -1951,7 +1972,7 @@ export function reviewFix(t, review, opts = {}) {
   if (counts ? !findings.length : !gaps.length && !taken.length) return none;
   // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
-  if (wide) return { call: 'stuck', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
+  if (wide) return { call: 'stuck', act: 'settle', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
   const upheld = upheldDispute(t);
   const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head, budget, upheld);
   // The person's gaps are named, never counted: only the P0/P1 findings are the review's state.
@@ -1970,7 +1991,7 @@ export function reviewFix(t, review, opts = {}) {
       const left = [...items.map((x) => x.item), ...personGaps];
       const why = `${after}; ${budgetText(b)} — ${left.join('; ')}`;
       // A spent budget is the try cap here: once a review fix try ran, the diagnosis try goes first.
-      return withListed(done.some(isReviewTry) ? stuckAfter(why, left, findings) : { call: 'stuck', why }, findings);
+      return withListed(done.some(isReviewTry) ? stuckAfter(why, left, findings) : { call: 'stuck', act: 'settle', why }, findings);
     }
   }
   // `listed`: the findings read, inline ones included, which judgeDisputes matches a dispute against.
@@ -2175,7 +2196,7 @@ function scopeQuestion({ acs, outside }, title) {
 // that puts them to the person: a draft needs none, its undraft record says so (undraft.mjs). null for
 // any other review. Asked once reviewFix has returned null, so never for gaps it sends to a try on
 // their recommendations.
-const PERSON_GAPS = 'review gaps only you can settle: ';
+const PERSON_GAPS ='review gaps only you can settle: ';
 // The tagged gaps a stuck reason names, one each: all of a personGapsCall reason, or those a review
 // stuck reason (reviewFix) carries beside what outlasted its tries. [] for any other reason.
 export function personGapsIn(why) {
@@ -2190,7 +2211,7 @@ export function personGapsCall(review, opts = {}) {
   // A deferred P2 earns no try either (reviewFix), so it does not keep the gaps from the person.
   if (opts.judgement !== 'yes' || !open || reviewCounts(v) || (Number(v?.p2) > 0 && !(Number(v?.deferred) > 0))) return null;
   const person = reviewGaps(review.body).filter((g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled)).map(personLabel(opts.workerMay));
-  return person.length && open <= person.length ? { call: 'stuck', why: `${PERSON_GAPS}${person.map((g) => personGapText(g, opts.workerMay)).join('; ')}` } : null;
+  return person.length && open <= person.length ? { call: 'stuck', act: 'settle', why: `${PERSON_GAPS}${person.map((g) => personGapText(g, opts.workerMay)).join('; ')}` } : null;
 }
 
 // The person's call on a PR's review gaps (desk-needs-you), as the fix it sends back: not one of the
@@ -2290,6 +2311,26 @@ function acceptancesAtHead(t, v, logins) {
   const all = acceptancesOn(gaps, items, opts);
   return { head: v.headRefOid, newest, all, accepted: gaps.filter((g) => all.some((x) => x.gaps.includes(g))) };
 }
+// The person's acceptance of what holds a PR with no ticket (the epic PR), read from its THREADS_QUERY
+// `payload`: desk's latest review with a verdict leaves only requirement gaps open, and comments or
+// reviews by the §1 GitHub handle (the first of `logins`) posted since it accept every one. That review
+// need not be at the head: once its review tries are spent the base sync still moves the head, and no
+// review follows it there. { by, at, url, gaps } (each gap by its name, the newest acceptance's author
+// and time), or null.
+export function gapsAccepted(payload, logins) {
+  const pr = payload?.data?.repository?.pullRequest;
+  const handle = String(logins ?? '').split(',')[0].trim();
+  if (!handle || !pr?.headRefOid) return null;
+  const reviews = pr.reviews?.nodes ?? [];
+  const review = reviews.filter((x) => loginIn(x.author?.login, logins) && markerOf(String(x.body ?? '').trim())).pop() ?? null;
+  const v = review && markerOf(String(review.body ?? '').trim());
+  const gaps = review ? reviewGaps(review.body) : [];
+  if (!v || !gaps.length || COUNTS.some((k) => k !== 'gaps' && Number(v[k]) > 0)) return null;
+  const all = acceptancesOn(gaps, [...(pr.comments?.nodes ?? []), ...reviews], { handle, since: review.submittedAt });
+  if (!gaps.every((g) => all.some((x) => x.gaps.includes(g)))) return null;
+  const newest = all.reduce((a, x) => (Date.parse(x.at) >= Date.parse(a.at) ? x : a));
+  return { by: newest.by, at: newest.at, url: newest.url, gaps: gaps.map(gapName) };
+}
 // The acceptance the pass posts as the §1 GitHub handle where config §3 accept-review-gaps is yes
 // (accept-gaps.mjs grantComment), for the gaps only that comment accepts on desk's latest review at the
 // head: { gaps, body }, or null where there are none. `v` as acceptedFix reads it, with `body` (the PR's,
@@ -2334,11 +2375,14 @@ export const pushNothing = (excepted) => (excepted ? `${PUSH_NOTHING} ${PUSH_NOT
 // `from` says who sent it back, where it was not the person through needs-you: 'review', the
 // P0s and P1s another reviewer posted after desk's clean verdict (lateFix, `by` their logins, `sources`
 // the ids of the posts quoted); 'redraft', the reason posted by whoever put the PR back to draft
-// (`by`, and `redraft_at`, that redraft's time); 'handback', a session's (queue.mjs handback). Each holds
-// the merge as the person's own does, and is reviewed again on its new head.
-export function instructionFix(t, { pr, head, ready, answer, from = null, by = null, sources = null, redraft_at = null }) {
+// (`by`, and `redraft_at`, that redraft's time); 'handback', a session's (queue.mjs handback); 'stall', the
+// pass's, for a stalled merge whose clean and green claim a live read refutes, `why` naming what failed
+// (pass/merge-stall.mjs stallFix). Each holds the merge as the person's own does, and is reviewed again on
+// its new head.
+export function instructionFix(t, { pr, head, ready, answer, from = null, by = null, sources = null, redraft_at = null, why = null }) {
   const n = triesMade(t.fix_tries) + 1;
-  const what = from === 'review' ? `review findings ${by ? `${by} ` : ''}posted after its clean verdict`
+  const what = from === 'stall' ? `stalled merge: ${why}`
+    : from === 'review' ? `review findings ${by ? `${by} ` : ''}posted after its clean verdict`
     : from === 'redraft' ? `put back to draft${by ? ` by ${by}` : ''}, with a reason`
       : from === 'handback' ? 'sent back for a fix' : 'your instruction';
   return { try: n, of: n, kind: 'instruction', pr, head: head ?? null, ready: ready === true, what, answer,
@@ -2366,7 +2410,7 @@ export function lateFix(t, { pr, head, ready = true, posts }) {
 export const personCall = (f) => f?.kind === 'gaps' || f?.kind === 'instruction';
 // The briefing section an instruction fix's is under, by who sent it (instructionFix `from`).
 const instructionHeading = (f) => (f.from === 'review' ? 'Review findings posted after the clean verdict'
-  : f.from === 'redraft' ? 'Put back to draft' : f.from === 'handback' ? 'Sent back for a fix' : "The person's instruction");
+  : f.from === 'redraft' ? 'Put back to draft' : f.from === 'handback' ? 'Sent back for a fix' : f.from === 'stall' ? 'Stalled merge' : "The person's instruction");
 // A try drafted from the PR as it read then, so dropped rather than spawned once the PR moved past it or
 // it was parked before its worker started: not a person's call, a review they sent back, or a renames
 // try, each of which its worker carries out at the PR as it is now.
@@ -2466,14 +2510,14 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const done = t.fix_tries ?? [];
   // Changes requested with every thread resolved is the reviewer's to clear: no worker can.
   if (!left.length && done.some((x) => x.kind === 'feedback' && !x.refunded)) {
-    return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
+    return { call: 'stuck', act: 'feedback', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
   }
   if (spent(done, fixedAt(done, head))) {
     // The body's own text is never named by its label alone (`what` already names the body): where it
     // lists findings they say what it holds, and where it lists none it is quoted, cut.
     const listed = left.some((x) => !x.id && !x.whole);
     const named = left.flatMap((x) => (!x.whole ? [x.text] : listed ? [] : [bodyQuote(x.text) || `${external?.login ? `${external.login}'s` : 'the'} review body`])).join('; ');
-    return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
+    return { call: 'stuck', act: 'feedback', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
   }
   return nextTry(done, pr, head, { kind: 'feedback', what: `review feedback: ${what}`, decision: decision ?? null, threads: left.map(({ id, text, last, body, whole, open_only }) => ({ id, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}), ...(last?.at ? { last_at: last.at } : {}) })), ...(external ? { external } : {}) });
 }
@@ -2578,12 +2622,12 @@ export const MERGE_ONLY = 'head moved by a merge from main only';
 const reviewTries = (n) => `${n} review ${n === 1 ? 'try' : 'tries'}`;
 export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, targeted = null, mergeOnly = false }) {
   if (!head) return null;
-  if (verdictAt(t, pr, head)) return { call: 'stuck', why: `${verdictStands(pr, head)}, yet ${why}` };
+  if (verdictAt(t, pr, head)) return { call: 'stuck', act: 'review', why: `${verdictStands(pr, head)}, yet ${why}` };
   const done = t.fix_tries ?? [];
   const here = reviewTriesAt(done, head).length;
   const of = t.adopted ? ADOPTED_REVIEW_TRIES : REVIEW_TRIES_PER_HEAD;
   if (here >= of) {
-    return { call: 'stuck', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
+    return { call: 'stuck', act: 'review', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
   }
   const last = done.at(-1)?.head;
   const moved = !mergeOnly && !here && last && last !== head && baseMerge?.(last);
@@ -2847,14 +2891,14 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   // A thread the pass resolved this pass (ctx.resolvedNow) is read open still in the payload it read first.
   const threads = r.threads.filter((x) => !(ctx.resolvedNow ?? []).includes(x.id));
   const carried = body.length && !threads.length ? carriedAnswered(r, ctx) : null;
-  if (carried) return { call: 'stuck', why: `its "${f.name}" check reads ${f.login}'s review at the head, which carries its review of ${r.prior.head.slice(0, 12)} forward through a merge from the base alone, with the same findings, and ${carried} posted after that review already answers them: ask ${f.login} for a fresh review of the head rather than spend a fix try` };
+  if (carried) return { call: 'stuck', act: 'review', why: `its "${f.name}" check reads ${f.login}'s review at the head, which carries its review of ${r.prior.head.slice(0, 12)} forward through a merge from the base alone, with the same findings, and ${carried} posted after that review already answers them: ask ${f.login} for a fresh review of the head rather than spend a fix try` };
   const c = feedbackFix(t, { pr: s.pr, head: s.head, decision: r.state, threads: [...threads, ...body], external: { login: f.login, check: f.name } });
   if (c) return c;
   // Red with nothing of theirs to work, on an error line asking a person's approval for protected files:
   // that approval is what it waits on, which needs-you asks for (approvalAsk reads the check's line).
   const asks = (s.checks ?? []).find((x) => x.name === f.name && checkLines(x).some((l) => approvalFiles(l)));
-  if (asks) return { call: 'stuck', why: `still red: its "${f.name}" check asks a person's approval for protected files, and ${f.login} reviewed the head with nothing to work` };
-  return { call: 'stuck', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
+  if (asks) return { call: 'stuck', act: 'approve', why: `still red: its "${f.name}" check asks a person's approval for protected files, and ${f.login} reviewed the head with nothing to work` };
+  return { call: 'stuck', act: 'checks', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
 }
 // Whether an outside reviewer's review at the head (externalReview's read, r) is its verdict carried
 // forward and already answered: its review just before (r.prior) lists the same open findings, merges
@@ -2881,7 +2925,7 @@ export function driverReviewTry(t, s, ctx) {
   if (externalPassed(s.checks, ctx.stateChecks)) return null;
   const at = ctx.atHead?.();
   if (!at || at.clean) return null;
-  if (at.settle || at.person) return { call: 'stuck', why: at.why };
+  if (at.settle || at.person) return { call: 'stuck', act: 'settle', why: at.why };
   const c = reviewTry(t, { pr: s.pr, head: s.head, why: at.why, base: ctx.base, baseMerge: ctx.baseMerge, targeted: at.targeted, mergeOnly: !!ctx.mergeOnly?.() });
   // A head a ready review fix or diagnosis try pushed CI-first (ciReviewOwed) is reviewed whether or not a
   // merge driver waits on its verdict, so the brief says that, not that the driver holds it.
@@ -3119,7 +3163,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
     if (c?.call === 'stuck' && read.call) return read.call;
     if (c?.call !== 'stuck' || !state.length || !Array.isArray(c.checks)) return withWaiver(c, keyed);
     const kept = c.checks.filter((x) => !state.some((s) => s.name === x.name));
-    return withWaiver(kept.length ? { ...c, checks: kept } : { call: 'stuck', why: c.why }, keyed);
+    return withWaiver(kept.length ? { ...c, checks: kept } : { call: 'stuck', act: c.act, why: c.why }, keyed);
   };
   const refresh = staleBase(t, head, mine, ctx);
   if (refresh) return formatRoute(t, { pr, head, draft: true }, ctx, refresh);
@@ -3138,6 +3182,8 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   if (limited) return withRecord(unstated(limited), base?.record);
   const classed = releasedIn(t, head, base) ? null : classedRerun(base?.mine ?? mine, checks, ctx);
   if (classed?.call) return withRecord(classed, base?.record);
+  const sync = redSync(t, { pr, head, draft: true }, ctx, base?.mine ?? mine);
+  if (sync) return withRecord(sync, base?.record);
   const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base, checks, ctx), draft: true };
   if (budgetOn(t)) {
     const failingNow = failingNames(failing);
@@ -3160,7 +3206,7 @@ export function conflictFix(t, { pr, head, base, files, baseAt }) {
   const now = baseAt ? { head, ...baseAt } : undefined;
   const esc = conflictEscalation(t, done, { pr, head, fix: conflictTry(base, files, true, baseAt), now, stuck: stillInConflict(t, done, base, files, now) });
   if (esc) return esc;
-  return conflictSpent(done, head, now) ? { call: 'stuck', why: `${stillInConflict(t, done, base, files, now)}${budgetNamed(t, done)}` } : nextConflictTry(done, pr, head, conflictTry(base, files, true, baseAt), now);
+  return conflictSpent(done, head, now) ? { call: 'stuck', act: 'conflict', why: `${stillInConflict(t, done, base, files, now)}${budgetNamed(t, done)}` } : nextConflictTry(done, pr, head, conflictTry(base, files, true, baseAt), now);
 }
 
 // A draft whose §4 Check builds build failed at a head behind its base (undraft.mjs `sync`) goes to a
@@ -3172,7 +3218,7 @@ export function syncFix(t, { pr, head, base, why, draft = true }) {
   if (!head) return null;
   const done = t.fix_tries ?? [];
   const lead = `still behind ${base} with its check build failing after ${tries(done.length)}`;
-  if (spent(done, fixedAt(done, head))) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
+  if (spent(done, fixedAt(done, head))) return { call: 'stuck', act: 'checks', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
   return nextTry(done, pr, head, { kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, its check build failed`, base, build: why });
 }
 // Where a base merge has fixes to run (ctx.formatBase: §4 Format, or §4 Codegen for a check §4 "Checks a
@@ -3184,15 +3230,29 @@ export function syncFix(t, { pr, head, base, why, draft = true }) {
 // for an update gh would make at no cost, and the driver asks for one each time the base moves under a
 // green PR (§4 Re-check on a newer base), so it spends none of the PR's fix tries (`extra`, as ownCount
 // reads it): one per head, with the driver's day cap (MERGE_DRIVER_UPDATE_MAX) its only other bound.
-export function formatSyncFix(t, { pr, head, base, why, draft = false }) {
+// A red PR behind its base (redSync, `red`) takes the same extra try before its next red-check try, even
+// with tries already made at its head; only a sync try there already made makes it the person's.
+export function formatSyncFix(t, { pr, head, base, why, draft = false, red = false, format = true }) {
   if (!head) return null;
   const done = t.fix_tries ?? [];
   const lead = `still behind ${base} after a try at ${String(head).slice(0, 9)} that did not move it`;
-  if (fixedAt(done, head)) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
-  return { call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, merged by a worker so §4 Format runs on the merge`, base, format: true, behind: why } };
+  const tried = red ? done.some((x) => x.head === head && x.kind === 'sync' && x.extra && !x.withdrawn && !x.refunded) : fixedAt(done, head);
+  if (tried) return { call: 'stuck', act: 'update', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
+  const what = red ? 'merged by a worker before its red checks are fixed' : 'merged by a worker so §4 Format runs on the merge';
+  return { call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, ${what}`, base, format: red ? format : true, ...(red ? { red: true } : {}), behind: why } };
+}
+// A red PR whose head lacks base commits (ctx.behind) merges the base before its next red-check try, in
+// an extra sync try. Never two in a row at different heads: a base that keeps moving gets a red-check try
+// between, so the PR's fix tries still bound it.
+function redSync(t, { pr, head, draft = false }, ctx, mine) {
+  const behind = mine.length ? ctx.behind?.() : null;
+  if (!behind) return null;
+  const last = (t.fix_tries ?? []).filter((x) => !x.withdrawn && !x.refunded).at(-1);
+  if (last?.red && last.head !== head) return null;
+  return formatSyncFix(t, { pr, head, draft, base: ctx.base ?? behind, why: `its red checks are ${mine.map((f) => f.name).join(', ')}`, red: true, format: !!ctx.formatBase });
 }
 // A sync try formatSyncFix sent, which is not one of the PR's fix tries.
-const syncInPlace = (f) => f.kind === 'sync' && f.format && f.extra;
+const syncInPlace = (f) => f.kind === 'sync' && f.extra && (f.format || f.red);
 // A `refresh` answer (staleCall), or a branch GitHub reports BEHIND, where the pass would update it:
 // with §4 Format set, the sync try that merges the base instead. Anything else is left as it is.
 function formatRoute(t, s, ctx, c) {
@@ -3232,7 +3292,7 @@ export function captureTry(t, { pr, head, files }) {
     const summary = String(t.result?.summary ?? '');
     const last = t.fix?.kind === 'capture' && workerFinished(t.fix) ? String(t.result?.done?.said ||/\bsaid=(.*)$/.exec(summary)?.[1]?.trim() || summary) : '';
     const said = last ? `; the capture try said: ${last}` : '';
-    return { call: 'stuck', why: `${files.length} screenshot(s) still not taken after a capture try: ${files.join(', ')}${said}` };
+    return { call: 'stuck', act: 'shots', why: `${files.length} screenshot(s) still not taken after a capture try: ${files.join(', ')}${said}` };
   }
   return { call: 'requeue', fix: { try: 1, of: 1, pr, head: head ?? null, kind: 'capture', what: `take ${files.length} screenshot(s) never taken: ${files.join(', ')}`, files } };
 }
@@ -3312,7 +3372,8 @@ export function fixBrief(t, review = null) {
   if (f.kind === 'instruction') {
     const sent = f.from === 'review' ? `${f.by ?? 'another reviewer'} posted these findings on it after desk's clean verdict, which never read them:`
       : f.from === 'redraft' ? `${f.by ?? 'someone'} put it back to draft${f.redraft_at ? ` at ${f.redraft_at}` : ''} and posted why:`
-        : f.from === 'handback' ? 'it was sent back to you for a fix, with this reason:' : 'the person sent it back to you with this instruction:';
+        : f.from === 'handback' ? 'it was sent back to you for a fix, with this reason:'
+          : f.from === 'stall' ? 'the pass sent it back to you because its merge has stalled:' : 'the person sent it back to you with this instruction:';
     const close = f.from === 'review'
       ? 'Fix each finding, or dispute one you are sure is wrong with a PR comment naming it and why, and nothing else.'
       : 'Carry out that instruction, and nothing else.';
@@ -3370,9 +3431,11 @@ export function fixBrief(t, review = null) {
     lines.push(`A conflicting file a generator writes is not resolved by hand where §4 Codegen is set: take ${f.base}'s version of it (\`git checkout --theirs <file>\` during the merge), run §4 Codegen (\`desk-env cmds codegen-cmd\`) once the other conflicts are resolved, and commit what it regenerates with the merge.`,
       `Where the branch is far behind ${f.base} and one merge leaves too much in conflict, merge ${f.base} in steps (an older commit of it first, then the next), pushing once the last merge is done.`,
       mergedTreeLine(f));
-  } else if (f.kind === 'sync' && f.format) {
+  } else if (f.kind === 'sync' && (f.format || f.red)) {
+    const merge = `merge origin/${f.base} into your branch (git merge, never a rebase or a force push), then ${MERGE_FIX_TEXT}, after the merge commit, before you push. ${formatScope(f.base)}`;
     lines.push(`Your PR #${f.pr} is ${f.draft ? 'a draft' : 'open and out of draft'} on this branch, and its head ${String(f.head).slice(0, 12)} is behind ${f.base}: ${f.behind}.`,
-      `Desk would update it with gh pr update-branch, but a base merge here has fixes to run, and that merge would land on GitHub with no fix run before it. So the merge is yours: merge origin/${f.base} into your branch (git merge, never a rebase or a force push), then ${MERGE_FIX_TEXT}, after the merge commit, before you push. ${formatScope(f.base)}`, '',
+      f.red ? `Before another red-check fix try, ${merge} If the merge conflicts, run git merge --abort, push nothing, and name the conflicting files in your AUTOPILOT_DONE line: the pass lists them for the person.`
+        : `Desk would update it with gh pr update-branch, but a base merge here has fixes to run, and that merge would land on GitHub with no fix run before it. So the merge is yours: ${merge}`, '',
       'A merge git reports clean can still break the branch: run the repo\'s checks on the merged head (desk-ticket Stage 4), and fix each break the merge brought in, in a commit of its own.',
       mergedTreeLine(f));
   } else if (f.kind === 'sync') {
@@ -3488,10 +3551,10 @@ export function fixBrief(t, review = null) {
   }
   const left = f.kind === 'feedback' ? 'holding unresolved review feedback' : f.kind === 'conflict' && f.check ? 'failing the merged-tree check'
     : f.kind === 'conflict' && f.draft ? 'in conflict'
-    : f.kind === 'sync' ? (f.format ? `behind ${f.base}` : `behind ${f.base} with its check build failing`) : f.draft ? 'red' : 'red or in conflict';
+    : f.kind === 'sync' ? (f.format || f.red ? `behind ${f.base}` : `behind ${f.base} with its check build failing`) : f.draft ? 'red' : 'red or in conflict';
   lines.push('', f.budget && f.escalate === 'rebuild' ? `This is try ${f.try} of ${f.of} under the progress budget, and its rebuild step: a PR still in conflict after it goes to the person.`
     : f.budget ? `This is try ${f.try} of ${f.of} under the progress budget: another try follows only if fewer checks fail at your new head than now, and none after try ${f.of}. A PR still ${left} then goes to the person.`
-    : syncInPlace(f) ? `This sync try is in place of the update desk would make with gh pr update-branch, so it is not one of the PR's fix tries. A PR still ${left} at the head it was sent for goes to the person.`
+    : syncInPlace(f) ? `This sync try ${f.red ? 'comes before the next red-check fix try' : 'is in place of the update desk would make with gh pr update-branch'}, so it is not one of the PR's fix tries. A PR still ${left} at the head it was sent for goes to the person.`
     : f.extra ? `This is the one extra try after the ${f.of} fix tries. A PR still ${left} after it goes to the person, with these lines quoted.`
     : `This is try ${f.try} of ${f.of}. A PR still ${left} after try ${f.of} goes to the person.`, '');
   return lines.join('\n');

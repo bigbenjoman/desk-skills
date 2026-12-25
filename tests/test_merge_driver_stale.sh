@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: §4 Stale-check paths update a green PR's branch before it merges (offline, fake gh)
 # layer: L3
-# budget: 420 DS-1858 (349 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
+# budget: 540 DS-1858 (449 CPU s at p90 over 20 CI runs, 2026-12-25)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh, against a
 # scratch origin whose main changes a listed path, an unlisted path, or nothing since a PR branched.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
@@ -86,6 +86,7 @@ S704=$(st_branch fix/T-704); st_pr 704 T-704 "$S704"
 stloop no T-704; stloop no T-704
 check "AC1 where §3 pr-update-branch is not yes, the PR is parked for a person and not updated" \
   '[ -z "$(merged)" ] && [ "$(updates 704)" = 0 ] && qf T-704 .merge_blocked | grep -q "^stale checks: main changed pnpm-lock.yaml since #704 branched at ${M0:0:9}; §3 pr-update-branch is no"'
+check "a stale checks note reads as a branch to update" 'note_is update T-704'
 
 # AC3: the row `none`, or unset, merges a stale PR as it stands; the note goes.
 stloop none T-704; stloop none T-704
@@ -184,6 +185,7 @@ S716=$(old_branch fix/T-716); st_prs 716 T-716 "$S716"; main_change README.md
 stloop rno T-716; stloop rno T-716
 check "DS-1527 AC1 where §3 pr-update-branch is not yes, the PR is noted for a person and not updated" \
   '[ -z "$(merged)" ] && [ "$(updates 716)" = 0 ] && qf T-716 .merge_blocked | grep -q "^stale checks: main changed README.md since #716'"'"'s checks ran at"'
+check "so does one whose checks ran before the base changed" 'note_is update T-716'
 # The base change came before the head was committed: the checks' merge commit had it, so no re-check.
 # Seconds apart here, so with no slack.
 main_change README.md; S717=$(st_branch fix/T-717 "$M0"); st_pr 717 T-717 "$S717"

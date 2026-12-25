@@ -53,6 +53,7 @@ import {
 } from './shared.mjs';
 import { writeBrief } from './start-local.mjs';
 import {
+  goResumeHeld,
   goResumeHitLimit,
   goWaitWhy,
   heldWait,
@@ -182,7 +183,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const fixCtx = { base: BASE, source: SOURCE, epic: fresh.epic, fix };
   mkdirSync(join(STATE, 'tickets'), { recursive: true });
   writeFileSync(join(STATE, 'tickets', `${key}.md`), texts.ticket({ key, ...fixCtx }));
-  const made = [...(ctx.bf?.tries ?? []), review ? { kind: fix.kind, try: fix.try, head: fix.head, pr: fix.pr, ...(fix.failing ? { failing: fix.failing } : {}), at: PASS_AT }
+  const made = [...(ctx.bf?.tries ?? []), review ? { kind: fix.kind, try: fix.try, head: fix.head, pr: fix.pr, ...(fix.failing ? { failing: fix.failing } : {}), ...(fix.accepted ? { accepted: fix.accepted.at } : {}), at: PASS_AT }
     : { try: fix.try, head: fix.head, source: fix.source, files: fix.files, check: fix.check, ...start, at: PASS_AT }];
   // A review or check try keeps the merge try's start; a merge try that starts drops it.
   const kept = review && ctx.bf?.start ? { start: ctx.bf.start } : {};
@@ -299,11 +300,13 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // spawn the base sync holds, until the Go subscription's next reset, or a person mends its key. The try
   // ends now, spending none (usage_moved), as the base sync ends one paused on a login new work has moved
   // off (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
-  const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  let goCheck = null;
+  const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null, onCheck: (check) => { goCheck = check; } }) : null;
   if (endpointWhy && go && ctx.REPO_LOGIN) {
     endUnspent(`${ended}, but its resume was refused on ${go.label} (${endpointWhy}), which new work has moved off, so it ends`);
     return undefined;
   }
+  if (endpointWhy && go) goResumeHeld(ctx, go, goCheck);
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);

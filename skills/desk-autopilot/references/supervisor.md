@@ -88,11 +88,28 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   between 22:00 and 08:00: a park handed on then is pushed once they end, unless a digest lists it
   first. With the lever off, or on `batched`, nothing is pushed but as above;
 - at an idle check-in with no worker running in any of the repo's batches, pushes the one item
-  needing you that frees the most (`unblock-push.mjs`): of the repo's items that have waited 2 hours
+  needing you that frees the most (`unblock-pass.mjs`): of the repo's items that have waited 2 hours
   or more (a failed ticket counted from its failure), the one holding the most tickets, a stuck base
   sync holding them all, ties in needs-you's order. Each wait is pushed once, recorded for the repo in
   `<repo state>/unblock-pushed.json`, so a pass in between never sends it again, and a new park on
-  the same ticket is a new wait;
+  the same ticket is a new wait. §3b "Unblock pass" set to `off` stops it;
+- after its passes, under §3b "Unblock pass" at `report` or `on`, runs the unblock pass
+  (the same script): where no worker has run for §3b "Unblock pass: idle passes" and a ticket is
+  blocked, or one root has held enough tickets for long enough (the two rows after it) whatever else
+  runs, it logs a `would do` line for each root of the unblock map in the standing batch's
+  `supervisor.log`, and keeps it in `<repo state>/unblock-ledger.jsonl`, once for the same root, action
+  and question. While a queue of the repo's cannot be read it names that queue instead. At `on` it also
+  makes desk's own repairs on every tick, at most 3 (`unblock-acts.mjs`): a stopped merge driver
+  started again (the first of the 3, by this tick, straight after the step; a driver the supervisor
+  starts without the step's asking is recorded and counted too, and waits for the next tick where this
+  one has made 3 repairs), a failing check's §4 Health fixes run, placeholder values put back in a waiting ticket's env file, the put-off register's duplicate lines
+  merged, a worktree that §4 Generated files alone freeze freed (their diff is saved under
+  `<repo state>/unblock-diffs/` first, and one other changed file leaves it all to the person), and one
+  PR opened to remove the design folders the default branch tracks where a design ref has a different
+  copy (cleared once that branch no longer tracks them). Each has a ledger line with its result, and one that cleared is on the map as already cleared
+  for 7 days. At `report` it only says them;
+- after its batches, rebuilds each repo's unblock map (`unblock-refresh.mjs`) where an input has
+  changed or the last build is 10 minutes old, for the page `w` opens in desk-q;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
   or a ticket admitted or requeued into this one), a park is answered, or, with anything parked,
   failed or held behind a blocker in no batch, `DESK_IDLE_RECHECK_MS` (30 minutes) passes, or
@@ -237,7 +254,7 @@ On Claude, triage runs only the reads it needs. A hook, `triage-tool-check.mjs`,
 one plain git read at a time, from a short list of subcommands and options, on revisions that are plain names
 of commits, and the Read tool on the files git tracks, the triage records, the design snapshots and the routing
 rules, never an env file. An `@path` in ticket text stays text: the CLI attaches no file for it. The hook is checked
-before each call, and triage holds where it does not work. The refusals `worker-settings.mjs triage` writes
+before each call, and triage holds where it does not work. The refusals `worker-settings.mjs` writes for triage
 stand behind it.
 
 On Codex, every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the

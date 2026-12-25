@@ -109,7 +109,7 @@ export function mergedTickets(queue) {
 const SHA40 = /^[0-9a-f]{40}$/;
 // When ticket t's PR pr merged, as read for that PR: its recorded merge (queue.mjs merged), else its PR
 // status, each only where it names that PR; null where neither does.
-const prMergeRead = (t, pr) => (Number(t.merge?.pr) === pr && t.merge?.at) || (Number(t.pr_status?.pr) === pr && t.pr_status?.merged_at) || null;
+export const prMergeRead = (t, pr) => (Number(t.merge?.pr) === pr && t.merge?.at) || (Number(t.pr_status?.pr) === pr && t.pr_status?.merged_at) || null;
 // The same, else the ticket's first merge. The one rule for it: the watch here, the held Done move's
 // expiry (pass/done-when.mjs) and the promotion that lands it (pass.mjs) all date that merge by it.
 export const prMergedAt = (t, pr) => prMergeRead(t, pr) || t.merged_at;

@@ -23,8 +23,8 @@
 // Every rendered screenshot the keep rule leaves off a ref is printed, then their total size.
 // With a Jira tracker, each folder confirmed on its ref, and each design ref origin already held for a
 // design no branch tracks, then has its hand-off put on every unfinished ticket its source.json lists
-// (design-backfill.mjs), through this checkout's desk-jira and under its config §3 jira-edit and
-// jira-others; each ticket it could not write is printed with its reason, and filed as one needs-you item.
+// (design-backfill.mjs), through this checkout's desk-jira and under its config §3 jira-edit,
+// jira-others and jira-comment; each ticket it could not write is printed with its reason, and filed as one needs-you item.
 // Exit 0 once migrated, 3 when the visibility could not be read, origin could not be reached or a
 // delete PR was not opened, which the summary line names with its reason.
 //   node design-migrate.mjs --all
@@ -45,9 +45,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addAsk } from './asks.mjs';
 import { backfill } from './design-backfill.mjs';
-import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, collect, compareVersions, designDir, fillCopy, gitErr, gitJson, gitOut as git, gitRaw, isArtifactUrl, keptFiles, render, restoreBinaries, safeId, snapshotReader, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
+import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, collect, compareVersions, designDir, fillCopy, gitErr, gitJson, gitOut as git, gitRaw, isArtifactUrl, keptFiles, render, restoreBinaries, safeId, snapshotReader, treeOf, treeWithout, unpackTree, withTempIndex } from './desk-design.mjs';
 import { clipText } from './cut-text.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
+import { factLineNumbers } from './jira-field-repairs.mjs';
 import { checkItem } from './needs-you-contract.mjs';
 import { revertedPr, WATCH_DAYS } from './post-merge.mjs';
 import { jiraFinish, jiraProjects, linkingSearch } from './design-refs.mjs';
@@ -135,21 +136,20 @@ export function readerOf(root, rev, dir, name) {
 // A commit on <base> that deletes each <dir>/<name>/ and has .gitignore ignore <dir>/, built in a
 // temporary index so no checkout is touched. -> its sha.
 export function deleteCommit(root, base, dir, names, message) {
-  return withTempIndex((env) => {
-    git(root, ['read-tree', base], { env });
-    const files = gitRaw(root, ['ls-files', '-z', '--', ...names.map((n) => `${dir}/${n}/`)], { env }).split('\0').filter(Boolean);
-    if (files.length) gitRaw(root, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: `${files.join('\0')}\0` });
-    let ignore = '';
-    try { ignore = gitRaw(root, ['show', `${base}:.gitignore`]); } catch { /* none yet */ }
-    const d = dir.replace(/^\/+|\/+$/g, '');
-    if (!ignore.split('\n').map((l) => l.trim()).some((l) => [d, `${d}/`, `/${d}`, `/${d}/`].includes(l))) {
-      const text = `${ignore}${ignore && !ignore.endsWith('\n') ? '\n' : ''}/${d}/\n`;
-      const sha = git(root, ['hash-object', '-w', '--stdin'], { input: text });
+  const files = gitRaw(root, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', base, '--', ...names.map((n) => `${dir}/${n}/`)]).split('\0').filter(Boolean);
+  let tree = treeWithout(root, base, new Set(files)), ignore = '';
+  try { ignore = gitRaw(root, ['show', `${base}:.gitignore`]); } catch { /* none yet */ }
+  const d = dir.replace(/^\/+|\/+$/g, '');
+  if (!ignore.split('\n').map((l) => l.trim()).some((l) => [d, `${d}/`, `/${d}`, `/${d}/`].includes(l))) {
+    const text = `${ignore}${ignore && !ignore.endsWith('\n') ? '\n' : ''}/${d}/\n`;
+    const sha = git(root, ['hash-object', '-w', '--stdin'], { input: text });
+    tree = withTempIndex((env) => {
+      git(root, ['read-tree', tree], { env });
       git(root, ['update-index', '--add', '--cacheinfo', `100644,${sha},.gitignore`], { env });
-    }
-    const tree = git(root, ['write-tree'], { env });
-    return git(root, ['commit-tree', tree, '-p', base, '-m', message]);
-  });
+      return git(root, ['write-tree'], { env });
+    });
+  }
+  return git(root, ['commit-tree', tree, '-p', base, '-m', message]);
 }
 
 // GitHub refuses a PR description longer than this many characters.
@@ -701,8 +701,8 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
 
 
 // The backfill migrate runs, writing through desk-jira in this checkout, so to this repo's own Jira site
-// (--all runs each repo's migrate in its own root), under this repo's config §3 jira-edit and
-// jira-others. Null where the repo's tracker is not Jira: there is no ticket to hand a design to.
+// (--all runs each repo's migrate in its own root), under this repo's config §3 jira-edit,
+// jira-others and jira-comment. Null where the repo's tracker is not Jira: there is no ticket to hand a design to.
 function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
   if (String(E.configValue('tracker') ?? '').trim().split(/\s+/)[0].toLowerCase() !== 'jira') return null;
   const perm = (key) => { try { return E.permission(key); } catch { return null; } };
@@ -715,6 +715,14 @@ function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
       const r = desk(['edit', key, `description=@${file}`]);
       if (r.status !== 0) throw new Error(`desk-jira edit failed (${lastLine(r)})`);
     }),
+    facts: (text) => withTemp('desk-design-handoff-', (tmp) => {
+      const file = join(tmp, 'description.wiki');
+      writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`);
+      const r = desk(['facts', file]);
+      if (r.status !== 0) throw new Error(`desk-jira facts failed (${lastLine(r)})`);
+      return factLineNumbers(r.stdout);
+    }),
+    comment: (key, text) => { const r = desk(['comment', key, text]); if (r.status !== 0) throw new Error(`desk-jira comment failed (${lastLine(r)})`); },
     attach: (key, files) => { const r = desk(['attach', key, ...files]); if (r.status !== 0) throw new Error(`desk-jira attach failed (${lastLine(r)})`); },
   };
   const fileAsk = (a) => {
@@ -725,7 +733,7 @@ function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
   };
   return (designs, say) => backfill({
     root, repo, designs, ticket, jira, say, fileAsk,
-    perms: { edit: perm('jira-edit'), others: perm('jira-others') }, me: E.personOf(), projects: jiraProjects(E.configValues('jira-project')),
+    perms: { edit: perm('jira-edit'), others: perm('jira-others'), comment: perm('jira-comment') }, me: E.personOf(), projects: jiraProjects(E.configValues('jira-project')),
     // The repo's state, whose snapshots restore what a folder committed before design refs left out.
     renderDir: (at) => render(at, { chromium, state: E.batchPaths(slug).state }),
   });
