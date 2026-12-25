@@ -137,14 +137,16 @@ t('the answer is audited without its words', readFileSync(join(HOME, '.desk-auto
   const cache = join(HOME, '.desk-autopilot', 'acme__prod', 'cache', 'pr-lists');
   mkdirSync(cache, { recursive: true });
   writeFileSync(join(cache, 'acme__prod.json'), JSON.stringify({ open: { value: { prs: [{ number: 60, title: 'Bump react from 17.0.2 to 18.0.0', createdAt: ago, baseRefName: 'main', author: { login: 'app/dependabot' } }] }, at: new Date().toISOString() } }));
-  const has = (l, act) => l.asks.find((g) => g.act === act) ?? null, shown = await inbox(), owner = has(shown, 'prod-owner'), bump = has(shown, 'bump');
+  // Read directly: the server lists again at most once a minute with nothing recorded.
+  const { inboxAsks } = await import('../desk/bin/ask-groups.mjs'), { collect } = await import('../desk/bin/needs-you.mjs');
+  const has = (act) => inboxAsks(collect({ reads: null }).items).find((g) => g.act === act) ?? null, owner = has('prod-owner'), bump = has('bump');
   t('the Inbox has the digest\'s asks about production\'s owner and Dependabot PRs', [owner?.title, bump?.title], ['Say who owns production in acme/prod', 'Merge or close Dependabot PR #60']);
   t('and offers only the answers each takes', [owner?.answers, bump?.answers, bump?.put_off], [[{ verb: 'answer', needs_text: true, hint: '"me", or the name of who does' }], [], { needs_owner: false }]);
   const conf = () => /^\| Production owner \| `(.*?)` \|/m.exec(readFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__prod', 'config.md'), 'utf8'))?.[1] ?? null;
   const no = [await post({ seen: owner.seen, action: 'done' }), await post({ seen: owner.seen, action: 'answer' }), await post({ seen: bump.seen, action: 'done' })];
   t('any other answer records nothing', [no.map((r) => r.status), conf()], [[409, 409, 409], null]);
   const named = await post({ seen: owner.seen, action: 'answer', text: 'me' });
-  t('a name given in the app is kept as §4 Production owner, and is not asked again', [named.status, conf(), has(await inbox(), 'prod-owner'), state('acme__prod')], [200, 'Sam Person', null, { 'P-1': 'parked' }]);
+  t('a name given in the app is kept as §4 Production owner, and is not asked again', [named.status, conf(), has('prod-owner'), state('acme__prod')], [200, 'Sam Person', null, { 'P-1': 'parked' }]);
 }
 
 server.close();
