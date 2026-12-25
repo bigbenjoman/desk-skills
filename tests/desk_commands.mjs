@@ -261,6 +261,7 @@ export const COMMANDS = Object.freeze({
   'triage.sh': { '': W },
   'trial-probe.mjs': { read: R, connect: R, write: R, overwrite: R },
   'trial-proxy.mjs': { '': W },
+  'unblock-open.mjs': { '': R },
   'unblock-pass.mjs': { step: W, starting: W, push: R },
   'unblock-refresh.mjs': { '': R },
   'upload-images.mjs': { '': W },

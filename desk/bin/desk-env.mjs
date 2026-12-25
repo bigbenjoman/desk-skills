@@ -1464,6 +1464,11 @@ export function shownNames(slugs) {
   const short = slugs.map(shortName);
   return slugs.map((s, i) => (short.filter((n) => n === short[i]).length > 1 ? s.replace('__', '/') : short[i]));
 }
+// The configured repos as the rows desk-q-model.mjs resolveRepo picks from, without reading a queue.
+export function namedRepos(root = deskConfigRoot()) {
+  const repos = configuredRepos(root), names = shownNames(repos.map((r) => r.slug));
+  return repos.map(({ slug, ghRepo }, i) => ({ slug, ghRepo, name: names[i], word: names[i], id: slug, batch: null }));
+}
 // The calendar day of `ms` in time zone `tz`, as YYYY-MM-DD: the levers' evaluation and view key days by it.
 // One formatter per zone, since making one costs far more than formatting with it.
 const dayFormats = new Map();
