@@ -218,6 +218,7 @@ async function run({ key, base, rest, state, pending, out }) {
       startLog();
       let calls = 0;
       let limit = null;
+      let fault = null;
       const ask = async (request) => {
         try {
           calls += 1;
@@ -225,6 +226,7 @@ async function run({ key, base, rest, state, pending, out }) {
           return Buffer.byteLength(stdout) > MAX_REPLY ? { tooBig: true } : { stdout };
         } catch (e) {
           if (e.usageLimit) limit ??= e;
+          if (e.routeFault) fault ??= e;
           return { error: e.message };
         }
       };
@@ -235,6 +237,10 @@ async function run({ key, base, rest, state, pending, out }) {
       if (limit) {
         console.error(`USAGE LIMIT: ${key} ${limit.message}`);
         process.exit(3);
+      }
+      if (fault) {
+        console.error(`FAIL: triage route: ${fault.message}`);
+        process.exit(1);
       }
     }
     if (result.results.length !== KINDS.length || result.results.some((r) => !r.verdict)) {
