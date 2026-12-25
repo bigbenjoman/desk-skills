@@ -280,6 +280,8 @@ const FAIL_LINES_MAX = 20;
 const FAIL_LINE_CHARS = 300;
 export const SUITE_LIST = /^failed suites:\s*(.+)$/;
 const LOG_PREFIX = /^[^\t]*\t[^\t]*\t(?=\d{4}-\d\d-\d\dT)/;
+// One line of such a log as the job printed it, less its colour codes and trailing space.
+export const logLine = (raw) => raw.replace(ANSI, '').replace(LOG_PREFIX, '').replace(STAMP, '').trimEnd();
 export function failingSuites(log) {
   const lines = [], lineSuites = [], suites = new Set();
   if (typeof log !== 'string') return { lines, lineSuites, suites: [] };
@@ -292,8 +294,8 @@ export function failingSuites(log) {
     if (suite !== null) tests++;
   };
   let heading = null, firstRun = false;
-  for (const raw of log.replace(ANSI, '').split('\n')) {
-    const line = raw.replace(LOG_PREFIX, '').replace(STAMP, '').trimEnd();
+  for (const raw of log.split('\n')) {
+    const line = logLine(raw);
     const h = /^== (.+)$/.exec(line);
     if (h) { heading = h[1].trim(); firstRun = false; continue; }
     if (/^-- first run\s*$/.test(line)) { firstRun = true; continue; }
