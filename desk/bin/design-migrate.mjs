@@ -39,7 +39,7 @@
 // another repo's checkout, or its migrate failing, which leaves the other repos migrated). Exit 0 when
 // every repo migrated or had nothing to, 3 when any was not migrated or left a delete PR unopened.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,11 +48,10 @@ import { backfill } from './design-backfill.mjs';
 import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, collect, compareVersions, designDir, fillCopy, gitErr, gitJson, gitOut as git, gitRaw, isArtifactUrl, keptFiles, render, restoreBinaries, safeId, snapshotReader, treeOf, treeWithout, unpackTree, withTempIndex } from './desk-design.mjs';
 import { clipText } from './cut-text.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
-import { factLineNumbers } from './jira-field-repairs.mjs';
+import { jiraFields, jiraWriter } from './jira-writer.mjs';
 import { checkItem } from './needs-you-contract.mjs';
 import { revertedPr, WATCH_DAYS } from './post-merge.mjs';
 import { jiraFinish, jiraProjects, linkingSearch } from './design-refs.mjs';
-import { lastLine } from './ticket-fill.mjs';
 
 // A design retires on the window the design ref sweep deletes its ref on: post-merge.mjs's revert window.
 export const RETIRE_DAYS = WATCH_DAYS;
@@ -627,14 +626,6 @@ const ghJson = (args) => {
   try { return JSON.parse(r.stdout); } catch { return null; }
 };
 
-// A ticket's Jira fields, or null. desk-jira runs in this process's checkout, so it reads that repo's
-// Jira site: --all runs each repo's migrate in its own root for this.
-export const jiraFields = (key) => {
-  const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8' });
-  if (r.status !== 0) return null;
-  try { return JSON.parse(r.stdout)?.fields ?? null; } catch { return null; }
-};
-
 // The repo's merged PRs are listed once, by state rather than a GitHub search (whose limit is far
 // tighter), and every key gets the whole list: ticketState's own key match picks the key's PRs, so no
 // second matcher drops one it would count. Migrate runs by hand, so it reads the whole history up to
@@ -706,25 +697,6 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
 function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
   if (String(E.configValue('tracker') ?? '').trim().split(/\s+/)[0].toLowerCase() !== 'jira') return null;
   const perm = (key) => { try { return E.permission(key); } catch { return null; } };
-  const desk = (args) => spawnSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
-  const jira = {
-    read: jiraFields,
-    edit: (key, text) => withTemp('desk-design-handoff-', (tmp) => {
-      const file = join(tmp, `${key}.wiki`);
-      writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`);
-      const r = desk(['edit', key, `description=@${file}`]);
-      if (r.status !== 0) throw new Error(`desk-jira edit failed (${lastLine(r)})`);
-    }),
-    facts: (text) => withTemp('desk-design-handoff-', (tmp) => {
-      const file = join(tmp, 'description.wiki');
-      writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`);
-      const r = desk(['facts', file]);
-      if (r.status !== 0) throw new Error(`desk-jira facts failed (${lastLine(r)})`);
-      return factLineNumbers(r.stdout);
-    }),
-    comment: (key, text) => { const r = desk(['comment', key, text]); if (r.status !== 0) throw new Error(`desk-jira comment failed (${lastLine(r)})`); },
-    attach: (key, files) => { const r = desk(['attach', key, ...files]); if (r.status !== 0) throw new Error(`desk-jira attach failed (${lastLine(r)})`); },
-  };
   const fileAsk = (a) => {
     const c = checkItem({ blocked: a.blocked, why_you: a.why, recommendation: a.recommendation, if_silent: a.ifSilent });
     if (!c.ok) throw new Error(c.line);
@@ -732,7 +704,7 @@ function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
     return `needs-you: ask:${id} ${added ? 'recorded' : 'already recorded'}: ${a.text}`;
   };
   return (designs, say) => backfill({
-    root, repo, designs, ticket, jira, say, fileAsk,
+    root, repo, designs, ticket, jira: jiraWriter, say, fileAsk,
     perms: { edit: perm('jira-edit'), others: perm('jira-others'), comment: perm('jira-comment') }, me: E.personOf(), projects: jiraProjects(E.configValues('jira-project')),
     // The repo's state, whose snapshots restore what a folder committed before design refs left out.
     renderDir: (at) => render(at, { chromium, state: E.batchPaths(slug).state }),

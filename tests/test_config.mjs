@@ -1420,6 +1420,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'fix-repeat-stop|3b|Stop a repeated fix try', // DS-1833: the fix tries step reads it
     'unblock-pass|3b|Unblock pass', 'unblock-idle-passes|3b|Unblock pass: idle passes',
     'unblock-held-tickets|3b|Unblock pass: tickets held', 'unblock-held-hours|3b|Unblock pass: hours held', // DS-1810
+    'unblock-daily-tries|3b|Unblock pass: tries a day', // DS-1813
+    'unblock-dependabot|3b|Unblock: untended Dependabot PRs', // DS-1816: dependabot.mjs untendedMode reads it
     'no-access-envs|4|Environments you cannot reach', 'staging-owner|4|Staging owner', 'production-owner|4|Production owner', // DS-1861: step-owner.mjs reads them
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210

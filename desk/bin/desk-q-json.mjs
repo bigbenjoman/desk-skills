@@ -672,7 +672,7 @@ export function costsJson(repos, v, { now = Date.now(), costs = readCosts(costsP
 export function unblockJson(slug, { now = Date.now(), view = unblockView({ now }) } = {}) {
   const r = view.repos.find((x) => x.slug === slug);
   if (!r) throw new Usage(`The unblock map has no repo ${slug}: its config could not be read.`);
-  return { v: JSON_VERSION, view: 'unblock', generated_at: new Date(now).toISOString(), inputs: { view: inputAge(view.at, now) }, unread: view.unread ?? [], ...r, lines: unblockLines(r) };
+  return { v: JSON_VERSION, view: 'unblock', generated_at: new Date(now).toISOString(), inputs: { view: inputAge(view.at, now) }, unread: view.unread ?? [], ...r, lines: unblockLines(r, now) };
 }
 
 const JSON_USAGE = 'Which view? desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>] | unblock <repo>.';

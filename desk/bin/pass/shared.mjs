@@ -370,9 +370,10 @@ export const verdictHandle = (t, pr, handle, reviews = null) => {
 };
 // Whether ticket t's review try `f` has its verdict already: a desk-format one, clean or not, at the head
 // `v` (a live gh pr view) gives. A try no worker `ran` does not count as one made at that head, so the
-// login a cloud session posted its verdict as is still read (cloudPoster).
+// login a cloud session posted its verdict as is still read (cloudPoster). A `fresh` one (fix-tries.mjs
+// freshReviewFix) goes to a head that has a verdict by design, so none there ends it.
 export const verdictPosted = (t, f, v, handle, ran = false) => {
-  if (f?.kind !== 'rereview') return false;
+  if (f?.kind !== 'rereview' || f.fresh) return false;
   const before = ran ? t : { ...t, fix: null, fix_tries: otherTries(t, f) };
   return verdictReadAt(v?.reviews, verdictHandle(before, f.pr, handle, v?.reviews), v?.headRefOid) !== null;
 };
