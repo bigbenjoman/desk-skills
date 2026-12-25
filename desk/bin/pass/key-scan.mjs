@@ -247,7 +247,7 @@ function searchNames([run = '', ...args], dir) {
     if (fixed !== only) return fixed.includes('/') && at.startsWith(fixed.endsWith('/') && base !== '/' ? `${base}/` : base);
     return at === base || at.startsWith(base === '/' ? '/' : `${base}/`);
   };
-  return { within, context, numbered, revs: program === 'git' ? files.slice(0, paths ?? files.length) : [] };
+  return { within, context, numbered, revs: program === 'git' ? files.slice(0, paths ?? files.length) : [] }; // cut-ok: a list, the words before a `--`
 }
 function namedLines({ parts, dir }) {
   const found = [];
