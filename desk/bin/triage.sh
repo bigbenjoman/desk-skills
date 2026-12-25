@@ -544,7 +544,7 @@ cd "$MAIN"
 FIRST_RC=0
 [ "$CALLS" -gt 0 ] || : > "$LOG"
 CALLS=$((CALLS + 1))
-node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 600 "$PROMPT" > "$OUT" 2>> "$LOG" || FIRST_RC=$?
+DESK_TRIAGE_BUDGET_USD="${AUTOPILOT_TRIAGE_BUDGET_USD:-3}" node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 600 "$PROMPT" > "$OUT" 2>> "$LOG" || FIRST_RC=$?
 # A pass refused at a usage limit is not a failed triage: triage-route.mjs writes the limit, with its
 # login and any reset, to the log as a USAGE LIMIT line, which is said for exit 3.
 at_limit() {
@@ -781,7 +781,7 @@ CHALLENGE_END
   cd "$MAIN"
   CALLS=$((CALLS + 1))
   CHAL_RC=0
-  node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 420 "$CHALLENGE_PROMPT" > "$CHAL" 2>> "$LOG" || CHAL_RC=$?
+  DESK_TRIAGE_BUDGET_USD="${AUTOPILOT_CHALLENGE_BUDGET_USD:-2}" node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 420 "$CHALLENGE_PROMPT" > "$CHAL" 2>> "$LOG" || CHAL_RC=$?
   if [ "$CHAL_RC" -ne 0 ] || [ ! -s "$CHAL" ]; then
     at_limit && exit 3
     echo "FAIL: $TICKET lane challenge failed ($(tail -n 1 "$LOG"))" >&2

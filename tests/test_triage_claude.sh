@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# suite: triage on a Claude coding login (DS-1941)
+# layer: L2
+# covers: desk/bin/triage-claude.mjs desk/bin/triage-hold.mjs desk/bin/triage-route.mjs desk/bin/triage.sh desk/bin/intake.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-settings.mjs
+# The real triage.sh, route and admission with a stub claude on PATH: which login, model and read limits
+# each call gets, a usage limit, and a route that cannot run triage as one needs-you item for the repo.
+# Scratch HOME, repo and logins only.
+# check() evals its condition string, so the variables it reads look unused to shellcheck.
+# shellcheck disable=SC2034,SC2016
+set -u
+S="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=triage_setup.sh
+. "$S/triage_setup.sh"
+export DESK_REPO_OVERRIDE=acme/widgets
+
+# Codex must not be called: a run of it leaves a marker.
+printf '#!/usr/bin/env bash\ntouch "%s/codex-called"\nexit 1\n' "$T" > "$T/stub/codex"
+# The stub claude signs in as its folder's name, keeps each call's argv, settings and login, and answers in
+# stream-json with the JSON its prompt asks for, in a code fence.
+cat > "$T/stub/claude" <<'STUB'
+#!/usr/bin/env bash
+T="$(cd "$(dirname "$0")/.." && pwd)"
+me="$(basename "${CLAUDE_CONFIG_DIR:-default}")"
+if [ "$1" = auth ]; then
+  [ ! -f "$T/signed-out" ] || { echo '{"loggedIn":false}'; exit 1; }
+  printf '{"loggedIn":true,"email":"%s@example.com"}\n' "$me"; exit 0
+fi
+n=$(ls "$T/argv".* 2>/dev/null | wc -l | tr -d ' ')
+printf '%s\0' "$@" > "$T/argv.$n"
+prev=''; prompt=''
+for a in "$@"; do
+  [ "$prev" != --settings ] || cp "$a" "$T/settings.$n.json"
+  [ "$prev" != -p ] || prompt="$a"
+  prev="$a"
+done
+printf '%s %s %s\n' "$me" "${FORCE_PROMPT_CACHING_5M:-unset}" "${ANTHROPIC_API_KEY:-nokey}" >> "$T/logins"
+printf '{"type":"system","subtype":"init","session_id":"s-%s","model":"%s"}\n' "$n" "${STUB_MODEL:-claude-opus-5-6}"
+case "${STUB_CLAUDE:-}" in
+  limit)
+    printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day","resetsAt":%s}}\n' "$STUB_RESET"
+    echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"usage limit reached","session_id":"s"}'; exit 1 ;;
+  refused) echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"Invalid API key","session_id":"s"}'; exit 1 ;;
+  hang) sleep 60 ;;
+esac
+case "$prompt" in
+  'Read-only semantic check.'*) answer='{"verdict":"pass","evidence":["a.js:1"],"confidence":0.9}' ;;
+  'A first triage pass'*) answer='{"verdict":"CONFIRM","lane":"C","reason":"stub"}' ;;
+  *) key="$(sed -n 's/^  "ticket": "\(.*\)",$/\1/p' <<< "$prompt" | head -1)"
+     answer="$(printf '{"ticket":"%s","lane":"%s","branch":"fix/%s","change_kind":"surface"}' "$key" "${LC_STUB_LANE:-A}" "$key")" ;;
+esac
+jq -cn --arg r "Here it is:
+\`\`\`json
+$answer
+\`\`\`" --arg s "s-$n" '{type:"result",subtype:"success",is_error:false,result:$r,session_id:$s,total_cost_usd:0.12,
+  modelUsage:{"claude-opus-5-6":{inputTokens:10,outputTokens:5,cacheReadInputTokens:0,cacheCreationInputTokens:0}}}'
+STUB
+chmod +x "$T/stub/codex" "$T/stub/claude"
+
+mkdir -p "$T/home/.claude-logins/work" "$T/home/.claude-logins/other"
+for l in work other; do printf '{"oauthAccount":{"emailAddress":"%s@example.com"}}\n' "$l" > "$T/home/.claude-logins/$l/.claude.json"; done
+cat > "$T/claude.md" <<'SUBS'
+| Tool | Name | Folder | Rule |
+|---|---|---|---|
+| `claude` | `work` | `~/.claude-logins/work` | `default` |
+| `claude` | `other` | `~/.claude-logins/other` | `standby` |
+| `codex` | `default` | `~/.codex` | `default` |
+SUBS
+export DESK_SUBSCRIPTIONS="$T/claude.md"
+FT="$T/state/triage/fix-thing.json"; HOLD="$T/state/coding-route-hold.json"
+fresh(){ rm -f "$STUB_LOG".* "$T/logins" "$T/settings".* "$T/codex-called"; }
+run(){ fresh; out=$(bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?; }
+calls(){ ls "$STUB_LOG".* 2>/dev/null | wc -l | tr -d ' '; }
+
+# AC1: the subscription's own login and model, both passes.
+export LC_STUB_LANE=C
+fresh; out=$(CLAUDE_CONFIG_DIR="$T/home/.claude-logins/other" ANTHROPIC_API_KEY=k bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "AC1: the coding default's Claude login triages, both passes on that login alone, with no key and no Codex call" \
+  '[ $rc -eq 0 ] && [ "$(cat "$T/logins")" = "$(printf "work 1 nokey\nwork 1 nokey")" ] && [ ! -f "$T/codex-called" ]'
+check "AC1: the record holds the answer, the lane check and the route it ran on" \
+  '[ "$(lc .lane)" = C ] && [ "$(lc .lane_challenge.verdict)" = CONFIRM ] && [ "$(lc -c "[.triage_route.runner, .triage_route.name, .triage_route.model]")" = "[\"claude\",\"work\",\"opus\"]" ]'
+claude_flags(){ has "$1" --setting-sources "" && has "$1" --strict-mcp-config && has "$1" --tools Bash,Read && has "$1" --model opus \
+  && has "$1" --permission-mode dontAsk && has "$1" --max-budget-usd "$2" && has "$1" --output-format stream-json && ! has "$1" --allowedTools; }
+check "AC1: each pass has the read-only flags, its budget and the model family, never a version" 'claude_flags 0 3 && claude_flags 1 2'
+check "AC1: its settings allow git reads and no edit or write, and deny the env files and git writes" \
+  'jq -e ".permissions | (.allow | index(\"Bash(git show:*)\")) and (.allow | all(test(\"^(Edit|Write)\") | not)) and (.deny | index(\"Bash(git commit:*)\")) and (.deny | any(test(\"^Read.*[.]env\")))" "$T/settings.0.json" > /dev/null && jq -e ".model == \"opus\"" "$T/settings.1.json" > /dev/null'
+check "AC1: the run is counted with its two sessions" '[ "$(tail -n1 "$T/state/triage/runs.jsonl" | jq -c "[.calls, .sessions]")" = "[2,[\"s-0\",\"s-1\"]]" ]'
+fresh; out=$(bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "AC1: unchanged inputs on the same login keep the record with no call" '[ $rc -eq 0 ] && [ "$(calls)" = 0 ] && [[ "$out" == *"record kept"* ]]'
+
+{ cat "$T/claude.md"; printf '\n## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| `acme__widgets` | `claude other` | `codex default` |\n'; } > "$T/pinned.md"
+DESK_SUBSCRIPTIONS="$T/pinned.md" run
+check "AC1: a repo pinned to another Claude login triages on that one" '[ $rc -eq 0 ] && [ "$(sort -u "$T/logins" | cut -d" " -f1)" = other ] && [ "$(lc .triage_route.name)" = other ]'
+
+export LC_STUB_LANE=A
+{ cat "$T/config.md"; printf '\n## 4. Triage\n| Field | Value |\n|---|---|\n| Triage semantic checker | `on` |\n'; } > "$T/config-sem.md"
+DESK_CONFIG="$T/config-sem.md" run
+check "AC1: the semantic checks run on the same login, under their own budget" \
+  '[ $rc -eq 0 ] && [ "$(calls)" = 3 ] && claude_flags 0 1 && [ "$(lc -c "[.semantic.results[].verdict]")" = "[\"pass\",\"pass\"]" ] && [ "$(lc .model_calls)" = 3 ]'
+
+# A usage limit on that login is exit 3, never a failed triage, and never another login.
+RESET=$(( $(date +%s) + 7200 )); cp "$FT" "$T/kept.json"
+STUB_CLAUDE=limit STUB_RESET=$RESET run
+check "AC1: a usage limit exits 3 naming the login and its reset, keeps the earlier record aside and tries no other login" \
+  '[ $rc -eq 3 ] && [[ "$out" == *"USAGE LIMIT: fix-thing triage stopped at the weekly usage limit on login work, which resets at "* ]] && [ "$(cut -d" " -f1 "$T/logins")" = work ] && [ ! -f "$FT" ] && cmp -s "$T/state/triage/fix-thing.earlier.json" "$T/kept.json"'
+check "AC1: and the log ends in the limit, for desk-q" 'grep -q "\"desk_triage_limit\",\"resets_at\":$RESET" "$TLOG" && tail -n1 "$TLOG" | grep -q "\"outcome\":\"limit\""'
+STUB_CLAUDE=refused run
+check "a login the API refuses fails naming the sign-in, not a limit" '[ $rc -eq 1 ] && [[ "$out" == *"That is the login, not a usage limit"* ]]'
+out=$(cd "$T/repo" && STUB_CLAUDE=hang node "$B/triage-route.mjs" call "$(node "$B/triage-route.mjs" resolve)" 1 'Triage ticket x' 2>&1); rc=$?
+check "a call past its timeout is ended and said as one" '[ $rc -eq 1 ] && [[ "$out" == *"claude timed out after 1s"* ]]'
+
+# No worker runs on Fable: the row is refused before a call, and a call that reports it is ended.
+models(){ { cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker models | `default` | `%s` |\n' "$1"; } > "$T/config-models.md"; }
+models 'standard=opus high=fable'
+DESK_CONFIG="$T/config-models.md" run
+check "a Fable worker model is never taken for triage: no call, and the row is named" '[ $rc -eq 1 ] && [ "$(calls)" = 0 ] && grep -q "Worker models" "$HOLD"'
+models 'standard=sonnet high=claude-opus-4-1'
+DESK_CONFIG="$T/config-models.md" run
+check "a pinned old version runs as its family's newest" '[ $rc -eq 0 ] && has 0 --model opus && [ "$(lc .triage_route.model)" = opus ] && [ ! -f "$HOLD" ]'
+STUB_MODEL=claude-fable-5-1 run
+check "a call that reports Fable is refused, whatever it answers" '[ $rc -eq 1 ] && [ ! -f "$FT" ] && [[ "$out" == *"unapproved model"* ]]'
+
+# AC3: a route that cannot run triage is one needs-you item, however many tickets are refused.
+items(){ node --input-type=module -e '
+  const { triageRouteItems } = await import(process.argv[1]);
+  const [state] = process.argv.slice(2);
+  const b = (slug, batch, stateDir) => ({ slug, batch, stateDir, q: {} });
+  console.log(JSON.stringify(triageRouteItems([b("acme__widgets", "b1", `${state}/batches/b1`), b("acme__widgets", null, state), b("acme__other", null, `${state}-other`)]).map((i) => ({ key: i.t.key, slug: i.r.slug, need: i.item.need, since: i.item.since }))));
+' "$B/needs-you-logins.mjs" "$T/state"; }
+for k in one-thing two-thing; do printf '# %s\n\nSource: the user\n\nFix it.\n' "$k" > "$T/state/tickets/$k.md"; done
+admit(){ fresh; out=$(cd "$T/repo" && node "$B/intake.mjs" admit one-thing two-thing --by ben --json 2>&1); rc=$?; res=$(grep '^{' <<< "$out" | tail -1); }
+touch "$T/signed-out"; admit
+check "AC3: two tickets on a signed-out login are refused in one line that names the route, with no model call" \
+  '[ "$(calls)" = 0 ] && [ "$(jq -r ".lines[]" <<< "$res" | grep -c "triage cannot run")" = 1 ] && jq -r ".lines[]" <<< "$res" | grep -q "^not admitted one-thing two-thing: triage cannot run on this repo.s coding subscription, Claude work: it is signed out: needs-you names the setting"'
+check "AC3: neither ticket is blamed: both are to try again" '[ "$(jq -c "[(.failed | sort), .untriaged]" <<< "$res")" = "[[\"one-thing\",\"two-thing\"],[]]" ]'
+i=$(items); out="$i"
+check "AC3: needs-you lists one item for the repo, naming the route, the sign-in and the setting" \
+  '[ "$(jq -c "[.[] | [.key, .slug]]" <<< "$i")" = "[[\"triage-route:repo\",\"acme__widgets\"]]" ] && jq -r ".[0].need" <<< "$i" | grep -q "Claude work: it is signed out.*Sign it in, in a terminal: .*desk-env subscription default coding"'
+admit; again=$(items); out="$again"
+check "AC3: refused again, it is the same item" '[ "$i" = "$again" ]'
+rm "$T/signed-out"; admit; i=$(items)
+check "AC1 AC3: signed in again, both tickets are triaged on that login and the item is gone" \
+  '[ "$(calls)" = 2 ] && [ -f "$T/state/triage/one-thing.json" ] && [ -f "$T/state/triage/two-thing.json" ] && [ "$i" = "[]" ] && [ ! -f "$T/codex-called" ]'
+DESK_SUBSCRIPTION=other@example.com run
+check "an override in the caller's environment is refused and is no item of the repo's" '[ $rc -eq 1 ] && [ "$(calls)" = 0 ] && [ ! -f "$HOLD" ]'
+sed 's/| `standby` |$/| `off` |/' "$T/pinned.md" > "$T/off.md"
+DESK_SUBSCRIPTIONS="$T/off.md" run
+check "AC3: a pin to a login set off runs on no other login, and names the repo's pin as the setting" \
+  '[ $rc -eq 1 ] && [ "$(calls)" = 0 ] && jq -r .route "$HOLD" | grep -qx "Claude other" && jq -r .fix "$HOLD" | grep -q "coding pin in .*desk-env subscription set <repo> coding"'
+
+echo "$PASS checks passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

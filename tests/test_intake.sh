@@ -128,6 +128,7 @@ sh "$T/gate.sh" "$T/gates/\$1\${DESK_BATCH:+@\$DESK_BATCH}"
 [ -n "\${DESK_BATCH:-}" ] && echo "\$1 \$DESK_BATCH \${DESK_DEFAULT_BRANCH:-unpinned}" >> "$T/triage.batch"
 rm -f "\$DESK_AUTOPILOT_STATE/triage/\$1.calls"
 [ -f "$T/recs/\$1.calls" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.calls" "\$DESK_AUTOPILOT_STATE/triage/\$1.calls"; }
+[ -f "$T/route.held" ] && { cp "$T/route.held" "\$DESK_AUTOPILOT_STATE/coding-route-hold.json"; echo "FAIL: triage route: signed out" >&2; exit 1; }
 [ -f "$T/recs/\$1.fails" ] && { echo "triage: claude exited 1" >&2; exit 1; }
 [ -f "$T/recs/\$1.failonce" ] && { rm -f "$T/recs/\$1.failonce"; echo "FAIL: \$1 produced no triage record at \$DESK_AUTOPILOT_STATE/triage/\$1.json" >&2; exit 1; }
 [ -f "$T/recs/\$1.authfails" ] && { echo "FAIL: \$1 produced no triage record: HTTP 401. That is the login, not the session limit" >&2; exit 1; }
@@ -472,6 +473,13 @@ out=$(intake)
 check "a triage that fails is not admitted, and is tried again next run" '[ "$(qget tickets.F-1)" = undefined ] && grep -q "F-1 not admitted: triage failed: triage: claude exited 1; the next intake tries again" <<< "$out"'
 out=$(intake); out=$(intake)
 check "after three failed triages it goes to the digest" 'grep -q "^handed: triage failed" <<< "$(handed F-1)"'
+# A coding route that cannot run any triage (triage-hold.mjs) is no ticket's fault.
+echo '{"at":"2026-12-25T00:00:00Z","route":"Claude work","why":"signed out","fix":"Sign it in"}' > "$T/route.held"
+rec R-1 A; rec R-2 A; search R-1 R-2; out=$(intake); out=$(intake); out=$(intake)
+check "DS-1941 AC3: a route that cannot run triage is said once a run for every ticket it holds, and none goes to the digest" \
+  '[ "$(grep -c "R-1" <<< "$out")" = 1 ] && [ "$(grep -c "R-2" <<< "$out")" = 1 ] && grep -q "2 ticket(s) not triaged (R-1, R-2): triage cannot run on this repo.s coding subscription, Claude work: signed out" <<< "$out" && [ "$(handed R-1)" = none ]'
+rm "$T/route.held" "$T/state/coding-route-hold.json"; out=$(intake)
+check "DS-1941: once the route can run triage, the next intake admits them" '[ "$(qget tickets.R-1.state)" = triaged ] && [ "$(qget tickets.R-2.state)" = triaged ]'
 # Triage's exit 3 is the usage limit, named as triage's USAGE LIMIT line names it, with its reset time.
 cp "$T/usage.limit" "$T/recs/U-1.limit"
 search U-1; out=$(intake)
@@ -2268,6 +2276,10 @@ check "push AC3: a lane C ticket is not admitted, is handed to the digest as int
 check "push AC3: so are a blocking lint finding, open questions and size XL" \
   '[ "$rc_PB_1$rc_PQ_1$rc_PX_1" = 111111 ] && [ "$(handed PB-1)" = "handed: lint (blocking): no acceptance criteria" ] && [ "$(handed PQ-1)" = "handed: open question(s): which plan tier?" ] && [ "$(handed PX-1)" = "handed: size XL: it needs splitting before a worker takes it" ]'
 check "push AC3: no tick is started for a ticket not admitted" '[ "$(count "$T/wake.calls")" = 0 ]'
+echo '{"at":"2026-12-25T00:00:00Z","route":"Claude work","why":"signed out","fix":"Sign it in"}' > "$T/route.held"
+rec PR-1 A; out=$(push PR-1); rc=$?; rm "$T/route.held" "$T/state/coding-route-hold.json"
+check "DS-1941 AC3: a push on a route that cannot run triage exits 10, to push again, and hands nothing to the digest" \
+  '[ $rc -eq 10 ] && [ "$(handed PR-1)" = none ] && grep -q "1 ticket(s) not triaged (PR-1): triage cannot run" <<< "$out"'
 # An expedited ticket a push hands on starts a tick at once, which pushes it (test_supervisor.sh).
 EXPEDITE=expedite config yes; keyrow; mkdir -p "$T/get"
 rec PE-1 C; jq -n '{key: "PE-1", fields: {labels: ["autopilot", "expedite"], summary: "Checkout 500s"}}' > "$T/get/PE-1.json"
