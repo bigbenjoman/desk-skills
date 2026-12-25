@@ -897,7 +897,10 @@ import {
   ruleModes,
 } from './pass/reconcile.mjs';
 import { dueSteps } from './pass/release-due.mjs';
-import { flakyWords, withFlakyNote } from './pass/repair-flaky.mjs';
+import {
+  flakyWords,
+  withFlakyNote,
+} from './pass/repair-flaky.mjs';
 import {
   noteFlakyPr,
   noteFlakyTicket,

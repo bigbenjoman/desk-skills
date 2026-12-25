@@ -591,7 +591,10 @@ import {
   mergeStallItems,
 } from './pass/merge-stall.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
-import { flakyMoving, flakyNote } from './pass/repair-flaky.mjs';
+import {
+  flakyMoving,
+  flakyNote,
+} from './pass/repair-flaky.mjs';
 import * as SP from './pass/stuck-prs.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
