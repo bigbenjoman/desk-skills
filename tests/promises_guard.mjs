@@ -64,6 +64,8 @@ export const NO_ROW = Object.freeze([
     why: "desk-q's `u` key (DS-1501): the person presses it, so nothing runs on its own and there is no flow to watch" },
   { quote: 'a batch that has work again first (a ticket running or waiting to run, a ticket PR open) loses that stop, and the repo\'s driver covers it again',
     why: 'a stop left standing beside unmerged PRs reads the same as a finished batch whose queue has yet to record them merged; only the archive check, which asks GitHub, tells the two apart (tests/test_batch.mjs covers the lift)' },
+  { quote: 'the auto-release re-runs the shards that did not pass, once, as soon as no other macOS run, on any branch, is queued or running',
+    why: 'the log line a timed-out shard leaves here reads the same when another computer re-ran it or a newer run settled it; one never re-run is caught by the ci-main-red flow, which calls main red 3 hours on (tests/test_release.sh covers the re-run)' },
 ]);
 
 export const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
