@@ -154,6 +154,7 @@ import {
   say,
   set,
   staleUpload,
+  stepOn,
   untilText,
   waitOn,
 } from './shared.mjs';
@@ -509,7 +510,7 @@ export function* decideAdvance(s) {
   } else if (live) {
     // A worker sitting on an unanswered question is waiting, not working.
     const asked = yield { type: 'open-question', key: t.key };
-    if (asked) yield waitOn(t.key, 'answer', `${t.key}: ${asked}`);
+    if (asked) yield stepOn(t.key, `${t.key}: ${asked}`, 'answer');
     return;
   }
   if (!registry.read) return; // cannot tell — leave it alone rather than guess
@@ -541,7 +542,7 @@ export function* decideAdvance(s) {
     const review = yield { type: 'pr-verdict', key: t.key, pr: String(n) };
     yield {
       type: 'done', key: t.key, pr: String(n), summary: `parked only on who merges PR #${n}, which desk merges: recorded done`,
-      line: `${review ? `${review}; ` : ''}PR #${n} recorded done, not parked: its park waited only on #${n} merging, and #${n} is green with a clean review at ${String(mergeOnly.head).slice(0, 9)}, so the undraft step takes it out of draft and the merge driver merges it (${mergeOnly.grant}). What the park said is kept as a follow-on, listed for you once #${n} merges. The park: ${park.trim()}${stopped}`,
+      line: `${review ? `${review}; ` : ''}PR #${n} recorded done, not parked: its park waited only on #${n} merging, and #${n} is green with a clean review at ${String(mergeOnly.head).slice(0, 9)}, so the undraft step takes it out of draft and the merge driver merges it (${mergeOnly.grant}). What the park said is kept as a follow-on, listed in needs-you once #${n} merges. The park: ${park.trim()}${stopped}`,
       sets: [parkFollowOn(park, t.follow_on), 'follow_on_comment=due', ...(logImgDir ? [`images_dir=${logImgDir}`] : [])],
     };
     yield* linksOnDone(t, n);

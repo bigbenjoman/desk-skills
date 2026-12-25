@@ -31,6 +31,7 @@ export const KIND_TIPS = {
   triage: 'A new ticket needs sizing or a lane.',
   held: 'Started only when you say so.',
   stopped: 'A worker stopped and needs requeue or drop.',
+  handoff: 'A handed-off ticket that no pass starts again.',
   pr: 'A pull request needs a person, often to merge.',
   worktree: "The ticket's folder is in use by something else.",
   'base-push': 'Pushing to the base branch needs your approval.',

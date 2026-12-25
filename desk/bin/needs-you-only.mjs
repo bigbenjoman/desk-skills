@@ -27,6 +27,13 @@ export function listFlags(cmd, rest, reads, fallback) {
   return { mirror, only, words, how, error };
 }
 
+// `claimed`'s arguments `rest`, `[<repo>] [--by <session>]`, as { word, by }, or null where they are not those.
+export function claimedArgs(rest) {
+  const at = rest.indexOf('--by'), by = at >= 0 ? rest[at + 1] : null;
+  const words = at >= 0 ? rest.filter((a, i) => i !== at && i !== at + 1) : rest;
+  return (at >= 0 && !by) || words.length > 1 || [by, ...words].some((a) => a?.startsWith('--')) ? null : { word: words[0] ?? null, by };
+}
+
 // collect's repo-level reads for the item keyed `key`: each read in `owns` (read name -> whether a key is
 // that read's item) only where `key` is its item's, so list --item and record find the item as list
 // does, reading nothing else.

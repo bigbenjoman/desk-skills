@@ -16,7 +16,7 @@ const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.s
 const R = join(dirname(fileURLToPath(import.meta.url)), '..');
 const F = join(R, 'tests/fixtures/prose-baseline-guard');
 const load = (f) => JSON.parse(readFileSync(join(F, f), 'utf8'));
-const guard = (args, cwd = R) => spawnSync(process.execPath, [join(R, 'tests/prose_baseline_guard.mjs'), ...args], { cwd, encoding: 'utf8' });
+const guard = (args, cwd = R) => spawnSync(process.execPath, [join(R, 'tests/prose_baseline_guard.mjs'), ...args], { cwd, encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: '' } });
 
 // ---- AC1 and AC2 on the fixtures: an added entry is growth, a moved one is not ---------------------
 t('AC1 the added entry, and only it, is growth', grown(load('base.json'), load('grown.json')).map((e) => e.value), ['frobnicate']);

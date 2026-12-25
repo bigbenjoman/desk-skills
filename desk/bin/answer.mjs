@@ -205,7 +205,7 @@ if (!taken && process.env[ANSWER_VIA_ENV] !== 'needs-you') {
   if (held) {
     let repo = null;
     try { repo = ghRepo(); } catch { /* no repo config: the route names <repo> */ }
-    console.error(`${ticket} is done on PR #${t.result.pr}, which is still open and held on review gaps only the person settles (a person's call or a measurement). `
+    console.error(`${ticket} is done on PR #${t.result.pr}, which is still open and held on review gaps only a person settles (a person's call or a measurement). `
       + `An answer here${decisionFlag ? ', --decision or not,' : ''} would stay in its briefing, where no worker on the PR reads it, so nothing was recorded: `
       + `${gapsRoute(ticket, t.result.pr, held, { repo, text })}.`);
     process.exit(EXIT.SHOW_PERSON);
@@ -226,7 +226,7 @@ if (taken) {
     process.exit(EXIT.SHOW_PERSON);
   }
   if (refusedStep(t.park?.question)) {
-    console.error(`${ticket} parked on a refused step, which only the person approves: nothing recorded`);
+    console.error(`${ticket} parked on a refused step, which only a person approves: nothing recorded`);
     process.exit(EXIT.SHOW_PERSON);
   }
   takenQuestion = String(t.park?.question ?? '');
