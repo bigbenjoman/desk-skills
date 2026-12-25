@@ -12,6 +12,7 @@
 // Nothing gives a cloud session an effort: no recording or doc shows `claude --cloud` passing --effort
 // on, and local settings do not reach the session. So with the effort lever on, which promises each
 // session an effort config names, no ticket runs in the cloud (CLOUD_NO_EFFORT).
+import { NO_FILE_MENTIONS, outsideText } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -481,10 +482,10 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, desk,
     '',
     `## The ticket`,
     '',
-    String(text ?? '').trim(),
+    outsideText(String(text ?? '').trim()),
     ...(handoff ? ['', '## Where the earlier session left it', '',
       'An earlier session worked this ticket on another computer and handed it on: what it recorded is below. Its stage numbers are that computer\'s workflow: follow the steps above, starting from where it got to.', '',
-      String(handoff).trim()] : []),
+      outsideText(String(handoff).trim())] : []),
     ...(usage ? ['', briefMark({ installer: usage, branch })] : []),
   ].join('\n');
 }
@@ -649,7 +650,7 @@ function startCloudOnce(prompt, { claude, name, extra, platform, timeout, env, c
     : ['-q', '-e', '-c', `"$DESK_CLOUD_CLAUDE" --cloud "$DESK_CLOUD_PROMPT"${name ? ' --name "$DESK_CLOUD_NAME"' : ''}${pairs.map((_, i) => ` "$DESK_CLOUD_ARG${i}"`).join('')}`, '/dev/null'];
   const r = spawnSync('script', args, {
     encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}),
-    env: { ...env, DESK_CLOUD_CLAUDE: claude, DESK_CLOUD_PROMPT: prompt, DESK_CLOUD_NAME: name ?? '', ...Object.fromEntries(pairs.map((a, i) => [`DESK_CLOUD_ARG${i}`, a])) },
+    env: { ...env, ...NO_FILE_MENTIONS, DESK_CLOUD_CLAUDE: claude, DESK_CLOUD_PROMPT: prompt, DESK_CLOUD_NAME: name ?? '', ...Object.fromEntries(pairs.map((a, i) => [`DESK_CLOUD_ARG${i}`, a])) },
   });
   if (r.error?.code === 'ETIMEDOUT') {
     const waits = firstRunPrompt(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
@@ -828,7 +829,7 @@ export const cloudSendEnded = (error) => /session id was not recorded/.test(Stri
 export function sendCloud(session, msg, { claude = 'claude', timeout = 60_000, env = process.env } = {}) {
   if (!/^session_\w+$/.test(String(session ?? ''))) return { error: 'its session id was not recorded' };
   if (claudeHold()) return { error: claudeHold() };
-  const r = spawnSync(claude, ['-p', msg, '--cloud', session, '--model', 'opus', '--output-format', 'json'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
+  const r = spawnSync(claude, ['-p', msg, '--cloud', session, '--model', 'opus', '--output-format', 'json'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, ...NO_FILE_MENTIONS } });
   if (r.error) return { error: r.error.code === 'ETIMEDOUT' ? `no answer in ${timeout / 1000}s` : r.error.message };
   const got = parseCloudSend(`${r.stdout ?? ''}\n${r.stderr ?? ''}`, session);
   return got.error && r.status ? { error: `${got.error} (exit ${r.status})` } : got;
@@ -1097,7 +1098,7 @@ export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, desk =
     '',
     `## The ticket`,
     '',
-    String(text ?? '').trim(),
+    outsideText(String(text ?? '').trim()),
     // A fix try's session is a session desk started too: its usage hook pushes its usage as a first start's does.
     ...(usage ? ['', briefMark({ installer: usage, branch })] : []),
   ].join('\n');
