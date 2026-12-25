@@ -5,6 +5,7 @@
 // The CLI runs over fixture queues under a throwaway HOME, DESK_HOME and config root. Nothing touches your
 // real ~/.claude or state.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +51,8 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   const inputs = (r) => would([r]).entries[0].inputs, base = root('A', 1, 1);
   t('DS-1810 AC5 the inputs change with the action, whose it is and the question, not with what waits or its age',
     [{ action: 'x' }, { authority: 'desk-auto' }, { question: 'Other?' }, { frees: { startable: [], closes: [] } }, { since: null }].map((x) => inputs({ ...base, ...x }) === inputs(base)), [false, false, false, true, true]);
+
+  t('the hash of those is as every ledger so far has it, so no line is said twice', inputs(base), createHash('sha256').update(JSON.stringify([base.action, base.authority, base.question])).digest('hex').slice(0, 16));
 
   t('DS-1810 AC3 the row reads off, report and on, and anything else as unset', ['off', 'Report', 'on', null, 'shadow'].map(passMode), ['off', 'report', 'on', null, null]);
   const rows = Object.fromEntries(ROWS.filter((r) => r.id.startsWith('unblock-')).map((r) => [r.id, r.default]));

@@ -35,9 +35,8 @@
 // it did has a line of its own with `result` (asked, opened, cleared or failed), `detail` and `tick` too, which
 // the map's already-cleared list is read from (unblock-ledger.mjs), with `diff`, the file holding what it
 // discarded, or `pr`, the PR it opened, where there is one.
-import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listBatches } from './batches.mjs';
 import { clipText } from './cut-text.mjs';
@@ -48,8 +47,9 @@ import { itemTicket } from './needs-you-shared.mjs';
 import { runningSince } from './pass-metrics.mjs';
 import { appendTrimmed } from './supervisor-ticks.mjs';
 import { actsMade, driverStarts, MAX_ACTS, takeActs, tierOne } from './unblock-acts.mjs';
+import { freesOf, print } from './unblock-entry.mjs';
 import { didDetail, ledgerFile, ledgerLines, lineKey } from './unblock-ledger.mjs';
-import { unblockView } from './unblock-view.mjs';
+import { unblockView, unreadOf } from './unblock-view.mjs';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -112,8 +112,8 @@ export function wouldDo({ repo, busy, busyAt, passes, limits, now }) {
       : `${held.label} has held ${held.frees.startable.length} ticket(s) that could start for ${Math.floor(hoursOf(held, now))} h`,
     entries: roots.map((r) => ({
       trigger, root: r.id, kind: r.kind, key: r.key, batch: r.batch, action: r.action, act: r.act, who: r.who, authority: r.authority, desk_may_act: r.desk_may_act,
-      frees: { startable: r.frees.startable, closes: r.frees.closes }, since: r.since,
-      inputs: createHash('sha256').update(JSON.stringify([r.action, r.authority, r.question])).digest('hex').slice(0, 16),
+      frees: freesOf(r), since: r.since,
+      inputs: print(r.action, r.authority, r.question),
     })),
   };
 }
@@ -163,7 +163,7 @@ async function step({ busy, idle, wanted, tick, now = Date.now() }) {
   const slug = E.repoSlug(), view = unblockView({ now }), repo = view.repos.find((r) => r.slug === slug);
   // A queue of this repo's the map could not read: its tickets are missing from the map, so a root may be
   // wrong, and whether a worker runs there is not known.
-  const queues = `${dirname(E.batchPaths(slug).queue)}/`, unread = view.unread.filter((u) => u.startsWith(queues) || u.startsWith(`${slug}: `));
+  const unread = unreadOf(view.unread, slug);
   const dir = E.repoStateOf(E.stateDir()), busyFile = join(dir, 'unblock-busy.json');
   mkdirSync(dir, { recursive: true });
   if (busy || unread.length) writeJsonAtomic(busyFile, { at: new Date(now).toISOString() });
