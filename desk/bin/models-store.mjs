@@ -325,8 +325,9 @@ function heldBy(e, windows, sub, spends, published, now) {
   ];
 }
 
-// `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each
-// pool once with its windows and the routes that draw on it. `held` says why a route may not be used,
+// `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each of those
+// with the `windows` of its pool that limit the route's model, and each pool once with all of its windows and
+// the routes that draw on it. `held` says why a route may not be used,
 // empty only where one of its entitlements stands and no source's catalogue that has listed its path holds
 // it (models-catalogue.mjs catalogueHolds), whose reasons alone are `catalogue_held`.
 // `price_changed_at` is when one of them last saw its price move, null where none has. With no snapshot to trust there
@@ -345,7 +346,7 @@ export function readModels(owner, { usage, subs = readSubscriptions(E.subscripti
     const sub = listed.find((x) => x.tool === e.subscription.kind && x.name === e.subscription.name) ?? null;
     const mine = windows.filter((w) => w.pool_id === e.pool_id && (w.model_ids === null || w.model_ids.includes(modelOf.get(e.route_id))));
     const spends = accounts.get(`${e.subscription.kind} ${e.subscription.name}`);
-    return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, mine, sub, spends, got.body.accounts[e.pool_id], now) };
+    return { ...e, plan: sub ? planOf(sub) : null, windows: mine, held: heldBy(e, mine, sub, spends, got.body.accounts[e.pool_id], now) };
   });
   const models = new Map(s.models.map((m) => [m.id, { ...m, weights: weightsOf(m) }])), entitled = new Map(s.routes.map((r) => [r.id, []]));
   for (const e of entitlements) entitled.get(e.route_id).push(e);

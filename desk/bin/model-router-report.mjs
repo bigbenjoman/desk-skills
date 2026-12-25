@@ -43,10 +43,9 @@ import { stable } from './desk-ci.mjs';
 import { queueFile, stateDir } from './desk-env.mjs';
 import { bootstrap, seedOf } from './lever-stats.mjs';
 import { plain } from './model-router-classify.mjs';
-import { fellBack } from './model-router-evidence.mjs';
+import { fellBack, ticketOutcomes } from './model-router-evidence.mjs';
 import { auditJoin } from './model-router-observe.mjs';
 import { leverOf, parseRoute } from './model-router.mjs';
-import { everyTicket, isArchived, owesReopen, prClosed } from './queue-store.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
 export const PLAN_VERSION = 1;
@@ -123,19 +122,6 @@ export function shadowSummary(rows, { selected = new Set(), outcomes = new Map()
     }
     const h = out.historical[cls] ??= { merged: 0, not_merged: 0, unknown: 0 };
     h[outcomes.get(r.ticket) ?? 'unknown'] += 1;
-  }
-  return out;
-}
-
-// Each ticket's historical outcome from the queue: `merged` once it records a merge, `not_merged` once
-// it is archived without one or its PR was closed unmerged. A ticket still in flight has none yet, and
-// is left out, so it reads as unknown; so is a PR the pass closed only to restart its CI and owes a
-// reopen.  -> Map(key -> outcome)
-export function ticketOutcomes(q) {
-  const out = new Map();
-  for (const [key, t] of Object.entries(everyTicket(q))) {
-    if (t?.merged_at) out.set(key, 'merged');
-    else if (isArchived(q, key) || (prClosed(t) && !owesReopen(t))) out.set(key, 'not_merged');
   }
   return out;
 }

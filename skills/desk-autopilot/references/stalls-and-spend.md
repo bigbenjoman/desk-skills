@@ -306,8 +306,19 @@ Each recorded route also carries its plan's `allowance_price` (`desk/bin/allowan
 of the API price its allowance is worth, 0 while it would otherwise expire unused and 1 from its reserve
 line, with the window that sets it, or null with the reason where no recent reading gives one. An
 endpoint plan's is always null. The optional `allowance` block in `model-router.json`'s `router` sets the
-reserve lines, the band and the oldest usable reading. It is a record only: no recommendation, start or
-usage hold reads it.
+reserve lines, the band and the oldest usable reading. No start or usage hold reads it, and of the
+recommendations only the economic one below does.
+Each observed start, and each ticket of a pass with a build ahead of it, also has an `economic` pick
+(`desk/bin/model-router-rank.mjs`): every route in this computer's Models data that a plan covers and that
+passes the hard checks, ranked by the cost of its allowance plus the value of its time, over its measured
+chance of passing at the ticket's difficulty. The difficulty is Jev's where it is sure, else the triage
+size. `figures` beside it holds each route's coding score (never used as the chance), price, time and
+allowance, with their dates. It needs an `economics` block in `model-router.json`'s `router`, which only a
+person sets: `value_of_time_gbp_per_hour`, `allowance_rate` (pounds charged for each pound of API price
+drawn from a plan at its reserve line), `order` (the approved fixed order of route ids) and `data_handling`
+by provider. With either amount unset, or any figure of a route that passed missing, the pick is the first
+route in `order` that passed, or a hold, and `missing` says why; no value is guessed. A provider with no
+`data_handling` has no eligible route. It changes no start.
 `node ~/.claude/desk/bin/model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]`
 prints that join as evidence: Jev and control agreement, each recommendation against the drawn and,
 separately, the effective route (one the start did not run is unobserved), counts by workload tier and
@@ -319,7 +330,7 @@ interval, and a verdict: `inconclusive`, `no_go`, or `eligible_for_confirmation`
 `node ~/.claude/desk/bin/model-router-chance.mjs [--scores <scores.json>] [--json]` prints each route's
 chance of passing first time, by issue type and size: the share of this repo's finished tickets whose first
 attempt merged with no other attempt and no fix try that could change code. Attempts cut short by a usage limit, an outage or the machine are left out
-and counted apart, and a ticket whose model no init event confirmed is left out. Under 20 finished tickets
+and counted apart, and a ticket whose model neither an init event nor a Codex session's own log confirmed is left out. Under 20 finished tickets
 in the last 90 days the chance is unknown; `model-router.json`'s optional `chance` block
 (`{"min_tickets": 20, "window_days": 90}`) changes both. A public coding score, from this computer's Models
 snapshot or the `--scores` file, is shown beside it and never used in it. No start reads any of this.
