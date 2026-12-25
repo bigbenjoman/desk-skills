@@ -44,11 +44,19 @@ export const SANDBOX_WRITE = Object.freeze(['sandbox_workspace_write.network_acc
 export const SANDBOX_CONFIG = Object.freeze([...SANDBOX_WRITE, 'approval_policy="never"']);
 const EXIT_FOR = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
 
+// What a failed CLI ended on, on one line: its last `count` lines, or, where it refused its arguments, all
+// of that error, whose `error:` line is above the usage it ends with.
+export function errorText(tail, count) {
+  const lines = String(tail ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const from = lines.at(-1)?.startsWith('For more information, try ') ? lines.findLastIndex((l) => l.startsWith('error: ')) : -1;
+  return lines.slice(from === -1 ? -count : from).join(' | ') || 'no error text';
+}
+
 // A coding run's codexExec result -> { ok, why }: the bench's and a Codex worker's one reading of it.
 export function codexVerdict({ code, timedOut, message, tail, error }, timeout) {
   if (error) return { ok: false, why: `could not run codex: ${error}` };
   if (timedOut) return { ok: false, why: `timed out after ${timeout}s` };
-  if (code !== 0) return { ok: false, why: `codex exited ${code}: ${String(tail ?? '').trim().split('\n').slice(-3).join(' | ') || 'no error text'}` };
+  if (code !== 0) return { ok: false, why: `codex exited ${code}: ${errorText(tail, 3)}` };
   if (!String(message ?? '').trim()) return { ok: false, why: 'codex wrote no final message' };
   return { ok: true, why: null };
 }
@@ -292,7 +300,7 @@ export function reportCall({ code, timedOut, message, tail, error }, { say, time
   if (error) { say(`${tool} did not start: ${error}`); process.exitCode = 127; return false; }
   if (timedOut) { say(`timed out after ${timeout}s${at}`); process.exitCode = 124; return false; }
   if (message) process.stdout.write(message.endsWith('\n') ? message : `${message}\n`);
-  if (code !== 0) { say(`${tool} exited ${code}${at}: ${tail.trim().split('\n').slice(-5).join(' | ') || 'no error text'}`); process.exitCode = code; return false; }
+  if (code !== 0) { say(`${tool} exited ${code}${at}: ${errorText(tail, 5)}`); process.exitCode = code; return false; }
   const why = refuse(message);
   if (why) { say(`${tool} answered ${why}${at}`); process.exitCode = 1; return false; }
   process.exitCode = 0;

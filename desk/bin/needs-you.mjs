@@ -751,7 +751,7 @@ function draftGapsOf(r, t, reads) {
   const gaps = review ? reviewGapLines(review.body) : [];
   // A measurement asks for its command's number, and one the ticket file's Decisions settle is not asked again.
   const settled = () => { try { return settledCriteria(readFileSync(join(r.stateDir, 'tickets', `${t.key}.md`), 'utf8')); } catch { return []; } };
-  return gaps.length ? personGapLines(gaps, { settled }) : null;
+  return gaps.length ? personGapLines(gaps, { settled }).map((g) => SO.measureGap(r.slug, g)) : null;
 }
 // The evidence a PR's body already holds for each gap only the person accepts (accept-gaps.mjs
 // acceptNeed): the body's lines naming the gap's criterion label, keyed by label (`AC2`), at most
@@ -1031,7 +1031,7 @@ function stuckPlain(r, n, s, t, reads = null) {
     const k = Number(shots[1]);
     return `${n} is a draft, and desk's capture try could not take ${k === 1 ? 'one of its screenshots' : `${k} of its screenshots`}, so nothing desk has can fill ${k === 1 ? 'its cell' : 'their cells'}. Edit the PR body so no cell is left; the next pass then takes it out of draft.`;
   }
-  const tagged = personGapsIn(why);
+  const tagged = personGapsIn(why).map((g) => SO.measureGap(r.slug, g));
   const accepts = tagged.filter(acceptOnly);
   const personGaps = tagged.filter((g) => !acceptOnly(g)).map(one).join('; ');
   const toAccept = accepts.length && t?.result?.pr ? `${accepts.length === 1 ? 'a requirement gap' : 'requirement gaps'} only you can accept: ${acceptNeed(t.result.pr, ghRepoOf(r), accepts.map(one), prEvidence(r, t, reads, accepts))}` : '';

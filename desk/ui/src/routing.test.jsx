@@ -98,6 +98,15 @@ describe('Routing & capacity', () => {
     expect(task('Review')).toEqual(['Review', '5 held for Claude', 'Independent Codex or wait', 'Verify pinned seat and exact head']);
   });
 
+  it('DS-1884 a ticket held on another owner’s subscription is at that vendor’s limit, with no window or reset', async () => {
+    // As the server sends each of the incident's tickets where login-a is another owner's (subscription-owners.mjs ownNext).
+    const hidden = (r) => ({ ...r, passes: r.passes.map((p) => ({ ...p, usage: null })), next: r.next.map((a) => ({ ...a, pool: { vendor: 'claude', login: null }, evidence: { ...a.evidence, at: null }, next: { ...a.next, at: null } })) });
+    await show(snap(incident().map(hidden)));
+    expect(rows()['A-1'].slice(2)).toEqual(['Held Claude is at its usage limit, and a fix waits for it', rows()['A-1'][3], 'The limit resets']);
+    expect(rows()['B-5'][2]).toBe('Held Claude is at its usage limit');
+    expect(task('Review')[1]).toBe('5 held for Claude');
+  });
+
   it('the board’s cards: a spent separate allowance reads Exhausted, one with room Eligible', async () => {
     await show(snap(incident()));
     expect(pool('claude login-a').textContent).toContain('Claude UltraExhaustedlogin-a@example.com55% weekly · 1% five-hour. At its separate 7-day overage limit until 27 Dec 2026, 17:00 UTC, though the pass last read that allowance at 93%.');

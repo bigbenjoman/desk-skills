@@ -60,6 +60,7 @@ case "$mode" in
     d="$CODEX_HOME/sessions/2026/12/09"; mkdir -p "$d"; now="$(date +%s)"
     printf '{"type":"session_meta","payload":{"cwd":"%s"}}\\n{"type":"turn_context","payload":{"model":"%s","effort":"low"}}\\n{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s"}]}}\\n{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":42,"window_minutes":10080,"resets_at":%s},"plan_type":"pro"}}}\\n' "$wd" "$m" "$prev" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$((now + 3600))" "$((now + 86400))" > "$d/rollout-$$-$RANDOM.jsonl"
     printf 'FINAL ANSWER\\n' > "$out" ;;
+  usage) printf '%s\\n' "$(<"${T}/usage")" >&2; exit 2 ;;
   notfound) echo "ERROR: unexpected status 404 Not Found: model not found: $m" >&2; exit 1 ;;
   catalog) echo "error: The model is not in catalog for this account" >&2; exit 1 ;;
   notaccessible) echo "ERROR: The model $m is not accessible" >&2; exit 1 ;;
@@ -74,6 +75,17 @@ export const cliAt = (version, drop = []) => {
   writeFileSync(join(T, 'help'), `Usage: codex exec [OPTIONS] [PROMPT]\n${POLICY_FLAGS.codex.filter((f) => !drop.includes(f)).map((f) => `      ${f} <VALUE>\n`).join('')}`);
 };
 cliAt('0.180.0');
+// What codex-cli 0.180.0 prints for an argument it does not take, which mode `usage` fails with.
+export const USAGE_ERROR = `error: unexpected argument '--bogus-flag' found
+
+  tip: to pass '--bogus-flag' as a value, use '-- --bogus-flag'
+
+Usage: codex exec [OPTIONS] [PROMPT]
+       codex exec [OPTIONS] <COMMAND> [ARGS]
+
+For more information, try '--help'.
+`;
+writeFileSync(join(T, 'usage'), USAGE_ERROR);
 export const mode = (m) => writeFileSync(join(T, 'mode'), `${m}\n`);
 export const config = (name, levers, row = '') => {
   const p = join(T, `${name}.md`);
