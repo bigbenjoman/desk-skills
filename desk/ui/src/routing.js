@@ -55,7 +55,9 @@ export function holdText(a) {
   const on = VENDOR[a.pool?.vendor] ?? 'Its subscription';
   if (a.state === 'running') return `On ${VENDOR[a.route?.vendor] ?? 'a subscription that wasn’t recorded'}`;
   if (a.state === 'unknown') return unknownText(a);
-  if (!byLimit(a) || !a.pool?.window) return byLimit(a) && a.next?.event === 'usage-reset' ? 'Another subscription’s limit holds every start' : REASON[a.reason] ?? `Held by: ${a.reason.replaceAll('-', ' ')}`;
+  // A ticket held on its own pool with no window named is on another owner's subscription (subscription-owners.mjs ownNext).
+  const onOwn = byLimit(a) && (a.pool?.window || ['stage', 'pool'].includes(a.state));
+  if (!onOwn) return byLimit(a) && a.next?.event === 'usage-reset' ? 'Another subscription’s limit holds every start' : REASON[a.reason] ?? `Held by: ${a.reason.replaceAll('-', ' ')}`;
   return `${on} is at its ${limitName(a.pool.limit ?? a.pool.window)} limit${a.stage_wait ? `, and ${STAGE_WAIT[a.stage_wait] ?? 'this stage waits for it'}` : ''}`;
 }
 const PASSED_OVER = {
