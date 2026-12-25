@@ -1117,6 +1117,10 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1818 AC1 the hours fall in their own weeks', j(weeks('voicepa').map((x) => x.idle_hours != null)), j([false, false, false, false, true, true, true]));
   t('DS-1818 AC3 a repo with no passes shows no data every week, not 0', j([...new Set(weeks('quiet').map((x) => `${x.idle_hours} ${x.reason}`))]), j(['null no pass ran in it']));
   t('DS-1818 a gone batch\'s open interval closes at its last pass', j([weeks('gone').at(-1).idle_hours, weeks('gone').at(-1).counted_hours]), j([0.5, 1]));
+  // In a repo that uses cloud workers, a pass from before they were recorded says nothing of idle.
+  const cloudy = (over) => V.buildView({ ...machine({ repos: [repos[3]], files: { ...Object.fromEntries(Object.entries(files).filter(([f]) => f.startsWith('acme__gone/'))), ...over } }), now: TO, tz: 'UTC' }).panels.idle_work.repos[0].weeks.at(-1);
+  const ended = { 'acme__gone/cloud-archived.json': JSON.stringify({ ended: [{ session: 'session_1', key: 'G-1', at: time(FROM), via: 'finished' }] }) };
+  t('a repo with an ended cloud session leaves those hours out, saying why', j([cloudy({}).idle_hours, cloudy(ended).idle_hours, cloudy(ended).reason]), j([0.5, null, 'its passes did not record cloud sessions']));
   t('DS-1818 the Trends slice carries it', S.trendsSlice(v).idle_work?.repos.length, 4);
   t('DS-1818 with no passes anywhere the panel is empty', view(machine()).panels.idle_work.state, 'empty');
 }

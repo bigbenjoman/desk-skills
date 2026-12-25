@@ -10443,7 +10443,7 @@ if (!DRY) {
   const batch = (() => { try { return E.batchName(); } catch { return null; } })(); // null: the standing batch
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
-    running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length, free_slot: FREE_SLOT,
+    running: runningEnd.length, cloud_running: Object.values(qEnd.tickets).filter((t) => t.state === 'running' && runsInCloud(t)).length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length, free_slot: FREE_SLOT,
     held: heldCounts({ collision: heldBack.length, unspawned: unspawnedKeys.length - priorityKeys.length - Object.keys(busyKeys).length, why: holdWhy, priority: priorityKeys.length, busy: Object.values(busyKeys) }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys, busy: busyKeys,

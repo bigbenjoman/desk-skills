@@ -119,9 +119,11 @@ q set CW-1 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.nudged_at 
 : > "$T/cloud-push-fail"
 out=$(node "$B/pass.mjs" --cloud-idle session_01Vy49H7Z4T3CSgAhSxsuhqj 2>&1)
 check "issue-1974 a failed read of its branch (a GitHub outage) neither parks nor abandons it" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.abandoned_at)" = null ] && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && echo "$out" | grep -qF "GitHub'"'"'s read of feat/CW-1 failed, so it is neither nudged nor parked this pass"'
+check "the pass's metrics line counts that cloud session apart from the workers here" 'tail -n 1 "$T/state-cl/passes.jsonl" | jq -e ".running == 0 and .cloud_running == 1" >/dev/null'
 rm -f "$T/cloud-push-fail"
 out=$(node "$B/pass.mjs" --cloud-idle session_01Vy49H7Z4T3CSgAhSxsuhqj 2>&1)
 check "issue-1974 AC2 AC4 a second idle window with no push parks it for needs-you as a stuck cloud start, with its session link" '[ "$(field CW-1 state)" = "\"parked\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && field CW-1 park.question | grep -F "stuck cloud start: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" | grep -qF "queue.mjs requeue CW-1"'
+check "its park carries the requeue act code" '[ "$(field CW-1 park.act)" = "\"requeue\"" ]'
 check "issue-1974 the stuck session is recorded abandoned and listed for archiving, as queue.mjs stop does" '[ "$(field CW-1 cloud.abandoned_at)" != null ] && grep -qF "session_01Vy49H7Z4T3CSgAhSxsuhqj" "$T/state-cl/cloud-archived.json"'
 rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/state-cl/cloud-archived.json"; q set CW-1 state=running park=null "cloud=$cl_was"
 # The session opens its PR 40 minutes after it started, on a branch of its own.

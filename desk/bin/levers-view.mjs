@@ -33,7 +33,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, BATCHES_DIR, codingPinOf, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, repoConfigValue, repoConfigValues, repoDirs, rowArms, rowStates, rowTrial, shownNames, subscriptionsPath } from './desk-env.mjs';
+import { HOME, BATCHES_DIR, codingPinOf, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, parseWorkerLocation, repoConfigValue, repoConfigValues, repoDirs, rowArms, rowStates, rowTrial, shownNames, subscriptionsPath } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
@@ -951,7 +951,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), idle_work: idleWorkPanel(configured, root, now, tz), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), idle_work: idleWorkPanel(configured, root, configRoot, now, tz), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
@@ -1148,13 +1148,21 @@ function stuckTimePanel(configured, root, now) {
   return { repos };
 }
 
+// Whether repo `slug` uses cloud workers: its config starts them (one that cannot be read may), or a cloud
+// session of its has ended.
+function usesCloud(slug, root, configRoot) {
+  const row = (id) => repoConfigValue(slug, id, configRoot);
+  try { if (parseWorkerLocation(row('worker-location') ?? 'local') === 'cloud' || row('pushed-cloud') === 'on') return true; } catch { return true; }
+  return readEnded(join(root, slug)).size > 0;
+}
+
 // Each repo's hours a week with no worker running while a ticket was stuck (idle-hours.mjs), over every
 // batch's passes, archived ones included: { repos: [{ name, weeks }] }, a repo with none recorded kept.
-function idleWorkPanel(configured, root, now, tz) {
+function idleWorkPanel(configured, root, configRoot, now, tz) {
   const names = shownNames(configured.map((r) => r.slug));
   const states = new Map(repoStates(root).map((r) => [r.slug, r.states]));
   const repos = configured.map((r, i) => ({ name: names[i], weeks: idleWeeks({
-    batches: (states.get(r.slug) ?? []).map((s) => runningSince(s, idleFrom(now))),
+    batches: (states.get(r.slug) ?? []).map((s) => runningSince(s, idleFrom(now), { used: usesCloud(r.slug, root, configRoot) })),
     intervals: ST.readCounted(join(root, r.slug), liveBatches(r.slug)), now, tz,
   }) }));
   return panel(repos.some((r) => r.weeks.some((w) => w.idle_hours != null)) ? 'ok' : 'empty', { repos });

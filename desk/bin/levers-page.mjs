@@ -989,7 +989,7 @@ function idleCard(d) {
   const weeks = d.repos[0]?.weeks ?? [];
   const cell = (w) => (w.idle_hours == null ? `<span class="muted">${NO_DATA}</span>` : `${hrs(w.idle_hours)}<br><span class="note">of ${hrs(w.counted_hours)}</span>`);
   const rows = d.repos.length ? d.repos.map((r) => [esc(r.name), ...r.weeks.map(cell)]) : [['Repos', noData('no repo is set up for desk')]];
-  const foot = '<p class="note">Counted in half hours from the passes on this computer. The smaller figure is the hours counted: a half hour with no pass is left out. No data: no pass ran that week, or no stuck ticket had been recorded by then.</p>';
+  const foot = '<p class="note">Counted in half hours from the passes on this computer. The smaller figure is the hours counted: a half hour with no pass, or whose cloud sessions were not recorded, is left out. No data: no half hour of that week could be counted, or no stuck ticket had been recorded by then.</p>';
   const table = cardTable('t-idle', 'Hours with no worker running while a ticket was stuck', 'Weeks start on Monday', ['Repo', ...weeks.map((w) => `${dayLabel(w.week)}${w.so_far ? ', so far' : ''}`)], rows, foot);
   return `<section aria-labelledby="iw"><div class="sec-h"><h2 id="iw">Idle with work queued</h2><span class="sub">Each repo, week by week</span></div>${table}</section>`;
 }
