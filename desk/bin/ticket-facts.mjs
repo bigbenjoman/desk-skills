@@ -42,13 +42,16 @@
 // Every ticket also gets lint, desk-jira lint's findings [{severity, rule, message}] (a ticket file
 // or GitHub issue is linted here, with no size), or lint_error when the lint could not run; and
 // design, desk-design's designFact for its Design section read against the batch's base, or
-// design_error when it could not be read.
+// design_error when it could not be read; and
+//   raised_in    [slug or hash] of the repo each promise finding it was filed for was raised in, as its
+//                text says (raised-in.mjs), absent when it says none: intake refuses it in any other repo
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { configValues, ghRepo, queueFile, stateDir, ticketKind, personStepLabels, personInputLabels, proposalLabelPatterns } from './desk-env.mjs';
 import { priorityProposal } from './priority-proposal.mjs';
 import { priorityOf } from './candidates.mjs';
+import { raisedIn } from './raised-in.mjs';
 import { lintTicket, designRoot, SIZE_LINE } from './ticket-lint.mjs';
 import { issueBody } from './ticket-fill.mjs';
 import { baseRef, designFact, refsFor } from './desk-design.mjs';
@@ -201,7 +204,9 @@ const outAt = process.argv.indexOf('--out');
 const path = outAt > 2 && process.argv[outAt + 1] ? process.argv[outAt + 1] : join(stateDir(), 'triage', `${key}.json`);
 if (!existsSync(path)) { console.error(`no triage record at ${path}`); process.exit(1); }
 const rec = JSON.parse(readFileSync(path, 'utf8'));
-for (const f of ['blockers', 'own_epic_blockers', 'other_links', 'size', 'repository', 'labels', 'components', 'priority', 'priority_proposal', 'epic', 'epic_error', 'facts_error', 'links', 'lint', 'lint_error', 'design', 'design_error']) delete rec[f];
+for (const f of ['blockers', 'own_epic_blockers', 'other_links', 'size', 'repository', 'labels', 'components', 'priority', 'priority_proposal', 'epic', 'epic_error', 'facts_error', 'links', 'lint', 'lint_error', 'design', 'design_error', 'raised_in']) delete rec[f];
+
+const raised = (text) => { const r = raisedIn(text); if (r.length) rec.raised_in = r; };
 
 // The design fact, read against the base a worker branches from, as origin has it where fetched.
 function design(text) {
@@ -237,7 +242,7 @@ if (kind.kind !== 'tracker') {
     rec.labels = issueLabels(n, ghRepo());
   } else if (existsSync(file)) text = readFileSync(file, 'utf8');
   else rec.lint_error = `no ticket file at ${file}`;
-  if (text !== null) { rec.lint = lintTicket({ key, text, wiki: false }, designRoot()); design(text); }
+  if (text !== null) { rec.lint = lintTicket({ key, text, wiki: false }, designRoot()); design(text); raised(text); }
 } else {
   let issue = null;
   try {
@@ -264,6 +269,7 @@ if (kind.kind !== 'tracker') {
     rec.priority_proposal = priorityProposal({ labels: rec.labels, description: issue.fields?.description }, proposalLabelPatterns());
     Object.assign(rec, epicOf(issue));
     design(issue.fields?.description);
+    raised(issue.fields?.description);
     // Exit 1 with findings on stdout is a blocking finding, still a result; anything else is a lint
     // that did not run.
     try { rec.lint = jira(['lint', key]); }

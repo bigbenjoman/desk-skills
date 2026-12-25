@@ -19,7 +19,7 @@ import { join, resolve } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, triageAsidePath, unfinishedParkText, inheritedBlockers, containerSubtasks, ticketFinished, capacityHold, HELD_PREFIX } from './batch-state.mjs';
 import { newPark } from './queue-writer.mjs';
 import { coveredPark } from './covered.mjs';
-import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerLocalShare, workerBudget, levers, ghRepo,
+import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerLocalShare, workerBudget, levers, ghRepo, slugOf,
   cloudEnvironment, cloudEnvSharers, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { liveChange } from './triage-inputs.mjs';
@@ -32,6 +32,7 @@ import { perTicketDb } from './health.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { ownedIds } from './spine-check.mjs';
+import { raisedElsewhere } from './raised-in.mjs';
 import { SPAWN_ORDER_RULE, KEEP_ORDER_RULE, bySpawnOrder, blockersFirst, reach, plannedFiles, strongGroups, sweepFiles } from './spawn-order.mjs';
 
 const AS_JSON = process.argv.includes('--json');
@@ -289,6 +290,8 @@ function outsideBlocker(t, r, b, k, also = '') {
 
 for (const r of planned) {
   const t = r.ticket;
+  const raisedAway = r.raised_in ? raisedElsewhere(r, slugOf(ghRepo())) : null;
+  if (raisedAway) ask(t, raisedAway);
   if (r.facts_error) { ask(t, `dependencies could not be read (${r.facts_error}): check its Jira links, then answer to let it start`); continue; }
   if (r.links === 'n/a' || ticketKind(t).kind !== 'tracker') continue;
   if (!Array.isArray(r.blockers)) { ask(t, 'dependencies were never read for this ticket (its triage record has no link facts): re-run triage, or confirm it has no blockers'); continue; }
