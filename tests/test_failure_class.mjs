@@ -283,7 +283,7 @@ t('DS-1554 AC2 with no driver and its one rerun had: a fix try', ready({ rerunsR
 t('DS-1554 AC2 with no driver and no ci-rerun grant: a fix try', ready({ rerunsRun: false, rerunPerm: 'no' })?.call, 'requeue');
 }
 
-// ---- DS-1958: a draft whose shard failed only on CPU budgets is re-run once, lever on or off. The lines are
+// ---- a draft whose shard failed only on CPU budgets is re-run once, lever on or off. The lines are
 // tests/run.sh's error lines, and the summary check's own log line, as run 51750234338 gave them.
 {
 const job = (name, mins, o = {}) => ({ ...red(name, '9'), started: `2026-12-25T08:${mins[0]}:00Z`, completed: `2026-12-25T08:${mins[1]}:00Z`, ...o });

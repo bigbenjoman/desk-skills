@@ -38,7 +38,7 @@
 //     nightly-macos.yml run) from a run's log: a suite's seconds are its
 //     `took: <s> s` line, or, in a log without one, run from its `== <label>` line to the next line
 //     of that job that starts a suite or ends the run.
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -129,40 +129,32 @@ export function mergeDurations(dir, n) {
   return { seconds: sorted(seconds), cpu: sorted(cpu) };
 }
 
-const mainRuns = (gh) => JSON.parse(gh(['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', '--status', 'completed', '--limit', String(FETCH_RUNS), '--json', 'databaseId']));
-// Saves the artifact of the newest push run on main that has one into dir. -> the run id, or null.
-export function fetchDurations(dir, gh, runs = mainRuns(gh)) {
-  for (const r of runs) {
-    try { gh(['run', 'download', String(r.databaseId), '--name', ARTIFACT, '--dir', dir]); return r.databaseId; } catch { /* that run has none */ }
+const DURATIONS_FILE = 'suite_durations.json';
+const CPU_FILE = 'suite_cpu.json';
+const CPU_RUNS = 5;
+const CPU_RUNS_MIN = 3;
+// Saves the artifact of each of main's newest CPU_RUNS push runs that have one, in a run-<id> directory
+// of its own under dir. -> [{ id, seconds, cpu }], newest first.
+function fetchDurations(dir, gh) {
+  const got = [];
+  for (const { databaseId: id } of JSON.parse(gh(['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', '--status', 'completed', '--limit', String(FETCH_RUNS), '--json', 'databaseId']))) {
+    if (got.length >= CPU_RUNS) break;
+    const at = join(dir, `run-${id}`);
+    try {
+      gh(['run', 'download', String(id), '--name', ARTIFACT, '--dir', at]);
+      got.push({ id, ...JSON.parse(readFileSync(join(at, DURATIONS_FILE), 'utf8')) });
+    } catch { /* that run has none, or it does not read */ }
   }
-  return null;
+  return got;
 }
 
-// Each suite's CPU on a normal runner: its median over main's newest CPU_RUNS runs that recorded it.
-// One run's figure is no measure, as GitHub's runners differ in speed by about two times, so a suite
-// fewer than CPU_RUNS_MIN of them recorded has none. records: each run's { <suite>: CPU seconds }.
-export const CPU_FILE = 'suite_cpu.json';
-export const CPU_RUNS = 5;
-export const CPU_RUNS_MIN = 3;
-export function medianCpu(records) {
+// Each suite's CPU on a normal runner: its median over the runs that recorded it. One run's figure is no
+// measure, as GitHub's runners differ in speed by about two times, so a suite fewer than CPU_RUNS_MIN
+// of them recorded has none. records: each run's { <suite>: CPU seconds }.
+function medianCpu(records) {
   const all = {};
   for (const r of records) for (const [k, v] of Object.entries(r ?? {})) if (Number.isFinite(v) && v >= 0) (all[k] ??= []).push(v);
   return Object.fromEntries(Object.entries(all).filter(([, v]) => v.length >= CPU_RUNS_MIN).map(([k, v]) => [k, quantile(v, 0.5)]));
-}
-// Reads the CPU of main's newest CPU_RUNS runs that have the artifact, each saved in a directory of its
-// own under dir. -> [{ <suite>: CPU seconds }], one per run read.
-export function fetchCpu(dir, gh, runs = mainRuns(gh)) {
-  const records = [];
-  for (const r of runs) {
-    if (records.length >= CPU_RUNS) break;
-    const at = join(dir, `run-${r.databaseId}`);
-    try {
-      gh(['run', 'download', String(r.databaseId), '--name', ARTIFACT, '--dir', at]);
-      const { cpu } = JSON.parse(readFileSync(join(at, 'suite_durations.json'), 'utf8'));
-      if (cpu && typeof cpu === 'object') records.push(cpu);
-    } catch { /* that run has none, or it does not read */ }
-  }
-  return records;
 }
 
 // A run's log, as `gh run view --log` prints it (`<job>\t<step>\t<timestamp> <text>`) or as one job's
@@ -257,13 +249,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     if (!dir) { console.error('usage: plan_shards.mjs --fetch <dir>'); process.exit(2); }
     mkdirSync(dir, { recursive: true });
     const gh = (a) => execFileSync('gh', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    let id = null, records = [];
-    try { const runs = mainRuns(gh); id = fetchDurations(dir, gh, runs); records = fetchCpu(dir, gh, runs); } catch (e) { console.log(`could not list main's runs: ${String(e.stderr || e.message).trim().split('\n')[0]}`); }
-    const cpu = medianCpu(records);
+    let got = [];
+    try { got = fetchDurations(dir, gh); } catch (e) { console.log(`could not list main's runs: ${String(e.stderr || e.message).trim().split('\n')[0]}`); }
+    if (got.length) copyFileSync(join(dir, `run-${got[0].id}`, DURATIONS_FILE), join(dir, DURATIONS_FILE));
+    const cpu = medianCpu(got.map((r) => r.cpu));
     writeFileSync(join(dir, CPU_FILE), `${JSON.stringify(cpu, null, 2)}\n`);
-    console.log(`recorded CPU for ${Object.keys(cpu).length} suite(s), the median of ${records.length} run(s) on main`);
+    console.log(`recorded CPU for ${Object.keys(cpu).length} suite(s), the median of ${got.length} run(s) on main`);
     // None is not a failure: the plan then reads the committed file and says so.
-    console.log(id ? `fetched the ${ARTIFACT} artifact of run ${id} on main` : `no ${ARTIFACT} artifact in the last ${FETCH_RUNS} push runs on main`);
+    console.log(got.length ? `fetched the ${ARTIFACT} artifact of run ${got[0].id} on main` : `no ${ARTIFACT} artifact in the last ${FETCH_RUNS} push runs on main`);
     process.exit(0);
   }
   if (args[0] === '--merge') {

@@ -55,15 +55,15 @@ budget_main_of(){ head -n 10 "$1" | grep -m 1 -E '^(#|//) budget:' | grep -oE '^
 # recorded time, into $slack. $2 and $3 are lists of `<suite>=<CPU ms>`: what each suite of the run used,
 # and its recorded figure; a suite with none counts in neither sum. $1 itself is left out, so a suite
 # that got slower never makes its own runner look slow. 0 where the runner is less than SLOW_FROM
-# thousandths slower, or where the other suites' recorded time is under SLOW_BASE_MS, too little to tell.
-SLOW_FROM=100; SLOW_BASE_MS=60000
+# thousandths slower, or where no other suite has a recorded figure.
+SLOW_FROM=100
 runner_slack(){ local w k r used=0 rec=0 known=" $3 "
   for w in $2; do
     k=${w%%=*}; [ "$k" != "$1" ] || continue
     r=${known#*" $k="}; [ "$r" != "$known" ] || continue
     used=$((used + ${w#*=})); rec=$((rec + ${r%% *}))
   done
-  slack=0; [ "$rec" -ge "$SLOW_BASE_MS" ] || return 0
+  slack=0; [ "$rec" -gt 0 ] || return 0
   slack=$((used * 1000 / rec - 1000)); [ "$slack" -ge "$SLOW_FROM" ] || slack=0; }
 # Whether $1 CPU milliseconds is over a budget of $2 seconds by no more than $3 thousandths of it, the
 # runner's slowness, and is at most twice the budget, which no runner's speed excuses.
