@@ -6452,7 +6452,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         (pr) => promotionMerge(pr)?.state === 'MERGED'),
       gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null) ?? (SLOTS.load && !LOAD_ONE ? SLOTS.load.line : null),
       registry: REGISTRY, fixKey: BASE_FIX_KEY, fixRoom: baseFixRoom, noFixRoom: noBaseFixRoom(), conflictPerm: E.permission('pr-conflict-unreviewed'),
-      pin: REPO_GO && { key_file: REPO_GO.sub.dir, why: REPO_GO.why, resetsAt: REPO_GO.resetsAt ?? null, moved: !!CTX.baseMoved }, push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, creditHeld: CTX.baseHeld?.paused ?? null, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,
+      pin: REPO_GO && { key_file: REPO_GO.sub.dir, why: REPO_GO.why, kind: REPO_GO.kind, resetsAt: REPO_GO.resetsAt ?? null, moved: !!CTX.baseMoved }, push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, creditHeld: CTX.baseHeld?.paused ?? null, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,
     }),
     decide: decideBaseSync,
     handlers: {

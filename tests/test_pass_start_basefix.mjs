@@ -12,6 +12,7 @@ import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import { holdUsage } from '../desk/bin/pass/hold-reading.mjs';
 import {
+  baseConflictDue,
   baseFixer,
   noteConflict,
   resumeBaseFix,
@@ -110,6 +111,15 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
     j([['base_fix', 'fix', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
   t('DS-1874 its launch line names the memory lease reserved for it', lines[0]?.reservation, 'lease-basefix');
   t('DS-1831 AC1 and the worker is given its attempt', rec.calls[1].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
+}
+
+// A running try wants a slot of its own only once it waited for its credit, and that is back or work has moved.
+{
+  const waits = { base_fix: { running: 'sid-b', usage_paused: { type: 'credit:vercel-token-pass', resets_at: 1 } } };
+  const full = { repoGo: { why: 'at its credit limit' } };
+  t('a try waiting for its credit is due once the credit is back or its work has moved, and not before',
+    j([[{ repoGo: { why: null } }, waits], [{ ...full, baseMoved: { vendor: 'go' } }, waits], [{ ...full, baseHeld: { why: 'x' } }, waits], [full, waits]].map(([c, q]) => baseConflictDue(c, q))), '[true,true,false,false]');
+  t('one that holds its slot is not', baseConflictDue({ repoGo: { why: null } }, { base_fix: { running: 'sid-b' } }), false);
 }
 
 // AC2: a merge try the test lock holds spends no try: it goes on base_fix.start, as at the merge-base.

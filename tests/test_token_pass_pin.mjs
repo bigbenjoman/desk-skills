@@ -422,6 +422,46 @@ baseT('AC1 one that waited with no provider moves on the first pass that has one
 
 await base('exhausted', { order: 'codex', feature: false, live: ['sid-b'] });
 baseT('AC5 one whose session still runs keeps its slot', [bf().running, bf().usage_paused, runningIn({ base_fix: bf() }), calls(BKEY), started('Y-1')[0]], ['sid-b', true, 1, [], 'triaged']);
+// With a machine cap of 1 the stopped try is still in the count of the pass that finds it, and in no later one.
+machineRows = '| `autopilot-concurrency` | `1 / 1` | x |\n';
+await base('exhausted', { order: 'codex', feature: false });
+out = await pass();
+baseT('AC3 the one worker of a machine cap of 1 is the new ticket, not the base fix that waits', [bf().running, queue().tickets['Y-1'].state, calls(BKEY)], ['sid-b', 'running', []]);
+// Borrowing gives a batch of 1 no second worker beside the base fix that resumes.
+machineRows = '| `autopilot-concurrency` | `9 / 9` | x |\n';
+const baseConfig = readFileSync(CONFIG, 'utf8');
+writeFileSync(CONFIG, `${baseConfig.trimEnd()}\n| Borrow idle workers | \`off\` | \`on\` |\n`);
+await base('exhausted', { on: 'off', feature: false });
+credits.pin = TPFX.active;
+add('Y-2');
+out = await pass();
+baseT('AC3 a base fix that resumes is the one worker of a batch of 1, which borrows no slot beside it', [bf().usage_paused, calls(BKEY), ['Y-1', 'Y-2'].map((k) => queue().tickets[k].state)], [null, onTp('resume'), ['triaged', 'triaged']]);
+machineRows = '';
+writeFileSync(CONFIG, baseConfig);
+
+// The maintenance window stops a try and marks it to resume, live or already gone at its credit: `log` holds
+// the limit only for the second.
+const WINDOW = { ...RUNNING, resume: 'maintenance' };
+for (const [how, log] of [['a live try', ''], ['a try gone at its credit, not yet marked', SPENT]]) {
+  await base('exhausted', { fix: WINDOW, log, keep: true });
+  baseT(`the window stopped ${how}, the credit gone: it ends unspent and the next try starts from its merge on the next provider`,
+    [bf().tries.map((x) => x.usage_moved ?? false), bf().tries[1]?.from?.sha === bf().tries[0].kept?.sha, bf().resume ?? null, bf().go?.name, calls(BKEY)], [[true, false], true, null, 'plus', onGo('task')]);
+  await base('exhausted', { fix: WINDOW, log, order: 'codex', feature: false });
+  baseT(`the window stopped ${how}, with only Codex to move to: it waits on no slot, which the new ticket takes`,
+    [bf().running, bf().resume, bf().usage_paused, calls(BKEY), queue().tickets['Y-1'].state, runningIn({ base_fix: bf() })], ['sid-b', 'maintenance', { type: `credit:${TP}`, resets_at: RESET }, [], 'running', 0]);
+  writeFileSync(LIVE, JSON.stringify([{ sessionId: queue().tickets['Y-1'].session_id, pid: 999999 }]));
+  credits.pin = TPFX.active;
+  out = await pass();
+  baseT(`the window stopped ${how}, the credit back with the slot taken: it waits for the slot`, [bf().running, calls(BKEY)], ['sid-b', []]);
+  writeFileSync(LIVE, '[]');
+  finish('Y-1');
+  add('Y-2');
+  out = await pass();
+  baseT(`the window stopped ${how}: with the slot free it goes on in its own session, ahead of a new ticket`,
+    [bf().running, bf().tries.length, bf().usage_paused, bf().resume, calls(BKEY), queue().tickets['Y-2'].state], ['sid-b', 1, null, null, onTp('resume'), 'triaged']);
+}
+await base('active', { fix: WINDOW, log: '' });
+baseT('one the window stopped, its credit fine, resumes at once in the slot it kept', [bf().running, bf().resume, calls(BKEY)], ['sid-b', null, onTp('resume')]);
 await base('active', { fix: { ...RUNNING, model: GO_MODEL, go: GO_LOGIN.go, resume: 'maintenance' }, log: '' });
 baseT('a base fix that moved resumes where it runs', [bf().running, bf().tries.length, calls(BKEY)], ['sid-b', 1, onGo('resume')]);
 

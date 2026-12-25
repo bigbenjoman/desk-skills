@@ -439,6 +439,23 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
     const back = { ...PIN, why: null, resetsAt: null }, parked = { ...onPin, usage_paused: MARK };
     const resumes = (...a) => !!state(at(...a)).baseFixResume;
     t('DS-1959 AC3 the credit back, it resumes where a base worker has room', j([resumes(back, parked), resumes(back, parked, { fixRoom: false }), resumes(back, onPin, { fixRoom: false })]), '[true,false,true]');
+    const unread = { registry: registryView({ why: 'x' }) };
+    const blind = at(back, parked, unread);
+    t('with the session registry unread, one that waits keeps its mark and does not resume', j([state(blind).bf.usage_paused, state(blind).baseFixResume, types(blind).includes('end-try')]), j([MARK, null, false]));
+    const late = at(PIN, { ...parked, log_bytes: creditLog.length, idle_passes: 5 }, { ...unread, now: NOW + 40 * 86400_000 });
+    t('nor is it wedged by its quiet passes once its reset has passed', j([types(late).includes('end-try'), state(late).bf.usage_paused]), j([false, MARK]));
+    // One the maintenance window stopped, its log holding no limit.
+    const TPM = { model: 'vercel-token-pass/zai/glm-5.3' };
+    const stopped = { ...onPin, ...TPM, go: { ...onPin.go, ...TPM }, resume: 'maintenance' };
+    const windowOf = (pin, bf = stopped, text = '', fields = {}) => sync(snap({ base_fix: bf }, { repoLogin: null, pin, ...fields }), { 'fix-log': { raw: Buffer.from(text), text, recent: false, bytes: text.length }, 'end-try': endedMoved, sync: conflict });
+    const LIMIT = { ...PIN, kind: 'limit' };
+    const endOf = (as) => as.find((a) => a.type === 'end-try');
+    t('stopped for the window, its repo on another subscription now: it ends unspent', j(endOf(windowOf({ ...back, key_file: '/k/other' }))?.extra), j({ usage_moved: true }));
+    t('its credit fine, or its key refused, it resumes as before', j([back, { ...PIN, kind: 'key' }].map((p) => state(windowOf(p)).baseFixResume?.clear)), j([{ resume: null }, { resume: null }]));
+    t('one on another provider than the pin resumes as before', j(state(windowOf(LIMIT, { ...stopped, model: 'opencode-go/x', go: { key_file: '/k/go', model: 'opencode-go/x' } })).baseFixResume?.clear), j({ resume: null }));
+    t('one that had finished ends as finished', endOf(windowOf({ ...LIMIT, moved: true }, stopped, done))?.outcome, 'finished: pushed');
+    const refused = state(windowOf({ ...PIN, kind: 'key', resetsAt: null }, { ...stopped, usage_paused: MARK }));
+    t('one waiting so keeps its mark with its key refused since, and does not resume', j([refused.bf.usage_paused, refused.baseFixResume]), j([MARK, null]));
     t('DS-1959 AC5 one whose session still runs is left as it was', j([types(at({ ...PIN, moved: true }, onPin, liveReg)).includes('end-try'), state(at(PIN, onPin, liveReg)).bf.usage_paused]), '[false,true]');
     t('DS-1959 AC1 one whose repo codes on another subscription now ends too', at({ ...back, key_file: '/k/other' }).find((a) => a.type === 'end-try')?.extra.usage_moved, true);
   }
