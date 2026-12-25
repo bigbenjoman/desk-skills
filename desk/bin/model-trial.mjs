@@ -37,8 +37,9 @@ import * as Q from './bench-quota.mjs';
 import { loadPlans, meanScore, readJoined } from './bench-report.mjs';
 import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { readCatalog } from './codex-catalog.mjs';
-import { configuredRepos, goModelWhy, parseConfigFile, queueFile, repoConfigDir, repoRoot, slugOf, stateDir, worktreesDir } from './desk-env.mjs';
+import { configuredRepos, endpointModelWhy, parseConfigFile, queueFile, repoConfigDir, repoRoot, slugOf, stateDir, worktreesDir } from './desk-env.mjs';
 import { grounded, namedSuite } from './diagnose.mjs';
+import { endpointRow, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { SUITE_LIST, failingSuites, logLine } from './failure-class.mjs';
 import { outcomes } from './log-tool-calls.mjs';
 import { claudeArgs, readRun, readTasks } from './skill-eval.mjs';
@@ -304,9 +305,10 @@ export function runTrial(o, { root = repoRoot(), log = () => {} } = {}) {
   if (refused) throw new Error(`refusing to start: ${refused}`);
   const sets = o.activities.map((activity) => ({ activity, dir: join(o.out, activity), tasks: readTasks(join(o.out, activity, 'tasks.json'), () => {}) }));
   opts.budget = Number(opts.budget);
-  for (const repo of new Set(sets.flatMap((s) => s.tasks.map((t) => t.repo)))) for (const arm of arms.filter((a) => Q.armVendor(a) === Q.GO)) {
-    const why = goModelWhy(arm.model, parseConfigFile(join(repoConfigDir(slugOf(repo)), 'config.md')));
-    if (why) throw new Error(`refusing to start: arm ${arm.name} would send ${repo}'s work to OpenCode Go, and ${why}`);
+  for (const repo of new Set(sets.flatMap((s) => s.tasks.map((t) => t.repo)))) for (const arm of arms.filter((a) => isEndpointKind(Q.armVendor(a)))) {
+    const kind = Q.armVendor(arm);
+    const why = endpointModelWhy(kind, arm.model, parseConfigFile(join(repoConfigDir(slugOf(repo)), 'config.md')));
+    if (why) throw new Error(`refusing to start: arm ${arm.name} would send ${repo}'s work to ${endpointRow(kind).label}, and ${why}`);
   }
   const settings = Q.quotaSettings();
   log(Q.settingsLine(settings));
