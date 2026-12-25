@@ -8589,7 +8589,7 @@ runSteps({
     'read-pr': (a) => {
       const lost = (why) => UNREADS.note(a.pr, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost });
       // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
-      if (!s) { lost('gh pr view gave no status for it'); const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
+      if (!s) { lost('GitHub gave no status for it'); const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
       return withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `pr_status=${JSON.stringify(a.status)}`, ...(a.seen ? [`fix.seen=${JSON.stringify(a.seen)}`] : [])); if (a.seen && t?.fix) t.fix.seen = a.seen; },

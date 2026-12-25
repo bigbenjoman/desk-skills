@@ -91,7 +91,7 @@ export function prFacts({ repo, run }) {
     draft(n, tick, unread = () => {}) {
       const read = (fields, opts) => {
         const r = run(['pr', 'view', String(n), '--repo', repo(), '--json', fields], opts), v = r.ok ? parse(r.out) : null;
-        if (!v) unread(r.ok ? 'gh pr view gave no answer' : r.out);
+        if (!v) unread(r.ok ? 'GitHub gave no answer' : r.out);
         return v;
       };
       const m = prRead(repo(), n, { maxAgeMs: draftWindowMs(repo()) });
