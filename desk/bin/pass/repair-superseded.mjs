@@ -68,78 +68,100 @@ export const unpushedRepair = (t, s) => (!!t.flaky || (s.repairKey != null && (t
 const leftWithoutPr = (t, s) => s.isRepair(t.key) && !t.closed_superseded && !t.merged_at && !t.done_by && !t.handoff
   && (t.state === 'failed' || t.state === 'done') && t.result?.pr == null && t.draft_pr == null;
 // One recorded done that way whose base went green before a pass pushed its fix: read only for whether its
-// check is flaky, which gets the fix pushed on the next pass. Anything else leaves it as it is.
+// check is flaky, which gets the fix pushed. Anything else leaves it as it is.
 const maybeFlaky = (t, s) => t.state === 'done' && !!t.worktree && !unpushedRepair(t, s) && leftWithoutPr(t, s);
 
 // A repair kept for a flaky check: recorded on its row and in its ticket file once, and in its PR's body
 // once for each PR it has. An earlier close as superseded no longer says anything of it.
+// -> whether this pass recorded it
 function* keepFlaky(t, flaky, s) {
   if (!t.flaky) {
     const kept = `${s.base} went green on a rerun, not on a fix (${flakyWords(flaky)})`;
-    if (s.dry) { yield say(t.key, 'recovered', `${t.key} (dry run): ${kept}: would keep it open to fix the check`); return; }
-    if (!(yield { type: 'write', key: t.key, fields: [`flaky=${JSON.stringify(flaky)}`, ...(t.closed_superseded ? ['closed_superseded=null'] : [])] })) return;
+    if (s.dry) { yield say(t.key, 'recovered', `${t.key} (dry run): ${kept}: would keep it open to fix the check`); return false; }
+    if (!(yield { type: 'write', key: t.key, fields: [`flaky=${JSON.stringify(flaky)}`, ...(t.closed_superseded ? ['closed_superseded=null'] : [])] })) return false;
     yield { type: 'flaky-ticket', key: t.key, flaky };
     yield say(t.key, 'recovered', `${t.key}: ${kept}: kept open to fix the check`);
   }
   const pr = openRepairPr(t);
-  if (s.dry || pr == null || String(flaky.pr) === String(pr)) return;
+  if (s.dry || pr == null || String(flaky.pr) === String(pr)) return !t.flaky;
   const n = yield { type: 'flaky-pr', key: t.key, pr: String(pr), flaky };
   if (n?.ok) yield { type: 'write', key: t.key, fields: [`flaky=${JSON.stringify({ ...flaky, pr: Number(pr) })}`] };
   else yield waitOn(t.key, n?.denied ? 'grant' : 'rerun', `${t.key}: PR #${pr}'s body does not say its check is flaky yet (${String(n?.out ?? '').split('\n').pop()})`);
+  return !t.flaky;
+}
+
+// Repair `t`'s unpushed fix pushed and opened as its PR, and said. -> 'pushed' | 'waits' (not pushed) | null
+// (nothing of its own to push)
+function* pushLeft(t, s) {
+  const p = yield { type: 'push-fix', key: t.key };
+  const unfixed = t.flaky ? `a check on ${s.base} is still flaky` : `${s.base} is still red`;
+  if (p?.pr) { yield say(t.key, 'done', `${t.key}: its worker left an unpushed fix while ${unfixed}: pushed ${t.branch} and opened draft PR #${p.pr}`); return 'pushed'; }
+  if (p?.why) { yield waitOn(t.key, p.cause ?? 'step', `${t.key}: its worker left a fix while ${unfixed}, but the pass did not push it: ${p.why}`); return 'waits'; }
+  return null;
 }
 
 export function* decideSupersededRepairs(s) {
   for (const t of Object.values(s.tickets)) {
-    // Nothing of its own to push goes on to the check below, as before.
-    if (unpushedRepair(t, s) && !s.dry) {
-      const p = yield { type: 'push-fix', key: t.key };
-      const unfixed = t.flaky ? `a check on ${s.base} is still flaky` : `${s.base} is still red`;
-      if (p?.pr) { yield say(t.key, 'done', `${t.key}: its worker left an unpushed fix while ${unfixed}: pushed ${t.branch} and opened draft PR #${p.pr}`); continue; }
-      if (p?.why) { yield waitOn(t.key, p.cause ?? 'step', `${t.key}: its worker left a fix while ${unfixed}, but the pass did not push it: ${p.why}`); continue; }
-    }
-    const candidate = repairCandidate(t, s.isRepair);
-    if (!candidate && !maybeFlaky(t, s)) continue;
-    const r = yield { type: 'superseded', key: t.key };
-    if (!r || (!candidate && !r.error && r.why !== 'flaky')) continue;
-    if (r.error) { yield waitOn(t.key, 'rerun',`${t.key}: could not tell whether the red base it repairs is fixed elsewhere (${r.error}): left as it is`); continue; }
-    if (r.why === 'untested') { yield waitOn(t.key, 'rerun',`${t.key}: kept open: ${r.words}`); continue; }
-    if (r.why === 'flaky') { yield* keepFlaky(t, r.flaky, s); continue; }
-    const how = r.why === 'green' ? `${s.base} has gone green since it began${r.sha ? `, at ${short(r.sha)}` : ''}` : `its changes are all on ${s.base} already`;
-    const by = r.by?.pr != null ? r.by : null;
-    const fixed = by ? `PR #${by.pr} fixed ${s.base}` : `${s.base} was fixed by a change no PR could be named for`;
-    const pr = openRepairPr(t);
-    if (s.dry) { yield say(t.key, 'done', `${t.key} (dry run): ${how} (${fixed}): would close${pr != null ? ` its PR #${pr} unmerged` : ''}, record it done and spawn nothing`); continue; }
-    if (pr != null) {
-      const c = yield { type: 'pr-close', key: t.key, pr: String(pr),
-        comment: `desk is closing this red-base repair unmerged: ${how}, and ${fixed}, so it has nothing left to do.${by ? ` Its fix landed in #${by.pr}.` : ''}\n(${t.key}/desk-autopilot repair-superseded)` };
-      // A close refused because the PR has merged or closed since its status was read (a person merged
-      // the repair) is read again: merged, it is the repair's own merge, recorded done with it, and
-      // nothing closes or merges it again; closed, the close is done. Open or unread, it waits as before.
-      const st = c?.ok ? null : yield { type: 'pr-state', pr: String(pr) };
-      if (st?.state === 'MERGED') {
-        const at = st.mergedAt ?? null;
-        // Recorded as any ticket shipped outside its worker is (batch-state.mjs shippedSet), its fix try cleared.
-        const fields = [...shippedSet(t, `its PR #${pr} was merged outside desk${at ? ` at ${at}` : ''}, which repaired ${s.base}`, pr, at).slice(2), 'fix=null'];
-        if (!(yield { type: 'write', key: t.key, fields })) continue;
-        if (!(yield { type: 'merged', key: t.key, pr: String(pr), at })) continue;
-        const wt = yield { type: 'drop-worktree', key: t.key };
-        yield say(t.key, 'done', `${t.key}: its PR #${pr} was merged outside desk${at ? ` at ${at}` : ''}: recorded done with that merge, nothing closed or merged again${wt ? `; ${wt}` : ''}`);
-        continue;
-      }
-      if (!c?.ok && st?.state !== 'CLOSED') { yield waitOn(t.key, 'rerun', `${t.key}: ${how}, but its PR #${pr} could not be closed (${String(c?.out ?? '').split('\n').pop()}): left as it is; the next pass tries again`); continue; }
-    }
-    const closedOwn = pr != null ? `; its PR #${pr} closed unmerged` : '';
-    // A pending fix try is cleared too, so no worker is spawned on it.
-    const fields = [...(by ? doneByFields(t, by.pr, { why: `it fixed the red ${s.base} this repair was for`, at: by.at }, `(it fixed the red ${s.base} this repair was for): ${how}${closedOwn}`)
-      : ['state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null', `result.summary=closed unmerged: ${how}${closedOwn}`]), 'fix=null', 'closed_superseded=yes', ...(t.flaky ? ['flaky=null'] : []),
-      // When, and the base tip it was closed on, which holds its fix where its changes were on the base: a
-      // red check failing on that tip or later shows the red outlived the fix (base-repair-stalled.mjs).
-      `closed_at=${new Date(s.now ?? Date.now()).toISOString()}`,
-      ...(r.tip ? [`closed_tip=${r.tip}`] : []),
-      // The green read it was closed on, so a requeue is not closed again on that same read.
-      ...(r.mark ? [`closed_green=${r.mark}`] : [])];
-    if (!(yield { type: 'write', key: t.key, fields })) continue;
-    const wt = yield { type: 'drop-worktree', key: t.key };
-    yield say(t.key, 'done', `${t.key}: ${how} (${fixed}): ${pr != null ? `PR #${pr} closed unmerged, ` : ''}recorded ${by ? `done by #${by.pr}` : 'done'}, no worker spawned${wt ? `; ${wt}` : ''}`);
+    const owed = (yield* settleRepair(t, s)) === 'waits';
+    if (!s.dry && !!t.push_owed !== owed) yield { type: 'write', key: t.key, fields: [`push_owed=${owed ? 'yes' : 'null'}`] };
   }
+}
+// One repair. -> 'waits' where, with the base green, its fix is left unpushed or whether to push it could
+// not be read. Its row keeps that as push_owed, which wakes a resting batch for another pass
+// (supervisor.mjs): a done row alone does not.
+function* settleRepair(t, s) {
+  const left = !s.dry && unpushedRepair(t, s);
+  // Nothing of its own to push goes on to the check below.
+  if (left && !t.flaky && (yield* pushLeft(t, s))) return null;
+  const candidate = repairCandidate(t, s.isRepair);
+  const kept = !!t.flaky && unpushedRepair(t, s);
+  if (!candidate && !kept && !maybeFlaky(t, s)) return null;
+  const r = yield { type: 'superseded', key: t.key };
+  // One kept for a flaky check is read first, so a fix a later PR made needless is closed, never pushed.
+  if (left && kept && !['green', 'on-base'].includes(r?.why)) { const p = yield* pushLeft(t, s); if (p) return p; }
+  if (!r || (!candidate && !kept && !r.error && r.why !== 'flaky')) return null;
+  if (r.error) { yield waitOn(t.key, 'rerun',`${t.key}: could not tell whether the red base it repairs is fixed elsewhere (${r.error}): left as it is`); return candidate ? null : 'waits'; }
+  if (r.why === 'untested') { yield waitOn(t.key, 'rerun',`${t.key}: kept open: ${r.words}`); return null; }
+  if (r.why === 'flaky') {
+    const now = { ...t, flaky: r.flaky, closed_superseded: null };
+    return (yield* keepFlaky(t, r.flaky, s)) && unpushedRepair(now, s) ? yield* pushLeft(now, s) : null;
+  }
+  const how = r.why === 'green' ? `${s.base} has gone green since it began${r.sha ? `, at ${short(r.sha)}` : ''}` : `its changes are all on ${s.base} already`;
+  const by = r.by?.pr != null ? r.by : null;
+  const fixed = by ? `PR #${by.pr} fixed ${s.base}` : `${s.base} was fixed by a change no PR could be named for`;
+  const pr = openRepairPr(t);
+  if (s.dry) { yield say(t.key, 'done', `${t.key} (dry run): ${how} (${fixed}): would close${pr != null ? ` its PR #${pr} unmerged` : ''}, record it done and spawn nothing`); return null; }
+  if (pr != null) {
+    const c = yield { type: 'pr-close', key: t.key, pr: String(pr),
+      comment: `desk is closing this red-base repair unmerged: ${how}, and ${fixed}, so it has nothing left to do.${by ? ` Its fix landed in #${by.pr}.` : ''}\n(${t.key}/desk-autopilot repair-superseded)` };
+    // A close refused because the PR has merged or closed since its status was read (a person merged
+    // the repair) is read again: merged, it is the repair's own merge, recorded done with it, and
+    // nothing closes or merges it again; closed, the close is done. Open or unread, it waits as before.
+    const st = c?.ok ? null : yield { type: 'pr-state', pr: String(pr) };
+    if (st?.state === 'MERGED') {
+      const at = st.mergedAt ?? null;
+      // Recorded as any ticket shipped outside its worker is (batch-state.mjs shippedSet), its fix try cleared.
+      const fields = [...shippedSet(t, `its PR #${pr} was merged outside desk${at ? ` at ${at}` : ''}, which repaired ${s.base}`, pr, at).slice(2), 'fix=null'];
+      if (!(yield { type: 'write', key: t.key, fields })) return null;
+      if (!(yield { type: 'merged', key: t.key, pr: String(pr), at })) return null;
+      const wt = yield { type: 'drop-worktree', key: t.key };
+      yield say(t.key, 'done', `${t.key}: its PR #${pr} was merged outside desk${at ? ` at ${at}` : ''}: recorded done with that merge, nothing closed or merged again${wt ? `; ${wt}` : ''}`);
+      return null;
+    }
+    if (!c?.ok && st?.state !== 'CLOSED') { yield waitOn(t.key, 'rerun', `${t.key}: ${how}, but its PR #${pr} could not be closed (${String(c?.out ?? '').split('\n').pop()}): left as it is; the next pass tries again`); return null; }
+  }
+  const closedOwn = pr != null ? `; its PR #${pr} closed unmerged` : '';
+  // A pending fix try is cleared too, so no worker is spawned on it.
+  const fields = [...(by ? doneByFields(t, by.pr, { why: `it fixed the red ${s.base} this repair was for`, at: by.at }, `(it fixed the red ${s.base} this repair was for): ${how}${closedOwn}`)
+    : ['state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null', `result.summary=closed unmerged: ${how}${closedOwn}`]), 'fix=null', 'closed_superseded=yes', ...(t.flaky ? ['flaky=null'] : []),
+    // When, and the base tip it was closed on, which holds its fix where its changes were on the base: a
+    // red check failing on that tip or later shows the red outlived the fix (base-repair-stalled.mjs).
+    `closed_at=${new Date(s.now ?? Date.now()).toISOString()}`,
+    ...(r.tip ? [`closed_tip=${r.tip}`] : []),
+    // The green read it was closed on, so a requeue is not closed again on that same read.
+    ...(r.mark ? [`closed_green=${r.mark}`] : [])];
+  if (!(yield { type: 'write', key: t.key, fields })) return null;
+  const wt = yield { type: 'drop-worktree', key: t.key };
+  yield say(t.key, 'done', `${t.key}: ${how} (${fixed}): ${pr != null ? `PR #${pr} closed unmerged, ` : ''}recorded ${by ? `done by #${by.pr}` : 'done'}, no worker spawned${wt ? `; ${wt}` : ''}`);
+  return null;
 }

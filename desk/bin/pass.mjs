@@ -5266,7 +5266,8 @@ const REPAIR_HANDLERS = {
     try { const v = r.ok ? JSON.parse(r.out) : null; return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; }
   },
   merged: (a) => { const before = report.failed.length; q('merged', a.key, ...(a.at ? [a.at] : []), '--pr', a.pr); return report.failed.length === before; },
-  'push-fix': (a, s) => pushRepairFix(s.tickets[a.key]),
+  // The row as it is now: the step may have marked it flaky just before.
+  'push-fix': (a) => pushRepairFix(queue().tickets[a.key]),
   write: CLEARS_HANDLERS.write,
   'drop-worktree': CLEARS_HANDLERS['drop-worktree'],
 };
