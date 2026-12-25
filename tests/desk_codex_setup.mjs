@@ -51,6 +51,7 @@ IFS= read -r mode < "${T}/mode"
 case "$mode" in
   answer) echo "progress: reading files"; echo "tokens used: 42" >&2; printf 'FINAL ANSWER\\nsecond line\\n' > "$out" ;;
   probe) echo "progress"; echo CODEX_OK > "$out" ;;
+  clean) printf '**NO FINDINGS**\\nFILES READ: a.js\\n' > "$out" ;;
   hang) echo $$ > "${T}/pid"; sleep 30 & echo $! > "${T}/sleep"; wait ;;
   stubborn) ( trap '' TERM; exec sleep 30 ) </dev/null >/dev/null 2>&1 & echo $! > "${T}/stubborn"; wait ;;
   long) head -c 300000 /dev/zero | tr '\\0' a > "$out" ;;

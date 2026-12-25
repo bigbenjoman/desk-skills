@@ -16,16 +16,8 @@
 //   reviewer_unknown      a refutation with no review recommended for it to check
 //   same_reviewer         a refutation by the maker of the review it checks
 import { ACTIVITIES, eligibility, parseRoute } from './model-router.mjs';
+import { makerOf } from './models-common.mjs';
 
-// Who made a model: Claude's and OpenAI's by name whoever serves them, any other's as its provider, null
-// for a bare name of neither.
-export function makerOf(model) {
-  const parts = String(model ?? '').toLowerCase().split('/');
-  const name = parts.at(-1);
-  if (/^(claude|opus|sonnet|haiku|fable)\b/.test(name)) return 'claude';
-  if (/^(gpt|codex)\b/.test(name)) return 'codex';
-  return parts.length > 1 && parts[0] ? parts[0] : null;
-}
 const makerOfRoute = (id) => { const r = parseRoute(id); return r ? makerOf(`${r.provider}/${r.model}`) : null; };
 
 // The activities a session starting where a pass's candidate row says goes through: a resume recovers

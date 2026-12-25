@@ -1932,6 +1932,8 @@ export function basePushGrant() {
 // Where a review's bar may be in the reviewed repo, first choice first: the file its §4 Review bar (`row`)
 // names, then desk-review's own, where the repo ships it. With neither there it is the installed one.
 export const barPaths = (row) => [...(row && !/^(default|none)\b/i.test(row) ? [row] : []), 'skills/desk-review/references/review-bar.md'];
+// The first of those there in checkout `wt`, else `installed`, desk-review's own. -> a path, or null with none there
+export const barFile = (row, wt, installed) => [...barPaths(row).map((p) => join(wt, p)), installed].find((f) => f && existsSync(f)) ?? null;
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 // Claude Code keys a project's memory dir by the absolute cwd with every non-alphanumeric char as `-`.

@@ -10,11 +10,12 @@
 // A run holds a claim (run-claims.mjs, `read_only`) on the ticket's branch at that commit, so nothing merges
 // it meanwhile and no second run starts. Its answer is recorded only as the claim ends as done, which
 // run-claims.mjs refuses once the branch has moved or the claim has passed to another, and it is read back
-// only for that same commit (answersAt). It is never a verdict: Stage 4b's own review takes a Codex answer
+// only for that same commit (answerAt). It is never a verdict: Stage 4b's own review takes a Codex answer
 // as its codex seat, refutes it and posts the verdict, as with one it ran itself.
 //
 //   <state>/independent/<KEY>.<activity>.json   the last answer: { v, key, activity, head, claim, at, answer, … }
 //   <state>/independent/<KEY>.runs.jsonl        one line per run started: { at, session, activity, head }
+//   <state>/independent/<KEY>.<activity>.refused.json   the last one that never started: { at, head, why }
 //
 //   independent-activity.mjs replay <facts.json>   prints decideActivity's answer for each recorded set of
 //                                                  facts, a JSON line each: it reads that file and nothing else
@@ -25,15 +26,18 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSy
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { deskConfigRoot, deskHome, skillsDir } from './desk-env.mjs';
+import { barFile, configValue, deskConfigRoot, deskHome, skillsDir } from './desk-env.mjs';
 import { checksBox } from './pass/codex-checks.mjs';
 import { execGit } from './remote-git.mjs';
 import { branchHead, factsFor, finish, readClaims, release, reserve, run as runClaimed, tokenOf } from './run-claims.mjs';
+import { parseFindings } from './seat-answer.mjs';
 import { endProcs } from './worker-stop.mjs';
 
 export const ACTIVITIES = Object.freeze(['review', 'checks']);
 // Runs started for one commit before it waits for the coding session: a run that gives no answer is tried once more.
 const MAX_TRIES = 2;
+// How long one that was refused before it started waits, so what else is due is started meanwhile.
+const REFUSED_MS = 30 * 60_000;
 // How long one check waits for the test lock, and how long it has with that wait.
 const LOCK_WAIT_S = 20 * 60;
 const CHECKS_MS = 50 * 60_000;
@@ -41,6 +45,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 
 const dirOf = (state) => join(state, 'independent');
 const answerFile = (state, key, activity) => join(dirOf(state), `${key}.${activity}.json`);
+const refusedFile = (state, key, activity) => join(dirOf(state), `${key}.${activity}.refused.json`);
 export const specFile = (state, key, activity) => join(dirOf(state), `${key}.${activity}.spec.json`);
 export const runsLog = (state, key) => join(dirOf(state), `${key}.runs.jsonl`);
 const short = (sha) => String(sha ?? '').slice(0, 9);
@@ -50,7 +55,7 @@ const short = (sha) => String(sha ?? '').slice(0, 9);
 // nothing does, so one that is missing, or was not read, holds it:
 //   mode      off, shadow or on
 //   hold      the usage limit holding its coding session, or null with none
-//   ticket    { key, start: new | fix | resume | handoff, stage, built_by: [the runner of each session that worked on it] }
+//   ticket    { key, start: new | fix | resume | handoff, stage, built_by: [the maker of each model that worked on it, or unknown] }
 //   grants    { review, checks }: why config §3 does not allow it
 //   room      why this computer may start nothing more
 //   writer    why its last session is not known to have ended
@@ -58,6 +63,7 @@ const short = (sha) => String(sha ?? '').slice(0, 9);
 //   claim     what holds its branch, or runs on another ticket
 //   answered  { review, checks }: whether it has an answer at that commit
 //   tries     { review, checks }: the runs started at that commit
+//   refused   { review, checks }: why its last start there was refused, for REFUSED_MS (refusedAt)
 //   reviewer  { why } | { name, model, pool, … }: the Codex subscription that would review it
 //   commands  { why } | { items: [{ dir, cmd }] }: the checks
 // They are read in this order and only as needed, so the pass gives them as getters.
@@ -78,13 +84,14 @@ export function decideActivity(f, activity) {
   if (f.claim !== null) return held('claimed', f.claim);
   if (f.answered?.[activity] !== false) return held('answered', f.answered?.[activity] ? `it has its answer at ${short(head)}` : null);
   if (!(f.tries?.[activity] < MAX_TRIES)) return held('tries', f.tries ? `${f.tries[activity]} runs at ${short(head)} gave no answer` : null);
+  if (f.refused?.[activity] !== null) return held('refused', f.refused?.[activity]);
   if (activity === 'checks') {
     if (!f.commands?.items?.length) return held('commands', f.commands?.why);
     return { key: t.key, activity, state: 'due', head };
   }
   const by = t.built_by ?? [];
   if (by.includes('codex')) return held('not-independent', 'Codex wrote some of it, so a Codex review is not an independent one');
-  if (!by.length || by.some((r) => r !== 'claude')) return held('builder', 'which vendor wrote it is not on record');
+  if (!by.length || by.includes('unknown')) return held('builder', 'which model wrote some of it is not on record');
   if (!f.reviewer?.pool) return held('reviewer', f.reviewer?.why);
   return { key: t.key, activity, state: 'due', head };
 }
@@ -126,17 +133,17 @@ function endRest(token, dir) {
   } catch { /* unread: the claim is held while anything of it may run */ }
 }
 
-// Runs `spec` (independent-run.mjs specOf) under its claim, and records its answer only as the claim ends as
-// done. A run with no answer, or whose claim refuses it, records nothing: its claim lapses, and the
-// supervisor ends it (run-claims.mjs recover). `read` gives reserve its facts, and `command` is what runs
-// under the claim. -> { ok, why? }
+// Runs `spec` (made in independent-run.mjs startFirst) under its claim, and records its answer only as the
+// claim ends as done. A run with no answer, or whose claim refuses it, records nothing: its claim lapses, and
+// the supervisor ends it (run-claims.mjs recover). `read` gives reserve its facts, and `command` is what runs
+// under the claim. -> { ok, why?, started? }, `started` false where it was refused before its run was logged
 export async function runActivity(spec, { dir, read = null, command = [process.execPath, fileURLToPath(import.meta.url), 'work'] } = {}) {
   const no = (why) => ({ ok: false, why });
   const { key, activity, head, state } = spec;
   const want = { repo: spec.repo, repo_dir: spec.repo_dir, branch: spec.branch, ticket: key, activity, head, revision: spec.revision, session: spec.session, worktree: spec.worktree,
     runs: runsLog(state, key), pool: spec.pool, debit: spec.debit, slots: { process: 1, test: activity === 'checks' ? 1 : 0 }, read_only: true };
   const r = reserve(want, { read: read ?? await factsFor(want, spec.owner), dir });
-  if (!r.ok) return no(r.why);
+  if (!r.ok) return { ...no(r.why), started: false };
   let snap = null;
   try {
     const file = join(dirOf(state), `${key}.${activity}.work.json`), out = `${file}.out`;
@@ -147,7 +154,7 @@ export async function runActivity(spec, { dir, read = null, command = [process.e
       appendFileSync(runsLog(state, key), `${JSON.stringify({ at: new Date().toISOString(), session: spec.session, activity, head })}\n`);
     } catch (e) {
       release(r.token, { dir });
-      return no(`its snapshot could not be made (${String(e.stderr || e.message).trim().split('\n')[0]})`);
+      return { ...no(`its snapshot could not be made (${String(e.stderr || e.message).trim().split('\n')[0]})`), started: false };
     }
     const code = await runClaimed(r.token, [...command, file], { dir });
     endRest(r.token, dir);
@@ -162,19 +169,22 @@ export async function runActivity(spec, { dir, read = null, command = [process.e
 }
 
 // The Codex seat's brief: desk-review's own, by its files, over this range.
-function reviewPrompt({ base, head, snap }) {
-  const skill = join(skillsDir(), 'desk-review');
+function reviewPrompt({ base, head, snap }, skill, bar) {
   return `You are the codex cold finder of a desk-review, reading the repository at ${snap}, checked out at ${head}. Follow the brief under "The codex cold finder" in ${join(skill, 'references', 'phase-3-find.md')}, `
-    + `"Tracing a server-set value" there included, by the bar in ${join(skill, 'references', 'review-bar.md')} and in the FINDING format of ${join(skill, 'SKILL.md')} "Every seat's prompt". `
+    + `"Tracing a server-set value" there included, by the bar in ${bar} and in the FINDING format of ${join(skill, 'SKILL.md')} "Every seat's prompt". `
     + `The change is \`git diff ${base}...${head}\`, and <TIP> is ${head}. It is round 1, with no author-written description. Change nothing. `
     + 'Answer only with FINDING blocks or NO FINDINGS, then the FILES READ line.';
 }
 
 function reviewWork(spec) {
-  const r = spawnSync(process.execPath, [join(HERE, 'codex-exec.mjs'), 'review', '--cd', spec.snap, reviewPrompt(spec)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  const skill = join(skillsDir(), 'desk-review');
+  const installed = join(skill, 'references', 'review-bar.md');
+  const bar = barFile(String(configValue('review-bar') ?? '').trim(), spec.snap, installed);
+  if (!bar) return { answer: null, why: `there is no review bar: looked for ${installed}` };
+  const r = spawnSync(process.execPath, [join(HERE, 'codex-exec.mjs'), 'review', '--cd', spec.snap, reviewPrompt(spec, skill, bar)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   const said = String(r.stderr ?? '').trim().split('\n').filter((l) => l.startsWith('codex-exec: '));
   const text = String(r.stdout ?? '').trim();
-  if (r.status !== 0 || !/^(FINDING|NO FINDINGS)\b/m.test(text)) return { answer: null, why: said.at(-1) ?? `the review call ended with code ${r.status} and no findings answer` };
+  if (r.status !== 0 || !parseFindings(text)) return { answer: null, why: said.at(-1) ?? `the review call ended with code ${r.status} and no findings answer` };
   return { answer: text, said };
 }
 
@@ -206,6 +216,13 @@ export function answerAt(state, key, activity, head) {
   return head && r?.v === 1 && r.key === key && r.activity === activity && r.head === head && typeof r.answer === 'string' ? r : null;
 }
 
+// Why ticket `key`'s last start of `activity` at `head` was refused, for REFUSED_MS after it was, or null.
+export function refusedAt(state, key, activity, head) {
+  let r;
+  try { r = JSON.parse(readFileSync(refusedFile(state, key, activity), 'utf8')); } catch { return null; }
+  return r?.head === head && Date.now() - Date.parse(r.at) < REFUSED_MS ? `its last start was refused, and is tried again ${REFUSED_MS / 60_000} minutes after: ${r.why}` : null;
+}
+
 // What a Stage 4b briefing says of the answers at `head` (handoff.mjs renderHandoff's `seats` and `verification`).
 export function briefedAt(state, key, head) {
   const review = answerAt(state, key, 'review', head), checks = answerAt(state, key, 'checks', head);
@@ -231,7 +248,9 @@ async function cli([cmd, file, ...rest]) {
     return 0;
   }
   mkdirSync(dirOf(given.state), { recursive: true });
-  const r = await runActivity(given);
+  let r;
+  try { r = await runActivity(given); } catch (e) { r = { ok: false, why: e.message, started: false }; }
+  if (r.started === false) writeJsonAtomic(refusedFile(given.state, given.key, given.activity), { at: new Date().toISOString(), head: given.head, why: r.why });
   console.log(`${new Date().toISOString()} ${given.key} ${given.activity} at ${short(given.head)}: ${r.ok ? 'answered' : r.why}`);
   return r.ok ? 0 : 1;
 }

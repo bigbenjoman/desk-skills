@@ -1,7 +1,7 @@
 // suite: bench arm 2 (a shadow Codex review seat against the current seat on seeded defects)
 // layer: L2
 // budget: 50 DS-1930 (40 CPU s at p90 over 16 CI runs, 2026-12-24)
-// covers: desk/bin/bench-arm2.mjs desk/bin/bench-arm3.mjs desk/bin/bench.mjs
+// covers: desk/bin/bench-arm2.mjs desk/bin/bench-arm3.mjs desk/bin/bench.mjs desk/bin/seat-answer.mjs
 // A scratch repo whose PR has two acted-on findings, one revertible and one overwritten by a later
 // commit. Stub claude and codex binaries on PATH log what each seat could see, then answer from the
 // brief's ticket text.
@@ -9,7 +9,8 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, 
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findingPlace, hunkAt, namedPath, parseArgs, parseCsv, parseFindings, renderReport, rowsFor, scoreFindings, splitHunks } from '../desk/bin/bench-arm2.mjs';
+import { hunkAt, namedPath, parseArgs, parseCsv, renderReport, rowsFor, scoreFindings, splitHunks } from '../desk/bin/bench-arm2.mjs';
+import { findingPlace, parseFindings } from '../desk/bin/seat-answer.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;

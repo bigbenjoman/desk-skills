@@ -52,12 +52,12 @@ import { stable } from './desk-ci.mjs';
 import { SAFE_ID, queueFile, repoSlug, stateDir } from './desk-env.mjs';
 import { tryLock, unlock, withDirLock } from './dir-lock.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
-import { activitiesOf, evaluateActivities, makerOf, rejectionsOf } from './model-router-activity.mjs';
+import { activitiesOf, evaluateActivities, rejectionsOf } from './model-router-activity.mjs';
 import {
   MODEL, PROJECTION_VERSION, PROVIDER, QUESTION_VERSION, SCHEMA, assessProjection, keepLines, only, plain, prune, rowsOf, settingsPath,
   validProjection,
 } from './model-router-classify.mjs';
-import { NO_CODE, caseOf, launchEvidence, launchKeys } from './model-router-evidence.mjs';
+import { authorsOf, caseOf, launchEvidence, launchKeys } from './model-router-evidence.mjs';
 import { prepareRanking, rankRoutes, readEconomics } from './model-router-rank.mjs';
 import { ACTIVITIES, isoTime, leverOf, loadPolicy, parseRoute, recommend, sensitivityOf, takeSnapshot } from './model-router.mjs';
 import { decisionsPath } from './next-activity.mjs';
@@ -207,14 +207,6 @@ function newPasses(state, { cfg, slug, dir, cutoff }) {
   });
 }
 
-// Who wrote the work of a start that could change code: by the model its init event proved, else Codex
-// where its record says Codex ran it (which logs no init event), else null. An endpoint's init may name its
-// model with no provider, which the start's route has.
-function authorOf(l, records) {
-  if (l.init !== 'confirmed') return records.some((r) => r.runner === 'codex' && r.session === l.session) ? 'codex' : null;
-  const route = String(l.preflight ?? '');
-  return makerOf(route.endsWith(`/${l.effective}`) ? route : l.effective);
-}
 // The kind of the fix try a pass had before it: the last one queued by then and not finished, else the
 // first queued before the next pass.  -> a fix-tries.mjs kind, or null
 function fixKindAt(ticket, { at, until }) {
@@ -242,11 +234,9 @@ function headOf(ticket, passAt) {
 // start, but for one from a checkpoint.
 function factsOf(state, c, ticket, pass, records) {
   const passAt = Date.parse(pass.at);
-  const { launches, historical } = launchEvidence(state, c.key, records);
-  const spawned = launches.filter((l) => l.outcome === 'spawned');
-  const before = [...spawned.filter((l) => l.kind !== NO_CODE), ...historical].filter((l) => !(Date.parse(l.at) >= passAt));
-  const made = c.verdict === 'started' ? spawned.find((l) => Date.parse(l.at) >= passAt && Date.parse(l.at) < pass.until && (c.kind !== 'resume' || l.path === 'checkpoint')) : null;
-  return { sensitivity: sensitivityNow(state, c.key), ...headOf(ticket, passAt), authors: [...new Set(before.map((l) => authorOf(l, records)))], attempt: made?.attempt ?? null };
+  const evidence = launchEvidence(state, c.key, records);
+  const made = c.verdict === 'started' ? evidence.launches.find((l) => l.outcome === 'spawned' && Date.parse(l.at) >= passAt && Date.parse(l.at) < pass.until && (c.kind !== 'resume' || l.path === 'checkpoint')) : null;
+  return { sensitivity: sensitivityNow(state, c.key), ...headOf(ticket, passAt), authors: authorsOf(evidence, records, passAt), attempt: made?.attempt ?? null };
 }
 
 // The activities of every pass not yet observed, each line appended as it is made.

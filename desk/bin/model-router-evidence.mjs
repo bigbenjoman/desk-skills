@@ -28,6 +28,7 @@ import { SAFE_ID, stateDir } from './desk-env.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { PROJECTION_VERSION, project, validProjection } from './model-router-classify.mjs';
 import { MODEL_ID, initModel } from './launched-model.mjs';
+import { makerOf } from './models-common.mjs';
 import { spawnRecords } from './phase0-report.mjs';
 import { everyTicket, isArchived, owesReopen, prClosed } from './queue-store.mjs';
 import { readLogFile } from './harvest.mjs';
@@ -200,6 +201,22 @@ export function launchEvidence(state, key, records = spawnRecords(state), inits 
       effective: init ?? UNKNOWN, init: init === undefined ? UNKNOWN : 'confirmed' };
   });
   return { launches, historical };
+}
+
+// Who wrote the work of a start that could change code: by the model its init event proved, else Codex
+// where its record says Codex ran it (which logs no init event), else null. An endpoint's init may name its
+// model with no provider, which the start's route has.
+function authorOf(l, records) {
+  if (l.init !== 'confirmed') return records.some((r) => r.runner === 'codex' && r.session === l.session) ? 'codex' : null;
+  const route = String(l.preflight ?? '');
+  return makerOf(route.endsWith(`/${l.effective}`) ? route : l.effective);
+}
+// Every author of one ticket's work, each once, from its launch evidence (launchEvidence's) and the start
+// `records` it was read with: the starts before `before`, a time in ms, or all of them.
+//   -> [a models-common.mjs maker, or null for a start whose model was not confirmed]
+export function authorsOf({ launches, historical }, records, before = Infinity) {
+  const wrote = [...launches.filter((l) => l.outcome === 'spawned' && l.kind !== NO_CODE), ...historical].filter((l) => !(Date.parse(l.at) >= before));
+  return [...new Set(wrote.map((l) => authorOf(l, records)))];
 }
 
 // What cut a session short that was not its own work, from its stop row (stop-row.mjs stopRowOf), or null:

@@ -11,15 +11,17 @@ import { codexHome } from '../codex-usage.mjs';
 import { isNone, parseCommandItem } from '../config-schema.mjs';
 import * as E from '../desk-env.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
-import { ACTIVITIES, answerAt, briefedAt, decideActivity, frozenHead, runsLog, specFile } from '../independent-activity.mjs';
+import { ACTIVITIES, answerAt, briefedAt, decideActivity, frozenHead, refusedAt, runsLog, specFile } from '../independent-activity.mjs';
 import { jsonlRows } from '../jsonl-rows.mjs';
+import { authorsOf, launchEvidence } from '../model-router-evidence.mjs';
 import { sessionOwner } from '../models-owner.mjs';
 import { readModels } from '../models-store.mjs';
 import { launchKind } from '../pass-decisions.mjs';
+import { spawnRecords } from '../phase0-report.mjs';
 import { revertFirstMode } from '../revert-first.mjs';
 import { claimOn, readClaims, tokenOf } from '../run-claims.mjs';
 import { HOLD, nativeModel, routeGuard } from '../worker-policy.mjs';
-import { lastWriterHeld, runsFile } from '../worker-stop.mjs';
+import { lastWriterHeld } from '../worker-stop.mjs';
 import { toHandoff, toResume } from './shared.mjs';
 
 const SELF = join(dirname(fileURLToPath(import.meta.url)), '..', 'independent-activity.mjs');
@@ -31,10 +33,11 @@ const line = (e) => String(e?.message ?? e).split('\n')[0];
 // The row's mode: off, shadow or on, and off wherever it is unset or cannot be read.
 const mode = () => { try { return revertFirstMode(E.configValue('independent-activity'), 'off'); } catch { return 'off'; } };
 
-// The runner of every session that worked on `t`, from its start records and the queue's own: `unknown` for
-// a start that names none. Only a session's start record carries `desk_commit` (worker-stop.mjs startOf).
+// The maker of every model that worked on `t`, by the router's own reading of its starts and by what the
+// queue records of Codex: `unknown` for a start whose model was not confirmed.
 export function buildersOf(state, t) {
-  const by = jsonlRows(runsFile(join(state, 'workers', `${t.key}.exit.json`))).filter((r) => r.desk_commit).map((r) => r.runner ?? 'unknown');
+  const records = spawnRecords(state);
+  const by = authorsOf(launchEvidence(state, t.key, records), records).map((a) => a ?? 'unknown');
   if (t.codex_built || t.login?.codex || t.checkpoint_from?.login?.codex) by.push('codex');
   return [...new Set(by)];
 }
@@ -97,7 +100,7 @@ function factsOf(ctx, t, of) {
   const start = t.fix && !t.fix.finished ? 'fix' : launchKind({ resume: toResume(t), handoff: toHandoff(t) });
   return {
     mode: of.mode, hold: of.hold,
-    get ticket() { return { key: t.key, start, stage: t.handoff_stage ?? null, built_by: buildersOf(ctx.state, t) }; },
+    ticket: { key: t.key, start, stage: t.handoff_stage ?? null, get built_by() { return buildersOf(ctx.state, t); } },
     get grants() { return of.grants(); },
     get room() { return of.room(); },
     get writer() { return lastWriterHeld(join(ctx.state, 'workers'), t.key, t.session_id ?? null, { bootMs: ctx.bootMs }); },
@@ -110,6 +113,7 @@ function factsOf(ctx, t, of) {
     },
     get answered() { return each((a) => answerAt(ctx.state, t.key, a, head().sha) !== null); },
     get tries() { const runs = jsonlRows(runsLog(ctx.state, t.key)); return each((a) => runs.filter((r) => r.activity === a && r.head === head().sha).length); },
+    get refused() { return each((a) => refusedAt(ctx.state, t.key, a, head().sha)); },
     get reviewer() { return of.reviewer(); },
     get commands() { return of.commands(); },
   };

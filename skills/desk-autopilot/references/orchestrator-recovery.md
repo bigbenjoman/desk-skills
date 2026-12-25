@@ -285,7 +285,8 @@ re-running a ticket from scratch.
   ticket waiting at Stage 4b, or the §4 Pre-push checks on it, one at a time and never by a coding
   worker (`independent-activity.mjs`). It says so as `independent activity: started …`, or why none
   was. The answer reaches that ticket's Stage 4b session only at the same commit; a head that moved,
-  or a claim that passed to another run, drops it. Resumes and fix tries still wait. Each run logs one
+  or a claim that passed to another run, drops it. One refused before it started (no room in its pool,
+  or no machine worker cap set) waits 30 minutes, and what else is due starts meanwhile. Resumes and fix tries still wait. Each run logs one
   line in `independent/runs.log` in the state directory.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before
   left, of a login set aside at its limit or of a ticket waiting to move to another login, is

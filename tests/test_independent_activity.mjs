@@ -5,16 +5,19 @@
 // itself; then runs under real claims on scratch repositories, their command a made-up reviewer; then the
 // pass's step with its logins and its process stood in for. Nothing reaches a model, GitHub or a real login.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as fake from './desk_codex_setup.mjs';
 import { scratch } from './scratch.mjs';
 
 const T = scratch('independent-');
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|CODEX_)/.test(k)) delete process.env[k];
 const CONFIG = join(T, 'config.md');
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg'), DESK_CONFIG: CONFIG, DESK_LEASE_DIR: join(T, 'machine'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
-mkdirSync(join(T, 'home'));
+const INSTALLED_BAR = join(T, 'home', '.agents', 'skills', 'desk-review', 'references', 'review-bar.md');
+mkdirSync(dirname(INSTALLED_BAR), { recursive: true });
+writeFileSync(INSTALLED_BAR, 'the default bar\n');
 const setMode = (v) => writeFileSync(CONFIG, `## 3b. Limits\n| Field | Value |\n|---|---|\n| Independent activity during a hold | \`${v}\` |\n`);
 setMode('on');
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'independent-activity.mjs');
@@ -30,7 +33,7 @@ const t = (name, got, want) => { const [g, w] = [JSON.stringify(got), JSON.strin
 const SHA = 'a'.repeat(40);
 const REVIEWER = { name: 'pro', model: 'gpt-6.1-sol', owner: 'ben', revision: '7', pool: 'p-1', debit: { weekly: 5 } };
 const facts = (o = {}) => ({ mode: 'on', hold: { type: 'seven_day' }, ticket: { key: 'T-1', start: 'handoff', stage: '4b', built_by: ['claude'] }, grants: { review: null, checks: null }, room: null, writer: null,
-  head: { sha: SHA, why: null }, claim: null, answered: { review: false, checks: false }, tries: { review: 0, checks: 0 }, reviewer: REVIEWER, commands: { items: [{ dir: '.', cmd: 'true' }] }, ...o });
+  head: { sha: SHA, why: null }, claim: null, answered: { review: false, checks: false }, tries: { review: 0, checks: 0 }, refused: { review: null, checks: null }, reviewer: REVIEWER, commands: { items: [{ dir: '.', cmd: 'true' }] }, ...o });
 const ticket = (o) => ({ ticket: { ...facts().ticket, ...o } });
 const without = (k) => { const f = facts(); delete f[k]; return f; };
 const CASES = [
@@ -52,10 +55,12 @@ const CASES = [
   ['two reviews with no answer', facts({ tries: { review: 2, checks: 0 } }), ['tries', 'due']],
   ['a branch Codex wrote some of', facts(ticket({ built_by: ['claude', 'codex'] })), ['not-independent', 'due']],
   ['a branch whose writer is not on record', facts(ticket({ built_by: [] })), ['builder', 'due']],
-  ['a start that named no runner', facts(ticket({ built_by: ['claude', 'unknown'] })), ['builder', 'due']],
+  ['a start whose model was not confirmed', facts(ticket({ built_by: ['claude', 'unknown'] })), ['builder', 'due']],
+  ['a branch a third maker\'s model wrote some of', facts(ticket({ built_by: ['claude', 'moonshot'] })), ['due', 'due']],
+  ['a review refused before it started', facts({ refused: { review: 'no room in its pool', checks: null } }), ['refused', 'due']],
   ['a Codex login at its limit', facts({ reviewer: { why: 'at its limit' } }), ['reviewer', 'due']],
   ['a repo that installs before its checks', facts({ commands: { why: 'install' } }), ['due', 'commands']],
-  ...['grants', 'room', 'writer', 'head', 'claim', 'answered', 'tries'].map((k) => [`a ${k} nobody read`, without(k), [k === 'grants' ? 'unauthorised' : k === 'claim' ? 'claimed' : k, k === 'grants' ? 'unauthorised' : k === 'claim' ? 'claimed' : k]]),
+  ...['grants', 'room', 'writer', 'head', 'claim', 'answered', 'tries', 'refused'].map((k) => [`a ${k} nobody read`, without(k), [k === 'grants' ? 'unauthorised' : k === 'claim' ? 'claimed' : k, k === 'grants' ? 'unauthorised' : k === 'claim' ? 'claimed' : k]]),
 ];
 {
   // Every command a run, a worker or a write could go through.
@@ -208,8 +213,34 @@ for (const [name, opt, why] of [
   setMode('on');
 }
 
+// The review call itself, on the fake codex of desk_codex_setup.mjs, in a repo with a bar of its own.
+{
+  const r = repo(), out = join(r.at, 'work.out'), file = join(r.at, 'work.json');
+  mkdirSync(join(r.wt, 'docs'));
+  writeFileSync(join(r.wt, 'docs', 'bar.md'), 'the bar\n');
+  writeFileSync(file, JSON.stringify({ ...specOf(r), snap: r.wt, out }));
+  const ask = (said, name, bar) => {
+    fake.mode(said);
+    const cfg = fake.config(name, '`none`', `\n## 4. Conventions\n| Field | Value |\n|---|---|\n| Review bar | \`${bar}\` |\n`);
+    spawnSync(process.execPath, [BIN, 'work', file], { cwd: r.wt, env: fake.env(cfg) });
+    return JSON.parse(readFileSync(out, 'utf8'));
+  };
+  const named = (path) => fake.argv().at(-1).includes(`by the bar in ${path} and`);
+  t('an answer in bold is one, as every reader of the format takes it', ask('clean', 'own-bar', 'docs/bar.md').answer, '**NO FINDINGS**\nFILES READ: a.js');
+  t('the review is by the bar config §4 names, at that commit', named(join(r.wt, 'docs', 'bar.md')), true);
+  t('an answer in neither form is none', ask('answer', 'no-bar', 'default').answer, null);
+  t('and with no bar of its own the installed one is named', named(INSTALLED_BAR), true);
+  rmSync(INSTALLED_BAR);
+  t('with none anywhere there is no answer, and it says so', ask('clean', 'none', 'default').why, `there is no review bar: looked for ${INSTALLED_BAR}`);
+}
+
 // ---- the pass's step --------------------------------------------------------------------------------------
-const runsLine = (r, runner) => writeFileSync(join(r.state, 'workers', `${r.key}.runs.jsonl`), `${JSON.stringify({ ticket: r.key, session: 's', desk_commit: 'c', ...(runner ? { runner } : {}) })}\n`);
+// One start on record, by `runner`, whose log's init event names `model`, or that logged none.
+const runsLine = (r, runner, model = runner === 'claude' ? 'claude-opus-5-5' : null) => {
+  writeFileSync(join(r.state, 'workers', `${r.key}.runs.jsonl`), `${JSON.stringify({ ticket: r.key, session: 's', desk_commit: 'c', runner })}\n`);
+  mkdirSync(join(r.state, 'logs'), { recursive: true });
+  writeFileSync(join(r.state, 'logs', `${r.key}.log`), model ? `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's', model, tools: [] })}\n` : '');
+};
 const row = (r, o = {}) => ({ key: r.key, state: 'triaged', handoff: 'pending', handoff_stage: '4b', worktree: r.wt, branch: r.branch, ...o });
 const GRANTED = { review: null, checks: null };
 function step(r, tickets, { reads = {}, hold = { type: 'seven_day' }, full = () => false } = {}) {
@@ -243,10 +274,32 @@ function step(r, tickets, { reads = {}, hold = { type: 'seven_day' }, full = () 
   }
   runsLine(r, 'codex');
   t('a branch Codex built has its checks run, never a Codex review', step(r, [row(r)]).started.map((s) => [s.activity, s.pool]), [['checks', null]]);
-  runsLine(r, null);
-  t('who built it comes from the start records and the queue', [buildersOf(r.state, row(r)), buildersOf(r.state, row(r, { codex_built: { n: 1 } })), buildersOf(r.state, { key: 'none' })], [['unknown'], ['unknown', 'codex'], []]);
+  runsLine(r, 'claude', 'gpt-6.1-sol');
+  t('nor does one an OpenAI model wrote through the claude command line', step(r, [row(r)]).started.map((s) => s.activity), ['checks']);
+  runsLine(r, 'claude', null);
+  t('who built it comes from the model each start confirmed and the queue', [buildersOf(r.state, row(r)), buildersOf(r.state, row(r, { codex_built: { n: 1 } })), buildersOf(r.state, { key: 'none' })], [['unknown'], ['unknown', 'codex'], []]);
   writeFileSync(join(r.wt, 'loose.txt'), 'x');
   t('a worktree with loose work is not frozen', [frozenHead(r.wt, r.branch).sha, step(r, [row(r)]).started.length], [null, 0]);
+}
+
+// A start its claim refuses, through the command line as a pass starts it: this computer has no Models snapshot.
+{
+  const r = repo();
+  runsLine(r, 'claude');
+  const start = (o) => { const f = join(r.at, 'spec.json'); writeFileSync(f, JSON.stringify(specOf(r, o))); return spawnSync(process.execPath, [BIN, 'run', f], { encoding: 'utf8' }); };
+  const ran = start();
+  const file = join(r.state, 'independent', `${r.key}.review.refused.json`);
+  const refused = JSON.parse(readFileSync(file, 'utf8'));
+  t('a review refused before it started is recorded, and is no try', [ran.status, refused.head === r.head, refused.why !== '' && ran.stdout.includes(refused.why), existsSync(join(r.state, 'independent', `${r.key}.runs.jsonl`))], [1, true, true, false]);
+  t('so the next pass starts what else is due', step(r, [row(r)]).started.map((s) => s.activity), ['checks']);
+  const none = step(r, [row(r)], { reads: { commands: () => ({ why: 'unset' }) } });
+  t('or says why nothing is', [none.started.length, none.lines[0].includes(refused.why)], [0, true]);
+  writeFileSync(file, JSON.stringify({ ...refused, at: new Date(Date.now() - 31 * 60_000).toISOString() }));
+  t('and it is started again after half an hour', step(r, [row(r)]).started.map((s) => s.activity), ['review']);
+  writeFileSync(file, JSON.stringify({ ...refused, head: 'b'.repeat(40) }));
+  t('or at once at another commit', step(r, [row(r)]).started.map((s) => s.activity), ['review']);
+  start({ activity: 'checks', pool: null, debit: {}, owner: null, revision: 'no-model', base: 'origin/no-such', commands: [{ dir: '.', cmd: 'true' }] });
+  t('checks refused before they started are recorded too', existsSync(join(r.state, 'independent', `${r.key}.checks.refused.json`)), true);
 }
 
 // The reviews subscription: Codex or nothing, in a pool this computer has a reading of.
