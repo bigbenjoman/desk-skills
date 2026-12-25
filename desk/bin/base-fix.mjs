@@ -225,13 +225,14 @@ function prTryCall(rec, v, { alive, kind, lead }) {
 
 // An epic PR out of review tries whose review the person's comment accepts (fix-tries.mjs gapsAccepted)
 // gets one more review try, outside FIX_TRIES_MAX, which reviews its head with those gaps accepted. One
-// per acceptance, known by its time: after it, the PR is the person's again until they comment anew.
+// per acceptance, known by its time: after it, the PR is the person's again until they comment anew. A try
+// countedTry leaves out has not used the acceptance up.
 // Called once epicReviewCall is stuck, so no try of this PR is running.
 //   rec: base_fix · v: { pr, head } · accepted: { by, at, url, gaps }
 //   -> stuck (why) | spawn (fix)
 export function epicAcceptCall(rec, v, accepted) {
   const tries = (rec?.tries ?? []).filter((x) => x.kind === 'review' && x.pr === v.pr);
-  if (tries.some((x) => x.accepted === accepted.at)) {
+  if (tries.some((x) => countedTry(x) && x.accepted === accepted.at)) {
     return { call: 'stuck', why: `no clean review at ${short(v.head)} after the review try that carried your acceptance of ${accepted.gaps.join(', ')}` };
   }
   const n = tries.filter(countedTry).length + 1;
