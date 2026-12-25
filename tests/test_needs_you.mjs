@@ -5474,6 +5474,14 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC1 the PR waiting on an approval is still listed once, for its reviewer', `${st.of('U-1')?.fyi} ${st.of('U-1')?.owner}`, 'true Chris Anthony');
   t('DS-1861 AC2 the stuck PR names its assignee as its owner', `${st.of('stuck-pr:U-2')?.owner} ${st.of('stuck-pr:U-2')?.need.endsWith("This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira.")}`, 'Chris Anthony true');
 
+  // So is a PR the merge driver left unmerged (merge_stall), but for one no ticket has, kept on a ticket waiting behind it.
+  const stalledPr = (pr, more = {}) => ({ ...greenPr(pr), merge_stall: { pr, head: greenPr(pr).pr_status.head, why: 'read live it is clean and green', said: null, since: Date.parse(minsAgo(240)), at: minsAgo(1), ...more } });
+  put('stalls1861', { port: 4875, beat: 1, supervised: true, merge: 'yes', owner: 'Avery Dev', tickets: { 'V-1': stalledPr(281), 'V-2': stalledPr(282), 'V-3': stalledPr(283, { pr: 299, head: 'h299', ticketless: true }) },
+    triage: { 'V-1': { assignee: 'Chris Anthony' }, 'V-2': { assignee: 'Avery Dev' }, 'V-3': { assignee: 'Chris Anthony' } } });
+  const sv = split('stalls1861'), stallsOf = (keys) => keys.split(',').filter((k) => k.startsWith('merge-stall:')).map((k) => k.slice(12)).join();
+  t('DS-1861 AC2 a stalled PR on someone else\'s ticket is theirs, in the list and in desk-q\'s count', [sv.mine, sv.fyi, sv.counted, sv.theirs].map(stallsOf).join(' | '), 'V-2,V-3 | V-1 | V-2,V-3 | V-1');
+  t('DS-1861 AC2 and names its assignee as its owner', sv.of('merge-stall:V-1')?.need.endsWith("This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira."), true);
+
   // A draft waiting on one fix for the whole repo (repo_step) is the person's, whoever has its ticket.
   const evidenceDraft = (pr, more) => ({ state: 'done', lane: 'A', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: true, head: `h${pr}`, checks: passed }, undraft: { call: 'person', why: 'its evidence run failed', action: 'look at its run', sha: `h${pr}`, pr, ...more } });
   put('repostep1861', { port: 4868, beat: 1, supervised: true, owner: 'Avery Dev', tickets: { 'R-1': evidenceDraft(241, { repo_step: true }), 'R-2': evidenceDraft(242) }, triage: { 'R-1': { assignee: 'Chris Anthony' }, 'R-2': { assignee: 'Chris Anthony' } } });
@@ -5551,6 +5559,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC1 and a PR of the person\'s own waiting on an approval, by its reviewers', JSON.stringify(itemOwners('stuck1861', 'U-1', 'U-3')), JSON.stringify(['Chris Anthony', null]));
   t('DS-1861 AC1 AC2 a stuck PR\'s item by its assignee, by its reviewers where only an approval holds it, and the person\'s on their own ticket or one they hold',
     JSON.stringify(itemOwners('stuck1861', 'stuck-pr:U-2', 'stuck-pr:U-1', 'stuck-pr:U-3', 'stuck-pr:U-4')), JSON.stringify(['Chris Anthony', 'Chris Anthony', null, null]));
+  t('DS-1861 AC2 a stalled PR\'s item by its assignee', JSON.stringify(itemOwners('stalls1861', 'merge-stall:V-1', 'merge-stall:V-2', 'merge-stall:V-3')), JSON.stringify(['Chris Anthony', null, null]));
   // A step only a named batch's ticket waits on, and an ask about a named batch's ticket, are both put off in the
   // standing batch's folder, so its pass reads the repo's other batches for whose each is.
   put('named1861', { port: 4873, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['production'], people: { 'Production owner': 'Pat Prod (pat-prod)' }, tickets: { 'M-1': parked('A', 30, 'Which plan name goes on the invoice?') } });

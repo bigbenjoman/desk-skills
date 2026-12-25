@@ -159,7 +159,6 @@ const WORDS = {
   'pass/base-gate.mjs': [['Promotion PR #${g.pr} is ready for review', BATCH_PR]],
   'pass/causes.mjs': [['yoursText = ', HERE], ['(yours: its cause', HERE], ['a pass report line was said with the cause', HERE]],
   'pass/check-claims.mjs': [['${c.item} is yours again: ', ENDED], ["'are'} yours again: ", ENDED]],
-  'pass/merge-stall-run.mjs': [['listed in Needs you, as ${rec.outcome.why}', QUEUE]],
   'pass/promotion-pr.mjs': [['no merge driver merges it', BATCH_PR]],
   'pass/reconcile.mjs': [['|yours`, key: t.key', 'an id, which nothing shows']],
   'pass/report.mjs': [['WAITING ON YOU:', TOTAL], ['waiting, nothing for you to do', TOTAL], ['item(s) need you', TOTAL], ["const urgent = id !== 'epic'", BATCH_PR], ['NOTIFY: nothing needs you', TOTAL], ['to archive its cloud PR', MACHINE]],
