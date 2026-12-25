@@ -840,11 +840,7 @@ import {
 import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import { runStalls } from './pass/merge-stall-run.mjs';
-import {
-  driverList,
-  mergeStalls,
-  syncWaits,
-} from './pass/merge-stall.mjs';
+import { driverList, mergeStalls, syncWaits } from './pass/merge-stall.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
 import {
   decideClaimRelease,
@@ -864,11 +860,7 @@ import {
 } from './pass/parks.mjs';
 import { keptIn } from './pass/pr-changes.mjs';
 import { prFacts } from './pass/pr-facts.mjs';
-import {
-  branchPrOf,
-  listsPath,
-  prLists,
-} from './pass/pr-lists.mjs';
+import { branchPrOf, listsPath, prLists } from './pass/pr-lists.mjs';
 import * as PRR from './pass/pr-read.mjs';
 import {
   decidePrStatus,
@@ -878,6 +870,7 @@ import {
   statusOfView,
   tookPostMerge,
 } from './pass/pr-status.mjs';
+import { decideUnread, prUnreads } from './pass/pr-unread.mjs';
 import { openPromotion } from './pass/promotion-open.mjs';
 import {
   decideEpicPr,
@@ -8344,6 +8337,7 @@ const heldNow = Object.values(qNow.tickets).filter(isHeld);
 const prStates = {};
 // The PRs whose read failed this pass: the outage hold keeps what it holds of them (fix-tries.mjs outagePlan).
 const prUnread = new Set();
+const UNREADS = prUnreads(() => holdWhy({ identity: identityOf(process.env) })); // why each PR read failed (pass/pr-unread.mjs)
 // Each done ticket's PR is read once a pass (pass/pr-status.mjs decidePrStatus), and kept on the ticket
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
 // answered from the tick's batched read, the GitHub mirror's copy or a live read (pass/pr-read.mjs
@@ -8587,9 +8581,9 @@ runSteps({
     adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
-      const s = prStatusReads[a.pr] ?? readPrStatus(a.pr);
+      const lost = (why) => UNREADS.note(a.pr, why), s = prStatusReads[a.pr] ?? readPrStatus(a.pr, { unread: lost, gone: lost });
       // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
-      if (!s) { const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
+      if (!s) { lost('gh pr view gave no status for it'); const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
       prStatusReads[a.pr] = s;
       return s && withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
@@ -8902,7 +8896,7 @@ const UNDRAFT_HANDLERS = {
   'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix, { status: [...drafts, ...undrafted].find((e) => e.t.key === a.key)?.s ?? null, undraft: a.undraft ?? null }),
   judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
-  'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK)),
+  'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK, (why) => UNREADS.note(a.pr, why))),
   'gate-hold': (a) => markGateHold(CTX, a.t, a.s, a.on),
   'pr-files': (a) => prFiles(a.pr, a.head),
   'conflict-files': (a) => conflictFiles(CTX, a.branch),
@@ -9071,6 +9065,8 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
+runSteps({ name: 'unread PRs', decide: decideUnread, handlers: OUT_HANDLERS, report,
+  snapshot: () => ({ tickets: queue().tickets, why: UNREADS.why, unread: prUnread, dry: DRY, at: PASS_AT, causeOf: (t) => whoseStep(t, 'step', { code: 'unread' }) }) });
 // The last step that uploads has run.
 settleUploadFaults(CTX);
 // A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,

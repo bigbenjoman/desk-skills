@@ -3,7 +3,7 @@
 // covers: desk/bin/pass/pr-facts.mjs desk/bin/mirror/reads.mjs
 // A stub mirror store and a `run` that counts the gh calls it is given: a draft and a parked ticket's
 // PR are read from the mirror, a copy over 2 minutes old is unread with a refresh asked and no live
-// read, a mirror down reads live and marked degraded, and each write gets one confirming read that
+// read but a draft's, a mirror down reads live and marked degraded, and each write gets one confirming read that
 // skips it on a contradiction. With mirror reads off, reads are as before. No process starts.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -70,8 +70,32 @@ mirror('fresh', [[value(1)], [value(2, { draft: false })]]);
 {
   const root = mirror('old', [[value(1), 130000]]);
   const { F, calls } = facts();
-  t('AC7 a draft whose copy is over 2 minutes old is unread, with a refresh asked and no live read', [F.draft(1), !!S.readRequest(SLUG, 1, root), calls.length], [null, true, 0]);
   t('AC7 a parked ticket\'s condition read throws, so it is unread rather than false', [/unread this pass/.test(throws(() => F.parked(live).pr(1))), F.state(1), F.openOf('b1', 'number'), calls.length], [true, null, null, 0]);
+  t('AC7 with a refresh asked', !!S.readRequest(SLUG, 1, root), true);
+}
+// DS-1942: a draft is read live, once, where its copy is past the mirror's own cadence, so it always undrafts.
+const DRAFT_FIELDS = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
+const cadence = (root, ms) => S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), cadence_ms: ms }, root);
+{
+  const root = mirror('old-draft', [[value(1), 130000]]);
+  const { F, calls } = facts({ headRefOid: 'now' });
+  const v = F.draft(1);
+  t('DS-1942 AC1 a draft whose copy is past its window is read live, with one confirming read', [v.headRefOid, v.mirrored ?? false, calls], ['now', false, [[`pr view 1 --repo o/r --json ${DRAFT_FIELDS}`, 'confirm']]]);
+  t('DS-1942 AC1 and a refresh is still asked of the mirror', !!S.readRequest(SLUG, 1, root), true);
+}
+{
+  cadence(mirror('idle-draft', [[value(1), 330000]]), S.SNAPSHOT_IDLE_MS);
+  const { F, calls } = facts({ body: 'live body', comments: [] });
+  t('DS-1942 AC2 a copy as old as the mirror\'s cadence leaves it is taken, its text alone read', [F.draft(1).headRefOid, calls.map((c) => c[0])], ['head1', ['pr view 1 --repo o/r --json body,comments']]);
+  t('DS-1942 AC2 but not where the supervisor tick has seen another head since', [F.draft(1, new Map([[1, { headRefOid: 'pushed' }]])).mirrored ?? false, calls.at(-1)[1]], [false, 'confirm']);
+}
+{
+  const root = mirror('failed-draft', [[value(1), 130000]]);
+  const why = [];
+  const F = prFacts({ repo: () => 'o/r', run: () => ({ ok: false, out: 'HTTP 502' }) });
+  t('DS-1942 AC3 a live read that fails gives null, with its reason', [F.draft(1, null, (w) => why.push(w)), why], [null, ['HTTP 502']]);
+  S.writeClosed(SLUG, { prs: { 9: { value: null, fetched_at: iso(Date.now()), source: 'request', fingerprint: null } } }, root);
+  t('DS-1942 AC3 so does a PR GitHub has none of', [F.draft(9, null, (w) => why.push(w)), why.at(-1)], [null, 'GitHub has no PR 9 in this repo']);
 }
 // Each in its own mirror: a first read asks for a newer copy, which by itself leaves the next unread.
 function shut(name, ago, o = {}) {
@@ -148,12 +172,12 @@ t('AC3 a read GitHub does not answer skips the write', why('ready', null), 'GitH
   t('a read asks nothing of the mirror', S.readRequest(SLUG, 1, root), null);
   await new Promise((r) => setTimeout(r, 20));
   memo.after('gh', ['pr', 'ready', '1', '--repo', 'o/r']);
-  t('AC5 after a write, the next read by any process is unread until the mirror has fetched it again', [F.draft(1), listRead('o/r', { root }).list.map((p) => [p.number, !!p.unread])], [null, [[2, false], [1, true]]]);
+  t('AC5 after a write, the next read by any process is unread until the mirror has fetched it again, and a draft\'s is live', [F.state(1), F.draft(1).mirrored ?? false, listRead('o/r', { root }).list.map((p) => [p.number, !!p.unread])], [null, false, [[2, false], [1, true]]]);
   t('with mirror reads on nothing is answered from the pass\'s kept reads', memo.before('gh', ['pr', 'view', '1']), undefined);
   t('a push names the PRs open on its branch', writtenPrs(SLUG, 'git', ['-C', '/wt', 'push', '--force-with-lease=x', 'origin', 'abc:refs/heads/b2']), [2]);
   t('a gh read names none', [writtenPrs(SLUG, 'gh', ['pr', 'list']), writtenPrs(SLUG, 'git', ['-C', '/wt', 'fetch', 'origin', 'b2'])], [[], []]);
   F.wrote(2);
-  t('AC5 a write no gh pr command names, a thread reply or resolve, is told to the mirror too', [!!S.readRequest(SLUG, 2, root), F.draft(2)], [true, null]);
+  t('AC5 a write no gh pr command names, a thread reply or resolve, is told to the mirror too', [!!S.readRequest(SLUG, 2, root), F.state(2)], [true, null]);
 }
 
 // ---- DS-1273: a body or comments from the mirror, with the relay in events mode ----

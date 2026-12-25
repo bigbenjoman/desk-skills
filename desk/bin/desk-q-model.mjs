@@ -289,12 +289,7 @@ import {
   savedReads,
   viewKey,
 } from './desk-q-start.mjs';
-import {
-  draftRerunTail,
-  onTestLock,
-  readyWaits,
-  roundNeed,
-} from './desk-q-waits.mjs';
+import { draftRerunTail, onTestLock, readyWaits, roundNeed, unreadAsked } from './desk-q-waits.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
@@ -983,6 +978,8 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
+  const lost = heldDraft(t) ? null : unreadAsked(t);
+  if (lost) return needs({ code: 'unread', text: lost.why, since: lost.since }, [`not read since ${lost.since}: ${lost.why}`, WARN], [' · check it on GitHub', null]);
   // A review try the pass holds until something changes on the PR (config §3b review-round-change on).
   if (roundNeed(t, ps)) return roundNeed(t, ps);
   if (ps.isDraft === true) return draftNeed(q, t, needs, merging, now, ctx);
