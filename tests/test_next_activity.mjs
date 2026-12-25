@@ -6,7 +6,8 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LIVE_MS, PASS_GRACE_MS } from '../desk/bin/borrow.mjs';
-import { batchActivities, nextActivities } from '../desk/bin/next-activity.mjs';
+import { nextCheck } from '../desk/bin/capacity-check.mjs';
+import { batchActivities, batchPasses, nextActivities } from '../desk/bin/next-activity.mjs';
 import { decisionLog, decisionsPath } from '../desk/bin/pass-decisions.mjs';
 import { toHandoff, toResume } from '../desk/bin/pass/eligibility.mjs';
 import { chainFacts, chainTakes, recordedWait } from '../desk/bin/pass/limit-chain-run.mjs';
@@ -55,6 +56,18 @@ const of = (view, key) => view.activities.find((a) => a.key === key);
   t('AC1 Usage reads the pass\'s line to the same answer', batchActivities([{ stateDir: state, batch: 'B', q: { tickets: Object.fromEntries(F.tickets.map((x) => [x.key, x])) } }], NOW),
     view.activities.map((a) => ({ batch: 'B', ...a })));
   t('AC1 no email reaches the line', j(line).includes('@'), false);
+  t('DS-1889 AC1 each names the vendor the order chose and what kept it off that vendor', Object.fromEntries(view.activities.map((a) => [a.key, a.alternatives])),
+    Object.fromEntries(F.tickets.map((x) => [x.key, [{ vendor: 'codex', reason: F.expected[x.key][2] ?? 'no-login' }]])));
+  const { reading_age_s: age, ...usage } = line.usage;
+  t('DS-1889 the pass gives its limit without the age of its reading, and its counts', [age, batchPasses([{ stateDir: state, batch: 'B' }, { stateDir: join(root, 'none') }, {}])],
+    [28_590, [{ batch: 'B', at: F.at, usage, counts: line.counts }]]);
+}
+{
+  const over = (line) => nextActivities(line, { now: NOW }).activities.map((a) => a.alternatives);
+  const skipped = [{ vendor: 'go', reason: 'limited' }, { vendor: 'codex', reason: 'stale_reading' }];
+  t('DS-1889 AC1 with every vendor passed over, each ticket has each one\'s own reason', over(pass({ chain: null, record: { decision: 'hold', skipped }, loopStop: 'usage' }).line), F.tickets.map(() => skipped));
+  t('DS-1889 with the order not consulted there is none', over(pass({ chain: null, record: null, loopStop: 'usage' }).line), F.tickets.map(() => []));
+  t('DS-1889 nor for a ticket no limit holds, or one that started', over({ at: F.at, fallback: { decision: 'codex', skipped }, candidates: [{ key: 'D-1', kind: 'new', verdict: 'held', reason: 'collision' }, { key: 'D-2', kind: 'new', verdict: 'started', reason: 'started', vendor: 'codex' }] }), [[], []]);
 }
 
 // ---- AC2: evidence that no longer says leaves eligibility unknown, and no other subscription is named
@@ -94,6 +107,29 @@ const of = (view, key) => view.activities.find((a) => a.key === key);
   t('AC3 a hold with no reset is looked at again at the supervisor\'s next pass', [other('base').binding, other('base').next_check], ['base', { event: 'base-green', at: nextPass }]);
   t('AC3 and at no known time where a session runs the passes', [other('base', { everyMs: null }).next_check, 'next_pass_at' in other('base', { everyMs: null })], [{ event: 'base-green', at: null }, false]);
   t('AC3 a hold no code matches is unknown', nextActivities(other(null, { held: 'something new holds it' }), { now: NOW }).activities.map((a) => [a.state, a.why]), [['unknown', 'hold-unmatched']]);
+}
+
+// ---- a Codex login held after slow starts, met at the pick (no login) and at the preflight (usage_limit)
+{
+  const state = join(root, 'slow'), tickets = ['E-1', 'E-2'].map((key) => ({ key, state: 'triaged' }));
+  const read = (repoSub, slowStart) => {
+    const log = decisionLog({ resume: () => false, handoff: () => false, started: () => false, spawned: () => 0, holds: () => ({}), rooms: () => ({ machine: 2, repo: 2, memory: 4, load: Infinity }), repoSub });
+    log.verdict(tickets[0], { type: 'skip', why: 'no login could start a new session' });
+    log.launched(tickets[1], 'usage_limit');
+    log.write(state, { at: F.at, repo: 'acme__w', batch: null, eligible: tickets, heldBack: [], spawnable: tickets, tickets, slowStart, everyMs: F.every_ms });
+    const line = JSON.parse(readFileSync(decisionsPath(state), 'utf8').trim().split('\n').at(-1));
+    return [line.binding, ...nextActivities(line, { now: NOW }).activities.map((a) => `${a.reason} ${a.state} ${a.next.event}`)];
+  };
+  t('a start a slow-start hold stopped waits for the hold to end, whichever step met it', read({ codex: { name: 'pro' } }, true), ['login-hold', 'login-hold waiting hold-ends', 'login-hold waiting hold-ends']);
+  t('without that hold, or on another vendor, each keeps its own reason', [read({ codex: { name: 'pro' } }, false), read({ go: { name: 'plus' } }, true)].map((r) => r[0]), ['no-login', 'no-login']);
+  // DS-1868: the same pass met a limit on another subscription, which alone sets the batch's next check.
+  const log = decisionLog({ resume: () => false, handoff: () => false, started: () => false, spawned: () => 0, holds: () => ({}), rooms: () => ({ machine: 2, repo: 2, memory: 4, load: Infinity }), repoSub: { codex: { name: 'pro' } } });
+  log.verdict(tickets[0], { type: 'skip', why: 'no login could start a new session' });
+  log.decided(tickets[1], { verdict: 'held', reason: 'usage', pool: { login: 'plus', vendor: 'go' } });
+  log.write(state, { at: F.at, repo: 'acme__w', batch: null, eligible: tickets, heldBack: [], spawnable: tickets, tickets, slowStart: true, limits: [hold({ vendor: 'go', login: { name: 'plus' } })], everyMs: F.every_ms });
+  const line = JSON.parse(readFileSync(decisionsPath(state), 'utf8').trim().split('\n').at(-1));
+  const check = nextCheck(null, line, { now: NOW, random: () => 0 });
+  t('DS-1868 a slow-start hold beside a Go limit keeps its own reason, and the next check is Go\'s', [line.candidates.map((r) => r.reason), check?.pool.vendor, check?.resets_at], [['login-hold', 'usage'], 'go', RESET]);
 }
 
 // ---- the other pools and states

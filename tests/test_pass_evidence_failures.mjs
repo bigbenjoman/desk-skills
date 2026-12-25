@@ -112,6 +112,18 @@ t('a fix that failed leaves the PR to the person',
 t('a failure back after its fix was done files a new one',
   of(drive(snap([item(801, { at: '2026-11-03T00:00:00Z' })], { fixes: filedFix({ done_at: '2026-11-02T10:00:00Z' }) })), 'file').length, 1);
 
+// DS-1861: a run still failing after its fix is the step of whoever has the ticket; the repo's fix, to
+// start or admit, is the person's whoever has it, and its record says so to needs-you.
+{
+  const theirs = { cause: 'others-step', who: 'Chris Anthony' };
+  const asked = (fixes, answers = {}) => {
+    const acts = drive({ ...snap([item(801)], { fixes }), causeOf: () => theirs }, answers);
+    return [of(acts, 'report').map((a) => a.cause), of(acts, 'save-undraft').map((a) => a.rec.repo_step ?? null)];
+  };
+  t('DS-1861 AC2 a run that fails again after its fix is the assignee\'s step', j(asked(filedFix({ done_at: '2026-11-02T10:00:00Z', prs: { 801: { ticket: 'E-801', head: 'h801', rerun: 'h801' } } }))), j([[theirs], [null]]));
+  t('DS-1861 AC2 a fix for the repo that was not admitted stays the person\'s, whoever has the draft', j(asked({}, { file: { fix: 'EV-1', why: 'refused' } })), j([['step'], [true]]));
+}
+
 // A dry run files, admits and writes nothing.
 {
   const acts = drive(snap([item(801), item(802)], { dry: true }));

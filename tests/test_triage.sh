@@ -277,6 +277,19 @@ check "DS-1136 AC6: a rule's lane is not kept once the row is at shadow: the mod
 jrules shadow C
 check "DS-1136 AC6: at shadow the hard lane is recorded beside the model's, which is challenged as before" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.1" ] && [ "$(jq -r .rules.mode "$FX")" = shadow ] && [ "$(jq -r .rules.hard_lane.lane "$FX")" = C ] && [ "$(jq -r .lane_before_rule "$FX")" = null ] && [ "$(jq -r .model_calls "$FX")" = 2 ]'
+# DS-1922: FIX-1 was filed for a promise finding acme__other raised, its marker escaped as Jira's wiki markup
+# has it. The record says so at every mode, and at on an admission is refused with no model call.
+printf '%s\n' '{"key":"FIX-1","fields":{"summary":"Fix it","labels":[],"description":"It stopped.\n\n<!\\-\\- desk-raised-in:acme__other \\-\\->","issuelinks":[]}}' > "$T/fix-1.json"
+{ cat "$T/config-jira.md"; rules_row off; } > "$T/config-jira-off.md"
+for m in shadow off; do
+  jrules "$m"
+  check "DS-1922 AC1: at $m, the triage record names the repo that raised its promise finding, for intake to refuse" \
+    '[ $rc -eq 0 ] && [ "$(jq -c .raised_in "$FX")" = "[\"acme__other\"]" ]'
+done
+rm -f "$STUB_LOG".* "$FX" "$FXR"
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-jira-on.md" PATH="$T/jirastub:$PATH" bash "$B/triage.sh" FIX-1 2>&1); rc=$?
+check "DS-1922 AC1: at on, an admission of a promise finding another repo raised is refused with no model call" \
+  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FX" ] && [ "$(jq -r .verdict "$FXR")" = refuse ] && [[ "$(jq -r .why "$FXR")" == "its promise finding was raised in acme__other, not in acme__widgets, "* ]]'
 # AC5: FIX-1 blocked by X-1, open and in no batch.
 printf '{"key":"FIX-1","fields":{"summary":"Fix it","labels":[],"issuelinks":[%s]}}\n' "$(link X-1 new)" > "$T/fix-1.json"
 rm -f "$STUB_LOG".* "$FX" "$FXR"
@@ -426,7 +439,7 @@ out=$(DESK_CONFIG="$T/config-holds.md" LC_STUB_LANE=B LC_STUB_EXTRA=',"lane_reas
 check "issue-1530 AC1: a planned file under a merge hold puts merge_holds on the record, naming the path and why" \
   '[ $rc -eq 0 ] && [ "$(lc -c .merge_holds)" = "[{\"glob\":\".github/**\",\"why\":\"workflow change\",\"files\":[\".github/workflows/ci.yml\"]}]" ]'
 check "issue-1530 AC1: triage says the PR will need the person's merge" \
-  '[[ "$out" == *"[triage] fix-thing  needs your merge: .github/workflows/ci.yml"* ]]'
+  '[[ "$out" == *"[triage] fix-thing  needs a person'\''s merge: .github/workflows/ci.yml"* ]]'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 out=$(DESK_CONFIG="$T/config-holds.md" LC_STUB_LANE=B LC_STUB_EXTRA=',"lane_reason":"size S","files_in_scope":["widgets: .github/workflows/ci.yml","otherrepo: .github/workflows/x.yml"]' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "issue-1530 AC1: an entry prefixed with this repo's name is matched without it, and another repo's is not matched" \

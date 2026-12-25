@@ -5,6 +5,7 @@
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
+import { batchFingerprint } from '../desk/bin/batches.mjs';
 import { handCapRefused } from '../desk/bin/hand-cap.mjs';
 import {
   decideImageSweep,
@@ -32,6 +33,11 @@ import {
   watchPlan,
   watchTick,
 } from '../desk/bin/promises.mjs';
+import {
+  keyOf,
+  mapping,
+  parseWorkflow,
+} from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
@@ -185,7 +191,7 @@ t('AC3 the count line', lines.at(-1), '7 working, 5 broken (1 with an open ticke
 const found = findingsFor(rows, flows, '2026-12-09T12:00:00Z');
 t('AC2 one finding per uncovered broken flow', found.map((f) => f.id), ['promise-stale-file-2026-12-01T000000000Z', 'promise-missing-file-never', 'promise-by-perm-never', 'promise-workflow-2026-12-07T000000000Z']);
 t('AC2 the covered flow gets none', found.some((f) => f.id.includes('stale-covered')), false);
-t('the finding reads as a serious finding', [Object.keys(found[0]).sort(), found[0].label], [['at', 'evidence', 'fix', 'id', 'label', 'source', 'ticket', 'what'], 'serious']);
+t('the finding reads as a serious finding', [Object.keys(found[0]).sort(), found[0].label], [['at', 'evidence', 'fix', 'id', 'label', 'raised_in', 'source', 'ticket', 'what'], 'serious']);
 t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md \"every 3 minutes\"), but its evidence last appeared 9d ago, outside its 1d window');
 t('a second run gives the same ids', findingsFor(check(flows, ctx), flows).map((f) => f.id), found.map((f) => f.id));
 
@@ -271,6 +277,17 @@ for (const d of [MAINT, WATCHED]) rmSync(d, { recursive: true });
 t('the record job is read on main pushes that passed', [flow('ci-record').evidence.branch, flow('ci-record').evidence.event, flow('ci-record').evidence.conclusion], ['main', 'push', 'success']);
 check([row('w', { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push' })], ctx);
 t('a workflow row with a branch and an event asks gh for only those runs', ghCalls.at(-1).startsWith('run list --repo o/home --workflow tests.yml --branch main --event push'), true);
+// The AWS fallback watch runs on a schedule in studia-ops only, so only its runs there keep the promise.
+const watchIn = (minutesAgo) => check([flow('aws-fallback-watch')], { ...ctx, gh: (args) => {
+  const m = minutesAgo[args[args.indexOf('--repo') + 1]];
+  return m == null ? [] : [{ createdAt: new Date(now - m * 60_000).toISOString(), conclusion: 'success' }];
+} })[0].state;
+t('DS-1918 AC1 the watch running in studia-ops keeps the promise though the home repo\'s runs stopped', watchIn({ 'Sophos-Education/studia-ops': 10, 'o/home': 80 }), 'ok');
+t('DS-1918 AC1 the longest gap its schedule leaves, 34 minutes, is inside the window', watchIn({ 'Sophos-Education/studia-ops': 35 }), 'ok');
+t('DS-1918 AC1 the watch stopped in studia-ops breaks it though the home repo has a run', watchIn({ 'Sophos-Education/studia-ops': 80, 'o/home': 10 }), 'late');
+const cronsOf = (workflow) => (mapping(parseWorkflow(readFileSync(join(root, '.github/workflows', workflow), 'utf8')).on.block).schedule?.block ?? []).filter((l) => keyOf(l)?.key === 'cron');
+t('DS-1918 AC1 every scheduled flow read in the home repo has a schedule here',
+  FLOWS.map((f) => f.evidence).filter((e) => e.kind === 'workflow' && e.repo === '<home-repo>' && !e.event && !cronsOf(e.workflow).length).map((e) => e.workflow), []);
 // A GitHub that filters by --status as gh does, over 40 newer failed or cancelled runs and one older that passed.
 const mainRuns = [...Array.from({ length: 40 }, (_, i) => ({ createdAt: new Date(now - (i + 1) * 600_000).toISOString(), conclusion: i % 2 ? 'failure' : 'cancelled' })),
   { createdAt: '2026-12-08T09:00:00Z', conclusion: 'success' }];
@@ -351,7 +368,7 @@ t('the capture try is met by its spawn', [matches('capture-try', 'spawned: DS-1 
 t('an upload crash promising a retry calls for it and is not itself the retry (liveness.mjs)', [
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l', 'trigger'),
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l'),
-  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 2 of 2), and its cells go to the undraft step, which puts them to the person; its whole output is saved in /l'),
+  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 2 of 2), and its cells go to the undraft step, which asks for them by hand; its whole output is saved in /l'),
   matches('upload-retry', 'advanced: DS-1 images → #12'),
   matches('upload-retry', 'advanced: DS-1 images → #12, 2 cell(s) left for the undraft step (tags saved in /s)'),
   matches('upload-retry', 'advanced: DS-1 images → #12 wait: the shared browser profile is in use, so the next pass tries again without counting a try'),
@@ -491,6 +508,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     ['late', 'calls left unanswered: PR #4492 at 2026-12-06T09:00:00.000Z, PR #4490 at 2026-12-06T07:00:00.000Z (GitHub did not answer for it)']);
   const unknown = check(mflows, { ...ctx, homeRepo: null, dirs: { ...dirs, state: O }, gh: (args) => ({ 4490: open('CLEAN'), 4492: open('CLEAN') })[args[2]] ?? null })[0];
   t('DS-1785 AC1 with desk\'s home repo unknown the finding does not guess', ev(unknown)[0], `raised in a repo not known to be desk's home repo or another, o/r, whose <state> is ${O}`);
+  t('DS-1922 AC1 the finding carries the raising repo\'s slug', findingsFor([two], mflows)[0].raised_in, 'o__r');
+  t('DS-1922 AC1 and none where that repo is unknown', 'raised_in' in findingsFor([{ ...two, raised_in: { ...two.raised_in, repo: null } }], mflows)[0], false);
   t('DS-1753 a green trigger must name its PR', rowErrors({ ...flow('merge-on-green'), trigger: { kind: 'log', path: '<state>/x.log', pattern: '^undrafted: ', green: true } }), ['merge-on-green: only a log trigger naming its PR waits for it to be green']);
 }
 
@@ -1431,8 +1450,10 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   writeFileSync(join(x.state, 'archive-driver-stopped.json'), '{"pid":1}\n');
   t('DS-1797 AC4 a batch the driver leaves to be archived is promised none', read().gaps, []);
   rmSync(join(x.state, 'archive-driver-stopped.json'));
-  writeFileSync(join(x.state, 'supervisor.json'), '{"idle":"fp"}\n');
+  writeFileSync(join(x.state, 'supervisor.json'), `${JSON.stringify({ idle: batchFingerprint(queues[x.queue]) })}\n`);
   t('DS-1797 AC4 a batch its last pass found idle is left out', read().gaps, []);
+  writeFileSync(join(x.state, 'supervisor.json'), '{"idle":"before a ticket changed"}\n');
+  t('DS-1812 AC1 one that has changed since is a gap again', read().gaps.map((g) => g.name), ['batch ABC-1']);
   rmSync(join(x.state, 'supervisor.json'));
   t('DS-1797 AC4 one not handed over is promised none', unownedBatches({ batches: [standing, x], read: (q) => ({ ...queues[q], supervised: q === x.queue ? false : true }), grant: () => ({ by: 'config' }), holder: () => null }).gaps, []);
   // The row in the registry, read through check() as the hourly watch reads it.

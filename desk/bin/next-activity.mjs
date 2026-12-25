@@ -20,7 +20,11 @@
 //                  window, limit and reset only where the line's usage hold is on that pool
 //   route          { vendor, login } it started on; null for one that has not started, as a vendor the
 //                  order names is never a start the pass has granted
-//   evidence       { from: 'usage-reading' | 'pass', at, age_s }: what the state rests on, and its age now
+//   alternatives   [{ vendor, reason }] each vendor of the fallback order the pass passed over for it: the
+//                  order's own skip code (limit-chain.mjs SKIP_REASONS), or, for the vendor it named, what
+//                  of the ticket's stage or start kept it off (STAGE_WAITS, else the reason code); [] where
+//                  no usage limit held it or the order was not consulted
+//   evidence      { from: 'usage-reading' | 'pass', at, age_s }: what the state rests on, and its age now
 //   next           { event, at } what lets it be looked at again (`at` ISO, null with no known time), or null
 // }] }, or null with no line. A reset reached by the clock alone never makes a ticket ready: it reads
 // unknown until a later pass has read the pool again.
@@ -37,7 +41,7 @@ const EVENTS = {
   'capacity-frees': ['memory', 'load', 'lock', 'slots', 'machine-cap', 'repo-cap', 'cloud-slots', 'test-lock'],
   'files-free': ['collision', 'worktree', 'upload'],
   'higher-priority-starts': ['priority'],
-  'hold-ends': ['maintenance', 'spawn-hold', 'github-budget'],
+  'hold-ends': ['maintenance', 'spawn-hold', 'github-budget', 'login-hold'],
   'pace-slows': ['pacing'],
   'base-green': ['base'],
   'person-acts': ['budget', 'config', 'archive', 'question', 'no-login', 'setup-failed'],
@@ -63,6 +67,14 @@ function usageUnknown(u, readAt, now) {
   return readAt == null ? 'reading-missing' : now - readAt > RECENT_MS ? 'reading-expired' : null;
 }
 
+// Row `r`'s `alternatives`.
+function passedOver(r, line) {
+  const f = line.fallback;
+  if (!f || r.verdict === 'started' || !(onUsage(r, line) || r.stage_wait)) return [];
+  const named = ['none', 'hold'].includes(f.decision) ? [] : [{ vendor: f.decision, reason: r.stage_wait ?? r.reason }];
+  return [...f.skipped, ...named];
+}
+
 function activityOf(r, line, now) {
   const at = ms(line.at);
   const u = onUsage(r, line) ? line.usage ?? null : null;
@@ -73,7 +85,7 @@ function activityOf(r, line, now) {
   // A resume stays on its own session's subscription, which the limit holding every start may not be on.
   const own = !!u && (!r.pool || samePool(r.pool, u));
   const pool = own ? { vendor: u.vendor, login: u.login, window: u.window, ...(u.limit ? { limit: u.limit } : {}), resets_at: u.resets_at } : route ?? r.pool ?? null;
-  const base = { key: r.key, kind: r.kind, stage: r.stage ?? null, reason: r.reason, pool, route,
+  const base = { key: r.key, kind: r.kind, stage: r.stage ?? null, reason: r.reason, pool, route, alternatives: passedOver(r, line),
     evidence: { from: readAt == null ? 'pass' : 'usage-reading', at: isoAt(seen), age_s: seen == null ? null : Math.max(0, Math.floor((now - seen) / 1000)) } };
   const due = ms(line.next_pass_at);
   const nextPass = due != null && due > now ? isoAt(due) : null;
@@ -103,12 +115,26 @@ function nextCheck(activities) {
   return waits.reduce((a, b) => (!a || (b.at != null && (a.at == null || b.at < a.at)) ? b : a), null);
 }
 
+const lastLine = (b) => (b.stateDir ? parsedFile('pass decisions', decisionsPath(b.stateDir), () => lastJsonLine(decisionsPath(b.stateDir))) : null);
+
+// The last pass of each of `batches` that wrote a line, as that line has it: { batch, at, usage, counts },
+// `usage` the limit it held starts on without its reading's age, or null.
+export const batchPasses = (batches) => batches.flatMap((b) => {
+  const line = lastLine(b);
+  if (!line) return [];
+  const { reading_age_s: _, ...usage } = line.usage ?? {};
+  return [{ batch: b.batch ?? null, at: line.at ?? null, usage: line.usage ? usage : null, counts: line.counts ?? null }];
+});
+
 // The projection of the last pass of each of `batches` ({ stateDir, batch, q }), for Usage: each ticket
 // with its batch. A ticket the queue has moved on since that pass (started, parked, done) is left out.
 export const batchActivities = (batches, now = Date.now()) => batches.flatMap((b) => {
-  const line = b.stateDir ? parsedFile('pass decisions', decisionsPath(b.stateDir), () => lastJsonLine(decisionsPath(b.stateDir))) : null;
+  const line = lastLine(b);
   const started = new Set((line?.candidates ?? []).filter((r) => r.verdict === 'started').map((r) => r.key));
   return (nextActivities(line, { now })?.activities ?? [])
     .filter((a) => b.q?.tickets?.[a.key]?.state === (started.has(a.key) ? 'running' : 'triaged'))
     .map((a) => ({ batch: b.batch ?? null, ...a }));
 });
+
+// Both, as a repo's row carries them (desk-q-model.mjs).
+export const batchesNext = (batches, now) => ({ next: batchActivities(batches, now), passes: batchPasses(batches) });

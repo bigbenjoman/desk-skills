@@ -270,6 +270,10 @@ const putOff = (ticket, question, dir = '/state', cause = null) => ({ ticket, qu
   const gate = run(asked, { landed: { landed: true, onBase: true, open: [] } });
   t('DS-1109 AC2 a park the ask gate put to the person is handed to them, not requeued', yours(gate), handed);
   t('DS-1109 AC2 saying the ask gate put it to them', /the ask gate put it to you/.test(gate.settles[0]?.fields?.[1] ?? ''), true);
+  // Another person's ticket is handed to them by name, on the pass's line, in the note needs-you shows and in the decision.
+  const chris = run({ ...asked, ownerOf: (key) => (key === 'AB-1' ? 'Chris Anthony' : null) }, { landed: { landed: true, onBase: true, open: [] } }).settles[0];
+  t('DS-1861 AC2 one on someone else\'s ticket is handed to them, and nothing about it says it is the person\'s',
+    j([chris.did.startsWith('park handed to Chris Anthony: '), chris.fields[1].endsWith("the ask gate put it to Chris Anthony: it is Chris Anthony's to take on"), chris.option, /\byou\b|\byours\b/.test(j([chris.did, chris.would, chris.question, chris.fields]))]), j([true, true, 'hand it to Chris Anthony', false]));
   t('DS-1109 AC2 neither before that ticket merged', verbs(run(asked)), '[]');
   const shLane = run({ ...snap(byKey(parked('AB-1', 'AB-9', { lane: 'D' }))), modes: modes('on', { 'reconcile-keyed-waits': 'shadow' }) }, { landed: { landed: true, onBase: true, open: [] } });
   t('DS-1109 AC2 at shadow a hand-off changes nothing', j([shLane.settles.length, shLane.settles[0]?.shadow]), j([1, true]));
@@ -316,6 +320,7 @@ const putOff = (ticket, question, dir = '/state', cause = null) => ({ ticket, qu
   const waits = r.actions.filter((a) => a.type === 'wait');
   t('DS-1109 AC4 nothing closes', verbs(r), '[]');
   t('DS-1109 AC4 one item names the open PR', j([waits.length, waits[0]?.cause, waits[0]?.line.includes('PR #41 is still open')]), j([1, 'step', true]));
+  t('DS-1861 AC2 that item is the step of whoever has AB-1', j([waits[0]?.key, waits[0]?.whose]), j(['AB-1', true]));
   t('DS-1109 AC4 none while Jira has it open', run(s, { 'merged-pr': { pr: null, open: 41 } }).actions.filter((a) => a.type === 'wait').length, 0);
   const sh = run({ ...s, modes: modes('shadow') }, { 'merged-pr': { pr: null, open: 41 }, tracker: 'done' });
   t('DS-1109 AC4 at shadow it is said once, not put to the person', j([sh.actions.filter((a) => a.type === 'wait').length, sh.notes.length]), j([0, 1]));

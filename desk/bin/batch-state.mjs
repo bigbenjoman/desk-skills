@@ -35,6 +35,7 @@ import {
 import {
   archivePath,
   attachArchive,
+  keys as keysIn,
   mergedPrs,
 } from './queue-store.mjs';
 import {
@@ -445,7 +446,7 @@ export function parkKindOf(question) {
   if (q.startsWith(`${HELD_PREFIX}: blocked until `) || q.startsWith(`${HELD_PREFIX}: its label `)) return 'date';
   if (q.startsWith(UNTIL_PREFIX)) return 'until';
   if (q.startsWith(HELD_PREFIX)) return 'hold';
-  if (q.startsWith(PERSON_STEP_PREFIX)) return 'person-step';
+  if (/^(?:a|the) person's step: /.test(q)) return 'person-step'; // a park already recorded may open with "the"
   return 'question';
 }
 // Ticket `t`'s park kind: the one its park records, else the one its question opens as.
@@ -456,7 +457,13 @@ export const stoppedHold = (t) => t?.state === 'parked' && !blockersOf(t).length
 // the person's, and queue.mjs release returns it to the state it was held from (park.from).
 export const capacityHold = (t) => t?.state === 'parked' && parkKind(t) === 'capacity';
 // A capacity hold's line wherever one is shown: who holds it, why and until when, and what releases it.
-export const capacityText = (t) => `held by ${t.park?.holder || 'the orchestrator'} for capacity: ${t.park?.held_for || 'no reason recorded'} · released by queue.mjs release ${t.key}`;
+export const capacityText = (t) => {
+  const behind = behindRelease(t);
+  return `held by ${t.park?.holder || 'the orchestrator'} ${t.park?.until_release ? 'until released' : 'for capacity'}: ${t.park?.held_for || 'no reason recorded'} · released by queue.mjs release ${t.key}${behind.length ? `, then held behind ${behind.join(', ')}` : ''}`;
+};
+// The blockers a capacity hold laid at admission (queue-writer.mjs holdUntilRelease) keeps in its park until
+// its release. They are not in held_by, so no step that lifts a hold once its blockers merge reads them.
+export const behindRelease = (t) => (capacityHold(t) ? keysIn(t.park.held_by) : []);
 
 // Parked on a hold, a stop or a date (a dependency chain, released by merge-driver.sh release_chain or by
 // the one sanctioned manual release once every predecessor's PR has merged).
@@ -495,9 +502,10 @@ export const promotionWords = (u) => (u.pr == null ? 'no promotion PR' : `promot
 
 // The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it. With
 // `merges`, a ticket merge-ordered behind one of those (merge_order), started or not, waits too: a hold
-// that puts `key` behind it would wait on a merge that waits on `key`, so the cycle checks pass it.
+// that puts `key` behind it would wait on a merge that waits on `key`, so the cycle checks pass it. A ticket
+// held until its release waits behind the blockers that release puts back (behindRelease).
 export function heldBehindOf(q, key, { merges = false } = {}) {
-  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
+  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...behindRelease(o), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
   const held = Object.values(q?.tickets ?? {}).filter((o) => o.key !== key && waits(o).length);
   const behind = new Set();
   for (let edge = new Set([key]); edge.size;) {
@@ -1151,7 +1159,7 @@ export function stepLabel(labels, stepLabels = []) {
 // The park for a ticket labelled as the person's own step, by §4 Person-step labels (`stepLabels`) or
 // Person-input labels (`inputLabels`) on its triage record's `labels`, or null. It is admitted parked on
 // it, beside lanePark and designPark, so no worker spawns and Needs you lists it.
-const PERSON_STEP_PREFIX ="the person's step: ";
+const PERSON_STEP_PREFIX = "a person's step: ";
 const INPUT_ROW = '(config §4 Person-input labels)';
 export function labelPark(r, stepLabels = [], inputLabels = []) {
   const input = stepLabel(r?.labels, inputLabels);
@@ -1226,7 +1234,7 @@ export function blockerHold(b, rec, stepLabels = [], inputLabels = []) {
   const step = personStep(b, rec, stepLabels, inputLabels);
   const call = blockerCall(rec, b?.key);
   if (call && BLOCKER_CALLS.indexOf(call.needs) < BLOCKER_CALLS.indexOf(step ?? 'none')) return { needs: call.needs, by: 'triage', why: call.why };
-  if (step) return { needs: step, by: 'step', why: step === 'build' ? 'your input step: the build reads what it makes' : 'your step' };
+  if (step) return { needs: step, by: 'step', why: step === 'build' ? "a person's input step: the build reads what it makes" : "a person's step" };
   return call ? { needs: call.needs, by: 'triage', why: call.why } : null;
 }
 // Whether blocker `b` holds rec's ticket's merge on triage's call alone (blockerHold 'merge' by
@@ -1269,7 +1277,8 @@ function holdLeadsTo(q, t, prState, seen, memo = new Map()) {
     if (!pt) { if (!outside.includes(p)) parks = null; }
     else if (['running', 'triaged'].includes(pt.state) || spinePark(pt)) continue;
     else if (pt.state === 'done') { if (!blockerThrough(pt, prState) && (pt.result?.pr == null || prState(pt.result.pr) === 'CLOSED')) parks = null; }
-    else if (pt.state === 'failed' || (pt.state === 'parked' && !isHeld(pt))) parks.push(p);
+    // One held for capacity waits on its release, so what is held behind it waits there too, never stuck.
+    else if (pt.state === 'failed' || (pt.state === 'parked' && !isHeld(pt)) || capacityHold(pt)) parks.push(p);
     else { const up = holdLeadsTo(q, pt, prState, seen, memo); parks = up && [...parks, ...up]; }
     if (!parks) break;
   }
@@ -1371,17 +1380,18 @@ export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => 
 export const deferredChild = (t) => !!t?.deferred && !childDone(t);
 // One the pass may move to the standing batch: not started, and not parked, as a move keeps no park.
 export const deferredMovable = (t) => deferredChild(t) && ['queued', 'triaged'].includes(t.state) && !t.worktree && t.result?.pr == null;
-// The children holding batch `q`'s epic PR, each with why: [{ key, why }].
-export function epicHolders(q) {
-  return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t) }));
+// The children holding batch `q`'s epic PR, each with why: [{ key, why }]. `owner(t)` names who but the person
+// a parked one waits on (desk-q-owner.mjs needsOwner), or null.
+export function epicHolders(q, owner = () => null) {
+  return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t, owner) }));
 }
-function holderWhy(q, t) {
+function holderWhy(q, t, owner) {
   const b = blockersOf(t);
   if (t.state === 'done') return `PR #${t.result.pr} not merged into ${q.base}`;
   if (t.state === 'running') return 'running';
   if (t.state === 'failed') return 'failed';
   if (b.length) return `held behind ${b.join(', ')}`;
-  if (t.state === 'parked') return isHeld(t) ? 'held' : 'parked for you';
+  if (t.state === 'parked') return isHeld(t) ? 'held' : `parked for ${owner(t) ?? 'you'}`;
   return 'not started';
 }
 export const epicHoldersText = (hs) => hs.map((h) => `${h.key} (${h.why})`).join(', ');
@@ -1520,6 +1530,9 @@ export function promotionPr(q, t) {
   const m = all[0];
   return m ? { pr: m.pr, merged_at: m.merged_at, merge_commit: m.merge_commit ?? q?.promotion_commits?.[String(m.pr)] ?? null } : null;
 }
+// A feature batch's `promotion.merged` with its recorded promotion PR's merge added, `at` its time and `oid`
+// its commit, or null unread.
+export const sliceMerged = (p, at, oid = null) => [...(p.merged ?? []), { pr: p.pr, slice: p.slice ?? 1, merged_at: at ?? null, ...(oid ? { merge_commit: oid } : {}) }];
 // What the next epic PR's record carries from promotion `p`: the last merge as `since` and every merge
 // so far in `merged`, kept through a retry whose record has neither `pr` nor `merged_at`.
 export function epicCarry(p) {

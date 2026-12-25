@@ -2,6 +2,7 @@
 // Unverified adapters, including cloud, remain held regardless of quota.
 import { readCatalog } from './codex-catalog.mjs';
 import { claudeModel, ownModelVar } from './claude-policy.mjs';
+import { START_LIMIT_MS, mismatchFile } from './codex-holds.mjs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -34,15 +35,37 @@ export function qualifiedRoute(route, home) {
 
 // Resolve the selected adapter's native model, never a guessed CLI default. The
 // config reader returns only a validated model and server names, never credentials.
-export function nativeConfig(home, cwd = process.cwd(), reviewModel = null) {
-  if (!isAbsolute(home || '')) return null;
+export const nativeConfig = (home, cwd) => readNative(home, cwd).cfg ?? null;
+
+const POLICY = 'worker-policy.mjs';
+const SETTINGS = 'native-worker-config.py';
+const no = (why, fix = null, policy = POLICY) => ({ refused: { policy, why, fix } });
+// Why the settings check failed: its own `refused:` line, or, where it ended some other way, the kind of
+// error alone. A review posts this, and any other line it prints may quote a path or a setting's value.
+function settingsWhy(e) {
+  if (e.code === 'ETIMEDOUT') return `its check did not finish in ${START_LIMIT_MS / 1000}s`;
+  if (e.code === 'ENOENT') return 'python3 did not start';
+  const err = String(e.stderr ?? '').trim();
+  return /^refused: (.+)$/.exec(err)?.[1] ?? `its check failed (${/^\w+/.exec(err.split('\n').at(-1))?.[0] ?? 'no error text'})`;
+}
+// What refuses a configured `model` desk cannot verify, whatever the login's own settings name.
+export const unqualifiedModel = (model) => no(`${model} is not a model desk can verify`, "Set config §3b Codex review to a model the login's catalog lists, or to default").refused;
+// What refuses `model` on a login whose catalog reads `cat` (readCatalog), null where the catalog lists it.
+export const catalogRefusal = (cat, model) => (cat.models?.includes(model) ? null
+  : no(cat.unreadable ? "the login's model catalog is unreadable" : `the login's catalog does not list ${model}`, 'Start codex once on that login, which reads its catalog again, or name a model it lists').refused);
+// nativeConfig's reading, or which policy file refused the login's settings and why.
+//   -> { cfg } | { refused: { policy, why, fix } }
+export function readNative(home, cwd = process.cwd(), reviewModel = null) {
+  if (!isAbsolute(home || '')) return no('no Codex login folder is named');
+  let cfg;
   try {
     const script = fileURLToPath(new URL('./native-worker-config.py', import.meta.url));
-    const cfg = JSON.parse(execFileSync('python3', [script, home, cwd, nativeModelPattern.source, ...(reviewModel ? [reviewModel] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
-    if (!Array.isArray(cfg.servers) || cfg.servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) return null;
-    if (!isFixedNativeModel(cfg.model) || !readCatalog({ CODEX_HOME: home }).models?.includes(cfg.model)) return null;
-    return cfg;
-  } catch { return null; }
+    cfg = JSON.parse(execFileSync('python3', [script, home, cwd, nativeModelPattern.source, ...(reviewModel ? [reviewModel] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: START_LIMIT_MS }));
+  } catch (e) { return no(settingsWhy(e),'If that setting is yours, change it where the reason says it is', SETTINGS); }
+  if (!Array.isArray(cfg.servers) || cfg.servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) return no('an MCP server in the Codex settings has a name desk cannot turn off', 'Rename that server with letters, digits, - and _ only');
+  if (!isFixedNativeModel(cfg.model)) return no("the login's config.toml names no model desk can verify", "Set `model` in the login's config.toml to one its catalog lists");
+  const refused = catalogRefusal(readCatalog({ CODEX_HOME: home }), cfg.model);
+  return refused ? { refused } : { cfg };
 }
 
 export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null;
@@ -70,9 +93,8 @@ export function workerHold(env, route = configuredRoute(), modelOf = nativeModel
 }
 
 // A Claude worker's review call inherits the variables fixedClaude set on that worker, which name no other model.
-function inheritedHold(env) {
-  return Object.keys(env).some((k) => env[k] && !ownModelVar(k, env[k]) && /^(?:ANTHROPIC_.*(?:MODEL|BASE_URL)|CLAUDE_CODE_.*MODEL|OPENAI_(?:BASE_URL|API_BASE|MODEL)|CODEX_.*(?:MODEL|PROVIDER|BASE_URL|CONFIG))$/i.test(k)) ? HOLD : null;
-}
+const inheritedNames = (env) => Object.keys(env).filter((k) => env[k] && !ownModelVar(k, env[k]) && /^(?:ANTHROPIC_.*(?:MODEL|BASE_URL)|CLAUDE_CODE_.*MODEL|OPENAI_(?:BASE_URL|API_BASE|MODEL)|CODEX_.*(?:MODEL|PROVIDER|BASE_URL|CONFIG))$/i.test(k));
+const inheritedHold = (env) => (inheritedNames(env).length ? HOLD : null);
 
 // The CLI reports its effective MCP configuration without starting a model or a server. A
 // root-table override would be merged with existing servers, so disable and verify each effective
@@ -81,7 +103,7 @@ const disabledFeatures = ['--disable', 'multi_agent_v2', '--disable', 'multi_age
 function mcpRestrictions(home, cwd, env) {
   const list = (overrides = []) => {
     const args = ['mcp', 'list', '--json', ...disabledFeatures, ...overrides.flatMap((value) => ['-c', value])];
-    const rows = JSON.parse(execFileSync('codex', args, { cwd, env: { ...env, CODEX_HOME: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+    const rows = JSON.parse(execFileSync('codex', args, { cwd, env: { ...env, CODEX_HOME: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: START_LIMIT_MS }));
     if (!Array.isArray(rows) || rows.some((row) => !/^[A-Za-z0-9_-]+$/.test(row?.name ?? '') || typeof row.enabled !== 'boolean')) throw new Error(HOLD);
     return rows;
   };
@@ -96,48 +118,61 @@ function mcpRestrictions(home, cwd, env) {
 // the existing policy layers and delegated inference tools disabled. With `profile`, a permission
 // profile's `-c` items (triage-profile.mjs), the call runs under it in place of a `--sandbox`: Codex
 // drops the profile where one is passed or a config layer sets `sandbox_mode`, so either is refused.
+//   -> { args } the arguments to run | { refused: { policy, why, fix } }
 export function fixedExec(args, env, cwd, review = false, profile = null) {
-  if (!Array.isArray(args) || args[0] !== 'exec' || args.at(-2) !== '--' || inheritedHold(env)) return null;
+  if (!Array.isArray(args) || args[0] !== 'exec' || args.at(-2) !== '--') return no('it is not one codex exec call that ends in a prompt');
+  const inherited = inheritedNames(env);
+  if (inherited.length) return no(`the environment sets ${inherited.join(', ')}, which could change the model or where it runs`, `Unset ${inherited.join(', ')} where desk starts`);
   const codingWorker = env.DESK_AUTOPILOT_WORKER === '1' && !review;
-  if (codingWorker && !qualifiedRoute(configuredRoute(), env.CODEX_HOME)) return null;
+  if (codingWorker && !qualifiedRoute(configuredRoute(), env.CODEX_HOME)) return no("a coding worker's call is not on the repo's coding subscription");
+  const badFlag = (flag) => no(`it passes ${flag} in a form the policy does not allow`);
   let model;
   let sandbox = profile ? 'read-only' : undefined;
   for (let i = 1; i < args.length - 2; i++) {
     const flag = args[i];
     if (flag === '--skip-git-repo-check') continue;
     const value = args[++i];
-    if (i >= args.length - 2 || typeof value !== 'string' || value.startsWith('-')) return null;
-    if (flag === '--sandbox') { if (sandbox || !['workspace-write', 'read-only'].includes(value)) return null; sandbox = value; }
+    if (i >= args.length - 2 || typeof value !== 'string' || value.startsWith('-')) return badFlag(flag);
+    if (flag === '--sandbox') { if (sandbox || !['workspace-write', 'read-only'].includes(value)) return badFlag(flag); sandbox = value; }
     if (flag === '--cd') {
-      if (!isAbsolute(value)) return null;
+      if (!isAbsolute(value)) return badFlag(flag);
       cwd = value;
     }
     if (flag === '-m' && model === undefined) model = value;
     else if (flag === '-c' && /^(?:model_reasoning_effort="[a-z]+"|sandbox_workspace_write\.(?:network_access=false|exclude_tmpdir_env_var=true|exclude_slash_tmp=true)|approval_policy="never")$/.test(value)) continue;
-    else if (!['--cd', '--sandbox', '--output-last-message'].includes(flag)) return null;
+    else if (!['--cd', '--sandbox', '--output-last-message'].includes(flag)) return badFlag(flag);
   }
+  if (!sandbox || (review && sandbox !== 'read-only')) return no('it does not name the sandbox the policy allows');
+  if (model && !isFixedNativeModel(model)) return { refused: unqualifiedModel(model) };
   const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
-  const cfg = nativeConfig(home, cwd, sandbox === 'read-only' && !codingWorker ? model : null);
-  if (!sandbox || (review && sandbox !== 'read-only')) return null;
-  if (!cfg || !isFixedNativeModel(model) || !readCatalog({ CODEX_HOME: home }).models?.includes(model)) return null;
-  if (codingWorker && model !== cfg.model) return null;
-  if (profile && cfg.sandboxMode !== false) return null;
+  const native = readNative(home, cwd, sandbox === 'read-only' && !codingWorker ? model : null);
+  if (native.refused) return native;
+  if (!model) return no('it names no model');
+  const unlisted = catalogRefusal(readCatalog({ CODEX_HOME: home }), model);
+  if (unlisted) return { refused: unlisted };
+  if (codingWorker && model !== native.cfg.model) return no(`a coding worker runs on the login's own model, ${native.cfg.model}`);
+  if (profile && native.cfg.sandboxMode !== false) return no('the Codex settings name a sandbox_mode, which would drop the permission profile it runs under');
   // Keep all existing rules; remove access to external tool adapters and delegated agents for this invocation.
   const mcp = mcpRestrictions(home, cwd, env);
-  if (!mcp) return null;
+  if (!mcp) return no("codex could not list the login's MCP servers with every one turned off", 'Check that codex mcp list runs in a terminal on that login');
   const restrictions = ['model_provider="openai"', 'notify=[]', ...mcp, ...(profile ?? [])];
-  return ['exec', '--no-subagents', ...disabledFeatures, ...restrictions.flatMap((item) => ['-c', item]), ...args.slice(1)];
+  return { args: ['exec', '--no-subagents', ...disabledFeatures, ...restrictions.flatMap((item) => ['-c', item]), ...args.slice(1)] };
 }
 
+// The repo whose call stopped a login, so its needs-you item is listed there; null outside a repo.
+export const ownSlug = () => { try { return E.repoSlug(); } catch { return null; } };
+
+// The one way a login is blocked until a person clears it: a call on it reported another model or provider.
+//   -> null where it is blocked, else a function that blocks it, given the reason
 const quarantined = new Set();
 export function routeGuard(env) {
   const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
   if (!home || !isAbsolute(home) || !existsSync(home)) return null;
-  const path = join(home, '.desk-model-mismatch');
+  const path = mismatchFile(home);
   if (quarantined.has(path) || existsSync(path)) return null;
   return (reason = 'route mismatch') => {
     quarantined.add(path);
-    try { writeFileSync(path, HOLD + '\n' + reason + '\n', { flag: 'wx', mode: 0o600 }); }
+    try { writeFileSync(path, `${HOLD}\n${reason}\n${ownSlug() ?? ''}\n`, { flag: 'wx', mode: 0o600 }); }
     catch { /* still quarantined for this process */ }
   };
 }

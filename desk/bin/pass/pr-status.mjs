@@ -96,6 +96,7 @@ import {
   laterMerge,
   owesReopen,
 } from '../queue-store.mjs';
+import { headApprovals, reviewAnswers } from '../step-owner.mjs';
 import { invalid } from '../ticket-ledger.mjs';
 import {
   NEEDS_KEPT,
@@ -132,7 +133,9 @@ export function statusOfView(v, n, { handle = null, now = new Date(), cleanRow =
   const checks = statusChecks(v.statusCheckRollup);
   const headCommit = (v.commits ?? []).find((c) => c?.oid && c.oid === v.headRefOid);
   // Who approved this head: `latestReviews` carries no commit, so `reviews` is read.
-  const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
+  const approvals = headApprovals(v.reviews, v.headRefOid);
+  // The reviews that end a review request desk made on it (step-owner.mjs reviewEnd).
+  const answers = reviewAnswers(v.reviews, v.headRefOid);
   // The criteria its last desk-review left for after the merge, kept as follow-on steps once it merges
   // (decidePrStatus). Read while it is open too, so a merge recorded from the kept status still has them.
   const postMerge = handle ? postMergeSteps(latestReview(v.reviews, handle)?.body) : [];
@@ -142,6 +145,7 @@ export function statusOfView(v, n, { handle = null, now = new Date(), cleanRow =
   return {
     ...(postMerge.length ? { post_merge: postMerge } : {}),
     ...(reviewMark ? { review_mark: reviewMark } : {}),
+    ...(answers.length ? { answers } : {}),
     pr: n, state: v.state, url: v.url ?? null, merged_at: time(v.mergedAt), merge_commit: v.mergeCommit?.oid ?? null,
     isDraft: v.isDraft ?? null, reviewDecision: v.reviewDecision || null, approvals, mergeable: v.mergeable ?? null,
     mergeState: v.mergeStateStatus ?? null, head: v.headRefOid ?? null, head_at: time(headCommit?.committedDate),

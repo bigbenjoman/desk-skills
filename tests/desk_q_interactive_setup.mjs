@@ -5,6 +5,7 @@
 // worlds and points this process's env at the screen's; a helper only one part reads stays in that part.
 import { writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { dropLogin } from './desk_q_env.mjs';
 import { BIN, minsAgo, put, world } from './desk_q_setup.mjs';
 
 let fails = 0;
@@ -32,7 +33,7 @@ export const I = world({ voicepa: { port: 3100, conc: '3 / 5', beat: 4, jira: 'a
   'VPL-1': { summary: 'Running-late sheet' }, 'VPL-4': { summary: LONG },
   'VPL-3': { summary: 'Long gaps', files_in_scope: Array.from({ length: 30 }, (_, i) => `src/gap-${i}.ts`) },
 } } });
-Object.assign(process.env, I.env);
+Object.assign(dropLogin(), I.env);
 // A dark terminal theme without truecolor: COLORFGBG or COLORTERM from the shell running the suite
 // would pick the light greys or the 24-bit colours.
 delete process.env.COLORFGBG;

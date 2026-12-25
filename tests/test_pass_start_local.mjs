@@ -272,7 +272,7 @@ for (const [what, out, extra] of [
     ctx.heldBy = () => { throw new Error('a missing key must not record an intentional hold'); };
     await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resumes: 0,
       login: { name: 'own', config_dir: loginDir, email: null, go } });
-    t('DS-1855 a missing resume key waits without an intentional hold', j([ctx.loginHeld ?? null, ctx.subscriptionHold ?? null]), j([null, null]));
+    t('DS-1855 a missing resume key waits without an intentional hold', j([ctx.loginHeld ?? null, ctx.subscriptionHolds?.[0] ?? null]), j([null, null]));
   } finally {
     if (meter.exitCode == null) meter.kill();
     await meterExit;
@@ -304,7 +304,7 @@ for (const [what, out, extra] of [
   const held = await run('#1 Go Plus is at its monthly limit');
   t('DS-1751 the resume waits and starts nothing', j([held.rec.waits.length, held.rec.spawns.length]), j([1, 0]));
   t('DS-1751 AC1 a Go resume at its limit is among the tickets the hold refused', j(held.ctx.loginHeldRec()?.tickets), j(['DS-20']));
-  const { login: heldOn, vendor, window, pct } = holdUsage(held.ctx.subscriptionHold);
+  const { login: heldOn, vendor, window, pct } = holdUsage(held.ctx.subscriptionHolds[0]);
   t('DS-1829 AC1 and the decision record names that subscription, its window and percent', j([heldOn, vendor, window, pct]), j(['plus', 'go', 'monthly', 100]));
   const accident = await run('#1 Go Plus is at its monthly limit', (c) => { c.noLoginWhy = 'o/r: signed out of work'; c.loginRefused.push('ABC-9'); });
   t('DS-1751 AC3 a ticket an accidental no-login stopped is left out', j(accident.ctx.loginHeldRec()?.tickets), j(['DS-20']));

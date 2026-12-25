@@ -659,6 +659,20 @@ export function stripEnvText(text, placeholders = PLACEHOLDER_PREFIXES) {
   return { text: out.join('\n'), removed };
 }
 
+// `text`, an env file's stripped copy, with each variable left out of it that `source`, the file it was
+// copied from, sets to a placeholder now put back as `source` has it: { text, names }. An earlier copy, or
+// one under other `placeholders`, left it out. Lines are taken from `source` as a copy made now would keep
+// them, so no key comes back with them.
+export function restorePlaceholders(text, source, placeholders = PLACEHOLDER_PREFIXES) {
+  const kept = new Map();
+  for (const l of stripEnvText(source, placeholders).text.split('\n')) {
+    const line = l.replace(/\r$/, ''), m = ASSIGN.exec(line);
+    if (m && isSecret(m[1], m[2]) && isPlaceholder(m[2], placeholders)) kept.set(m[1], line);
+  }
+  const names = [...new Set(leftOutIn(text))].filter((n) => kept.has(n));
+  return { names, text: text.replace(LEFT_OUT, (was, name) => (kept.has(name) ? `${kept.get(name)}${was.endsWith('\r') ? '\r' : ''}` : was)) };
+}
+
 // The names in `env` whose variable holds a key, each a name a shell can unset; with keepRuntime, not
 // the credentials an install runs on (RUNTIME); with keepWorker, not those nor, on Bedrock, the AWS
 // credentials the worker process signs in with (BEDROCK_RUNTIME). An install never keeps the AWS

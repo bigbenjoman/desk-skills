@@ -750,15 +750,17 @@ export function triagePlacement(rec, root = deskConfigRoot()) {
 // that repo's checkout with nothing of this repo's in its environment: {ok, line} or {ok: false, why, cmd},
 // with `busy` true when that repo's intake was running, so nothing there refused it, and `limited` true when a
 // usage limit stopped its triage. `why` is intake's own `not admitted KEY: ..` line where it printed one.
-export function admitInRepo(p, key, { by }) {
+// With `untilRelease` it is admitted there held until its release (intake.mjs admit --until-release).
+export function admitInRepo(p, key, { by, untilRelease = false }) {
   const intake = join(runBin(), 'intake.mjs');
+  const hold = untilRelease ? ['--until-release'] : [];
   // This repo's copy is dropped once the admit is made, so it does not refuse it (batches.mjs belongsElsewhere).
   const from = currentRepo().slug ?? '';
-  const cmd = `cd ${p.root ?? `<${p.ghRepo}'s checkout>`} && DESK_ADMIT_FROM=${from} node ${join(binDir(), 'intake.mjs')} admit ${key} --by ${by}`;
+  const cmd = `cd ${p.root ?? `<${p.ghRepo}'s checkout>`} && DESK_ADMIT_FROM=${from} node ${join(binDir(), 'intake.mjs')} ${['admit', key, '--by', by, ...hold].join(' ')}`;
   if (!p.root || !existsSync(p.root)) return { ok: false, why: `${p.ghRepo}'s checkout (its config §2 Primary repo root) is ${p.root ? `not at ${p.root}` : 'unset'}`, cmd };
   const env = childRepoEnv(p.root, { drop: ['DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE'] });
   Object.assign(env, { DESK_SLUG: p.slug ?? slugOf(p.ghRepo), DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
-  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no', ...hold], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
   const r = admitResult(x, key, `${p.ghRepo}'s intake is busy`);
   return r.ok ? r : { ...r, cmd };
 }
@@ -1280,6 +1282,8 @@ export function mergeDriverHolder(state, lock = 'merge-driver.lock.d') {
   if (pid) { try { process.kill(pid, 0); return pid; } catch (e) { return e.code === 'EPERM' ? pid : null; } }
   try { return Date.now() - statSync(d).mtimeMs < 60_000 ? 'starting' : null; } catch { return null; }
 }
+// The driver that merges for the batch at `state` of repo `slug`: its own, else the repo's one.
+export const batchDriverHolder = (slug, state) => mergeDriverHolder(state) ?? (slug ? mergeDriverHolder(batchPaths(slug, null).state, REPO_DRIVER_LOCK) : null);
 // The command that releases a held ticket by hand, as the merge driver releases one whose blockers
 // merged. `queue` is how the caller names queue.mjs.
 export const releaseCommand = (key, queue = 'queue.mjs') => `${queue} set ${key} state=triaged park=null held_by=null, then ${queue} front ${key}`;
@@ -1459,6 +1463,11 @@ export function repoDirs(slug, root = deskConfigRoot()) {
 export function shownNames(slugs) {
   const short = slugs.map(shortName);
   return slugs.map((s, i) => (short.filter((n) => n === short[i]).length > 1 ? s.replace('__', '/') : short[i]));
+}
+// The configured repos as the rows desk-q-model.mjs resolveRepo picks from, without reading a queue.
+export function namedRepos(root = deskConfigRoot()) {
+  const repos = configuredRepos(root), names = shownNames(repos.map((r) => r.slug));
+  return repos.map(({ slug, ghRepo }, i) => ({ slug, ghRepo, name: names[i], word: names[i], id: slug, batch: null }));
 }
 // The calendar day of `ms` in time zone `tz`, as YYYY-MM-DD: the levers' evaluation and view key days by it.
 // One formatter per zone, since making one costs far more than formatting with it.
@@ -1771,13 +1780,14 @@ export const exitsDir = () => join(repoStateOf(stateDir()), 'exits');
 // Wakes repo `slug`'s supervisor for `ticket` as a worker's exit does: a <ticket>.<ts>w.json file in that
 // repo's exits folder (the `w` keeps it from sharing a name with a worker exit's in the same second).
 // The woken round passes the batch holding the ticket (supervisor.mjs exitBatches). A repo with no state
-// folder here has no supervisor to wake, and throws. -> the file.
-export function wakeBatch(slug, ticket) {
+// folder here has no supervisor to wake, and throws. `why` is what woke it: a lock offer, or a merge that
+// unblocked the ticket. -> the file.
+export function wakeBatch(slug, ticket, why = 'lock-offer') {
   if (!SAFE_ID.test(String(slug)) || !SAFE_ID.test(String(ticket)) || `${slug}${ticket}`.includes('..')) throw new Error(`not a repo and ticket to wake: ${slug} ${ticket}`);
   if (!existsSync(batchPaths(slug).state)) throw new Error(`${slug} has no autopilot state on this computer (${batchPaths(slug).state})`);
   const at = new Date();
   const file = join(batchPaths(slug).state, 'exits', `${ticket}.${Math.floor(at.getTime() / 1000)}w.json`);
-  writeJsonAtomic(file, { wake: 'lock-offer', ticket, at: at.toISOString() });
+  writeJsonAtomic(file, { wake: why, ticket, at: at.toISOString() });
   return file;
 }
 // The repo's cache folder on disk, whichever batch this is: a worker's Node compile cache, Jest cache

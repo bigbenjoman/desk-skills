@@ -84,6 +84,7 @@ import {
   BATCHES_DIR,
   REPO_DRIVER_LOCK,
   SCREENSHOT_FILE,
+  slugOf,
 } from './desk-env.mjs';
 import { jiraFor } from './desk-findings.mjs';
 import { dragFiles } from './evidence.mjs';
@@ -230,6 +231,10 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'file', path: '<state>/batches/*/archive-ready.json' }, when: SUPERVISED },
   { id: 'supervisor-code', what: 'each tick keeps code in supervisor.json, saying what runs on older code', source: 'docs/guide/autopilot.md "keeps `code` in `<state>/supervisor.json`"',
     window: '15m', evidence: { kind: 'log', path: '<state>/supervisor.json', pattern: '"code":' }, when: SUPERVISED },
+  // The view a map was drawn from, which only a good build writes: a failed one redraws the page alone. Unchanged
+  // inputs are built again after 10 minutes, so a quiet machine leaves it too.
+  { id: 'unblock-map', what: 'each tick rebuilds the unblock maps when something has changed, and at least every 10 minutes', source: 'docs/guide/desk-q.md "tick rebuilds the maps when something has changed"',
+    window: '1h', evidence: { kind: 'file', path: '<autopilot>/unblock/pages/*.json', words: 'a newly built unblock map' }, when: SUPERVISED },
   { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md "merges §0 Default branch into a batch base that is behind and pushes it"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|\\S+ already has everything|.* recreated at )' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base drift: \\S+ is \\d+ behind' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },
@@ -988,7 +993,8 @@ function raisedWords(r) {
 // A finding for each broken flow no open ticket covers. Its id is stable while the flow stays broken
 // at the same last evidence, so a report run again adds nothing new. `raised` (the hourly watch's) keys
 // it by the check that raised it instead, so a flow that breaks again at the same last evidence, after
-// it cleared, is a new finding and not one already filed.
+// it cleared, is a new finding and not one already filed. `raised_in` is the raising repo's slug, which the
+// filed ticket names and triage checks (raised-in.mjs); absent when that repo is unknown.
 export function findingsFor(rows, flows, at = new Date().toISOString(), { raised = null } = {}) {
   return rows.filter((r) => owing(r) && !r.ticket).map((r) => {
     const f = flows.find((x) => x.id === r.id);
@@ -1000,6 +1006,7 @@ export function findingsFor(rows, flows, at = new Date().toISOString(), { raised
         evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source, ...raisedWords(r)],
         fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
         label: 'serious',
+        ...(r.raised_in?.repo ? { raised_in: slugOf(r.raised_in.repo) } : {}),
       },
     });
   });
@@ -1306,9 +1313,9 @@ export async function liveWatchDeps(E, dir) {
 // queue records them (batches.mjs driverOwed) while no live driver owns it, as { gaps: [{ name, why,
 // since }] }. A driver owns a batch while it holds the batch's lock, which the repo's driver points for
 // each batch it covers; while the repo's own lock is held, its driver covers every such batch from its
-// next sweep, so none is a gap. A batch its last pass found idle is left out: that pass read its PRs
-// merged or closed, which its queue may not record yet. `since`: when the supervisor last found the
-// repo's driver stopped (supervisor.json driver.stopped_at), else the last write to its log, else null.
+// next sweep, so none is a gap. A batch its last pass found idle is owed none (batches.mjs foundIdle).
+// `since`: when the supervisor last found the repo's driver stopped (supervisor.json driver.stopped_at),
+// else the last write to its log, else null.
 // `batches` [{ name, queue, state }], the standing batch first; `read(queue)`; `grant(q)` (mergeGrant);
 // `holder(state, lock?)` (mergeDriverHolder).
 export function unownedBatches({ batches, read, grant, holder }) {
@@ -1322,7 +1329,6 @@ export function unownedBatches({ batches, read, grant, holder }) {
   for (const b of batches) {
     let q;
     try { q = read(b.queue); } catch { continue; /* its own tick says the queue is unreadable */ }
-    if (lastField(join(b.state, 'supervisor.json'), 'idle') != null) continue;
     const prs = driverOwed(b, q, grant(q));
     const name = b.name ? `batch ${b.name}` : 'the standing batch';
     if (prs.length && holder(b.state) == null) gaps.push({ name, why: `${name} has ${prs.join(', ')} to merge and no live merge driver`, since });

@@ -1,10 +1,13 @@
 // suite: pass start login: the login a new session starts on, and its preflight at the usage limit
 // layer: L1
+import { nextCheck } from '../desk/bin/capacity-check.mjs';
 import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
+import { passRecord } from '../desk/bin/pass-decisions.mjs';
 import { passCtx } from '../desk/bin/pass/ctx.mjs';
 import {
   freshPick,
+  goResumeHeld,
   goResumeHitLimit,
   limitPreflight,
   noLogin,
@@ -119,10 +122,10 @@ const signedOutState = { state: 'signed out' };
   });
   preflightHitLimit(ctx, { key: 'ABC-3' }, {}, other);
   t('AC3 and the batch goes on', `${ctx.usageHold} ${ctx.usageStop} ${ctx.report.paused.length}`, 'null false 1');
-  ctx.subscriptionHold = null;
+  ctx.subscriptionHolds = [];
   ctx.loginReading = () => ({ five_hour: null, seven_day: { utilization: 0.97, resetsAt: 1900000000 }, at: Date.now() - 40_000, none: ['five_hour'] });
   preflightHitLimit(ctx, { key: 'ABC-3' }, {}, other, { type: 'seven_day', resetsAt: 1900000000 });
-  const { login, vendor, window, pct } = holdUsage(ctx.subscriptionHold);
+  const { login, vendor, window, pct } = holdUsage(ctx.subscriptionHolds[0]);
   t('DS-1829 AC1 the record names that login and its reading, and the batch still goes on', j([login, vendor, window, pct, ctx.usageHold, ctx.usageStop]), j(['spare', 'claude', 'seven_day', 97, null, false]));
 }
 
@@ -208,7 +211,7 @@ const reviewCtx = (limited) => {
   const monthReset = Math.floor(Date.now() / 1000) + 86400;
   const month = goCtx({ why: 'at its monthly limit until x', kind: 'limit', window: 'monthly', resetsAt: monthReset, claude: { five_hour: null, seven_day: null, at: Date.now() - 5000, none: [], others: { monthly: { utilization: 1.02, resetsAt: monthReset } } } });
   repoLogin(month.ctx);
-  t('DS-1829 AC1 AC4 a Go subscription at its limit is the hold the record names, by name', j([holdUsage(month.ctx.subscriptionHold)].map(({ reading_age_s: age, ...rest }) => [rest, age])),
+  t('DS-1829 AC1 AC4 a Go subscription at its limit is the hold the record names, by name', j([holdUsage(month.ctx.subscriptionHolds[0])].map(({ reading_age_s: age, ...rest }) => [rest, age])),
     j([[{ login: 'plus', vendor: 'go', window: 'monthly', pct: 102, resets_at: new Date(monthReset * 1000).toISOString() }, 5]]));
 
   const refused = goCtx({ why: 'key refused (OpenCode answered 401: the key is not valid)', kind: 'key' });
@@ -235,7 +238,7 @@ const reviewCtx = (limited) => {
   t('DS-1277 AC8 a Go window filled mid-pass holds the start before its preflight, failing nothing',
     `${runs.length} ${/: new work waits, as #6 Go Plus is at its 5-hour limit until 14:00; it never moves to another subscription$/.test(r.wait ?? '')} ${r.pre?.failure}`, '0 true null');
   t('DS-1277 AC8 said once as a wait, and later picks this pass wait too', `${late.waits.length} ${late.waits[0]?.[0]} ${repoLogin(late.ctx)} ${late.waits.length}`, '1 usage-reset null 1');
-  const goHeld = (c) => { const { reading_age_s: age, ...rest } = holdUsage(c.subscriptionHold); return j([rest, age < 60]); };
+  const goHeld = (c) => { const { reading_age_s: age, ...rest } = holdUsage(c.subscriptionHolds[0]); return j([rest, age < 60]); };
   t('DS-1829 AC1 the record names the window filled mid-pass, from the check that found it full, not the start gate\'s',
     goHeld(late.ctx), j([{ login: 'plus', vendor: 'go', window: 'five_hour', pct: 100, resets_at: new Date(monthReset * 1000).toISOString() }, true]));
   const check = { state: "accepted", usage: { seven_day: { used: 40 } } };
@@ -246,7 +249,7 @@ const reviewCtx = (limited) => {
   };
   const roomRuns = [];
   t('DS-1277 with room the preflight runs', limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), (vars) => { roomRuns.push(vars); return { failure: null, limit: false, cost: {} }; }).wait ?? roomRuns.length, 1);
-  t('DS-1829 with room there is no hold to record', room.ctx.subscriptionHold ?? null, null);
+  t('DS-1829 with room there is no hold to record', room.ctx.subscriptionHolds?.[0] ?? null, null);
   // Refused all the same: OpenCode names no window, so the record gives the fullest of the check just made.
   Object.assign(room.ctx, { onRepoLogin: () => false, logPreflight: () => {} });
   limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), () => ({ failure: 'x', limit: true, limitWhy: 'x', limitDetails: null, cost: {} }));
@@ -301,8 +304,8 @@ const reviewCtx = (limited) => {
 
   const seen = (h) => { const { reading_age_s: age, ...rest } = holdUsage(h); return j([rest, age >= 90 && age < 100]); };
   const proFull = j([{ login: 'pro', vendor: 'codex', window: 'five_hour', pct: 100, resets_at: new Date(resets * 1000).toISOString() }, true]);
-  t('DS-1829 AC1 a Codex subscription at its limit is the hold the record names, with its reading', seen(full.ctx.subscriptionHold), proFull);
-  t('DS-1829 one signed out is no usage hold', out.ctx.subscriptionHold ?? null, null);
+  t('DS-1829 AC1 a Codex subscription at its limit is the hold the record names, with its reading', seen(full.ctx.subscriptionHolds[0]), proFull);
+  t('DS-1829 one signed out is no usage hold', out.ctx.subscriptionHolds?.[0] ?? null, null);
 
   // DS-1751: a login set off, or a subscription waiting at its usage limit, is a hold set on purpose
   // (ctx.loginHeld, which the pass records for the promised-flow checks); one signed out is not.
@@ -319,7 +322,7 @@ const reviewCtx = (limited) => {
   const latePro = repoLogin(lateFull.ctx);
   lateFull.ctx.codexReading = () => codexFull;
   limitPreflight(lateFull.ctx, 'DS-9', latePro, () => ({ failure: 'x', limit: true, limitWhy: 'x', cost: {} }));
-  t('DS-1829 AC1 and one its preflight found at its limit', seen(lateFull.ctx.subscriptionHold), proFull);
+  t('DS-1829 AC1 and one its preflight found at its limit', seen(lateFull.ctx.subscriptionHolds[0]), proFull);
 
   t('DS-1303 a review on a Codex-coding repo starts on the pass\'s own login', `${reviewPick(ctx)?.login === own} ${j(reviewPick(ctx)?.vars)}`, 'true {}');
   t('DS-1303 a pick on the Codex login reads as the pass\'s own for work that pushes', `${j(reviewOf(ctx, pick)?.vars)} ${j(reviewVars(pick.vars))}`, '{} {}');
@@ -348,6 +351,12 @@ const reviewCtx = (limited) => {
   const gone = codexCtx({ pro: { state: 'signed in' } });
   const g = limitPreflight(gone.ctx, 'DS-9', repoLogin(gone.ctx), () => outPre);
   t('DS-1303 AC7 a Codex preflight that finds it signed out waits for a sign-in, telling the person', `${g.noLogin} ${g.wait} ${/#1 Codex is signed out: sign it in/.test(gone.stalls[0] ?? '')}`, 'true null true');
+  // A hold after slow starts that only the preflight met lifts by itself: a wait, never a failure or a stall.
+  const heldPre = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] held: #1 Codex is held until 2026-12-24T12:10:00.000Z: x\n  HELD   FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
+  const heldAt = codexCtx({ pro: { state: 'signed in' } });
+  const h = limitPreflight(heldAt.ctx, 'DS-9', repoLogin(heldAt.ctx), () => heldPre);
+  t('DS-1936 AC2 a Codex preflight that meets a hold after slow starts waits for it to lift', j([/new work waits: #1 Codex is held until 2026-12-24T12:10:00\.000Z/.test(h.wait ?? ''), heldAt.waits.map((w) => w[0]), heldAt.stalls.length]), j([true, ['timer'], 0]));
+  t('DS-1829 and the decision record is told it is a slow-start wait, not a usage hold', j([heldAt.ctx.subscriptionHolds?.[0] ?? null,heldAt.ctx.slowStartWait, full.ctx.slowStartWait ?? false]), j([null, true, false]));
   const fixGone = codexCtx({ pro: { state: 'signed out' } });
   t('DS-1303 a fix try or handoff on a Codex repo holds while its Codex login is signed out', taskPick(fixGone.ctx) === null, true);
   // DS-1304 AC7: a review fix-up on a Codex-built PR runs as a Codex worker on the repo's subscription.
@@ -379,7 +388,7 @@ const reviewCtx = (limited) => {
   preflightHitLimit(ctx, { key: 'DS-1855' }, {}, repo, null, go, 'seven-day limit');
   t('DS-1855 a base try Go refused names Go', ctx.loginHeld.includes('#4 Go'), true);
   t('DS-1855 a Go refusal does not stop Claude work', !!ctx.usageStop, false);
-  t('DS-1829 AC1 and its hold is recorded on Go', ctx.subscriptionHold?.vendor, 'go');
+  t('DS-1829 AC1 and its hold is recorded on Go', ctx.subscriptionHolds[0]?.vendor, 'go');
 }
 // A Go resume refused at its limit, then a ticket whose Claude login is signed out: the sign-out is still
 // said to the person, and only the resume is among the tickets the hold refused.
@@ -391,13 +400,55 @@ const reviewCtx = (limited) => {
     loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
   goResumeHitLimit(ctx, { key: 'ABC-6' }, {}, { label: '#4 Go' }, 'seven-day limit');
   t('DS-1855 a refused Go resume waits, naming Go', j(waits), j([['usage-reset', 'ABC-6: waits for #4 Go, whose preflight was refused at its usage limit (seven-day limit)']]));
-  t('DS-1829 AC1 and its hold is recorded on Go', ctx.subscriptionHold?.vendor, 'go');
+  t('DS-1829 AC1 and its hold is recorded on Go', ctx.subscriptionHolds[0]?.vendor, 'go');
   t('a refused Go resume logs its preflight as a resume\'s', j(logged), j([['ABC-6', { resume: true }]]));
   t('DS-1855 it leaves new work free to start', ctx.noLoginWhy, null);
   repoLogin(ctx);
   ctx.loginRefused.push('ABC-7');
   t('DS-1855 a signed-out Claude login after it is still said to the person', stalls.length, 1);
   t('DS-1855 and the ticket it stopped is not recorded as held on purpose', j(ctx.loginHeldRec().tickets), j(['ABC-6']));
+}
+
+// DS-1868: one pass meets the limits of two subscriptions, new work on Codex and a paused session on Go. The
+// record keeps the one that resets first, whichever the pass met first, and the batch's next check is set for it.
+{
+  const now = Date.now();
+  const at = (hours) => Math.floor(now / 1000) + hours * 3600;
+  const iso = (s) => new Date(s * 1000).toISOString();
+  const pro = { tool: 'codex', name: 'pro', folder: '~/.codex-logins/pro', dir: '/codex/pro', configDir: '/codex/pro', rule: 'in rotation', seq: 0 };
+  const go = { name: 'plus', label: '#6 Go Plus', key_file: '/keys/plus.key' };
+  const spare = { tool: 'claude', name: 'spare', folder: '~/.claude-spare', dir: '/spare', configDir: '/spare' };
+  const waits = {
+    codex: { key: 'ABC-1', kind: 'new', verdict: 'held', reason: 'no-login', stage: '0', pool: { login: 'pro', vendor: 'codex' } },
+    go: { key: 'ABC-2', kind: 'resume', verdict: 'held', reason: 'usage', stage: '3', pool: { login: 'plus', vendor: 'go' } },
+    claude: { key: 'ABC-3', kind: 'resume', verdict: 'held', reason: 'usage', stage: '3', pool: { login: 'spare', vendor: 'claude' } },
+  };
+  // The check left by a pass that met limits on Codex, Go and another Claude login, in the order `met` lists
+  // them, each at the reset `resets` gives it, with a ticket waiting on each of `waiting` and `kept` the
+  // check it had before.
+  const checkAfter = (met, resets, waiting, kept) => {
+    const { ctx } = fakeCtx({ pro: { state: 'signed in' } }, { repoSub: { login: null, codex: pro, email: null, source: 'row' }, subs: { logins: [pro], go: [] },
+      sayWait: () => {}, logPreflight: () => {}, onRepoLogin: () => false, loginReading: () => null,
+      codexReading: () => ({ until: resets.codex, claude: { five_hour: { utilization: 1, resetsAt: resets.codex }, seven_day: null, at: now, none: ['seven_day'] } }), goStanding: () => ({ why: 'at its 5-hour limit', window: 'five_hour', resetsAt: resets.go, claude: null }) });
+    const meet = { codex: () => repoLogin(ctx), go: () => goResumeHeld(ctx, go), claude: () => preflightHitLimit(ctx, { key: 'ABC-3' }, {}, spare, { type: 'five_hour', resetsAt: resets.claude }) };
+    for (const vendor of met) meet[vendor]();
+    const line = passRecord({ at: new Date(now).toISOString(), repo: 'acme__w', limits: ctx.subscriptionHolds, kept, everyMs: 180_000, candidates: waiting.map((vendor) => waits[vendor]) });
+    const check = nextCheck(kept, line, { now, random: () => 0 });
+    return j(check && [check.event, check.pool.vendor, check.resets_at]);
+  };
+  const bothWays = (name, met, resets, want, { waiting = met, kept = null } = {}) => {
+    for (const order of [met, [...met].reverse()]) t(`DS-1868 ${name}, ${order.join(' then ')}`, checkAfter(order, resets, waiting, kept), j(want));
+  };
+  bothWays('Go resets first', ['codex', 'go'], { codex: at(3), go: at(1) }, ['reset', 'go', iso(at(1))]);
+  bothWays('Codex resets first', ['codex', 'go'], { codex: at(1), go: at(3) }, ['reset', 'codex', iso(at(1))]);
+  bothWays('a Go reset past and not confirmed is retried first', ['codex', 'go'], { codex: at(1), go: at(-1) }, ['retry', 'go', iso(at(-1))]);
+  const tried = { v: 1, event: 'retry', pool: { vendor: 'go', login: 'plus' }, resets_at: iso(at(-1)), set_at: iso(at(-0.1)), due_at: iso(at(0)), tries: 4 };
+  bothWays('but not once its retries have backed off past the Codex reset', ['codex', 'go'], { codex: at(0.1), go: at(-1) }, ['reset', 'codex', iso(at(0.1))], { kept: tried });
+  bothWays('a Claude limit with no known reset gives way', ['claude', 'go'], { claude: null, go: at(3) }, ['reset', 'go', iso(at(3))]);
+  bothWays('so does one whose reset has passed', ['claude', 'go'], { claude: at(-1), go: at(3) }, ['reset', 'go', iso(at(3))]);
+  // A review worker's limit: sooner, and no ticket waits on its login.
+  bothWays('a limit no ticket waits on gives way to Codex', ['codex', 'claude'], { codex: at(3), claude: at(1) }, ['reset', 'codex', iso(at(3))], { waiting: ['codex'] });
+  bothWays('and to Go', ['go', 'claude'], { go: at(3), claude: at(1) }, ['reset', 'go', iso(at(3))], { waiting: ['go'] });
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

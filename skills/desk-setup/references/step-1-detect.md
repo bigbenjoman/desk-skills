@@ -485,6 +485,11 @@ How to turn what you find into rows:
   needs, one span each in the Build form: a `generate` script, `prisma generate` where there is a
   `schema.prisma`, an OpenAPI or GraphQL codegen step. Workers may run exactly these and nothing
   wider, with no lock. `none` is a fine answer, and changes nothing.
+- **Generated files.** Propose the tracked files a command writes: what §4 Codegen, a docs or client
+  generator or a test run rewrites, and files whose header says they are generated, as the narrowest
+  globs that cover them (`` `docs/reference/**` ``). Say that with §3b "Unblock pass" `on` desk
+  discards uncommitted changes to them, their diff saved first, where they alone freeze a worktree, so
+  a file anyone edits by hand never goes in. `none` is the default, and discards nothing.
 - **Storybook.** Propose it where a package has a `.storybook/` folder: the static build (`storybook
   build`, often a `build-storybook` script), never `storybook dev`, in its directory and through the
   package manager as its scripts run it, e.g. `` `apps/web: pnpm build-storybook` ``. Workers run
@@ -594,7 +599,12 @@ How to turn what you find into rows:
   'messages|locales|i18n'`, e.g. `` `messages/**: ux-copywriter` ``), or the component globs where
   copy lives inline. Each is declinable like any other rule.
 - **People.** For a solo repo propose `you` in every role and say so. For a team repo, propose from
-  collaborators and CODEOWNERS; the user names the roles.
+  collaborators and CODEOWNERS; the user names the roles. Name every code reviewer with their GitHub
+  handle: a PR the user opened needs the approval of one who is not the user.
+- **Environments you cannot reach (§4).** Unless Staging and Production are both `none`, ask which of
+  the two the user holds no credentials for (`staging`, `production`, or `none`) and, for each one
+  named, who has them: the Staging owner or Production owner row of §4 People, where `none` leaves it
+  to the Infra and security owner. needs-you then lists a step that needs them as that person's.
 - **Git author (§1).** Propose the most common identity on the user's own commits across every
   branch, from the detect block: it leaves out commits GitHub committed (squash and web merges, whose
   author is the `id+login@users.noreply.github.com` address GitHub stamps), which fill a squash-merge

@@ -799,7 +799,7 @@ export function cellCall(t, pr, cfg) {
     return { ...person(said, fix), crashed: crash };
   }
   if (t.images_reported === true && t.images_uploaded !== true) {
-    return { ...person(`${left}, whose files are saved, but config §3 pr-images leaves their upload to you`, `approve it with \`DESK_UPLOAD_APPROVED=1 node ~/.claude/desk/bin/upload-images.mjs ${n} <its screenshot directory>\``), unapproved: true };
+    return { ...person(`${left}, whose files are saved, but config §3 pr-images leaves their upload to a person`, `approve it with \`DESK_UPLOAD_APPROVED=1 node ~/.claude/desk/bin/upload-images.mjs ${n} <its screenshot directory>\``), unapproved: true };
   }
   // Files desk holds for every cell (cfg.missingShots found none missing) that no upload was tried for:
   // the pass's own upload puts them in (KAN-629: a worker that captured but never printed
@@ -833,7 +833,7 @@ export function cellPlan(t, pr, cfg) {
     if (c.call === 'wait') return `${wf} is taking it now`;
     if (c.call === 'evidence-failed') return `${wf} ${c.conclusion === 'failure' ? 'failed' : 'filled none of its cells'}, so desk fixes the workflow for the repo and runs it again`;
     if (c.call === 'capture' && c.files.includes(file)) return spent ? "desk's capture try could not take it" : 'a capture worker takes it at the next pass';
-    if (c.unapproved) return 'its file is saved, and config §3 pr-images leaves its upload to you';
+    if (c.unapproved) return 'its file is saved, and config §3 pr-images leaves its upload to a person';
     if (c.call === 'upload') return 'desk holds its file and uploads it at the next pass';
     if (/^its evidence workflow/.test(c.why ?? '')) return `${wf} ran and could not take it`;
     return 'desk holds its file but could not put it in the body';

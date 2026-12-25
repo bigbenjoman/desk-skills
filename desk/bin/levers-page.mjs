@@ -65,9 +65,9 @@ export function bannerHtml(age, since, failed, now, sups, clock) {
 }
 
 // ---- small formatters ---------------------------------------------------------------------------------
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
+export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const DASH = '—';
 const MINUS = '−';
 const basename = (p) => String(p ?? '').split('/').pop();

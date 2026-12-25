@@ -102,15 +102,24 @@ console.log(JSON.stringify(d));
 EOF
 # The unblock pass (DS-1130, DS-1810): `push`, which an idle tick runs, gives whatever $T/unblock.json holds,
 # else nothing to push; `step`, which every tick runs, whatever $T/unblock-step.json holds, else no line. Each
-# step's arguments go in unblock-step.calls.
+# step's arguments go in unblock-step.calls. `starting`, run before the merge driver starts, gives whatever
+# $T/unblock-starting.json holds, else no line, and its arguments go in unblock-starting.calls after how many
+# drivers had started by then. The tick each names goes in unblock-tick.calls instead, after the command.
 cat > "$T/bin/unblock-pass.mjs" <<EOF
 import { appendFileSync, readFileSync } from 'node:fs';
-const push = process.argv[2] === 'push';
-if (!push) appendFileSync('$T/unblock-step.calls', \`\${process.argv.slice(2).join(' ')}\\n\`);
+const [cmd, ...args] = process.argv.slice(2), push = cmd === 'push', starting = cmd === 'starting';
+const rest = args.filter((a) => !a.startsWith('--tick='));
+let calls = 0;
+try { calls = readFileSync('$T/driver.batches', 'utf8').trim().split('\\n').length; } catch {}
+if (starting) appendFileSync('$T/unblock-starting.calls', \`\${calls} \${rest.join(' ')}\\n\`);
+else if (!push) appendFileSync('$T/unblock-step.calls', \`\${[cmd, ...rest].join(' ')}\\n\`);
+if (!push) appendFileSync('$T/unblock-tick.calls', \`\${cmd} \${args.find((a) => a.startsWith('--tick='))}\\n\`);
 let d = push ? { push: null } : { lines: [] };
-try { d = JSON.parse(readFileSync(push ? '$T/unblock.json' : '$T/unblock-step.json', 'utf8')); } catch {}
+try { d = JSON.parse(readFileSync(push ? '$T/unblock.json' : starting ? '$T/unblock-starting.json' : '$T/unblock-step.json', 'utf8')); } catch {}
 console.log(JSON.stringify(d));
 EOF
+# The unblock map's refresh each tick runs: nothing to build. test_supervisor_batches.sh links the real one.
+echo "console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));" > "$T/bin/unblock-refresh.mjs"
 # The maintenance step an idle tick runs: no window.
 echo "console.log(JSON.stringify({ hold: false, lines: [] }));" > "$T/bin/maintenance.mjs"
 link_bin "$B" "$T/bin"

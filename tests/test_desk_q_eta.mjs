@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildHistory, recordMerge, readHistory, firstSpawnFromLogs } from '../desk/bin/desk-q-eta.mjs';
+import { cleanEnv, dropLogin } from './desk_q_env.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -39,7 +40,7 @@ function world({ tickets, logs = {}, sizes = {}, merged = {} }) {
   // A worker runs this with DESK_REPO_DIR on its real checkout, and that repo's origin outranks
   // DESK_GH_REPO, so drop the inherited repo pins and force the fixture repo. (Not otherRepoEnv:
   // importing desk-env.mjs here would load it before the forecast below points HOME at its fixtures.)
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DESK_REPO')));
+  const inherited = Object.fromEntries(Object.entries(cleanEnv()).filter(([k]) => !k.startsWith('DESK_REPO')));
   const env = { ...inherited, PATH: `${join(T, 'stub')}:${process.env.PATH}`, DESK_QUEUE: join(T, 'queue.json'), DESK_AUTOPILOT_STATE: state, DESK_GH_REPO: 'acme/widgets', DESK_REPO_OVERRIDE: 'acme/widgets', DESK_HOME: join(T, 'deskhome') };
   const run = (script, ...args) => spawnSync(process.execPath, [join(BIN, script), ...args], { cwd: T, env, encoding: 'utf8' });
   const lines = () => readHistory(state) ?? [];
@@ -215,7 +216,7 @@ t('DS-161 AC1: one line per unfinished ticket, with its key and state', dsRows.m
 t('DS-161 AC1: the running and ready rows carry a start and a ship time', [/^ {2}DS-1\s+● running\s+running\s+\S/.test(dsRows[0]), /^ {2}DS-2\s+○ ready\s+now\s+\S/.test(dsRows[1])], [true, true]);
 t('DS-161 AC1: when is an alias of ships', cli('when', 'desk-skills', '--plain').stdout.split('\n').filter((l) => /^ {2}DS-\d+ /.test(l)).length, 4);
 
-Object.assign(process.env, zenv);
+Object.assign(dropLogin(), zenv);
 delete process.env.COLORFGBG;
 delete process.env.COLORTERM;
 const Q = await import(DESK_Q);
@@ -363,7 +364,7 @@ writeFileSync(gHist, gHistText);
 // ---- AC2: the merge time goes beside the saved estimate
 const gQueue = join(zenv.DESK_HOME, 'repos', 'acme__gamma', 'queue.json');
 const merge = (key, when) => spawnSync(process.execPath, [join(BIN, 'queue.mjs'), 'merged', key, when], { encoding: 'utf8',
-  env: { ...process.env, ...zenv, DESK_QUEUE: gQueue, DESK_AUTOPILOT_STATE: stateOf('gamma'), DESK_GH_REPO: 'acme/gamma' } });
+  env: cleanEnv({ ...zenv, DESK_QUEUE: gQueue, DESK_AUTOPILOT_STATE: stateOf('gamma'), DESK_GH_REPO: 'acme/gamma' }) });
 const m1 = merge('G-1', iso(FIXED + 3 * HOUR));
 t('DS-162 AC2: queue.mjs merged exits 0 and says the estimate was kept', [m1.status, /first estimate kept with its merge/.test(m1.stdout)], [0, true]);
 t('DS-162 AC2: the merge time is saved beside the estimate', readEstimates(stateOf('gamma')).get('G-1'), { ...g1, merged_at: iso(FIXED + 3 * HOUR) });
