@@ -107,15 +107,16 @@ async function record(argv) {
 // An ISO time, a time to the minute in UTC as the pass prints one, or epoch seconds or milliseconds
 // (with a fraction where it is a file's mtimeMs, as a usage reading's is);
 // or an elapsed time as worker-cost.mjs wallTime ("0m 01s", "2h 05m") or gate.mjs prints one
-// ("2h 5m", "15d 12h", or under an hour a bare "4m"), the pass's word form ("red for 487 minutes"),
-// or an age in seconds alone ("started 154s ago", usage-probe.mjs), which two runs a second apart
+// ("2h 5m", "15d 12h", or under an hour a bare "4m"), merge-stages.mjs fmt's hours to a tenth ("770.5h",
+// "2h"), the pass's word form ("red for 487 minutes"), or an age in seconds alone ("started 154s ago", usage-probe.mjs), which two runs a second apart
 // print differently.
-const TIME = /\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?|\b\d{4}-\d\d-\d\d \d\d:\d\d UTC\b|\b1\d{9}(?:\d{3}(?:\.\d+)?)?\b|\b\d+d \d\d?h\b|\b\d+h \d\d?m\b|\b\d+m \d\ds\b|\b\d+m\b(?! \d)|\b\d+ minutes?\b|\b\d+s(?= ago\b)/g;
+const TIME = /\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?|\b\d{4}-\d\d-\d\d \d\d:\d\d UTC\b|\b1\d{9}(?:\d{3}(?:\.\d+)?)?\b|\b\d+d \d\d?h\b|\b\d+h \d\d?m\b|\b\d+m \d\ds\b|\b\d+(?:\.\d+)?h\b(?! \d)|\b\d+m\b(?! \d)|\b\d+ minutes?\b|\b\d+s(?= ago\b)/g;
 const SPAN = /^(\d+)([dhm]) (\d\d?)([hms])$/;
 // gate.mjs since's span under an hour, or the pass's word form: whole minutes alone ("0m", "59m", "487 minutes").
 const MINUTES = /^(\d+)(?:m| minutes?)$/;
+const HOURS = /^(\d+(?:\.\d+)?)h$/;
 const SECONDS = /^(\d+)s$/;
-const isSpan = (t) => SPAN.test(t) || MINUTES.test(t) || SECONDS.test(t);
+const isSpan = (t) => SPAN.test(t) || HOURS.test(t) || MINUTES.test(t) || SECONDS.test(t);
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 // A scratch dir a run made: in a suite's own temporary directory under tests/run.sh's run dir
 // (desk-test.XXXXXX/tmp.<i>, or s.<i> resolved), wherever that run dir is, or else under the system's
@@ -271,10 +272,11 @@ const SLACK = 15_000;
 // An elapsed wall time reads as its length in ms, which is matched as a time is, within the slack.
 const UNIT = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
 const spanMs = (m) => Number(m[1]) * UNIT[m[2]] + Number(m[3]) * UNIT[m[4]];
-const ms = (t) => { if (t.endsWith(JITTERED)) t = t.slice(0, -JITTERED.length); const m = SPAN.exec(t), mm = MINUTES.exec(t), ss = SECONDS.exec(t); return m ? spanMs(m) : mm ? Number(mm[1]) * UNIT.m : ss ? Number(ss[1]) * UNIT.s : /^\d+(?:\.\d+)?$/.test(t) ? Number(t) * (t.length === 10 ? 1000 : 1) : Date.parse(t.replace(/ (\d\d:\d\d) UTC$/, 'T$1Z')); };
+const ms = (t) => { if (t.endsWith(JITTERED)) t = t.slice(0, -JITTERED.length); const m = SPAN.exec(t), hh = HOURS.exec(t), mm = MINUTES.exec(t), ss = SECONDS.exec(t); return m ? spanMs(m) : hh ? Number(hh[1]) * UNIT.h : mm ? Number(mm[1]) * UNIT.m : ss ? Number(ss[1]) * UNIT.s : /^\d+(?:\.\d+)?$/.test(t) ? Number(t) * (t.length === 10 ? 1000 : 1) : Date.parse(t.replace(/ (\d\d:\d\d) UTC$/, 'T$1Z')); };
 // A time printed to the minute is up to a minute short of the time it stands for, as an elapsed time
-// is up to one of its smaller unit short: a minute for "2h 05m", an hour for "15d 12h".
-const slack = (t) => { if (t.endsWith(JITTERED)) return SLACK + HOLD_JITTER_MS; const m = SPAN.exec(t); return SLACK + (/ UTC$/.test(t) || MINUTES.test(t) ? 60_000 : m ? UNIT[m[4]] : 0); };
+// is up to one of its smaller unit short: a minute for "2h 05m", an hour for "15d 12h". Hours rounded
+// to a tenth ("770.5h") are six minutes from the next.
+const slack = (t) => { if (t.endsWith(JITTERED)) return SLACK + HOLD_JITTER_MS; const m = SPAN.exec(t); return SLACK + (/ UTC$/.test(t) || MINUTES.test(t) ? 60_000 : HOURS.test(t) ? 360_000 : m ? UNIT[m[4]] : 0); };
 // The end of a GitHub budget hold the pass prints ("GitHub reads are held for the budget until <time>")
 // is the refusal's reset, or the next :05 past the hour, plus a random share of up to a minute
 // (gh-budget.mjs REFUSAL_JITTER_MS), or an empty bucket's reset plus a share of up to two minutes hashed

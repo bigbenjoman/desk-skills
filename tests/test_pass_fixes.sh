@@ -340,8 +340,8 @@ check "DS-614 AC4 and the item says so" 'echo "$out" | grep -qF "FB-4: BASE RED 
 # DS-850: main as the merge driver records it red (base-red.mjs), after desk merged #801 and #802.
 redrec(){ printf '%s\n' '{"branch":"main","sha":"'"$MB5"'","checks":[{"name":"Lint","sha":"'"$MB5"'","url":"https://github.com/acme/widgets/actions/runs/77"}],"merges":[{"pr":802,"ticket":"FB-0","sha":null,"at":null},{"pr":801,"ticket":null,"sha":null,"at":null}],"repair_key":"base-red-main","since":"'"$1"'","at":"'"$1"'"}' > "$T/state-fb/base-red.json"; }
 isoago(){ node -e 'console.log(new Date(Date.now() - Number(process.argv[1]) * 1000).toISOString())' "$1"; }
-# Each spell below starts as it is recorded: dated back, it would take in an earlier case's repair or not
-# by how fast the machine ran the suite.
+# A spell below starts as it is recorded or at a fixed date, never seconds back: that would take in an
+# earlier case's repair or not by how fast the machine ran the suite.
 # A record the driver last wrote two hours ago was left by a driver that stopped: it says nothing now.
 redrec "$(isoago 7200)"
 out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
