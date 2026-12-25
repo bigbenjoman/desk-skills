@@ -265,7 +265,7 @@ report() { o="$OUT/$1.out"; read -r rc took cpu runs rc1 last <"$OUT/$1.done"
 # Each suite over its budget (overs, `<index>=<CPU ms>`), judged once every suite has run, as the
 # runner's speed is read from all of them. GitHub keeps a step's first 10 error lines, so the line that
 # says only budgets failed comes before each suite's own.
-judge_budgets() { local x i last over errors="" blown=""
+judge_budgets() { local x i last over slack=0 errors="" blown=""
   for x in $overs; do
     i=${x%%=*}; last=${x#*=}
     runner_slack "${name[$i]}" "$used" "$recorded"
