@@ -90,8 +90,9 @@ const LINES = {
   'pass/report.mjs': [["waitOn(key ?? null, 'step', l)", QUEUE]],
   'pass/shared.mjs': [],
   'pass/spawn-loop.mjs': [['may still push to', QUEUE]],
-  'pass/start-cloud.mjs': [['since its ${past} and new work starts on login', MACHINE], ['since ${desk.why}. It stays queued', MACHINE], ['adapter to be qualified', MACHINE]],
-  'pass/start-local.mjs': [['its fixtures could not be copied', MACHINE], ['fixture ${name} was not copied', MACHINE], ['Decisions were not compared', MACHINE], ["talkCause = 'step'", QUEUE]],
+  'pass/start-basefix.mjs': [['its last session is not known to have ended', MACHINE]],
+  'pass/start-cloud.mjs': [['since ${desk.why}. It stays queued', MACHINE], ['adapter to be qualified', MACHINE]],
+  'pass/start-local.mjs': [['but its session is not known to have ended', MACHINE], ['its fixtures could not be copied', MACHINE], ['fixture ${name} was not copied', MACHINE], ['Decisions were not compared', MACHINE], ["talkCause = 'step'", QUEUE]],
   'pass/talk-holds.mjs': [["cause = 'step'", QUEUE], ['function claimCause(', QUEUE]],
   'pass/tracker-done.mjs': [['config §4 Done state is not set', MACHINE]],
   'pass/unblock.mjs': [['moving it there was refused', QUEUE]],
@@ -130,7 +131,7 @@ const PUSHES = {
 };
 const REPO = 'the repo\'s default branch or its production, which no ticket\'s assignee has';
 const ITEMS = {
-  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['codexStopItem(', MACHINE]],
+  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['loginOwnerItem(', MACHINE], ['codexStopItem(', MACHINE]],
   'needs-you-uploads.mjs': [['pageItems(', MACHINE], ['faultItems(', MACHINE]],
   'needs-you.mjs': [
     ['unsetItem(', MACHINE], ['gapItem(', MACHINE], ['artifactsItem(', 'a design only the person\'s session can read'], ['templatesItem(', MACHINE], ['noPrItem(', QUEUE],
