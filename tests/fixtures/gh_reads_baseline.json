@@ -53,6 +53,7 @@
   "desk/bin/pass/pr-lists.mjs": 5,
   "desk/bin/pass/pr-read.mjs": 6,
   "desk/bin/pass/promotion-open.mjs": 2,
+  "desk/bin/pass/repair-reads.mjs": 1,
   "desk/bin/pass/start-basefix.mjs": 1,
   "desk/bin/pass/start-cloud.mjs": 1,
   "desk/bin/pass/start-local.mjs": 1,

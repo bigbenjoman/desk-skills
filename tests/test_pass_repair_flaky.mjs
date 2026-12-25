@@ -1,5 +1,5 @@
 // suite: pass phase: a red-base repair kept because the red check is flaky (its read, the PR note, needs-you's rows)
-// layer: L1
+// layer: L2
 // covers: desk/bin/pass/repair-flaky.mjs desk/bin/pass/repair-reads.mjs
 // A real scratch repo with an origin; gh is stubbed through the pass context's shOut.
 import { execFileSync } from 'node:child_process';
