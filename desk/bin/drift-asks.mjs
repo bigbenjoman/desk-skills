@@ -7,11 +7,13 @@
 //                                              and logged as desk's decision, and put the rest, which need
 //                                              the person, on its needs-you list as one ask
 // The ask carries the rows (`rows`, settles 'drift'), so the next install replaces it and a pass drops
-// it once the config has them all (pass.mjs, settleDrift).
+// it once the config has them all (pass.mjs, settleDrift). Answered, it settles its rows (asks.mjs,
+// settledRows): one still missing is asked again only once the template's text for it changes.
 import {
   addAsk,
   readAsks,
   settleDrift,
+  settledRows,
 } from './asks.mjs';
 import {
   ROWS,
@@ -197,9 +199,8 @@ export function takeRows(config, taken, { slug, state, short = null, template } 
   return { done, failed, unlogged };
 }
 
-// One repo's drift: the rows desk takes itself (`taken`, each { m, value, why }), the rest (`left`), and
-// the ask for them ({ text, rows }, null with none). `short` names the release.
-export function driftAsk(config, { root = null, short = null, template, devDirs = [], upToDate } = {}) {
+// One repo's drift: the rows desk takes itself (`taken`, each { m, value, why }) and the rest (`left`).
+function driftRows(config, { root = null, template, devDirs = [], upToDate } = {}) {
   const { missing } = E.configDrift({ config, root, ...(template ? { template } : {}) });
   const taken = [], left = [];
   for (const m of missing) {
@@ -207,7 +208,22 @@ export function driftAsk(config, { root = null, short = null, template, devDirs 
     if (c?.leave) continue;
     if (c) taken.push({ m, ...c }); else left.push(m);
   }
-  return { taken, left, ask: askFor(left, short) };
+  return { taken, left };
+}
+
+const rowRef = (m) => `§${m.section} ${m.label}`;
+// A MISSING row's template text, by which a later release's change to it is told.
+const rowText = (m, template) => (E.templateRowLine({ section: m.section, row: rowName(m), ...(template ? { template } : {}) }) ?? '').replace(/\s+/g, ' ');
+
+// What changed between two texts of a row: the words between their common start and end.
+const SAID_MAX = 200;
+export function changeOf(was, now) {
+  const a = was.split(' '), b = now.split(' ');
+  while (a.length && b.length && a[0] === b[0]) { a.shift(); b.shift(); }
+  while (a.length && b.length && a.at(-1) === b.at(-1)) { a.pop(); b.pop(); }
+  const said = (ws) => { const s = ws.join(' '); return `"${s.length > SAID_MAX ? `${s.slice(0, SAID_MAX)}…` : s}"`; };
+  if (!a.length) return `now also says ${said(b)}`;
+  return b.length ? `said ${said(a)}, now says ${said(b)}` : `no longer says ${said(a)}`;
 }
 
 // What a standing row's answer has desk do, for `what` (its capability, as the template names it).
@@ -229,13 +245,23 @@ const standingOptions = (m) => {
 // Any other row's options, each with what taking it changes.
 const otherOptions = (m) => `§${m.section} ${m.label}: set it to /desk-setup's recommendation (recommended): desk reads that value for the row from then on; or leave it: desk keeps reading it as unset, as it did before this release`;
 
-// The ask for MISSING rows that need the person: { text, rows, contract }, or null with none. Its
-// contract (needs-you-contract.mjs) says what each option changes and what desk does while unanswered.
-function askFor(left, short) {
+// The ask for MISSING rows that need the person: { text, rows, rowText, changed, contract }, or null with
+// none. `texts` is each row's template text now and `settled` the rows an earlier answer settled: one whose
+// text is as it was answered is left out, and one whose text changed is asked again, naming the change
+// (`changed`, those rows). Its contract (needs-you-contract.mjs) says what each option changes and what desk
+// does while unanswered.
+function askFor(missing, short, { texts, settled }) {
+  const left = missing.filter((m) => settled[rowRef(m)]?.text !== texts[rowRef(m)]);
   if (!left.length) return null;
-  const rows = left.map((m) => `§${m.section} ${m.label}`);
+  const rows = left.map(rowRef);
   const standing = left.filter((m) => m.keep), other = left.filter((m) => !m.keep);
-  const text = `${DRIFT_PREFIX} desk${short ? ` ${short}` : ''} added ${rows.length === 1 ? 'a config row' : `${rows.length} config rows`} this repo's config lacks that need you: ${rows.join('; ')}. Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first`;
+  const changed = rows.filter((r) => settled[r]), added = rows.filter((r) => !settled[r]);
+  const count = (rs) => (rs.length === 1 ? 'a config row' : `${rs.length} config rows`);
+  const did = [
+    ...(added.length ? [`added ${count(added)} this repo's config lacks that need you: ${added.join('; ')}`] : []),
+    ...(changed.length ? [`changed ${count(changed)} you answered before, which this repo's config still lacks: ${changed.map((r) => `${r} ${changeOf(settled[r].text, texts[r])}`).join('; ')}`] : []),
+  ];
+  const text = `${DRIFT_PREFIX} desk${short ? ` ${short}` : ''} ${did.join('. It also ')}. Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first`;
   const contract = {
     blocked: `nothing desk does today: ${rows.length === 1 ? 'the row stays' : 'the rows stay'} unset`,
     why_you: standing.length
@@ -244,7 +270,7 @@ function askFor(left, short) {
     recommendation: [...standing.map(standingOptions), ...other.map(otherOptions)].join('. '),
     if_silent: `nothing changes: ${standing.length ? `an unset standing row reads the rows it replaces (or ask, for a production class)${other.length ? ', and ' : ''}` : ''}${other.length ? 'an unset row reads as it did before this release' : ''}`,
   };
-  return { text, rows, contract };
+  return { text, rows, rowText: Object.fromEntries(rows.map((r) => [r, texts[r]])), changed, contract };
 }
 
 // For each configured repo, replaces its drift ask with the current one (none where nothing is
@@ -263,24 +289,28 @@ export function recordDriftAsks({ short = null, repos = E.configuredRepos(), tem
       const root = (() => { try { return E.configFileRoot(config); } catch { return null; } })();
       const state = E.batchPaths(slug).state;
       let known;
-      const drift = driftAsk(config, { root, short, template, devDirs: devDirsOf(slug, cfgRoot), upToDate: () => (known === undefined ? (known = upToDate(ghRepo, slug)) : known) });
+      const drift = driftRows(config, { root, template, devDirs: devDirsOf(slug, cfgRoot), upToDate: () => (known === undefined ? (known = upToDate(ghRepo, slug)) : known) });
       const { done: set, failed, unlogged } = drift.taken.length ? takeRows(config, drift.taken, { slug, state, short, template }) : { done: [], failed: [], unlogged: [] };
       if (set.length) lines.push(`${slug} had ${set.length} config row(s) desk set itself, each noted as desk's${unlogged.length ? '' : ' and in the check-in digest'} (${set.join('; ')})`);
       if (unlogged.length) lines.push(`${slug}'s decision log could not be written for ${unlogged.join('; ')}: the check-in digest does not list ${unlogged.length === 1 ? 'it' : 'them'}`);
       // A row desk could not write goes to the person with the rest.
-      const a = failed.length ? askFor([...drift.left, ...failed.map((f) => f.m)], short) : drift.ask;
-      // An earlier install's ask naming other rows goes; one naming these same rows stays as it is, so
-      // the person's not-now on it holds.
-      const same = (old) => a != null && old.rows.length === a.rows.length && old.rows.every((r, i) => r === a.rows[i]);
+      const rest = [...drift.left, ...failed.map((f) => f.m)];
+      const texts = Object.fromEntries(rest.map((m) => [rowRef(m), rowText(m, template)]));
+      const settled = settledRows(state, texts);
+      const a = askFor(rest, short, { texts, settled });
+      // An earlier install's ask naming other rows goes, and one naming an older change to a row; one naming
+      // these same rows stays as it is, so the person's not-now on it holds.
+      const same = (old) => a != null && old.rows.length === a.rows.length && old.rows.every((r, i) => r === a.rows[i])
+        && a.changed.every((r) => old.row_text?.[r] === texts[r]);
       settleDrift(state, (old) => !same(old));
       if (!a) continue;
       const kept = readAsks(state).find((x) => x.settles === 'drift' && Array.isArray(x.rows) && same(x));
-      // A kept ask takes this one's contract, so one an earlier release raised says it too.
-      const { id } = kept ? addAsk(state, kept.text, Date.now(), { contract: a.contract }) : addAsk(state, a.text, Date.now(), { rows: a.rows, settles: 'drift', contract: a.contract });
+      // A kept ask takes this one's contract and row texts, so one an earlier release raised has them too.
+      const { id } = addAsk(state, kept?.text ?? a.text, Date.now(), { rows: a.rows, rowText: a.rowText, settles: 'drift', contract: a.contract });
       lines.push(`${slug} lacks ${a.rows.length} config row(s) this release has that need the person (${a.rows.join(', ')}), now on its needs-you list as ask:${id}`);
     } catch (e) { lines.push(`${slug}'s drift could not be checked or recorded (${String(e?.message ?? e).split('\n')[0]})`); }
   }
-  return lines.length ? lines : ['no configured repo lacks a config row this release has'];
+  return lines.length ? lines : ['no configured repo lacks a config row this release has that you have not answered'];
 }
 
 const isMain = (() => {
