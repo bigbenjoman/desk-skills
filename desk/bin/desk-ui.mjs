@@ -1326,8 +1326,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let why;
     try {
       const subs = readSubscriptions(E.subscriptionsPath()), owners = Owners.subscriptionOwners({ subs });
-      if (owners.reaches(kind, name)) return refuse(res, 403, 'restricted', `This subscription ${Owners.RESTRICTED_WHY}`);
-      why = subs.errors.length ? `desk can't read ${tilde(E.subscriptionsPath())}: ${Owners.ownErrors(subs.errors, owners).join('; ')} Fix those rows first.` : goNameWhy(subs, name, kind);
+      // goNameWhy matches a name whatever its case, and gives the one listed.
+      const taken = goNameWhy(subs, name, kind);
+      if (owners.reaches(kind, name) || owners.mayName(taken)) return refuse(res, 403, 'restricted', `This subscription ${Owners.RESTRICTED_WHY}`);
+      why = subs.errors.length ? `desk can't read ${tilde(E.subscriptionsPath())}: ${Owners.ownErrors(subs.errors, owners).join('; ')} Fix those rows first.` : taken;
     } catch (e) { console.error(`desk-ui: key file: ${e.message}`); return refuse(res, 500, 'read', "Could not read this computer's subscriptions; see the server log."); }
     if (why) return refuse(res, 409, 'name', `${why}.`);
     try { mkdirSync(keysFolder(kind), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: key file: ${e.message}`); }
@@ -1429,7 +1431,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (done.refused) return refuse(res, 400, 'refused', done.refused.replace(E.FALLBACK_REFUSED_PREFIX, ''));
     feed.changed();
     let chain = null;
-    try { const { Q, all } = await loadAll(); chain = Q.fallbackChainJson(all); } catch (e) { console.error(`desk-ui: fallback: ${e.message}`); }
+    try { const owners = Owners.ownersOverTime(), { Q, all } = await loadAll(); chain = Owners.ownChain(Q.fallbackChainJson(all), owners.again()); } catch (e) { console.error(`desk-ui: fallback: ${e.message}`); }
     return send(res, 200, { fallback_chain: chain });
   }
 

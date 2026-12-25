@@ -20,6 +20,7 @@ import { claudeLogins } from './claude-logins.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import { ENDPOINTS, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { defaultLogin, GO, goRow, keyPath, KIND_LABEL, KINDS, login,loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, subscriptionPools, toolDefault, withBenchGo } from './logins.mjs';
+import { vendorKind } from './machine.mjs';
 import { othersHere, sessionOwner } from './models-owner.mjs';
 import { accountHash, claimsOf } from './models-store.mjs';
 
@@ -236,9 +237,7 @@ export function ownWords(ran, owners) {
 
 // A login a pass's line names (pass-decisions.mjs), { vendor, login }: hidden where it is not known to be yours, as
 // one with no name is.
-// Every other vendor's word is its kind.
-const VENDOR_KIND = { claude: 'claude', codex: 'codex', go: GO };
-const passHides = (on, owners) => on.login == null || owners.hides(VENDOR_KIND[on.vendor] ?? on.vendor, on.login);
+const passHides = (on, owners) => on.login == null || owners.hides(vendorKind(on.vendor) ?? on.vendor, on.login);
 // What a ticket does next (next-activity.mjs) without another owner's login: its pool and route keep their vendor. A
 // limit's window and reset, and when it was read, are kept only with a pool of yours that the limit is on, as a ticket
 // can also wait on the limit of a login that is not its own, which it does not name.
@@ -260,6 +259,19 @@ export function ownOnly(json, owners) {
   return { ...json, claude, codex: own('codex'), default_email: claude.some((s) => s.is_default && !s.off) ? json.default_email : null,
     repos: json.repos.map((r) => ({ ...r, ...(shut(r) ? { email: null, on: null, off: null } : {}), next: r.next.map((a) => ownNext(a, owners)),
       passes: r.passes.map((p) => (p.usage && passHides(p.usage, owners) ? { ...p, usage: null } : p)) })), waiting: json.waiting.filter((w) => !owners.hides(w.kind, w.name)) };
+}
+
+// The vendor fallback (fallback-chain.mjs fallbackChain) without another owner's: a vendor that would run on theirs
+// keeps that one's number alone, and why it is passed over can name it or its key file, so that is left out with it.
+// The folder and key file the pass keeps in `state` are for the pass, and the window draws neither. `owners` is null
+// where whose each is could not be read, when every vendor's is left out.
+export function ownChain(chain, owners) {
+  if (!chain) return chain;
+  const hidden = new Set([...chain.vendors, ...chain.unused].filter((v) => v.subscription && (!owners || owners.hides(vendorKind(v.vendor), v.subscription.name))).map((v) => v.vendor));
+  const why = owners ? 'its subscription belongs to another owner' : 'whose subscription it is could not be read';
+  const cut = (v) => ({ ...v, ...(v.subscription && hidden.has(v.vendor) ? { subscription: { n: v.subscription.n, name: null } } : {}),
+    ...(v.why != null && (!owners || hidden.has(v.vendor) || owners.mayName(v.why)) ? { why } : {}) });
+  return { ...chain, vendors: chain.vendors.map(cut), unused: chain.unused.map(cut), state: { ...chain.state, claude_login: null, pinned: null, skipped: (chain.state.skipped ?? []).map(cut) } };
 }
 
 // The snapshot's `usage` (desk-q-json usageJson) without another owner's: their rows of `defaults`, and the Claude

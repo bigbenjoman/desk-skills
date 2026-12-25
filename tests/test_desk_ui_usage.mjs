@@ -787,12 +787,31 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
         }
       };
       const byName = [['adding it by name', 'POST', '/api/subscriptions', who], ['asking where its key goes', 'POST', '/api/subscriptions/key-file', who]];
+      const cased = await api('POST', '/api/subscriptions/key-file', { kind, name: 'Theirs-Pass' });
+      t('DS-1884 AC3 nor does asking by its name in another case give the name listed', [cased.status, cased.json?.error?.code, /theirs-pass/.test(JSON.stringify(cased.json))], [403, 'restricted', false]);
+      t('DS-1884 control: yours, already added, is refused by its name', await api('POST', '/api/subscriptions/key-file', { kind, name: 'mine-pass' }).then((r) => [r.status, /named mine-pass/.test(r.json?.error?.message ?? '')]), [409, true]);
       await refused([['its detail', 'GET', '/api/subscriptions/10'], ['its models', 'GET', '/api/subscriptions/10/models'], ['setting its model', 'PUT', '/api/subscriptions/10/model', { model: `${kind}/zai/glm-5.3`, ...who }],
         ['pinning a repo to it', 'PUT', '/api/repos/ai-agents/coding', { subscription: 10, ...who }], ...byName], 'is listed');
       const orphan = (name) => `line 3: a Vercel Token Pass row for ${name}, which is not one of the subscriptions`;
       t('DS-1884 AC3 a file error naming it keeps its line alone, and one naming yours is whole', O.ownErrors([orphan('theirs-pass'), orphan('mine-pass')], O.subscriptionOwners()), [`line 3: ${HIDDEN}`, orphan('mine-pass')]);
       passSays(kind, 'theirs-pass', 'mine-pass');
       t('DS-1884 AC3 what the last pass says of it gives its vendor alone', saidOf(await drawn()), [[['K-1', kind, null, null, null, null], ['K-2', kind, 'mine-pass', null, null, null]], [null]]);
+      // The vendor fallback names the subscription each vendor would use, and keeps where the pass moved work from.
+      const { fallbackStatePath, writeFallbackState } = await import(join(BIN, 'fallback-state.mjs'));
+      const statePath = fallbackStatePath(join(H, '.desk-autopilot', 'studia__desk-skills'));
+      const chainOf = async (order) => { const put = await api('PUT', '/api/fallback', { order }); return [put.json?.fallback_chain, (await E.buildModel(FIXED)).body.fallback_chain]; };
+      const passOf = (c) => { const v = [...c.vendors, ...c.unused].find((x) => x.vendor === kind); return [v.subscription, v.why ?? null, c.state.skipped.map((x) => x.why), c.state.pinned]; };
+      writeFallbackState({ skipped: [{ vendor: kind, why: '#9 vercel-token-pass theirs-pass has no key' }], pinned: { key_file: join(tpKeys, 'theirs-pass.key'), to: 'go' } }, statePath, new Date(FIXED));
+      const NOT_YOURS = 'its subscription belongs to another owner';
+      writeFileSync(env.DESK_SUBSCRIPTIONS, beforeGo.replace(kimi, `${kimi}\n${tpLine('theirs-pass')}`));
+      for (const [where, order, why] of [['in the order', [kind, 'go', 'codex'], NOT_YOURS], ['out of it', ['go', 'codex'], null]]) {
+        const chains = await chainOf(order);
+        t(`DS-1884 AC3 the fallback, written and in the snapshot, gives theirs by number alone with its vendor ${where}`, [chains.map(passOf), /theirs-pass|cx1/.test(JSON.stringify(chains))],
+          [Array(2).fill([{ n: 9, name: null }, why, [NOT_YOURS], null]), false]);
+      }
+      writeFileSync(env.DESK_SUBSCRIPTIONS, withPass);
+      t('DS-1884 control: and yours by its name', (await chainOf(['go', 'codex'])).map((c) => passOf(c)[0]), Array(2).fill({ n: 9, name: 'mine-pass' }));
+      rmSync(statePath);
       writeFileSync(env.DESK_SUBSCRIPTIONS, alone);
       mkdirSync(tpKeys, { recursive: true });
       writeFileSync(join(tpKeys, 'theirs-pass.key'), 'tp-theirs\n', { mode: 0o600 });
