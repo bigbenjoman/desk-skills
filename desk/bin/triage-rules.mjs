@@ -24,7 +24,8 @@
 //
 // The rules, in order (rulesVerdict):
 //   1. its Repository field names another repo set up for desk: route there (desk-env repoPlacement);
-//      a repo no configured repo is, or several are: refuse, saying so
+//      a repo no configured repo is, or several are: refuse, saying so. Then its promise finding was
+//      raised in another repo (raised-in.mjs): refuse, naming that repo; intake refuses it in every mode
 //   2. a blocking lint finding: refuse with its line, less a design finding on a canvas no worker can
 //      read (the ticket is admitted parked on it) and the findings /desk-admit fills from triage's
 //      record (ticket-fill.mjs fillable): a GitHub issue's or a ticket file's criteria and design, and a
@@ -53,6 +54,7 @@ import { labelPark, personStep, lintBlocking, readQueue, sizePark, RULES_EXIT, r
 import { epicMerged as epicMergedOf, listBatches, readAsPass } from './batches.mjs';
 import { fillable } from './ticket-fill.mjs';
 import { isEpic } from './desk-q-eta.mjs';
+import { raisedElsewhere } from './raised-in.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export { RULES_EXIT, rulesPath };
@@ -75,6 +77,7 @@ function blockingLint(rec, kind, sizeField, fills) {
 // What the rules settle for the facts `rec` (ticket-facts.mjs's fields), or null for the model to triage:
 // {verdict: 'route', why, repo: {slug, ghRepo, root}} | {verdict: 'refuse', why} | {verdict: 'hold', why, until}.
 //   placement(repository) -> repoPlacement's answer (null: this repo)
+//   slug                  -> this repo's slug, or null to leave the raising repo unchecked
 //   landed(key)           -> true, false, or null when it cannot be read (intake.mjs landedOn on the base)
 //   peers                 -> the keys of this admission, which it waits for there
 //   inBatch(key)          -> whether a live batch holds it, where intake's holds wait for it
@@ -89,7 +92,7 @@ function blockingLint(rec, kind, sizeField, fills) {
 //   epicMerged(key)       -> whether not-Done blocker key is an epic whose batch recorded its epic PR merged
 //                            (batches.mjs epicMerged, the reader intake.mjs holdStill releases a hold by)
 //   stepLabels, inputLabels -> config §4 Person-step and Person-input labels
-export function rulesVerdict(rec, { placement = () => null, landed = () => null, peers = [], inBatch = () => false, kind = 'tracker', sizeField = null, fills = false, ontoBase = false, onBase = () => null, epicMerged = () => false, stepLabels = [], inputLabels = [] } = {}) {
+export function rulesVerdict(rec, { placement = () => null, slug = null, landed = () => null, peers = [], inBatch = () => false, kind = 'tracker', sizeField = null, fills = false, ontoBase = false, onBase = () => null, epicMerged = () => false, stepLabels = [], inputLabels = [] } = {}) {
   if (!rec || typeof rec !== 'object') return null;
   const p = rec.repository ? placement(rec.repository) : null;
   if (p?.unknown) {
@@ -97,6 +100,8 @@ export function rulesVerdict(rec, { placement = () => null, landed = () => null,
     return { verdict: 'refuse', why: `its Repository field names ${rec.repository}, which ${which}: correct the field, or set that repo up with /desk-setup` };
   }
   if (p) return { verdict: 'route', why: `its Repository field names ${p.ghRepo}`, repo: { slug: p.slug, ghRepo: p.ghRepo, root: p.root ?? null } };
+  const away = slug ? raisedElsewhere(rec, slug) : null;
+  if (away) return { verdict: 'refuse', why: away };
   if (labelPark(rec, stepLabels, inputLabels)) return null;
   // Unread facts never settle a ticket: the model triages it, and intake asks about what it could not read.
   if (rec.facts_error || rec.lint_error) return null;
@@ -195,6 +200,7 @@ if (isMain) {
   const peers = String(process.env.DESK_TRIAGE_PEERS ?? '').split(',').map((s) => s.trim()).filter((s) => s && s !== key);
   const v = rulesVerdict(rec, {
     placement: (r) => E.repoPlacement(r),
+    slug: rec.raised_in ? E.slugOf(E.ghRepo()) : null,
     landed: (k) => landedOn(k, base),
     peers,
     inBatch: batchHolds(),

@@ -52,6 +52,7 @@
 // logged with no `read` field, whose query the log lost, as unknown, judged from its caller's own source:
 // a caller with no GraphQL mutation in it only reads, so its calls are held, and the rest stay unknown,
 // named with the caller's mutation sites.
+import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -331,9 +332,10 @@ export function runEscalation(row, e, repoDir, { run = spawnSync, now = () => Da
   try {
     const diagnosis = e.step === 'fable' ? diagnose({ kind: e.kind, pr: e.pr, base: e.base, findings: e.findings, checks: (e.failing ?? []).map((name) => ({ name })) }, wt, { run }) : null;
     const model = e.step === 'fable' ? ['--model', ESCALATE_MODEL, '--effort', ESCALATE_EFFORT] : [];
+    const env = { ...process.env, ...NO_FILE_MENTIONS };
     const worker = run('claude', ['-p', escalationBrief(row, e, { diagnosis, from, ticket }), '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk',
       '--allowedTools', WORKER_TOOLS.join(','), '--disallowedTools', NEVER.join(','), ...model, '--output-format', 'json'],
-    { cwd: wt, encoding: 'utf8', timeout: ESCALATE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+    { cwd: wt, env, encoding: 'utf8', timeout: ESCALATE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
     const w = lastResult(worker.stdout);
     if (worker.error || !w || w.is_error) return { ok: false, why: worker.error ? `the worker could not run: ${worker.error.message}` : 'the worker gave no result', seconds: took() };
     const cost = (rs) => rs.reduce((s, r) => s + (typeof r?.total_cost_usd === 'number' ? r.total_cost_usd : 0), 0);
@@ -343,7 +345,7 @@ export function runEscalation(row, e, repoDir, { run = spawnSync, now = () => Da
     }
     const judge = run('claude', ['-p', judgePrompt(e, from), '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk',
       '--allowedTools', ['Read', 'Glob', 'Grep', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(node:*)', 'Bash(bash tests/:*)'].join(','), '--disallowedTools', NEVER.join(','),
-      '--model', JUDGE_MODEL, '--output-format', 'json'], { cwd: wt, encoding: 'utf8', timeout: JUDGE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+      '--model', JUDGE_MODEL, '--output-format', 'json'], { cwd: wt, env, encoding: 'utf8', timeout: JUDGE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
     const j = lastResult(judge.stdout);
     const open = openIds(j?.result);
     if (!j || open == null) return { ok: false, why: 'the judge gave no OPEN line', seconds: took() };

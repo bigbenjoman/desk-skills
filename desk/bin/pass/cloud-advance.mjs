@@ -81,17 +81,17 @@ import {
 // branch, which the merge driver matches it by. The session has no tracker access, so the tracker steps
 // a local worker's Stage 8 makes are made here, on its behalf (tracker_steps=due, below).
 export function advanceCloud(ctx, t) {
-  const { E, dry: DRY, GH_REPO, q, report, sh, shOut, sayWait, openPrList, mergedPrList, cloudEnv, cloudOn, prVerdict, selfReviewOffSaid, closesOnPr, uploadPerm, UPLOAD_GRANT } = ctx;
+  const { E, dry: DRY, GH_REPO, q, report, sh, shOut, sayWait, openPrList, mergedPrList, cloudEnv, cloudOn, prVerdict, selfReviewOffSaid, closesOnPr, uploadPerm, UPLOAD_GRANT, UNREADS } = ctx;
   const c = t.cloud ?? {};
   // A session whose details were not recorded after it started has only `started` (spawnCloud).
   const where = c.url ?? c.session ?? '(its session URL was not recorded)';
   // A failed read (a held one, exit 75, included) is unread, never "no PR": `unread` keeps the session
   // from being nudged or flagged on it this pass.
-  let unread = false;
+  let unread = null;
   const read = (args) => {
     const out = sh('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'all', ...args, '--json', 'number,title,url,headRefName,createdAt']);
-    if (out.startsWith('ERROR: ')) { unread = true; return []; }
-    try { return JSON.parse(out || '[]'); } catch { unread = true; return []; }
+    if (out.startsWith('ERROR: ')) { unread = out; return []; }
+    try { return JSON.parse(out || '[]'); } catch { unread = 'its PR list was not JSON'; return []; }
   };
   // The PRs naming the key in their title, from the pass's shared open and merged lists (openPrList,
   // mergedPrList), never a GitHub search; an unread list adds none.
@@ -102,6 +102,9 @@ export function advanceCloud(ctx, t) {
   const pr = c.fix ? cloudFixPr(ctx, t, c, where) : findCloudPr([...(t.branch ? read(['--head', t.branch]) : []), ...titled()], { key: t.key, branch: t.branch, since: c.started });
   if (!pr && c.fix) return;
   if (!pr && unread) {
+    // The PR an earlier pass knew it by, where one did: with none, there is no PR to say is unread.
+    const known = c.unfinished?.pr ?? t.pr_unread?.pr;
+    if (known != null) UNREADS.note({ key: t.key, pr: known }, unread);
     report.quiet.push(`${t.key}: cloud session ${where}: GitHub's read of its PRs failed, so it is neither nudged nor flagged this pass`);
     return;
   }
@@ -137,10 +140,13 @@ export function advanceCloud(ctx, t) {
   const got = shOut('gh', ['pr', 'view', String(pr.number), '--repo', GH_REPO, '--json', 'body,commits,comments,baseRefName,headRefName,author,title,headRefOid'], { proven: true });
   let view = null;
   try { view = got.ok ? JSON.parse(got.out) : null; } catch { view = null; }
+  const lost = (why) => UNREADS.note({ key: t.key, pr: pr.number, type: 'pr-next' }, why);
   if (!view) {
+    lost(got.ok ? 'its commits, body and comments were not JSON' : got.out);
     report.quiet.push(`${t.key}: cloud session ${where} opened PR #${pr.number}, whose commits, body and comments could not be read (${got.ok ? 'not JSON' : got.out.split('\n').pop()}); read again next pass`);
     return;
   }
+  UNREADS.got({ key: t.key, pr: pr.number });
   // A PR its session marked unfinished (cloudPrompt's step 5) keeps the ticket running on its session,
   // and nothing of it is rewritten while the session may still push.
   const mark = unfinishedMark({ title: view.title ?? pr.title, body: view.body });
@@ -150,6 +156,8 @@ export function advanceCloud(ctx, t) {
     let at = null;
     try { at = run.ok ? JSON.parse(run.out) : null; } catch { at = null; }
     if (!at || at.headRefOid !== view.headRefOid) {
+      // A head that moved between the two reads is a PR that was read.
+      if (!at) lost(run.ok ? 'its checks were not JSON' : run.out);
       report.quiet.push(`${t.key}: cloud session ${where} left PR #${pr.number} unfinished (${mark}), whose checks could not be read at its head; read again next pass`);
       return;
     }
@@ -234,16 +242,18 @@ export function advanceCloud(ctx, t) {
 // session (cloudFixRoute 'new'). A PR merged or closed meanwhile ends the ticket on it, done, its try
 // finished by its PR's status read.
 export function cloudFixPr(ctx, t, c, where) {
-  const { dry: DRY, GH_REPO, q, report, shOut, addDisputes } = ctx;
+  const { dry: DRY, GH_REPO, q, report, shOut, addDisputes, UNREADS } = ctx;
   const f = c.fix;
   const label = tryLabel(f);
   const got = shOut('gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', 'number,state,headRefOid,headRefName,title,url,createdAt,comments,reviews'], { proven: true });
   let v = null;
   try { v = got.ok ? JSON.parse(got.out) : null; } catch { v = null; }
   if (!v?.state || !v.headRefOid) {
+    UNREADS.note({ key: t.key, pr: f.pr }, got.ok ? 'GitHub gave no state or head for it' : got.out);
     report.quiet.push(`${t.key}: its ${label} is out to cloud session ${where}, and PR #${f.pr} could not be read (${got.ok ? 'no state or head' : got.out.split('\n').pop()}); read again next pass`);
     return null;
   }
+  UNREADS.got({ key: t.key, pr: f.pr });
   const { fix: _f, ...rest } = c;
   if (v.state !== 'OPEN') {
     const ended = v.state === 'MERGED' ? 'merged' : 'closed unmerged';
@@ -441,7 +451,7 @@ function cloudNudged(ctx, t, c, where) {
     if (DRY) { report.stalled.push(`${t.key}: ${head} (dry run: not parked)`); return true; }
     const done = abandonCloud(ctx, t, null);
     const line = `${head}, so ${done}. Open the session to see what stopped it; queue.mjs requeue ${t.key} starts the ticket again in a new session`;
-    q('park', t.key, line);
+    q('park', t.key, '--act', 'requeue', line);
     report.parked.push(`${t.key}: ${line}`);
     return true;
   }
@@ -480,7 +490,7 @@ export function cloudStuck(ctx, t, c) {
 // commit carries a mark or another author. -> { did: [what it did] }, { wait } for a later pass to try
 // again, or { park, did } naming why it stopped and what it had done by then.
 export function scrubCloudPr(ctx, t, pr, view, { forbidden, author }) {
-  const { E, state: STATE, dry: DRY, DEFAULT_BRANCH, GH_REPO, shOut, lastLine, conflictHandle } = ctx;
+  const { E, state: STATE, dry: DRY, DEFAULT_BRANCH, GH_REPO, shOut, lastLine, conflictHandle, UNREADS } = ctx;
   // Whose PR it is comes first, so no park of someone else's PR puts the ticket on their branch. It is
   // the session's where desk's own login (§1 GitHub handle or §4 Review account) opened it, wherever its
   // branch: a cloud session names its own. On the branch the session was told to use, it is the
@@ -514,7 +524,10 @@ export function scrubCloudPr(ctx, t, pr, view, { forbidden, author }) {
   if (body || comments.length) {
     const got = shOut('gh', ['pr', 'view', String(pr.number), '--repo', GH_REPO, '--json', 'body,comments'], { fresh: true });
     try { live = got.ok ? JSON.parse(got.out) : null; } catch { live = null; }
-    if (!live) return { wait: `${did.length ? `the pass ${did.join(', ')}, and then ` : ''}could not read its body and comments again before editing them (${got.ok ? 'not JSON' : lastLine(got.out)})` };
+    if (!live) {
+      UNREADS.note({ key: t.key, pr: pr.number, type: 'pr-next' }, got.ok ? 'its body and comments were not JSON' : got.out);
+      return { wait: `${did.length ? `the pass ${did.join(', ')}, and then ` : ''}could not read its body and comments again before editing them (${got.ok ? 'not JSON' : lastLine(got.out)})` };
+    }
     body = marked({ body: live.body });
     comments = (live.comments ?? []).filter((x) => marked({ body: x?.body }));
   }

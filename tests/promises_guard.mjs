@@ -21,7 +21,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { FLOWS, sourceParts } from '../desk/bin/promises.mjs';
-import { baseArg, fileAtRef } from './prose_baseline_guard.mjs';
+import { baseArg, fileAtRef, problemLine } from './prose_baseline_guard.mjs';
 
 // The files a new promise is looked for in.
 export const inScope = (path) => /^docs\/guide\/[^/]+\.md$/.test(path) || /^skills\/[^/]+\/SKILL\.md$/.test(path);
@@ -62,6 +62,10 @@ export const PROMISE = new RegExp([
 export const NO_ROW = Object.freeze([
   { quote: 'resume it: a capacity hold is released, a park requeued',
     why: "desk-q's `u` key (DS-1501): the person presses it, so nothing runs on its own and there is no flow to watch" },
+  { quote: 'a batch that has work again first (a ticket running or waiting to run, a ticket PR open) loses that stop, and the repo\'s driver covers it again',
+    why: 'a stop left standing beside unmerged PRs reads the same as a finished batch whose queue has yet to record them merged; only the archive check, which asks GitHub, tells the two apart (tests/test_batch.mjs covers the lift)' },
+  { quote: 'the auto-release re-runs the shards that did not pass, once, as soon as no other macOS run, on any branch, is queued or running',
+    why: 'the log line a timed-out shard leaves here reads the same when another computer re-ran it or a newer run settled it; one never re-run is caught by the ci-main-red flow, which calls main red 3 hours on (tests/test_release.sh covers the re-run)' },
 ]);
 
 export const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -198,8 +202,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.cwd();
   const added = addedPromises(filesAtRef(ref), filesInTree(root), [...rowPhrases(FLOWS), ...NO_ROW.map((n) => n.quote)]);
   const lost = lostRows(FLOWS, (p) => { try { return readFileSync(join(root, p), 'utf8'); } catch { return null; } });
-  for (const a of added) console.log(addedReport(a));
-  for (const f of lost) console.log(lostReport(f));
+  for (const a of added) console.log(problemLine(a.file, addedReport(a)));
+  for (const f of lost) console.log(problemLine('desk/bin/promises.mjs', lostReport(f)));
   if (added.length) console.log('Add a row to FLOWS in desk/bin/promises.mjs for each new promise, its `source` quoting a phrase of the words shown; or, where what calls for it leaves no evidence the registry can tell apart, add the sentence\'s words to NO_ROW in tests/promises_guard.mjs with why.');
   if (lost.length) console.log('Remove the row of each promise the docs no longer make; where the promise was reworded or moved, point the row\'s source at its new words.');
   if (!added.length && !lost.length) console.log(`every promise has its flow registry row (${FLOWS.length} rows)`);

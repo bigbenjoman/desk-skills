@@ -10,6 +10,7 @@ import {
 } from '../desk/bin/fix-tries.mjs';
 import {
   applyFix,
+  fixReads,
   recordPosted,
   scopeOutside,
   triageTitle,
@@ -38,6 +39,7 @@ const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: 
     state: T, dry, GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_AT: AT, BASE_RED: null, queue: () => ({ tickets: live }),
     out: [], report: { recovered: [] }, baseRedHeld: [], stuckWaits: [], frozen: { prs: [], why: null }, outageHeld: null,
     E: { adoptedTicketless: () => false, configValue: (id) => (id === 'review-round-change' ? rounds : undefined) },
+    triageRec(key) { try { return JSON.parse(readFileSync(join(this.state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } },
     q: (...args) => { log.q.push(args); return ''; },
     qRun: (args) => { log.run.push(args); return requeue; },
     shOut: (cmd, args) => { log.sh.push([cmd, ...args]); return update; },
@@ -50,6 +52,23 @@ const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: 
 };
 const ticket = (fields = {}) => ({ key: 'K-2', state: 'done', branch: 'task/K-2', result: { pr: 702 }, ...fields });
 const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
+
+// DS-1799: the pass gives fixCall the same stale-base read its check-build call already uses.
+{
+  const behind = () => 'main';
+  const ctx = {
+    E: { classPerm: () => 'yes', mergeGrant: () => ({ by: 'desk' }), mergeDriverHolder: () => null, configValue: () => null },
+    GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_BY: 'pass', state: T,
+    queue: () => ({ supervised: false }),
+    baseMoves: () => ({ baseMerge: () => false, behind }),
+    gateLists: () => ({ required: ['tests'], advisory: [] }),
+    clearsRows: { operator: [], builds: [], premerge: [], steps: () => [], setup: () => [] },
+    stateRow: { checks: [] }, buildRow: { checks: [] }, driverReruns: () => ({}),
+    waivedAt: () => false, baseReader: { baseAtOf: () => null }, baseReads: () => ({}),
+  };
+  const got = fixReads(ctx, ticket(), { pr: 702, head: HEAD, checks: [] }, false, []).ctx;
+  t('DS-1799 fixReads gives fixCall the stale-base read', got.behind, behind);
+}
 
 // A fix call carried out: the try written first, the ticket requeued, then the try appended to fix_tries
 // with its class and the stuck record dropped, as the merge-base's applyFix wrote them.
@@ -99,6 +118,23 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   const stuck = JSON.parse(log.q[0][2].slice('stuck='.length));
   t('a stuck call is recorded at its head', j([stuck.why, stuck.pr, stuck.head, stuck.at]), j(['two fix tries spent', 702, HEAD, AT]));
   t('and said as a STUCK wait', log.waits[0][1], 'K-2: STUCK — PR #702: two fix tries spent');
+  // DS-1861: on a ticket its triage record gives someone else, the line waits on them, not on the person.
+  const causeFor = (assignee, call = { call: 'stuck', why: 'two fix tries spent' }, lever = false) => {
+    const world = fakeCtx({ dry: lever });
+    world.ctx.leverFor = () => lever;
+    world.ctx.state = scratch('desk-stuck-owner-');
+    mkdirSync(join(world.ctx.state, 'triage'), { recursive: true });
+    writeFileSync(join(world.ctx.state, 'triage', 'K-2.json'), JSON.stringify({ assignee }));
+    process.env.DESK_CONFIG_ROOT = join(world.ctx.state, 'config');
+    mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'o__r'), { recursive: true });
+    writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'o__r', 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n');
+    world.ctx.E.repoSlug = () => 'o__r';
+    applyFix(world.ctx, ticket(), 702, HEAD, call);
+    return world.log.waits[0]?.[0];
+  };
+  const ruling = { call: 'requeue', fix: { ...fix, kind: 'feedback', gaps: ['This needs a product decision: which plan name?'] } };
+  t('DS-1861 AC2 a wait on a missing decision is an answer the person owes on their ticket, and another\'s step on theirs', j([causeFor('Avery Dev', ruling, true), causeFor('Chris Anthony', ruling, true)]), j(['answer', { cause: 'others-step', who: 'Chris Anthony' }]));
+  t('DS-1861 AC2 a STUCK line is the person\'s step on their ticket, and another\'s on theirs', j([log.waits[0][0], causeFor('Avery Dev'), causeFor('Chris Anthony')]), j(['step', 'step', { cause: 'others-step', who: 'Chris Anthony' }]));
   t('and kept as ever stuck, not on its budget', j(log.q[1]), j(['set', 'K-2', `was_stuck=${j({ at: AT, budget: false })}`]));
   const before = { at: '2026-12-01T00:00:00.000Z', budget: false };
   const again = fakeCtx();
@@ -171,6 +207,56 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1567 AC2 held on a called job the driver does not hold, it keeps its own line', held(['base tests / plan']), own);
   t('DS-1567 AC2 and on a check of another caller, the same', held(['tests', 'security / tests']), own);
   t('DS-1567 AC6 red beside it on a check a person clears, it keeps its own line', held(['base tests / tests'], { theirs: ['Flows image'] }), own);
+
+  // DS-1861: the red beside the base's is for whoever takes the PR's step: the ticket's assignee, or the owner of
+  // the credentials its command needs. It is then said apart, and the base's red is left to be said alone.
+  process.env.DESK_CONFIG_ROOT = scratch('desk-fix-tries-owner-');
+  mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__beside'), { recursive: true });
+  writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__beside', 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n\n'
+    + '## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | `staging` |\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Staging owner | `Sam Ops` | `yes` |\n');
+  mkdirSync(join(T, 'triage'), { recursive: true });
+  const beside = (assignee, command, checks = ['base tests / tests']) => {
+    writeFileSync(join(T, 'triage', 'K-2.json'), JSON.stringify({ key: 'K-2', assignee }));
+    const { ctx, log } = fakeCtx();
+    ctx.E.repoSlug = () => 'acme__beside';
+    Object.assign(ctx, { BASE_RED: { branch: 'main', checks: [{ name: 'tests' }] }, baseReader: { callers: () => new Map([['base tests', ['tests', 'plan']]]) } });
+    const red = { name: 'Flows image', command }, why = `Flows image · ${command}`;
+    applyFix(ctx, ticket(), 702, HEAD, { call: 'held', class: 'base red', why: `base red: it. Red beside it and yours to clear now: ${why}`, base_red: { class: 'base red', head: HEAD, checks, cleared: [] }, theirs: ['Flows image'], beside: { why, checks: [red], base: 'base red: it' } });
+    return j([ctx.baseRedHeld, log.waits]);
+  };
+  const apart = (who, command) => [{ cause: 'others-step', who }, `K-2: RED — PR #702 is held on the base, and red beside it on what no worker clears: Flows image · ${command}`];
+  t('DS-1861 AC2 on someone else\'s ticket the red beside the base\'s is its assignee\'s, and the base\'s is in the one red base line', beside('Chris Anthony', 'rebuild it'), j([['#702 (K-2)'], [apart('Chris Anthony', 'rebuild it')]]));
+  t('DS-1861 AC2 and where that line does not name the base\'s check, it stays the person\'s, without the red beside it', beside('Chris Anthony', 'rebuild it', ['base tests / plan']),
+    j([[], [apart('Chris Anthony', 'rebuild it'), ['step', 'K-2: BASE RED — PR #702: base red: it']]]));
+  t('DS-1861 AC2 on the person\'s own ticket both are one line of theirs', beside('Avery Dev', 'rebuild it'), j([[], [['step', 'K-2: BASE RED — PR #702: base red: it. Red beside it and yours to clear now: Flows image · rebuild it']]]));
+  // The red beside it an approval of the person's own PR, which its reviewer has answered: the line says so.
+  {
+    const file = join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__beside', 'config.md');
+    writeFileSync(file, readFileSync(file, 'utf8').replace('| Jira display name |', '| GitHub handle | `acme-dev` |\n| Jira display name |').replace('| Staging owner |', '| Code reviewer | `Chris Anthony (@mousedown)` | `yes` |\n| Staging owner |'));
+    writeFileSync(join(T, 'triage', 'K-2.json'), JSON.stringify({ key: 'K-2', assignee: 'Avery Dev' }));
+    const { ctx, log } = fakeCtx();
+    ctx.E.repoSlug = () => 'acme__beside';
+    const gate = { name: 'gate', command: 'a person clears it' };
+    const answers = [{ by: 'mousedown', state: 'COMMENTED', at: '2026-12-08T11:00:00Z' }];
+    applyFix(ctx, ticket({ approval_asked: { pr: 702, head: HEAD, to: ['mousedown'], at: '2026-12-08T10:00:00Z' }, pr_status: { pr: 702, state: 'OPEN', isDraft: false, head: HEAD, author: 'acme-dev', approvals: [], answers, checks: [{ name: 'gate', error: 'Approval required — 1 protected file(s): `db/a.sql`.' }] } }), 702, HEAD,
+      { call: 'held', class: 'base red', why: 'base red: it. Red beside it and yours to clear now: gate', base_red: { class: 'base red', head: HEAD, checks: ['tests'], cleared: [] }, theirs: ['gate'], beside: { why: 'gate', checks: [gate], base: 'base red: it' } });
+    t('DS-1861 AC1 red beside it on an approval its reviewer answered, the line gives the answer and does not say it is the person\'s to clear', j(log.waits),
+      j([[{ cause: 'step', adds: 'Its approval is not yours to give: @mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again' }, 'K-2: BASE RED — PR #702: base red: it. Red beside it: gate']]));
+  }
+  // A draft stuck on its review: whose step that is comes from the record this pass made, not on the ticket yet.
+  {
+    writeFileSync(join(T, 'triage', 'K-2.json'), JSON.stringify({ key: 'K-2', assignee: 'Chris Anthony' }));
+    const stuck = (gaps, why) => {
+      const { ctx, log } = fakeCtx();
+      ctx.E.repoSlug = () => 'acme__beside';
+      applyFix(ctx, ticket(), 702, HEAD, { call: 'stuck', why }, { status: { pr: 702, state: 'OPEN', isDraft: true, head: HEAD, author: 'chris-a', approvals: [], checks: [] }, undraft: { call: 'findings', pr: 702, why: `its review verdict at ${HEAD.slice(0, 7)} is not clean (p1=1${gaps})` } });
+      return log.waits[0][0];
+    };
+    const FOUND = 'review not clean after 2 fix tries (2 review): 1 P1 — P1: src/a.ts:4 the total is wrong';
+    t('DS-1861 AC2 a draft stuck on findings beside a gap is the person\'s, its findings the assignee\'s; with no gap it is the assignee\'s', j([stuck(' gaps=1', FOUND), stuck('', FOUND)]),
+      j([{ cause: 'step', adds: "Fixing the review's findings is Chris Anthony's step, not yours: its ticket is assigned to them in Jira" }, { cause: 'others-step', who: 'Chris Anthony' }]));
+  }
+  t('DS-1861 AC3 red beside it on a command needing credentials the person lacks, it is that environment\'s owner\'s', beside('Avery Dev', 'run the migrations against staging'), j([['#702 (K-2)'], [apart('Sam Ops', 'run the migrations against staging')]]));
 }
 
 // DS-1668 (review round 4, F1): the verdict a live read finds at a ready PR's head before a review try is

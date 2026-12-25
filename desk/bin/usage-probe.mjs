@@ -12,7 +12,7 @@
 //
 // desk-q's probe and a pass's (probe, probeShared) are not made of a login at a limit whose reset time
 // is known, before that time, nor of one marked signed out until it is signed in again (probeHeld).
-import { fixedClaude } from './claude-policy.mjs';
+import { NO_FILE_MENTIONS, fixedClaude } from './claude-policy.mjs';
 import { mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { join } from 'node:path';
@@ -183,7 +183,7 @@ export function probeHeld({ dir = usageDir(), login = null, claude = 'claude', e
 // on the 5-minute prompt cache, as a one-request call never reads a cache an hour later.
 export function probeEnv(env = process.env, login = null) {
   const { ANTHROPIC_API_KEY: _key, ...rest } = env;
-  return { ...(login ? loginEnv(asLogin(login), env) : rest), FORCE_PROMPT_CACHING_5M: '1' };
+  return { ...(login ? loginEnv(asLogin(login), env) : rest), FORCE_PROMPT_CACHING_5M: '1', ...NO_FILE_MENTIONS };
 }
 
 // The machine-wide gate on a login's probe start, which desk-q's probe and a pass's (probeShared) both

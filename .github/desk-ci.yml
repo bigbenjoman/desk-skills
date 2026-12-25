@@ -3,3 +3,10 @@
 # on it too); every other workflow stays on GitHub-hosted runners.
 aws-runner-labels: [studia-linux-arm64-4cpu]
 hosted-workflows: [aws-fallback-watch.yml, behaviour-change.yml, ci-main-red.yml, nightly-macos.yml]
+# tests.yml's checks of a pull request against its base, which a rerun repeats on the same merge commit:
+# the merge driver sends a pull request red on one to a worker rather than rerun it.
+no-rerun-steps:
+  - The prose baseline does not grow
+  - The script line counts do not rise
+  - The dead-code baseline does not grow
+  - Every promise has its flow registry row

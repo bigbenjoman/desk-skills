@@ -19,7 +19,7 @@ import { markedResult, answers } from './decider.mjs';
 import { NOT_NOW } from './not-now.mjs';
 import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { callLogin } from './call-login.mjs';
-import { fixedClaude } from './claude-policy.mjs';
+import { fixedClaude, outsideText } from './claude-policy.mjs';
 import { clipText as cut } from './cut-text.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { priorityOf } from './candidates.mjs';
@@ -439,7 +439,7 @@ export function readDraft(text) {
 // One headless session with no tools, answering `prompt`: the spawn result. It runs on the login new
 // work starts on (call-login.mjs), at its limit too. A subscription no login here is signed in to runs
 // none: `refused` is the failed result the caller reports, and nothing falls back to the caller's login.
-const headlessArgs = (prompt) => ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
+const headlessArgs = (prompt) => ['-p', outsideText(prompt), '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
   '--permission-mode', 'dontAsk', '--tools', '', '--max-budget-usd', String(DRAFT_BUDGET_USD)];
 const headlessCall = (env) => {
   const c = callLogin({ env, fixed: true });

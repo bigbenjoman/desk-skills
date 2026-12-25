@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { capacityHold } from './batch-state.mjs';
 import { finishedOnRecord } from './batches.mjs';
 import { batchPaths } from './desk-env.mjs';
-import { LABEL, Usage, queueEnv, shownState } from './desk-q-model.mjs';
+import { Usage, queueEnv } from './desk-q-model.mjs';
+import { ticketAs } from './desk-q-owner.mjs';
 
 export const INTAKE_MJS = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs');
 
@@ -58,7 +59,7 @@ export function readBack(repos, slug, key, said = '') {
   const r = repos.find((x) => x.id === slug);
   const t = r?.q?.tickets?.[key];
   const now = !r ? `${slug} is no longer listed here.` : !t ? `${key} is no longer in ${r.name}'s queue.`
-    : `${key} is now ${LABEL[shownState(r.q, t, r.ctx)] ?? t.state} in ${r.name}${t.state === 'parked' && t.park?.question ? `: ${t.park.question}` : ''}.`;
+    : `${key} is now ${ticketAs(r, key).label ?? t.state} in ${r.name}${t.state === 'parked' && t.park?.question ? `: ${t.park.question}` : ''}.`;
   return [String(said).trim(), now].filter(Boolean).join('\n');
 }
 

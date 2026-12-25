@@ -70,7 +70,7 @@ const STOPS_KEYS = new Set(['tools']);
 
 // The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
 export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
-  ['needs_you', 'Needs you'], ['for_session', 'For a session'], [null, 'For your information'], [null, 'Put off']];
+  ['needs_you', 'Needs you'], ['for_session', 'For a session'], [null, 'For your information'], ['put_off', 'Put off'], [null, 'Behind what you put off']];
 const HEADING = new RegExp(`^  (${SECTIONS.map(([, n]) => n).join('|')}) · (\\d+)$`);
 
 // The Queue's rows (plain text, in order) as { name: { n, rows } }: each heading's count and the rows

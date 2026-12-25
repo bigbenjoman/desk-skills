@@ -46,7 +46,7 @@ import { isHeld, holdsKept, stoppedHold, dateHeld, personStepPark, mergedCurrent
 import { PR_UNTIL } from '../asks.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
-import { openPrLine, keysOf } from './shared.mjs';
+import { openPrLine, keysOf, stepWait } from './shared.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
@@ -67,7 +67,7 @@ export { MASTER_ROW, RULES, KEYED_WAITS, ruleModes, modesUnder, anyRule, keysNam
 // <OPTION> the option its settle would have taken.
 export const RECOMMENDS = Object.freeze({
   'reconcile-done-merged': 'record it done: its own PR merged and it is Done in Jira',
-  'reconcile-person-step': 'drop it from the batch and clear its not-now: your step is Done in Jira',
+  'reconcile-person-step': 'drop it from the batch and clear its not-now: the step is Done in Jira',
   'reconcile-landed-hold': 'release its hold: every blocker it waits on is on the base',
   'reconcile-typed-clears': 'restate its clears-when as <OPTION>, the one ticket it waits on, or as none',
   'reconcile-retry': 'read its log, then finish it by hand or drop it; requeue it (queue.mjs requeue <KEY>) only once the failure is understood',
@@ -155,17 +155,17 @@ function* doneMerged(t, s) {
 // Done in Jira, its PR #n still open: one item for the person each pass at on, said once at shadow.
 function* openPrDone(t, n, s) {
   const line = openPrLine(t.key, n);
-  if (s.modes['reconcile-done-merged'] === 'on') yield { type: 'wait', key: t.key, cause: 'step', line };
-  else yield* noteOnce(s, 'reconcile-done-merged', `${t.key}|open|${n}`, t.key, `would put to you: ${line}`);
+  if (s.modes['reconcile-done-merged'] === 'on') yield stepWait(t.key, line);
+  else yield* noteOnce(s, 'reconcile-done-merged', `${t.key}|open|${n}`, t.key, `would ask about it: ${line}`);
 }
 
 // A person's step in this batch, marked Done in Jira, is dropped with what was put off about it.
 function* personStepTicket(t, s) {
   if (!personStepPark(t) || claimed(t) || (yield { type: 'tracker', key: t.key }) !== 'done') return false;
   return yield* settle(s, 'reconcile-person-step', {
-    id: `${t.key}|drop`, key: t.key, verb: 'drop', question: `${t.key} is your own step and is Done in Jira: drop it from the batch and clear its not-now?`,
+    id: `${t.key}|drop`, key: t.key, verb: 'drop', question: `${t.key} is a person's step and is Done in Jira: drop it from the batch and clear its not-now?`,
     option: 'drop it and clear its not-now', category: 'tracker',
-    would: 'would drop it, your step being Done in Jira, and clear its not-now', did: 'your step is Done in Jira: dropped from the batch, its not-now cleared',
+    would: 'would drop it, the step being Done in Jira, and clear its not-now', did: 'the step is Done in Jira: dropped from the batch, its not-now cleared',
   });
 }
 // A step in no batch (needs-you's `step:<KEY>` item) put off, and since marked Done: the put-off goes.
@@ -175,7 +175,7 @@ function* personStepPutOffs(s) {
     if (s.tickets[key] || (yield { type: 'tracker', key }) !== 'done') continue;
     yield* settle(s, 'reconcile-person-step', {
       id: `${e.ticket}|${questionKey(e.question)}`, key: e.ticket, verb: 'clear-put-off', putOff: { ticket: e.ticket, cause: e.cause, subject: e.subject, question: e.question }, dir: e.dir, category: 'tracker',
-      question: `Your step ${key} is Done in Jira: clear its not-now?`, option: 'clear its not-now',
+      question: `Step ${key} is Done in Jira: clear its not-now?`, option: 'clear its not-now',
       would: `would clear its not-now, ${key} being Done in Jira`, did: `${key} is Done in Jira: its not-now cleared`,
     });
   }
@@ -210,7 +210,7 @@ function* personEdge(t, by, s, rule) {
   for (const p of by) {
     const o = yield { type: 'edge-owner', key: t.key, blocker: p };
     if (o && !personMoves(o)) continue;
-    const line = o ? `${p} is yours to move next in the wait graph, so the pass never releases ${t.key} from it`
+    const line = o ? `a person moves ${p} next in the wait graph, so the pass never releases ${t.key} from it`
       : `who moves ${p} next could not be read from the wait graph, so ${t.key} is not released from it this pass`;
     yield* noteOnce(s, rule, `${t.key}|person-edge|${p}|${mode}`, t.key, mode === 'on' ? `hold kept: ${line}` : `(shadow ${DEAD_ROOTS_ROW}) would keep the hold: ${line}`);
     if (mode === 'on') return true;
@@ -291,23 +291,25 @@ function* subjectLanded(p, s, truths) {
 // A park waiting on `ticket <KEY> done` is settled once KEY's PR has merged into the base, whatever KEY's
 // Jira says: requeued with the condition for its worker, its not-now lifted. A lane left for a person,
 // or a park the ask gate put to the person, is never requeued for a worker: its wait is settled by
-// handing it to the person, its clears-when recorded none with why (park.stale, which needs-you shows)
-// and its not-now lifted, so it is no longer shown as waiting on finished work.
+// handing it to the person, or to whoever else takes the ticket's step (`s.ownerOf`, by name), its
+// clears-when recorded none with why (park.stale, which needs-you shows) and its not-now lifted, so it is no
+// longer shown as waiting on finished work.
 function* keyedPark(t, s, truths) {
   const c = t.park?.clears_when;
   if (!ownPark(t) || isHeld(t) || c?.kind !== 'ticket-done' || !c.ticket) return false;
   const p = String(c.ticket).toUpperCase();
   if (p === t.key.toUpperCase() || !(yield* subjectLanded(p, s, truths))) return false;
   const what = `${p} merged into ${s.base}`;
-  const theirs = t.park?.gate?.asked ? 'the ask gate put it to you' : needsSession(t) ? `it is lane ${t.lane ?? 'C or D'}, which no worker resumes` : null;
+  const other = s.ownerOf?.(t.key) ?? null, who = other ?? 'you';
+  const theirs = t.park?.gate?.asked ? `the ask gate put it to ${who}` : needsSession(t) ? `it is lane ${t.lane ?? 'C or D'}, which no worker resumes` : null;
   if (theirs) {
-    const stale = `its wait on ${p} is over (${what}), and ${theirs}: it is yours to take on`;
+    const stale = `its wait on ${p} is over (${what}), and ${theirs}: it is ${other ? `${other}'s` : 'yours'} to take on`;
     const handed = yield* settle(s, KEYED_WAITS, {
       id: `${t.key}|park|${p}|yours`, key: t.key, verb: 'set', category: 'engineering',
       fields: [`park.clears_when=${JSON.stringify({ kind: 'none' })}`, `park.stale=${stale}`],
-      would: `would hand its park to you: it waits on ${p} done, and ${what}, but ${theirs}`,
-      did: `park handed to you: it waited on ${p} done, and ${what}, but ${theirs}`,
-      question: `${t.key} is parked until ${p} is done, and ${what}, but ${theirs}: hand it to the person?`, option: 'hand it to the person',
+      would: `would hand its park to ${who}: it waits on ${p} done, and ${what}, but ${theirs}`,
+      did: `park handed to ${who}: it waited on ${p} done, and ${what}, but ${theirs}`,
+      question: `${t.key} is parked until ${p} is done, and ${what}, but ${theirs}: hand it to ${other ?? 'the person'}?`, option: `hand it to ${other ?? 'the person'}`,
     });
     if (handed) yield* liftPutOffs(s, t.key, 'park');
     return handed;
@@ -384,7 +386,7 @@ function* supersededPrs(s) {
     const what = `PR #${by} for ${t.key} merged and supersedes it`;
     const grant = s.closeGrant ?? 'no';
     if (s.modes[CLOSE_SUPERSEDED] === 'on' && grant !== 'yes') {
-      if (grant === 'ask') yield { type: 'wait', key: t.key, cause: 'grant', line: `${t.key}: PR #${p.number} is superseded (${what}): close it unmerged with \`gh pr close ${p.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then` };
+      if (grant === 'ask') yield stepWait(t.key, `${t.key}: PR #${p.number} is superseded (${what}): close it unmerged with \`gh pr close ${p.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then`, 'grant');
       else yield* noteOnce(s, CLOSE_SUPERSEDED, `#${p.number}|grant|${grant}`, t.key, `PR #${p.number} not closed: ${what}, but config §3 ${CLOSE_GRANT} is ${grant}`);
       continue;
     }
@@ -427,7 +429,7 @@ function* containingPrs(s) {
     const st = { ...base, holds };
     const pre = adoptPr.preconditions(st);
     if (pre.apart && s.modes[ADOPT_PR] === 'on') {
-      yield { type: 'wait', key: t.key, cause: 'step', line: `${t.key}: PRs #${p.number} (${p.headRefName}) and #${q.number} (${q.headRefName}) are both open for it, and neither holds the other's commits: keep one and close the other (\`gh pr close <number> --repo ${s.repo}\`), or bring one's commits into the other; desk leaves both open` };
+      yield stepWait(t.key, `${t.key}: PRs #${p.number} (${p.headRefName}) and #${q.number} (${q.headRefName}) are both open for it, and neither holds the other's commits: keep one and close the other (\`gh pr close <number> --repo ${s.repo}\`), or bring one's commits into the other; desk leaves both open`);
       continue;
     }
     if (!pre.ok) { yield* noteOnce(s, ADOPT_PR, `${pair}|unmet|${pre.why}`, t.key, `PRs #${p.number} and #${q.number} left as they are: ${pre.why}`); continue; }
@@ -452,7 +454,7 @@ function* containingPrs(s) {
       s.ledger.ran[ran] = { at: s.passAt, key: t.key, closed: close };
       if (close) continue;
     }
-    if (grant === 'ask') yield { type: 'wait', key: t.key, cause: 'grant', line: `${t.key}: PR #${drop.number} is superseded (${what}, adopted as its PR): close it unmerged with \`gh pr close ${drop.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then` };
+    if (grant === 'ask') yield stepWait(t.key, `${t.key}: PR #${drop.number} is superseded (${what}, adopted as its PR): close it unmerged with \`gh pr close ${drop.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then`, 'grant');
     else yield* noteOnce(s, ADOPT_PR, `${pair}|grant|${grant}`, t.key, `PR #${drop.number} not closed: ${what}, but config §3 ${CLOSE_GRANT} is ${grant}`);
   }
 }
@@ -598,10 +600,10 @@ function* mirrorLinks(s) {
   // until its ticket is read again.
   for (const c of Object.values(s.ledger.mirror_cycles)) {
     if (s.tickets[c.key].state === 'done') continue;
-    yield { type: 'wait', key: c.key, cause: 'step', line: `${c.key}: its "Blocked by ${c.other}" line is not linked, as that would make a cycle: ${c.cycle.join(' is blocked by ')}: remove the line, or one of the links in the cycle` };
+    yield stepWait(c.key, `${c.key}: its "Blocked by ${c.other}" line is not linked, as that would make a cycle: ${c.cycle.join(' is blocked by ')}: remove the line, or one of the links in the cycle`);
   }
   if (s.linkGrant !== 'ask') return;
-  for (const a of Object.values(s.ledger.mirror_asks)) if (s.tickets[a.key].state !== 'done') yield { type: 'wait', key: a.key, cause: 'grant', line: a.line };
+  for (const a of Object.values(s.ledger.mirror_asks)) if (s.tickets[a.key].state !== 'done') yield stepWait(a.key, a.line, 'grant');
 }
 
 // An unreadable clears-when naming exactly one other ticket waits on that ticket being done. One naming

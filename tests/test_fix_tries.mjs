@@ -24,7 +24,32 @@ import {
   readError,
 } from '../desk/bin/evidence.mjs';
 import { failingSuites } from '../desk/bin/failure-class.mjs';
+import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
+import { externalPassed } from '../desk/bin/gate.mjs';
+import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import {
+  fixTryQuote,
+  verdictHandle,
+} from '../desk/bin/pass/shared.mjs';
+import {
+  THREADS_QUERY,
+  externalReview,
+  localReviewSet,
+  readThreads,
+  readVerdict,
+} from '../desk/bin/review-threads.mjs';
+import * as UNDRAFT_MOD from '../desk/bin/undraft.mjs';
+import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
+import {
+  PULLBOT_APPROVAL,
+  PULLBOT_CLEAN_COUNTS,
+  PULLBOT_SHA,
+  pullbotRound,
+} from './fixtures/pullbot-review.mjs';
+import { readFileSync } from 'node:fs';
+import { actCodes, coded } from './act_codes.mjs';
+
+const {
   ESCALATE_EFFORT,
   ESCALATE_MODEL,
   ESCALATIONS,
@@ -54,7 +79,7 @@ import {
   conflictSpent,
   conflictTriesMade,
   deniedRoute,
-  draftChecksFix as draftChecksFixRaw,
+  draftChecksFix: draftChecksFixRaw,
   draftGateTry,
   driverReviewTry,
   emptySevenTry,
@@ -64,10 +89,11 @@ import {
   feedbackFix,
   feedbackReply,
   fixBrief,
-  fixCall as fixCallRaw,
+  fixCall: fixCallRaw,
   fixItems,
   fixStartStage,
   fixTask,
+  gapsAccepted,
   gapsFix,
   gapsOnOpenPr,
   gateTry,
@@ -95,7 +121,7 @@ import {
   resumeConflict,
   resumesAtSeven,
   reviewFindings,
-  reviewFix as reviewFixRaw,
+  reviewFix: reviewFixRaw,
   reviewGaps,
   reviewGates,
   reviewOnlyRefusal,
@@ -114,34 +140,8 @@ import {
   verdictAt,
   verdictTry,
   withVerdictHead,
-} from '../desk/bin/fix-tries.mjs';
-import { externalPassed } from '../desk/bin/gate.mjs';
-import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import {
-  fixTryQuote,
-  verdictHandle,
-} from '../desk/bin/pass/shared.mjs';
-import {
-  THREADS_QUERY,
-  externalReview,
-  localReviewSet,
-  readThreads,
-  readVerdict,
-} from '../desk/bin/review-threads.mjs';
-import {
-  buildCall,
-  movedByBase,
-  undraftCall,
-  undraftComment,
-} from '../desk/bin/undraft.mjs';
-import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
-import {
-  PULLBOT_APPROVAL,
-  PULLBOT_CLEAN_COUNTS,
-  PULLBOT_SHA,
-  pullbotRound,
-} from './fixtures/pullbot-review.mjs';
-import { readFileSync } from 'node:fs';
+} = coded(FIX_TRIES_MOD);
+const { buildCall, movedByBase, undraftCall, undraftComment } = coded(UNDRAFT_MOD);
 
 // Since DS-1133 a PR whose review fix tries are spent gets one diagnosis try before the person, and its
 // `stuck_why` is the reason the person is then given. These suites test that reason, so they read it
@@ -184,6 +184,26 @@ t('AC2 not before the last rerun has had its gap', fixCall(tk(), both, ctx({ coo
 t('issue-1747 nothing reruns: requeued before any rerun', fixCall(tk(), both, ctx({ rerunsRun: false, reruns: () => 0, cooledDown: false }))?.call, 'requeue');
 t('issue-1747 nothing reruns: still not while a check still runs', fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), ctx({ rerunsRun: false, reruns: () => 0 })), null);
 t('issue-1747 a driver that reruns: still waits for its reruns', fixCall(tk(), both, ctx({ rerunsRun: true, reruns: () => 0 })), null);
+// DS-1934: a red the merge driver found no rerun can change (`no_rerun` at this head) waits on none.
+{
+  const OVER = 'desk/bin/pass.mjs is 10524 lines, over its recorded 10520';
+  const over = (o = {}) => pr([{ ...red('plan', '901'), jobId: '1', errors: [OVER] }, { ...red('tests', '901'), jobId: '2', errors: [], log_errors: ['plan: failure'] }], o);
+  const fixed = (o = {}) => tk({ no_rerun: { head: HEAD, checks: ['plan', 'tests'], ...o } });
+  const fresh = ctx({ rerunsRun: true, reruns: () => 0, cooledDown: false });
+  const c = fixCall(fixed(), over(), fresh);
+  t('DS-1934 AC3 it goes to a fix worker with no rerun made and a cooldown from an older head still on', `${c?.call} ${c?.fix.try}/${c?.fix.of}`, 'requeue 1/2');
+  const brief = fixBrief(tk({ fix: c.fix }));
+  t('DS-1934 AC3 its brief gives the check\'s message, and says no rerun or earlier try was made',
+    `${brief.includes(`- plan: ${OVER}`)} ${brief.includes('which no rerun changes')} ${brief.includes('two reruns')} ${brief.includes('Earlier fix tries')}`, 'true true false false');
+  t('DS-1934 AC4 with no such record, the rerun is waited for as before', fixCall(tk(), over(), fresh), null);
+  t('DS-1934 a record of an older head counts for nothing', fixCall(fixed({ head: 'b'.repeat(40) }), over(), fresh), null);
+  t('DS-1934 nor does one that names only some of the red checks', fixCall(fixed({ checks: ['plan'] }), over(), fresh), null);
+  t('DS-1934 a try already made at this head is not made again', fixCall(tk({ no_rerun: fixed().no_rerun, fix_tries: [{ try: 1, head: HEAD, kind: 'checks', what: 'red: plan' }], fix: null }), over(), fresh)?.fix?.extra, true);
+  // Two PRs over the same count give one error line once its numbers are out, which is no platform failing.
+  const two = (noRerun) => [701, 702].map((n) => ({ t: { key: `T-${n}`, ...(noRerun ? { no_rerun: { head: HEAD, checks: ['plan', 'tests'] } } : {}) }, s: over({ pr: n }) }));
+  const lists = { required: ['tests'], advisory: [] };
+  t('DS-1934 the same such red on two PRs is no outage, though its line alone reads as one', `${outageChecks(two(true), lists).size} ${outageChecks(two(false), lists).size > 0}`, '0 true');
+}
 t('AC2 not while a check still runs', fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), ctx()), null);
 t('AC2 not when the driver waives it as a known flaky check', fixCall(tk(), both, ctx({ waived: () => true })), null);
 t('AC2 a green PR is nothing to fix', fixCall(tk(), pr([ok('tests')]), ctx()), null);
@@ -612,6 +632,24 @@ t('#1434 AC3 negative: a comment before the review is not read as accepting it',
 t('#1434 AC3 negative: one naming another criterion', acceptedFix(accT(), accPr([said('me', '2026-11-20T11:00:00Z', 'I accept AC4 as it is')]), accOpts), null);
 t('#1434 AC3 negative: one naming it without accepting', acceptedFix(accT(), accPr([said('me', '2026-11-20T11:00:00Z', 'AC3: let me think about it')]), accOpts), null);
 t('#1434 AC3 the criterion\'s quoted text names it as well as its label', acceptedFix(accT(), accPr([said('me', '2026-11-20T11:00:00Z', 'Accepting "the pass requeues it" as built.')]), accOpts)?.fix.kind, 'gaps');
+// An epic PR has no ticket, so its acceptance is read from the pass's review payload alone.
+{
+  const payload = (comments, reviews = accPr([]).reviews) => ({ data: { repository: { pullRequest: { headRefOid: HEAD, comments: { nodes: comments }, reviews: { nodes: reviews } } } } });
+  const got = gapsAccepted(payload([said('me', '2026-11-20T11:00:00Z', ACCEPTS)]), 'me,desk-bot');
+  t('DS-1796 AC3 the person\'s comment accepting every gap the review lists is read from the payload', JSON.stringify(got),
+    JSON.stringify({ by: 'me', at: '2026-11-20T11:00:00Z', url: 'https://github.com/acme/w/pull/702#issuecomment-11', gaps: ['AC3'] }));
+  t('DS-1796 AC3 negative: a comment before the review', gapsAccepted(payload([said('me', '2026-11-20T09:00:00Z', ACCEPTS)]), 'me,desk-bot'), null);
+  t('DS-1796 AC3 negative: another login\'s', gapsAccepted(payload([said('stranger', '2026-11-20T11:00:00Z', ACCEPTS)]), 'me,desk-bot'), null);
+  const two = [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, `- PERSON'S CALL · AC4: "the item goes" — unread. Recommended: accept AC4 as built`]) }];
+  t('DS-1796 AC3 negative: one gap of two accepted', gapsAccepted(payload([said('me', '2026-11-20T11:00:00Z', ACCEPTS)], two), 'me,desk-bot'), null);
+  t('DS-1796 AC3 two acceptances between them settle both', gapsAccepted(payload([said('me', '2026-11-20T11:00:00Z', ACCEPTS), said('me', '2026-11-20T12:00:00Z', 'I accept AC4 as built')], two), 'me,desk-bot')?.gaps.join(), 'AC3,AC4');
+  const p1 = [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: gapBody('p0=0 p1=1 p2=0', 1, ['### Requirement gaps', ACC_GAP]) }];
+  t('DS-1796 AC3 negative: a review with a P1 open is not settled by accepting its gap', gapsAccepted(payload([said('me', '2026-11-20T11:00:00Z', ACCEPTS)], p1), 'me,desk-bot'), null);
+  // The base sync moves the head after the last review try, and no review follows it there.
+  const moved = (comments, reviews) => { const p = payload(comments, reviews); p.data.repository.pullRequest.headRefOid = 'b'.repeat(40); return p; };
+  t('DS-1796 AC3 the acceptance still counts once the head has moved past the review', gapsAccepted(moved([said('me', '2026-11-20T11:00:00Z', ACCEPTS)]), 'me,desk-bot')?.gaps.join(), 'AC3');
+  t('DS-1796 AC3 negative: the latest review is the one read, so a later one with a P1 open is not settled', gapsAccepted(moved([said('me', '2026-11-20T11:00:00Z', ACCEPTS)], [...accPr([]).reviews, ...p1]), 'me,desk-bot'), null);
+}
 t('#1434 AC3 negative: an acceptance already sent to a worker is not sent again', acceptedFix(accT({ fix: { ...accepted.fix, finished: true } }), accPr([said('me', '2026-11-20T11:00:00Z', ACCEPTS)]), accOpts), null);
 t('#1434 AC3 negative: nor while another fix waits for its worker', acceptedFix(accT({ fix: { kind: 'review' } }), accPr([said('me', '2026-11-20T11:00:00Z', ACCEPTS)]), accOpts), null);
 t('#1434 AC3 negative: a review at another head lists nothing to accept', acceptedFix(accT(), accPr([said('me', '2026-11-20T11:00:00Z', ACCEPTS)], { headRefOid: 'b'.repeat(40) }), accOpts), null);
@@ -1549,7 +1587,7 @@ const askedNot = () => { throw new Error('asked'); };
 t('DS-433 checks still running: the head is not read yet', verdictTry(tk(), pr([{ name: 'tests', status: 'in_progress', conclusion: null }]), { required: ['tests'], atHead: askedNot }), null);
 t('DS-433 a red check is the fix tries\', not a review', verdictTry(tk(), pr([red('tests', '9')]), { required: ['tests'], stateChecks: STATE, atHead: askedNot }), null);
 t('DS-433 red only on a waived flake, the driver reaches its hold, so it goes for review', verdictTry(tk(), pr([ok('tests'), red('Flaky', '9')]), ctx433(stale, { waived: () => true }))?.fix.kind, 'rereview');
-t('DS-433 a review at the head that no fix worker took is the person\'s', JSON.stringify(verdictTry(tk(), green433, ctx433({ ...stale, why: 'its review verdict at aaaaaaaaa is not clean (p2=1)', settle: true }))), JSON.stringify({ call: 'stuck', why: 'its review verdict at aaaaaaaaa is not clean (p2=1)' }));
+t('DS-433 a review at the head that no fix worker took is the person\'s', JSON.stringify(verdictTry(tk(), green433, ctx433({ ...stale, why: 'its review verdict at aaaaaaaaa is not clean (p2=1)', settle: true }))), JSON.stringify({ call: 'stuck', act: 'settle', why: 'its review verdict at aaaaaaaaa is not clean (p2=1)' }));
 t('DS-433 so is an unset row, which no worker can set', verdictTry(tk(), green433, ctx433({ ...stale, why: 'row', person: true }))?.call, 'stuck');
 
 // DS-449 AC1: a review try the pass narrowed names only the base's changed files and the PR's code using them.
@@ -1848,6 +1886,45 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-545 AC1 and it asks for a whole review, with no Targeted section', `${tT.includes('targeted')} ${bT.includes('Targeted')}`, 'false false');
   t('DS-545 AC5 a narrowed try under /desk-review reads as today', fixTask(tk({ fix: rvT.fix }), '/desk-review') === fixTask(tk({ fix: rvT.fix })) && fixBrief(tk({ fix: rvT.fix }), '/desk-review') === briefT, true);
   t('DS-545 AC5 and today\'s names desk-review Phase 7', fixTask(tk({ fix: tries.rereview })).includes('Review its head with desk-review and post that review on the PR (desk-review Phase 7), and change no code.'), true);
+}
+
+// DS-1799: a red ready PR behind its base gets the base merge before another fix try, outside
+// FIX_TRIES_MAX; a conflict keeps its own route, with the conflicting files named.
+{
+  const stale = pr([red('tests', '901')]);
+  const reads = ctx({ behind: () => 'main', refreshBase: false, formatBase: false, rerunsRun: false });
+  const first = fixCall(tk(), stale, reads);
+  t('DS-1799 AC1 the next try is an extra base sync, not another red-check fix', `${first?.call} | ${first?.fix.kind} | ${first?.fix.extra} | ${first?.fix.what}`,
+    'requeue | sync | true | ready PR behind main, merged by a worker before its red checks are fixed');
+  const brief = fixBrief(tk({ fix: first.fix }));
+  t('DS-1799 AC1 the worker merges the base first, without a force push or an update-branch grant', brief.includes('merge origin/main into your branch (git merge, never a rebase or a force push)') && !brief.includes('Desk would update it with gh pr update-branch'), true);
+  t('DS-1799 AC1 its task carries the same merge authority', fixTask(tk({ fix: first.fix })).includes('merge origin/main into your branch (git merge, never a rebase or a force push)'), true);
+
+  const spent = [{ try: 1, head: HEAD, kind: 'checks' }, { try: 2, head: 'b'.repeat(40), kind: 'checks' }];
+  const after = fixCall(tk({ fix_tries: spent }), stale, reads);
+  t('DS-1799 AC2 tries already spent at this head still get the base merge first', `${after?.call} | ${after?.fix?.kind} | ${after?.fix?.extra} | ${after?.fix?.try}/${after?.fix?.of}`, `requeue | sync | true | 2/${FIX_TRIES_MAX}`);
+  const synced = fixCall(tk({ fix_tries: [...spent, { try: 2, head: HEAD, kind: 'sync', extra: true, red: true }] }), stale, reads);
+  t('DS-1799 AC2 the extra base merge is one per head', synced?.call, 'stuck');
+
+  // A base that moves again under the merged head gets a red-check try before the next base merge.
+  const moved = [{ try: 1, head: 'c'.repeat(40), kind: 'sync', extra: true, red: true }];
+  const between = fixCall(tk({ fix_tries: moved }), stale, reads);
+  t('DS-1799 no two base merges in a row while the base keeps moving', `${between?.call} | ${between?.fix?.kind}`, 'requeue | checks');
+  const again = fixCall(tk({ fix_tries: [...moved, { try: 1, head: 'd'.repeat(40), kind: 'checks' }] }), stale, reads);
+  t('DS-1799 after a red-check try, the next red head behind its base merges it again', `${again?.call} | ${again?.fix?.kind}`, 'requeue | sync');
+  t('DS-1799 a waived flake still needs no worker', fixCall(tk(), stale, { ...reads, waived: () => true }), null);
+  t('DS-1799 the brief says to abort a conflicting merge and name the files', fixBrief(tk({ fix: first.fix })).includes('If the merge conflicts, run git merge --abort, push nothing, and name the conflicting files'), true);
+  t('DS-1799 the brief says the base merge is outside the fix tries', fixBrief(tk({ fix: first.fix })).includes('This sync try comes before the next red-check fix try, so it is not one of the PR\'s fix tries.'), true);
+
+  // A red draft behind its base takes the same base merge first.
+  const draft = draftChecksFix(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'checks' }] }), { pr: 702, head: HEAD, failing: [red('tests', '901')] }, reads);
+  t('DS-1799 AC1 AC2 a red draft behind its base merges it first', `${draft?.call} | ${draft?.fix?.kind} | ${draft?.fix?.draft} | ${draft?.fix?.extra}`, 'requeue | sync | true | true');
+  t('DS-1799 the draft brief calls it a draft', fixBrief(tk({ fix: draft.fix })).includes('Your PR #702 is a draft on this branch'), true);
+
+  const conflict = fixCall(tk({ fix_tries: spent }), pr([red('tests', '901')], { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }), reads);
+  t('DS-1799 AC3 a conflict keeps its own try', `${conflict?.call} | ${conflict?.fix.kind}`, 'requeue | conflict');
+  t('DS-1799 AC3 the conflict brief lists its files', fixBrief(tk({ fix: conflict.fix })).includes('Conflicting files: src/a.ts.'), true);
+  t('DS-1799 AC3 the conflict task forbids a force push', fixTask(tk({ fix: conflict.fix })).includes('git merge, never a rebase or a force push'), true);
 }
 
 // DS-548: a ready PR red on a §4 Check builds check gets the draft's host build and sync try, and
@@ -2554,6 +2631,11 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1777 AC3 a ready PR past the driver\'s reruns: the person\'s, with no fix try', readyRl({ rerunsOk: () => 1 })?.call, 'stuck');
   const readyOwn = readyRl({ rerunsRun: false, reruns: () => 0, rerunsOk: () => 0 });
   t('DS-1777 AC3 a ready PR with no driver to re-run it: the pass re-runs it after the delay', `${readyOwn?.call} ${readyOwn?.ready}`, 'rerun true');
+}
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
 }
 
 process.exit(fails ? 1 : 0);

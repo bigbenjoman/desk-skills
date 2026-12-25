@@ -50,6 +50,10 @@ export function parkClass(question) {
 // rules, which cost a check so classed one rerun at most.
 export const runnerOrResource = (lines) => (lines ?? []).some((l) => parkClass(l).class === 'runner or resource');
 
+// Whether a red check's error lines say every test passed and only suites' CPU budgets failed it
+// (tests/run.sh's first error line), which a run on another runner can pass with nothing changed.
+export const budgetsOnly = (lines) => (lines ?? []).some((l) => /^only CPU budgets failed: \S/.test(String(l)));
+
 // An item a fix try quotes (a gap, a thread, a finding) that only a person can settle.
 const ASKS_PERSON = /\b(?:product|design|copy|legal|pricing) (?:call|decision|question|ruling)\b|\bneeds? (?:a |the )?(?:person|user|owner|product owner|PO)(?:'s)? (?:call|decision|ruling|answer)\b|\bask (?:the )?(?:person|user|product owner)\b/i;
 const quotedItems = (f) => [...(f.gaps ?? []), ...(f.findings ?? []).map((x) => x.text), ...(f.threads ?? []).map((x) => x.text)].map(String);
@@ -138,6 +142,45 @@ export function baseSplit(failing, head, held, read) {
   const late = checks.filter((x) => latest.some((f) => f.name === x) || at?.latest?.includes(x));
   const record = checks.length || cleared.length ? { class: 'base red', head, merge_base: at?.merge_base ?? read.mergeBase(), checks, cleared, ...(late.length ? { latest: late } : {}) } : null;
   return { red, latest, unknown, mine, record };
+}
+
+// A PR's red checks where a rerun cannot change any of them: in each run they come from, every red job
+// either failed only at steps in `steps` (a check of the PR against its base, whose rerun replays the
+// same merge commit), or waits on such a job with `needs` and so only reports it. Null where any red
+// check, or any job of those runs, is red another way, was cancelled or has not completed, where a step
+// timed out, and where a check has no run to read.
+// failing: [{ name, runId }]. read: { jobs(runId) -> the run's latest jobs as the REST API gives them, or
+// null unread; needs(names) -> { <job name>: [the job names it waits on, at any depth] } from the workflow
+// holding every one of those names, {} where none does; ended(job) -> whether the runner, not the step,
+// ended it }.
+// -> [{ name, step }] with the step it failed at, or { name, reports } with the job it reports.
+const JOB_FINE = new Set(['success', 'skipped', 'neutral']);
+export function rerunFixed(failing, steps, read) {
+  if (!failing.length || !steps.length || failing.some((f) => !f.runId)) return null;
+  const out = [];
+  for (const run of new Set(failing.map((f) => String(f.runId)))) {
+    const jobs = read.jobs(run);
+    if (!jobs?.length || jobs.some((j) => j.status !== 'completed')) return null;
+    const red = jobs.filter((j) => !JOB_FINE.has(j.conclusion));
+    const at = new Map(red.map((j) => {
+      const bad = (j.steps ?? []).filter((s) => !JOB_FINE.has(s.conclusion));
+      return [j, j.conclusion === 'failure' && bad.length && bad.every((s) => s.conclusion === 'failure' && steps.includes(s.name)) ? bad[0].name : null];
+    }));
+    const fixed = red.filter((j) => at.get(j));
+    if (!fixed.length || fixed.some((j) => read.ended(j))) return null;
+    const rest = red.filter((j) => !at.get(j));
+    const needs = rest.length ? read.needs(red.map((j) => j.name)) : {};
+    const found = new Map(fixed.map((j) => [j.name, { name: j.name, step: at.get(j) }]));
+    for (const j of rest) {
+      const reports = j.conclusion === 'failure' && fixed.find((f) => needs[j.name]?.includes(f.name));
+      if (!reports) return null;
+      found.set(j.name, { name: j.name, reports: reports.name });
+    }
+    const here = failing.filter((f) => String(f.runId) === run);
+    if (here.some((f) => !found.has(f.name))) return null;
+    out.push(...here.map((f) => found.get(f.name)));
+  }
+  return [...new Map(out.map((x) => [x.name, x])).values()];
 }
 
 // A base red hold ({ checks, cleared, latest, held }) read again for `head`, the PR's own: each held
@@ -241,6 +284,8 @@ const FAIL_LINES_MAX = 20;
 const FAIL_LINE_CHARS = 300;
 export const SUITE_LIST = /^failed suites:\s*(.+)$/;
 const LOG_PREFIX = /^[^\t]*\t[^\t]*\t(?=\d{4}-\d\d-\d\dT)/;
+// One line of such a log as the job printed it, less its colour codes and trailing space.
+export const logLine = (raw) => raw.replace(ANSI, '').replace(LOG_PREFIX, '').replace(STAMP, '').trimEnd();
 export function failingSuites(log) {
   const lines = [], lineSuites = [], suites = new Set();
   if (typeof log !== 'string') return { lines, lineSuites, suites: [] };
@@ -253,8 +298,8 @@ export function failingSuites(log) {
     if (suite !== null) tests++;
   };
   let heading = null, firstRun = false;
-  for (const raw of log.replace(ANSI, '').split('\n')) {
-    const line = raw.replace(LOG_PREFIX, '').replace(STAMP, '').trimEnd();
+  for (const raw of log.split('\n')) {
+    const line = logLine(raw);
     const h = /^== (.+)$/.exec(line);
     if (h) { heading = h[1].trim(); firstRun = false; continue; }
     if (/^-- first run\s*$/.test(line)) { firstRun = true; continue; }

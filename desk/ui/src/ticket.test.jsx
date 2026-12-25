@@ -50,6 +50,7 @@ describe('the state line', () => {
     ['needs you', { state: 'needs', question: 'SV-3844 PR #2699 is an external-shape change with no live check possible.' },
       'Needs your answer: SV-3844 PR #2699 is an external-shape change with no live check possible.'],
     ['waiting', { state: 'waiting', behind: [{ key: 'DS-672', state: 'running', stage: '0/9' }] }, 'Moves by itself: behind DS-672 (running, stage 0/9).'],
+    ['waiting behind a step of someone else\'s', { state: 'waiting', behind: [{ key: 'DS-672', state: 'needs', owner: 'Chris Anthony', stage: null }] }, 'Moves by itself: behind DS-672 (waiting on Chris Anthony).'],
     ['waiting', { state: 'waiting', routed: 'waiting on Sam Doe (infra owner) since 2026-12-08 10:00Z, routed to them in Jira' }, 'Not yours: waiting on Sam Doe (infra owner) since 2026-12-08 10:00Z, routed to them in Jira.'],
     ['merging', { state: 'merging', pr: { number: 658, draft: true } }, 'Merges by itself once green: #658 is draft and comes out of draft at the next pass.'],
     ['on checks', { state: 'checks', group: 'merging', pr: { number: 658, draft: true, need: 'draft · waiting on checks: re-run once after their run finishes as their failed logs name no file this PR changes, out of draft once green' } },
@@ -76,6 +77,25 @@ describe('the state line', () => {
     it('a ticket that moves without Ben carries none', async () => {
       open(DS676, { routes: INBOX });
       await screen.findByText(DS676.title);
+      expect(screen.queryByRole('button', { name: 'Answer in Inbox' })).toBeNull();
+    });
+
+    it('DS-1861: a ticket whose step is someone else\'s says it waits on them, wherever the page says its state, and carries none', async () => {
+      const theirs = { ...NEEDS, group: 'fyi', owner: 'Chris Anthony', in_inbox: false, owner_need: "Which payload? This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira." };
+      open(theirs, { routes: { ...INBOX, conversations: () => null } });
+      await screen.findByText(DS676.title);
+      expect(line()).toBe(`Waiting on Chris Anthony: ${theirs.owner_need}`);
+      expect(document.querySelector('[data-key-row] [data-state]').textContent).toBe('Waiting on Chris Anthony');
+      expect(document.querySelector('[data-state-line]').closest('tr').children[2].textContent).toBe('Waiting on Chris Anthony');
+      expect(screen.queryByText(/needs you/i)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Answer in Inbox' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Open conversation' }).className).not.toContain('bg-primary');
+    });
+
+    it('DS-1861: a ticket needing Ben that the Inbox does not list itself carries none', async () => {
+      open({ ...NEEDS, owner: null, in_inbox: false }, { routes: INBOX });
+      await screen.findByText(DS676.title);
+      expect(document.querySelector('[data-key-row] [data-state]').textContent).toBe('Needs you');
       expect(screen.queryByRole('button', { name: 'Answer in Inbox' })).toBeNull();
     });
 

@@ -85,7 +85,8 @@ cleared put-offs").
   `code-reviewer`), as `{"question": "<the exact ask>", "needs_role": "designer"}`, or `you` for a
   step the person takes themselves (an answer, an approval, a run on their machine). New copy is the
   product owner's, a design call the designer's, live access or credentials the infra and security
-  owner's, a review account's run the code reviewer's; `ticket-owner` only for a step the ticket's
+  owner's (the Staging or Production owner's where §4 Environments you cannot reach names that
+  environment), a review account's run the code reviewer's; `ticket-owner` only for a step the ticket's
   description or comments give to a person by an owner field or a Jira mention (below), never by
   running text. With none, the pass reads the role from the question's words or a §4 People name in
   it. Where the ticket's description or comments name an owner for that kind of step, by an owner
@@ -230,11 +231,17 @@ node ~/.claude/desk/bin/not-now.mjs add <TICKET> "<question>" --inputs '{"ticket
   A register that cannot be read puts nothing off: every question is asked as it
   would be without one, and each pass reports it under `WAITING ON YOU`. A register from before
   entries were keyed by ticket is migrated on its first read, each entry put off until 7 days after
-  its recorded date, and the old file kept as `not-now.legacy.json`. The migration only appends to the
-  register, never rewrites it: each old line stays where it was, so a release from before the migration
-  still finds the put-off and no line it appends is lost, and a put-off it makes later is migrated by the
-  next read. Lifting a migrated put-off lifts it for those releases too. `not-now.mjs migrate --dry-run
-  --state <dir>` prints what it would move, and writes nothing.
+  its recorded date, and the old file kept as `not-now.legacy.json`. Each old line stays in
+  the register, so a release from before the migration still finds the put-off, and a put-off it makes
+  later is migrated by the next read. Lifting a migrated put-off lifts it for those releases too. The
+  register holds one line per put-off: putting the same question off again keeps its first date and
+  takes the new inputs and deadline. A register with duplicate lines has them merged on its next read,
+  which the next pass reports with the count; the file from before the first merge is kept as
+  `not-now.unmerged.jsonl`, and every line replaced since in `not-now.history.jsonl`. The file the
+  last merge or renewal replaced stays as `not-now.replaced.jsonl`: a release from before the register
+  had a lock may still be writing to it, and what it writes there is added to the register by the next
+  pass. `not-now.mjs migrate --dry-run --state <dir>` prints what it would move and merge, and writes
+  nothing.
 
 **Ask** only when it falls in one of the five ask categories (the id in brackets is the one
 `decisions.mjs` knows):

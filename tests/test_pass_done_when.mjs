@@ -149,6 +149,21 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   t('DS-1166: a hold made on an earlier merge does not hold this one', moves(old), ['T-25 31']);
 }
 
+// Each line asking for a move or a check by hand is the step of whoever has the ticket (pass/causes.mjs saidCause).
+{
+  const asks = (as) => as.filter((a) => a.type === 'report' && a.list === 'waiting').map((a) => [a.key, a.cause, a.whose === true]);
+  const base = { mode: 'merge', child: true, landed: () => null };
+  t('DS-1861 AC2: each Done when line on a ticket goes to its owner', [
+    drive(snap([ticket('W-1')], { ...base, promotes: false, base: 'feat/x' })), drive(snap([ticket('W-2')], { ...base, finished: true })), drive(snap([ticket('W-3', { merged_at: '2026-11-10T10:00:00Z' })])),
+    drive(snap([ticket('W-4')], { close: 'ask', records: [shipped('W-4')] })), drive(snap([ticket('W-5')], { records: [shipped('W-5')] }), { transitions: [{ id: '21', to: 'In Review' }] }),
+  ].flatMap((r) => asks(r.actions)), [['W-1', 'step', true], ['W-2', 'step', true], ['W-3', 'step', true], ['W-4', 'grant', true], ['W-5', 'step', true]]);
+  const tk = { key: 'W-6', state: 'done', result: { pr: 701 }, merge: { pr: 701 }, merged_at: MERGED, tracker_done: 'due' };
+  const as = runSteps({ name: 'tracker Done step', snapshot: () => ({ tickets: { 'W-6': tk }, tracker: new Set(['W-6']), dry: false, repo: 'o/r', now: NOW, comment: 'yes', commentRow: 'jira-comment', close: 'yes', closeRow: 'jira-close-own-merged', done: 'Done', mode: 'merge', child: false }), decide: decideTrackerDone, report: { failed: [] }, handlers: {
+    set: () => {}, report: () => {}, out: () => {}, ask: () => {}, 'close-issues': () => {}, 'post-once': () => ({ ok: true, posted: true }), status: () => ({ ok: true, status: 'In Review' }), 'open-prs': () => ({ ok: true, prs: [] }),
+    transitions: () => ({ ok: true, list: [{ id: '31', to: 'Done' }] }), transition: () => ({ ok: true }) } });
+  t('DS-1861 AC2: so does a sent move that reads back undone', asks(as), [['W-6', 'step', true]]);
+}
+
 // The row: production only where §4 Production is set, otherwise merge.
 {
   const rows = (o) => (id) => o[id];

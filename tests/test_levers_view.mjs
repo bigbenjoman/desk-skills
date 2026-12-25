@@ -1081,6 +1081,51 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
 }
 
 {
+  // The idle-with-work panel, on made-up logs in the shape of the 6 to 20 December 2026 review: 702
+  // half-hour slots, voicepa's with 19 no pass ran in and 401 at 0 workers, pr-ninja's with 18 and 424.
+  const S = await import('../desk/bin/levers-slices.mjs');
+  const SLOT = 30 * MIN, FROM = Date.parse('2026-12-06T00:00:00.000Z'), TO = Date.parse('2026-12-20T15:00:00.000Z');
+  const time = (ms) => new Date(ms).toISOString();
+  const pass = (ms, running) => ({ at: time(ms), running });
+  // Every `every`th slot has no pass. Of the rest, `idle` spread evenly have a worker at an earlier pass
+  // and none at the last; the others have none in the standing batch and one in the named batch.
+  const passes = (every, idle) => {
+    const slots = Array.from({ length: (TO - FROM) / SLOT }, (_, i) => i).filter((i) => i % every !== 5).map((i) => FROM + i * SLOT);
+    const isIdle = (k) => (k * idle) % slots.length < idle;
+    return {
+      standing: slots.flatMap((s, k) => [pass(s + 5 * MIN, isIdle(k) ? 1 : 0), pass(s + 20 * MIN, 0)]),
+      named: slots.map((s, k) => pass(s + 10 * MIN, isIdle(k) ? 0 : 1)),
+    };
+  };
+  const stuck = (key, from, to, o = {}) => ({ key, batch: null, cause: 'park: question', start: time(from), end: to && time(to), recorded: time(to ?? from), ...o });
+  const both = [stuck('V-1', FROM - DAY, null), stuck('V-1', FROM - DAY, FROM + 8 * DAY), stuck('V-2', FROM + 7 * DAY, null)];
+  const repos = [{ slug: 'acme__voicepa', gh: 'acme/voicepa', levers: null }, { slug: 'acme__pr-ninja', gh: 'acme/pr-ninja', levers: null }, { slug: 'acme__quiet', gh: 'acme/quiet', levers: null }, { slug: 'acme__gone', gh: 'acme/gone', levers: null }];
+  const files = Object.fromEntries([['acme__voicepa', 37, 401], ['acme__pr-ninja', 39, 424]].flatMap(([slug, every, idle]) => {
+    const p = passes(every, idle);
+    return [[`${slug}/passes.jsonl`, jsonl(p.standing)], [`${slug}/batches/.done/fast/passes.jsonl`, jsonl(p.named)], [`${slug}/stuck-intervals.jsonl`, jsonl(both)]];
+  }));
+  // An interval left open in a batch that has gone closes at that batch's last pass.
+  files['acme__gone/passes.jsonl'] = jsonl([pass(TO - 2 * SLOT, 0), pass(TO - SLOT, 0)]);
+  files['acme__gone/stuck-intervals.jsonl'] = jsonl([stuck('G-1', FROM, null, { batch: 'old', created: time(FROM) })]);
+  files['acme__gone/stuck-passes.json'] = JSON.stringify({ [`old\0${time(FROM)}`]: time(TO - SLOT - MIN) });
+  const v = V.buildView({ ...machine({ repos, files }), now: TO, tz: 'UTC' });
+  const weeks = (name) => v.panels.idle_work.repos.find((r) => r.name === name).weeks;
+  const sum = (name, k) => weeks(name).reduce((n, x) => n + (x[k] ?? 0), 0);
+  const near = (got, want) => Math.abs(got - want) <= want * 0.05;
+  t('DS-1818 AC2 voicepa: 401 of 683 slots, the review\'s 200 h within 5%', j([sum('voicepa', 'idle_hours'), sum('voicepa', 'counted_hours'), near(sum('voicepa', 'idle_hours'), 200)]), j([200.5, 341.5, true]));
+  t('DS-1818 AC2 pr-ninja: 424 of 684 slots, the review\'s 212 h within 5%', j([sum('pr-ninja', 'idle_hours'), sum('pr-ninja', 'counted_hours'), near(sum('pr-ninja', 'idle_hours'), 212)]), j([212, 342, true]));
+  t('DS-1818 AC1 the hours fall in their own weeks', j(weeks('voicepa').map((x) => x.idle_hours != null)), j([false, false, false, false, true, true, true]));
+  t('DS-1818 AC3 a repo with no passes shows no data every week, not 0', j([...new Set(weeks('quiet').map((x) => `${x.idle_hours} ${x.reason}`))]), j(['null no pass ran in it']));
+  t('DS-1818 a gone batch\'s open interval closes at its last pass', j([weeks('gone').at(-1).idle_hours, weeks('gone').at(-1).counted_hours]), j([0.5, 1]));
+  // In a repo that uses cloud workers, a pass from before they were recorded says nothing of idle.
+  const cloudy = (over) => V.buildView({ ...machine({ repos: [repos[3]], files: { ...Object.fromEntries(Object.entries(files).filter(([f]) => f.startsWith('acme__gone/'))), ...over } }), now: TO, tz: 'UTC' }).panels.idle_work.repos[0].weeks.at(-1);
+  const ended = { 'acme__gone/cloud-archived.json': JSON.stringify({ ended: [{ session: 'session_1', key: 'G-1', at: time(FROM), via: 'finished' }] }) };
+  t('a repo with an ended cloud session leaves those hours out, saying why', j([cloudy({}).idle_hours, cloudy(ended).idle_hours, cloudy(ended).reason]), j([0.5, null, 'its passes did not record cloud sessions']));
+  t('DS-1818 the Trends slice carries it', S.trendsSlice(v).idle_work?.repos.length, 4);
+  t('DS-1818 with no passes anywhere the panel is empty', view(machine()).panels.idle_work.state, 'empty');
+}
+
+{
   // The quota panel: each shipped ticket's use of the limits, its band from the ticket's Size, and the
   // Trends slice carries it for this computer only.
   const S = await import('../desk/bin/levers-slices.mjs');

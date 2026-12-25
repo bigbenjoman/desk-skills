@@ -246,7 +246,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const park = (why) => {
     const line = `cloud worker did not start — ${why}. It is not run here instead: requeue it to try the cloud again (queue.mjs requeue ${t.key}), ` +
       `or run it on this computer with queue.mjs local ${t.key}, then queue.mjs requeue ${t.key}`;
-    q('park', t.key, line);
+    q('park', t.key, '--act', 'requeue', line);
     report.parked.push(`${t.key}: ${line}`);
   };
   // Placed before the effort lever went on for it, or with a malformed row: the plan keeps these local
@@ -290,7 +290,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   if (handoff) {
     const { stage, refused } = handoffStart(t);
     if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return; }
-    if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, refused); report.parked.push(`${t.key}: ${refused}`); return; }
+    if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, '--act', 'requeue', refused); report.parked.push(`${t.key}: ${refused}`); return; }
     handedOn = renderHandoff({ key: t.key, stage, data: readHandoff(STATE, t.key).data, branch: t.branch, worktree: 'origin', base: `origin/${DEFAULT_BRANCH}`,
       commits: branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`), pr: null });
   }
@@ -305,7 +305,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const who = `${email ? `${email} (${as})` : as}${onSubscription(ctx, login)}`;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
-  const head = f ? cloudFixHead(ctx, f.pr) : null;
+  const head = f ? cloudFixHead(ctx, t) : null;
   if (head && !head.head) {
     sayWait('rerun', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not started in a new cloud session, since the PR's head could not be read (${head.why}), and its push is told from it. It stays queued; the next pass tries again`);
     return;
@@ -435,15 +435,19 @@ const relayLabel = (r) => {
 // its release was not recorded.
 const deskMoved = (was, now) => (was && was !== now ? `, its desk moved from release ${was.slice(0, 12)} to ${now.slice(0, 12)}` : ''); // cut-ok: a sha
 
-// PR #`pr`'s head now, read fresh before a fix try goes out to a cloud session: -> { head } or { why }.
-// Neither the try's own head (drafted when its findings were read) nor a later read can stand in for it:
-// a push between the two would be taken for the session's, or missed.
-export function cloudFixHead(ctx, pr) {
-  const { shOut, GH_REPO } = ctx;
+// The head now of the PR ticket `t`'s fix try is on, read fresh before the try goes out to a cloud session:
+// -> { head } or { why }. Neither the try's own head (drafted when its findings were read) nor a later read
+// can stand in for it: a push between the two would be taken for the session's, or missed.
+export function cloudFixHead(ctx, t) {
+  const { shOut, GH_REPO, UNREADS } = ctx;
+  const pr = t.fix.pr;
   const got = shOut('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid'], { fresh: true });
   let head = null;
   try { head = got.ok ? JSON.parse(got.out)?.headRefOid ?? null : null; } catch { head = null; }
-  return head ? { head } : { why: got.ok ? 'no head in its reply' : (got.out.split('\n').pop() || 'gh failed') };
+  if (head) { UNREADS.got({ key: t.key, pr }); return { head }; }
+  const why = got.ok ? 'no head in its reply' : (got.out.split('\n').pop() || 'gh failed');
+  UNREADS.note({ key: t.key, pr, type: 'pr-next' }, why);
+  return { why };
 }
 
 // Records ticket `t`'s cloud session abandoned (`cloud.abandoned_at`, and `why` as `send_error` where a
@@ -519,7 +523,7 @@ export function sendCloudFix(ctx, t) {
   const behind = c.desk !== desk.commit;
   // Recorded running before the send, which cannot be taken back: a refused write sends nothing. What
   // the session's first round left (a scrub, an unfinished PR's follow-ups, a retry) does not carry over.
-  const head = cloudFixHead(ctx, f.pr);
+  const head = cloudFixHead(ctx, t);
   if (!head.head) {
     sayWait('rerun', `${t.key}: its ${tryLabel(f)} was not sent to cloud session ${where}, since PR #${f.pr}'s head could not be read (${head.why}), and a push is told from it. It stays queued; the next pass tries again`);
     return;

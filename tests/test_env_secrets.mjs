@@ -9,7 +9,8 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync, statSync, lstatSyn
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { isSecret, stripEnvText, secretEnvNames } from '../desk/bin/env-secrets.mjs';
+import { ROWS } from '../desk/bin/config-schema.mjs';
+import { isSecret, stripEnvText, secretEnvNames, PLACEHOLDER_PREFIXES } from '../desk/bin/env-secrets.mjs';
 import { readRefusal } from '../desk/bin/desk-lines.mjs';
 import { edKey, pemOf } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
@@ -216,6 +217,44 @@ const crlf = stripEnvText('A=1\r\nOPENAI_API_KEY=sk-1\r\nB=2\r\n');
 t('AC1 a CRLF file has its key left out and keeps its line endings',
   [crlf.removed, crlf.text], [['OPENAI_API_KEY'], 'A=1\r\n# OPENAI_API_KEY left out by desk: workers hold no keys\r\nB=2\r\n']);
 
+// ---- DS-1801: a placeholder is kept, a real-looking value is not ----------------------------------------
+// Key-shaped values are built here, so no scanner reads one in this file.
+const random = 'q7Vd2LxW9rBz4KmT8nHc5PyG3sJf';
+const uuid = ['3f8a61c2', '9d04', '4b7e', 'a5c1', '72e09bd4f618'].join('-');
+const kept = (value, prefixes) => stripEnvText(`APP_API_KEY=${value}\n`, prefixes).removed.length === 0;
+t('DS-1801 AC1 a key-named variable set to a placeholder is kept, as written',
+  stripEnvText('APP_API_KEY=dummy\nexport JWT_SECRET="placeholder-secret"\nDB_PASSWORD=\'test_password\'\r\n'),
+  { text: 'APP_API_KEY=dummy\nexport JWT_SECRET="placeholder-secret"\nDB_PASSWORD=\'test_password\'\r\n', removed: [] });
+t('DS-1801 AC1 in any case, with a number, padded or long',
+  ['DUMMY_KEY', 'Placeholder', 'test_key_1', 'dummy0000000000000000000000000000', 'test_1234567890abcdef', 'dummy-secret-of-32-characters-or-more'].filter((v) => !kept(v)), []);
+t('DS-1801 AC1 with a comment after it, or of several words',
+  ['dummy # not a real key', '"dummy" # set me, see README', 'dummy#note', '"dummy key"', "'placeholder value'", 'dummy key'].filter((v) => !kept(v)), []);
+t('DS-1801 AC2 a key set in the comment after a placeholder takes the line out',
+  ['dummy # API_KEY=hunter2', 'dummy # OLD_KEY=', 'dummy # was DB_PASSWORD = hunter2', '"dummy" # sk-ant-' + random].filter((v) => kept(v)), []);
+t('DS-1801 AC2 a key set after another setting in the comment takes the line out',
+  ['dummy # https://example.org/?lang=en&API_KEY=hunter2', 'dummy # a=b;API_KEY=hunter2', 'dummy # a=b,API_KEY=hunter2', 'dummy # a=API_KEY=hunter2',
+    'dummy # x-API_KEY=hunter2', '"dummy" # ?mode=x&DB_PASSWORD=hunter2'].filter((v) => kept(v)), []);
+// A key of short lower-case words, which only the check a comment on its own line gets (holdsKey) reads as one.
+const wordKey = ['sk', 'red', 'blue', 'green'].join('-');
+t('DS-1801 AC2 a key after a placeholder takes the line out, whatever quotes the value and the key are in',
+  ['', '"', "'", '`'].flatMap((q) => ['', '"', "'", '`'].flatMap((k) => [' # ', '#', ' # was '].map((c) => `${q}dummy${q}${c}${k}${wordKey}${k}`)))
+    .concat(`"dummy ${wordKey}"`, `dummy ${wordKey}`, `"dummy""${wordKey}"`, `"dummy\\" # "${wordKey}"`).filter((v) => kept(v)), []);
+t('DS-1801 AC1 a quoted word in the comment that is no key leaves the placeholder kept',
+  ['"dummy" # "not a real key"', "'dummy' # it's a stub, don't use", '"dummy" # see "README"'].filter((v) => !kept(v)), []);
+t('DS-1801 AC2 a private key opened after a placeholder goes to its END line, its body commented out or not',
+  ['dummy # ', 'dummy ', '"dummy" # '].flatMap((v) => ['', '# '].map((c) => stripEnvText(`APP_KEY=${v}-----BEGIN PRIVATE KEY-----\n${c}MIIEvQIBADAN\n${c}-----END PRIVATE KEY-----\nMODE=x\n`)))
+    .filter((r) => r.removed.join() !== 'APP_KEY' || r.text !== '# APP_KEY left out by desk: workers hold no keys\nMODE=x\n'), []);
+t('DS-1801 AC2 a value that starts so and goes on like a generated key is left out',
+  [`test_${random}`, `dummy-${random}`, `test_${random.slice(0, 14)}`, `test_${random.slice(0, 7)}-${random.slice(7, 14)}_${random.slice(14, 21)}`, `placeholder-${uuid}`, `dummy:sk-ant-${random}`].filter((v) => kept(v)), []);
+t('DS-1801 AC2 so is a real-looking value, a prefix later in it, or anything more on its line',
+  [random, 'hunter2-dummy', `sk_test_${random}`, `dummy # ${random}`, `"dummy ${random}"`, '"dummy', ''].filter((v) => kept(v)), []);
+t('DS-1801 AC2 a multi-line value that starts with a placeholder is left out',
+  stripEnvText('APP_API_KEY="dummy\nmore"\nMODE=x\n').removed, ['APP_API_KEY']);
+t('DS-1801 the repo\'s own prefixes stand in place of the default ones, and none keeps no placeholder',
+  [kept('changeme', ['changeme']), kept('<your-key>', ['<your']), kept('dummy', ['changeme']), kept('dummy', []), kept('x', ['x'])], [true, true, false, false, false]);
+
+t('DS-1801 the config schema\'s default is the strip\'s own', ROWS.find((e) => e.id === 'env-placeholders').default, PLACEHOLDER_PREFIXES);
+
 // ---- copy-env.sh into a worktree ---------------------------------------------------------------------
 const T = scratch('env-secrets-');
 const HOME = join(T, 'home'); mkdirSync(HOME, { recursive: true });
@@ -240,6 +279,33 @@ t('AC4 the worktree copy keeps the settings', ['LOG_LEVEL=debug', 'DATABASE_URL=
 t('AC1 copy-env.sh names what it left out, never a value', /left out, as keys: PATRICK_AI_GATEWAY_API_KEY SLACK_BOT_TOKEN PRIVATE_KEY OTHER/.test(r.stdout) && !r.stdout.includes('xoxb'), true);
 t('AC4 a file of settings alone is copied whole', readFileSync(join(wt, 'apps/web/.env.local'), 'utf8'), 'NEXT_PUBLIC_SITE=x\nTHEME=dark\n');
 t('the copy keeps the source file\'s mode', (statSync(join(wt, '.env')).mode & 0o777).toString(8), '600');
+
+// DS-1801: the same copy with placeholders in the primary's file, by the default prefixes and the row's.
+{
+  const pwt = join(T, 'pwt');
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'fix/ph', pwt], { env: base });
+  const primary = readFileSync(join(repo, '.env'), 'utf8');
+  writeFileSync(join(repo, '.env'), `MAPS_API_KEY=dummy-maps\nMAIL_TOKEN=changeme\nPAY_SECRET=${random}\nMODE=x\n`);
+  let refused = '';
+  const run = (row, ...mode) => {
+    const p = join(T, 'ph.md');
+    writeFileSync(p, `${readFileSync(cfg, 'utf8')}${row ? `| Env placeholder prefixes | ${row} |\n` : ''}`);
+    if (!mode.length) rmSync(join(pwt, '.env'), { force: true });
+    const o = spawnSync('bash', [join(BIN, 'copy-env.sh'), ...mode], { cwd: pwt, env: { ...base, DESK_CONFIG: p }, encoding: 'utf8' });
+    refused = [...new Set(o.stderr.match(/"[^"]*" is no placeholder prefix/g))].join('\n');
+    return { status: o.status, said: (o.stdout.match(/^\[copy-env\] \.env .*$/gm) ?? []).join('\n'), value: `${o.stdout}${o.stderr}`.includes(random),
+      env: readFileSync(join(pwt, '.env'), 'utf8').split('\n').filter((l) => l && !l.startsWith('#')) };
+  };
+  t('DS-1801 AC1/AC2 copy-env.sh keeps a placeholder, and names each key it leaves out without its value', run(''),
+    { status: 0, said: '[copy-env] .env (left out, as keys: MAIL_TOKEN PAY_SECRET)', value: false, env: ['MAPS_API_KEY=dummy-maps', 'MODE=x'] });
+  t('DS-1801 AC3 --existing keeps it too, and names what an earlier copy left out', run('', '--existing'),
+    { status: 0, said: '[copy-env] .env already there (left out, as keys: MAIL_TOKEN PAY_SECRET)', value: false, env: ['MAPS_API_KEY=dummy-maps', 'MODE=x'] });
+  t('DS-1801 AC1 §4 Env placeholder prefixes sets them', run('`changeme`').env, ['MAIL_TOKEN=changeme', 'MODE=x']);
+  t('DS-1801 an item too short to be a prefix is said, and the others still count',
+    [run('`ch` `changeme`').env, refused], [['MAIL_TOKEN=changeme', 'MODE=x'], '"ch" is no placeholder prefix']);
+  t('DS-1801 and `none` keeps no placeholder', run('`none`').env, ['MODE=x']);
+  writeFileSync(join(repo, '.env'), primary);
+}
 
 // A copy made before keys were left out (a kept worktree, a batch base): --base takes them out in place.
 writeFileSync(join(wt, '.gitignore'), '.env\n.gitignore\n');

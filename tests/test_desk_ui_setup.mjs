@@ -28,7 +28,9 @@ const { makeServer, terminalArgs } = await import('../desk/bin/desk-ui.mjs');
 const opened = [];
 let exitCode = 0;
 const PORT = await freePort();
-const server = makeServer({ p: PORT, log: () => {}, terminal: async (dir) => { opened.push(dir); return exitCode; } });
+// No state folder is watched: the config written last would start the server's model build in a worker
+// thread, and Node 24 can abort when the suite exits while that thread loads its modules (nodejs/node#67550).
+const server = makeServer({ p: PORT, log: () => {}, terminal: async (dir) => { opened.push(dir); return exitCode; }, events: { roots: () => [] } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 
 const ORIGIN = `http://127.0.0.1:${PORT}`;

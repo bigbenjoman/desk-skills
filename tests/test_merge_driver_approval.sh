@@ -60,8 +60,36 @@ printf '{"ticket":"T-21","blockers":[{"key":"OPS-77","category":"new","type":"St
 q set T-21 merge_after=OPS-77
 mpj "$T/config-ask.md"
 check "DS-1221 AC2: a green PR merging after a code ticket in no batch is held, asking for it to be admitted" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after OPS-77, in no batch, so nothing builds it: admit it with /desk-admit OPS-77" && ! js ".message, .waiting[]" | grep -q "T-21: MERGE HELD.*your step"'
-rm -f "$T/state/triage/T-21.json"
+# DS-1861 AC2: a step assigned to someone else holds the PR as theirs, and is not put to the person.
+sed -e 's/^| Name | `Tester` |$/&\n| Jira display name | `Avery Dev` |/' "$T/config-ask.md" > "$T/config-ask-name.md"
+# Whose step it is comes from the repo's config by slug, which reads the config root and never DESK_CONFIG.
+SLUG=$(node --input-type=module -e "console.log((await import('$B/desk-env.mjs')).repoSlug());")
+mkdir -p "$T/cfg-name/repos/$SLUG"; cp "$T/config-ask-name.md" "$T/cfg-name/repos/$SLUG/config.md"
+printf '{"ticket":"T-21","blockers":[{"key":"OPS-9","category":"new","type":"Task","summary":"Add the agent to the help desk","assignee":"Chris Anthony"}]}\n' > "$T/state/triage/T-21.json"
+q set T-21 merge_after=OPS-9
+DESK_CONFIG_ROOT="$T/cfg-name" mpj "$T/config-ask-name.md"
+check "DS-1861 AC2: a green PR waiting on someone else's step is held naming them, and is not waiting on the person" 'js ".message" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after Chris Anthony'"'"'s step OPS-9 is Done in Jira: do not merge it yet" && ! js ".waiting[]" | grep -q "^T-21:"'
 q set T-21 merge_after=null
+# DS-1861 AC2: the lines for a ready PR and a spine park on someone else's ticket name them, and are not put to the person.
+for k in T-21 T-22 T-23; do printf '{"ticket":"%s","assignee":"Chris Anthony","blockers":[]}\n' "$k" > "$T/state/triage/$k.json"; done
+theirs(){ DESK_CONFIG_ROOT="$T/cfg-name" mpj "$T/config-ask-name.md"; }
+# The passes above sent T-22 back to a worker, so it is put back to its open PR for this one, and the queue after.
+cp "$DESK_QUEUE" "$T/queue-before.json"
+q set T-22 state=done result.pr=122 fix=null fix_tries=null
+theirs
+check "DS-1861 AC2: a green PR on someone else's ticket is theirs to merge, naming them, and is not waiting on the person" 'js ".message" | grep "T-21: READY TO MERGE" | grep -qF "Chris Anthony merges it once no review thread is left unresolved" && js ".message" | grep "T-21: READY TO MERGE" | grep -qF "(Chris Anthony'"'"'s step, not yours)" && ! js ".waiting[]" | grep -q "^T-21:"'
+check "DS-1861 AC2: and so are changes requested on one" 'js ".message" | grep "T-22: CHANGES REQUESTED" | grep -qF "Chris Anthony merges it (Chris Anthony'"'"'s step, not yours)" && ! js ".waiting[]" | grep -q "^T-22:"'
+q set T-23 state=parked 'park={"question":"spine awaiting approval: PR #123 has its specs"}'; q set T-21 merge_order=T-22
+theirs
+check "DS-1861 AC2: a hold on a PR of theirs says it is put to them to merge once lifted" 'js ".message" | grep "T-21: MERGE HELD" | grep -qF "lifts the hold and puts it to Chris Anthony to merge"'
+check "DS-1861 AC2: a spine's approval on someone else's ticket is theirs" 'js ".message" | grep "T-23: SPINE APPROVAL" | grep -qF "(Chris Anthony'"'"'s step, not yours)" && ! js ".waiting[]" | grep -q "^T-23:"'
+q set T-23 'park={"question":"spine specs incomplete: AC2 has no spec"}'
+theirs
+check "DS-1861 AC2: and so are its incomplete specs" 'js ".message" | grep "T-23: SPINE SPECS" | grep -qF "(Chris Anthony'"'"'s step, not yours)" && ! js ".waiting[]" | grep -q "^T-23:"'
+rm -f "$T"/state/triage/T-2[123].json
+theirs
+check "DS-1861 AC2: the same spine park with no assignee read stays the person's" 'js ".waiting[]" | grep -q "^T-23: SPINE SPECS"'
+mv "$T/queue-before.json" "$DESK_QUEUE"
 # issue-1981 AC1/AC4: an enrolled cloud PR whose shadow review is not logged is shown held, and gets no merge line.
 SHADOW_F=$(DESK_CONFIG="$T/config-ask.md" node "$B/shadow-review.mjs" file)
 mkdir -p "$(dirname "$SHADOW_F")"
