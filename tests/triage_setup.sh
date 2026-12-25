@@ -120,6 +120,8 @@ if [ "${STUB_LIMIT:-}" = "$n" ]; then
   echo "You have hit your usage limit"
   exit 1
 fi
+# STUB_SAYS fails every call, saying that last.
+[ -z "${STUB_SAYS:-}" ] || { printf '%s\n' "$STUB_SAYS"; exit 1; }
 [ "${STUB_NOREC:-}" = "$n" ] && { echo "STUB-STDOUT"; exit 1; }
 # Call STUB_TIMEOUT writes nothing and ends as desk_timeout ends a call it cut off.
 [ "${STUB_TIMEOUT:-}" = "$n" ] && exit 124

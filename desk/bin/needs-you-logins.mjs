@@ -1,6 +1,6 @@
 // The needs-you items for the machine's logins: a browser profile's GitHub sign-in that fails, a Claude
-// login yet to trust repos' checkouts, and a Codex login desk's calls are stopped on. needs-you.mjs lists,
-// counts and answers each.
+// login yet to trust repos' checkouts, a Codex login desk's calls are stopped on, and a repo whose coding
+// login cannot run triage. needs-you.mjs lists, counts and answers each.
 import { resolve } from 'node:path';
 import { SLOW_HOLD_MS, SLOW_STARTS, loginStop } from './codex-holds.mjs';
 import { readRefusal } from './codex-refusals.mjs';
@@ -12,6 +12,7 @@ import { browserSignins } from './health.mjs';
 import { codexCliFault } from './host-eligibility.mjs';
 import { readSubscriptions, repoSubscription, shellWord, untrustedRepos } from './logins.mjs';
 import { finite, one, readable, standingDir } from './needs-you-shared.mjs';
+import { holdText, readTriageHold } from './triage-hold.mjs';
 import { SIGNIN_CMD, readUploadQueue, waitingPrs } from './upload-queue.mjs';
 import { findDisplay } from './x-display.mjs';
 
@@ -103,9 +104,30 @@ export function codexCliItem(r, fault) {
 // Its PRs are reviewed without Codex until a review's call passes the policy, which drops it, so done
 // records nothing. Put off as the one cause it is: another cause is listed again.
 export function codexRefusedItems(batches) {
+  return eachRepo(batches).flatMap((r) => { const rec = readRefusal(standingDir(r)); return rec ? [codexRefusedItem(r, rec)] : []; });
+}
+// One of each repo's batches, its standing one where it is listed.
+function eachRepo(batches) {
   const repos = new Map();
   for (const b of batches.filter(readable)) if (!repos.has(b.slug) || b.batch == null) repos.set(b.slug, b);
-  return [...repos.values()].flatMap((r) => { const rec = readRefusal(standingDir(r)); return rec ? [codexRefusedItem(r, rec)] : []; });
+  return [...repos.values()];
+}
+// ---- a repo whose coding subscription cannot run triage (triage-hold.mjs): one item a repo -------------
+// No ticket there is triaged or admitted until a triage runs, which drops the item, so done records
+// nothing. Put off as the one cause it is.
+export const TRIAGE_ROUTE = 'triage-route';
+export function triageRouteItems(batches) {
+  return eachRepo(batches).flatMap((r) => { const h = readTriageHold(standingDir(r)); return h ? [triageRouteItem(r, h)] : []; });
+}
+// The item, in batch `r`, for the hold readTriageHold gave.
+export function triageRouteItem(r, hold) {
+  const done = 'the next triage that runs there drops this item; until one does, it stays';
+  return { r, dir: standingDir(r), t: { key: `${TRIAGE_ROUTE}:repo` }, item: { kind: TRIAGE_ROUTE, repoLevel: true,
+    need: `${one(holdText(hold))}. No ticket of ${r.slug} is triaged or admitted until it can. ${one(hold.fix)}`,
+    putOffNeed: `${hold.route}: ${one(hold.why)}`,
+    actions: [['done', done], ['not-now']],
+    doneSays: `noted: ${done}; done records nothing.`,
+    since: timeOf(hold.at) } };
 }
 // The item, in batch `r`, for the refusal readRefusal gave.
 export function codexRefusedItem(r, rec) {
