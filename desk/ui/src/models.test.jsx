@@ -7,20 +7,14 @@ import { Models } from './models.jsx';
 import { CREDIT_SITES, effortWhy, inScope, linkOf, readText, rowsOf } from './models-catalogue.js';
 import { eligibility, factsOf, rationale } from './models-route.js';
 import { commandOf, sourceNotice } from './models-sources.js';
+import { model, modelsAt, open, route, SOURCE, unmeasured } from './models.fixture.js';
 import { client, KEPT_HEADER, readPages } from './resources.js';
 import { json, stubServer } from './test-server.js';
 
 const NOW = Date.now();
-const DAY = 24 * 60 * 60 * 1000;
-const ago = (days) => new Date(NOW - days * DAY).toISOString();
-const SOURCE = { site: 'bench.example', licence: 'Example terms', attribution: 'Example Bench' };
-const effort = (name, index, usd, minutes, score, more = {}) => ({ effort: name, measured: true, harness: 'claude', version: '2.1', basis: 'independent', coding_index: index,
-  cost_micro: usd == null ? null : usd * 1e6, currency: usd == null ? null : 'USD', cost_caveat: false, time_s: minutes * 60, as_of: ago(1), read_at: ago(1), source: SOURCE, score, exact: score, ...more });
-const unmeasured = (name) => ({ effort: name, measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, read_at: null, source: null, score: null, exact: null });
-const route = (kind, more = {}) => ({ id: `${kind}-route`, provider: { claude: 'anthropic', codex: 'openai', 'opencode-go': 'opencode-go' }[kind], path: `${kind}/path`, effort: null, harness: kind === 'opencode-go' ? 'opencode' : kind,
-  region: 'eu', tools: ['Bash'], covered: true, runnable: true, plans: [{ kind, plan: 'Example plan' }], held: [], ...more });
-const model = (id, efforts, more = {}) => ({ id, publisher: 'Glint', release: id, lifecycle: 'active', weights: 'closed', weight_licence: null, runnable: true, prohibited: false, desk_default: null, best_effort: efforts[0]?.effort ?? null,
-  efforts, routes: [route('claude')], rank: 1, ...more });
+const HOUR = 60 * 60 * 1000;
+const LISTED = '2026-12-22T07:00:00Z', RESETS = '2026-12-28T17:00:00Z';
+const { ago, inHours, page, effort, run, source, sourcesBody, listing, access, full, window: allowance, seen, detailOf, ...bodies } = modelsAt(NOW, { listed: LISTED, resets: RESETS });
 
 // Best first, as the server gives them: Pro and Swift can be run, Rival cannot, Banned may never be, Bare has no score.
 const PRO = () => model('Pro 5', [effort('medium', 58, 1.64, 14.9, 74), effort('max', 60, 10.92, 66, 53), unmeasured('low')], { desk_default: 'medium', rank: 2 });
@@ -28,16 +22,7 @@ const SWIFT = () => model('Swift 2', [effort('high', 49, 0.43, 19.4, 62, { harne
 const RIVAL = () => model('Rival 9', [effort('high', 70, 0.2, 5, 100)], { runnable: false, routes: [], rank: 1 });
 const BANNED = () => model('Fable X', [effort('high', 69, 0.3, 6, 99)], { runnable: false, prohibited: true, routes: [], rank: 1 });
 const BARE = () => model('Bare 1', [unmeasured('high')], { rank: null, routes: [route('codex')] });
-const WEIGHTS = { balance: [50, 25, 25], quality: [80, 10, 10], cost: [30, 60, 10], speed: [30, 10, 60] };
-const rankedBody = (order = 'balance', items = [RIVAL(), BANNED(), PRO(), SWIFT(), BARE()], more = {}) => {
-  const [coding_index, cost, time] = WEIGHTS[order];
-  return { v: 1, rev: 1, asOf: ago(1), stale: false, state: 'current', items, next: null, total: items.length,
-    ranking: { order, weights: { coding_index, cost, time }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', basis: 'independent', harness: null, currency: 'USD', scores_read_at: ago(1), sources: ['bench.example'] },
-    fx: { USD: { gbp: 0.78, as_of: '2026-12-23' } }, ...more };
-};
-const run = (verdict, more = {}) => ({ verdict, memory_gb: 71, weights_gb: 59, context_gb: 12, total_tokens_per_second: 195, tokens_per_second_each: 24.375, at_most: false, tested_agents: 8, context_per_agent: 16000, build: '4-bit', host: 'M5 Ultra', as_of: ago(1),
-  source: { site: 'speed.example', licence: 'Example terms', attribution: 'Speed Lab' }, ...more });
-const open = (id, index, local) => ({ id, publisher: 'Glint', release: id, lifecycle: 'active', weights: 'open', weight_licence: 'MIT', runnable: false, prohibited: false, coding_index: index, coding_source: index == null ? null : SOURCE, local });
+const rankedBody = (order = 'balance', items = [RIVAL(), BANNED(), PRO(), SWIFT(), BARE()], more = {}) => bodies.rankedBody(order, items, more);
 const LOCALS = () => [
   open('Nano', 31, run('passes')), open('Quick', null, run('fast_no_score', { total_tokens_per_second: 694, tokens_per_second_each: 86.75, context_gb: null, memory_gb: 100, weights_gb: 100 })),
   open('Swift 2', 49, run('too_slow', { total_tokens_per_second: 114.7, tokens_per_second_each: 14.3375, at_most: true, tested_agents: 64, weights_gb: 152, context_gb: 19, memory_gb: 171 })),
@@ -46,34 +31,18 @@ const LOCALS = () => [
   open('Vague', 35, run('not_tested', { context_gb: null, memory_gb: 59 })),
   open('Huge', 49, run('too_big', { total_tokens_per_second: null, tokens_per_second_each: null, tested_agents: null, weights_gb: 552, context_gb: null, memory_gb: 552 })),
 ];
-const localBody = (items = LOCALS()) => ({ v: 1, rev: 1, asOf: ago(1), stale: false, state: 'current', items, next: null, total: items.length, local: { agents: 8, memory_gb: 256, min_tokens_per_second: 20 } });
+const localBody = (items = LOCALS()) => bodies.localBody(items);
 
-// The sources as GET /api/sources gives them, every one sound; `wrong` replaces fields of the one of that id.
-const HOUR = 60 * 60 * 1000;
-const inHours = (h) => new Date(NOW + h * HOUR).toISOString();
-const source = (id, kind, more = {}) => ({ id, kind, status: 'ok', code: null, good_at: inHours(-1), until: inHours(35), retry_at: null, attribution: null, licence: null, site: null, ...more });
-const sourcesBody = (wrong = {}) => {
-  const items = [source('scores:bench.example', 'scores', { until: null, attribution: 'Example Bench', licence: 'Example terms', site: 'bench.example' }), source('claude', 'models', { attribution: 'Glint' }), source('codex', 'models'), source('gateway', 'tariffs', { site: 'gateway.example' }),
-    source('quota:claude', 'quota', { plan: 'claude', of: 2, short: 0 }), source('outcomes', 'outcomes', { until: null })].map((s) => ({ ...s, ...wrong[s.id] }));
-  return { v: 1, rev: JSON.stringify(wrong).length, asOf: ago(0), stale: false, state: 'current', items, next: null, total: items.length };
-};
 // One model as GET /api/models/<id> gives it: Pro 5 on two efforts of a plan and through a gateway no plan covers.
-const LISTED = '2026-12-22T07:00:00Z', RESETS = '2026-12-28T17:00:00Z';
-const listing = (id, more = {}) => ({ id, as_of: LISTED, held: [], source: { site: null, licence: 'Example terms', attribution: 'Glint' }, currency: null, input: null, output: null, cache_read: null, cache_write: null, missing: {}, ...more });
-const access = (id, pool, more = {}) => ({ id, pool_id: pool, kind: 'claude', plan: 'Example plan', source: 'subscriptions file', status: 'active', observed_at: LISTED, expires_at: RESETS, held: [], ...more });
-const full = (id, kind, more = {}) => route(kind, { id, quota: 'read', price_changed_at: null, harness_version: '2.1.355', context: 200000, missing: {}, catalogue_held: [], entitlements: [access(`${id}-access`, 'pool')], listings: [listing('claude')], list_price: null, last_start: null, ...more });
 const GATEWAY = () => full('gateway', 'claude', { provider: 'vercel-ai-gateway', path: 'glint/models/pro-5', effort: 'medium', region: null, context: null, harness_version: null, covered: false, runnable: false, plans: [], quota: null, held: ['no_entitlement'],
   entitlements: [], missing: { region: 'not_published', context: 'not_observed', harness_version: 'not_applicable' },
   listings: [listing('gateway', { source: { site: 'gateway.example', licence: 'Example terms', attribution: 'Example Gateway' }, currency: 'USD', input: 4e6, output: 2e7, cache_read: 2e5, missing: { cache_write: 'not_published' } })] });
-const seen = (metric, value, unit, more = {}) => ({ id: `${metric}-${more.token_class ?? ''}`, route_id: null, metric, version: '2.1', value, unit, currency: null, token_class: null, tier: null, basis: 'independent', harness: 'claude', harness_version: '2.1.300', effort: 'medium',
-  as_of: ago(1), read_at: ago(1), source: SOURCE, missing: {}, ...more });
-const DETAIL = () => ({ id: 'Pro 5', publisher: 'Glint', release: 'Pro 5', lifecycle: 'active', weights: 'closed', weight_licence: null, runnable: true, prohibited: false, missing: {}, aliases: [],
+const DETAIL = () => detailOf(PRO(), {
   routes: [GATEWAY(), full('max', 'claude', { effort: 'max', path: 'claude/pro-5' }), full('medium', 'claude', { effort: 'medium', path: 'claude/pro-5', last_start: '2026-12-22T07:57:00Z', list_price: { currency: 'USD', prices: { input: 4e6, cache_read: 5e4, output: 2e7 }, over: { above: 100000, prices: {} } } })],
-  pools: [{ id: 'pool', provider: 'anthropic', routes: ['max', 'medium', 'another'], windows: [{ window: 'weekly', model_ids: null, used: 40, limit: 100, unit: 'percent', resets_at: RESETS, observed_at: LISTED, stale: false, missing: {} },
-    { window: 'five_hour', model_ids: ['someone else'], used: 9, limit: 100, unit: 'percent', resets_at: RESETS, observed_at: LISTED, stale: false, missing: {} }] }],
+  pools: [{ id: 'pool', provider: 'anthropic', routes: ['max', 'medium', 'another'], windows: [allowance('weekly', 40), allowance('five_hour', 9, { model_ids: ['someone else'] })] }],
   observations: [seen('coding_index', 58, 'points'), seen('coding_index.terminal', 61, 'points'), seen('tokens_per_task', 1240000, 'tokens', { token_class: 'input' }), seen('tokens_per_task', 41000, 'tokens', { token_class: 'output' }),
     seen('coding_index.terminal', 12, 'points', { harness_version: '2.0.1' }), seen('coding_index.terminal', 99, 'points', { effort: 'max' })] });
-const detailBody = (change = {}) => ({ v: 1, rev: 1, asOf: ago(1), stale: false, state: 'current', items: [{ ...DETAIL(), ...change }], next: null, total: 1 });
+const detailBody = (change = {}) => page([{ ...DETAIL(), ...change }]);
 const serve = ({ ranked = rankedBody, local = localBody, sources = sourcesBody, detail = detailBody } = {}) => vi.fn(async (url) => {
   if (url.startsWith('/api/sources')) return json(sources());
   if (url.startsWith('/api/models/')) return json(detail());

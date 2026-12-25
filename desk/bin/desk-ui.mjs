@@ -315,7 +315,7 @@ const version = () => { try { return runningVersion() ?? 'unknown'; } catch { re
 // ---- the request guard -----------------------------------------------------------------------
 
 const CSP = "default-src 'self'; connect-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'";
-const BASE_HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+export const BASE_HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY', 'Content-Security-Policy': CSP };
 
 const digest = (s) => createHash('sha256').update(String(s)).digest();
@@ -500,7 +500,7 @@ const probeGitHub = () => new Promise((resolve) => {
 // ---- the app build ---------------------------------------------------------------------------
 
 const appDir = () => join(E.deskHome(), 'ui', 'dist');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+export const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.txt': 'text/plain; charset=utf-8' };
 // A file of the installed build for a request path (/ is its index.html), or null: only a file of a

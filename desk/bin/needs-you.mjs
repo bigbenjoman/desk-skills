@@ -551,6 +551,7 @@ import {
   approvalLines,
   finite,
   followCheckText,
+  itemPr,
   itemTicket,
   one,
   plainWords,
@@ -2428,7 +2429,7 @@ const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error)
   // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
   // its kind and the invariant it broke.
   // One for a step on a ticket (`on`) is that ticket's owner's.
-  item: SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
+  item: SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.until ? { until: a.until } : {}), ...(a.on ? { on: a.on } : {}), ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
     ...(a.invariant ? { invariant: a.invariant } : {}), ...Object.fromEntries(CONTRACT_KEYS.filter((k) => a[k]).map((k) => [k, a[k]])), ...askShape(a), since: timeOf(a.at) }, batches, triageOf) })));
 // An ask's need and actions: a plain ask is done once done; a choice offers each option, the recommended
 // one first, saying when it applies by itself (ask-defaults.mjs deadlineText). An ask recorded with its
@@ -3672,13 +3673,10 @@ const usageResetIso = (r) => {
 };
 function itemJson(i, now) {
   const ticket = itemTicket(i);
-  // A ticketless PR's item carries its PR as `pr`, and a promotion PR's as `promotion`: their tickets
-  // are a key alone, with no result for ownPr to read.
-  const pr = Number(i.pr ?? i.promotion ?? i.epicReview ?? ownPr(i.t));
   return { id: `${i.r.word}:${i.t.key}:${i.kind}`, cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
-    pr: Number.isInteger(pr) && pr > 0 ? pr : null,
+    pr: itemPr(i) || null,
     approve: approveOf(i.t),
     ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true, ...(i.theirs ? { theirs: true } : {}), ...(i.owner ? { owner: i.owner } : {}) } : {}),
     actions: i.actions.map((a) => actionJson(i, a)),

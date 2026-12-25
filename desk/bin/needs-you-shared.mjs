@@ -1,5 +1,5 @@
 // The small helpers needs-you.mjs and the modules holding its items share.
-import { EXIT, readQueueSeen } from './batch-state.mjs';
+import { EXIT, ownPr, readQueueSeen } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { resolve } from 'node:path';
 
@@ -38,6 +38,9 @@ export const finite = (n) => (Number.isFinite(n) ? n : null);
 export const readable = (b) => !b.error && b.q;
 // The ticket item `i` names: its own `ticket`, else its key, unless it is repo-level or a made-up key.
 export const itemTicket = (i) => i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
+// The PR item `i` is about, as a number, or 0 for none. A ticketless PR's item carries its PR as `pr`, a promotion
+// PR's as `promotion` and an epic PR's as `epicReview`: their tickets are a key alone, with no result for ownPr to read.
+export const itemPr = (i) => { const n = Number(i.pr ?? i.promotion ?? i.epicReview ?? ownPr(i.t)); return Number.isInteger(n) && n > 0 ? n : 0; };
 // The state folder of the standing batch of `b`'s repo, where an item for the repo is put off.
 export const standingDir = (b) => (b.batch == null ? b.stateDir : resolve(b.stateDir, '..', '..'));
 // Batch `r` ({ slug, stateDir, q }) and the repo's others, each { slug, batch, stateDir, q }: a step's put-off
