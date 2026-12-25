@@ -331,8 +331,34 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
       ['rg -C2 "$X" src', 'src/k.yml-'], ['cat a b | grep KEY', 'hunter.pw:'], ['cat a b | grep KEY', 'db.host:5432:'], ['bash -c "rg KEY"', './']].map(([c, before]) => named('/w', c, `${before}${WORD}:${other}`)), Array(9).fill([]));
   t('DS-1955 AC3 a line beside a match, in YAML or in a folder with a dash, is named by the match before it',
     [['rg -A2 maps config', `config/app.yml:maps:\nconfig/app.yml-  key: ${other}`], ['rg -C2 maps config', `config/app.yml:maps:\nconfig/app.yml-  key: ${other}`], ['rg -A2 maps my-app | head -5', `my-app/app.yml:maps:\nmy-app/app.yml-  key: ${other}`],
-      ['rg -n -C2 maps my-app', `my-app/app.yml-4-  key: ${other}`], ['rg -n -C2 maps', `k.yml:3:maps:\nk.yml-4-a-5-key: ${other}`], ['rg -C2 maps', `src/app.yml:key: ${other}`]].map(([c, text]) => named('/w', c, text)),
-    ['config/app.yml', 'config/app.yml', 'my-app/app.yml', 'my-app/app.yml', 'k.yml', 'src/app.yml'].map((f) => [`in the file ${f}`]));
+      ['rg -n -C2 maps my-app', `my-app/app.yml-4-  key: ${other}`], ['rg -n -C2 maps', `k.yml:3:maps:\nk.yml-4-a-5-key: ${other}`], ['rg -C2 maps', `src/app.yml:key: ${other}`],
+      ['rg -C2 maps', `src/app.yml:maps:\nsrc/app.yml-  maps.key: ${other}`], ['rg -C2 maps', `src/a.ts:maps\nsrc/a.ts-const key: string = ${other}`], ['rg -n -C2 maps | head -1', `src/app.yml-4-  # 2026-12-25 key: ${other}`]].map(([c, text]) => named('/w', c, text)),
+    ['config/app.yml', 'config/app.yml', 'my-app/app.yml', 'my-app/app.yml', 'k.yml', 'src/app.yml', 'src/app.yml', 'src/a.ts', 'src/app.yml'].map((f) => [`in the file ${f}`]));
+  t('DS-1955 AC2 a filter that no search feeds never stops the scan, so a key another command printed is still asked',
+    ['true | tail -1', 'true | sort', 'true | grep foo', 'true; true | rg foo'].map((c) => { const { asked, said } = scan([c, ''], ['printenv', `KEY=${other}`]); return [asked.length, said.some((s) => s.includes('did not finish'))]; }), Array(4).fill([1, false]));
+  {
+    const programs = ['', 'true', 'cd', 'cd app', 'cat', 'cat x', 'rg', 'rg KEY', 'rg --heading -n KEY', 'grep -r', 'grep -A', 'git', 'git grep', 'git -C', 'head -1', 'tail -1', 'sort', 'constructor', '-n', '"', "a\\ b"];
+    const joins = ['|', ';', '&&', '||', '&', '|&'];
+    const threw = programs.flatMap((a) => joins.flatMap((j) => programs.flatMap((b) => [`${a} ${j} ${b}`, `${a} ${j} ${b} | tail -1`])))
+      .filter((c) => { try { return !named('/w', c, `x y:3:KEY=${other}\n\n3:KEY=${other}`); } catch { return true; } });
+    t('DS-1955 AC2 no command of programs, filters and operators in any order makes the scan throw', threw, []);
+  }
+  t('DS-1955 AC3 a file or folder with a space in its name is named by a search',
+    [['rg -n KEY', 'my docs/app.yml:3:KEY='], ['rg KEY', 'my docs/app.yml:KEY='], ['grep -rn KEY .', './my docs/app.yml:3:KEY='], ['rg KEY "my docs"', 'my docs/app.yml:KEY='], ['rg KEY my\\ docs', 'my docs/app.yml:KEY='], ['git grep KEY HEAD', 'HEAD:my docs/app.yml:KEY='],
+      ['rg -n KEY /w/*', '/w/my docs/app.yml:3:KEY='], ['rg -n -C2 KEY', 'my docs/app.yml-3-KEY: '], ['rg -C2 maps', 'my docs/app.yml:maps:\nmy docs/app.yml-  key: '], ['rg KEY | head -5', 'my docs/app.yml:KEY=']].map(([c, before]) => named('/w', c, `${before}${other}`)),
+    ['my docs/app.yml', 'my docs/app.yml', './my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', '/w/my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml'].map((f) => [`in the file ${f}`]));
+  t('DS-1955 AC3 a few words of a file before a colon are not shown as its name',
+    [['rg KEY app/x', `my ${WORD}:`], ['grep KEY /w/*', `/w/deploy --pw ${WORD}:`], ['grep KEY run.sh; rg KEY src', `src/deploy --pw ${WORD}:`], ['rg -C2 maps', `app.yml-  my ${WORD}:`], ['rg -n -C2 maps app/x', `3-my ${WORD}-4-x: `], ['rg -n -C2 maps /w/*', `3-my ${WORD}-4-x: `],
+      ['rg -C2 maps', `my:maps\nmy-new ${WORD}.yml:`], ['rg -n -C2 maps', `app.yml-4-my ${WORD}-5-`], ['cat a b | grep KEY', `my ${WORD}:`]].map(([c, before]) => named('/w', c, `${before}${other}`)), Array(9).fill([]).with(4, ['in the file /w/app/x']));
+  t('DS-1955 AC3 a file whose name a search prints on a line above its matches is named',
+    [['rg -n --heading KEY src', `src/a.ts\n3:KEY=${other}`], ['rg -n --heading KEY src', `src/a.ts\n3:KEY=x\n\nsrc/my docs/b.ts\n1:KEY=x\n4:KEY=${other}`], ['rg -n --heading -C1 KEY | head', `a.ts\n3:KEY=x\n--\n8-KEY=${other}`], ['rg --heading KEY src', `src/a.ts\nKEY=${other}`],
+      ['rg -n --heading KEY | tail -3', `3:x\n\nb.ts\n1:KEY=${other}`], ['git grep -n --heading KEY HEAD', `HEAD:a.ts\n3:KEY=x\nHEAD:src/b.ts\n1:KEY=${other}`], ['git grep -n --heading --break KEY', `2026-12-25/b.ts\n1:KEY=${other}`], ['rg -n --heading KEY .env', `3:KEY=${other}`],
+      ['rg --heading --no-heading KEY', `src/a.ts:KEY=${other}`]].map(([c, text]) => named('/w', c, text)),
+    ['src/a.ts', 'src/my docs/b.ts', 'a.ts', 'src/a.ts', 'b.ts', 'src/b.ts', '2026-12-25/b.ts', '.env', 'src/a.ts'].map((f) => [`in the file ${f}`]));
+  t('DS-1955 AC3 a line above a match that may not be its file\'s name is not shown',
+    [['rg --heading -C1 KEY', `a.ts\nx\n\n${WORD}\nKEY=${other}`], ['rg --heading KEY | tail -2', `${WORD}\nKEY=${other}`], ['rg --heading KEY app/x', `${WORD}\nKEY=${other}`], ['git grep --heading KEY', `a.ts\nx\n${WORD}\nKEY=${other}`], ['rg -n --heading KEY | sort', `${WORD}\n3:KEY=${other}`],
+      ['rg -n --heading KEY | tail -1', `3:KEY=${other}`], ['rg -n --heading -C1 KEY', `a.ts\n3:KEY=x\n\n2026-12-25/b.ts\n3:KEY=${other}`], ['rg -n --heading KEY src; rg -n --heading KEY lib', `src/a.ts\n3:x\nlib/b.ts\n1:KEY=${other}`], ['cat a; rg -n --heading KEY', `${WORD}\n3:KEY=${other}`], ['grep -n --heading KEY a b', `${WORD}\n3:KEY=${other}`],
+      ['rg -n --heading KEY', other]].map(([c, text]) => named('/w', c, text)), Array(11).fill([]));
   const origin = (text) => transcriptSources(text).map((s) => s.from ?? []);
   const inGrep = (input, text, cwd = null) => origin((cwd ? line({ type: 'system', cwd }) : '') + toolUse('g1', 'Grep', input) + resultOf('g1', text));
   t('DS-1955 AC3 the Grep tool\'s line beside a match that was cut off is named by its file alone, and a word of the one file searched is not',
@@ -340,7 +366,9 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
       inGrep({ pattern: 'KEY', path: '/w/src' }, `src/a.ts:3:KEY=${other}`, '/w'), inGrep({ pattern: 'KEY', path: '/v/src' }, `/v/src/a.ts:3:KEY=${other}`, '/w'), inGrep({ pattern: 'KEY', path: '/w' }, `Dockerfile:3:KEY=${other}`, '/w')],
     [[['in the file k.yml']], [[]], [[]], [['in the file src/a.ts']], [['in the file /v/src/a.ts']], [['in the file Dockerfile']]]);
   t('DS-1955 AC3 the Grep tool\'s output names its file, or the one file it searched',
-    [inGrep({ pattern: 'KEY' }, `app/maps.js:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/.env' }, `3:KEY=${other}`), inGrep({ pattern: 'KEY', '-C': 2 }, `app/Dockerfile-3-KEY=${other}`)], [[['in the file app/maps.js']], [['in the file /w/.env']], [['in the file app/Dockerfile']]]);
+    [inGrep({ pattern: 'KEY' }, `app/maps.js:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/.env' }, `3:KEY=${other}`), inGrep({ pattern: 'KEY', '-C': 2 }, `app/Dockerfile-3-KEY=${other}`),
+      inGrep({ pattern: 'KEY' }, `my docs/app.yml:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/my docs', '-n': false }, `my docs/app.yml:KEY=${other}`, '/w')],
+    [[['in the file app/maps.js']], [['in the file /w/.env']], [['in the file app/Dockerfile']], [['in the file my docs/app.yml']], [['in the file my docs/app.yml']]]);
   t('DS-1955 AC3 a process line or a file\'s line in a worker\'s own text or another command\'s output is named, and nothing else is',
     [origin(assistant(node)), origin(assistant(`app/maps.js:3:KEY=${other}`)), origin(assistant(`hunter 12 3 4 5 ${other}`)), origin(toolUse('w1', 'Write', { file_path: '/w/a.js', content: `b.js:3:${other}` }))],
     [[['in the command line of node']], [['in the file app/maps.js']], [[]], [[]]]);
