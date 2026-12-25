@@ -189,7 +189,7 @@ t('AC3 the count line', lines.at(-1), '7 working, 5 broken (1 with an open ticke
 const found = findingsFor(rows, flows, '2026-12-09T12:00:00Z');
 t('AC2 one finding per uncovered broken flow', found.map((f) => f.id), ['promise-stale-file-2026-12-01T000000000Z', 'promise-missing-file-never', 'promise-by-perm-never', 'promise-workflow-2026-12-07T000000000Z']);
 t('AC2 the covered flow gets none', found.some((f) => f.id.includes('stale-covered')), false);
-t('the finding reads as a serious finding', [Object.keys(found[0]).sort(), found[0].label], [['at', 'evidence', 'fix', 'id', 'label', 'source', 'ticket', 'what'], 'serious']);
+t('the finding reads as a serious finding', [Object.keys(found[0]).sort(), found[0].label], [['at', 'evidence', 'fix', 'id', 'label', 'raised_in', 'source', 'ticket', 'what'], 'serious']);
 t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md \"every 3 minutes\"), but its evidence last appeared 9d ago, outside its 1d window');
 t('a second run gives the same ids', findingsFor(check(flows, ctx), flows).map((f) => f.id), found.map((f) => f.id));
 
