@@ -8,6 +8,7 @@ import {
   spawnHandoff,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
+import { resumeRefusal } from '../desk/bin/pass/shared.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
@@ -319,6 +320,21 @@ for (const [what, out, extra] of [
   await resumeKilled(ctx, { key: 'DS-6', worktree: join(T, 'gone'), resume: 'killed' });
   t('AC3 a gone worktree fails the resume', j(rec.failed), j([['DS-6', `killed before it finished, and could not be resumed: its worktree ${join(T, 'gone')} is gone. Requeue it for a fresh worker with queue.mjs requeue DS-6`]]));
   t('AC3 and starts nothing', rec.spawns.length, 0);
+}
+
+// A killed worker that is not resumed parks with the act code of what the person does about it.
+{
+  const { state, wt } = dirs();
+  const loginDir = join(T, 'login-park');
+  mkdirSync(loginDir, { recursive: true });
+  const parkOf = async (extra) => {
+    const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: join(T, 'other'), configDir: null }, ...extra });
+    await resumeKilled(ctx, { key: 'DS-7', worktree: wt, branch: 'fix/DS-7', session_id: 'sid-7', model: 'opus', resume: 'killed', resumes: 2 });
+    return rec.q.filter(([verb]) => verb === 'park').map((a) => a.slice(1, 4));
+  };
+  t('one resumed as often as allowed parks to be requeued', j(await parkOf({ resumeRefusal: (tk, why) => resumeRefusal({ row: 'Resume a killed worker (times)', limit: 2, bad: null }, tk, why) })), j([['DS-7', '--act', 'requeue']]));
+  t('one on a login desk no longer falls back to parks to be requeued', j(await parkOf({ subs: { logins: [{ tool: 'claude', stored: 'fallback', dir: resolve(loginDir) }] } })), j([['DS-7', '--act', 'requeue']]));
+  t('one whose login is signed out parks to be signed in', j(await parkOf({ checkLogin: () => ({ state: 'signed out' }) })), j([['DS-7', '--act', 'signin']]));
 }
 
 // AC4: a ticket handed off, started in a fresh session at the stage it named.

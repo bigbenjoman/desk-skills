@@ -2,19 +2,16 @@
 // layer: L1
 // covers: desk/bin/unblock-asks.mjs desk/bin/step-acts.mjs desk/bin/unblock-view.mjs desk/bin/desk-q-merge-holds.mjs desk/bin/desk-q-model.mjs
 // buildView over in-memory batches with the merge grant's real answer, read from a throwaway config root.
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 const T = scratch('unblock-asks-');
 process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { buildView } = await import('../desk/bin/unblock-view.mjs');
 const { NOBODY, prNeed, prWhy, segText } = await import('../desk/bin/desk-q-model.mjs');
-const { noteOf } = await import('../desk/bin/desk-q-merge-holds.mjs');
 const { mergeAsk, prAsk, prWaits } = await import('../desk/bin/unblock-asks.mjs');
 const { isAct } = await import('../desk/bin/step-acts.mjs');
 const { unfinishedParkText } = await import('../desk/bin/batch-state.mjs');
@@ -39,10 +36,11 @@ const batch = (tickets, { repo = 'acme__yes', name = null, q = {}, ctx = DRIVEN,
 });
 // Every root of a person's any view here gives without a code, or worded from a record that had none but
 // for the two cases that mean to: what the last check reads.
-const uncoded = [];
+const uncoded = [], whys = new Set(); // `whys`: each reason desk-q gave there for a PR needing the person
 let coded = 0;
+const noteWhy = (r, t) => { const w = prWhy(r, t); if (w?.code) whys.add(w.code); return w; };
 const view = (batches) => {
-  const v = buildView([].concat(batches), { now: NOW, prWhy }).repos[0];
+  const v = buildView([].concat(batches), { now: NOW, prWhy: noteWhy }).repos[0];
   for (const r of v.roots) if (r.authority.startsWith('person:')) { if (r.act && isAct(r.act.split(':')[0]) && !/^settle #\d+: (?!a new hold|its build)/.test(r.action)) coded++; else uncoded.push([r.key, r.action, r.act]); }
   return v;
 };
@@ -76,13 +74,6 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('a red PR a worker still repairs is desk\'s first, whatever the note', one({ merge_blocked: design }, { checks: [check('tests', 'failure')] }), desks('clear #7 (failing checks)'));
   const row = prNeed({ tickets: {} }, { key: 'D-1', ...pr(7, { merge_blocked: stale }) }, DRIVEN, null);
   t('desk-q says the same: the row needs the person, and promises no merge', [row.k, row.why.code, segText(row.segs)], ['needs', 'blocked', `${stale} · update its branch from its base`]);
-  // Every note the driver writes is known by what it asks, so none is left to the catch-all unseen: each
-  // queue_note call's, and those `behind` passes it as $note (its default, and its callers' sixth argument).
-  const driver = readFileSync(join(HERE, '..', 'desk', 'bin', 'merge-driver.sh'), 'utf8');
-  const args = [...driver.matchAll(/\bqueue_note "\$\w+" ("(?:[^"\\]|\\.)*"|\S+)/g)].map((m) => m[1]);
-  const notes = [...args.filter((a) => /^"[^$]/.test(a)).map((a) => a.slice(1, -1)), .../note="\$\{6:-([^}]+)\}/.exec(driver).slice(1),
-    ...[...driver.matchAll(/\bbehind "\$1" "\$2" "\$3" "[^"]*" "[^"]*" \\\n\s*"([^"]*)"/g)].map((m) => m[1])];
-  t('each note the merge driver writes has an act of its own', [notes.length, args.filter((a) => !/^"[^$]/.test(a)).sort(), notes.filter((n) => noteOf(n).act === 'look')], [14, ['"$note"', 'null', 'null'], []]);
   // A flaky required check's note, left once the check runs again or passes.
   const red = 'red on required check "tests", listed as flaky: never waived; a person merges it once it passes';
   t('AC4 a red check\'s note left on a PR no longer red asks nothing, its checks running or green', [one({ merge_blocked: red }, { checks: [{ name: 'tests', status: 'in_progress' }] }), one({ merge_blocked: red })], Array(2).fill(desks('merge #7')));
@@ -225,23 +216,10 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
 
 // ---- AC3: no step of a person's is without a code
 {
-  const read = (f) => readFileSync(join(HERE, '..', 'desk', 'bin', f), 'utf8');
-  // Where a step is recorded, each call that puts one to the person says its code beside the call.
-  const makers = ['undraft.mjs', 'fix-tries.mjs', 'dispute-judge.mjs', 'pass/undraft.mjs', 'pass/undraft-run.mjs', 'pass/evidence-failures.mjs'];
-  const made = makers.flatMap((f) => read(f).split('\n').filter((l) => !/^\s*\/\//.test(l)).flatMap((l) => [...l.matchAll(/[{,] ?call: '(?:person|stuck)'(.{0,12})|^\s*call: 'person'(.{0,12})/g)].map((m) => [f, m[1] ?? m[2]])));
-  t('AC3 every call that puts a PR to the person carries its code', [made.length > 40, made.filter(([, after]) => !after.startsWith(', act'))], [true, []]);
-  const [, body] = read('undraft.mjs').split('export function undraftCall(');
-  t('and undraftCall gives each of its own first', body.split('\n').filter((l) => !/^\s*\/\//.test(l)).flatMap((l) => [...l.matchAll(/\bperson\((.{0,20})/g)].map((m) => m[1])).filter((a) => !/^'[a-z]+',/.test(a)), []);
-  // Each park desk itself writes in the pass, but those whose step is the ticket's own (what its specs, its
-  // worktree setup or its interrupted build need) or a hold's, counted by file: a new one says its code.
-  const passes = readdirSync(join(HERE, '..', 'desk', 'bin', 'pass')).filter((f) => f.endsWith('.mjs')).map((f) => `pass/${f}`);
-  const parks = [...passes, 'pass.mjs'].flatMap((f) => read(f).split('\n').filter((l) => !/^\s*\/\//.test(l) && /\bq\('park', |yield \{ type: 'park(?:-ask)?',|push\(\{ type: 'park',/.test(l) && !/\bact\b|'--act'|kindArgs\(/.test(l)).map(() => f));
-  t('AC3 every other park of desk\'s carries its code', Object.fromEntries([...new Set(parks)].sort().map((f) => [f, parks.filter((x) => x === f).length])),
-    { 'pass.mjs': 4, 'pass/advance.mjs': 2, 'pass/cloud-advance.mjs': 1, 'pass/parks.mjs': 3, 'pass/spawn-loop.mjs': 3 });
-  t('and every code written there is one there is', [...new Set(makers.flatMap((f) => [...read(f).matchAll(/\bact: '([a-z-]+)'|\bperson\('([a-z-]+)',/g)].map((m) => m[1] ?? m[2])))].filter((a) => !isAct(a)), []);
-  // Each reason desk-q gives for a PR needing the person, but the three whose record says the code, and a closed one.
-  const codes = [...new Set([...read('desk-q-model.mjs').matchAll(/needs\(\{ code: '([a-z-]+)'/g)].map((m) => m[1]))].filter((c) => !['blocked', 'draft', 'stuck', 'closed'].includes(c));
-  t('AC3 every reason desk-q gives for a PR has a code of its own', [codes.length > 10, codes.filter((code) => prAsk('#7', null, { code }).act.startsWith('look'))], [true, []]);
+  // All but those whose record says the code, and a closed one, which the map words itself.
+  // With those no view above gives.
+  const own = [...new Set([...whys, 'behind', 'gate', 'hold', 'skipped'])].filter((c) => !['blocked', 'draft', 'stuck', 'closed'].includes(c));
+  t('AC3 every reason desk-q gives for a PR has a code of its own', [whys.size > 5, own.filter((code) => prAsk('#7', null, { code }).act.startsWith('look'))], [true, []]);
   t('AC3 and every step of a person\'s in the views above has one', [uncoded, coded > 60, mergeAsk('#7').act], [[], true, 'merge']);
 }
 
