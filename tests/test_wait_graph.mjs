@@ -16,6 +16,7 @@ process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { buildGraph, compareLine, loadBatches, queueGraph, reportCycles: reportCyclesOf } = await import('../desk/bin/wait-graph.mjs');
 const { inputsHash, putOffEntry } = await import('../desk/bin/not-now.mjs');
 const { openQuestions } = await import('../desk/bin/digest.mjs');
+const { buildView } = await import('../desk/bin/unblock-view.mjs');
 const { NOBODY, prWhy: realPrWhy } = await import('../desk/bin/desk-q-model.mjs');
 // Put-offs at fixed dates hide their park for ten years, so the 7-day deadline (DS-1110) never lapses mid-test.
 const LONG = 3650;
@@ -23,6 +24,9 @@ const LONG = 3650;
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
+// The map of the first repo of `batches`, whose roots and unexplained rows are read off the typed edges.
+const view = (batches, opts = {}) => buildView(batches, { now: Date.parse('2026-12-20T14:00:00.000Z'), mergeOf: () => 'yes', ...opts }).repos[0];
+const heldBy = (r) => `${r.id} ${r.frees.count}`;
 
 const held = (by, extra = {}) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by.split('|').join(', ')} — starts once their PRs merge` }, ...extra });
 const queue = (tickets) => ({ tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) });
@@ -369,10 +373,10 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     return [epic, { ...batch('acme__app', '/s/std', chain), queue: '/q/std/queue.json' }];
   };
   const g = buildGraph(epicChain());
-  const top = g.edgeRoots[0];
-  t('DS-1805 AC1 the epic PR is the root of the typed edges', `${top.id} ${top.key} ${top.kind}`, 'pr:acme__app#901 #901 pr');
-  t('DS-1805 AC1 it holds at least 30 tickets', top.count >= 30, true);
-  t('DS-1805 AC1 it holds the chain, the ticket on the epic key and the child on a commit already on the base', top.count, 33);
+  const [top] = view(epicChain()).roots;
+  t('DS-1805 AC1 the epic PR is the root of the typed edges', `${top.id} ${top.key} ${top.kind}`, 'pr:acme__app#901 #901 epic-pr');
+  t('DS-1805 AC1 it holds at least 30 tickets', top.frees.count >= 30, true);
+  t('DS-1805 AC1 it holds the chain, the ticket on the epic key and the child on a commit already on the base', top.frees.count, 33);
   const kinds = (from) => j((g.nodes.get(from).edges).map((e) => `${e.kind}>${e.to}`));
   t('DS-1805 AC1 the chain\'s head waits on-base on the epic, not on the merged child', kinds('/s/std\tABC-10'), j(['on-base>epic:acme__app:ABC-1']));
   t('DS-1805 AC1 a ticket held on the epic key waits on-base on the epic', kinds('/s/std\tABC-50'), j(['on-base>epic:acme__app:ABC-1']));
@@ -396,7 +400,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   early[0].q.tickets['ABC-4'] = { key: 'ABC-4', state: 'running', added_at: AT };
   const eg = buildGraph(early);
   t('DS-1805 before its epic PR opens, the epic waits on each child holding it', j(eg.nodes.get('epic:acme__app:ABC-1').edges.map((e) => `${e.kind}>${e.key} ${e.why}`)), j(['epic-merge>ABC-4 running']));
-  t('DS-1805 so that child is the root', eg.edgeRoots[0].key, 'ABC-4');
+  t('DS-1805 so that child is the root', view(early).roots[0].key, 'ABC-4');
 
   // ---- AC2: a done ticket's open PR, and what stops it merging
   const prg = buildGraph([{ ...batch('acme__app', '/s/pr', {
@@ -421,12 +425,13 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1805 AC2 the edge goes to the PR node', prg.nodes.get('/s/pr\tP-1').edges[0].to, 'pr:acme__app#11');
 
   // ---- AC3: a batch whose driver is dead or archived
-  const drv = (driver) => buildGraph([{ ...batch('acme__app', '/s/d', { 'D-1': openPr(21), 'D-2': openPr(22), 'D-3': { state: 'running' } }), batch: 'b1', driver }]);
-  const dead = drv({ state: 'dead', source: '/s/d/merge-driver.log', since: AT });
+  const drvBatch = (driver) => [{ ...batch('acme__app', '/s/d', { 'D-1': openPr(21), 'D-2': openPr(22), 'D-3': { state: 'running' } }), batch: 'b1', driver }];
+  const drv = (driver) => buildGraph(drvBatch(driver)), stopped = { state: 'dead', source: '/s/d/merge-driver.log', since: AT };
+  const dead = drv(stopped);
   t('DS-1805 AC3 each unmerged PR of a batch whose driver is dead has an edge to that driver',
     j(['pr:acme__app#21', 'pr:acme__app#22'].map((id) => dead.nodes.get(id).edges.map((e) => `${e.kind}>${e.to} ${e.state}`))),
     j([['driver>driver:acme__app:b1 dead'], ['driver>driver:acme__app:b1 dead']]));
-  t('DS-1805 AC3 so the dead driver is the root holding both tickets', `${dead.edgeRoots[0].id} ${dead.edgeRoots[0].count}`, 'driver:acme__app:b1 2');
+  t('DS-1805 AC3 so the dead driver is the root holding both tickets', view(drvBatch(stopped)).roots.map(heldBy).join(), 'driver:acme__app:b1 2');
   t('DS-1805 AC3 an archived batch\'s PRs wait on its driver too', drv({ state: 'archived', source: '/s/d/archive-driver-stopped.json', since: AT }).nodes.get('pr:acme__app#21').edges[0].state, 'archived');
   t('DS-1805 AC3 negative control: a live driver gives no driver edge', drv(null).nodes.get('pr:acme__app#21').edges.length, 0);
   // Whatever the ticket's state, and with no ticket at all: every PR the queue does not record merged.
@@ -471,14 +476,15 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
       return { queue: join(dir, 'queue.json'), state };
     };
     const day = (slug) => ({ std: place(slug, null, fixture('standing-queue.json')), epic: place(slug, 'ABC-1', fixture('epic-queue.json')),
-      graph: () => buildGraph(loadBatches({ slugs: [slug] }).batches) });
+      graph: () => buildGraph(loadBatches({ slugs: [slug] }).batches), view: () => view(loadBatches({ slugs: [slug] }).batches) });
     // acme__shop has no merge grant, so no driver is owed.
-    const shop = day('acme__shop'), z = shop.graph();
+    const shop = day('acme__shop'), z = shop.graph(), zv = shop.view();
     t('DS-1805 AC1 the fixture has no worker running and none to start', [...z.nodes.values()].filter((n) => ['running', 'queued', 'triaged'].includes(n.t?.state)).length, 0);
-    t('DS-1805 AC1 its epic PR is the top root, holding 33 tickets: 32 of the standing batch and one of its own', `${z.edgeRoots[0].id} ${z.edgeRoots[0].count}`, 'pr:acme__shop#901 33');
-    // The person holds three: the ticket parked on a question, the draft PR's ticket, and the epic's child
-    // whose wait on a commit has aged past a day, which desk-q lists under Needs you.
-    t('DS-1805 AC1 beside it, the person the parked ticket waits on and the draft PR are roots of their own', j(z.edgeRoots.slice(1).map((r) => `${r.id} ${r.count}`)), j(['person:you 3', 'pr:acme__shop#950 1']));
+    t('DS-1805 AC1 its epic PR is the top root, holding 33 tickets: 32 of the standing batch and one of its own', heldBy(zv.roots[0]), 'pr:acme__shop#901 33');
+    t('DS-1805 AC1 beside it, the parked ticket the person answers, holding itself and one more, and the draft PR are roots of their own', j(zv.roots.slice(1).map((r) => `${r.key} ${r.authority} ${r.frees.count}`)), j(['ABC-51 person:you 2', '#950 desk-auto 1']));
+    // The person holds three: that ticket, the one behind it, and the epic's child whose wait on a commit has
+    // aged past a day, which desk-q lists under Needs you.
+    t('DS-1805 AC1 the person is waited on by that ticket and by the epic child whose park has aged', j(z.edges.filter((e) => e.to === 'person:you').map((e) => e.from.split('\t')[1]).sort()), j(['ABC-51', 'ABC-7']));
     t('DS-1806 AC3 a park aged into Needs you keeps its on-base edge and waits on the person too', j(z.nodes.get(`${shop.epic.state}\tABC-7`).edges.map((e) => e.kind)), j(['on-base', 'person']));
     t('DS-1805 AC4 every edge read from disk has its kind, source file and start time', z.edges.filter((e) => !e.kind || !existsSync(e.source ?? '') || !e.since).length, 0);
     t('DS-1805 AC4 the epic\'s wait starts when its PR was recorded', z.nodes.get('epic:acme__shop:ABC-1').edges[0].since, AT);
@@ -487,7 +493,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     const arch = shop.graph();
     t('DS-1805 AC3 with every child merged, an archived epic batch\'s own open epic PR waits on its driver',
       j(arch.nodes.get('pr:acme__shop#901').edges.map((e) => `${e.kind}>${e.to} ${e.state} ${e.since}`)), j([`driver>driver:acme__shop:ABC-1 archived ${AT}`]));
-    t('DS-1805 AC3 so that driver is the root holding all 33', `${arch.edgeRoots[0].id} ${arch.edgeRoots[0].count}`, 'driver:acme__shop:ABC-1 33');
+    t('DS-1805 AC3 so that driver is the root holding all 33', heldBy(shop.view().roots[0]), 'driver:acme__shop:ABC-1 33');
     // acme__granted lets desk merge, and neither batch's driver holds its lock: both are dead.
     const dead = day('acme__granted').graph();
     t('DS-1805 AC3 a dead driver holds its batch\'s open PRs, the epic PR and the ticket PR alike',
@@ -523,7 +529,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   const realFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = () => { calls++; throw new Error('no network'); };
-  const out = () => { const x = buildGraph(epicChain()); return j({ edges: x.edges, roots: x.edgeRoots.map((r) => ({ ...r, behind: [...r.behind] })) }); };
+  const out = () => { const x = buildGraph(epicChain()); return j({ edges: x.edges, view: view(epicChain()) }); };
   const first = out();
   t('DS-1805 AC5 building the graph twice gives identical output', out() === first, true);
   t('DS-1805 AC5 no network call is made', calls, 0);
@@ -542,26 +548,27 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     const dir = join(process.env.DESK_HOME, 'repos', 'acme__ninja'), state = join(process.env.HOME, '.desk-autopilot', 'acme__ninja');
     for (const d of [dir, state]) mkdirSync(d, { recursive: true });
     writeFileSync(join(dir, 'queue.json'), body);
-    const g = buildGraph(loadBatches({ slugs: ['acme__ninja'] }).batches);
-    const top = g.edgeRoots[0];
-    t('DS-1806 AC1 the design root is the one root, cleared by a session', j(g.edgeRoots.map((r) => `${r.id} ${r.kind} ${r.actor}`)), j(['design:acme__ninja design session']));
-    t('DS-1806 AC1 it holds the 7 design tickets and the 9 behind them', top.count, 16);
+    const { batches } = loadBatches({ slugs: ['acme__ninja'] });
+    const g = buildGraph(batches), v = view(batches), [top] = v.roots;
+    t('DS-1806 AC1 the design root is the one root, cleared by a session', j(v.roots.map((r) => `${r.id} ${r.kind} ${r.authority}`)), j(['design:acme__ninja design session:an interactive session']));
+    t('DS-1806 AC1 it holds the 7 design tickets and the 9 behind them', top.frees.count, 16);
     t('DS-1806 AC1 the 7 design tickets wait on it directly', j(g.edges.filter((e) => e.kind === 'design').map((e) => e.from.split('\t')[1])), j(['PN-1', 'PN-2', 'PN-3', 'PN-4', 'PN-5', 'PN-6', 'PN-7']));
-    t('DS-1806 AC1 it names the designs to snapshot', j([...top.urls].sort()), j(['aaaa-1', 'bbbb-2', 'cccc-3'].map((x) => `https://claude.ai/public/artifacts/${x}`)));
+    t('DS-1806 AC1 it names the designs to snapshot', j([...g.nodes.get(top.id).urls].sort()), j(['aaaa-1', 'bbbb-2', 'cccc-3'].map((x) => `https://claude.ai/public/artifacts/${x}`)));
     t('DS-1806 AC1 every edge read from disk has its kind, source file and start time', g.edges.filter((e) => !e.kind || !existsSync(e.source ?? '') || !e.since).length, 0);
-    t('DS-1806 AC6 negative control: every parked row of the fixture is explained', g.unexplained.length, 0);
+    t('DS-1806 AC6 negative control: every parked row of the fixture is explained', v.unexplained.length, 0);
   }
 
   // ---- AC2: a failing health check that holds spawns
   {
     const h = { ...batch('acme__app', '/s/h', { 'H-1': { state: 'queued' }, 'H-2': { state: 'triaged' }, 'H-3': { state: 'running' } }),
       health: { at: AT, failing: ['gh', 'browser'], holding: ['gh'], since: { gh: '2026-12-20T08:00:00.000Z' }, fixes: { gh: 'gh auth login' } }, healthFile: '/s/h/health.json' };
-    const g = buildGraph([h, batch('acme__app', '/s/h2', { 'H-5': { state: 'queued' } }), batch('acme__web', '/s/w', { 'W-1': { state: 'queued' } })]);
+    const repos = [h, batch('acme__app', '/s/h2', { 'H-5': { state: 'queued' } }), batch('acme__web', '/s/w', { 'W-1': { state: 'queued' } })];
+    const g = buildGraph(repos);
     const hs = g.edges.filter((e) => e.kind === 'health');
     t('DS-1806 AC2 every ready ticket in that repo, in each of its batches, has an edge to the failing check', j(hs.map((e) => `${e.from}>${e.to}`)),
       j(['/s/h\tH-1', '/s/h\tH-2', '/s/h2\tH-5'].map((f) => `${f}>health:acme__app:gh`)));
     t('DS-1806 AC2 the edge names the health file and when the check began failing', `${hs[0].source} ${hs[0].since}`, '/s/h/health.json 2026-12-20T08:00:00.000Z');
-    t('DS-1806 AC2 the check is the root of those tickets, with its fix', j(g.edgeRoots.map((r) => `${r.id} ${r.count} ${r.fix}`)), j(['health:acme__app:gh 3 gh auth login']));
+    t('DS-1806 AC2 the check is the root of those tickets, with its fix', j(view(repos).roots.map((r) => `${heldBy(r)} ${r.action}`)), j(['health:acme__app:gh 3 fix health gh: gh auth login']));
     t('DS-1806 AC2 negative control: a failing check that holds nothing, a running ticket and another repo give no health edge',
       j(['/s/h\tH-3', '/s/w\tW-1'].map((id) => g.nodes.get(id).edges.length).concat(g.nodes.has('health:acme__app:browser'))), j([0, 0, false]));
     const newer = { ...batch('acme__app', '/s/h3', {}), health: { at: '2026-12-20T10:00:00.000Z', failing: [], holding: [] }, healthFile: '/s/h3/health.json' };
@@ -599,7 +606,8 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     t('DS-1806 AC3 a put-off goes to the owner it names, read from the not-now register', j(g.nodes.get('/s/p\tN-4').edges.map((e) => `${e.kind}>${e.to} ${e.source} ${e.since}`)), j([`put-off>person:Joni /s/p/not-now.jsonl ${AT}`]));
     t('DS-1806 AC3 a failed ticket goes to the person', kinds(g, '/s/p\tN-5'), j(['person>person:Ben']));
     t('DS-1806 AC3 a ticket held behind one keeps its blocks edge alone, so the person is its root', kinds(g, '/s/p\tN-7'), j(['blocks>/s/p\tN-1']));
-    t('DS-1806 AC3 so the person holds both', g.edgeRoots.find((r) => r.id === 'person:Ben').count, 3);
+    const bens = view([pb]).roots.filter((r) => r.authority === 'person:Ben');
+    t('DS-1806 AC3 so the person holds both, and the failed ticket', j([...new Set(bens.flatMap((r) => [...r.frees.startable, ...r.frees.closes]))].sort()), j(['N-1', 'N-5', 'N-7']));
     // The rows read from a repo's own config on disk.
     mkdirSync(join(T, 'config', 'repos', 'acme__people'), { recursive: true });
     writeFileSync(join(T, 'config', 'repos', 'acme__people', 'config.md'), '## 1. Who you are in this repo\n\n| Field | Value |\n|---|---|\n| Name | `Pat Person` |\n| Jira display name | `Patricia Person` |\n\n## 4. People\n\n| Field | Value |\n|---|---|\n| Infra and security owner | `Ivan Ops` |\n| Designer | `none` |\n| Product owner | `you` |\n');
@@ -723,8 +731,8 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
       'R-2': { state: 'done', approved: true, approved_at: AT, result: { pr: 6 } },
     }), me: 'Ben', queue: '/q/r/queue.json' }]);
     t('DS-1806 AC4 a relayed approval carries a relay edge to that session, and still waits on the person', kinds(g, '/s/r\tR-1'), j(['relay>relay:session-abc', 'person>person:Ben']));
-    t('DS-1806 AC4 so it does not count as the person\'s approval', `${g.nodes.get('/s/r\tR-1').approval} ${g.nodes.get('/s/r\tR-1').edges.find((e) => e.kind === 'person').why}`, 'relayed approval');
-    t('DS-1806 AC4 negative control: the person\'s own approval has neither', `${kinds(g, '/s/r\tR-2')} ${g.nodes.get('/s/r\tR-2').approval}`, '[] undefined');
+    t('DS-1806 AC4 so it does not count as the person\'s approval', g.nodes.get('/s/r\tR-1').edges.find((e) => e.kind === 'person').why, 'approval');
+    t('DS-1806 AC4 negative control: the person\'s own approval has neither', kinds(g, '/s/r\tR-2'), '[]');
   }
 
   // ---- AC5: a free slot whose admit candidates were all refused
@@ -734,12 +742,13 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
       'I-2': { at: AT, outcome: 'held', text: 'held until I-9 lands' },
       'I-0': { at: '2026-12-01T09:00:00.000Z', outcome: 'admitted', text: 'an earlier run' },
     } };
-    const slot = (tickets, i = intake) => buildGraph([{ ...batch('acme__app', '/s/b', tickets), intake: i, intakeFile: '/s/b/intake.json' }]);
+    const slotBatch = (tickets, i = intake) => [{ ...batch('acme__app', '/s/b', tickets), intake: i, intakeFile: '/s/b/intake.json' }];
+    const slot = (...a) => buildGraph(slotBatch(...a)), backlogRoot = (...a) => view(slotBatch(...a)).roots.find((r) => r.kind === 'backlog');
     const g = slot({ 'B-1': { state: 'done', merged_at: AT } });
-    const root = g.edgeRoots.find((r) => r.kind === 'backlog');
+    const root = g.nodes.get(backlogRoot({ 'B-1': { state: 'done', merged_at: AT } })?.id);
     t('DS-1806 AC5 a backlog root lists each refused candidate\'s reason', j(root?.reasons), j([{ key: 'I-1', outcome: 'handed', why: 'lane C: needs a plan first' }, { key: 'I-2', outcome: 'held', why: 'held until I-9 lands' }]));
     t('DS-1806 AC5 the free slot waits on it, from the intake file at its last run', j(g.edges.map((e) => `${e.from}>${e.kind}>${e.to} ${e.source} ${e.since}`)), j([`slot:acme__app>backlog>backlog:acme__app /s/b/intake.json ${AT}`]));
-    t('DS-1806 AC5 an intake run that found no candidates is an empty backlog', j(slot({}, { last_run: AT, tickets: {} }).edgeRoots.map((r) => `${r.id} ${r.reasons.length}`)), j(['backlog:acme__app 0']));
+    t('DS-1806 AC5 an intake run that found no candidates is an empty backlog', j([backlogRoot({}, { last_run: AT, tickets: {} })].map((r) => `${r?.id} ${r?.action}`)), j(['backlog:acme__app add work: no candidate was found']));
     t('DS-1806 AC5 negative control: no backlog root while a ticket runs, or once the last run admitted one',
       j([slot({ 'B-2': { state: 'running' } }), slot({}, { last_run: AT, tickets: { ...intake.tickets, 'I-3': { at: AT, outcome: 'admitted' } } })].map((x) => x.nodes.has('backlog:acme__app'))), j([false, false]));
     // What the run refused with no entry of its own (a ticket still held, one whose PRs could not be read) is
@@ -799,31 +808,33 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   // ---- AC6: a Waiting, Needs-you or Put-off row with no edge is listed as unexplained
   {
     const moving = { ...NOBODY, live: true, releases: true };
-    const g = buildGraph([{ ...batch('acme__app', '/s/x', {
+    const rows = [{ ...batch('acme__app', '/s/x', {
       'X-1': { state: 'parked', held_label: 'blocked-until-2099-01-01', park: { kind: 'date', question: 'held by orchestrator: blocked until 2099-01-01' } },
       'X-2': { state: 'parked', held_by: 'X-3', park: { question: 'held by orchestrator: blocked by X-3 — starts once their PRs merge' } },
       'X-3': { state: 'done', merged_at: AT, result: { pr: 1 }, pr_status: { pr: 1, state: 'MERGED' } },
       'X-4': { state: 'parked', park: { question: 'Which copy?' } },
       'X-5': { state: 'queued' },
-    }), ctx: moving }]);
-    t('DS-1806 AC6 the rows with no edge are listed, each with its row', j(g.unexplained.map((u) => `${u.key} ${u.row}`)), j(['X-1 Waiting', 'X-2 Waiting', 'X-5 Waiting']));
+    }), ctx: moving }];
+    const g = buildGraph(rows);
+    t('DS-1806 AC6 the rows with no edge are listed, each with its row', j(view(rows).unexplained.map((u) => `${u.key} ${u.row}`)), j(['X-1 Waiting', 'X-2 Waiting', 'X-5 Waiting']));
     t('DS-1806 AC6 negative control: a row with an edge is not listed', j(g.nodes.get('/s/x\tX-4').edges.map((e) => e.kind)), j(['person']));
     // A running ticket whose worker has finished or gone waits for the pass to record it, as desk-q lists it.
-    const fin = buildGraph([{ ...batch('acme__app', '/s/f', { 'F-1': { state: 'running' }, 'F-2': { state: 'running' }, 'F-3': { state: 'running' } }),
+    const fin = view([{ ...batch('acme__app', '/s/f', { 'F-1': { state: 'running' }, 'F-2': { state: 'running' }, 'F-3': { state: 'running' } }),
       ctx: { ...NOBODY, finished: (k) => k === 'F-1', gone: (x) => x.key === 'F-2' } }]);
     t('DS-1806 AC6 a running ticket whose worker finished or has gone is listed as Waiting, one still working is not', j(fin.unexplained.map((u) => `${u.key} ${u.row}`)), j(['F-1 Waiting', 'F-2 Waiting']));
     // Waiting rows that are not parked: a handoff waiting for a slot, a ticket the pass held behind a
     // higher one by priority, and one queued before any pass has run.
     const ctx = { ...NOBODY, live: true, releases: true, priorityFor: (x) => (x.key === 'W-2' ? 'W-9' : null) };
-    const w = buildGraph([{ ...batch('acme__app', '/s/w', {
+    const waits = [{ ...batch('acme__app', '/s/w', {
       'W-1': { state: 'triaged', handoff: 'pending', waits: { handoff: { held_by: ['W-9'] } } },
       'W-2': { state: 'triaged' },
       'W-3': { state: 'queued' },
       'W-4': { state: 'triaged' },
       'W-5': { state: 'parked', park: { question: 'Which copy?' } },
       'W-9': { state: 'running' },
-    }), ctx, me: 'Ben' }]);
-    t('DS-1806 AC6 a Waiting row that is not parked (a slot wait, a priority hold, queued before a pass) is listed too', j(w.unexplained.map((u) => `${u.key} ${u.row}`)), j(['W-1 Waiting', 'W-2 Waiting', 'W-3 Waiting']));
+    }), ctx, me: 'Ben' }];
+    const w = buildGraph(waits);
+    t('DS-1806 AC6 a Waiting row that is not parked (a slot wait, a priority hold, queued before a pass) is listed too', j(view(waits).unexplained.map((u) => `${u.key} ${u.row}`)), j(['W-1 Waiting', 'W-2 Waiting', 'W-3 Waiting']));
     t('DS-1806 AC6 negative control: a ready or running ticket is in none of those rows, and a Needs-you row has its person edge',
       j(['W-4', 'W-5', 'W-9'].map((k) => `${w.nodes.get(`/s/w\t${k}`).row ?? 'none'} ${w.nodes.get(`/s/w\t${k}`).edges.length}`)), j(['none 0', 'Needs you 1', 'none 0']));
   }

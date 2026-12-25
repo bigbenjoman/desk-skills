@@ -73,10 +73,9 @@ const idOf = (batch, key) => `${batch}\t${key}`;
 // unfinished?: (key) => whether its last triage did not finish (batch-state.mjs triageUnfinished) }].
 // `person`: the person's name as the tracker shows it, so an outside root assigned to them is theirs.
 // `prWhy(r, t)`: why a done ticket's open PR needs the person, or null (desk-q-model.mjs prWhy).
-// -> { nodes: Map(id -> node), edges: [typed edge] (typedEdges), roots: [root], edgeRoots: [root of the
-// typed edges] (edgeRootsOf), unexplained: [row with no typed edge] (unexplainedOf), cycles: [cycle]
-// (cyclesOf), ambiguous: [hold on a key that names several tickets] (ambiguousOf), named(stateDir, key),
-// rootsFrom(q, keys), reaches(q, from, key) }
+// -> { nodes: Map(id -> node), edges: [typed edge] (typedEdges), roots: [root], cycles: [cycle] (cyclesOf),
+// ambiguous: [hold on a key that names several tickets] (ambiguousOf), named(stateDir, key),
+// rootsFrom(q, keys), reaches(q, from, key) }. unblock-view.mjs reads the typed edges' roots.
 // `rows: false`: no ticket's desk-q row is read (rowKey), for a graph read only for its walks.
 // A root: { id, key, repo, batch, outside, owner, dead, behind: Set of held node ids, count }. `roots`
 // and the walks read `waits` alone; the typed edges stand beside them.
@@ -187,13 +186,11 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
   // Who moves next on node `n`: { owner, outside } (ownerOf).
   const ownerAt = (n) => ({ owner: ownerOf(n, batches, person, prWhy), outside: !!n.outside });
 
-  let cycles = null, ambiguous = null, edgeRoots = null, unexplained = null;
+  let cycles = null, ambiguous = null;
   return {
     nodes,
     edges,
     get roots() { return (roots ??= allRoots()); },
-    get edgeRoots() { return (edgeRoots ??= edgeRootsOf(nodes)); },
-    get unexplained() { return (unexplained ??= unexplainedOf(nodes)); },
     get cycles() { return (cycles ??= cyclesOf(nodes)); },
     get ambiguous() { return (ambiguous ??= ambiguousOf(nodes, named)); },
     named,
@@ -473,7 +470,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     const putOff = (from, at, asks) => add(from, { to: personNode(off.by ?? meOf(b)).id, kind: 'put-off', source: b?.registerFile ?? src, since: off.at ?? at, by: off.by, why: asks, about: n });
     if (t.state === 'parked' && designHold(q)) {
       const urls = designParkUrls(q) ?? [];
-      const d = typed(`design:${n.repo ?? ''}`, { kind: 'design', key: `designs${n.repo ? ` ${n.repo}` : ''}`, repo: n.repo ?? null, batch: null, actor: 'session', urls: [] });
+      const d = typed(`design:${n.repo ?? ''}`, { kind: 'design', key: `designs${n.repo ? ` ${n.repo}` : ''}`, repo: n.repo ?? null, batch: null, urls: [] });
       for (const u of urls) if (!d.urls.includes(u)) d.urls.push(u);
       add(n, { to: d.id, kind: 'design', source: src, since, urls });
       if (off) putOff(n, since, 'design');
@@ -482,9 +479,8 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     for (const c of n.conds ?? []) add(n, { to: c, kind: 'condition', source: src, since, condition: t.park?.clears_when?.kind ?? null });
     const from = t.approved === true && typeof t.approved_relayed_from === 'string' ? t.approved_relayed_from.trim() : '';
     if (from) {
-      n.approval = 'relayed';
       const at = t.approved_at ?? since;
-      add(n, { to: typed(`relay:${from}`, { kind: 'session', key: from, repo: null, batch: null, relay: true }).id, kind: 'relay', source: src, since: at });
+      add(n, { to: typed(`relay:${from}`, { kind: 'session', key: from, repo: null, batch: null }).id, kind: 'relay', source: src, since: at });
       add(n, { to: personNode(meOf(b)).id, kind: 'person', source: src, since: at, role: 'you', why: 'approval' });
     }
     const ps = prStatusOf(t);
@@ -593,51 +589,6 @@ function needsWhy(t, k) {
   if (worktreeBusy(t)) return 'worktree';
   if ((t.open_questions ?? 0) > 0) return 'triage-questions';
   return t.handoff === 'pending' ? 'stalled-handoff' : t.state;
-}
-
-// Every Waiting, Needs-you or Put-off row with no typed edge: a ticket desk-q lists in one of those rows
-// (`row`, as holdEdges read it) that waits on nothing the graph reads. -> [{ id, key, repo, batch, row }].
-function unexplainedOf(nodes) {
-  return [...nodes.values()].filter((n) => n.kind === 'ticket' && n.row && !n.edges.length)
-    .map((n) => ({ id: n.id, key: n.key, repo: n.repo ?? null, batch: n.batch ?? null, row: n.row }))
-    .sort((a, b) => a.id.localeCompare(b.id));
-}
-
-// What a root of each kind names beside its key.
-const ROOT_DETAIL = ['actor', 'urls', 'check', 'fix', 'reasons', 'relay'];
-
-// The roots of the typed edges: each node a chain of edges ends at, with every node behind it and the
-// count of tickets among them, most held first. A cycle with no way out has none.
-// -> [{ id, kind, key, repo, batch, ...ROOT_DETAIL the node has, behind: Set of node ids, count }]
-function edgeRootsOf(nodes) {
-  const ends = (start) => {
-    const roots = new Set(), seen = new Set();
-    for (let edge = start; edge.length;) {
-      const next = [];
-      for (const id of edge) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const out = nodes.get(id)?.edges ?? [];
-        if (out.length) next.push(...out.map((e) => e.to)); else roots.add(id);
-      }
-      edge = next;
-    }
-    return roots;
-  };
-  const rootMap = new Map();
-  for (const n of nodes.values()) {
-    if (!n.edges?.length) continue;
-    for (const r of ends(n.edges.map((e) => e.to))) {
-      const x = nodes.get(r);
-      if (!rootMap.has(r)) {
-        const detail = Object.fromEntries(ROOT_DETAIL.filter((k) => x[k] != null).map((k) => [k, x[k]]));
-        rootMap.set(r, { id: r, kind: x.kind, key: x.key, repo: x.repo ?? null, batch: x.batch ?? null, ...detail, behind: new Set() });
-      }
-      rootMap.get(r).behind.add(n.id);
-    }
-  }
-  return [...rootMap.values()].map((r) => ({ ...r, count: [...r.behind].filter((id) => nodes.get(id).kind === 'ticket').length }))
-    .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
 }
 
 // Every cycle of waits and condition edges no batch's own plan reports: each strongly connected group of

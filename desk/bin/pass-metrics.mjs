@@ -10,6 +10,7 @@
 // A line also carries `workers`, `held_by` and `cap`, which desk-q audit checks the screens against:
 //   workers  the keys of the local workers running, as desk-q counts them (desk-q-audit.mjs passWorkers);
 //            `running` counts the tickets holding a slot, one whose worker has just finished included
+//   cloud_running  the tickets running in a cloud session, which hold no slot and `running` leaves out
 //   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
 //            ticket's files, `priority` for one held behind a higher priority, else the hold that kept
 //            an eligible ticket unspawned (memory, lock, usage), `worktree` for one whose worktree is in
@@ -191,8 +192,10 @@ function linesWith(state, field) {
 }
 
 // The workers running at each pass of the batch since `from` (ms): [{ at, running }], `at` in ms. The
-// file keeps every pass, so a line whose leading `at` is older is skipped unparsed.
-export function runningSince(state, from) {
+// file keeps every pass, so a line whose leading `at` is older is skipped unparsed. With `cloud`, `running`
+// counts the pass's cloud sessions too, and is null on a line from before they were recorded where the
+// repo uses them (`cloud.used`).
+export function runningSince(state, from, cloud = null) {
   let raw;
   try { raw = readFileSync(metricsPath(state), 'utf8'); } catch { return []; }
   const out = [];
@@ -202,7 +205,7 @@ export function runningSince(state, from) {
     try {
       const e = JSON.parse(l);
       const at = Date.parse(e?.at);
-      if (at >= from && Number.isFinite(e.running)) out.push({ at, running: e.running });
+      if (at >= from && Number.isFinite(e.running)) out.push({ at, running: !cloud ? e.running : e.cloud_running == null && cloud.used ? null : e.running + (e.cloud_running ?? 0) });
     } catch { /* a torn line */ }
   }
   return out;

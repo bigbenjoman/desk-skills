@@ -37,6 +37,7 @@
   "desk/bin/merge-lease-hold.mjs": 1,
   "desk/bin/merge-log.mjs": 2,
   "desk/bin/merged-branch.mjs": 1,
+  "desk/bin/model-trial.mjs": 2,
   "desk/bin/needs-you-mirror.mjs": 2,
   "desk/bin/needs-you-reads.mjs": 2,
   "desk/bin/needs-you.mjs": 2,

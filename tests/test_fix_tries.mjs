@@ -24,7 +24,32 @@ import {
   readError,
 } from '../desk/bin/evidence.mjs';
 import { failingSuites } from '../desk/bin/failure-class.mjs';
+import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
+import { externalPassed } from '../desk/bin/gate.mjs';
+import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import {
+  fixTryQuote,
+  verdictHandle,
+} from '../desk/bin/pass/shared.mjs';
+import {
+  THREADS_QUERY,
+  externalReview,
+  localReviewSet,
+  readThreads,
+  readVerdict,
+} from '../desk/bin/review-threads.mjs';
+import * as UNDRAFT_MOD from '../desk/bin/undraft.mjs';
+import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
+import {
+  PULLBOT_APPROVAL,
+  PULLBOT_CLEAN_COUNTS,
+  PULLBOT_SHA,
+  pullbotRound,
+} from './fixtures/pullbot-review.mjs';
+import { readFileSync } from 'node:fs';
+import { actCodes, coded } from './act_codes.mjs';
+
+const {
   ESCALATE_EFFORT,
   ESCALATE_MODEL,
   ESCALATIONS,
@@ -54,7 +79,7 @@ import {
   conflictSpent,
   conflictTriesMade,
   deniedRoute,
-  draftChecksFix as draftChecksFixRaw,
+  draftChecksFix: draftChecksFixRaw,
   draftGateTry,
   driverReviewTry,
   emptySevenTry,
@@ -64,7 +89,7 @@ import {
   feedbackFix,
   feedbackReply,
   fixBrief,
-  fixCall as fixCallRaw,
+  fixCall: fixCallRaw,
   fixItems,
   fixStartStage,
   fixTask,
@@ -96,7 +121,7 @@ import {
   resumeConflict,
   resumesAtSeven,
   reviewFindings,
-  reviewFix as reviewFixRaw,
+  reviewFix: reviewFixRaw,
   reviewGaps,
   reviewGates,
   reviewOnlyRefusal,
@@ -115,34 +140,8 @@ import {
   verdictAt,
   verdictTry,
   withVerdictHead,
-} from '../desk/bin/fix-tries.mjs';
-import { externalPassed } from '../desk/bin/gate.mjs';
-import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import {
-  fixTryQuote,
-  verdictHandle,
-} from '../desk/bin/pass/shared.mjs';
-import {
-  THREADS_QUERY,
-  externalReview,
-  localReviewSet,
-  readThreads,
-  readVerdict,
-} from '../desk/bin/review-threads.mjs';
-import {
-  buildCall,
-  movedByBase,
-  undraftCall,
-  undraftComment,
-} from '../desk/bin/undraft.mjs';
-import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
-import {
-  PULLBOT_APPROVAL,
-  PULLBOT_CLEAN_COUNTS,
-  PULLBOT_SHA,
-  pullbotRound,
-} from './fixtures/pullbot-review.mjs';
-import { readFileSync } from 'node:fs';
+} = coded(FIX_TRIES_MOD);
+const { buildCall, movedByBase, undraftCall, undraftComment } = coded(UNDRAFT_MOD);
 
 // Since DS-1133 a PR whose review fix tries are spent gets one diagnosis try before the person, and its
 // `stuck_why` is the reason the person is then given. These suites test that reason, so they read it
@@ -2632,6 +2631,11 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1777 AC3 a ready PR past the driver\'s reruns: the person\'s, with no fix try', readyRl({ rerunsOk: () => 1 })?.call, 'stuck');
   const readyOwn = readyRl({ rerunsRun: false, reruns: () => 0, rerunsOk: () => 0 });
   t('DS-1777 AC3 a ready PR with no driver to re-run it: the pass re-runs it after the delay', `${readyOwn?.call} ${readyOwn?.ready}`, 'rerun true');
+}
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
 }
 
 process.exit(fails ? 1 : 0);

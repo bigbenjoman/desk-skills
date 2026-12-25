@@ -51,6 +51,16 @@ const line = (time, running) => JSON.stringify({ at: new Date(at(time)).toISOStr
 writeFileSync(join(state, 'passes.jsonl'), `${[line('01T10:00', 3), line('08T10:00', 0), 'not json', JSON.stringify({ at: '2026-12-08T10:10:00.000Z' }), line('08T10:20', 2)].join('\n')}\n{"at":"2026-12-08T1`);
 t('runningSince: each pass since the time given, a torn line or one with no count skipped', runningSince(state, at('08T00:00')), [pass('08T10:00', 0), pass('08T10:20', 2)]);
 t('runningSince: none for a batch with no file', runningSince(join(state, 'none'), 0), []);
+// A pass's own count leaves out its cloud sessions, which are recorded beside it.
+const cloudLine = (time, running, cloud) => JSON.stringify({ ...JSON.parse(line(time, running)), cloud_running: cloud });
+const clouded = scratch('idle-hours-cloud-');
+writeFileSync(join(clouded, 'passes.jsonl'), `${[line('08T10:00', 0), line('08T11:00', 1), cloudLine('08T12:00', 0, 2), cloudLine('08T13:00', 0, 0)].join('\n')}\n`);
+const read = (cloud) => runningSince(clouded, at('08T00:00'), cloud);
+t('runningSince adds the cloud sessions where asked, a line without them unknown in a repo that uses them', [undefined, { used: true }, { used: false }].map((c) => read(c).map((p) => p.running)), [[0, 1, 0, 0], [null, null, 2, 0], [0, 1, 2, 0]]);
+t('an hour with only cloud workers running is not idle, and one that did not record them is left out', last([read({ used: true })]), [0.5, 1]);
+t('a repo with no cloud workers counts every pass, as before', last([read({ used: false })]), [1, 2]);
+t('a slot is left out when any batch in it did not record them', last([[pass('08T10:05', null)], [pass('08T10:10', 0)]]), [null, 0]);
+t('a week whose passes all lack them says so', weeks([[pass('08T10:05', null)]]).at(-1).reason, 'its passes did not record cloud sessions');
 t('idleFrom is before the first week shown in any time zone', idleFrom(NOW) < Date.parse('2026-10-25T10:00:00.000Z'), true);
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

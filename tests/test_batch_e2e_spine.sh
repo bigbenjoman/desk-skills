@@ -60,6 +60,7 @@ def test_ac3_children_wait():
 finish T-20
 pass
 check "AC1: complete specs park the spine for approval"          '[ "$(state T-20)" = parked ] && field T-20 park | grep -q "spine awaiting approval" && [ "$(field T-20 result.pr)" = 120 ]'
+check "and that park carries the spine act code" '[ "$(field T-20 park.act)" = "\"spine\"" ]'
 check "AC1: its PR stays draft"                                  '! grep -q "pr ready" "$T/gh.log"'
 check "AC3: the children show as waiting on approval, not STUCK, and the pass exits 11" '[ $rc -eq 11 ] && echo "$out" | grep -q "WAITING ON APPROVAL: T-21 (spine T-20), T-22 (spine T-20)" && ! echo "$out" | grep -q STUCK && echo "$out" | grep -q "T-20: SPINE APPROVAL"'
 check "AC3: the batch is not reported idle"                      '! echo "$out" | grep -q "^IDLE" && ! echo "$out" | grep -q "batch is finished"'
