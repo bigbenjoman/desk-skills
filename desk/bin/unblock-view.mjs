@@ -10,13 +10,15 @@
 // A view: { v, at, fingerprint, unread, repos: [{ slug, me, headline, counts, roots, path, items, unexplained,
 // cleared }] }. `me` is the person whose steps are the reader's own. A kept view has `cleared` and each root's
 // `returned` (withHistory, and `whole` and `whole_at` while a queue is unread); buildView alone, which reads
-// no ledger and has no earlier build to compare with, has neither.
+// no ledger and has no earlier build to compare with, has neither. Nor has it `capped`, which a kept view has
+// while the repo's review and fix tries for the day are used up (unblock-ledger.mjs cappedToday).
 //   counts       { waiting, needs, putoff, running }: ticket rows, as desk-q groups them, and the tickets a
 //                worker is on. A needs-you item that is no ticket's row (a check after merge, an ask of the
 //                repo) has no node in the graph, so none here
 //   roots        ranked (byRank), each { id, kind, key, label, repo, batch, action, act, who, authority,
-//                desk_may_act, holds_worker, frees, since, age_hours, dead, state, question }
-//     state        a ticket's own in its queue (running: a worker is on it), null for any other kind
+//                desk_may_act, holds_worker, frees, since, age_hours, dead, state, ticket, question }
+//     ticket       the ticket a PR is of, null for the batch's own PR and any other kind
+//     state       a ticket's own in its queue (running: a worker is on it), null for any other kind
 //     act          the code of what a person does (step-acts.mjs), which every person's root has; null for
 //                  one that is not a person's
 //     holds_worker clearing it lets a ticket start straight away, or fills a free slot; never one put off
@@ -43,12 +45,13 @@
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isHeld, openUnknowns, personStepPark, promotedAt, promotionHolds, promotionReadiness, routedOpen, unfinishedPark } from './batch-state.mjs';
+import { isHeld, openQuestionList,personStepPark, promotedAt, promotionHolds, promotionReadiness, RESTING, routedOpen, unfinishedPark } from './batch-state.mjs';
 import { archiveMarker, listBatches } from './batches.mjs';
 import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
 import { ownHolds } from './desk-q-merge-holds.mjs';
 import { stalledHandoff } from './desk-q-model.mjs';
+import { utcDay } from './desk-spend.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { healthFile } from './health.mjs';
 import { intakePath } from './intake.mjs';
@@ -62,7 +65,8 @@ import { archivePath } from './queue-store.mjs';
 import { approvalCovers } from './standing.mjs';
 import { stepAct } from './step-acts.mjs';
 import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
-import { CLEARED_DAYS, clearedRoots, didDetail, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
+import { CLEARED_DAYS, cappedToday, clearedRoots, didDetail, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
+import { utc } from './utc.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
 const VERSION = 3;
@@ -78,7 +82,6 @@ const ACTORS = new Set(['person', 'session']);
 // The reasons a person or put-off edge gives that only restate the ticket's own wait: with another edge
 // beside it, the person is not a second thing to clear.
 const RESTATES = new Set(['stuck', 'parked', 'hold']);
-const WORKABLE = new Set(['queued', 'triaged', 'parked', 'failed']);
 
 // Node `n`'s edges to other work (`waits`) and to whoever acts on it (`acts`). Beside a wait, an actor edge
 // counts only where it asks for something of its own. `own`: whether it asks for anything itself, whatever
@@ -96,15 +99,27 @@ function split(nodes, n) {
 // What a question put in someone's own words asks for, as its code (step-acts.mjs): two such asks of the same
 // person with the same code are one step. A question that names none of these is a step of its own.
 const ACTIONS = [
-  ['priced', /\bpriced run\b|\bpaid run\b|\bspend (?:up to )?[£$€]\s?\d/i],
+  ['priced', /\b(?:priced|paid) (?:run|call)s?\b|\bspend (?:up to )?[£$€]\s?\d/i],
   ['phone', /\bphone (?:session|call|check|test)s?\b|\bon (?:an?|your|the) (?:real |physical )?(?:phone|handset|device|iphone|android)\b/i],
-  ['prod', /\b(?:ok|okay|approve|approval|go-ahead|sign-?off|grant|run|apply|deploy|promote|flip|set)\b[^.?!\n]{0,60}\bprod(?:uction)?\b/i],
+  ['prod', /\b(?:ok|okay|approve|approval|go-ahead|sign-?off|grant|run|apply|deploy|promote|flip|set)\b(?:[^.?!\n]|\.(?=\w)){0,60}\bprod(?:uction)?\b/i],
   ['staging', /\b(?:check|open|look|click|walk|try|test|verify|browse)\b[^.?!\n]{0,60}\bstaging\b/i],
   // An instruction to sign in, never a question about a product's own sign-in.
   ['signin', /(?:^|[.;:,(]\s*|\b(?:please|then|and|must|needs? to|ha(?:s|ve) to)\s+)(?:sign|log) in(?: again\b| (?:to|on|at)\b)(?![^.\n]*\?)|\bauth login\b/im],
   ['signoff', /\bsign(?:ed)?[ -]?off\b/i],
 ];
 export const actionOf = (question) => ACTIONS.find(([, re]) => re.test(String(question ?? '')))?.[0] ?? null;
+
+// Whether ticket `t` asks the questions its triage and plan left open, rather than its park's own.
+const asksTriage = (t) => (t?.open_questions ?? 0) > 0 && !(t.state === 'parked' && !isHeld(t));
+// How many of those cannot be read, its triage record `rec` being gone or short of them (triage runs again).
+export const unreadAsks = (t, rec) => (asksTriage(t) ? Math.max(0, t.open_questions - openQuestionList(rec?.unknowns, t).length) : 0);
+// What ticket `t` asks its person, in full, given `rec`: its park's own question, or every question left open,
+// saying how many cannot be read. A hold's text never stands for those. Null where it asks nothing.
+export function askedOf(t, rec) {
+  if (!asksTriage(t)) return t?.park?.question ?? null;
+  const unread = unreadAsks(t, rec);
+  return [...openQuestionList(rec?.unknowns, t), ...(unread ? [`${unread} open question(s) desk cannot read now`] : [])].join(' · ');
+}
 
 // The code root `n` shares, from the words it has. A question of triage's: the one all of those still
 // open share, as an answer to one leaves the rest. The person's own step, or a ticket in no batch: the first
@@ -113,8 +128,8 @@ export const actionOf = (question) => ACTIONS.find(([, re]) => re.test(String(qu
 function sharedAction(n, { step = false, why = null } = {}) {
   const rec = n.outside ? null : n.b?.triage?.(n.key), question = n.t && !personStepPark(n.t) ? n.t.park?.question : null;
   if (why === 'triage-questions') {
-    const all = new Set(openUnknowns(rec?.unknowns, n.t).map(actionOf));
-    return all.size === 1 ? [...all][0] : null;
+    const all = new Set(openQuestionList(rec?.unknowns, n.t).map(actionOf));
+    return all.size === 1 && !unreadAsks(n.t, rec) ? [...all][0] : null;
   }
   const words = step || n.outside ? [question, rec?.summary, ...blockerEntries(n).map((e) => e.summary)] : [question];
   return words.map(actionOf).find(Boolean) ?? null;
@@ -220,7 +235,7 @@ const RANK = ['desk-auto', 'desk-ask', 'person', 'session', 'outside'];
 const rankOf = (authority) => RANK.indexOf(authority.split(':')[0]);
 // Highest first: what holds a worker now, then by tickets it lets start, then by rows it closes, then desk's
 // before the person's, then the oldest.
-const byRank = (a, b) => Number(b.holds_worker) - Number(a.holds_worker)
+export const byRank = (a, b) => Number(b.holds_worker) - Number(a.holds_worker)
   || b.frees.startable.length - a.frees.startable.length
   || b.frees.closes.length - a.frees.closes.length
   || rankOf(a.authority) - rankOf(b.authority)
@@ -281,7 +296,7 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
     const held = [...new Set(ids.flatMap((id) => behind.get(id) ?? []))];
     const mine = held.filter((n) => n.kind === 'ticket' && (!set.has(n.id) || of(n.id).acts.length));
     const sole = mine.filter((n) => [...rootsOf(n.id)].every((r) => set.has(r)));
-    const startable = sole.filter((n) => WORKABLE.has(n.t.state)), closes = sole.filter((n) => n.row && (n.row !== 'Waiting' || !WORKABLE.has(n.t.state)));
+    const startable = sole.filter((n) => RESTING.has(n.t.state)), closes = sole.filter((n) => n.row && (n.row !== 'Waiting' || !RESTING.has(n.t.state)));
     const starts = startable.filter((n) => [...nextOf(n.id)].every((x) => set.has(x) && !asks(x)));
     return {
       startable, starts,
@@ -303,7 +318,7 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
     const epic = n.kind === 'pr' && into.some((e) => e.kind === 'epic-merge');
     roots.push({ id, kind: epic ? 'epic-pr' : n.kind, key: n.key, label: `${epic ? 'epic ' : ''}${n.key}`, repo: n.repo ?? null, batch: n.batch ?? null, action: c.action, act: c.act ?? null, who: c.who, authority: c.authority,
       desk_may_act: mayAct(c.authority), holds_worker: f.holdsWorker, frees: f.frees, since, age_hours: since == null ? null : Math.max(0, Math.round((now - Date.parse(since)) / HOUR_MS * 10) / 10),
-      dead: dead(id), state: n.t?.state ?? null, question: n.t?.park?.question ?? null, together: c.together });
+      dead: dead(id), state: n.t?.state ?? null, ticket: n.kind === 'pr' ? prOf(n).t?.key ?? null : null, question: askedOf(n.t, n.b?.triage?.(n.key)), together: c.together });
   }
   roots.sort((a, b) => byRank(a, b) || a.id.localeCompare(b.id));
 
@@ -538,9 +553,9 @@ function inputFiles(repos) {
 // on where the caller runs.
 const fingerprint = (repos, person) => inputsPrint(inputFiles(repos), [fileURLToPath(import.meta.url), person ?? '']);
 
-// What the ledger says desk cleared in repo `slug`. One that cannot be read lists none.
-function clearedIn(slug, now) {
-  try { return clearedRoots(ledgerLines(ledgerFile(E.batchPaths(slug).state)), { now }); } catch { return []; }
+// The ledger's lines for repo `slug`: none where it cannot be read.
+function ledgerIn(slug) {
+  try { return ledgerLines(ledgerFile(E.batchPaths(slug).state)); } catch { return []; }
 }
 
 // The entries of a view's `unread` that are repo `slug`'s: loadBatches names each by the repo or its queue's path.
@@ -552,8 +567,8 @@ export const unreadOf = (unread, slug) => (unread ?? []).filter((u) => u.startsW
 // waits cross repos: such a view adds no missing root to `cleared`, and keeps the repos of the last build that
 // read every queue as `whole`, and its time as `whole_at`, for the next to compare with. `ledgerOf(slug)` is
 // what desk recorded clearing there: a line of it stands for the missing root it names, where it is later than
-// the last build that had that root.
-export function withHistory(view, last, ledgerOf = () => []) {
+// the last build that had that root. `cappedOf(slug)` is cappedToday's answer there.
+export function withHistory(view, last, ledgerOf = () => [], cappedOf = () => null) {
   const day = (iso) => String(iso).slice(0, 10); // cut-ok: a date
   const known = last?.v === VERSION, whole = known ? last.whole ?? last.repos ?? [] : [], seen = known ? last.whole_at ?? last.at : null;
   const was = new Map(whole.map((r) => [r.slug, r])), blind = !!view.unread?.length;
@@ -564,14 +579,15 @@ export function withHistory(view, last, ledgerOf = () => []) {
     const recorded = (x) => ledger.some((l) => l.id === x.id && l.at > (x.seen ?? ''));
     const missing = [...gone.map(({ id, key, label, kind, action, who, desk_may_act, frees }) => ({ id, key, label, kind, action, who, desk_may_act, frees: frees.count, at: view.at, seen })), ...(before?.cleared ?? []).filter((x) => !x.freed)]
       .filter((x) => day(x.at) === day(view.at) && !here.has(x.id) && !recorded(x));
-    return { ...r, roots: r.roots.map((x) => ({ ...x, returned: returned(x) })), cleared: [...ledger, ...missing].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)) };
+    const capped = cappedOf(r.slug);
+    return { ...r, ...(capped ? { capped } : {}), roots: r.roots.map((x) => ({ ...x, returned: returned(x) })), cleared: [...ledger, ...missing].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)) };
   }) };
 }
 
 // The view of every configured repo: the kept one while no input has changed and it is under REBUILD_MS old,
 // else one built now and kept. A build another process is making is waited for up to `waitMs`, then made
-// here without being kept.
-export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS } = {}) {
+// here without being kept. With `keep` false nothing is written, and one built now is only answered with.
+export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS, keep = true } = {}) {
   const repos = E.configuredRepos(), options = graphOptions(), file = join(dir, 'view.json'), held = join(dir, 'build.lock');
   const kept = (fp) => {
     const v = readJson(file), age = now - Date.parse(v?.at ?? '');
@@ -579,11 +595,12 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
   };
   const build = (fp) => {
     const { batches, unread } = loadBatches({ slugs: repos.map((r) => r.slug) });
-    return withHistory({ ...buildView(batches, { now, slugs: repos.map((r) => r.slug), ...options }), fingerprint: fp, unread }, readJson(file), (slug) => clearedIn(slug, now));
+    return withHistory({ ...buildView(batches, { now, slugs: repos.map((r) => r.slug), ...options }), fingerprint: fp, unread }, readJson(file), (slug) => clearedRoots(ledgerIn(slug), { now }), (slug) => cappedToday(ledgerIn(slug), now));
   };
   let fp = fingerprint(repos, options.person);
   const last = kept(fp);
   if (last) return last;
+  if (!keep) return build(fp);
   mkdirSync(dir, { recursive: true });
   try { lock(held, { waitMs }); } catch { return build(fp); }
   try {
@@ -600,15 +617,18 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
 
 function clearedLine(c) {
   const freed = [...new Set([...c.freed.startable, ...c.freed.closes])];
-  const at = c.at.slice(0, 16).replace('T', ' '); // cut-ok: a time
   const said = didDetail(c);
-  return `${at} UTC ${c.action}${said ? ` (${said})` : ''}: freed ${freed.length ? `${freed.length} (${freed.join(', ')})` : 'no ticket'}`;
+  return `${utc(c.at)} ${c.action}${said ? ` (${said})` : ''}: freed ${freed.length ? `${freed.length} (${freed.join(', ')})` : 'no ticket'}`;
 }
-// A repo's view as plain lines: its headline, then its path, then what desk recorded clearing.
-export function unblockLines(r) {
+// What `capped` says while its UTC day lasts, or null: a view is kept past midnight.
+export const cappedWords = (capped, now = Date.now()) => (capped && utcDay(capped.at) === utcDay(now) ? `the day's ${capped.cap} review and fix tries are used, so desk sends no more until 00:00 UTC` : null);
+
+// A repo's view as plain lines: its headline, the day's tries used up, its path, then what desk recorded clearing.
+export function unblockLines(r, now = Date.now()) {
   const byDesk = (r.cleared ?? []).filter((c) => c.freed);
   const n = (list, word) => (list.length ? `${word} ${list.length}` : null);
-  return [r.headline, ...r.path.map((s) => {
+  const capped = cappedWords(r.capped, now);
+  return [r.headline, ...(capped ? [`Unblock pass: ${capped}.`] : []), ...r.path.map((s) => {
     const does = [n(s.frees.startable, 'lets start'), n(s.frees.closes, 'closes'), n(s.frees.later, 'helps free')].filter(Boolean).join(', ');
     return `${s.step}. ${s.action} (${WHO[s.desk_may_act](s)})${does ? `: ${does}` : ''}${s.after.length ? `, after step ${s.after.join(', ')}` : ''}`;
   }), ...(r.unexplained.length ? [`Not explained: ${r.unexplained.map((u) => u.key).join(', ')}`] : []),

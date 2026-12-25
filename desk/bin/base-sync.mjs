@@ -330,14 +330,15 @@ export function prStalePaths({ repo, base, pr, head, paths = rowItems('stale-che
 
 // How far PR <pr>'s <head> is behind origin's <base>: the base's first-parent commits it lacks, and
 // `since` when the oldest of them was made (ms), which is how long the head has gone without the base.
-//   -> { result: 'current' } | { result: 'behind', commits, since } | { result: 'error', why }
+// `tip` is the newest of them, made at `tip_at` (ms).
+//   -> { result: 'current' } | { result: 'behind', commits, since, tip, tip_at } | { result: 'error', why }
 export function prBaseLag({ repo, base, pr, head }) {
   const fetched = fetchBaseAndHead({ repo, base, pr, head });
   if (fetched) return fetched;
-  const r = git(repo, ['log', '--first-parent', '--format=%ct', `${head}..origin/${base}`]);
+  const r = git(repo, ['log', '--first-parent', '--format=%H %ct', `${head}..origin/${base}`]);
   if (!r.ok) return { result: 'error', why: `could not read ${base} since its head ${String(head).slice(0, 9)}: ${firstLine(r.out)}` };
-  const times = r.out.split('\n').filter(Boolean).map(Number);
-  return times.length ? { result: 'behind', commits: times.length, since: Math.min(...times) * 1000 } : { result: 'current' };
+  const lacks = r.out.split('\n').filter(Boolean).map((l) => l.split(' ')).map(([sha, at]) => ({ sha, at: Number(at) * 1000 }));
+  return lacks.length ? { result: 'behind', commits: lacks.length, since: Math.min(...lacks.map((c) => c.at)), tip: lacks[0].sha, tip_at: lacks[0].at } : { result: 'current' };
 }
 
 // §4 Re-check on a newer base: 'any' (unset, TODO or `any`: any change to the base re-checks a PR), null
