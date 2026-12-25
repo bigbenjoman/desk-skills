@@ -184,6 +184,8 @@ check "DS-605 AC4 a fix try whose PR is open at the try's head spawns, as before
   'grep -qx FT-4 "$T/ft-spawns" && [ "$(field FT-4 state)" = "\"running\"" ] && [ "$(field FT-4 fix.finished)" = null ]'
 check "DS-605 AC5 a fix try whose PR cannot be read is not spawned this pass, and the report says why" \
   '! grep -qx FT-5 "$T/ft-spawns" && [ "$(field FT-5 state)" = "\"triaged\"" ] && [ "$(field FT-5 fix.finished)" = null ] && echo "$out" | grep -qF "FT-5: its fix try 2 of 2 on PR #905 was not spawned: the PR could not be read"'
+check "DS-1942 AC3 and keeps why on the ticket, which needs-you lists after an hour; a try whose PR was read keeps nothing" \
+  '[ "$(field FT-5 pr_unread.pr)" = 905 ] && field FT-5 pr_unread.why | grep -qF "HTTP 502: Bad Gateway" && [ "$(field FT-3 pr_unread)" = null ]'
 check "DS-605 a try ended before any worker ran it is marked so, and its threads are not replied on or resolved as worked" \
   '! grep -qx FT-6 "$T/ft-spawns" && [ "$(field FT-6 fix.no_worker)" = true ] && [ "$(field FT-3 fix.no_worker)" = true ] && [ "$(field FT-6 fix.resolved)" = null ] && ! echo "$out" | grep -q "FT-6.*resolved"'
 check "DS-605 the person's instruction is not ended by a moved head: its worker carries it out at the new head" \

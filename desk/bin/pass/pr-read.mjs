@@ -241,7 +241,7 @@ export const finishedAt = (state, key) => logWrittenAt(state, key) ?? 0;
 // PR #n's view as { v, copied, live }, or null for a failed or unread read. `tick` is the tick's reads
 // by PR number, `before(args)` the pass's own earlier answer to `gh args` (undefined for none: a read
 // this pass already made is not a live read to compare), and `run(args, opts)` runs `gh args`, opts
-// carrying the degraded mirror's env. `unread` is called where the mirror's copy is unread, so a caller
+// carrying the degraded mirror's env. `unread` is called with why where the mirror's copy is unread, so a caller
 // can tell that from a failed read. `gone` is called with the mirror's reason where its copy is GitHub
 // saying it has no such PR: a failed read, as a live one would be, never unread (a refresh would only
 // store the same answer). A PR the tick lacks is read into it with the others it lacks (PrTick topUp)
@@ -252,7 +252,7 @@ export function prView(n, { repo, args, tick, before, run, finished = null, unre
   const fromTick = tick.get(Number(n));
   if (fromTick) return { v: fromTick, copied: true, live: false };
   const m = prRead(repo, n, { since: finished });
-  if (m.source === 'unread') { unread?.(); return null; }
+  if (m.source === 'unread') { unread?.(m.why); return null; }
   if (m.source === 'gone') { gone?.(m.why); return null; }
   if (m.source === 'mirror') return { v: m.view, copied: true, live: false };
   const live = before(args) === undefined;
