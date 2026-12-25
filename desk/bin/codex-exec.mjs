@@ -61,6 +61,7 @@ export function execArgs({ sandbox, cd = null, model = null, effort, last, promp
 }
 
 const BLOCKED = { policy: 'codex-holds.mjs', blocked: true, why: 'a call on this login reported another model or provider, so the login is blocked until a person clears it' };
+const NOT_CODEX = { policy: 'codex-exec.mjs', why: "the repo's reviews subscription is not a Codex one, and desk has qualified no other for reviews", fix: 'Give the repo a Codex reviews subscription' };
 
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
@@ -303,15 +304,16 @@ async function review(rest) {
     if (E.permission('codex-review') === 'no') { say('config §3 codex-review is no'); process.exit(3); } } catch (e) { say(e.message); process.exit(2); }
   const { codexCallLogin } = await import('./codex-login.mjs');
   const pick = codexCallLogin({ slug: E.repoSlug() });
-  if (pick.dead || pick.wait || pick.runner !== 'codex') {
-    say(pick.dead ?? pick.wait?.why ?? HOLD);
+  if (pick.dead || pick.wait) {
+    say(pick.dead ?? pick.wait.why);
     process.exitCode = 1;
     return;
   }
   if (pick.login) say(`on Codex login ${pick.login.name}`);
   if (pick.label) say(`on subscription ${pick.label}`);
   const since = Date.now();
-  const r = await readOnlyCall({ prompt, cd, model, env: pick.env, timeout, review: true });
+  const r = pick.runner === 'codex' ? await readOnlyCall({ prompt, cd, model, env: pick.env, timeout, review: true })
+    : { refused: refusal(NOT_CODEX, execArgs({ sandbox: 'read-only', cd, model, last: '', prompt })) };
   noteReviewCall(r.refused);
   if (r.refused) {
     say(`${r.refused.blocked ? 'codex did not start' : 'config fault'}: ${r.refused.text}`);

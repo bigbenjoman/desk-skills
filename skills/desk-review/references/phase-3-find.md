@@ -104,7 +104,8 @@ root beside it. Give the call your longest foreground tool timeout (600000 ms), 
 in its text (Phase 4's rules): the git commands and ranges live in the brief, never on the command
 line. Its stdout is codex's final message alone. Exit 124 means it ran past the timeout and was ended: do not re-run
 it; the seat is `"status": "died", "reason": "timed out"`. Exit 78, with the lever on or off, means no
-codex ran: record its `config fault:` line as Phase 0 says. Codex's findings are refuted by Claude
+codex ran: record its `config fault:` line as Phase 0 says, and so an exit 127 whose line names
+`codex-holds.mjs`. Codex's findings are refuted by Claude
 (Phase 4). If it dies (above), the run is `same-vendor` as well as partial: codex did not read the
 head.
 

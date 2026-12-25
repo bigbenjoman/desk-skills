@@ -2,9 +2,9 @@
 // layer: L2
 // covers: desk/bin/codex-refusals.mjs desk/bin/worker-policy.mjs desk/bin/native-worker-config.py desk/bin/codex-exec.mjs desk/bin/desk-codex.mjs desk/bin/needs-you-logins.mjs
 // Each review call runs as a worker makes it: spawn-worker.sh's mark, the model variables claude-policy.mjs
-// sets on every worker, and a login whose config.toml holds the settings the Codex app writes, which is
-// what refused PR #2924's reviews once their model variables no longer did. test_worker_settings.sh checks
-// that a worker's settings allow the call. A fake codex on PATH; scratch config, login and state only.
+// sets on every worker, and a login whose config.toml holds the settings the Codex app writes.
+// test_worker_settings.sh checks that a worker's settings allow the call. A fake codex and claude on PATH;
+// scratch config, login and state only.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -20,10 +20,11 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const MODEL = 'gpt-6.2-sol';
 const T = scratch('codex-refusals-');
 const [login, repo, state] = ['login', 'repo', 'state'].map((d) => join(T, d));
-for (const d of [join(T, 'bin'), login, state, join(repo, '.codex')]) mkdirSync(d, { recursive: true });
+for (const d of [join(T, 'bin'), login, state, join(repo, '.codex'), join(T, 'no-catalog'), join(T, 'claude-rev')]) mkdirSync(d, { recursive: true });
 spawnSync('git', ['init', '-q', repo]);
 const toml = join(login, 'config.toml');
-writeFileSync(join(login, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+for (const d of [login, join(T, 'no-catalog')]) writeFileSync(join(d, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+writeFileSync(join(T, 'no-catalog', 'config.toml'), `model = "${MODEL}"\n`);
 writeFileSync(join(login, 'models_cache.json'), JSON.stringify({ models: [{ slug: MODEL }] }));
 writeFileSync(join(repo, '.codex', 'hooks.json'), '{"hooks":{}}');
 writeFileSync(join(T, 'bin', 'codex'), `#!/bin/sh
@@ -34,8 +35,9 @@ echo "model: ${MODEL}" >&2
 prev=""
 for a in "$@"; do [ "$prev" = --output-last-message ] && echo ANSWER > "$a"; prev="$a"; done
 `, { mode: 0o755 });
-const config = (lever) => {
-  const p = join(T, `lever-${lever}.md`);
+writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\necho \'{"loggedIn":true}\'\n', { mode: 0o755 });
+const config = (lever, model = MODEL) => {
+  const p = join(T, `lever-${lever}-${model}.md`);
   writeFileSync(p, `## 0. Repo
 | Field | Value |
 |---|---|
@@ -51,11 +53,11 @@ const config = (lever) => {
 | Field | Recommended | Your setting |
 |---|---|---|
 | Phase 0 levers | \`none\` | \`${lever}\` |
-| Codex review | \`none\` | \`finder=${MODEL}:medium refuter=${MODEL}:low timeout=10\` |
+| Codex review | \`none\` | \`finder=${model}:medium refuter=${model}:low timeout=10\` |
 `);
   return p;
 };
-const [OFF, ON] = ['none', 'codex'].map(config);
+const [OFF, ON] = [config('none'), config('codex')];
 const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:DESK_|AUTOPILOT_|CODEX_|OPENAI_)/.test(k)));
 const worker = { ...fixedClaude(['-p', 'work the ticket', '--model', 'opus'], base).env, DESK_AUTOPILOT_WORKER: '1', HOME: T, PATH: `${join(T, 'bin')}:${process.env.PATH}`,
   DESK_CONFIG: OFF, DESK_HOME: join(T, 'desk'), DESK_AUTOPILOT_STATE: state, DESK_SUBSCRIPTIONS: join(T, 'none.md'), CODEX_HOME: login };
@@ -97,10 +99,34 @@ t('AC2 needs-you lists it once for the repo, as a desk fault', [more.length, one
 const { at } = readRefusal(state);
 
 r = refute();
-t('AC2 with the codex lever on it is the same fault', [r.status, r.ran, r.err.includes(`desk-codex: config fault: native-worker-config.py refused the Codex call: ${why}; arguments: exec --sandbox read-only -m ${MODEL}`)], [78, false, true]);
+t('AC2 with the codex lever on it is the same fault', [r.status, r.ran, r.err.includes(`desk-codex: config fault: native-worker-config.py refused the Codex call: ${why}; arguments: exec --sandbox read-only --skip-git-repo-check -m ${MODEL} -c model_reasoning_effort="low" --output-last-message … (the refuter's)\n`)], [78, false, true]);
 t('AC2 and the same item, met again on another call', [readRefusal(state).at === at, items().length, items()[0]?.item.putOffNeed === one?.item.putOffNeed], [true, 1, true]);
 
+// What a refusal says of settings whose text holds a path, a value or markup: the setting, and none of it.
+for (const [what, text, says] of [
+  ['a table named twice', '[projects."/mnt/c/Users/SECRET/x"]\n[projects."/mnt/c/Users/SECRET/x"]\n', 'unreadable TOML at line 2, column 34'],
+  ['a table written as an array', '[shell_environment_policy]\nset = ["TOKEN=SECRET"]\n', 'set is not a table'],
+  ['a name that is a link', '[features]\n"[SECRET](https://example.invalid)" = true\n', 'custom feature policy (a name with other characters)'],
+  ['a file that is not text', Buffer.from([0x53, 0xff, 0xfe]), 'its check failed (UnicodeDecodeError)'],
+]) {
+  writeFileSync(toml, text);
+  const { err } = review();
+  t(`AC2 ${what} is refused without its text`, [err.includes(`native-worker-config.py refused the Codex call: ${says}`), /SECRET|example/.test(err + readRefusal(state).text)], [true, false]);
+}
+
 writeFileSync(toml, APP);
+for (const [lever, call] of [['none', review], ['codex', refute]]) {
+  r = call({ DESK_CONFIG: config(lever, 'gpt-5.5') });
+  t(`AC2 lever ${lever}: a model desk cannot verify in the review row is put down to that row, not to the login`,
+    [r.status, r.ran, /config fault: worker-policy\.mjs refused the Codex call: gpt-5\.5 is not a model desk can verify; arguments: exec .* -m gpt-5\.5 /.test(r.err), readRefusal(state).fix.startsWith('Set config §3b Codex review')], [78, false, true, true]);
+  r = call({ CODEX_HOME: join(T, 'no-catalog') });
+  t(`AC2 lever ${lever}: so is an unreadable catalog, named`, [r.status, r.ran, r.err.includes("config fault: worker-policy.mjs refused the Codex call: the login's model catalog is unreadable; arguments: exec "), items().length], [78, false, true, 1]);
+}
+const pin = join(T, 'claude-reviews.md');
+writeFileSync(pin, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | main | ${login} | default |\n| claude | rev | ${join(T, 'claude-rev')} | unused |\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| acme__widgets | - | claude rev |\n`);
+r = review({ DESK_SUBSCRIPTIONS: pin, DESK_REPO_OVERRIDE: 'acme/widgets' });
+t('AC2 lever none: so is a reviews subscription that is not a Codex one', [r.status, r.ran, r.err.includes("config fault: codex-exec.mjs refused the Codex call: the repo's reviews subscription is not a Codex one"), items().length], [78, false, true, 1]);
+
 for (const [lever, call] of [['off', review], ['on', refute]]) {
   r = call({ OPENAI_BASE_URL: 'https://SECRET.example' });
   t(`AC2 lever ${lever}: a variable the policy refuses is named, never its value`, [r.status, /config fault: worker-policy\.mjs refused the Codex call: the environment sets OPENAI_BASE_URL, .*; arguments: exec /.test(r.err), /SECRET/.test(r.err)], [78, true, false]);
@@ -113,7 +139,7 @@ writeFileSync(join(login, '.desk-model-mismatch'), 'x\nstartup model mismatch\n\
 r = review();
 t('a blocked login says so, exit 127, and is left to its own needs-you item', [r.status, r.err.includes('codex-exec: codex did not start: codex-holds.mjs refused the Codex call: a call on this login reported another model'), items().length], [127, true, 0]);
 
-t('the longest refusal fits the results file\'s codex.fault', `config fault: ${refusal({ policy: 'native-worker-config.py', why: 'w'.repeat(500) }, ['exec', 'a'.repeat(500), '--']).text}`.length <= 400, true);
+t('the longest refusal fits the results file\'s codex.fault', `config fault: ${refusal({ policy: 'native-worker-config.py', why: 'w'.repeat(500) }, ['exec', 'a'.repeat(500), '--']).text} (the refuter's)`.length <= 400, true);
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
 process.exit(fails ? 1 : 0);

@@ -20,22 +20,23 @@ const line = (s, n) => clipText(s.replace(/\s+/g, ' ').trim(), n);
 
 // What stopped a call: `policy` the file that refused it, `why`, and `fix` the person's step where the
 // cause is a setting of theirs. `blocked` marks a login's own block, which needs-you lists as the login's.
-//   -> { policy, why, fix, blocked, text }, `text` within the 400 characters verdict.mjs takes as a fault
+//   -> { policy, why, fix, blocked, text }, `text` within the 400 characters verdict.mjs takes as a fault,
+//      with room for `config fault: ` before it and the role desk-codex names after it
 export const refusal = ({ policy, why, fix = null, blocked = false }, args) => ({ policy, why, fix, blocked,
-  text: `${policy} refused the Codex call: ${line(why, 180)}; arguments: ${line(shownArgs(args), 140)}` });
+  text: `${policy} refused the Codex call: ${line(why, 150)}; arguments: ${line(shownArgs(args), 150)}` });
 
 const refusalPath = (state) => join(state, 'codex-policy-refusal.json');
 
 // Records a review call's `refused` for its repo, `at` when this cause was first met, or, where the policy
 // let the call through, removes the record.
-export function noteReviewCall(refused, now = Date.now()) {
+export function noteReviewCall(refused) {
   try {
     const state = E.repoStateOf(E.stateDir());
     if (!refused || refused.blocked) { rmSync(refusalPath(state), { force: true }); return; }
     const was = readRefusal(state);
     const same = was?.policy === refused.policy && was.why === refused.why;
     mkdirSync(state, { recursive: true });
-    writeFileSync(refusalPath(state), `${JSON.stringify({ at: same ? was.at : new Date(now).toISOString(), policy: refused.policy, why: refused.why, fix: refused.fix, text: refused.text })}\n`);
+    writeFileSync(refusalPath(state), `${JSON.stringify({ at: same ? was.at : new Date().toISOString(), policy: refused.policy, why: refused.why, fix: refused.fix, text: refused.text })}\n`);
   } catch { /* unrecorded: the review's own text still says it */ }
 }
 

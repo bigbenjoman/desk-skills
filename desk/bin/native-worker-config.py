@@ -26,27 +26,36 @@ where = "the login's config.toml"
 
 
 def refuse(what, names=()):
-    """Stop, naming the settings and the file at fault but no setting's value."""
-    named = f" ({', '.join(sorted(map(str, names)))})" if names else ''
-    raise ValueError(f'{what}{named} in {where}')
+    """Stop, naming the settings and the file at fault. A review may post the line, so it holds no setting's
+    value, and a setting's name only where it is a plain word: a quoted one can be a path or a link."""
+    plain = sorted({name if re.fullmatch('[A-Za-z0-9_-]+', name) else 'a name with other characters' for name in names})
+    sys.exit(f"refused: {what}{f' ({', '.join(plain)})' if plain else ''} in {where}")
+
+
+def table(config, name):
+    """The table `name`, empty where unset. Anything else is refused: its items would be read as names."""
+    value = config.get(name, {})
+    if not isinstance(value, dict):
+        refuse(f'{name} is not a table')
+    return value
 
 
 def refuse_app_settings(config, login):
     """Hold the settings the Codex app writes for itself to the harmless forms it writes."""
-    features = config.get('features', {})
+    features = table(config, 'features')
     custom = {name for name, value in features.items() if value is not False or name not in (app_features if login else set())}
     if custom:
         refuse('custom feature policy', custom)
     if config.get('service_tier', 'default') != 'default':
         refuse('custom service tier')
-    notices = set(config.get('notice', {})) - {'model_migrations'}
+    notices = set(table(config, 'notice')) - {'model_migrations'}
     if notices:
         refuse('unqualified notice', notices)
-    environment = config.get('shell_environment_policy', {})
-    variables = (set(environment) - {'set'}) | (set(environment.get('set', {})) - app_variables)
+    environment = table(config, 'shell_environment_policy')
+    variables = (set(environment) - {'set'}) | (set(table(environment, 'set')) - app_variables)
     if variables:
         refuse('custom shell environment policy', variables)
-    hooks = set(config.get('hooks', {})) - {'state'}
+    hooks = set(table(config, 'hooks')) - {'state'}
     if hooks:
         refuse('unqualified hook definition', hooks)
 
@@ -73,7 +82,8 @@ for path in dict.fromkeys(paths):
     try:
         config = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as error:
-        refuse(f'unreadable TOML, {error},')
+        at = re.search(r'\(at (line \d+, column \d+|end of document)\)$', str(error))
+        refuse(f"unreadable TOML at {at[1] if at else 'an unnamed line'}")
     fields = set(config) - allowed
     if fields:
         refuse('unqualified configuration field', fields)
@@ -91,16 +101,14 @@ for path in dict.fromkeys(paths):
         refuse('conflicting model configuration')
     if 'model' in config and (not isinstance(config['model'], str) or not model_pattern.fullmatch(config['model'])):
         refuse('unqualified model configuration')
-    if any(not isinstance(key, str) for key in config.get('mcp_servers', {})):
-        refuse('invalid server name')
-    servers.update(config.get('mcp_servers', {}))
+    servers.update(table(config, 'mcp_servers'))
 # Do not change or bypass execpolicy rules. A repo's own .codex/hooks.json may stand, as worker-policy.mjs
 # turns hooks off for the calls it builds and each bare probe passes --disable hooks itself; a hook file
 # in the login's folder requires review.
 where = "the login's folder"
 if (home / 'hooks.json').exists():
-    refuse('unqualified hook definition', ['hooks.json'])
+    refuse('unqualified hook definition, hooks.json,')
 auth = json.loads((home / 'auth.json').read_text())
 if auth.get('auth_mode') != 'chatgpt':
-    refuse('not subscription authentication', ['auth.json'])
+    refuse('not subscription authentication, by auth.json,')
 print(json.dumps({'model': review_model or model, 'servers': sorted(servers), 'sandboxMode': sandbox_mode}))

@@ -35,33 +35,37 @@ export function qualifiedRoute(route, home) {
 
 // Resolve the selected adapter's native model, never a guessed CLI default. The
 // config reader returns only a validated model and server names, never credentials.
-export const nativeConfig = (home, cwd, reviewModel) => readNative(home, cwd, reviewModel).cfg ?? null;
+export const nativeConfig = (home, cwd) => readNative(home, cwd).cfg ?? null;
 
 const POLICY = 'worker-policy.mjs';
 const SETTINGS = 'native-worker-config.py';
-// Why the settings check failed: the last line it printed, which names settings and never their values,
-// with no path of this computer's and nothing a PR comment would read as markup or a mention.
-function settingsWhy(e, home, cwd) {
+const no = (why, fix = null, policy = POLICY) => ({ refused: { policy, why, fix } });
+// Why the settings check failed: its own `refused:` line, or, where it ended some other way, the kind of
+// error alone. A review posts this, and any other line it prints may quote a path or a setting's value.
+function settingsWhy(e) {
   if (e.code === 'ETIMEDOUT') return `its check did not finish in ${START_LIMIT_MS / 1000}s`;
   if (e.code === 'ENOENT') return 'python3 did not start';
-  const last = String(e.stderr ?? '').trim().split('\n').at(-1).replace(/^\w+(?:Error|Exception): /, '');
-  const shown = [[home, "the login's folder"], [cwd, 'the checkout'], [E.HOME, '~']].reduce((s, [path, name]) => (path.length > 1 ? s.replaceAll(path, name) : s), last);
-  return shown.replace(/[^\x20-\x7e]|[`<>@]/g, "'") ||'its check failed and said nothing';
+  const err = String(e.stderr ?? '').trim();
+  return /^refused: (.+)$/.exec(err)?.[1] ?? `its check failed (${/^\w+/.exec(err.split('\n').at(-1))?.[0] ?? 'no error text'})`;
 }
+// What refuses a configured `model` desk cannot verify, whatever the login's own settings name.
+export const unqualifiedModel = (model) => no(`${model} is not a model desk can verify`, "Set config §3b Codex review to a model the login's catalog lists, or to default").refused;
+// What refuses `model` on a login whose catalog reads `cat` (readCatalog), null where the catalog lists it.
+export const catalogRefusal = (cat, model) => (cat.models?.includes(model) ? null
+  : no(cat.unreadable ? "the login's model catalog is unreadable" : `the login's catalog does not list ${model}`, 'Start codex once on that login, which reads its catalog again, or name a model it lists').refused);
 // nativeConfig's reading, or which policy file refused the login's settings and why.
 //   -> { cfg } | { refused: { policy, why, fix } }
 export function readNative(home, cwd = process.cwd(), reviewModel = null) {
-  const no = (why, fix = null, policy = POLICY) => ({ refused: { policy, why, fix } });
   if (!isAbsolute(home || '')) return no('no Codex login folder is named');
   let cfg;
   try {
     const script = fileURLToPath(new URL('./native-worker-config.py', import.meta.url));
     cfg = JSON.parse(execFileSync('python3', [script, home, cwd, nativeModelPattern.source, ...(reviewModel ? [reviewModel] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: START_LIMIT_MS }));
-  } catch (e) { return no(settingsWhy(e, home, cwd), 'If that setting is yours, change it where the reason says it is', SETTINGS); }
+  } catch (e) { return no(settingsWhy(e),'If that setting is yours, change it where the reason says it is', SETTINGS); }
   if (!Array.isArray(cfg.servers) || cfg.servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) return no('an MCP server in the Codex settings has a name desk cannot turn off', 'Rename that server with letters, digits, - and _ only');
   if (!isFixedNativeModel(cfg.model)) return no("the login's config.toml names no model desk can verify", "Set `model` in the login's config.toml to one its catalog lists");
-  if (!readCatalog({ CODEX_HOME: home }).models?.includes(cfg.model)) return no(`the login's catalog does not list ${cfg.model}`, 'Start codex once on that login, which reads its catalog again, or name a model it lists');
-  return { cfg };
+  const refused = catalogRefusal(readCatalog({ CODEX_HOME: home }), cfg.model);
+  return refused ? { refused } : { cfg };
 }
 
 export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null;
@@ -116,7 +120,6 @@ function mcpRestrictions(home, cwd, env) {
 // drops the profile where one is passed or a config layer sets `sandbox_mode`, so either is refused.
 //   -> { args } the arguments to run | { refused: { policy, why, fix } }
 export function fixedExec(args, env, cwd, review = false, profile = null) {
-  const no = (why, fix = null) => ({ refused: { policy: POLICY, why, fix } });
   if (!Array.isArray(args) || args[0] !== 'exec' || args.at(-2) !== '--') return no('it is not one codex exec call that ends in a prompt');
   const inherited = inheritedNames(env);
   if (inherited.length) return no(`the environment sets ${inherited.join(', ')}, which could change the model or where it runs`, `Unset ${inherited.join(', ')} where desk starts`);
@@ -140,11 +143,13 @@ export function fixedExec(args, env, cwd, review = false, profile = null) {
     else if (!['--cd', '--sandbox', '--output-last-message'].includes(flag)) return badFlag(flag);
   }
   if (!sandbox || (review && sandbox !== 'read-only')) return no('it does not name the sandbox the policy allows');
+  if (model && !isFixedNativeModel(model)) return { refused: unqualifiedModel(model) };
   const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
   const native = readNative(home, cwd, sandbox === 'read-only' && !codingWorker ? model : null);
   if (native.refused) return native;
-  if (!isFixedNativeModel(model)) return no(model ? `${model} is not a model desk can verify` : 'it names no model');
-  if (!readCatalog({ CODEX_HOME: home }).models?.includes(model)) return no(`the login's catalog does not list ${model}`);
+  if (!model) return no('it names no model');
+  const unlisted = catalogRefusal(readCatalog({ CODEX_HOME: home }), model);
+  if (unlisted) return { refused: unlisted };
   if (codingWorker && model !== native.cfg.model) return no(`a coding worker runs on the login's own model, ${native.cfg.model}`);
   if (profile && native.cfg.sandboxMode !== false) return no('the Codex settings name a sandbox_mode, which would drop the permission profile it runs under');
   // Keep all existing rules; remove access to external tool adapters and delegated agents for this invocation.
