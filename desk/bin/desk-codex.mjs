@@ -68,8 +68,8 @@
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
 // 76 the review waits for its subscription · 77 codex ran another model than the role runs at · 78 a
-// configured model the login cannot serve, with no fallback it serves, or a call desk's policy refused · 2 usage · 3 lever
-// off or §3 refuses.
+// configured model the login cannot serve, with no fallback it serves, or a call desk's policy refused · 127 codex did not
+// start, or its login was blocked during the call · 2 usage · 3 lever off or §3 refuses.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -315,13 +315,14 @@ function faultExit(refused) {
   process.exitCode = EXIT_FAULT;
 }
 // A Codex call desk's own policy refused: said as a configuration fault, exit 78, and recorded for
-// needs-you, which any call the policy lets through clears.   -> whether it was refused
+// needs-you, which any call the policy lets through clears. A login blocked since `choose` read no block
+// is said as the call not starting, exit 127: needs-you lists that login.   -> whether it was refused
 function policyFault({ refused }) {
   noteReviewCall(refused);
-  if (!refused || refused.blocked) return false;
-  say(`config fault: ${refused.text}`);
+  if (!refused) return false;
+  say(`${refused.blocked ? 'codex did not start' : 'config fault'}: ${refused.text}`);
   writeRecord(false, refusedNow);
-  process.exitCode = EXIT_FAULT;
+  process.exitCode = refused.blocked ? 127 : EXIT_FAULT;
   return true;
 }
 // After codex refused `model` for `roles`, each moves to its next fallback: false where one has none

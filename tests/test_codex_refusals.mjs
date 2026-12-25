@@ -28,9 +28,10 @@ for (const d of others) writeFileSync(join(d, 'config.toml'), `model = "${MODEL}
 for (const [d, slug] of [[login, MODEL], [join(T, 'old-catalog'), 'gpt-5.5']]) writeFileSync(join(d, 'models_cache.json'), JSON.stringify({ models: [{ slug }] }));
 writeFileSync(join(repo, '.codex', 'hooks.json'), '{"hooks":{}}');
 writeFileSync(join(T, 'bin', 'codex'), `#!/bin/sh
-if [ "$1" = mcp ]; then echo '[]'; exit 0; fi
+if [ "$1" = mcp ]; then [ -e "${T}/block-first" ] && echo x > "${login}/.desk-model-mismatch"; echo '[]'; exit 0; fi
 echo x >> "${T}/calls"
 echo "provider: openai" >&2
+[ -e "${T}/wrong-model" ] && { echo "model: gpt-other" >&2; sleep 20; }
 echo "model: ${MODEL}" >&2
 prev=""
 for a in "$@"; do [ "$prev" = --output-last-message ] && echo ANSWER > "$a"; prev="$a"; done
@@ -146,6 +147,20 @@ rmSync(slow);
 writeFileSync(join(login, '.desk-model-mismatch'), 'x\nstartup model mismatch\n\n');
 r = review();
 t('a blocked login says so, exit 127, and is left to its own needs-you item', [r.status, r.err.includes('codex-exec: codex did not start: codex-holds.mjs refused the Codex call: a call on this login reported another model'), items().length], [127, true, 0]);
+
+// With the codex lever on, a block read before the call is a wait; one that begins during it is named.
+const levered = (...args) => run('desk-codex.mjs', args, { DESK_CONFIG: ON });
+for (const [how, flag, started] of [['codex reports another model as it starts', 'wrong-model', true], ['another call blocks the login', 'block-first', false]]) {
+  for (const args of [['probe'], ['finder', PROMPT], ['refuter', PROMPT]]) {
+    rmSync(join(login, '.desk-model-mismatch'), { force: true });
+    writeFileSync(join(T, flag), '');
+    r = levered(...args);
+    rmSync(join(T, flag));
+    t(`AC2 lever on: ${how} during the ${args[0]}'s call, which names the policy, why and the arguments, exit 127`,
+      [r.status, r.out, r.ran, /desk-codex: codex did not start: codex-holds\.mjs refused the Codex call: a call on this login reported another model or provider, .*; arguments: exec --sandbox read-only .* -m gpt-6\.2-sol /.test(r.err), r.err.includes('Worker held'), items().length],
+      [127, '', started, true, false, 0]);
+  }
+}
 
 t('the longest refusal fits the results file\'s codex.fault', `config fault: ${refusal({ policy: 'native-worker-config.py', why: 'w'.repeat(500) }, ['exec', 'a'.repeat(500), '--']).text} (the refuter's)`.length <= 400, true);
 
