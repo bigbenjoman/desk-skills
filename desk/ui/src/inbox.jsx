@@ -1210,11 +1210,17 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       }
       return changed ? out : r;
     });
-    // And so for a group answered here: once a read has dropped it, one with its code listed again asks afresh.
-    const asked = new Set((data.asks ?? []).map((a) => a.seen));
+    // And so for a group answered here: one listed unanswered, or again once a read has dropped it, is asked afresh.
+    const asked = new Map((data.asks ?? []).map((a) => [a.seen, !!a.answered]));
     setAskRuns((r) => {
-      const back = Object.entries(r).filter(([seen, x]) => x.phase === 'done' && asked.has(seen) === !!x.left);
-      return back.length ? Object.fromEntries(Object.entries(r).flatMap(([seen, x]) => (!back.some(([s]) => s === seen) ? [[seen, x]] : x.left ? [] : [[seen, { ...x, left: true }]]))) : r;
+      let changed = false;
+      const out = { ...r };
+      for (const [seen, x] of Object.entries(r)) {
+        if (x.phase !== 'done') continue;
+        if (!asked.has(seen) && !x.left) { out[seen] = { ...x, left: true }; changed = true; }
+        else if (asked.has(seen) && (x.left || !asked.get(seen))) { delete out[seen]; changed = true; }
+      }
+      return changed ? out : r;
     });
     // Desk's own record (sent, or still sending) is not "elsewhere"; one it was refused or failed is,
     // but for a lever answer some of whose repos it recorded: that spent the item, and the detail keeps
@@ -1428,8 +1434,9 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const at = new Date().toISOString(), own = ASK + ask.seen, late = res.phase !== 'done' && selNow.current != null && selNow.current !== own;
     put({ ...res, late, at });
     if (res.phase !== 'done' && !late) select(own);
-    const listed = (await load(false))?.asks?.find((a) => a.seen === ask.seen);
-    if (res.phase === 'done' && listed && !listed.answered) put({ ...res, phase: 'kept', at });
+    // This read is the one that says what the answer left, over any begun before it was recorded.
+    const read = await load(false), listed = read?.asks?.find((a) => a.seen === ask.seen);
+    if (res.phase === 'done' && read) put({ ...res, phase: listed && !listed.answered ? 'kept' : 'done', at });
   };
   // Not now from a group's card: at once, or in its detail where it takes the name of who owns it meanwhile.
   const [offAsk, setOffAsk] = useState(null);

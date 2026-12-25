@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXIT, approveOf, crashShowsPerson, designHold, personStepPark } from './batch-state.mjs';
+import { EXIT, approveOf, asksApproval, crashShowsPerson, designHold, personStepPark } from './batch-state.mjs';
 import * as E from './desk-env.mjs';
 import { dollars, readLedger, repoName, reservations, utcDay } from './desk-spend.mjs';
 import { digestDir, markPage } from './digest.mjs';
@@ -190,7 +190,7 @@ function whyLeft(m, i, keys, verb) {
   if (verb === 'not-now' && beyond.length) return `${i.t.key} also waits on ${beyond.join(', ')}, which this group does not ask about. Put that one off on its own.`;
   if (verb !== 'not-now' && waitAsk(i, m)) return `${i.t.key} waits on ${m.key} but asks something of its own, which ${verb} here does not say. Answer that one on its own.`;
   if (verb !== 'not-now' && heldOn(i, m.key)) return `${i.t.key} is held behind ${m.key} and asks whether to start without it, which ${verb} here does not say. Answer that one on its own.`;
-  if (approveOf(i.t)) return `${i.t.key} holds a write that goes out only once you have approved its exact text. Answer that one on its own.`;
+  if (holdsWrite(i)) return `${i.t.key} waits for you to approve the exact text of a write, which ${verb} here does not show. Answer that one on its own.`;
   if (personStepPark(i.t)) return `${i.t.key} is your own step, which no worker takes. Once it is Done in Jira, drop it from the batch on its own.`;
   return `${verb} does not answer ${i.t.key}, which takes ${i.actions.map(([a]) => a).join(', ')}. Answer that one on its own.`;
 }
@@ -203,11 +203,13 @@ const listed = (m) => ['ticket', 'pr', 'epic-pr', 'follow'].includes(m.kind);
 // the one its line takes in place of done, answer or approve. Null where it takes none: a check never reads as
 // run because of words answered to the group, nor a PR as approved.
 const STANDS_FOR = { answer: ['resume'], resume: ['answer'], done: ['resume', 'answer'], approve: ['resume', 'answer'] };
-// The answers that never send on a write a park holds for approval. Any other is given on the ticket itself, which
-// shows the exact text.
-const HOLDS_WRITE = ['not-now', 'waiting', 'drop'];
+// Whether item `i` is a park on a write awaiting approval, its text on it or, where the park is incomplete, missing.
+// A feature's spine asks for approval in the same words, and takes `approve` as its own answer.
+const holdsWrite = (i) => !!approveOf(i.t) || (asksApproval(i.t.park?.question) && !i.actions?.some(([a]) => a === 'approve'));
+// The answers that never send such a write on. Any other is given on the ticket itself.
+const SENDS_NOTHING = ['not-now', 'waiting', 'drop'];
 function actionFor(i, verb, words = '') {
-  if (approveOf(i.t) && !HOLDS_WRITE.includes(verb)) return null;
+  if (holdsWrite(i) && !SENDS_NOTHING.includes(verb)) return null;
   const takes = (i.actions ?? []).map(([a]) => a.split(' ')[0]);
   // Done on a ticket for a session says the person finished it; what they saw goes to its worker instead.
   if (i.kind === 'session' && verb === 'done' && words && !i.t.park?.session_step) return takes.includes('resume') ? 'resume' : null;

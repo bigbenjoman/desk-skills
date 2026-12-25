@@ -90,6 +90,15 @@ describe('the Inbox grouped by root', () => {
     expect(within(card(PRODS)).getByRole('button', { name: /Review and answer/ })).toBeTruthy();
   });
 
+  it('a group put off here that never left the list is asked again once the server lists it unanswered', async () => {
+    const off = { at: INBOX.generated_at, action: 'not-now', text: '' };
+    await open({ next: { ...LEFT, asks: [...LEFT.asks, { ...ASKS[2], answered: off, members: ASKS[2].members.map((m) => ({ ...m, items: [] })) }] } });
+    await press(`Not now: ${PRODS}`);
+    expect(card(PRODS).textContent).toContain('Put off on all 4 tickets.');
+    await act(async () => { client.setQueryData(['/api/inbox'], (held) => ({ ...held, body: INBOX })); });
+    await waitFor(() => expect(within(card(PRODS)).getByRole('button', { name: /Review and answer/ })).toBeTruthy());
+  });
+
   it('an item still listed once its answered group has left has its own card', async () => {
     await open({ next: { ...LEFT, items: INBOX.items.slice(0, 3) } });
     await press(`Not now: ${PRODS}`);

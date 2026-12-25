@@ -98,6 +98,15 @@ const unowned = await post({ seen: phone.seen, action: 'not-now' });
 t('nor does a put-off naming no owner, where a ticket waits behind one of them', [unowned.status, /needs words/.test(unowned.body.stdout), state()], [409, true, was]);
 const sign = of(list, 'W-1'), waved = await post({ seen: sign.seen, action: 'approve' }), worded = await post({ seen: sign.seen, action: 'answer', text: 'Yes.' });
 t('nor any answer that would send on a write one of them holds for approval', [sign.members.map((m) => m.key).sort(), sign.answers, waved.status, worded.status, state()], [['W-1', 'W-2'], [], 409, 409, was]);
+{
+  // One whose park file left the text out asks for the same approval, with nothing to show.
+  const { inboxAsks } = await import('../desk/bin/ask-groups.mjs'), { collect } = await import('../desk/bin/needs-you.mjs');
+  const q = JSON.parse(readFileSync(queueOf('acme__app'), 'utf8')), whole = JSON.stringify(q);
+  delete q.tickets['W-1'].park.approve;
+  writeFileSync(queueOf('acme__app'), JSON.stringify(q));
+  t('nor one whose text is missing', of({ asks: inboxAsks(collect({ reads: null }).items) }, 'W-1').answers, []);
+  writeFileSync(queueOf('acme__app'), whole);
+}
 const gone = await post({ seen: '0'.repeat(16), action: 'done', text: 'It rings.' });
 t('nor does one to a group that asks something else by now', [gone.status, /has changed since it was shown/.test(gone.body.stdout), state()], [409, true, was]);
 const res = await post({ seen: phone.seen, action: 'answer', text: 'All three work on my phone.' });
