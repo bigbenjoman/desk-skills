@@ -265,24 +265,24 @@ export function repoStale(slug, { root = mirrorRoot(), now = Date.now(), live = 
 // or null when the mirror holds no PR `number` for the repo, open or fetched on request. `stale` is
 // true when the repo is (repoStale), a process has asked for a copy newer than this one (after a
 // write), or the PR was last fetched over STALE_MS ago (never, for a merged one), `why` saying which.
-// A value of null is GitHub saying it has no such PR.
-export function readPr(slug, number, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
+// A value of null is GitHub saying it has no such PR. `staleMs` is another limit in place of STALE_MS.
+export function readPr(slug, number, { root = mirrorRoot(), now = Date.now(), live = alive, staleMs = STALE_MS } = {}) {
   const { p } = storedPr(slug, number, root) ?? {};
-  return p ? prAnswer(slug, number, p, { root, now, live }) : null;
+  return p ? prAnswer(slug, number, p, { root, now, live, staleMs }) : null;
 }
-const oldWhy = (slug, age, root) => {
+const oldWhy = (slug, age, root, staleMs) => {
   const f = snapshotFailure(readRepo(slug, root));
-  return `fetched ${age}s ago, over ${STALE_MS / 1000}s${f ? `: ${failingWords(f)}` : ''}`;
+  return `fetched ${age}s ago, over ${staleMs / 1000}s${f ? `: ${failingWords(f)}` : ''}`;
 };
 // readPr's answer for `p`, a stored entry already read (storedPr), so the store is not read for it again.
-export function prAnswer(slug, number, p, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
+export function prAnswer(slug, number, p, { root = mirrorRoot(), now = Date.now(), live = alive, staleMs = STALE_MS } = {}) {
   const age = Math.max(0, Math.round((now - Date.parse(p.fetched_at)) / 1000));
   const asked = readRequest(slug, number, root);
   const before = repoStale(slug, { root, now, live })
     ?? (asksPast(asked, p) ? `asked at ${asked.at} (${asked.why}) for a copy newer than this one` : null);
   const why = before
     ?? (p.value === null ? `GitHub has no PR ${number} in this repo` : null)
-    ?? (p.value.state !== 'MERGED' && age * 1000 > STALE_MS ? oldWhy(slug, age, root) : null);
+    ?? (p.value.state !== 'MERGED' && age * 1000 > staleMs ? oldWhy(slug, age, root, staleMs) : null);
   // `gone`: GitHub's own answer that it has no such PR, in a copy no newer one has been asked for, so a
   // reader takes it as an answer (a failed read) rather than asking for the same answer again.
   return { value: p.value, fetched_at: p.fetched_at, source: p.source, age_s: age, stale: why != null, why, fingerprint: p.fingerprint, gone: before == null && p.value === null };

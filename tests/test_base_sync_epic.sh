@@ -356,6 +356,11 @@ check "DS-786 AC2 a try that left the head red goes to the person, recorded for 
 check "DS-786 AC2 and the batch is not idle while it is red" '[[ "$out" != *"IDLE"* ]]'
 promo false SUCCESS; pass
 check "DS-786 AC5 once its checks pass, the record is cleared and no try is sent" '[ "$(jq -r .promotion.red "$DESK_QUEUE")" = null ] && [ "$(grep -c "^base-feat-x " "$T/spawns")" = 1 ] && [[ "$out" != *"PROMOTION PR"* ]]'
+rm -f "$T/ep/300.json"; pass
+check "DS-1942 AC3 a promotion PR no read answered is kept on the promotion as unread" \
+  '[ "$(jq -r .promotion.pr_unread.pr "$DESK_QUEUE")" = 300 ] && [[ "$out" == *"PR #300 (the batch'"'"'s own) was not read this pass"* ]]'
+promo false SUCCESS; pass
+check "DS-1942 and the pass that reads it drops that" '[ "$(jq -r .promotion.pr_unread "$DESK_QUEUE")" = null ] && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 300 ]'
 # AC4: a draft promotion PR with a child still to merge into the base is red only for that.
 promobatch promo786d 2; node "$B/queue.mjs" add T-2 >/dev/null
 node "$B/queue.mjs" set T-2 state=parked 'park={"question":"Which endpoint?"}' >/dev/null

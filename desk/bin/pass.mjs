@@ -877,6 +877,7 @@ import {
   statusOfView,
   tookPostMerge,
 } from './pass/pr-status.mjs';
+import * as PUN from './pass/pr-unread.mjs';
 import { openPromotion } from './pass/promotion-open.mjs';
 import {
   decideEpicPr,
@@ -1742,6 +1743,7 @@ if (TICKED) readThrough({ inState: (repo, state) => (repo === GH_REPO ? prListsN
 // review threads (readFeedback, review-threads.mjs cachedThreads). Only this pass's reads count: a kept
 // pr_status from an earlier pass could predate a new comment.
 const PR_FINGERPRINTS = new Map();
+const UNREADS = PUN.prUnreads(() => holdWhy({ identity: identityOf(process.env) })); // the PRs not read this pass, and why
 // shOut's output, or a throw naming `what` and the last line it printed. Declared here, before the
 // first phase runs: a phase's handlers run as the module loads.
 const readOrThrow = (what, cmd, args, opts) => {
@@ -1998,7 +2000,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // What pass/start-local.mjs reads off the context by its name here, each read at the call, as this pass
 // declares some later.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  E, DEFAULT_BRANCH, GH_REPO,
+  E, DEFAULT_BRANCH, GH_REPO, UNREADS,
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
@@ -2870,7 +2872,7 @@ const ADVANCE_HANDLERS = {
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
   'pr-conflict': (a, s) => {
     let unread = false, gone = null;
-    const v = confirmedStatus(readPrStatus(a.pr, { finished: PRR.finishedAt(STATE, a.key), unread: () => { unread = true; }, gone: (why) => { gone = why; } }), s.t?.pr_status);
+    const v = confirmedStatus(readPrStatus(a.pr, { finished: PRR.finishedAt(STATE, a.key), unread: (why) => { unread = true; UNREADS.note(a, why); }, gone: (why) => { gone = why; } }), s.t?.pr_status);
     if (unread) return { unread: true };
     if (gone) return { gone };
     return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null;
@@ -6534,9 +6536,9 @@ function readPromotionPr(qx, opts) {
 function readBasePr(qx, extra, { fresh = false } = {}) {
   const p = qx.promotion;
   if (p?.pr == null || p.merged_at) return null;
-  let v = null;
-  try { v = JSON.parse(sh('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,author,reviews,${extra}`], { tolerant: true, fresh, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { /* unreadable */ }
-  return v?.state ? { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v } : { pr: p.pr, unreadable: true };
+  let v = null; const r = shOut('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,author,reviews,${extra}`], { fresh });
+  try { v = JSON.parse(r.out); } catch { /* unreadable */ }
+  UNREADS[v?.state ? 'got' : 'note']({ key: PUN.BATCH_PR, pr: p.pr }, r.ok ? 'GitHub gave no state for it' : r.out); return v?.state ? { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v } : { pr: p.pr, unreadable: true };
 }
 // The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
 // still to merge into the base is not red yet: the base gate takes it out of draft once they have. A
@@ -7239,14 +7241,14 @@ function fixTryStale(t) {
   const what = `${tryLabel(f)} on PR #${f.pr}`;
   let v = null;
   try { v = JSON.parse(readOrThrow(`gh pr view ${f.pr}`, 'gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', `state,headRefOid,mergedAt${f.kind === 'rereview' ? ',reviews' : ''}`], { proven: true })); } catch (e) {
-    sayWait('rerun', `${t.key}: its ${what} was not ${verb}: the PR could not be read to check it is still open${headBound ? ' at the try\'s head' : ''} (${e.message}). The next pass reads it again`);
+    UNREADS.note({ key: t.key, pr: f.pr }, e.message); sayWait('rerun', `${t.key}: its ${what} was not ${verb}: the PR could not be read to check it is still open${headBound ? ' at the try\'s head' : ''} (${e.message}). The next pass reads it again`);
     return true;
   }
   if (!v?.state || (headBound && !v.headRefOid)) {
-    sayWait('rerun', `${t.key}: its ${what} was not ${verb}: gh gave no ${v?.state ? 'head' : 'state'} for the PR, so it is not known to be open${headBound ? ' at the try\'s head' : ''}. The next pass reads it again`);
+    UNREADS.note({ key: t.key, pr: f.pr }, `GitHub gave no ${v?.state ? 'head' : 'state'} for it`); sayWait('rerun', `${t.key}: its ${what} was not ${verb}: gh gave no ${v?.state ? 'head' : 'state'} for the PR, so it is not known to be open${headBound ? ' at the try\'s head' : ''}. The next pass reads it again`);
     return true;
   }
-  const merged = v.state === 'MERGED';
+  const merged = v.state === 'MERGED'; UNREADS.got({ key: t.key, pr: f.pr });
   const posted = v.state === 'OPEN' && redraftable(f) && verdictPosted(t, f, v, conflictHandle, ran);
   const ended = merged ? `PR #${f.pr} merged${v.mergedAt ? ` at ${v.mergedAt}` : ''}`
     : v.state === 'CLOSED' ? `PR #${f.pr} was closed unmerged`
@@ -7424,7 +7426,7 @@ const SPAWN_HANDLERS = {
   'archive-watch': (a, s) => {
     const c = s.t.cloud ?? {};
     if (c.abandoned_head || DRY) return { ok: true };
-    const got = cloudFixHead(CTX, s.t.fix.pr);
+    const got = cloudFixHead(CTX, s.t);
     if (!got.head) return { ok: false, why: got.why };
     const cloud = { ...c, abandoned_head: got.head };
     q('set', s.t.key, `cloud=${JSON.stringify(cloud)}`);
@@ -8316,15 +8318,13 @@ PASS_CLOCK.mark('PR reads'); // Held tickets. Each finished blocker's PR is look
 const qNow = queue();
 const heldNow = Object.values(qNow.tickets).filter(isHeld);
 const prStates = {};
-// The PRs whose read failed this pass: the outage hold keeps what it holds of them (fix-tries.mjs outagePlan).
-const prUnread = new Set();
 // Each done ticket's PR is read once a pass (pass/pr-status.mjs decidePrStatus), and kept on the ticket
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
 // answered from the tick's batched read, the GitHub mirror's copy or a live read (pass/pr-read.mjs
 // prView); each keys the PR's kept review threads (PR_FINGERPRINTS), resolved only after a live read.
-function readPrStatus(n, { finished = null, unread = null, gone = null } = {}) {
+function readPrStatus(n, { finished = null, unread = null, gone = null, failed = null } = {}) {
   const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
-  const r = PRR.prView(n, { repo: GH_REPO, args, tick: PR_TICK, finished, unread, gone, before: (a) => PR_READS.before('gh', a), run: (a, o) => sh('gh', a, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'], ...o }) });
+  const r = PRR.prView(n, { repo: GH_REPO, args, tick: PR_TICK, finished, unread, gone, before: (a) => PR_READS.before('gh', a), run: (a, o) => { const x = shOut('gh', a, o); if (!x.ok) failed?.(x.out); return x.ok ? x.out : ''; } });
   const { v, live } = r ?? {};
   if (!v?.state) return null;
   if (v.headRefOid && v.updatedAt) PR_FINGERPRINTS.set(String(n), { head: v.headRefOid, updated: v.updatedAt });
@@ -8561,11 +8561,10 @@ runSteps({
     adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
-      const s = prStatusReads[a.pr] ?? readPrStatus(a.pr);
+      const lost = (why) => UNREADS.note(a, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost, failed: lost });
       // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
-      if (!s) { const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
-      prStatusReads[a.pr] = s;
-      return s && withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
+      if (!s) { lost('GitHub gave no status for it'); const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
+      UNREADS.got(a); return withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `pr_status=${JSON.stringify(a.status)}`, ...(a.seen ? [`fix.seen=${JSON.stringify(a.seen)}`] : [])); if (a.seen && t?.fix) t.fix.seen = a.seen; },
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
@@ -8600,7 +8599,7 @@ runSteps({
     lists: (a) => {
       drafts.push(...a.drafts); undrafted.push(...a.undrafted); reopens.push(...a.reopens);
       Object.assign(prStates, a.prStates); merges.push(...a.merges);
-      for (const n of a.unread ?? []) prUnread.add(n);
+      for (const n of a.unread ?? []) UNREADS.unread.add(n);
       unknownMergers += a.unknownMergers ?? 0;
     },
   },
@@ -8876,7 +8875,7 @@ const UNDRAFT_HANDLERS = {
   'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix, { status: [...drafts, ...undrafted].find((e) => e.t.key === a.key)?.s ?? null, undraft: a.undraft ?? null }),
   judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
-  'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK)),
+  'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK, (why) => UNREADS.note(a, why))),
   'gate-hold': (a) => markGateHold(CTX, a.t, a.s, a.on),
   'pr-files': (a) => prFiles(a.pr, a.head),
   'conflict-files': (a) => conflictFiles(CTX, a.branch),
@@ -8983,7 +8982,7 @@ runSteps({
 });
 runSteps({
   name: 'outage',
-  snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(CTX), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
+  snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(CTX), now: Date.now(), unread: UNREADS.unread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
     baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.classPerm('ci-rerun'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
@@ -9045,6 +9044,7 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
+runSteps({ name: 'unread PRs', decide: PUN.decideUnread, handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) }, report, snapshot: () => ({ ...UNREADS, tickets: queue().tickets, promotion: queue().promotion, openPrs: () => { try { return openPrList().prs; } catch { return null; } }, dry: DRY, at: PASS_AT }) });
 // The last step that uploads has run.
 settleUploadFaults(CTX);
 // A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,
