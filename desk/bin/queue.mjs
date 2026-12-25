@@ -331,6 +331,11 @@ import {
   isSha,
 } from './ticket-ledger.mjs';
 import {
+  heldBehind,
+  wakePromoted,
+  wakeUnblocked,
+} from './unblock-wake.mjs';
+import {
   endProcs,
   processRows,
   targetPids,
@@ -2483,8 +2488,10 @@ switch (cmd) {
       if (now !== want) throw new Error(`the batch's promotion is ${now == null ? 'not recorded' : `PR ${now}`} now, not ${want}, so it is not written (--if-promotion-pr ${want}): ${args.filter((_, i) => i !== ifAt && i !== ifAt + 1).join(' ')}`);
       args.splice(ifAt, 2);
     }
+    const was = structuredClone(q.promotion);
     applySetBatch(q, args, setBase);
     save(q);
+    wakePromoted(QUEUE, was, q.promotion);
     console.log(`batch: ${args.join(' ')}`);
     break;
   }
@@ -2669,9 +2676,11 @@ switch (cmd) {
     save(q);
     console.log(`${key} merged at ${t.merged_at}`);
     for (const o of doneBy) console.log(`${o.key} merged at ${o.merged_at}: done by PR #${pr}`);
+    const through = [key, ...doneBy.map((o) => o.key)];
+    const freed = heldBehind(q, through);
+    wakeUnblocked(through, QUEUE);
     if (revived) {
       // What waits on it now: the merge driver releases each on its next loop (woken here), the pass where none runs.
-      const freed = Object.values(q.tickets).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).includes(key));
       const ready = freed.filter((x) => !unmergedBlockers(q, x, blockersOf(x)).length && !x.held_outside).map((x) => x.key);
       if (freed.length) {
         wakeMergeDriver(stateDir());

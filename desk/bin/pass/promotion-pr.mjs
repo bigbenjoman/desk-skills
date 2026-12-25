@@ -23,7 +23,7 @@
 //   read-epics {keys}                   -> { ok, out } from ticket-facts.mjs --epic
 //   epic-line {line}                    a line of the epics report
 import { lastPromotion } from '../batches.mjs';
-import { epicCarry, epicHolders, epicDue, promotionHolds } from '../batch-state.mjs';
+import { epicCarry, epicHolders, epicDue, promotionHolds, sliceMerged } from '../batch-state.mjs';
 import { epicAcceptCall, epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
 import { ledgerHash } from '../ledger.mjs';
 import { epicUnread } from '../desk-q-eta.mjs';
@@ -90,8 +90,7 @@ function* nextPromotion(s, p) {
   const v = yield { type: 'promotion-merge', pr: p.pr };
   if (v?.state !== 'MERGED') return;
   const slice = p.slice ?? 1;
-  const oid = mergeOid(v);
-  const merged = [...(p.merged ?? []), { pr: p.pr, slice, merged_at: v.mergedAt ?? null, ...(oid ? { merge_commit: oid } : {}) }];
+  const merged = sliceMerged(p, v.mergedAt, mergeOid(v));
   if (lastPromotion(s.tickets, v.mergedAt)) {
     if (!s.dry) yield setBatch(`promotion.merged=${JSON.stringify(merged)}`);
     return;
