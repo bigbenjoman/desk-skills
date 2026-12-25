@@ -97,9 +97,11 @@ const once = (fn) => { let v, read = false; return () => { if (!read) { v = fn()
 function factsOf(ctx, t, of) {
   const head = once(() => frozenHead(t.worktree, t.branch));
   const each = (fn) => Object.fromEntries(ACTIVITIES.map((a) => [a, fn(a)]));
+  // A fix try handed off partway is still a fix: its next session writes to the branch.
+  const start = t.fix && !t.fix.finished ? 'fix' : launchKind({ resume: toResume(t), handoff: toHandoff(t) });
   return {
     mode: of.mode, hold: of.hold,
-    get ticket() { return { key: t.key, start: launchKind({ resume: toResume(t), handoff: toHandoff(t), fix: !!(t.fix && !t.fix.finished) }), stage: t.handoff_stage ?? null, built_by: buildersOf(ctx.state, t) }; },
+    get ticket() { return { key: t.key, start, stage: t.handoff_stage ?? null, built_by: buildersOf(ctx.state, t) }; },
     get grants() { return of.grants(); },
     get room() { return of.room(); },
     get writer() { return lastWriterHeld(join(ctx.state, 'workers'), t.key, t.session_id ?? null, { bootMs: ctx.bootMs }); },
