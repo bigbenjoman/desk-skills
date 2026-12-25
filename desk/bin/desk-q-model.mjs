@@ -56,6 +56,7 @@ import {
   mergeAfterKinds,
   repoBatchKeys,
 } from './batches.mjs';
+import { billRows } from './bills-rows.mjs';
 import {
   CAP_HOLDS,
   LIVE_MS,
@@ -2816,7 +2817,8 @@ function costsParts(repos, { now = Date.now(), costs = readCosts(costsPath()), c
 
 // The desk app's Bills tab (screen-spec §11.2): the figures Costs above shows, from the same reading,
 // as words. `header` is Costs' charged line, `rows` its table with each row's tag as `note` (`stale`
-// where it is a figure not read today), and `stale` one sentence per supplier with figures not read
+// where it is a figure not read today) and `suppliers` each one's sum, both marked where a bill was not read
+// (bills-rows.mjs billRows), and `stale` one sentence per supplier with figures not read
 // today, oldest first: "hasn't answered" only where a reading failed since its last good one, with
 // that failure's time, and "up to" where its figures' ages differ. `state` is `ok`, or `none` / `unread` with `text` saying why
 // there is no figure.
@@ -2827,11 +2829,8 @@ export function billsJson({ now = Date.now(), costs = readCosts(costsPath()), ca
   if (!c) return { state: 'unread', text: allUnread({ cache: fc, costs }) ? NO_COST_READABLE : NO_COST_READING };
   const month = monthText(c.period).replace('–', '-');
   const header = `Charged ${usd(c.total)} in ${month}${c.suppliers.map((s) => ` · ${SUPPLIER_LABEL[s.supplier]} ${usd(s.total)}`).join('')}`;
-  const rows = c.names.map((x) => {
-    const tag = costTag(x, { now, suppliersOf, repoless });
-    return { name: x.name, total: x.total, note: tag?.[0] ?? null, stale: staleReads(x, now).length > 0 };
-  });
-  if (c.shared != null) rows.push({ name: 'shared', total: c.shared, note: m.sharedNote, stale: false });
+  const { rows, suppliers } = billRows({ cache: fc, costs, charges: c, sharedNote: m.sharedNote, label: SUPPLIER_LABEL,
+    tagOf: (x) => costTag(x, { now, suppliersOf, repoless })?.[0] ?? null, isStale: (x) => staleReads(x, now).length > 0 });
   const reads = staleFigures(c, now);
   const stale = SUPPLIERS.map((s) => reads.filter((r) => r.supplier === s)).filter((rs) => rs.length).map((rs) => {
     const oldest = rs.reduce((a, r) => (r.days > a.days ? r : a));
@@ -2845,7 +2844,7 @@ export function billsJson({ now = Date.now(), costs = readCosts(costsPath()), ca
     return { supplier: oldest.supplier, figures: n, days, text: `${since}, so ${n} figure${n === 1 ? ' is' : 's are'} ${age}.`,
       tried_at: fails.length ? new Date(Math.max(...fails.map((v) => new Date(v).getTime()))).toISOString() : null };
   }).sort((a, b) => b.days - a.days);
-  return { state: 'ok', header, total: c.total, period: c.period, month, suppliers: c.suppliers.map((s) => ({ supplier: s.supplier, label: SUPPLIER_LABEL[s.supplier], total: s.total })),
+  return { state: 'ok', header, total: c.total, period: c.period, month, suppliers,
     rows, total_note: staleBills(c, now) ? `includes ${staleBills(c, now)}` : null, stale };
 }
 
@@ -3777,7 +3776,7 @@ function otherLines(x, now) {
 // workers running on it ({ local, cloud }, null where desk does not count them, as for a Codex login); and
 // its limit while one holds ({ type, at }, epoch ms). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
 // account check's Map by checkKey: `unusable` is then { label, why } for a login desk won't use, else null.
-//   -> [{ n, plan_label, model_label, unusable, reading, workers, limit }]
+//   -> [{ n, kind, name, plan_label, model_label, unusable, reading, workers, limit }]
 export function subscriptionUsageJson(repos, { now = Date.now(), checked = null } = {}) {
   return usageTable(repos, now, checked).all.filter((x) => x.n != null).map((x) => {
     const reading = { none: [], why: x.reading?.why ?? null };
@@ -3789,7 +3788,7 @@ export function subscriptionUsageJson(repos, { now = Date.now(), checked = null 
     const kept = x.tool === 'codex' ? x.out : null;
     // With accounts pinned, a row desk won't use names no tier: its folder's may be another account's.
     const plan = planText(unusable(x) && x.multi ? { ...x, plan: null } : x);
-    return { n: x.n, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) };
+    return { n: x.n, kind: x.tool, name: x.login.name, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) };
   });
 }
 // `unusable` as the app reads it: the badge's words and what is wrong with the login, or null.
