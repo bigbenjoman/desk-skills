@@ -625,6 +625,8 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       candidates: [['K-1', login], ['K-2', other]].map(([key, name]) => ({ key, kind: 'new', verdict: 'held', reason: 'usage', stage: '0', pool: { login: name, vendor } })),
       usageHold: { type: 'seven_day', resetsAt: LIMIT, vendor, login: { name: login }, seen: FIXED - MIN, reading: { five_hour: null, seven_day: { utilization: 1, resetsAt: LIMIT }, at: readAt, none: [] } } }));
     const saidOf = (subs) => { const r = subs.repos.find((x) => x.name === 'desk-skills'); return [r.next.map((x) => [x.key, x.pool.vendor, x.pool.login, x.pool.resets_at ?? null, x.evidence.at, x.next.at]), r.passes.map((p) => p.usage?.login ?? null)]; };
+    const running = JSON.parse(readFileSync(join(env.DESK_HOME, 'repos', 'studia__desk-skills', 'queue.json'), 'utf8')).tickets;
+    queue('studia__desk-skills', 0, { tickets: { ...running, ...Object.fromEntries(['K-1', 'K-2'].map((key) => [key, { key, state: 'triaged' }])) } });
     passSays('claude', 'personal', 'spare');
     t('DS-1884 control: a pass\'s word on your own login keeps its limit, and a wait on a limit that is not its own gives no time', saidOf(await drawn()),
       [[['K-1', 'claude', 'personal', limitAt, new Date(readAt).toISOString(), limitAt], ['K-2', 'claude', 'spare', null, null, null]], ['personal']]);
