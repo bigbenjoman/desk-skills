@@ -94,7 +94,7 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   const done = (n) => ({ state: 'done', result: { pr: n }, pr_status: { pr: n, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [], head_at: '2026-12-20T08:00:00.000Z' } });
   const more = view(batch({ 'D-1': done(7), 'D-2': done(8), 'H-1': held('D-1'), 'H-2': held('D-2'), 'F-1': { state: 'failed' }, 'F-2': { state: 'failed' } }), { mergeOf: () => 'no' });
   t('AC3 two PRs the person merges are one step, and so are two failed tickets', more.path.map((s) => s.items).sort(), [['#7', '#8'], ['F-1', 'F-2']]);
-  t('an action is read from the question\'s own words', [actionOf('Approve the grant on production'), actionOf('The production copy reads well; which word?'), actionOf('Which colour?'), actionOf(null)], ['prod', null, null, null]);
+  t('an action is read from the question\'s own words', [actionOf('Approve the grant on production'), actionOf('run scripts/backfill.mjs on production'), actionOf('Run the tests. The production copy reads well.'), actionOf('The production copy reads well; which word?'), actionOf('Which colour?'), actionOf(null)], ['prod', 'prod', null, null, null, null]);
   t('a question about a product\'s sign-in is no sign-in, an instruction to sign in is', ['Which label should the login button have?', 'Should users have to sign in again after a password reset?', 'Its session lives on login 2: which one?', 'Please sign in to the staging portal', 'The token expired. Log in again, then say done'].map(actionOf), [null, null, null, 'signin', 'signin']);
 }
 

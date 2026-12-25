@@ -16,7 +16,9 @@
 //       contractOf). Items of one batch sharing a cause are listed as one line naming each (`dependants`,
 //       in the JSON on the first; the rest name it as `root`)
 //       --mirror reads GitHub only from its mirror, running no gh; --item <KEY> lists only the items
-//       keyed KEY. The desk app's Inbox lists with them (needs-you-only.mjs)
+//       keyed KEY. The desk app's Inbox lists with them (needs-you-only.mjs), and with --asks, which adds
+//       `asks` to the JSON: the same items as groups one answer covers (ask-groups.mjs inboxAsks), or null
+//       where they could not be read
 //   needs-you.mjs record <repo> <TICKET> <action> ["<text>"] [--by decider]
 //       Each record run from the command line that succeeds appends {at, batch, key, action, line} to
 //       ~/.desk-autopilot/needs-you-records.jsonl (chmod 600, one older copy kept past 512 KB), so the
@@ -309,8 +311,9 @@ import {
 import { clipText as cut } from './cut-text.mjs';
 import { settledCriteria } from './decisions-change.mjs';
 import {
-  admits as dependabotAdmits,
-  bumpLevel as dependabotLevel,
+  admitted as dependabotAdmitted,
+  isDependabot,
+  untendedMode,
 } from './dependabot.mjs';
 import { workflowCallers } from './desk-ci.mjs';
 import {
@@ -551,14 +554,22 @@ import {
   approvalLines,
   finite,
   followCheckText,
+  itemPr,
   itemTicket,
   one,
   plainWords,
+  queueDid,
   readable,
   repoBatches,
   since,
   standingDir,
 } from './needs-you-shared.mjs';
+import {
+  UNBLOCK_STOP,
+  stopItems,
+  stopOf,
+  stopWords,
+} from './needs-you-unblock.mjs';
 import {
   FAULT,
   PAGE,
@@ -590,10 +601,7 @@ import {
   MERGE_STALL,
   mergeStallItems,
 } from './pass/merge-stall.mjs';
-import {
-  PR_UNREAD,
-  unreadPrItems,
-} from './pass/pr-unread.mjs';
+import * as PUN from './pass/pr-unread.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
 import * as SP from './pass/stuck-prs.mjs';
 import { personUseRows } from './person-use.mjs';
@@ -646,6 +654,7 @@ import {
   parseVerdict,
   reviewStep,
 } from './undraft.mjs';
+import { utc } from './utc.mjs';
 import {
   DEAD_ROOTS_ROW,
   breakOf,
@@ -834,8 +843,6 @@ function trackerTicket(r, key) {
   return !!pattern && !isNone(pattern) && fullMatch(pattern, key);
 }
 const ticketWords = (key, status) => (status === 'done' ? `${key} is done in Jira` : status ? `${key} is not done in Jira yet` : `${key}'s Jira status could not be read`);
-// A time, in ms or as an ISO string, to the minute in UTC: "2026-11-09 19:40 UTC".
-const utc = (at) => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 const mergedWords = (pr, v) => (pr == null ? 'it has no PR' : `PR #${pr} merged${v?.mergedAt ? ` at ${utc(v.mergedAt)}` : ''}`);
 const recordShipped = (r, t, how, pr, v) => queueCmd(r, shippedSet(t, how, pr, v?.mergedAt ?? null));
 // A park waiting on issue links only the person makes holds them in its clears_when alone: the pass
@@ -2176,7 +2183,7 @@ export function itemOwner(r, key, register = undefined) {
 }
 const STUCK = `${SP.STUCK_PR}:`;
 // Batch `r`'s items of the kind `key` is, where needs-you can hand that kind to someone else (a ticket's own and a step apart).
-const ownedItems = (r, key, register) => [[FOLLOW, (b) => followItems(b, null, register)], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])], [`${MERGE_STALL}:`, (b) => mergeStalls([b])],
+const ownedItems = (r, key, register) => [[FOLLOW, (b) => followItems(b, null, register)], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])], [`${MERGE_STALL}:`, (b) => mergeStalls([b])], [`${UNBLOCK_STOP}:`, (b) => unblockStops([b], () => new Set())],
   [ASK, (b) => askItems(repoBatches(b).map((x) => ({ ...x, asks: x.batch == null ? readAsks(x.stateDir) : [] })))]].find(([kind]) => key.startsWith(kind))?.[1](r) ?? [];
 // Who but the person takes step `key`, by name, or null, from the tickets of any of the repo's batches that wait on it.
 const stepTaker = (r, key) => SO.stepOwner(r.slug, repoBatches(r).flatMap((b) => Object.values(b.q?.tickets ?? {})
@@ -2428,7 +2435,7 @@ const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error)
   // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
   // its kind and the invariant it broke.
   // One for a step on a ticket (`on`) is that ticket's owner's.
-  item: SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
+  item: SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.until ? { until: a.until } : {}), ...(a.on ? { on: a.on } : {}), ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
     ...(a.invariant ? { invariant: a.invariant } : {}), ...Object.fromEntries(CONTRACT_KEYS.filter((k) => a[k]).map((k) => [k, a[k]])), ...askShape(a), since: timeOf(a.at) }, batches, triageOf) })));
 // An ask's need and actions: a plain ask is done once done; a choice offers each option, the recommended
 // one first, saying when it applies by itself (ask-defaults.mjs deadlineText). An ask recorded with its
@@ -2618,12 +2625,12 @@ function othersListed(r, read, now) {
   } catch { return []; /* an unreadable config grants no read */ }
   if (!handle) return [];
   // The merge driver tries a Dependabot PR only into its own base and only where §4 Dependabot merge admits
-  // its bump level, so only such a PR is not left untouched; any other is listed.
+  // its bump level, or the untended rule does, so only such a PR is not left untouched; any other is listed.
   let row = '';
   let base = '';
-  try { row = String(repoConfigValue(r.slug, 'dependabot-merge') ?? '').trim().toLowerCase(); base = r.q?.base ?? defaultOf(r); } catch { /* unread: listed as before */ }
-  const dependabot = (p) => /^(app\/)?dependabot(\[bot\])?$/i.test(p.author.login) && base !== '' && p.baseRefName === base
-    && dependabotAdmits(row, dependabotLevel(p.title));
+  let mode = 'off';
+  try { row = repoConfigValue(r.slug, 'dependabot-merge'); mode = untendedMode((id) => repoConfigValue(r.slug, id)); base = r.q?.base ?? defaultOf(r); } catch { /* unread: listed as before */ }
+  const dependabot = (p) => isDependabot(p.author.login) && base !== '' && p.baseRefName === base && dependabotAdmitted({ row, mode, ...p }, now) === 'yes';
   const prs = read(r) ?? [];
   const listed = prs.filter((p) => p.author?.login && p.author.login.toLowerCase() !== handle && !dependabot(p) && readyOrStuck(p))
     .sort((a, b) => a.number - b.number)
@@ -2702,9 +2709,9 @@ const routedItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap(
   ...Object.values(r.q.tickets ?? {}).filter(routedOpen).map((t) => ({ key: t.key, h: routedOpen(t) })),
   ...(r.batch == null ? routedWaiting(r.stateDir).filter((x) => !r.q.tickets?.[x.key]).map((x) => ({ key: x.key, h: x })) : []),
 ].map(({ key, h }) => {
-  const role = h.role ? roleLabel(h.role) : 'another person';
+  const role = h.role ? roleLabel(h.role) : 'another person', tried = stopWords(stopOf(r.q.tickets?.[key]));
   return { r, dir: r.stateDir, t: { key: `${ROUTED}${key}` }, item: { kind: 'routed', repoLevel: true, ticket: key, fyi: true,
-    need: `${key} waits on ${h.to} (${role}) since ${Number.isNaN(Date.parse(h.at)) ? 'an unrecorded time' : utc(h.at)}: desk routed it to them in Jira with the ask "${one(h.ask)}". It comes back to you, with their answer recorded, once they answer on the ticket`,
+    need: `${key} waits on ${h.to} (${role}) since ${Number.isNaN(Date.parse(h.at)) ? 'an unrecorded time' : utc(h.at)}: desk routed it to them in Jira with the ask "${one(h.ask)}". It comes back to you, with their answer recorded, once they answer on the ticket${tried ? `. ${tried}` : ''}`,
     actions: [['done', 'once they have answered, the next pass brings it back; done records nothing'], ['not-now']],
     since: timeOf(h.at) } };
 }));
@@ -2884,17 +2891,21 @@ function itemOf(r, x, reads = null, finds = reads) {
 // The stuck PRs' items (pass/stuck-prs.mjs), each handed as its ticket's own item is, but for a held ticket,
 // which is the person's to let go. One held by nothing but the approval of the person's own PR is not listed
 // again: the PR's item says who gives it.
-const stuckItems = (batches, now) => SP.stuckPrItems(batches, triageOf, now).flatMap((s) => {
-  const { r } = s, t = r.q.tickets[s.item.ticket], w = prInConflict(prStatusOf(t)) ? null : prWhy(r, t);
+const stuckItems = (batches, now) => SP.stuckPrItems(batches, triageOf, now).flatMap((x) => {
+  const { r } = x, t = r.q.tickets[x.item.ticket], tried = stopWords(stopOf(t)), s = tried ? { ...x, item: { ...x.item, need: `${x.item.need}. ${tried}` } } : x, w = prInConflict(prStatusOf(t)) ? null : prWhy(r, t);
   if (holdsKept(t)) return [s];
   if (SO.ownApproval(r.slug, t, w)) return [];
   return [{ ...s, item: SO.handed(r, t, s.item, { w, assignee: triageOf(r, t.key)?.assignee, mine: () => t.state === 'parked' && ownRowPark(r, t) }) }];
 });
-// The stalled PRs' items (pass/merge-stall.mjs), each handed the same way; one no ticket has is kept on a ticket waiting behind it, so it stays the person's.
-const mergeStalls = (batches) => mergeStallItems(batches).map((s) => {
+// The stalled PRs' items (pass/merge-stall.mjs), and those the unblock pass stopped trying (needs-you-unblock.mjs), each
+// handed the same way; a stalled one no ticket has is kept on a ticket waiting behind it, so it stays the person's.
+const handStall = (s) => {
   const { r } = s, t = r.q.tickets[s.item.ticket];
-  return t.merge_stall.ticketless || holdsKept(t) ? s : { ...s, item: SO.handed(r, t, s.item, { w: prWhy(r, t), assignee: triageOf(r, t.key)?.assignee }) };
-});
+  return (s.item.kind === MERGE_STALL && t.merge_stall.ticketless) || holdsKept(t) ? s : { ...s, item: SO.handed(r, t, s.item, { w: prWhy(r, t), assignee: triageOf(r, t.key)?.assignee }) };
+};
+const mergeStalls = (batches) => mergeStallItems(batches).map(handStall);
+const listedKeys = (r) => new Set([...needsRows(r).map((x) => x.t.key), ...stuckItems([r]).map((s) => s.item.ticket)]);
+const unblockStops = (batches, listed = listedKeys) => stopItems(batches, listed).map(handStall);
 const ownRowPark = (r, t) =>!!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
 const handedPark = (r, t) => (OW.personsOwn(r, t) ? {} : SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) }));
@@ -2965,7 +2976,7 @@ function itemFor(r, x, reads, finds) {
   if (x.pr) {
     const stuck = stuckOf(t, r.ctx);
     const gapLines = reads && draftHasGaps(t) ? draftGapsOf(r, t, reads) : null;
-    const need = prPlain(r, t, gapLines, reads), note = [captureNote(stuck), doneNote(t), routeNote(t)].filter(Boolean).join(' ');
+    const need = prPlain(r, t, gapLines, reads), note = [stopWords(stopOf(t)), captureNote(stuck), doneNote(t), routeNote(t)].filter(Boolean).join(' ');
     // Closed unmerged: nothing merges it, so the ticket leaves the batch, or goes back for a new PR.
     if (t.pr_status?.state === 'CLOSED') return { kind: 'pr', need, note, actions: [['drop', 'its PR was closed without merging, so nothing will merge it; drop takes the ticket out of the batch and removes its clean worktree'], ['requeue'], ['not-now']] };
     const openPr = (...actions) => ({ kind: 'pr', need, note, actions: [...actions, SEND_BACK, ['not-now']] });
@@ -3325,7 +3336,7 @@ export function needsCount(r) {
   for (const s of [...NL.signinItems(own), ...NL.trustItems(own), ...NL.codexStopItems(own), ...NL.codexRefusedItems(own), ...NL.triageRouteItems(own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own), ...unreadPrItems(own, ghRepoOf)]) {
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...unblockStops(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own), ...PUN.unreadPrItems(own, ghRepoOf)]) {
     if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows };
@@ -3483,7 +3494,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     for (const s of [...reviewerItems(all), ...faultItems(all)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
   for (const s of stalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of mergeStalls(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...mergeStalls(inScope), ...unblockStops(inScope)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of repoStalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of personHoldItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
@@ -3493,7 +3504,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of askItems(scope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of [...proposalItems(inScope), ...stuckItems(inScope, now), ...unreadPrItems(inScope, ghRepoOf)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...proposalItems(inScope), ...stuckItems(inScope, now), ...PUN.unreadPrItems(inScope, ghRepoOf)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is listed in `waiting`, never as the person's item.
   const waiting = [];
   for (const s of ticketlessItems(inScope)) {
@@ -3650,12 +3661,12 @@ export function causeOf(i) {
 // ticket's PR, and `approve` the write its park waits for the person to approve, its body verbatim.
 // A key record answers through recordRepoItem: an item of the repo's own, not a queue ticket's.
 function repoItem(ticket) {
-  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket === NL.OWNER_UNSET || ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(`${NL.TRIAGE_ROUTE}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK) || ticket.startsWith(`${PR_UNREAD}:`);
+  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket.startsWith(`${UNBLOCK_STOP}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket === NL.OWNER_UNSET || ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(`${NL.TRIAGE_ROUTE}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK) || ticket.startsWith(`${PUN.PR_UNREAD}:`);
 }
 // Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
 // item's only for an ask's answer (never a choice, whose options are named by the session that asked)
 // and a proposal's promote where the proposal names no value.
-const needsText = (i, action) => {
+export const needsText = (i, action) => {
   const verb = action.split(' ')[0];
   if (!repoItem(i.t.key)) return TEXT_ACTIONS[verb] === 'needs';
   if (i.kind === 'ask') return verb === 'answer' && !i.choice;
@@ -3666,15 +3677,13 @@ const usageResetIso = (r) => {
   const s = r.q?.usage_hold?.resets_at;
   return s != null && Number.isFinite(Number(s)) ? new Date(Number(s) * 1000).toISOString() : null;
 };
+export const itemId = (i) => `${i.r.word}:${i.t.key}:${i.kind}`;
 function itemJson(i, now) {
   const ticket = itemTicket(i);
-  // A ticketless PR's item carries its PR as `pr`, and a promotion PR's as `promotion`: their tickets
-  // are a key alone, with no result for ownPr to read.
-  const pr = Number(i.pr ?? i.promotion ?? i.epicReview ?? ownPr(i.t));
-  return { id: `${i.r.word}:${i.t.key}:${i.kind}`, cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
+  return { id: itemId(i), cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
-    pr: Number.isInteger(pr) && pr > 0 ? pr : null,
+    pr: itemPr(i) || null,
     approve: approveOf(i.t),
     ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true, ...(i.theirs ? { theirs: true } : {}), ...(i.owner ? { owner: i.owner } : {}) } : {}),
     actions: i.actions.map((a) => actionJson(i, a)),
@@ -3688,7 +3697,8 @@ const actionJson = (i, [action, why, note]) => ({ action, recommended: why != nu
 // the items that need the person; `for_session` the follow items a session can do (forSession), which
 // `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
 // `only`, an item key, lists only the items keyed so (collect's `only`). `put_off_items`: those put off.
-export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null } = {}) {
+// `asksOf(items, { now })`, where given, is what `asks` holds (--asks).
+export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null, asksOf = null } = {}) {
   NM.forgetFacts();
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
   const c = collect({ word, now, repos: settle || !repos ? loadRepos(now, word) : repos, reads, ...(only ? NO.onlyArgs(only, reads, repoItem(only), READ_OWNERS) : {}) });
@@ -3710,17 +3720,16 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     checking: claimedChecks(c, followItems, now).map(claimedJson),
     claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
       actions: i.resume ? [actionJson(i, [i.resume[0], null, i.resume[2]])] : [] })),
-    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts() };
+    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts(), ...(asksOf ? { asks: asksOf(c.items, { now }) } : {}) };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
-// are that repo's, not those of the repo this session is in: { ok, out }. Exit 11 with nothing on
-// stderr is queue.mjs having recorded it and naming what is left for the person, on stdout.
+// are that repo's, not those of the repo this session is in: { ok, out }.
 function queueCmd(r, args) {
   let at;
   try { at = checkoutOf(r, 'record it'); } catch (e) { return { ok: false, out: e.message }; }
   const q = queueRun(r, args, at);
-  if (q.ok || (q.code === EXIT.SHOW_PERSON && !q.err && q.out.trim())) return { ok: true, out: one(q.out) };
+  if (queueDid(q)) return { ok: true, out: one(q.out) };
   return { ok: false, out: one(q.why) };
 }
 
@@ -4582,7 +4591,7 @@ export function askStatus({ word, id, now = Date.now(), repos = loadRepos(now, w
 
 // One run of the command line, in this process: { code, out, err }, which the entry below prints and exits
 // with. `reads` is what list's refresh and collect, and record, read through (READS where none is given).
-export function run(argv, { reads } = {}) {
+export function run(argv, { reads, asksOf = null } = {}) {
   const [cmd, ...rest] = argv;
   const lines = [];
   const end = (code, err = '') => ({ code, out: lines.map((l) => `${l}\n`).join(''), err });
@@ -4594,7 +4603,7 @@ export function run(argv, { reads } = {}) {
     if (error) return end(EXIT.SHOW_PERSON, error);
     if (cmd === 'list' && words.length <= 1 && !words.some((a) => a.startsWith('--'))) {
       const { word, settle } = how;
-      if (rest.includes('--json')) lines.push(JSON.stringify(listItems(how), null, 2));
+      if (rest.includes('--json')) lines.push(JSON.stringify(listItems({ ...how, asksOf }), null, 2));
       else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ ...how, ...(only ? NO.onlyArgs(only, how.reads ?? READS, repoItem(only), READ_OWNERS) : {}) })), NM.factsLine()].filter(Boolean).join('\n'));
     }
     else if (cmd === 'left' && rest.length <= 1) lines.push(leftText({ word: rest[0] ?? null }));
@@ -4644,10 +4653,13 @@ const isMain = (() => {
 })();
 if (isMain) {
   const argv = process.argv.slice(2);
-  const { code, out, err } = run(argv);
-  logRecordRun(argv, code, out);
-  // Through console, which drops a write to a closed pipe rather than throwing EPIPE and exiting 1.
-  if (out) console.log(out.replace(/\n$/, ''));
-  if (err) console.error(err.replace(/\n$/, ''));
-  process.exitCode = code;
+  const main = (opts) => {
+    const { code, out, err } = run(argv, opts);
+    logRecordRun(argv, code, out);
+    // Through console, which drops a write to a closed pipe rather than throwing EPIPE and exiting 1.
+    if (out) console.log(out.replace(/\n$/, ''));
+    if (err) console.error(err.replace(/\n$/, ''));
+    process.exitCode = code;
+  };
+  NO.withAsks(argv, main);
 }

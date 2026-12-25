@@ -8,24 +8,20 @@ import { fileURLToPath } from 'node:url';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Models } from './models.jsx';
+import { CHAIN, incidentPasses } from './pass.fixture.js';
 import { client } from './resources.js';
 import { ROUTING } from './routing.js';
-import { fallbackChain, json } from './test-server.js';
+import { json } from './test-server.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const F = JSON.parse(readFileSync(join(ROOT, 'tests/fixtures/zero-start-incident.json'), 'utf8'));
 const NOW = Date.parse(F.at), RESET = F.hold.resetsAt * 1000, MIN = 60_000;
 
-const kindOf = (t) => (t.resume ? 'resume' : t.handoff ? 'handoff' : t.fix ? 'fix' : 'new');
-const record = (more = {}) => ({ at: F.at, repo: 'acme__shop', everyMs: F.every_ms, binding: 'usage', tickets: [],
-  candidates: F.tickets.map((t) => { const [stage, , wait] = F.expected[t.key]; return { key: t.key, kind: kindOf(t), verdict: 'held', reason: wait ? 'usage' : 'no-login', stage, stage_wait: wait, pool: { vendor: 'claude', login: 'login-a' } }; }),
-  usageHold: { ...F.hold, reading: { ...F.hold.reading, at: Date.parse(F.hold.reading.at) }, seen: NOW }, fallback: { decision: 'codex', skipped: [{ vendor: 'go', reason: 'limited' }] }, ...more });
+const { record, passes } = incidentPasses(F);
 // Each pass the tests need, [what it is given (passRecord), when it is read], as desk's own code writes and reads it: its
 // line's tickets and facts, as the snapshot has them. One child does all of them, since those modules need Node.
 const CASES = {
-  incident: [record(), NOW], missed: [record(), RESET + 12 * MIN], due: [record(), RESET + MIN], old: [record(), RESET - 60 * MIN],
-  empty: [record({ candidates: [], usageHold: null, fallback: null }), NOW],
-  disputed: [record({ candidates: [], usageHold: { vendor: 'go', type: 'seven_day', resetsAt: F.hold.resetsAt, login: { name: 'plus' }, seen: NOW, reading: { seven_day: { utilization: 0.4, resetsAt: F.hold.resetsAt }, five_hour: null, at: NOW - MIN, none: [] } } }), NOW],
+  ...passes, due: [record(), RESET + MIN], old: [record(), RESET - 60 * MIN],
   started: [record({ usageHold: null, fallback: null, candidates: [{ key: 'B-9', kind: 'new', verdict: 'started', reason: 'started', vendor: 'claude', login: 'login-a', stage: '0' }] }), NOW],
   // A Go limit whose reset has gone by, which a pass ten minutes after it still couldn't confirm lifted.
   unconfirmed: [record({ at: new Date(RESET + 10 * MIN).toISOString(), candidates: [{ key: 'A-1', kind: 'new', verdict: 'held', reason: 'usage', stage: '0', pool: { vendor: 'go', login: 'plus' } }], fallback: null,
@@ -48,7 +44,6 @@ const repo = (name, pass, ready = 0, of = '') => ({ slug: `acme__${name}`, name,
 const incident = (pass = 'incident') => [repo('desk', pass, 8, 'A-'), repo('web', pass, 6, 'B-')];
 const sub = (name, plan, seven, five, more = {}) => ({ name, email: `${name}@example.com`, label: name, plan, is_default: true, off: false, pinned: [], limit: null,
   reading: { seven_day: { pct: seven, resets_at: RESET }, five_hour: { pct: five, resets_at: RESET }, at: NOW - MIN, none: [] }, ...more });
-const CHAIN = fallbackChain({ vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: true, why: null, subscription: { n: 3, name: 'plus' } }, { vendor: 'codex', label: 'Codex', usable: true, why: null, subscription: { n: 2, name: 'pro' } }] });
 const snap = (repos, more = {}) => ({ at: F.at, models: { v: 1, rev: 1, scope: 'acme' }, machine: { running: 0 }, fallback_chain: CHAIN,
   subscriptions: { claude: [sub('login-a', 'Ultra', 55, 1)], codex: [sub('pro', null, 6, 2)], repos, waiting: [] }, ...more });
 
