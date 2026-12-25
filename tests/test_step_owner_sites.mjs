@@ -119,6 +119,7 @@ const ASKS = {
   'release-watch.mjs': [['addAsk(state, text, now)', MACHINE]],
   'roadmap-sync.mjs': [['Roadmap: ${words}', MACHINE], ['measures table', MACHINE]],
   'tmp-sweep.mjs': [["settles: 'tmpfs'", MACHINE]],
+  'unblock-backlog.mjs': [["settles: 'admit', contract", ADMIT]],
 };
 const ENDED = 'a check its `end` just read as the person\'s: one with another owner is pushed to nobody';
 const PUSHES = {

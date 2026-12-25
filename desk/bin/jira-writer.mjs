@@ -8,15 +8,18 @@ import { join } from 'node:path';
 import { factLineNumbers } from './jira-field-repairs.mjs';
 import { lastLine } from './ticket-fill.mjs';
 
+// A Jira that does not answer is given up on, so the supervisor's tick never waits on it. An upload has no limit.
+const LIMIT_MS = 60 * 1000;
+
 // A ticket's Jira fields, or null.
 export const jiraFields = (key) => {
-  const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8' });
+  const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', timeout: LIMIT_MS, maxBuffer: 64 << 20 });
   if (r.status !== 0) return null;
   try { return JSON.parse(r.stdout)?.fields ?? null; } catch { return null; }
 };
 
-const desk = (what, args) => {
-  const r = spawnSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
+const desk = (what, args, timeout = LIMIT_MS) => {
+  const r = spawnSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
   if (r.status !== 0) throw new Error(`desk-jira ${what} failed (${lastLine(r)})`);
   return r.stdout;
 };
@@ -36,5 +39,5 @@ export const jiraWriter = {
   edit: (key, text) => { withWiki(text, (file) => desk('edit', ['edit', key, `description=@${file}`])); },
   facts: (text) => withWiki(text, (file) => factLineNumbers(desk('facts', ['facts', file]))),
   comment: (key, text) => { desk('comment', ['comment', key, text]); },
-  attach: (key, files) => { desk('attach', ['attach', key, ...files]); },
+  attach: (key, files) => { desk('attach', ['attach', key, ...files], 0); },
 };

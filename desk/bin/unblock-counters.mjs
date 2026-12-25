@@ -33,7 +33,8 @@ import { lastLine } from './ticket-fill.mjs';
 import { entry as ledgerEntry, print as inputsOf } from './unblock-entry.mjs';
 import { triesOf } from './unblock-ledger.mjs';
 
-const git = (root, ...args) => { const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 256 << 20 }); return r.status === 0 ? r.stdout : null; };
+const LIMIT_MS = 60 * 1000;
+const git = (root, ...args) => { const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: LIMIT_MS, maxBuffer: 256 << 20 }); return r.status === 0 ? r.stdout : null; };
 
 const GENERATED_PATH = /(?:^|\/)(?:__generated__|generated)\/|\.(?:generated|gen)\.[^/]+$/i;
 const GENERATED_HEAD = /@generated\b|\bauto-?generated\b|\b(?:is|was) generated (?:by|from)\b|\bdo not edit\b/i;
@@ -164,7 +165,7 @@ function fileTicket(slug, c, now) {
   try {
     const at = join(tmp, 'body.md');
     writeFileSync(at, sized.body);
-    const r = spawnSync('desk-jira', ['create', 'Task', summary, at, ...sized.args, ...(priority ? [`${field}=${priority}`] : [])], { encoding: 'utf8', maxBuffer: 64 << 20 });
+    const r = spawnSync('desk-jira', ['create', 'Task', summary, at, ...sized.args, ...(priority ? [`${field}=${priority}`] : [])], { encoding: 'utf8', timeout: LIMIT_MS, maxBuffer: 64 << 20 });
     // A key printed means the ticket exists, though what desk-jira does after may have failed.
     const key = E.createdJiraKey(r.stdout);
     if (!key) throw new Error(`desk-jira create failed (${lastLine(r)})`);
