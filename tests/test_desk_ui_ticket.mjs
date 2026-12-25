@@ -101,7 +101,9 @@ const prView = (n, rollup, more = {}) => ({ number: n, title: `fix(autopilot): P
 
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const PORT = await freePort();
-const server = makeServer({ p: PORT, log: () => {}, pr: { gh, now: () => now } });
+// No state folder is watched: a queue written here would start the server's model build in a worker
+// thread, and Node 24 can abort when the suite exits while that thread loads its modules (nodejs/node#67550).
+const server = makeServer({ p: PORT, log: () => {}, pr: { gh, now: () => now }, events: { roots: () => [] } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const call = (method, path, opts) => callPort(PORT, method, path, opts);
 const ex = await call('POST', '/api/auth/exchange', { headers: { Origin: `http://127.0.0.1:${PORT}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
