@@ -59,7 +59,7 @@ export const COMMANDS = Object.freeze({
   'copy-env.sh': { '': W },
   'cost-cache.mjs': { refresh: R, show: R },
   'decisions.mjs': { log: W, check: W },
-  'dependabot.mjs': { list: R, admits: R, tap: W, drop: W },
+  'dependabot.mjs': { untended: R, list: R, admits: R, tap: W, drop: W },
   'desk-app.mjs': { install: W, 'install-ui': W, uninstall: W },
   'desk-changes.mjs': { '': R },
   'desk-ci.mjs': {

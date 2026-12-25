@@ -39,7 +39,7 @@
 //     batch's pass left tickets to merge (where §3 autopilot-merge and pr-merge-green are both `yes`, or
 //     the batch's `approved.merge` is true where they are `yes` or `ask`: the driver reads it itself),
 //     or, under §3's own grant, the standing batch has a desk PR no ticket owns or §4 Dependabot merge
-//     admits a bump, with or without tickets, and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
+//     (or §3b "Unblock: untended Dependabot PRs" at `on`) admits a bump, with or without tickets, and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
 //     own <state>/merge-driver.lock.d is a session's driver of that batch, which it leaves), its output in that batch's
 //     <state>/merge-driver.log. A running driver logs nothing; once the one it started has stopped, the
 //     next tick logs why from that log (and keeps it in the standing batch's supervisor.json), and after
@@ -186,7 +186,7 @@ import { goRetryAt } from './go-usage.mjs';
 import { decisionsPath } from './next-activity.mjs';
 import { lastJsonLine } from './pass-metrics.mjs';
 import { readCloseouts } from './closeout.mjs';
-import { admits } from './dependabot.mjs';
+import { admits, untendedMode } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
 import { ownsDesignRef, sweepDue as designRefSweepDue } from './design-refs.mjs';
 import {
@@ -572,7 +572,7 @@ const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by 
   || !sweptByTickets(standing ? null : 'named', q) ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && prOpen(p.pr)).map((p) => `#${p.pr}`));
 // Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
-// with a desk PR no ticket owns to merge, or §4 Dependabot merge admitting a bump, since only the
+// with a desk PR no ticket owns to merge, or §4 Dependabot merge or the untended rule admitting a bump, since only the
 // standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an
 // idle batch runs no pass: after a reboot nothing else would start the driver for them.
 function standingWantsDriver(batches) {
@@ -581,7 +581,7 @@ function standingWantsDriver(batches) {
   try { q = b && readQueue(b.queue); } catch { return false; }
   if (!q || q.supervised !== true || E.mergeGrant(q).by !== 'config') return false;
   if (ticketlessToMerge(q, true).length) return true;
-  try { return admits(E.configValue('dependabot-merge'), 'patch'); } catch { return false; }
+  try { return admits(E.configValue('dependabot-merge'), 'patch') || untendedMode((id) => E.configValue(id)) === 'on'; } catch { return false; }
 }
 
 // What a pass's verdict says needs the person, one item per ticket or entry, as pass.mjs's NOTIFY
