@@ -19,20 +19,21 @@ mkdir -p "$T/state-m/logs"
 q init m; q add K-1; q set K-1 state=done lane=A branch=fix/K-1 result.pr=741
 H=$H1
 
-# mirrored <copy age in ms>: the mirror holds PR 741, a draft at $H whose review is clean.
+# mirrored <copy age in ms> [cadence in ms]: the mirror holds PR 741, a draft at $H whose review is clean,
+# in a repo it refreshes that often.
 mirrored(){
   rm -rf "$T/mirror"
   node --input-type=module -e '
-    const [src, root, head, ago, pid] = process.argv.slice(1);
+    const [src, root, head, ago, pid, every] = process.argv.slice(1);
     const S = await import(`${src}/desk/bin/mirror/store.mjs`);
     const now = Date.now(), iso = (ms) => new Date(ms).toISOString();
     const body = ["<!-- desk-review:local -->", `<!-- desk-review:verdict v=1 sha=${head} p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex round=1 -->`, "**desk-review, round 1**"].join("\n");
     const value = { number: 741, state: "OPEN", draft: true, author: "ben", head_ref: "fix/K-1", head_sha: head, base_ref: "main", merge_state: "BLOCKED", mergeable: "MERGEABLE", body: "## Summary",
       reviews: [{ id: "PRR_741", author: "ben", state: "COMMENTED", body, submitted_at: iso(now), commit: head }], checks: { complete: true, contexts: [{ kind: "check", name: "tests", status: "COMPLETED", conclusion: "SUCCESS" }] } };
     S.writeMirror({ pid: Number(pid), started_at: iso(now - 3600000), cycle_at: iso(now), on: true }, root);
-    S.writeRepo("acme__widgets", { repo: "acme/widgets", snapshot_at: iso(now), synced_at: iso(now) }, root);
+    S.writeRepo("acme__widgets", { repo: "acme/widgets", snapshot_at: iso(now), synced_at: iso(now), ...(every ? { cadence_ms: Number(every) } : {}) }, root);
     S.writePrs("acme__widgets", { prs: { 741: { value, fetched_at: iso(now - Number(ago)), source: "snapshot", fingerprint: "f" } } }, root);
-  ' "$SRC" "$T/mirror" "$H" "$1" "$$"
+  ' "$SRC" "$T/mirror" "$H" "$1" "$$" "${2:-}"
 }
 # The pass's reads of PR 741, by the fields asked for.
 views(){ grep '^pr view 741 ' "$T/gh-calls" | sed 's/.*--json //' | tr '\n' ' '; }
@@ -56,6 +57,39 @@ q set K-1 undraft=null pr_status=null
 mirrored 130000; run
 check "DS-1267 AC7 a copy over 2 minutes old is unread: no read of the PR, no write, and a refresh asked" \
   '[ -z "$(views)" ] && ! grep -q "^pr ready" "$T/gh-calls" && [ -f "$T/mirror/requests/acme__widgets@741.json" ]'
+
+# ticked: the supervisor's batched read holds PR 741 as gh has it, so the pass knows it is a draft whatever
+# the mirror's copy says of it.
+ticked(){
+  node -e 'const fs = require("fs"); const [from, to] = process.argv.slice(1); const now = new Date().toISOString();
+    const v = { headRefName: "fix/K-1", baseRefName: "main", mergedAt: null, reviewDecision: "", author: { login: "ben" }, commits: [], comments: [], updatedAt: now, ...JSON.parse(fs.readFileSync(from, "utf8")) };
+    fs.writeFileSync(to, JSON.stringify({ repo: "acme/widgets", at: now, prs: { 741: v } }))' "$T/fr/741.json" "$T/tick.json"
+}
+# runt: a pass in that tick.
+runt(){ frx 741 "$H" "$H" 'p0=0 p1=0 p2=0'; ticked; : > "$T/gh-calls"; out=$(DESK_PR_TICK="$T/tick.json" node "$B/pass.mjs" 2>&1); }
+UNDRAFT=headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup
+
+q set K-1 undraft=null pr_status=null pr_unread=null
+mirrored 130000; runt
+check "DS-1942 AC1 a draft whose copy is past the mirror's window is read live once, and decided on that read" \
+  '[ "$(views | tr " " "\n" | grep -cx "$UNDRAFT")" = 1 ] && grep -q "^pr ready 741 --repo acme/widgets" "$T/gh-calls"'
+check "DS-1942 AC1 and the pass never says it could not be read" '! echo "$out" | grep -qE "could not be read|was not read this pass"'
+check "DS-1942 AC3 so nothing is kept of a failed read" '[ "$(field K-1 pr_unread)" = null ]'
+
+q set K-1 undraft=null pr_status=null
+mirrored 130000 300000; runt
+check "DS-1942 AC2 the same copy inside the mirror's own cadence serves the draft, with its body and comments read" \
+  '! views | grep -q "$UNDRAFT" && views | grep -q "^body,comments " && grep -q "^pr ready 741 --repo acme/widgets" "$T/gh-calls"'
+
+q set K-1 undraft=null pr_status=null
+mirrored 130000; frx 741 "$H" "$H" 'p0=0 p1=0 p2=0'; ticked; rm "$T/fr/741.json"
+out=$(DESK_PR_TICK="$T/tick.json" node "$B/pass.mjs" 2>&1)
+check "DS-1942 AC3 a draft whose live read fails too is kept as unread, and said once" \
+  '[ "$(field K-1 pr_unread.pr)" = 741 ] && echo "$out" | grep -q "PR #741 (K-1) was not read this pass"'
+was=$(field K-1 pr_unread.since)
+out=$(DESK_PR_TICK="$T/tick.json" node "$B/pass.mjs" 2>&1)
+check "DS-1942 AC3 and the next pass keeps when it began and says nothing of it" \
+  '[ "$(field K-1 pr_unread.since)" = "$was" ] && ! echo "$out" | grep -q "was not read this pass"'
 
 # With mirror reads off, a checks-pass park is read by the pass's own reader, over GitHub.
 export DESK_MACHINE="$T/no-machine.md"
