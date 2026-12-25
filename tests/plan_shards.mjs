@@ -19,6 +19,9 @@
 //     (else the committed file, the macOS one with --macos, saying so), and prints each shard's suites and predicted minutes;
 //     --github-output appends matrix= to $GITHUB_OUTPUT, one entry per shard: { shard, of, suites,
 //     hook }, where hook is the shard that also runs run.sh's attribution hook self-test.
+//     With --macos it also says when those durations were recorded over STALE_DAYS days ago, or lack a
+//     planned suite, naming the command that refreshes them (staleNotice); --github-output puts that in
+//     the job's summary ($GITHUB_STEP_SUMMARY) too.
 //     With --local-gate <head sha> (tests.yml passes it on a pull request only), the suites a
 //     desk/local-gate status on that commit says passed on the tree checked out are left out and
 //     named as passed locally (localGate below); with no sha, or any doubt, every suite is planned.
@@ -35,7 +38,8 @@
 //     refreshes tests/suite_durations.json (with --macos, tests/suite_durations_macos.json from a
 //     nightly-macos.yml run) from a run's log: a suite's seconds are its
 //     `took: <s> s` line, or, in a log without one, run from its `== <label>` line to the next line
-//     of that job that starts a suite or ends the run.
+//     of that job that starts a suite or ends the run. The file's `recorded` is the day the log ended,
+//     kept as it was where the log lacks a suite the file already times, so it never dates an older timing.
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -98,15 +102,31 @@ export function describe(p) {
   return lines.join('\n');
 }
 
-// The durations a plan reads: <file>'s where it holds any, else the committed file's. -> { seconds, from }
+// How old the macOS lane's recorded durations may be before its plan says so, and what refreshes them.
+export const STALE_DAYS = 7;
+export const REFRESH_MACOS = 'gh run view <run id> --log | node tests/plan_shards.mjs --record --macos';
+// What the macOS plan says of its durations, `recorded` on a day (YYYY-MM-DD) and lacking the `unknown`
+// suites, or null when they are fresh and complete.
+export function staleNotice({ recorded, unknown, now = Date.now() }) {
+  const day = Date.parse(recorded ?? '');
+  const age = Math.floor((now - day) / 86400e3);
+  const why = [];
+  if (Number.isNaN(day)) why.push('the macOS timings carry no recorded date');
+  else if (now - day > STALE_DAYS * 86400e3) why.push(`the macOS timings were recorded on ${recorded}, ${age} days ago (over ${STALE_DAYS})`);
+  if (unknown.length) why.push(`${unknown.length} suite(s) have no recorded macOS time: ${unknown.join(' ')}`);
+  return why.length ? `stale timings: ${why.join('; ')}. Refresh them from a macOS run in which every shard finished: ${REFRESH_MACOS}` : null;
+}
+
+// The durations a plan reads: <file>'s where it holds any, else the committed file's.
+// -> { seconds, recorded, from }
 export function chooseDurations(file, committed = DURATIONS) {
   if (file) {
     try {
-      const seconds = JSON.parse(readFileSync(file, 'utf8')).seconds;
-      if (seconds && typeof seconds === 'object' && Object.keys(seconds).length) return { seconds, from: `main's ${ARTIFACT} artifact (${Object.keys(seconds).length} suites)` };
+      const { seconds, recorded } = JSON.parse(readFileSync(file, 'utf8'));
+      if (seconds && typeof seconds === 'object' && Object.keys(seconds).length) return { seconds, recorded, from: `main's ${ARTIFACT} artifact (${Object.keys(seconds).length} suites)` };
     } catch { /* not fetched, or unreadable */ }
   }
-  return { seconds: readDurations(committed), from: `the committed tests/${basename(committed)}${file ? `: no ${ARTIFACT} artifact from main could be fetched` : ''}` };
+  return { seconds: readDurations(committed), recorded: readRecorded(committed), from: `the committed tests/${basename(committed)}${file ? `: no ${ARTIFACT} artifact from main could be fetched` : ''}` };
 }
 
 // Shards 1 to n's durations files in <dir> -> { seconds, cpu }, or { missing: [k] } when any shard has none.
@@ -132,15 +152,18 @@ export function fetchDurations(dir, gh) {
 }
 
 // A run's log, as `gh run view --log` prints it (`<job>\t<step>\t<timestamp> <text>`) or as one job's
-// raw log (`<timestamp> <text>`) -> { seconds: { file: s }, unmatched: [label] }.
+// raw log (`<timestamp> <text>`) -> { seconds: { file: s }, unmatched: [label], day }, `day` its latest
+// line's, YYYY-MM-DD.
 export function durationsFromLog(text, fileOf) {
   const open = new Map();
   const seconds = {};
+  let day = '';
   const unmatched = new Set();
   for (const line of String(text).split('\n')) {
     const f = line.split('\t');
     const m = f.at(-1).match(/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z (.*)$/);
     if (!m) continue;
+    if (m[1].slice(0, 10) > day) day = m[1].slice(0, 10);
     const job = f.length > 1 ? f[0] : '';
     const at = Date.parse(`${m[1]}${(m[2] ?? '').slice(0, 4)}Z`);
     const start = m[3].match(/^== (.+)$/);
@@ -156,7 +179,17 @@ export function durationsFromLog(text, fileOf) {
     if (start) open.set(job, { label: start[1].trim(), at });
     else open.delete(job);
   }
-  return { seconds, unmatched: [...unmatched] };
+  return { seconds, unmatched: [...unmatched], day };
+}
+
+// A durations file `was` ({ seconds, recorded }) with a log's times (durationsFromLog) over it, for the
+// suites in `files`; `kept` are those the log lacks, whose older times stay, and with them the date.
+// -> { recorded, seconds, kept }
+export function mergeRecorded(was, got, files) {
+  const merged = { ...was.seconds, ...got.seconds };
+  const seconds = Object.fromEntries(Object.keys(merged).filter((k) => files.has(k)).sort().map((k) => [k, merged[k]]));
+  const kept = Object.keys(seconds).filter((k) => !(k in got.seconds));
+  return { recorded: kept.length ? was.recorded : got.day, seconds, kept };
 }
 
 // ---- the local gate ----------------------------------------------------------------------------
@@ -212,7 +245,9 @@ function readLocalGate(sha, { context, gh, git }) {
   return localGate({ context, statuses, tree, botId, appId, appIdOf });
 }
 
-export const readDurations = (path = DURATIONS) => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).seconds ?? {} : {});
+const readFile = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {});
+export const readDurations = (path = DURATIONS) => readFile(path).seconds ?? {};
+export const readRecorded = (path = DURATIONS) => readFile(path).recorded;
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);
@@ -247,10 +282,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const got = durationsFromLog(readFileSync(0, 'utf8'), (l) => byLabel.get(l));
     for (const l of got.unmatched) if (l !== 'attribution hook self-test') console.error(`no suite is labelled: ${l}`);
     const files = new Set(all.map((s) => s.file));
-    const merged = { ...readDurations(committed), ...got.seconds };
-    const seconds = Object.fromEntries(Object.keys(merged).filter((k) => files.has(k)).sort().map((k) => [k, merged[k]]));
-    writeFileSync(committed, `${JSON.stringify({ seconds }, null, 2)}\n`);
+    const { recorded, seconds, kept } = mergeRecorded(readFile(committed), got, files);
+    writeFileSync(committed, `${JSON.stringify({ recorded, seconds }, null, 2)}\n`);
     console.log(`recorded ${Object.keys(got.seconds).length} suite(s); ${Object.keys(seconds).length} in ${committed}`);
+    if (kept.length) console.log(`not in this log, so their older times and the file's date (${recorded ?? 'none'}) are kept: ${kept.join(' ')}`);
     process.exit(0);
   }
   const n = args.includes('--shards') ? Number(opt('--shards')) : SHARDS;
@@ -275,11 +310,13 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const alone = (opt('--alone') ?? '').split(/\s+/).filter(Boolean);
   const p = plan(run, d.seconds, n, j, alone);
-  if (args.includes('--json')) console.log(JSON.stringify({ ...p, from: d.from, local, matrix: matrix(p) }, null, 2));
-  else console.log(`planned from ${d.from}${gateLine ? `\n${gateLine}` : ''}\n${describe(p)}`);
+  const notice = args.includes('--macos') ? staleNotice({ recorded: d.recorded, unknown: p.unknown }) : null;
+  if (args.includes('--json')) console.log(JSON.stringify({ ...p, from: d.from, notice, local, matrix: matrix(p) }, null, 2));
+  else console.log(`planned from ${d.from}${gateLine ? `\n${gateLine}` : ''}\n${describe(p)}${notice ? `\n${notice}` : ''}`);
   if (args.includes('--github-output')) {
     const out = process.env.GITHUB_OUTPUT;
     if (!out || !existsSync(dirname(out))) { console.error('GITHUB_OUTPUT is not set'); process.exit(2); }
     appendFileSync(out, `matrix=${JSON.stringify(matrix(p))}\n`);
+    if (notice && process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${notice.replace(REFRESH_MACOS, `\`${REFRESH_MACOS}\``)}\n`);
   }
 }

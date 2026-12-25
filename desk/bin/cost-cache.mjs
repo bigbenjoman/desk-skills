@@ -40,7 +40,11 @@ const lastDay = (year, month) => new Date(Date.UTC(year, month, 0)).getUTCDate()
 export const fullMonth = (year, month) => ({ year, month, from: `${year}-${pad(month)}-01`, to: `${year}-${pad(month)}-${pad(lastDay(year, month))}` });
 export const prevMonth = ({ year, month }) => (month === 1 ? fullMonth(year - 1, 12) : fullMonth(year, month - 1));
 export const isFull = (p) => p?.to === fullMonth(p.year, p.month).to;
-const samePeriod = (a, b) => a?.year === b?.year && a?.month === b?.month;
+export const samePeriod = (a, b) => a?.year === b?.year && a?.month === b?.month;
+// Whether an AWS profile's kept figures, or a Neon org's kept usage, are figures for `period`. A Neon org whose key
+// is now missing or refused has none.
+export const awsHas = (p, period) => !!p?.lines && samePeriod(p.period, period);
+export const neonHas = (o, period) => !!o?.usage && !o.cantRead && samePeriod(o.period, period);
 
 // The period a reading at `now` covers: the month of yesterday (UTC), from its first day to yesterday.
 export function readingPeriod(now) {
@@ -582,9 +586,9 @@ export function neonCharges(neon, sources) {
       if (rec?.at != null) r.at = r.at == null ? rec.at : Math.min(r.at, rec.at);
       if (rec?.failed && (r.failed?.at ?? 0) < rec.failed.at) r.failed = rec.failed;
       if (rec?.cantRead) r.cantRead = { supplier: 'neon', text: rec.cantRead === 'refused' ? `can't read: Neon refused the API key in ${file}` : `can't read: no Neon API key in ${file}` };
-      if (rec?.cantRead || !rec?.usage || !samePeriod(rec.period, neon?.period)) r.figure = false;
+      if (!neonHas(rec, neon?.period)) r.figure = false;
     }
-    if (!rec?.usage || rec.cantRead || !samePeriod(rec.period, neon?.period)) continue;
+    if (!neonHas(rec, neon?.period)) continue;
     for (const e of list.filter((x) => x.project)) {
       const got = projectCents(rec.usage[e.project], e.prices);
       row(e.name).c += got.c;
@@ -658,7 +662,7 @@ const newest = (ps) => ps.reduce((a, p) => (!a || monthOf(p) > monthOf(a) || (mo
 // AWS reads each profile on its own day, so its period is its newest profile's with figures.
 const periodOf = (r, s) => (s === 'aws' ? newest(Object.values(r.profiles ?? {}).filter((p) => p?.lines && p.period).map((p) => p.period)) : r.period);
 // A profile whose last good figures are from another month has no figure this month.
-const figureIn = (e, s, period) => (s === 'aws' && !(e?.lines && samePeriod(e.period, period)) ? undefined : figure(e));
+const figureIn = (e, s, period) => (s === 'aws' && !awsHas(e, period) ? undefined : figure(e));
 
 // A GitHub item's name on the shared line: "storage", "Actions minutes", else its product.
 const githubLabel = (i) => (/storage/i.test(i.sku) ? 'storage' : /minute/i.test(i.unit) ? 'Actions minutes' : i.product || i.sku);
@@ -826,14 +830,11 @@ const UNREAD = {
   aws: (s, cache) => {
     const p = cache?.aws?.profiles?.[s.key];
     // Lines kept from an earlier month are no figure once another source has read this one (figureIn).
-    const kept = p?.lines && samePeriod(p.period, figureMonth(cache).period);
-    return p?.failed && !kept ? { label: s.key, ...failureFix('aws', p.failed.why, s.key) } : null;
+    return p?.failed && !awsHas(p, figureMonth(cache).period) ? { label: s.key, ...failureFix('aws', p.failed.why, s.key) } : null;
   },
   neon: (s, cache) => {
     const o = cache?.neon?.orgs?.[s.orgId];
-    // Usage kept from an earlier reading is a figure only as neonCharges counts one: this period's,
-    // with the key still read. A key now missing or refused, or last month's usage, gives none.
-    if (!o?.failed || (o.usage && !o.cantRead && samePeriod(o.period, cache.neon.period))) return null;
+    if (!o?.failed || neonHas(o, cache.neon.period)) return null;
     const label = s.key.split('/')[0], file = neonKeyFile();
     if (o.cantRead === 'missing') return { label, why: o.failed.why, fix: `save a Neon API key in ${file}` };
     if (o.cantRead === 'refused') return { label, why: o.failed.why, fix: `replace the API key in ${file} with one that can read this org` };
