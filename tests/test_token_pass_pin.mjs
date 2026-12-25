@@ -324,7 +324,7 @@ out = await pass();
 t('DS-1932 AC7 codex-review not yes: Codex is passed over, and the pass says why', [started('Y-1'), calls('Y-1'), /no provider in the fallback order can take it \(#\d+ Codex.* is not allowed here \(config §3 codex-review is no\)\)/.test(out)], [['triaged', null], [], true]);
 writeFileSync(env.DESK_SUBSCRIPTIONS, SUBS);
 
-// DS-1959: the worker that merges main into a feature branch (a base fix), out of Token Pass credit. The
+// The worker that merges main into a feature branch (a base fix), out of Token Pass credit. The
 // batch's base conflicts with main; the base fix's worktree holds a finished merge it had not pushed.
 const git = (...a) => spawnSync('git', a, { env, encoding: 'utf8' }).stdout.trim();
 const commit = (dir, text) => { writeFileSync(join(dir, 'f.txt'), `${text}\n`); git('-C', dir, 'add', 'f.txt'); git('-C', dir, 'commit', '-qm', text); };

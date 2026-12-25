@@ -43,7 +43,6 @@ import {
   notStarted,
   promotionChecksCall,
   promotionRedCall,
-  startDue,
 } from './base-fix.mjs';
 import {
   RUN_TIMEOUT_MS as BASE_FORMAT_RUN_MS,
@@ -971,7 +970,6 @@ import {
   acceptanceSpecsOf,
   archiveRunsHere,
   baseFixHolds,
-  baseFixWaits,
   bootTime,
   cloudArchiveWait,
   cloudFixRoute,
@@ -1030,6 +1028,7 @@ import {
 } from './pass/soft-deadline.mjs';
 import { decideSpawn } from './pass/spawn-loop.mjs';
 import {
+  baseConflictDue,
   baseFixer,
   noteConflict,
   resumeBaseFix,
@@ -5979,11 +5978,7 @@ let REPO_SLUG = null;
 try { REPO_SLUG = E.repoSlug(); } catch { /* outside a repo there are no batches */ }
 const SIBLINGS = REPO_SLUG != null && listBatches(REPO_SLUG).some((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue));
 let borrowLock = null, others = [], lockWhy = null;
-// A base gate that failed on a conflict, or a conflict fix try an earlier pass could not start, can
-// start a base conflict fix worker with no ticket to spawn, so it counts under the lock as a ticket's
-// spawn does. Pacing holds no fix try (below). CTX.baseHeld (limit-chain-run.mjs) holds every base worker.
-const gateFixDue = E.batchBase() != null && !CTX.baseHeld && (fresh.base_fix?.running ? baseFixWaits(fresh.base_fix) && (!REPO_GO?.why || !!CTX.baseMoved)
-  : (fresh.gate?.state === 'failed' && Array.isArray(fresh.gate.conflict)) || startDue(fresh.base_fix));
+const gateFixDue = E.batchBase() != null && baseConflictDue(CTX, fresh);
 const BASE = E.batchBase();
 const SOURCE = E.configValue('default-branch');
 const baseLines = [];

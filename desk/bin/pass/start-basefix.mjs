@@ -20,6 +20,7 @@ import {
   promotionChecksBrief,
   promotionChecksTask,
   promotionChecksTicket,
+  startDue,
 } from '../base-fix.mjs';
 import {
   dropUnpushed,
@@ -75,6 +76,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+
+// Whether a base conflict fix worker may start with no ticket to spawn, so the pass counts it under the
+// borrow lock as it does a ticket's spawn: queue `q`'s base gate failed on a conflict, an earlier pass could
+// not start its try, or its try waited for credit that is back or has moved. ctx.baseHeld
+// (limit-chain-run.mjs) holds every base worker. Pacing holds none.
+export function baseConflictDue(ctx, q) {
+  if (ctx.baseHeld) return false;
+  if (q.base_fix?.running) return baseFixWaits(q.base_fix) && (!ctx.repoGo?.why || !!ctx.baseMoved);
+  return (q.gate?.state === 'failed' && Array.isArray(q.gate.conflict)) || startDue(q.base_fix);
+}
 
 const MERGE_PR = /^Merge pull request #(\d+)\b|\(#(\d+)\)\s*$/;
 // The PR that fixed the base, from one commit only, so an unrelated merge is never named: with `files`,

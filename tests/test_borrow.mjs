@@ -460,7 +460,7 @@ const fixing = repo('acme__b', { running: 2 });
 writeFileSync(fixing, JSON.stringify({ ...JSON.parse(readFileSync(fixing, 'utf8')), base_fix: { tries: [{ try: 1 }], running: 'sid-f', port: 3510 } }));
 t('DS-320 the machine budget counts another queue\'s running base conflict fix', budget(queuePath('acme__a'), 1), 'machine budget: 4 of the machine\'s 10 worker(s) running across every repo');
 t('DS-320 and so does borrowing', B.otherBatches({ self: queuePath('acme__a'), now: NOW }).find((o) => o.slug === 'acme__b').running, 3);
-// DS-1959: one that exited at its used-up credit holds no slot, and none is kept for it, or for a first try
+// One that exited at its used-up credit holds no slot, and none is kept for it, or for a first try
 // waiting for that credit, until the reset it records. One paused at any other limit holds its slot.
 {
   const was = readFileSync(fixing, 'utf8');

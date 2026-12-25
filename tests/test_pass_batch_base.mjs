@@ -421,7 +421,7 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1219 negative: a dry run writes no stop row', types(sync(snap({ base_fix: running }, { dry: true, repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 })).includes('stop-row'), false);
   t('DS-1057 AC4 the batch shows a usage item naming the limit', own.some((a) => a.type === 'report' && a.list === 'stalled' && a.line.includes('weekly')), true);
   t('DS-1057 AC4 and its line names the limit, not a try still merging', j([lines(own).some((l) => l.includes('is merging')), lines(own).some((l) => l.includes('exited at the weekly usage limit') && l.includes('on login login-4') && l.includes(', and no other login takes new work: it resumes its own session there once the limit lifts'))]), '[false,true]');
-  // DS-1959: one gone at its Token Pass credit limit, on the repo's pin, by that pin's start gate.
+  // One gone at its Token Pass credit limit, on the repo's pin, by that pin's start gate.
   {
     const RESET = Math.floor(NOW / 1000) + 23 * 86400;
     const creditLog = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 403, result: 'API Error: 403' })}\n${endpointLimitLine('vercel-token-pass', RESET)}\n`;
