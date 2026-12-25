@@ -11,7 +11,7 @@
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
 import { GO, KIND_LABEL, REVIEWS_ON, SHORT_KIND, checkLogin, goModelCommand, isGoModel, loginEnv, loginUnusable, numbered, pinWord, planOf, readKey, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
-import { goFullWindow, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
+import { goFullWindow, goReading, goStartWhy, readGoHold, subscriptionLimit } from './go-usage.mjs';
 import { CLAUDE_REACH } from './bench-endpoint.mjs';
 import { ledgerPath, readLedger } from './bench-quota.mjs';
 import { fullWindow, newestReading } from './usage-pace.mjs';
@@ -41,16 +41,21 @@ export function claudeUntil(login, now = Date.now()) {
 }
 
 // Why an OpenCode Go subscription can take no review call now, and when that lifts (epoch seconds, or
-// null), from its key file and its own windows on the ledger.   -> { why, until } | null
+// null), from its key file, its kept hold (go-usage.mjs readGoHold) and its own windows on the ledger. A
+// hold whose reset has passed or is not known lifts once OpenCode confirms it, so `until` is then when it
+// is next read, while that is ahead.   -> { why, until } | null
 export function goWait(sub, { ledger = ledgerPath(), now = Date.now() } = {}) {
   const k = readKey(sub.dir);
   if (k.why) return { why: `has no key desk can use: ${k.why}`, until: null };
-  const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub), now });
+  const hold = readGoHold(sub);
+  const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub), hold, now });
   const why = goStartWhy(reading, now);
   if (!why) return null;
   const full = goFullWindow(reading, now);
-  const until = full ? reading[full].resetsAt : null;
-  return { why: until ? `is at its limit until ${new Date(until * 1000).toISOString()}` : `is ${why}`, until };
+  const ahead = (at) => (at * 1000 > now ? at : null);
+  const until = full ? ahead(reading[full].resetsAt) : null;
+  if (until) return { why: `is at its limit until ${new Date(until * 1000).toISOString()}`, until };
+  return { why: `is ${why}`, until: full ? ahead(Math.ceil(Date.parse(hold?.retry_at ?? '') / 1000)) : null };
 }
 
 // The caller's environment with nothing that could point claude at another account or endpoint (an

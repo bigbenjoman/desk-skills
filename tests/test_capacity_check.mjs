@@ -17,6 +17,7 @@ const { retryWait, stillWaiting } = await import('../desk/bin/retry-wait.mjs');
 const G = await import('../desk/bin/go-usage.mjs');
 const { record } = await import('../desk/bin/bench-quota.mjs');
 const { goRow } = await import('../desk/bin/logins.mjs');
+const { goWait } = await import('../desk/bin/codex-login.mjs');
 const { subscriptionStanding } = await import('../desk/bin/worker-endpoint.mjs');
 
 const fx = JSON.parse(readFileSync(new URL('./fixtures/capacity-recheck.json', import.meta.url), 'utf8'));
@@ -111,6 +112,18 @@ assert.equal((await gate(now - 24 * HOUR, down)).kind, 'limit', 'nor one a day b
 assert.equal(reads, 2);
 const ahead = { state: 'accepted', at: now + 2 * HOUR, usage: full.usage };
 assert.equal((await gate(now + 2 * HOUR, ahead)).kind, 'limit', 'at its limit by OpenCode, though this clock says the reset has passed');
+
+// A review on this subscription waits on the same hold, and is never told to wait until a time gone by.
+writeFileSync(sub.dir, 'sk-test-key\n', { mode: 0o600 });
+const review = (ms) => goWait(sub, { ledger: join(T, 'ledger.jsonl'), now: ms });
+await gate(now, full);
+assert.deepEqual(review(now + 1000), { why: `is at its limit until ${iso(reset)}`, until: reset / 1000 }, 'the reset still ahead');
+assert.equal(review(reset + 1000).until, null, 'the reset passed, with no read of it tried yet');
+await gate(reset + 1000, down);
+const held = review(reset + 2000);
+assert.match(held.why, /^is at its 5-hour limit until OpenCode confirms its reset \(due /);
+assert.equal(held.until, Math.ceil(G.goRetryAt('main', [sub]) / 1000), 'and once one failed, until the next read');
+assert.equal(review(G.goRetryAt('main', [sub]) + 1000).until, null, 'which is not given once it has passed either');
 
 // The refusal reaches the worker guard and a resume too, whatever the ledger says.
 assert.match(subscriptionStanding(sub, 15, { ledger: join(T, 'ledger.jsonl'), now: now + 2 * HOUR, check: down }).why, /5-hour limit until OpenCode confirms its reset/);
