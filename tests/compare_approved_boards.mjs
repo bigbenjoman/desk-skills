@@ -34,7 +34,7 @@ const share = (n) => (n === 0 ? 'no difference' : n < 0.0005 ? 'under 0.1% diffe
 export const lineOf = (c) => `${caseName(c)}: ${c.held ? `held, ${c.held}` : c.none ? `not compared, ${c.none}` : `${share(c.share)}${c.box ? ` within ${c.box[2]}x${c.box[3]} at ${c.box[0]},${c.box[1]}` : ''}${c.size ? `, reference ${c.size.join('x')}` : ''}`}`;
 
 // Draws and compares each of `cases` against the build in `dist`, calling `each` as one is done.
-export async function compare(cases, { browser, dist, out = null, each = () => {} }) {
+async function compare(cases, { browser, dist, out = null, each = () => {} }) {
   const server = await serveApp(dist), differ = await makeDiffer(browser);
   const done = [];
   const finish = (c) => { done.push(c); each(c); };
@@ -61,6 +61,13 @@ export async function compare(cases, { browser, dist, out = null, each = () => {
     }
   } finally { await differ.close(); server.close(); }
   return done;
+}
+
+// `compare` in `lanes` at once, each with a server of its own and a share of the boards: the same cases, sooner.
+export async function compareAll(cases, options, lanes = 4) {
+  const boards = [...new Set(cases.map((c) => c.board))];
+  const parts = Array.from({ length: lanes }, (_, i) => cases.filter((c) => boards.indexOf(c.board) % lanes === i));
+  return (await Promise.all(parts.map((part) => compare(part, options)))).flat();
 }
 
 function args(argv) {
@@ -91,7 +98,7 @@ async function main(argv) {
   const { chromium } = await importPlaywright(pw);
   const browser = await chromium.launch();
   let done;
-  try { done = await compare(cases, { browser, dist: app.dist, out: o.out, each: (c) => console.log(lineOf(c)) }); } finally { await browser.close(); }
+  try { done = await compareAll(cases, { browser, dist: app.dist, out: o.out, each: (c) => console.log(lineOf(c)) }); } finally { await browser.close(); }
   const held = done.filter((c) => c.held), compared = done.filter((c) => c.share != null);
   const verified = !held.length && !o.board;
   if (report) writeFileSync(report, `${JSON.stringify({ verified, boards: BOARDS.length, sizes: SIZES.length, themes: THEMES.length, cases: done.map(({ reference, view, ...c }) => c) }, null, 1)}\n`);

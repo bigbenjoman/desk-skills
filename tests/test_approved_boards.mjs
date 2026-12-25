@@ -15,7 +15,7 @@ import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mj
 import { exchange } from '../desk/shell/app.mjs';
 import { BOARDS, CASES, openCatalogue, openReference, SIZES, THEMES, V4 as V4_VIEWS } from './approved-boards.mjs';
 import { checkBoard, faultText, openBoard, serveApp, shoot, throwaway } from './approved-run.mjs';
-import { compare, lineOf, plan } from './compare_approved_boards.mjs';
+import { compareAll, lineOf, plan } from './compare_approved_boards.mjs';
 import { freePort } from './local-http.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -90,7 +90,7 @@ if (!pw.entry) {
   writeFileSync(join(shots, 'moved.png'), await shoot(repos.page));
   await repos.close();
   const at = (theme, file) => ({ board: 'repos', width: 900, theme, reference: join(shots, file) });
-  const lines = (await compare([at('dark', 'same.png'), at('dark', 'moved.png'), { board: 'repos', width: 900, theme: 'light', held: 'no reference' }], { browser, dist: app.dist, out: shots })).map(lineOf);
+  const lines = (await compareAll([at('dark', 'same.png'), at('dark', 'moved.png'), { board: 'repos', width: 900, theme: 'light', held: 'no reference' }], { browser, dist: app.dist, out: shots })).map(lineOf);
   t('AC1 a case says how much of its render differs and where, and nothing when it does not', lines, ['repos · 900 · light: held, no reference', 'repos · 900 · dark: no difference', 'repos · 900 · dark: 0.2% differs within 40x30 at 100,200']);
   t('AC1 each pair is kept under the names stitch-boards.mjs reads', ['canvas', 'after'].every((r) => existsSync(join(shots, `${r}-repos-900-dark.png`))), true);
 
