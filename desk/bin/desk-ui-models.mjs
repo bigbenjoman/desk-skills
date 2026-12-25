@@ -230,9 +230,7 @@ const READINGS = ['read', 'stale', 'unread'];
 const readingOf = (windows) => (!windows.length || windows.some((w) => w.used == null) ? 'unread' : windows.some((w) => w.stale) ? 'stale' : 'read');
 // Snapshot `s` with each route's `quota`: the best reading of the allowances it can draw on.
 function withQuota(s) {
-  const pools = new Map(s.pools.map((p) => [p.id, p.windows]));
-  const read = (r, e) => readingOf(pools.get(e.pool_id).filter((w) => w.model_ids === null || w.model_ids.includes(r.model_id)));
-  return { ...s, routes: s.routes.map((r) => ({ ...r, quota: r.entitlements.filter(covers).map((e) => read(r, e)).sort((a, b) => READINGS.indexOf(a) - READINGS.indexOf(b))[0] ?? null })) };
+  return { ...s, routes: s.routes.map((r) => ({ ...r, quota: r.entitlements.filter(covers).map((e) => readingOf(e.windows)).sort((a, b) => READINGS.indexOf(a) - READINGS.indexOf(b))[0] ?? null })) };
 }
 const routeLine = (r, now) => ({ id: r.id, provider: r.provider, path: r.path, effort: r.effort, harness: r.harness, region: r.region, tools: r.tools, covered: covered(r), runnable: canRun(r), plans: plansOf(r),
   held: [...r.held, ...(retired(r) ? ['model_retired'] : [])], quota: r.quota, price_changed_at: r.price_changed_at && Date.parse(r.price_changed_at) > now - REPRICED_MS ? r.price_changed_at : null });

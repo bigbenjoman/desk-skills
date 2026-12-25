@@ -444,9 +444,9 @@ const REVIEWED = { ...ROUTER, activities: { review: { routes: [OPUS] }, research
   const { U, S } = world({ router: { ...ROUTER, economics } });
   const release = 'claude-haiku-5-5';
   // A route only the Models data has, in readEconomics' shape, with nothing measured of it.
-  const data = { state: 'current', rev: 3, at: new Date(NOON - DAY).toISOString(), benchmarks: { models: [], results: {} }, results: [], chance: { min_tickets: 20, window_days: 90 }, pools: [{ id: 'pool', windows: [] }],
+  const data = { state: 'current', rev: 3, at: new Date(NOON - DAY).toISOString(), benchmarks: { models: [], results: {} }, results: [], chance: { min_tickets: 20, window_days: 90 },
     routes: [{ id: 'route', model_id: 'model', provider: 'anthropic', path: release, harness: 'claude', effort: 'low', tools: ['Bash', 'Edit'], context: 200000, catalogue_held: [], model: { release, lifecycle: 'active' },
-      entitlements: [{ pool_id: 'pool', held: [], observed_at: cand().evidence.verified_at, expires_at: cand().evidence.expires_at }] }] };
+      entitlements: [{ pool_id: 'pool', windows: [], held: [], observed_at: cand().evidence.verified_at, expires_at: cand().evidence.expires_at }] }] };
   let reads = 0;
   const opts = { tickets: () => ({}), economics: () => { reads++; return data; } };
   const a = start(S, 'OB-1', NOON - 2 * H), b = start(S, 'OB-2', NOON - H);

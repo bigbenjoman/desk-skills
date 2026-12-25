@@ -14,7 +14,8 @@
 // attempt cannot be judged or placed on one route.
 //
 // A route is model-router.mjs routeId's: the provider, harness and effort the first start recorded, the
-// effort `default` where it passed none, and the model its sessions' init events proved. The kind of work and
+// effort `default` where it passed none, and the model its sessions' init events proved, or a Codex session's
+// own log named, as it has no init event (attemptEvidence's `observed_model`). The kind of work and
 // the difficulty are the issue type and size band of the projection on its launch line, `unknown` where it
 // has none.
 //
@@ -50,7 +51,7 @@ const LEFT_OUT = Object.freeze({
   launch_unrecorded: 'a start of it left no launch evidence',
   no_first_attempt: 'no first attempt ran to its own end',
   end_unrecorded: 'how a session of its first attempt ended was not recorded, and another start came after it',
-  model_unconfirmed: 'no init event named the model a session of its first attempt ran on',
+  model_unconfirmed: 'no init event or Codex session log named the model a session of its first attempt ran on',
   several_models: 'its first attempt ran on more than one model',
   route_unrecorded: 'its first start left no start record',
 });
@@ -108,7 +109,7 @@ export function ticketResult({ ticket, attempts, outcomes, starts, ended }) {
   // A fix try mends an earlier attempt, so it is never a first one.
   if (!first || first[0].kind === 'fix') return leave('no_first_attempt');
   if (unrecorded) return leave('end_unrecorded');
-  const models = new Set(first.map((a) => outcomes.attempts.find((o) => o.attempt === a.attempt)?.actual_model ?? null));
+  const models = new Set(first.map((a) => outcomes.attempts.find((o) => o.attempt === a.attempt)?.actual_model ?? a.observed_model ?? null));
   if (models.has(null)) return leave('model_unconfirmed');
   if (models.size > 1) return leave('several_models');
   const start = starts.find((r) => r.session === first[0].session);

@@ -46,13 +46,14 @@ const VENDOR = Object.fromEntries(Object.entries(PROVIDER_OF).map(([vendor, prov
 const HARNESS = Object.freeze({ claude: 'claude-code' });
 // The router reads each login's allowance itself, so a pool the snapshot has no reading of holds nothing here.
 const holds = (reasons) => reasons.filter((why) => why !== 'pool_unread');
+// Whether the effort of a route or a result is known: named, or of a model that takes none.
+const effortTold = (x) => x.effort !== null || x.missing?.effort === 'not_applicable';
 
 // The routes of `models` (readModels) the person's plans cover, as model-router.mjs candidates, one for each route
 // id: where several records come to one, the least held. `handling` is the policy's, by provider.
 //   -> [{ route, provider, model, harness, effort, tools, data_handling, context_tokens, evidence?,
-//         source: { route_id, model_id, effort, held: [reason], windows } }]
-export function modelsCandidates({ routes, pools }, handling = {}) {
-  const windowsOf = new Map(pools.map((p) => [p.id, p.windows]));
+//         source: { route_id, model_id, effort, told (effortTold), held: [reason], windows } }]
+export function modelsCandidates({ routes }, handling = {}) {
   const by = new Map();
   for (const r of routes) {
     if (!r.entitlements.length || r.model.lifecycle === 'retired' || isFable(r.path) || isFable(r.model.release)) continue;
@@ -61,13 +62,12 @@ export function modelsCandidates({ routes, pools }, handling = {}) {
     const parts = { provider, model, harness: HARNESS[r.harness] ?? r.harness, effort: r.effort ?? 'default' };
     const route = routeId(parts);
     for (const e of r.entitlements) {
-      const windows = windowsOf.get(e.pool_id).filter((w) => w.model_ids === null || w.model_ids.includes(r.model_id));
-      const spent = windows.some((w) => !w.stale && w.used != null && w.limit != null && w.used >= w.limit);
+      const spent = e.windows.some((w) => !w.stale && w.used != null && w.limit != null && w.used >= w.limit);
       const held = [...new Set([...holds(e.held), ...r.catalogue_held, ...(spent ? ['allowance_exhausted'] : []), ...(parseRoute(route) ? [] : ['route_unnamed'])])];
       if (by.has(route) && by.get(route).source.held.length <= held.length) continue;
       by.set(route, { ...parts, route, tools: r.tools.map((t) => t.toLowerCase()), data_handling: handling[provider] ?? null, context_tokens: r.context,
         ...(e.expires_at ? { evidence: { verified_at: e.observed_at, expires_at: e.expires_at } } : {}),
-        source: { route_id: r.id, model_id: r.model_id, effort: r.effort, held, windows } });
+        source: { route_id: r.id, model_id: r.model_id, effort: r.effort, told: effortTold(r), held, windows: e.windows } });
     }
   }
   return [...by.values()].sort((a, b) => (a.route < b.route ? -1 : 1));
@@ -78,9 +78,11 @@ const round = (n) => (n == null ? null : Math.round(n * 1e6) / 1e6);
 const known = (f) => (f?.value != null ? f : null);
 
 // What the Models data and the snapshot say of candidate `c`, each figure with its date, null where there is none.
+// Two efforts nobody told are no proof they are the same one, so such a route has no measured figure.
 function figuresOf(c, benchmarks, snapshot) {
-  const row = benchmarks.models.find((m) => m.id === c.source.model_id)?.efforts.find((e) => e.effort === c.source.effort);
-  const result = row?.result ? Object.values(benchmarks.results).flat().find((r) => r.id === row.result) : null;
+  const at = benchmarks.models.find((m) => m.id === c.source.model_id)?.efforts.find((e) => e.effort === c.source.effort);
+  const found = at?.result ? Object.values(benchmarks.results).flat().find((r) => r.id === at.result) : null;
+  const [row, result] = found && c.source.told && effortTold(found) ? [at, found] : [null, null];
   const [index, cost, time] = ['coding_index', 'cost_per_task', 'time_per_task'].map((k) => known(row?.[k]));
   const fx = cost ? (cost.currency === 'GBP' ? { gbp: 1, as_of: null } : FX[cost.currency] ?? null) : null;
   const price = snapshot.provenance[c.route].allowance_price;
@@ -99,9 +101,9 @@ function figuresOf(c, benchmarks, snapshot) {
 }
 
 // What the ranking reads beside the policy: this computer's Models data and `state`'s finished tickets. What cannot
-// be read is said, never thrown.  -> { state, rev, at, routes, pools, benchmarks, results, chance }
+// be read is said, never thrown.  -> { state, rev, at, routes, benchmarks, results, chance }
 export function readEconomics(state, { dir, now = Date.now() } = {}) {
-  const none = (why) => ({ state: why, rev: null, at: null, routes: [], pools: [], benchmarks: null, results: null, chance: null });
+  const none = (why) => ({ state: why, rev: null, at: null, routes: [], benchmarks: null, results: null, chance: null });
   const { owner, state: named } = sessionOwner();
   if (!owner) return none(named);
   let models;
@@ -111,7 +113,7 @@ export function readEconomics(state, { dir, now = Date.now() } = {}) {
   let results = null;
   try { results = finishedHere(state); } catch { /* every chance is then unknown */ }
   const chance = chanceSettings(dir);
-  return { state: models.state, rev: models.rev, at: models.at, routes: models.routes, pools: models.pools, benchmarks, results, chance: chance.invalid ? null : chance };
+  return { state: models.state, rev: models.rev, at: models.at, routes: models.routes, benchmarks, results, chance: chance.invalid ? null : chance };
 }
 
 // The candidates of `data` (readEconomics) read once for every ticket ranked at `now`. A route the other picks'
@@ -122,10 +124,10 @@ export function readEconomics(state, { dir, now = Date.now() } = {}) {
 export function prepareRanking(loaded, data, { snapshot: seen = null, standing = readStanding, now = Date.now(), ...opts } = {}) {
   const economics = loaded.policy.economics ?? {};
   const candidates = modelsCandidates(data, economics.data_handling);
-  const logins = new Map();
+  // A Claude or Codex standing is its login's, so one the snapshot holds stands for each route on that login.
+  const logins = new Map(loaded.policy.candidates.filter((c) => metered(c.provider) && seen?.routes[c.route]).map((c) => [c.provider, seen.routes[c.route]]));
   const once = (c, at, o) => {
-    if (seen?.routes[c.route]) return seen.routes[c.route];
-    if (!metered(c.provider)) return standing(c, at, o);
+    if (!metered(c.provider)) return seen?.routes[c.route] ?? standing(c, at, o);
     if (!logins.has(c.provider)) logins.set(c.provider, standing(c, at, o));
     return logins.get(c.provider);
   };

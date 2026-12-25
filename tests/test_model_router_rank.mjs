@@ -18,7 +18,7 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_CONFIG_ROOT: CONFIG, DE
 writeFileSync(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | default | ~/.claude | default |', '| codex | default | ~/.codex | default |', ''].join('\n'));
 const { publish } = await import('../desk/bin/models-store.mjs');
 const { importBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
-const { checkPolicy } = await import('../desk/bin/model-router.mjs');
+const { checkPolicy, takeSnapshot } = await import('../desk/bin/model-router.mjs');
 const { difficultyOf, modelsCandidates, prepareRanking, rankRoutes, readEconomics } = await import('../desk/bin/model-router-rank.mjs');
 const { importClosure } = await import('../desk/bin/import-closure.mjs');
 
@@ -145,6 +145,10 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
     coding_index: 60, price: { micro: 10_000_000, currency: 'USD', gbp: 7.8, fx_as_of: '2026-12-23' }, time_s: 3600,
     allowance: { share: 0.5, window: 'seven_day', why: null, as_of: iso(NOW), windows: [{ window: 'weekly', used: 20, limit: 100, unit: 'percent', resets_at: LATER, observed_at: AT, stale: false }] } });
   t('AC2 ... with the revision, the time of the reading and the settings they were used under', [f.models.state, f.models.rev, f.snapshot.at, f.settings], ['current', BASE.rev, iso(NOW), { value_of_time_gbp_per_hour: 60, allowance_rate: 1 }]);
+  // The other picks' snapshot holds Opus alone, and the login has moved on since.
+  const loaded = load(block()), asked = [], reading = (used) => ({ now: NOW, rows: [], readings: { claude: () => { asked.push(used); return claude(used); }, codex: () => codex(0.2875) } });
+  const later = prepareRanking(loaded, { ...BASE, results: HISTORY, chance: CHANCE }, { ...reading(0.1), snapshot: takeSnapshot(loaded, reading(0.2875)) });
+  t('AC2 every route on a login has the one reading the other picks were made from', [asked, [OPUS, SONNET].map((r) => later.figures.routes[r].allowance.share)], [[0.2875], [0.5, 0.5]]);
   const swapped = modelsData({ figures: { ...FIGURES, 'claude-opus-5-5 high': [1, 10, 3600], 'claude-sonnet-5-5 medium': [99, 2, 1800] } });
   const picked = (r) => r.ranked.map((x) => [x.route, x.score, x.chance.value]);
   t('AC2 a coding score is never the chance of passing: another score changes neither the chance nor the ranking', picked(rank({ data: swapped })), picked(rank()));
@@ -171,6 +175,10 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   t('AC4 an allowance nobody has read is not free', [unread.basis, unread.missing, row(unread, SOL).score, row(unread, SOL).attempt.allowance_gbp], ['fixed_order', ['allowance'], null, null]);
   const { 'claude-sonnet-5-5 medium': sonnet, ...others } = FIGURES;
   t('AC4 a figure at another effort does not stand in', rank({ data: modelsData({ figures: { ...others, 'claude-sonnet-5-5 high': sonnet } }) }).missing, ['coding_index', 'price', 'time']);
+  // A route and a result with no effort, each saying why: the result's figures are the route's only where neither takes one.
+  const untold = (ofRoute, ofResult) => ready({ data: modelsData({ change: (s) => { Object.assign(s.routes[0], { effort: null, missing: { effort: ofRoute } }); },
+    more: (release) => (release === 'claude-opus-5-5' ? { effort: null, missing: { effort: ofResult } } : {}) }) }).figures.routes['claude/claude-opus-5-5@claude-code:default'].coding_index;
+  t('AC4 nor does one whose effort nobody told, for a route whose effort nobody told', [untold('not_published', 'not_published'), untold('not_applicable', 'not_published'), untold('not_applicable', 'not_applicable')], [null, null, 60]);
   const few = rank({ results: HISTORY.slice(1) }, { projection: small });
   t('AC4 too few finished tickets: the chance is unknown, with the count so far', [says(few), row(few, OPUS).chance.tickets, row(few, OPUS).score], [[SOL, 'fixed_order', 'figures_missing', ['chance']], 9, null]);
   t('AC4 finished tickets that could not be read', rank({ results: null }).missing, ['finished_tickets', 'chance']);
@@ -202,7 +210,7 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
 // ---- the policy, and AC7 ---------------------------------------------------------------------------------------
 for (const [name, e] of [['an unknown field', { speed: 1 }], ['a negative value of time', { value_of_time_gbp_per_hour: -1 }], ['a rate that is text', { allowance_rate: '1' }], ['an order that names no route', { order: ['opus'] }],
   ['a route twice in the order', { order: [OPUS, OPUS] }], ['handling that is no name', { data_handling: { claude: 1 } }], ['null', null]]) t(`policy invalid: ${name}`, checkPolicy(block({}, { economics: e })).invalid, 'economics');
-t('a policy without the block keeps its digest', load(block(null)).digest === load(block(null, { economics: undefined })).digest, true);
+t('a policy without the block is checked to the fields it had, so its digest is as it was', Object.keys(load(block(null)).policy), ['requirements', 'candidates', 'rules', 'threshold', 'allowance']);
 {
   const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
   const passLoads = importClosure('desk/bin/pass.mjs', (p) => (existsSync(join(ROOT, p)) ? readFileSync(join(ROOT, p), 'utf8') : ''));

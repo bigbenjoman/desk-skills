@@ -218,9 +218,12 @@ export function stopCause(row) {
 }
 
 // How each session of `key` ended, from its stop rows (worker-stop.mjs writeStopRow): the last row a
-// session left, however many it did.  -> Map session -> { class, inferred (it printed no end marker), at, cut (stopCause) }
+// session left, however many it did.
+//   -> Map session -> { end: { class, inferred (it printed no end marker), at, cut (stopCause) }, observed: the model
+//      a Codex session's own log named (codex-worker.mjs), or null }
 function stopResults(state, key) {
-  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, inferred: d.end_marker_inferred === true, at: d.at ?? null, cut: stopCause(d) }]));
+  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session)
+    .map((d) => [d.session, { end: { class: d.class ?? null, inferred: d.end_marker_inferred === true, at: d.at ?? null, cut: stopCause(d) }, observed: initModel(d.observed) }]));
 }
 
 // `key`'s attempts, oldest first, each once: its launch evidence, the model its init event proved (null
@@ -230,7 +233,8 @@ function stopResults(state, key) {
 //           its result came after that start
 // `started` is whether a session was started for it, and `starts` when each start of that session was
 // recorded, resumes included: one started again since it last stopped has no result yet. A start with no
-// launch line has a null attempt and `decision` false. `spawns` and `inits` are as for launchEvidence.
+// launch line has a null attempt and `decision` false. `observed_model` is a Codex session's, which has no init
+// event (stopResults), and null for any other. `spawns` and `inits` are as for launchEvidence.
 export function attemptEvidence(state, key, spawns = spawnRecords(state), inits = undefined) {
   const { launches, historical } = launchEvidence(state, key, spawns, inits);
   const results = stopResults(state, key);
@@ -243,11 +247,11 @@ export function attemptEvidence(state, key, spawns = spawnRecords(state), inits 
   return all.map((a, i) => {
     const starts = (records.get(a.session) ?? []).map((r) => r.at ?? null);
     const next = a.started ? all.slice(i + 1).find((x) => x.started) : null;
-    const last = results.get(a.session) ?? null;
+    const { end: last = null, observed: observed_model = null } = results.get(a.session) ?? {};
     const result = last && [a.at, ...starts].some((at) => Date.parse(at) > Date.parse(last.at)) ? null : last;
     // A result after a fix sent to the same session (pass/start-cloud.mjs sendCloudFix) is that fix's.
     const fence = !next || Date.parse(result?.at) <= Date.parse(next.at) ? null : result && next.session !== a.session ? 'stale_result' : 'superseded';
-    return { ...a, starts, actual_model: a.init === 'confirmed' && a.effective !== UNKNOWN ? a.effective : null, result: fence ? null : result, fence };
+    return { ...a, starts, actual_model: a.init === 'confirmed' && a.effective !== UNKNOWN ? a.effective : null, observed_model, result: fence ? null : result, fence };
   });
 }
 
