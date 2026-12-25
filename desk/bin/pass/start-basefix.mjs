@@ -20,6 +20,7 @@ import {
   promotionChecksBrief,
   promotionChecksTask,
   promotionChecksTicket,
+  startDue,
 } from '../base-fix.mjs';
 import {
   dropUnpushed,
@@ -48,6 +49,7 @@ import {
   machineWait,
 } from './eligibility.mjs';
 import {
+  baseFixWaits,
   sameLogin,
   tryNo,
   tryWhat,
@@ -59,6 +61,7 @@ import {
   goWaitWhy,
   heldWait,
   loginVars,
+  movedPick,
   preflight,
   preflightHitLimit,
   preflightNote,
@@ -73,6 +76,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+
+// Whether a base conflict fix worker may start with no ticket to spawn, so the pass counts it under the
+// borrow lock as it does a ticket's spawn: queue `q`'s base gate failed on a conflict, an earlier pass could
+// not start its try, or its try waited for credit that is back or has moved. ctx.baseHeld
+// (limit-chain-run.mjs) holds every base worker. Pacing holds none.
+export function baseConflictDue(ctx, q) {
+  if (ctx.baseHeld) return false;
+  if (q.base_fix?.running) return baseFixWaits(q.base_fix) && (!ctx.repoGo?.why || !!ctx.baseMoved);
+  return (q.gate?.state === 'failed' && Array.isArray(q.gate.conflict)) || startDue(q.base_fix);
+}
 
 const MERGE_PR = /^Merge pull request #(\d+)\b|\(#(\d+)\)\s*$/;
 // The PR that fixed the base, from one commit only, so an unrelated merge is never named: with `files`,
@@ -158,8 +171,9 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // first: with room for one, a pass starts the base try or a ticket, not both.
   if (takeLockRoom(['test', 'light'])) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
   if (DRY) { ctx.baseOut.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
-  // No login to start on: no try is spent, and the next pass looks again.
-  const pick = taskPick(ctx);
+  // Where a Token Pass pin's new work moved, its credit used up, as a ticket's start takes it, else the repo's
+  // own. No login to start on: no try is spent, and the next pass looks again.
+  const pick = ctx.baseMoved ? movedPick(ctx, ctx.baseMoved) : taskPick(ctx);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
   const key = BASE_FIX_KEY;
   // The last merge try's kept merge is where this one starts, while origin's base and source are still
@@ -310,6 +324,8 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (endpointWhy && go) goResumeHeld(ctx, go, goCheck);
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
+  // One that waited for its credit held no slot, so it takes one now.
+  if (baseFixWaits(ctx.bf)) ctx.attempts += 1;
   const pre = preflight(ctx, key, wt, workerEnv);
   // Refused at the usage limit. A Claude try, on the login a new base try starts on (one on any other
   // ended above), stays running, paused, and the batch holds, as a ticket's does (preflightHitLimit). A

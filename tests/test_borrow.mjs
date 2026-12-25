@@ -460,6 +460,23 @@ const fixing = repo('acme__b', { running: 2 });
 writeFileSync(fixing, JSON.stringify({ ...JSON.parse(readFileSync(fixing, 'utf8')), base_fix: { tries: [{ try: 1 }], running: 'sid-f', port: 3510 } }));
 t('DS-320 the machine budget counts another queue\'s running base conflict fix', budget(queuePath('acme__a'), 1), 'machine budget: 4 of the machine\'s 10 worker(s) running across every repo');
 t('DS-320 and so does borrowing', B.otherBatches({ self: queuePath('acme__a'), now: NOW }).find((o) => o.slug === 'acme__b').running, 3);
+// One that exited at its used-up credit holds no slot, and none is kept for it, or for a first try
+// waiting for that credit, until the reset it records. One paused at any other limit holds its slot.
+{
+  const was = readFileSync(fixing, 'utf8');
+  const at = (hours) => ({ type: 'credit:vercel-token-pass', resets_at: Math.floor(NOW / 1000) + hours * 3600 });
+  const other = (base_fix) => { writeFileSync(fixing, JSON.stringify({ ...JSON.parse(was), base_fix })); const o = B.otherBatches({ self: queuePath('acme__a'), now: NOW }).find((x) => x.slug === 'acme__b'); return [o.running, o.ready, B.pausedIn({ base_fix })]; };
+  const none = other({ tries: [], running: null })[1];
+  const held = (usage_paused) => other({ tries: [{ try: 1 }], running: 'sid-f', usage_paused });
+  t('DS-1959 AC3 a base fix waiting for its credit is no running worker, nor ready, nor paused in a slot', JSON.stringify(held(at(5))), JSON.stringify([2, none, 0]));
+  t('DS-1959 AC3 past its reset it wants one slot', JSON.stringify(held(at(-1))), JSON.stringify([2, none + 1, 0]));
+  t('DS-1959 AC5 one paused at another limit holds its slot', JSON.stringify(held(true)), JSON.stringify([3, none, 1]));
+  const { runningWorkers } = await import(join(BIN, 'maintenance.mjs'));
+  t('DS-1959 the maintenance window waits only for one that holds its slot', JSON.stringify([at(5), true].map((usage_paused) => runningWorkers({ base: 'feat/x', base_fix: { running: 'sid-f', usage_paused } }).length)), '[0,1]');
+  const first = (usage_paused) => other({ tries: [], running: null, start: { try: 1, failed: 0, usage_paused } })[1];
+  t('DS-1959 AC3 a first try waiting for the credit is ready only past the reset', JSON.stringify([first(at(5)), first(at(-1))]), JSON.stringify([none, none + 1]));
+  writeFileSync(fixing, was);
+}
 writeFileSync(fixing, JSON.stringify({ ...JSON.parse(readFileSync(fixing, 'utf8')), base_fix: { tries: [{ try: 1 }], running: null, port: null } }));
 t('DS-320 a base conflict fix that has ended is not counted', budget(queuePath('acme__a'), 1), 'machine budget: 3 of the machine\'s 10 worker(s) running across every repo');
 

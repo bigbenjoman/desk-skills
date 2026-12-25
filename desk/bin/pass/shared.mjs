@@ -611,8 +611,13 @@ export const toHandoff = (r) => r.handoff === 'pending';
 // Whether ticket `t`'s next session waits for its endpoint subscription's used-up credit, until the reset
 // its row records (credit-waits.mjs): its own pass still asks for the credit, but it holds no slot, and
 // none is kept for it.
-export const waitsForCredit = (t, now = Date.now()) => t?.state === 'triaged' && creditKind(t.usage_paused?.type) != null
-  && t.usage_paused.resets_at != null && now < t.usage_paused.resets_at * 1000;
+export const waitsForCredit = (t, now = Date.now()) => t?.state === 'triaged' && creditAhead(t.usage_paused, now);
+// Whether `paused` ({ type, resets_at }) is a used-up credit whose recorded reset is still ahead.
+export const creditAhead = (paused, now = Date.now()) => creditKind(paused?.type) != null && paused.resets_at != null && now < paused.resets_at * 1000;
+// Whether base fix record `bf`'s running try holds a worker slot: not one whose session exited at its used-up
+// credit, which pass/batch-base.mjs marks with that credit and its reset, and which waits to resume.
+export const baseFixHolds = (bf) => !!bf?.running && creditKind(bf.usage_paused?.type) == null;
+export const baseFixWaits = (bf) => !!bf?.running && !baseFixHolds(bf);
 // The tickets a `|`-separated queue field names.
 export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
 // A ticket placed at the front of the queue that is a new start, as far as its own record says: the pass's
