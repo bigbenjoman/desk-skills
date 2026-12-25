@@ -13,6 +13,7 @@ import { model, modelsAt, open, route } from '../desk/ui/src/models.fixture.js';
 import { CHAIN, incidentPasses } from '../desk/ui/src/pass.fixture.js';
 import { body as performanceBody, SMALL } from '../desk/ui/src/performance.fixture.js';
 import { ALPHA, BETA } from '../desk/ui/src/two-queues.fixture.js';
+import { mapBody, VIEW } from '../desk/ui/src/unblock.fixture.js';
 import { scratch } from './scratch.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -67,6 +68,14 @@ const needs = [['AL-16', 'alpha', 46], ['BE-5', 'beta', 28]].map(([key, repo, mi
   question: `${key} is pinned to a session whose allowance is held. Wait for the reset, or start it afresh?`, note: null, behind: 0, production_broken: false, repo_level: false, pr: null, approve: null,
   actions: [{ action: 'resume', recommended: true, why: 'a worker finishes it once it has your answer', note: null, needs_text: true }, { action: 'not-now', recommended: false, why: null, note: null, needs_text: false }] }));
 const inbox = () => ({ v: 1, generated_at: ago(MIN), settled: false, count: needs.length, put_off: 0, items: needs, settled_at: null, github: null, next_pass_at: null, next_checkin_at: null });
+// A queue's unblock map: its one held ticket, which the person holds.
+const HOLDER = VIEW.path.find((s) => s.act === 'signoff'), HOLDING = VIEW.roots.find((r) => r.id === HOLDER.roots[0]);
+const map = (q) => {
+  const { key } = q.rows.find((r) => r.group === 'needs'), root = { ...HOLDING, key, label: key };
+  return mapBody({ ...VIEW, slug: q.slug, counts: { waiting: 0, needs: 1, putoff: 0, running: q.figures.running }, cleared: [], roots: [root],
+    path: [{ ...HOLDER, step: 1, action: `answer ${key}`, act: null, items: [key], frees: { count: 1, startable: [], closes: [key], later: [] } }],
+    items: [{ key, batch: null, state: 'Needs you', what: `${key} work`, held_by: VIEW.me, root: root.id, roots: [root.id], who_acts: VIEW.me }] }, { slug: q.slug, name: q.name, at: ago(MIN) });
+};
 export const SESSION = '1'.repeat(32);
 const sessions = () => [{ id: SESSION, repo: ALPHA.slug, ticket: 'AL-16', state: 'waiting', startedAt: ago(40 * MIN), lastActiveAt: ago(12 * MIN), endedAt: null }, { id: '2'.repeat(32), repo: BETA.slug, ticket: 'BE-5', state: 'ended', startedAt: ago(3 * HOUR), lastActiveAt: ago(2 * HOUR), endedAt: ago(2 * HOUR) }];
 const health = () => ({ at: ago(MIN), rows: [
@@ -164,6 +173,8 @@ export function answer(url, state = {}) {
     case '/api/repos': return home();
     case `/api/repos/${ALPHA.slug}`: return ALPHA;
     case `/api/repos/${BETA.slug}`: return BETA;
+    case `/api/unblock/${ALPHA.slug}`: return map(ALPHA);
+    case `/api/unblock/${BETA.slug}`: return map(BETA);
     case `/api/repos/${ALPHA.slug}/tickets/AL-1`: return ticket();
     case '/api/workers': return { workers: RUNNING, ready: [], next_pass_at: null };
     case '/api/inbox': return inbox();
