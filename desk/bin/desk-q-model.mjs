@@ -5796,8 +5796,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   // pause, an unreadable queue) is cut at the width with …, how to resume on a line of its own so it
   // stays whole at any width it fits; drawn with no width, each is whole. A line of runs
   // (the counts, who runs the batch, the merge time by stage, the time parked) has its longest parts
-  // shortened with … (shortLine).
-  const fit = head.flatMap((s) => (width == null || s?.link ? [s] : typeof s === 'string' ? [cut(s, width)] : [shortLine(s, width)]));
+  // shortened with … (shortLine). The string test comes first: every string has a `link` method.
+  const fit = head.flatMap((s) => (width == null ? [s] : typeof s === 'string' ? [cut(s, width)] : s?.link ? [s] : [shortLine(s, width)]));
   const rows0 = [...r.rows, ...r.prs];
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
