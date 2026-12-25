@@ -855,6 +855,25 @@ t('#1434 AC1 beside a gap the person settles another way, answer stays for that 
 t('#1434 AC2 where the PR body cannot be read, the need still says where the evidence is', `${acc['AC-2']?.need.includes('and the PR\'s evidence for it')} ${acc['AC-2']?.need.includes('Testing and Evidence sections on https://github.com/acme/acc/pull/72')}`, 'false true');
 t('#1434 AC2 a draft on such a gap gives the ready comment too, and offers no answer', `${acc['AC-3']?.need.includes('The gap only you can accept: AC3 ("the pass requeues it")')} ${acc['AC-3']?.need.includes('gh pr comment 73 --repo acme/acc')} ${acc['AC-3']?.actions.map((a) => a[0]).join()} ${acc['AC-3']?.actions.some((a) => a[1] != null)}`, 'true true resume,not-now false');
 
+// ---- DS-1937: a gap asking for a number whose command needs credentials the person lacks names who has them.
+{
+  const MG = (why) => `PERSON'S CALL · AC3: "under 300 rows" — MEASURE: \`node count.mjs\`: ${why}`;
+  const STAGING = MG('it needs staging credentials'), ASK = '[no worker can run this measurement: run `node count.mjs` and reply with the number';
+  const world = (people) => put('mg', { handle: 'me', port: 4212, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['staging'], people, tickets: {
+    'MG-1': draftPr(74, passed, { call: 'person', why: `its review verdict at ${SHA586.slice(0, 9)} is not clean (gaps=2)`, action: 'settle the gaps on #74' }),
+    'MG-2': readyPr(75, { stuck: { why: `review gaps only you can settle: ${STAGING} ${ASK}]; ${MG('refused for workers')} ${ASK}]`, pr: 75, head: 'h75' } }),
+  } });
+  onGitHub(74, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: SHA586, reviews: [review586('me', SHA586, [STAGING, MG('refused for workers')])] });
+  // Each item: whether it is the person's, its first action, who it names, and that the other gap is asked as before.
+  const seen = (words) => N.collect({ word: 'mg' }).items.map((i) => `${i.t.key} ${!i.fyi && !i.theirs} ${i.actions[0][0]} ${i.need.includes(words)} ${i.need.split(ASK).length - 1}`).sort().join(' | ');
+  const counted = () => { const c = NY.needsCount(loadRepos(Date.now(), 'mg').find((r) => r.slug === 'acme__mg')); return [...c.rows, ...c.items].map((x) => x.t.key).sort().join(); };
+  world({ 'Staging owner': 'Sam Ops' });
+  t('DS-1937 AC1 a draft\'s gap and a ready PR\'s name the Staging owner to run the command, and stay the person\'s to answer', seen('so ask Sam Ops, the Staging owner, to run `node count.mjs`'), 'MG-1 true answer true 1 | MG-2 true answer true 1');
+  t('DS-1937 AC1 and both are counted as theirs', counted(), 'MG-1,MG-2');
+  world({ 'Staging owner': 'none' });
+  t('DS-1937 AC2 with no owner named each says so and names the config row', seen('no owner is named for them: fill in the Staging owner row of config §4 People with /desk-setup'), 'MG-1 true answer true 1 | MG-2 true answer true 1');
+}
+
 put('instr', { port: 4210, beat: 1, supervised: true, tickets: {
   'SG-1': { ...draftPr(91, passed, { call: 'person', why: 'its review verdict at abc123456 is not clean (gaps=1)', action: 'settle the gaps on #91' }), branch: 'fix/SG-1-x' },
   'SG-2': readyPr(92, { branch: 'fix/SG-2-x' }),
