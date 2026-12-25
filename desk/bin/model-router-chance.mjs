@@ -2,7 +2,7 @@
 // ran on it, the share whose first attempt was accepted, by kind of work and difficulty. It reads and
 // prints; no start reads it, so it changes nothing that runs.
 //
-// A finished ticket has merged (the merge log) or ended without merging (model-router-report.mjs
+// A finished ticket has merged (the merge log) or ended without merging (model-router-evidence.mjs
 // ticketOutcomes), and counts once, dated when it did. Its attempts are model-router-evidence.mjs
 // attemptEvidence's up to its first merge, and its first attempt is its first start with the sessions that
 // carried it on: the one after a session that handed off or parked on its own question, or that replaced
@@ -34,8 +34,7 @@ import { ghRepo, queueFile, stateDir } from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
 import { readLog } from './merge-log.mjs';
 import { only, plain, settingsPath } from './model-router-classify.mjs';
-import { NO_CODE, UNKNOWN, attemptEvidence, launchKeys } from './model-router-evidence.mjs';
-import { ticketOutcomes } from './model-router-report.mjs';
+import { NO_CODE, UNKNOWN, attemptEvidence, launchKeys, ticketOutcomes } from './model-router-evidence.mjs';
 import { parseRoute, routeId } from './model-router.mjs';
 import { readBenchmarks } from './models-benchmarks.mjs';
 import { sessionOwner } from './models-owner.mjs';
@@ -139,7 +138,13 @@ export function finishedTickets(state, { q, repo, ghRepo: gh, entries, merges })
   });
 }
 
-const inWindow = (results, { window_days: days }, now) => results.filter((r) => ms(r.finished) > now - days * DAY_MS && ms(r.finished) <= now);
+// finishedTickets of the batch whose state folder is `state`, from its own queue and this computer's records.
+export function finishedHere(state = stateDir()) {
+  const queue = queueFile();
+  return finishedTickets(state, { q: readQueue(queue), repo: basename(ledgerTarget(queue).repoDir), ghRepo: ghRepo(), entries: readUsageLog(), merges: readLog() });
+}
+
+const inWindow =(results, { window_days: days }, now) => results.filter((r) => ms(r.finished) > now - days * DAY_MS && ms(r.finished) <= now);
 
 // A public coding score as it is set beside a chance, or null: one with no value, source or date is not recorded.
 // `effort` is the one it was measured at, where that is known.
@@ -227,9 +232,7 @@ if (isMain()) {
   try {
     const scores = file ? JSON.parse(readFileSync(file, 'utf8')) : {};
     if (!plain(scores)) die(`${file} is not an object of scores by model`);
-    const queue = queueFile();
-    const results = finishedTickets(stateDir(), { q: readQueue(queue), repo: basename(ledgerTarget(queue).repoDir), ghRepo: ghRepo(), entries: readUsageLog(), merges: readLog() });
-    const r = chanceReport(results, { settings, scores, stored: storedScores(sessionOwner().owner) });
+    const r = chanceReport(finishedHere(), { settings, scores, stored: storedScores(sessionOwner().owner) });
     console.log(json ? JSON.stringify(r, null, 2) : renderReport(r).join('\n'));
   } catch (e) { die(e.message); }
 }

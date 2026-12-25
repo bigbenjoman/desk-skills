@@ -1,6 +1,6 @@
 // suite: model router shadow observer (assessments and recommendations recorded beside actual starts)
 // layer: L2
-// covers: desk/bin/model-router-observe.mjs desk/bin/model-router-activity.mjs desk/bin/model-router-classify.mjs desk/bin/model-router.mjs
+// covers: desk/bin/model-router-observe.mjs desk/bin/model-router-activity.mjs desk/bin/model-router-rank.mjsdesk/bin/model-router-classify.mjs desk/bin/model-router.mjs
 // Synthetic state and usage directories: launch evidence written through model-router-evidence.mjs,
 // worker logs with and without an init event, settings with the observer off, on, dry, before its
 // activation and past its window, and a stand-in transport that answers, stalls or counts. Nothing is
@@ -435,6 +435,38 @@ const REVIEWED = { ...ROUTER, activities: { review: { routes: [OPUS] }, research
   const first = await run(S3, U3, { max: 2, tickets: () => ({}) });
   const second = await run(S3, U3, { max: 2, tickets: () => ({}) });
   t('DS-1895 a run takes no more passes with candidates than its bound, the rest at the next', [first.passes, first.passes_left, second.passes, second.passes_left], [2, 1, 1, 0]);
+}
+
+// ---- DS-1908: the economic pick beside the other two --------------------------------------------------
+{
+  const HAIKU = 'claude/claude-haiku-5-5@claude-code:low';
+  const economics = { value_of_time_gbp_per_hour: 30, order: [HAIKU], data_handling: { claude: 'no-training' } };
+  const { U, S } = world({ router: { ...ROUTER, economics } });
+  const release = 'claude-haiku-5-5';
+  // A route only the Models data has, in readEconomics' shape, with nothing measured of it.
+  const data = { state: 'current', rev: 3, at: new Date(NOON - DAY).toISOString(), benchmarks: { models: [], results: {} }, results: [], chance: { min_tickets: 20, window_days: 90 }, pools: [{ id: 'pool', windows: [] }],
+    routes: [{ id: 'route', model_id: 'model', provider: 'anthropic', path: release, harness: 'claude', effort: 'low', tools: ['Bash', 'Edit'], context: 200000, catalogue_held: [], model: { release, lifecycle: 'active' },
+      entitlements: [{ pool_id: 'pool', held: [], observed_at: cand().evidence.verified_at, expires_at: cand().evidence.expires_at }] }] };
+  let reads = 0;
+  const opts = { tickets: () => ({}), economics: () => { reads++; return data; } };
+  const a = start(S, 'OB-1', NOON - 2 * H), b = start(S, 'OB-2', NOON - H);
+  passLine(S, NOON - 3 * H);
+  passLine(S, NOON - H, [{ key: 'OB-3', kind: 'new', verdict: 'held', reason: 'slots', stage: '3' }, { key: 'OB-1', kind: 'handoff', verdict: 'held', reason: 'slots', stage: '4b' }]);
+  const files = [evidencePath(S, 'OB-1'), decisionsPath(S)];
+  const before = files.map((f) => readFileSync(f, 'utf8'));
+  await run(S, U, opts);
+  const { decision } = lineOf(U, a);
+  t('DS-1908 a start records a third pick, of the Models data\'s routes, and the other two are as they were', [decision.economic.route, decision.economic.basis, decision.control.route, decision.jev.route], [HAIKU, 'fixed_order', OPUS, SONNET]);
+  t('DS-1908 AC4 ... naming every figure and setting it lacked', decision.economic.missing, ['allowance_rate', 'coding_index', 'price', 'time', 'allowance', 'chance']);
+  t('DS-1908 AC2 ... with what was read of each route and the revision it came from', [decision.figures.models.rev, Object.keys(decision.figures.routes), decision.figures.snapshot.timing], [3, [HAIKU], 'observational']);
+  t('DS-1908 ... Jev\'s answer being its difficulty', [decision.economic.difficulty.from, decision.economic.difficulty.level], ['jev', 'medium']);
+  const [held, empty] = [passesOf(U).find((l) => !l.empty), passesOf(U).find((l) => l.empty)];
+  t('DS-1908 a pass that started nothing records one for each ticket with a build ahead, by the fixed rules', held.tickets.map((x) => [x.ticket, x.economic?.route ?? null, x.economic?.difficulty.from ?? null]), [['OB-3', HAIKU, 'rules'], ['OB-1', null, null]]);
+  t('DS-1908 ... and one with no candidate records one too', [empty.tickets[0].economic.route, empty.tickets[0].economic.missing.slice(1, 3)], [HAIKU, ['kind', 'difficulty']]);
+  t('DS-1908 ... each with its figures once', [held, empty].map((l) => Object.keys(l.figures.routes)), [[HAIKU], [HAIKU]]);
+  t('DS-1908 a run reads the Models data and the finished tickets once', reads, 1);
+  t('DS-1908 the audit join gives the pick', auditJoin(S, { dir: U, slug: 'acme__widgets' }).find((x) => x.attempt === b).recommendations.economic, { route: HAIKU, basis: 'fixed_order', reason: 'figures_missing' });
+  t('DS-1908 AC7 the starts\' evidence and the pass\'s record are as they were', files.map((f) => readFileSync(f, 'utf8')).every((x, i) => x === before[i]), true);
 }
 
 // ---- the run is bounded and single ------------------------------------------------------------------

@@ -29,6 +29,7 @@ import { jsonlRows } from './jsonl-rows.mjs';
 import { PROJECTION_VERSION, project, validProjection } from './model-router-classify.mjs';
 import { MODEL_ID, initModel } from './launched-model.mjs';
 import { spawnRecords } from './phase0-report.mjs';
+import { everyTicket, isArchived, owesReopen, prClosed } from './queue-store.mjs';
 import { readLogFile } from './harvest.mjs';
 import { workerLogs } from './worker-cost.mjs';
 import { stopsFile } from './worker-stop.mjs';
@@ -126,6 +127,19 @@ export function launchAttempt(state, t, { kind, path = 'main', configured, drawn
 }
 
 // ---- reading ------------------------------------------------------------------------------------
+// Each ticket's historical outcome from the queue: `merged` once it records a merge, `not_merged` once
+// it is archived without one or its PR was closed unmerged. A ticket still in flight has none yet, and
+// is left out, so it reads as unknown; so is a PR the pass closed only to restart its CI and owes a
+// reopen.  -> Map(key -> outcome)
+export function ticketOutcomes(q) {
+  const out = new Map();
+  for (const [key, t] of Object.entries(everyTicket(q))) {
+    if (t?.merged_at) out.set(key, 'merged');
+    else if (isArchived(q, key) || (prClosed(t) && !owesReopen(t))) out.set(key, 'not_merged');
+  }
+  return out;
+}
+
 const SUFFIX = basename(evidencePath('', ''));
 // Every ticket with launch evidence in `state`, or none where it has no workers folder.
 export function launchKeys(state) {

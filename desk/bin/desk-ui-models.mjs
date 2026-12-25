@@ -62,7 +62,7 @@ import { legacyIdentity } from './launched-model.mjs';
 import { LOCAL, localVerdict, sourceOf } from './local-inference.mjs';
 import { readSubscriptions, subscriptionPools } from './logins.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
-import { isFable, iso, over as past, site } from './models-common.mjs';
+import { FX, isFable, iso, over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ANY_HARNESS, LIFECYCLES, TRUST, UUID, effortAt, readCrosswalk, readModels, unlike } from './models-store.mjs';
@@ -83,8 +83,6 @@ const ORDERS = {
   speed: { coding_index: 30, cost: 10, time: 60 },
 };
 const FIGURES = { coding_index: ['coding_index', 'points'], cost: ['cost_per_task', 'micro'], time: ['time_per_task', 'seconds'] };
-// Pounds for one of each currency, and the day the rate is of: only to show a cost, never to rank one.
-const FX = { USD: { gbp: 0.78, as_of: '2026-12-23' } };
 // The name desk starts a worker on where a repo's config names no other.
 const DEFAULT_MODEL = 'opus';
 // The task a cache assumption is priced on: one size for every model, with no cache writes, its input sent over

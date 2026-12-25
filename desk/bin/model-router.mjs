@@ -17,7 +17,13 @@
 //     "threshold": 0.6,
 //     "activities": {"review": {"routes": ["codex/gpt-6.1-sol@codex:high"], "tools": ["bash"]}},
 //     "sensitive": {"data_handling": ["zero-retention"]},
-//     "allowance": {"reserve": 0.65, "band": 0.15}}   (allowance-price.mjs ALLOWANCE_DEFAULTS, each optional)
+//     "allowance": {"reserve": 0.65, "band": 0.15},   (allowance-price.mjs ALLOWANCE_DEFAULTS, each optional)
+//     "economics": {"value_of_time_gbp_per_hour": <n>, "allowance_rate": <n>, "order": ["<route id>", ...],
+//                   "data_handling": {"claude": "no-training"}}}
+// `economics` is optional, as is each field of it, and is the economic pick's alone (model-router-rank.mjs), whose
+// candidates are the Models data's and not the ones here: the pounds an hour is worth, the pounds charged for each
+// pound of API price drawn from a plan at its reserve line, the approved fixed order for when no score can be
+// worked out, which adds no candidate, and how each provider handles data.
 // `activities` and `sensitive` are optional, `activities` read by model-router-activity.mjs alone. An activity's
 // `routes` are the only ones approved for it, in its static order, and its `tools`, `context_tokens` and
 // `data_handling` stand in for the requirements'. One not named has no approved route, but for `build`,
@@ -135,10 +141,17 @@ function checkActivity([name, a], routes) {
   return ['tools', 'data_handling'].every((k) => a[k] === undefined || tokens(a[k])) && (a.context_tokens === undefined || contextTokens(a.context_tokens));
 }
 
+const amount = (n) => Number.isFinite(n) && n >= 0;
+const namedRoute = (id) => { const r = parseRoute(id); return !!r && !isFable(r.model); };
+const checkEconomics = (e) => only(e, ['value_of_time_gbp_per_hour', 'allowance_rate', 'order', 'data_handling'])
+  && ['value_of_time_gbp_per_hour', 'allowance_rate'].every((k) => e[k] === undefined || amount(e[k]))
+  && (e.order === undefined || (Array.isArray(e.order) && e.order.length > 0 && new Set(e.order).size === e.order.length && e.order.every(namedRoute)))
+  && (e.data_handling === undefined || (plain(e.data_handling) && Object.entries(e.data_handling).flat().every((s) => typeof s === 'string' && PART.test(s))));
+
 // A router block checked.  -> { policy, digest } | { invalid: <why> }
 export function checkPolicy(block) {
   if (block === undefined) return { invalid: 'policy_absent' };
-  if (!only(block, ['requirements', 'candidates', 'rules', 'threshold', 'allowance', 'activities', 'sensitive'])) return { invalid: 'policy_fields' };
+  if (!only(block, ['requirements', 'candidates', 'rules', 'threshold', 'allowance', 'activities', 'sensitive', 'economics'])) return { invalid: 'policy_fields' };
   const q = block.requirements;
   if (!has(q, ['harnesses', 'tools', 'context_tokens', 'data_handling']) || !tokens(q.harnesses) || !tokens(q.tools)
     || !tokens(q.data_handling) || !contextTokens(q.context_tokens)) return { invalid: 'requirements' };
@@ -152,11 +165,13 @@ export function checkPolicy(block) {
   if (block.threshold !== undefined && !unit(block.threshold)) return { invalid: 'threshold' };
   const allowance = allowanceSettings(block.allowance);
   if (!allowance) return { invalid: 'allowance' };
-  const { activities, sensitive } = block;
+  const { activities, sensitive, economics } = block;
   if (activities !== undefined && !(plain(activities) && Object.entries(activities).every((a) => checkActivity(a, routes)))) return { invalid: 'activities' };
   if (sensitive !== undefined && !(has(sensitive, ['data_handling']) && tokens(sensitive.data_handling))) return { invalid: 'sensitive' };
+  if (economics !== undefined && !checkEconomics(economics)) return { invalid: 'economics' };
   // Each only where set, so a policy without them keeps the digest its recorded decisions carry.
-  const policy = { requirements: q, candidates, rules, threshold: block.threshold ?? null, allowance, ...(activities ? { activities } : {}), ...(sensitive ? { sensitive } : {}) };
+  const policy = { requirements: q, candidates, rules, threshold: block.threshold ?? null, allowance, ...(activities ? { activities } : {}), ...(sensitive ? { sensitive } : {}),
+    ...(economics ? { economics } : {}) };
   return { policy, digest: digest(policy) };
 }
 
@@ -280,9 +295,10 @@ export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(
   return { id: digest({ policy_digest: policyDigest, at, timing, routes, provenance }), at, policy_digest: policyDigest, timing, routes, provenance };
 }
 
-// A route's window: a Claude model's from its family and version, a local one's as the policy gives it,
-// any other model's as model-windows.json records it under `<provider>/<model>`.
-const windowOf = (c) => (isLocal(c) ? c.local?.context_tokens ?? null : contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`));
+// A route's window: a candidate of the Models data's as its route there gives it, a local one's as the policy
+// does, a Claude model's from its family and version, and any other model's as model-windows.json records it
+// under `<provider>/<model>`.
+const windowOf = (c) => (isLocal(c) ? c.local?.context_tokens ?? null : c.context_tokens ?? contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`));
 
 // `login` and `password` may hold a break of their own, as `LogInForm` does once split into `Log-In-Form`.
 const SENSITIVE = /(^|[^a-z])(o?auth|authentication|authorization|log[-_]?ins?|credentials?|secrets?|pass[-_]?words?|payments?|billing|legal|privacy|permissions?|migrations?)([^a-z]|$)/i;
@@ -301,7 +317,8 @@ export function sensitivityOf(record) {
 // ticket of `sensitivity` (sensitivityOf's; null judges none). The
 // reasons, in the order checked: not_in_snapshot, evidence_missing, evidence_unverified (verified after
 // the snapshot), evidence_expired, bench_unpassed, endpoint_unusable, harness_unsupported,
-// tools_insufficient, context_unknown, context_insufficient, handling_disallowed, sensitive_disallowed (the
+// tools_insufficient, context_unknown, context_insufficient, handling_unknown (a candidate of the Models data
+// whose provider the policy's `economics` names no handling for) or handling_disallowed, sensitive_disallowed (the
 // ticket is sensitive, or not known not to be, and the policy's `sensitive` does not name how the route
 // handles data), model_prohibited (any
 // Fable), spend_unapproved (a provider that is no plan of the person's, so paid per use), login_missing,
@@ -327,7 +344,8 @@ export function eligibility(policy, snapshot, { sensitivity = null } = {}) {
     const window = windowOf(c);
     if (window == null) why.push('context_unknown');
     else if (window < q.context_tokens) why.push('context_insufficient');
-    if (!q.data_handling.includes(c.data_handling)) why.push('handling_disallowed');
+    if (c.data_handling == null) why.push('handling_unknown');
+    else if (!q.data_handling.includes(c.data_handling)) why.push('handling_disallowed');
     if (sensitivity !== null && sensitivity !== 'ordinary' && !policy.sensitive?.data_handling.includes(c.data_handling)) why.push('sensitive_disallowed');
     if (isFable(c.model)) why.push('model_prohibited');
     if (!metered(c.provider) && c.provider !== GO && !isLocal(c)) why.push('spend_unapproved');
@@ -344,6 +362,11 @@ const within = (v, b) => b === undefined || (typeof v === 'number' && (b.min ===
 const matches = (when, a) => (when.complexity === undefined || when.complexity.includes(a.complexity?.value))
   && within(a.ambiguity?.value, when.ambiguity) && within(a.verifiability?.value, when.verifiability);
 const assessed = (a) => a?.status === 'assessed' && COMPLEXITY.includes(a.complexity?.value) && unit(a.ambiguity?.value) && unit(a.verifiability?.value);
+// Why assessment `a` is not one to go by under `policy`, or null where it is.
+export function unsure(policy, a) {
+  if (!assessed(a)) return 'classification_unavailable';
+  return policy.threshold != null && !(unit(a.complexity.confidence) && a.complexity.confidence >= policy.threshold) ? 'below_threshold' : null;
+}
 
 // The assessment's codes, never its content beyond the answers the rules read.
 function assessmentOf(a) {
@@ -365,8 +388,8 @@ function jevArm(policy, ranked, a, fallback, work) {
     if (ranked.find((e) => e.route === fallback)?.eligible) return { status: 'fallback', route: fallback, reason };
     return { status: 'fallback', route: first?.route ?? null, reason, unqualified: true };
   };
-  if (!assessed(a)) return fall('classification_unavailable');
-  if (policy.threshold != null && !(unit(a.complexity.confidence) && a.complexity.confidence >= policy.threshold)) return fall('below_threshold');
+  const why = unsure(policy, a);
+  if (why) return fall(why);
   const eligible = new Set(ranked.filter((e) => e.eligible).map((e) => e.route));
   const rule = policy.rules.find((r) => eligible.has(r.prefer) && matches(r.when, a));
   if (rule) return { status: 'recommended', route: rule.prefer, reason: 'rule', rule: rule.id };
