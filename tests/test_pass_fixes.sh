@@ -340,12 +340,14 @@ check "DS-614 AC4 and the item says so" 'echo "$out" | grep -qF "FB-4: BASE RED 
 # DS-850: main as the merge driver records it red (base-red.mjs), after desk merged #801 and #802.
 redrec(){ printf '%s\n' '{"branch":"main","sha":"'"$MB5"'","checks":[{"name":"Lint","sha":"'"$MB5"'","url":"https://github.com/acme/widgets/actions/runs/77"}],"merges":[{"pr":802,"ticket":"FB-0","sha":null,"at":null},{"pr":801,"ticket":null,"sha":null,"at":null}],"repair_key":"base-red-main","since":"'"$1"'","at":"'"$1"'"}' > "$T/state-fb/base-red.json"; }
 isoago(){ node -e 'console.log(new Date(Date.now() - Number(process.argv[1]) * 1000).toISOString())' "$1"; }
+# Each spell below starts as it is recorded: dated back, it would take in an earlier case's repair or not
+# by how fast the machine ran the suite.
 # A record the driver last wrote two hours ago was left by a driver that stopped: it says nothing now.
 redrec "$(isoago 7200)"
 out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "DS-850 a red base record no driver has rewritten for two hours is not reported, and no repair is admitted" \
   '! echo "$out" | grep -q "^RED BASE:" && [ "$(field base-red-main state)" = null ]'
-redrec "$(isoago 60)"
+redrec "$(isoago 0)"
 out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
 check "DS-850 AC2 a red main is one line for the batch, naming the check, its run and the last merges, in place of each PR's BASE RED line" \
   '! echo "$out" | grep -q "FB-4: BASE RED" && echo "$red" | grep -qF "main is red: \"Lint\" (run https://github.com/acme/widgets/actions/runs/77) failed" && echo "$red" | grep -qF "The last merges desk made: #802 (FB-0), #801." && echo "$red" | grep -qF "It holds #813 (FB-4)."'
@@ -371,7 +373,7 @@ check "DS-850 AC3 a repair archived with its PR closed unmerged, a reopening mar
 # step it owes: the base red again is a new spell under a key of its own, so its
 # repair is admitted and started, and the earlier row is left as it is, its step and all.
 q set base-red-main state=done session_id=null result.pr=900 merged_at="$(isoago 7200)" 'follow_on=[{"step":"check main is green","row":null}]'
-redrec "$(isoago 60)"; jq '.repair_key = "base-red-main-20261121090000"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+redrec "$(isoago 0)"; jq '.repair_key = "base-red-main-20261121090000"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "DS-850 AC3 a repair merged in an earlier red spell does not stop the next spell's repair, and keeps its own row and steps" \
   '[ "$(field base-red-main-20261121090000 state)" = "\"running\"" ] && echo "$out" | grep -q "base-red-main-20261121090000 port=" && [ "$(field base-red-main state)" = "\"done\"" ] && [ "$(field base-red-main merged_at)" != null ] && [ "$(field base-red-main follow_on | jq -r ".[0].step")" = "check main is green" ]'
@@ -385,7 +387,7 @@ K0=base-red-main-20261201000000; AT0=$(isoago 3600); K1=$(keyat "$AT0")
 # The earlier spell's repair above merged more than a day ago here, so the cap counts only these.
 q set base-red-main merged_at="$(isoago 90000)"
 q add "$K0" Bug A; q set "$K0" state=done branch="fix/$K0" result.pr=950 merged_at="$AT0" "pr_status={\"pr\":950,\"state\":\"MERGED\",\"merge_commit\":\"$M0\"}" 'red_sig=["Lint||evidence.test.ts"]'
-redrec "$(isoago 60)"; jq --arg k "$K0" '.repair_key = $k | .since = "2026-12-01T00:00:00Z" | .checks[0].url = null | .checks[0].files = ["evidence.test.ts"] | .checks[0].jobs = [] | .checks[0].lines = ["FAIL src/evidence.test.ts > fixture evidence is current"]' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+redrec "$(isoago 0)"; jq --arg k "$K0" '.repair_key = $k | .since = "2026-12-01T00:00:00Z" | .checks[0].url = null | .checks[0].files = ["evidence.test.ts"] | .checks[0].jobs = [] | .checks[0].lines = ["FAIL src/evidence.test.ts > fixture evidence is current"]' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 api "repos/acme/widgets/compare/$M0...$MB5" behind
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
 check "DS-1223 AC2 a merged repair, main's newest failed run from before its merge: no repair is admitted, and the line says it waits for a run that includes it" \
@@ -432,7 +434,7 @@ q drop "$K0"; q drop "$K1"; q set-batch base_red=null
 # and no repair admitted, nothing more while the rerun goes, and the repair once it fails again.
 sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `yes` | `yes` |/' "$T/config-f.md" > "$T/config-frr.md"
 printf '%s\n' '{"jobs":[{"name":"Install","steps":[{"name":"Set up job","conclusion":"success"},{"name":"Install browsers","conclusion":"failure"}]},{"name":"Lint","steps":[{"name":"Run tests","conclusion":"failure"}]}]}' > "$T/fx/run-78-jobs.json"
-redrec "$(isoago 60)"; jq '.repair_key = "base-red-main-rr" | .checks[0].url = "https://github.com/acme/widgets/actions/runs/78/job/5"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+redrec "$(isoago 0)"; jq '.repair_key = "base-red-main-rr" | .checks[0].url = "https://github.com/acme/widgets/actions/runs/78/job/5"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 : > "$T/gh-calls"
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
 check "a red main failing only at an install step has its failed run re-run once, and no repair is admitted" \
@@ -448,7 +450,7 @@ check "red again after the rerun, the repair is admitted and started, with no se
 q set base-red-main-rr state=done session_id=null; q drop base-red-main-rr
 # The rerun needs §3 ci-rerun alone: with no push grant it is made all the same, and only the repair is not.
 cp "$T/fx/run-78-jobs.json" "$T/fx/run-82-jobs.json"
-redrec "$(isoago 60)"; jq '.repair_key = "base-red-main-np" | .checks[0].url = "https://github.com/acme/widgets/actions/runs/82/job/5"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+redrec "$(isoago 0)"; jq '.repair_key = "base-red-main-np" | .checks[0].url = "https://github.com/acme/widgets/actions/runs/82/job/5"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 out=$(DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
 check "DS-1554 AC2 with no push grant, a red main failing only at an install step is still re-run once" \
   '[ "$(grep -c "^run rerun 82 --repo acme/widgets --failed$" "$T/gh-calls")" = 1 ] && [ "$(field base-red-main-np state)" = null ] && echo "$red" | grep -qF "No repair ticket is admitted: its failed run 82 failed at a setup step"'
@@ -456,7 +458,7 @@ check "DS-1554 AC2 with no push grant, a red main failing only at an install ste
 # once, nothing admitted.
 printf '%s\n' '{"jobs":[{"name":"Lint","databaseId":7901,"conclusion":"failure","steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run tests","conclusion":"failure"}]}]}' > "$T/fx/run-79-jobs.json"
 api "repos/acme/widgets/check-runs/7901/annotations?per_page=100" '[{"annotation_level":"failure","message":"The action '"'"'Run tests'"'"' has timed out after 12 minutes."}]'
-redrec "$(isoago 60)"; jq '.repair_key = "base-red-main-to" | .checks[0].url = "https://github.com/acme/widgets/actions/runs/79/job/7901"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+redrec "$(isoago 0)"; jq '.repair_key = "base-red-main-to" | .checks[0].url = "https://github.com/acme/widgets/actions/runs/79/job/7901"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 : > "$T/gh-calls"
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
 check "a red main failing only on a step timeout has its run re-run once, and nothing is admitted" \
@@ -465,7 +467,7 @@ check "the job re-run for a timeout is kept with when" '[ "$(jq -r ".timeouts[-1
 # #1281: the same job timing out on main again, on a new run within the day, is too slow for its limit,
 # not unlucky: the repair is admitted rather than a second rerun.
 cp "$T/fx/run-79-jobs.json" "$T/fx/run-80-jobs.json"
-redrec "$(isoago 30)"; jq '.repair_key = "base-red-main-to2" | .checks[0].url = "https://github.com/acme/widgets/actions/runs/80/job/7901"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+redrec "$(isoago 0)"; jq '.repair_key = "base-red-main-to2" | .checks[0].url = "https://github.com/acme/widgets/actions/runs/80/job/7901"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1)
 check "#1281: the same job timing out on main again within a day admits the repair, with no second rerun" \
   '! grep -q "^run rerun 80" "$T/gh-calls" && [ "$(field base-red-main-to2 state)" = "\"running\"" ]'
@@ -474,7 +476,7 @@ q set base-red-main-to2 state=done session_id=null; q drop base-red-main-to2
 # second repair: it is noted on the open one, on its row and in its ticket file. (A parked one has stalled,
 # DS-1125, and is replaced instead: test_pass_base_repair_stalled.mjs.)
 q add base-red-main-20261123000000 Bug A; q set base-red-main-20261123000000 state=done result.pr=950 branch=fix/base-red-main-20261123000000
-redrec "$(isoago 60)"; jq '.repair_key = "base-red-main-20261123050000" | .since = "2026-11-23T05:00:00Z" | .checks[0].url = null' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+redrec "$(isoago 0)"; jq '.repair_key = "base-red-main-20261123050000" | .since = "2026-11-23T05:00:00Z" | .checks[0].url = null' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1)
 check "a second red while a repair ticket is open admits no second ticket, and is noted on the open one" \
   '[ "$(field base-red-main-20261123050000 state)" = null ] && [ "$(field base-red-main-20261123000000 red_again | jq -r .key)" = base-red-main-20261123050000 ] && grep -qF "went red again since this ticket was made: Lint" "$T/state-fb/tickets/base-red-main-20261123000000.md"'

@@ -202,6 +202,16 @@ fieldtree git2 'why: "fetching the head failed: fatal: git upload-pack: not our 
 cmp "$T/git1" "$T/git2"
 check "DS-819 AC3 git's two wordings of one refused fetch are not reported" "$same0"
 
+# A red spell's longest phase is picked by comparing wall times; its phases are not.
+spell(){ printf 'main: RED BASE spell over, red 2m from 2026-01-02T03:04:05Z: %s (longest: %s)' "$1" "$2"; }
+fieldtree spell1 '' "$(spell 'detected → repair spawned 1m, repair spawned → green 1m' 'detected → repair spawned')"
+fieldtree spell2 '' "$(spell 'detected → repair spawned 1m, repair spawned → green 1m' 'repair spawned → green')"
+cmp "$T/spell1" "$T/spell2"
+check "a red spell whose longest phase alone differs is not reported" "$same0"
+fieldtree spell3 '' "$(spell 'detected → green 2m' 'detected → green')"
+cmp "$T/spell1" "$T/spell3"
+check "a red spell with a phase the base's had not is still listed" '[ $rc = 1 ] && echo "$out" | grep -qF "  output head: main: RED BASE spell over, red <TIME> from <TIME>: detected → green <TIME> (longest: <PHASE>)"'
+
 # DS-1072 AC6 a stack frame in the tree's pass.mjs at another line, as a head that only moved lines prints
 # it, is the same frame; an error whose text differs at the same frame is still listed.
 fieldtree frame1 'why: `boom at ${import.meta.url}:4909:40`' 'Error: boom\n    at main (${import.meta.url}:4909:40)\n    at run (${import.meta.url.slice(7)}:242:24)'

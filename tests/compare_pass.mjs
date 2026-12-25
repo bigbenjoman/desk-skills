@@ -142,6 +142,9 @@ const PORT = /\b(port[= ]|localhost:|127\.0\.0\.1:)(\d{2,5}\b(?!â€¦)|\d{1,5}(?=â
 const SID = /passsetup[A-Za-z0-9]{6}\b/g;
 // git words one refused fetch differently, depending on which side of the connection reports it first.
 const UPLOAD_PACK = /\bfatal: (?:remote error: |git )?upload-pack: /g;
+// Which phase of a red spell took longest (base-red-spells.mjs spellWords) compares wall times, so the
+// load of the machine picks it between two close ones. The phases and their times are still compared.
+const LONGEST = /(: RED BASE spell over, .*\(longest: )[^()]+(?=\))/g;
 // A stack frame or error header in a script of the tree ("<TREE>/desk/bin/pass.mjs:4909:40"): a head
 // that only moved lines in that script prints another line number for the same frame, so the line
 // and column are masked, and the script's path and the text around it are still compared.
@@ -162,7 +165,8 @@ function normalizer(roots) {
       .replace(PID, '$1<PID>')
       .replace(SLUG, '$1-<HASH>')
       .replace(SID, '<SID>')
-      .replace(UPLOAD_PACK, 'fatal: upload-pack: ');
+      .replace(UPLOAD_PACK, 'fatal: upload-pack: ')
+      .replace(LONGEST, '$1<PHASE>');
   };
 }
 
