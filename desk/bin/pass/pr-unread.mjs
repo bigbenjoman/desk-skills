@@ -9,14 +9,16 @@ import { set, waitOn } from './shared.mjs';
 export const UNREAD_LIMIT_MS = 60 * 60 * 1000;
 
 // The reads that failed this pass: `why` maps a PR number, as text, to the first reason noted for it, or to
-// null for one held back for GitHub's budget (`held()`), which says nothing of the PR.
+// null for one held back for GitHub's budget (`held()`), which says nothing of the PR. `unread` is every PR
+// whose status the status step did not read, those left for the budget included: the outage hold keeps what
+// it holds of them (fix-tries.mjs outagePlan).
 export function prUnreads(held) {
   const why = new Map();
-  return { why, note: (n, reason) => { if (!why.has(String(n))) why.set(String(n), held() ? null : String(reason || 'the read gave no reason').trim().split('\n').pop()); } };
+  return { why, unread: new Set(), note: (n, reason) => { if (!why.has(String(n))) why.set(String(n), held() ? null : String(reason || 'the read gave no reason').trim().split('\n').pop()); } };
 }
 
-// The snapshot: { tickets, why (prUnreads'), unread (every PR whose status was not read this pass, those
-// left for the budget included), dry, at (the pass's time), causeOf(t) (whose step the ticket's line is) }.
+// The snapshot: { tickets, why and unread (prUnreads'), dry, at (the pass's time), causeOf(t) (whose step the
+// ticket's line is) }.
 // Actions: `set`, `out` and `report`, as pass/undraft.mjs has them.
 export function* decideUnread({ tickets, why, unread, dry, at, causeOf }) {
   const unasked = new Set([...unread].map(String));

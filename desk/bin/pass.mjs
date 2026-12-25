@@ -840,7 +840,11 @@ import {
 import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import { runStalls } from './pass/merge-stall-run.mjs';
-import { driverList, mergeStalls, syncWaits } from './pass/merge-stall.mjs';
+import {
+  driverList,
+  mergeStalls,
+  syncWaits,
+} from './pass/merge-stall.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
 import {
   decideClaimRelease,
@@ -860,7 +864,11 @@ import {
 } from './pass/parks.mjs';
 import { keptIn } from './pass/pr-changes.mjs';
 import { prFacts } from './pass/pr-facts.mjs';
-import { branchPrOf, listsPath, prLists } from './pass/pr-lists.mjs';
+import {
+  branchPrOf,
+  listsPath,
+  prLists,
+} from './pass/pr-lists.mjs';
 import * as PRR from './pass/pr-read.mjs';
 import {
   decidePrStatus,
@@ -870,7 +878,7 @@ import {
   statusOfView,
   tookPostMerge,
 } from './pass/pr-status.mjs';
-import { decideUnread, prUnreads } from './pass/pr-unread.mjs';
+import * as PUN from './pass/pr-unread.mjs';
 import { openPromotion } from './pass/promotion-open.mjs';
 import {
   decideEpicPr,
@@ -8335,9 +8343,7 @@ PASS_CLOCK.mark('PR reads'); // Held tickets. Each finished blocker's PR is look
 const qNow = queue();
 const heldNow = Object.values(qNow.tickets).filter(isHeld);
 const prStates = {};
-// The PRs whose read failed this pass: the outage hold keeps what it holds of them (fix-tries.mjs outagePlan).
-const prUnread = new Set();
-const UNREADS = prUnreads(() => holdWhy({ identity: identityOf(process.env) })); // why each PR read failed (pass/pr-unread.mjs)
+const UNREADS = PUN.prUnreads(() => holdWhy({ identity: identityOf(process.env) })); // the PRs not read this pass, and why
 // Each done ticket's PR is read once a pass (pass/pr-status.mjs decidePrStatus), and kept on the ticket
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
 // answered from the tick's batched read, the GitHub mirror's copy or a live read (pass/pr-read.mjs
@@ -8581,11 +8587,10 @@ runSteps({
     adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
-      const lost = (why) => UNREADS.note(a.pr, why), s = prStatusReads[a.pr] ?? readPrStatus(a.pr, { unread: lost, gone: lost });
+      const lost = (why) => UNREADS.note(a.pr, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost });
       // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
       if (!s) { lost('gh pr view gave no status for it'); const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
-      prStatusReads[a.pr] = s;
-      return s && withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
+      return withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `pr_status=${JSON.stringify(a.status)}`, ...(a.seen ? [`fix.seen=${JSON.stringify(a.seen)}`] : [])); if (a.seen && t?.fix) t.fix.seen = a.seen; },
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
@@ -8620,7 +8625,7 @@ runSteps({
     lists: (a) => {
       drafts.push(...a.drafts); undrafted.push(...a.undrafted); reopens.push(...a.reopens);
       Object.assign(prStates, a.prStates); merges.push(...a.merges);
-      for (const n of a.unread ?? []) prUnread.add(n);
+      for (const n of a.unread ?? []) UNREADS.unread.add(n);
       unknownMergers += a.unknownMergers ?? 0;
     },
   },
@@ -9003,7 +9008,7 @@ runSteps({
 });
 runSteps({
   name: 'outage',
-  snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(CTX), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
+  snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(CTX), now: Date.now(), unread: UNREADS.unread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
     baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.classPerm('ci-rerun'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
@@ -9065,8 +9070,7 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
-runSteps({ name: 'unread PRs', decide: decideUnread, handlers: OUT_HANDLERS, report,
-  snapshot: () => ({ tickets: queue().tickets, why: UNREADS.why, unread: prUnread, dry: DRY, at: PASS_AT, causeOf: (t) => whoseStep(t, 'step', { code: 'unread' }) }) });
+runSteps({ name: 'unread PRs', decide: PUN.decideUnread, handlers: OUT_HANDLERS, report, snapshot: () => ({ ...UNREADS, tickets: queue().tickets, dry: DRY, at: PASS_AT, causeOf: (t) => whoseStep(t, 'step', { code: 'unread' }) }) });
 // The last step that uploads has run.
 settleUploadFaults(CTX);
 // A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,
