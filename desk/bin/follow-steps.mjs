@@ -106,9 +106,9 @@ const ORDER = String.raw`(?:^|[.;:,(]\s*|\b(?:please|then|(?<!\b(?:after|once|wh
 // What a deploy left to read, or how one went.
 const RESULT = String.raw`\s+(?:logs?|status|history|records?|runs?|jobs?|workflows?|previews?|time|is|has|was|went|succeed\w*|finish\w*|pass\w*|fail\w*)\b`;
 const DEPLOY = new RegExp([
-  String.raw`\b(?:cdk|sam|serverless|sls|wrangler|firebase|fly|flyctl|copilot|eb|kamal|sst|prisma migrate)(?:\s+--?[\w-]+(?:[=\s]\s*(?!deploy\b)[\w./:@-]+)?)*\s+deploy\b`,
+  String.raw`\b(?:cdk|sam|serverless|sls|wrangler|firebase|fly|flyctl|copilot|eb|kamal|sst|prisma migrate)(?:\s+-[\w-]+(?:[=\s]\s*(?!deploy\b)[\w./:@][\w./:@-]*)?)*\s+deploy\b`,
   String.raw`\b(?:terraform|tofu|kubectl) apply\b`, String.raw`\bpulumi up\b`, String.raw`\bhelm (?:install|upgrade)\b`, String.raw`\bvercel\b[^.\n]*\s--prod\b`,
-  String.raw`\b(?:make|just|rake|npm run|bun run|(?:pnpm|yarn|turbo|nx)(?: run)?)\s+(?:--?\S+\s+)*(?:deploy|promote)(?::[\w:-]+)?(?![\w-])(?!${RESULT})`,
+  String.raw`\b(?:make|just|rake|npm run|bun run|(?:pnpm|yarn|turbo|nx)(?: run)?)\s+(?:-\S+\s+)*(?:deploy|promote)(?::[\w:-]+)?(?![\w-])(?!${RESULT})`,
   String.raw`(?:\b(?:run|execute|bash|sh|zsh|node|tsx|python3?)\s+(?:\S*/)?|${ORDER}\.{1,2}/(?:\S*/)?)(?!(?:check|verify|test|smoke)-)(?:[\w-]+-)?(?:deploy|promote)(?:-[\w-]+)?\.(?:sh|[cm]?[jt]s|py)\b`,
   String.raw`${ORDER}(?:re-?)?deploy\b(?!-|${RESULT})`,
   String.raw`\b(?:run|start|trigger|dispatch)\s+(?:(?:the|a|its|this)\s+)?(?:[\w-]+\s+)?deploy(?:ment)?\b(?!\.(?:test|spec)\b|\s+(?:checks?|tests?|logs?)\b)`,

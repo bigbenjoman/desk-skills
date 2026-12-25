@@ -59,6 +59,8 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
   const READS = ['check the page loads after the deploy', 'the deploy went out on main', 'check the build, deploy logs and alarms', 'the deploy workflow run is green', 'check deploy-notes.md names the ticket', 'cdk diff shows no change',
     'After merge and deploy, check the settings page', 'once the PR is merged and deployed, open the page', 'Confirm CI is green and deploy previews load', 'run scripts/check-deploy.sh', 'read scripts/deploy.sh for the flag'];
   for (const s of READS) t(`DS-1816 AC2 reading what a deploy did is no deploy: ${s}`, deployStep(s), false);
+  const from = performance.now();
+  t('DS-1816 AC2 a long run of flags is read at once', [deployStep(`cdk${' --a'.repeat(28)} synth`), deployStep(`make${' --a'.repeat(28)} build`), performance.now() - from < 1000].join(), 'false,false,true');
 }
 // issue-1936 AC1 AC3: who can do a follow item. A session where every step names a command, a record or
 // a PR's checks; a person where any step needs a sign-in, a judgement, a row or a person-step label.

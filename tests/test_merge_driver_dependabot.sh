@@ -213,6 +213,16 @@ check "DS-1816 AC3: the green one's wait for a review is recorded with its head,
 vp 402 "$SHA402" "$CLEAN"; rvloop
 check "DS-1816 AC3: once it is clean-reviewed there, that record goes" '[ ! -e "$SD/unreviewed-402" ] && echo "$out" | grep -q "#402 green at d40222222"'
 
+db_prs latebehind "402|$SHA402|false|SUCCESS|$MINOR_T"; aged 402 8; vp 402 "$SHA402" -
+jq '.["402"].mergeState = "BEHIND"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+late_config latebehind none no on on; rvloop
+check "DS-1816 AC3: one BEHIND the base, which is not updated before its review, waits for that review too" '[ "$(cat "$SD/unreviewed-402")" = "$SHA402" ] && echo "$out" | grep -q "#402 BEHIND at"'
+printf '7\t%s\tleave\n' "$MINOR_T" > "$SD/dependabot-ask-402"; rvloop
+check "DS-1816 AC3: one the person chose leave on, at this title, waits for none" '[ ! -e "$SD/unreviewed-402" ] && echo "$out" | grep -q "#402 BEHIND at"'
+jq '.["402"].mergeState = "CLEAN"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rm -f "$SD/dependabot-ask-402"
+sed 's#| Local review command | `[^|]*` |#| Local review command | `none` |#' "$RV_CONFIG" > "$T/config-db-latehand.md"; RV_CONFIG="$T/config-db-latehand.md"; rvloop
+check "DS-1816 AC3: with no local review command, it is recorded as the person's to merge" '[ "$(cat "$SD/unreviewed-402")" = "$SHA402 by-hand" ] && echo "$out" | grep -q "so a person reviews and merges it"'
+
 db_prs lateprod "402|$SHA402|false|SUCCESS|$MINOR_T"; aged 402 8
 late_config lateprod none yes on on; rvloop; rvloop
 check "DS-1816 AC5: where merging deploys production, it waits on the person's merge or leave" '[ -z "$(merged)" ] && [ "$(asks 402)" = 1 ] && echo "$out" | grep -q "waiting on the person'"'"'s merge or leave"'

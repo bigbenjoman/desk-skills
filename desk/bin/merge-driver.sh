@@ -2064,10 +2064,16 @@ dependabot_drop_asks(){
 }
 
 # dependabot_unreviewed <n>: `unreviewed-<n>` holds the head of a Dependabot PR whose last try found it
-# green and held only for want of a clean review there (UNREVIEWED), and is gone after any other try. The
-# check-in's list asks the person for that review from it (ask-groups.mjs dependabotBumps).
+# green and held for want of a clean review there (UNREVIEWED), with ` by-hand` after it where no review
+# can be read, so a person merges it; it is gone after any other try. The check-in's list asks the person
+# from it (ask-groups.mjs dependabotBumps). One they chose leave on at this title is theirs already.
 UNREVIEWED=""
-dependabot_unreviewed(){ if [ -n "$UNREVIEWED" ]; then printf '%s\n' "$UNREVIEWED" > "$SD/unreviewed-$1"; else rm -f "$SD/unreviewed-$1"; fi; }
+dependabot_unreviewed(){
+  local was="" seen=""
+  [ ! -f "$SD/dependabot-ask-$1" ] || IFS="$TAB" read -r _ was seen < "$SD/dependabot-ask-$1" || true
+  if [ "$seen" = leave ] && [ "$was" = "$(jq -r --argjson n "$1" '.[] | select(.number == $n) | .title' "$LIST_DEPENDABOT" 2>/dev/null)" ]; then UNREVIEWED=""; fi
+  if [ -n "$UNREVIEWED" ]; then printf '%s\n' "$UNREVIEWED" > "$SD/unreviewed-$1"; else rm -f "$SD/unreviewed-$1"; fi
+}
 
 # dependabot_tap <n> <sha> <title> <level> -> 0 once the person chose merge on the PR's one ask. Raises the
 # ask the first time; logs why it holds otherwise. Called only where merging deploys production.
@@ -2625,6 +2631,10 @@ EOF_RESOLVE
       return 1 ;;
     BEHIND)
       approval_clear "$key"
+      # It is not updated before its review, so a Dependabot PR's is asked for here, whoever's turn it is.
+      if [ -n "$DEPENDABOT_PR" ] && [ "$state" = pass ] && unreviewed "$n" "$key" "$g"; then
+        case "$NOT_NEXT" in "it has no clean review"*) UNREVIEWED="$sha" ;; esac
+      fi
       # Only the next in order is brought up to date: updating every PR behind a moving base restarts
       # their checks each time it moves, for PRs that cannot merge yet anyway. A red one is updated where its
       # red is the base's (stale_base); red only on checks the written waiver covers, it takes its turn as a
@@ -2742,7 +2752,7 @@ EOF_RESOLVE
   elif [ -n "$TICKETLESS" ] && [ -z "$REVIEW_HOLD" ] && [ -z "$external_ok" ]; then
     # No worker reviews a PR no ticket owns, so with no review to read at its head it is a person's to merge.
     disarm "$n" "$g"
-    rm -f "$SD/green-$n" "$SD/held-$n"
+    rm -f "$SD/green-$n" "$SD/held-$n"; UNREVIEWED="$sha by-hand"
     log "#$n $label at ${sha:0:9}, HELD: no review can be read at its head (§4 Local review command is unset or none) and no ticket owns it, so a person reviews and merges it"
     next_release "$n"; return 1
   elif [ -n "$REVIEW_HOLD" ]; then

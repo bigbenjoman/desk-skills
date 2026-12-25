@@ -32,6 +32,7 @@ import * as E from './desk-env.mjs';
 import { dollars, readLedger, repoName, reservations, utcDay } from './desk-spend.mjs';
 import { digestDir, markPage } from './digest.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { envsNeeded } from './env-access.mjs';
 import { deployStep } from './follow-steps.mjs';
 import { READS, collect, forSession, run } from './needs-you.mjs';
 import { pushClaim } from './needs-you-holds.mjs';
@@ -67,8 +68,9 @@ function checkAct(i) {
   const acts = new Set(i.steps.map(stepAct));
   return acts.has('deploy') ? 'deploy' : acts.size === 1 ? [...acts][0] : null;
 }
-// Whether step `s` is one on production: a deploy that names staging alone is not.
-const onProduction = (s) => ['prod', 'production', 'deploy'].includes(stepAct(s)) && !(deployStep(s.step) && /\bstaging\b/i.test(s.step) && !/\bprod(?:uction)?\b/i.test(s.step));
+// Whether step `s` is one on production, by its words, gate or §3 row: a deploy that names staging alone is not.
+const onProduction = (s) => envsNeeded(s.step, s).includes('production')
+  || (['prod', 'production', 'deploy'].includes(stepAct(s)) && !(deployStep(s.step) && /\bstaging\b/i.test(s.step) && !/\bprod(?:uction)?\b/i.test(s.step)));
 // The code of map root `x`: a ticket for an interactive session has none there, so what its question asks for.
 function rootAct(x) {
   if (x.authority !== OPEN_SESSION) return x.act ?? x.id;
@@ -392,17 +394,21 @@ function openPrs(slug, now) {
   if (kept) return kept;
   try { return E.repoPermissionOrUnset(slug, 'read-others') === 'yes' ? READS.othersPrs({ slug }) : []; } catch { return []; }
 }
-// Whether the merge driver last held PR `p` only for want of a clean review at its head (merge-driver.sh
-// dependabot_unreviewed). A read of GitHub that names no head takes the driver's word.
-function unreviewed(slug, p) {
-  try { const head = readFileSync(join(E.batchPaths(slug).state, 'merge-driver', `unreviewed-${p.number}`), 'utf8').trim(); return !p.headRefOid || p.headRefOid === head; } catch { return false; }
+// What PR `p` waits on a person for, where the merge driver last held it only for want of a clean review at its
+// head (merge-driver.sh dependabot_unreviewed), else null. A read of GitHub that names no head takes the
+// driver's word.
+function reviewAct(slug, p) {
+  try {
+    const [head, byHand] = readFileSync(join(E.batchPaths(slug).state, 'merge-driver', `unreviewed-${p.number}`), 'utf8').trim().split(' ');
+    return p.headRefOid && p.headRefOid !== head ? null : byHand ? 'bump' : 'bump-review';
+  } catch { return null; }
 }
 // Its Dependabot PRs to ask about: `bump`, one desk never merges, or `bump-review`, one the merge driver tries
 // under the untended rule and holds for a review, as no worker reviews it.
 function dependabotBumps(slug, now) {
   const late = untendedMode((id) => rowOf(slug, id)) === 'on';
   return openPrs(slug, now).filter((p) => isDependabot(p.author?.login)).flatMap((p) => {
-    const act = bumpLevel(p.title) === 'major' ? 'bump' : late && untended(p, now) && unreviewed(slug, p) ? 'bump-review' : null;
+    const act = bumpLevel(p.title) === 'major' ? 'bump' : late && untended(p, now) ? reviewAct(slug, p) : null;
     return act ? [{ number: p.number, title: p.title, createdAt: p.createdAt, act }] : [];
   });
 }
