@@ -85,7 +85,7 @@ const unfiled = (kind, name, dir) => (kind === GO ? goRow({ name, dir, source: '
 //        `name` acts on a restricted one, onTheirs(kind, dir, email): whether the sign-in in folder `dir`, to
 //        `email` by its check, is on the account of one that is or may be another owner's, claudeDefaultHidden():
 //        whether the file's Claude default is not known to be yours, numbered(n): whether
-//        subscription #n is restricted, or for no number whether a found one is, pool(kind, name): the number of
+//        subscription #n is restricted, pool(kind, name): the number of
 //        the first login of yours on its account, names(text): whether a text names a restricted one, or while whose every login is cannot be told, none of yours, mayName(text): whether it
 //        could name one, by a word a login of yours of another kind has too, or by quoting a row of the file that
 //        cannot be read and is not known to be yours }
@@ -177,7 +177,7 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
   // line reads the server's own folder (desk-q-model usageOf), which no row says is yours.
   const claude = toolDefault(file, 'claude');
   const defaultHidden = !alone && !(claude &&[...mine, ...foundMine].some((s) => s.tool === 'claude' && s.dir === claude.dir));
-  return { restricted, yourAccount, hides, reaches, onTheirs, claudeDefaultHidden: () => defaultHidden, numbered: (n) => (n == null ? foundTheirs.length > 0 : theirs.some((s) => s.n === n)),
+  return { restricted, yourAccount, hides, reaches, onTheirs, claudeDefaultHidden: () => defaultHidden, numbered: (n) => theirs.some((s) => s.n === n),
     pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names, mayName };
 }
 

@@ -570,7 +570,6 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       writeFileSync(env.DESK_SUBSCRIPTIONS, text);
       t(`DS-1884 AC3 and one whose folder has a name of its own, where its row ${how}`, await shown(), { names: ['personal', 'spare'], leaks: false });
     }
-    t('DS-1884 AC3 a usage line of a login with no number is left out while a found one is theirs', O.subscriptionOwners().numbered(null), true);
     t('DS-1884 AC3 nor can a write by that folder\'s name list it', (await api('POST', '/api/logins', { op: 'default', tool: 'claude', name: 'theirs' })).status, 403);
     renameSync(THEIRS, WORK);
     const spareRow = kept.split('\n').find((l) => l.startsWith('| `claude` | `spare` |'));

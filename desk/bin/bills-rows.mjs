@@ -2,6 +2,7 @@
 // read this month. A bill is one source of costs.md: a GitHub repo, a Vercel team, an AWS profile or a Neon org.
 // What no name owns is a bill of its own where a supplier charges it apart: a GitHub account's remainder is its own
 // call, and a Vercel team's or Neon org's plan is charged to no name where the team or org bills several.
+import { awsHas, neonHas, samePeriod } from './cost-cache.mjs';
 import { SUPPLIERS } from './costs.mjs';
 import { andList } from './needs-you-contract.mjs';
 
@@ -17,14 +18,13 @@ function holderOf(profiles, key) {
 // Whether each supplier's source `e` was read for `month`, by supplier. A source charged nothing was read.
 function readFor(cache, month) {
   const { github, vercel, aws, neon } = cache ?? {};
-  const now = (period) => period?.year === month.year && period?.month === month.month;
-  const inOrg = (o) => !!o?.usage && !o.cantRead && now(o.period);
-  const org = (e) => now(neon?.period) && (e.plan === 'free' || inOrg(neon.orgs?.[e.orgId]));
+  const now = (period) => samePeriod(period, month);
+  const org = (e) => now(neon?.period) && (e.plan === 'free' || neonHas(neon.orgs?.[e.orgId], month));
   return {
     github: (e) => now(github?.period) && typeof github.repos?.[e.key]?.total === 'number',
     account: (name) => now(github?.period) && typeof github.shared?.[name]?.total === 'number',
     vercel: (e) => now(vercel?.period) && !!vercel.teams?.[e.teamId]?.lines,
-    aws: (e) => { const p = holderOf(aws?.profiles ?? {}, e.key); return !!p?.lines && now(p.period); },
+    aws: (e) => awsHas(holderOf(aws?.profiles ?? {}, e.key), month),
     // An org's use can be read and a name on it still have no figure, as a unit has no price (cost-cache.mjs neonCharges).
     neon: (e) => org(e) && typeof neon.names?.[e.name]?.total === 'number',
     org,
