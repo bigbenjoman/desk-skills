@@ -20,7 +20,7 @@
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXIT, crashShowsPerson, designHold } from './batch-state.mjs';
+import { EXIT, crashShowsPerson, designHold, personStepPark } from './batch-state.mjs';
 import * as E from './desk-env.mjs';
 import { dollars, readLedger, repoName, reservations, utcDay } from './desk-spend.mjs';
 import { digestDir, markPage } from './digest.mjs';
@@ -75,7 +75,9 @@ function mapAsks(view, items) {
     const members = all.filter((x) => x.desk_may_act === 'no' && !x.dead && (!x.authority.startsWith('session:') || x.authority === OPEN_SESSION)).map((x) => {
       const m = { id: x.id, kind: x.kind, act, repos: [x.repo ?? r.slug], batch: x.batch, key: x.key, pr: ['pr', 'epic-pr'].includes(x.kind) ? Number(x.key.replace(/\D/g, '')) : null, ticket: x.ticket ?? null,
         item: null, since: x.since, what: x.action, detail: one(x.question) || null };
-      return { x, m, who: handedTo(itemFor(inEach(m)[0], items)) ?? (x.who === r.me || x.authority === OPEN_SESSION ? null : x.who) };
+      const own = itemFor(inEach(m)[0], items);
+      if (own && x.kind === 'ticket') m.own_pr = itemPr(own);
+      return { x, m, who: handedTo(own) ?? (x.who === r.me || x.authority === OPEN_SESSION ? null : x.who) };
     });
     return [...new Set(members.map((y) => y.who))].map((who) => {
       const theirs = members.filter((y) => y.who === who), roots = theirs.map((y) => y.x), [first] = roots;
@@ -106,8 +108,8 @@ function membersOf(asks) {
 }
 // Member `m` in each of its repos, as { ...m, repo }: itemFor and asksAbout read one repo's items.
 const inEach = (m) => m.repos.map((repo) => ({ ...m, repo }));
-// What other items call member `m`: its key, and for a PR its ticket's and its number.
-const namesOf = (m) => [m.key, m.ticket, m.pr && `#${m.pr}`].filter(Boolean);
+// What other items call member `m`: its key, for a PR its ticket's, and the number of the PR it is or has.
+const namesOf = (m) => [m.key, m.ticket, (m.pr || m.own_pr) && `#${m.pr || m.own_pr}`].filter(Boolean);
 
 // The item of its batch or repo that a PR's ask of each code is, where it is not the PR's own.
 const BATCH_ITEM = { 'base-push': 'base-push', sync: 'base-sync', reviewer: 'reviewer' };
@@ -183,6 +185,7 @@ function whyLeft(m, i, keys, verb) {
   if (verb === 'not-now' && beyond.length) return `${i.t.key} also waits on ${beyond.join(', ')}, which this group does not ask about. Put that one off on its own.`;
   if (verb !== 'not-now' && waitAsk(i, m)) return `${i.t.key} waits on ${m.key} but asks something of its own, which ${verb} here does not say. Answer that one on its own.`;
   if (verb !== 'not-now' && heldOn(i, m.key)) return `${i.t.key} is held behind ${m.key} and asks whether to start without it, which ${verb} here does not say. Answer that one on its own.`;
+  if (personStepPark(i.t)) return `${i.t.key} is your own step, which no worker takes. Once it is Done in Jira, drop it from the batch on its own.`;
   return `${verb} does not answer ${i.t.key}, which takes ${i.actions.map(([a]) => a).join(', ')}. Answer that one on its own.`;
 }
 // Whether item `i` still asks what member `m` was listed as asking: a ticket may have parked again since.
@@ -199,7 +202,8 @@ function actionFor(i, verb, words = '') {
   // Done on a ticket for a session says the person finished it; what they saw goes to its worker instead.
   if (i.kind === 'session' && verb === 'done' && words && !i.t.park?.session_step) return takes.includes('resume') ? 'resume' : null;
   if (takes.includes(verb)) return verb;
-  return (['parked', 'triage', 'session'].includes(i.kind) ? STANDS_FOR[verb] ?? [] : []).find((a) => takes.includes(a)) ?? null;
+  // No worker takes the person's own step back, so no answer stands for sending it to one.
+  return (['parked', 'triage', 'session'].includes(i.kind) && !personStepPark(i.t) ? STANDS_FOR[verb] ?? [] : []).find((a) => takes.includes(a)) ?? null;
 }
 
 // ---- the price of a paid run -------------------------------------------------------------------
@@ -373,14 +377,16 @@ export function answerGroup({ n, verb, text = '', dir = digestDir(), now = Date.
     const each = inEach(member).map((m) => {
       const i = itemFor(m, items);
       const { on, left } = asksAbout(m, items, keys, verb, words);
-      for (const x of [i, ...on, ...left]) reached.add(x);
+      reached.add(i);
       if (!i && !on.length && !left.length) {
         if (!listed(m) && !m.asked.includes(m.repo)) return null;
         refuse(m, 'needs-you has no item for it now. Run list again, and answer it there if it is still listed.');
         return false;
       }
       if (i && !asksSame(m, i)) { refuse(m, 'it asks something else since this list was built. Run list again.'); return false; }
-      if (i) (actionFor(i, verb, words) ? on : left).unshift(i);
+      // Its own item last: done there can take the item of the ticket's step off the list before it is recorded.
+      if (i) (actionFor(i, verb, words) ? on : left).push(i);
+      for (const x of [...on, ...left]) reached.add(x);
       for (const x of left) refuse(m, whyLeft(m, x, keys, verb));
       return on.map((x) => recordOn(x, actionFor(x, verb, words))).every(Boolean) && !left.length;
     });

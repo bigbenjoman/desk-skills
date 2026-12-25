@@ -357,21 +357,40 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
     'DP-1': { state: 'parked', lane: 'A', park: { question: labelPark({ labels: ['sam-step'] }, ['sam-step']), since: ago } }, 'DP-2': { ...open(21), merge_after: 'DP-1' },
     'DR-1': { ...open(22), gap_step: { pr: 22, routed: { to: 'Joni Park', role: 'designer', at: ago, ask: 'Which layout?' } } },
     'DQ-1': asks('Which colour?', ago, { lane: 'A' }),
+    'DS-1': { state: 'parked', lane: 'C', park: { question: labelPark({ labels: ['sam-step'] }, ['sam-step']), since: ago } }, 'DS-2': { ...open(23), merge_after: 'DS-1' },
+    'DW-1': asks('Which size?', ago, { lane: 'A', result: { pr: 31 } }), 'DX-1': asks('Which font?', ago, { lane: 'A' }),
   });
   const state = join(process.env.HOME, '.desk-autopilot', 'acme__both');
   writeFileSync(join(state, 'triage', 'DQ-1.json'), JSON.stringify({ priority_proposal: { to: 'P1', label: 'raise' } }));
   const wait = addAsk(state, 'PR #22 now needs your merge.', Date.now(), { until: ['DR-1'] }).id;
   const about = addAsk(state, 'Add the closing line to the body of DQ-1.', Date.now(), { on: 'DQ-1' }).id;
+  const byPr = addAsk(state, 'Read the review of #31.', Date.now(), { until: ['#31'] }).id, onChanged = addAsk(state, 'Admit DX-1.', Date.now(), { until: ['DX-1'] }).id;
   const l = askList(), g = (test) => l.groups.find((x) => x.members.some((m) => m.repos.includes('acme__both') && test(m)));
   const step = g((m) => m.key === 'DP-1'), gaps = g((m) => m.ticket === 'DR-1'), question = g((m) => m.key === 'DQ-1');
+  const taken = cli('answer', String(step.n), 'done');
+  t('AC3 done on a person\'s step no worker takes is noted for what waits on it, and its row is refused by name with what clears it',
+    [step.recommendation.includes('answer done'), taken.code, /both step:DP-1: noted/.test(taken.out), /DP-1[^\n]*: not recorded, as DP-1 is your own step, which no worker takes/.test(taken.out)], [false, 11, true, true]);
   const done = cli('answer', String(step.n), 'not-now', 'Sam Person');
   t('AC3 an answer on a person\'s step reaches its row and the item of what waits on it', [done.code, /both DP-1: put off/.test(done.out), /both step:DP-1: put off/.test(done.out)], [0, true, true]);
   t('AC3 a PR whose gaps were routed to someone is asked of them, and its answer is not refused', [gaps?.who, gaps?.recommendation], ['Joni Park', 'send Joni Park one message about all of it, then answer not-now']);
   const off = cli('answer', String(gaps.n), 'not-now');
   t('AC3 not-now reaches the note that it was routed, and an ask that waits on its ticket', [off.code, /routed:DR-1: put off/.test(off.out), new RegExp(`ask:${wait}: put off`).test(off.out)], [0, true, true]);
   const said = cli('answer', String(question.n), 'answer', 'Blue.');
+  // Done asks GitHub whether a PR naming the ticket is open: this stand-in for gh has none.
+  const gh = join(T, 'gh-none'), path = process.env.PATH;
+  mkdirSync(gh, { recursive: true });
+  writeFileSync(join(gh, 'gh'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 });
+  process.env.PATH = `${gh}:${path}`;
+  const finished = cli('answer', String(g((m) => m.key === 'DS-1').n), 'done');
+  process.env.PATH = path;
+  t('AC3 done finishes the person\'s step, and no item of it is refused for having gone', [finished.code, /both step:DS-1: noted/.test(finished.out), JSON.parse(readFileSync(queueOf('acme__both'), 'utf8')).tickets['DS-1'].state, finished.code ? finished.out : ''], [0, true, 'done', '']);
+  const numbered = cli('answer', String(g((m) => m.key === 'DW-1').n), 'not-now');
+  t('AC3 not-now reaches an ask that waits on a parked ticket\'s PR by its number', [numbered.code, new RegExp(`ask:${byPr}: put off`).test(numbered.out)], [0, true]);
   t('AC3 what else names a member is named as still on the list, and the answer is recorded', [said.code, said.out.split('\n').find((x) => x.includes('this answer leaves'))?.split('leaves ')[1]],
     [0, `both ask:${about}, both proposal:DQ-1 on your list, as each asks something else. Answer each on its own.`]);
+  place('acme__both', { 'DX-1': asks('May I spend $40?', new Date().toISOString(), { lane: 'A' }) });
+  const changed = cli('answer', String(g((m) => m.key === 'DX-1').n), 'not-now');
+  t('AC3 where a member asks something else since, the ask that waits on it is named as left too', [changed.code, /DX-1[^\n]*: not recorded, as it asks something else/.test(changed.out), changed.out.includes(`leaves both ask:${onChanged} on your list`)], [11, true, true]);
 }
 {
   // A step needs-you lists as another person's is asked of them, whoever the map has it with.
