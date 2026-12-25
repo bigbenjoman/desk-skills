@@ -146,4 +146,12 @@ check "DS-687 AC6: a step that holds the merge, called needed to build, is a ful
 check "DS-687 AC6: a step that holds the merge, called not needed, is still a merge-only gate" \
   '[ "$(qg SV-5005 .state)" = triaged ] && [ "$(qg SV-5005 .merge_after)" = OPS-2 ] && [ "$(decisions "[.[] | select(.ticket == \"SV-5005\")] | length")" = 0 ]'
 
+# ---- DS-1922: a promise finding another repo raised is asked about, not started; one raised here plans ----
+raised(){ rec "$1" '[]'; jq -c --arg r "$2" '. + {raised_in: [$r]}' "$T/state/triage/$1.json" > "$T/raised.json"; mv "$T/raised.json" "$T/state/triage/$1.json"; }
+raised SV-6001 acme__other; raised SV-6002 acme__widgets
+plan SV-6001 SV-6002
+check "DS-1922 AC1: a promise finding another repo raised is a question naming that repo" \
+  '[ $rc -eq 11 ] && [ "$(qg SV-6001 .open_questions)" = 1 ] && printf "%s\n" "$out" | grep -qF "[SV-6001] its promise finding was raised in acme__other, not in acme__widgets"'
+check "DS-1922 AC1: one this repo raised starts with no question" '[ "$(qg SV-6002 .state)" = triaged ] && [ "$(qg SV-6002 .open_questions)" = 0 ]'
+
 echo "outside blockers: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

@@ -108,6 +108,7 @@ import { ownRow, ownPerm, rowUnset, readAssignee, ownTicket, ownPlan, unownedLin
 import { DRAFTED_NOTE, changesClause, draftedCriteria, fillTicket, noTestableOutcome, numberedCriteria } from './ticket-fill.mjs';
 import { DEAD_ROOTS_ROW, breakOf, buildGraph, deadRootsMode, deadWords, graphOptions, loadBatches, personMoves } from './wait-graph.mjs';
 import { keysOf } from './desk-q-model.mjs';
+import { raisedElsewhere } from './raised-in.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const INTAKE_EVERY_MS = 15 * 60 * 1000;
@@ -172,9 +173,11 @@ const criteriaDrafted = (r) => {
 const coveredRefusal = (r, state = null) => coveredOn(r, state ?? E.stateDir());
 
 // A ticket labelled as the person's step (labelPark) has none: it is admitted parked on it, whatever its
-// lane, lint or questions, since no worker takes it.
+// lane, lint or questions, since no worker takes it. A promise finding raised in another repo is kept out
+// first, whatever its label and config §3b "Triage rules first" (triage-rules.mjs saves the model call at on).
 export function intakeReasons(r) {
-  const out = [];
+  const away = r.raised_in ? raisedElsewhere(r, E.slugOf(E.ghRepo())) : null;
+  const out = away ? [away] : [];
   if (labelPark(r, E.personStepLabels(), E.personInputLabels())) return out;
   const covered = coveredRefusal(r);
   if (covered) out.push(coveredWhy(covered));
@@ -819,7 +822,7 @@ const laneSize = (rec) => `lane ${rec.lane ?? '?'}${rec.size ? `, size ${rec.siz
 // `refused`, blockers this call did not admit, are named as such.
 const heldText = ({ held = [], outside = [], merge = [], gates = [], free = [], onBase = [], base = null, onRelease = false }, refused = new Set()) => {
   const steps = merge.filter((k) => !gates.includes(k));
-  const done = (ks) => `${ks.join(', ')}${ks === steps ? ` (${ks.length === 1 ? "the person's step" : "the person's steps"})` : ''} ${ks.length === 1 ? 'is' : 'are'} Done`;
+  const done = (ks) => `${ks.join(', ')}${ks === steps ? ` (${ks.length === 1 ? "a person's step" : 'steps a person takes'})` : ''} ${ks.length === 1 ? 'is' : 'are'} Done`;
   return `${onRelease ? ', held until its release' : ''}${held.length ? `, held behind ${held.join(', ')}` : ''}${outside.length
     ? `, waiting for ${outside.map((k) => (refused.has(k) ? `${k} (not admitted in this call)` : k)).join(', ')}, outside the batch, until ${outside.length === 1 ? 'it is' : 'each is'} Done and on ${base ?? 'its base'}` : ''}${steps.length
     ? `, built now and merged only once ${done(steps)}` : ''}${gates.length
@@ -1506,7 +1509,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
       rec = f.rec;
     } catch (e) { say(`fill: ${key} not filled: ${e.message}`); }
     if (noTestableOutcome(rec)) {
-      const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit' });
+      const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit', on: key });
       say(`needs-you: ${added ? 'recorded' : 'already records'} writing acceptance criteria for ${key}`);
     }
     const covered = coveredRefusal(rec, state);
@@ -1882,7 +1885,7 @@ function dropOvertaken(state, a, { updated, queuesOf, prsOf }) {
 // recorded at, after its Jira writes. -> {lines}
 export async function readmitCovered(state = E.stateDir(), { now = Date.now(), updatedOf = (k) => jiraIssue(k)?.fields?.updated ?? null,
   admit = (k) => admitByHand([k], { state, by: 'answer' }), drop = (k, finding) => dropCovered(k, finding),
-  close = (k, pr) => closeMerged(k, pr, { ask: (text) => addAsk(E.repoStateOf(state), text) }), queuesOf = repoQueues, prsOf = everyPr, clock = () => Date.now() } = {}) {
+  close = (k, pr) => closeMerged(k, pr, { ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { on: k }) }), queuesOf = repoQueues, prsOf = everyPr, clock = () => Date.now() } = {}) {
   const lines = [];
   for (const a of coveredDrops(state, now)) {
     const said = (text) => lines.push(`intake: ${a.key} answered drop on its already-covered question: ${text}`);

@@ -285,6 +285,32 @@ S743=$(old_branch_edit fix/T-743 README.md); S744=$(old_branch_edit fix/T-744 RE
 stloop any "T-743 T-744"; stloop any "T-743 T-744"
 check "DS-1790 AC2 a ready PR whose files overlap main's change stays held behind the PR first in order, naming it" \
   '[ -z "$(merged)" ] && [ "$(updates 743)" = 1 ] && [ "$(updates 744)" = 0 ] && echo "$out" | grep -q "#744 green at ${S744:0:9}, but main changed README.md since its checks ran at .*, and it is not next in order (#743 is first) — HELD, not updated this loop"'
+# #744's own update was asked for before #743 took the turn: it is still named, and asked again past the bound.
+touch "$SD/updated-744-$S744"; stloop any "T-743 T-744"
+check "DS-1903 a green PR out of turn with an update pending is held for that update" \
+  '[ "$(updates 744)" = 0 ] && echo "$out" | grep -qE "#744 green at ${S744:0:9}, .*; update already requested at ${S744:0:9} \([0-9:]{5}Z\) — HELD for it to land"'
+touch -t 202001010000 "$SD/updated-744-$S744"; stloop any "T-743 T-744"
+check "DS-1903 and past the bound it is asked once more, out of turn" '[ "$(updates 744)" = 1 ] && [ -f "$SD/update-reask-744-$S744" ]'
+# DS-1903 AC4: a green PR whose update GitHub refuses until the day's cap is held with the refusal, in turn or out of it.
+S745=$(old_branch_edit fix/T-745 README.md); S746=$(old_branch_edit fix/T-746 README.md); st_prs 746 T-746 "$S746"; main_change README.md
+jq '."746".update_refused = "GraphQL: the branch is locked"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+for _ in 1 2 3 4 5; do rm -f "$SD/backoff-746"; stloop any T-746; done
+held746="#746 green at ${S746:0:9}, but main changed README.md since its checks ran at .*; GitHub refused the update of its branch at ${S746:0:9}: GraphQL: the branch is locked — HELD: gh pr update-branch already ran 4 times for it today .*, so a person clears what GitHub refused or updates the branch"
+check "DS-1903 AC4 a green PR refused until the cap is held, naming its head, the refusal and what is next" \
+  '[ -z "$(merged)" ] && [ "$(updates 746)" = 4 ] && echo "$out" | grep -q "$held746"'
+# #745, before it in order, joins and takes the turn.
+jq --arg s "$S745" '."745" = { head: "fix/T-745", base: "main", sha: $s, state: "open", draft: false, checks: [["test", "SUCCESS"]] }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add T-745 Task A; q set T-745 branch=fix/T-745 state=done result.pr=745
+rm -f "$SD/backoff-746"; stloop any "T-745 T-746"; stloop any "T-745 T-746"
+check "DS-1903 AC4 and is held the same way while another PR has the turn" \
+  '[ "$(updates 745)" = 1 ] && [ "$(updates 746)" = 4 ] && echo "$out" | grep -q "$held746" && ! echo "$out" | grep -q "#746 .*not next in order"'
+# A §4 Stale-check path changed: #748 is asked for whoever has the turn, so refusals reach the cap out of turn, its lift unused.
+S747=$(old_branch fix/T-747); S748=$(old_branch fix/T-748); st_prs 747 T-747 "$S747" 748 T-748 "$S748"; main_change pnpm-lock.yaml
+jq '."748".update_refused = "GraphQL: the branch is locked"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+for _ in 1 2 3 4 5; do rm -f "$SD/backoff-748"; stloop yes "T-747 T-748"; done
+held748="#748 green at ${S748:0:9}, but its checks are stale (main changed pnpm-lock.yaml since it branched at $(git -C "$T/repo" merge-base main "$S748" | cut -c1-9)); GitHub refused the update of its branch at ${S748:0:9}: GraphQL: the branch is locked — HELD: gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, so a person clears what GitHub refused or updates the branch, else it is asked again once it is next in order, or after 00:00 UTC"
+check "DS-1903 AC4 a stale PR refused until the cap out of turn is held, naming its head, the refusal and what is next" \
+  '[ -z "$(merged)" ] && [ "$(updates 747)" = 1 ] && [ "$(updates 748)" = 3 ] && [ ! -e "$SD/update-lift-748" ] && echo "$out" | grep -qF "$held748"'
 rm -f "$T/api-out.json"
 
 finish stale

@@ -17,6 +17,7 @@
 // leaves no timer, listener or other handle behind once it finishes. Each
 // per-tick cache's cap is also checked on its own: build-memo's held answers, usage-pace's parsed logs and
 // codex-usage's log readings.
+import { cleanEnv } from './desk_q_env.mjs';
 import {
   BIN,
   qPath,
@@ -156,9 +157,8 @@ const W2 = atRealSizes(withLogs(world(bigRepos), bigRepos), bigRepos);
 // On the default login whatever login runs the suite, as a screen opened from a terminal is: under a
 // worker's own CLAUDE_CONFIG_DIR desk-q reads none of the fixture's logs for its usage, the gzipped
 // rounds among them, and the frame measured is lighter than the one a terminal's desk-q draws.
-const env2 = { ...process.env, ...W2.env, TERM: 'xterm-256color' };
+const env2 = cleanEnv({ ...W2.env, TERM: 'xterm-256color' });
 delete env2.NO_COLOR;
-delete env2.CLAUDE_CONFIG_DIR;
 const p = spawn('python3', ['-B', join(HERE, 'lib', 'pty_run.py'), '160', '45', process.execPath, ...(FLAGS ?? []), LAUNCH, '--all'], { env: env2, cwd: W2.T, stdio: ['pipe', 'pipe', 'pipe'] });
 let text = '';
 p.stdout.setEncoding('utf8').on('data', (d) => { text += d; });
@@ -195,10 +195,8 @@ const dayRepos = repos(['day-a'], 40, STATES.filter((s) => s.state !== 'running'
 const W3 = withLogs(world({ ...dayRepos, voicepa: null }), dayRepos);
 // Probe children still run throughout, without starting one every four refresh timers.
 const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: DAY_RUN, NEW_EVERY: 25, MARK_EVERY: 20, PROBE_MS: 200 };
-const env3 = { ...process.env, ...W3.env };
-delete env3.CLAUDE_CONFIG_DIR;
 const r = spawnSync(process.execPath, [...(FLAGS ?? []), join(HERE, 'lib', 'desk_q_memory_child.mjs'), JSON.stringify(args)],
-  { env: env3, cwd: W3.T, encoding: 'utf8', timeout: 600000 });
+  { env: cleanEnv(W3.env), cwd: W3.T, encoding: 'utf8', timeout: 600000 });
 const out = r.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
 const at5 = out.find((o) => o.mark === '5min'), at24 = out.find((o) => o.mark === '24h'), end = out.find((o) => o.done);
 if (!at5 || !at24 || !end) console.log(r.stdout, r.stderr);

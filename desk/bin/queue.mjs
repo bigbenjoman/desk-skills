@@ -702,7 +702,7 @@ function finish(q, key, n, pr) {
   if (t.state === 'running') throw new Error(`${key} has a live worker (it is running), so its park is not finished yet: let it end, or stop it (queue.mjs stop ${key}): nothing recorded`);
   if (t.state !== 'parked') throw new Error(`${key} is ${t.state ?? 'in no state'}, not parked: finish records done only a parked ticket whose last step you finished`);
   if (isHeld(t)) throw new Error(`${key} is held (${t.park?.question}), not parked on a step of its own: nothing recorded`);
-  if (spinePark(t) || planPark(t)) throw new Error(`${key} waits on the person's answer (${t.park.question}), not on a step to finish, so only that answer moves it on: nothing recorded`);
+  if (spinePark(t) || planPark(t)) throw new Error(`${key} waits on an answer (${t.park.question}), not on a step to finish, so only that answer moves it on: nothing recorded`);
   if (t.park?.claim?.session) throw new Error(`${key} is claimed by interactive session ${t.park.claim.session}, which is working it: leave it to that session: nothing recorded`);
   if (isSpineOf(q, t) || ownsSpecsOf(q, t)) throw new Error(`${key} is ${isSpineOf(q, t) ? "its feature batch's spine" : 'a feature child that owns criteria'}, whose specs the pass checks when it records it done: requeue it to finish (queue.mjs requeue ${key}): nothing recorded`);
   refuseLeft(t, key, 'recorded done');
@@ -838,10 +838,10 @@ function openPrRefusal(t, key, pr) {
   const onReview = s && stuckFindings(s.why).length > 0;
   // Review gaps the person settles (a person's call, a measurement) take their answer on the PR.
   const held = gapsOnOpenPr(t);
-  const gaps = held ? `PR #${pr} is held on review gaps only the person settles (a person's call or a measurement): ${gapsRoute(key, pr, held, { repo: hereRepo() })}` : null;
+  const gaps = held ? `PR #${pr} is held on review gaps only a person settles (a person's call or a measurement): ${gapsRoute(key, pr, held, { repo: hereRepo() })}` : null;
   const instead = [gaps, onReview
     ? `PR #${pr} is stuck on its review's findings: for one more review try at them, run needs-you.mjs record <repo> ${key} fix`
-    : gaps ? null : `Nothing needs requeueing for PR #${pr}: the next pass sends it its conflict or check fix try itself while it has tries left, and needs-you lists it once it needs you`].filter(Boolean).join('. ');
+    : gaps ? null : `Nothing needs requeueing for PR #${pr}: the next pass sends it its conflict or check fix try itself while it has tries left, and needs-you lists it once it needs a person`].filter(Boolean).join('. ');
   return `${key} is done on PR #${pr}, which is still open: a requeue would restart it from Stage 0 with a new worker, so nothing was requeued. `
     + `${instead}. To send PR #${pr} back for a fix try on what you found: queue.mjs handback ${key} "<what to fix>". Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
 }
@@ -950,7 +950,7 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
   }
   if ((t.open_questions ?? 0) > 0) throw new Error(`${key} has ${t.open_questions} triage question(s) open: answer them first`);
   if (t.state === 'parked' && /^(size |dependency cycle:)/.test(String(t.park?.question ?? ''))) throw new Error(`${key} was parked at triage (${t.park.question}): split it or fix the links, not requeue it`);
-  if (personStepPark(t)) throw new Error(`${key} is the person's own step (${t.park.question}): no worker takes it. Once the step is taken, mark it Done and \`queue.mjs drop ${key}\``);
+  if (personStepPark(t)) throw new Error(`${key} is a person's own step (${t.park.question}): no worker takes it. Once the step is taken, mark it Done and \`queue.mjs drop ${key}\``);
   if (t.state === 'parked' && t.park?.session_step) throw new Error(`${key} waits on a step the person approved that no worker can run (${t.park.session_step.step}): do it in an interactive session, then \`queue.mjs step-done ${key}\` sends it back to a worker`);
   // A lane D ticket handed back (handback) had its session step done by the person, so its design park
   // no longer keeps it from a worker. A lane C one is moved to lane B first.
@@ -2778,7 +2778,7 @@ switch (cmd) {
     break;
 
   case 'render':
-    console.log(render(q));
+    console.log(render(q, { theirs: await parkTakers(q) }));
     break;
 
   // rebuild [<batch | standing>]: the batch's queue rebuilt from the ticket ledger, written to
@@ -2835,11 +2835,11 @@ switch (cmd) {
     let good = null;
     for (;;) {
       const { q: now, err } = read();
-      const opts = err ? null : { stages, asks: asks(now) };
+      const opts = err ? null : { stages, asks: asks(now), theirs: await parkTakers(now) };
       const table = err ?? render(now, opts);
       if (table !== last) {
         const changes = err || !good || mode.value !== 'quiet' ? null : tableChanges(good, tableRows(now, opts));
-        const text = changes ? changes.join('\n') : err ?? render(now, { asks: opts.asks });
+        const text = changes ? changes.join('\n') : err ?? render(now, { asks: opts.asks, theirs: opts.theirs });
         if (text) console.log(`${text}\n${memStatusLine()}\n`);
       }
       last = table;
@@ -2856,12 +2856,26 @@ switch (cmd) {
   process.exit(e.exit ?? EXIT.SHOW_PERSON);
 }
 
+// Who but the person takes each ticket parked on a question, { KEY: name }, so the table counts it apart
+// (needs-you.mjs itemOwner, loaded only for a queue with such a park). One whose owner cannot be read, or a
+// queue in no repo, leaves its parks the person's.
+async function parkTakers(q) {
+  const keys = Object.values(q.tickets).filter((t) => t.state === 'parked' && !isHeld(t)).map((t) => t.key);
+  if (!keys.length) return {};
+  try {
+    const { itemOwner } = await import('./needs-you.mjs');
+    const r = { slug: repoSlug(), stateDir: stateDir(), q };
+    return Object.fromEntries(keys.map((k) => [k, itemOwner(r, k)]).filter(([, who]) => who));
+  } catch { return {}; }
+}
+
 // The status table, as one string.
 function render(q, opts) {
-  const { head, rows, parked } = tableRows(q, opts);
+  const { head, rows, parked, others } = tableRows(q, opts);
   if (!rows.length) return 'queue is empty';
   const out = [`${head}\n`, ...rows.map((r) => `  ${r.label.padEnd(8)} ${r.key.padEnd(9)} ${r.tail}`)];
-  if (parked) out.push(`\n${parked} ticket(s) waiting on you.`);
+  const counts = [...(parked ? [['you', parked]] : []), ...others].map(([who, n]) => `${n} ticket(s) waiting on ${who}.`);
+  if (counts.length) out.push(`\n${counts.join('\n')}`);
   return out.join('\n');
 }
 
@@ -2898,10 +2912,11 @@ function doneLabel(t) {
   return ps === 'MERGED' ? 'DONE' : ps === 'CLOSED' ? 'CLOSED' : checksRerun(t) ? 'ON CHECKS' : 'PR OPEN';
 }
 
-// The table's parts: the batch heading, one row per ticket in shown order, and how many wait on you.
-// `stages: false` leaves a running ticket's stage out, so a stage step alone changes nothing;
-// `asks` maps a running ticket to the question it is waiting on, shown on its row.
-function tableRows(q, { stages = true, asks = {} } = {}) {
+// The table's parts: the batch heading, one row per ticket in shown order, how many wait on you, and how
+// many on each other person ([[name, n]]). `stages: false` leaves a running ticket's stage out, so a stage
+// step alone changes nothing; `asks` maps a running ticket to the question it is waiting on, shown on its
+// row; `theirs` a parked one to who else takes it (parkTakers).
+function tableRows(q, { stages = true, asks = {}, theirs = {} } = {}) {
   const rows = Object.values(q.tickets);
   const order = { parked: 0, running: 1, triaged: 2, queued: 3, failed: 4, done: 5 };
   // A ticket handed off between sessions (handoff pending, pass.mjs) is triaged until its next session
@@ -2949,6 +2964,8 @@ function tableRows(q, { stages = true, asks = {} } = {}) {
     const expediteNote = t.expedited && !FINISHED.includes(t.state) ? '  expedited' : '';
     out.push({ key: t.key, label, tail: `${tail}${expediteNote}${modelNote}${followNote}` });
   }
-  const parked = rows.filter((t) => t.state === 'parked' && !capacityHold(t) && !(isHeld(t) && (waitingOnMerge(q, t) || waitingOnPark(q, t)))).length;
-  return { head, rows: out, parked };
+  const waits = rows.filter((t) => t.state === 'parked' && !capacityHold(t) && !(isHeld(t) && (waitingOnMerge(q, t) || waitingOnPark(q, t))));
+  const others = new Map();
+  for (const t of waits) if (theirs[t.key]) others.set(theirs[t.key], (others.get(theirs[t.key]) ?? 0) + 1);
+  return { head, rows: out, parked: waits.filter((t) => !theirs[t.key]).length, others: [...others] };
 }

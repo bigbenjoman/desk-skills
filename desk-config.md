@@ -582,6 +582,7 @@ such thing.
 | Staging | `TODO` (one span per app, `` `<app>: <url>` ``, and how access is protected; or `none`) |
 | Staging bypass token location | `TODO` (a file only you read, e.g. `~/.config/desk/repos/<slug>/vercel-staging-bypass`: the path, never the token) |
 | Production | `TODO` (URL and how it is deployed; skills deploy it only through §4 Promotion command, on your go. Unless `none`, the daily post-merge watch records when each ticket's merge reached it, from successful GitHub deployment records on an environment named `Production` or `prod…`, which Vercel's GitHub integration writes too; with Staging set, likewise on an environment whose name holds `staging`. A workflow run with no deployment record counts for nothing) |
+| Environments you cannot reach | `none` (the environments you hold no credentials for, one span each: `` `staging` `production` ``; or `none`. A step that needs their credentials, such as a backfill, a dry run or a migration there, is then listed as the step of the owner §4 People names (Staging owner, Production owner, else Infra and security owner), not yours; with no owner named it stays yours and says so) |
 | Deploy workflow | `none` (the file name of the workflow whose successful run on §0 Default branch deploys production, e.g. `deploy.yml`; or `none`. `/desk-checkout` reads it only where the repo has no published GitHub release and no production environment holds a deployment record (§4 Production unset or `none`, or set with none recorded): a merged PR's release is then the first such run whose commit contains its merge commit, at the time the run finished. Unset is `none`) |
 | Main deploys production | `TODO` (`yes` when a merge into §0 Default branch deploys production, `no` when it does not. The merge driver merges a green, clean-reviewed desk PR no ticket owns into the default branch only at `no`; at `yes`, or with the row unset, it raises one needs-you item for that PR and leaves the merge to you) |
 | Dependabot merge | `none` (which Dependabot PRs the merge driver merges once green and clean-reviewed at their head, outside §4 Merge holds: `patch`, `minor` (patch and minor), or `none`. The bump is read from the PR title's "from X to Y"; a major bump, a grouped update or a title with no plain versions is never merged. Into the default branch where §4 Main deploys production is not `no`, it raises one needs-you ask per PR, merge or leave, and merges on merge) |
@@ -614,6 +615,8 @@ If you are one of these people, setup writes `you`. A solo repo is `you` in most
 |---|---|---|
 | Code reviewer | `TODO` (name and GitHub handle, or `none`) | `TODO` |
 | Infra and security owner | `TODO` (who is told about infra PRs and added to security PRs; the paths that count as infra) | `TODO` |
+| Staging owner | `none` (who has staging's credentials, read where Environments you cannot reach names `staging`; `none` leaves it to the Infra and security owner) | — |
+| Production owner | `none` (who has production's credentials, read where Environments you cannot reach names `production`; `none` leaves it to the Infra and security owner) | — |
 | Product owner | `TODO` (who decides product and scope) | `TODO` |
 | Designer | `TODO` (or `none`) | `TODO` |
 | QA filers | `TODO` (whose repro steps are observed, not alleged; or `none`) | `TODO` |

@@ -587,15 +587,15 @@ check "DS-563 AC2 a check line is recorded as that check passing, and waits whil
   '[ "$(field C-7 park.clears_when)" = "{\"kind\":\"checks-pass\",\"pr\":874,\"checks\":[\"Flows image\"]}" ] && [ "$(field C-7 state)" = "\"parked\"" ] && grep -q "C-7: waiting on ..Flows image. passing on PR #874.s head. (.Flows image. is in_progress at ddddddddd): left parked" <<< "$out"'
 check "DS-563 AC3 prose is kept for the decider, not checked and not none" '[ "$(field C-8 park.clears_when.kind)" = "\"unreadable\"" ] && [ "$(field C-8 state)" = "\"parked\"" ]'
 check "DS-582 AC3 a worker's line on its own draft leaving draft is recorded none, and the report names why" \
-  '[ "$(field C-10 state)" = "\"parked\"" ] && [ "$(field C-10 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -q "C-10: clears-when \"PR #3085 out of draft\" recorded as none, for the person: PR #3085 is C-10.s own draft, and the park itself keeps it in draft" <<< "$out"'
+  '[ "$(field C-10 state)" = "\"parked\"" ] && [ "$(field C-10 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -q "C-10: clears-when \"PR #3085 out of draft\" recorded as none, to wait for an answer: PR #3085 is C-10.s own draft, and the park itself keeps it in draft" <<< "$out"'
 check "DS-1171 AC1 a worker's check the PR does not have is kept for the decider to restate, naming the PR's checks" \
   '[ "$(field CK-1 park.clears_when.kind)" = "\"unreadable\"" ] && grep -qF "CK-1: unreadable clears-when (\"Nope\" is not a check on PR #874: its checks are \"Flows image\". Name one of those), kept for the decider to restate" <<< "$out"'
 check "DS-1171 AC2 a worker's check on a §4 Pre-merge step is recorded none, for the person, naming the host action" \
-  '[ "$(field CK-2 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "CK-2: clears-when \"check \"Schema mirror\" on pr 874 passes\" recorded as none, for the person: \"Schema mirror\" is a §4 Pre-merge step: it goes green only once a person does its host action, apply the PR'"'"'s migrations to staging first" <<< "$out"'
+  '[ "$(field CK-2 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "CK-2: clears-when \"check \"Schema mirror\" on pr 874 passes\" recorded as none, to wait for an answer: \"Schema mirror\" is a §4 Pre-merge step: it goes green only once a person does its host action, apply the PR'"'"'s migrations to staging first" <<< "$out"'
 check "DS-1171 AC3 a commit of its own branch not on origin is recorded none, as an own-draft wait" \
-  '[ "$(field CK-3 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "CK-3: clears-when \"commit" <<< "$out" && grep -qF "recorded as none, for the person: it waits on CK-3'"'"'s own future commit (an own-draft wait)" <<< "$out"'
+  '[ "$(field CK-3 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "CK-3: clears-when \"commit" <<< "$out" && grep -qF "recorded as none, to wait for an answer: it waits on CK-3'"'"'s own future commit (an own-draft wait)" <<< "$out"'
 check "DS-1171 AC3 checks on its own PR with an unpushed commit are recorded none, as an own-draft wait" \
-  '[ "$(field CK-4 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "CK-4: clears-when \"check \"tests\" on pr 875 passes\" recorded as none, for the person: it waits on CK-4'"'"'s own future commit (an own-draft wait): PR #875 is CK-4'"'"'s own, and its worktree holds 1 commit(s) not pushed" <<< "$out"'
+  '[ "$(field CK-4 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "CK-4: clears-when \"check \"tests\" on pr 875 passes\" recorded as none, to wait for an answer: it waits on CK-4'"'"'s own future commit (an own-draft wait): PR #875 is CK-4'"'"'s own, and its worktree holds 1 commit(s) not pushed" <<< "$out"'
 check "DS-1171 AC3 checks on its own PR with nothing unpushed are recorded as written" \
   '[ "$(field CK-5 park.clears_when)" = "{\"kind\":\"checks-pass\",\"pr\":876,\"checks\":[\"tests\"]}" ]'
 r=$(node --input-type=module -e "
@@ -714,7 +714,7 @@ check "DS-1344 AC6 one more after a GitHub timer backs off the next step, 15 min
 check "DS-1344 AC6 a GitHub park after another kind of timer starts the backoffs at the first step" \
   '[ "$(mins TW-12 5)" = true ] && [ "$(field TW-12 park.clears_when.github_wait)" = 1 ] && grep -qF "step 1 of 3" <<< "$(grep -F "TW-12: " <<< "$out")"'
 check "DS-1344 AC6 once the backoffs are spent it is the person's, an unreadable clears-when too, and the report says so" \
-  '[ "$(field TW-11 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "TW-11: its park waits only on GitHub again, after 3 timers in a row on it: the 3 backoffs are spent, so it is the person'"'"'s" <<< "$out" && ! grep -q "TW-11: unreadable clears-when" <<< "$out"'
+  '[ "$(field TW-11 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "TW-11: its park waits only on GitHub again, after 3 timers in a row on it: the 3 backoffs are spent, so it waits for an answer" <<< "$out" && ! grep -q "TW-11: unreadable clears-when" <<< "$out"'
 check "DS-1344 AC4 the timer parks settle by script, so none reaches NOTIFY, needs-you or the decider; the spent one does" \
   '[ "$(tail -1 <<< "$r")" = "true,true,true,false|TW-11" ] && ! grep -E "NOTIFY:.*TW-(8|9|10)\b" <<< "$out"'
 check "DS-496 AC2 the pass makes the push, requeues, and tells the next worker" \
@@ -790,7 +790,7 @@ out3=$(DESK_CONFIG="$T/config-h.md" node "$B/pass.mjs" 2>&1)
 check "#1290 a collaborator's merged PR on its own branch is done by it, with no result PR" \
   '[ "$(field O-3 state)" = "\"done\"" ] && [ "$(field O-3 done_by.pr)" = 882 ] && [ "$(field O-3 result.pr)" = null ] && grep -qF "O-3: \"PR #882 merged\" holds, and #882 is not its own (PR #882 was opened by someone-else, not by me)" <<< "$out3"'
 check "DS-563 a park no restate reached within the window is recorded none, so the digest lists it" \
-  '[ "$(field C-8 park.clears_when)" = "{\"kind\":\"none\"}" ] && [ "$(field C-8 state)" = "\"parked\"" ] && grep -q "C-8: unreadable clears-when \"KAN-1086s fix PR is merged to main\" not restated within 60 minutes: recorded as none, for the person" <<< "$out"'
+  '[ "$(field C-8 park.clears_when)" = "{\"kind\":\"none\"}" ] && [ "$(field C-8 state)" = "\"parked\"" ] && grep -q "C-8: unreadable clears-when \"KAN-1086s fix PR is merged to main\" not restated within 60 minutes: recorded as none, to wait for an answer" <<< "$out"'
 check "DS-807 AC5 the file saved where the question says: the next pass clears the park and requeues it" \
   '[ "$(field FP-1 state)" = "\"triaged\"" ] && grep -q "FP-1: \"file \$DESK_STATE/fixtures/FP-1/compare-pass.txt exists\" holds: requeued" <<< "$out"'
 check "DS-563 one still inside the window keeps waiting on its restate" '[ "$(field C-2 park.clears_when.kind)" = "\"unreadable\"" ] && ! grep -q "C-2: unreadable" <<< "$out"'
