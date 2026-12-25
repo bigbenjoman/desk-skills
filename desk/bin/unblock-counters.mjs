@@ -13,18 +13,20 @@
 //
 // A file is generated where .gitattributes marks it linguist-generated, its path says so, or its first lines
 // do. A lockfile is not taken for one: its package manager settles a conflict in it. A version counter is a
-// line `<a name holding version, revision or counter>: <number>` whose number both PRs change.
+// line `<a name holding version, revision or counter>: <number>` whose number both PRs change, or the number
+// alone in a file so named.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { prStatusOf } from './batch-state.mjs';
 import { highestFilable, priorityOf } from './candidates.mjs';
 import * as E from './desk-env.mjs';
 import { ghIssueCreate, ghRun } from './desk-findings.mjs';
 import { jiraProjects } from './design-refs.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { issueTitled } from './gh-confirm.mjs';
 import { jiraSearch } from './jira-search.mjs';
+import { withBodyFile } from './jira-writer.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { listsPath } from './pass/pr-lists.mjs';
 import { openCache } from './read-cache.mjs';
@@ -48,14 +50,17 @@ function isGenerated(root, ref, file) {
   return (git(root, 'show', `${ref}:${file}`) ?? '').split('\n').slice(0, HEAD_LINES).some((l) => GENERATED_HEAD.test(l)); // cut-ok: a list of lines
 }
 
-const COUNTER = /^([\w.$"'[\] -]*(?:version|revision|counter)[\w.$"'\]-]*)\s*[:=]+\s*["'`]?v?(\d+(?:\.\d+)*)["'`]?\s*[,;]?\s*(?:(?:#|\/\/).*)?$/i;
+const COUNTER = /^([\w.$"'[\] -]*(?:version|revision|counter)[\w.$"'\]-]*)\s*(?::\s*[a-z][\w.<>[\]| ]*=|[:=]+)\s*["'`]?v?(\d+(?:\.\d+)*)["'`]?\s*[,;]?\s*(?:(?:#|\/\/).*)?$/i;
 const counterOf = (line) => { const m = COUNTER.exec(line.trim()); return m && { name: m[1].replace(/["']/g, '').trim(), n: m[2] }; };
-// The version counters a `git diff` changes the number of, by name.
-export function changedCounters(diff) {
-  const was = new Map(), now = new Map();
+// A file such as VERSION that holds only the number. A dotfile (.python-version) pins a tool instead.
+const COUNTER_FILE = /^(?!\.).*(?:version|revision|counter)/i;
+const bareOf = (line, file) => { const m = COUNTER_FILE.test(file) && /^v?(\d+(?:\.\d+)*)$/.exec(line.trim()); return m ? { name: file, n: m[1] } : null; };
+// The version counters a `git diff` of the file at `path` changes the number of, by name.
+export function changedCounters(diff, path = '') {
+  const was = new Map(), now = new Map(), file = basename(path);
   for (const l of String(diff ?? '').split('\n')) {
     if (/^(?:---|\+\+\+) /.test(l) || !/^[-+]/.test(l)) continue;
-    const c = counterOf(l.replace(/^[-+]/, ''));
+    const line = l.replace(/^[-+]/, ''), c = counterOf(line) ?? bareOf(line, file);
     if (c) (l.startsWith('-') ? was : now).set(c.name, c.n);
   }
   return [...now].filter(([name, n]) => was.has(name) && was.get(name) !== n).map(([name]) => name);
@@ -71,7 +76,7 @@ export function collisions(root, prs) {
     for (const [file, by] of touched) {
       if (by.length < 2 || isLockfile(file)) continue;
       if (isGenerated(root, ref, file)) { out.push({ file, base, kind: 'generated', names: [], prs: by.map((p) => p.number) }); continue; }
-      const raised = by.map((p) => ({ p, names: changedCounters(git(root, 'diff', '-U0', `${ref}...${p.head}`, '--', file)) }));
+      const raised = by.map((p) => ({ p, names: changedCounters(git(root, 'diff', '-U0', `${ref}...${p.head}`, '--', file), file) }));
       const shared = [...new Set(raised.flatMap((r) => r.names))].filter((n) => raised.filter((r) => r.names.includes(n)).length > 1);
       if (shared.length) out.push({ file, base, kind: 'counter', names: shared, prs: raised.filter((r) => r.names.some((n) => shared.includes(n))).map((r) => r.p.number) });
     }
@@ -145,32 +150,33 @@ function fileTicket(slug, c, now) {
   const onJira = /^jira\b/i.test(row(slug, 'tracker')), id = onJira ? 'jira-create' : 'gh-issue-create';
   const grant = E.repoPermission(slug, id);
   if (grant !== 'yes') throw new Error(`nothing filed: config §3 ${E.permissionKey(id)} is "${grant}"`);
+  // The ledger is cut to its newest lines, and a create can land and still fail, so the tracker is asked
+  // whether this file has its ticket already.
+  const unread = (why) => new Error(`whether it has a ticket already could not be read (${why})`);
   if (!onJira) {
-    const made = ghIssueCreate(ghRun, row(slug, 'gh-repo'), summary, body);
+    const repo = row(slug, 'gh-repo');
+    let same;
+    try { same = issueTitled(repo, summary, (args, env) => ghRun(args, undefined, env)); } catch (e) { throw unread(e.message); }
+    if (same) return `${same.url} already asks for it`;
+    const made = ghIssueCreate(ghRun, repo, summary, body);
     if (!made.ok) throw new Error(`gh issue create failed (${made.err})`);
     return `filed ${made.url} for ${list(c)}`;
   }
   const [project] = jiraProjects(row(slug, 'jira-project'));
   if (!project) throw new Error('nothing filed: config §4 Jira project is unset');
-  // The ledger is cut to its newest lines, so Jira is asked whether this file has its ticket already.
-  const words = summary.replace(/[^a-z0-9_]+/gi, ' ').trim();
-  const had = jiraSearch({ partial: true }, `project = ${project} AND summary ~ "\\"${words}\\"" ORDER BY created DESC`, 50, ['summary']);
-  if (!had.ok) throw new Error(`whether it has a ticket already could not be read (${had.why})`);
+  // The phrase keeps the file's name as it is written: Jira finds no `script.yml` for the words "script yml".
+  const had = jiraSearch({ partial: true }, `project = ${project} AND summary ~ ${JSON.stringify(`"${summary.replace(/["\\]/g, ' ')}"`)} ORDER BY created DESC`, 50, ['summary']);
+  if (!had.ok) throw unread(had.why);
   const same = had.issues.find((i) => i.fields?.summary === summary);
   if (same) return `${same.key} already asks for it`;
   const { field, names } = priorityOf(E.repoConfigValues(slug, 'jira-priority'));
   const priority = highestFilable(names, E.userOnlyPriorities(slug), 1);
   const sized = E.jiraSized(body, 'S', row(slug, 'jira-size-field'));
-  const tmp = mkdtempSync(join(tmpdir(), 'desk-unblock-counter-'));
-  try {
-    const at = join(tmp, 'body.md');
-    writeFileSync(at, sized.body);
-    const r = spawnSync('desk-jira', ['create', 'Task', summary, at, ...sized.args, ...(priority ? [`${field}=${priority}`] : [])], { encoding: 'utf8', timeout: LIMIT_MS, maxBuffer: 64 << 20 });
-    // A key printed means the ticket exists, though what desk-jira does after may have failed.
-    const key = E.createdJiraKey(r.stdout);
-    if (!key) throw new Error(`desk-jira create failed (${lastLine(r)})`);
-    return `filed ${key} for ${list(c)}`;
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  const r = withBodyFile(sized.body, (at) => spawnSync('desk-jira', ['create', 'Task', summary, at, ...sized.args, ...(priority ? [`${field}=${priority}`] : [])], { encoding: 'utf8', timeout: LIMIT_MS, maxBuffer: 64 << 20 }));
+  // A key printed means the ticket exists, though what desk-jira does after may have failed.
+  const key = E.createdJiraKey(r.stdout);
+  if (!key) throw new Error(`desk-jira create failed (${lastLine(r)})`);
+  return `filed ${key} for ${list(c)}`;
 }
 
 export function counterTickets({ slug, mine, past, now, dir, root, file = fileTicket }) {

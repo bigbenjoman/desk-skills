@@ -356,7 +356,8 @@ const unknowns = answered ? [] : [...new Set(asked)];
 const steps = (Array.isArray(d.ben_steps) ? d.ben_steps : [])
   .filter((s) => s && typeof s.step === 'string' && s.step.trim() && typeof s.blocker === 'string' && s.blocker.trim())
   .map((s) => ({ step: s.step.trim(), blocker: s.blocker.trim() }));
-process.stdout.write(JSON.stringify({ unknowns, ben_steps: steps, answered: answered ? asked.length : 0 }));
+const unreserved = (Array.isArray(d.unreserved) ? d.unreserved : []).map((u) => String(u).trim());
+process.stdout.write(JSON.stringify({ unknowns, unreserved: unknowns.filter((u) => unreserved.includes(u)), ben_steps: steps, answered: answered ? asked.length : 0 }));
 EARLIER_END
 OPEN='{"unknowns":[],"ben_steps":[],"answered":0}'
 if [ -f "$EARLIER_SRC" ]; then
@@ -646,6 +647,7 @@ for (const u of o.unknowns) {
   const w = whyOf(u);
   if (w) { dropped.push({ item: u, kind: 'unknown', why: w }); continue; }
   d.unknowns.push(u);
+  if (o.unreserved?.includes(u)) d.unreserved.push(u);
   d.decided = d.decided.filter((c) => !asks(u, c.question));
   unknowns += 1;
 }

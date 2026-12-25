@@ -38,7 +38,7 @@
 // needs-you), cleared or failed. A failed try is not made again while its `inputs` stand.
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { readQueue } from './batch-state.mjs';
+import { readQueue, RESTING } from './batch-state.mjs';
 import { driverOwed, foundIdle } from './batches.mjs';
 import { envRows } from './codex-publish.mjs';
 import * as E from './desk-env.mjs';
@@ -177,7 +177,6 @@ const lostIn = (wt, { files, placeholders, main }) => files.flatMap((rel) => {
   const r = restorePlaceholders(has, source, placeholders);
   return r.names.length ? [{ file, rel, ...r }] : [];
 });
-const RESTING = new Set(['queued', 'triaged', 'parked', 'failed']);
 
 function envs({ slug, mine, rows }) {
   if (!rows.files.length || !rows.main) return { records: [], todo: [] };

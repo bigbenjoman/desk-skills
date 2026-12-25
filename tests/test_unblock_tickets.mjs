@@ -34,6 +34,14 @@ for (const f of readdirSync(REAL)) if (f !== 'triage.sh' && !existsSync(join(bin
 const store = join(T, 'jira.json'), calls = join(T, 'jira.calls');
 writeFileSync(join(fakes, 'desk-jira'), `#!${process.execPath}
 const fs = require('fs');
+// The lines the real desk-jira refuses in a description file, as its facts prints them, asked once for each
+// text under each config.
+const facts = (f) => {
+  const kept = ${JSON.stringify(join(T, 'facts.'))} + require('crypto').createHash('sha256').update(fs.readFileSync(f)).update(fs.readFileSync(${JSON.stringify(join(conf, 'config.md'))})).digest('hex');
+  if (!fs.existsSync(kept)) fs.writeFileSync(kept, realFacts(f));
+  return fs.readFileSync(kept, 'utf8');
+};
+const realFacts = (f) => require('child_process').execFileSync(${JSON.stringify(join(REAL, '..', '..', 'bin', 'desk-jira'))}, ['facts', f], { encoding: 'utf8', env: { ...process.env, DESK_ENV_MJS: ${JSON.stringify(join(REAL, 'desk-env.mjs'))} } });
 const [cmd, key, ...rest] = process.argv.slice(2), S = JSON.parse(fs.readFileSync(${JSON.stringify(store)}, 'utf8'));
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 const save = () => fs.writeFileSync(${JSON.stringify(store)}, JSON.stringify(S));
@@ -41,19 +49,22 @@ const die = (m) => { console.error('desk-jira: ' + m); process.exit(1); };
 if (S.down?.includes(cmd)) die('HTTP 503 from Jira');
 if (cmd === 'get') { const f = S.tickets[key]; if (!f) die('HTTP 404'); console.log(JSON.stringify({ key, fields: f })); }
 else if (cmd === 'search') {
-  const keys = /^key in \\(([^)]*)\\)/.exec(key);
-  console.log(JSON.stringify({ issues: Object.entries(S.tickets).filter(([k]) => !keys || keys[1].split(', ').includes(k)).map(([k, f]) => ({ key: k, fields: { summary: f.summary, updated: f.updated } })) }));
-} else if (cmd === 'facts') fs.readFileSync(key, 'utf8').split('\\n').forEach((l, i) => { if (/^\\W*(?:(?:status|(?:[a-z]+ )?priority|size)[*_]*\\s*[:=]|p[0-4]\\b)/i.test(l)) console.log((i + 1) + ':' + l); });
-else if (cmd === 'edit') { for (const a of rest) { const [, f, v] = /^([^=]+)=([^]*)$/.exec(a); S.tickets[key][f] = v.startsWith('@') ? fs.readFileSync(v.slice(1), 'utf8') : { value: v }; } S.tickets[key].updated += '+'; save(); if (S.editDies) die('the read-back failed'); console.log('updated ' + key); }
+  const keys = /^key in \\(([^)]*)\\)/.exec(key), like = /summary ~ ("(?:[^"\\\\]|\\\\.)*")/.exec(key);
+  // An exact phrase finds a dotted file name only as it is written, as Jira does.
+  const phrase = like && JSON.parse(like[1]).replace(/^"|"$/g, '');
+  console.log(JSON.stringify({ issues: Object.entries(S.tickets).filter(([k, f]) => (keys ? keys[1].split(', ').includes(k) : f.summary.includes(phrase))).map(([k, f]) => ({ key: k, fields: { summary: f.summary, updated: f.updated } })) }));
+} else if (cmd === 'facts') process.stdout.write(facts(key));
+else if (cmd === 'edit') { for (const a of rest) if (a.startsWith('description=@') && facts(a.slice(13)).trim()) die('refused: a field line'); if (S.downAfterEdit) S.down = ['get']; for (const a of rest) { const [, f, v] = /^([^=]+)=([^]*)$/.exec(a); S.tickets[key][f] = v.startsWith('@') ? fs.readFileSync(v.slice(1), 'utf8') : { value: v }; } S.tickets[key].updated += '+'; save(); if (S.editDies) die('the read-back failed'); console.log('updated ' + key); }
 else if (cmd === 'comment') { (S.comments ??= []).push([key, rest[0]]); save(); }
 else if (cmd === 'lint') { const bare = !/acceptance criteria/i.test(S.tickets[key].description); console.log(JSON.stringify(bare ? [{ severity: 'blocking', rule: 'criteria', message: 'no acceptance criteria' }] : [])); process.exit(bare ? 1 : 0); }
 else if (cmd === 'create') { const k = 'LOOM-' + (900 + Object.keys(S.tickets).length); S.tickets[k] = { summary: rest[0], description: fs.readFileSync(rest[1], 'utf8'), updated: 'u', args: rest.slice(2), type: key }; save(); console.log('created ' + k); }
 `, { mode: 0o755 });
-writeFileSync(join(fakes, 'gh'), '#!/bin/sh\ncase "$*" in "pr list"*) echo "[]" ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+const ghIssues = join(T, 'gh.issues.json'), ghCalls = join(T, 'gh.calls');
+writeFileSync(join(fakes, 'gh'), `#!/bin/sh\ncase "$*" in "pr list"*) echo "[]" ;; "issue list"*) cat "${ghIssues}" ;; "issue create"*) echo "$*" >> "${ghCalls}"; echo https://github.com/acme/loom/issues/7 ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
 process.env.PATH = `${fakes}:${process.env.PATH}`;
 
 const ME = 'me-1';
-const config = ({ mode = 'on', edit = 'yes', create = 'yes', others = 'no' } = {}) => writeFileSync(join(conf, 'config.md'), `## 0. This repo
+const config = ({ mode = 'on', edit = 'yes', create = 'yes', others = 'no', tracker = 'jira', size = 'customfield_1' } = {}) => writeFileSync(join(conf, 'config.md'), `## 0. This repo
 
 | Field | Value |
 |---|---|
@@ -79,6 +90,7 @@ const config = ({ mode = 'on', edit = 'yes', create = 'yes', others = 'no' } = {
 | \`jira-edit\` | \`${edit}\` |
 | \`jira-comment\` | \`yes\` |
 | \`jira-create\` | \`${create}\` |
+| \`gh-issue-create\` | \`yes\` |
 | \`jira-others\` | \`${others}\` |
 
 ## 3b. Cost and autonomy
@@ -95,12 +107,12 @@ const config = ({ mode = 'on', edit = 'yes', create = 'yes', others = 'no' } = {
 
 | Field | Value |
 |---|---|
-| Tracker | \`jira\` |
+| Tracker | \`${tracker}\` |
 | Jira project | \`LOOM\` |
 | Ticket key pattern | \`LOOM-[0-9]+\` |
 | Priority | \`customfield_2\` \`P0\` \`P1\` \`P2\` |
 | Priorities only you set | \`P0\` |
-| Size field | \`customfield_1\` |
+| Size field | \`${size}\` |
 `);
 const queue = (tickets) => writeFileSync(join(queueDir, 'queue.json'), JSON.stringify({ version: 1, batch: 'b1', supervised: true, concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, added_at: ago(9), ...v }])) }));
 const parked = { state: 'parked', park: { question: 'Which colour?', since: ago(1) } };
@@ -144,12 +156,25 @@ execFileSync('git', ['init', '-q', '-b', 'main', main]);
   reset();
   jira({ 'LOOM-1': { description: text } });
   step();
-  t('DS-1815 AC4 a line in the ticket\'s own words ("Size: 44px") leaves the whole ticket alone', [did(), desc('LOOM-1') === text], [[], true]);
-  for (const [why, over] of [['whose Size field is unset', { customfield_1: null }], ['someone else has', { assignee: { accountId: 'other', displayName: 'Sam' } }]]) {
+  step();
+  t('DS-1815 AC4 a line in the ticket\'s own words ("Size: 44px") leaves the whole ticket alone, and that is said once', [did(), desc('LOOM-1') === text, ledger()[0]?.detail], [['failed field-held:LOOM-1'], true, 'desk-jira sends no description holding "* Size: 44px on a phone", which is the ticket\'s own words']);
+  const [link] = clean.split('\n').slice(-2), design = `h2. Outcome\nA loom.\n\nh2. Design\n${link}\n${link}\n`;
+  for (const [what, more, why] of [['a heading that opens with a priority', '\nh3. P1: the rule\nText.\n', /holding "h3\. P1: the rule"/], ['a repeated design line desk may not tidy', 'Note: a\nNote: a\n', /^its Design section also repeats Note, /]]) {
+    reset();
+    jira({ 'LOOM-1': { description: `${design}${more}` } });
+    step();
+    t(`DS-1815 AC4 so does ${what}`, [did(), sent('edit').length, why.test(ledger()[0]?.detail)], [['failed field-held:LOOM-1'], 0, true]);
+  }
+  reset(); config({ size: 'none' });
+  jira({ 'LOOM-1': { description: 'Size: M\n\nh2. Outcome\nA loom.\nSize: M\n' } });
+  step();
+  t('DS-1815 AC4 with no Size field a repeated Size line goes and the first stays', [did(), desc('LOOM-1').trim()], [['cleared field:LOOM-1'], 'Size: M\n\nh2. Outcome\nA loom.']);
+  config();
+  for (const [why, over, want] of [['whose Size field is unset', { customfield_1: null }, ['failed field-held:LOOM-1']], ['someone else has', { assignee: { accountId: 'other', displayName: 'Sam' } }, []]]) {
     reset();
     jira({ 'LOOM-1': { description: clean, ...over } });
     step();
-    t(`DS-1815 AC4 nor is a ticket ${why} written to`, [did(), sent('edit').length], [[], 0]);
+    t(`DS-1815 AC4 nor is a ticket ${why} written to`, [did(), sent('edit').length], [want, 0]);
   }
   reset();
   queue({ 'LOOM-1': { state: 'running', running_at: ago(0.1) } });
@@ -168,14 +193,19 @@ execFileSync('git', ['init', '-q', '-b', 'main', main]);
   jira({ 'LOOM-1': { description: clean } }, { down: ['comment'] });
   step();
   t('DS-1815 AC4 a comment that fails is a failed repair, with its text to post', [did(), /post this on it by hand: unblock pass: removed/.test(ledger()[0]?.detail)], [['failed field:LOOM-1'], true]);
+  reset();
+  jira({ 'LOOM-1': { description: clean } }, { downAfterEdit: true });
+  step();
+  t('DS-1815 AC4 so is one that cannot be read back', [did(), /if the lines this comment names are gone from its description, post it by hand: unblock pass: removed/.test(ledger()[0]?.detail)], [['failed field:LOOM-1'], true]);
 }
 
 // ---- AC3: two open PRs on one counter or generated file -------------------------------------------
 {
   const { changedCounters, bodyOf } = await import('../desk/bin/unblock-counters.mjs');
   const { lintTicket } = await import('../desk/bin/ticket-lint.mjs');
-  t('DS-1815 AC3 a counter is a named version line whose number changes', ['-script_version: 79\n+script_version: 80', '-  "schemaVersion": 4,\n+  "schemaVersion": 5,', '-const REVISION = 7;\n+const REVISION = 8;'].map(changedCounters), [['script_version'], ['schemaVersion'], ['const REVISION']]);
-  t('DS-1815 AC3 no other number is, nor a line only added or left at its number', ['-timeout: 5\n+timeout: 6', '+version: 3', '-version: 3 # old\n+version: 3', '--- a/version: 1\n+++ b/version: 2'].map(changedCounters), [[], [], [], []]);
+  t('DS-1815 AC3 a counter is a named version line whose number changes', ['-script_version: 79\n+script_version: 80', '-  "schemaVersion": 4,\n+  "schemaVersion": 5,', '-const REVISION = 7;\n+const REVISION = 8;', '-SCHEMA_VERSION: int = 4\n+SCHEMA_VERSION: int = 5'].map((d) => changedCounters(d)), [['script_version'], ['schemaVersion'], ['const REVISION'], ['SCHEMA_VERSION']]);
+  t('DS-1815 AC3 or the number alone in a file named for one, but not a tool\'s pin', ['pkg/VERSION', 'src/notes.txt', '.python-version'].map((f) => changedCounters('-1.4.2\n+1.4.3', f)), [['VERSION'], [], []]);
+  t('DS-1815 AC3 no other number is, nor a line only added or left at its number', ['-timeout: 5\n+timeout: 6', '+version: 3', '-version: 3 # old\n+version: 3', '--- a/version: 1\n+++ b/version: 2'].map((d) => changedCounters(d)), [[], [], [], []]);
   for (const c of [{ kind: 'counter', names: ['script_version'] }, { kind: 'generated', names: [] }]) {
     const f = lintTicket({ key: 'LOOM-9', type: 'Task', text: bodyOf({ file: 'src/a.yml', base: 'main', prs: [11, 12], ...c }, '2026-12-25'), size: 'S' }, { keyPattern: 'LOOM-[0-9]+' });
     t(`DS-1815 AC3 the ${c.kind} ticket passes ticket lint`, f.map((x) => x.message), []);
@@ -223,6 +253,18 @@ execFileSync('git', ['init', '-q', '-b', 'main', main]);
   t('DS-1815 AC3 at jira-create ask nothing is filed, and it is said once a day', [filed(), mine(), ledger().find((e) => e.kind === 'counter')?.detail], [[], ['failed counter:src/script.yml'], 'nothing filed: config §3 jira-create is "ask"']);
   config(); nextDay(); step();
   t('DS-1815 AC3 a failed try is made again the next day', [filed().length, mine().at(-1)], [1, 'cleared counter:src/script.yml']);
+
+  // A repo whose tickets are GitHub issues.
+  const created = () => (existsSync(ghCalls) ? readFileSync(ghCalls, 'utf8').trim().split('\n').length : 0);
+  const [, title] = filed()[0];
+  config({ tracker: 'none' });
+  for (const [what, issues, want] of [['has one with that title gets no second', JSON.stringify([{ title, url: 'https://github.com/acme/loom/issues/3' }]), [0, ['cleared counter:src/script.yml'], 'https://github.com/acme/loom/issues/3 already asks for it']],
+    ['cannot be searched gets none', 'not json', [0, ['failed counter:src/script.yml'], 'whether it has a ticket already could not be read (gh did not return JSON)']],
+    ['has none gets one', '[]', [1, ['cleared counter:src/script.yml'], 'filed https://github.com/acme/loom/issues/7 for #21 and #22']]]) {
+    reset(); done('OPEN'); kept([22, counterB]); writeFileSync(ghIssues, issues);
+    step();
+    t(`DS-1815 AC3 a GitHub repo that ${what}`, [created(), mine(), ledger().find((e) => e.kind === 'counter')?.detail], want);
+  }
 }
 
 // ---- AC1 and AC2: a free slot whose candidates were refused ---------------------------------------
@@ -248,6 +290,22 @@ execFileSync('git', ['init', '-q', '-b', 'main', main]);
   t('DS-1815 AC1 the criteria triage drafted are written into the Jira ticket, marked as drafted by desk', desc('LOOM-6').split('\n').slice(6), ['h2. Acceptance criteria', '_Drafted by desk from the proposal: reviewed like any other criteria._', '* AC1: Given a warp, when it is threaded, then the loom\\_state shows it', '', 'h2. Out of scope', 'None.', '']);
   t('DS-1815 AC1 and it is admitted by the real admit into the standing batch', [json(join(queueDir, 'queue.json')).tickets['LOOM-6']?.state, root('LOOM-6'), ledger().find((e) => e.kind === 'regroom')?.detail], ['triaged', ['cleared regroom:LOOM-6'], 'its criteria were written and it was admitted']);
   t('DS-1815 AC1 triage is told a Jira ticket\'s criteria are filled, so no rule refuses it first', triaged(), ['LOOM-6 fills=criteria']);
+
+  // The ticket's own criteria, with no labels: numbered as they stand, their markup kept.
+  const OWN = 'Given {{foo_bar}} and [the page|https://x.example/a-b], when it opens, then *it* shows a\\-b';
+  fresh(); rec('LOOM-6'); refused({ 'LOOM-6': 'no acceptance criteria section, but 1 Given/When/Then criteria' }); jira({ 'LOOM-1': { description: '' }, 'LOOM-6': { description: `h2. Outcome\nThe loom weaves.\n* ${OWN}\n\nh2. Design\nhttps://www.figma.com/design/abc\n` } });
+  step();
+  t('DS-1815 AC1 criteria the ticket has with no labels are numbered as written, not escaped', desc('LOOM-6').split('\n').filter((l) => l.includes('foo')), [`* AC1: ${OWN}`]);
+
+  // §3 jira-others: a ticket that is not the person's is not written to unasked.
+  for (const [who, assignee] of [['no one', null], ['someone else', { accountId: 'other', displayName: 'Sam' }]]) {
+    fresh(); rec('LOOM-6'); refused({ 'LOOM-6': BARE }); jira({ 'LOOM-1': { description: '' }, 'LOOM-6': { description: text, assignee } });
+    step();
+    t(`DS-1815 AC1 at jira-others no a ticket assigned to ${who} is not written to`, [desc('LOOM-6') === text, sent('edit').length, root('LOOM-6')], [true, 0, ['failed regroom:LOOM-6']]);
+  }
+  fresh(); config({ others: 'yes' }); rec('LOOM-6'); refused({ 'LOOM-6': BARE }); jira({ 'LOOM-1': { description: '' }, 'LOOM-6': { description: text, assignee: null } });
+  step();
+  t('DS-1815 AC1 at jira-others yes it is', /AC1: Given a warp/.test(desc('LOOM-6')), true);
 
   // The normal rules still refuse it: a lane C ticket.
   fresh(); rec('LOOM-6', { lane: 'C', lane_reason: 'needs a plan' }); refused({ 'LOOM-6': BARE }); jira({ 'LOOM-1': { description: '' }, 'LOOM-6': { description: text } });

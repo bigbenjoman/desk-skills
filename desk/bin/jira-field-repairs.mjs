@@ -88,18 +88,19 @@ export function writeRefusal(fields, { perms, me }) {
 
 const nameOf = (v) => String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim();
 const STATUSES = ['to do', 'in progress', 'done'];
-// Whether every line of `text` desk-jira refuses (`facts`) only copies a field the ticket has set: its label
-// is the field's, and its whole value one that field takes. Any other ("Size: 44px", "P1: the rule", a size
-// the Size field does not hold) is the ticket's own words, which only a write that cannot go without
+const labelled = (line) => { const m = LABELLED.exec(line ?? ''); return { label: m?.[1].trim().toLowerCase() ?? '', value: (m?.[2] ?? '').replace(/[*_\s.]+$/, '').toLowerCase() }; };
+// The lines of `text` desk-jira refuses (`facts`) that do not only copy a field the ticket has set. A copy's
+// label is the field's, and its whole value one that field takes; with no Size field, it repeats the
+// description's first line, where desk-jira has the size kept. Any other ("Size: 44px", "P1: the rule", a
+// size the Size field does not hold) is the ticket's own words, which only a write that cannot go without
 // removing them may take out. `sizeField` and `priorityField` are the fields' ids, and `priorities` the
 // priority names in lower case.
-export function onlyFieldCopies(text, facts, fields, { sizeField = null, priorityField = 'priority', priorities = [] } = {}) {
-  const lines = String(text ?? '').split('\n');
-  return facts.every((n) => {
-    const m = LABELLED.exec(lines[n - 1] ?? '');
-    const label = m?.[1].trim().toLowerCase() ?? '', value = (m?.[2] ?? '').replace(/[*_\s.]+$/, '').toLowerCase();
-    if (label === 'size') return !!sizeField && !!nameOf(fields?.[sizeField]) && SIZES.includes(value.toUpperCase());
-    if (/^(?:[a-z]+ )?priority$/.test(label)) return !!nameOf(fields?.[priorityField]) && priorities.includes(value);
-    return label === 'status' && !!value && [...STATUSES, nameOf(fields?.status).toLowerCase()].includes(value);
+export function ownWords(text, facts, fields, { sizeField = null, priorityField = 'priority', priorities = [] } = {}) {
+  const lines = String(text ?? '').split('\n'), top = labelled(lines.find((l) => l.trim()));
+  return facts.map((n) => lines[n - 1] ?? '').filter((line) => {
+    const { label, value } = labelled(line);
+    if (label === 'size') return !(SIZES.includes(value.toUpperCase()) && (sizeField ? nameOf(fields?.[sizeField]) : top.label === 'size' && top.value === value));
+    if (/^(?:[a-z]+ )?priority$/.test(label)) return !(nameOf(fields?.[priorityField]) && priorities.includes(value));
+    return !(label === 'status' && value && [...STATUSES, nameOf(fields?.status).toLowerCase()].includes(value));
   });
 }

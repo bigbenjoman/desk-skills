@@ -23,15 +23,17 @@ const desk = (what, args, timeout = LIMIT_MS) => {
   if (r.status !== 0) throw new Error(`desk-jira ${what} failed (${lastLine(r)})`);
   return r.stdout;
 };
-// `fn` given a file holding `text` as wiki markup: desk-jira sends a body from a temp directory.
-const withWiki = (text, fn) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'desk-jira-writer-'));
+// `fn` given a file `name` holding `text`, in a temp folder of its own removed once `fn` is done: desk-jira
+// sends a body only from a temp directory, the repo or $DESK_STATE.
+export const withBodyFile = (text, fn, name = 'body.md') => {
+  const tmp = mkdtempSync(join(tmpdir(), 'desk-jira-body-'));
   try {
-    const file = join(tmp, 'description.wiki');
-    writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`);
+    const file = join(tmp, name);
+    writeFileSync(file, text);
     return fn(file);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 };
+const withWiki = (text, fn) => withBodyFile(text.endsWith('\n') ? text : `${text}\n`, fn, 'description.wiki');
 
 // `facts(description)` is the line numbers desk-jira refuses in it.
 export const jiraWriter = {

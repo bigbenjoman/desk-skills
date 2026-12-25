@@ -1542,7 +1542,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
     // placed; one whose text states no testable outcome is asked of the person once, on needs-you.
     let rec = t.rec;
     try {
-      const f = fillTicket(key, rec, { state, ...(draftCriteria ? { criteria: !reservedQuestions(rec).length } : {}) });
+      const f = fillTicket(key, rec, { state, ...(draftCriteria ? { criteria: !reservedQuestions(rec).length, unasked: true } : {}) });
       f.lines.forEach(say);
       rec = f.rec;
     } catch (e) { say(`fill: ${key} not filled: ${e.message}`); }

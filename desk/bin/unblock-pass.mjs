@@ -19,8 +19,9 @@
 //   node unblock-pass.mjs push           the one item to push while nothing runs: prints JSON
 //                                        { push: {key, text} | null }
 // Nothing is read from GitHub: both are built from the batches' own state, but for the machine's checks
-// where a failing one's fix is due, origin's refs where a PR is (unblock-designs.mjs), and the admit of a
-// refused candidate. Jira is asked which waiting tickets changed.
+// where a failing one's fix is due, origin's refs where a PR is (unblock-designs.mjs), the admit of a
+// refused candidate, and whether a counter has its issue already before one is filed. Jira is asked which
+// waiting tickets changed.
 //
 // Its repairs are looked for on every step. It says what it would do about the other roots where no worker
 // has run for "Unblock pass: idle passes" of a batch's passes and a ticket is
@@ -36,7 +37,6 @@
 // it did has a line of its own with `result` (asked, opened, raised, cleared or failed), `detail` and `tick`
 // too, which the map's already-cleared list is read from (unblock-ledger.mjs), with `diff`, the file holding
 // what it discarded, or `pr`, the PR it opened, where there is one.
-import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +49,7 @@ import { itemTicket } from './needs-you-shared.mjs';
 import { runningSince } from './pass-metrics.mjs';
 import { appendTrimmed } from './supervisor-ticks.mjs';
 import { actsMade, driverStarts, MAX_ACTS, takeActs, tierOne } from './unblock-acts.mjs';
+import { print as inputsOf } from './unblock-entry.mjs';
 import { didDetail, ledgerFile, ledgerLines, lineKey } from './unblock-ledger.mjs';
 import { unblockView } from './unblock-view.mjs';
 
@@ -114,7 +115,7 @@ export function wouldDo({ repo, busy, busyAt, passes, limits, now }) {
     entries: roots.map((r) => ({
       trigger, root: r.id, kind: r.kind, key: r.key, batch: r.batch, action: r.action, act: r.act, who: r.who, authority: r.authority, desk_may_act: r.desk_may_act,
       frees: { startable: r.frees.startable, closes: r.frees.closes }, since: r.since,
-      inputs: createHash('sha256').update(JSON.stringify([r.action, r.authority, r.question])).digest('hex').slice(0, 16),
+      inputs: inputsOf(r.action, r.authority, r.question),
     })),
   };
 }
