@@ -222,10 +222,12 @@ what fails a check comes back to the person with why, not to the digest.
 **Rules before the model.** config §3b "Triage rules first" runs the checks that need no model
 before triage's model reads the ticket (`triage-rules.mjs`, run by `triage.sh`). At `on`, an
 admission settles a ticket with no model call where its Jira Repository field names another repo set
-up for desk (admitted there, as plan-batch does), names a repo not set up (refused, saying so), it has
-a blocking lint finding (refused with the line), or a Blocks link names a ticket in no batch that has
-not landed (intake holds it, register outcome `held`, and settles it again each run until the blocker
-lands; by hand it is refused, to admit again then). Size L or XL, or a pending priority proposal,
+up for desk (admitted there, as plan-batch does), names a repo not set up (refused, saying so), it was
+filed for a promise finding another repo raised (refused, naming that repo; intake refuses it at
+`shadow` and `off` too, after the model), it has a blocking lint finding
+(refused with the line), or a Blocks link names a ticket in no batch that has not landed (intake
+holds it, register outcome `held`, and settles it again each run until the blocker lands; by hand it
+is refused, to admit again then). Size L or XL, or a pending priority proposal,
 sets lane C in code with no lane challenge, and a required field §4 Field defaults fills is written
 first (`desk-jira fill-defaults`, under §3 `jira-edit`). Facts that could not be read settle nothing.
 A session's own triage and an epic's children always get the model's record. At `shadow`, the

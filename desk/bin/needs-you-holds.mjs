@@ -13,6 +13,7 @@ import {
   transcriptOf,
 } from './claims.mjs';
 import { followOnPending } from './harvest.mjs';
+import { since } from './needs-you-shared.mjs';
 import {
   claimOf,
   claimsIn,
@@ -76,9 +77,15 @@ export function claimedChecks({ named, scope, repos, only = null }, followItems,
     return followItems(r, null, register).map((f) => ({ ...f, ...f.item, claim: liveClaim(r, f.t.key, register, now), holding: holdingOf(r.q, f.t.key) }));
   }).filter((i) => i.claim && (!only || i.t.key === only)).sort((a, b) => Date.parse(a.claim.at) - Date.parse(b.claim.at));
 }
-// A claimed check `i` as a line: its repo, who claimed it, when and how long ago (`age`), then its whole
-// text and, where something waits on it, `holding` in words.
-export const claimedLine = (i, age, holding = '') => `${i.r.word} ${i.t.key} (${i.r.repo}) claimed by ${claimerText(i.claim)} ${age} ago, at ${i.claim.at} | ${i.need}${holding ? ` | ${holding}` : ''}`;
+// The words for claim `c` holding `holding` at `now`: "holding batch X's archive for 2d".
+export const holdingText = (holding, now = Date.now()) => `holding ${holding.flow} for ${since(now - holding.since)}`;
+// A check the listing session claimed that something waits on, under a line naming what it holds, so the
+// session that took it on sees what its claim keeps waiting.
+export const heldByText = (i, now) => [`Claimed by you, holding ${i.holding.flow}:`,
+  `${i.r.word} ${i.t.key} ${i.kind} ${since(now - i.holding.since)} | ${i.need} | ${holdingText(i.holding, now)}: check it, then record ${i.r.word} ${i.t.key} done, and it goes ahead`];
+// A claimed check `i` as a line: its repo, who claimed it, when and how long ago, then its whole text and,
+// where something waits on it, what and for how long.
+export const claimedText = (i, now) => `${i.r.word} ${i.t.key} (${i.r.repo}) claimed by ${claimerText(i.claim)} ${since(now - Date.parse(i.claim.at))} ago, at ${i.claim.at} | ${i.need}${i.holding ? ` | ${holdingText(i.holding, now)}` : ''}`;
 // The same as data, for list --json's `checking`.
 export const claimedJson = (i) => ({ repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket: i.ticket, question: i.need,
   session: i.claim.session ?? null, person: i.claim.person ?? null, claimed_at: i.claim.at, holding: i.holding?.flow ?? null });

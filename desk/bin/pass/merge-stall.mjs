@@ -8,8 +8,11 @@
 // driver accounts for it: a merge or a hold, of no head or of this one, among what the driver said of it
 // (below), a loop line in the log's last LOOP_TAIL lines holding every merge (a red base, merges paused,
 // the base or the PR list unreadable), or the sync try the driver asked for at this head was asked within
-// STALL_MS or is running. A stall is a desk finding naming the PR and what the driver last
-// said of it, and the pass wakes the driver to look again. One per PR and head.
+// STALL_MS or is running. One that has just finished accounts for it too, for up to STALL_MS, until the
+// driver says something of the PR more than FRESH_MS (the age of the oldest copy it reads) after that: the
+// head it pushed may be in neither the status nor the driver's list yet. A stall is a desk finding naming
+// the PR and what the driver last said of it, and the pass wakes the driver to look again. One per PR and
+// head.
 //
 // What the driver said of a PR is `said[<pr>]` (driver-said.mjs), its record of the PR's lines in the last
 // loop that logged one, kept whether the line reached the log or was left out as a repeat (merge-driver.sh
@@ -47,8 +50,10 @@ import {
 import {
   instructionFix,
   reviewTry,
+  workerFinished,
 } from '../fix-tries.mjs';
 import { sameHead } from '../merge-log.mjs';
+import { FRESH_MS } from '../mirror/reads.mjs';
 import { prNames } from '../recoveries.mjs';
 import {
   finishingTry,
@@ -112,6 +117,12 @@ const keep = (was, s, now) => {
 // A sync try of the PR at this head that was asked within STALL_MS, or whose worker is running.
 const syncing = (t, head, now) => t.base_sync?.head === head && (now - Date.parse(t.base_sync.at) < STALL_MS
   || (t.state === 'running' && finishingTry(t) && t.fix.kind === 'sync' && t.fix.head === head));
+// A sync try of the PR at this head that finished under STALL_MS ago, where the driver's last line of the PR,
+// written at `at`, can rest on a copy of it from before the try's push.
+const justSynced = (t, head, at, now) => {
+  const ended = t?.fix?.kind === 'sync' && workerFinished(t.fix) && sameHead(t.fix.head, head) ? Date.parse(t.fix.finished) : NaN;
+  return now - ended < STALL_MS && !(at - ended > FRESH_MS);
+};
 
 // GitHub's mergeStateStatus values a green PR merges from: CLEAN, and HAS_HOOKS and UNSTABLE (a check no
 // branch rule requires is failing or pending), which GitHub merges too. BEHIND, BLOCKED, DIRTY, DRAFT and
@@ -218,7 +229,7 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
     const front = Number(FRONT.exec(behind)?.[1]);
     if (front && front !== pr) fronts.set(front, [...(fronts.get(front) ?? []), { pr, key: t.key, line: behind }]);
     // A PR the driver accounts for is no stall, so what was settled of it goes: it starts afresh once the hold lifts.
-    const held = holdingAll || syncing(t, s.head, now) || accounts(read, s.head) || confirming(read, rec?.green, s.head, now) || updated(pr, s.head);
+    const held = holdingAll || syncing(t, s.head, now) || justSynced(t, s.head, rec?.at, now) || accounts(read, s.head) || confirming(read, rec?.green, s.head, now) || updated(pr, s.head);
     const kept = held ? {} : settledAt(seen[pr], s.head);
     next[pr] = { ...entry, ...kept };
     if (held || now - since < STALL_MS) continue;
@@ -231,7 +242,7 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
     const was = seen[`front:${pr}`];
     const { t, s: read } = found.get(pr) ?? frontOf(pr, tickets, list, listed);
     const entry = keep(was, latest(pr, read, was), now), { head, since } = entry;
-    const held = holdingAll || updated(pr, head ?? '');
+    const held = holdingAll || updated(pr, head ?? '') || justSynced(t, head, said?.[pr]?.at, now);
     const kept = held ? {} : settledAt(was, head);
     next[`front:${pr}`] = { ...entry, ...kept };
     if (now - since < TURN_MS || held || stalls.some((x) => x.pr === pr)) continue;

@@ -446,7 +446,7 @@ export function parkKindOf(question) {
   if (q.startsWith(`${HELD_PREFIX}: blocked until `) || q.startsWith(`${HELD_PREFIX}: its label `)) return 'date';
   if (q.startsWith(UNTIL_PREFIX)) return 'until';
   if (q.startsWith(HELD_PREFIX)) return 'hold';
-  if (q.startsWith(PERSON_STEP_PREFIX)) return 'person-step';
+  if (/^(?:a|the) person's step: /.test(q)) return 'person-step'; // a park already recorded may open with "the"
   return 'question';
 }
 // Ticket `t`'s park kind: the one its park records, else the one its question opens as.
@@ -1159,7 +1159,7 @@ export function stepLabel(labels, stepLabels = []) {
 // The park for a ticket labelled as the person's own step, by §4 Person-step labels (`stepLabels`) or
 // Person-input labels (`inputLabels`) on its triage record's `labels`, or null. It is admitted parked on
 // it, beside lanePark and designPark, so no worker spawns and Needs you lists it.
-const PERSON_STEP_PREFIX ="the person's step: ";
+const PERSON_STEP_PREFIX = "a person's step: ";
 const INPUT_ROW = '(config §4 Person-input labels)';
 export function labelPark(r, stepLabels = [], inputLabels = []) {
   const input = stepLabel(r?.labels, inputLabels);
@@ -1234,7 +1234,7 @@ export function blockerHold(b, rec, stepLabels = [], inputLabels = []) {
   const step = personStep(b, rec, stepLabels, inputLabels);
   const call = blockerCall(rec, b?.key);
   if (call && BLOCKER_CALLS.indexOf(call.needs) < BLOCKER_CALLS.indexOf(step ?? 'none')) return { needs: call.needs, by: 'triage', why: call.why };
-  if (step) return { needs: step, by: 'step', why: step === 'build' ? 'your input step: the build reads what it makes' : 'your step' };
+  if (step) return { needs: step, by: 'step', why: step === 'build' ? "a person's input step: the build reads what it makes" : "a person's step" };
   return call ? { needs: call.needs, by: 'triage', why: call.why } : null;
 }
 // Whether blocker `b` holds rec's ticket's merge on triage's call alone (blockerHold 'merge' by
@@ -1380,17 +1380,18 @@ export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => 
 export const deferredChild = (t) => !!t?.deferred && !childDone(t);
 // One the pass may move to the standing batch: not started, and not parked, as a move keeps no park.
 export const deferredMovable = (t) => deferredChild(t) && ['queued', 'triaged'].includes(t.state) && !t.worktree && t.result?.pr == null;
-// The children holding batch `q`'s epic PR, each with why: [{ key, why }].
-export function epicHolders(q) {
-  return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t) }));
+// The children holding batch `q`'s epic PR, each with why: [{ key, why }]. `owner(t)` names who but the person
+// a parked one waits on (desk-q-owner.mjs needsOwner), or null.
+export function epicHolders(q, owner = () => null) {
+  return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t, owner) }));
 }
-function holderWhy(q, t) {
+function holderWhy(q, t, owner) {
   const b = blockersOf(t);
   if (t.state === 'done') return `PR #${t.result.pr} not merged into ${q.base}`;
   if (t.state === 'running') return 'running';
   if (t.state === 'failed') return 'failed';
   if (b.length) return `held behind ${b.join(', ')}`;
-  if (t.state === 'parked') return isHeld(t) ? 'held' : 'parked for you';
+  if (t.state === 'parked') return isHeld(t) ? 'held' : `parked for ${owner(t) ?? 'you'}`;
   return 'not started';
 }
 export const epicHoldersText = (hs) => hs.map((h) => `${h.key} (${h.why})`).join(', ');

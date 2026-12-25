@@ -231,7 +231,7 @@ const open = (S) => intervals(S).filter((e) => e.end == null).map((e) => `${e.ke
   t('merge-held and put-off count as holds, person-wait and unpromoted as stalls',
     j([ST.MERGE_HELD, ST.PUT_OFF, ST.PERSON_WAIT, ST.UNPROMOTED].map(ST.isHold)), j([true, true, false, false]));
   t('each new cause has words a person knows it by', j([ST.MERGE_HELD, ST.PUT_OFF, ST.PERSON_WAIT, ST.UNPROMOTED].map(ST.causeName)),
-    j(['held for a merge', 'question put off', 'waiting on your step', 'blocker not yet on the default branch']));
+    j(['held for a merge', 'question put off', "waiting on a person's step", 'blocker not yet on the default branch']));
 }
 
 // ---- spawn holds name their cause -----------------------------------------------------------------------------

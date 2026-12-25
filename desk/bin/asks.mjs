@@ -59,8 +59,12 @@ function update(stateDir, change) {
 // `settles: 'promise'` with `flow` marks the promises check's ask that a flow stopped (promises.mjs
 // watchTick): raised again for that flow within `window` ms of the one kept, it takes the new text under
 // the kept id rather than adding a second ask for the same finding.
-export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null } = {}) {
+// `on` is the ticket whose step it asks for, and `hold` the merge hold (a merge_blocked note) where that step
+// is its PR's merge: needs-you lists the ask as that ticket's assignee's, or its reviewers', where the step is
+// theirs (step-owner.mjs handAsk).
+export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null, on = null, hold = null } = {}) {
   const keys = [...new Set(until)];
+  const step = { ...(on ? { on } : {}), ...(on && hold ? { hold } : {}) };
   const told = contract ? Object.fromEntries(Object.entries(contract).filter(([, v]) => v)) : null;
   const pick = choice?.options?.length >= 2 ? Object.fromEntries(Object.entries({ options: [...choice.options], recommended: choice.recommended ?? null,
     apply_by: choice.apply_by ?? null, never_default: choice.never_default ?? null }).filter(([, v]) => v != null)) : null;
@@ -69,6 +73,7 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
     if (same) {
       if (keys.length) same.until = keys;
       if (keys.length && settles) same.settles = settles;
+      Object.assign(same, step);
       if (pick) { for (const k of ['options', 'recommended', 'apply_by', 'never_default']) delete same[k]; Object.assign(same, pick); }
       if (told) { for (const k of CONTRACT_KEYS) delete same[k]; Object.assign(same, told); }
       return { id: same.id, added: false, until: same.until ?? [], ask: { ...same } };
@@ -86,7 +91,7 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
     const id = f.next ?? Math.max(0, ...f.asks.map((a) => a.id)) + 1;
     const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows] } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles }
       : settles === 'promise' && flow ? { settles, flow } : null;
-    const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...(pick ?? {}),
+    const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...step, ...(pick ?? {}),
       ...(kind ? { kind } : {}), ...(kind && invariant ? { invariant } : {}), ...(told ?? {}) };
     f.asks.push(a);
     f.next = id + 1;

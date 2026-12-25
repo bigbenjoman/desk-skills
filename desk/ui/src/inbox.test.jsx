@@ -1339,7 +1339,7 @@ describe('items that answer differently', () => {
 
   it('AC16 every needs-you kind offers its own actions, each Runs: line naming desk\'s own command', async () => {
     const ACTIONS = { parked: ['resume', 'not-now'], session: ['resume', 'not-now'], spine: ['answer', 'not-now'], plan: ['approve', 'reject'], triage: ['answer', 'not-now'],
-      held: ['start', 'not-now'], stopped: ['requeue', 'drop'], pr: ['done', 'not-now'], worktree: ['start', 'drop'], 'base-push': ['approve', 'not-now'],
+      held: ['start', 'not-now'], stopped: ['requeue', 'drop'], handoff: ['requeue', 'not-now'], pr: ['done', 'not-now'], worktree: ['start', 'drop'], 'base-push': ['approve', 'not-now'],
       config: ['done', 'not-now'], templates: ['done', 'not-now'], unset: ['done', 'not-now'], reviewer: ['done', 'not-now'], step: ['done', 'not-now'], lever: ['keep', 'drop'],
       // The kinds needs-you emits beyond the tips, each with its constructor's actions (a session ask's are its own choices).
       artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], 'base-no-ci': ['done', 'not-now'], 'repair-wait': ['done', 'not-now'], 'offline-runner': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
@@ -1348,10 +1348,10 @@ describe('items that answer differently', () => {
       'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'], 'codex-stop': ['done', 'not-now'],
       'person-use-hold': ['done', 'not-now'], 'dead-root': ['done', 'not-now'], promote: ['go', 'not-now'], 'promotion-refused': ['done', 'not-now'],
       'approve-batch': ['approve'], 'others-prs': ['done', 'not-now'], unadmitted: ['drop', 'not-now'], 'repo-stalled': ['done', 'not-now'] };
-    // Every kind needs-you.mjs, needs-you-logins.mjs and needs-you-uploads.mjs set, as a literal or through
+    // Every kind needs-you.mjs, needs-you-logins.mjs, needs-you-uploads.mjs and desk-q-owner.mjs set, as a literal or through
     // its named constant, has a fixture here, except a usage hold's: the list carries it as a `usage` note, never an item.
     // Vitest runs in desk/ui, and jsdom's import.meta.url is not a file URL.
-    const src = ['needs-you.mjs', 'needs-you-logins.mjs', 'needs-you-uploads.mjs'].map((f) => readFileSync(`${process.cwd()}/../bin/${f}`, 'utf8')).join('\n');
+    const src = ['needs-you.mjs', 'needs-you-logins.mjs', 'needs-you-uploads.mjs', 'desk-q-owner.mjs'].map((f) => readFileSync(`${process.cwd()}/../bin/${f}`, 'utf8')).join('\n');
     const named = Object.fromEntries([...src.matchAll(/^(?:export )?const ([A-Z_]+) = '([a-z-]+)';/gm)].map((m) => [m[1], m[2]]));
     const emitted = new Set([...src.matchAll(/\bkind: (?:'([a-z-]+)'|([A-Z_]+)\b)/g)].map((m) => m[1] ?? named[m[2]]).filter(Boolean));
     expect(emitted.size).toBeGreaterThan(25);
