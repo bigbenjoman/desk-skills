@@ -60,6 +60,7 @@ export function fixedClaude(args, env = process.env) {
   const out = [];
   let model = 'opus';
   let settings = {};
+  let mentions = true;
   let seenModel = false;
   let seenSettings = false;
   const reject = () => { throw new Error('Worker held: a fixed non-Fable Claude model cannot be verified'); };
@@ -72,6 +73,8 @@ export function fixedClaude(args, env = process.env) {
       if (args[i + 1] != null && !args[i + 1].startsWith('--')) out.push(args[++i]);
       continue;
     }
+    // desk's own flag: an `@path` in the prompt stays text, and no file is attached for it.
+    if (arg === '--no-mentions') { mentions = false; continue; }
     if (arg === '--resume' || arg === '-r') {
       const id = args[++i];
       if (!canResume(id, env)) reject();
@@ -104,6 +107,7 @@ export function fixedClaude(args, env = process.env) {
     CLAUDE_CODE_SUBAGENT_MODEL: model,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_COMPACT: '1',
+    ...(mentions ? {} : { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' }),
   };
   const settingsEnv = Object.fromEntries(Object.entries(settings.env ?? {}).filter(([name]) => !competing.test(name) && !['CLAUDE_CONFIG_DIR', 'HOME'].includes(name)));
   const configured = settings.availableModels;
