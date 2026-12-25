@@ -292,7 +292,8 @@ const wordsApart = (path) => path.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace
 export function sensitivityOf(record) {
   const files = record?.files_in_scope;
   if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === 'string')) return 'unknown';
-  return files.some((f) => SENSITIVE.test(wordsApart(f))) ? 'sensitive' : 'ordinary';
+  // As written too: `LogIn.tsx` holds its word only whole.
+  return files.some((f) => SENSITIVE.test(f) || SENSITIVE.test(wordsApart(f))) ? 'sensitive' : 'ordinary';
 }
 
 // Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time, for a

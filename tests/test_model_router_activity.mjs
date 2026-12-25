@@ -107,8 +107,8 @@ t('a model\'s maker is its own whoever serves it, and unknown for a bare name of
   ['claude', 'claude', 'codex', 'opencode-go', null, null, null]);
 t('sensitivity comes from the planned files, unknown with none', [['src/auth/session.ts'], ['db/migrations/01.sql'], ['src/author.ts'], []].map((f) => sensitivityOf({ files_in_scope: f })).concat(sensitivityOf(null)),
   ['sensitive', 'sensitive', 'ordinary', 'unknown', 'unknown']);
-t('... in a name joined by its case alone too', ['src/LoginForm.tsx', 'src/hooks/useAuth.ts', 'lib/paymentIntent.ts', 'src/JWTAuth.ts', 'src/OAuthClient.ts', 'src/AuthorCard.tsx', 'src/useAuthor.ts'].map((f) => sensitivityOf({ files_in_scope: [f] })),
-  ['sensitive', 'sensitive', 'sensitive', 'sensitive', 'sensitive', 'ordinary', 'ordinary']);
+t('... in a name joined by its case alone too', ['src/LoginForm.tsx', 'src/hooks/useAuth.ts', 'lib/paymentIntent.ts', 'src/JWTAuth.ts', 'src/OAuthClient.ts', 'src/LogIn.tsx', 'src/PassWord.ts', 'src/AuthorCard.tsx', 'src/useAuthor.ts'].map((f) => sensitivityOf({ files_in_scope: [f] })),
+  ['sensitive', 'sensitive', 'sensitive', 'sensitive', 'sensitive', 'sensitive', 'sensitive', 'ordinary', 'ordinary']);
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);
