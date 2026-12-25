@@ -194,6 +194,11 @@ const decision = { policy_digest: 'p1', control: { route: OPUS, reason: 'order' 
   const other = { vendor: 'claude', login: 'login-2', resets_at: day(9) };
   const alone = make({ passes: [...passes, { at: day(8), batch: 'A', usage: other, candidates: [held('RS-1', { kind: 'resume', reason: 'usage', pool: { vendor: 'claude', login: 'login-2' } }), held('RS-3', { pool: limited.pool })] }] });
   t('... one on a login that only kept its own session waiting closes nothing, and is said', [alone.closures.length, alone.notes], [1, ['outages_unrecorded', 'slots_now', 'login_limits_left_out']]);
+  // A Codex or OpenCode Go repo's pass reads the limit before the start, so its new ticket is held for having no login.
+  const pinned = ['codex', 'go'].map((vendor) => make({ passes: [{ at: day(8), batch: 'A', usage: { vendor, login: 'pro', resets_at: day(8, 2) }, candidates: [held('RS-3', { reason: 'no-login', pool: { vendor, login: 'pro' } })] }] }));
+  t('... one a Codex or OpenCode Go repo waits for closes it to its reset', pinned.map((x) => [x.closures, x.notes.includes('login_limits_left_out')]), ['codex', 'opencode-go'].map((provider) => [[{ provider, from: 7 * 24 * HOUR, until: (7 * 24 + 2) * HOUR, kind: 'limit' }], false]));
+  const signedOut = make({ passes: [{ at: day(8), batch: 'A', usage: { vendor: 'codex', login: 'pro', resets_at: day(8, 2) }, candidates: [held('RS-3', { reason: 'no-login', pool: { vendor: 'codex', login: 'spare' } })] }] });
+  t('... and a login signed out beside another\'s limit closes nothing', signedOut.closures, []);
   const moved = make({ passes: [...passes, { at: day(8), batch: 'A', usage: { ...usage, resets_at: day(8, 2) }, fallback: { decision: 'codex', skipped: [] }, candidates: [{ key: 'RS-3', kind: 'new', verdict: 'started', vendor: 'codex' }] }] });
   t('... and one the fallback order took new work past closes it, though none was held', moved.closures.slice(1), [{ provider: 'claude', from: 7 * 24 * HOUR, until: (7 * 24 + 2) * HOUR, kind: 'limit' }]);
   t('it says how far the records reach, and what they lack', [e.window, e.notes], [{ from: FROM, until: UNTIL, days: 14, covered_days: 14 }, ['outages_unrecorded', 'slots_now']]);

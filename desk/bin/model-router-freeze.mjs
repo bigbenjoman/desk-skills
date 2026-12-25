@@ -36,7 +36,7 @@ import { auditLines } from './model-router-observe.mjs';
 import { PICKED, REPLAY_DAYS, REPLAY_VERSION, checkReplay, digestOf } from './model-router-replay.mjs';
 import { parseRoute, routeOfRun } from './model-router.mjs';
 import { FX, isFable } from './models-common.mjs';
-import { decisionsPath } from './next-activity.mjs';
+import { decisionsPath, mayBeOn, onUsage } from './next-activity.mjs';
 import { spawnRecords } from './phase0-report.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { readPerformance } from './route-performance.mjs';
@@ -101,8 +101,8 @@ function readySince(log, ticket, start) {
 
 // Whether pass `p`'s limit stopped new work on its provider: a new session was held for it on that login, which is the
 // repo's own, or the fallback order, which only a limit on that login starts, was walked past Claude.
-const stopsNew = ({ usage: u, candidates = [], fallback = null }) => candidates.some((c) => c.kind !== 'resume' && c.verdict === 'held' && c.reason === 'usage' && c.pool?.vendor === u.vendor && c.pool.login === u.login)
-  || (u.vendor === 'claude' && !!fallback && fallback.decision !== 'none');
+const stopsNew = (p) => (p.candidates ?? []).some((c) => c.kind !== 'resume' && c.verdict === 'held' && onUsage(c, p) && mayBeOn(c.pool, p.usage))
+  || (p.usage.vendor === 'claude' && !!p.fallback && p.fallback.decision !== 'none');
 const wholePlan = (p) => !!VENDOR_KIND[p.usage?.vendor] && !p.usage.limit;
 
 // When each usage limit closed a provider: from the pass that recorded it to its reset, or the first later pass that
