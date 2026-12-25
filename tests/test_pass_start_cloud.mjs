@@ -13,8 +13,10 @@ import {
 } from '../desk/bin/cloud-worker.mjs';
 import { launchEvidence, launchLines } from '../desk/bin/model-router-evidence.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import {
   abandonCloud,
+  cloudFixHead,
   listForArchive,
   repoCloudGap,
   sendCloudFix,
@@ -113,6 +115,7 @@ const cloudCtx = (state, extra = {}) => {
     shOut: (cmd, args) => (cmd === 'gh' ? { ok: true, out: j({ headRefOid: 'abc1234def' }) }
       : { ok: false, out: 'fatal: path \'.claude/settings.json\' does not exist in \'origin/main\'' }),
     sh: () => '',
+    UNREADS: prUnreads(() => null),
     leverFor: () => null,
     handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: null }),
     sayWait: (cause, line) => rec.waits.push([cause, line]),
@@ -321,6 +324,18 @@ const fix = { try: 1, of: 3, kind: 'review', pr: 12 };
   t('AC4 listing it again keeps one row', `${listForArchive(ctx, tk)} ${readPending(ctx.state).length}`, `its cloud session ${URL} is recorded abandoned, and needs-you asks you to archive it 1`);
   t('AC4 one with no URL recorded is marked but not listed', listForArchive(ctx, { key: 'K-7', cloud: { session: SESSION } }), `its cloud session ${SESSION} is recorded abandoned`);
   t('AC4 and sends nothing', calls().length, 0);
+}
+
+// DS-1942 AC3: the head read before a fix try goes out. A failure is noted though the PR's status answered
+// in the same pass, and a head read ends it.
+{
+  const tk = { key: 'K-8', fix: { ...fix, pr: 12 } };
+  const { ctx } = cloudCtx(stateDir(), { shOut: () => ({ ok: false, out: 'gh: x\nHTTP 502' }) });
+  ctx.UNREADS.got({ key: 'K-8', pr: 12 });
+  t('DS-1942 AC3 a failed head read is said to its caller and noted as unread', j([cloudFixHead(ctx, tk), [...ctx.UNREADS.notes]]),
+    j([{ why: 'HTTP 502' }, [['K-8', { pr: 12, draft: false, hold: null, why: 'HTTP 502' }]]]));
+  ctx.shOut = () => ({ ok: true, out: '{"headRefOid":"abc"}' });
+  t('DS-1942 AC3 one that answers drops the note', j([cloudFixHead(ctx, tk), ctx.UNREADS.notes.size, ctx.UNREADS.read.has('12')]), j([{ head: 'abc' }, 0, true]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
