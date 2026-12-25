@@ -3,16 +3,17 @@
 // go through one at a time. Desk files one ticket for the repo to renumber or regenerate it at merge time,
 // once for each file.
 //
-//   counterTickets({ slug, mine, past, now, dir, root, file }) -> { records, todo }, as unblock-acts.mjs has them
-//   collisions(root, prs)  -> [{ file, base, kind: 'generated' | 'counter', names, prs: [number] }] of the open
-//                             PRs `prs` ([{ number, head, base }]), those into one base read against each other
+//   counterTickets({ slug, mine, past, now, dir, root, globs, file }) -> { records, todo }, as unblock-acts.mjs
+//                             has them. `globs`: §4 Generated files' (unblock-generated.mjs generatedGlobs)
+//   collisions(root, prs, globs) -> [{ file, base, kind: 'generated' | 'counter', names, prs: [number] }] of the
+//                             open PRs `prs` ([{ number, head, base }]), those into one base read against each other
 //
 // Read from the PRs the passes last saw (pass/pr-lists.mjs) and the batches record, and from git in the main
 // checkout `root`: GitHub is not asked, so a head that was never fetched is left out. What was found is kept
-// in <repo state>/unblock-counters.json ({ print, found }) until a head or a base moves.
+// in <repo state>/unblock-counters.json ({ print, found }) until a head, a base or the globs change.
 //
-// A file is generated where .gitattributes marks it linguist-generated, its path says so, or its first lines
-// do. A lockfile is not taken for one: its package manager settles a conflict in it. A version counter is a
+// A file is generated where §4 Generated files names it, .gitattributes marks it linguist-generated, its path
+// says so, or its first lines do. A lockfile is not taken for one: its package manager settles a conflict in it. A version counter is a
 // line `<a name holding version, revision or counter>: <number>` whose number both PRs change, or the number
 // alone in a file so named.
 import { spawnSync } from 'node:child_process';
@@ -24,6 +25,7 @@ import * as E from './desk-env.mjs';
 import { ghIssueCreate, ghRun } from './desk-findings.mjs';
 import { jiraProjects } from './design-refs.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { globToRegExp } from './gate.mjs';
 import { issueTitled } from './gh-confirm.mjs';
 import { jiraSearch } from './jira-search.mjs';
 import { withBodyFile } from './jira-writer.mjs';
@@ -41,8 +43,8 @@ const git = (root, ...args) => { const r = spawnSync('git', ['-C', root, ...args
 const GENERATED_PATH = /(?:^|\/)(?:__generated__|generated)\/|\.(?:generated|gen)\.[^/]+$/i;
 const GENERATED_HEAD = /@generated\b|\bauto-?generated\b|\b(?:is|was) generated (?:by|from)\b|\bdo not edit\b/i;
 const HEAD_LINES = 5;
-function isGenerated(root, ref, file) {
-  if (GENERATED_PATH.test(file)) return true;
+function isGenerated(root, ref, file, named) {
+  if (GENERATED_PATH.test(file) || named.some((re) => re.test(file))) return true;
   // A git too old for --source reads the checkout's own .gitattributes.
   const attr = git(root, 'check-attr', `--source=${ref}`, 'linguist-generated', '--', file) ?? git(root, 'check-attr', 'linguist-generated', '--', file) ?? '';
   if (/: linguist-generated: (?:set|true)\s*$/.test(attr)) return true;
@@ -66,8 +68,8 @@ export function changedCounters(diff, path = '') {
   return [...now].filter(([name, n]) => was.has(name) && was.get(name) !== n).map(([name]) => name);
 }
 
-export function collisions(root, prs) {
-  const out = [];
+export function collisions(root, prs, globs = []) {
+  const out = [], named = globs.map(globToRegExp);
   for (const base of new Set(prs.map((p) => p.base))) {
     const ref = `origin/${base}`, touched = new Map();
     for (const p of prs.filter((x) => x.base === base)) {
@@ -75,7 +77,7 @@ export function collisions(root, prs) {
     }
     for (const [file, by] of touched) {
       if (by.length < 2 || isLockfile(file)) continue;
-      if (isGenerated(root, ref, file)) { out.push({ file, base, kind: 'generated', names: [], prs: by.map((p) => p.number) }); continue; }
+      if (isGenerated(root, ref, file, named)) { out.push({ file, base, kind: 'generated', names: [], prs: by.map((p) => p.number) }); continue; }
       const raised = by.map((p) => ({ p, names: changedCounters(git(root, 'diff', '-U0', `${ref}...${p.head}`, '--', file), file) }));
       const shared = [...new Set(raised.flatMap((r) => r.names))].filter((n) => raised.filter((r) => r.names.includes(n)).length > 1);
       if (shared.length) out.push({ file, base, kind: 'counter', names: shared, prs: raised.filter((r) => r.names.some((n) => shared.includes(n))).map((r) => r.p.number) });
@@ -93,12 +95,12 @@ function openPrs({ mine, dir, repo, now }) {
   return [...prs.values()].filter((p) => /^[0-9a-f]{40}$/.test(p.head ?? '') && p.base).sort((a, b) => a.number - b.number);
 }
 
-function found({ prs, dir, root }) {
+function found({ prs, dir, root, globs }) {
   const file = join(dir, 'unblock-counters.json');
   const have = prs.filter((p) => git(root, 'cat-file', '-e', `${p.head}^{commit}`) != null);
-  const print = inputsOf(have, [...new Set(have.map((p) => p.base))].map((b) => git(root, 'rev-parse', `origin/${b}`)));
+  const print = inputsOf(have, [...new Set(have.map((p) => p.base))].map((b) => git(root, 'rev-parse', `origin/${b}`)), globs);
   try { const k = JSON.parse(readFileSync(file, 'utf8')); if (k?.print === print && Array.isArray(k.found)) return k.found; } catch { /* none kept yet */ }
-  const at = collisions(root, have);
+  const at = collisions(root, have, globs);
   writeJsonAtomic(file, { print, found: at });
   return at;
 }
@@ -179,10 +181,10 @@ function fileTicket(slug, c, now) {
   return `filed ${key} for ${list(c)}`;
 }
 
-export function counterTickets({ slug, mine, past, now, dir, root, file = fileTicket }) {
+export function counterTickets({ slug, mine, past, now, dir, root, globs = [], file = fileTicket }) {
   const prs = root ? openPrs({ mine, dir, repo: row(slug, 'gh-repo'), now }) : [];
   if (prs.length < 2) return { records: [], todo: [] };
-  const byFile = new Map(found({ prs, dir, root }).map((c) => [c.file, c]));
+  const byFile = new Map(found({ prs, dir, root, globs }).map((c) => [c.file, c]));
   const todo = [...byFile.values()].flatMap((c) => {
     const id = `counter:${slug}:${c.file}`, tries = triesOf(past, id, now);
     if (tries == null || past.some((e) => e.root === id && e.result === 'cleared')) return [];

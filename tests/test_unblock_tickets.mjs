@@ -64,7 +64,7 @@ writeFileSync(join(fakes, 'gh'), `#!/bin/sh\ncase "$*" in "pr list"*) echo "[]" 
 process.env.PATH = `${fakes}:${process.env.PATH}`;
 
 const ME = 'me-1';
-const config = ({ mode = 'on', edit = 'yes', create = 'yes', others = 'no', tracker = 'jira', size = 'customfield_1' } = {}) => writeFileSync(join(conf, 'config.md'), `## 0. This repo
+const config = ({ mode = 'on', edit = 'yes', create = 'yes', others = 'no', tracker = 'jira', size = 'customfield_1', generated = 'none' } = {}) => writeFileSync(join(conf, 'config.md'), `## 0. This repo
 
 | Field | Value |
 |---|---|
@@ -107,6 +107,7 @@ const config = ({ mode = 'on', edit = 'yes', create = 'yes', others = 'no', trac
 
 | Field | Value |
 |---|---|
+| Generated files | \`${generated}\` |
 | Tracker | \`${tracker}\` |
 | Jira project | \`LOOM\` |
 | Ticket key pattern | \`LOOM-[0-9]+\` |
@@ -235,6 +236,8 @@ execFileSync('git', ['init', '-q', '-b', 'main', main]);
   const mine = () => did().filter((x) => x.includes('counter:'));
   reset(); config({ mode: 'report' }); done('OPEN'); kept([22, counterB]); jira({});
   t('DS-1815 AC3 at report the ticket is only said', [step().lines?.filter((l) => l.includes('at merge time')), filed()], [['would do: file a ticket to renumber src/script.yml at merge time, which #21 and #22 change'], []]);
+  config({ mode: 'report', generated: 'src/script.yml' }); rmSync(ledgerFile);
+  t('DS-1815 AC3 a file §4 Generated files names is generated, whatever was found before the row did', step().lines?.filter((l) => l.includes('at merge time')), ['would do: file a ticket to regenerate src/script.yml at merge time, which #21 and #22 change']);
   reset(); config(); done('OPEN'); kept([22, counterB]); jira({});
   step();
   t('DS-1815 AC3 at on one ticket is filed, with a size and the highest priority below the top that is desk\'s to set', [filed(), mine()], [[['Task', 'Renumber the version in src/script.yml at merge time', ['customfield_1=S', 'customfield_2=P1']]], ['cleared counter:src/script.yml']]);
