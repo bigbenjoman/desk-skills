@@ -339,6 +339,14 @@ and with no provider call: `prepare --spec <spec.json> --tasks <tasks.json> --ou
 approved disagreements, thresholds, digests and exposure limits before any outcome; `run --out <dir>
 --synthetic <endpoint.json>` is a fixture trial, each arm's attempts in throwaway workspaces with blind
 sheets; and `report --out <dir>` writes both reports there, never to the live bench results ledger.
+`desk/bin/model-router-trial.mjs freeze --out <dir> --opus <route id> --kimi <route id>` runs nothing: it
+writes this repo's last 14 days of tickets to `replay.json`, redacted, and `model-router-report.mjs --replay
+<replay.json>` compares routing policies on it: what ran, the two fixed routes, the control, Jev and economic picks,
+and Auto Model Router, which is described with its version and licence and never run. For each issue type and
+size it gives accepted heads per worker hour and per pound at API prices, the share accepted first time, and
+their 95% intervals, with a simulated queue delay and idle minutes. A pick that did not run is estimated from
+the tickets that did run on that route, and with under five of them the policy's figures there are withheld.
+Its best verdict is `eligible_for_confirmation`, never a win, and no start reads it.
 `desk/bin/model-router-paid.mjs run --out <dir>` runs the same plan on the provider, started by hand
 and only behind the person's `approval.json` beside the plan. That file binds the plan digest, the
 desk revision, the routes, the fixed provider endpoints and prices, and each charged account's

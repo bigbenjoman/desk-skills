@@ -36,7 +36,7 @@ import { legacyIdentity } from './launched-model.mjs';
 import { readLog } from './merge-log.mjs';
 import { only, plain, settingsPath } from './model-router-classify.mjs';
 import { NO_CODE, UNKNOWN, attemptEvidence, launchKeys, ticketOutcomes } from './model-router-evidence.mjs';
-import { parseRoute, routeId } from './model-router.mjs';
+import { parseRoute, routeOfRun } from './model-router.mjs';
 import { readBenchmarks } from './models-benchmarks.mjs';
 import { sessionOwner } from './models-owner.mjs';
 import { readModels } from './models-store.mjs';
@@ -114,11 +114,11 @@ export function ticketResult({ ticket, attempts, outcomes, starts, ended }) {
   if (models.size > 1) return leave('several_models');
   const start = starts.find((r) => r.session === first[0].session);
   if (!start) return leave('route_unrecorded');
-  const provider = runnerOf(start);
+  const route = routeOfRun({ provider: runnerOf(start), model: [...models][0], effort: start.effort });
+  if (!route) return leave('model_unconfirmed');
   const p = first[0].pilot?.projection;
   return {
-    ...base, left: null,
-    route: routeId({ provider, model: [...models][0], harness: provider === 'codex' ? 'codex' : 'claude-code', effort: start.effort ?? 'default' }),
+    ...base, left: null, route,
     kind: p?.issue_type ?? UNKNOWN, difficulty: p?.size_band ?? UNKNOWN,
     accepted: !!merged && tries.length === 1 && !its.some((a) => a.started && a.kind === 'fix'),
   };

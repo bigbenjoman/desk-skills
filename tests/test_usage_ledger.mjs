@@ -742,8 +742,10 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // lines and no figure (test_models_store.mjs checks what it keeps and prints), and the measured chance, which takes
   // which attempt merged and prints counts of tickets to the terminal, and the app's Models reads, which give the signed-in
   // window on this computer a month's cost per verified task and no run's own (test_desk_ui_models.mjs), and the route
-  // performance, whose figures only those reads import, for the same window, import or run the usage ledger, and only the ticket
-  // ledger names its event; the writer's report lines carry no figure.
+  // performance, whose figures only those reads and the frozen routing evidence import, import or run the usage ledger, and
+  // only the ticket ledger names its event; the writer's report lines carry no figure. The frozen evidence keeps each ticket's
+  // cost, under no key, in the replay.json of the folder its one caller, the trial command, is given; that command prints
+  // counts of tickets alone, and the report on the file prints rates by cohort to the terminal, never a ticket's cost.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
   const all = tracked.stdout.split('\0').filter((f) => f && !f.startsWith('tests/') && f !== 'desk/bin/usage-ledger.mjs')
@@ -753,7 +755,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   const importers = users('usage-ledger');
   t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory, the Models store and reads, the measured chance, the route performance and the ticket records it shares with the plan costs import or run the usage ledger',j(importers.sort()),
     j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/desk-ui-models.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/ticket-records.mjs', 'desk/bin/triage.sh']));
-  t('AC11: only the app\'s Models reads import the route performance, whose answer holds ledger figures, and only it and the usage ledger the reader they share', j([users('route-performance'), users('desk-ui-models'), users('ticket-records')]), j([['desk/bin/desk-ui-models.mjs'], [], ['desk/bin/route-performance.mjs']]));
+  t('AC11: only the app\'s Models reads and the frozen routing evidence import the route performance, whose answer holds ledger figures, and only it and the usage ledger the reader they share', j([users('route-performance'), users('desk-ui-models'), users('ticket-records')]), j([['desk/bin/desk-ui-models.mjs', 'desk/bin/model-router-freeze.mjs'], [], ['desk/bin/route-performance.mjs']]));
+  t('AC11: only the trial command imports or runs the frozen routing evidence, which holds each ticket\'s cost', j(users('model-router-freeze')), j(['desk/bin/model-router-trial.mjs']));
   t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but its replay, which prints to the same terminal and which nothing imports or runs', j([users('fix-try-inventory'), users('fix-try-replay')]), j([['desk/bin/fix-try-replay.mjs'], []]));
   // The model trial's inputs quote past review findings word for word, and run nothing.
   const readers2 = all.filter(([f, s]) => f !== 'evals/model-trial/inputs.json' && s.includes('usage.jsonl')).map(([f]) => f);
