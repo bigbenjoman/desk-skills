@@ -20,6 +20,58 @@ export function resetOf(at, now) {
   return days < 7 ? dayTime(at) : `${String(d.getDate()).padStart(2, '0')} ${MON[d.getMonth()]}`;
 }
 
+// ---- the numbered rows of GET /api/subscriptions -------------------------------------------------------
+// Each window an allowance has, and the words for it: in a table, and beside a figure.
+export const WINDOWS = [['five_hour', '5 hours', '5h'], ['seven_day', '7 days', '7d'], ['monthly', 'Month', 'month']];
+export const HARNESS = { claude: 'Claude Code', codex: 'Codex', 'opencode-go': 'OpenCode Go' };
+// A row's windows, each { k, label, short, w }, `w` null where it has one nobody has read. One it lacks is not there.
+export const windowsOf = (s) => WINDOWS.filter(([k]) => s.reading && !s.reading.none?.includes(k)).map(([k, label, short]) => ({ k, label, short, w: s.reading[k] ?? null }));
+const readOf = (s) => windowsOf(s).filter((x) => x.w);
+
+// The rows grouped by the allowance they draw on (`pool`, the first number on an account), each group
+// { s, all }: `s` is the row whose reading stands for it, one desk can use before one off or signed out, and of
+// those one at a limit first, then one with a reading.
+export function byPool(rows) {
+  const groups = new Map();
+  for (const s of rows) groups.set(s.pool ?? s.n, [...(groups.get(s.pool ?? s.n) ?? []), s]);
+  const best = (xs) => xs.find((x) => x.limit) ?? xs.find((x) => readOf(x).length) ?? xs[0];
+  return [...groups.values()].map((all) => ({ s: best(all.filter((x) => !x.unusable && x.rule !== 'off')) ?? best(all), all }));
+}
+
+// What is left of a row's allowance, in a word: a state desk knows, never a guess at one it has not read.
+export function allowanceOf(s) {
+  if (s.restricted) return { word: 'Restricted', tone: 'neutral' };
+  if (s.unusable) return { word: s.unusable.label, tone: 'fail' };
+  if (s.rule === 'off') return { word: 'Off', tone: 'neutral' };
+  if (s.limit) return { word: 'Exhausted', tone: 'warn' };
+  const read = readOf(s);
+  if (!read.length) return { word: 'Not read', tone: 'warn' };
+  return read.some(({ w }) => level(w.pct, false).word === 'Tight') ? { word: 'Tight', tone: 'warn' } : { word: 'Included', tone: 'good' };
+}
+
+// When a row is worth looking at again: its limit's reset, else the first of its windows to reset.
+export function nextCheck(s, now) {
+  if (s.restricted) return 'Not shown';
+  if (s.unusable) return 'Sign it in again';
+  if (s.rule === 'off') return 'Turn it on to use it';
+  if (s.limit) return s.limit.at != null ? `Resets ${resetOf(s.limit.at, now)}` : 'Once its limit lifts';
+  const at = readOf(s).map(({ w }) => w.resets_at).filter((t) => t != null && t > now);
+  if (at.length) return `Resets ${resetOf(Math.min(...at), now)}`;
+  return readOf(s).length ? 'At its next reading' : 'Check before use';
+}
+
+// What desk does about window `k` of a row, `w` its reading or null.
+export function decisionOf(s, { k, w }, now) {
+  if (s.unusable) return `Not used: ${s.unusable.label.toLowerCase()}`;
+  if (s.rule === 'off') return 'Not used: off';
+  if (s.limit?.type === k) return s.limit.at != null ? `Hold until ${resetOf(s.limit.at, now)}` : 'Hold until its limit lifts';
+  if (s.limit) return `Hold: ${windowWord(s.limit.type) ?? 'usage'} limit reached`;
+  if (!w) return 'Check before use';
+  const pace = k === 'seven_day' ? paceOf(w, now) : null;
+  if (pace) return `At this pace, full ${dayTime(pace.at)}`;
+  return level(w.pct, false).word === 'Tight' ? 'Tight' : 'Room left';
+}
+
 // The clock the screen and the banners draw with, moved on every 30 s.
 export function useNow(ms = 30_000) {
   const [now, setNow] = useState(() => Date.now());
@@ -57,9 +109,6 @@ export function level(pct, limited) {
   if (pct >= 70) return { word: 'Watch', tone: 'needs' };
   return { word: 'Fine', tone: 'done' };
 }
-
-// The subscription's limit on its 7-day window, or null.
-export const weekLimit = (s) => (s?.limit?.type === 'seven_day' ? s.limit : null);
 
 // The probe stamp: "Checked 10:05 · next 10:10", or stale once the reading is over two intervals old.
 export function probeStamp(subs, now) {
