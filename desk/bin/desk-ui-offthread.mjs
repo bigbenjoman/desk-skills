@@ -7,10 +7,9 @@
 // export reads with what the caller's would in-process. A process that ends while a call is out waits for
 // it, up to EXIT_WAIT_MS: V8 aborts the process when a thread is ended while its modules are loading.
 // Left alone, V8 lets a thread's heap fill with garbage up to gigabytes, so a thread collects it after a call
-// once there is much of it, and says what is left. One holding over half its cap (`heapMb`) is replaced by one
-// with twice the cap, so a reader whose state grows never nears it: past it a call rejects, or, on one very
-// large allocation, V8 aborts the whole process. With `idleMs`, a thread with no call for that long is closed,
-// and the next call starts another.
+// once there is much of it. Its heap has no cap of its own: past one, V8 can abort the whole process rather
+// than fail the read. With `idleMs`, a thread with no call for that long is closed, and the next call starts
+// another.
 //
 // offProcess(module, name) runs it the same way in a child process at the lowest OS priority (nice 19),
 // which a thread cannot have. Its call resolves { value, cpu_ms }, and a call that throws rejects with
@@ -25,16 +24,11 @@ import { runInNewContext } from 'node:vm';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const CHILD_ARG = '--desk-off-process';
-const HEAP_MB = 1024;
-const MAX_HEAP_MB = 4096;
-const YOUNG_MB = 24;
-const MB = 1024 * 1024;
 // How much garbage a thread may hold after a call before it is collected.
-const GARBAGE_MB = 48;
+const GARBAGE = 48 * 1024 * 1024;
 
 // One runner: `open()` starts the thread or process, `post(host, message)` sends it a call, and
-// `settle(p, reply)` resolves or rejects the call's promise from its reply. One left idle for `idleMs`, or
-// marked `outgrown`, is ended once no call is out.
+// `settle(p, reply)` resolves or rejects the call's promise from its reply. One left idle for `idleMs` is ended.
 function runner(name, what, open, post, settle, idleMs = null) {
   let host = null, next = 0, idle = null;
   const pending = new Map(); // id -> { resolve, reject }
@@ -44,23 +38,17 @@ function runner(name, what, open, post, settle, idleMs = null) {
     for (const p of pending.values()) p.reject(e);
     pending.clear();
   };
-  const rest = (h) => {
-    if (host !== h || pending.size) return;
-    clearTimeout(idle);
-    const end = () => { if (host === h) { host = null; h.terminate(); } };
-    if (h.outgrown) end();
-    else if (idleMs != null) idle = setTimeout(end, idleMs).unref();
-  };
   function start() {
     const h = open();
     h.unref();
-    h.on('outgrown', () => rest(h));
     h.on('message', (reply) => {
       const p = pending.get(reply.id);
       if (!p) return;
       pending.delete(reply.id);
-      if (!pending.size) h.unref();
-      rest(h);
+      if (!pending.size) {
+        h.unref();
+        if (idleMs != null) idle = setTimeout(() => { if (host === h) { host = null; h.terminate(); } }, idleMs).unref();
+      }
       settle(p, reply);
     });
     h.on('error', (e) => fail(h, e));
@@ -90,20 +78,11 @@ function awaitThreads() {
   }
 }
 
-export function offThread(module, name, { heapMb = HEAP_MB, idleMs = null } = {}) {
-  let cap = heapMb;
+export function offThread(module, name, { idleMs = null } = {}) {
   return runner(name, 'worker thread',
     () => {
       const out = new Int32Array(new SharedArrayBuffer(4));
-      const w = new Worker(new URL(import.meta.url), { resourceLimits: { maxOldGenerationSizeMb: cap, maxYoungGenerationSizeMb: YOUNG_MB }, workerData: { deskOffThread: { module: String(module), name, out } } });
-      const grow = (why) => { cap = Math.min(cap * 2, MAX_HEAP_MB); console.error(`${name}: its worker thread ${why}; the next has ${cap} MB`); };
-      w.on('error', (e) => { if (e?.code === 'ERR_WORKER_OUT_OF_MEMORY') grow('ran out of memory'); });
-      w.on('message', ({ live }) => {
-        if (!(live > cap * MB / 2) || w.outgrown || cap >= MAX_HEAP_MB) return;
-        grow(`holds ${Math.round(live / MB)} MB`);
-        w.outgrown = true;
-        w.emit('outgrown');
-      });
+      const w = new Worker(new URL(import.meta.url), { workerData: { deskOffThread: { module: String(module), name, out } } });
       if (!callsOut.size) process.on('exit', awaitThreads);
       callsOut.add(out);
       w.on('exit', () => { callsOut.delete(out); if (!callsOut.size) process.off('exit', awaitThreads); });
@@ -145,21 +124,17 @@ function serve(module, name, listen, post, after = () => {}) {
   };
   listen((m) => { turn = turn.then(() => one(m)); });
 }
-// Run after each of a thread's calls: collects its garbage once there is over GARBAGE_MB of it, and posts
-// { live }, the bytes left.
-function collector(post) {
-  let gc = null, live = 0;
-  return () => {
-    if (getHeapStatistics().used_heap_size - live < GARBAGE_MB * MB) return;
-    if (!gc) { setFlagsFromString('--expose-gc'); gc = runInNewContext('gc'); }
-    gc();
-    live = getHeapStatistics().used_heap_size;
-    post({ live });
-  };
+// Run after each of a thread's calls: collects its garbage once there is over GARBAGE of it.
+let gc = null, live = 0;
+function collect() {
+  if (getHeapStatistics().used_heap_size - live < GARBAGE) return;
+  if (!gc) { setFlagsFromString('--expose-gc'); gc = runInNewContext('gc'); }
+  gc();
+  live = getHeapStatistics().used_heap_size;
 }
 if (!isMainThread && workerData?.deskOffThread) {
   const { module, name, out } = workerData.deskOffThread;
-  serve(module, name, (fn) => parentPort.on('message', fn), (m) => { parentPort.postMessage(m); Atomics.sub(out, 0, 1); Atomics.notify(out, 0); }, collector((m) => parentPort.postMessage(m)));
+  serve(module, name, (fn) => parentPort.on('message', fn), (m) => { parentPort.postMessage(m); Atomics.sub(out, 0, 1); Atomics.notify(out, 0); }, collect);
 } else if (isMainThread && process.send && process.argv[2] === CHILD_ARG) {
   serve(process.argv[3], process.argv[4], (fn) => process.on('message', fn), (m) => process.send(m));
   process.on('disconnect', () => process.exit(0));
