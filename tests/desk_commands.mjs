@@ -543,7 +543,7 @@ export const INTERNAL = Object.freeze({
   'queue.mjs rebuild': 'a repair: the queue rebuilt from the ticket ledger beside queue.json',
   'quota-snapshot.mjs run': "the supervisor's daily quota snapshot",
   'models-routes.mjs run': "the supervisor's daily build of the Models screen's routes",
-  'roadmap-sync.mjs run':"the supervisor's daily update of the roadmap page's per-ticket measures",
+  'roadmap-sync.mjs run': "the supervisor's daily update of the roadmap page's per-ticket measures",
   'repo-templates.mjs check': "the supervisor records the repo's template status each hour",
   'rerun.sh': 'the merge driver and the pass rerun failed CI',
   'review-post.mjs': 'the pass, workers and /desk-review post their review reports',

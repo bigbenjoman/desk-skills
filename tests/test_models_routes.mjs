@@ -19,6 +19,7 @@ const HOME = join(T, 'home'), CONFIG = join(T, 'config'), FAKES = join(T, 'fakes
 const LOGINS = { one: join(HOME, '.claude-logins', 'one'), two: join(HOME, '.claude-logins', 'two'), codex: join(HOME, '.codex') };
 for (const d of [CONFIG, FAKES, ...Object.values(LOGINS)]) mkdirSync(d, { recursive: true });
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_USAGE_DIR: join(T, 'usage'), DESK_COST_DIR: join(T, 'costs'),
+  DESK_TEST_ENDPOINT_SUBSCRIPTIONS: JSON.stringify([{ kind: 'test-pass', label: 'Test Pass', short: 'Pass', keys: 'test-pass-keys', models: ['maker/far-1', 'maker/none-1'] }]),
   DESK_OPENCODE_MODELS_URL: pathToFileURL(GO_LIST).href, CALLS, PATH: `${FAKES}:${process.env.PATH}` });
 for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_SUBSCRIPTIONS']) delete process.env[k];
 
@@ -134,6 +135,13 @@ t('a login on another account now has an allowance of its own', pools(), [['clau
 put(join(CONFIG, 'subscriptions.md'), readFileSync(join(CONFIG, 'subscriptions.md'), 'utf8').replace(/^\| claude \| two .*\n/m, ''));
 await build(T1);
 t('a login no longer listed has none', pools(), [['claude one'], ['codex default'], ['opencode-go kite']]);
+
+// ---- a kind that serves a fixed list, as Token Pass does
+subscriptions(['| test-pass | team | ~/team.key | unused |']);
+t('a fixed-list subscription with no key is named, and offers nothing', [(await build(T1)).lines.some((l) => l.startsWith('Test Pass team: its model list could not be read')), (await shown(T1)).find((m) => m.release === 'Far 1').routes], [true, []]);
+writeFileSync(join(HOME, 'team.key'), 'k\n', { mode: 0o600 });
+t('with one, its models are matched by the name after their vendor', [(await build(T1)).lines.filter((l) => l.includes('test-pass/')), (await shown(T1)).find((m) => m.release === 'Far 1').routes.map((r) => [r.path, r.harness, r.runnable])],
+  [["  no exact match in Desk's models: test-pass/maker/none-1"], [['test-pass/maker/far-1', 'claude', true]]]);
 
 // ---- another owner's
 subscriptions();

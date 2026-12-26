@@ -9,7 +9,8 @@
 //
 // A Claude login is asked by the CLI's initialize request (model-list.mjs), a Codex one by the catalog codex keeps in
 // its folder (codex-catalog.mjs), and OpenCode Go by its public list (logins.mjs readGoList), for a subscription
-// whose key file can be read. One that is off, or that is or may be another owner's (subscription-owners.mjs), is
+// whose key file can be read. A Token Pass one with such a key offers the fixed list desk holds
+// (endpoint-subscriptions.mjs). One that is off, or that is or may be another owner's (subscription-owners.mjs), is
 // not asked and gets nothing.
 //
 // A listed model is a scored one only by an exact name: an alias in force, else the release's own name written the
@@ -24,6 +25,7 @@ import { signedIn } from './bench-credits.mjs';
 import { readCatalog } from './codex-catalog.mjs';
 import * as E from './desk-env.mjs';
 import { tryLockFile, unlockFile, writeJsonAtomic } from './dir-lock.mjs';
+import { endpointRow, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { isMain } from './is-main.mjs';
 import { GO, KIND_LABEL, PROVIDER_OF, checkLogin, loginAccount, loginEnv, loginUnusable, numbered, readGoList, readKey, readSubscriptions, subscriptionPools, tilde } from './logins.mjs';
 import { localDay } from './machine.mjs';
@@ -38,8 +40,8 @@ import { subscriptionOwners } from './subscription-owners.mjs';
 
 export const STANDS_MS = 48 * 60 * 60 * 1000;
 const SOURCE = 'tool model list';
-// The CLI each kind's work runs in: desk runs an OpenCode Go model in Claude Code.
-const HARNESS = { claude: 'claude', codex: 'codex', [GO]: 'claude' };
+// The CLI each kind's work runs in: desk runs an endpoint subscription's model in Claude Code.
+const harnessOf = (kind) => (kind === 'codex' ? 'codex' : 'claude');
 
 // ---- the lists -------------------------------------------------------------------------------------------
 // What each kind lists for one login, `path` the name a route is kept by and `names` what the model may be scored as,
@@ -63,9 +65,11 @@ const READ = {
     return { at: now, rows: (await goList()).map((m) => ({ path: m.model, names: [m.id, m.name].filter(Boolean), efforts: m.efforts })) };
   },
 };
+// A kind that serves a fixed list (Token Pass) has no list to ask for: desk's own copy is it, less each model's vendor.
+const fixedList = (kind) => async (login, { now }) => ({ at: now, rows: (endpointRow(kind).models ?? []).map((m) => ({ path: `${kind}/${m}`, names: [m.slice(m.lastIndexOf('/') + 1)], efforts: [] })) }); // cut-ok: from a slash's position
 // Why login `s` cannot be asked, or null.
 function unusable(s, env) {
-  if (s.tool === GO) return readKey(s.dir).why ?? null;
+  if (isEndpointKind(s.tool)) return readKey(s.dir).why ?? null;
   const check = checkLogin(s, { env: signedIn(env) });
   if (check.state === 'error') return check.why;
   const no = loginUnusable(s, check);
@@ -86,7 +90,7 @@ async function readLists(subs, mayAsk, { env, now }) {
     for (const s of logins) {
       const why = unusable(s, env);
       if (why) { unread.push({ name: s.name, why }); continue; }
-      try { lists.push({ name: s.name, ...await READ[kind](s, { env, now, goList }) }); } catch (e) { unread.push({ name: s.name, why: e.message }); }
+      try { lists.push({ name: s.name, ...await (READ[kind] ?? fixedList(kind))(s, { env, now, goList }) }); } catch (e) { unread.push({ name: s.name, why: e.message }); }
     }
     const list = lists.sort((a, b) => b.at - a.at)[0] ?? null;
     out.push({ kind, names: lists.map((l) => l.name), account, list, unread });
@@ -150,7 +154,7 @@ function withRoutes(s, ever, accounts, { owner, lists, listed, now }) {
       out.releases.add(model.release);
       if (how === 'name') put('aliases', record('aliases', { name: row.path, model_id: model.id, from: at, to: null, missing: { to: 'not_published' } }));
       for (const effort of row.efforts.length ? row.efforts : [null]) {
-        const route = put('routes', record('routes', { model_id: model.id, provider: PROVIDER_OF[kind], path: row.path, harness: HARNESS[kind], harness_version: null, effort, tools: [], context: null, region: null,
+        const route = put('routes', record('routes', { model_id: model.id, provider: PROVIDER_OF[kind], path: row.path, harness: harnessOf(kind), harness_version: null, effort, tools: [], context: null, region: null,
           missing: { harness_version: 'not_observed', context: 'not_observed', region: 'not_published', ...(effort === null ? { effort: 'not_published' } : {}) } }));
         for (const name of names) {
           const pool = put('pools', record('pools', { id: pools.get(`${kind} ${name}`), provider: PROVIDER_OF[kind] }));
