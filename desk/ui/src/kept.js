@@ -30,6 +30,15 @@ export function saveKept() {
   if (!s) return;
   for (const [key, value] of live) { try { s.setItem(PREFIX + key, JSON.stringify(value())); } catch { /* storage refused: only the restore is lost */ } }
 }
+// The keys of text typed for sending (the Inbox's answers); other kept values are filters and places.
+export const DRAFT = 'inbox:draft:';
+// Whether any of it is typed and not sent, on a screen now or in a visit Back returns to: a relaunch,
+// which clears sessionStorage, would lose it.
+export function hasUnsent() {
+  const typed = ([key, value]) => key.startsWith(DRAFT) && typeof value === 'string' && value.trim() !== '';
+  const visits = live.get('history')?.()?.entries ?? [];
+  return [...live].map(([key, value]) => [key, value()]).some(typed) || visits.some((v) => Object.entries(v.values).some(typed));
+}
 // Reloads the window, the kept values written first: App updated's Reload, and a terminal xterm.js
 // could not load into.
 export const reloadApp = () => { saveKept(); window.location.reload(); };

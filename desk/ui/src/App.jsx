@@ -4,7 +4,7 @@ import { Frame, WINDOW_DRAG } from './frame.jsx';
 import { keep, kept, reloadApp, useKept } from './kept.js';
 import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
-import { blockedIn, useConnection, Writes } from './connection.jsx';
+import { blockedIn, restartAsked, useConnection, Writes } from './connection.jsx';
 import { AsOf } from './loading.jsx';
 import { copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
@@ -69,7 +69,7 @@ function useAppBanners(c, get, reload) {
   }
   if (c.view === 'restarting') {
     const copy = copyFrom(c.snapshot);
-    out.push({ id: 'restarting', tone: 'info', glyph: '◌', body: `Desk's server is restarting after an update. Reconnecting…${copy && ` ${copy}`}`, action: null });
+    out.push({ id: 'restarting', tone: 'info', glyph: '◌', body: `${restartAsked() ? 'Desk is restarting.' : "Desk's server is restarting after an update."} Reconnecting…${copy && ` ${copy}`}`, action: null });
   }
   const failed = c.app?.failed;
   if (failed && failed !== failedSeen) {

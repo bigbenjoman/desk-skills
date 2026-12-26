@@ -16,7 +16,7 @@ import { useNow } from './usage-figures.js';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
-import { keep, keptList, useKept } from './kept.js';
+import { DRAFT, keep, keptList, useKept } from './kept.js';
 import { useWritesBlocked } from './connection.jsx';
 import { ticketPath } from './routes.js';
 import { client, INBOX_KEY, rememberAnswer, ticketUrl, useSaved } from './resources.js';
@@ -624,7 +624,7 @@ function DropConfirm({ name, busy, keep, drop }) {
 function Detail({ item, snapshot, compact, step, result, record, approve, grant, grants, greens, next, nextPass, nextCheckin, converse, openTicket }) {
   const [chosen, setChosenRaw] = useKept(`inbox:chosen:${questionKey(item)}`, null);
   const [confirm, setConfirm] = useState(false);
-  const [text, setText] = useKept(`inbox:draft:${questionKey(item)}`, '');
+  const [text, setText] = useKept(`${DRAFT}${questionKey(item)}`, '');
   const setChosen = (id) => { setChosenRaw(id); setConfirm(false); };
   // A park holding a write is approved as written, unless answered instead.
   const [instead, setInstead] = useState(false);

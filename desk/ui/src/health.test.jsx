@@ -10,6 +10,9 @@ const DESK_OK = { id: 'desk', name: 'desk', state: 'ok', text: 'Desk c47f43ab ·
 const PASSING = [ok('gh', 'desk-skills'), ok('jira', 'studia-web, studia-zendesk'), ok('claude', 'desk-skills, studia-web'), ok('codex', 'desk-skills'),
   ok('disk', '212 GB free (floor 20 GB)'), ok('database', 'studia-web'), ok('reviewer', 'desk posts verdicts as bigbenjoman')];
 
+// `read` answers the checks alone: the read of what Desk holds (restart.test.jsx) finds no route.
+const checksOnly = (read) => async (url) => (url === '/api/restart' ? json({ error: { message: 'No such route.' } }, 404) : read());
+
 function open(body, status = 200) {
   const get = vi.fn(async (url) => (url === '/api/health' ? json(body, status) : json({ error: { message: 'No such route.' } }, 404)));
   render(<Health snapshot={{ at: at(10, 8) }} get={get} />);
@@ -35,7 +38,7 @@ describe('Health', () => {
 
   // Each answer in turn, a new one read for every page(rev); `gh` is a passing row under what changes.
   const inTurn = (answers) => {
-    const get = vi.fn(async () => json({ at: at(10, 7), rows: answers.shift() }));
+    const get = checksOnly(async () => json({ at: at(10, 7), rows: answers.shift() }));
     return (rev) => <Health snapshot={{ at: at(10, 8), health: { rev } }} get={get} />;
   };
 
@@ -53,7 +56,7 @@ describe('Health', () => {
       expect([rev, was.isConnected]).toEqual([rev, false]);
       was = line('gh');
     }
-    expect([...document.querySelectorAll('[data-row]')].map((r) => r.dataset.row)).toEqual(['gh', 'desk', 'headroom']);
+    expect([...document.querySelectorAll('[data-row]')].map((r) => r.dataset.row)).toEqual(['gh', 'desk', 'headroom', 'desk-memory']);
   });
 
   it('DS-1851 a check still failing for another reason, or with another fix, draws the rows under it afresh; a digit moving on does not', async () => {
@@ -95,7 +98,7 @@ describe('Health', () => {
     open({ at: at(10, 7), rows: [...PASSING, DESK_OK] });
     await screen.findByText('All 8 checks pass · checked 10:07');
     expect(document.querySelector('[data-incident]')).toBeNull();
-    expect(states()).toEqual([...Array(8).fill('Passing'), 'Unknown']);
+    expect(states()).toEqual([...Array(8).fill('Passing'), 'Unknown', 'Unknown']);
   });
 
   it('AC3 a merge driver on old desk code is the desk row, moving, with since', async () => {
@@ -131,13 +134,14 @@ describe('Health', () => {
   });
 
   it('reads again when the stream\'s health badge carries a new rev, the snapshot\'s time unchanged', async () => {
-    const get = vi.fn(async () => json({ at: at(10, 7), rows: [...PASSING, DESK_OK] }));
+    const checks = vi.fn(async () => json({ at: at(10, 7), rows: [...PASSING, DESK_OK] }));
+    const get = checksOnly(checks);
     const { rerender } = render(<Health snapshot={{ at: at(10, 8), health: { failing: 0, total: 8, rev: 'a' } }} get={get} />);
     await screen.findByText('All 8 checks pass · checked 10:07');
     rerender(<Health snapshot={{ at: at(10, 8), health: { failing: 0, total: 8, rev: 'a' } }} get={get} />);
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(checks).toHaveBeenCalledTimes(1);
     rerender(<Health snapshot={{ at: at(10, 8), health: { failing: 0, total: 8, rev: 'b' } }} get={get} />);
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(checks).toHaveBeenCalledTimes(2));
   });
 
   it('says so when the server cannot read the checks', async () => {
@@ -155,7 +159,7 @@ describe('Health', () => {
     open({ at: at(10, 7), rows: [{ id: 'browser', name: 'browser', state: 'failed' }, { id: 'codex', name: 'codex' }, ok('gh', undefined), DESK_OK] });
     await screen.findByText('1 check failing · 1 unknown · 2 pass · checked 10:07');
     expect(line('browser').querySelector('[data-line]').textContent).toBe('Reason not reported · run count not reported · what it holds is not reported');
-    expect(states()).toEqual(['Failing', 'Unknown', 'Passing', 'Passing', 'Unknown']);
+    expect(states()).toEqual(['Failing', 'Unknown', 'Passing', 'Passing', 'Unknown', 'Unknown']);
     expect([line('codex'), line('gh')].map((r) => r.querySelector('[data-line]').textContent)).toEqual(['Not reported', 'Not reported']);
     expect(line('codex').textContent).toContain('The next pass checks it again');
     expect(line('browser').textContent).toContain('start time not reported');
@@ -172,7 +176,7 @@ describe('Health', () => {
   it('DS-1881 AC3: focus on a row\'s control stays on it as the rows are drawn afresh', async () => {
     const gh = { id: 'gh', name: 'gh', state: 'failed', why: 'signed out', runs: 1, since: at(9, 0), holds: 'holds every spawn', repos: ['desk-skills', 'web'] };
     const answers = [[gh, DESK_OK], [{ id: 'jira', name: 'jira', state: 'failed', why: 'refused', runs: 1, since: at(9, 0), holds: 'holds nothing' }, gh, DESK_OK]];
-    const get = async () => json({ at: at(10, 7), rows: answers.shift() });
+    const get = checksOnly(async () => json({ at: at(10, 7), rows: answers.shift() }));
     const page = (rev) => <Health snapshot={{ at: at(10, 8), health: { rev } }} go={vi.fn()} routes={{ decisions: () => null }} get={get} />;
     const { rerender } = render(page('a'));
     const was = await screen.findByRole('button', { name: 'Review web decisions' });
