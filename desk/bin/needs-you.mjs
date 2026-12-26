@@ -633,7 +633,7 @@ import {
   blockersOf,
   repairWaitLine,
 } from './queue-states.mjs';
-import { readArchive } from './queue-store.mjs';
+import { readArchiveSeen } from './queue-store.mjs';
 import { earlierAnswerLine } from './recorded-answers.mjs';
 import { stallOf } from './repo-stall.mjs';
 import {
@@ -2686,7 +2686,7 @@ function cloudAccountOf(d) {
 function cloudItems(batches) {
   return batches.filter((b) => !b.error && b.q).flatMap((r) => {
     let archive = {};
-    try { archive = readArchive(r.queuePath).tickets; } catch { /* an unreadable archive lists none of its tickets */ }
+    try { archive = readArchiveSeen(r.queuePath).tickets; } catch { /* an unreadable archive lists none of its tickets */ }
     const kept = readKept(r.stateDir);
     const done = cloudArchiveAsks(finishedCloud(r.q.tickets, archive, readArchived(r.stateDir), r.batch == null ? readPending(r.stateDir) : []), readEnded(r.stateDir))
       .filter((d) => !keptOff(kept, d));
@@ -3134,7 +3134,7 @@ function itemFor(r, x, reads, finds) {
   }
   const stalled = OW.stalledItem(r, t); if (stalled) return stalled; // else its questions, as the digest page words them, so a put-off entry keys to the same text
   // `r.register`: a caller's own read-only register; unset, it is read there with writes on.
-  const need = one(openQuestions({ ...digestList(r)[0], triage: (k) => triageOf(r, k) }, {}, r.register).find((q) => q.ticket === t.key && q.kind === 'triage')?.text) || `${t.open_questions} triage question(s) open`;
+  const need = one(openQuestions({ ...digestList(r)[0], triage: (k) => triageOf(r, k) }, {}, r.register, r.q).find((q) => q.ticket === t.key && q.kind === 'triage')?.text) || `${t.open_questions} triage question(s) open`;
   return { kind: 'triage', need, actions: [['answer', 'answering clears its questions, so the next pass can start it'], ['not-now']] };
 }
 

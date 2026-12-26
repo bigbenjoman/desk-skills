@@ -68,6 +68,10 @@ export const NO_ROW = Object.freeze([
     why: 'the log line a timed-out shard leaves here reads the same when another computer re-ran it or a newer run settled it; one never re-run is caught by the ci-main-red flow, which calls main red 3 hours on (tests/test_release.sh covers the re-run)' },
   { quote: 'When the auto-release starts the lane itself, it names the newest commit on main whose Linux run passed',
     why: 'the wait on macOS that calls for it reads the same in the log whether or not a lane run passed without a pass this desk can count; a lane never started leaves nothing installed, which the release stall finding raises (tests/test_release.sh covers the start)' },
+  { quote: 'How each finished triage ended and the listings of old log folders are kept the same way',
+    why: 'a screen that read a file again and one that answered from what was kept show the same thing and log nothing, so there is no flow to watch (tests/test_seen_disk.mjs covers both reads)' },
+  { quote: 'an old log folder is checked in full again after 10 minutes',
+    why: 'as the entry above: the check shows and logs nothing (tests/test_seen_disk.mjs covers it)' },
 ]);
 
 export const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();

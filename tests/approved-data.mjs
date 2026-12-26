@@ -129,7 +129,7 @@ const MODELS = [['Pro 5', 'claude', 'closed', [['medium', 58, 1.64, 14.9, 74], [
 // model it names and of its route.
 const ranked = (order, { days = 1, quota = 'read', change = {} } = {}) => {
   const read_at = M.ago(days);
-  const items = MODELS.map(([id, kind, weights, efforts], i) => model(id, efforts.map((e) => M.effort(...e, { as_of: read_at, read_at })), { weights, weight_licence: weights === 'open' ? 'MIT' : null, desk_default: i ? null : 'medium', rank: i + 1, runnable: !!kind,
+  const items = MODELS.map(([id, kind, weights, efforts], i) => model(id, efforts.map((e) => M.effort(...e, { as_of: read_at })), { weights, weight_licence: weights === 'open' ? 'MIT' : null, desk_default: i ? null : 'medium', rank: i + 1, runnable: !!kind,
     routes: kind ? [route(kind, { id, path: `${kind}/${id}`, quota: kind === 'claude' ? quota : 'read', ...change[id]?.route })] : [], ...change[id]?.model }));
   const body = M.rankedBody(order, items, { fx: FX });
   return { ...body, ranking: { ...body.ranking, scores_read_at: read_at } };

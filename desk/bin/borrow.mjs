@@ -46,7 +46,7 @@ import {
   unverifiedStart,
   waitsForCredit,
 } from './pass/shared.mjs';
-import { attachArchive } from './queue-store.mjs';
+import { attachArchive, readArchiveSeen } from './queue-store.mjs';
 import {
   existsSync,
   mkdirSync,
@@ -254,7 +254,7 @@ export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk
 /** @param {{ self?: string, home?: string, seen?: boolean }} [opts] */
 export function otherQueues({ self, home = E.deskHome(), seen = false } = {}) {
   const raw = (path) => readJsonOrRefuse(path, 'restore it, or start a new batch there');
-  const read = (path) => (seen ? readQueueSeen(path, (p) => attachArchive(raw(p), p)) : raw(path));
+  const read = (path) => (seen ? readQueueSeen(path, (p) => attachArchive(raw(p), p, readArchiveSeen)) : raw(path));
   const dir = join(home, 'repos');
   const out = [];
   for (const slug of existsSync(dir) ? readdirSync(dir).sort() : []) {

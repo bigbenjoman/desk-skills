@@ -270,6 +270,7 @@ import {
 } from './desk-q-open.mjs';
 import * as OW from './desk-q-owner.mjs';
 import { unblockLine } from './desk-q-pages.mjs';
+import { primeFiles } from './desk-q-prime.mjs';
 import {
   gateGiB,
   headroom,
@@ -283,7 +284,7 @@ import {
   passLineSeen,
   readBatchQueue,
   readJsonSeen,
-  triageEnd,
+  readTriageLogs,
 } from './desk-q-seen.mjs';
 import { stateFolderStamp } from './desk-q-stamp.mjs';
 import {
@@ -474,6 +475,7 @@ import {
   attachArchive,
   everyTicket,
   owesReopen,
+  readArchiveSeen,
 } from './queue-store.mjs';
 import {
   reviewWaitOf,
@@ -1312,17 +1314,6 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
 // untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
-// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` how it ended (desk-q-seen.mjs triageEnd).
-function readTriageLogs(dir) {
-  let names;
-  try { names = readdirSync(dir); } catch { return []; }
-  return names.filter((n) => n.endsWith('.log')).map((n) => n.slice(0, -4)).flatMap((k) => {
-    const file = join(dir, `${k}.log`);
-    let st;
-    try { st = statSync(file); } catch { return []; }
-    return [{ key: k, at: st.mtimeMs, end: triageEnd(file) }];
-  });
-}
 // Each triage log of a ticket not in the queue: { key, fresh, end }. The folder is read once a refresh
 // while desk-q holds its reads (build-memo.mjs heldFile), for triagingKeys and triageWaits both.
 function triageLogs(stateDir, q, now) {
@@ -1469,7 +1460,7 @@ export function modelRepos(wire) {
   const machine = wire.machine ?? { running: 0, cap: machineCap(), others: [] };
   return bindRepoQueues(wire.repos.map((w) => {
     const r = { ...w, machine, sids: sessionsFrom(w.sids) };
-    if (r.q) attachArchive(r.q, r.queuePath);
+    if (r.q) attachArchive(r.q, r.queuePath, readArchiveSeen);
     const tie = (rows) => (rows ?? []).map(({ key, ...x }) => ({ t: r.q.tickets[key], ...x }));
     r.ctx = r.q ? holdContext(r) : NOBODY;
     return Object.assign(r, { rows: tie(w.rows), prs: tie(w.prs) });
@@ -4942,7 +4933,7 @@ function leaseNotes(repos, now) {
     ? { tag: '▲ leases', sgr: WARN, text: [[`${capital(printable(e.message))}.`, null]], ...(reset ? { more: [[['Move it aside and start an empty one:', null]]], cmd: RESET_COMMAND } : {}) }
     : warnNote('▲ leases', `The leases could not be read: ${printable(String(e?.message ?? e))}.`));
   try {
-    for (const l of heldFile(['lease store'], () => peek({ env: LEASE_ENV, now: () => now })).filter((x) => overdue(x, now))) warn.push(stuckNote(l, repos, now));
+    for (const l of heldFile(['lease store'], () => peek({ env: LEASE_ENV, now: () => now, only: overdue })).filter((x) => overdue(x, now))) warn.push(stuckNote(l, repos, now));
   } catch (e) { broken(e, true); }
   let log;
   try { log = heldLog(); } catch (e) { broken(e, false); return { warn, trial }; }
@@ -6718,6 +6709,7 @@ export async function settledRun(argv, opts) {
   holdReads();
   try {
     prefetch(savedReads(key));
+    await primeFiles(scopeWord(argv));
     await readsLanded();
     const out = await settle(() => run(argv, opts));
     saveReads(key, askedKeys());
