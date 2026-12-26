@@ -436,6 +436,19 @@ for (const at of ['preflight', 'spawn']) {
   await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped for the maintenance window', clear: {} });
   t(`DS-1932 a base try refused by the start check at its ${at} ends with the reason, spending none`, j([rec.ended.map((e) => [/its resume was refused \(Worker held: .*it asked for stub\), so it ends$/.test(e[0]), e[2]]), ctx.report.failed.length]), j([[[true, { usage_moved: true }]], 0]));
 }
+// A Claude try the start check refuses: where its next try would start on another Claude login it fails, its
+// try counted, so its paused work is not carried there; anywhere else it ends, spending none.
+for (const at of ['preflight', 'spawn']) {
+  for (const [what, repoLogin, repoSub, unspent] of [['the repo on another Claude login', LOGIN3, undefined, false], ['the repo on its login', LOGIN5, undefined, true], ['the repo on an endpoint provider', null, { go: { label: '#2 Token Pass' } }, true]]) {
+    const { state, wt } = dirs();
+    const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+    const { ctx, rec } = limitCtx(state, bf, repoLogin, { envOutage: () => { throw new Error('a refusal is no outage'); }, ...(repoSub ? { repoSub } : {}) });
+    const HOLD = 'FAIL: Worker held: a fixed non-Fable model cannot be verified';
+    ctx.shOut = (cmd, args) => (at === 'spawn' && args.includes('preflight') ? { ok: true, out: '[preflight] pass' } : { ok: false, out: HOLD });
+    await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+    t(`a Claude try refused by the start check at its ${at}, ${what}, ${unspent ? 'ends spending none' : 'fails for the person'}`, j([rec.ended.map((e) => e[2]?.usage_moved ?? false), ctx.report.failed.length]), j([[unspent], unspent ? 0 : 1]));
+  }
+}
 // The same on a real Go model, whose endpoint is asked before any preflight: no subscription reads this
 // key file, so the start is refused with no call to OpenCode.
 for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['new work on a Claude login', LOGIN5, true]]) {
