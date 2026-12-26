@@ -363,7 +363,7 @@ for (const state of ['MERGED', 'CLOSED']) {
     t('DS-1216 and the next pass\'s record of it names the PR and owes the Done step', `${rec.status} ${r.merge?.pr} ${r.tracker_done} ${r.merged_at}`, '0 442 due 2026-11-02T02:20:59Z');
     t('DS-1216 after which an archiving flush archives it only once that step is made', lw.flush({ archive: true }).archived.length, 0);
   }
-  // DS-1951: done by another ticket's PR, its own PR fields cleared, with that PR's merge as its merged_at.
+  // Done by another ticket's PR, its own PR fields cleared, with that PR's merge as its merged_at.
   {
     const by = { state: 'done', result: { pr: null, summary: 'done by PR #880, not its own' }, draft_pr: null, done_by: { pr: 880, why: 'x' }, merged_at: '2026-12-10T18:30:00Z' };
     const alone = (more) => archivable({ tickets: { D: tk('D', { ...by, ...more }) } }, 'D');
@@ -379,6 +379,7 @@ for (const state of ['MERGED', 'CLOSED']) {
     t('DS-1951 one not done, or with a step still owed, is refused',
       [alone({ state: 'parked' }), alone({ tracker_done: 'due' }), alone({ done_when: 'due' }), alone({ follow_on: ['x'] })].join(), 'false,false,false,false');
     const of = fixture({ version: 1, batch: 'b', tickets: { D: tk('D', by), A: tk('A') } });
+    t('DS-1951 one the caller keeps stays live, and nothing is written', queueWriter(of).flush({ archive: true, keep: (x, k) => k === 'D' && x.done_by.pr === 880 }).wrote, false);
     t('DS-1951 AC4 one already in a queue moves on the next archiving flush', queueWriter(of).flush({ archive: true }).archived.join(), 'D');
     t('DS-1951 AC4 and is read back by key as done by that PR', `${Object.keys(read(of).tickets).join()} ${readQueue(of).tickets.D?.done_by?.pr}`, 'A 880');
   }

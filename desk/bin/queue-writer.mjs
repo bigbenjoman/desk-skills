@@ -316,9 +316,10 @@ export const LOCK_WAIT_MS = Number(process.env.DESK_QUEUE_LOCK_WAIT_MS) > 0 ? Nu
 //   apply(['set', key, …], { when })  that set, only while `when(ticket, queue)` holds, now and when
 //                written, `queue` being this writer's copy as it then stands (live tickets only);
 //                { ok: true, skipped: true } when it does not hold now
-//   flush({ archive })  writes every change applied since the last flush, under the queue lock, and
-//                with `archive` (a pass's last write, once it has handled every ticket) moves done
-//                tickets whose PR merged or closed to the archive:
+//   flush({ archive, keep })  writes every change applied since the last flush, under the queue lock, and
+//                with `archive` (a pass's last write, once it has handled every ticket) moves the
+//                tickets done with to the archive (queue-store.mjs archivable), but for one `keep(t, key)`
+//                holds for. `keep` runs under the lock, so it reads nothing slow:
 //                { ok: true, wrote, version, conflicts, skipped, archived, archiveError, ops, ledgerMissed },
 //                `skipped` naming the tickets whose conditional set no longer held, `ledgerMissed` why
 //                the ledger lever's append for the write was missed (else null), `ledgerLegacy` how
@@ -416,7 +417,7 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
 
   // With `archive`, done tickets move to the archive even when nothing else is pending; with neither,
   // nothing is written.
-  function flush({ archive = false } = {}) {
+  function flush({ archive = false, keep } = {}) {
     const none = () => ({ ok: true, wrote: false, version: versionOf(base), conflicts: [], skipped: [], archived: [], archiveError: null, ops: [], ledgerMissed: null });
     if (!ops.length && !archive) return none();
     const dir = `${file}.lock`;
@@ -436,7 +437,7 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
       const out = structuredClone(mine);
       let archived = []; let archiveError = null;
       const live = { ...out.tickets };
-      if (archive) { try { archived = archiveDone(file, out); } catch (e) { archiveError = e.message; } }
+      if (archive) { try { archived = archiveDone(file, out, { keep }); } catch (e) { archiveError = e.message; } }
       if (!ops.length && !archived.length) return { ...none(), archiveError };
       out.version = versionOf(base);
       let ledger = null;

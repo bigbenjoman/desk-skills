@@ -960,6 +960,7 @@ import {
   havePrHead,
   headContains,
   issueOf,
+  keepDoneBy,
   linkArgs,
   ranId,
   removeFinished,
@@ -1505,13 +1506,15 @@ const CODES = { go_on: EXIT.GO_ON, nothing_yet: EXIT.NOTHING_YET, show_person: E
 let RECORDS = false;
 // Whether the pass's last write archives the tickets done with: not where it left merged PRs unread.
 let ARCHIVE = true;
+// The archiving flush's options: a crash before the PR lists can be read keeps what it could not check.
+const archiving = () => (ARCHIVE ? { archive: true, keep: keepDoneBy(QW.view(), (pick) => prListsNow().openConfirmed(pick), GH_REPO) } : { archive: false });
 function recordPass(f) {
   if (!RECORDS) return [];
   try {
     const prev = QW.view().pass ?? {};
     const rec = { ...prev, at: PASS_AT, by: PASS_BY, ...(PASS_BY === 'session' ? { session_at: PASS_AT } : {}), ...f(prev) };
     if (!QW.apply(['set-batch', `pass=${JSON.stringify(rec)}`]).ok) return [];
-    return writeLines(QW.flush({ archive: ARCHIVE }));
+    return writeLines(QW.flush(archiving()));
   } catch { return []; /* advisory: the verdict still goes out */ }
 }
 function verdict(status, message, fields = {}) {
@@ -10377,7 +10380,7 @@ PASS_CLOCK.mark('ledger difference'); // ---------------------------------------
 const ledgerLate = [];
 let ledgerRec = {};
 if (!DRY && ledgerOn()) {
-  ledgerLate.push(...writeLines(QW.flush({ archive: ARCHIVE })));
+  ledgerLate.push(...writeLines(QW.flush(archiving())));
   const missed = [...report.failed, ...ledgerLate].filter((l) => l.startsWith(MISSED_PREFIX)).length;
   let check;
   try { check = queueDifference(QUEUE_FILE, { seed: true, by: 'pass', waitMs: LOCK_WAIT_MS }); }
