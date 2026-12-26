@@ -4855,7 +4855,7 @@ PASS_CLOCK.mark('red base'); // ------------------------------------------------
 // step, or a timeout) or only on §4 Known flaky checks (base-red.mjs baseRerun) has its failed runs re-run once, under §3 ci-rerun; the ids re-run are
 // kept in BASE_RERAN_FILE, so a rerun that fails again admits the repair on a later pass. So are the jobs
 // re-run for a timeout, with when: one that times out on the base again within a day is not re-run again.
-// No repair, first, next or second, is admitted unless the base's current head failed too (headWaits).
+// No repair, first, next or second, is admitted while the base's current head has passed or may yet (headWaits).
 // The driver's record is checked against the base's latest completed runs of its checks, read now
 // (base-red.mjs readBaseNow, redNow): a gate gone green since the driver's last loop clears it in this
 // pass. BASE_GREEN_NOW says it read green or no_ci (an unknown keeps the red), so the batch's record goes too.
@@ -5087,7 +5087,7 @@ function baseFormatSettle(key) {
 // pass: the red's line says why, after `why`, and its mark changes, so the wait and its end are each said.
 // It is no live repair (`dead`): the red still goes to the person at BASE_RED_MS where the head settles nothing.
 function headWaits(key, why = '') {
-  const wait = headWait(BASE_RED, headRead(GH_REPO, BASE_RED.branch, STATE));
+  const wait = headWait(BASE_RED, headRead(GH_REPO, BASE_RED.branch, STATE, DRY));
   if (!wait) return false;
   baseRedRepair = { key, first: `${why}${wait}`, dead: true };
   baseRedRepairMark = `${baseRedRepairMark} waiting`;

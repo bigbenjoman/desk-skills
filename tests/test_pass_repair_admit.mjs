@@ -1,7 +1,10 @@
 // suite: pass: a red base's repair ticket is admitted only once the base's current head failed too
 // layer: L1
 // covers: desk/bin/pass/repair-admit.mjs
-import { headWait, redRunHolds } from '../desk/bin/pass/repair-admit.mjs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { headRead, headWait, redRunHolds } from '../desk/bin/pass/repair-admit.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -9,7 +12,10 @@ const OLD = 'a'.repeat(40), HEAD = 'b'.repeat(40);
 const red = (...names) => ({ branch: 'main', sha: OLD, checks: names.map((name) => ({ name, sha: OLD, url: null })) });
 const run = (name, conclusion, completed = null) => ({ name, status: conclusion ? 'completed' : 'in_progress', conclusion, completed });
 // The reads of a base whose head HEAD has `runs` (null: unread), as base-red.mjs ghRead gives them.
-const head = (runs) => ({ tip: () => ({ sha: HEAD, parent: OLD }), runs: (sha) => (sha === HEAD ? runs : [run('tests', 'failure')]) });
+// `push`: its push workflow runs; `mins`: how long ago the head was first read; `work`: what a pass there ran.
+const NOW = Date.parse('2026-12-26T12:00:00Z');
+const head = (runs, { push = [], mins = 0, work = 'ran' } = {}) => ({ tip: () => ({ sha: HEAD, parent: OLD }), runs: (sha) => (sha === HEAD ? runs : [run('tests', 'failure')]),
+  waiting: () => push, seen: () => NOW - mins * 60e3, work: () => work });
 
 // ---- the head's newest completed run decides ---------------------------------------------------------
 t('an old failure followed by a newer pass on the head: no ticket',
@@ -29,7 +35,38 @@ t('the check skipped on the head: a ticket', headWait(red('tests'), head([run('t
 t('skipped, with another red check still going: waits for that one',
   headWait(red('lint', 'tests'), head([run('lint', 'skipped'), run('tests', null)])), waits);
 
-// ---- more than one red check ----------------------------------------------------------------------------
+// ---- a pass that ran no work, as one the base is still red past ---------------------------------------------
+t('the head passed but ran no work: a ticket', headWait(red('tests'), head([run('tests', 'success')], { work: 'none' })), null);
+t('that pass, with another red check still going: waits for that one',
+  headWait(red('lint', 'tests'), head([run('lint', 'success'), run('tests', null)], { work: 'none' })), waits);
+
+// ---- no result on the head, and none to come ----------------------------------------------------------------
+{
+  const at = (runs, o) => headWait(red('tests'), head(runs, o), { now: NOW });
+  const done = [{ id: '1', status: 'completed' }], going = [{ id: '1', status: 'queued' }];
+  t('no run of the check 30 minutes on, every push run ended: a ticket', at([run('lint', 'success')], { push: done, mins: 30 }), null);
+  t('nor any push run at all: a ticket', at([], { mins: 30 }), null);
+  t('only a cancelled run 30 minutes on: a ticket', at([run('tests', 'cancelled')], { push: done, mins: 30 }), null);
+  t('short of 30 minutes: waits', at([run('lint', 'success')], { push: done, mins: 29 }), waits);
+  t('a push run still to end: waits', at([], { push: going, mins: 300 }), waits);
+  t('the push runs unread: waits', at([], { push: null, mins: 300 }), waits);
+  t('the check\'s own run still going: waits, however long', at([run('tests', null)], { push: done, mins: 300 }), waits);
+}
+
+// ---- when the head was first read ---------------------------------------------------------------------------
+{
+  const dir = mkdtempSync(join(tmpdir(), 'repair-admit-'));
+  const kept = () => { try { return JSON.parse(readFileSync(join(dir, 'base-tip.json'), 'utf8')); } catch { return null; } };
+  headRead('o/r', 'main', dir, true).seen(HEAD);
+  t('a dry run keeps no record of the head', kept(), null);
+  headRead('o/r', 'main', dir, false).seen(HEAD);
+  t('a pass keeps the head it first read', kept()?.sha, HEAD);
+  writeFileSync(join(dir, 'base-tip.json'), JSON.stringify({ branch: 'main', sha: HEAD, at: '2026-12-26T01:00:00Z' }));
+  t('and goes by that time while the head stands', headRead('o/r', 'main', dir, false).seen(HEAD), Date.parse('2026-12-26T01:00:00Z'));
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// ---- more than one red check----------------------------------------------------------------------------
 t('one of two red checks failed on the head, the other still going: a ticket', headWait(red('lint', 'tests'), head([run('lint', 'failure'), run('tests', null)])), null);
 t('one passed on the head, the other still going: waits for the other', headWait(red('lint', 'tests'), head([run('lint', 'success'), run('tests', null)])), waits);
 
