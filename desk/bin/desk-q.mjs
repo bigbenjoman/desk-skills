@@ -2118,7 +2118,7 @@ async function runCli(loading, [cmd, ...args]) {
 // The subcommands that are not a view, each given the whole command line. '' is every other one: a view,
 // or a change to a ticket, repo or setting (desk-q-actions.mjs lists those).
 export const SUBCOMMANDS = {
-  '': (argv, opts) => showView(argv, opts),
+  '': null, // main runs showView, which a table naming it would carry into every edit's test scope
   // `desk-q rollback <commit>`: the release watch's rollback, on demand (release-watch.mjs). It reads no queue.
   async rollback(argv) {
     try {
@@ -2162,7 +2162,7 @@ export const SUBCOMMANDS = {
 export async function main(argv = process.argv.slice(2), { early = null, saved = early != null } = {}) {
   // Run under node, a terminal that names its tabs by process would say "node".
   process.title = 'desk-q';
-  await SUBCOMMANDS[Object.hasOwn(SUBCOMMANDS, argv[0]) ? argv[0] : ''](argv, { early, saved });
+  await ((Object.hasOwn(SUBCOMMANDS, argv[0]) && SUBCOMMANDS[argv[0]]) || showView)(argv, { early, saved });
 }
 
 async function showView(argv, { early, saved }) {
