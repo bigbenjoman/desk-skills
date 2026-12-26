@@ -179,6 +179,15 @@
 //   GET /api/decisions?since=<ISO>  { since, checkin, items }: the calls taken since `since`, else since
 //                                   the latest check-in, newest first; a `since` that is no ISO time is 400
 //
+// Health's Restart Desk (desk-ui-restart.mjs), which restarts this server's own launchd job and nothing else:
+//   GET /api/restart                { server_mb, turns, refused, failed }: this server's resident memory now, how
+//                                   many conversations have a turn running, why a restart would be refused now
+//                                   ({ code, message }) or null, and why the last one asked for failed, or null
+//   POST /api/restart {lose_turns?}  202, then launchctl kickstart -k once that is answered. 409, restarting
+//                                   nothing, while a write command runs (`writing`), while a turn runs unless
+//                                   lose_turns is true (`turn`), or where launchd does not run this server
+//                                   (`job`). Once accepted, every other write is 503 until it is done or failed.
+//
 // Models (desk-ui-models.mjs, which gives each one's parameters and answer), a page at a time, running nothing:
 //   GET /api/models, /api/models/<id>, /api/compare?ids=, /api/performance, /api/policy,
 //   /api/sources and /api/decisions?of=routing: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
@@ -281,6 +290,7 @@ import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs
 import { collect, heapSizes, offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { PANE_TTL_MS, TICK_TTL_MS, makePaneCache, paneAnswer, sendPane } from './desk-ui-cache.mjs';
+import { makeRestart } from './desk-ui-restart.mjs';
 import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { alive, isHeld, tryLock, unlock, writeTextAtomic } from './dir-lock.mjs';
@@ -747,8 +757,9 @@ const openFile = (file) => new Promise((resolve) => {
 // and `everyMs` between samples.
 // `preload` passes options to the preloader (desk-ui-preload.mjs makePreloader): the tests' `loader` in
 // place of the low-priority child, and `budget`. `needsYou.run(file, args, opts, timeout)` stands in for
-// the needs-you list child, for a test that counts them.
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {}, preload = {}, needsYou = {} } = {}) {
+// the needs-you list child, for a test that counts them. `restart` passes options to Restart Desk
+// (desk-ui-restart.mjs makeRestart): the tests' `goneMs`.
+export function makeServer({ restart: restartOptions = {}, p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {}, preload = {}, needsYou = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -807,6 +818,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } });
   // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
   const terminals = makeTerminals({ socket: ptyd });
+  const restart = makeRestart({ target: `${domain()}/${LABEL}`, jobPid, rss: () => mem.sample(), settling: () => !!inboxState.settling,
+    turns: () => broker.list().filter((c) => c.state === 'running' || c.state === 'starting').length,
+    audit: (argv, exit, more) => audit('/api/restart', argv, exit, more), ...restartOptions });
 
   const mutations = new WeakMap();
   const send = (res, status, body, type = 'application/json; charset=utf-8', extra = {}) => {
@@ -2724,6 +2738,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return file && sendOut(res, roundEvents(file, Number(n)));
   }
 
+  // The restart runs once its answer has gone, as it ends the process answering.
+  async function restartDesk(req, res, query) {
+    const body = await jsonOnly(req, res, query, new Set(['lose_turns']));
+    if (!body) return;
+    if (body.lose_turns !== undefined && typeof body.lose_turns !== 'boolean') return refuse(res, 400, 'lose_turns', 'lose_turns is true or false.');
+    const no = restart.ask(body.lose_turns === true);
+    if (no) return refuse(res, ...no);
+    send(res, 202, { restarting: true });
+    if (res.closed) restart.run(); else res.once('close', restart.run);
+  }
+
   async function handle(req, res) {
     const [path, query = ''] = String(req.url ?? '/').split('?');
     const method = req.method ?? 'GET';
@@ -2759,7 +2784,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const s = session(req);
     if (path.startsWith('/api/')) {
       if (!s || !same(String(req.headers[LOAD_HEADER] ?? ''), s.load)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
+      if (path === '/api/restart') return reading ? send(res, 200, restart.state()) : method === 'POST' ? restartDesk(req, res, query) : refuse(res, 405, 'method', 'GET or POST only.');
       if (!reading) {
+        if (restart.closed()) return refuse(res, 503, 'restarting', 'Desk is restarting, so nothing ran. Try again once it is back.');
+        restart.began(req); // until its handler ends (createServer below), whether or not the window waits for it
         const repo = path.match(/^\/api\/(?:settings\/)?repos\/([^/]+)/)?.[1];
         const conversation = path.match(/^\/api\/sessions\/([^/]+)/)?.[1];
         mutations.set(res, repo ? queueId(repo)?.slug ?? null : broker.find(conversation)?.slug ?? null);
@@ -2914,7 +2942,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // One line per request: method, path and status only, never a header, a query or a body.
   const server = createServer((req, res) => {
     res.on('finish', () => log(`${new Date().toISOString()} ${req.method} ${cutText(String(req.url ?? '').split('?')[0], 200)} ${res.statusCode}`));
-    timeReads(req, res, () => handle(req, res)).catch(() => { if (!res.headersSent) refuse(res, 500, 'internal', 'Something went wrong.'); else res.destroy(); });
+    timeReads(req, res, () => handle(req, res)).catch(() => { if (!res.headersSent) refuse(res, 500, 'internal', 'Something went wrong.'); else res.destroy(); })
+      .finally(() => restart.ended(req));
   });
   // A browser always sends Origin on an upgrade, so one without the app's is refused like a POST.
   server.on('upgrade', (req, socket) => {
