@@ -2112,8 +2112,8 @@ async function profileCommand(argv) {
   return profileLines(`desk-q ${view.join(' ') || 'home'}`, p).join('\n');
 }
 
-async function runCli(module, [cmd, ...args]) {
-  try { process.exitCode = (await import(module)).cli(args); } catch (e) { console.error(`desk-q ${cmd}: ${e.message}`); process.exitCode = 1; }
+async function runCli(loading, [cmd, ...args]) {
+  try { process.exitCode = (await loading).cli(args); } catch (e) { console.error(`desk-q ${cmd}: ${e.message}`); process.exitCode = 1; }
 }
 // The subcommands that are not a view, each given the whole command line. '' is every other one: a view,
 // or a change to a ticket, repo or setting (desk-q-actions.mjs lists those).
@@ -2129,22 +2129,20 @@ export const SUBCOMMANDS = {
     } catch (e) { console.error(`desk-q rollback: ${e.message}`); process.exit(1); }
   },
   // `desk-q gate-report`: the Gate 0 to 1 report (gate-report.mjs). It reads no queue.
-  'gate-report': (argv) => runCli('./gate-report.mjs', argv),
+  'gate-report': (argv) => runCli(import('./gate-report.mjs'), argv),
   // `desk-q cloud-vs-local`: cloud and local tickets compared per repo (cloud-compare.mjs). It writes nothing.
-  'cloud-vs-local': (argv) => runCli('./cloud-compare.mjs', argv),
+  'cloud-vs-local': (argv) => runCli(import('./cloud-compare.mjs'), argv),
   // `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
   'whats-new'(argv) {
     try {
-      const r = whatsNewCommand(argv.slice(1));
-      (r.code ? console.error : console.log)(r.text);
-      process.exitCode = r.code;
+      const { text, code } = whatsNewCommand(argv.slice(1));
+      (process.exitCode = code) ? console.error(text) : console.log(text);
     } catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
   },
   audit(argv) {
     try {
-      const r = oneBuild(() => auditCommand(argv, Date.now()));
-      console.log(r.text);
-      process.exitCode = r.code;
+      const { text, code } = oneBuild(() => auditCommand(argv, Date.now()));
+      console.log(text); process.exitCode = code;
     } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
   },
   // `desk-q delta <repo>`: only what changed since this caller's last call (desk-q-delta.mjs); nothing
@@ -2152,9 +2150,8 @@ export const SUBCOMMANDS = {
   async delta(argv) {
     try {
       const d = await import('./desk-q-delta.mjs');
-      const r = oneBuild(() => d.deltaCommand(argv));
-      if (r.text) console.log(r.text);
-      process.exitCode = r.code;
+      const { text, code } = oneBuild(() => d.deltaCommand(argv));
+      if (text) console.log(text); process.exitCode = code;
     } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q delta: ${describeCrash(e)}`); process.exitCode = 2; }
   },
 };

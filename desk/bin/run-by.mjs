@@ -65,14 +65,15 @@ export function unloadAgent(label, file) {
 }
 // Loads a long-running desk job (desk-ui's server, desk-ptyd's daemon) from `file`, by loadLaunchd's
 // rules: `script` serve, in desk's bin, started at load and kept alive, stdout and stderr to `log`.
+// `nodeArgs` are node's own flags, and `vars` more of the job's environment.
 // Loaded from a release folder, the job runs through ~/.claude/desk/bin, so its next start loads the
 // current release.  -> loadLaunchd's { changed } | { error }
-export function loadAgent(label, file, { script, log, reload }) {
-  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
+export function loadAgent(label, file, { script, log, reload, nodeArgs = [], vars = {} }) {
+  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin', ...vars };
   for (const k of ['DESK_HOME', 'DESK_CONFIG_ROOT']) if (process.env[k]) env[k] = process.env[k];
   const dir = E.runBin() === HERE ? E.binDir() : HERE;
   mkdirSync(dirname(log), { recursive: true });
-  return loadLaunchd({ Label: label, ProgramArguments: [process.execPath, join(dir, script), 'serve'], EnvironmentVariables: env,
+  return loadLaunchd({ Label: label, ProgramArguments: [process.execPath, ...nodeArgs, join(dir, script), 'serve'], EnvironmentVariables: env,
     RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5, StandardOutPath: log, StandardErrorPath: log },
   file, { loaded: () => agentLoaded(label), reload });
 }
