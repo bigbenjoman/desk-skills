@@ -34,6 +34,8 @@ export const readText = (iso) => {
   const d = new Date(iso), of = (o) => d.toLocaleString('en-GB', { timeZone: 'UTC', ...o });
   return `${of({ day: 'numeric', month: 'short', year: 'numeric' })}, ${of({ hour: '2-digit', minute: '2-digit' })} UTC`;
 };
+// The day alone, for scores: a saved reading says no more of when it was taken.
+export const dayText = (iso) => new Date(iso).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
 const DAY = 24 * 60 * 60 * 1000;
 // Scores are saved readings, taken by hand, so a week is the age they are first called old at.
 export const OLD_DAYS = 7;
@@ -125,7 +127,7 @@ export const FIELDS = [
   { id: 'tool', label: 'Capability', route: (r) => r.tools },
   { id: 'region', label: 'Region', route: (r) => [r.region ?? NONE] },
   { id: 'version', label: 'Benchmark version', effort: (e) => [e.version ?? NONE] },
-  { id: 'fresh', label: 'Freshness', effort: (e, now) => [FRESH[daysOld(e.read_at, now) < OLD_DAYS ? 0 : 1]] },
+  { id: 'fresh', label: 'Freshness', effort: (e, now) => [FRESH[daysOld(e.as_of, now) < OLD_DAYS ? 0 : 1]] },
 ];
 const valuesOf = (f, m, now) => (f.of ? f.of(m) : f.route ? waysOf(m).flatMap(f.route) : m.efforts.filter((e) => e.measured).flatMap((e) => f.effort(e, now)));
 export const optionsOf = (f, items, now) => uniq(items.flatMap((m) => valuesOf(f, m, now))).sort(f.id === 'effort' ? (a, b) => effortAt(a.toLowerCase()) - effortAt(b.toLowerCase()) : undefined);
