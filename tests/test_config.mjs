@@ -773,6 +773,9 @@ rmSync(join(repoDir, '.github'), { recursive: true, force: true });
     ['Never apply the `no-jira` label.', 'none', true],
     ['- Titles need a ticket key\n- Add the `docs` label or use `skip-e2e`', 'none', true],
     ['run: node check-label.mjs --no-jira ./no-jira-label.txt', 'none'],
+    ["echo \"skip-ticket=${{ contains(github.event.pull_request.labels.*.name, 'chore') }}\" >> $GITHUB_OUTPUT", 'none'],
+    ["SKIP_JIRA=\"${{ contains(github.event.pull_request.labels.*.name, 'no-jira') }}\"", 'no-jira'],
+    ['if [ "$SKIP_JIRA" != true ] && [ "${SKIP_TICKET}" != true ]; then echo "label missing"; fi', 'none'],
   ]) t(`DS-1596 ${JSON.stringify(text)} names ${want}`, found(text, prose), want);
 }
 

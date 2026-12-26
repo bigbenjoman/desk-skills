@@ -6,8 +6,9 @@ import { isNone } from './config-schema.mjs';
 import { driftValues } from './desk-env.mjs';
 import { localWorkflows } from './workflow-yaml.mjs';
 
-// A label whose name says what it waives (`no-jira`, `skip-ticket-check`), as a whole word.
-const WAIVER_NAME = /(?<![\w./:-])(?:no|skip|without|ignore|bypass|exempt)[-_](?:jira|ticket)(?:[-_](?:key|id|ref|check|needed|required))?(?![\w/:-]|\.\w)/gi;
+// A label whose name says what it waives (`no-jira`, `skip-ticket-check`), as a whole word that is no
+// variable or step output (`skip-ticket=`, `$SKIP_JIRA`).
+const WAIVER_NAME = /(?<![\w./:$-]|\$\{)(?:no|skip|without|ignore|bypass|exempt)[-_](?:jira|ticket)(?:[-_](?:key|id|ref|check|needed|required))?(?![\w/:-]|\.\w|\s*=(?!=))/gi;
 // Any other label, quoted beside the word: `'internal' label`, `labelled "internal"`.
 const QUOTED_LABEL = /(["'`])([\w][\w .:/-]*?)\1\s+label\b|\blabel(?:l?ed)?\s+(?:as\s+|with\s+)?(["'`])([\w][\w .:/-]*?)\3/gi;
 // What a sentence must then say of it: that it waives the key, or is the other way out of a missing one.
