@@ -741,6 +741,7 @@ config_tag(){
     && printf '%s ' "$GATE" && cksum < "$GATE"; } 2>/dev/null ) || tag=""
   echo "${tag:-unread}"
 }
+config_kept(){ [ "$CONFIG_TAG" != unread ] && [ "$(config_tag)" = "$CONFIG_TAG" ]; } # whether it is as this loop began
 # pr_state <n> -> one JSON line, nothing where no list holds a head and checks for #n.
 pr_state(){
   local f lists=()
@@ -2566,11 +2567,12 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
       else
         # The note quotes the first hold; any others it touches are counted, so no reader takes the
         # first one's step for the PR's last (needs-you never says only the merge is left). Recorded with it:
-        # whether each of them wants only an approval, so the step is the reviewer's (step-owner.mjs approvalHold).
+        # whether each of them wants only an approval, so the step is the reviewer's (step-owner.mjs approvalHold),
+        # and the head, unless the config changed in this loop: the pass may have read the holds under the newer one.
         nbare=$(printf '%s\n' "$bare" | grep -c .)
         bare_more=""
         if [ "$nbare" -gt 1 ]; then bare_more=" (and $((nbare - 1)) more merge hold(s))"; fi
-        queue_note "$key" "merge hold: $(printf '%s' "$bare" | head -1)$bare_more" "$(printf '%s' "$g" | jq '[.holds[].approval == true] | all')" "$sha"
+        queue_note "$key" "merge hold: $(printf '%s' "$bare" | head -1)$bare_more" "$(printf '%s' "$g" | jq '[.holds[].approval == true] | all')" "$(config_kept && echo "$sha")"
       fi
       held_rerun "$n" "$sha" "$g" "$state" "$key"
       return 1

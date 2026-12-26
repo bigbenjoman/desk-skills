@@ -79,6 +79,9 @@ check "DS-1861 AC1 two holds that each want an approval are recorded as wanting 
 check "DS-1938 AC1 with the commit it was read at" '[ "$(qf T-53 .merge_blocked_head)" = "$SHA52" ]'
 tworow "workflow change"
 check "DS-1861 AC1 the same note at the same commit, counting a hold that wants more, is recorded as not" '[ "$(qf T-53 .merge_blocked)" = "$COUNTS" ] && [ "$(qf T-53 .merge_blocked_approval)" = false ]'
+printf '%s' "echo 'edited' >> '$T/config-holds3.md'" > "$T/gh.atlist"
+tworow "needs an approving review"
+check "DS-1938 AC2 with the config edited since the loop began, no commit is recorded, so a pass's read under the edited row still counts" '[ ! -e "$T/gh.atlist" ] && [ "$(tail -1 "$T/config-holds3.md")" = edited ] && [ "$(qf T-53 .merge_blocked_approval)" = true ] && [ "$(qf T-53 .merge_blocked_head)" = null ]'
 
 # DS-1097 AC3: a file list neither gh (after its retries) nor git can give leaves the PR unmerged and
 # unevaluated, with no hold and nothing for the person, and its armed auto-merge disarmed.

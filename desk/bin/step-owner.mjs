@@ -132,7 +132,8 @@ export function holdApproval(note) {
 // and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver
 // tries no draft, so on one its note is from before and is left out. The pass's is left out where the driver has
 // since recorded, at the same commit, that every hold wants only an approval: §4 Merge holds changed between them.
-// The pass's write clears merge_blocked_head, so one that is set is the driver's later read.
+// The pass's write clears merge_blocked_head, and the driver sets it only while the config is as its loop began,
+// so one that is set was read under the config of the driver's write, no older than the pass's.
 function holdsOn(t) {
   const driver = t.pr_status?.isDraft === true ? null : t.merge_blocked, read = samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read : null;
   const outdated = parseHoldNote(driver) && t.merge_blocked_approval === true && !!read?.head && t.merge_blocked_head === read.head;
