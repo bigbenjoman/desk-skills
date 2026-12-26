@@ -377,6 +377,13 @@ export function* decideBaseSync(s) {
       baseHold = true;
       baseLag = `${lag}, more than the ${s.behindMax} it may lag`;
     }
+    // A conflict fix still due to start has nothing left to fix, and while it is on record the promotion
+    // owner reads a conflict and leaves the PR unmerged, green or not. Its tries stay, as no sync landed.
+    if (bf?.start && !s.dry) {
+      const { start: _settled, ...rest } = bf;
+      bf = rest.tries?.length ? rest : null;
+      yield setBatch(`base_fix=${bf ? JSON.stringify(bf) : 'null'}`);
+    }
     if (!wt.ok) yield waitOn('step', `base worktree: ${wt.why}`);
   } else if (!wt.ok) {
     if (wantSync) {

@@ -600,7 +600,10 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   t('DS-1980 AC2 so does one whose merge failed the merged-tree check at its head', each(failedAt(HEAD)), '[true,true,true,true]');
   t('DS-1980 AC1 one that failed it at an older head is held', each(failedAt(OLD)), '[false,false,false,false]');
   t('DS-1980 AC1 a conflict or failed push on record does not end the hold of a PR that merges cleanly now', each(conflicts), '[false,false,false,false]');
-  t('DS-1980 and the hold drops none of those records', j(conflicts.map((queue) => batchWrites(held(pr(running), { queue })).length)), '[0,0,0,0]');
+  t('DS-1980 the hold drops only a fix due to start, which the promotion owner reads as an open conflict', j(conflicts.map((queue) => batchWrites(held(pr(running), { queue })))), j([[], ['base_fix=null'], [], []]));
+  const dueAfter = held(pr(running), { queue: { base_fix: { ...conflicts[0].base_fix, start: { try: 2, files: ['a'] } } } });
+  t('DS-1980 it keeps the tries spent, for this pass and the next', j([fixWrites(dueAfter), state(dueAfter).bf]), j([[`base_fix=${j(conflicts[0].base_fix)}`], conflicts[0].base_fix]));
+  t('DS-1980 and a dry run drops nothing', batchWrites(held(pr(running), { queue: conflicts[1], fields: { dry: true } })).length, 0);
   const settled = state(held(pr(running), { queue: conflicts[3] }));
   t('DS-1980 AC1 nor does the base gate\'s conflict start a fix worker, whose push would restart the checks', j([settled.baseFix, settled.gateConflict]),
     j([null, { worker: true, line: 'it merges cleanly now, and the base syncs once its hold for PR #7\'s checks ends' }]));
