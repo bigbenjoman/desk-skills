@@ -1,10 +1,10 @@
 // suite: pass: a red base's repair ticket is admitted only once the base's current head failed too
 // layer: L1
 // covers: desk/bin/pass/repair-admit.mjs
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { headRead, headWait, redRunHolds } from '../desk/bin/pass/repair-admit.mjs';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -55,7 +55,7 @@ t('that pass, with another red check still going: waits for that one',
 
 // ---- when the head was first read ---------------------------------------------------------------------------
 {
-  const dir = mkdtempSync(join(tmpdir(), 'repair-admit-'));
+  const dir = scratch('repair-admit-');
   const kept = () => { try { return JSON.parse(readFileSync(join(dir, 'base-tip.json'), 'utf8')); } catch { return null; } };
   headRead('o/r', 'main', dir, true).seen(HEAD);
   t('a dry run keeps no record of the head', kept(), null);
@@ -63,7 +63,6 @@ t('that pass, with another red check still going: waits for that one',
   t('a pass keeps the head it first read', kept()?.sha, HEAD);
   writeFileSync(join(dir, 'base-tip.json'), JSON.stringify({ branch: 'main', sha: HEAD, at: '2026-12-26T01:00:00Z' }));
   t('and goes by that time while the head stands', headRead('o/r', 'main', dir, false).seen(HEAD), Date.parse('2026-12-26T01:00:00Z'));
-  rmSync(dir, { recursive: true, force: true });
 }
 
 // ---- more than one red check ----------------------------------------------------------------------------
