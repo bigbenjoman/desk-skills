@@ -5,7 +5,7 @@
 // that answer only a sign-in check and the model list's initialize request, and log any other call, which the last
 // check finds none of. A Go list row has the shape of a real one (opencode.ai/inference/go/v1/models, 2026-12-26).
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -83,7 +83,15 @@ const build = (now = NOW) => buildRoutes({ now });
 t('before a build no model can be run', await mine(), []);
 
 // ---- a build
+// What a worker of this repo starts on: the coding subscription and the models of its config, read afresh.
+put(join(CONFIG, 'desk-config.md'), '## 3b. Limits\n\n| Key | Value | Why |\n|---|---|---|\n');
+const START = `const [{ configuredRoute }, E] = await Promise.all(['worker-policy.mjs', 'desk-env.mjs'].map((f) => import(process.argv[1] + '/' + f)));
+const r = configuredRoute(); console.log(JSON.stringify([r?.login?.tool, r?.login?.name, r?.go ?? null, r?.codex ?? null, E.workerModels()]));`;
+const starts = () => spawnSync(process.execPath, ['--input-type=module', '-e', START, pathToFileURL(BIN).href], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(CONFIG, 'desk-config.md') } }).stdout;
+const startsOn = starts();
+t('a worker starts on the coding default', JSON.parse(startsOn || '[]').slice(0, 4), ['claude', 'one', null, null]);
 const first = await build();
+t('AC11 with routes in the Models data its subscription and model are as before', starts(), startsOn);
 const ALL = [['Claude Glint 5.6', true, ['claude Ultra']], ['GPT-9.3 Astra', true, ['codex null']], ['Kite K3.1 Pro', true, ['opencode-go Go Plus']], ['Small 4.5', true, ['claude Ultra']]];
 t('AC1 every scored model the subscriptions offer can be run, ranked, naming its plan', await mine(), ALL);
 const far = (await shown()).find((m) => m.release === 'Far 1');
@@ -150,6 +158,7 @@ const rec = (n, fields) => ({ id: ID(n), version: 1, owner: 'employer', captured
 const theirs = { v: 1, owner: 'employer', models: [rec(1, { publisher: 'x', release: 'x', weight_licence: 'MIT', lifecycle: 'active' })], aliases: [],
   routes: [rec(2, { model_id: ID(1), provider: 'anthropic', path: 'x', harness: 'claude', harness_version: '1', effort: 'high', tools: [], context: 1, region: 'eu' })], pools: [rec(3, { provider: 'anthropic' })],
   entitlements: [rec(4, { route_id: ID(2), pool_id: ID(3), subscription: { kind: 'claude', name: 'two' }, source: 'by hand', status: 'active', observed_at: iso(NOW), expires_at: iso(NOW + 9 * DAY) })], windows: [], observations: [] };
+t('a build has already made routes from the login another owner then names', pools().flat().includes('claude two'), true);
 t('another owner\'s snapshot is sound', publish('employer', theirs).problems, []);
 const unset = await build(T1).catch((e) => e.message);
 t('with two owners and none named nothing is built', String(unset).startsWith('whose Models data to build is not known'), true);
@@ -158,6 +167,9 @@ const shared = await build(T1);
 t('AC6 no route is made from a subscription another owner\'s data names, and the output does not name it', [pools().flat().includes('claude two'), shared.lines.filter((l) => l.startsWith('#')), shared.lines.some((l) => l.includes('two'))],
   [false, ['#2 may belong to another owner, so no route was made from it'], false]);
 t('AC6 and theirs is left alone', readModels('employer').rev, 1);
+put(join(CONFIG, 'models-owner'), 'employer\n');
+t('AC6 nor does their build take the logins yours covers', [(await build(T1)).lines.filter((l) => l.startsWith('#')).map((l) => l.split(' ')[0]), readModels('employer').rev], [['#1', '#3', '#4'], 1]);
+put(join(CONFIG, 'models-owner'), 'ben\n');
 
 // ---- a refusal, and the day
 put(join(CONFIG, 'subscriptions.md'), `${readFileSync(join(CONFIG, 'subscriptions.md'), 'utf8').replace('| codex | default | ~/.codex | default |', '| codex | default | ~/.codex | sometimes |')}`);
@@ -170,12 +182,6 @@ t('AC9 the day\'s first run builds the routes', [once.status, once.stdout.includ
 t('AC9 and a later one that day does nothing', [again.status, again.stdout, readModels('ben').rev], [0, '', rev + 1]);
 t('AC9 the next day builds them again', (await buildOnce({ day: '2099-01-01' })).rev > rev + 1, true);
 t('AC10 the scores are still as they were', [observations() === scores, readBenchmarks('ben').results.independent.length], [true, 9]);
-
-// ---- what a worker starts on
-// The modules that can read a snapshot: the desk app's, the imports, this build and an offline report of the router's.
-// The pass, a worker's start and what picks its login or model are none of them.
-const readers = readdirSync(BIN, { recursive: true }).filter((f) => /\.(mjs|sh)$/.test(f) && /['"/]models-store\.mjs['" ]/.test(readFileSync(join(BIN, f), 'utf8').replace(/^\s*(\/\/|#).*$/gm, '')));
-t('AC11 nothing that starts a worker reads the routes', readers.sort(), ['desk-ui-models.mjs', 'model-router-chance.mjs', 'models-benchmarks.mjs', 'models-routes.mjs', 'subscription-owners.mjs']);
 
 t('the lists cost no model turn', existsSync(CALLS) ? readFileSync(CALLS, 'utf8') : '', '');
 process.exit(fails ? 1 : 0);

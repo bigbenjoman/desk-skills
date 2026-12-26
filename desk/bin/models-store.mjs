@@ -299,13 +299,17 @@ export function amend(owner, make, { usage, subs = null, now = Date.now() } = {}
   });
 }
 
+// The `source` of an entitlement the daily build made from a tool's own model list (models-routes.mjs).
+export const BUILT_SOURCE = 'tool model list';
 // What `owner`'s revision in force says is theirs: each subscription it entitles a route to, as `<kind> <name>`, and
-// the account each one's pool was published for, hashed (accountHash), where it could be read then.
+// the account each one's pool was published for, hashed (accountHash), where it could be read then. With `built`
+// false, leaving out what the daily build made (BUILT_SOURCE): it covers each login no one had claimed that day,
+// which does not prove whose the login is.
 //   -> { names: Set, accounts: Set }, or null where the revision cannot be read
-export function claimsOf(owner, { usage } = {}) {
+export function claimsOf(owner, { usage, built = true } = {}) {
   const got = revisionNow(checkedDir(owner, usage), owner);
   if (got.state === 'unreadable') return null;
-  const mine = got.body?.snapshot.entitlements ?? [];
+  const mine = (got.body?.snapshot.entitlements ?? []).filter((e) => built || e.source !== BUILT_SOURCE);
   return { names: new Set(mine.map((e) => `${e.subscription.kind} ${e.subscription.name}`)), accounts: new Set(mine.map((e) => got.body.accounts[e.pool_id]).filter(Boolean)) };
 }
 

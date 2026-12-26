@@ -19,7 +19,7 @@
 // no route, and neither does a Fable model.
 //
 // An entitlement stands for STANDS_MS from when its list was given. A list that cannot be read leaves its login's as
-// they were, to run out. Only entitlements this made (SOURCE) are replaced, with the routes and pools only they used.
+// they were, to run out. Only entitlements this made (BUILT_SOURCE) are replaced, with the routes and pools only they used.
 import { join } from 'node:path';
 import { signedIn } from './bench-credits.mjs';
 import { readCatalog } from './codex-catalog.mjs';
@@ -27,19 +27,18 @@ import * as E from './desk-env.mjs';
 import { tryLockFile, unlockFile, writeJsonAtomic } from './dir-lock.mjs';
 import { endpointRow, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { isMain } from './is-main.mjs';
-import { GO, KIND_LABEL, PROVIDER_OF, checkLogin, loginAccount, loginEnv, loginUnusable, numbered, readGoList, readKey, readSubscriptions, subscriptionPools, tilde } from './logins.mjs';
+import { GO, KIND_LABEL, PROVIDER_OF, checkLogin, loginEnv, loginUnusable, numbered, readGoList, readKey, readSubscriptions, subscriptionPools, tilde } from './logins.mjs';
 import { localDay } from './machine.mjs';
 import { modelRows } from './model-list.mjs';
 import { idFrom } from './models-benchmarks.mjs';
 import { MAX_BYTES } from './models-catalogue.mjs';
 import { isFable, iso, over } from './models-common.mjs';
 import { ownersHere, routesDue, routesStamp, sessionOwner } from './models-owner.mjs';
-import { accountHash, amend, keyOf } from './models-store.mjs';
+import { BUILT_SOURCE, accountHash, amend, keyOf } from './models-store.mjs';
 import { same } from './queue-store.mjs';
 import { subscriptionOwners } from './subscription-owners.mjs';
 
 export const STANDS_MS = 48 * 60 * 60 * 1000;
-const SOURCE = 'tool model list';
 // The CLI each kind's work runs in: desk runs an endpoint subscription's model in Claude Code.
 const harnessOf = (kind) => (kind === 'codex' ? 'codex' : 'claude');
 
@@ -142,8 +141,8 @@ function withRoutes(s, ever, accounts, { owner, lists, listed, now }) {
   const pools = new Map(lists.flatMap((l) => [...l.names, ...l.unread.map((u) => u.name)].map((name) => [`${l.kind} ${name}`, poolId(l.kind, name, l.account)])));
   const unread = new Set(lists.flatMap((l) => l.unread.map((u) => `${l.kind} ${u.name}`)));
 
-  const made = s.entitlements.filter((e) => e.source === SOURCE);
-  s.entitlements = s.entitlements.filter((e) => listed.has(loginOf(e)) && (e.source !== SOURCE || (unread.has(loginOf(e)) && pools.get(loginOf(e)) === e.pool_id)));
+  const made = s.entitlements.filter((e) => e.source === BUILT_SOURCE);
+  s.entitlements = s.entitlements.filter((e) => listed.has(loginOf(e)) && (e.source !== BUILT_SOURCE || (unread.has(loginOf(e)) && pools.get(loginOf(e)) === e.pool_id)));
   const others = new Set(s.entitlements.map((e) => keyOf('entitlements', e)));
 
   const results = lists.filter((l) => l.list).map(({ kind, names, list }) => {
@@ -158,7 +157,7 @@ function withRoutes(s, ever, accounts, { owner, lists, listed, now }) {
           missing: { harness_version: 'not_observed', context: 'not_observed', region: 'not_published', ...(effort === null ? { effort: 'not_published' } : {}) } }));
         for (const name of names) {
           const pool = put('pools', record('pools', { id: pools.get(`${kind} ${name}`), provider: PROVIDER_OF[kind] }));
-          const e = record('entitlements', { route_id: route.id, pool_id: pool.id, subscription: { kind, name }, source: SOURCE, status: 'active', observed_at: iso(list.at), expires_at: iso(list.at + STANDS_MS) });
+          const e = record('entitlements', { route_id: route.id, pool_id: pool.id, subscription: { kind, name }, source: BUILT_SOURCE, status: 'active', observed_at: iso(list.at), expires_at: iso(list.at + STANDS_MS) });
           if (!others.has(keyOf('entitlements', e))) put('entitlements', e);
         }
       }
