@@ -898,6 +898,11 @@ import {
 } from './pass/reconcile.mjs';
 import { dueSteps } from './pass/release-due.mjs';
 import {
+  headRead,
+  headWait,
+  redRunHolds,
+} from './pass/repair-admit.mjs';
+import {
   flakyWords,
   holdsRed,
   withFlakyNote,
@@ -4853,6 +4858,7 @@ PASS_CLOCK.mark('red base'); // ------------------------------------------------
 // step, or a timeout) or only on §4 Known flaky checks (base-red.mjs baseRerun) has its failed runs re-run once, under §3 ci-rerun; the ids re-run are
 // kept in BASE_RERAN_FILE, so a rerun that fails again admits the repair on a later pass. So are the jobs
 // re-run for a timeout, with when: one that times out on the base again within a day is not re-run again.
+// No repair, first, next or second, is admitted while the base's current head has passed or may yet (headWaits).
 // The driver's record is checked against the base's latest completed runs of its checks, read now
 // (base-red.mjs readBaseNow, redNow): a gate gone green since the driver's last loop clears it in this
 // pass. BASE_GREEN_NOW says it read green or no_ci (an unknown keeps the red), so the batch's record goes too.
@@ -4897,7 +4903,7 @@ if (BASE_RED) {
   const closedRow = (w) => w?.state === 'done' && !w.merged_at && !owesReopen(w) && prClosed(w);
   const chain = repairAfter(BASE_RED, {
     row: (k) => { const w = qB.tickets[k] ?? null; return w && !closedRow(w) ? w : null; },
-    contains: redRunHolds,
+    contains: (w) => redRunHolds({ shOut, repo: GH_REPO, red: BASE_RED }, w),
     merged: Object.values(everyTicket(qB)).filter((x) => x.merged_at && E.isBaseRedKey(x.key, BASE_RED.branch)),
   });
   const key = chain.key ?? chain.last.key;
@@ -4923,14 +4929,15 @@ if (BASE_RED) {
     if (BASE_PUSH.ok) {
       const nextKey = repairScope().secondKey;
       const r = replaceStalled(had, qB.tickets[nextKey] ?? null);
-      if (r.admit && DRY) baseRedRepair = { key: nextKey, state: `to be admitted (dry run), as ${key} is ${r.admit}` };
+      if (r.admit && headWaits(nextKey, `${key} is ${r.admit}, and `)) { /* held for the base's head */ }
+      else if (r.admit && DRY) baseRedRepair = { key: nextKey, state: `to be admitted (dry run), as ${key} is ${r.admit}` };
       else if (r.admit) admitRepairAs(nextKey, `as ${key} is ${r.admit} and no open PR fixes the red`);
     }
   }
   // An earlier spell's repair still open is told of this red whatever the push grant says: the grant
   // stops a new worker, not word reaching one already there.
   else if ((!BASE_PUSH.ok || DRY) && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
-  else if (DRY) baseRedRepair = BASE_PUSH.ok ? { key, state: 'to be admitted (dry run)' } : { off: noBasePush };
+  else if (DRY) { if (!BASE_PUSH.ok || !headWaits(key)) baseRedRepair = BASE_PUSH.ok ? { key, state: 'to be admitted (dry run)' } : { off: noBasePush }; }
   else if (BASE_PUSH.ok && (baseRedRepair = baseFormatSettle(key))) { /* the format or codegen settle holds the repair back */ }
   else {
     const reran = baseReran(), timeouts = baseTimeouts();
@@ -5079,24 +5086,15 @@ function baseFormatSettle(key) {
   report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: ${r.outcome === 'unchanged' ? `${what} changed nothing` : r.why}, so the repair goes on as before`);
   return null;
 }
-// Whether a red check's failed run is on a commit holding merged repair `w`'s merge commit (its kept
-// pr_status, else its PR read now), compared on GitHub: { holds: true | false | null, merge, why? }.
-function redRunHolds(w) {
-  let merge = mergeOid({ mergeCommit: { oid: w.pr_status?.merge_commit } });
-  if (!merge && w.result?.pr != null) {
-    const r = shOut('gh', ['pr', 'view', String(w.result.pr), '--repo', GH_REPO, '--json', 'mergeCommit']);
-    try { merge = r.ok ? mergeOid(JSON.parse(r.out)) : null; } catch { merge = null; }
-  }
-  if (!merge) return { holds: null, merge: null, why: `the merge commit of ${w.key}'s PR could not be read` };
-  let unread = null;
-  for (const sha of [...new Set(BASE_RED.checks.map((c) => c.sha).filter(Boolean))]) {
-    if (sha === merge) return { holds: true, merge };
-    const r = shOut('gh', ['api', `repos/${GH_REPO}/compare/${merge}...${sha}`, '--jq', '.status']);
-    const st = r.ok ? r.out.trim() : null;
-    if (st === 'ahead' || st === 'identical') return { holds: true, merge };
-    if (st !== 'behind' && st !== 'diverged') unread = `the compare of ${String(sha).slice(0, 12)} with it could not be read`;
-  }
-  return unread ? { holds: null, merge, why: unread } : { holds: false, merge };
+// Whether repair `key` waits on the base's head (pass/repair-admit.mjs headWait), so none is admitted this
+// pass: the red's line says why, after `why`, and its mark changes, so the wait and its end are each said.
+// It is no live repair (`dead`): the red still goes to the person at BASE_RED_MS where the head settles nothing.
+function headWaits(key, why = '') {
+  const wait = headWait(BASE_RED, headRead(GH_REPO, BASE_RED.branch, STATE, DRY));
+  if (!wait) return false;
+  baseRedRepair = { key, first: `${why}${wait}`, dead: true };
+  baseRedRepairMark = `${baseRedRepairMark} waiting`;
+  return true;
 }
 // Past the cap on repairs of one failure (base-red.mjs redSignature), no further one starts for it: the
 // person is asked once, on needs-you, naming what it blocks (every merge into the base), the failing
@@ -5170,6 +5168,7 @@ function admitBaseRepair(key, was, closed, qB, note, after = null) {
     if (!r.admit) { if (r.live) noteOnOpen(open, key); return; }
     note = [`as ${open.key}, the repair of an earlier red, is ${r.admit} and no open PR fixes this one`, note].filter(Boolean).join(', ');
   }
+  if (headWaits(key)) return;
   // Dropped first, so one that refuses leaves its round's files as they were.
   const dropped = closed && !isArchived(qB, key) ? qTry(['drop', key]) : { ok: true };
   if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true };
