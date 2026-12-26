@@ -7,13 +7,18 @@
 // startFromCheckpoint), and nothing in the interrupted session's log, transcript, resume file or handoff
 // goes with it.
 //
-// No command records an approval yet, so every interrupted Codex build stays held (codex-attempt.mjs);
-// the spawn loop starts one only from a ticket that has a checkpoint.
+// The person's approve on the interrupted build's needs-you item writes it (needs-you-checkpoint.mjs).
+// Until then the build stays held (codex-attempt.mjs): the spawn loop starts one only from a ticket that
+// has a checkpoint.
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { takeoverOf } from './codex-attempt.mjs';
 import { loginIn } from './gate.mjs';
 import { handoffTarget, roundStage } from './handoff.mjs';
 import { worktreeHead } from './live-read.mjs';
+import { dirUsers, processCwds } from './suite-wait.mjs';
 import { treeStatus } from './untracked.mjs';
+import { lastWriterHeld, writerHeld } from './worker-stop.mjs';
 
 // The longest an approval may run, the longest test summary, and the most changed files named.
 export const APPROVAL_MAX_MS = 24 * 60 * 60_000;
@@ -28,6 +33,34 @@ const git = (wt, ...args) => {
 // The subscription or login a start's `pick` runs on, as an approval names it.
 export const recipientOf = (pick) => pick?.go?.name ?? pick?.login?.name ?? null;
 
+// The stage a session starts at from a build that never said how far it got, and the test summary of an
+// approval that gives none.
+const BUILD_STAGE = '3';
+const TESTS_NOT_RUN = 'not run at this commit';
+
+// The checkpoint of ticket `t` as its worktree stands, approved by `by` for `to` from `now` for as long
+// as an approval may run. `base` is the branch it was cut from: the commit is the one the two share, on
+// origin's copy where there is one. A head or base that cannot be read is null, which checkpointRefusal refuses.
+export function newCheckpoint(t, { base, by, to, tests = '', now = Date.now() }) {
+  const head = worktreeHead(t.worktree) ?? null;
+  const shared = (ref) => git(t.worktree, 'merge-base', ref, head);
+  return { session: t.session_id, branch: t.branch, head, base: head && (shared(`refs/remotes/origin/${base}`) || shared(`refs/heads/${base}`)) || null,
+    stage: BUILD_STAGE, tests: tests.trim() || TESTS_NOT_RUN,
+    approved: { by, to, at: new Date(now).toISOString(), expires_at: new Date(now + APPROVAL_MAX_MS).toISOString() } };
+}
+
+// The processes working in worktree `wt` but this one and its parent, or null where they could not be read.
+export const worktreeUsers = (wt) => dirUsers(wt, [process.pid, process.ppid], processCwds({ fresh: true }));
+
+// Why ticket `t`'s last writer is not known to have ended, or null (worker-stop.mjs), strictly: its
+// session, whose pid record an earlier start from a checkpoint kept where that start's session wrote
+// over the file, and then the session the file names now. `users` is worktreeUsers', `rows` the process table.
+export function checkpointWriter(stateDir, t, { users, bootMs = null, rows }) {
+  const workers = join(stateDir, 'workers');
+  return writerHeld(t.session_id, { pidFile: join(workers, `${t.key}.pid`), kept: t.checkpoint_from?.writer, strict: true, users, bootMs, rows })
+    ?? lastWriterHeld(workers, t.key, null, { bootMs, rows });
+}
+
 // Why approval `a` does not hold now, or null. `owner` is the person's own GitHub handle.
 function approvalRefusal(a, { owner, to, now }) {
   if (!a || !loginIn(a.by, owner)) return 'the owner has not approved it';
@@ -36,6 +69,15 @@ function approvalRefusal(a, { owner, to, now }) {
   if (until - at > APPROVAL_MAX_MS) return `its approval runs longer than ${APPROVAL_MAX_MS / 3_600_000} hours`;
   if (now >= until) return `its approval expired at ${a.expires_at}`;
   return a.to && a.to === to ? null : `it is approved for ${a.to || 'no recipient'}, not ${to ?? 'an unnamed login'}`;
+}
+
+// The login the owner's approval lets one session of queue row `t` run on, or null: its unspent
+// checkpoint's while that approval holds, else the one its own last session started on, which a resume of
+// that session keeps past the approval's end.
+export function approvedLogin(t, { owner, now = Date.now() }) {
+  const c = t?.checkpoint;
+  const a = c ? (c.session === t.session_id ? c.approved : null) : takeoverOf(t)?.approved;
+  return a && !approvalRefusal(a, { owner, to: a.to, now: c ? now : Date.parse(a.at) }) ? a.to : null;
 }
 
 // Why ticket `t`'s checkpoint cannot start a session now, or null. `held` is why its last writer is not

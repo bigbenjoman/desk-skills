@@ -1506,7 +1506,9 @@ import {
 // finished batch, or an error). With --json, stdout is one object carrying the same verdict.
 const AS_JSON = process.argv.includes('--json');
 const CODES = { go_on: EXIT.GO_ON, nothing_yet: EXIT.NOTHING_YET, show_person: EXIT.SHOW_PERSON, idle: EXIT.SHOW_PERSON, error: EXIT.SHOW_PERSON };
-// The queue's `pass` record, for desk-q: who ran the last pass and when, what held its spawns, how many
+// The queue's `pass` record, for desk-q: who ran the last pass and when, the login the last one that did
+// not error ran on and `pin_held`, why the endpoint subscription this repo codes on took no start then and
+// until when (needs-you-checkpoint.mjs reads both), what held its spawns, how many
 // passes in a row have errored and the last error's first line, `idle_at` when the pass found the batch
 // idle (its loop stops on purpose then, so desk-q reads that stop as idle), the last time a ticket
 // started, merged or was released, and the tickets held and merged at that pass (one a later pass finds
@@ -10456,7 +10458,8 @@ const late = [...leftLate, ...ledgerLate,...recordPass((prev) => {
   // time later than the previous pass's start would count again a merge that pass already recorded.
   const merged = merges.length > 0 || (Array.isArray(prev.merged_tickets) && mergedEnd.some((k) => !prev.merged_tickets.includes(k)));
   const moved = report.spawned.length > 0 || merged || released;
-  return { held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), login_held: CTX.loginHeldRec(), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
+  const pinHeld = REPO_GO?.why ? { name: REPO_GO.sub.name, why: REPO_GO.why, until: REPO_GO.resetsAt == null ? null : new Date(REPO_GO.resetsAt * 1000).toISOString() } : null;
+  return { login: OWN_LOGIN.name, pin_held: pinHeld, held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), login_held: CTX.loginHeldRec(), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
 })];
 // desk-q audit: what desk-q shows for this batch, held against the queue, this pass's metrics line and
 // the registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an

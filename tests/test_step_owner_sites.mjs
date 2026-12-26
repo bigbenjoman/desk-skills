@@ -133,6 +133,7 @@ const PUSHES = {
 };
 const REPO = 'the repo\'s default branch or its production, which no ticket\'s assignee has';
 const ITEMS = {
+  'needs-you-checkpoint.mjs': [['checkpointItem(', 'handed on by needs-you.mjs itemOf, through itemFor, its only caller']],
   'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['loginOwnerItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['triageRouteItem(', MACHINE], ['codexStopItem(', MACHINE]],
   'needs-you-promotion.mjs': [['promotionItems(', BASE], ['epicReviewItems(', BASE]],
   'needs-you-unblock.mjs': [['stopItems(', 'handed on by needs-you.mjs unblockStops, its only caller']],

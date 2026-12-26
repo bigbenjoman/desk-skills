@@ -1,6 +1,7 @@
 // Only qualified local Claude, Codex and fixed-model Go and Token Pass routes may launch.
 // Unverified adapters, including cloud, remain held regardless of quota.
 import { readCatalog } from './codex-catalog.mjs';
+import { approvedLogin } from './checkpoint.mjs';
 import { claudeModel, ownModelVar } from './claude-policy.mjs';
 import { START_LIMIT_MS, mismatchFile } from './codex-holds.mjs';
 import * as E from './desk-env.mjs';
@@ -25,7 +26,8 @@ export const claudeHold = () => HOLD;
 
 // Resolve the configured coding subscription. An alternate route may never be
 // supplied by an environment override, a retry, an exhausted quota or a probe:
-// movedRoute and recordedRoute, for a Token Pass pin alone, are the exceptions.
+// movedRoute and recordedRoute, for a Token Pass pin alone, and approvedRoute, on the owner's approval, are
+// the exceptions.
 export function configuredRoute() {
   try {
     const subs = L.readSubscriptions(E.subscriptionsPath());
@@ -93,6 +95,18 @@ export function recordedRoute(route, ticket) {
   } catch { return null; }
 }
 
+// Where a repo that codes on Codex may run one Claude session of `ticket`: the login its owner approved for
+// an interrupted build's checkpoint (checkpoint.mjs approvedLogin), as the ticket's queue row records it. The
+// row gives only that login's name: its folder is read from the subscriptions.   -> { login } | null
+export function approvedRoute(route, ticket) {
+  try {
+    if (!ticket || !route?.codex) return null;
+    const to = approvedLogin(E.readQueueOrNull()?.tickets?.[ticket], { owner: E.configValue('github-handle') });
+    const login = to && L.toolLogins('claude', L.readSubscriptions(E.subscriptionsPath())).find((l) => l.name === to && l.rule !== 'off');
+    return login ? { login } : null;
+  } catch { return null; }
+}
+
 export function qualifiedRoute(route, home) {
   // Native Codex is the only adapter with a qualified local launch guard today.
   // A different configured method waits for its own qualification.
@@ -138,14 +152,15 @@ export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null
 
 // Why the worker `env` describes may not start, or null: it must be on the repo's configured route, or, for
 // a Token Pass pin, on the one its new work moved to (movedRoute), or, for a later session of `ticket`, on
-// the one that ticket started on (recordedRoute). A preflight does not say which start it is for, so
-// either will do; the start itself is checked again.
+// the one that ticket started on (recordedRoute); or, for a Codex repo's ticket with an approved checkpoint,
+// on the login approved (approvedRoute). A preflight does not say which start it is for, so any will do;
+// the start itself is checked again.
 export function workerHold(env, route = configuredRoute(), modelOf = nativeModel, ticket = null) {
   const hold = routeHold(env, route, modelOf);
   if (!hold) return null;
   const later = ['RESUME', 'START_STAGE', 'TASK'].some((k) => env['AUTOPILOT_' + k]);
   const starts = !later || (!env.AUTOPILOT_RESUME && !env.AUTOPILOT_START_STAGE && onBase(ticket));
-  const others = [...(starts ? [movedRoute] : []), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute] : [])];
+  const others = [...(starts ? [movedRoute] : []), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute, approvedRoute] : [])];
   return others.some((of) => { const r = of(route, ticket); return r && !routeHold(env, r, modelOf); }) ? null : hold;
 }
 // Why a start was refused before any worker ran, from its output, without its FAIL mark: this check's hold, or

@@ -259,6 +259,31 @@ echo ok > "$HOME/last"
     writeFileSync(process.env.DESK_SUBSCRIPTIONS, readFileSync(process.env.DESK_SUBSCRIPTIONS, 'utf8').replace(/^\| opencode-go .*\n/m, ''));
     row(onGo);
     assert.equal(held({ ...go, ...LATER[0] }), HOLD, 'AC4 no longer set up');
+
+    // DS-1970: a Codex repo runs one Claude session of a ticket, on the login its owner approved for that
+    // ticket's checkpoint, as its queue row says; every other Claude start there stays held.
+    writeFileSync(process.env.DESK_CONFIG, '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| GitHub handle | `owner` |\n');
+    writeFileSync(process.env.DESK_SUBSCRIPTIONS, ['own', 'spare', 'out'].reduce((s, n) => `${s}| claude | ${n} | ${join(dir, n)} | ${n === 'own' ? 'default' : n === 'out' ? 'off' : 'unused'} |\n`, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | cx | ${dir} | default |\n`));
+    const cxRoute = { source: 'row', login: null, codex: { dir, rule: 'default' } };
+    const claude = (name) => ({ AUTOPILOT_LOGIN_DIR: join(dir, name), AUTOPILOT_MODEL: 'opus' });
+    const own = claude('own'), START = { AUTOPILOT_START_STAGE: '3' }, PRE = { AUTOPILOT_PREFLIGHT: '1' };
+    const iso = (ms) => new Date(Date.now() + ms).toISOString(), HOUR = 3_600_000;
+    const approved = (over = {}) => ({ by: 'owner', to: 'own', at: iso(-HOUR), expires_at: iso(HOUR), ...over });
+    const ended = approved({ at: iso(-9 * HOUR), expires_at: iso(-HOUR) });
+    const point = (over = {}, a = approved()) => ({ session_id: 'sid-old', checkpoint: { session: 'sid-old', approved: a }, ...over });
+    const took = (a = approved(), by = 'sid-new') => ({ session_id: 'sid-new', checkpoint: null, checkpoint_from: { by, session: 'sid-old', approved: a } });
+    const at1 = (tk, x, start = own, ticket = 'DS-1') => { writeFileSync(process.env.DESK_QUEUE, JSON.stringify({ version: 1, tickets: { 'DS-1': { key: 'DS-1', ...tk } } })); return held({ ...start, ...x }, ticket, cxRoute); };
+    assert.equal(at1(point(), PRE), null, 'its preflight, the checkpoint unspent');
+    assert.equal(at1(took(), START), null, 'its start, the checkpoint spent on it');
+    assert.equal(at1(took(ended), { AUTOPILOT_RESUME: 'carry on' }), null, 'a resume of that session, past the approval\'s end');
+    for (const [what, ...args] of [
+      ['a ticket with no approval', { session_id: 'sid-old' }, PRE], ['another ticket', point(), PRE, own, 'DS-2'], ['another login', point(), PRE, claude('spare')],
+      ['a login set off', point({}, approved({ to: 'out' })), PRE, claude('out')], ['Fable', point(), PRE, { ...own, AUTOPILOT_MODEL: 'fable' }],
+      ['an approval by someone else', point({}, approved({ by: 'someone' })), PRE], ['an expired approval', point({}, ended), PRE],
+      ['a checkpoint of another session', point({ session_id: 'sid-x' }), PRE], ['a later session than the one approved', took(approved(), 'sid-x'), START],
+      ['a build from Stage 0', point(), {}],
+    ]) assert.equal(at1(...args), HOLD, `DS-1970 ${what} stays held on a Codex repo`);
+    assert.equal(held({ ...own, ...PRE }, 'DS-1', tpRoute), HOLD, 'DS-1970 and so does one on a repo that does not code on Codex');
   } finally {
     for (const k of ['DESK_AUTOPILOT_STATE', 'DESK_MACHINE', 'DESK_SUBSCRIPTIONS', 'DESK_CONFIG', 'DESK_QUEUE']) { if (none[k] === undefined) delete process.env[k]; else process.env[k] = none[k]; }
     forgetMachineProfile();
