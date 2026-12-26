@@ -128,7 +128,7 @@ const TABLES = {
     basis: optional(must(oneOf(...BASES))), harness_version: optional(may(text)), run: optional(must(localRun)), caveat: optional(must(oneOf(true))) } },
 };
 const keyPart = (r, k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null);
-const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));
+export const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));
 // Whether `now` may be the record `old` was: the same key, bar a field `old` had not learned.
 const stillIs = (table, now, old) => TABLES[table].key.every((k) => same(keyPart(now, k), keyPart(old, k)) || (old[k] === null && old.missing?.[k] !== 'not_applicable'));
 const tablesOf = (s) => Object.keys(TABLES).map((name) => [name, Array.isArray(s?.[name]) ? s[name].filter(isObject) : []]);
@@ -282,18 +282,20 @@ function putNext(dir, owner, was, snapshot, accounts, now) {
   return rev;
 }
 // Puts what `make` gives in force as `owner`'s next revision: make(a copy of the snapshot in force, or an
-// empty one; every record a revision has held) under the writer's lock. It is for evidence, so its entitlements
-// are not checked against the subscriptions file again. One that changes nothing writes nothing.
+// empty one; every record a revision has held; the account hash each pool was published for) under the writer's
+// lock. Its entitlements are checked against the subscriptions file, as publish does, only where `subs` gives it:
+// evidence changes none. One that changes nothing writes nothing.
 //   -> { rev, changed, problems }, rev null when refused
-export function amend(owner, make, { usage, now = Date.now() } = {}) {
+export function amend(owner, make, { usage, subs = null, now = Date.now() } = {}) {
   return writing(owner, usage, (dir) => {
     const was = revisionNow(dir, owner);
     if (was.state === 'unreadable') throw new Error(`the revision in force cannot be read, so its ids cannot be kept: ${was.why}`);
     const before = was.body?.snapshot ?? { v: 1, owner, ...Object.fromEntries(Object.keys(TABLES).map((k) => [k, []])) };
-    const next = make(structuredClone(before), was.body ? everRecorded(was.body) : []);
+    const next = make(structuredClone(before), was.body ? everRecorded(was.body) : [], { ...was.body?.accounts });
     if (same(next, before)) return { rev: was.pin?.rev ?? null, changed: false, problems: [] };
-    const problems = snapshotProblems(next, owner, { was: was.body ?? null });
-    return problems.length ? { rev: null, changed: false, problems } : { rev: putNext(dir, owner, was, next, {}, now), changed: true, problems };
+    const problems = snapshotProblems(next, owner, { subs, was: was.body ?? null });
+    return problems.length ? { rev: null, changed: false, problems }
+      : { rev: putNext(dir, owner, was, next, subs ? poolAccounts(next.entitlements, subs) : {}, now), changed: true, problems };
   });
 }
 

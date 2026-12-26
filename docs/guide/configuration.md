@@ -196,6 +196,13 @@ limits, the repo's new work waits for its reset; while its key is refused or mis
 starts and the pass says why. Neither moves the work to another subscription, and no cloud session
 runs on OpenCode Go, so that repo's cloud-eligible tickets run on this computer.
 
+The desk app's Models screen lists the scored models these subscriptions offer. Once a day the
+supervisor asks each tool for its own model list, which spends no model turn, and matches it to the
+imported scores by exact name (`models-routes.mjs`). `node ~/.claude/desk/bin/models-routes.mjs build`
+does it now, and names each listed model with no match and each list it could not read. A model whose
+list has not been read for two days stops counting as one you can run. None of this changes which model
+or subscription a worker uses.
+
 A repo's pins live in the file's Repos table:
 `subscription list` (or `set`) moves a repo's config §3b Subscription pin there while the table has no
 row for it, a repo set up later included, and from then on that row alone decides it.

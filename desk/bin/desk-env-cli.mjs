@@ -478,7 +478,6 @@ import {
   readFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // What `get`, `list`, `perm`, `perm-or-unset` and `budget` print for one id, or null where they exit
 // 3. The CLI cases print it and `config` snapshots it, so desk-env.sh's readers answer as they do.
@@ -1631,14 +1630,7 @@ try {
         }
         let ids;
         if (fixed) ids = fixed.map((m) => `${target.tool}/${m}`);
-        else {
-          const url = process.env.DESK_OPENCODE_MODELS_URL || L.GO_MODELS_URL;
-          try {
-            const body = url.startsWith('file:') ? JSON.parse(readFileSync(fileURLToPath(url), 'utf8'))
-              : await (async () => { const res = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!res.ok) throw new Error(`it answered HTTP ${res.status}`); return res.json(); })();
-            ids = L.goModelIds(body);
-          } catch (e) { throw new DeskConfigError(`desk-env subscription models: OpenCode's model list at ${url} could not be read: ${e.message}`); }
-        }
+        else try { ids = (await L.readGoList()).map((m) => m.model); } catch (e) { throw new DeskConfigError(`desk-env subscription models: ${e.message}`); }
         const rows = ids.map((model) => ({ model, benched: benched.has(model.toLowerCase()), current: model === target.model }));
         if (json) console.log(JSON.stringify({ subscription: target.n, models: rows }, null, 2));
         else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
