@@ -177,7 +177,7 @@ export function readBaseNow({ repo, branch, checks = configChecks(branch).checks
 // A cancelled run is no read of its check, so the walk passes over it. A check `was` holds red whose only
 // completed runs in the walk were cancelled stays red as `was` had it: its newest run that was not
 // cancelled is below the walk.
-const doneAs = (r, conclusion) => String(r?.status ?? '').toLowerCase() === 'completed' && String(r?.conclusion ?? '').toLowerCase() === conclusion;
+export const doneAs = (r, conclusion) => String(r?.status ?? '').toLowerCase() === 'completed' && String(r?.conclusion ?? '').toLowerCase() === conclusion;
 const skippedRun = (r) => doneAs(r, 'skipped');
 // A check's runs on one commit with only the newest completed pass or failure of them kept: a commit can
 // hold more than one (a second push run of its workflow, a second workflow with the same job), and a
@@ -457,6 +457,14 @@ export const tipSeen = (was, branch, sha, at) => (was?.branch === branch && was.
 // How long a feature base's tip may have no run of a check it is read by before it has no CI.
 export const NO_CI_MS = 30 * 60 * 1000;
 export const TIP_FILE = 'base-tip.json';
+// tipSeen read from and kept in <state>/base-tip.json, for the driver's noCi and the pass's headWait; `dry` writes nothing.
+export function keepTip(state, branch, sha, { dry = false } = {}) {
+  let was = null;
+  try { was = JSON.parse(readFileSync(join(state, TIP_FILE), 'utf8')); } catch { /* none kept yet */ }
+  const seen = tipSeen(was, branch, sha, new Date().toISOString());
+  if (seen !== was && !dry) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, TIP_FILE), `${JSON.stringify(seen)}\n`); }
+  return seen;
+}
 export const NO_CI_FILE = 'base-no-ci.json';
 // A feature base whose tip has no run, of any status, of any of `checks` NO_CI_MS after it was first read
 // (`seen`, tipSeen) has no CI on its head: what would read unknown, or green from below the tip, reads
@@ -752,10 +760,7 @@ if (isMain) {
   let s = required.length ? baseState({ required, branch, read, was: readBaseRed(state) }) : { state: 'none' };
   cache.save();
   if (feature && tipSha && s.state !== 'unread') {
-    let was = null;
-    try { was = JSON.parse(readFileSync(join(state, TIP_FILE), 'utf8')); } catch { /* none kept yet */ }
-    const seen = tipSeen(was, branch, tipSha, new Date().toISOString());
-    if (seen !== was) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, TIP_FILE), `${JSON.stringify(seen)}\n`); }
+    const seen = keepTip(state, branch, tipSha);
     s = noCi(s, { checks: required, tipRuns, seen, waiting: () => base.waiting?.(tipSha) ?? null });
   }
   s = keptRed(readBaseRed(state), s, { branch });
