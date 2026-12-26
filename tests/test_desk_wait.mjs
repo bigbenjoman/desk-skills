@@ -152,7 +152,9 @@ try {
   }
   // AC1: a run still going when --max is up returns started, with the command's pid.
   {
-    const cmd = nodeSleep(60_000);
+    // It holds the lock until the checks below are done and stop it: were it to end first on a loaded
+    // machine, the queued runs would take the lock and run.
+    const cmd = nodeSleep(600_000);
     const r = background(lockRun(cmd)); held.push(r);
     // with-lock.sh runs its command once it holds the lock, as locked-run.mjs's child (DS-1173: it
     // keeps the run's record): locked-run.mjs is exec'd into with-lock.sh's pid where it has flock, and
