@@ -158,7 +158,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const one = { '[data-pick-repo]': html.includes('data-pick-repo') ? node({}, { value: '' }) : null, '[data-only-ba]': html.includes('data-only-ba') ? node({}, { checked: false }) : null, '.ch-none': html.includes('ch-none') ? node({ hidden: '' }) : null };
   const all = { '[data-range-view]': views, '[data-range]': buttons, '[data-copy]': copies, '.ce': changes, '[data-pick-kind]': kinds };
   const body = node({});
-  const document = { getElementById: (id) => el[id], body, querySelectorAll: (q) => all[q] ?? [], querySelector: (q) => one[q] ?? null, createRange: () => ({ selectNodeContents() {} }) };
+  const document = { getElementById: (id) => el[id] ?? (html.includes(`<details class="ce" id="${id}"`) ? { tagName: 'DETAILS', parentElement: null } : undefined), body, querySelectorAll: (q) => all[q] ?? [], querySelector: (q) => one[q] ?? null, createRange: () => ({ selectNodeContents() {} }) };
   const saved = { ...store };
   let replaced = null;
   const window = {
@@ -444,6 +444,40 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
   t('AC8 #how-h stays on the Overview', run(h, { hash: '#how-h' }).replaced, null);
   t('AC8 no hash stays', run(h).replaced, null);
   t('AC8 the levers page does not redirect', run(pSix['levers.html'], { hash: '#lev-h' }).replaced, null);
+}
+
+// DS-1201: a week of 400 changes takes several Changes pages, each under 300 KB and linked by the pager,
+// and a link to one change opens the page that holds it, wherever a later build has moved it.
+{
+  const pr = (i) => ({ kind: 'pr', at: iso2(NOW2 - (i + 1) * 20 * MIN), pr: 3000 + i, ticket: `DS-${3000 + i}`, title: `fix: change ${i} of a busy week, with a title that fills its row in plain words`, sha: `${i}`.padStart(40, 'a'), paths: ['skills/x.md'],
+    before: side({ accepted: 180, costed: 180, median_usd: 15.2, audited: 9, p0: 0 }), after: side({ accepted: 170, costed: 170, median_usd: 9.8, audited: 9, p0: 0 }) });
+  const build = (entries) => P.renderPages(V.buildView({ ...machine({ now: NOW2 }), now: NOW2, tz: 'UTC', generatedAt: NOW2,
+    changeLogs: (r) => ({ log: { window_days: 7, entries: r.slug === DS ? entries : [] }, error: null }) }));
+  const pages = build(Array.from({ length: 400 }, (_, i) => pr(i)));
+  const files = Object.keys(pages).filter((f) => f.startsWith('changes'));
+  const kb = files.map((f) => Math.round(Buffer.byteLength(pages[f]) / 1024));
+  const idsOn = (h) => [...h.matchAll(/<details class="ce" id="(change-[^"]+)"/g)].map((m) => m[1]);
+  t(`DS-1201 AC1 400 changes in a week: every Changes page is under 300 KB (${j(kb)})`, kb.every((n) => n < 300), true);
+  t('DS-1201 AC2 the week takes more than one page, with every change on just one', `${files.length > 1} ${files.flatMap((f) => idsOn(pages[f])).length} ${new Set(files.flatMap((f) => idsOn(pages[f]))).size}`, 'true 400 400');
+  t('DS-1201 AC2 each page’s pager links the next, and the last links none', j(files.map((f) => /<a class="btn out sm" href="([^"]+)">Older<\/a>/.exec(pages[f])?.[1] ?? null)), j([...files.slice(1), null]));
+  // Where a link ends: each page's own script followed until one stays.
+  const land = (set, link) => {
+    let at = link;
+    for (let hops = 0; hops < 5; hops += 1) {
+      const [file, hash] = at.split('#');
+      const to = run(set[file], { hash: hash ? `#${hash}` : '' }).replaced;
+      if (!to) return at;
+      at = to;
+    }
+    return `${link} never settles`;
+  };
+  const wrong = files.flatMap((f) => idsOn(pages[f]).filter((id) => land(pages, `index.html#${id}`) !== `${f}#${id}`));
+  t('DS-1201 AC3 a link to any change, the latest or the last, opens the page that holds it', wrong.length, 0);
+  // The last change of page 1 is on page 2 once newer changes land: a link kept from before still finds it.
+  const moved = idsOn(pages['changes.html']).at(-1);
+  const newer = build([...Array.from({ length: 19 }, (_, i) => ({ ...pr(400 + i), at: iso2(NOW2 - (i + 1) * MIN) })), ...Array.from({ length: 400 }, (_, i) => pr(i))]);
+  t('DS-1201 AC3 a link kept from before the change moved to page 2 opens page 2', `${idsOn(newer['changes-2.html']).includes(moved)} ${land(newer, `changes.html#${moved}`) === `changes-2.html#${moved}`}`, 'true true');
+  t('DS-1201 AC3 a link to a change no page holds opens Changes', land(newer, 'changes-2.html#change-gone'), 'changes.html');
 }
 
 // AC9: merge time and parking are on no levers page.
