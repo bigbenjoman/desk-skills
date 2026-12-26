@@ -10,8 +10,7 @@
 // with-lock.sh bounds a Jest or `turbo run` the command starts (run-bounds.mjs sees past this wrapper).
 import { spawn } from 'node:child_process';
 import { constants } from 'node:os';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { RUN_FOR_STOPPED, stoppedLine } from './baseline.mjs';
 
 function cli(argv) {
@@ -55,8 +54,4 @@ function cli(argv) {
   });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) process.exit(await cli(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(await cli(process.argv.slice(2)));

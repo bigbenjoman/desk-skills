@@ -7,9 +7,9 @@
 //   node preflight-record.mjs --state <dir> --ticket <KEY> --prompt <text> --worktree <dir> --canary <path>
 //     --settings <file> --agents <file> [--model <m>] [--effort <e>] [--tools <list>] [--agent-names <names>]
 //     [--probe <cmd>]… [--add-dir <dir>]… [--gate <k>=<v>]…  < raw reply
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const preflightDir = (state) => join(state, 'preflight');
 
@@ -59,11 +59,7 @@ export function inputsOf(o) {
   };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
     const raw = readFileSync(0, 'utf8');

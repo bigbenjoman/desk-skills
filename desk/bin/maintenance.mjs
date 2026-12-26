@@ -24,13 +24,14 @@
 // Tests stand in for the clock and the commands: DESK_MAINT_NOW (ISO), DESK_BOOT_TIME (ISO or epoch
 // seconds), DESK_SOURCE_CHECKOUT (the desk-skills checkout), DESK_REBOOT_CHECK_CMD and DESK_RESTART_CMD
 // (each run with sh -c).
-import { readFileSync, writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
 import { readWorkers } from './codex-worker.mjs';
@@ -1178,16 +1179,13 @@ function step(s, { dir, at, running, stop, selfQueue, watch }) {
 }
 
 // ---- CLI -----------------------------------------------------------------------------------------
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
+const asCommand = isMain(import.meta.url, process.argv[1]);
 
 const fail = (e) => { console.error(`maintenance: ${e.message}`); process.exit(1); };
 // Not awaited, here and below: the release watch's imports reach back into this module, which must finish
 // loading first.
-if (isMain && process.argv[2] === 'release-check') releaseCheckRun().catch(fail);
-else if (isMain) {
+if (asCommand && process.argv[2] === 'release-check') releaseCheckRun().catch(fail);
+else if (asCommand) {
   if (process.argv[2] !== 'step') {
     console.error('usage: maintenance.mjs step | release-check');
     process.exit(2);

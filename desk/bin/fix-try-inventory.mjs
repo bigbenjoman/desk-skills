@@ -19,9 +19,9 @@
 // and every run of a repair. `other tries` is what those tickets' other tries cost.
 // The figures are the ledger's, so they stay on this computer.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { namedFirst } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
 import { addDays } from './day-keys.mjs';
@@ -290,10 +290,7 @@ export function runInventory({ days }, { now = Date.now(), repos = everyRepo(), 
   return { inventory: v, unread, text: `${inventoryLines(v, unread).join('\n')}\n` };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     process.stdout.write(runInventory(parseArgs(process.argv.slice(2))).text);
   } catch (e) {

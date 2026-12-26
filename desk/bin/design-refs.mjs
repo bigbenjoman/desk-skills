@@ -35,9 +35,9 @@
 //   node design-refs.mjs cleanup --apply <ref>:<sha> [...]      deletes each approved ref still due at that
 //                                                               sha (branch-delete yes or ask)
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { promotionPr, readQueue, ticketFinished } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
@@ -363,8 +363,7 @@ function cleanup(approved) {
   for (const l of lines.filter((x) => x.includes('not swept'))) console.error(l);
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, flag, ...pairs] = process.argv.slice(2);
   const plan = cmd === 'cleanup' && flag === undefined;
   const apply = cmd === 'cleanup' && flag === '--apply' && pairs.length > 0 && pairs.every((p) => APPROVED.test(p));

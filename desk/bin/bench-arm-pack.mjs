@@ -15,9 +15,9 @@
 // order with every paragraph an earlier file already holds dropped; nothing else is cut. Each pack
 // run keeps the pack it ran with as system.md, and its run key hashes it, so a changed skill file is a
 // new run.
-import { readFileSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { baselineArgs, loadBenchTasks, parseArgs as benchArgs, printBench, runBench } from './bench.mjs';
 import { skillsDir } from './desk-env.mjs';
 
@@ -99,12 +99,7 @@ export function runPackArm(opts, log = () => {}) {
   return runBench({ ...opts, arms, taskList: tasks, secrets: [opts.skills] }, log);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     printBench(runPackArm(parseArgs(process.argv.slice(2)), (m) => console.error(m)));
   } catch (e) {

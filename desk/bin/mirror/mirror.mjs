@@ -70,8 +70,7 @@
 // (reads.mjs textRead). Each repo cycled, and each issues hint, also lists its open ci-main-red issues
 // assigned to the person's configured login (listIssues), which needs-you reads (reads.mjs issuesRead).
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from '../is-main.mjs';
 import * as E from '../desk-env.mjs';
 import { ghCallPath, httpHeader, identityOf, readCalls, splitHttp } from '../gh-calls.mjs';
 import { belowReserve, figure, headersOf, readBudget, readingOf, record as recordBudget, reserveShare } from '../gh-budget.mjs';
@@ -1067,10 +1066,7 @@ function handleOf(slug) {
   try { return E.repoConfigValue(slug, 'github-handle'); } catch { return null; }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   const flag = (f) => { const i = rest.indexOf(f); return i < 0 ? null : rest[i + 1]; };
   // --timeout in seconds, 60 when absent; anything but a number of seconds is a usage error.

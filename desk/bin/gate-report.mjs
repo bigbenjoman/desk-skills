@@ -41,9 +41,9 @@
 // few to judge, or that its undecided flags could still turn, makes the line too few to judge, never
 // a pass. A gate row's criteria can change those checks (gate-conditions.mjs criteriaRules), and its
 // `requires` can hold the gate not yet measurable (phase-gate.mjs).
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { LOCK_OF } from './admit-ledger.mjs';
 import { allBatches } from './batches.mjs';
@@ -481,7 +481,4 @@ export function cli(argv, { out = console.log, err = console.error } = {}) {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) process.exitCode = cli(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = cli(process.argv.slice(2));

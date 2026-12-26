@@ -14,10 +14,10 @@
 // is written anywhere. Sent SIGTERM (the caller's timeout), it ends the command's process group too.
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { creditUsedUp } from './token-pass-usage.mjs';
 
 // The allowance a response body reports. Go puts it beside the usage the API already returns
@@ -142,9 +142,4 @@ function main([keyFile, file, model, command, ...args]) {
   });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2));

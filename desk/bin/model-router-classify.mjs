@@ -32,7 +32,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { coverageOf, openUnknowns, readQueue, readTriage } from './batch-state.mjs';
 import { loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
 import { GO } from './bench-quota.mjs';
@@ -379,10 +379,7 @@ export async function assessProjection(state, { key = null, dir = usageDir(), fe
   return done({ status: 'assessed', ...answers, cached: false });
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const key = process.argv[2];
   if (!key || !SAFE_ID.test(key) || process.argv.length > 3) { console.error('usage: model-router-classify.mjs <TICKET>'); process.exit(2); }
   const record = readTriage(stateDir(), key);

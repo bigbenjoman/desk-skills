@@ -154,9 +154,10 @@
 //     with --keep-batch, so a base or batch no loop runs any more is not kept fresh by another's. --keep-base,
 //     without --keep: a batch loop's full read, which keeps only the runs of each light loop's base it names. --drop: a PR that merged, whose runs go
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { parseWorkflow, branchEvents, checkNameOf, checkIsJob } from './desk-ci.mjs';
 import { ASK_TERMS } from './decisions.mjs';
 import { cutText } from './cut-text.mjs';
@@ -1105,11 +1106,6 @@ export async function readKeyedFiles({ repo, base, head, files, holds, run }) {
 }
 
 // ---- CLI -------------------------------------------------------------------------------------
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 async function loadConfigLists() {
   const E = await import('./desk-env.mjs');
   const list = (id) => { const v = E.configValues(id); return v && !E.isNone(v) ? v : []; };
@@ -1277,7 +1273,7 @@ async function prView(repo, n, fields, { shadowExtra = '', kept = null } = {}) {
   return { ...pr, read: 'live' };
 }
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     if (cmd === 'pr') {

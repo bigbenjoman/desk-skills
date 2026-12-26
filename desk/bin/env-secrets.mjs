@@ -31,7 +31,7 @@
 import { readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
 import { createPrivateKey } from 'node:crypto';
 import { dirname, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
 
 // A name that is a key whatever its value, even one shaped like a public value (PUBLIC_VALUE).
@@ -724,8 +724,4 @@ function cli([cmd, ...args]) {
   return 2;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) process.exit(cli(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(cli(process.argv.slice(2)));

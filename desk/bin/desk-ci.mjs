@@ -29,9 +29,9 @@
 // watchdog last ran (aws-fallback.mjs).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, statSync, realpathSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname, basename, resolve, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { permissionOrUnset, queueFile, configValue, configValues, isNone } from './desk-env.mjs';
 import { parseVerdict as gateVerdict } from '../templates/scripts/desk/review-gate.mjs';
 // The workflow YAML scanner every rule here reads lines with.
@@ -2202,12 +2202,7 @@ function ciOptions(file, cfg = ciConfigFor(file)) {
   return cfg ? { awsLabels: cfg.awsLabels, x64Labels: cfg.x64Labels, hostedWorkflow: cfg.hostedWorkflows.includes(basename(file)) } : {};
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     if (cmd === 'classify') {

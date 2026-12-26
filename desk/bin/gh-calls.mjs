@@ -54,10 +54,11 @@
 // `bypass: true` with the log on or off. With the machine profile's gh-direct-reads row `deny` it is not
 // sent: it fails with the budget exit code, logged `held: direct-reads` with its caller.
 import { spawn } from 'node:child_process';
-import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants, homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { cutText } from './cut-text.mjs';
@@ -997,7 +998,4 @@ function pointsLines(records, top) {
   return lines;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain && process.argv[2] === 'wrap') await wrap(process.argv.slice(3));
+if (isMain(import.meta.url, process.argv[1]) && process.argv[2] === 'wrap') await wrap(process.argv.slice(3));

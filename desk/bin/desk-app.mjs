@@ -18,11 +18,11 @@
 // Every build is ad-hoc signed with the fixed identifier com.desk-skills.desk and a designated
 // requirement naming only that identifier, so a rebuild meets the requirement macOS recorded when it
 // granted a permission, and the permission is kept.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { fileHolders } from './ps-rows.mjs';
 import { platform } from './run-by.mjs';
@@ -207,11 +207,7 @@ export function uninstall() {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, flag, src] = process.argv.slice(2);
   if (cmd === 'install' && flag === '--src' && src) process.exit(install(src));
   else if (cmd === 'install-ui' && flag === '--src' && src) process.exit(installUi(src));

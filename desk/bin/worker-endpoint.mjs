@@ -25,10 +25,10 @@
 //       after each response the proxy records, and when it ends; endpoint-runs.mjs lists the folder
 //       while it runs. A Token Pass run its credit ended writes its limit to its log once it ends (runEnding).
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { both, keyPaths, secretDenies } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, providersPath, proxyCommand, readAllowance } from './bench-endpoint.mjs';
 import { allowanceWhy, benchStanding, isEndpointModel, readResults, standingLimit } from './bench-gate.mjs';
@@ -301,11 +301,7 @@ function parseRun(argv) {
 }
 
 const USAGE = 'usage: worker-endpoint.mjs deny <settings file> <model> [<key file>] | run --ticket <KEY> --session <id> --model <model> --config-dir <dir> [--key-file <file>] [--resume] -- <command> [args...]';
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'deny' && (rest.length === 2 || rest.length === 3)) {
     // FAIL, so a preflight keeps the reason (start-login.mjs) and a later session parks on it (startRefusal).

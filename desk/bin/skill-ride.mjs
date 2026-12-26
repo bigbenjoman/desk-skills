@@ -14,9 +14,9 @@
 // The logs read are every --logs directory, by default every batch's of the repo (the standing batch,
 // named and archived ones). --files <stage> lists that stage's skill files instead: how many of its
 // sessions read each, and the bytes.
-import { readdirSync, statSync, realpathSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { readLogFile } from './harvest.mjs';
 import { HOME, repoSlug, skillsDir } from './desk-env.mjs';
 import { allBatches } from './batches.mjs';
@@ -155,12 +155,7 @@ export function renderFiles({ sessions, files }, stage) {
   return lines.join('\n');
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
     const since = Date.now() - o.days * 86400000;

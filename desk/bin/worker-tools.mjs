@@ -6,8 +6,7 @@
 // worker unseen. Every tool definition rides in every call's context, so a tool nobody uses is paid
 // for on every turn. desk-env.sh's desk_tool_args turns a list into the flag, and passes no flag at
 // all (Claude Code's default list) when AUTOPILOT_DEFAULT_TOOLS is set.
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 // A worker, and the preflight that vets it: every tool the worker contract or a skill the worker
 // loads names, and nothing else. tests/test_worker_tools.mjs checks both directions against the files.
@@ -20,10 +19,7 @@ export const WORKER_TOOLS = [
 
 export const TOOL_LISTS = { worker: WORKER_TOOLS, none: [] };
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const list = TOOL_LISTS[process.argv[2]];
   if (!list) {
     console.error('usage: worker-tools.mjs worker|none');

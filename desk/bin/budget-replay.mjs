@@ -59,6 +59,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { budgetSpent, budgetTries, byPerson, conflictStall, escalationStep, trySnapshot, progressOf, sameFinding, sentFor, stuckFindings,
   PROGRESS_CEILING, ESCALATIONS, ESCALATE_MODEL, ESCALATE_EFFORT } from './fix-tries.mjs';
 import { diagnose } from './diagnose.mjs';
@@ -585,11 +586,9 @@ export async function runReplay(o, { log = () => {}, run = spawnSync, inputs = d
   return { path, text, run: run0 };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
+const asCommand = isMain(import.meta.url, process.argv[1]);
 
-if (isMain && process.argv[2] === 'calls') {
+if (asCommand && process.argv[2] === 'calls') {
   try {
     const o = parseCallArgs(process.argv.slice(3));
     const x = replayCalls(readCallLog(o.files, o), o);
@@ -599,7 +598,7 @@ if (isMain && process.argv[2] === 'calls') {
     console.error(e.message);
     process.exit(2);
   }
-} else if (isMain) {
+} else if (asCommand) {
   try {
     const { path, text } = await runReplay(parseArgs(process.argv.slice(2)), { log: (m) => console.error(m) });
     process.stdout.write(text);

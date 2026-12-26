@@ -116,6 +116,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdt
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { designDirOf } from './config-schema.mjs';
 import { isEpic } from './desk-q-eta.mjs';
@@ -2118,11 +2119,6 @@ export function sharingLine(shared, url) {
 
 // ---- the command line ------------------------------------------------------------------------
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // Playwright's Chromium for render and compare; exit 6 when no Playwright is installed.
 async function playwrightChromium() {
   const { findPlaywright, importPlaywright } = await import('./find-playwright.mjs');
@@ -2131,7 +2127,7 @@ async function playwrightChromium() {
   return (await importPlaywright(found)).chromium;
 }
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, target, ...rest] = process.argv.slice(2);
   try {
     if (cmd === 'write') {

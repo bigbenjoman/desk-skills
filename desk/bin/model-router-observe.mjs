@@ -26,9 +26,9 @@
 //   node model-router-observe.mjs [--dry-run]      observe this repo's new starts
 //   node model-router-observe.mjs --audit [<KEY>]  each observed start joined with its launch evidence
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { stable } from './desk-ci.mjs';
 import { SAFE_ID, repoSlug, stateDir } from './desk-env.mjs';
 import { tryLock, unlock, withDirLock } from './dir-lock.mjs';
@@ -220,10 +220,7 @@ export function auditJoin(state = stateDir(), { dir = usageDir(), slug = repoSlu
   });
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const usage = () => { console.error('usage: model-router-observe.mjs [--dry-run] | --audit [<TICKET>]'); process.exit(2); };
   if (args[0] === '--audit') {

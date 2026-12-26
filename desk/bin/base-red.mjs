@@ -29,9 +29,9 @@
 // read the base's tip green (<state>/base-green.json, written on each such read), newest first, and `since`
 // when this red spell was first read. `repair_key` is this spell's own repair ticket (desk-env baseRedKey),
 // so no two spells share one.
-import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { cutText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
 import { runsState, FAILED, allCompleted, redOrCancelled } from './failure-class.mjs';
@@ -734,10 +734,7 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
   };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const flag = (name) => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1] ?? ''; };
   if (args[0] !== 'check' || !flag('--branch')) {

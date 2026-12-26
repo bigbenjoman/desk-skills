@@ -8,8 +8,7 @@
 // probe on each. Exit 0 with the list; exit 1 when the CLI gave none (a CLI without the request, an
 // error response, a timeout), and the caller keeps its paid probe.
 import { spawn } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { FetchRefused } from './bounded-fetch.mjs';
 
 const ID = 'desk-model-list';
@@ -70,10 +69,7 @@ export function modelRows(env = process.env, maxBytes = Infinity) {
   });
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   listModels().then((models) => {
     if (models) process.stdout.write(`${models.join('\n')}\n`);
     process.exitCode = models ? 0 : 1;

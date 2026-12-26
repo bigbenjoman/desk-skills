@@ -5,12 +5,12 @@
 // to post themselves, and the next pass that reads one from their handle sends the PR to a worker that
 // records the acceptance in the review's verdict (fix-tries.mjs gapsFix).
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
 import {
   dirname,
   join,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 // The tag a review puts on a gap only the person can settle.
 export const personsCall = (gap) => /PERSON['’]S CALL/.test(String(gap ?? ''));
@@ -289,10 +289,7 @@ export function measureCommand([repo, key, ac, ...rest], run) {
   return run(['record', repo, key, 'answer', measuredAnswer(ac, evidence)]);
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   const r = cmd === 'measure'
     ? measureCommand(args, (a) => spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'needs-you.mjs'), ...a], { stdio: 'inherit' }))
