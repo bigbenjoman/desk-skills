@@ -96,6 +96,7 @@ import { ticketShotDir } from '../evidence.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
 import { roundStage } from '../handoff.mjs';
 import {
+  alreadyFixedIn,
   budgetStop,
   endedNormally,
   errorSubtype,
@@ -721,7 +722,10 @@ export function* decideAdvance(s) {
       yield { type: 'then-stage', key: t.key, pr, stage: String(t.fix.then), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}` };
       return;
     }
+    // Finished with no PR because the default branch already has the fix: its tracker close is owed (pass/tracker-done.mjs).
+    const fixed = pr ? null : alreadyFixedIn(done);
     yield { type: 'done', key: t.key, pr, summary: done.trim(), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}`, sets: [
+      ...(fixed ? [`already_fixed=${JSON.stringify(fixed)}`, 'tracker_done=due'] : []),
       ...(said ? [`result.done=${JSON.stringify({ said: cutText(said, 2000) })}`] : []),
       ...earlyDoneOff(t),
       // An upload step kept for an earlier PR of this ticket is dropped: it names a PR that will not merge.

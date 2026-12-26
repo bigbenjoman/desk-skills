@@ -73,6 +73,11 @@ export function prAsk(label, t, why) {
   }
 }
 
+// The needs-you item of its batch or repo that a PR's ask of code `act` is, by that item's key, where it is not
+// the PR's own, else null.
+const BATCH_ITEM = { 'base-push': 'base-push', sync: 'base-sync', reviewer: 'reviewer' };
+export const batchItem = (act) => BATCH_ITEM[String(act ?? '').split(':')[0]] ?? null;
+
 // What open PR `label` of batch `b` waits on that no edge of the graph says, or null where only the merge is
 // left: { by: 'person' | 'desk', action, act?, together? }. `t` is its ticket, null for the batch's own PR.
 export function prWaits(b, t, label) {

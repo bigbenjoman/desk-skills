@@ -174,7 +174,7 @@ rows).
 |---|---|---|---|---|---|
 | `jira-transition` | yes | §4 In-progress state on start, §4 Review state when the PR is up | board state the team filters on | ask | — (`desk-jira transition` reaches any ticket and any state, Done included) |
 | `jira-close-own-merged` | yes | the ticket goes to §4 Done state the moment your own last PR on the key merges, with its one-line comment | a Done others act on, on evidence: a merged PR you authored and no PR on the key still open | ask · no | — |
-| `jira-close` | yes | duplicate, not-a-bug and already-fixed closes without a wait | a judgement others act on; already-fixed needs every acceptance criterion checked | ask | — |
+| `jira-close` | yes | duplicate, not-a-bug and already-fixed closes without a wait, the pass's own included: a ticket its worker finished with no PR, once what already fixed it is on the default branch | a judgement others act on; already-fixed needs every acceptance criterion checked | ask | — |
 | `jira-route` | ask | — | a ticket lands on a colleague in your name | yes · no | — |
 
 ## Round 5 — git

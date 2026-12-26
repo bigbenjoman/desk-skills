@@ -15,3 +15,6 @@ export function ageWords(s, short) {
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+// Who takes a step that is another person's, where config names no one: a step's `who`, which its readers compare with.
+export const UNKNOWN_OWNER = 'owner unknown';
