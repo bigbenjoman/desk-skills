@@ -33,7 +33,7 @@ import { scratch } from './desk-q-stamp.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { cached } from './desk-ui-timing.mjs';
 import { othersHere, revisionOf, sessionOwner, sourcesOf } from './models-owner.mjs';
-import { watch } from 'node:fs';
+import { watchTree } from './watch-tree.mjs';
 import {
   join,
   sep,
@@ -295,8 +295,8 @@ export function openStream(res, headers = {}) {
 // `onChange(repo)` hears, before the rebuild it schedules, each change: the repo slug a watched path
 // starts with, or the repo of a batch whose liveness the clock moved on the tick or in a rebuild
 // (livenessMoved, clockMoved), or null for one no path names (changed(), a check-in passing, a watcher
-// error). `stale` answers the repos as livenessMoved does, or any truthy value for every repo. `watchState` is fs.watch. Timers never hold the process open.
-export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, watchState = watch, debounceMs = DEBOUNCE_MS,
+// error). `stale` answers the repos as livenessMoved does, or any truthy value for every repo. `watchState` is watchTree. Timers never hold the process open.
+export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, watchState = watchTree, debounceMs = DEBOUNCE_MS,
   memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onModel = () => {}, onChange = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
   let model = null, rev = 0, dirty = false, timer = null, building = null, lastBuild = -Infinity, lastEnd = -Infinity, rebuilds = 0, ticker = null, started = false, stopped = false;
@@ -376,7 +376,7 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     for (const root of roots()) {
       if (watchers.has(root)) continue;
       try {
-        const w = watchState(root, { recursive: true }, (_type, file) => { if (counts(file)) { onChange(file == null ? null : String(file).split(/[\\/]/)[0]); schedule(); } });
+        const w = watchState(root, { wants: (folder) => counts(join(folder, 'x')) }, (_type, file) => { if (counts(file)) { onChange(file == null ? null : String(file).split(/[\\/]/)[0]); schedule(); } });
         w.on('error', () => { w.close(); watchers.delete(root); onChange(null); schedule(); });
         watchers.set(root, w);
       } catch { /* not there yet: the next tick tries again */ }
