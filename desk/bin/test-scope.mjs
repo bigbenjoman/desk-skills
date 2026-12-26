@@ -11,7 +11,9 @@
 //   - a deleted or renamed file: its importers cannot be found from a path that no longer exists
 // A changed file in a workspace package no configured suite holds (a new app, say) would run nothing,
 // so uncoveredWorkspaces() names those packages, to be run by their own package.json test script.
-// Pure apart from workspacePackages() and packageManager(), which read files under a root.
+// Pure apart from workspacePackages() and packageManager(), which read files under a root, and
+// changesIn(), which asks git.
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
@@ -40,6 +42,14 @@ export function parseNameStatus(text) {
     else out.push({ status, path: f[1] });
   }
   return out;
+}
+// The changes `range` (git diff's revision arguments) names in worktree `root`, as parseNameStatus gives
+// them, or null where git cannot say: a caller then runs the check in full or stops, never runs nothing.
+export function changesIn(root, ...range) {
+  try {
+    return parseNameStatus(execFileSync('git', ['-C', root, '-c', 'core.quotePath=false', 'diff', '--name-status', '-M', ...range],
+      { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }));
+  } catch { return null; }
 }
 
 // A glob with its `{a,b}` groups expanded. -> [globs]

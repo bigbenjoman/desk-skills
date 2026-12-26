@@ -9,11 +9,11 @@
 // edit that moves a recorded error is not a new one, and a second identical error in one file is.
 // Output the comparison cannot read, on either side, falls back to the full check and says so. CI and
 // the pre-push hook keep running the full checks.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { lintRuns } from './lint-scope.mjs';
-import { nearestDir, parseNameStatus } from './test-scope.mjs';
+import { nearestDir } from './test-scope.mjs';
 
 // How run-for.mjs ends a command that ran out of time: this exit code, and this line on stderr.
 export const RUN_FOR_STOPPED = 124;
@@ -182,7 +182,7 @@ function writeBaseline(stateDir, b) {
 export function recordBaseline({ stateDir, root, base, sha, items, run, lint = null }) {
   const checks = {};
   for (const name of Object.keys(CHECKS)) {
-    checks[name] = ((name === 'lint' && lint?.items) || (items[name] ?? [])).map((item) => {
+    checks[name] = ((name === 'lint' && lint) || (items[name] ?? [])).map((item) => {
       const { dir, cmd } = item;
       const merged = item.was ? relint(item, { root, run }) : null;
       if (merged) return merged;
@@ -262,19 +262,11 @@ export function lintPlan(d, fullItems = []) {
 }
 
 // ---- what desk lints on a batch base ---------------------------------------------------------------
-// The changes `range` (git diff's revision arguments) names in worktree `root`, as parseNameStatus gives
-// them, or null where git cannot say: a caller then lints in full, never nothing.
-export function changesIn(root, ...range) {
-  try {
-    return parseNameStatus(execFileSync('git', ['-C', root, '-c', 'core.quotePath=false', 'diff', '--name-status', '-M', ...range],
-      { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }));
-  } catch { return null; }
-}
 // A lint line longer than this runs the item in full: Linux takes at most 128 KiB in one argument.
 const LINE_MAX = 100_000;
 const tooLong = (line) => Buffer.byteLength(line) > LINE_MAX;
 
-// What the base gate lints: §4 Related lint on the files the batch changed (`changes`, changesIn), as
+// What the base gate lints: §4 Related lint on the files the batch changed (`changes`, test-scope.mjs changesIn), as
 // lintRuns() picks for a worker, or §4 Lint in full. -> { reason, items: lintPlan()'s }
 export function gateLint({ changes, relatedItems = [], fullItems = [] }) {
   const full = (reason) => ({ reason, items: lintPlan({ runs: fullItems.map((i) => ({ ...i, files: [] })) }) });
@@ -289,19 +281,16 @@ export function gateLint({ changes, relatedItems = [], fullItems = [] }) {
 // the same base, §4 Related lint on the files changed since (`changes`, changesIn), merged into that
 // record. An item runs in full where its directory has another Lint item, whose errors a related lint
 // cannot tell apart, or where a changed file under it is linted from a directory deeper down.
-//   -> { reason, items: [{ dir, cmd, was: entry | null, from, runs: [command lines], gone: [paths] }] },
-//      `was` null for an item run in full, `gone` the files whose recorded errors no longer stand
+//   -> [{ dir, cmd, was: entry | null, from, runs: [command lines], gone: [paths] }], `was` null for an
+//      item run in full, `gone` the files whose recorded errors no longer stand
 export function baselineLint({ prior, base, changes, relatedItems = [], fullItems = [] }) {
   const whole = (i) => ({ dir: i.dir, cmd: i.cmd, was: null });
-  const full = (reason) => ({ reason, items: fullItems.map(whole) });
-  if (!relatedItems.length) return full('§4 Related lint is none or unset');
-  if (prior?.base !== base) return full(`no earlier record of ${base}`);
-  if (!changes) return full('the files changed since the last record could not be read');
+  if (!relatedItems.length || prior?.base !== base || !changes) return fullItems.map(whole);
   const d = lintRuns(changes, { relatedItems, fullItems });
-  if (d.scope === 'full') return full(d.reason);
+  if (d.scope === 'full') return fullItems.map(whole);
   const near = d.files.map((f) => ({ f, dir: nearestDir([...relatedItems, ...fullItems], f)?.dir }));
   const left = changes.flatMap((c) => (c.status === 'D' ? [c.path] : c.status === 'R' ? [c.from] : []));
-  const items = fullItems.map((i) => {
+  return fullItems.map((i) => {
     const was = (prior.checks?.lint ?? []).find((e) => e.dir === i.dir && e.cmd === i.cmd && e.ok);
     const mine = d.runs.filter((r) => r.dir === i.dir);
     const runs = lintPlan({ runs: mine }).map((r) => r.run);
@@ -309,10 +298,9 @@ export function baselineLint({ prior, base, changes, relatedItems = [], fullItem
     if (!was || deeper || fullItems.filter((x) => x.dir === i.dir).length > 1 || mine.some((r) => !r.files.length) || runs.some(tooLong)) return whole(i);
     return { ...whole(i), was, from: prior.sha, runs, gone: [...left, ...mine.flatMap((r) => r.files.map((f) => join(i.dir, f)))] };
   });
-  return { reason: d.reason, items };
 }
 // Whether a baselineLint() plan runs any lint at all.
-export const lintsAny = (plan) => plan.items.some((i) => !i.was || i.runs.length > 0);
+export const lintsAny = (plan) => plan.some((i) => !i.was || i.runs.length > 0);
 
 // The recorded entry an item of lintPlan() compares against: its own, or for a related run every Lint
 // item of its directory with their errors summed. Undefined where one is missing, and an unreadable one

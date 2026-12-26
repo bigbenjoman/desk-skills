@@ -488,7 +488,7 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   t('saying which', waiting(inst)[0].includes(': config §4 Install (npm ci) failed there with exit 1 — '), true);
   const rec = baseline({ install: [{ dir: '.', cmd: 'npm ci' }] }, { restore: true });
   t('a base that moved is recorded at its head, then put back', j(types(rec)), j(['heads', 'dirty', 'install', 'record', 'restore', 'base-line']));
-  t('the record is of the parsed checks', j(rec.find((a) => a.type === 'record')), j({ type: 'record', checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, sha: HEAD, lint: { reason: '§4 Related lint is none or unset', items: [] } }));
+  t('the record is of the parsed checks', j(rec.find((a) => a.type === 'record')), j({ type: 'record', checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, sha: HEAD, lint: [] }));
   t('and said', lines(rec)[0].startsWith('baseline: recorded feat/x at aaaaaaaaaaaa: ') && lines(rec)[0].endsWith(' (the checks changed files in the base worktree; put back)'), true);
   t('a base recorded at its head already is left as it is', j(types(baseline({ prior: { base: 'feat/x', sha: HEAD } }))), j(['heads']));
   const lint = [{ dir: '.', cmd: 'eslint .' }];
@@ -497,7 +497,7 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   const ok = baseline(linted);
   t('DS-1679 AC1 a lint reserves its memory before the install, and gives it back once recorded', j(types(ok)),
     j(['heads', 'dirty', 'changes', 'lint-memory', 'install', 'record', 'lint-memory-back', 'restore', 'base-line']));
-  t('DS-1679 AC2 it is of the files changed since the record', j(ok.find((a) => a.type === 'record').lint.items[0].runs), j(['eslint src/a.ts']));
+  t('DS-1679 AC2 it is of the files changed since the record', j(ok.find((a) => a.type === 'record').lint[0].runs), j(['eslint src/a.ts']));
   const wait = baseline(linted, { 'lint-memory': { refused: 'held by T-9' } });
   t('DS-1679 AC1 with no memory the record is put off, not dropped, and nothing runs', j(types(wait)), j(['heads', 'dirty', 'changes', 'lint-memory', 'defer-baseline', 'base-line']));
   t('DS-1679 AC1 saying who holds it', lines(wait)[0], 'baseline: deferred for feat/x at aaaaaaaaaaaa: held by T-9; a later pass records it, and until then workers run the full Typecheck and Lint');

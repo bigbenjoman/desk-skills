@@ -32,7 +32,7 @@ git clone -q "$C/origin.git" "$C/seed"; git -C "$C/seed" switch -q feat/x; chang
 
 pass
 check "the first baseline has no record to build on, so it lints in full" '[ "$(command cat "$LOG")" = full ] && [[ "$out" == *"baseline: recorded feat/x at "* ]]'
-check "and gives its memory back" '! node "$B/desk-env-cli.mjs" lease list | grep -q "baseline lint"'
+check "and gives its memory back itself, not by exiting" '[ "$(jq -r "select(.label == \"acme/widgets baseline lint on feat/x\") | .event" "$T/leases/leases.log.jsonl" | tr "\n" " ")" = "grant release " ]'
 
 hold; change src/b.ts; ready T-1 T-2; : > "$LOG"; pass
 check "AC1 a baseline lint with no room for it does not run" '[ ! -s "$LOG" ]'

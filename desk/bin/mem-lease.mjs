@@ -88,15 +88,15 @@ const LINT_POLL_MS = 2000;
 // wait; in shadow it never waits, and the line says what on would have done.
 // -> { id } once reserved, { refused } where `wait` ran out, or {} where nothing is reserved and the lint
 //    runs as it is (the kind off, no ceiling, or the broker failing, which `say` is told).
-/** @param {{ env: any, cap: number, weight?: number | null, label: string, wait?: number, say?: (line: string) => void, pid?: number }} o */
-export function reserveForLint({ env, cap, weight = null, label, wait = 0, say = () => {}, pid = process.pid }) {
+/** @param {{ env: any, cap: number, weight?: number | null, label: string, wait?: number, say?: (line: string) => void }} o */
+export function reserveForLint({ env, cap, weight = null, label, wait = 0, say = () => {} }) {
   const pool = memPool({ env, cap, weight });
   if (pool.unreadable) { say(`${label}: leases were unreadable (${pool.unreadable}), so it runs without a memory reservation`); return {}; }
   if (pool.mode === 'off' || pool.ceiling == null) return {};
   const units = Math.max(pool.share, memShare(pool.ceiling, cap));
   const asks = `${units}G of the ${pool.ceiling}G memory ceiling`;
   try {
-    const r = acquire({ kind: 'mem', key: 'base lint', units, ttl: WORKER_TTL, label, pid, wait },
+    const r = acquire({ kind: 'mem', key: 'base lint', units, ttl: WORKER_TTL, label, pid: process.pid, wait },
       { env, mode: pool.mode, poll: LINT_POLL_MS, onWait: (why) => say(`${label} waits for ${asks}: ${why}`) });
     if (!r.lease) return { refused: `${label} asked for ${asks} and ${r.why}` };
     if (r.why) say(`${label} would have waited for ${asks} (${r.why})`);
@@ -107,8 +107,8 @@ export function reserveForLint({ env, cap, weight = null, label, wait = 0, say =
   }
 }
 // Gives a lint's reservation back; one that cannot be given back lapses when this process exits.
-export function releaseLint({ env, id, pid = process.pid }) {
-  if (id) try { release(id, pid, { env }); } catch { /* lapses with this process */ }
+export function releaseLint({ env, id }) {
+  if (id) try { release(id, process.pid, { env }); } catch { /* lapses with this process */ }
 }
 
 // Hands reservation `id` from the pass to the worker's process. -> null, or why it stays with the pass.

@@ -15,8 +15,8 @@ const t = (name, got, want) => {
 };
 const S = scratch('base-lint-');
 Object.assign(process.env, { HOME: S, DESK_CONFIG: join(S, 'none.md'), DESK_MACHINE: join(S, 'none-machine.md') });
-const { activeBaseline, baselineLint, changesIn, deferBaseline, gateLint, lintsAny, readBaseline, recordBaseline, summary } = await import('../desk/bin/baseline.mjs');
-const { parseNameStatus } = await import('../desk/bin/test-scope.mjs');
+const { activeBaseline, baselineLint, deferBaseline, gateLint, lintsAny, readBaseline, recordBaseline, summary } = await import('../desk/bin/baseline.mjs');
+const { changesIn, parseNameStatus } = await import('../desk/bin/test-scope.mjs');
 const { psRows } = await import('../desk/bin/desk-env.mjs');
 const { list, tryAcquire } = await import('../desk/bin/leases.mjs');
 const { releaseLint, reserveForLint } = await import('../desk/bin/mem-lease.mjs');
@@ -49,7 +49,7 @@ const record = (o, answer) => recordBaseline({ stateDir: state, root: '/base', b
 const at = (c) => c.repeat(40);
 const prior = record({ sha: at('a') }, () => eslint('/base', { 'apps/web/src/a.ts': ['one', 'two'], 'apps/web/src/gone.ts': ['three'], 'apps/web/src/old.ts': ['four'], 'apps/web/src/kept.ts': ['five'] }));
 const plan = (changes, more = {}) => baselineLint({ prior, base: 'feat/x', changes, relatedItems, fullItems, ...more });
-const how = (p) => p.items.map((i) => (i.was ? `related: ${i.runs.join(' ; ')}` : `full: ${i.cmd}`)).join(' | ');
+const how = (p) => p.map((i) => (i.was ? `related: ${i.runs.join(' ; ')}` : `full: ${i.cmd}`)).join(' | ');
 const changed = diff('M\tapps/web/src/a.ts', 'D\tapps/web/src/gone.ts', 'R090\tapps/web/src/old.ts\tapps/web/src/new.ts');
 t('AC2 the baseline lints only the files changed since its record', how(plan(changed)), 'related: npx eslint src/a.ts src/new.ts');
 t('AC3 with Related lint unset it lints in full', how(plan(changed, { relatedItems: [] })), 'full: npm run lint');

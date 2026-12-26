@@ -5,6 +5,7 @@ import * as E from '../desk-env.mjs';
 import * as BL from '../baseline.mjs';
 import { releaseLint, reserveForLint } from '../mem-lease.mjs';
 import { LEASE_ENV } from '../preview-slot.mjs';
+import { changesIn } from '../test-scope.mjs';
 import { decideBaseline } from './batch-base.mjs';
 import { runSteps } from './run-phase.mjs';
 
@@ -51,7 +52,7 @@ export function runBaseline({ path, base, stateDir, bin, repo, dry, cap, weight,
         git('clean', '-fdq');
         return true;
       },
-      changes: (a) => BL.changesIn(path, a.from, a.to),
+      changes: (a) => changesIn(path, a.from, a.to),
       'lint-memory': () => {
         const r = reserveForLint({ env: LEASE_ENV, cap, weight, label: `${repo} baseline lint on ${base}`,
           wait: Number(process.env.AUTOPILOT_LINT_WAIT_S ?? LINT_WAIT_S), say: (l) => line(`baseline: ${l}`) });

@@ -530,7 +530,7 @@ export function* decideBaseSync(s) {
 //   dirty              -> whether the base worktree has uncommitted changes
 //   install {item}     -> the exit code of an Install item run there
 //   restore            -> whether the base worktree had changes, now put back
-//   changes {from, to}  -> the files changed between two commits there (baseline.mjs changesIn), or null
+//   changes {from, to}  -> the files changed between two commits there (test-scope.mjs changesIn), or null
 //   lint-memory        reserve the lint's memory under the machine's ceiling, waiting a short bound
 //                      (mem-lease.mjs reserveForLint) -> { refused }: who holds it, or null once it may run
 //   lint-memory-back   give that reservation back

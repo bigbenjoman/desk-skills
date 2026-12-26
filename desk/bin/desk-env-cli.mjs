@@ -508,9 +508,10 @@ function branchChanges(name) {
   const ref = i >= 0 && args[i + 1] ? args[i + 1] : `origin/${defaultBranch()}`;
   const mergeBase = git(top, 'merge-base', 'HEAD', ref);
   if (!mergeBase) throw new Error(`desk-env ${name}: no merge base between HEAD and ${ref}`);
-  const changes = TS.parseNameStatus([git(top, 'diff', '--name-status', '-M', mergeBase),
-    ...git(top, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean).map((p) => `?? ${p}`)].join('\n'));
-  return { top, ref, changes };
+  const tracked = TS.changesIn(top, mergeBase);
+  if (!tracked) throw new Error(`desk-env ${name}: git could not list the changes since ${mergeBase}`);
+  const untracked = git(top, '-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean);
+  return { top, ref, changes: [...tracked, ...untracked.map((path) => ({ status: 'A', path }))] };
 }
 // What this branch lints (lint-scope.mjs lintRuns), in its pre-push form (forPush) with --push.
 function branchLint(name, fullItems) {
