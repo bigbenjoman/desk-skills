@@ -1081,7 +1081,7 @@ function LateFailures({ ids, review }) {
 // the server holds (its `inbox`), reads the list again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
 // (Desk.app's popover) opens that item, /inbox/repo/<name> (a Repos needs-you cell) the list filtered
 // to that repo. `routes` holds the screens that exist: a link to one is drawn only once it does.
-export function Inbox({ get, snapshot, sized = snapshot != null, go,path = '/inbox', routes = {} }) {
+export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/inbox', routes = {} }) {
   // The list is held with the window's other reads (resources.js): the screen opened again, a new window
   // or the popover draws the last one until the server's next.
   const data = useSaved(INBOX_KEY);
