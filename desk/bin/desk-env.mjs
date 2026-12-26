@@ -191,7 +191,8 @@ export { benchGoKeyFile };
 export const SCREENSHOT_FILE = /\.(png|jpe?g)$/i;
 
 // ---- which repo, which config --------------------------------------------------------------
-export const deskConfigRoot = () => expandHome(process.env.DESK_CONFIG_ROOT ?? join(HOME, '.config', 'desk'));
+const CONFIG_ROOT = join(HOME, '.config', 'desk');
+export const deskConfigRoot = () => expandHome(process.env.DESK_CONFIG_ROOT ?? CONFIG_ROOT);
 
 export const git = (dir, ...args) => outOrNull(runOnce('git', ['-C', dir, ...args])) ?? '';
 
@@ -1993,7 +1994,14 @@ export function repoPortClaims(root = deskConfigRoot()) {
 }
 
 // Another repo's parsed config, carrying its slug, so `<slug>` in its rows means that repo (expandSlug).
-const otherConfig = (slug, root) => ({ ...parseConfigFile(join(root, 'repos', slug, 'config.md')), slugOf: slug });
+// A home build asks about 20,000 rows of a handful of repos, so each repo's path is joined once.
+const configPaths = new Map();
+function configPathOf(slug, root) {
+  const k = `${root}\0${slug}`;
+  if (!configPaths.has(k)) configPaths.set(k, join(root, 'repos', slug, 'config.md'));
+  return configPaths.get(k);
+}
+const otherConfig = (slug, root) => ({ ...parseConfigFile(configPathOf(slug, root)), slugOf: slug });
 // A row from another repo's config, by slug: desk-q reads every repo's cap. Unset is null.
 export const repoConfigValue = (slug, id, root = deskConfigRoot()) => configValueIn(otherConfig(slug, root), id);
 // Every item of another repo's row, as configValues reads this repo's. Unset is null.

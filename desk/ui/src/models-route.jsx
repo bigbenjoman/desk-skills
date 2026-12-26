@@ -5,7 +5,7 @@ import { useId, useState } from 'react';
 import { useRead } from './connection.jsx';
 import { Icon } from './icons.jsx';
 import { Unanswered } from './loading.jsx';
-import { costText, effortName, indexText, nameAt, readText, timeText } from './models-catalogue.js';
+import { costText, dayText, effortName, indexText, nameAt, timeText } from './models-catalogue.js';
 import { Placeholder, Site, Sub, Tag } from './models-parts.jsx';
 import { behind, eligibility, factsOf, inOrder, isAt, limitsOn, missingOf, pricesOf, provenance, rationale } from './models-route.js';
 import { keptNotice } from './models-sources.js';
@@ -42,7 +42,7 @@ function Benchmark({ e, effort, detail, failed, fx }) {
     <>
       <h3 className={H3}>Benchmark{e.version && ` · v${e.version.replace(/^v/i, '')}`}</h3>
       <p className={SAID}><Site name={e.source.attribution ?? e.source.site} site={e.source.site} />, {e.source.licence}<br />
-        Result of {readText(e.as_of).split(',')[0]}{rate && ` · 1 ${e.currency} = £${rate.gbp}`}</p>
+        Result of {dayText(e.as_of)}{rate && ` · 1 ${e.currency} = £${rate.gbp}`}</p>
       <Facts label="Benchmark result" head={['Per task', 'Result']} rows={[
         ['Coding index', indexText(e)], ['Components', more?.components ?? none], ['Harness / version', more?.harness ?? none], ['Tokens', more?.tokens ?? none], ['Time', timeText(e)],
         ['API cost', <>{costText(e, fx)}{e.cost_caveat && <Sub>* Its source marks this cost with a caveat.</Sub>}</>], ['Plan cost', 'Not estimated. The API cost isn’t what your plan charges.'],
