@@ -1446,10 +1446,12 @@ const KEPT_ON_ADMIT = ['added_at', 'placed', 'expedited', 'location', 'pinned', 
 // Admit `key` into `q` from its triage record and save it -> the admit line. `was`, its `queued` entry
 // (added, never admitted), takes the record in place: same slot in the spawn order, same levers pin, the
 // fields KEPT_ON_ADMIT, and, with no holds given, its record's blockers held as intake holds them (holdsFor).
-// `over`, the entry this admit starts over, gives the new one its earlier admission times.
+// `over`, the live or archived entry this admit starts over, gives the new one its earlier admission times,
+// and its last round's files move aside, or the AUTOPILOT_DONE in its log would keep any worker from starting.
+// One another ticket's PR closed in another batch is started over here (belongsElsewhere's startOver).
 async function admitRecorded(q, key, { was = null, over = null, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false, release = null } = {}) {
   const r = readTriage(stateDir(), key);
-  const elsewhere = belongsElsewhere(key, r, QUEUE);
+  const elsewhere = belongsElsewhere(key, r, QUEUE, { startOver: true });
   if (elsewhere) throw new Error(elsewhere.why);
   let asked = holds.length + outside.length + mergeAfter.length;
   if (was && !asked && r.blockers?.length) {
@@ -1468,6 +1470,7 @@ async function admitRecorded(q, key, { was = null, over = null, by = null, holds
   if (was) Object.assign(q.tickets[key], Object.fromEntries(KEPT_ON_ADMIT.filter((f) => was[f] != null).map((f) => [f, was[f]])));
   const before = [...new Set(admissionsOf(over))].sort();
   if (before.length) Object.assign(q.tickets[key], { first_added_at: before[0], earlier_added_at: before });
+  if (over) rotateRound(key, { answers: true });
   save(q);
   return `admitted ${key}${by ? ` by ${by}` : ''}${was ? ' in place of its queued entry' : ''}: ${said}${r.blockers?.length && !asked ? ` — its own Jira blockers (${r.blockers.map((b) => b.key).join(', ')}) are not applied: hold it with queue.mjs hold if they are in this batch` : ''}`;
 }
@@ -2151,9 +2154,8 @@ switch (cmd) {
       if (q.tickets[p] && (!personStepPark(q.tickets[p]) || personInputPark(q.tickets[p]))) throw new Error(`${p} is in this batch: hold ${key} behind it with --hold`);
     }
     let was = Object.hasOwn(q.tickets, key) ? q.tickets[key] : null;
-    // One done by another ticket's PR, with no work of its own, starts over: a new entry, which keeps when
-    // it was admitted before (an archived one's is kept as it is archived again, queue-store.mjs archiveDone).
-    const over = was && closedByOther(was) != null ? was : null;
+    // One done by another ticket's PR, with no work of its own, starts over as a new entry, live or archived.
+    const over = closedByOther(q.tickets[key]) != null ? q.tickets[key] : null;
     if (over) { delete q.tickets[key]; was = null; }
     if (was && was.state !== 'queued') throw new Error(`${key} is already in the queue (${was.state})`);
     // --queued: only an entry still queued, read under the lock, so one dropped since the caller read it stays dropped.

@@ -214,6 +214,8 @@ const BASE_CONTAINS = 'base-contains';
       `done_by=${j({ pr: 52, why })}`, `result.summary=done by PR #52, not its own (${why}): "PR #52 merged" holds`]));
   t('#1294 not merged yet: left as it is, and nothing said', j(clears(f(), { check: { holds: false } })), j([{ type: 'check', key: 'F', cond: { kind: 'pr-merged', pr: 52 } }]));
   t('#1294 with work of its own: left as the person\'s', j(settles(clears(f(), { check: { holds: true }, 'other-merged': null }))), '[]');
+  t('DS-1967 AC1 one whose PR names other tickets and not this one is not done by it: left as the person\'s',
+    j(settles(clears(f(), { check: { holds: true }, 'other-merged': { why, at: '2026-11-23T10:00:00Z', others: ['B-2'] } }))), '[]');
   t('#1294 an unreadable check leaves it, and nothing said', j(lines(clears(f(), { check: { error: 'gh down' } }))), '[]');
   t('#1294 one a session has claimed is not touched', j(types(clears(f({ park: { question: q, claim: { session: 's' } } })))), '[]');
   t('#1294 any other park with no clears-when is not read', types(clears(clearsSnap(byKey(parked('A', { kind: 'none' }))))).length, 0);
@@ -245,7 +247,9 @@ const BASE_CONTAINS = 'base-contains';
   t('DS-1967 AC1 and says whose work the PR was', j(lines(as)), j(['A-1: "PR #41 merged" holds, and #41 names B-2 and not A-1, so its own work is still to do: requeued']));
   t('DS-1967 AC2 one that names no other ticket instead of it is done by it', clears(waits(), names([])).find((a) => a.type === 'write')?.fields.includes('state=done'), true);
   t('DS-1967 a red base\'s repair is still done by whichever PR fixed the base', types(clears(waits({ admitted_by: 'base-red' }), names(['B-2']))).includes('requeue'), false);
-  const again = clears(waits({ prev_park: { question: 'q', round: 1, clears_when: PR_MERGED } }), names(['B-2']));
+  const requeued = (at) => clears(waits({ prev_park: { question: 'q', round: 1, requeued_at: at, clears_when: PR_MERGED } }), names(['B-2']));
+  t('DS-1967 AC1 requeued before that PR merged (an answer) and parked on it again, it is requeued on the merge', types(settles(requeued('2026-11-23T09:59:59.000Z'))).join(), 'requeue,set');
+  const again = requeued('2026-11-23T10:05:00.000Z');
   t('DS-1967 parked on that PR again after the requeue, it is the person\'s, never requeued each pass', j([types(settles(again)), sets(again)]),
     j([['set'], ['park.clears_when={"kind":"none"}', 'park.stale=#41 names B-2 and not A-1, and it parked on #41 again after it was requeued on that merge']]));
 

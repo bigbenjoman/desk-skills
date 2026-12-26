@@ -586,9 +586,13 @@ mkdir -p "$T/get"
 for k in DB-1 DB-2 DB-5; do printf '{"key":"%s","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}}}}\n' "$k" > "$T/get/$k.json"; done
 printf '{"key":"DB-3","fields":{"status":{"name":"Done","statusCategory":{"key":"done"}}}}\n' > "$T/get/DB-3.json"; touch "$T/get/DB-4.fails"
 rec DB-1 A; rec DB-2 A
+mkdir -p "$T/state/logs"; for k in DB-1 DB-2; do echo 'AUTOPILOT_DONE: pr=41 jira=none' > "$T/state/logs/$k.log"; done
 out=$(admit DB-1 DB-2 --by ben); rc=$?
 check "DS-1967 AC3: a ticket recorded done by another's PR, open in Jira, is admitted again, live or archived" \
   '[ $rc -eq 0 ] && [ "$(qget tickets.DB-1.state) $(qget tickets.DB-2.state)" = "triaged triaged" ] && [ "$(qget tickets.DB-1.done_by) $(qget tickets.DB-1.merged_at)" = "undefined undefined" ] && grep -qx "DB-1 was recorded done in batch b1 by PR #41, not its own, and Jira has it open: admitting it again" <<< "$out" && grep -q "^admitted DB-2 by ben into batch b1" <<< "$out"'
+check "DS-1967 AC3: each one's old log, whose AUTOPILOT_DONE would keep a worker from starting, moves aside" \
+  '[ ! -e "$T/state/logs/DB-1.log" ] && [ ! -e "$T/state/logs/DB-2.log" ] && [ -e "$T/state/logs/DB-1.log.round1.gz" ] && [ -e "$T/state/logs/DB-2.log.round1.gz" ]'
+rm -f "$T/state/logs/DB-"*
 check "DS-1967 the live one keeps when it was admitted before" '[ "$(qget tickets.DB-1.first_added_at)" = "2026-01-01T00:00:00Z" ] && [ "$(qget tickets.DB-1.added_at)" != "2026-01-01T00:00:00Z" ]'
 out=$(admit DB-3 DB-4 DB-5); rc=$?
 check "DS-1967 one Done in Jira, or done on its own PR, stays done" \
@@ -1069,6 +1073,19 @@ node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"
 n=$(count "$T/triage.calls"); out=$(admit X-9); rc=$?
 check "DS-1967 AC3: one another ticket's PR closed in a feature batch is refused, naming that PR and the requeue that starts it over" \
   '[ $rc -eq 11 ] && [ "$(count "$T/triage.calls")" = "$n" ] && grep -q "^not admitted X-9: it was recorded done in batch X-1 by PR #41, not its own: node .*queue.mjs --batch X-1 requeue X-9 starts it over there$" <<< "$out"'
+# X-8, closed that way in the standing batch, is a child of X-1's epic: it starts over in X-1.
+cp "$T/cfg/repos/acme__widgets/config.md" "$T/config.before"
+printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Ticket key pattern | `[A-Z][A-Z0-9]*-[0-9]+` |\n' >> "$T/cfg/repos/acme__widgets/config.md"
+jq -c --argjson t "$(byother X-8)" '.tickets["X-8"] = $t' <<< "$before" > "$DESK_QUEUE"
+printf '{"key":"X-8","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}}}}\n' > "$T/get/X-8.json"
+rec X-8 A '"epic":{"key":"X-1","summary":"a feature"}'
+out=$(admit X-8); rc=$?
+check "DS-1967 AC3: one another ticket's PR closed in the standing batch starts over in the feature batch its epic runs in" \
+  '[ $rc -eq 0 ] && [ "$(nget tickets.X-8.key)" = X-8 ] && [ "$(nget tickets.X-8.state)" != done ] && grep -q "^admitted X-8 by hand into feature batch X-1" <<< "$out"'
+out=$(admit X-8); rc=$?
+check "DS-1967 named again, it is said to be there, not admitted again" '[ $rc -eq 0 ] && grep -q "^X-8 is already in batch X-1 (" <<< "$out" && ! grep -q "admitting it again" <<< "$out"'
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["X-8"]; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
+rm -f "$T/get/X-8.json"; cp "$T/config.before" "$T/cfg/repos/acme__widgets/config.md"; printf '%s\n' "$before" > "$DESK_QUEUE"
 check "DS-400 AC3: the desk-admit skill asks nothing for a ticket already where it belongs" 'grep -q "is already in batch <B> (<state>)\`, its epic.s feature" "$SK" && grep -q "batch included: ask nothing about it" "$SK"'
 mkdir -p "$DESK_HOME/repos/acme__widgets/batches/.done"; mv "$NB" "$DESK_HOME/repos/acme__widgets/batches/.done/X-1"
 out=$(intake)

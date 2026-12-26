@@ -549,14 +549,17 @@ export function siblingEpicBatch(key, own = E.queueFile()) {
 // with `epic` set to that epic for its child, and `unreadable` set when another batch's queue cannot be
 // read, so the key cannot be checked. Never
 // throws: callers check one key of many. Outside a repo there are no batches to list.
-export function belongsElsewhere(key, rec = null, own = E.queueFile()) {
+// One another ticket's PR closed (closedByOther) is held there only where no batch has it at work, and
+// not at all with `startOver`, which an admit starting it over passes.
+export function belongsElsewhere(key, rec = null, own = E.queueFile(), { startOver = false } = {}) {
   let others;
   try { others = listBatches().filter((b) => resolve(b.queue) !== resolve(own) && existsSync(b.queue)); } catch { return null; }
   const read = others.map((b) => ({ b, ...peek(b) }));
   const bad = read.find((x) => x.unreadable);
   if (bad) return { batch: label(bad.b), unreadable: true, why: `${key} cannot be checked against ${where(bad.b)}, whose queue cannot be read (${bad.unreadable})` };
   const live = read.filter((x) => !finished(x.q));
-  const held = live.find((x) => x.q.tickets?.[key]);
+  const holding = live.filter((x) => x.q.tickets?.[key]);
+  const held = holding.find((x) => closedByOther(x.q.tickets[key]) == null) ?? (startOver ? null : holding[0]);
   if (held) {
     const move = `if it belongs elsewhere, move it from /desk-needs-you once it is parked or stopped (move "<batch>")`;
     const t = held.q.tickets[key];

@@ -1462,8 +1462,9 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
     if (byPr != null) {
       const closed = `recorded done in batch ${q.batch ?? '?'} by PR #${byPr}, not its own`;
       if (!jira.issue) { failed.add(key); refuse(key, `${closed}, and whether Jira still has it open could not be read: run /desk-admit ${key} again to start it over`); continue; }
-      if (into) { refuse(key, `${closed}: /desk-admit ${key}, naming no other batch, starts it over there`); continue; }
-      say(`${key} was ${closed}, and Jira has it open: admitting it again`);
+      if (into) { refuse(key, `${closed}: /desk-admit ${key}, naming no other batch, starts it over`); continue; }
+      // One already started over in another batch is said to be there instead (taken, below).
+      if (belongsElsewhere(key, null, E.queueFile())?.held == null) say(`${key} was ${closed}, and Jira has it open: admitting it again`);
     }
     // One the person dropped as already covered is not triaged again until it is edited, unless they name it.
     const drop = droppedWhy(state, key, { labels: jira.issue?.fields?.labels, updatedOf: () => jira.issue?.fields?.updated ?? null });

@@ -153,16 +153,19 @@ export function* decideClears(s) {
 }
 // A park on "its PR #X is not its own" (shared.mjs foreignQuestion) records no clears-when: one parked
 // before a "PR #X merged" park was settled as done by #X never would. Once #X has merged, with no work
-// of the ticket's own beside it, #X did it: done by #X, as such a park is below. Otherwise, or where
-// either read fails, it stays the person's, as it was, and nothing is said.
+// of the ticket's own beside it, #X did it: done by #X, as such a park is below. Otherwise (#X did other
+// tickets' work, doneInstead, say), or where either read fails, it stays the person's, as it was, and nothing is said.
 const foreignOf = (t) => (t.state !== 'parked' || isHeld(t) || spinePark(t) || leftPark(t) || t.park?.claim?.session || recorded(t.park?.clears_when)
   ? null : foreignParkPr(t.park?.question));
 function* settleForeign(t, n, s) {
   const r = yield { type: 'check', key: t.key, cond: { kind: 'pr-merged', pr: n } };
   if (r.error || !r.holds) return;
   const other = yield { type: 'other-merged', key: t.key, pr: n };
-  if (other?.why) yield* doneByOther(t, n, other, `PR #${n} merged`, s);
+  if (other?.why && !doneInstead(t, other)) yield* doneByOther(t, n, other, `PR #${n} merged`, s);
 }
+// The tickets a merged PR (`other`, the other-merged read) did instead of ticket t, whose own work is still to
+// do, or null. A red base's repair is done by whichever PR turned the base green.
+const doneInstead = (t, other) => (other?.why && other.others?.length && !isBaseRedRepair(t) ? other.others : null);
 // The write that records ticket t done by PR #n, not its own: `other` is { why, at } (#n's merge, kept as
 // the ticket's own, so what is held behind it is released), `said` ends its summary. Every other step
 // that records a ticket done by another's PR writes these same fields (pass/repair-superseded.mjs).
@@ -279,16 +282,18 @@ function* settleClear(t, s) {
   // past the base): #X did it. Requeued, its worker could only report #X, which is not its own, and park
   // again, so it is done by #X instead, with no worker. #X stays out of result.pr, which the PR
   // status step would read as not its own. A ticket with work of its own waits on #X as a prerequisite,
-  // and is requeued as before. So is one whose #X names other tickets and not this one: #X did their work,
-  // and this one's has yet to start. Parked on #X again after that requeue, it is the person's, or each
-  // pass would send it round again. A red base's repair is done by whichever PR turned the base green.
+  // and is requeued as before. So is one whose #X names other tickets and not this one (doneInstead). Parked
+  // on #X again after a requeue made once #X had merged, it is the person's, or each pass would send it
+  // round again; a requeue made before then (an answer, a person's) was not on that merge.
   if (c.kind === 'pr-merged' && !c.repo) {
     const other = yield { type: 'other-merged', key: t.key, pr: c.pr };
     if (other?.error) { yield say(t.key, 'clears', `${t.key}: "${what}" holds, but whether #${c.pr} is its own could not be read (${other.error}): left parked`); return; }
-    if (other?.why && other.others?.length && !isBaseRedRepair(t)) {
-      const names = `#${c.pr} names ${other.others.slice(0, 3).join(', ')} and not ${t.key}`;
+    const others = doneInstead(t, other);
+    if (others) {
+      const names = `#${c.pr} names ${others.slice(0, 3).join(', ')} and not ${t.key}`;
       const prev = t.prev_park?.clears_when;
-      if (prev?.kind === 'pr-merged' && !prev.repo && Number(prev.pr) === Number(c.pr)) {
+      const beforeMerge = Date.parse(t.prev_park?.requeued_at ?? '') < Date.parse(other.at ?? '');
+      if (prev?.kind === 'pr-merged' && !prev.repo && Number(prev.pr) === Number(c.pr) && !beforeMerge) {
         const stale = `${names}, and it parked on #${c.pr} again after it was requeued on that merge`;
         yield set(t.key, `park.clears_when=${JSON.stringify({ kind: 'none' })}`, `park.stale=${stale}`);
         yield say(t.key, 'clears', `${t.key}: "${what}" holds, but ${stale}: recorded as none, to wait for an answer`);
