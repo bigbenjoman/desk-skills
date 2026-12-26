@@ -7,9 +7,9 @@
 // export reads with what the caller's would in-process. A process that ends while a thread is
 // in a call waits for that call, up to EXIT_WAIT_MS, and starts none still queued (settleThreads below).
 // Left alone, V8 lets a heap fill with garbage up to gigabytes, so a thread collects its own after a call once
-// there is much of it, and so does the main thread. A thread's heap has no cap of its own: past one, V8 can abort the whole process rather
-// than fail the read. With `idleMs`, a thread with no call for that long is closed, and the next call starts
-// another.
+// there is much of it, and so does the main thread. A thread's heap has no cap of its own: past one, V8 can
+// abort the whole process rather than fail the read. With `idleMs`, a thread with no call for that long is
+// closed, and the next call starts another.
 //
 // offProcess(module, name) runs it the same way in a child process at the lowest OS priority (nice 19),
 // which a thread cannot have. Its call resolves { value, cpu_ms }, and a call that throws rejects with
