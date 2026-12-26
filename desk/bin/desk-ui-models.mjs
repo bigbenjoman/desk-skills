@@ -410,7 +410,7 @@ function compared(s, ids, params, feeds, now) {
     return { ...(v ? { id, effort, routes: x.routes.map((row) => routeLine(row, now)), example: exampleCost(x.routes, feeds, now) } : routeFull(r, now)),
       model: { id: x.m.id, publisher: x.m.publisher, release: x.m.release, weights: x.m.weights, runnable: x.line.runnable, prohibited: x.line.prohibited }, figures: got ? figuresOf(got) : { effort, ...UNMEASURED } };
   });
-  const differs = found.length < 2 ? [] : [...unlike(found, params.harness ? ANY_HARNESS : undefined).map((d) => d.field), ...(new Set(found.map((r) => r.currency).filter(Boolean)).size > 1 ? ['currency'] : [])];
+  const differs = found.length < 2 ? [] : [...unlike(found, params.harness ? ANY_HARNESS : undefined).map((d) => d.field), ...(found.some((r) => r.history) ? ['history'] : []), ...(new Set(found.map((r) => r.currency).filter(Boolean)).size > 1 ? ['currency'] : [])];
   return { items, more: { differs, unmeasured: items.filter((i) => !i.figures.measured).map((i) => i.id), example: EXAMPLE, fx: FX } };
 }
 

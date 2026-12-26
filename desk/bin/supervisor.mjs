@@ -1142,12 +1142,13 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   // After the passes and the maps, which leave the evidence it reads: before them, the first round after the
   // computer slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence
   // is still to come.
+  // A computer's first look in the archive is made before that check asks for it.
+  modelsArchive(batches[0].state);
   if (!named && ran) promiseCheck(batches[0].state, start);
   roadmapSync(batches[0].state);
   // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
   quotaSnapshot(batches[0].state);
   modelsRoutes(batches[0].state);
-  modelsArchive(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }

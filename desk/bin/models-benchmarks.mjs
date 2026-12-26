@@ -173,7 +173,8 @@ export function withdraw(owner, hash, { usage, now = Date.now() } = {}) {
 const HEADLINES = ['coding_index', 'cost_per_task', 'time_per_task'];
 const usable = (f) => f?.value != null && !f.lapsed;
 const valued = (r, k) => usable(r.figures[k]);
-const newest = (a, b) => Date.parse(b.as_of) - Date.parse(a.as_of) || Date.parse(b.read_at) - Date.parse(a.read_at) || (a.id < b.id ? -1 : 1);
+// Of one day, a reading of the source itself comes before an archived copy of it, whichever was imported last.
+const newest = (a, b) => Date.parse(b.as_of) - Date.parse(a.as_of) || !!a.source.archive - !!b.source.archive || Date.parse(b.read_at) - Date.parse(a.read_at) || (a.id < b.id ? -1 : 1);
 
 // Its figures may be of several `documents`, one having corrected another, each under its own rights: one whose
 // rights have ended is `lapsed`. What is said of the whole is the last one's.

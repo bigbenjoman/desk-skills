@@ -4,7 +4,7 @@
 // Every model and score here is made up, under a throwaway HOME, and a fake fetch stands in for the archive, so nothing
 // reaches a network. The page, its archive record and the index's lines have the form of the real ones (2026-12-26).
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -15,7 +15,8 @@ const HOME = join(T, 'home'), CONFIG = join(HOME, '.config', 'desk');
 mkdirSync(CONFIG, { recursive: true });
 Object.assign(process.env, { HOME, DESK_CONFIG_ROOT: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_USAGE_DIR: join(T, 'usage'), DESK_COST_DIR: join(T, 'costs') });
 const { linesOf, takeArchive, takeWeekly } = await import('../desk/bin/models-archive.mjs');
-const { archiveDue, archiveStamp } = await import('../desk/bin/models-owner.mjs');
+const { archiveDue, archiveGaps, archiveStamp } = await import('../desk/bin/models-owner.mjs');
+const { FLOWS, check } = await import('../desk/bin/promises.mjs');
 const { refreshScores } = await import('../desk/bin/models-scores.mjs');
 const { readBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
 const { modelsRead } = await import('../desk/bin/desk-ui-models.mjs');
@@ -119,11 +120,14 @@ t('with no copy in any crawl it says that', linesOf(await desk('2026-11-01').tak
   t('a model only the copy has is shown under its date, unranked', of('Nova 1', 'high'), [null, [99, 100000, null, '2026-11-19T00:00:00Z']]);
   t('and so is an effort only the copy has', of('Glint 3', 'max')[1], [62, 10920000, null, '2026-11-19T00:00:00Z']);
   t('a later score with no cost is still the one shown', of('Harbour 2', 'xhigh')[1], [55, null, null, '2026-12-23T00:00:00Z']);
+  const at = (release, effort) => `${items.find((x) => x.release === release).id}:${effort}`, differs = async (...ids) => (await modelsRead('/api/compare', `ids=${ids.join(',')}&harness=any`, NOW)).body.differs;
+  t('AC2 nor is it ranked against a later score side by side, where two later ones are', [await differs(at('Glint 3', 'high'), at('Nova 1', 'high')), await differs(at('Glint 3', 'high'), at('Harbour 2', 'xhigh'))], [['history'], []]);
 }
 {
   const d = desk('2026-11-19'), before = await d.ranking();
   await d.take(archive(NOVEMBER()));
   t('a reading saved on the copy\'s own day is neither corrected nor outranked by it', [figures(d.all().find((r) => !r.source.archive && r.release === 'Harbour 2')), await d.ranking() === before], [[55, 3000000, 540], true]);
+  t('nor is the copy the one a report of the scores in force gives, though it was imported later', readBenchmarks(d.owner, { now: NOW + DAY }).models.find((m) => m.release === 'Harbour 2').efforts.find((e) => e.effort === 'xhigh').coding_index.value, 55);
   refreshScores(d.owner, JSON.stringify([row('Glint 3', 'high', 51, 2, 20)]), { date: '2026-11-19' }, { now: NOW });
   t('nor does correcting that reading touch the copy\'s', d.all().filter((r) => r.release === 'Glint 3' && r.effort === 'high').map((r) => [!!r.source.archive, r.figures.coding_index.value]).sort(), [[false, 51], [true, 60]]);
 }
@@ -205,6 +209,11 @@ for (const [name, day] of [['older', '2026-12-23'], ['newer', '2026-11-01']]) {
   t('AC10 and with one given it names the other', (await d.take(a, { terms: 'Example terms' })).why, 'no attribution (--attribution) is recorded for these scores, and none was given');
   t('AC10 before anything is asked of the archive', a.asked, []);
 }
+{
+  const d = desk('2026-12-23', undefined, { rights_until: '2026-12-27' }), on = (days, more) => takeArchive(d.owner, more, { ...archive(NOVEMBER()).options, clock: () => NOW + days * DAY });
+  t('AC10 terms that have ended refuse it too', (await on(2)).why, 'the usage terms ended on 27 December 2026. Give the ones now in force with --terms');
+  t('and new ones given with an older copy are those the next look goes by', [(await on(2, { terms: 'New terms' })).status, (await on(9)).status], ['taken', 'current']);
+}
 
 // ---- AC12: once a week
 {
@@ -213,8 +222,20 @@ for (const [name, day] of [['older', '2026-12-23'], ['newer', '2026-11-01']]) {
   t('AC12 the first look is due, and one that does not complete waits for the next day', [(await takeWeekly(at(NOW, down))).status, await takeWeekly(at(NOW + 60_000, down)), archiveDue(NOW + DAY)], ['incomplete', null, true]);
   t('AC12 one that completes', (await takeWeekly(at(NOW + DAY))).status, 'taken');
   t('AC12 is not made again within a week, and is once that has passed', [archiveDue(NOW + 2 * DAY), await takeWeekly(at(NOW + 7 * DAY)), (await takeWeekly(at(NOW + 8 * DAY + 1))).status], [false, null, 'current']);
+  // The promises check's row: late once no look has been made for longer than its window, whatever else is written there.
+  const row = (gaps) => { const [r] = check([FLOWS.find((f) => f.id === 'models-archive')], { dirs: {}, row: () => 'supervisor', live: { archiveGaps: () => gaps } }, NOW); return [r.state, r.why]; };
+  const looked = (days) => utimesSync(archiveStamp(d.owner), new Date(NOW - days * DAY), new Date(NOW - days * DAY));
+  looked(7);
+  t('a look within the week keeps the promise', row(archiveGaps())[0], 'ok');
+  looked(9);
+  refreshScores(d.owner, JSON.stringify([{ harness: 'Claude Code', model: 'Glint 3', effort: 'high', score: 49, usd: 2, flag: false, min: 20 }]), { date: '2026-11-02' }, { now: NOW });
+  t('none for nine days breaks it, though the Models data was written since', row(archiveGaps()), ['late', "Common Crawl's archive has not been looked in since 2026-12-17T14:24:00.000Z"]);
+  const bare = desk('2026-11-01');
+  t('as does none ever', row(archiveGaps()), ['never', "Common Crawl's archive has not been looked in"]);
+  writeFileSync(join(CONFIG, 'models-owner'), '\n');
+  t('none is promised where two owners have data here and none is named', [bare.owner !== d.owner, archiveDue(NOW), archiveGaps()], [true, false, { gaps: [] }]);
   desk(null);
-  t('AC12 with no Models data none is due', archiveDue(NOW), false);
+  t('AC12 with no Models data none is due, nor promised', [archiveDue(NOW), archiveGaps()], [false, { gaps: [] }]);
   writeFileSync(join(CONFIG, 'models-owner'), `${d.owner}\n`);
 }
 

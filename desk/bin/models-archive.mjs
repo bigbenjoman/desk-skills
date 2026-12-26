@@ -27,7 +27,7 @@ import { localDay } from './machine.mjs';
 import { MAX_BYTES, passing, retryAfterMs } from './models-catalogue.mjs';
 import { isObject, iso, writePrivate, writing } from './models-common.mjs';
 import { archiveDue, archiveStamp, sessionOwner } from './models-owner.mjs';
-import { argsOf, refreshScores, reportOf, rightsRefusal } from './models-scores.mjs';
+import { argsOf, dayText, refreshScores, reportOf, rightsRefusal } from './models-scores.mjs';
 
 const INDEX = 'https://index.commoncrawl.org', DATA = 'https://data.commoncrawl.org';
 const PAGE = 'artificialanalysis.ai/agents/coding-agents';
@@ -182,7 +182,6 @@ export function readPage(html) {
 const stampOf = (owner) => { try { return JSON.parse(readFileSync(archiveStamp(owner), 'utf8')); } catch { return {}; } };
 const mark = (owner, fields) => writing(owner, undefined, [], () => writePrivate(archiveStamp(owner), { ...stampOf(owner), v: 1, ...fields }));
 const dayOf = (timestamp) => TIME.exec(timestamp).slice(1).join('-');
-const dayText = (timestamp) => new Date(`${dayOf(timestamp)}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
 
 // Looks for a copy newer than the last one taken and imports its scores for `owner`. `given` is refreshScores', less what the
 // copy itself says; with anything in it the last copy taken is read again too.
@@ -210,13 +209,13 @@ export async function takeArchive(owner, given = {}, { fetch = globalThis.fetch,
     if (e instanceof Incomplete) return { status: 'incomplete', why: e.message };
     if (!(e instanceof Unexpected)) throw e;
     mark(owner, { checked_at: iso(clock()) });
-    return { status: 'refused', why: `the copy archived on ${dayText(copy.timestamp)} can't be used: ${e.message}` };
+    return { status: 'refused', why: `the copy archived on ${dayText(dayOf(copy.timestamp))} can't be used: ${e.message}` };
   }
 }
 
 export function linesOf(got) {
   if (got.status === 'incomplete') return [`The check did not complete: ${got.why}. The archive may hold a copy Desk has not seen. The scores in force are unchanged.`];
-  if (got.status === 'current') return [got.taken ? `The archive has no copy newer than the one taken, archived on ${dayText(got.taken)}. Nothing was imported.` : `The archive has no copy of the page in its last ${CRAWLS} crawls. Nothing was imported.`];
+  if (got.status === 'current') return [got.taken ? `The archive has no copy newer than the one taken, archived on ${dayText(dayOf(got.taken))}. Nothing was imported.` : `The archive has no copy of the page in its last ${CRAWLS} crawls. Nothing was imported.`];
   return reportOf(got);
 }
 

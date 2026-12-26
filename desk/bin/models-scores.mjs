@@ -45,7 +45,7 @@ const harnessKey = (v) => (v == null ? null : HARNESS[nameKey(v)] ?? nameKey(v))
 const bare = (version) => version.replace(/^v/i, '');
 const micro = (usd) => Math.round(usd * 1e6);
 const seconds = (min) => Number((min * 60).toFixed(3));
-const dayText = (time) => new Date(time).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
+export const dayText = (time) => new Date(time).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
 // The start of day `v` in UTC, or null where it is no date.
 const dayStart = (v) => (isRealDay(v) ? `${v}T00:00:00Z` : null);
 
@@ -157,9 +157,12 @@ function scoresHeld(owner, { usage, now }) {
   if (read.state === 'unreadable') refuse(`the Models data can't be read: ${read.why}`);
   return { models: read.models, scores: read.results.independent.filter((r) => r.source.site === SITE && !r.run && r.figures.coding_index && !r.held.includes('retired')) };
 }
+// The source of whichever of `scores` was imported last, whose terms and credit are the ones now recorded: an archived
+// copy imported under new terms is dated before the reading whose terms had ended.
+const lastRecorded = (scores) => scores.reduce((a, b) => (a && Date.parse(a.read_at) >= Date.parse(b.read_at) ? a : b), null)?.source;
 // Why no reading could be imported for `owner` under the terms and credit recorded or `given`, or null.
 export function rightsRefusal(owner, given = {}, { usage, now = Date.now() } = {}) {
-  try { sourceFrom(scoresHeld(owner, { usage, now }).scores[0]?.source, given, now); return null; } catch (e) {
+  try { sourceFrom(lastRecorded(scoresHeld(owner, { usage, now }).scores), given, now); return null; } catch (e) {
     if (e instanceof Refusal) return e.message;
     throw e;
   }
@@ -184,7 +187,7 @@ export function refreshScores(owner, data, given = {}, { usage, now = Date.now()
     // A reading of the same day corrects the one in force, so it goes by that one's time and spellings. An archived copy
     // and a saved reading never correct each other.
     const as_of = onDay[0]?.as_of ?? day;
-    const source = { ...sourceFrom(latest?.source, given, now), ...(archived ? { archive: given.archive } : {}) };
+    const source = { ...sourceFrom(lastRecorded(scores), given, now),...(archived ? { archive: given.archive } : {}) };
     const wanted = given.version ?? latest?.version ?? VERSION;
     const version = scores.find((r) => r.version && bare(r.version) === bare(wanted))?.version ?? bare(wanted);
     const harnessOf = (v) => (v === null ? null : scores.find((r) => harnessKey(r.harness) === harnessKey(v))?.harness ?? HARNESS[nameKey(v)] ?? v);
