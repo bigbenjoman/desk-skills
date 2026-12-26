@@ -20,6 +20,7 @@ import { codexReading } from '../codex-usage.mjs';
 import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
+import { turnBack } from './ctx.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
 import { withReading } from './hold-reading.mjs';
 import { homedir } from 'node:os';
@@ -319,6 +320,8 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null, go = null, 
   if (!ctx.onRepoLogin(login)) {
     recordHold(ctx, withReading({ type: limit?.type ?? null, resetsAt: limit?.resetsAt ?? null, login }, ctx.loginReading));
     report.paused.push(`${t.key}: its preflight was refused at ${limitName(limit?.type)} on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
+    // Its first words are what promise-holds.mjs reads as a usage limit.
+    turnBack(ctx, t.key, `the usage limit was met this pass: its preflight was refused at ${limitName(limit?.type)} on its own login ${login.name}, which it waits for`);
     return;
   }
   const l = (limit?.type !== 'unknown' ? limit : null) ?? ctx.probeOnce(login).limit ?? limit ?? { type: 'unknown', resetsAt: null };
@@ -349,7 +352,11 @@ export function limitPreflight(ctx, key, pick, run) {
   const held = heldWait(ctx, pre, pick);
   if (held) return { pre, pick, wait: held };
   // One its preflight found signed out waits for a sign-in, as codexPick's does, the person told.
-  if (pre.signedOutWhy && pick.codex) { noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`); return { pre, pick, wait: null, noLogin: true }; }
+  if (pre.signedOutWhy && pick.codex) {
+    noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`);
+    turnBack(ctx, key, `no login could start a new session: ${pre.signedOutWhy}`);
+    return { pre, pick, wait: null, noLogin: true };
+  }
   if (!pre.limit) return { pre, pick, wait: null };
   preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails);
   return { pre, pick, wait: `its preflight was refused at ${limitName(pre.limitDetails?.type)} on login ${pick.login.name}` };

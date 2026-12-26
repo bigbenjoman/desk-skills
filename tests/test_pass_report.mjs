@@ -602,6 +602,17 @@ const vsnap = (tickets, fields = {}) => {
     j(whyIdle({ ...base, unspawned: ['D', 'E', 'F'], passedOver: { D: 'x', E: 'y', F: 'its fix try ended with no worker' } })),
     j({ line: 'why idle: 3 eligible ticket(s) spawned nothing — D: its own line above says why; E: every slot is taken: 2 worker(s) running against the batch\'s cap of 2; ' +
       'F: passed over this pass, as its fix try ended with no worker, and the next pass looks again', unexplained: [] }));
+  const outage = { since: '2026-12-26T09:00:00.000Z', error: 'EIO: i/o error, read', held: { A: null }, ask: null };
+  const outageWhy = 'why idle: 6 eligible ticket(s) spawned nothing — claude cannot start on this computer since 2026-12-26T09:00:00.000Z (EIO: i/o error, read), an environment outage, so no worker starts until a probe start succeeds';
+  t('DS-1965 AC1 an environment outage is the reason for every ticket left, none unexplained', j(whyIdle({ ...base, outage })), j({ line: outageWhy, unexplained: [] }));
+  t('DS-1965 AC1 ahead of any other reason the whole pass had', whyIdle({ ...base, outage, hold: capped, handCap: { value: '1 / 1', why: 'x' }, usage: true, soft: true, login: { why: 'y', keys: ['A'], stopped: true } }).line, outageWhy);
+  const turnedBack = { E: 'its queue write was refused, so no worker was started: locked', F: 'not started in the cloud, since x, so it waits to start on this computer', Z: 'not eligible' };
+  t('DS-1965 a start turned back is its ticket\'s reason, ahead of any other', j(whyIdle({ ...base, unspawned: ['D', 'E', 'F'], turnedBack })),
+    j({ line: `why idle: 3 eligible ticket(s) spawned nothing — D: its own line above says why; E: ${turnedBack.E}; F: ${turnedBack.F}`, unexplained: [] }));
+  t('DS-1965 and is named after a reason the whole pass had', whyIdle({ ...base, soft: true, turnedBack }).line,
+    `why idle: 6 eligible ticket(s) spawned nothing — the pass was past its soft deadline, so it started none; the next pass does; E: ${turnedBack.E}; F: ${turnedBack.F}`);
+  t('DS-1965 a ticket behind the start whose limit ended the loop has that as its reason, any other first', j(whyIdle({ ...base, unspawned: ['D', 'F'], limitStop: 'D' })),
+    j({ line: 'why idle: 2 eligible ticket(s) spawned nothing — D: its own line above says why; F: the usage limit was met this pass: starts stopped at D, refused at its limit, before this one was reached', unexplained: [] }));
   t('DS-1132 a pass that spawned, or left nothing eligible unstarted, has no why-idle line', j([whyIdle({ ...base, spawned: 1 }), whyIdle({ ...base, unspawned: [] })]), '[null,null]');
 }
 
@@ -702,6 +713,14 @@ const vsnap = (tickets, fields = {}) => {
 
 const { passHoldOn } = await import('../desk/bin/promise-holds.mjs');
 t('DS-1855 a vendor refusal remains a usage hold for promise tracking', passHoldOn(whyIdle({ spawned: 0, unspawned: ['DS-1'], usage: true, login: { why: 'new work waits for Go at its 7-day limit' } }).line, 'DS-1'), 'a usage limit');
+{
+  const holds = (s, key = 'DS-1') => passHoldOn(whyIdle({ spawned: 0, unspawned: ['DS-1', 'DS-2'], ...s }).line, key);
+  const limit = { 'DS-1': 'the usage limit was met this pass: its preflight was refused at x on its own login spare, which it waits for' };
+  t('DS-1965 promise tracking reads an outage as a hold', holds({ outage: { since: 'x', error: 'EIO' } }), 'an environment outage');
+  t('DS-1965 and another login\'s limit, on its ticket alone', j([holds({ turnedBack: limit }), holds({ turnedBack: limit }, 'DS-2')]), j(['a usage limit', null]));
+  t('DS-1965 and a ticket behind the start a limit stopped', holds({ limitStop: 'DS-1' }, 'DS-2'), 'a usage limit');
+  t('DS-1965 a ticket\'s own reason that is no hold leaves it the whole pass\'s', holds({ usage: true, turnedBack: { 'DS-1': 'its queue write was refused, so no worker was started: x' } }), 'a usage limit');
+}
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');
