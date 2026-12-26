@@ -91,7 +91,7 @@ self-contained export, so ask once more for one that is, or for the artifact to 
 
 What no session reads first (standing intake, a feature batch started headless, a ticket plan-batch
 seeds) is admitted parked on its unread artifact; `/desk-needs-you` lists each such artifact as one
-item naming its tickets, whose `/desk-admit` is this step for all of them at once.
+item naming your own tickets, whose `/desk-admit` is this step for all of them at once.
 
 ## 1. Admit
 
