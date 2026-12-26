@@ -11,7 +11,8 @@
 // A folder whose files have all aged out of the window (a Codex login's sessions keep one for every day
 // it ran) is kept on disk too (seen-disk.mjs), so a new process does not stat tens of thousands of old
 // logs to read a few new ones. It trusts that listing for RECHECK_MS after its files were last stat'd,
-// then stats every one again, so a write to an old log is seen by the next process within that time.
+// then stats every one again, in a process that has held it since as in a new one, so a write made to an
+// old log before the process started is seen within that time.
 import { inBuild, remember } from './build-memo.mjs';
 import { fileStamp } from './parse-cache.mjs';
 import { diskStore, settled } from './seen-disk.mjs';
@@ -23,13 +24,15 @@ const LOG_RECENT_MS = 6 * 60 * 60 * 1000;
 export const RECHECK_MS = 10 * 60 * 1000;
 const OLD = diskStore('old-log-folders', { max: 2000, urls: [new URL(import.meta.url)] });
 
+// Whether a listing kept on disk at `at` is past its RECHECK_MS, so its files are stat'd again.
+const due = (at, now) => !(now - at >= 0 && now - at < RECHECK_MS);
 // The listing of folder `root` at `stamp` as another process kept it, in `folders`' shape, or undefined.
 // A kept file is [name, mtimeMs, size, ino, whether it is a plain file].
 function keptFolder(root, stamp, recent, now) {
   const k = OLD.get(root, stamp);
-  if (!k || k.recent < recent || !(now - k.at >= 0 && now - k.at < RECHECK_MS)) return undefined;
+  if (!k || k.recent < recent || due(k.at, now)) return undefined;
   const files = new Map(k.files.map(([name, mtimeMs, size, ino, plain]) => [name, { mtimeMs, size, ino, isFile: () => plain }]));
-  return folderOf({ stamp, entries: k.files.map(([name]) => ({ name, isDirectory: () => false })), files, recent, now: k.at }, root);
+  return folderOf({ stamp, entries: k.files.map(([name]) => ({ name, isDirectory: () => false })), files, recent, now: k.at, keptAt: k.at }, root);
 }
 // Keeps the listing just stat'd where nothing in the folder is recent, or could have changed since.
 function keepFolder(root, { stamp, entries, files, recent, now, quiet }) {
@@ -54,12 +57,12 @@ export function logListing(root, { now = Date.now(), recent = LOG_RECENT_MS, rec
     if (stamp === '-') { folders.delete(root); return null; }
     const had = folders.get(root) ?? (inBuild() ? keptFolder(root, stamp, recent, now) : undefined);
     let entries = had?.entries;
-    const moved = !had || had.stamp !== stamp;
-    if (!moved && had.quiet && inBuild() && recent <= had.recent) { folders.set(root, had); return had.logs.slice(); }
+    const moved = !had || had.stamp !== stamp, recheck = moved || (had.keptAt != null && due(had.keptAt, now));
+    if (!recheck && had.quiet && inBuild() && recent <= had.recent) { folders.set(root, had); return had.logs.slice(); }
     if (moved) {
       try { entries = readdirSync(root, { withFileTypes: true }); } catch { folders.delete(root); return null; }
     }
-    const files = new Map(), nested = new Map(), every = moved || !inBuild();
+    const files = new Map(), nested = new Map(), every = recheck || !inBuild();
     for (const entry of entries) {
       if (entry.isDirectory()) {
         if (recursive) nested.set(entry.name, logListing(join(root, entry.name), { now, recent, recursive }) ?? []);
@@ -74,7 +77,7 @@ export function logListing(root, { now = Date.now(), recent = LOG_RECENT_MS, rec
     }
     const listed = folderOf({ stamp, entries, files, recent, now }, root);
     folders.set(root, listed);
-    if (moved) keepFolder(root, listed);
+    if (recheck) keepFolder(root, listed);
     if (!nested.size) return listed.logs.slice();
     // In the folder's own order, folders and files alike.
     const at = new Map(listed.logs.map((l) => [basename(l.path), [l]]));

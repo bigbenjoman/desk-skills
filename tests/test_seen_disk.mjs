@@ -111,6 +111,11 @@ if (process.env.SEEN_DISK_T) {
   fs.writeFileSync(oldFile, JSON.stringify(folders));
   fs.utimesSync(join(old, '2026', '01'), ago, ago);
   t('a listing over 10 minutes old is checked in full again', other().listed[1], 22 + 3);
+  // The same in one process that took the listing from disk after a write the listing does not have.
+  const day = join(old, '2026', '01'), grown = join(day, 'rollout-0.jsonl');
+  fs.appendFileSync(grown, 'x'.repeat(12));
+  const sizeAt = (ms) => newBuild(() => logListing(day, { now: Date.now() + ms }).find((l) => l.path === grown).st.size);
+  t('a process still running after those 10 minutes checks a listing it took from disk again too', [0, 11 * 60_000].map(sizeAt), [1, 13]);
 
   // The run of pass lines a stall is read from: the end of the file only, the same lines either way.
   const pad = 'p'.repeat(1000), at = (i) => new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString();
