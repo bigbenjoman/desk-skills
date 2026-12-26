@@ -262,7 +262,7 @@ export function createShell(electron, {
   let pop = null;          // the menu-bar popover's window, once opened
   let popWaiting = false;  // the popover is on a card, not the server's page: it reads again once the server answers
   let popPage = false;     // the popover holds the server's tray page, which reads again itself each time it is shown
-  let count = null;        // the needs-you count the page last sent, for the Dock badge
+  let count = null;        // the Inbox count the page last sent, for the Dock badge
   let quitting = false;    // closing the window hides it, until the app quits
   let refusedToken = null; // the token the server refused at sign-in: not tried again until it changes
   let cardBoot = null;     // the run of the server the not-signed-in card is for: a new run gets one more try

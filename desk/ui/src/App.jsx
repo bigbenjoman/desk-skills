@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Prefs, useColorScheme, usePrefs } from './color-scheme.js';
-import { Frame, WINDOW_DRAG } from './frame.jsx';
+import { Frame, inboxCount, WINDOW_DRAG } from './frame.jsx';
 import { keep, kept, reloadApp, useKept } from './kept.js';
 import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
@@ -12,7 +12,7 @@ import { client, FRESH_MS, KEPT_HEADER, useSavedShown } from './resources.js';
 import { HistoryScreen, useHistory } from './history.jsx';
 import { usePreload } from './preload.js';
 
-// Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
+// Desk.app's shell features, from the window: the Dock badge follows the sidebar's Inbox count on every change
 // (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
 // the popover's "As of". The popover's rows and buttons open a screen as a desk:// link does (Body).
 function useShell(desk, count) {
@@ -91,7 +91,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const { entry, go, peek, restoreKey } = useHistory(lastPath, opener);
   const path = entry.path;
   useEffect(() => { setLastPath(path); }, [path]);
-  useShell(desk, c.snapshot?.needs_you?.count);
+  useShell(desk, inboxCount(c.snapshot).n);
   const banners = useAppBanners(c, get, reload);
   // A desk:// link, a clicked notification, or the popover's row or button opens its screen (Desk.app's
   // preload: the one that opened Desk, then each later one). It is asked for once: the preload has no
