@@ -6,6 +6,10 @@
 // holds the process open only while a call is out. Each call carries this thread's environment, so the
 // export reads with what the caller's would in-process. A process that ends while a call is out waits for
 // it, up to EXIT_WAIT_MS: V8 aborts the process when a thread is ended while its modules are loading.
+// Left alone, V8 lets a thread's heap fill with garbage up to gigabytes, so a thread collects it after a call
+// once there is much of it. Its heap has no cap of its own: past one, V8 can abort the whole process rather
+// than fail the read. With `idleMs`, a thread with no call for that long is closed, and the next call starts
+// another.
 //
 // offProcess(module, name) runs it the same way in a child process at the lowest OS priority (nice 19),
 // which a thread cannot have. Its call resolves { value, cpu_ms }, and a call that throws rejects with
@@ -15,14 +19,18 @@
 import { fork } from 'node:child_process';
 import { constants, setPriority } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { getHeapStatistics, setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const CHILD_ARG = '--desk-off-process';
+// How much garbage a thread may hold after a call before it is collected.
+const GARBAGE = 48 * 1024 * 1024;
 
 // One runner: `open()` starts the thread or process, `post(host, message)` sends it a call, and
-// `settle(p, reply)` resolves or rejects the call's promise from its reply.
-function runner(name, what, open, post, settle) {
-  let host = null, next = 0;
+// `settle(p, reply)` resolves or rejects the call's promise from its reply. One left idle for `idleMs` is ended.
+function runner(name, what, open, post, settle, idleMs = null) {
+  let host = null, next = 0, idle = null;
   const pending = new Map(); // id -> { resolve, reject }
   const fail = (h, e) => {
     if (host !== h) return;
@@ -37,7 +45,10 @@ function runner(name, what, open, post, settle) {
       const p = pending.get(reply.id);
       if (!p) return;
       pending.delete(reply.id);
-      if (!pending.size) h.unref();
+      if (!pending.size) {
+        h.unref();
+        if (idleMs != null) idle = setTimeout(() => { if (host === h) { host = null; h.terminate(); } }, idleMs).unref();
+      }
       settle(p, reply);
     });
     h.on('error', (e) => fail(h, e));
@@ -45,6 +56,7 @@ function runner(name, what, open, post, settle) {
     return h;
   }
   const call = (...args) => new Promise((resolve, reject) => {
+    clearTimeout(idle);
     host ??= start();
     const id = ++next;
     pending.set(id, { resolve, reject });
@@ -66,7 +78,7 @@ function awaitThreads() {
   }
 }
 
-export function offThread(module, name) {
+export function offThread(module, name, { idleMs = null } = {}) {
   return runner(name, 'worker thread',
     () => {
       const out = new Int32Array(new SharedArrayBuffer(4));
@@ -77,7 +89,7 @@ export function offThread(module, name) {
       return Object.assign(w, { out });
     },
     (w, m) => { w.postMessage(m); Atomics.add(w.out, 0, 1); },
-    (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve(reply.value)));
+    (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve(reply.value)), idleMs);
 }
 
 export function offProcess(module, name) {
@@ -95,7 +107,7 @@ export function offProcess(module, name) {
 }
 
 // The worker or the child: each call in turn, with the caller's environment in place first.
-function serve(module, name, listen, post) {
+function serve(module, name, listen, post, after = () => {}) {
   let fn = null, turn = Promise.resolve();
   const one = async ({ id, args, env }) => {
     for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
@@ -108,12 +120,21 @@ function serve(module, name, listen, post) {
       const value = await fn(...args);
       post({ id, value, cpu_ms: cost() });
     } catch (e) { post({ id, error: { message: e?.message ?? String(e), stack: e?.stack }, cpu_ms: cost() }); }
+    after();
   };
   listen((m) => { turn = turn.then(() => one(m)); });
 }
+// Run after each of a thread's calls: collects its garbage once there is over GARBAGE of it.
+let gc = null, live = 0;
+function collect() {
+  if (getHeapStatistics().used_heap_size - live < GARBAGE) return;
+  if (!gc) { setFlagsFromString('--expose-gc'); gc = runInNewContext('gc'); }
+  gc();
+  live = getHeapStatistics().used_heap_size;
+}
 if (!isMainThread && workerData?.deskOffThread) {
   const { module, name, out } = workerData.deskOffThread;
-  serve(module, name, (fn) => parentPort.on('message', fn), (m) => { parentPort.postMessage(m); Atomics.sub(out, 0, 1); Atomics.notify(out, 0); });
+  serve(module, name, (fn) => parentPort.on('message', fn), (m) => { parentPort.postMessage(m); Atomics.sub(out, 0, 1); Atomics.notify(out, 0); }, collect);
 } else if (isMainThread && process.send && process.argv[2] === CHILD_ARG) {
   serve(process.argv[3], process.argv[4], (fn) => process.on('message', fn), (m) => process.send(m));
   process.on('disconnect', () => process.exit(0));
