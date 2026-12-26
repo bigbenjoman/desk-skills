@@ -21,7 +21,7 @@ const daysOld = (at, now) => Math.floor(now / DAY) - Math.floor(Date.parse(at) /
 
 function newModel(r, owner, m) {
   return { r, dir: deskHome(), t: { key: `${NEW_MODEL}:${sha256(m.path).slice(0, 8)}` }, item: { kind: NEW_MODEL, repoLevel: true, fyi: true, owner_id: owner, path: m.path,
-    need: `new model: ${one(m.name)} from ${m.creator ? one(m.creator) : 'a creator the feed does not name'}, first seen in Artificial Analysis's list on ${dayText(m.at)}`,
+    need: `new model: ${one(m.name)} from ${m.creator ? one(m.creator) : 'a creator the feed does not name'}, in Artificial Analysis's list since ${dayText(m.at)}`,
     actions: [['done', null, 'done takes it off your list, and it is not listed again while the feed goes on listing it'], ['gone', null, 'gone does the same as done'], ['not-now']],
     since: Date.parse(m.at) } };
 }

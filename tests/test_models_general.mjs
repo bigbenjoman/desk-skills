@@ -121,6 +121,8 @@ t('AC9 and is not new once it is sound', (await a.refresh()).added, 0);
   clearNews(b.owner, FEED, 'id-4');
   rollback(b.owner, FEED, { now: b.now });
   t('AC9 nor after a copy from before it is put back, though one listed since is', [b.read().rows.map((r) => r.path), await next(model(1), model(2), model(3), model(4), model(5))], [['id-1', 'id-2', 'id-3'], [1, ['Glint 5 from Glintworks']]]);
+  clearNews(b.owner, FEED, 'id-5');
+  t('AC9 one that leaves the list and comes back is new again', [await next(model(1), model(2), model(3), model(4)), await next(model(1), model(2), model(3), model(4), model(5))], [[0, []], [1, ['Glint 5 from Glintworks']]]);
 }
 
 // ---- AC8: the request limit

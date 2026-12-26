@@ -6649,6 +6649,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   await feed(1, 2, 3);
   const [two, three] = of('new-model').sort((x, y) => x.need.localeCompare(y.need));
   t('DS-1981 AC9 each newly listed model is one line naming it and its creator', [two, three].map((i) => i?.need.split(',')[0]).join('; '), 'new model: Glint 2 from Glintworks; new model: Glint 3 from Glintworks');
+  t('DS-1981 AC9 dated by the read that listed it', two.need.endsWith(`, in Artificial Analysis's list since ${new Date().toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' })}`), true);
   const text = NY.listText(NY.collect({ reads: null }));
   t('DS-1981 AC9 under For your information, and counted nowhere', `${text.indexOf(two.need) > text.indexOf('For your information: ')} ${text.includes('For your information: ')} ${needs() - counted}`, 'true true 0');
   const say = (i, action) => NY.record({ word: i.r.word, ticket: i.t.key, action });
