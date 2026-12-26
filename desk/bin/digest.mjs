@@ -348,8 +348,8 @@ export function sessionWork(r) {
 // settles unless only a session may take the ticket or only the person's step makes it hold, or it has
 // aged past §3b's limit, batch-state.mjs agedPark) and each triaged or held ticket's unanswered triage unknowns. Questions
 // already answered from a digest are left out. A put-off question whose inputs changed says what changed.
-// `r.triage(key)`, where given, reads a ticket's triage record in place of its file, so a listing that
-// has read it already reads it once.
+// `r.triage(key)`, where given, reads a ticket's triage record in place of its file, and `q` is the queue
+// as already read, so a listing that has read either reads it once.
 // A batch base that has not synced (pass/batch-base.mjs), as one line: a fix try holding it, or, once
 // none is left, the person's base-sync item in /desk-needs-you. -> string, or null
 export function baseSyncLine(r, q = readJson(r.queue, null)) {
@@ -360,8 +360,7 @@ export function baseSyncLine(r, q = readJson(r.queue, null)) {
   return f?.base ? `${baseFailingText(f, when(f.since), baseCredit(q))} ${f.why ?? ''}`.trim() : null;
 }
 
-export function openQuestions(r, answered = {}, register = readRegister(r.state)) {
-  const q = readJson(r.queue, null);
+export function openQuestions(r, answered = {}, register = readRegister(r.state), q = readJson(r.queue, null)) {
   const out = [];
   // What the decider handed on: a park says why beside its question, anything else is its own line.
   // A browser sign-in is the machine's: once a slot finds its login passing it is gone, even from a
