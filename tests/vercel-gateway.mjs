@@ -9,6 +9,12 @@ import { createServer } from 'node:http';
 import { SCOPE_PROBE_MODEL } from '../desk/bin/token-pass-usage.mjs';
 
 export const TPFX = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
+// The day this team's credit resets: midnight UTC about 20 days from now, in place of the recorded date, as
+// the pass compares it with the real clock. RESET_DAY and RESET_WORDS are that day as desk prints it.
+const RESETS = new Date(new Date().setUTCHours(0, 0, 0, 0) + 20 * 24 * 60 * 60 * 1000);
+for (const answer of ['active', 'remaining_null', 'exhausted', 'low']) TPFX[answer].token_pass.resets_at = RESETS.toISOString();
+export const RESET_DAY = RESETS.toISOString().slice(0, 10);
+export const RESET_WORDS = `${RESETS.getUTCDate()} ${RESETS.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' }).slice(0, 3)}`;
 const REFUSED = { error: { message: 'Invalid API key', type: 'authentication_error' } };
 const REPLY = { type: 'message', role: 'assistant', content: [{ type: 'text', text: '.' }] };
 

@@ -773,7 +773,7 @@ M2.done();
 // ---- a Vercel Token Pass subscription is a row of its own, its credit read from Vercel as Usage
 // opens. Vercel is a local stand-in gateway (DESK_TEST_VERCEL_GATEWAY_URL, read under this test HOME)
 // answering the credits read as fixtures/vercel-token-pass-credits.json records, by the key the file holds.
-const { TPFX, startGateway } = await import('./vercel-gateway.mjs');
+const { RESET_WORDS, TPFX, startGateway } = await import('./vercel-gateway.mjs');
 const TPKEYS = { active: ['tp', 'active', 'key'].join('-'), unread: ['tp', 'unread', 'key'].join('-'), nopass: ['tp', 'nopass', 'key'].join('-'), invalid: ['tp', 'invalid', 'key'].join('-') };
 const { server: gateway, url: gatewayUrl } = await startGateway({ keys: TPKEYS, credits: { active: TPFX.active, unread: TPFX.remaining_null, nopass: TPFX.no_token_pass } });
 process.env.DESK_TEST_VERCEL_GATEWAY_URL = gatewayUrl;
@@ -794,7 +794,7 @@ const P1 = await usage();
 f = await P1.until((x) => tpWindows(x) !== 'no data');
 t('DS-1770 AC1 the Token Pass row: its number, name, plan and model, ○ in both roles', rowOf(f, 'studia')?.slice(0, 79),
   row(0, '6', 'studia', 'Token Pass', 'glm-5.3', '○', '○', '').slice(0, 79));
-t('DS-1770 AC1 its windows read the dollars left and the day the credit resets', tpWindows(f), '$145.20 left · resets 17 Jan');
+t('DS-1770 AC1 its windows read the dollars left and the day the credit resets', tpWindows(f), `$145.20 left · resets ${RESET_WORDS}`);
 // AC6: m lists Token Pass's featured models, ✓ on the one it codes with, and no bench.
 await P1.pick('studia');
 t('DS-1770 the keys on a Token Pass row offer m', P1.frame().slice(-2).join(' ').includes('m model · '), true);
@@ -817,7 +817,7 @@ P1.done();
 tpKey('unread');
 const P2 = await usage();
 f = await P2.until((x) => tpWindows(x)?.startsWith('credit'));
-t('DS-1770 AC5 a remaining Vercel cannot read reads credit unknown, never $0', tpWindows(f), 'credit unknown · resets 17 Jan');
+t('DS-1770 AC5 a remaining Vercel cannot read reads credit unknown, never $0', tpWindows(f), `credit unknown · resets ${RESET_WORDS}`);
 P2.done();
 // A key Vercel refuses, or a team with no Token Pass: the row says so, but not that desk won't use it,
 // as the start gate reads only the key file for this kind.

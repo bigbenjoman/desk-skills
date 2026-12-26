@@ -5,7 +5,7 @@
 // The real pass.mjs against a local stand-in for Vercel's credits read (vercel-gateway.mjs) and a stub
 // spawn-worker.sh that asks the real worker policy, as the real one does, and records what it was given.
 // A throwaway HOME: nothing reads this computer's subscriptions, and nothing reaches Vercel or OpenCode.
-import { TPFX, startGateway } from './vercel-gateway.mjs';
+import { RESET_DAY, TPFX, startGateway } from './vercel-gateway.mjs';
 import { scratch } from './scratch.mjs';
 import { execFile, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -117,7 +117,7 @@ for (const [answer, why] of [['exhausted', 'used up'], ['low', 'below the start 
 }
 // The report's line holding `text`, from there on.
 const said = (text) => out.split('\n').map((l) => (l.includes(text) ? l.slice(l.indexOf(text)) : null)).find(Boolean) ?? null;
-t('AC7 its start line names the provider it left, the reset date and the provider it went to', said(' on #')?.split(';')[0] ?? out, ' on #3 Go Plus (moved from #2 Token Pass, out of credit until 2027-01-17)');
+t('AC7 its start line names the provider it left, the reset date and the provider it went to', said(' on #')?.split(';')[0] ?? out, ` on #3 Go Plus (moved from #2 Token Pass, out of credit until ${RESET_DAY})`);
 
 credits.pin = TPFX.active;
 add('Y-2');
@@ -129,12 +129,12 @@ t('AC5 the return is said', /fallback: new coding work goes back to #\d+ Token P
 world('off', 'exhausted');
 out = await pass();
 t('AC4 the fallback off: nothing starts', [started('Y-1'), calls('Y-1')], [['triaged', null], []]);
-t('AC4 and the report names the Token Pass reset date', /new work waits for #\d+ Token Pass, which is at its credit limit \(.*until it resets 2027-01-17\); the vendor fallback is off/.test(out), true);
+t('AC4 and the report names the Token Pass reset date', new RegExp(`new work waits for #\\d+ Token Pass, which is at its credit limit \\(.*until it resets ${RESET_DAY}\\); the vendor fallback is off`).test(out), true);
 
 world('on', 'exhausted');
 rmSync(goKey);
 out = await pass();
-t('AC4 no provider in the order usable: nothing starts, and the report names the reset date and why', [started('Y-1'), calls('Y-1'), /until it resets 2027-01-17\); no provider in the fallback order can take it \(#3 Go Plus has no key/.test(out) || said('new work waits')], [['triaged', null], [], true]);
+t('AC4 no provider in the order usable: nothing starts, and the report names the reset date and why', [started('Y-1'), calls('Y-1'), out.includes(`until it resets ${RESET_DAY}); no provider in the fallback order can take it (#3 Go Plus has no key`) || said('new work waits')], [['triaged', null], [], true]);
 
 world('on', 'remaining_null');
 out = await pass();

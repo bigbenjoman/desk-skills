@@ -381,7 +381,7 @@ G.done();
 // read under this test HOME by desk-q and by desk-env alike), answering each key as
 // fixtures/vercel-token-pass-credits.json records: 401 for a key it refuses, token_pass null for a team
 // with no Token Pass, and the active pass's credit for a scoped key, whose scope check is the 403 recorded.
-const { TPFX, startGateway } = await import('./vercel-gateway.mjs');
+const { RESET_WORDS, TPFX, startGateway } = await import('./vercel-gateway.mjs');
 const TPKEYS = { scoped: ['tp', 'scoped', 'key'].join('-'), nopass: ['tp', 'nopass', 'key'].join('-'), invalid: ['tp', 'invalid', 'key'].join('-'),
   standard: ['tp', 'standard', 'key'].join('-'), standard2: ['tp', 'standard', 'key', '2'].join('-') };
 // The scope checks the gateway served, per key: a standard key's is an inference Vercel bills, answered
@@ -448,7 +448,7 @@ f = await P.until((x) => has(x, 'studia is added'));
 t('DS-1770 AC2 the file lists it', /^\| `vercel-token-pass` \| `studia` \|/m.test(subsText()), true);
 t('DS-1770 AC2 its row: name, Token Pass, no model yet, unused for coding and reviews', head(rowOf(f, 'studia')),
   `${cellPad('studia', 25)}${cellPad('Token Pass', 14)}${cellPad('not set', 15)}${cellPad('○', 10)}${cellPad('○', 10)}`);
-t('DS-1770 AC1 AC2 its row shows the dollars left and the day the credit resets', rowOf(f, 'studia')?.slice(79).trimEnd(), '$145.20 left · resets 17 Jan');
+t('DS-1770 AC1 AC2 its row shows the dollars left and the day the credit resets', rowOf(f, 'studia')?.slice(79).trimEnd(), `$145.20 left · resets ${RESET_WORDS}`);
 t('DS-1770 AC2 with the number the panel gave it, selected', `${rowOf(f, 'studia')?.slice(2, 5).trim()} ${rowOf(f, 'studia')?.[0]}`, `${tpN} ›`);
 t('DS-1770 AC2 the line says how to code with it', hasWrapped(f, 'studia is added, unused for coding and reviews. To code with it, choose its model with m, then pin a repo to it: select the repo and press c.'), true);
 t('DS-1770 AC2 the wait is over', has(f, 'Add #'), false);
