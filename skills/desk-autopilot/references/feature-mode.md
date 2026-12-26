@@ -184,7 +184,10 @@ the end of the batch:
   base worktree the gate merges §0 Default branch in, runs §4 Install, the §4 Acceptance specs
   command once for each criterion id (the spine's, and any other a spec there is titled with), and
   §4 Typecheck, Lint and Unit tests (Jest and
-  Vitest capped at §3b's test cap), each under its lock. Its result is the queue's `gate`, and its
+  Vitest capped at §3b's test cap), each under its lock. Where §4 Related lint is set, the lint is that
+  command on the files the batch changed, or Lint in full when one of them is a lockfile or lint
+  config. It waits for memory beside the workers first (`concurrency-and-memory.md`), the log naming
+  who holds it. Its result is the queue's `gate`, and its
   output is `<state>/logs/base-gate.log`.
 - **Passed** (every spec and check passed, no spec under the acceptance directory is still
   marked expected-fail or skipped, and none of the promotion PR's own §4 Required checks is red, its
