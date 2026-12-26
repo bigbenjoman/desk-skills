@@ -125,6 +125,8 @@ const signedOutState = { state: 'signed out' };
   ctx.subscriptionHolds = [];
   ctx.loginReading = () => ({ five_hour: null, seven_day: { utilization: 0.97, resetsAt: 1900000000 }, at: Date.now() - 40_000, none: ['five_hour'] });
   preflightHitLimit(ctx, { key: 'ABC-3' }, {}, other, { type: 'seven_day', resetsAt: 1900000000 });
+  t('DS-1965 AC3 that login\'s limit is the ticket\'s reason for not starting', ctx.turnedBack?.['ABC-3'],
+    `the usage limit was met this pass: its preflight was refused at ${limitName('seven_day')} on its own login ${other.name}, which it waits for`);
   const { login, vendor, window, pct } = holdUsage(ctx.subscriptionHolds[0]);
   t('DS-1829 AC1 the record names that login and its reading, and the batch still goes on', j([login, vendor, window, pct, ctx.usageHold, ctx.usageStop]), j(['spare', 'claude', 'seven_day', 97, null, false]));
 }
@@ -351,6 +353,7 @@ const reviewCtx = (limited) => {
   const gone = codexCtx({ pro: { state: 'signed in' } });
   const g = limitPreflight(gone.ctx, 'DS-9', repoLogin(gone.ctx), () => outPre);
   t('DS-1303 AC7 a Codex preflight that finds it signed out waits for a sign-in, telling the person', `${g.noLogin} ${g.wait} ${/#1 Codex is signed out: sign it in/.test(gone.stalls[0] ?? '')}`, 'true null true');
+  t('DS-1965 AC4 the sign-in problem is the ticket\'s reason for not starting', j(gone.ctx.turnedBack ?? null), j({ 'DS-9': 'no login could start a new session: #1 Codex is signed out: sign it in' }));
   // A hold after slow starts that only the preflight met lifts by itself: a wait, never a failure or a stall.
   const heldPre = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] held: #1 Codex is held until 2026-12-24T12:10:00.000Z: x\n  HELD   FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
   const heldAt = codexCtx({ pro: { state: 'signed in' } });

@@ -48,6 +48,8 @@ q add RR-1; q set RR-1 state=triaged lane=A branch=fix/RR-1
 refused_pass RR-1
 check "DS-752 AC1 a refused state=running write starts no worker, and the failed line names the ticket and says so" \
   '[ "$(spawns_of RR-1)" = 0 ] && [ "$(field RR-1 state)" = "\"triaged\"" ] && [ "$(field RR-1 session_id)" = null ] && [ "$(field RR-1 spawn_failed)" = null ] && echo "$out" | grep -q "RR-1: queue write refused, not recorded, so no worker was started — set state=running" && ! echo "$out" | grep -q "spawned: RR-1"'
+check "DS-1965 AC5 the why-idle line gives the refused write as that ticket's reason" \
+  'echo "$out" | grep -q "why idle: .*RR-1: its queue write was refused, so no worker was started: queue.json is locked by pid 1" && ! echo "$out" | grep -q "no reason recorded"'
 check "issue-1587 a local start refused after its worktree is set up records no place at start, so a cloud-able ticket stays cloud-able" '[ "$(field RR-1 start_place)" = null ]'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-752 AC2 with the queue writable again, the next pass starts exactly one worker" '[ "$(spawns_of RR-1)" = 1 ] && [ "$(field RR-1 state)" = "\"running\"" ]'
@@ -75,6 +77,8 @@ printf '# RR-4\n\nSource: the user, in this conversation\n\nMake the widget save
 refused_pass RR-4
 check "DS-752 AC5 a cloud ticket whose state=running write is refused starts no cloud session" \
   '[ ! -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"triaged\"" ] && [ "$(field RR-4 cloud)" = null ] && echo "$out" | grep -q "RR-4: queue write refused, not recorded, so no cloud session was started"'
+check "DS-1965 AC5 and so for a cloud start's refused write" \
+  'echo "$out" | grep -q "why idle: .*RR-4: its queue write was refused, so no cloud session was started: queue.json is locked by pid 1"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-752 AC6 with the write recorded, the cloud session starts and is recorded running" \
   '[ -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"running\"" ] && [ "$(field RR-4 stage)" = "\"cloud\"" ] && [ "$(field RR-4 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ] && echo "$out" | grep -qE "RR-4 in a cloud session on login [a-z]* on #[0-9]+ Claude[^:]*: https://claude.ai/code/"'

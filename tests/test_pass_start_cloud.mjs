@@ -183,6 +183,8 @@ calls();
 
 // DS-1480: a session starts only in the repo's own environment. Without one, a first session goes back to
 // wait for a local worker, placed here and saying why, and claude --cloud is never run.
+// DS-1965 AC2: the reason such a ticket has where no local worker takes it that pass.
+const handedBack = (key, why) => j({ [key]: `not started in the cloud, since ${why}, so it waits to start on this computer` });
 const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 'location=auto', 'requeued_at=<at>', `start_place=${j({ where: 'local', why, at: '<at>' })}`]]);
 {
   const { ctx, rec } = cloudCtx(stateDir(), { E: { ...cloudCtx('').ctx.E, cloudEnvironment: () => ({ ...OWN_ENV, id: null }) } });
@@ -190,6 +192,10 @@ const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 
   t('DS-1480 AC2 with no environment id the ticket is placed here, saying the repo has none of its own', at(rec.q), localPlace('K-6', NO_OWN_ENV));
   t('DS-1480 AC2 and no session is started, recorded running, parked or counted', `${calls().length} ${rec.running.length} ${ctx.report.parked.length} ${ctx.cloudSpawned}`, '0 0 0 0');
   t('DS-1480 AC2 the report says it runs here', ctx.report.advanced[0], `K-6: not started in the cloud: ${NO_OWN_ENV}. It runs on this computer instead`);
+  t('DS-1965 AC2 being handed back is its reason for not starting', j(ctx.turnedBack ?? null), handedBack('K-6', NO_OWN_ENV));
+  const dry = cloudCtx(stateDir(), { dry: true, E: ctx.E }).ctx;
+  spawnCloud(dry, { key: 'K-6', branch: 'task/K-6-x' }, pick);
+  t('DS-1965 AC2 in a dry run too', j(dry.turnedBack ?? null), handedBack('K-6', NO_OWN_ENV));
 }
 {
   const { ctx, rec } = cloudCtx(stateDir());
@@ -230,7 +236,8 @@ const pinnedHere = (key, why) => ['set', key, 'location=local', `start_place=${j
   writeFileSync(join(ctx.state, 'handoffs', 'K-11.json'), j({ ticket: 'K-11', criteria: ['AC1: it works'] }));
   spawnCloud(ctx, { key: 'K-11', branch: 'task/K-11-x', state: 'triaged', handoff: 'pending', handoff_stage: 7 }, pick, { handoff: true });
   t('DS-1480 AC2 a handoff with no environment id is pinned here, saying why, not parked', at(rec.q), j([pinnedHere('K-11', NO_OWN_ENV)]));
-  t('DS-1480 AC2 and starts nothing or parks', `${calls().length} ${rec.running.length} ${ctx.report.parked.length}`, '0 0 0');
+  t('DS-1965 AC2 and being handed back is its reason for not starting', j(ctx.turnedBack ?? null), handedBack('K-11', NO_OWN_ENV));
+  t('DS-1480 AC2 and starts nothing or parks',`${calls().length} ${rec.running.length} ${ctx.report.parked.length}`, '0 0 0');
   t('DS-1480 AC2 the report says it runs here', ctx.report.advanced[0],
     `K-11: its handoff not started in the cloud: ${NO_OWN_ENV}. Pinned to this computer (queue.mjs set K-11 location=auto clears that), where a local worker carries it on`);
 }

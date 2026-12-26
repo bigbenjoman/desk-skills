@@ -2,8 +2,8 @@
 # suite: pass: spawns (the memory ladder, the soft deadline, placeholder branches, Test sign-in, --batch)
 # layer: L3
 # budget: 100 DS-1858 (81 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
-# pass.mjs deciding what starts: the memory ladder, a pass past its soft deadline, a branch with a
-# placeholder left in, a ticket that renders with §4 Test sign-in unset, and --batch. The first of five
+# pass.mjs deciding what starts: the memory ladder, a pass past its soft deadline, an environment outage,
+# a branch with a placeholder left in, a ticket that renders with §4 Test sign-in unset, and --batch. The first of five
 # parts: cloud workers are tests/test_pass_spawns_cloud.sh; refused spawn writes, the test lock queue,
 # kept worktrees, recoveries, read-only clones and links tests/test_pass_spawns_recovery.sh; tracker
 # steps, per-file budgets and conflicts tests/test_pass_spawns_files.sh; screenshots, follow steps,
@@ -58,6 +58,24 @@ check "DS-1827 AC1 the next pass's decision record has SD-1 started, and no room
   '[ "$(wc -l < "$T/state-sd/pass-decisions.jsonl")" -eq 2 ] && tail -n 1 "$T/state-sd/pass-decisions.jsonl" | jq -e "(.candidates | map(select(.key == \"SD-1\")) | .[0].verdict == \"started\") and (has(\"rooms\") | not)" >/dev/null'
 check "pass soft deadline: its heartbeat records when the supervisor kills it, about the limit after the pass, so its batch reads live until then" \
   'node -e "const b = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const d = Date.parse(b.until) - Date.parse(b.pass); process.exit(d > 1100e3 && d <= 1200e3 ? 0 : 1)" "$T"/state-sd/orchestrators/*.json'
+
+# ---- DS-1965: an environment outage (every preflight check unanswered, and a probe start failing too)
+# stops the spawn loop at the first ticket, and is the reason given for it and for the one never reached.
+export DESK_QUEUE="$T/queue-eo.json" DESK_AUTOPILOT_STATE="$T/state-eo"
+mkdir -p "$T/state-eo/logs"
+q init eo; q set-batch concurrency=2
+q add EO-1; q set EO-1 state=triaged branch=fix/EO-1
+q add EO-2; q set EO-2 state=triaged branch=fix/EO-2
+cp "$T/desk/bin/spawn-worker.sh" "$T/spawn-worker.saved"; cp "$T/stub/claude" "$T/claude.saved"
+cat > "$T/desk/bin/spawn-worker.sh" <<'SPAWN'
+echo "  W_IN   ?        FAIL (wanted OK)"; echo "  DENY   ?        FAIL (wanted BLOCKED)"
+echo "[preflight] FAILED — refusing to spawn $1" >&2; exit 1
+SPAWN
+printf '#!/bin/sh\n[ "$1" = -p ] && { echo "EIO: i/o error, read" >&2; exit 1; }\necho "[]"\n' > "$T/stub/claude"
+age_probes; out=$(node "$B/pass.mjs" 2>&1)
+cp "$T/spawn-worker.saved" "$T/desk/bin/spawn-worker.sh"; cp "$T/claude.saved" "$T/stub/claude"; age_probes
+check "DS-1965 AC1 a spawn loop stopped by an environment outage gives it as the reason for every ticket left waiting" \
+  '[ "$(field EO-1 state)" = "\"triaged\"" ] && [ "$(field EO-2 state)" = "\"triaged\"" ] && echo "$out" | grep -qE "why idle: 2 eligible ticket\(s\) spawned nothing — claude cannot start on this computer since .*EIO: i/o error, read.*, an environment outage" && ! echo "$out" | grep -q "no reason recorded"'
 
 # ---- DS-346: a queued branch with a convention placeholder left in, and no worktree yet, is
 # rebuilt from the key and the triage summary before the worktree is set up. A kept worktree's is not.

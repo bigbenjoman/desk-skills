@@ -4,6 +4,8 @@ import {
   passCtx,
   queueCommand,
   refusedLine,
+  startNotRecorded,
+  turnBack,
 } from '../desk/bin/pass/ctx.mjs';
 import { queueWriter } from '../desk/bin/queue-writer.mjs';
 import {
@@ -139,8 +141,19 @@ const fakeWriter = ({ direct = false, refuse = null } = {}) => {
   ctx.loginRefused.push('ABC-2');
   t('DS-1855 AC3 an accidental no-login names the tickets it stopped, not those waiting for the hold', j(ctx.idleLogin()), j({ why: 'o/r: signed out of work', keys: ['ABC-2'], stopped: false }));
   ctx.noLoginWhy = ctx.loginHeld;
-  ctx.limitStop = true;
+  ctx.limitStop = 'ABC-1';
   t('DS-1855 AC3 a start refused at a vendor\'s limit names that hold, each ticket it stopped, and that the loop ended there', j(ctx.idleLogin()), j({ why: ctx.loginHeld, keys: ['ABC-2', 'ABC-1'], stopped: true }));
+}
+
+// DS-1965: a start turned back keeps its ticket's reason, which the why-idle line gives.
+{
+  const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => fakeWriter(), run: () => null, flushLines: () => [] });
+  const args = ['set', 'ABC-1', 'state=running'];
+  t('DS-1965 AC5 a start whose queue write was refused is reported, and is not to go on',
+    j([startNotRecorded(ctx, args, 'no worker was started', 'x\nthe queue is locked'), ctx.report.failed]), j([false, [refusedLine(args, 'not recorded, so no worker was started', 'the queue is locked')]]));
+  t('DS-1965 AC5 and the refused write is its reason', j(ctx.turnedBack), j({ 'ABC-1': 'its queue write was refused, so no worker was started: the queue is locked' }));
+  turnBack(ctx, 'ABC-2', 'why');
+  t('DS-1965 each ticket keeps its own reason', j(Object.keys(ctx.turnedBack)), j(['ABC-1', 'ABC-2']));
 }
 
 console.log(fails ? `\n${fails} failure(s)` : '\nall passed');
