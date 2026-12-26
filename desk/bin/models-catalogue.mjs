@@ -210,13 +210,13 @@ function confirm(owner, usage, id, was, started, now) {
 
 // ---- a refresh -------------------------------------------------------------------------------------------
 // The delay a provider asks for, in ms from `now`, or null where it asks for none that can be read.
-function retryAfterMs(value, now) {
+export function retryAfterMs(value, now) {
   const v = String(value ?? '').trim();
   if (!v) return null;
   const ms = /^\d+$/.test(v) ? Number(v) * 1000 : Date.parse(v) - now;
   return Number.isNaN(ms) ? null : Math.min(Math.max(ms, 0), MAX_DELAY_MS);
 }
-const passing = (e) => ['timeout', 'transport_error'].includes(e.reason) || (e.reason === 'http_refused' && (e.http >= 500 || [408, 425, 429].includes(e.http)));
+export const passing = (e) => ['timeout', 'transport_error'].includes(e.reason) || (e.reason === 'http_refused' && (e.http >= 500 || [408, 425, 429].includes(e.http)));
 
 // The feed's answer (boundedFetch), a 304 where its last one, tagged `etag`, still stands. A passing failure
 // is tried again twice, no sooner than the provider asks this refresh or, by `waiting`, another one meanwhile.
@@ -279,15 +279,18 @@ export async function refresh(owner, id, { usage, env = process.env, fetch = glo
 // ---- an import -------------------------------------------------------------------------------------------
 export const only = (o, keys) => isObject(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
 const webAddress = (v) => { try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password; } catch { return false; } };
-// The licensed document `data` is the text of: { v: 1, source, … } of exactly `keys`, its source of exactly `sourceKeys`,
-// from a web address and under rights that stand at `now`. Any other is refused.
-export function licensedDocument(data, now, keys, sourceKeys) {
+// The licensed document `data` is the text of: { v: 1, source, … } of exactly `keys`, its source of exactly `sourceKeys`
+// but for an `archive`, the web address of a public archive's copy, where `archived` allows one, from a web address and
+// under rights that stand at `now`. Any other is refused.
+export function licensedDocument(data, now, keys, sourceKeys, { archived = false } = {}) {
   if (Buffer.byteLength(data) > MAX_BYTES) refuse('response_too_large');
   let d;
   try { d = JSON.parse(data); } catch { refuse('invalid_schema'); }
   if (d?.v !== 1 || !isObject(d.source)) refuse('invalid_schema');
   checkRights({ rights_until: undefined, ...d.source }, now);
-  if (!only(d, keys) || !only(d.source, sourceKeys) || !webAddress(d.source.url)) refuse('invalid_schema');
+  const { archive, ...source } = d.source;
+  if (archive !== undefined && (!archived || !webAddress(archive))) refuse('invalid_schema');
+  if (!only(d, keys) || !only(source, sourceKeys) || !webAddress(source.url)) refuse('invalid_schema');
   return d;
 }
 

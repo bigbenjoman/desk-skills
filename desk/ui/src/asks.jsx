@@ -2,7 +2,7 @@
 // `asks`, ask-groups.mjs inboxAsks). A group's answer is sent once, and ask-groups records it on every member; one
 // that is a single item of the list is answered in that item's own detail.
 import { useEffect, useRef, useState } from 'react';
-import { TextLink } from './boards.jsx';
+import { Afresh, TextLink } from './boards.jsx';
 import { useWritesBlocked } from './connection.jsx';
 import { Kbd } from './frame.jsx';
 import { AnswerCard, shellArg, useAnswerKeys } from './inbox.jsx';
@@ -91,13 +91,15 @@ export function AskDetail({ ask, compact, answered, result, changed = false, off
   const why = blocked ?? (!o ? 'Choose an answer first.' : o.needs_text && !text.trim() ? 'Write your answer first.' : null);
   const closed = busy || changed || !!answered, go = () => { if (!why && !closed) send(o.action, words); };
   const { hint, choose, press } = useAnswerKeys({ act: go, why, closed, options, setChosen, blocked: closed });
+  // What the list says of it, which sets where each part stands: when that changes, they are drawn afresh.
+  const says = JSON.stringify([ask, changed, ask.members.map((m) => m.items.some(has))]);
   const LABEL = 'text-[11px] font-semibold tracking-[.07em] text-muted-fg uppercase';
   return (
     <article aria-label={`${ask.title} detail`} data-ask-detail={ask.seen} className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center gap-2 border-b border-border px-5 pt-3.5 pb-3 text-[12.5px] text-muted-fg">
-        <span className="min-w-0 truncate text-[13px] font-semibold text-needs">◆ {ask.title}</span><span className="ml-auto shrink-0">frees {plural(ask.tickets, 'ticket')}</span>
+        <span className="min-w-0 truncate text-[13px] font-semibold text-needs">◆ {ask.title}</span><span key={ask.tickets} className="ml-auto shrink-0">frees {plural(ask.tickets, 'ticket')}</span>
       </header>
-      <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}>
+      <div className={`min-h-0 flex-1 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}><Afresh by={says} className="flex flex-col gap-4">
         <section className="flex flex-col gap-1" aria-labelledby="ask-members">
           <span id="ask-members" className={LABEL}>Your answer goes to {everyone(ask)}</span>
           <ul aria-labelledby="ask-members" className="flex flex-col">
@@ -153,7 +155,8 @@ export function AskDetail({ ask, compact, answered, result, changed = false, off
               </div>
             )}
           </section>
-        )}      </div>
+        )}
+      </Afresh></div>
     </article>
   );
 }

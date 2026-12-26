@@ -119,7 +119,8 @@
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs) and each repo's
 // unblock map (unblock-refresh.mjs), and the first of a UTC day records each subscription's quota use (quota-snapshot.mjs).
-// The first of a local day on this computer builds the Models screen's routes (models-routes.mjs).
+// The first of a local day on this computer builds the Models screen's routes (models-routes.mjs),
+// and once a week one looks for coding scores in Common Crawl's archive (models-archive.mjs).
 // After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
@@ -222,7 +223,7 @@ import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, prune
 import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
-import { routesDue } from './models-owner.mjs';
+import { archiveDue, routesDue } from './models-owner.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
 import { asker } from './subcommands.mjs';
 import { supervisorUsage } from './supervisor-commands.mjs';
@@ -1143,6 +1144,8 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   // After the passes and the maps, which leave the evidence it reads: before them, the first round after the
   // computer slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence
   // is still to come.
+  // A computer's first look in the archive is made before that check asks for it.
+  modelsArchive(batches[0].state);
   if (!named && ran) promiseCheck(batches[0].state, start);
   roadmapSync(batches[0].state);
   // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
@@ -1383,6 +1386,9 @@ const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-
 const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
 // Which scored models the subscriptions offer, for the desk app's Models screen, once a local day per computer.
 const modelsRoutes = (standing) => { if (routesDue()) dailyRun(standing, 'models routes', 'models-routes.mjs', 5 * 60 * 1000); };
+// The coding scores Common Crawl's archive holds, for the same screen: a look a week after the last one completed, on
+// this computer, whose slow index can take a few minutes.
+const modelsArchive = (standing) => { if (archiveDue()) dailyRun(standing, 'models archive', 'models-archive.mjs', 5 * 60 * 1000); };
 
 // The machine's load record (machine-load.mjs loadTick): a sample at most every 5 minutes, shared by every
 // repo's supervisor, and each finished hour rolled up. Only a failure is logged. AUTOPILOT_MACHINE_LOAD=off

@@ -40,6 +40,26 @@ export function routesDue(day = localDay()) {
   try { return ownersHere().length > 0; } catch { return false; }
 }
 
+// What the last look for archived scores came to (models-archive.mjs), kept beside `owner`'s snapshots, and whether
+// another is due: a week after the last one completed, and no more than one a day where one did not.
+const ARCHIVE_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
+export const archiveStamp = (owner) => join(modelsDir(owner), 'archive.json');
+export function archiveDue(now = Date.now()) {
+  const { owner } = sessionOwner();
+  try { if (!owner || !ownersHere().includes(owner)) return false; } catch { return false; }
+  try {
+    const { day, checked_at } = JSON.parse(readFileSync(archiveStamp(owner), 'utf8'));
+    return day !== localDay(new Date(now)) && !(Date.parse(checked_at) > now - ARCHIVE_EVERY_MS);
+  } catch { return true; }
+}
+// What the promises check asks (promises.mjs): since when no look has been made, by its stamp, which each one writes as it
+// starts, or null where none ever was. No gap where this computer reads for no owner with data here, as none is due.
+export function archiveGaps() {
+  const { owner } = sessionOwner();
+  if (!owner || !ownersHere().includes(owner)) return { gaps: [] };
+  return { gaps: [{ name: 'Common Crawl\'s archive', why: 'Common Crawl\'s archive has not been looked in', since: statSync(archiveStamp(owner), { throwIfNoEntry: false })?.mtimeMs ?? null }] };
+}
+
 // The owners with a revision here that this computer does not read for, or null where they cannot be listed.
 export function othersHere() {
   const { owner } = sessionOwner();

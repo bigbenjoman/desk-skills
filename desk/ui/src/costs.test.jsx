@@ -297,6 +297,36 @@ describe('Usage: tokens by day and top tickets', () => {
     expect([...document.querySelectorAll('[data-bill]')].map((r) => r.dataset.bill)).toEqual(['default', 'ai-agents', 'studia-web', 'total']);
   });
 
+  it('DS-1974 AC1: Bills is drawn afresh when a bill is read or a note changes, focus kept, and not for a figure or an opened fold', () => {
+    const rows = [{ name: 'default', total: 441 }, { name: 'studia-web', total: 110, note: 'Pro plan' }, { name: 'idle', total: 0 }];
+    const bills = (more) => <BillsTab read={{ infra: { ...BILLS, stale: [], rows, ...more } }} />;
+    const { rerender } = render(bills());
+    const row = () => document.querySelector('[data-bill="studia-web"]'), fold = () => document.querySelector('[data-zeros]');
+    let was = row();
+    const kept = () => { const same = was === row(); was = row(); return same; };
+    act(() => fold().focus());
+    rerender(bills({ total: 700, header: 'Charged $700.00' }));
+    fireEvent.click(fold());
+    expect(kept()).toBe(true);
+    // A note may take another line.
+    rerender(bills({ rows: rows.map((r) => (r.note ? { ...r, note: `${r.note}, with three more seats added since the last bill` } : r)) }));
+    expect([kept(), document.activeElement === fold(), fold().getAttribute('aria-expanded')]).toEqual([false, true, 'true']);
+    // The summary's extra line.
+    rerender(bills({ rows: [...rows, { name: 'ai-agents', total: null, unread: true }] }));
+    expect(kept()).toBe(false);
+    expect(document.querySelector('[data-bills-summary]').textContent).toContain('1 bill not read');
+    rerender(bills());
+    expect(kept()).toBe(false);
+  });
+
+  it('DS-1974: the tokens total is one line, whole in its title', () => {
+    const total = { ...WINDOW(7, null).total, unpriced: 2 };
+    render(<TokensCard {...{ days: 7, setDays: vi.fn(), repo: null, setRepo: vi.fn(), repos: [] }} read={{ tokens: { ...WINDOW(7, null), total } }} />);
+    const line = document.querySelector('[data-tokens-total]');
+    expect([line.className.includes('truncate'), line.title]).toEqual([true, line.textContent]);
+    expect(line.title).toContain('1 unknown, not counted · 2 Codex rounds with no known cost');
+  });
+
   it('DS-1851: a budget\'s line is drawn afresh when its share changes', () => {
     const budgets = (used) => <Budgets read={{ budgets: [{ slug: SLUG, name: 'desk-skills', budget_usd: 400, used }] }} held={1} />;
     const line = () => document.querySelector('[data-budget-line]');
