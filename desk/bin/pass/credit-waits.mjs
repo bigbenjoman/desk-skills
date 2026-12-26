@@ -9,6 +9,7 @@ import { creditKind, creditType } from '../usage-limit.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
 import { pinnedToTokenPass, recordedVendor } from '../worker-policy.mjs';
+import { turnBack } from './ctx.mjs';
 import { offPinSub, startDecides } from './limit-chain-run.mjs';
 import {
   creditBack,
@@ -110,6 +111,7 @@ export function sayResumeWait(ctx, t, model, { why, check }) {
   const go = t.login?.go ?? null;
   const full = go ? goResumeHeld(ctx, go, check) : null;
   if (full) ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full}`));
+  turnBack(ctx, t.key, full ? `the usage limit was met this pass: its session waits for ${full}` : `no login could start a new session: ${go?.label ?? model}, where its session runs, refuses a start: ${why}`);
   ctx.sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${why}; it waits to resume on the next pass`);
 }
 

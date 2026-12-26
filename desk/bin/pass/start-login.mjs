@@ -159,7 +159,12 @@ export function movedPick(ctx, moved) {
 export function recordedPick(ctx, gate, key) {
   const label = subTitle(gate.sub);
   if (gate.kind === 'limit') { recordedWait(ctx, key, `waits for ${label}, which is ${gate.why}`, goHold(gate)); return null; }
-  if (gate.why) { ctx.personStall(`${key}: its next session runs on ${label}, where it started, which ${gate.kind === 'start' ? 'cannot start it' : 'refuses its key'}: ${gate.why}; it waits until that is put right`); return null; }
+  if (gate.why) {
+    const why = `its next session runs on ${label}, where it started, which ${gate.kind === 'start' ? 'cannot start it' : 'refuses its key'}: ${gate.why}`;
+    turnBack(ctx, key, `no login could start a new session: ${why}`);
+    ctx.personStall(`${key}: ${why}; it waits until that is put right`);
+    return null;
+  }
   const pick = goPick(ctx, gate);
   return pick && { ...pick, recorded: key, line: `${pick.line} (where its ticket started)` };
 }
@@ -348,10 +353,11 @@ function preflightOnce(ctx, key, wt, workerEnv, drawnFinder) {
 // run on another login, so `ctx.noLoginWhy` stays unset and a signed-out login is still said.
 export function goResumeHitLimit(ctx, t, cost, go, why = null) {
   ctx.logPreflight(t.key, cost, { resume: true });
-  const wait = `${t.key}: waits for ${go.label}, whose preflight was refused at its usage limit (${why ?? 'no reason given'})`;
-  ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: ${wait}`));
+  const wait = `waits for ${go.label}, whose preflight was refused at its usage limit (${why ?? 'no reason given'})`;
+  turnBack(ctx, t.key, `the usage limit was met this pass: its session ${wait}`);
+  ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: ${t.key}: ${wait}`));
   recordHold(ctx, goRefused(ctx, go));
-  ctx.sayWait('usage-reset', wait);
+  ctx.sayWait('usage-reset', `${t.key}: ${wait}`);
 }
 // A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.

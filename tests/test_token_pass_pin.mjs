@@ -262,6 +262,37 @@ rmSync(REFUSE);
 // The last pass's why-idle line: whether it gave one, and whether that line names each of `keys` with a reason.
 const idleLine = () => out.split('\n').find((l) => l.includes('why idle: ')) ?? '';
 const report = { spawnedNone: () => idleLine() !== '' && !out.includes('no reason recorded'), reasons: (...keys) => keys.map((k) => new RegExp(`\\b${k}\\b[^;]*: `).test(idleLine())) };
+// A session whose own provider alone refuses it: a resume, by its preflight or by a missing key, and a restart at
+// Stage 3 for a changed Decision, known only once its start has a slot. One worker at once, over three passes.
+{
+  const oneSlot = (k) => { const q = queue(); for (const x of Object.values(q.tickets)) if (x.state === 'running') x.state = 'done'; writeFileSync(QF, JSON.stringify({ ...q, ...ONE, tickets: { ...q.tickets, ...(k ? { [k]: NEW(k) } : {}) } })); };
+  const RESTART = { result: { pr: 9 }, decisions_seen: '2026-12-20T00:00:00.000Z' };
+  const noted = () => { mkdirSync(join(state, 'tickets'), { recursive: true }); writeFileSync(join(state, 'tickets', 'M-1.md'), '# M-1\n\n## Decisions\n\n- 2026-12-26: use the new name\n'); };
+  const LIMIT = /M-1: the usage limit was met this pass: /, KEY = /M-1: no login could start a new session: /;
+  for (const [name, next, refuse, how, why] of [
+    ['a resume its preflight refuses at the limit', RESUME, () => writeFileSync(REFUSE, GO_MODEL), 'resume', LIMIT],
+    ['a resume with its key missing', RESUME, () => rmSync(goKey), 'resume', KEY],
+    ['a restart at Stage 3 with its key missing', RESTART, () => rmSync(goKey), 'stage 3', KEY]]) {
+    refuse();
+    await later('active', { 'M-1': [GO_LOGIN, next] }, () => { oneSlot('Y-1'); noted(); });
+    const seen = [started('Y-1')];
+    oneSlot('Y-2');
+    out = await pass();
+    seen.push(started('Y-2'));
+    t(`${name} on its own provider gives back the one slot, which new work on the pin takes, pass after pass`, [seen, queue().tickets['M-1'].state], [[['running', 'tp'], ['running', 'tp']], 'triaged']);
+    oneSlot();
+    out = await pass();
+    t(`... and with nothing else to start, the pass says what held it`, [report.spawnedNone(), why.test(idleLine()) || idleLine()], [true, true]);
+    rmSync(REFUSE, { force: true });
+    writeFileSync(goKey, 'sk-go\n', { mode: 0o600 });
+    out = await pass();
+    t(`... and with that provider taking starts again, it goes on there`, [queue().tickets['M-1'].state, calls('M-1').at(-1)], ['running', `${how}|${GO_MODEL}|${goKey}`]);
+  }
+  writeFileSync(REFUSE, TP_MODEL);
+  await later('active', { 'P-3': [TP_LOGIN, RESUME] }, () => oneSlot('Y-1'));
+  t('a resume the pin itself refuses keeps its slot, as new work would meet the same limit', [queue().tickets['P-3'].state, calls('P-3').length, started('Y-1'), calls('Y-1')], ['triaged', 1, ['triaged', null], []]);
+  rmSync(REFUSE);
+}
 // The accounts the subscriptions spend, some another computer's: a session there starts nothing here.
 {
   const subsWas = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');

@@ -216,7 +216,9 @@ export async function resumeKilled(ctx, t) {
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
   const asked = isEndpointModel(model) ? await resumeGate(ctx, t, model) : null;
-  if (asked?.why) { sayResumeWait(ctx, t, model, asked); return 'usage_limit'; }
+  // A refusal by a subscription new work does not start on holds this session alone, so the next ticket takes its slot.
+  const heldAs = (go ? ctx.repoGo?.sub?.dir === go.key_file : ctx.onRepoLogin?.(login) ?? true) ? 'usage_limit' : 'own_limit';
+  if (asked?.why) { sayResumeWait(ctx, t, model, asked); return go ? heldAs : 'own_limit'; }
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
   const drawn = !go && !t.model_fallback && !(t.fix && !t.fix.finished) && parseInt(t.stage, 10) >= 7 ? textModel(t, model)?.env : null;
   const textEffort = drawn?.AUTOPILOT_EFFORT && drawn.AUTOPILOT_MODEL === model ? { AUTOPILOT_EFFORT: drawn.AUTOPILOT_EFFORT } : {};
@@ -228,7 +230,7 @@ export async function resumeKilled(ctx, t) {
   if (pre.limit) {
     if (go) goResumeHitLimit(ctx, t, pre.cost, go, pre.limitWhy);
     else preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails, null, null, { resume: true });
-    return 'usage_limit';
+    return heldAs;
   }
   if (pre.failure) {
     logPreflight(t.key, pre.cost, { resume: true });

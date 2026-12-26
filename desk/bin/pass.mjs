@@ -6674,8 +6674,7 @@ const EXPEDITE_SAID = EXPEDITE_SLOT?.extra && !EXTRA_SLOT ? null : EXPEDITE_SLOT
 let attempts = 0;
 // Gives back the slot ticket `t`'s start took and was held in: an expedited ticket's extra slot is its own again, offered to no other.
 const giveSlotBack = (t) => {
-  attempts -= 1;
-  if (t.key === EXPEDITE_SLOT?.key) [EXPEDITE_TOOK, EXPEDITE_WHY] = [false, CTX.turnedBack[t.key] ?? null];
+  attempts -= 1; if (t.key === EXPEDITE_SLOT?.key) [EXPEDITE_TOOK, EXPEDITE_WHY] = [false, CTX.turnedBack[t.key] ?? null];
   if (isBaseRedRepair(t)) { if (REPAIR_GIVEN === t.key) REPAIR_GIVEN = null; if (CTX.turnedBack[t.key]) REPAIR_HELD.set(t.key, CTX.turnedBack[t.key]); }
 };
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
@@ -7611,9 +7610,10 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pick.chain && resumed.stage && !(pick.go && t.login_moved?.to)) { sayWait('usage-reset', `${t.key}: resumes at Stage ${resumed.stage}, which waits for ${limitName(t.usage_paused?.type ?? USAGE_HOLD?.type)}; the fallback order takes new coding work only`); launch.end('usage_limit', { preflight: null, pre: null }); continue; }
   if (pick.codex && resumed.stage && !pick.moved) pick = reviewOf(CTX, pick);
   // A round asked for as a later stage that resumeRound sent back to Stage 0 is a fresh Codex build on a
-  // Codex repo (stagePick): its login is that subscription's again, or it waits for it.
-  pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) });
-  if (!pick) { CW.pinRefused(CTX, t); loginRefused.push(t.key); launch.end('no_login', { preflight: null, pre: null }); continue; }
+  // Codex repo (stagePick): its login is that subscription's again, or it waits for it. One only its recorded provider (`own`) refuses waits alone, its slot given back.
+  const at = { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) }, own = LC.stageGate(CTX, CHAIN_IN.pin, t, pick, at);
+  pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, at);
+  if (!pick) { launch.end(own?.kind === 'limit' ? 'usage_limit' : 'no_login', { preflight: null, pre: null }); if (own) giveSlotBack(t); else { CW.pinRefused(CTX, t); loginRefused.push(t.key); } continue; }
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
   // (limitPreflight).
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));

@@ -19,6 +19,7 @@ import {
   movedStart,
   offPinSub,
   spendMoveMarks,
+  stageGate,
   stagePick,
 } from '../desk/bin/pass/limit-chain-run.mjs';
 import {
@@ -354,6 +355,8 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const settle = (gate, stage, from = startPick(make())) => stagePick(make(), pin(gate), PR, from, { stage, fixing: false });
   t('AC4 a restart at Stage 3 goes to where its ticket started, waiting there at its limit, and one at Stage 0 to the pin',
     j([settle({}, '3')?.go?.name, settle(FULL, '3'), settle(FULL, null)?.go?.name, settle({}, null, of(PR))?.go?.name]), j(['go1', null, 'tp', 'tp']));
+  const gated = (stage, from = startPick(make())) => stageGate(make(), pin(FULL), PR, from, { stage, fixing: false })?.kind ?? null;
+  t('such a wait at Stage 3 is that provider\'s alone; a refusal at Stage 0, or once its own pick is taken, is not', j([gated('3'), gated(null), gated('3', of(PR))]), j(['limit', null, null]));
   waits.length = 0; held.length = 0;
   t('AC4 new work, a ticket on the pin, one from Codex and one whose provider is gone do not',
     j([of({ ...M, handoff: null }), of({ ...M, login: { go: { model: pinned.model } } }), of({ ...M, login: { codex: { name: 'cx' } } }), laterStart(make(), { recorded: {} }, M, dir)].map((x) => x === undefined)), j([true, true, true, true]));
