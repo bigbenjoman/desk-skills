@@ -1,26 +1,23 @@
 // suite: desk-ui's memory under its worst load: the feed rebuilding and every heavy read running at once, over a large state
 // layer: L2
-// covers: desk/bin/desk-ui-offthread.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-events.mjs desk/bin/desk-ui-probes.mjs desk/bin/desk-ui-timing.mjs
+// covers: desk/bin/desk-ui-offthread.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-costs.mjs desk/bin/desk-ui-events.mjs desk/bin/desk-ui-probes.mjs desk/bin/desk-ui-timing.mjs
 // budget: 150 DS-1986 (the server, its reader threads and LOAD_S of back-to-back reads are the load itself)
 // `desk-ui.mjs serve` runs in a process of its own with the node flags and environment launchd gives it, over
 // a throwaway HOME: three repos with long queues and archives, triage records, worker logs and usage ledgers
 // at real sizes. For LOAD_S the repos' queues change in turn, one every WRITE_MS, so the feed keeps rebuilding
 // and no repo's panes are held for long, a window keeps the change stream open, and READERS loops read the
 // heavy screens without rest.
-import { spawn } from 'node:child_process';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { cleanEnv } from './desk_q_env.mjs';
+import { join } from 'node:path';
 import { qPath, rssOf, ticketRepos, usageRow, withLogs, world } from './desk_q_setup.mjs';
-import { call as callPort, eventStream, freePort } from './local-http.mjs';
+import { serveUi } from './desk_ui_serve.mjs';
+import { eventStream } from './local-http.mjs';
 import { MEMORY_BUDGET, mb } from '../desk/bin/desk-ui-timing.mjs';
 
 const LOAD_S = 40, READERS = 4, WRITE_MS = 300, PROBE_MS = 50, HEALTH_MS = 2000, ANSWER_MS = 1000;
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
-const SERVER = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-ui.mjs');
 
 // ---- the state
 const TEXT = 'The reader keeps its own copy of the queue, so two windows never disagree about a ticket. '.repeat(12);
@@ -42,35 +39,15 @@ REPOS.forEach((name, r) => {
 const costs = join(W.env.HOME, '.desk-autopilot', 'costs');
 mkdirSync(costs, { recursive: true });
 writeFileSync(join(costs, 'usage.jsonl'), lines(6000, (i) => usageRow(i, { at: ago(i), repo: 'load-a', key: `L0-${i % LIVE}` })));
-for (const [cli, says] of [['claude', '[]'], ['codex', ''], ['gh', '[]'], ['opencode', '']]) writeFileSync(join(W.T, 'bin', cli), `#!/bin/sh\necho '${says}'\n`, { mode: 0o755 });
 
-// ---- the server, as launchd runs it
-const { JOB } = await import('../desk/bin/desk-ui.mjs');
-const PORT = await freePort(), ORIGIN = `http://127.0.0.1:${PORT}`, TOKEN = `tok${'e5'.repeat(30)}`;
-writeFileSync(join(W.env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
-const child = spawn(process.execPath, [...JOB.nodeArgs, SERVER, 'serve'], { env: cleanEnv({ ...W.env, ...JOB.vars, DESK_UI_TEST_PORT: String(PORT) }), cwd: W.T, stdio: ['ignore', 'ignore', 'pipe'] });
-let err = '', ended = null;
-child.stderr.on('data', (d) => { err += d; });
-child.on('close', (code, signal) => { ended = signal ?? code; });
-process.on('exit', () => { try { child.kill('SIGKILL'); } catch { /* gone */ } });
-const call = (method, path, opts) => callPort(PORT, method, path, opts);
-let ex = null;
-for (let i = 0; i < 200 && !ex && ended === null; i++) {
-  ex = await call('POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) }).catch(() => null);
-  if (!ex) await sleep(100);
-}
-if (ex?.status !== 200) { console.log(`FAIL the server did not start: ${ended} ${err.slice(-2000)}`); process.exit(1); }
-const signed = { Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
-// desk-q's own read of the listing carries the token file's token.
-const get = (path) => call('GET', path, { headers: path === '/api/model' ? { Authorization: `Bearer ${TOKEN}` } : signed });
+const ui = await serveUi(W), { get } = ui;
 
 // ---- the load
-// Each is read once first, as the first Costs read parses every worker log on the main thread, which holds
-// requests whatever the memory does.
-for (const path of ['/api/snapshot', '/api/costs?days=14', '/api/subscriptions']) await get(path);
-const stream = eventStream(PORT, '/api/events', { ...signed, Origin: ORIGIN });
+// These two are read once first. The first Costs read, which parses every worker log, is one of the load's own.
+for (const path of ['/api/snapshot', '/api/subscriptions']) await get(path);
+const stream = eventStream(ui.port, '/api/events', { ...ui.signed, Origin: ui.origin });
 const until = Date.now() + LOAD_S * 1000;
-const loading = () => Date.now() < until && ended === null;
+const loading = () => Date.now() < until && ui.ended() === null;
 const answers = {}, failed = [], slow = [], out = new Set(); // out: the heavy reads under way
 let worst = 0, peak = 0, health = null, writes = 0;
 const HEAVY = ['/api/snapshot', '/api/model', '/api/repos', '/api/decisions', '/api/costs?days=14', '/api/workers', '/api/subscriptions', '/api/models', '/api/performance',
@@ -110,7 +87,7 @@ async function prober() {
 const told = [];
 async function watcher() {
   while (loading()) {
-    const [r, rss] = [await get('/api/health'), rssOf(child.pid)];
+    const [r, rss] = [await get('/api/health'), rssOf(ui.pid)];
     health = r.status === 200 ? JSON.parse(r.text) : null;
     peak = Math.max(peak, rss);
     const size = (h) => `${h.used == null ? '?' : mb(h.used)}/${h.total == null ? '?' : mb(h.total)}`;
@@ -119,19 +96,18 @@ async function watcher() {
   }
 }
 await Promise.all([...Array.from({ length: READERS }, reader), writer(), prober(), watcher()]);
-const end = rssOf(child.pid);
+const end = rssOf(ui.pid);
 stream.close();
 for (const l of told) console.log(`     ${l}`);
 console.log(`     ${writes} queue writes, ${stream.events.length} events; ${Object.entries(answers).map(([p, a]) => `${p} ${a.n}x ${a.kb} KB`).join(', ')}`);
 console.log(`     at the end ${mb(end)} MB, at most ${mb(peak)} MB; the slowest answer of a held read took ${Math.round(worst)} ms`);
 
-t('the server ran the whole load without stopping', [ended, err.includes('FATAL')], [null, false]);
+t('the server ran the whole load without stopping', [ui.ended(), ui.err().includes('FATAL')], [null, false]);
 t('every heavy read answered', [Object.keys(answers).length, failed], [HEAVY.length, []]);
 t('Health gives the used and total heap of the main thread and of each reader thread',
-  [health?.heaps.main, ...(health?.heaps.threads ?? [])].every((h) => h?.used > 0 && h.total >= h.used) && ['feed', 'loadWire', 'modelsRead', 'resultsRead'].every((n) => health.heaps.threads.some((h) => h.name === n)), true);
+  [health?.heaps.main, ...(health?.heaps.threads ?? [])].every((h) => h?.used > 0 && h.total >= h.used) && ['feed', 'loadWire', 'modelsRead', 'resultsRead', 'costsWork'].every((n) => health.heaps.threads.some((h) => h.name === n)), true);
 t(`its memory at the end of ${LOAD_S} s is at or under ${mb(MEMORY_BUDGET)} MB`, end <= MEMORY_BUDGET || `${mb(end)} MB`, true);
 t(`a request during the load is answered within ${ANSWER_MS} ms`, slow, []);
-child.kill('SIGTERM');
-for (let i = 0; i < 100 && ended === null; i++) await sleep(100);
+await ui.stop();
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);
