@@ -130,7 +130,9 @@ const steady = [s(7), s(2)];
   const row = `${A} until 2027-01-04 owner Studio.local, ${B}`;
   t('AC1 the row reads an owner, and one with none as before', sharedAccountsOf(row).accounts, [{ account: A, until: Date.parse('2027-01-04T00:00:00Z'), owner: 'Studio.local' }, { account: B, until: null }]);
   t('AC1 an owner with no name does not read', sharedAccountsOf(`${A} owner`).problem != null, true);
-  const login = (account) => ({ tool: 'opencode-go', name: 'x', dir: '/none', account });
+  // A folder of its own, signed in to nothing: a Claude login with none is read from the real ~/.claude.json.
+  const none = scratch('pool-login-');
+  const login = (account) => ({ tool: 'opencode-go', name: 'x', dir: none, configDir: none, account });
   const at = (host, account = A, over = {}) => poolHold(over.raw ?? row, { ...login(account), tool: 'claude' }, { now: over.now ?? T0, host });
   const hosts = ['studio', 'laptop'];
   t('AC1 of two computers with the same row, exactly one may start on the account', hosts.map((h) => at(h) == null), [true, false]);
