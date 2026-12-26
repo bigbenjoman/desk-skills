@@ -112,7 +112,7 @@ describe('Restart Desk', () => {
     await press(button());
     await vi.waitFor(() => expect(window.desk.restart).toHaveBeenCalledTimes(1));
   });
-  it('AC2 an answer sent asks nothing, though its screen was left before Desk had recorded it', async () => {
+  for (const back of [false, true]) it(`AC2 an answer sent asks nothing, though its screen was left ${back ? 'and gone back to ' : ''}before Desk had recorded it`, async () => {
     const parked = { id: 'web:DS-1:parked', cause: null, kind: 'parked', repo: 'web', batch: 'web', key: 'DS-1', ticket: 'DS-1', since: AT, waited_s: 60, question: 'Which one?', note: null,
       behind: 0, production_broken: false, repo_level: false, pr: null, approve: null, actions: [{ action: 'resume', recommended: true, why: null, note: null, needs_text: true }] };
     let recorded, link;
@@ -132,7 +132,15 @@ describe('Restart Desk', () => {
     await press(screen.getByRole('button', { name: /^Send answer to DS-1/ }));
     await act(async () => { link('/health'); });
     await vi.waitFor(() => expect(line('desk-memory')).toBeTruthy());
+    if (back) {
+      await act(async () => { fireEvent.keyDown(window, { key: '[', metaKey: true }); });
+      expect((await screen.findByRole('textbox', { name: 'What should the worker do?' })).value).toBe('use the blue one');
+    }
     await act(async () => { recorded(); });
+    if (back) {
+      await act(async () => { link('/health'); });
+      await vi.waitFor(() => expect(line('desk-memory')).toBeTruthy());
+    }
     await press(button());
     await vi.waitFor(() => expect(window.desk.restart).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('alertdialog')).toBeNull();
