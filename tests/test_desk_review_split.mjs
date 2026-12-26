@@ -101,7 +101,7 @@ for (const [f, s, ptr] of FORWARDS) {
 }
 
 // DS-1935: every documented probe is the finder's and refuter's own call, so it cannot pass where they
-// fail. None gives a bare `codex exec`, which a worker is refused (DS-1759).
+// fail. None gives a bare `codex exec`, which a worker is refused.
 const CODEX_DOCS = [
   ...phaseFiles.map((f) => join(refs, f)),
   join(root, 'skills/desk-autopilot/references/worker-contract-stage-3.md'),
