@@ -2885,7 +2885,7 @@ function deadRootItems(batches, inScope = batches) {
 // `finds` (READS) lets a stopped or outside-held ticket's merged PR in another repo be looked for on
 // GitHub; without it only those repos' queues are read. A step that is another person's is theirs, for
 // information (step-owner.mjs handed), but for a park collect groups under one of the person's config rows.
-function itemOf(r, x, reads = null, finds = reads) {
+export function itemOf(r, x, reads = null, finds = reads) {
   const item = itemFor(r, x, reads, finds), t = x.t;
   if (!SO.HANDED_KINDS.includes(item.kind) || OW.personsOwn(r, t)) return item;
   return SO.handed(r, t, item, { w: x.pr ? prWhy(r, t) : null, assignee: triageOf(r, t.key)?.assignee, text: x.pr ? '' : parkText(r, t), mine: () => item.kind === 'parked' && ownRowPark(r, t) });
@@ -2905,7 +2905,7 @@ const handStall = (s) => {
   const { r } = s, t = r.q.tickets[s.item.ticket];
   return (s.item.kind === MERGE_STALL && t.merge_stall.ticketless) || holdsKept(t) ? s : { ...s, item: SO.handed(r, t, s.item, { w: prWhy(r, t), assignee: triageOf(r, t.key)?.assignee }) };
 };
-const mergeStalls = (batches) => mergeStallItems(batches).map(handStall);
+export const mergeStalls = (batches) => mergeStallItems(batches).map(handStall);
 const listedKeys = (r) => new Set([...needsRows(r).map((x) => x.t.key), ...stuckItems([r]).map((s) => s.item.ticket)]);
 const unblockStops = (batches, listed = listedKeys) => stopItems(batches, listed).map(handStall);
 const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)));
