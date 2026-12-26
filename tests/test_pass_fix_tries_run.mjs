@@ -72,7 +72,7 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1799 fixReads gives fixCall the stale-base read', got.behind, behind);
 }
 
-// DS-1961 AC5: a PR's reviews that cannot be read say why, and reviews read say nothing.
+// A PR's reviews that cannot be read say why, and reviews read say nothing.
 {
   const read = (r) => {
     const whys = [];
