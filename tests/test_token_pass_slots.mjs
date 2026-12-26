@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CONFIG, FIX, GO_LOGIN, GO_MODEL, HANDOFF, LIVE, NEW, ONE, QF, REFUSE, RESUME, TP, TP_LOGIN, TP_MODEL, add, calls, credits, crowd, end, env, fallback,
+  CONFIG, FIX, GO_LOGIN, GO_MODEL, HANDOFF, LIVE, NEW, ONE, QF, REFUSE, RESUME, T, TP, TP_LOGIN, TP_MODEL, add, calls, credits, crowd, end, env, fallback,
   goKey, later, machineRows, on, out, pass, queue, setMachineRows, started, state, t, tpKey, world,
 } from './token_pass_pin_setup.mjs';
 
@@ -68,6 +68,28 @@ const report = { spawnedNone: () => idleLine() !== '' && !out.includes('no reaso
     t(`new work moved off the pin: ${keys.length} such ticket(s) in as many slots give them back to new work, pass after pass`, await crowded(keys, 'on'), [['running', 'plus'], ['running', 'plus'], keys.map(() => ['triaged', []])]);
   }
   t('with new work not moved, nothing starts', await crowded(['M-1'], 'off'), [['triaged', null], ['triaged', null], [['triaged', []]]]);
+}
+// The sync try of the PR next to merge, held in its start, with the computer in use: past the floor on new starts it
+// takes the place of a waiting handoff, which has it back in the same pass.
+{
+  const subsWas = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8'), head = '0000000000000000000000000000000000000009';
+  Object.assign(env, { AUTOPILOT_PERSON_USE: 'on', AUTOPILOT_PERSON_IDLE: join(T, 'idle') });
+  writeFileSync(env.AUTOPILOT_PERSON_IDLE, '1\n');
+  const SYNC = { fix: { pr: 9, try: 0, of: 2, extra: true, kind: 'sync', head, base: 'main', format: true, what: 'ready PR behind main', behind: 'x' }, base_sync: { next: true, head, why: 'x' }, result: { pr: 9 } };
+  const IN_USE = { 'person-use': 'on', 'person-use-floor': '1', 'memory-gb': '16', 'person-baseline-gb': '16', 'autopilot-concurrency': '3 / 3' };
+  for (const how of ['the limit of the provider it started on', 'the account rule']) {
+    const pool = how === 'the account rule';
+    setMachineRows(Object.entries({ ...IN_USE, ...(pool ? { 'shared-accounts': 'go@x.io owner elsewhere' } : {}) }).map(([k, v]) => `| \`${k}\` | \`${v}\` | x |\n`).join(''));
+    if (pool) writeFileSync(env.DESK_SUBSCRIPTIONS, subsWas.replace('| tp | - |', '| tp | tp@x.io |').replace('| plus | - |', '| plus | go@x.io |'));
+    else writeFileSync(REFUSE, GO_MODEL);
+    await crowd('active', 2, { 'L-1': [TP_LOGIN, { state: 'running', running_at: new Date().toISOString() }], 'M-1': [GO_LOGIN, SYNC], 'P-1': [TP_LOGIN, HANDOFF] }, {}, ['sid-L-1']);
+    t(`the computer in use, a sync try held by ${how} leaves the handoff behind it the slot, in that pass`, [queue().tickets['M-1'].state, started('P-1')], ['triaged', ['running', 'tp']]);
+    rmSync(REFUSE, { force: true });
+    writeFileSync(env.DESK_SUBSCRIPTIONS, subsWas);
+  }
+  for (const k of ['AUTOPILOT_PERSON_USE', 'AUTOPILOT_PERSON_IDLE']) delete env[k];
+  writeFileSync(LIVE, '[]');
+  setMachineRows('');
 }
 // The accounts the subscriptions spend, some another computer's: a session there starts nothing here.
 {

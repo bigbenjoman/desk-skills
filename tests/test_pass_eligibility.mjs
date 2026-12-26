@@ -538,8 +538,8 @@ const linesOf = (p, key) => p.lines.filter((l) => l.startsWith(`${key}: `));
 // The eligibility order, then the spawn loop over it as pass.mjs runs it, with the same ledger
 // (frontSlotLedger): settle before each candidate and after the last, its slots from the ledger, the real
 // decideSpawn, then the verdict recorded. A start runs (joins `running`) unless `refused` names it, as a
-// preflight or memory share refusal leaves it. `reads` answers decideSpawn's reads per ticket.
-function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSlots = 0, personUse = false, reads = {}, refused = [], firsts = {} } = {}) {
+// preflight or memory share refusal leaves it, or `heldStart` does, which gives its slot back. `reads` answers decideSpawn's reads per ticket.
+function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSlots = 0, personUse = false, reads = {}, refused = [], heldStart = [], firsts = {} } = {}) {
   const order = eligibility(snap(tickets, { firsts })).spawnable;
   const ledger = frontSlotLedger({ slotless: (x) => x.cloudFix === 'send' || !!x.archiveWait });
   const running = new Set();
@@ -563,7 +563,7 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     handlers['take-cloud-slot'] = () => { cloudAttempts += 1; };
     const v = runSteps({ name: 'spawn loop', snapshot: () => s, decide: decideSpawn, handlers, report: { failed: [] } }).at(-1);
     ledger.verdict(tk, v);
-    if (v.type === 'start' && !refused.includes(tk.key)) { started.push(tk.key); running.add(tk.key); }
+    if (v.type === 'start' && heldStart.includes(tk.key)) { attempts -= 1; ledger.gaveBack(tk.key); } else if (v.type === 'start' && !refused.includes(tk.key)) { started.push(tk.key); running.add(tk.key); }
   });
   lines.push(...ledger.settle(running));
   return { started, lines };
@@ -591,6 +591,9 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     j(spawnPass(byKey(F(), sendA()), { ticketSlots: 3, localSlots: 0 }).started), j(['A']));
   t('issue-1975 AC1 a resume waiting on its cloud session\'s archive backs no swap and spends none',
     j(spawnPass(byKey(F(), triaged('A', { resume: 'pending', archiveWait: 'sess-1', fix: { pr: 9 } }), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0 }).started), j(['F']));
+  t('a fronted start held in its start gives back its slot and the handoff\'s place it took, so the handoff starts', j(spawnPass(ticketsOf(), { ticketSlots: 1, localSlots: 0, heldStart: ['F'] }).started), j(['H']));
+  t('... and its place alone: of two fronted starts and two handoffs, the one that runs still takes one',
+    j(spawnPass(byKey(F('F1'), F('F2'), triaged('A', { handoff: 'pending' }), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0, heldStart: ['F1'] }).started), j(['F2', 'B']));
   t('issue-1975 AC1 two fronted starts cannot both swap with one handoff', j(spawnPass(byKey(triaged('H', { handoff: 'pending' }), F('F1'), F('F2')), { ticketSlots: 3, localSlots: 0 }).started), j(['F1']));
   t('issue-1975 AC1 with no pending resume or handoff behind it the floor still caps a fronted start', j(spawnPass(byKey(F()), { ticketSlots: 1, localSlots: 0 }).started), j([]));
   t('issue-1975 AC1 below the threshold the floor caps it as any new ticket, and the handoff goes first',

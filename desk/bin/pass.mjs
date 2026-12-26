@@ -6640,7 +6640,7 @@ const EXPEDITE_SAID = EXPEDITE_SLOT?.extra && !EXTRA_SLOT ? null : EXPEDITE_SLOT
 let attempts = 0;
 // Gives back the slot ticket `t`'s start took and was held in: an expedited ticket's extra slot is its own again, offered to no other.
 const giveSlotBack = (t) => {
-  attempts -= 1; if (t.key === EXPEDITE_SLOT?.key) [EXPEDITE_TOOK, EXPEDITE_WHY] = [false, CTX.turnedBack[t.key] ?? null];
+  attempts -= 1; FRONT_SLOTS.gaveBack(t.key); if (t.key === EXPEDITE_SLOT?.key) [EXPEDITE_TOOK, EXPEDITE_WHY] = [false, CTX.turnedBack[t.key] ?? null];
   if (isBaseRedRepair(t)) { if (REPAIR_GIVEN === t.key) REPAIR_GIVEN = null; if (CTX.turnedBack[t.key]) REPAIR_HELD.set(t.key, CTX.turnedBack[t.key]); }
 };
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
