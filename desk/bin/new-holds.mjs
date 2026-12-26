@@ -24,6 +24,8 @@
 //             drops it once the ticket is finished; one not added leaves r.fresh out of asked, to be
 //             asked again at the next head. Asks are the repo's (asks.mjs), so a named batch's state
 //             writes them in the standing batch's folder; failed(what, error) hears each that could not be
+//   holdFields(r, record) -> the queue fields that keep the read: hold_read, new_holds where it changed, and
+//             merge_blocked_head cleared, as the merge driver's record is now the older (step-owner.mjs holdsOn)
 //   nowNeedsText(t) -> "now needs your merge: <files>" while the ticket has new holds, else null
 //             (desk-q-merge-holds.mjs, re-exported here)
 
@@ -69,13 +71,15 @@ export function newHolds(t, s, { defaultBranch, read, waitOf = () => null }) {
   if (!fresh.length) return { record, holds, changed, fresh, drop };
   const why = over(fresh).map((h) => `\`${h.glob}\`: ${h.why}`).join('; ');
   const it = fresh.length === 1 ? 'it' : 'them';
-  const wait = waitOf(hold, { ...t, hold_read: record }), who = wait?.who, needs = who ? `now needs ${who}` : NOW_NEEDS;
+  const wait = waitOf(hold, { ...t, hold_read: record, merge_blocked_head: null }), who = wait?.who, needs = who ? `now needs ${who}` : NOW_NEEDS;
   return {
     record, holds, changed, fresh, drop, key: t.key, hold,
     line: `${t.key}: PR #${s.pr} ${needs}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves ${who ? `its step to ${who}` : 'the merge to you'}${wait?.ask ? `. It waits first on ${wait.ask}` : ''}`,
     ask: `PR #${s.pr} (${t.key}) ${needs}: a change pushed after it opened touched ${andList(fresh)}, under §4 Merge holds (${why}), so desk will not merge it. Recommended: keep the change${who ? '' : ` and merge #${s.pr} yourself once it is green, then say done`}`,
   };
 }
+
+export const holdFields = (r, record) => [`hold_read=${JSON.stringify(record)}`, 'merge_blocked_head=null', ...(r.changed ? [`new_holds=${JSON.stringify(r.holds)}`] : [])];
 
 export function writeHoldAsks(state, r, failed = () => {}) {
   const dir = repoStateOf(state);
