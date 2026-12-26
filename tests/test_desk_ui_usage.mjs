@@ -6,7 +6,7 @@
 // probe log and each repo's Subscription row, on a fixed clock under a throwaway HOME; the probe loop's
 // heartbeat and rounds with a stub probe; and desk-q's screen leaving its probes to a fresh heartbeat
 // and making them itself with the heartbeat stale or gone.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -539,7 +539,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     }
     mkdirSync(join(H, '.claude-logins', 'fresh'), { recursive: true });
     t('DS-1884 control: a folder no listed login has is still taken by its name', [(await api('POST', '/api/logins', { op: 'set', tool: 'claude', name: 'fresh', rule: 'unused' })).status, /`fresh`/.test(snapOf())], [200, true]);
-    rmSync(join(H, '.claude-logins', 'linked'));
+    unlinkSync(join(H, '.claude-logins', 'linked'));
     for (const name of ['fresh', 'theirs']) rmSync(join(H, '.claude-logins', name), { recursive: true });
 
     // The file's errors: a fee of another owner's, a row of theirs that cannot be read (so is not listed), one of an
