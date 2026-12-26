@@ -13,7 +13,7 @@ const red = (...names) => ({ branch: 'main', sha: OLD, checks: names.map((name) 
 const run = (name, conclusion, completed = null) => ({ name, status: conclusion ? 'completed' : 'in_progress', conclusion, completed });
 // The reads of a base whose head HEAD has `runs` (null: unread), as base-red.mjs ghRead gives them.
 // `push`: its push workflow runs; `mins`: how long ago the head was first read; `work`: what a pass there ran.
-const NOW = Date.parse('2026-12-26T12:00:00Z');
+const NOW = Date.now();
 const head = (runs, { push = [], mins = 0, work = 'ran' } = {}) => ({ tip: () => ({ sha: HEAD, parent: OLD }), runs: (sha) => (sha === HEAD ? runs : [run('tests', 'failure')]),
   waiting: () => push, seen: () => NOW - mins * 60e3, work: () => work });
 
