@@ -317,17 +317,24 @@ export function tokensView({ rounds = readTokenLog(), repo = null, days = 14, no
 }
 
 // ---- CLI -----------------------------------------------------------------------------------------
+const usage = () => {
+  console.error('usage: token-log.mjs record --state <dir> --ticket <KEY> --session <id> --log <worker log> [--repo <slug>] [--caller worker]');
+  process.exit(2);
+};
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  record(args) {
+    const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
+    if (!opt('--state') || !opt('--ticket') || !opt('--session') || !opt('--log')) usage();
+    try {
+      const repo = opt('--repo') ?? E.repoSlug();
+      record({ log: opt('--log'), repo, batch: batchOf(opt('--state')), ticket: opt('--ticket'), session: opt('--session'), caller: opt('--caller') ?? 'worker' });
+    } catch (e) {
+      console.error(`token-log: ${e.message}`);
+    }
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
-  const args = process.argv.slice(2);
-  const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
-  if (args[0] !== 'record' || !opt('--state') || !opt('--ticket') || !opt('--session') || !opt('--log')) {
-    console.error('usage: token-log.mjs record --state <dir> --ticket <KEY> --session <id> --log <worker log> [--repo <slug>] [--caller worker]');
-    process.exit(2);
-  }
-  try {
-    const repo = opt('--repo') ?? E.repoSlug();
-    record({ log: opt('--log'), repo, batch: batchOf(opt('--state')), ticket: opt('--ticket'), session: opt('--session'), caller: opt('--caller') ?? 'worker' });
-  } catch (e) {
-    console.error(`token-log: ${e.message}`);
-  }
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(args);
 }

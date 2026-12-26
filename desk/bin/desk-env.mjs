@@ -3873,13 +3873,6 @@ export { KNOWN_UNTRACKED, treeStatus };
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// The subcommands the CLI (desk-env-cli.mjs) handles: any other is refused with its usage.
-// tests/test_desk_env_commands.mjs holds that file's switch equal to it.
-export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
-  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'lint-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'hold', 'tree-status', 'seats', 'promises']);
-
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an
 // empty answer as no checks. Not awaited: the command line imports this module. A module importing this

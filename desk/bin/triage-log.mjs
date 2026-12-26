@@ -48,15 +48,19 @@ export function triageEnded(text) {
   return end.outcome === 'limit' ? { limit: true, resetsAt: eventsOf(text, 'desk_triage_limit').at(-1)?.resets_at ?? null } : { limit: false };
 }
 
+const usage = () => { console.error('usage: triage-log.mjs end <log> <exit status>'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  end(path, rc) {
+    if (!path || !/^\d+$/.test(rc ?? '')) usage();
+    // A last line codex left without its newline would swallow the event.
+    let text = '';
+    try { text = readFileSync(path, 'utf8'); } catch { /* a limit met before any call: the log starts here */ }
+    if (text && !text.endsWith('\n')) appendFileSync(path, '\n');
+    add(path, { type: 'desk_triage_end', outcome: rc === '0' ? 'finished' : rc === '3' ? 'limit' : 'failed' });
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, path, rc] = process.argv.slice(2);
-  if (cmd !== 'end' || !path || !/^\d+$/.test(rc ?? '')) {
-    console.error('usage: triage-log.mjs end <log> <exit status>');
-    process.exit(2);
-  }
-  // A last line codex left without its newline would swallow the event.
-  let text = '';
-  try { text = readFileSync(path, 'utf8'); } catch { /* a limit met before any call: the log starts here */ }
-  if (text && !text.endsWith('\n')) appendFileSync(path, '\n');
-  add(path, { type: 'desk_triage_end', outcome: rc === '0' ? 'finished' : rc === '3' ? 'limit' : 'failed' });
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

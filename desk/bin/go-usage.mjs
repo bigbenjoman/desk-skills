@@ -322,12 +322,19 @@ export function goReadingsText(rows, now = Date.now()) {
 // ---- CLI ---------------------------------------------------------------------------------------
 //   readings          each Go subscription with its account, plan, model, key and 5-hour, 7-day and monthly use
 //   meter <key file>  the usage meter's monthly window read with that key, as JSON (meterOf)
-const asCommand = isMain(import.meta.url, process.argv[1]);
-if (asCommand && process.argv[2] === 'meter' && process.argv[3]) {
-  console.log(JSON.stringify(meterOf(await checkGoKey({ dir: resolve(process.argv[3]), folder: process.argv[3] }))));
-} else if (asCommand) {
-  if (process.argv[2] !== 'readings') { console.error('usage: go-usage.mjs readings | meter <key file>'); process.exit(2); }
-  const subs = goSubscriptions();
-  const checks = Object.fromEntries(await Promise.all(subs.map(async (s) => [s.name, await checkGoKey(s)])));
-  console.log(subs.length ? goReadingsText(goUsageBySubscription({ subs, checks })) : 'no OpenCode Go subscription');
+const usage = () => { console.error('usage: go-usage.mjs readings | meter <key file>'); process.exit(2); };
+export const SUBCOMMANDS = {
+  async readings() {
+    const subs = goSubscriptions();
+    const checks = Object.fromEntries(await Promise.all(subs.map(async (s) => [s.name, await checkGoKey(s)])));
+    console.log(subs.length ? goReadingsText(goUsageBySubscription({ subs, checks })) : 'no OpenCode Go subscription');
+  },
+  async meter(file) {
+    if (!file) usage();
+    console.log(JSON.stringify(meterOf(await checkGoKey({ dir: resolve(file), folder: file }))));
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

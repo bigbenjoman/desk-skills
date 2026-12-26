@@ -321,9 +321,9 @@ export function revoke({ repo, sha, state, say = (l) => console.error(l), app = 
 // ---- the CLI ---------------------------------------------------------------------------------
 const afterDashes = (a) => { const i = a.indexOf('--'); return i < 0 ? [] : a.slice(i + 1); };
 
-async function main(argv) {
-  const [cmd, ...a] = argv;
-  if (cmd === 'match') {
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  async match(a) {
     const words = afterDashes(a);
     const { items, prefix } = await rowItems();
     const top = items.length && words.length ? worktreeTop() : null;
@@ -331,8 +331,8 @@ async function main(argv) {
     const key = matchRun({ items, dir: relDir(top, process.cwd()), words, prefix });
     if (key) process.stdout.write(`${key}\n`);
     return 0;
-  }
-  if (cmd === 'run') {
+  },
+  async run(a) {
     const key = a[0] === '--key' ? a[1] : null;
     const words = afterDashes(a);
     if (!key || !words.length) { console.error('usage: local-gate.mjs run --key <key> -- <command...>'); return 2; }
@@ -356,27 +356,31 @@ async function main(argv) {
     }
     if (signal) { for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.removeAllListeners(sig); process.kill(process.pid, signal); }
     return code ?? 1;
-  }
-  if (cmd === 'suites') {
+  },
+  async suites(a) {
     const { items } = await rowItems();
     const tree = out(gitIn(process.cwd(), ['rev-parse', `${a[0] ?? 'HEAD'}^{tree}`]));
     console.log(attestedSuites(items, passedOn(readLedger(ledgerPath()), tree)).join(','));
     return 0;
-  }
-  if (cmd === 'attest') {
+  },
+  async attest(a) {
     if (!a[0]) { console.error('usage: local-gate.mjs attest <branch>'); return 2; }
     const E = await import('./desk-env.mjs');
     const repo = (() => { try { return E.configValue('gh-repo'); } catch { return null; } })();
     const r = await attest({ branch: a[0], repo });
     if (r.ref) console.log(r.ref);
     return 0;
-  }
-  if (cmd === 'revoke') {
+  },
+  async revoke(a) {
     const [sha, state = 'failure'] = a;
     if (!/^[0-9a-f]{40}$/.test(sha ?? '') || !['failure', 'pending', 'error'].includes(state)) { console.error('usage: local-gate.mjs revoke <40-hex sha> [failure|pending]'); return 2; }
     const E = await import('./desk-env.mjs');
     return revoke({ repo: E.configValue('gh-repo'), sha, state });
-  }
+  },
+};
+
+async function main([cmd, ...a]) {
+  if (Object.hasOwn(SUBCOMMANDS, cmd)) return SUBCOMMANDS[cmd](a);
   console.error('usage: local-gate.mjs match|run|suites|attest|revoke …');
   return 2;
 }

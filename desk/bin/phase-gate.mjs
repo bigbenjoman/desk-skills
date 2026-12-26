@@ -432,23 +432,31 @@ function dryText(gate, { times, read, jira, state, now, activity = activityFor(g
   return out.join('\n');
 }
 
-export function cli(argv, { out = console.log, err = console.error, gates = null, state = null, times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
-  const [cmd, id, ...rest] = argv;
-  const all = () => gates ?? repoGates(loadGates(), E.ghRepo());
-  const st = () => state ?? gateState();
-  if (cmd === 'step') {
+// What each subcommand runs, given its arguments and cli's own; `on` marks one that runs on a named gate,
+// which it is given.
+export const SUBCOMMANDS = {
+  step: { run({ rest, out, gates, st, times, read, jira, now }) {
     const lines = step({ gates: gates ?? undefined, state: st(), times: times ?? undefined, read: read ?? undefined, jira, now });
-    out(argv.includes('--json') ? JSON.stringify({ lines }) : lines.join('\n'));
-    return 0;
-  }
-  if (cmd !== 'decide' && cmd !== 'undo') { err(USAGE); return 2; }
-  const gate = id && all().find((g) => g.id === id);
-  if (!gate) { err(id ? `no gate ${id} in ${GATES_FILE}` : USAGE); return 2; }
-  if (cmd === 'undo') { out(undo({ gate, state: st(), jira, now }).join('\n')); return 0; }
-  if (rest.includes('--dry')) { out(dryText(gate, { times: times ?? readTimes(), read: read ?? ((g, w) => readRecords(g, w)), jira, state: st(), now })); return 0; }
-  const mode = configMode();
-  if (mode === 'off') { out(`gate ${gate.id}: gate-advance is off, nothing decided`); return 0; }
-  out(stepGate({ gate, state: st(), mode, times: times ?? readTimes(), read: read ?? ((g, w) => readRecords(g, w)), jira, now }).join('\n') || `gate ${gate.id}: nothing new`);
+    out(rest.includes('--json') ? JSON.stringify({ lines }) : lines.join('\n'));
+  } },
+  decide: { on: 'gate', run({ gate, rest, out, st, times, read, jira, now }) {
+    if (rest.includes('--dry')) { out(dryText(gate, { times: times ?? readTimes(), read: read ?? ((g, w) => readRecords(g, w)), jira, state: st(), now })); return; }
+    const mode = configMode();
+    if (mode === 'off') { out(`gate ${gate.id}: gate-advance is off, nothing decided`); return; }
+    out(stepGate({ gate, state: st(), mode, times: times ?? readTimes(), read: read ?? ((g, w) => readRecords(g, w)), jira, now }).join('\n') || `gate ${gate.id}: nothing new`);
+  } },
+  undo: { on: 'gate', run({ gate, out, st, jira, now }) { out(undo({ gate, state: st(), jira, now }).join('\n')); } },
+};
+
+export function cli(argv, { out = console.log, err = console.error, gates = null, state = null, times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
+  const [cmd, ...rest] = argv;
+  const st = () => state ?? gateState();
+  const sub = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
+  if (!sub) { err(USAGE); return 2; }
+  const id = sub.on === 'gate' ? rest.shift() : null;
+  const gate = id && (gates ?? repoGates(loadGates(), E.ghRepo())).find((g) => g.id === id);
+  if (sub.on === 'gate' && !gate) { err(id ? `no gate ${id} in ${GATES_FILE}` : USAGE); return 2; }
+  sub.run({ gate, rest, out, gates, st, times, read, jira, now });
   return 0;
 }
 

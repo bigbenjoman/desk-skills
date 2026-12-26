@@ -998,4 +998,6 @@ function pointsLines(records, top) {
   return lines;
 }
 
-if (isMain(import.meta.url, process.argv[1]) && process.argv[2] === 'wrap') await wrap(process.argv.slice(3));
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { wrap };
+if (isMain(import.meta.url, process.argv[1]) && Object.hasOwn(SUBCOMMANDS, process.argv[2])) await SUBCOMMANDS[process.argv[2]](process.argv.slice(3));

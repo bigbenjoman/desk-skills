@@ -602,19 +602,25 @@ export function runHoldCheck(id, { repo, pr, head }, { dir, registry = REGISTRY,
   return c.error ? no(c.error) : runHandler(def, c.params, { dir, deskCode });
 }
 
-if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, id, ...rest] = process.argv.slice(2);
+const usage = () => {
+  console.error('usage: host-actions.mjs hold-check <id> --repo <owner/name> --pr <n> --head <sha> --dir <absolute run dir>');
+  process.exit(2);
+};
+function holdCheck([id, ...rest]) {
   const opt = (name) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] ?? null : null; };
   const pr = Number(opt('--pr'));
   const dir = opt('--dir');
-  if (cmd !== 'hold-check' || !id || !opt('--repo') || !Number.isSafeInteger(pr) || !opt('--head') || !dir || !isAbsolute(dir)) {
-    console.error('usage: host-actions.mjs hold-check <id> --repo <owner/name> --pr <n> --head <sha> --dir <absolute run dir>');
-    process.exit(2);
-  }
+  if (!id || !opt('--repo') || !Number.isSafeInteger(pr) || !opt('--head') || !dir || !isAbsolute(dir)) usage();
   const r = runHoldCheck(id, { repo: opt('--repo'), pr, head: opt('--head') }, { dir });
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'output'), `${r.out}${r.err}`);
   if (r.code === 0 && !r.error) process.exit(0);
   console.log(cutText(String(r.error ?? `handler ${id} failed`).replace(/\s+/g, ' '), 300));
   process.exit(1);
+}
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { 'hold-check': holdCheck };
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(args);
 }

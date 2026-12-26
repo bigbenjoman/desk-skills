@@ -114,6 +114,8 @@ setState('pr-ninja', 'installed');
 t('AC3 installed but not loaded says so', /^pr-ninja: the supervisor is installed but not loaded, so no passes run\./.test(run(['pr-ninja', 'supervisor']).out), true);
 setState('pr-ninja', 'none');
 t('anything but on, off or install is refused', /On, off, install or its status\?/.test(run(['voicepa', 'supervisor', 'maybe']).err), true);
+t('a word after on is refused, and the word is read in any case', `${/On, off, install or its status\?/.test(run(['voicepa', 'supervisor', 'on', 'now']).err)} ${run(['voicepa', 'supervisor', 'ON']).out}`, 'true voicepa: the supervisor is already on, a pass every 180s. Nothing changed.');
+t('a refused verb names the verbs, not the words below one', /Verbs: .*supervisor, claim/.test(run(['voicepa', 'nope']).err), true);
 
 // ---- AC7: an install that fails
 writeFileSync(join(SUP, 'install.exit'), '1');
@@ -195,8 +197,8 @@ t('DS-1502 AC3 a value the row does not take is refused naming the form, and not
 t('DS-1502 AC3 a value row given words for one value says to quote it',
   /takes one value, not 2\. Put a value with spaces in double quotes\.$/.test(run(['forewatt', 'set', 'repo-description', 'a', 'shop']).err), true);
 t('DS-1502 AC3 a quoted value with spaces is one value', run(['forewatt', 'set', 'repo-description', '"a', 'shop"']).out.startsWith('forewatt: SET §0 One-line description: (no row) -> `a shop`'), true);
-t('DS-1502 AC3 set and machine set without a value say what they take',
-  `${run(['forewatt', 'set']).err.startsWith('Which row, and what value?')} ${run(['machine', 'set']).err.startsWith('Which value?')}`, 'true true');
+t('DS-1502 AC3 set, machine set and machine without a value say what they take',
+  `${run(['forewatt', 'set']).err.startsWith('Which row, and what value?')} ${run(['machine', 'set']).err.startsWith('Which value?')} ${run(['machine']).err.startsWith('Which value?')}`, 'true true true');
 
 // ---- DS-1502 AC2: ensure rewrites a loaded agent whose PATH names a release folder. install says so,
 // and a rewrite that fails is a failure with its error and the retry, though ensure still answers ok.

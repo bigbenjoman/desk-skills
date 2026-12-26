@@ -119,23 +119,31 @@ export async function pace(now = Date.now()) {
 }
 
 const fail = (e) => { console.error(`loop-tick: ${e.message}`); process.exit(1); };
+const usage = () => { console.error('usage: loop-tick.mjs check <session> <stop|turn> | could-not <why...> | pace'); process.exit(2); };
+// What each subcommand runs, given its arguments. None is a top-level await: desk-q's imports reach this
+// module again, which would wait on itself.
+export const SUBCOMMANDS = {
+  check([session, when]) {
+    if (!session || !['stop', 'turn'].includes(when)) usage();
+    check(session, when).then((out) => console.log(JSON.stringify(out)), fail);
+  },
+  pace(args) {
+    if (args.length) usage();
+    pace().then((out) => console.log(JSON.stringify(out)), fail);
+  },
+  'could-not'(args) {
+    const why = args.join(' ').trim();
+    if (!why) usage();
+    const beat = lastBeat(E.stateDir(), E.queueFile());
+    if (beat?.pass == null) throw new Error('no pass has run on this batch yet');
+    const was = readRearm(E.stateDir(), beat.pass) ?? { pass: iso(beat.pass), session: beat.loop ?? beat.session };
+    writeRearm(E.stateDir(), { ...was, why });
+    console.log(`recorded: the loop could not be re-armed: ${why}`);
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   try {
-    // Not a top-level await: desk-q's imports reach this module again, which would wait on itself.
-    if (cmd === 'check' && args[0] && ['stop', 'turn'].includes(args[1])) {
-      check(args[0], args[1]).then((out) => console.log(JSON.stringify(out)), fail);
-    } else if (cmd === 'pace' && !args.length) {
-      pace().then((out) => console.log(JSON.stringify(out)), fail);
-    } else if (cmd === 'could-not' && args.join(' ').trim()) {
-      const beat = lastBeat(E.stateDir(), E.queueFile());
-      if (beat?.pass == null) throw new Error('no pass has run on this batch yet');
-      const was = readRearm(E.stateDir(), beat.pass) ?? { pass: iso(beat.pass), session: beat.loop ?? beat.session };
-      writeRearm(E.stateDir(), { ...was, why: args.join(' ').trim() });
-      console.log(`recorded: the loop could not be re-armed: ${args.join(' ').trim()}`);
-    } else {
-      console.error('usage: loop-tick.mjs check <session> <stop|turn> | could-not <why...> | pace');
-      process.exit(2);
-    }
+    (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(args);
   } catch (e) { fail(e); }
 }

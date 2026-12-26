@@ -341,18 +341,23 @@ async function runTreated(config, command) {
   return exit;
 }
 
-if (isMain(import.meta.url, process.argv[1])) {
-  const [mode, file, command] = process.argv.slice(2);
-  if (mode === 'hook' && file) {
+const usage = () => { console.error("usage: test-output.mjs hook <config.json> | run <config.json> '<command>'"); process.exitCode = 2; };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  hook(file) {
+    if (!file) return usage();
     // A hook that fails leaves the command as the model wrote it.
     try {
       const answer = hookAnswer(JSON.parse(readFileSync(file, 'utf8')), JSON.parse(readFileSync(0, 'utf8')));
       if (answer) console.log(JSON.stringify(answer));
     } catch (e) { console.error(`test-output hook: ${e.message}`); }
-  } else if (mode === 'run' && file && command) {
+  },
+  async run(file, command) {
+    if (!file || !command) return usage();
     process.exitCode = await runTreated(JSON.parse(readFileSync(file, 'utf8')), command);
-  } else {
-    console.error("usage: test-output.mjs hook <config.json> | run <config.json> '<command>'");
-    process.exitCode = 2;
-  }
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [mode, ...args] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, mode) ? SUBCOMMANDS[mode] : usage)(...args);
 }

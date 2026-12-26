@@ -164,14 +164,8 @@ async function runMeasured(lock, ws, peak) {
   return code;
 }
 
-async function cli(argv) {
-  const [sub, lock, ...more] = argv;
-  const peak = sub === 'run' && more[0] === '--peak';
-  const [sep, ...ws] = peak ? more.slice(1) : more;
-  if (!['bound', 'run'].includes(sub) || !lock || sep !== '--' || !ws.length) {
-    console.error('usage: locked-run.mjs bound <lock> -- <command...> | run <lock> [--peak] -- <command...>'); return 2;
-  }
-  if (sub === 'run') return runMeasured(lock, ws, peak);
+// The command to run under `lock`, its caps added, one NUL-ended word each. -> exit code
+async function printBound(lock, ws) {
   const r = bound(ws, await limits());
   for (const x of r.added) {
     console.error(`with-lock.sh: added ${x.via === 'turbo' ? `-- ${x.flag}` : x.flag} to bound ${x.tool === 'jest' ? `Jest${x.via === 'turbo' ? ' under turbo run' : ''}, the test cap` : 'turbo run, the machine profile\'s turbo-concurrency'}`);
@@ -186,6 +180,19 @@ async function cli(argv) {
   }
   process.stdout.write(out.map((w) => `${w}\0`).join(''));
   return 0;
+}
+
+// What each subcommand runs, given its lock and its command's words. -> exit code
+export const SUBCOMMANDS = { bound: printBound, run: runMeasured };
+
+async function cli(argv) {
+  const [sub, lock, ...more] = argv;
+  const peak = sub === 'run' && more[0] === '--peak';
+  const [sep, ...ws] = peak ? more.slice(1) : more;
+  if (!Object.hasOwn(SUBCOMMANDS, sub) || !lock || sep !== '--' || !ws.length) {
+    console.error('usage: locked-run.mjs bound <lock> -- <command...> | run <lock> [--peak] -- <command...>'); return 2;
+  }
+  return SUBCOMMANDS[sub](lock, ws, peak);
 }
 
 if (isMain(import.meta.url, process.argv[1])) process.exitCode = await cli(process.argv.slice(2));

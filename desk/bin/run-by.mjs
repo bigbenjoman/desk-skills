@@ -210,9 +210,11 @@ export function offer() {
   return { ask: true, recommended: 'supervisor', options: VALUES };
 }
 
+// What each subcommand runs.
+export const SUBCOMMANDS = { offer, ensure, stage4 };
 if (isMain(import.meta.url, process.argv[1])) {
   const [cmd] = process.argv.slice(2);
-  const out = { offer, ensure, stage4 }[cmd];
+  const out = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
   if (!out) { console.error('usage: run-by.mjs offer | ensure | stage4'); process.exit(2); }
   try {
     const r = out();
