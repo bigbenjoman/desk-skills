@@ -132,6 +132,44 @@ describe('the Workers grid', () => {
     expect(screen.queryByText(/No worker is running/)).toBeNull();
   });
 
+  it('DS-1974 AC1: the repo tabs and the closing line wait for the snapshot, the tabs then keep their order, and the line waits for the list too', async () => {
+    client.clear();
+    const s = server({ workers: [worker('SV-1', { slug: 'acme__web', repo: 'web' })], ready: [], next_pass_at: null });
+    const WEB = { ...SNAP.repos[0], id: 'acme__web', slug: 'acme__web', name: 'web' };
+    const page = (snapshot, get = s.get) => <Workers path="/workers" go={vi.fn()} snapshot={snapshot} get={get} Events={s.Events} />;
+    const tabs = () => within(screen.getByRole('navigation', { name: 'Workers by repository' })).getAllByRole('button').map((b) => b.textContent);
+    const closing = () => document.querySelector('[data-capacity]');
+    const { rerender } = render(page(null));
+    await screen.findByText('SV-1');
+    expect([tabs(), closing()]).toEqual([['All workers'], null]);
+    rerender(page({ ...SNAP, repos: [...SNAP.repos, WEB] }));
+    expect(tabs()).toEqual(['All workers', 'desk-skills', 'web']);
+    const was = closing();
+    expect(was).toBeTruthy();
+    rerender(page({ ...SNAP, repos: [WEB, ...SNAP.repos], machine: { ...SNAP.machine, avail_gib: 9.5 } }));
+    expect(tabs()).toEqual(['All workers', 'desk-skills', 'web']);
+    // The figure in it pushes the links after it along, so the line is drawn afresh.
+    expect(was.isConnected).toBe(false);
+    cleanup();
+    client.clear();
+    render(page(SNAP, () => new Promise(() => {})));
+    expect(closing()).toBeNull();
+  });
+
+  it('DS-1974 AC1: with no worker running, the closing line is drawn afresh when the line over it says something new', async () => {
+    client.clear();
+    const list = { workers: [], ready: [{ repo: 'desk-skills', count: 2 }], next_pass_at: null };
+    const s = server(list);
+    const page = (running) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine: { ...SNAP.machine, running } }} get={s.get} Events={s.Events} />;
+    const { rerender } = render(page(0));
+    await screen.findByText(/2 tickets are ready in desk-skills/);
+    const was = document.querySelector('[data-capacity]');
+    list.ready = [...list.ready, { repo: 'web', count: 1 }];
+    rerender(page(1));
+    await screen.findByText(/1 in web/);
+    expect([was.isConnected, !!document.querySelector('[data-capacity]')]).toEqual([false, true]);
+  });
+
   it('DS-1881: a repo\'s tab lists its workers alone, and the search, the stage filter and Clear filters narrow and restore them', async () => {
     const list = { workers: [worker('DS-676'), worker('DS-677', { stage: { label: '4/9 verify', at: iso(60e3) } }), worker('SV-1', { slug: 'acme__web', repo: 'web' })], ready: [], next_pass_at: null };
     const s = server(list);
@@ -539,6 +577,76 @@ describe('stopping a worker', () => {
 
 describe('a worker\'s live view', () => {
   const backfill = (s, events, more = {}) => s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events, ...more });
+
+  it('DS-1974 AC1: unread, the view holds the room of its line, its log and its facts, and what its reads would move is drawn afresh', async () => {
+    client.clear();
+    let answer;
+    const s = server();
+    const get = vi.fn((url) => (url === '/api/workers' ? new Promise((ok) => { answer = ok; }) : s.get(url)));
+    render(<Workers path="/workers/desk-skills/DS-676" go={vi.fn()} snapshot={SNAP} routes={{ conversations: () => null }} get={get} Events={s.Events} />);
+    await logPending();
+    const room = document.querySelector('[data-hero-room]'), box = document.querySelector('[data-stream]');
+    const facts = () => [...document.querySelectorAll('dt')].map((d) => d.textContent);
+    const names = facts(), height = box.style.height, sized = room.className;
+    expect([room.textContent, sized, height, names.length]).toEqual(['', 'h-9', '50vh', 7]);
+    // The log first: a line, a stage done and the events, none of them the element that stood there before.
+    const done = document.querySelector('[data-stage="0"] span');
+    backfill(s, [{ kind: 'spawn', at: iso(20 * 60e3) }, { kind: 'stage', label: '3/9 implement', at: iso(15 * 60e3) }, { kind: 'text', text: 'Reading the ticket', at: iso(1000) }]);
+    expect(document.querySelector('[data-hero-room]')).toBe(room);
+    expect([room.className, box.style.height, done.isConnected]).toEqual([sized, height, false]);
+    const line = room.querySelector('[data-hero]');
+    expect([line.title, line.className.includes('truncate')]).toEqual(['Implementing: Reading the ticket', true]);
+    const button = screen.getByRole('button', { name: 'Open conversation about this worker' }), row = document.querySelector('[data-event="3"]'), spawned = screen.getByText(/^Spawned \d/);
+    expect(document.querySelector('[data-held-stop]').textContent).toBe('Stop worker…');
+    // Then the list: Stop in the room held for it, a row above the stage's and a longer divider.
+    await act(async () => { answer(json({ workers: [worker('DS-676')], ready: [], next_pass_at: null })); });
+    expect(screen.getByRole('button', { name: 'Stop worker…' })).toBeTruthy();
+    expect(document.querySelector('[data-held-stop]')).toBeNull();
+    expect([button, row, spawned].map((el) => el.isConnected)).toEqual([true, false, false]);
+    expect(facts()).toEqual(names);
+  });
+
+  it('DS-1974 AC1: a list read with no such worker has no Stop, so the button beside its room is drawn afresh, focus kept', async () => {
+    client.clear();
+    let answer;
+    const s = server();
+    const get = vi.fn((url) => (url === '/api/workers' ? new Promise((ok) => { answer = ok; }) : s.get(url)));
+    render(<Workers path="/workers/desk-skills/DS-676" go={vi.fn()} snapshot={SNAP} routes={{ conversations: () => null }} get={get} Events={s.Events} />);
+    const talk = () => screen.getByRole('button', { name: 'Open conversation about this worker' });
+    const was = talk();
+    act(() => was.focus());
+    await act(async () => { answer(json({ workers: [], ready: [], next_pass_at: null })); });
+    expect([was.isConnected, document.querySelector('[data-held-stop]')]).toEqual([false, null]);
+    expect(document.activeElement).toBe(talk());
+  });
+
+  it.each([['running', [worker('issue-12')]], ['not running', []]])('DS-1974 AC1: a ticket with no tracker key, %s, has one row of one height before and after the list', async (_name, workers) => {
+    client.clear();
+    let answer;
+    const s = server();
+    const get = vi.fn((url) => (url === '/api/workers' ? new Promise((ok) => { answer = ok; }) : s.get(url)));
+    render(<Workers path="/workers/desk-skills/issue-12" go={vi.fn()} snapshot={SNAP} routes={{ conversations: () => null }} get={get} Events={s.Events} />);
+    const head = document.querySelector('[data-worker-head]');
+    expect(screen.queryByRole('button', { name: 'Open conversation about this worker' })).toBeNull();
+    await act(async () => { answer(json({ workers, ready: [], next_pass_at: null })); });
+    expect(document.querySelector('[data-worker-head]')).toBe(head);
+    // jsdom does no layout, so the rules are read as written: the row is as tall as Stop, and the panel under Stop, empty, takes no gap.
+    expect(head.className.split(' ')).toContain('min-h-7');
+    const stop = screen.queryByRole('button', { name: 'Stop worker…' }), panel = document.querySelector('[data-stop-panel]');
+    expect(!!stop).toBe(workers.length > 0);
+    if (stop) expect([stop.className.split(' ').includes('h-7'), panel.childNodes.length, panel.className.includes('empty:hidden')]).toEqual([true, 0, true]);
+  });
+
+  it("DS-1974: a call's result, wider than its \"running\", is drawn afresh with the counts beside it", async () => {
+    const s = focused();
+    await logPending();
+    backfill(s, []);
+    s.send('worker', { key: ID, ...tool('t1', 'Edit', 'a.mjs', 1000), added: 4, removed: 2 });
+    const was = ['+4', '−2', 'running'].map((t) => within(document.querySelector('[data-tool="Edit"]')).getByText(t));
+    s.send('worker', { key: ID, kind: 'output', id: 't1', offset: 812, round: 1, bytes: 90, lines: 2, error: false, at: iso(500) });
+    expect(document.querySelector('[data-tool="Edit"]').textContent).toBe('Edita.mjs+4−2✓ 2 lines');
+    expect(was.map((el) => el.isConnected)).toEqual([false, false, false]);
+  });
 
   it('AC4: a tool call the worker writes shows as a card naming the tool and its input', async () => {
     const s = focused();

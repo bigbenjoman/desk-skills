@@ -2,12 +2,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { blockedIn, Writes } from './connection.jsx';
 import { HistoryScreen } from './history.jsx';
 import { headline, Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
 import { client, INBOX_KEY, remember } from './resources.js';
 import { json } from './test-server.js';
+import { INBOX as GROUPED, PROD, SNAPSHOT as SHOP } from './unblock.fixture.js';
 
 // Half a minute more, so a waited time read a moment later still rounds down to the same minute.
 const hoursAgo = (h) => new Date(Date.now() - h * 3_600_000 - 30_000).toISOString();
@@ -95,6 +97,79 @@ describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
     expect(await screen.findByRole('article', { name: 'main detail' })).toBeTruthy();
     expect(s.calls.length).toBe(reads + 1);
     expect(row('main').getAttribute('aria-current')).toBe('true');
+  });
+});
+
+describe('the repo tabs while the list is read (DS-1974)', () => {
+  const tabs = () => within(screen.getByRole('navigation', { name: 'Repos' })).getAllByRole('button').map((b) => b.textContent.trim());
+  const count = (name) => repoTab(name).querySelector('[data-count]');
+
+  it('AC1 a tab holds the room of its count before it is known, and the count fills that room', async () => {
+    client.clear();
+    let answer;
+    const s = server();
+    s.hold = new Promise((ok) => { answer = ok; });
+    await open({ s });
+    const held = count('ai-agents');
+    expect([held.textContent, held.className.includes('min-w-[3ch]')]).toEqual(['', true]);
+    await act(async () => { answer(json(listOf(ITEMS))); });
+    expect(count('ai-agents')).toBe(held);
+    expect(held.textContent).toBe('10');
+  });
+
+  it('AC1 the tabs wait for the snapshot, then keep their order when a newer one ranks the repos another way', async () => {
+    client.clear();
+    window.innerWidth = 1440;
+    const s = server();
+    const page = (snap) => <Inbox get={s.get} snapshot={snap} />;
+    const { rerender } = render(page(null));
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    expect(tabs()).toEqual(['All items']);
+    rerender(page(snapshot()));
+    const first = tabs();
+    expect(first.map((t) => t.split(' ')[0])).toEqual(['All', 'studia-web', 'studia-zendesk', 'ai-agents', 'desk-skills']);
+    rerender(page(snapshot({ repos: [...snapshot().repos].reverse() })));
+    expect(tabs()).toEqual(first);
+  });
+
+  it('AC1 a list read again draws its cards and the open item afresh when an item says something new, with the text being typed kept, and leaves them when nothing does', async () => {
+    client.clear();
+    window.innerWidth = 1440;
+    const s = server();
+    const page = (at) => <Inbox get={s.get} snapshot={snapshot({ inbox: { at, count: 25, needs_you: 25 } })} />;
+    const { rerender } = render(page('a'));
+    await waitFor(() => expect(rows().length).toBe(25));
+    fireEvent.click(row('SV-4003'));
+    fireEvent.click(within(detail()).getAllByRole('radio')[0]);
+    fireEvent.click(within(detail()).getByRole('tab', { name: 'Jira' }));
+    const box = () => within(detail()).getByRole('textbox');
+    fireEvent.change(box(), { target: { value: 'use the new key' } });
+    box().focus();
+    box().setSelectionRange(4, 7);
+    const was = { text: box(), card: row('SV-4005') };
+    const again = async (at, items) => { s.list = listOf(items); const n = s.calls.length; rerender(page(at)); await waitFor(() => expect(s.calls.length).toBe(n + 1)); await act(async () => {}); };
+    await again('b', ITEMS.map((i) => ({ ...i, waited_s: i.waited_s + 60 })));
+    expect([box(), row('SV-4005')]).toEqual([was.text, was.card]);
+    await again('c', ITEMS.map((i) => (i.key === 'SV-4003' ? { ...i, note: 'The key was rotated.', behind: 2, pr: 7 } : i)));
+    expect([was.text.isConnected, was.card.isConnected]).toEqual([false, false]);
+    expect([box().value, document.activeElement, box().selectionStart, box().selectionEnd]).toEqual(['use the new key', box(), 4, 7]);
+    expect(within(detail()).getByRole('tab', { name: 'Jira' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('AC1 the stamp is drawn afresh when the filters after it arrive with the first item', async () => {
+    client.clear();
+    window.innerWidth = 1440;
+    const s = server(listOf([]));
+    const page = (at) => <Inbox get={s.get} snapshot={snapshot({ inbox: { at, count: 0, needs_you: 0 } })} />;
+    const { rerender } = render(page('a'));
+    const was = await screen.findByRole('button', { name: 'Check now' });
+    // The tabs are not drawn over an empty list, and their room is held.
+    expect([screen.queryByRole('navigation', { name: 'Repos' }), !!document.querySelector('[data-tabs-room]')]).toEqual([null, true]);
+    s.list = listOf(ITEMS);
+    rerender(page('b'));
+    await screen.findByLabelText('Kind');
+    expect(document.querySelector('[data-tabs-room]')).toBeNull();
+    expect([was.isConnected, !!screen.getByRole('button', { name: 'Check now' })]).toEqual([false, true]);
   });
 });
 
@@ -440,6 +515,43 @@ describe('the Inbox list', () => {
     await act(async () => { answer(json(s.list)); });
     expect(await screen.findByRole('article', { name: 'SV-4100 detail' })).toBeTruthy();
     expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
+  });
+
+  // The one saved item opens by itself, and the read that brings the linked one drops it (DS-1974).
+  it.each([['ticket', '/inbox/acme__studia-web/SV-4100/parked', listOf([item('SV-4100', 'studia-web', 0.5)]), 'SV-4100 detail'],
+    ['group', `/inbox/root/${encodeURIComponent(PROD[0].id)}`, GROUPED, `${GROUPED.asks[2].title} detail`]])('AC1 a link to a %s opens it though the same read drops the item that was open', async (_, path, next, name) => {
+    remember(INBOX_KEY, listOf([ITEMS[0]]));
+    const s = server(next);
+    let answer;
+    s.hold = new Promise((ok) => { answer = ok; });
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot({ repos: [...snapshot().repos, ...SHOP.repos] })} go={vi.fn()} path={path} />);
+    expect(screen.getByRole('article', { name: 'SV-3844 detail' })).toBeTruthy();
+    await act(async () => { answer(json(s.list)); });
+    expect(await screen.findByRole('article', { name })).toBeTruthy();
+  });
+
+  // Drawn outside act, as a browser does it: a MutationObserver sees the page before any effect that waits for a paint.
+  it.each([['the only item, which opens by itself,', '/inbox', [ITEMS[0]], [true, 1]], ['an item the popover names', `/inbox/${encodeURIComponent(ITEMS[2].id)}`, ITEMS, [true, 25]],
+    ["a link's one repo", '/inbox/repo/desk-skills', ITEMS, [false, 1]]])('AC1 over a saved list, %s is there in the first frame (DS-1974)', async (_, path, items, want) => {
+    remember(INBOX_KEY, listOf(items));
+    const s = server(listOf(items)), box = document.body.appendChild(document.createElement('div')), frames = [], env = globalThis.IS_REACT_ACT_ENVIRONMENT;
+    window.innerWidth = 1440;
+    const seen = new MutationObserver(() => frames.push([!!detail(), rows().length]));
+    seen.observe(box, { childList: true, subtree: true });
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+    const root = createRoot(box);
+    try {
+      root.render(<Inbox get={s.get} snapshot={snapshot()} go={() => {}} path={path} />);
+      await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
+      expect(frames[0]).toEqual(want);
+    } finally {
+      root.unmount();
+      await new Promise((ok) => { setTimeout(ok, 0); });
+      seen.disconnect();
+      box.remove();
+      globalThis.IS_REACT_ACT_ENVIRONMENT = env;
+    }
   });
 
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {
@@ -1095,10 +1207,13 @@ describe('a group with one cause', () => {
     fireEvent.click(within(detail()).getByRole('radio', { name: /^resume/ }));
     const typed = 'Post the review, then merge.';
     fireEvent.change(within(detail()).getByRole('textbox'), { target: { value: typed } });
+    const was = [detail().querySelector('header'), document.getElementById('group-members')];
     s.list = listOf([two[0], ...ITEMS.slice(0, 2)]);
     rerender(<Inbox get={s.get} snapshot={snapshot({ needs_you: { count: 3 } })} />);
     await waitFor(() => expect(s.calls.length).toBe(2));
     await waitFor(() => expect(within(detail()).getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['Include SV-3952']));
+    // Drawn afresh, so nothing in it is seen to move (DS-1974).
+    expect(was.map((el) => el.isConnected)).toEqual([false, false]);
     expect(detail().querySelector('[data-group-detail]')).toBeTruthy();
     expect(within(detail()).getByRole('textbox').value).toBe(typed);
   });
@@ -1812,6 +1927,19 @@ describe('the Inbox served from a held list (DS-1727)', () => {
     // Seven minutes old at 10:14, past its freshness window: marked ◌ (DS-1732 AC5).
     expect(screen.getByText(/^◌ As of 10:07/)).toBeTruthy();
     expect(s.calls.length).toBe(2);
+  });
+
+  it('DS-1974 AC1 the stamp stands before the filters, which keep one width, and keeps focus on Check now as the list ages', async () => {
+    vi.setSystemTime(at(10, 7));
+    await open();
+    const check = () => screen.getByRole('button', { name: 'Check now' });
+    const was = check(), kind = screen.getByLabelText('Kind');
+    expect(was.compareDocumentPosition(kind) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(kind.className).toContain('w-44');
+    act(() => was.focus());
+    vi.setSystemTime(at(10, 9));
+    await waitFor(() => expect(screen.getByText(/^◌ As of 10:07/)).toBeTruthy(), { timeout: 3000 });
+    expect([was.isConnected, document.activeElement]).toEqual([false, check()]);
   });
 
   it('AC3 a refresh never moves a row under the pointer, and the new order shows once the pointer leaves', async () => {

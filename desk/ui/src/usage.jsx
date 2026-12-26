@@ -7,7 +7,7 @@
 import { useRef, useState } from 'react';
 import { AccountPage } from './account.jsx';
 import { AllowanceWindows } from './allowance-windows.jsx';
-import { GUTTER, TextLink } from './boards.jsx';
+import { Afresh, GUTTER, TextLink } from './boards.jsx';
 import { Hold, repoCount, ResourceStamp } from './loading.jsx';
 import { accountPath, LIST, SubscriptionsTab, SubsUnread, useSubscriptions } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
@@ -68,7 +68,7 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
   const models = !!routes.models;
   const rows = Array.isArray(answer?.subscriptions) ? answer.subscriptions : null;
   // What workers spent, from the token log: drawn whether or not the subscriptions could be read, once what is
-  // over it has its height, and drawn afresh whenever that height changes.
+  // over it has its height, and drawn afresh whenever that height changes. So is the link under the windows.
   const over = !answer ? null : rows ? `rows ${rows.map((s) => `${s.n}:${s.pool}:${s.reading?.none?.length}`).join()}` : 'failed';
   const spend = sized && over && (
     <div key={over} data-spend="" className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
@@ -104,7 +104,7 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
                 </div>
                 {rows ? <AllowanceWindows rows={rows} now={now} open={(n) => go(accountPath(n))} />
                   : answer ? <SubsUnread answer={answer} reload={reload} /> : <Hold className="h-40 w-full" />}
-                {models && <TextLink className="self-start text-[13px]" onClick={() => go('/models')}>Review route eligibility →</TextLink>}
+                {models && over && <Afresh by={over} className="flex"><TextLink data-place="routes" className="text-[13px]" onClick={() => go('/models')}>Review route eligibility →</TextLink></Afresh>}
               </section>
               {spend}
             </div>
