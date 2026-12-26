@@ -72,16 +72,21 @@ export const leverValueFor = (name, t) => pinnedValues(t)?.[name] ?? null;
 // Values as DESK_LEVER_VALUES carries them: `<lever>=<value>`, space-separated.
 const valuesEnv = (values) => Object.entries(values ?? {}).map(([k, v]) => `${k}=${v}`).join(' ');
 
+// What each subcommand prints of a ticket's pin, given its set and its values.
+export const SUBCOMMANDS = {
+  env: (set) => envValue(set),
+  values: (set, values) => valuesEnv(values),
+};
 if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, key] = process.argv.slice(2);
-  if (!['env', 'values'].includes(cmd) || !key) { console.error('usage: lever-pin.mjs env|values <TICKET>'); process.exit(2); }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !key) { console.error('usage: lever-pin.mjs env|values <TICKET>'); process.exit(2); }
   try {
-    if (ticketKind(key).kind === 'audit') { console.log(cmd === 'env' ? envValue([]) : ''); process.exit(0); }
+    if (ticketKind(key).kind === 'audit') { console.log(SUBCOMMANDS[cmd]([], {})); process.exit(0); }
     const qf = queueFile();
     const t = existsSync(qf) ? readQueue(qf).tickets?.[key] : null;
     const set = pinnedSet(t);
     if (set == null) process.exit(3);
-    console.log(cmd === 'env' ? envValue(set) : valuesEnv(pinnedValues(t)));
+    console.log(SUBCOMMANDS[cmd](set, cmd === 'values' ? pinnedValues(t) : null));
   } catch (e) {
     console.error(`lever-pin: ${e.message ?? e}`);
     process.exit(1);

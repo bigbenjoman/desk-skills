@@ -17,10 +17,11 @@ export const WORKER_TOOLS = [
   'TaskStop', 'ToolSearch', 'WebFetch', 'WebSearch', 'Write',
 ];
 
-export const TOOL_LISTS = { worker: WORKER_TOOLS, none: [] };
+// The list each subcommand prints.
+export const SUBCOMMANDS = { worker: WORKER_TOOLS, none: [] };
 
 if (isMain(import.meta.url, process.argv[1])) {
-  const list = TOOL_LISTS[process.argv[2]];
+  const list = Object.hasOwn(SUBCOMMANDS, process.argv[2]) ? SUBCOMMANDS[process.argv[2]] : null;
   if (!list) {
     console.error('usage: worker-tools.mjs worker|none');
     process.exit(2);

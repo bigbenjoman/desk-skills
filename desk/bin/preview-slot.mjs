@@ -134,23 +134,32 @@ export const baseSyncSlot = (base, opts) => ({
 //   free '<slot json>'          gives back a unit taken for a step that started no build
 //   keep '<slot json>' <repo>   renews one taken for a step that started a build, for that build, under
 //                               the label of the slot's `pr`
-function previewSlotCli([cmd, a, b], out = console.log) {
-  const slot = (s) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : null; } catch { return null; } };
-  if (cmd === 'take' && a && b) {
-    if (!previewOn()) { out('{}'); return 0; }
-    const pr = branchOpenPr(a, b);
-    const taken = heldUnit(a, b, pr) ?? takePreviewSlot(b, { repo: a, openPr: () => pr });
-    out(JSON.stringify(taken.id && pr ? { ...taken, pr } : taken));
+const slotOf = (s) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : null; } catch { return null; } };
+const usage = () => { console.error("usage: preview-slot.mjs take <repo> <branch> | free '<slot json>' | keep '<slot json>' <repo>"); return 2; };
+export const SUBCOMMANDS = {
+  take(repo, branch) {
+    if (!repo || !branch) return usage();
+    if (!previewOn()) { console.log('{}'); return 0; }
+    const pr = branchOpenPr(repo, branch);
+    const taken = heldUnit(repo, branch, pr) ?? takePreviewSlot(branch, { repo, openPr: () => pr });
+    console.log(JSON.stringify(taken.id && pr ? { ...taken, pr } : taken));
     return taken.wait ? 3 : taken.failed ?? 0;
-  }
-  if (cmd === 'free' && slot(a)) { freePreviewSlot(slot(a)); return 0; }
-  if (cmd === 'keep' && slot(a) && b) {
-    const pr = /^\d+$/.test(String(slot(a).pr ?? '')) ? String(slot(a).pr) : null;
-    keepPreviewSlot(slot(a), { repo: b, pr });
+  },
+  free(json) {
+    const slot = slotOf(json);
+    if (!slot) return usage();
+    freePreviewSlot(slot);
     return 0;
-  }
-  console.error("usage: preview-slot.mjs take <repo> <branch> | free '<slot json>' | keep '<slot json>' <repo>");
-  return 2;
-}
+  },
+  keep(json, repo) {
+    const slot = slotOf(json);
+    if (!slot || !repo) return usage();
+    keepPreviewSlot(slot, { repo, pr: /^\d+$/.test(String(slot.pr ?? '')) ? String(slot.pr) : null });
+    return 0;
+  },
+};
 
-if (isMain(import.meta.url, process.argv[1])) process.exit(previewSlotCli(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  process.exit((Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args));
+}

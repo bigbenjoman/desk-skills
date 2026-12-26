@@ -368,17 +368,20 @@ export function reportLines({ subs, snapshots, billing, now = Date.now(), file =
 }
 
 // ---- CLI -----------------------------------------------------------------------------------------
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  async run() {
+    const { day, rows, busy } = await takeSnapshot();
+    if (busy) { console.log('quota snapshot: another run is taking it'); return; }
+    if (rows.length) console.log(`quota snapshot ${day}: ${rows.length} subscription(s) recorded`);
+    for (const r of rows.filter((x) => x.why)) console.log(`  ${keyOf(r)} has no reading: ${r.why}`);
+  },
+  report() { for (const l of reportLines({ subs: quotaSubscriptions(), snapshots: readSnapshots(), billing: readBilling() })) console.log(l); },
+};
 async function main(args) {
   const [cmd] = args;
-  if (args.length !== 1 || !['run', 'report'].includes(cmd)) { console.error('usage: quota-snapshot.mjs run | report'); return 2; }
-  if (cmd === 'report') {
-    for (const l of reportLines({ subs: quotaSubscriptions(), snapshots: readSnapshots(), billing: readBilling() })) console.log(l);
-    return 0;
-  }
-  const { day, rows, busy } = await takeSnapshot();
-  if (busy) { console.log('quota snapshot: another run is taking it'); return 0; }
-  if (rows.length) console.log(`quota snapshot ${day}: ${rows.length} subscription(s) recorded`);
-  for (const r of rows.filter((x) => x.why)) console.log(`  ${keyOf(r)} has no reading: ${r.why}`);
+  if (args.length !== 1 || !Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: quota-snapshot.mjs run | report'); return 2; }
+  await SUBCOMMANDS[cmd]();
   return 0;
 }
 

@@ -166,10 +166,15 @@ function clear(state) {
   return `cleared: ${rec.why ?? 'the git stop'}`;
 }
 
-function main(argv) {
+// What each subcommand runs, given the state directory.
+export const SUBCOMMANDS = {
+  show(state) { const line = quarantined(state); if (line) console.log(line); },
+  clear(state) { console.log(clear(state)); },
+};
+
+function main([cmd]) {
   const state = stateDir();
-  if (argv[0] === 'show') { const line = quarantined(state); if (line) console.log(line); return 0; }
-  if (argv[0] === 'clear') { console.log(clear(state)); return 0; }
+  if (Object.hasOwn(SUBCOMMANDS, cmd)) { SUBCOMMANDS[cmd](state); return 0; }
   console.error('usage: base-quarantine.mjs show|clear');
   return 2;
 }

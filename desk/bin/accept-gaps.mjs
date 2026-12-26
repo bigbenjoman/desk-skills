@@ -289,10 +289,13 @@ export function measureCommand([repo, key, ac, ...rest], run) {
   return run(['record', repo, key, 'answer', measuredAnswer(ac, evidence)]);
 }
 
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  measure: (args) => measureCommand(args, (a) => spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'needs-you.mjs'), ...a], { stdio: 'inherit' })),
+};
 if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
-  const r = cmd === 'measure'
-    ? measureCommand(args, (a) => spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'needs-you.mjs'), ...a], { stdio: 'inherit' }))
+  const r = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd](args)
     : { code: 11, err: 'usage: accept-gaps.mjs measure <repo> <TICKET> <AC> ["<evidence: a run URL, figures>"]' };
   if (r.err) console.error(r.err);
   process.exit(r.code ?? r.status ?? 11);

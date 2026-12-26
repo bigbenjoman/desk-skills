@@ -46,6 +46,7 @@ import { toolOutcomes, codexCalls, waitCalls, deskReads, startOpener } from './l
 import { everyTicket } from './queue-store.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { quantile } from './quantile.mjs';
+import { pick } from './subcommands.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
 import { readTokenLog, tokenLogPath, withUnrecorded, inWindow as roundsInWindow, totalWithPreflights, batchOf, sessionKey } from './token-log.mjs';
 
@@ -112,13 +113,13 @@ export function spawnRecords(state) {
 // ---- one log -------------------------------------------------------------------------------------
 // The words a denial is counted under: a Bash command's program, with its subcommand for the
 // programs that have one, or the tool's name.
-const SUBCOMMANDS = new Set(['git', 'gh', 'node', 'npm', 'pnpm', 'yarn', 'uv', 'docker', 'codex', 'desk-jira', 'desk-env', 'bash', 'sh', 'python', 'python3']);
+const HAS_SUBCOMMANDS = new Set(['git', 'gh', 'node', 'npm', 'pnpm', 'yarn', 'uv', 'docker', 'codex', 'desk-jira', 'desk-env', 'bash', 'sh', 'python', 'python3']);
 export function commandKey(tool, input) {
   if (tool !== 'Bash' || typeof input?.command !== 'string') return tool ?? 'unknown';
   const cmd = input.command.trim().replace(/^cd\s+\S+\s*&&\s*/, '');
   const words = cmd.split(/\s+/).filter(Boolean);
   const prog = (words[0] ?? '').replace(/^.*\//, '');
-  if (!SUBCOMMANDS.has(prog)) return prog || 'Bash';
+  if (!HAS_SUBCOMMANDS.has(prog)) return prog || 'Bash';
   const sub = words.slice(1).find((w) => !w.startsWith('-'));
   return sub ? `${prog} ${sub.replace(/^.*\//, '')}` : prog;
 }
@@ -841,11 +842,9 @@ export function report({
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return {}; } };
 
 // ---- CLI -----------------------------------------------------------------------------------------
-if (isMain(import.meta.url, process.argv[1])) {
-  const args = process.argv.slice(2);
-  const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
-  try {
-    if (args[0] === 'spawn-line') {
+// What each subcommand runs, given its arguments and a reader of their options; '' with none named.
+export const SUBCOMMANDS = {
+    'spawn-line'(args, opt) {
       const ticket = opt('--ticket');
       const session = opt('--session');
       if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex> [--codex-home <login folder>]] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
@@ -858,8 +857,10 @@ if (isMain(import.meta.url, process.argv[1])) {
       const claude = host?.cli === 'claude' ? host.cli_version : claudeVersion();
       console.log(spawnLine({ ticket, ...start, claude, host, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
         finderFallback: opt('--finder-fallback'), escalate: opt('--escalate'), textStep: opt('--text-step'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
-    } else if (args.includes('--per-ticket')) {
-      const usage = 'usage: phase0-report.mjs --per-ticket [--json] [--days <n> | --since <iso> [--until <iso>]] [--no-ci]';
+    },
+    ''(args, opt) {
+      if (!args.includes('--per-ticket')) return reportDays(args, opt);
+      const usage ='usage: phase0-report.mjs --per-ticket [--json] [--days <n> | --since <iso> [--until <iso>]] [--no-ci]';
       const until = opt('--until') == null ? Date.now() : Date.parse(opt('--until'));
       const days = opt('--days') == null ? 7 : Number(opt('--days'));
       const since = opt('--since') == null ? until - days * DAY_MS : Date.parse(opt('--since'));
@@ -867,13 +868,20 @@ if (isMain(import.meta.url, process.argv[1])) {
         console.error(usage); process.exit(2);
       }
       console.log(JSON.stringify(perTicket({ since, until, ci: !args.includes('--no-ci') }), null, 2));
-    } else {
-      const days = opt('--days') == null ? 7 : Number(opt('--days'));
-      if (!(days > 0) || args.some((a) => ['--json', '--since', '--until'].includes(a))) {
-        console.error('usage: phase0-report.mjs [--days <n>] [--no-ci]   (--json, --since and --until go with --per-ticket)'); process.exit(2);
-      }
-      for (const l of report({ days, ci: !args.includes('--no-ci'), usageFiles: [probeLog()] })) console.log(l);
-    }
+    },
+};
+function reportDays(args, opt) {
+  const days = opt('--days') == null ? 7 : Number(opt('--days'));
+  if (!(days > 0) || args.some((a) => ['--json', '--since', '--until'].includes(a))) {
+    console.error('usage: phase0-report.mjs [--days <n>] [--no-ci]   (--json, --since and --until go with --per-ticket)'); process.exit(2);
+  }
+  for (const l of report({ days, ci: !args.includes('--no-ci'), usageFiles: [probeLog()] })) console.log(l);
+}
+if (isMain(import.meta.url, process.argv[1])) {
+  const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+  const opt = (name) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : null; };
+  try {
+    run(rest, opt);
   } catch (e) {
     console.error(`phase0-report: ${e.message}`);
     process.exit(e instanceof E.DeskConfigError ? 4 : 1);

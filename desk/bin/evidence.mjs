@@ -391,9 +391,7 @@ export function dispatchCall({ argv, view, workflow, repo, ref, allowed, hold = 
   return { args: evidenceRunArgs(workflow, repo, ref, pr) };
 }
 
-if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, ...argv] = process.argv.slice(2);
-  if (cmd !== 'dispatch') { console.error('usage: evidence.mjs dispatch <branch> <pr>'); process.exit(2); }
+function dispatch(argv) {
   const safe = (f) => { try { return f(); } catch { return null; } };
   const repo = safe(ghRepo);
   const row = parseEvidenceRow(safe(() => configValues('evidence-workflow')));
@@ -408,4 +406,11 @@ if (isMain(import.meta.url, process.argv[1])) {
   const r = spawnSync('gh', call.args, { stdio: 'inherit' });
   if (r.error) { console.error(`evidence.mjs: ${r.error.message}`); process.exit(1); }
   process.exit(r.status ?? 1);
+}
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { dispatch };
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...argv] = process.argv.slice(2);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: evidence.mjs dispatch <branch> <pr>'); process.exit(2); }
+  SUBCOMMANDS[cmd](argv);
 }

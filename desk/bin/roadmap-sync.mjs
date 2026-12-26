@@ -204,16 +204,18 @@ async function publish({ page, cells, creds, fetch, broken }) {
   }
 }
 
-async function main(argv) {
-  const [cmd] = argv;
-  if (cmd === 'run') { for (const l of await run()) console.log(l); return 0; }
-  if (cmd === 'show') {
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  async run() { for (const l of await run()) console.log(l); },
+  show() {
     const cells = cellsOf(figuresOf(JSON.parse(readFileSync(join(leversDir(), 'view.json'), 'utf8'))));
     for (const k of KEYS) console.log(rowLine(k, cells[k]));
-    return 0;
-  }
-  console.error('usage: roadmap-sync.mjs run | show');
-  return 2;
+  },
+};
+async function main([cmd]) {
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: roadmap-sync.mjs run | show'); return 2; }
+  await SUBCOMMANDS[cmd]();
+  return 0;
 }
 
 if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`roadmap-sync: ${e.message}`); process.exitCode = 1; });

@@ -100,32 +100,38 @@ export function release({ by, now = Date.now(), path = claimsPath() }) {
 }
 export const claimLine = (c) => `${rangeOf(c)}  by ${c.by}  until ${c.until}`;
 
-if (isMain(import.meta.url, process.argv[1])) {
-  const args = process.argv.slice(2);
-  const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? ''; };
-  const by = flag('--by'); const hoursText = flag('--hours');
-  const [cmd, range] = args;
-  const usage = 'usage: port-claims.mjs claim <port | from-to> --by <who> [--hours <n>] | release --by <who> | list';
-  const die = (m) => { console.error(`port-claims: ${m}`); process.exit(EXIT.SHOW_PERSON); };
-  if (cmd === 'list') {
+const USAGE = 'usage: port-claims.mjs claim <port | from-to> --by <who> [--hours <n>] | release --by <who> | list';
+const die = (m) => { console.error(`port-claims: ${m}`); process.exit(EXIT.SHOW_PERSON); };
+// What each subcommand runs, given its range, --by and --hours.
+export const SUBCOMMANDS = {
+  claim({ range, by, hoursText }) {
+    if (!by?.trim()) die(USAGE);
+    const r = parseRange(range);
+    if (r.error) die(`${r.error}. ${USAGE}`);
+    const hours = hoursText == null ? CLAIM_HOURS : Number(hoursText);
+    // At most a year: past that the lapse is no lapse, and a huge number is no date at all.
+    if (!(Number.isFinite(hours) && hours > 0 && hours <= 24 * 366)) die(`--hours wants a number of hours above 0 and at most ${24 * 366}, not "${hoursText}"`);
+    claim({ ...r, by, hours });
+    console.log(`claimed ${r.from === r.to ? r.from : `${r.from}-${r.to}`} for ${by}, for ${hours} hour(s): no pass gives a worker these ports`);
+  },
+  release({ by }) {
+    if (!by?.trim()) die(USAGE);
+    release({ by });
+    console.log(`released the ports ${by} claimed`);
+  },
+  list() {
     const { error } = readFile(claimsPath());
     if (error) die(`the port claims file ${claimsPath()} cannot be read (${error})`);
     const live = activeClaims();
     if (!live.length) console.log('no ports claimed');
     for (const c of live) console.log(claimLine(c));
-    process.exit(EXIT.GO_ON);
-  }
-  if (!['claim', 'release'].includes(cmd) || !by?.trim()) die(usage);
-  if (cmd === 'release') {
-    release({ by });
-    console.log(`released the ports ${by} claimed`);
-    process.exit(EXIT.GO_ON);
-  }
-  const r = parseRange(range);
-  if (r.error) die(`${r.error}. ${usage}`);
-  const hours = hoursText == null ? CLAIM_HOURS : Number(hoursText);
-  // At most a year: past that the lapse is no lapse, and a huge number is no date at all.
-  if (!(Number.isFinite(hours) && hours > 0 && hours <= 24 * 366)) die(`--hours wants a number of hours above 0 and at most ${24 * 366}, not "${hoursText}"`);
-  claim({ ...r, by, hours });
-  console.log(`claimed ${r.from === r.to ? r.from : `${r.from}-${r.to}`} for ${by}, for ${hours} hour(s): no pass gives a worker these ports`);
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const args = process.argv.slice(2);
+  const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? ''; };
+  const by = flag('--by'); const hoursText = flag('--hours');
+  const [cmd, range] = args;
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) die(USAGE);
+  SUBCOMMANDS[cmd]({ range, by, hoursText });
 }

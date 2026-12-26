@@ -362,12 +362,18 @@ export function probeShared({ dir = usageDir(), lockDir = E.lockDir(), claude = 
 // ---- CLI ---------------------------------------------------------------------------------------
 //   readings        each Claude login by name, with its 5-hour and 7-day use and reset times, then
 //                   each Codex login with its plan and the same, read from its session logs
-if (isMain(import.meta.url, process.argv[1])) {
-  if (process.argv[2] === 'readings') {
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  readings() {
     const now = Date.now();
     console.log(allReadingsText(usageByLogin({ now }), codexUsageByLogin({ now }), now));
-  } else {
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const cmd = process.argv[2];
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
     console.error('usage: usage-probe.mjs readings');
     process.exit(2);
   }
+  SUBCOMMANDS[cmd]();
 }

@@ -254,11 +254,15 @@ export function recordExit(file, sid, code, at = new Date().toISOString().replac
 }
 
 // `worker-stop.mjs exit <exit file> <session> <code> [<at>]`: recordExit, for spawn-worker.sh's wrapper.
+const usage = () => { console.error('usage: worker-stop.mjs exit <exit file> <session> <code> [<at>]'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  exit(file, sid, code, at) {
+    if (!file || !sid || !/^-?\d+$/.test(code ?? '')) usage();
+    recordExit(file, sid, Number(code), ...(at ? [at] : []));
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, file, sid, code, at] = process.argv.slice(2);
-  if (cmd !== 'exit' || !file || !sid || !/^-?\d+$/.test(code ?? '')) {
-    console.error('usage: worker-stop.mjs exit <exit file> <session> <code> [<at>]');
-    process.exit(2);
-  }
-  recordExit(file, sid, Number(code), ...(at ? [at] : []));
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

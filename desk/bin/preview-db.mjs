@@ -327,11 +327,12 @@ export function setAside(dir, results) {
   return bad;
 }
 
-if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, ...argv] = process.argv.slice(2);
-  const usage = 'usage: preview-db.mjs up <branch> <pr> | check <screenshot dir>';
-  if (cmd === 'check') {
-    if (argv.length !== 1) { console.error(usage); process.exit(2); }
+const usage = () => { console.error('usage: preview-db.mjs up <branch> <pr> | check <screenshot dir>'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  up,
+  async check(argv) {
+    if (argv.length !== 1) usage();
     const results = checkShots(argv[0]);
     const bad = setAside(argv[0], results);
     const bare = results.filter((r) => r.call === 'no-text');
@@ -360,8 +361,14 @@ if (isMain(import.meta.url, process.argv[1])) {
       unrecorded = !next.checked;
     }
     process.exit(bad.length || bare.length || unrecorded ? 1 : 0);
-  }
-  if (cmd !== 'up') { console.error(usage); process.exit(2); }
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...argv] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(argv);
+}
+
+async function up(argv) {
   const E = await import('./desk-env.mjs');
   const safe = (f) => { try { return f(); } catch { return null; } };
   const repo = safe(E.ghRepo);

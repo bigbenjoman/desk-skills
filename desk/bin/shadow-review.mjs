@@ -726,23 +726,23 @@ export function summaryLines(trial) {
   ];
 }
 
-if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, a, b] = process.argv.slice(2);
-  if (cmd === 'summary') {
-    const slug = a || repoSlug();
-    console.log(summaryLines(readTrial(slug)).join('\n'));
-  } else if (cmd === 'file') {
-    console.log(shadowFile(a || repoSlug()));
-  } else if (cmd === 'held' && /^\d+$/.test(String(a ?? ''))) {
-    const f = shadowFile(b || repoSlug());
+const usage = () => { console.error('usage: shadow-review.mjs summary [<repo slug>] | held <pr> [<repo slug>] | file [<repo slug>]'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  summary(slug) { console.log(summaryLines(readTrial(slug || repoSlug())).join('\n')); },
+  held(pr, slug) {
+    if (!/^\d+$/.test(String(pr ?? ''))) usage();
+    const f = shadowFile(slug || repoSlug());
     if (!existsSync(f)) process.exit(1);
     let q;
     try { q = JSON.parse(readFileSync(f, 'utf8')); } catch { console.log(`${f} could not be read`); process.exit(2); }
-    const why = heldBy(q?.items, a);
+    const why = heldBy(q?.items, pr);
     if (!why) process.exit(1);
     console.log(why);
-  } else {
-    console.error('usage: shadow-review.mjs summary [<repo slug>] | held <pr> [<repo slug>] | file [<repo slug>]');
-    process.exit(2);
-  }
+  },
+  file(slug) { console.log(shadowFile(slug || repoSlug())); },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

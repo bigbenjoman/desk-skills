@@ -207,10 +207,14 @@ export function uninstall() {
   return 0;
 }
 
+const usage = () => { console.error('usage: desk-app.mjs install --src <desk/shell> | install-ui --src <desk/ui> | uninstall'); return 2; };
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  install: (flag, src) => (flag === '--src' && src ? install(src) : usage()),
+  'install-ui': (flag, src) => (flag === '--src' && src ? installUi(src) : usage()),
+  uninstall: (flag) => (flag === undefined ? uninstall() : usage()),
+};
 if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, flag, src] = process.argv.slice(2);
-  if (cmd === 'install' && flag === '--src' && src) process.exit(install(src));
-  else if (cmd === 'install-ui' && flag === '--src' && src) process.exit(installUi(src));
-  else if (cmd === 'uninstall' && flag === undefined) process.exit(uninstall());
-  else { console.error('usage: desk-app.mjs install --src <desk/shell> | install-ui --src <desk/ui> | uninstall'); process.exit(2); }
+  const [cmd, ...args] = process.argv.slice(2);
+  process.exit((Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args));
 }

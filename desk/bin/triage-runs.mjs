@@ -52,12 +52,19 @@ export const triageCalls = (states) => states.flatMap(readTriageRuns).map((r) =>
   caller: 'triage', at: Date.parse(r.at), fingerprint: r.fingerprint == null ? null : `${r.ticket} ${r.fingerprint}`, version: r.fingerprint_version ?? null, verdict: r.verdict ?? null,
 }));
 
+const usage = () => {
+  console.error('usage: triage-runs.mjs append <state> <TICKET> --started <iso> --calls <n> --log <path> --rc <exit> [--hash <h>] [--out <record>]');
+  process.exit(2);
+};
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  append(state, ticket, ...rest) {
+    const opt = (name) => { const i = rest.indexOf(name); return i < 0 ? undefined : rest[i + 1]; };
+    if (!state || !ticket || !opt('--started') || opt('--calls') == null || !opt('--log')) usage();
+    appendRows(runsPath(state), [runRow({ ticket, started: opt('--started'), calls: opt('--calls'), log: opt('--log'), rc: opt('--rc'), hash: opt('--hash'), out: opt('--out') })]);
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
-  const [verb, state, ticket, ...rest] = process.argv.slice(2);
-  const opt = (name) => { const i = rest.indexOf(name); return i < 0 ? undefined : rest[i + 1]; };
-  if (verb !== 'append' || !state || !ticket || !opt('--started') || opt('--calls') == null || !opt('--log')) {
-    console.error('usage: triage-runs.mjs append <state> <TICKET> --started <iso> --calls <n> --log <path> --rc <exit> [--hash <h>] [--out <record>]');
-    process.exit(2);
-  }
-  appendRows(runsPath(state), [runRow({ ticket, started: opt('--started'), calls: opt('--calls'), log: opt('--log'), rc: opt('--rc'), hash: opt('--hash'), out: opt('--out') })]);
+  const [verb, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, verb) ? SUBCOMMANDS[verb] : usage)(...args);
 }

@@ -387,11 +387,15 @@ export function parseArgs(argv) {
   if (cmd !== 'model' && ['ticket', 'wt', 'codex-home', 'state'].some((k) => !o[k])) throw new Error('codex-worker: want --ticket, --wt, --codex-home and --state');  return o;
 }
 
+// What each subcommand runs, given parseArgs' options.
+export const SUBCOMMANDS = {
+  model(o) { const model = nativeModel(o['codex-home']); if (model) console.log(`${model} ${CODEX_EFFORT}`); else process.exitCode = 1; },
+  preflight(o) { preflight(o).then((c) => { process.exitCode = c; }); },
+  run(o) { run(o).then((c) => { process.exitCode = c; }); },
+};
 if (isMain(import.meta.url, process.argv[1])) {
   let o;
   try { o = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
-  if (o.cmd === 'model') { const model = nativeModel(o['codex-home']); if (model) console.log(`${model} ${CODEX_EFFORT}`); else process.exitCode = 1; }
-  else if (o.cmd === 'preflight') preflight(o).then((c) => { process.exitCode = c; });
-  else if (o.cmd === 'run') run(o).then((c) => { process.exitCode = c; });
-  else { console.error('usage: codex-worker.mjs preflight|run|model …'); process.exit(2); }
+  if (!Object.hasOwn(SUBCOMMANDS, o.cmd)) { console.error('usage: codex-worker.mjs preflight|run|model …'); process.exit(2); }
+  SUBCOMMANDS[o.cmd](o);
 }

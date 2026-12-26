@@ -371,8 +371,8 @@ export function reportTrial({ out }) {
 // ---- the command --------------------------------------------------------------------------------
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  const flags = { prepare: ['--spec', '--tasks', '--out', '--audit'], run: ['--out', '--synthetic'], report: ['--out', '--json'], freeze: ['--out', '--opus', '--kimi'] }[cmd];
-  if (!flags) throw new Error(USAGE);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error(USAGE);
+  const { flags, needs } = SUBCOMMANDS[cmd];
   const o = { cmd };
   for (let i = 0; i < rest.length; i++) {
     const f = rest[i];
@@ -382,35 +382,42 @@ export function parseArgs(argv) {
     const v = rest[++i];
     o[f.slice(2)] = ['--opus', '--kimi'].includes(f) ? v : resolve(v);
   }
-  const need = { prepare: ['spec', 'tasks', 'out'], run: ['out', 'synthetic'], report: ['out'], freeze: ['out', 'opus', 'kimi'] }[cmd].filter((k) => !o[k]);
+  const need = needs.filter((k) => !o[k]);
   if (need.length) throw new Error(`${cmd} needs --${need.join(' and --')}\n${USAGE}`);
   return o;
 }
 
+// Each subcommand's flags, the options it cannot run without, and what it runs given parseArgs' options.
+export const SUBCOMMANDS = {
+  prepare: { flags: ['--spec', '--tasks', '--out', '--audit'], needs: ['spec', 'tasks', 'out'], run(o) {
+    const r = prepare(o);
+    const sel = r.plan.cases.filter((c) => c.selected);
+    console.log(`plan ${r.plan.digest}${r.unchanged ? ' (already frozen, unchanged)' : ''}: ${r.path}`);
+    console.log(`  ${r.plan.cases.length} approved case(s), ${sel.length} selected (${sel.filter((c) => c.set === 'held_out').length} held out, ${sel.filter((c) => c.set === 'tuning').length} tuning), ${r.plan.excluded.length} excluded`);
+    for (const x of r.plan.excluded) console.log(`  excluded ${x.attempt}${x.task ? ` (${x.task})` : ''}: ${x.why}`);
+  } },
+  run: { flags: ['--out', '--synthetic'], needs: ['out', 'synthetic'], run(o) {
+    const r = runTrial(o);
+    console.log(`${r.records.length} attempt record(s): ${r.path}`);
+    if (r.stopped) console.log(`stopped: ${r.stopped}`);
+  } },
+  report: { flags: ['--out', '--json'], needs: ['out'], run(o) {
+    const r = reportTrial(o);
+    if (o.json) console.log(JSON.stringify({ paired: r.paired, bench: r.bench, ledger: r.ledger }, null, 2));
+    else console.log([...r.lines, '', `bench report: ${r.bench ?? 'none, no trial has run'}`].join('\n'));
+    console.error(`live bench results ledger ${r.ledger.path}: ${r.ledger.unchanged ? 'byte-identical' : 'CHANGED'}`);
+    if (!r.ledger.unchanged) process.exit(1);
+  } },
+  freeze: { flags: ['--out', '--opus', '--kimi'], needs: ['out', 'opus', 'kimi'], run(o) {
+    const evidence = readEvidence({ fixed: { opus: o.opus, kimi: o.kimi } });
+    const path = writeEvidence(o.out, evidence);
+    console.log(`evidence ${evidence.digest}: ${path}\n  ${evidence.cases.length} ticket(s), ${evidence.cases.filter((c) => c.settled).length} finished, records reaching ${evidence.window.covered_days} of ${evidence.window.days} days`);
+  } },
+};
 if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
-    if (o.cmd === 'prepare') {
-      const r = prepare(o);
-      const sel = r.plan.cases.filter((c) => c.selected);
-      console.log(`plan ${r.plan.digest}${r.unchanged ? ' (already frozen, unchanged)' : ''}: ${r.path}`);
-      console.log(`  ${r.plan.cases.length} approved case(s), ${sel.length} selected (${sel.filter((c) => c.set === 'held_out').length} held out, ${sel.filter((c) => c.set === 'tuning').length} tuning), ${r.plan.excluded.length} excluded`);
-      for (const x of r.plan.excluded) console.log(`  excluded ${x.attempt}${x.task ? ` (${x.task})` : ''}: ${x.why}`);
-    } else if (o.cmd === 'run') {
-      const r = runTrial(o);
-      console.log(`${r.records.length} attempt record(s): ${r.path}`);
-      if (r.stopped) console.log(`stopped: ${r.stopped}`);
-    } else if (o.cmd === 'freeze') {
-      const evidence = readEvidence({ fixed: { opus: o.opus, kimi: o.kimi } });
-      const path = writeEvidence(o.out, evidence);
-      console.log(`evidence ${evidence.digest}: ${path}\n  ${evidence.cases.length} ticket(s), ${evidence.cases.filter((c) => c.settled).length} finished, records reaching ${evidence.window.covered_days} of ${evidence.window.days} days`);
-    } else {
-      const r = reportTrial(o);
-      if (o.json) console.log(JSON.stringify({ paired: r.paired, bench: r.bench, ledger: r.ledger }, null, 2));
-      else console.log([...r.lines, '', `bench report: ${r.bench ?? 'none, no trial has run'}`].join('\n'));
-      console.error(`live bench results ledger ${r.ledger.path}: ${r.ledger.unchanged ? 'byte-identical' : 'CHANGED'}`);
-      if (!r.ledger.unchanged) process.exit(1);
-    }
+    SUBCOMMANDS[o.cmd].run(o);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

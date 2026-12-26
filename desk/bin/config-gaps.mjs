@@ -60,9 +60,13 @@ export const queueRow = (slug, { row, line, tickets, at }) =>
   edit(slug, (rows) => [...rows.filter((r) => r.row !== row), { row, value: 'yes', line, tickets, at }]);
 export const clearRow = (slug, row) => edit(slug, (rows) => rows.filter((r) => r.row !== row));
 
+const usage = () => { console.error('usage: config-gaps.mjs queued <slug> | clear <slug> <row>'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  queued(slug) { if (!slug) usage(); console.log(JSON.stringify(queuedRows(slug), null, 2)); },
+  clear(slug, row) { if (!slug || !row) usage(); clearRow(slug, row); console.log(`${row}: cleared from ${queuedPath(slug)}`); },
+};
 if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, slug, row] = process.argv.slice(2);
-  if (cmd === 'queued' && slug) console.log(JSON.stringify(queuedRows(slug), null, 2));
-  else if (cmd === 'clear' && slug && row) { clearRow(slug, row); console.log(`${row}: cleared from ${queuedPath(slug)}`); }
-  else { console.error('usage: config-gaps.mjs queued <slug> | clear <slug> <row>'); process.exit(2); }
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

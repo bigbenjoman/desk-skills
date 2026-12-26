@@ -131,20 +131,23 @@ function spineSpecs(key) {
   return { specs, worktree: t.worktree, command };
 }
 
+// What each subcommand runs, given the spine's specs and the reviewer's reply file.
+export const SUBCOMMANDS = {
+  brief({ specs, worktree, command }) { console.log(reviewBrief(specs, { worktree, command })); },
+  questions({ specs }, replyFile) {
+    let reply = null;
+    if (replyFile) { try { reply = readFileSync(replyFile, 'utf8'); } catch { reply = null; } }
+    console.log(JSON.stringify(approvalQuestions(specs, reply == null ? null : parseReply(reply)), null, 2));
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
   crashShowsPerson((e) => console.error(`spine-review: ${describeCrash(e)}`));
   const [cmd, key, replyFile] = process.argv.slice(2);
-  if (!['brief', 'questions'].includes(cmd) || !key) {
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !key) {
     console.error('usage: spine-review.mjs brief <SPINE> | spine-review.mjs questions <SPINE> [<reviewer reply file>]');
     process.exit(EXIT.SHOW_PERSON);
   }
   useTicketBatch(key);
   E.applyBatchBase();
-  const { specs, worktree, command } = spineSpecs(key);
-  if (cmd === 'brief') console.log(reviewBrief(specs, { worktree, command }));
-  else {
-    let reply = null;
-    if (replyFile) { try { reply = readFileSync(replyFile, 'utf8'); } catch { reply = null; } }
-    console.log(JSON.stringify(approvalQuestions(specs, reply == null ? null : parseReply(reply)), null, 2));
-  }
+  SUBCOMMANDS[cmd](spineSpecs(key), replyFile);
 }
