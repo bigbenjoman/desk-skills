@@ -95,7 +95,7 @@ import {
   clipText,
   cutText,
 } from './cut-text.mjs';
-import { OPENCODE_GO, endpointRow, withoutProvider } from './endpoint-subscriptions.mjs';
+import { endpointRow, withoutProvider } from './endpoint-subscriptions.mjs';
 import {
   dollars,
   readSources,
@@ -1546,9 +1546,6 @@ export function endpointModelWhy(kind, model, parsed = parseConfig()) {
   if (allowed.models.some((a) => a.model === name)) return null;
   return `${where} does not name ${name} (it names ${allowed.models.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
 }
-// Why an OpenCode Go start on `model` (with or without its `opencode-go/`) may not run under the §3
-// opencode-go row of `parsed`, or null where the row names it.
-export const goModelWhy = (model, parsed = parseConfig()) => endpointModelWhy(OPENCODE_GO.kind, model, parsed);
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
 // `standard`; lane B, size M and an unsized ticket are `high`.

@@ -104,6 +104,19 @@ const later = (o) => ({ kind: 'resumed', path: 'handoff', ...o });
     [/story, size M: 80%, 16 of 20 tickets/.test(text), /not used in the chance: 71\.5 \(Example Bench, 2026-12-01\)/.test(text), /not used in the chance: not recorded/.test(text)], [true, true, true]);
 }
 
+// ---- a Token Pass ticket, whose model is named with its maker ---------------------------------------
+{
+  const b = batch(), runner = 'vercel-token-pass', full = `${runner}/zai/glm-5.3`, route = `${full}@claude-code:high`;
+  ticket(b, 'TP-1', [{ runner, model: full }]);
+  ticket(b, 'TP-2', [{ runner, model: 'zai/glm-5.3' }, { kind: 'fix', runner, model: 'zai/glm-5.3' }]);
+  ticket(b, 'TP-3', [{ model: 'zai/glm-5.3' }]);
+  const score = { value: 55, source: 'Example Bench', date: '2026-12-01' };
+  const r = chanceReport(read(b), { settings: small, now: NOW, scores: { 'zai/glm-5.3': score } });
+  t('its finished tickets are counted on its route, by the full model id or without the provider, with its public score',
+    r.chances.map((c) => [c.route, c.tickets, c.accepted, c.chance, c.public_score]), [[route, 2, 1, 0.5, score]]);
+  t('and such a model on a Claude start is still not confirmed', r.left_out, { model_unconfirmed: 1 });
+}
+
 // ---- AC5: the score the Models snapshot holds ------------------------------------------------------
 {
   const usage = scratch('mrc-models-');

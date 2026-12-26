@@ -17,7 +17,7 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_CONFIG_ROOT: CONFIG, DE
 writeFileSync(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | default | ~/.claude | default |', '| codex | default | ~/.codex | default |', ''].join('\n'));
 const { publish } = await import('../desk/bin/models-store.mjs');
 const { importBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
-const { checkPolicy, takeSnapshot } = await import('../desk/bin/model-router.mjs');
+const { checkPolicy, parseRoute, routeId, takeSnapshot } = await import('../desk/bin/model-router.mjs');
 const { difficultyOf, modelsCandidates, prepareRanking, rankRoutes, readEconomics } = await import('../desk/bin/model-router-rank.mjs');
 
 let fails = 0;
@@ -108,6 +108,21 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   const extra = rank({ economics: { ...ECONOMICS, order: ['claude/claude-haiku-5-5@claude-code:low', SONNET], value_of_time_gbp_per_hour: undefined } });
   t('AC6 the fixed order orders the candidates and adds none', [says(extra), extra.ranked.map((r) => r.route)], [[SONNET, 'fixed_order', 'figures_missing', ['value_of_time_gbp_per_hour']], [SONNET, OPUS, SOL]]);
   t('AC6 with no Models data there is no candidate, whatever the policy lists', says(rank({ data: { ...readEconomics(join(T, 'state'), { dir: join(T, 'empty'), now: NOW }) } })), [null, 'hold', 'models_absent', []]);
+}
+
+// ---- a model an endpoint subscription names with its maker ----------------------------------------------
+{
+  const TP = 'vercel-token-pass', models = ['zai/glm-5.3', 'zai/glm-5.3-flash', 'moonshotai/kimi-k3', 'moonshotai/kimi-k3.1-pro'];
+  const on = (provider, path) => ({ ...BASE.routes[0], provider, path });
+  const found = modelsCandidates({ ...BASE, routes: models.map((m) => on(TP, `${TP}/${m}`)) }, { [TP]: 'no-training' });
+  t('each Token Pass model is a candidate a route can name, held for nothing', found.map((c) => [c.provider, c.model, c.route, c.source.held]).sort(), models.map((m) => [TP, m, `${TP}/${m}@claude-code:high`, []]).sort());
+  t('a route\'s provider ends at the first slash, and its id is read back whole', models.map((m) => { const r = parseRoute(`${TP}/${m}@claude-code:high`); return [r?.provider, r?.model, r && routeId(r)]; }), models.map((m) => [TP, m, `${TP}/${m}@claude-code:high`]));
+  const named = `${TP}/zai/glm-5.3@claude-code:high`;
+  const policy = (c) => checkPolicy(block({ ...ECONOMICS, order: [named, OPUS] }, { candidates: [...block().candidates, { ...block().candidates[0], provider: TP, model: 'zai/glm-5.3', ...c }], rules: [{ id: 'easy', when: { complexity: ['low'] }, prefer: named }] }));
+  t('a policy may name one as a candidate, in a rule and in the fixed order', [policy().invalid ?? null, policy().policy?.candidates.map((c) => c.route)], [null, [OPUS, named]]);
+  t('no other provider\'s model holds a slash, nor does one hold two, an empty part or a Fable name in the order',
+    [parseRoute('claude/zai/glm-5.3@claude-code:high'), parseRoute('codex/openai/gpt-6.1-sol@codex:high'), parseRoute(`${TP}/a/b/c@claude-code:high`), parseRoute(`${TP}/zai/@claude-code:high`), parseRoute(`${TP}//glm-5.3@claude-code:high`),
+      policy({ provider: 'claude' }).invalid, policy({ model: 'a/b/c' }).invalid, checkPolicy(block({ order: [`${TP}/anthropic/claude-fable-5-1@claude-code:high`] })).invalid], [null, null, null, null, null, 'candidates', 'candidates', 'economics']);
 }
 
 // ---- every route that passes the hard checks is scored -------------------------------------------------

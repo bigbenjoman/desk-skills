@@ -81,7 +81,7 @@ t('a vendor the pass skipped carries the pass\'s why', brief(c)[0], ['go', 'Open
 const deniedConfig = join(T, 'denied-config.md');
 writeFileSync(deniedConfig, '## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| `opencode-go` | models | `no` | `no` |\n');
 const parsedDenied = E.parseConfigFile(deniedConfig);
-const rowWhy = E.goModelWhy('opencode-go/kimi-k3.1-pro', parsedDenied);
+const rowWhy = E.endpointModelWhy('opencode-go', 'opencode-go/kimi-k3.1-pro', parsedDenied);
 c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet, config: parsedDenied });
 t('DS-1819 AC3 a repo-local chain view names the opencode-go row', brief(c)[0], ['go', 'OpenCode Go', false, rowWhy]);
 const atLimit = { ...quiet, go: () => ({ five_hour: { used: 100, resetsAt: until, limited: true } }) };

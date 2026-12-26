@@ -190,6 +190,11 @@ const decision = { policy_digest: 'p1', control: { route: OPUS, reason: 'order' 
   t('a start the observer has no decision for has no pick at all', [second, three].map((c) => PICKED.map((p) => c.picks[p].reason)), Array(2).fill([...Array(5).fill('not_observed'), 'not_run']));
   t('one still open has no result; one that ended with no merge has', [second.settled, second.accepted, five.settled, five.accepted], [false, null, true, false]);
   t('the route is the proven model\'s, and none where nothing proved it or an attempt left no line', [one.ran, three.ran, five.ran, six.ran, six.usd, six.first_time], [OPUS, KIMI, null, null, null, false]);
+  const TP = 'vercel-token-pass', glm = `${TP}/zai/glm-5.3@claude-code:high`;
+  const passed = make({ fixed: { ...FIXED, kimi: `${TP}/moonshotai/kimi-k3.1-pro@claude-code:high` }, attempts: [attempt('RS-3', 9, 'accepted', { run: { runner: TP, actual_model: `${TP}/zai/glm-5.3` } }), attempt('RS-1', 5, 'accepted', { run: { runner: TP, actual_model: 'zai/glm-5.3' } })],
+    lines: [{ attempt: 'RS-1-5', status: 'observed', decision: { ...decision, jev: { ...decision.jev, route: glm } } }] });
+  t('a Token Pass ticket ran on its route, its model named with its maker, and such a route may be a baseline and a pick', [passed.cases.map((c) => c.ran), passed.cases[0].picks.jev.route, checkReplay(passed)], [[glm, glm], glm, null]);
+  t('... and the report counts both', replayReport(passed).cohorts.map((x) => x.tickets).reduce((a, n) => a + n, 0), 2);
   t('a usage limit closes its provider once, until new work starts there, and a resume shows nothing', e.closures, [{ provider: 'claude', from: 6 * 24 * HOUR, until: (6 * 24 + 3) * HOUR, kind: 'limit' }]);
   const other = { vendor: 'claude', login: 'login-2', resets_at: day(9) };
   const alone = make({ passes: [...passes, { at: day(8), batch: 'A', usage: other, candidates: [held('RS-1', { kind: 'resume', reason: 'usage', pool: { vendor: 'claude', login: 'login-2' } }), held('RS-3', { pool: limited.pool })] }] });

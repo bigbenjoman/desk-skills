@@ -36,7 +36,8 @@
 // included), a repeated route or a rule preferring a route no candidate names makes the whole policy
 // invalid, never a default.
 //
-// A route id is `<provider>/<model>@<harness>:<effort>`, each part free of `/`, `@` and `:`.
+// A route id is `<provider>/<model>@<harness>:<effort>`, each part free of `/`, `@` and `:`, but that an endpoint
+// subscription's model may be `<maker>/<model>`: its provider ends at the first slash.
 //
 // A candidate of provider `local` runs on a computer of the person's own, and alone carries
 //   "local": {"licence": "MIT", "host": "studio", "host_key": "SHA256:…", "boundary": "owner-network", "context_tokens": 200000}
@@ -88,13 +89,19 @@ export const ACTIVITIES = Object.freeze({
 
 const COMPLEXITY = Object.keys(QUESTIONS.complexity.criteria);
 const PART = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/;
-const ROUTE = /^([^/@:]+)\/([^/@:]+)@([^/@:]+):([^/@:]+)$/;
+const ROUTE = /^([^/@:]+)\/([^@:]+)@([^/@:]+):([^/@:]+)$/;
+
+// Whether `model` is one a route on `provider` can name. A maker that is the provider itself is its name given twice.
+const modelPart = (provider, model) => {
+  const parts = model.split('/');
+  return parts.length <= (isEndpointKind(provider) ? 2 : 1) && parts.every((p) => PART.test(p)) && !(parts.length > 1 && parts[0] === provider);
+};
 
 export const routeId = (r) => `${r.provider}/${r.model}@${r.harness}:${r.effort}`;
 // A route id's parts, or null when it is not one.
 export function parseRoute(id) {
   const m = typeof id === 'string' ? ROUTE.exec(id) : null;
-  if (!m || !m.slice(1).every((p) => PART.test(p))) return null;
+  if (!m || ![m[1], m[3], m[4]].every((p) => PART.test(p)) || !modelPart(m[1], m[2])) return null;
   return { provider: m[1], model: m[2], harness: m[3], effort: m[4] };
 }
 // The route id of a session on record, or null where its model is not known or is not one a route can name.
@@ -122,7 +129,8 @@ const checkLocal = (l) => only(l, LOCAL_FACTS) && Object.entries(l).every(([k, v
 function checkCandidate(c) {
   if (!only(c, ['provider', 'model', 'harness', 'effort', 'tools', 'data_handling', 'evidence', 'local'])) return null;
   if (c.local !== undefined && !(isLocal(c) && checkLocal(c.local))) return null;
-  if (!['provider', 'model', 'harness', 'effort', 'data_handling'].every((k) => typeof c[k] === 'string' && PART.test(c[k]))) return null;
+  if (!['provider', 'harness', 'effort', 'data_handling'].every((k) => typeof c[k] === 'string' && PART.test(c[k]))) return null;
+  if (typeof c.model !== 'string' || !modelPart(c.provider, c.model)) return null;
   if (!tokens(c.tools)) return null;
   const parts = { provider: c.provider, model: c.model, harness: c.harness, effort: c.effort };
   if (armVendor({ model: leverOf(parts) }) !== c.provider) return null;

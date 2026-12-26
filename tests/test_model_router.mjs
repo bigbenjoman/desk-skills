@@ -54,7 +54,7 @@ for (const [name, b, want] of [
   ['requirements missing a field', block({ requirements: { harnesses: ['claude-code'], tools: [], data_handling: [] } }), 'requirements'],
   ['a candidate with an unknown field', block({ candidates: [cand({ speed: 'fast' })] }), 'candidates'],
   ['a candidate whose provider is not its model\'s vendor', block({ candidates: [cand({ provider: 'codex' })] }), 'candidates'],
-  ['a model part holding a slash', block({ candidates: [cand({ model: 'opencode-go/glm-5', provider: 'opencode-go' })] }), 'candidates'],
+  ['a model part that names its provider again', block({ candidates: [cand({ model: 'opencode-go/glm-5', provider: 'opencode-go' })] }), 'candidates'],
   ['an evidence date that does not parse', block({ candidates: [cand({ evidence: { verified_at: 'soon', expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
   ['evidence verified at the moment it expires', block({ candidates: [cand({ evidence: { verified_at: EVIDENCE.expires_at, expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
   ['evidence verified after it expires', block({ candidates: [cand({ evidence: { verified_at: '2026-12-11T00:00:00.000Z', expires_at: EVIDENCE.expires_at } })] }), 'candidates'], // fixture-date-ok: a load-time shape check, read on no clock
