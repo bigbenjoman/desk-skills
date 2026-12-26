@@ -163,7 +163,7 @@ export function* decideRenames(snap) {
 //                 scope, baseMerge, mergedOnly, behind }, driver(n, head) (the merge driver's rerun record),
 //                 built(n, head), evidenceRun(n, head), missingShots(body, t) (the files body's cells
 //                 name that t's screenshot directory does not hold), shotDir(t), baseReads(head),
-//                 reviewComments(id) -> { comments } or { comments: null, error },
+//                 reviewComments(id, { key, pr }) -> { comments } or { comments: null, error },
 //                 waived(n, head, checks, names) (the merge driver waives these red checks: pass.mjs waivedAt),
 //                 evidenceHold(n) (why PR n, having a preview database, takes no evidence run, or null:
 //                 preview-db.mjs evidenceHold), uploadHold(n, t, shots) (why those files in t's
@@ -259,7 +259,7 @@ export function* decideUndraft(snap) {
     let commentsRead;
     const comments = () => (commentsRead ??= { got: readComments() }).got;
     const readComments = () => {
-      const r = reads.reviewComments(c.reviewId);
+      const r = reads.reviewComments(c.reviewId, { key: t.key, pr: n });
       if (r.error) unreadComments.push(out(`undraft: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`));
       return r.comments;
     };

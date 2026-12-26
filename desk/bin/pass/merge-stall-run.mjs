@@ -75,17 +75,21 @@ export function readStalled(ctx, t, x) {
 
 // Whether a review stands at the head, where §4 Local review command has a merge wait on one: { stands },
 // { missing: why none does }, { note } for one that is there and not clean, whose fix is the fix tries
-// step's, {} where nothing waits on a review, or { error } unread.
+// step's, {} where nothing waits on a review, or { error } unread, kept as the PR's failed read (pr-unread.mjs).
 function reviewAt(ctx, t, x, checks) {
   if (!localReviewSet(ctx.E.configValue('local-review'))) return {};
   if (externalPassed(checks, ctx.stateRow.checks)) return { stands: true };
-  const fb = readFeedback(ctx, x.pr, false, t, true);
-  if (!fb) return { error: 'its reviews could not be read' };
-  const { carry, scope } = ctx.baseMoves(t, x.head);
-  const v = fixReads(ctx, t, { pr: x.pr, head: x.head, checks }, false, null).verdict(fb.payload, carry, scope);
-  if (!v) return { error: 'its reviews could not be read' };
-  if (v.clean) return { stands: true };
-  return v.settle || v.person ? { note: v.why } : { missing: v.why };
+  return ctx.UNREADS.next({ key: t.key, pr: x.pr, type: 'merge-stall' }, (unread) => {
+    let error = null;
+    const lost = (why) => { error = `its reviews could not be read: ${ctx.lastLine(why)}`; unread(why); };
+    const fb = readFeedback(ctx, x.pr, false, t, true, lost);
+    if (!fb) return { error };
+    const { carry, scope } = ctx.baseMoves(t, x.head);
+    const v = fixReads(ctx, t, { pr: x.pr, head: x.head, checks }, false, null).verdict(fb.payload, carry, scope);
+    if (!v) { lost('GitHub gave no reviews for it'); return { error }; }
+    if (v.clean) return { stands: true };
+    return v.settle || v.person ? { note: v.why } : { missing: v.why };
+  });
 }
 
 // Each stall of `stalls` settled (merge-stall.mjs settleStall), the record of each kept in `seen`, and each
