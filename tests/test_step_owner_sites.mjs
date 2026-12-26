@@ -137,7 +137,7 @@ const ITEMS = {
   'needs-you-unblock.mjs': [['stopItems(', 'handed on by needs-you.mjs unblockStops, its only caller']],
   'needs-you-uploads.mjs': [['pageItems(', MACHINE], ['faultItems(', MACHINE]],
   'needs-you.mjs': [
-    ['unsetItem(', MACHINE], ['gapItem(', MACHINE], ['artifactsItem(', 'a design only the person\'s session can read'], ['templatesItem(', MACHINE], ['noPrItem(', QUEUE],
+    ['unsetItem(', MACHINE], ['gapItem(', MACHINE], ['artifactsItem(', 'only the person\'s own: collect lists one handed to its assignee on its own row'], ['templatesItem(', MACHINE], ['noPrItem(', QUEUE],
     ['planFirstItems(', 'only the person\'s own: planFirstHeld leaves another person\'s to its own row'], ['followItem(', 'handed on by ownedFollow, which makes every one'], ['itemFor(', 'handed on by itemOf, its only caller'],
     ['prodGateItems(', BASE], ['standingPromotionItems(', REPO], ['baseRedItems(', REPO], ['baseNoCiItems(', REPO], ['repairWaitItems(', REPO], ['offlineRunnerItems(', MACHINE],
     ['duplicateItem(', QUEUE], ['unpromotedItem(', QUEUE], ['reviewerItems(', MACHINE], ['macosWaitItems(', MACHINE], ['leaseTrialItems(', MACHINE], ['proposalItems(', 'the priority of the person\'s own queue'],

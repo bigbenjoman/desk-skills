@@ -349,6 +349,31 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('AC3 done on the designs never finishes a ticket with its own row, which is refused by name', [done.code, /not recorded, as done does not answer V-2, which takes/.test(done.out), /artifacts: /.test(done.out), state()['V-2'].state], [11, true, true, 'parked']);
   const off = cli('answer', String(g.n), 'not-now');
   t('AC3 not-now puts off both', [off.code, /artifacts: put off/.test(off.out), /V-2: put off/.test(off.out)], [0, true, true]);
+  // On a ticket assigned to someone else, the design is theirs to read.
+  const assign = (slug, k, assignee) => writeFileSync(join(process.env.HOME, '.desk-autopilot', slug, 'triage', `${k}.json`), JSON.stringify({ assignee }));
+  const allDesigns = (slug) => askList().groups.filter((x) => x.members.some((m) => m.repos.includes(slug) && m.kind === 'design'));
+  const designs = (slug, who = null) => allDesigns(slug).find((x) => x.who === who);
+  const starts = (x, slug) => x.frees.startable.filter((k) => k.startsWith(`${slug}\t`)).map((k) => k.split('\t')[1]).sort();
+  place('acme__draw', {});
+  place('acme__inks', { 'V-5': asks(url(5), ago, { lane: 'A' }), 'V-6': asks(url(6), ago, { lane: 'A' }) });
+  assign('acme__inks', 'V-5', 'Dana Other');
+  const mixed = designs('acme__inks'), mine = cli('answer', String(mixed.n), 'not-now');
+  t('DS-1940 an answer on the person\'s designs leaves another person\'s alone', [starts(mixed, 'acme__inks'), mine.code, /artifacts: put off/.test(mine.out), /V-5: put off/.test(mine.out)], [['V-6'], 0, true, false]);
+  place('acme__inks', {});
+  // A question of the person's keeps the repo, whose passes are stopped, on the list.
+  place('acme__pens', { 'V-7': asks(url(7), ago, { lane: 'A' }), 'V-8': asks(url(8), ago, { lane: 'C' }), 'V-9': asks('Which nib?', ago, { lane: 'A' }), 'V-10': asks(url(10), ago, { lane: 'A' }) });
+  for (const [k, who] of [['V-7', 'Robin Else'], ['V-8', 'Robin Else'], ['V-10', 'Kit Third']]) assign('acme__pens', k, who);
+  t('DS-1940 designs on other people\'s tickets alone are asked of each of them, about their own', allDesigns('acme__pens').map((x) => [x.who, starts(x, 'acme__pens'), x.members[0].what]).sort(),
+    [['Kit Third', ['V-10'], 'render the designs of V-10'], ['Robin Else', ['V-7', 'V-8'], 'render the designs of V-7, V-8']]);
+  const robin = designs('acme__pens', 'Robin Else'), pens = () => JSON.parse(readFileSync(queueOf('acme__pens'), 'utf8')).tickets;
+  const no = ['done', 'drop', 'resume'].map((verb) => cli('answer', String(robin.n), verb));
+  t('DS-1940 any answer but not-now is refused by name for each, and moves no ticket', [no.map((r) => [r.code, ...['V-7', 'V-8'].map((k) => new RegExp(`not recorded, as \\w+ does not answer ${k}, which takes`).test(r.out))]), ['V-7', 'V-8', 'V-10'].map((k) => pens()[k].state)],
+    [[[11, true, true], [11, true, true], [11, true, true]], ['parked', 'parked', 'parked']]);
+  const put2 = cli('answer', String(robin.n), 'not-now');
+  t('DS-1940 and not-now puts off that person\'s designs alone, which are then asked of no one', [put2.code, ...['V-7', 'V-8', 'V-10'].map((k) => new RegExp(`${k}: put off`).test(put2.out)), allDesigns('acme__pens').map((x) => x.who)], [0, true, true, false, ['Kit Third']]);
+  const put3 = cli('answer', String(designs('acme__pens', 'Kit Third').n), 'not-now');
+  t('DS-1940 with every design put off, none is asked of the person instead', [put3.code, allDesigns('acme__pens').map((x) => x.who), askList().groups.some((x) => keys(x).includes('V-9'))], [0, [], true]);
+  place('acme__pens', {});
 }
 {
   // Two repos that wait on the same thing: a check that holds one of them, behind which the other has a ticket, and
