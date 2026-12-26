@@ -977,6 +977,8 @@ function putOffOf(n) {
   const r = lookup({ ok: true, entries: n.b.register }, { ticket: n.key, question: t.park.question, inputs: t.park.inputs ?? {} });
   return r.status === 'put_off' ? { why: 'put off', by: r.entry.by ?? null, at: r.entry.at ?? null } : null;
 }
+// Batch `b` as needs-you reads one: desk-q's listing of it, or, for one made in memory, the same from its fields.
+export const listingOf = (b) => b.listing ?? { slug: b.repo, batch: b.batch, stateDir: b.stateDir, q: b.q, ctx: b.ctx ?? NOBODY, register: { ok: true, entries: b.register ?? new Map() } };
 // The put-off of node `n`, drawn with state key `k`, of whatever kind, as { by, at }, or null: its park
 // question's (putOffOf), else, on a Needs-you row, the entry its needs-you item is kept under (needs-you.mjs
 // rowPutOff: a PR's, an outside hold's, an unadmitted ticket's, a worktree's). The item is built only where
@@ -986,9 +988,8 @@ function offOf(n, k) {
   if (park || groupOf(k) !== 'needs') return park;
   const reg = n.b?.register;
   if (![...(reg?.values() ?? [])].some((e) => e.ticket === n.key && e.cause !== 'park' && !e.claim)) return null;
-  const b = n.b, r = b.listing ?? { slug: b.repo, batch: b.batch, stateDir: b.stateDir, q: b.q, ctx: b.ctx ?? NOBODY, register: { ok: true, entries: reg } };
   try {
-    const e = rowPutOff(r, { t: n.t, k, ...(n.t.state === 'done' ? { pr: true } : {}) }, { ok: true, entries: reg });
+    const e = rowPutOff(listingOf(n.b), { t: n.t, k, ...(n.t.state === 'done' ? { pr: true } : {}) }, { ok: true, entries: reg });
     return e && { by: e.by ?? null, at: e.at ?? null };
   } catch { return null; }
 }
