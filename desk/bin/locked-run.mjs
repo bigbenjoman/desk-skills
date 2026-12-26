@@ -21,8 +21,8 @@
 // run also logs the most Jest workers its process tree held at one sample, with the test cap.
 import { spawn } from 'node:child_process';
 import { cutText } from './cut-text.mjs';
-import { readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readdirSync, readFileSync, readlinkSync, unlinkSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { bound } from './run-bounds.mjs';
 import { CONFIG_READ, capReach, reachText } from './jest-cap-reach.mjs';
 
@@ -188,8 +188,4 @@ async function cli(argv) {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) process.exitCode = await cli(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = await cli(process.argv.slice(2));

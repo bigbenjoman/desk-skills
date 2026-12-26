@@ -33,9 +33,9 @@
 // merge-feedback-first no.
 import { execFileSync } from 'node:child_process';
 import { clipText } from './cut-text.mjs';
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { openCache, repoCachePath } from './read-cache.mjs';
 import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean, rowSet } from './undraft.mjs';
 import { pairs, queueFile } from './desk-env.mjs';
@@ -250,10 +250,8 @@ function threadLine(t, max = 100) {
   return first ? `${where} "${first}"` : where;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-const a = isMain ? process.argv.slice(2) : [null];
+const asCommand = isMain(import.meta.url, process.argv[1]);
+const a = asCommand ? process.argv.slice(2) : [null];
 const at = (flag) => (a.includes(flag) ? a[a.indexOf(flag) + 1] : undefined);
 // The queue record of --ticket, or null (no flag, no queue, or no such ticket).
 const ticketOf = () => {
@@ -265,7 +263,7 @@ const ticketOf = () => {
 // too, so the login that posted the verdict at a cloud ticket's head counts (cloudPoster), as on the pass's
 // own reads.
 const handleFor = (ticket, payload = null) => verdictHandle(ticket, at('--pr'), at('--handle'), payload?.data?.repository?.pullRequest?.reviews?.nodes ?? null);
-if (!isMain) { /* imported */ } else if (a[0] === 'query') {
+if (!asCommand) { /* imported */ } else if (a[0] === 'query') {
   console.log(THREADS_QUERY);
 } else if (a[0] === 'read') {
   let r = null;

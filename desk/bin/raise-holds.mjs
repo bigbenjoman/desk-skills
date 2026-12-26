@@ -6,9 +6,9 @@
 // promote answer carries the same line. Nothing is written.
 //
 //   node raise-holds.mjs <KEY> <priority value>   the line, or nothing when the value is no raise; exit 0
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { otherQueues } from './borrow.mjs';
 import { describeCrash } from './batch-state.mjs';
@@ -106,11 +106,7 @@ export function raiseLine(slug, key, value) {
   catch (e) { return `hold count: could not be read (${describeCrash(e)}); the raise goes on`; }
 }
 
-function isMain() {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-}
-
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [key, value] = process.argv.slice(2);
   if (!key || value == null) { process.stderr.write('usage: raise-holds.mjs <KEY> <priority value>\n'); process.exit(2); }
   // No slug: the active config and this repo's queues, as desk-jira and the pass read them.

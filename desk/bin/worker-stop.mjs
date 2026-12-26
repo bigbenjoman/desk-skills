@@ -3,9 +3,9 @@
 // wrapper spawn-worker.sh runs it under both carry `--session-id <sid>` or `--resume <sid>`.
 // And the exit file each ended session leaves: the stop row's write (writeStopRow; the row itself is
 // stop-row.mjs's) and the wrapper's exit record (recordExit, its `exit` command).
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { sleepSync, writeTextAtomic } from './dir-lock.mjs';
 import { readRows, treeTarget } from './lock-orphans.mjs';
 
@@ -144,11 +144,8 @@ export function recordExit(file, sid, code, at = new Date().toISOString().replac
   writeExit(file, { session: sid, code, at, ...kept });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 // `worker-stop.mjs exit <exit file> <session> <code> [<at>]`: recordExit, for spawn-worker.sh's wrapper.
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, file, sid, code, at] = process.argv.slice(2);
   if (cmd !== 'exit' || !file || !sid || !/^-?\d+$/.test(code ?? '')) {
     console.error('usage: worker-stop.mjs exit <exit file> <session> <code> [<at>]');

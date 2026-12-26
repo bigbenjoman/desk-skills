@@ -39,10 +39,11 @@
 // another repo's checkout, or its migrate failing, which leaves the other repos migrated). Exit 0 when
 // every repo migrated or had nothing to, 3 when any was not migrated or left a delete PR unopened.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { addAsk } from './asks.mjs';
 import { backfill } from './design-backfill.mjs';
 import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, collect, compareVersions, designDir, fillCopy, gitErr, gitJson, gitOut as git, gitRaw, isArtifactUrl, keptFiles, render, restoreBinaries, safeId, snapshotReader, treeOf, treeWithout, unpackTree, withTempIndex } from './desk-design.mjs';
@@ -721,16 +722,11 @@ function firstRefsRelease(from) {
   return null;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // Writes to stdout, resolving once written: a pipe's write is asynchronous, and process.exit before it
 // drains cuts the output short (the --json result --all parses, at 64 KB).
 export const writeOut = (text) => new Promise((res) => process.stdout.write(text, res));
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   // --expect <owner/name>: the repo --all means to migrate here, refused when the checkout is another.
   const at = args.indexOf('--expect');

@@ -1,10 +1,10 @@
 // Admission follows the coding pin: the fixed native Codex coding route, or the repo's Claude login
 // (triage-claude.mjs). Any other route waits for qualification, as one needs-you item (triage-hold.mjs).
 import { randomUUID } from 'node:crypto';
-import { readFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { SILENT } from './codex-holds.mjs';
 import { KIND_LABEL, checkLogin, signInCommand } from './logins.mjs';
@@ -169,10 +169,7 @@ async function claudeCall(route, prompt, timeout) {
   } finally { stopTouching(); }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, route, seconds, prompt] = process.argv.slice(2);
   try {
     if (cmd === 'resolve') {

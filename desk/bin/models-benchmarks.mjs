@@ -29,8 +29,8 @@
 //   node models-benchmarks.mjs show --owner <owner>                     every result and each model's efforts, as JSON
 //   node models-benchmarks.mjs compare <result id>... --owner <owner>   two or more results side by side; exit 1 where no
 //                                                                       rank can be given
-import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, statSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { MAX_BYTES, NO_LICENCE, Refused, licensedDocument, only, refuse } from './models-catalogue.mjs';
 import { MISSING, checkedDir, iso, over, sha256, site, text, time, within } from './models-common.mjs';
 import { BASES, LIFECYCLES, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, unlike, weightsOf } from './models-store.mjs';
@@ -274,9 +274,6 @@ function main(argv) {
   return got.comparable ? 0 : 1;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error(`models-benchmarks: ${e.message}`); process.exitCode = 1; }
 }

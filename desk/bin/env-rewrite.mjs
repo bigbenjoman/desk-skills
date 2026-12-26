@@ -14,9 +14,9 @@
 // <db> is one name, or `<dir><TAB><db>` lines, one per app; a var line may be `<dir><TAB><var>`.
 // Prints one line per change; exits 1 if the result is not what the rule says.
 //      node env-rewrite.mjs owned <apps> <items> <app>: the items that app owns (ownedBy, below).
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { parseCommandItem } from './config-schema.mjs';
 import { nearestDir } from './test-scope.mjs';
 
@@ -109,16 +109,16 @@ export function rewriteEnvFiles({ mode, wt, db = '', dbs = null, container = '',
   return { bad, touched };
 }
 
-const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+const asCommand = isMain(import.meta.url, process.argv[1]);
 // `<dir><TAB><rest>` lines, split at the first tab only, so a command keeps any tab of its own.
 const tabbed = (raw) => raw.split('\n').filter(Boolean).map((l) => (l.includes('\t') ? [l.slice(0, l.indexOf('\t')), l.slice(l.indexOf('\t') + 1)] : ['.', l]));
-if (isMain && process.argv[2] === 'owned') {
+if (asCommand && process.argv[2] === 'owned') {
   // node env-rewrite.mjs owned <`DIR<TAB>DB` app lines> <`DIR<TAB>CMD` item lines> <app dir, or '' for none>
   // Prints the item lines that app owns, as given.
   const [, appsRaw = '', itemsRaw = '', app = ''] = process.argv.slice(2);
   const items = tabbed(itemsRaw).map(([dir, cmd]) => ({ dir, cmd }));
   for (const i of ownedBy(tabbed(appsRaw).map(([dir]) => dir), items, app)) console.log(`${i.dir}\t${i.cmd}`);
-} else if (isMain) {
+} else if (asCommand) {
   const [mode, wt, dbRaw = '', container, varsRaw = '', filesRaw = '', hostPort = ''] = process.argv.slice(2);
   const vars = tabbed(varsRaw).map(([dir, v]) => `${dir}: ${v}`);
   const dbLines = tabbed(dbRaw);

@@ -19,8 +19,8 @@
 //
 //   node ask-ledger.mjs        every ask this repo's ledger holds, one JSON line each
 import { basename, join } from 'node:path';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { append, fold, tokensKey, LOCK_WAIT_MS } from './ticket-ledger.mjs';
 import { ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { parkKind } from './batch-state.mjs';
@@ -303,10 +303,7 @@ export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = n
   return lines;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     if (process.argv.length > 2) { console.error('usage: ask-ledger.mjs'); process.exit(2); }
     const { queueFile } = await import('./desk-env.mjs');

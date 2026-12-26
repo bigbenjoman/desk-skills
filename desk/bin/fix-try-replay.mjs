@@ -21,8 +21,7 @@
 // committed or pushed; a commit the repo's checkout lacks is fetched. The figures are the ledger's, so they
 // stay on this computer.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { makeBaseReads, memo } from './base-reads.mjs';
 import { repoDirs } from './desk-env.mjs';
 import { runsState } from './failure-class.mjs';
@@ -138,10 +137,7 @@ export function runReplay({ days }, { gh = GH, rootOf = (slug) => repoDirs(slug)
   return { rows, text: `${replayLines({ rows, from: v.from, to: v.to, days, undated: v.undated, unread }).join('\n')}\n` };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     process.stdout.write(runReplay(parseArgs(process.argv.slice(2), 'fix-try-replay.mjs')).text);
   } catch (e) {

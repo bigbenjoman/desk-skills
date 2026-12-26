@@ -28,8 +28,8 @@
 //   node models-store.mjs cost <costs.json>                          what { usage, fees, tariffs, fx } costs in GBP, as measured and at 0%,
 //                                                                    50% and 95% cache reads (costs.mjs cacheScenarios), as JSON; a tariff with
 //                                                                    no `prices` takes desk's list prices for its route; exit 1 with any unknown
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { EFFORTS } from './config-schema.mjs';
 import { cacheScenarios } from './costs.mjs';
 import * as E from './desk-env.mjs';
@@ -502,9 +502,6 @@ function main(argv) {
   return got.history_intact === false ? 1 : 0;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error(`models-store: ${e.message}`); process.exitCode = 1; }
 }

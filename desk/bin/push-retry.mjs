@@ -19,9 +19,9 @@
 // first to a ref no workflow runs on, so CI finds it when the branch push starts its run; any failure
 // there is said and the push goes ahead. A repo with the row `none` or unset does exactly as before.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { dirname, join } from 'node:path';
 import { describeCond } from './clears-when.mjs';
 import { previewLabel } from './desk-env.mjs';
@@ -245,11 +245,7 @@ async function tryPush({ more, push, waits, began }, { git, sleep, now, say }) {
   }
 }
 
-function isMain() {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-}
-
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = parseArgs(process.argv.slice(2));
   if (!args) {
     console.error('usage: push-retry.mjs [--slot <lease id>|none] [--more] [-u | --set-upstream | --force-with-lease[=<branch>:<sha>]] origin <branch>');

@@ -46,6 +46,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSyn
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { HOOK_PATH, KEYS_DIR } from './cloud-usage-hook.mjs';
 import { lockfileManager } from './test-scope.mjs';
 import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DESK_SOURCE_REPO, DOCKER_START, CLOUD_REVIEW_PLUGIN, defaultEnvironmentOf, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
@@ -872,9 +873,6 @@ export const runMain = (fn) => fn().then((c) => process.exit(c), (e) => { consol
 
 // A `node -e` caller's argv[1] is its first argument, not a path: realpathSync throws on it, so an
 // importer (decider.mjs reaches this module through codex-publish.mjs) would crash on load.
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   runMain(() => main(process.argv[2], process.argv.slice(3)));
 }

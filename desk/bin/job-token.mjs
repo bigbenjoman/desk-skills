@@ -16,8 +16,7 @@
 // Exit codes: 0 granted, released, or the lever is off (nothing printed); 2 usage; 4 the lease store is
 // unreadable; 75 gave up at --timeout; 1 the broker failed otherwise. run.sh runs the suite without a
 // token on any failure.
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LeaseStoreError, acquire, capacities, ledgerStarts, poolOf, release } from './leases.mjs';
 import { JOB_TOKENS_KEY, jobTokensOn } from './machine.mjs';
@@ -95,8 +94,4 @@ function cli(argv) {
   return 2;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) Promise.resolve(cli(process.argv.slice(2))).then((code) => process.exit(code));
+if (isMain(import.meta.url, process.argv[1])) Promise.resolve(cli(process.argv.slice(2))).then((code) => process.exit(code));

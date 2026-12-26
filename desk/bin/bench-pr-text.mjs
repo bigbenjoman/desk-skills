@@ -26,6 +26,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armEnv, armOrder, cmdItems, loadBenchTasks, makeCheckout, parseArgs as benchArgs, printBench, readRepo, runClaude, shq, spendGuard } from './bench.mjs';
 import { mergedDiff, noMerge } from './bench-arm1.mjs';
 import { testFiles } from './bench-build.mjs';
@@ -332,12 +333,7 @@ export function parseReportArgs(argv) {
   return reportArgs(i < 0 || i + 1 >= argv.length ? argv : ['--out', outDir({ tasks: argv[i + 1] }), ...argv]);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const argv = process.argv.slice(2);
     if (argv[0] === 'report') {

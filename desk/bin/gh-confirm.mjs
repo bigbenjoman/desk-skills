@@ -28,8 +28,7 @@
 //
 // The pass asks beforeWrite the same before it marks a PR ready, closes, reopens or updates its branch
 // (pass/pr-facts.mjs).
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { failedChecks, failedLatest, normaliseRollup } from './gate.mjs';
 import { ghMerged, recordOutside, sameHead } from './merge-log.mjs';
@@ -140,10 +139,8 @@ export function beforeWrite({ kind, repo, pr, sha = null, checks = [], seen = nu
   return { code: 0, line: `ok\t${g.head}` };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain && process.argv[2] === 'write') {
+const asCommand = isMain(import.meta.url, process.argv[1]);
+if (asCommand && process.argv[2] === 'write') {
   const a = process.argv.slice(3);
   const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
   const checks = a.flatMap((x, i) => (x === '--check' && a[i + 1] != null ? [a[i + 1]] : []));
@@ -160,7 +157,7 @@ if (isMain && process.argv[2] === 'write') {
     console.log(`unread\t${String(e?.message ?? e).split('\n')[0]}`);
     process.exitCode = 4;
   }
-} else if (isMain) {
+} else if (asCommand) {
   const a = process.argv.slice(2);
   const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
   const [cmd, pr, sha] = a;

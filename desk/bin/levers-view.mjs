@@ -30,9 +30,9 @@
 // 90% interval and n; a point estimate is hidden below 10 per arm; a guardrail may read breached early
 // but never ok early; cost is worded against its non-inferiority margin, and a saving is stated only
 // for an adopted lever whose whole interval is under 1.00; unknown is null, never 0.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { HOME, BATCHES_DIR, codingPinOf, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, parseWorkerLocation, repoConfigValue, repoConfigValues, repoDirs, rowArms, rowStates, rowTrial, shownNames, subscriptionsPath } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
@@ -1244,10 +1244,7 @@ export function render({ dir = leversDir() } = {}) {
   return { file: join(dir, 'index.html'), files, view };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd] = process.argv.slice(2);
   if (cmd !== 'build' && cmd !== 'render') { console.error('usage: levers-view.mjs build|render'); process.exit(2); }
   try {

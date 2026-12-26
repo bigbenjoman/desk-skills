@@ -11,9 +11,9 @@
 // `FAIL` when the catalog is unreadable or a role's model is not qualified or not listed, exit 78.
 // `default` prints nothing where the catalog has no qualified native model.
 // Exit: 0 · 78 a configured model the catalog does not list · 2 usage or an unreadable config row.
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { codexHome } from './codex-usage.mjs';
 
 // In the same folder desk-codex reads each call's session log from, so both name one login.
@@ -60,11 +60,6 @@ export const reviewFaults = (cat, cfg, roles) => roles.map((r) => notListed(cat,
 const MODEL_REFUSED = /\bmodel\b[^\n]*\bnot (?:found|accessible)\b|\bmodel[-_]not[-_](?:found|accessible)\b|\bnot in (?:the )?(?:model )?catalog\b/i;
 export const modelRefusal = (text) => MODEL_REFUSED.test(text ?? '');
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // The repo's reviews login as desk-codex picks it, so `check` and `default` read the catalog its calls run on.
 async function reviewPick(E) {
   const { codexCallLogin } = await import('./codex-login.mjs');
@@ -105,7 +100,7 @@ async function printDefault() {
   if (model) console.log(model);
 }
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const cmd = process.argv[2];
   // Not awaited: a module check imports may import this one, which must have finished evaluating.
   if (cmd === 'check' && process.argv.length === 3) check();

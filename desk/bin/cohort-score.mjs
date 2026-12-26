@@ -28,9 +28,9 @@
 // ticket's ledger line covers, the share of tickets merged, the size mix, the repo's merges to main that
 // week, the levers' guardrail rates over the cohort's tickets to date, and, for the computer, that week's
 // quota and its months' cash (quota-snapshot.mjs).
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { promotionPr, readQueue, recordedPrs, shippedElsewhereOf } from './batch-state.mjs';
 import { allBatches, recordedPromotion } from './batches.mjs';
 import { usd } from './cache-report.mjs';
@@ -547,8 +547,7 @@ export function parseArgs(argv, now = Date.now()) {
   return from <= to && to <= utcDay(now) ? cohortWeeks(from, to) : null;
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const weeks = parseArgs(process.argv.slice(2));
   if (!weeks) { console.error('usage: cohort-score.mjs [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>], no day after today (UTC)'); process.exitCode = 2; } else {
     try { console.log(scoreText(gather(weeks))); } catch (e) { console.error(`cohort-score: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }

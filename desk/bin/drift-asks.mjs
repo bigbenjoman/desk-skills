@@ -31,14 +31,13 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   statSync,
 } from 'node:fs';
 import {
   join,
   relative,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const DRIFT_PREFIX = 'config drift:';
 const SEED_EXT = /\.(ts|js|mjs|cjs|sql|json|ya?ml|rb|py|exs?)$/;
@@ -314,10 +313,7 @@ export function recordDriftAsks({ short = null, repos = E.configuredRepos(), tem
   return lines.length ? lines : ['no configured repo lacks a config row this release has that you have not answered'];
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const commit = process.argv[2];
   for (const l of recordDriftAsks({ short: commit ? commit.slice(0, 8) : null })) console.log(l);
 }

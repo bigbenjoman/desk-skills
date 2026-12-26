@@ -32,7 +32,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { spawnAsync } from './build-memo.mjs';
 import { readRegistry, readRegistryAsync } from './claude-logins.mjs';
 import { HOLD, routeGuard, nativeModel } from './worker-policy.mjs';
@@ -387,11 +387,7 @@ export function parseArgs(argv) {
   if (cmd !== 'model' && ['ticket', 'wt', 'codex-home', 'state'].some((k) => !o[k])) throw new Error('codex-worker: want --ticket, --wt, --codex-home and --state');  return o;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   let o;
   try { o = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   if (o.cmd === 'model') { const model = nativeModel(o['codex-home']); if (model) console.log(`${model} ${CODEX_EFFORT}`); else process.exitCode = 1; }

@@ -31,11 +31,12 @@
 // criteria beyond gate 0 to 1's (gate-conditions.mjs). A window whose requirements were not in force,
 // or a criterion desk does not measure, is not yet measurable: no verdict is recorded and it is said
 // once.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import * as C from './gate-conditions.mjs';
 import * as G from './gate-report.mjs';
@@ -451,9 +452,6 @@ export function cli(argv, { out = console.log, err = console.error, gates = null
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try { process.exitCode = cli(process.argv.slice(2)); } catch (e) { console.error(`phase-gate: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
 }

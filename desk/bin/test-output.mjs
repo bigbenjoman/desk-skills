@@ -28,11 +28,10 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  realpathSync,
 } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const COMPACT = 'compact';
 export const RTK = 'rtk';
@@ -342,12 +341,7 @@ async function runTreated(config, command) {
   return exit;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [mode, file, command] = process.argv.slice(2);
   if (mode === 'hook' && file) {
     // A hook that fails leaves the command as the model wrote it.

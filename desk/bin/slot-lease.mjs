@@ -47,9 +47,9 @@
 import { execFileSync } from 'node:child_process';
 import { clipText } from './cut-text.mjs';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import * as A from './admission.mjs';
 import { LOCK_OF, liveWaiters, lockWaitingDir } from './admit-ledger.mjs';
@@ -416,8 +416,4 @@ async function cli(argv) {
     report: mode === 'on' ? await TR.gateReport() : null });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) process.exit(await cli(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(await cli(process.argv.slice(2)));

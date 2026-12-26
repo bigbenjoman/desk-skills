@@ -45,9 +45,9 @@
 //                                               bucket), 0 where nothing holds it; the merge driver waits it
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { tryLock, unlock, withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { splitHttp } from './http-answer.mjs';
 // Not gh-calls.mjs, which loads this from inside its own top-level await: its caller passes the
@@ -678,10 +678,7 @@ export function refusalLines(probes) {
   return lines;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'report' && rest.every((a) => a === '--no-refresh')) {
     const root = mirrorRoot();

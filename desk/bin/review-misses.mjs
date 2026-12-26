@@ -16,10 +16,10 @@
 // per kind here; no reviewer's text reaches it.
 //   node review-misses.mjs            the learned bar's path and its lines for this repo
 import { fixedClaude } from './claude-policy.mjs';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { loginIn } from './gate.mjs';
 import { appendLine, cleanOf, readDue, readLatest } from './merge-stages.mjs';
 import { quantile } from './quantile.mjs';
@@ -263,9 +263,6 @@ export function beforeAfter(stages, since) {
   return { since, before: side(read.filter((e) => ms(e.opened) < ms(since))), after: side(read.filter((e) => ms(e.opened) >= ms(since))) };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 async function main() {
   try {
     const E = await import('./desk-env.mjs');
@@ -279,4 +276,4 @@ async function main() {
     process.exit(1);
   }
 }
-if (isMain()) main();
+if (isMain(import.meta.url, process.argv[1])) main();

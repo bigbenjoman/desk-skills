@@ -20,9 +20,9 @@
 //   node models-catalogue.mjs rollback <source> --owner <owner>    puts the revision before back, its rows held until
 //                                                                  the source is next confirmed
 //   node models-catalogue.mjs show --owner <owner>                 every source as readers take it, as JSON
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { FetchRefused, boundedFetch } from './bounded-fetch.mjs';
 import { catalogPath, readCatalog } from './codex-catalog.mjs';
 import { GATEWAY_URL, PRICE_FIELDS, catalogueRows } from './gateway-broker.mjs';
@@ -394,9 +394,6 @@ async function main(argv) {
   return ['published', 'unchanged'].includes(got.status) ? 0 : 1;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`models-catalogue: ${e.message}`); process.exitCode = 1; });
 }

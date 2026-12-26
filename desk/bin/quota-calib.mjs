@@ -42,11 +42,11 @@
 // standard errors are more than LOOSE (5%) of it: few of its tokens reached the reading (claude caches
 // nearly all input, so fresh input is the usual one), and a reader should not lean on it. Fitting one
 // login keeps the others.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as Q from './bench-quota.mjs';
 import { PROBE_ARGS, probeEnv, usageDir } from './usage-probe.mjs';
 import { weightsPath } from './usage-files.mjs';
@@ -353,10 +353,7 @@ const fitLines = (fit) => [
   `per chunk ${fit.per_chunk} points; rms ${fit.rms} points over ${fit.chunks} chunks (${WEIGHT_UNIT})`,
 ];
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     if (cmd === 'fit') {
