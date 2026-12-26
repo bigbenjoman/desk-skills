@@ -212,15 +212,21 @@ t(`AC3 its live heap after 24 hours is within ${GROWTH * 100}% of its heap after
 // fitted line: the heap rises for some hundreds of refreshes after the 5-minute mark, then levels off into
 // a sawtooth as capped caches trim, and a line through either reads as a climb. The carry multiplies the rise
 // by about 105, so 50 KB of noise between two peaks would fail it: it is taken over `data`, the heap less V8's
-// own compiled code (desk_q_memory_child.mjs), against the same measure after 5 minutes.
+// own compiled code (desk_q_memory_child.mjs), against the same measure after 5 minutes. A retention lifts the
+// whole sawtooth, its lowest mark as well as its highest, so the rise carried is the smaller of the two
+// thirds' rises: one mark's tenth of a MB more on a slow runner, with the lowest marks level and no
+// collection climbing, read as a 6 MB climb.
 const dayMarks = out.filter((o) => o.mark === 'day' || o.mark === '24h');
 const third = Math.floor(dayMarks.length / 3);
 const peak = (ms) => ms.reduce((a, o) => (o.data > a.data ? o : a));
-const mid = dayMarks.length >= 9 ? peak(dayMarks.slice(third, 2 * third)) : null, last = dayMarks.length >= 9 ? peak(dayMarks.slice(2 * third)) : null;
+const floor = (ms) => ms.reduce((a, o) => (o.data < a.data ? o : a));
+const thirds = dayMarks.length >= 9 ? [dayMarks.slice(third, 2 * third), dayMarks.slice(2 * third)] : null;
+const mid = thirds && peak(thirds[0]), last = thirds && peak(thirds[1]);
+const midLow = thirds && floor(thirds[0]), lastLow = thirds && floor(thirds[1]);
 // The thirds' centres are a third of the marks apart, so the rise is over that many refreshes.
-const perRefresh = mid && last ? Math.max(0, last.data - mid.data) / (third * args.MARK_EVERY) : NaN;
+const perRefresh = thirds ? Math.max(0, Math.min(last.data - mid.data, lastLow.data - midLow.data)) / (third * args.MARK_EVERY) : NaN;
 const projected = last ? last.data + perRefresh * (REAL_DAY - (at24?.tick ?? 0)) : NaN;
-if (at5 && last) console.log(`heap peaks over the day run, compiled code aside: ${mb(at5.data)} after 5 minutes, ${mb(mid.data)} in its middle third, ${mb(last.data)} in its last; ${perRefresh.toFixed(0)} bytes a refresh, ${mb(projected)} at the end of a real day's ${REAL_DAY} refreshes`);
+if (at5 && last) console.log(`heap over the day run, compiled code aside: ${mb(at5.data)} after 5 minutes; peaks ${mb(mid.data)} in its middle third, ${mb(last.data)} in its last; lowest marks ${mb(midLow.data)} and ${mb(lastLow.data)}; ${perRefresh.toFixed(0)} bytes a refresh, ${mb(projected)} at the end of a real day's ${REAL_DAY} refreshes`);
 t(`AC3 every mark of the day run keeps its heap within ${GROWTH * 100}% of its heap after the first 5 minutes`,
   [dayMarks.length >= 9, !!at5 && dayMarks.every((o) => o.heap <= at5.heap * (1 + GROWTH))], [true, true]);
 t(`AC3 its heap's peak, compiled code aside, its rise carried across a real day's ${REAL_DAY} refreshes, stays within ${GROWTH * 100}% of its heap after 5 minutes`,

@@ -43,7 +43,7 @@ import { gitAnswer } from './git-answers.mjs';
 import { addAsk } from './asks.mjs';
 import { addFindings, findingEntry } from './findings-log.mjs';
 import { MACOS_SHARD, TESTED_SHA, macosShardFaults, testedSha, timedOut } from './macos-shards.mjs';
-import { bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
+import { baseFixHolds, bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
 
 export const WINDOW_ROW = E.CONFIG_ROWS['maintenance-window'].row;
 export const DRAIN_ROW = E.CONFIG_ROWS['maintenance-drain'].row;
@@ -121,11 +121,12 @@ export { runningHere };
 
 // A queue's workers running on this computer, as rows stopForWindow can stop: its running tickets, and
 // its base conflict fix while one runs (pass.mjs keeps it on the queue as `base_fix`, not as a ticket,
-// and runs it in the base worktree here). A base fix the window already stopped (`resume`) is not running.
+// and runs it in the base worktree here). A base fix the window already stopped (`resume`), or
+// one that exited at its used-up credit (baseFixHolds), is not running.
 export function runningWorkers(q) {
   const rows = Object.values(q?.tickets ?? {}).filter(runningHere);
   const bf = q?.base_fix;
-  if (bf?.running && !bf.resume) rows.push({ key: E.baseFixKey(q.base ?? 'base'), session_id: bf.running, base_fix: true });
+  if (baseFixHolds(bf) && !bf.resume) rows.push({ key: E.baseFixKey(q.base ?? 'base'), session_id: bf.running, base_fix: true });
   return rows;
 }
 
