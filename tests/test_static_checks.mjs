@@ -288,18 +288,23 @@ put(K, 'desk/bin/pass/x.mjs', 'cutText(s, 200);\n');
 put(K, 'desk/bin/x.sh', "node - <<'END'\nconsole.log(s.slice(0, 200));\nEND\n");
 t('DS-1591 AC3 and so does one in the JavaScript a desk/bin script runs', cutsCheck(K), ['desk/bin/x.sh:2: cuts text with a bare slice, which can end in half an emoji']);
 
-// ---- mains: a script deciding by itself whether it was run directly (DS-1968) --------------------
+// ---- mains: a script deciding by itself whether it was run directly ------------------------------
 t('DS-1968 AC3 a guard that compares the paths itself, however it is written, is found', ownGuards([
   'const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };',
   'if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main();',
   'if (import.meta.url === pathToFileURL(process.argv[1]).href) main();', 'if (process.argv[1] === SELF) main();', 'if (SELF === resolve(process.argv[1])) main();',
   "if (process.argv[1]?.endsWith('x.mjs')) main();", 'const invoked = realpathSync(process.argv[1]);', 'const started = process.argv[1];', 'const [, started] = process.argv;',
   "if (basename(process.argv[1] ?? '') === 'x.mjs') main();", 'if (basename(process.argv.at(1)) == NAME) main();'].join('\n')), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-t('DS-1968 AC3 the shared one, another use of the path, a comment and a line with a reason are not', ownGuards([
+t('DS-1968 AC3 so is one compared on another line, or through another name', [
+  'const started = resolve(process.argv[1]);\nif (started === fileURLToPath(import.meta.url)) main();',
+  'if (fileURLToPath(import.meta.url) ===\n  resolve(process.argv[1])) main();',
+  'const { argv } = process;\nif (realpathSync(argv[1]) === SELF) main();', "import { argv } from 'node:process';\nif (realpathSync(argv[1]) === SELF) main();",
+  'const args = process.argv;\nif (args[1] === SELF) main();', 'const [started] = process.argv.slice(1);\nif (started === SELF) main();'].map(ownGuards), [[1], [2], [1], [1], [1], [1]]);
+t('DS-1968 AC3 the shared one, a comment, a line with a reason and the other arguments are not', ownGuards([
   'if (isMain(import.meta.url, process.argv[1])) main();', "if (isMain(import.meta.url, process.argv[1]) && process.argv[2] === 'x') main();",
-  "const by = typeof x === 'object' ? x : { proc: basename(process.argv[1] ?? 'node') };", 'function f({ script = process.argv[1], env = process.env } = {}) {}',
-  "say(['node', process.argv[1], '--more'].join(' '));", '// process.argv[1] === self', "if (process.argv[1] === SELF) main(); // main-ok: copied alone",
-  'const [cmd, arg] = process.argv.slice(2);', 'if (import.meta.main) main();'].join('\n')), []);
+  '// process.argv[1] === self', 'if (process.argv[1] === SELF) main(); // main-ok: copied alone', "say(`run node ${process.argv[1]} again`); // main-ok: a message",
+  'const [cmd, arg] = process.argv.slice(2);', 'const [, , c, ...a] = process.argv;', 'export function f(argv = process.argv, env = process.env) {', "const JSON_OUT = process.argv.includes('--json');",
+  'if (import.meta.main) main();'].join('\n')), []);
 const MG = scratch('desk-static-mains-');
 put(MG, 'desk/bin/is-main.mjs', 'export const isMain = (u, s) => realpathSync(process.argv[1]) === s;\n');
 put(MG, 'desk/bin/mirror/x.mjs', "import { isMain } from '../is-main.mjs';\nif (isMain(import.meta.url, process.argv[1])) main();\n");

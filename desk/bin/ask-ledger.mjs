@@ -110,7 +110,7 @@ export function recordAsks(at, steps, { on = ledgerOn(), by, now = new Date(), w
   try {
     const { repoDir, batch } = typeof at === 'string' ? ledgerTarget(at) : at;
     events = list.map((s) => eventOf(s, batch, iso(now))).filter(Boolean);
-    if (events.length) append(repoDir, events, { by: by ?? basename(process.argv[1] ?? 'node'), waitMs, skip: holds });
+    if (events.length) append(repoDir, events, { by: by ?? basename(process.argv[1] ?? 'node'), waitMs, skip: holds }); // main-ok: names the writer in the ledger
     return [];
   } catch (e) {
     const what = [...new Set((events.length ? events.map((ev) => `${ev.key}'s ${ev.type}`) : list.map((s) => `${s.key}'s ask_${s.step}`)))].join(', ');

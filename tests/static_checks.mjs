@@ -18,7 +18,7 @@
 //   cuts     no text in desk/bin is shortened with a bare slice, which can end in half an emoji
 //            (tests/text_cuts.mjs)
 //   mains    every desk/bin script decides whether it was run directly through desk/bin/is-main.mjs
-//            (tests/main_guards.mjs, DS-1968)
+//            (tests/main_guards.mjs)
 //
 // Outside CI it then runs the four checks CI's plan job makes of a pull request against its base
 // (tests/base_checks.mjs), which CI runs as steps of their own; `--only base` runs those alone.
@@ -131,7 +131,7 @@ const CHECKS = {
   causes: { run: causesCheck, fix: 'Say a waiting line through report.say (sayWait) with a cause on desk/bin/pass/causes.mjs\'s list, which picks the list it goes on (DS-1192).' },
   dates: { run: (root) => datesCheck(root), fix: 'Date the block\'s fixture from its own clock, or have it read the file\'s fixed NOW so the file reads no real clock; or keep the timestamp with "fixture-date-ok: <reason>" on its line, saying why no block reads it on the real clock (the daily fixture-expiry issue names it 30 days before it comes).' },
   cuts: { run: cutsCheck, fix: 'Shorten text with cutText or clipText of desk/bin/cut-text.mjs; where the line cuts a list, or text no record holds, say so with "cut-ok: <reason>" in a comment on it.' },
-  mains: { run: mainsCheck, fix: 'Import isMain from desk/bin/is-main.mjs and test `isMain(import.meta.url, process.argv[1])`; where a script cannot import it, say why with "main-ok: <reason>" on the line.' },
+  mains: { run: mainsCheck, fix: 'Import isMain from desk/bin/is-main.mjs and test `isMain(import.meta.url, process.argv[1])`; where a script cannot import it, or the line uses the path for something else, say so with "main-ok: <reason>" on the line.' },
   dead: { run: deadCheck, fix: 'Delete the module or export, or give it a consumer outside the suites; delete a baseline entry that no longer matches: the baseline only shrinks.' },
 };
 

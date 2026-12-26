@@ -16,20 +16,15 @@ let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-// Every script an install links: desk/bin and each skill's bin.
-const scripts = [
-  ...readdirSync(join(root, 'desk/bin')).filter((f) => f.endsWith('.mjs')).map((f) => `desk/bin/${f}`),
-  ...readdirSync(join(root, 'skills')).flatMap((s) => (existsSync(join(root, 'skills', s, 'bin'))
-    ? readdirSync(join(root, 'skills', s, 'bin')).filter((f) => f.endsWith('.mjs')).map((f) => `skills/${s}/bin/${f}`) : [])),
-];
+// Each skill's bin. The static stage's `mains` check (tests/main_guards.mjs) holds desk/bin's guards.
+const scripts = readdirSync(join(root, 'skills')).flatMap((s) => (existsSync(join(root, 'skills', s, 'bin'))
+  ? readdirSync(join(root, 'skills', s, 'bin')).filter((f) => f.endsWith('.mjs')).map((f) => `skills/${s}/bin/${f}`) : []));
 const guards = scripts.flatMap((f) => readFileSync(join(root, f), 'utf8').split('\n')
   .filter((l) => l.includes('process.argv[1]') && l.includes('import.meta.url')).map((l) => ({ f, l })));
-t(`the main-module guards are found (${guards.length})`, guards.length >= 50, true);
+t(`the skills' main-module guards are found (${guards.length})`, guards.length >= 4, true);
 const real = (side) => new RegExp(`\\b(realpathSync|real)\\(${side}\\)`);
-// is-main.mjs's own comparison is run through the links below.
-const SHARED = 'isMain(import.meta.url, process.argv[1])';
-t('every guard compares real paths on both sides, or asks is-main.mjs',
-  guards.filter(({ l }) => !l.includes(SHARED) && !(real('process\\.argv\\[1\\]').test(l) && real('fileURLToPath\\(import\\.meta\\.url\\)').test(l))).map(({ f }) => f), []);
+t('every skill script\'s guard compares real paths on both sides',
+  guards.filter(({ l }) => !(real('process\\.argv\\[1\\]').test(l) && real('fileURLToPath\\(import\\.meta\\.url\\)').test(l))).map(({ f }) => f), []);
 
 // The install's layout: bin -> current/bin, current -> releases/<commit>, releases/<commit>/bin -> this checkout's.
 const S = scratch('bin-guard-');
@@ -42,14 +37,14 @@ const run = (args, env = {}) => spawnSync(process.execPath, args, { encoding: 'u
 const LIST = WORKER_TOOLS.join(',');
 let r = run([join(S, 'bin/worker-tools.mjs'), 'worker']);
 t('worker-tools.mjs through the links prints the worker list', [r.status, r.stdout.trim()], [0, LIST]);
-writeFileSync(join(S, 'asks.mjs'), `const { isMain } = await import(${JSON.stringify(join(root, 'desk/bin/is-main.mjs'))}); console.log(${SHARED});`);
+writeFileSync(join(S, 'asks.mjs'), `const { isMain } = await import(${JSON.stringify(join(root, 'desk/bin/is-main.mjs'))}); console.log(isMain(import.meta.url, process.argv[1]));`);
 symlinkSync('asks.mjs', join(S, 'linked.mjs'));
 writeFileSync(join(S, 'imports.mjs'), "await import('./asks.mjs');");
 t('is-main.mjs says yes to a script run by its path or a link to it, and no to one only imported', ['asks', 'linked', 'imports'].map((f) => run([join(S, `${f}.mjs`)]).stdout.trim()), ['true', 'true', 'false']);
 r = run([join(S, 'bin/run-by.mjs'), 'offer'], { DESK_PLATFORM: 'win32' });
 t('run-by.mjs offer through the links prints its answer', [r.status, JSON.parse(r.stdout || '{}').value], [0, 'session']);
 
-// DS-1968: an install moves current/ to its own release while a script loads. Two releases hold real copies
+// An install moves current/ to its own release while a script loads. Two releases hold real copies
 // of what an install puts there; release a's is-main.mjs moves the link to b as it loads, then answers as the
 // real one does.
 const M = join(S, 'moved');

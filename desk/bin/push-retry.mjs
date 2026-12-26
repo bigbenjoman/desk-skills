@@ -197,7 +197,7 @@ export async function pushWithRetry({ more, push }, { git, sleep, now, say, slot
   const began = now();
   const held = slot ? slot.take() : {};
   if (held.busy) {
-    say(`push-retry: the preview-build slot is taken (${held.busy}), so nothing was pushed. Run this in a call of its own, with the same ten-minute timeout: desk-env preview-slot --wait ${SLOT_WAIT_S} '${held.label ?? slotLabel(push.at(-1))}${WAIT_SUFFIX}'. It waits for that build and holds the slot for this push; then run this same push again: node ${process.argv[1]} ${push.slice(1).join(' ')}. If the wait exits 75 (still taken), run it again.`);
+    say(`push-retry: the preview-build slot is taken (${held.busy}), so nothing was pushed. Run this in a call of its own, with the same ten-minute timeout: desk-env preview-slot --wait ${SLOT_WAIT_S} '${held.label ?? slotLabel(push.at(-1))}${WAIT_SUFFIX}'. It waits for that build and holds the slot for this push; then run this same push again: node ${process.argv[1]} ${push.slice(1).join(' ')}. If the wait exits 75 (still taken), run it again.`); // main-ok: a message
     return SLOT_BUSY_EXIT;
   }
   if (held.why) say(`push-retry: ${held.why}: pushing anyway`);
@@ -234,7 +234,7 @@ async function tryPush({ more, push, waits, began }, { git, sleep, now, say }) {
         say(`push-retry: GitHub answered 5xx on try ${tries}, and another try would not fit this run: waiting ${rest}s before it ends`);
         await sleep(rest * 1000);
       }
-      const again = ['node', process.argv[1], '--more', ...push.slice(1)].join(' ');
+      const again = ['node', process.argv[1], '--more', ...push.slice(1)].join(' '); // main-ok: a message
       say(more
         ? `push-retry: GitHub still answers 5xx after ${tries} tries in ${spent}s. Park with AUTOPILOT_PARK_CLEARS_WHEN: ${parkCond(push, git)}`
         : `push-retry: GitHub still answers 5xx after ${tries} tries in ${spent + rest}s. Run this next, with the same ten-minute timeout: ${again}`);
