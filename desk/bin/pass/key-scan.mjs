@@ -110,22 +110,22 @@ export function callLabel(name, input) {
 // The program whose command line a process list's `line` is, or null where it cannot be told. Only the program's
 // own name is shown, never an argument or a user. One given by its path is named by its last part, a macOS app's
 // by its bundle where that is its name (`Google Drive`). Where `run` (shellParts) is one process list whose lines
-// keep their start (keepsStart), its command says where the program is (programAt). Elsewhere, and in a listing of
-// columns not known here (`ps -j`), a word may be a user's name, so a program is named only in the lines of a
-// `ps aux` or a `ps -ef` (WHOLE), or by a path straight after four columns or more, a time among them.
+// keep their start (keepsStart), its command says where the program is (programAt). Elsewhere a word may be a user's
+// name, so a program is named only in the lines of a `ps aux` or a `ps -ef` (WHOLE), or by a path straight after
+// four columns or more, a time among them.
 const BARE = /^[a-z._/][a-z._/-]{0,39}(?:\d{1,2}(?:\.\d{1,2})?)?$/;
 const COLUMN = /^(?:[\d.:,-]+|\?\??|(?:tty)?s?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}(?:\d{1,2}(?:[AP]M)?)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
-const TTY = /(?:\?\??|-|console|(?:tty)?[sS]?\d+|tty[a-zA-Z]+\d*|pts\/\d+)/.source;
+// Not the bare number or `-` that a terminal may be too: other columns hold those.
+const TTY = /(?:\?\??|console|s\d+|tty\w+|hvc\d+|pts\/\d+)/.source;
 const STATE = /[DIRSTUWXZt][+<>sNLElVWX]*/.source;
 const STARTED = /(?:\d?\d:\d\d(?::\d\d)?(?:[AP]M)?|[A-Z][a-z]{2}\d\d(?:[AP]M)?|\d{1,2}[A-Z][a-z]{2}\d\d|\d{4})/.source;
 const CPU_TIME = /(?:\d+-)?\d+:\d\d(?:[:.]\d\d)?/.source;
 // The columns of `ps aux` and of `ps -ef` (`-eF` has three more), each a user first.
 const WHOLE = new RegExp(`^\\S+ \\d+ (?:[\\d.,]+ [\\d.,]+ \\d+ \\d+ ${TTY} ${STATE} ${STARTED}|\\d+ \\d+ (?:\\d+ \\d+ \\d+ )?${STARTED} ${TTY}) ${CPU_TIME} `);
-// The columns of a ps with ids alone (`ps`, `ps ax`), and of pgrep.
-const IDS = new RegExp(`^\\d+ (?:\\d+ )*${TTY} (?:${STATE} )?${CPU_TIME} `);
-// The columns of Linux's `ps -el` and `ps -elf`.
-const LONG = new RegExp(`^\\d [A-Z] \\S+ \\d+ \\d+ \\d+ \\S+ (?:-|-?\\d+) \\S+ \\d+ \\S+ (?:${STARTED} )?${TTY} ${CPU_TIME} `);
-const PID = /^\d+ /;
+// The columns of any ps not told which to print: the last are the terminal, a state and a start time in some, and the
+// CPU time.
+const PLAIN = new RegExp(`^(?:\\S+ ){1,16}?${TTY} (?:${STATE} )?(?:${STARTED} )?${CPU_TIME} `);
+const PID = /^\d+ /; // pgrep's
 // The columns of a ps's -o that hold one word of any kind, and those that hold the program.
 const PS_WORD = /^(?:[res]?user|[res]?group|uname|logname|m?wchan|tty?|tname|cls|class|policy|f|flags?|pri)$/;
 const PS_RUN = /^(?:args|command|cmd|comm|ucomm|ucmd)$/;
@@ -141,7 +141,7 @@ const PS_LAYOUT = (w, i) => (i ? /^-[A-NP-Za-np-z]*[jlvfFO]/ : /^(?:-[A-NP-Za-np
 const past = (columns, words) => (columns.exec(words.join(' '))?.[0].split(' ').length ?? 0) - 1;
 function programAt(words, program, flags, fields) {
   if (program === 'pgrep') return past(PID, words);
-  if (!fields.length) return Math.max(...[WHOLE, IDS, LONG].map((columns) => past(columns, words)));
+  if (!fields.length) return past(PLAIN, words);
   if (flags.some(PS_LAYOUT)) return -1;
   let n = 0;
   for (const field of fields) {
@@ -194,7 +194,7 @@ const silent = ([run, ...words], last) => run === 'true' || run === ':'
 const HOMED = /^~[^/]*(?:\/|$)/;
 const typedPath = (file, dir) => (!file || !dir || isAbsolute(file) || HOMED.test(file) ? file : `${dir.replace(/\/+$/, '')}/${file}`);
 function shellParts(command) {
-  const parts = [[]], text = command.trim();
+  const parts = [[]], text = command.trim().replace(/\\\n/g, ' ');
   let expands = false;
   TOKEN.lastIndex = 0;
   while (TOKEN.lastIndex < text.length) {
@@ -460,40 +460,52 @@ function searchedFile(line, printed, searches) {
 }
 // The file that each of `lines` is a part of by a diff they hold, or null: only a line that a hunk's own counts
 // (`@@ -3,7 +3,8 @@`) cover, so none printed after the hunk is taken for a part of it.
+// The hunk must be whole, so that no line of another command passes for the rest of one a filter cut short. The last
+// hunk may be cut where the diff is the last thing `command` prints, through filters that drop lines at an end only
+// or cut each line's. None is named where the command prints no diff that shows, pipes one and then runs another
+// command, or names a patch file, since the key would then be in that.
 const DIFF_FILE = /^(?:--- a|\+\+\+ b)\/([^\t\n]+)/;
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-function hunkFiles(lines) {
-  let file = null, before = 0, after = 0; // how many lines of the file's two versions the hunk has left
-  return lines.map((line) => {
-    if (line.startsWith('\\ ')) return null; // no newline at the end of the file
-    if (before || after) {
-      const old = line[0] === '+' ? 0 : 1, now = line[0] === '-' ? 0 : 1;
-      if (/^(?:[ +-]|$)/.test(line) && before >= old && after >= now) { before -= old; after -= now; return file; }
-      file = null; before = after = 0;
+const DIFFS = /\b(?:diff|show|patch)\b|\s(?:-p|-u|-U\d+|--patch)\b/;
+const CONTINUED = /\\\n|(?<=\|)\s*\n/g; // a new line that does not end a command
+function hunkFiles(lines, command) {
+  const out = lines.map(() => null);
+  const commands = command.replace(CONTINUED, ' ').replace(/\d?[<>]&\d?|&>/g, ' ').split(/;|\n|&&|\|\||&/).filter((c) => !/^\s*(?:true|:)?\s*$/.test(c));
+  const last = commands.pop() ?? '';
+  if ((command && !DIFFS.test(command)) || /\.(?:patch|diff)\b/i.test(command) || commands.some((c) => DIFFS.test(c) && /\||<\(/.test(c))) return out;
+  const open = DIFFS.test(last) && !/\|(?!\s*(?:cat|head|tail|cut)\b)/.test(last);
+  let files = null;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith('\\ ')) continue; // no newline at the end of the file
+    const hunk = files && HUNK.exec(lines[i]);
+    if (!hunk) {
+      const old = /^--- ([^\t\r]+)/.exec(lines[i - 1] ?? '')?.[1], now = /^\+\+\+ ([^\t\r]+)/.exec(lines[i])?.[1];
+      files = old && now && HUNK.test(lines[i + 1] ?? '') ? diffNames(old, now, command) : null;
+      continue;
     }
-    const hunk = HUNK.exec(line);
-    if (hunk && file) [before, after] = [hunk[1] ?? 1, hunk[2] ?? 1].map(Number);
-    else file = DIFF_FILE.exec(line)?.[1] ?? (line === '+++ /dev/null' ? file : null);
-    return hunk && file;
-  });
-}
-// Whether a command (shellParts) prints diffs of its own, each hunk whole, so that nothing after one passes for the
-// rest of it: a git, gh or diff with no filter, or as the last command through one that drops lines at an end only
-// or cuts each line's. Not where it names a patch file, which its key would then be in.
-function printsDiffs({ parts }) {
-  if (parts.flat().some((w) => /\.(?:patch|diff)$/i.test(w))) return false;
-  let diffs = false;
-  for (let i = 0, end; i < parts.length; i = end + 1) {
-    end = i + 1;
-    while (parts[end] === '|') end += 2;
-    const last = end >= parts.length;
-    if (!last && !THEN.test(parts[end])) return false;
-    if (!/^(?:git|gh|diff)$/.test(parts[i][0]?.split('/').at(-1))) continue;
-    const filters = parts.slice(i + 1, end).filter((p) => p !== '|');
-    if (filters.length && !(last && filters.every((p) => /^(?:cat|head|tail|cut)$/.test(keepsStart(p)?.program)))) return false;
-    diffs = true;
+    let before = Number(hunk[1] ?? 1), after = Number(hunk[2] ?? 1), end = i + 1; // the lines of each version still to come
+    for (; end < lines.length && (before || after); end++) {
+      const mark = lines[end][0] ?? ' ';
+      if (mark === '\\') continue;
+      if (!/[ +-]/.test(mark) || (mark !== '+' && !before) || (mark !== '-' && !after)) break;
+      if (mark !== '+') before--;
+      if (mark !== '-') after--;
+    }
+    if ((!before && !after) || (open && (end === lines.length || TOOL_LINE.test(lines[end])))) {
+      for (let n = i; n < end; n++) out[n] = lines[n][0] === '-' ? files.old : files.now;
+    } else files = null;
+    i = end - 1;
   }
-  return diffs;
+  return out;
+}
+// The names in a diff's `---` and `+++` lines, less the `a/` and `b/` that git puts before them. A file added or
+// deleted has one name.
+function diffNames(old, now, command) {
+  const names = [old, now].map((n) => (n === '/dev/null' ? null : n));
+  const [a, b] = names.map((n) => (n ? /^([abciow])\//.exec(n)?.[1] : null));
+  const git = !command || (/\b(?:git|gh)\b/.test(command) && !command.includes('--no-prefix'));
+  const [o, n] = git && a !== undefined && b !== undefined && a !== b ? names.map((x) => x && x.replace(/^\w\//, '')) : names;
+  return { old: o ?? n, now: n ?? o };
 }
 // Where in `text` each key sat, as far as it shows: the one file its call printed (`printed`, printedFile), else
 // the file whose diff it is in, the program of a process list's line, or the file the line names. `command` is the
@@ -503,7 +515,7 @@ function keyOrigins(text, { command = '', run, file: printed = null, search: sea
   if (printed && !printed.folder) return [`in the file ${shownPath(printed.file)}`];
   const out = new Set();
   const lines = text.split('\n');
-  const diffed = run && printsDiffs(run) ? hunkFiles(lines) : [];
+  const diffed = hunkFiles(lines, command);
   for (const [at, line] of lines.entries()) {
     if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
     const program = !diffed[at] && listedProgram(line, run);
