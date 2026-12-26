@@ -3565,7 +3565,8 @@ export function repoNamed(name, cmd, root = deskConfigRoot()) {
 
 // Pins another repo's coding to `default`, or to an email one of this computer's Claude logins is
 // signed in to: the listed login by name, else the email (stored lowercase), in subscriptions.md's Repos
-// table. An unknown email or repo, or an email whose login is set off, is refused with nothing changed.
+// table. An unknown email or repo, an email whose login is set off, or a move to another Claude account
+// while the repo's current one is at a usage limit (logins.mjs setRepoPin), is refused: its pin stays.
 //   -> { slug, was, now }
 export async function setRepoSubscription(slug, value, root = deskConfigRoot()) {
   const L = await import('./logins.mjs');
@@ -3585,7 +3586,10 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
   const prev = L.repoPin(subs, slug, 'coding');
   const was = prev ? L.repoSubscription(subs, { pin: prev, source: 'row' }).email ?? L.pinWord(prev) : 'default';
   const pin = login ? L.emailPin(subs, now, login) : null;
-  writeWithBackup(path, L.setRepoPin(subs, { slug, role: 'coding', pin }).text);
+  const { loginLimit } = await import('./usage-probe.mjs');
+  let text;
+  try { ({ text } = L.setRepoPin(subs, { slug, role: 'coding', pin, limitOf: (l) => loginLimit({ login: l }) })); } catch (e) { throw new DeskConfigError(`desk-env subscription set: ${e.message.replace(/^logins: /, '')}`); }
+  writeWithBackup(path, text);
   return { slug, was, now };
 }
 

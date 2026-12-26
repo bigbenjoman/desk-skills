@@ -1563,7 +1563,8 @@ try {
         const why = target && L.takeRefusal(target, role);
         if (why) throw nothing(why);
         const now = migratedSubs(L, read, path);
-        const r = said(() => L.setRepoPin(now, { slug, role, pin: target && L.pinOf(target) }));
+        const { loginLimit } = await import('./usage-probe.mjs');
+        const r = said(() => L.setRepoPin(now, { slug, role, pin: target && L.pinOf(target), limitOf: (login) => loginLimit({ login }) }));
         console.log(writeWithBackup(path, r.text));
         console.log(`${slug}: ${role} ${target ? `pinned to ${L.subLabel(target)}` : 'follows the default'}${r.was ? ` (was ${L.pinWord(r.was)})` : ''}`);
         if (role === 'coding') for (const l of untrustedLines(untrustedByLogin(L, L.readSubscriptions(path), { only: slug }))) console.log(l);

@@ -907,11 +907,17 @@ export function demotedBy(logins, { tool, name, rule }) {
 }
 
 // ---- changing the default --------------------------------------------------------------------
+// Refuses to move work off Claude login `from` to another Claude account while `from` is at a usage
+// limit: that would carry work around the limit. `stays` is what the login remains until it resets.
+function refuseRotation(from, limitOf, stays) {
+  const limit = limitOf(from);
+  if (limit) throw new Error(`logins: claude ${from.name} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, and desk does not rotate Claude logins around a usage limit: it stays ${stays} until then`);
+}
 // The file's text, in default and unused, with `who` as its tool's one default and its previous
 // default unused; a login set off stays off. `who` is a login's name or, for Claude, the account its
 // folder is signed in to (any case). A login the file does not list is added as setRule adds one.
-// Another Claude login is never made the default while the current one is at a usage limit:
-// that would carry work around the limit. `limitOf(login)` is the limit the current default is at now,
+// Another Claude login is never made the default while the current one is at a usage limit
+// (refuseRotation). `limitOf(login)` is the limit the current default is at now,
 // { type, resetsAt }, or null (usage-probe.mjs loginLimit); a caller that reads none passes nothing.
 //   -> { text, login, was: the tool's previous default, or null }, or throws with the reason
 export function setDefault(subs, { tool, who, limitOf = () => null }) {
@@ -932,8 +938,7 @@ export function setDefault(subs, { tool, who, limitOf = () => null }) {
   const was = defaultOf(moved.logins, tool);
   const r = writeRule(moved, { tool, name, rule: 'in rotation', check: () => null });
   const changes = was && was.dir !== r.login.dir ? was : null;
-  const limit = tool === 'claude' && changes ? limitOf(changes) : null;
-  if (limit) throw new Error(`logins: claude ${changes.name} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, and desk does not rotate Claude logins around a usage limit: it stays the default until then`);
+  if (tool === 'claude' && changes) refuseRotation(changes, limitOf, 'the default');
   return { text: r.text, login: r.login, was: changes };
 }
 
@@ -1347,15 +1352,22 @@ export function emailPin(subs, email, l = subscriptionLogin(subs, email) ?? offS
 
 // The file's text with `slug`'s `role` pinned to `pin` ({ kind, name } or a Claude account's { email }),
 // or following the default with null. A row left with no pin stays, as `-`, so the repo's config row
-// is never read again.   -> { text, was: its pin, or null }
+// is never read again. A coding change, back to the default included, that would move the repo from one
+// Claude account to another is refused while the login it codes on now is at a usage limit (`limitOf`,
+// as setDefault takes it).   -> { text, was: its pin, or null }
 export const pinOf = (s) => ({ kind: s.tool, name: s.name });
-export function setRepoPin(subs, { slug, role, pin }) {
+export function setRepoPin(subs, { slug, role, pin, limitOf = () => null }) {
   noErrors(subs);
   const repos = (subs.repos ?? []).map((r) => ({ ...r }));
   let r = repos.find((x) => x.slug === slug);
   if (!r) { r = { slug, coding: null, reviews: null }; repos.push(r); }
   const was = r[role];
   r[role] = pin ?? null;
+  if (role === 'coding') {
+    const from = repoRole(subs, slug, role), to = repoRole({ ...subs, repos }, slug, role).sub;
+    const sameAccount = (a, b) => a.dir === b.dir || (accountOf(a) !== null && accountOf(a) === accountOf(b));
+    if (from.sub?.tool === 'claude' && to?.tool === 'claude' && !sameAccount(from.sub, to)) refuseRotation(from.sub, limitOf, from.pinned ? `${slug}'s coding pin` : 'the default');
+  }
   return { text: write(subs, { repos, pinsMigrated: true }), was };
 }
 // The file's text with a Repos table that adds, for each of `rows` ({ slug, value }: a config
