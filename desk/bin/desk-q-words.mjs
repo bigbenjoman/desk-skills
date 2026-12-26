@@ -1,6 +1,7 @@
 // The words desk-q reads as a view, or as a change to a ticket, repo or setting: each to what it names, for the
 // one-shot command line and the screen's ":" prompt alike.
 import { PARKS_DAYS, Usage, costWord, quotedWords, resolveRepo } from './desk-q-model.mjs';
+import { pick } from './subcommands.mjs';
 
 const named = (words) => words.filter((a) => !a.startsWith('--'));
 const unknownWords = (words, usage) => new Usage(`Unknown command "${named(words).join(' ')}". Try desk-q ${usage}.`);
@@ -19,6 +20,8 @@ const etaWord = (word) => (repos, words) => {
   if (more) throw unknownWords(words, `${word} [<repo>]`);
   return etaView(word, repo ? resolveRepo(repos, repo).id : null);
 };
+
+const whichValue = () => new Usage('Which value? desk-q machine set <key>=<value>, such as release-channel=early or memory-ceiling=12.');
 
 // What each first word that is not a repo's name opens or changes, given every word typed.
 const WORDS = {
@@ -44,11 +47,9 @@ const WORDS = {
     return { kind: 'resolve', slug: r.id, word: r.word, key, pick, text: more.join(' ').replace(/^"([\s\S]*)"$/, '$1') };
   },
   // `machine set <key>=<value>…`: values in this computer's machine profile, through desk-env machine set.
-  machine(repos, words) {
-    const [, verb, ...pairs] = named(words);
-    if (verb?.toLowerCase() !== 'set' || !pairs.length || pairs.some((p) => !/^[^=\s]+=/.test(p))) {
-      throw new Usage('Which value? desk-q machine set <key>=<value>, such as release-channel=early or memory-ceiling=12.');
-    }
+  'machine set'(repos, words) {
+    const pairs = named(words).slice(2);
+    if (!pairs.length || pairs.some((p) => !/^[^=\s]+=/.test(p))) throw whichValue();
     return { kind: 'machine-set', pairs };
   },
   // `ships [<repo>]` and `days [<repo>]` read before a repo name, and `<repo> ships` after one.
@@ -71,6 +72,11 @@ const ofTicket = (run) => ofBatch((r, w) => {
 });
 const eta = (r, { verb, keyWord, unknown }) => { if (keyWord) throw unknown(); return etaView(verb, r.id); };
 const step = ofTicket((r, { verb, key, extra, unknown }) => { if (extra.length) throw unknown(); return { kind: 'move', slug: r.id, key, verb }; });
+// A supervisor word. The supervisor is the repo's, not its batch's, so a repo with no batch has one too.
+const supervisorWord = (op) => (r, { rest }) => {
+  if (rest.length) throw new Usage(`On, off, install or its status? desk-q ${r.repo} supervisor [on|off|install].`);
+  return { kind: 'supervisor', slug: r.slug, op };
+};
 // What each word after a repo's name opens or changes, given that repo and the words typed.
 const REPO_WORDS = {
   show: ofTicket((r, { key, extra, unknown }) => { if (extra.length) throw unknown(); return { kind: 'ticket', slug: r.id, key }; }),
@@ -84,11 +90,8 @@ const REPO_WORDS = {
     if (extra.length) throw unknown();
     return { kind: 'workers', slug: r.id, n: keyWord };
   }),
-  // The supervisor is the repo's, not its batch's, so a repo with no batch has one too.
-  supervisor(r, { keyWord, extra }) {
-    if (extra.length || (keyWord != null && !['on', 'off', 'install'].includes(keyWord.toLowerCase()))) throw new Usage(`On, off, install or its status? desk-q ${r.repo} supervisor [on|off|install].`);
-    return { kind: 'supervisor', slug: r.slug, op: keyWord?.toLowerCase() ?? 'status' };
-  },
+  supervisor: supervisorWord('status'), 'supervisor on': supervisorWord('on'), 'supervisor off': supervisorWord('off'),
+  'supervisor install': supervisorWord('install'),
   claim: ofBatch((r, { keyWord, extra }) => {
     if (!keyWord || extra.length !== 1) throw new Usage(`Which check, and for whom? desk-q ${r.word} claim <item> <session id or person>.`);
     return { kind: 'claim', slug: r.id, word: r.word, item: keyWord, who: extra[0] };
@@ -101,8 +104,8 @@ const REPO_WORDS = {
   },
   ships: eta, when: eta, days: eta,
 };
-// The verbs a refusal names: `when` is another word for `ships`.
-const VERBS = Object.keys(REPO_WORDS).filter((v) => v !== 'when');
+// The verbs a refusal names, without the words nested below one: `when` is another word for `ships`.
+const VERBS = Object.keys(REPO_WORDS).filter((v) => v !== 'when' && !v.includes(' '));
 
 // These words as desk-q.mjs's SUBCOMMANDS lists them, '' being Home: null, since its main runs showView for
 // each, which a table naming it would carry into every edit's test scope.
@@ -112,11 +115,14 @@ export const VIEW_WORDS = Object.fromEntries(['', ...Object.keys(WORDS), ...Obje
 export function target(repos, words) {
   const [first, verb, keyWord, ...extra] = named(words);
   if (!first) return { kind: 'overview', all: words.includes('--all') };
-  const word = first.toLowerCase();
-  if (Object.hasOwn(WORDS, word)) return WORDS[word](repos, words);
+  const { run } = pick(WORDS, [first, verb ?? ''].map((w) => w.toLowerCase()));
+  if (run) return run(repos, words);
+  if (first.toLowerCase() === 'machine') throw whichValue();
   const r = resolveRepo(repos, first);
   if (!verb) return { kind: 'repo', slug: r.id };
   const unknown = () => new Usage(`Unknown command "${[verb, keyWord, ...extra].filter(Boolean).join(' ')}". Verbs: ${VERBS.join(', ')}.`);
-  if (!Object.hasOwn(REPO_WORDS, verb)) throw unknown();
-  return REPO_WORDS[verb](r, { verb, keyWord, extra, unknown });
+  // The word after a verb is read in any case, the verb as typed.
+  const asked = pick(REPO_WORDS, [verb, ...(keyWord == null ? [] : [keyWord.toLowerCase()]), ...extra]);
+  if (!asked.run) throw unknown();
+  return asked.run(r, { verb, keyWord, extra, rest: asked.rest, unknown });
 }

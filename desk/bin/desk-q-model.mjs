@@ -4215,20 +4215,21 @@ export function whatsNewParts(list, { width = null, since = null, all = null } =
   return { head: [segLine([[news ?? every, null]]), ''], rows, foot: whatsNewKeys(width ?? 104) };
 }
 
+const WHATS_NEW_USAGE = { code: 2, text: 'usage: desk-q whats-new [--plain] | desk-q whats-new on <setting>' };
 // `desk-q whats-new`: the view's table under a What's new heading, as /desk-update shows it, leaving
-// the view's own record alone. `desk-q whats-new on <setting>` turns one on. -> { code, text }
+// the view's own record alone. `args` are the words after it. -> { code, text }
 export function whatsNewCommand(args) {
-  const words = args.filter((a) => a !== '--plain');
-  if (!words.length) {
-    const s = readSeen();
-    const p = whatsNewParts(withValues(newRows(s)), { since: s.opened });
-    return { code: 0, text: ["What's new", '', ...[...p.head, ...p.rows, ...p.foot].map(textOf)].join('\n').replace(/\n+$/, '') };
-  }
-  if (words[0] === 'on' && words.length === 2) {
-    const r = optIn(words[1]);
-    return { code: r.ok ? 0 : 1, text: r.said };
-  }
-  return { code: 2, text: 'usage: desk-q whats-new [--plain] | desk-q whats-new on <setting>' };
+  if (args.some((a) => a !== '--plain')) return WHATS_NEW_USAGE;
+  const s = readSeen();
+  const p = whatsNewParts(withValues(newRows(s)), { since: s.opened });
+  return { code: 0, text: ["What's new", '', ...[...p.head, ...p.rows, ...p.foot].map(textOf)].join('\n').replace(/\n+$/, '') };
+}
+// `desk-q whats-new on <setting>` turns it on. `args` are the words after `on`. -> { code, text }
+export function whatsNewOn(args) {
+  const [name, ...more] = args.filter((a) => a !== '--plain');
+  if (!name || more.length) return WHATS_NEW_USAGE;
+  const r = optIn(name);
+  return { code: r.ok ? 0 : 1, text: r.said };
 }
 
 // With accounts pinned, the lines under the key: that desk's sign-ins are its own, the selected
@@ -6359,7 +6360,7 @@ function setWorkers(repos, r, word) {
 // One confirmation line, or a Usage refusal that says what to do instead.
 function apply(repos, v) {
   const r = repos.find((x) => x.id === v.slug);
-  if (v.kind === 'supervisor') return v.op === 'install' ? supervisorInstall(r) : supervisor(r, v.op);
+  if (v.kind === 'supervisor') return SUPERVISOR[v.op](r);
   if (v.kind === 'claim') return claimItem(r, v);
   if (v.kind === 'machine-set') return machineSet(v.pairs);
   if (v.kind === 'row-set') return rowSet(r, v);
@@ -6481,22 +6482,28 @@ function supervisorState(r, run = supervisorRunner(r)) {
   return s;
 }
 
-// `on` and `off` say what changed in one line; a refusal or a failure says nothing changed.
-function supervisor(r, op) {
+// The repo's supervisor as it is, and what runs its commands: refused where this computer can have none.
+function supervisorNow(r) {
   const no = noSupervisor();
-  if (no) {
-    if (op === 'status') return `${r.name}: no supervisor. ${no.replace(' Nothing changed.', '')}`;
-    throw new Usage(no);
-  }
+  if (no) throw new Usage(no);
   const run = supervisorRunner(r);
-  const was = supervisorState(r, run);
-  if (op === 'status') {
+  return { run, was: supervisorState(r, run) };
+}
+
+// What each `<repo> supervisor` word runs. `on` and `off` say what changed in one line; a refusal or a
+// failure says nothing changed.
+const SUPERVISOR = {
+  status(r) {
+    const no = noSupervisor();
+    if (no) return `${r.name}: no supervisor. ${no.replace(' Nothing changed.', '')}`;
+    const { was } = supervisorNow(r);
     const state = { loaded: `on: installed and loaded, a pass every ${was.every}s`,
       installed: `installed but not loaded, so no passes run. Turn it on: desk-q ${r.name} supervisor on`,
       none: `off: not installed. Turn it on: desk-q ${r.name} supervisor on` }[was.state];
     return `${r.name}: the supervisor is ${state}.\n${was.last ? `Last log line: ${was.last}` : 'No supervisor log yet.'}`;
-  }
-  if (op === 'on') {
+  },
+  on(r) {
+    const { run, was } = supervisorNow(r);
     if (was.state === 'loaded') return `${r.name}: the supervisor is already on, a pass every ${was.every}s. Nothing changed.`;
     const s = turnOn(was, run);
     if (s.code !== 0) {
@@ -6504,12 +6511,16 @@ function supervisor(r, op) {
     }
     const every = /every (\d+)s/.exec(s.out.join(' '))?.[1];
     return `${r.name}: supervisor on. It runs a pass ${every ? `every ${every}s ` : ''}and at login, for a batch handed over at Stage 4.`;
-  }
-  if (was.state === 'none') return `${r.name}: the supervisor is already off. Nothing changed.`;
-  const s = run('uninstall');
-  if (s.code !== 0) throw new Usage(`${r.name}: the supervisor could not be turned off: ${s.err}. It is still ${was.state === 'loaded' ? 'on' : 'installed'}.`);
-  return `${r.name}: supervisor off. No further passes run, and running workers carry on to their end (so does a merge driver it started).`;
-}
+  },
+  off(r) {
+    const { run, was } = supervisorNow(r);
+    if (was.state === 'none') return `${r.name}: the supervisor is already off. Nothing changed.`;
+    const s = run('uninstall');
+    if (s.code !== 0) throw new Usage(`${r.name}: the supervisor could not be turned off: ${s.err}. It is still ${was.state === 'loaded' ? 'on' : 'installed'}.`);
+    return `${r.name}: supervisor off. No further passes run, and running workers carry on to their end (so does a merge driver it started).`;
+  },
+  install: (r) => supervisorInstall(r),
+};
 
 // ---- a repo's and this computer's own changes ---------------------------------------------------
 const BIN = dirname(fileURLToPath(import.meta.url));

@@ -102,9 +102,9 @@ export const COMMANDS = Object.freeze({
   // '<repo> …' is a word after a repo's name.
   'desk-q.mjs': {
     '': W, rollback: W, 'gate-report': R, 'cloud-vs-local': R, 'whats-new': R, 'whats-new on': W, audit: R, delta: W,
-    costs: R, levers: R, parks: R, resolve: W, machine: W, ships: R, when: R, days: R,
+    costs: R, levers: R, parks: R, resolve: W, 'machine set': W,ships: R, when: R, days: R,
     '<repo> show': R, '<repo> up': W, '<repo> down': W, '<repo> top': W, '<repo> bottom': W, '<repo> move': W, '<repo> workers': W,
-    '<repo> supervisor': W, '<repo> claim': W, '<repo> set': W, '<repo> ships': R, '<repo> when': R, '<repo> days': R,
+    '<repo> supervisor': R, '<repo> supervisor on': W, '<repo> supervisor off': W, '<repo> supervisor install': W, '<repo> claim': W, '<repo> set': W, '<repo> ships': R, '<repo> when': R, '<repo> days': R,
   },
   'desk-spend.mjs': { reserve: W, settle: W, status: R },
   'desk-ui-approve.mjs': { '': R },

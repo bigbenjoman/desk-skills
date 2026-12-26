@@ -90,7 +90,7 @@ t('desk-q whats-new prints a What\'s new heading over the table', [r.code, lines
 t('it lists every registry setting the first time, each once', BEHAVIOURS.every((b) => lines.filter((l) => l.startsWith(`  ${b.name} `)).length === 1), true);
 t('a setting\'s line is whole in plain text', lines.find((l) => l.startsWith('  person-use '))?.includes(BEHAVIOURS.find((b) => b.name === 'person-use').what), true);
 t('printing it records nothing', readFileSync(SEEN, 'utf8'), '');
-t('a bad use exits 2', deskQ('whats-new', 'off', 'job-tokens').code, 2);
+t('a bad use exits 2', [['off', 'job-tokens'], ['on'], ['on', 'job-tokens', 'person-use']].map((a) => deskQ('whats-new', ...a).code), [2, 2, 2]);
 
 // ---- AC1, AC3: the opt-in, with its backup and read-back
 r = deskQ('whats-new', 'on', 'job-tokens');
