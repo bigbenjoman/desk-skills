@@ -16,8 +16,8 @@
 // The plan digest binds the approval to the plan's routes and each arm's input digests. The approval's
 // bytes are read, hashed and parsed once before every attempt and retry; one that is missing, revoked,
 // changed since the run began, or that does not cover every selected route with a fixed endpoint,
-// prices and an account, refuses it. An OpenCode Go route is refused too unless this repo's config §3
-// opencode-go row names its model (desk-env.mjs goModelWhy), whatever the approval says.Providers publish no API for a hard cap or overage, so each charged
+// prices and an account, refuses it. An endpoint subscription's route (OpenCode Go, Token Pass) is refused too
+// unless this repo's config §3 row for its provider names its model (desk-env.mjs endpointModelWhy), whatever the approval says. Providers publish no API for a hard cap or overage, so each charged
 // account's are the person's declaration, bound to the approval's digest; an account is refused where the
 // declaration is missing or says otherwise, where it is a Claude or Codex login or its key is one a live
 // worker spends (the live providers file), and where a meter reading, when there is one, contradicts it.
@@ -56,8 +56,9 @@ import { exportBlind } from './bench-blind.mjs';
 import { baseUrlProblem, loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
 import { GO, metered } from './bench-quota.mjs';
 import { resultsPath } from './bench-report.mjs';
-import { expandHome, goModelWhy, parseConfig } from './desk-env.mjs';
+import { endpointModelWhy, expandHome, parseConfig } from './desk-env.mjs';
 import { sleepSync, withDirLock } from './dir-lock.mjs';
+import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import { runningVersion } from './installed.mjs';
 import { plain, rowsOf } from './model-router-classify.mjs';
 import { ARMS } from './model-router-report.mjs';
@@ -74,7 +75,7 @@ export const APPROVAL_VERSION = 1;
 export const REFUSALS = Object.freeze([
   'approval_missing', 'approval_invalid', 'approval_revoked', 'approval_changed', 'approval_mismatch', 'route_not_granted', 'route_unbounded',
   'account_undeclared', 'account_shared', 'cap_unverified', 'overage_enabled', 'key_unreadable', 'meter_contradicts', 'insufficient_headroom',
-  'opencode_go_not_granted', 'total_exhausted', 'adapter_unsupported', 'containment_unverified', 'input_mismatch',
+  'opencode_go_not_granted', 'endpoint_not_granted', 'total_exhausted', 'adapter_unsupported', 'containment_unverified', 'input_mismatch',
   'path_not_granted', 'model_not_granted', 'request_unbounded', 'request_not_granted', 'request_over_budget', 'redirect_refused', 'ledger_unwritable',
 ]);
 const EPS = 1e-9;
@@ -372,9 +373,9 @@ export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null,
     if (bad) return { refusal: bad };
     const route = parseRoute(c.routes[arm]);
     const provider = route.provider;
-    // The trial's cases are this repo's content, so this repo's row decides which Go models may see them.
-    const go = provider === GO ? goModelWhy(route.model, config ?? parseConfig()) : null;
-    if (go) return { refusal: refusal('opencode_go_not_granted', go) };
+    // The trial's cases are this repo's content, so this repo's row for an endpoint provider decides which of its models may see them.
+    const row = isEndpointKind(provider) ? endpointModelWhy(provider, route.model, config ?? parseConfig()) : null;
+    if (row) return { refusal: refusal(provider === GO ? 'opencode_go_not_granted' : 'endpoint_not_granted', row) };
     const acct = ap.approval.accounts[provider];
     const k = accountKey(provider, acct, { live });
     if (k.refusal) return { refusal: k.refusal };

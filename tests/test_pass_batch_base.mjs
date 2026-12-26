@@ -3,6 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideBaseSync, decideBaseline } from '../desk/bin/pass/batch-base.mjs';
 import { registryView } from '../desk/bin/pass/shared.mjs';
+import { endpointLimitLine } from '../desk/bin/usage-limit.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -417,6 +418,46 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1219 negative: a dry run writes no stop row', types(sync(snap({ base_fix: running }, { dry: true, repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 })).includes('stop-row'), false);
   t('DS-1057 AC4 the batch shows a usage item naming the limit', own.some((a) => a.type === 'report' && a.list === 'stalled' && a.line.includes('weekly')), true);
   t('DS-1057 AC4 and its line names the limit, not a try still merging', j([lines(own).some((l) => l.includes('is merging')), lines(own).some((l) => l.includes('exited at the weekly usage limit') && l.includes('on login login-4') && l.includes(', and no other login takes new work: it resumes its own session there once the limit lifts'))]), '[false,true]');
+  // One gone at its Token Pass credit limit, on the repo's pin, by that pin's start gate.
+  {
+    const conflict = { ok: false, reason: 'conflict', files: ['src/a.ts'] };
+    const endedMoved = { ...running, tries: [{ ...running.tries[0], outcome: 'x', usage_moved: true }], running: null, port: null };
+    const RESET = Math.floor(NOW / 1000) + 23 * 86400;
+    const creditLog = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 403, result: 'API Error: 403' })}\n${endpointLimitLine('vercel-token-pass', RESET)}\n`;
+    const log = { 'fix-log': { raw: Buffer.from(creditLog), text: creditLog, recent: false, bytes: creditLog.length } };
+    const onPin = { ...running, go: { key_file: '/k/tp', label: '#2 Token Pass' } };
+    const PIN = { key_file: '/k/tp', why: 'at its credit limit', resetsAt: RESET, moved: false };
+    const at = (pin, bf = onPin, fields = {}) => sync(snap({ base_fix: bf }, { repoLogin: null, pin, ...fields }), { ...log, 'end-try': endedMoved, sync: conflict });
+    const end = at({ ...PIN, moved: true }).find((a) => a.type === 'end-try');
+    t('DS-1959 AC1 with new work on the base moved, its try ends unspent on its worktree, and no login is noted at a limit',
+      j([end?.extra, end?.path, end?.left ?? null, end?.outcome.endsWith('on #2 Token Pass, which new work has moved off, so it ends')]), j([{ usage_moved: true }, WT, null, true]));
+    const MARK = { type: 'credit:vercel-token-pass', resets_at: RESET };
+    const waits = at(PIN);
+    t('DS-1959 AC3 with nowhere to move it waits, marked with the credit and its reset', j([types(waits).includes('end-try'), state(waits).bf.usage_paused, state(waits).baseFixResume]), j([false, MARK, null]));
+    t('DS-1959 AC3 and holds no login of the batch', j(['usage-hold', 'usage-stop', 'lifted'].map((x) => types(waits).includes(x))), '[false,false,false]');
+    const back = { ...PIN, why: null, resetsAt: null }, parked = { ...onPin, usage_paused: MARK };
+    const resumes = (...a) => !!state(at(...a)).baseFixResume;
+    t('DS-1959 AC3 the credit back, it resumes where a base worker has room', j([resumes(back, parked), resumes(back, parked, { fixRoom: false }), resumes(back, onPin, { fixRoom: false })]), '[true,false,true]');
+    const unread = { registry: registryView({ why: 'x' }) };
+    const blind = at(back, parked, unread);
+    t('with the session registry unread, one that waits keeps its mark and does not resume', j([state(blind).bf.usage_paused, state(blind).baseFixResume, types(blind).includes('end-try')]), j([MARK, null, false]));
+    const late = at(PIN, { ...parked, log_bytes: creditLog.length, idle_passes: 5 }, { ...unread, now: NOW + 40 * 86400_000 });
+    t('nor is it wedged by its quiet passes once its reset has passed', j([types(late).includes('end-try'), state(late).bf.usage_paused]), j([false, MARK]));
+    // One the maintenance window stopped, its log holding no limit.
+    const TPM = { model: 'vercel-token-pass/zai/glm-5.3' };
+    const stopped = { ...onPin, ...TPM, go: { ...onPin.go, ...TPM }, resume: 'maintenance' };
+    const windowOf = (pin, bf = stopped, text = '', fields = {}) => sync(snap({ base_fix: bf }, { repoLogin: null, pin, ...fields }), { 'fix-log': { raw: Buffer.from(text), text, recent: false, bytes: text.length }, 'end-try': endedMoved, sync: conflict });
+    const LIMIT = { ...PIN, kind: 'limit' };
+    const endOf = (as) => as.find((a) => a.type === 'end-try');
+    t('stopped for the window, its repo on another subscription now: it ends unspent', j(endOf(windowOf({ ...back, key_file: '/k/other' }))?.extra), j({ usage_moved: true }));
+    t('its credit fine, or its key refused, it resumes as before', j([back, { ...PIN, kind: 'key' }].map((p) => state(windowOf(p)).baseFixResume?.clear)), j([{ resume: null }, { resume: null }]));
+    t('one on another provider than the pin resumes as before', j(state(windowOf(LIMIT, { ...stopped, model: 'opencode-go/x', go: { key_file: '/k/go', model: 'opencode-go/x' } })).baseFixResume?.clear), j({ resume: null }));
+    t('one that had finished ends as finished', endOf(windowOf({ ...LIMIT, moved: true }, stopped, done))?.outcome, 'finished: pushed');
+    const refused = state(windowOf({ ...PIN, kind: 'key', resetsAt: null }, { ...stopped, usage_paused: MARK }));
+    t('one waiting so keeps its mark with its key refused since, and does not resume', j([refused.bf.usage_paused, refused.baseFixResume]), j([MARK, null]));
+    t('DS-1959 AC5 one whose session still runs is left as it was', j([types(at({ ...PIN, moved: true }, onPin, liveReg)).includes('end-try'), state(at(PIN, onPin, liveReg)).bf.usage_paused]), '[false,true]');
+    t('DS-1959 AC1 one whose repo codes on another subscription now ends too', at({ ...back, key_file: '/k/other' }).find((a) => a.type === 'end-try')?.extra.usage_moved, true);
+  }
   // An epic PR review or promotion check try gone at a limit on a login new work moved off waits
   // there too.
   for (const kind of ['review', 'checks']) {
@@ -484,10 +525,10 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
 }
 
 // The baseline checks.
-const BL_READS = { heads: { head: HEAD, origin: HEAD }, dirty: false, install: 0, restore: false, record: { checks: { typecheck: [{ ok: true, count: 2 }], lint: [] } } };
-const BL_WRITES = ['report', 'base-line', 'drop-baseline'];
+const BL_READS = { heads: { head: HEAD, origin: HEAD }, dirty: false, install: 0, restore: false, record: { checks: { typecheck: [{ ok: true, count: 2 }], lint: [] } }, changes: [{ status: 'M', path: 'src/a.ts' }], 'lint-memory': { refused: null } };
+const BL_WRITES = ['report', 'base-line', 'drop-baseline', 'lint-memory-back', 'defer-baseline'];
 const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
-  base: 'feat/x', path: WT, prior: { base: 'feat/x', sha: 'e'.repeat(40) }, checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, checksError: null, install: [], dry: false, ...fields,
+  base: 'feat/x', path: WT, prior: { base: 'feat/x', sha: 'e'.repeat(40) }, checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, checksError: null, related: [], install: [], dry: false, ...fields,
 }, answers, BL_READS, BL_WRITES);
 {
   const moved = baseline({}, { heads: { head: HEAD, origin: 'f'.repeat(40) } });
@@ -501,10 +542,23 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   t('saying which', waiting(inst)[0].includes(': config §4 Install (npm ci) failed there with exit 1 — '), true);
   const rec = baseline({ install: [{ dir: '.', cmd: 'npm ci' }] }, { restore: true });
   t('a base that moved is recorded at its head, then put back', j(types(rec)), j(['heads', 'dirty', 'install', 'record', 'restore', 'base-line']));
-  t('the record is of the parsed checks', j(rec.find((a) => a.type === 'record')), j({ type: 'record', checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, sha: HEAD }));
+  t('the record is of the parsed checks', j(rec.find((a) => a.type === 'record')), j({ type: 'record', checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, sha: HEAD, lint: [] }));
   t('and said', lines(rec)[0].startsWith('baseline: recorded feat/x at aaaaaaaaaaaa: ') && lines(rec)[0].endsWith(' (the checks changed files in the base worktree; put back)'), true);
   t('a base recorded at its head already is left as it is', j(types(baseline({ prior: { base: 'feat/x', sha: HEAD } }))), j(['heads']));
-  t('a dry run says it would record', j(lines(baseline({ dry: true }))), j(['baseline (dry run): would record feat/x at aaaaaaaaaaaa']));
+  const lint = [{ dir: '.', cmd: 'eslint .' }];
+  const linted = { checks: { typecheck: [], lint }, related: [{ dir: '.', cmd: 'eslint' }], install: [{ dir: '.', cmd: 'npm ci' }],
+    prior: { base: 'feat/x', sha: 'e'.repeat(40), checks: { lint: [{ ...lint[0], ok: true, tool: 'eslint', count: 0, errors: {} }] } } };
+  const ok = baseline(linted);
+  t('DS-1679 AC1 a lint reserves its memory before the install, and gives it back once recorded', j(types(ok)),
+    j(['heads', 'dirty', 'changes', 'lint-memory', 'install', 'record', 'lint-memory-back', 'restore', 'base-line']));
+  t('DS-1679 AC2 it is of the files changed since the record', j(ok.find((a) => a.type === 'record').lint[0].runs), j(['eslint src/a.ts']));
+  const wait = baseline(linted, { 'lint-memory': { refused: 'held by T-9' } });
+  t('DS-1679 AC1 with no memory the record is put off, not dropped, and nothing runs', j(types(wait)), j(['heads', 'dirty', 'changes', 'lint-memory', 'defer-baseline', 'base-line']));
+  t('DS-1679 AC1 saying who holds it', lines(wait)[0], 'baseline: deferred for feat/x at aaaaaaaaaaaa: held by T-9; a later pass records it, and until then workers run the full Typecheck and Lint');
+  t('DS-1679 a failed install gives the memory back', types(baseline(linted, { install: 1 })).includes('lint-memory-back'), true);
+  t('DS-1679 a change no lint reads reserves nothing', types(baseline(linted, { changes: [{ status: 'M', path: 'docs/a.md' }] })).includes('lint-memory'), false);
+  t('DS-1679 a deferred record is taken again at the same head', types(baseline({ ...linted, prior: { ...linted.prior, sha: HEAD, deferred: { sha: HEAD } } })).includes('record'), true);
+  t('a dry run says it would record',j(lines(baseline({ dry: true }))), j(['baseline (dry run): would record feat/x at aaaaaaaaaaaa']));
 }
 
 // A stuck base sync on needs-you is read again by every pass, with no ticket to spawn and the

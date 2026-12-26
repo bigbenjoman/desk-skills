@@ -1,6 +1,6 @@
 // suite: git-answers (git's answers about fixed commits, kept on disk for every desk process)
 // layer: L2
-// covers: desk/bin/git-answers.mjs desk/bin/build-memo.mjs desk/bin/installed.mjs desk/bin/ship-times.mjs
+// covers: desk/bin/git-answers.mjs desk/bin/seen-disk.mjs desk/bin/build-memo.mjs desk/bin/installed.mjs desk/bin/ship-times.mjs
 // runOnce asks real git in fixture repos under a scratch HOME and counts every git it starts: a
 // merge-base or rev-parse about full SHAs is asked once, then answered from the saved file, by a new
 // process too; a failure, a ref question and a shallow clone are asked every time. Scratch directory only.
@@ -130,6 +130,13 @@ t('a merge not in the head is asked of git each time', [contains([C], A), contai
 // An unreadable file is no answer, never an error.
 writeFileSync(FILE, '{not json');
 t('an unreadable file asks git', ask(REPO, 'merge-base', A, B), { out: A, gits: 1 });
+
+// Only text is an answer, and what is saved beside it stays a plain question to text file.
+await turn();
+writeFileSync(FILE, JSON.stringify({ [`merge-base ${A} ${B}`]: ['1:2:3', C], [`merge-base ${A} ${C}`]: `${A}\n` }));
+t('a value that is not text is no answer', [ask(REPO, 'merge-base', A, B), ask(REPO, 'merge-base', A, C)], [{ out: A, gits: 1 }, { out: A, gits: 0 }]);
+await turn();
+t('the file stays plain text by question', JSON.parse(readFileSync(FILE, 'utf8')), { [`merge-base ${A} ${C}`]: `${A}\n`, [`merge-base ${A} ${B}`]: `${A}\n` });
 
 // The pass's shOut (gitText): its runner is called only where no answer is kept, a failure is thrown and
 // never kept, and a run with its own env, or another command, always runs.

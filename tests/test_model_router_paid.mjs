@@ -198,9 +198,9 @@ for (const [name, approval, want] of [
   // DS-1452: an OpenCode Go route runs only on a model this repo's config §3 opencode-go row names,
   // whatever the approval grants. Both arms are on Go here; the plan and approval are otherwise whole.
   const { parseConfigFile } = await import(join(BIN, 'desk-env.mjs'));
-  const configOf = (name, cell) => {
+  const configOf = (name, cell, kind = 'opencode-go') => {
     const f = join(dir, `go-${name}.md`);
-    writeFileSync(f, cell == null ? '# no §3\n' : `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`opencode-go\` | models | \`no\` | ${cell} |\n`);
+    writeFileSync(f, cell == null ? '# no §3\n' : `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`${kind}\` | models | \`no\` | ${cell} |\n`);
     return parseConfigFile(f);
   };
   const GA = 'opencode-go/model-a@claude-code:high';
@@ -232,6 +232,18 @@ for (const [name, approval, want] of [
   const out = goPilot({ adapters: { worker: 'no-such', scorer: 'fixture-scorer' } });
   run(out, { config: configOf('both', '`model-a eu zero-retention` `model-b us zero-retention`') });
   t('DS-1452 AC2 a row naming both models lets a paid OpenCode Go attempt past its gate', [refusalsOf(out), providerRequests().length], [['adapter_unsupported'], 0]);
+  // A Token Pass route is held to its own row in the same way.
+  const TP = 'vercel-token-pass', [TA, TB] = ['zai/glm-5.3', 'moonshotai/kimi-k3'].map((m) => `${TP}/${m}@claude-code:high`);
+  const tpAudit = writeJson(join(dir, 'tp-audit.json'), ['sh-a', 'sh-b'].map((a) => ({ ...row(a), recommendations: { fallback: TA, control: { route: TA, reason: 'order' }, jev: { status: 'recommended', route: TB, reason: 'rule' } } })));
+  for (const [name, config, want] of [['no Token Pass row', configOf('tp-none', '`model-a eu zero-retention`'), 'endpoint_not_granted'], ['a row naming both', configOf('tp-both', '`zai/glm-5.3 us zero-retention` `moonshotai/kimi-k3 us zero-retention`', TP), 'adapter_unsupported']]) {
+    clearProvider();
+    const at = join(dir, `pilot-${++n}`);
+    const { plan } = prepare({ spec: writeJson(join(dir, `spec-${n}.json`), SPEC), tasks: tasksFile, out: at, audit: tpAudit });
+    const base = approvalFor(plan), served = base.providers[PROV], price = Object.values(served.prices)[0];
+    writeJson(P.approvalPath(at), { ...base, routes: [TA, TB], providers: { [TP]: { ...served, prices: { 'zai/glm-5.3': price, 'moonshotai/kimi-k3': price } } }, accounts: { [TP]: base.accounts[PROV] }, adapters: { worker: 'no-such', scorer: 'fixture-scorer' } });
+    run(at, { config });
+    t(`${name}: a paid Token Pass attempt stops there, before any request`, [refusalsOf(at), providerRequests().length], [[want], 0]);
+  }
 }
 {
   clearProvider();

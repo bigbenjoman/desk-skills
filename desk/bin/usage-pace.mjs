@@ -167,7 +167,7 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   return { ...best, at, none, ...(Object.keys(others).length ? { others } : {}), ...(older.length ? { older: Object.fromEntries(older) } : {}) };
 }
 // Each login shares the build's recent logs, without walking the old records again.
-const logsIn = (dir, now, recent) => remember(['usage logs', dir, recent], () =>
+export const logsIn = (dir, now, recent = RECENT_MS) => remember(['usage logs', dir, recent], () =>
   (logListing(join(dir, 'logs'), { now, recent }) ?? []).filter(({ st }) => now - st.mtimeMs <= recent)
     .map((log) => ({ ...log, dir, name: basename(log.path) })));
 

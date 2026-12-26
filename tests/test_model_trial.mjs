@@ -139,9 +139,11 @@ t('AC2 on the same text, at the input\'s commit, with nothing later to read', ca
 t('an arm cannot edit, or read the trial folder, desk\'s records or the inputs file', calls.every((c) => ['Edit', ...[out, state, join(dir, 'queue'), realpathSync(ROOT)].map((d) => `Read(/${d}/**)`)].every((x) => c.settings.permissions.deny.includes(x))), true);
 const providers = join(dir, 'providers.json');
 writeFileSync(join(dir, 'go.key'), 'k\n', { mode: 0o600 });
-writeFileSync(providers, JSON.stringify({ providers: { 'opencode-go': { base_url: 'https://go.example/v1', key_file: 'go.key' } } }));
+writeFileSync(providers, JSON.stringify({ providers: { 'opencode-go': { base_url: 'https://go.example/v1', key_file: 'go.key' }, 'vercel-token-pass': { base_url: 'https://pass.example', key_file: 'go.key' } } }));
 const go = run('run', '--out', out, '--activity', 'refutation', '--arm', 'k=opencode-go/kimi-k3.1-pro', '--max-budget-usd', '1', '--providers', providers);
 t('an OpenCode Go arm is refused where the repo\'s config does not name its model', go.status === 2 && /refusing to start: arm k would send acme\/mine's work to OpenCode Go, and config §3 opencode-go/.test(go.stderr), true);
+const pass = run('run', '--out', out, '--activity', 'refutation', '--arm', 'p=vercel-token-pass/zai/glm-5.3', '--max-budget-usd', '1', '--providers', providers);
+t('and so is a Vercel Token Pass arm', pass.status === 2 && /refusing to start: arm p would send acme\/mine's work to Vercel Token Pass, and config §3 vercel-token-pass/.test(pass.stderr), true);
 const results = readdirSync(join(out, 'refutation', 'runs')).map((d) => JSON.parse(readFileSync(join(out, 'refutation', 'runs', d, 'result.json'), 'utf8')));
 const of = (arm) => results.filter((x) => x.arm === arm);
 t('AC3 rounds to clean are recorded', [of('opus').every((x) => x.rounds === 1), of('haiku').every((x) => x.rounds === 2 && x.clean)].join(), 'true,true');
