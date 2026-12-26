@@ -179,13 +179,19 @@ function unfolded(i, key) {
   if (p) return as(p.r, p.t, 'parked', ['resume', 'drop', 'not-now']);
   return i.planFirst?.includes(key) ? as(i.r, i.r.q.tickets[key], 'session', ['open', 'drop', 'done', 'not-now']) : null;
 }
+// The rows of repo `slug`'s tickets parked on a design, each out of an item it shares with others on a config row.
+const designRows = (slug, items) => items.filter((i) => i.r.slug === slug).flatMap((i) => (i.kind === 'config' ? i.parked.map((p) => unfolded(i, p.t.key)) : [i])).filter((i) => designHold(i.t.park?.question));
 // needs-you's item for member `m`, whose answer record takes, or null where no item stands for it. Another
 // item about the same ticket or PR (a proposal, a link, a copy, a notice that a PR is stuck or unread) is not it.
 function itemFor(m, items) {
   const here = items.filter((i) => i.r.slug === m.repo && (m.item || !(['follow', 'duplicate', 'pr-unread'].includes(i.kind) || i.t.key.startsWith('stuck-pr:'))));
   const pick = (found) => found.find((i) => (i.r.batch ?? null) === m.batch) ?? found[0] ?? null;
   if (m.item) return pick(here.filter((i) => i.t.key === m.item));
-  if (m.kind === 'design') return pick(here.filter((i) => i.kind === 'artifacts'));
+  if (m.kind === 'design') {
+    // Where every design waiting is on other people's tickets, the ask is theirs.
+    const rows = designRows(m.repo, items);
+    return pick(here.filter((i) => i.kind === 'artifacts')) ?? (rows.every((i) => i.theirs) ? pick(rows) : null);
+  }
   // The repo's one stall item names the check that has held it longest; any other failing check has none.
   if (m.kind === 'health') return pick(here.filter((i) => i.kind === 'repo-stalled' && (i.putOffNeed === m.id || i.putOffNeed?.startsWith(`${m.id}:held:`))));
   // One routed to someone has that note alone while they have not answered.
@@ -211,14 +217,14 @@ const aboutBlocker = (i, key) => i.blocker === key || i.waitsOn === key || heldO
 const waitAsk = (i, m) => i.kind === 'ask' && !!i.until?.some((k) => namesOf(m).includes(k));
 // The items beside its own that member `m` stands for: an ask that waits on it, a ticket's step (isStep), what is
 // about a blocker in no batch or a link to remove (aboutBlocker), and each ticket parked on a design that has its
-// own row or is in one item with others on a config row. { on, left }: those answer `verb` ("<words>") is
-// recorded on, and those it does not answer. A not-now puts off all of them, less one that also waits on
-// something outside the group (`keys`). Any other answer never reaches a held ticket, which it would start, an
+// own row or is in one item with others on a config row, where the same person takes it. { on, left }: those
+// answer `verb` ("<words>") is recorded on, and those it does not answer. A not-now puts off all of them, less
+// one that also waits on something outside the group (`keys`). Any other answer never reaches a held ticket, which it would start, an
 // ask, which has its own words, nor a ticket's row for a design, where done would finish the ticket.
 function asksAbout(m, items, keys, verb, words) {
   const off = verb === 'not-now', link = m.kind === 'link', blocker = link || m.kind === 'outside', here = items.filter((i) => i.r.slug === m.repo);
-  const own = m.kind === 'ticket' ? itemFor(m, items) : null;
-  const all = m.kind === 'design' ? here.flatMap((i) => (i.kind === 'config' ? i.parked.map((p) => unfolded(i, p.t.key)) : [i])).filter((i) => designHold(i.t.park?.question))
+  const own = ['ticket', 'design'].includes(m.kind) ? itemFor(m, items) : null;
+  const all = m.kind === 'design' ? designRows(m.repo, items).filter((i) => i !== own && handedTo(i) === handedTo(own))
     : here.filter((i) => waitAsk(i, m) || (blocker && aboutBlocker(i, m.key)) || (m.kind === 'ticket' && i !== own && isStep(i, m.key)));
   // An item about a blocker asks for its link to go, or for its code to land.
   const answers = (i) => (off ? !waitsBeyond(i, keys).length : m.kind !== 'design' && !heldOn(i, m.key) && !waitAsk(i, m) && (!blocker || link === (!!i.blocker && !i.openPr)));

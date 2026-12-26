@@ -349,6 +349,21 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('AC3 done on the designs never finishes a ticket with its own row, which is refused by name', [done.code, /not recorded, as done does not answer V-2, which takes/.test(done.out), /artifacts: /.test(done.out), state()['V-2'].state], [11, true, true, 'parked']);
   const off = cli('answer', String(g.n), 'not-now');
   t('AC3 not-now puts off both', [off.code, /artifacts: put off/.test(off.out), /V-2: put off/.test(off.out)], [0, true, true]);
+  // On a ticket assigned to someone else, the design is theirs to read.
+  const assign = (slug, k, assignee) => writeFileSync(join(process.env.HOME, '.desk-autopilot', slug, 'triage', `${k}.json`), JSON.stringify({ assignee }));
+  const designs = (slug) => askList().groups.find((x) => x.members.some((m) => m.repos.includes(slug) && m.kind === 'design'));
+  place('acme__draw', {});
+  place('acme__inks', { 'V-5': asks(url(5), ago, { lane: 'A' }), 'V-6': asks(url(6), ago, { lane: 'A' }) });
+  assign('acme__inks', 'V-5', 'Dana Other');
+  const mixed = designs('acme__inks'), mine = cli('answer', String(mixed.n), 'not-now');
+  t('DS-1940 an answer on the person\'s designs leaves another person\'s alone', [mixed.who, mine.code, /artifacts: put off/.test(mine.out), /V-5: put off/.test(mine.out)], [null, 0, true, false]);
+  place('acme__inks', {});
+  // A question of the person's keeps the repo, whose passes are stopped, on the list.
+  place('acme__pens', { 'V-7': asks(url(7), ago, { lane: 'A' }), 'V-8': asks(url(8), ago, { lane: 'A' }), 'V-9': asks('Which nib?', ago, { lane: 'A' }) });
+  for (const k of ['V-7', 'V-8']) assign('acme__pens', k, 'Robin Else');
+  const other = designs('acme__pens'), put2 = cli('answer', String(other.n), 'not-now');
+  t('DS-1940 designs on another person\'s tickets alone are asked of them, and put off together', [other.who, put2.code, ...['V-7', 'V-8'].map((k) => new RegExp(`${k}: put off`).test(put2.out))], ['Robin Else', 0, true, true]);
+  place('acme__pens', {});
 }
 {
   // Two repos that wait on the same thing: a check that holds one of them, behind which the other has a ticket, and
