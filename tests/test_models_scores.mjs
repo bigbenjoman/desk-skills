@@ -131,7 +131,8 @@ const full = () => { const d = desk(); d.refresh(READING, { ...TERMS, details: K
       { publisher: 'Glint', release: 'Glint 3', basis: 'independent', version: 'v2.1', harness: 'Claude Code', harness_version: null, effort, figures: its, missing: { harness_version: 'not_observed' } })) };
   importBenchmarks(d.owner, JSON.stringify(doc), { now: NOW });
   const rows = [row('Glint 3', 'high', 60, 1.64, 8.71), row('Glint 3', 'max', 62, null, 66)];
-  t('AC7 a set written by hand for the same day is known as the same reading', [d.refresh(rows).status, d.all().length], ['unchanged', 2]);
+  t('a set written by hand for the same day is known as the same reading, but for the cost it left out, now said to be missing', [d.refresh(rows).changed, d.all().length, d.find('Glint 3', 'max').figures.cost_per_task.missing], [1, 2, 'not_published']);
+  t('AC7 and then nothing changes', [d.refresh(rows).status, d.all().length], ['unchanged', 2]);
   t('and a correction to it is made in its place, under its own time and spellings', [d.refresh([rows[0], { ...rows[1], score: 63 }]).changed, d.all().length, d.find('Glint 3', 'max').as_of, d.find('Glint 3', 'max').harness], [1, 2, '2026-12-23T10:38:00Z', 'Claude Code']);
   t('a later reading goes by its source, version and harness too', [d.refresh([rows[0]], { date: '2026-12-25' }).took, ...['harness', 'version'].map((k) => d.find('Glint 3', 'high', '2026-12-25')[k]), d.find('Glint 3', 'high', '2026-12-25').source.url], [1, 'Claude Code', 'v2.1', doc.source.url]);
   for (const sha of new Set(d.all().flatMap((r) => r.documents))) withdraw(d.owner, sha, { now: NOW });

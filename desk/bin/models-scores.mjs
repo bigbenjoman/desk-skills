@@ -18,10 +18,13 @@
 //     --publisher, --weights and --licence are of the --model before them. New --terms have no end unless
 //     --rights-until gives one. Exit 1 when it is refused or no result can be taken.
 import { readFileSync, statSync } from 'node:fs';
+import { shellQuote } from './desk-env.mjs';
 import { isMain } from './is-main.mjs';
+import { isRealDay } from './machine.mjs';
 import { importBenchmarks, readBenchmarks } from './models-benchmarks.mjs';
 import { MAX_BYTES, NO_LICENCE } from './models-catalogue.mjs';
 import { isObject, over, text } from './models-common.mjs';
+import { plural } from './page-words.mjs';
 
 const SITE = 'artificialanalysis.ai', URL_OF = `https://${SITE}/`;
 // The benchmark's version where no scores in force say it.
@@ -42,14 +45,9 @@ const harnessKey = (v) => (v == null ? null : HARNESS[nameKey(v)] ?? nameKey(v))
 const bare = (version) => version.replace(/^v/i, '');
 const micro = (usd) => Math.round(usd * 1e6);
 const seconds = (min) => Number((min * 60).toFixed(3));
-const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const dayText = (time) => new Date(time).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
 // The start of day `v` in UTC, or null where it is no date.
-function dayStart(v) {
-  if (!/^\d{4}-\d\d-\d\d$/.test(v ?? '')) return null;
-  const at = `${v}T00:00:00Z`, t = Date.parse(at);
-  return Number.isFinite(t) && new Date(t).toISOString().startsWith(v) ? at : null;
-}
+const dayStart = (v) => (isRealDay(v) ? `${v}T00:00:00Z` : null);
 
 // ---- the reading -------------------------------------------------------------------------------------------
 const amount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
@@ -137,7 +135,9 @@ function identify(name, models, d = {}) {
 const FIGURES = [['coding_index', 'score', { unit: 'points' }], ['cost_per_task', 'cost', { unit: 'micro', currency: 'USD' }], ['time_per_task', 'time', { unit: 'seconds' }]];
 const RIGHTS = ['url', 'licence', 'attribution', 'rights_until'];
 // Whether result `was`, in force, already says what `row` does under `source`. A time may have been rounded to the second.
+// A figure `was` leaves out is not one it says is missing: an older set's would still stand in for it on the screen.
 function saysSame(was, row, source) {
+  if (!FIGURES.every(([metric]) => was.figures[metric])) return false;
   const held = (metric) => was.figures[metric]?.value ?? null;
   const time = held('time_per_task');
   return held('coding_index') === row.score && held('cost_per_task') === row.cost && (time === null || row.time === null ? time === row.time : Math.abs(time - row.time) < 1)
@@ -228,17 +228,16 @@ function argsOf(argv) {
   return { words, given };
 }
 
-const quoted = (v) => `'${v.replaceAll("'", "'\\''")}'`;
-const flagsFor = ({ model, missing }) => [`--model ${quoted(model)}`, ...missing.map((what) => (what.startsWith('publisher') ? "--publisher '<publisher>'" : what.startsWith('open-weight') ? "--weights open --licence '<licence>'" : "--weights closed (or --weights open --licence '<licence>')"))].join(' ');
+const flagsFor = ({ model, missing }) => [`--model ${shellQuote(model)}`, ...missing.map((what) => (what.startsWith('publisher') ? "--publisher '<publisher>'" : what.startsWith('open-weight') ? "--weights open --licence '<licence>'" : "--weights closed (or --weights open --licence '<licence>')"))].join(' ');
 export function reportOf({ status, why, as_of, version, took, changed, left }) {
   if (status === 'refused') return [`Refused: ${why}. The scores in force are unchanged.`];
   const out = left.reduce((n, l) => n + l.results, 0);
   return [
     status === 'none' ? `Took no results and left out ${out}. The scores in force are unchanged.`
-      : status === 'unchanged' ? `Nothing changed. The ${count(took, 'result')} it could take ${took === 1 ? 'is' : 'are'} already in force. Left out ${out}.`
-        : `Took ${count(took, 'result')} and left out ${out}.${changed < took ? ` New or changed: ${changed}. Already in force: ${took - changed}.` : ''}`,
+      : status === 'unchanged' ? `Nothing changed. The ${plural(took, 'result')} it could take ${took === 1 ? 'is' : 'are'} already in force. Left out ${out}.`
+        : `Took ${plural(took, 'result')} and left out ${out}.${changed < took ? ` New or changed: ${changed}. Already in force: ${took - changed}.` : ''}`,
     `Read on ${dayText(as_of)}. Coding Agent Index v${bare(version)}.`,
-    ...left.map((l) => `Left out ${l.model} (${count(l.results, 'result')}). Desk doesn't know its ${l.missing.join(' or its ')}.`),
+    ...left.map((l) => `Left out ${l.model} (${plural(l.results, 'result')}). Desk doesn't know its ${l.missing.join(' or its ')}.`),
     ...(left.length ? ['To take what was left out, run the command again and add:', ...left.map((l) => `  ${flagsFor(l)}`)] : []),
   ];
 }

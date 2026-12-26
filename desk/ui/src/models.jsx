@@ -65,7 +65,7 @@ const Credit = memo(function Credit({ body, children }) {
   return (
     <p data-credit="" className="mt-3 mb-0 text-xs leading-[17px] text-muted-fg">
       Coding index{ranking.version ? ` v${ranking.version.replace(/^v/i, '')}` : ''}, cost and time from <Sites credits={indexCredits(items)} />. Cost is the API price
-      {rate ? ` at 1 ${ranking.currency} = £${rate.gbp}, the rate on ${readText(rate.as_of).split(',')[0]}` : ''}, not what your plan charges. {children}
+      {rate ? ` at 1 ${ranking.currency} = £${rate.gbp}, the rate on ${dayText(rate.as_of, 'short')}` : ''}, not what your plan charges. {children}
       {caveats.length > 0 && ` * ${listed(caveats.map((c) => c.name))} marks this cost with a caveat.`}
     </p>
   );

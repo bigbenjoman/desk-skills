@@ -6,7 +6,7 @@ import App from './App.jsx';
 import { Models } from './models.jsx';
 import { CREDIT_SITES, dayText, effortWhy, FIELDS, inScope, linkOf, readText, rowsOf } from './models-catalogue.js';
 import { eligibility, factsOf, rationale } from './models-route.js';
-import { commandOf, recoveredText, sourceNotice } from './models-sources.js';
+import { ageText, commandOf, nextCheck, recoveredText, sourceNotice } from './models-sources.js';
 import { model, modelsAt, open, route, SOURCE, unmeasured } from './models.fixture.js';
 import { client, KEPT_HEADER, readPages } from './resources.js';
 import { json, stubServer } from './test-server.js';
@@ -374,12 +374,12 @@ describe('AC8 the states', () => {
 
   it('old scores are dated and still shown, from a week on', async () => {
     const aged = (days) => () => { const b = rankedBody(); return { ...b, ranking: { ...b.ranking, scores_read_at: ago(days) } }; };
-    await show('/models', { ranked: aged(9.5) });
+    await show('/models', { ranked: aged(9) });
     expect(document.querySelector('[data-old]').textContent).toBe('These scores are 9 days old.Rankings may have changed.');
     expect(rows().length).toBeGreaterThan(0);
     cleanup();
     (await import('./resources.js')).client.clear();
-    await show('/models', { ranked: aged(6.5) });
+    await show('/models', { ranked: aged(6) });
     expect(document.querySelector('[data-old]')).toBeNull();
   });
 
@@ -669,11 +669,11 @@ describe('DS-1890 the source registry', () => {
     fireEvent.click(document.querySelector('[data-scores-read]'));
     expect(go).toHaveBeenCalledWith('/models/sources');
     cleanup();
-    await show('/models/sources', { sources: () => sourcesBody({ gateway: { status: 'limited', retry_at: inHours(1) } }) });
+    await show('/models/sources', { sources: () => sourcesBody({ 'scores:bench.example': { good_at: ago(1) }, gateway: { status: 'limited', retry_at: inHours(1) } }) });
     expect(screen.getByRole('heading', { name: 'Source registry' })).toBeTruthy();
     expect(screen.queryByRole('navigation', { name: 'Catalogue view' })).toBeNull();
     const got = registry(), read = when(inHours(-1));
-    expect(got['scores:bench.example']).toEqual(['Example Bench scoresExample terms', `${dayText(inHours(-1))}Today`, 'On release', 'Licensed import']);
+    expect(got['scores:bench.example']).toEqual(['Example Bench scoresExample terms', `${dayText(ago(1))}1 day old`, 'On release', 'Licensed import']);
     expect(got.claude).toEqual(['Claude model listCredit: Glint', `${read}1 hour old`, `By ${when(inHours(35))}`, 'Claude Code’s own list']);
     expect(got.gateway.slice(1, 3)).toEqual([`${read}1 hour oldRate limited`, `After ${when(inHours(1))}`]);
     expect(got.gateway[3]).toContain('models-catalogue.mjs refresh gateway --owner acme');
@@ -705,14 +705,22 @@ describe('DS-1890 the source registry', () => {
       return got;
     };
     expect(await at(7)).toEqual(['Now', 'Licensed importIn Terminal: node ~/.claude/desk/bin/models-scores.mjs refresh <reading.json> --date <YYYY-MM-DD> --owner acme']);
-    expect(await at(6.5)).toEqual(['On release', 'Licensed import']);
+    expect(await at(6)).toEqual(['On release', 'Licensed import']);
     // The command takes one site's readings, so another's scores are imported as a document.
     expect(commandOf(source('scores:bench.example', 'scores', { good_at: ago(8), until: null, site: 'bench.example' }), 'acme', NOW)).toContain('models-benchmarks.mjs import <file.json> --owner acme');
   });
 
   it('DS-1978 the Freshness filter goes by the day a result was read', () => {
     const fresh = FIELDS.find((f) => f.id === 'fresh');
-    expect([6.5, 7].map((days) => fresh.effort(effort('high', 50, 1, 10, 50, { as_of: ago(days) }), NOW))).toEqual([['Read in the last 7 days'], ['Older']]);
+    expect([6, 7].map((days) => fresh.effort(effort('high', 50, 1, 10, 50, { as_of: ago(days) }), NOW))).toEqual([['Read in the last 7 days'], ['Older']]);
+  });
+
+  it('DS-1978 the age of scores with a time of day turns over with the day shown', () => {
+    const s = aa('2026-12-23T10:38:00Z'), on = (iso) => [ageText(s, Date.parse(iso)), nextCheck(s, Date.parse(iso))];
+    expect(on('2026-12-23T23:59:00Z')).toEqual(['Today', 'On release']);
+    expect(on('2026-12-24T00:01:00Z')).toEqual(['1 day old', 'On release']);
+    expect(on('2026-12-29T23:59:00Z')).toEqual(['6 days old', 'On release']);
+    expect(on('2026-12-30T00:01:00Z')).toEqual(['7 days old', 'Now']);
   });
 });
 
