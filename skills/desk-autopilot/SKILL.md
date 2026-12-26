@@ -172,7 +172,7 @@ base gate waiting on a merge or running (`pass.mjs` exits 11 with `status` `idle
 transition a ticket to §4 Done state yourself** (and with no tracker, never close an issue): the
 merge driver moves a ticket whose last open PR it merged, the pass the rest (§3
 `jira-close-own-merged`), and one its worker found already fixed (§3 `jira-close`); nothing else does.
-Never close one on a triage "already fixed": checks overturned four of six.
+Never close one on a triage "already fixed": checks overturned 4 of 6.
 
 ### What a script's exit tells you
 
