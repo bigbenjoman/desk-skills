@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armEnv, armOrder, both, keyPaths, parseArgs as benchArgs, ranAt, runKey, secretDenies, spendGuard } from './bench.mjs';
 import { runCodex, codexRefusal } from './bench-arm3.mjs';
 import { endpointArms } from './bench-endpoint.mjs';
@@ -377,11 +378,6 @@ export function renderTrial(sets) {
     ...(figures[0]?.leftOut ? ['', `${figures[0].leftOut} blind sheet(s) were left out for a missing or unreadable score, for every arm.`] : [])])].join('\n')}\n`;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 const toStderr = (m) => console.error(m);
 // What each subcommand runs, given parseArgs' options.
 export const SUBCOMMANDS = {
@@ -398,7 +394,7 @@ export const SUBCOMMANDS = {
     process.stdout.write(text);
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
     SUBCOMMANDS[o.cmd](o);

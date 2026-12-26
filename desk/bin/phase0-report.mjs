@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 import { archivedBatches, allBatches } from './batches.mjs';
@@ -842,9 +842,6 @@ export function report({
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return {}; } };
 
 // ---- CLI -----------------------------------------------------------------------------------------
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 // What each subcommand runs, given its arguments and a reader of their options; '' with none named.
 export const SUBCOMMANDS = {
     'spawn-line'(args, opt) {
@@ -880,7 +877,7 @@ function reportDays(args, opt) {
   }
   for (const l of report({ days, ci: !args.includes('--no-ci'), usageFiles: [probeLog()] })) console.log(l);
 }
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
   const opt = (name) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : null; };
   try {

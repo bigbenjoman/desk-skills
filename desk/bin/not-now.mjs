@@ -43,13 +43,12 @@ import {
   linkSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const notNowPath = (state = stateDir()) => join(state, 'not-now.jsonl');
 // Held around every append and rewrite this release makes. Releases from before the lock append without
@@ -580,11 +579,6 @@ export function migrationCounts(dir = stateDir(), { dry = false, now = Date.now(
   return { ok: true, migrated: reg.migrated, merged: reg.merged, entries: offs.length, expired: offs.filter((e) => expired(e, now)).length, noTicket: offs.filter((e) => !e.ticket).length };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 const wantsTicket = (rest, { refuse, usage }) => { if (!rest[0] || !rest[1]) refuse(usage); };
 // What each subcommand runs, given its arguments and the CLI's own: its flags, `refuse`, `usage`, and the
 // readers of its --inputs and its ticket.
@@ -638,7 +632,7 @@ export const SUBCOMMANDS = {
 
 // In a function, not at the top level: `add` imports needs-you.mjs, which imports this module, and
 // that import waits forever on a module still evaluating a top-level await.
-if (isMain) (async () => {
+if (isMain(import.meta.url, process.argv[1])) (async () => {
   const { EXIT, crashShowsPerson } = await import('./batch-state.mjs');
   crashShowsPerson();
   const args = process.argv.slice(2);

@@ -20,9 +20,9 @@
 // read at most once a day, unread or not. No check runs before CHECK_FROM_HOUR UTC: a read just after
 // midnight gets the day's usage before the provider has reported all of it, and that partial figure
 // would stand for the day.
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { expandHome } from './desk-env.mjs';
 import { checkLine, checksToday, dayCents, ledgerFile, readLedger, readSources, recordCheck, repoName, sourcesFile, spendDir, utcDay } from './desk-spend.mjs';
@@ -138,7 +138,4 @@ async function main(argv) {
   return 0;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`spend-check: ${e.message}`); process.exitCode = 1; });
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`spend-check: ${e.message}`); process.exitCode = 1; });

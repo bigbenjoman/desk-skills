@@ -27,10 +27,10 @@
 //                                                     from origin/main in a worktree of its own; then,
 //                                                     without --dry-run, pushed and opened as a PR
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { BEHAVIOURS, registryProblems } from './behaviours.mjs';
 import { CHANGELOG_PATH, LABEL, REGISTRY_PATH, rowsOf } from './behaviour-change.mjs';
 import { deskHome, machineBehaviour, ownerRepoFromUrl, releaseChannel, sourceCheckout } from './desk-env.mjs';
@@ -281,9 +281,6 @@ export async function dailyOnce(opts = {}) {
   } finally { unlockFile(dailyLock()); }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 const usage = () => { console.error('usage: graduation.mjs record | daily [--json] [--root <checkout>] [--repo <owner/name>] [--day YYYY-MM-DD] | check --repo <owner/name> [--json] | open <setting> --root <checkout> --repo <owner/name> [--dry-run]'); process.exit(2); };
 // What each subcommand runs, given its arguments, a reader of its flags and today.
 export const SUBCOMMANDS = {
@@ -328,7 +325,7 @@ export const SUBCOMMANDS = {
     } catch (e) { console.error(`graduation: ${String(e.stderr || e.message).trim()}`); process.exit(1); }
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...argv] = process.argv.slice(2);
   const flag = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] ?? null : null; };
   await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)({ argv, flag, day: localDay() });

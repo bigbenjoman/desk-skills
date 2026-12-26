@@ -5,8 +5,7 @@
 // default branch yet, and is never Done before the promotion PR that takes it there has merged.
 //
 //   node done-when.mjs mode    prints merge or production, as the merge driver reads it
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { shipTargets } from './ship-times.mjs';
 
 // The mode `value(id)` (a config reader) gives.
@@ -14,10 +13,6 @@ export function doneWhen(value) {
   const row = String(value('done-when') ?? '').trim().replace(/^`|`$/g, '').toLowerCase();
   return row === 'production' && shipTargets(value).includes('prod') ? 'production' : 'merge';
 }
-
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 
 // What each subcommand runs.
 export const SUBCOMMANDS = {
@@ -30,7 +25,7 @@ export const SUBCOMMANDS = {
   },
 };
 
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: done-when.mjs mode'); process.exit(2); }
   SUBCOMMANDS[cmd]();

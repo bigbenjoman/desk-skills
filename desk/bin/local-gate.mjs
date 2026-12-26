@@ -45,7 +45,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { isNone, parseGateItem } from './config-schema.mjs';
 import { API, appJwt, appKey, failed, httpSync, keychain, tokenOf } from './mirror/app-token.mjs';
 import { deskUntracked } from './untracked.mjs';
@@ -319,9 +319,6 @@ export function revoke({ repo, sha, state, say = (l) => console.error(l), app = 
 }
 
 // ---- the CLI ---------------------------------------------------------------------------------
-function isMain() {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-}
 const afterDashes = (a) => { const i = a.indexOf('--'); return i < 0 ? [] : a.slice(i + 1); };
 
 // What each subcommand runs, given its arguments. -> exit code
@@ -388,4 +385,4 @@ async function main([cmd, ...a]) {
   return 2;
 }
 
-if (isMain()) process.exitCode = await main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = await main(process.argv.slice(2));

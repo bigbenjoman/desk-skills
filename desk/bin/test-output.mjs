@@ -28,11 +28,10 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  realpathSync,
 } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const COMPACT = 'compact';
 export const RTK = 'rtk';
@@ -342,11 +341,6 @@ async function runTreated(config, command) {
   return exit;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 const usage = () => { console.error("usage: test-output.mjs hook <config.json> | run <config.json> '<command>'"); process.exitCode = 2; };
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
@@ -363,7 +357,7 @@ export const SUBCOMMANDS = {
     process.exitCode = await runTreated(JSON.parse(readFileSync(file, 'utf8')), command);
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [mode, ...args] = process.argv.slice(2);
   await (Object.hasOwn(SUBCOMMANDS, mode) ? SUBCOMMANDS[mode] : usage)(...args);
 }

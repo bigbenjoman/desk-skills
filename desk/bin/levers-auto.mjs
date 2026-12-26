@@ -89,10 +89,10 @@
 //   node levers-auto.mjs rollback <TICKET> rolls a queued ticket's pin back off any lever held for harm
 //                                          since it was drawn, recording it on the pin (rollbackPin)
 import { randomBytes } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, subscriptionsPath, thisRepoSubscription, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
 import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, stopsArms, trialArms, trialValues } from './lever-registry.mjs';
@@ -957,9 +957,6 @@ export function rollbackPin(pin, { slug, events, registry = REGISTRY, now = new 
   return out;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 const usage = (what) => { console.error(`usage: levers-auto.mjs ${what}`); process.exit(2); };
 const wholeUsage = () => usage('assign <TICKET> | rollback <TICKET> | evaluate');
 function evaluateCommand(args) {
@@ -1028,7 +1025,7 @@ function assignCommand([key]) {
 }
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = { assign: assignCommand, rollback: rollbackCommand, evaluate: evaluateCommand };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : wholeUsage)(args);
 }

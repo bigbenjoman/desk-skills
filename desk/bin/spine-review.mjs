@@ -9,9 +9,9 @@
 //
 // With no reply, or one that does not parse, every question says its spec was not reviewed.
 // Exits 0, or 11 (show the person) on a refusal: EXIT in batch-state.mjs.
-import { readFileSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { EXIT, Refusal, crashShowsPerson, describeCrash, readQueue, readJsonOrRefuse } from './batch-state.mjs';
 import { ownedSpecs, spineSpecFiles, specsRun } from './spine-check.mjs';
@@ -131,11 +131,6 @@ function spineSpecs(key) {
   return { specs, worktree: t.worktree, command };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // What each subcommand runs, given the spine's specs and the reviewer's reply file.
 export const SUBCOMMANDS = {
   brief({ specs, worktree, command }) { console.log(reviewBrief(specs, { worktree, command })); },
@@ -145,7 +140,7 @@ export const SUBCOMMANDS = {
     console.log(JSON.stringify(approvalQuestions(specs, reply == null ? null : parseReply(reply)), null, 2));
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   crashShowsPerson((e) => console.error(`spine-review: ${describeCrash(e)}`));
   const [cmd, key, replyFile] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd) || !key) {

@@ -59,6 +59,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { budgetSpent, budgetTries, byPerson, conflictStall, escalationStep, trySnapshot, progressOf, sameFinding, sentFor, stuckFindings,
   PROGRESS_CEILING, ESCALATIONS, ESCALATE_MODEL, ESCALATE_EFFORT } from './fix-tries.mjs';
 import { diagnose } from './diagnose.mjs';
@@ -586,10 +587,6 @@ export async function runReplay(o, { log = () => {}, run = spawnSync, inputs = d
   return { path, text, run: run0 };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-
 // What each subcommand runs, given its arguments; '' with none named.
 export const SUBCOMMANDS = {
   async ''(argv) {
@@ -605,7 +602,7 @@ export const SUBCOMMANDS = {
   },
 };
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
     await run(rest);

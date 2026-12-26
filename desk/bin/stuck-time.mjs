@@ -44,13 +44,12 @@ import {
   openSync,
   readFileSync,
   readSync,
-  realpathSync,
 } from 'node:fs';
 import {
   dirname,
   join,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const fileOf = (state) => join(state, 'stuck-intervals.jsonl');
 const linksFile = (state) => join(state, 'stuck-links.json');
@@ -449,9 +448,6 @@ function linkOf(target, ghRepo) {
   return { ref: i ? (/^\d+$/.test(i[1]) ? `#${i[1]}` : i[1]) : target, url: target };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 const USAGE = 'usage: stuck-time.mjs [link <cause> <issue number | #N | URL> | unlink <cause>]';
 const usage = () => { console.error(USAGE); process.exit(2); };
 // What each subcommand runs, given desk-env's exports, the repo's state directory and its arguments; ''
@@ -500,4 +496,4 @@ async function main() {
     process.exit(1);
   }
 }
-if (isMain()) main();
+if (isMain(import.meta.url, process.argv[1])) main();

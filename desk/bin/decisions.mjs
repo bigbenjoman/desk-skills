@@ -12,12 +12,12 @@
 // took (triageCalls) when it admits the ticket.
 // <json> is {"question", "options": [...], "chose", "category"}. Exits 0 once the entry is in the
 // log (or already was), 11 (show the person) on anything it refuses: EXIT in batch-state.mjs.
-import { readFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
 import { parsedFile } from './parse-cache.mjs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { stateDir, ghRepo, SAFE_ID } from './desk-env.mjs';
 
 // The calls that are always asked, never taken: money, legal or regulatory, production data or
@@ -216,15 +216,10 @@ export function tookForPerson(dir, since = 0) {
   return taken.filter((e) => e.source === 'decider' && !over.has(e.id) && !(Date.parse(e.at) < since)).reverse();
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // How each subcommand reads the JSON it is given; the entry it gives is logged.
 export const SUBCOMMANDS = { log: parseDecision, check: parseCheck };
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const { EXIT, crashShowsPerson } = await import('./batch-state.mjs');
   crashShowsPerson();
   const args = process.argv.slice(2);

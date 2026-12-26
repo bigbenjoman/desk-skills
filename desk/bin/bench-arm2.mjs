@@ -36,6 +36,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armEnv, armOrder, both, deskEnv, loadBenchTasks, makeCheckout, parseArgs as benchArgs, printBench, readRepo, runClaude, spendGuard, writeSettings } from './bench.mjs';
 import { noMerge } from './bench-arm1.mjs';
 import { runCodex } from './bench-arm3.mjs';
@@ -538,11 +539,6 @@ export function markFinding(out, id, mark) {
   return hit;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // What each subcommand runs, given its arguments; '' with none named.
 export const SUBCOMMANDS = {
   '': (argv) => printBench(runArm2(parseArgs(argv), (m) => console.error(m))),
@@ -567,7 +563,7 @@ export const SUBCOMMANDS = {
   },
 };
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
     run(rest);

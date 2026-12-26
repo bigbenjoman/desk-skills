@@ -14,9 +14,9 @@
 // pages.json, the record desk-q's line reads: { v, at (the view's), attempted_at, failed, repos: { <slug>: { name,
 // built_at, failed, line (unblock-page.mjs mapFigures), lost } } }, `failed` { at, why, detail } or null; and
 // unexplained.jsonl, a line for each change in the tickets of a repo that no root holds.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { appPath } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { jiraBrowseOf } from './desk-q-json.mjs';
@@ -142,8 +142,7 @@ export function mapState({ dir = unblockDir(), now = Date.now() } = {}) {
 // The view repo `slug`'s page was last drawn from, { at, name, repo }, or null with none.
 export const mapDrawn = (slug, { dir = unblockDir() } = {}) => drawnIn(filesIn(dir), slug);
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [flag, reason, detail = null, startedAt = null] = process.argv.slice(2);
   let r;
   try { r = flag === '--stopped' ? recordStopped({ reason, detail, startedAt }) : refresh(); } catch (e) { r = { ran: true, ok: false, where: firstLine(e?.message ?? e) }; }

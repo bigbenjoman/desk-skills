@@ -19,11 +19,12 @@
 // Vercel Token Pass reports its credit, which the guard reads with the arm's key before each run and
 // refuses under the reserve (token-pass-usage.mjs creditWhy).
 // Any other provider with neither is refused unless the machine profile gives it a run limit.
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { benchGoKeyFile, machineValue } from './desk-env.mjs';
 import { BENCH_CAP_KEY, BENCH_RESERVE_KEY, benchRunLimitKey, benchSettingError as settingError } from './machine.mjs';
 import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe.mjs';
@@ -598,9 +599,6 @@ function limitStart({ account, ledger, id, fields, now }) {
   return { line, before: null, entry };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
   settle([run, dollars, ...why]) {
@@ -609,7 +607,7 @@ export const SUBCOMMANDS = {
     console.log(`settled ${r.entry.id}: $${r.entry.allowance} counted against ${r.entry.name} (${GO_WINDOWS.map((w) => `${w.name} ${r.entry.points[w.name]}%`).join(', ')})`);
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: node bench-quota.mjs settle <run id> <usd> [why...]'); process.exit(2); }
   SUBCOMMANDS[cmd](args);

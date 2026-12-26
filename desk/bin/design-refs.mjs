@@ -35,9 +35,9 @@
 //   node design-refs.mjs cleanup --apply <ref>:<sha> [...]      deletes each approved ref still due at that
 //                                                               sha (branch-delete yes or ask)
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { promotionPr, readQueue, ticketFinished } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
@@ -363,7 +363,6 @@ function cleanup(approved) {
   for (const l of lines.filter((x) => x.includes('not swept'))) console.error(l);
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 const usage = () => { console.error('usage: design-refs.mjs cleanup [--apply <ref>:<sha> ...]'); process.exit(2); };
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
@@ -373,7 +372,7 @@ export const SUBCOMMANDS = {
     cleanup(apply ? new Map(pairs.map((p) => APPROVED.exec(p).slice(1, 3))) : null);
   },
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

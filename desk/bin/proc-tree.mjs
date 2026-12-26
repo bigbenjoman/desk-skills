@@ -21,9 +21,10 @@
 //
 //   node proc-tree.mjs cap   prints the cap the profile gives (0 for off)
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { readQueue } from './batch-state.mjs';
 import { treeOf as descendants } from './desk-wait.mjs';
 import { runningHere } from './pass/shared.mjs';
@@ -182,7 +183,6 @@ export function treeTick(batches, { get, standing, bin = HERE, ps = () => psRows
   return { ...w, notices };
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 // What each subcommand runs.
 export const SUBCOMMANDS = {
   async cap() {
@@ -193,7 +193,7 @@ export const SUBCOMMANDS = {
     console.log(treeSettings(safe).cap);
   },
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const cmd = process.argv[2];
   if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: proc-tree.mjs cap'); process.exit(2); }
   await SUBCOMMANDS[cmd]();

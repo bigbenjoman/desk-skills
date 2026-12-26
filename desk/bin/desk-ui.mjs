@@ -281,6 +281,7 @@ import { execFile } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
@@ -3060,10 +3061,6 @@ function uninstall() {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
   async serve() { await serve(); },
@@ -3071,7 +3068,7 @@ export const SUBCOMMANDS = {
   async uninstall() { process.exit(uninstall()); },
   async bench(args) { process.exit(await (await import('./desk-ui-bench.mjs')).main(args, { port: port(), token: readToken, label: LABEL, domain })); },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: desk-ui.mjs serve | install | uninstall | bench'); process.exit(2); }
   await SUBCOMMANDS[cmd](args);

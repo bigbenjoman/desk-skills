@@ -25,10 +25,11 @@ import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { noteReviewCall, refusal } from './codex-refusals.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { globToRegExp } from './gate.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 import { pick } from './subcommands.mjs';
@@ -196,11 +197,6 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
   });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // A review call's `[--cd <dir>] <prompt>`, for this file's review form and desk-codex's roles: a --cd
 // that is not a directory exits 2, and anything but one non-empty prompt runs `usage`. With `base`,
 // `--base <ref>` is taken too, before the prompt; with `prompt` false, no prompt is.
@@ -367,7 +363,7 @@ function stdinCall() {
 }
 // What each subcommand runs, given its arguments; '' with none named.
 export const SUBCOMMANDS = { '': stdinCall, review };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
   run(rest);
 }

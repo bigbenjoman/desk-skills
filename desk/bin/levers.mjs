@@ -28,9 +28,8 @@
 // `auto`, since admission never reads the lever log for it. A run that wrote its override but not its
 // decision line is finished by running it again, not repeated. Exits 0 once recorded (or with nothing
 // to undo), 2 on a refusal that writes nothing, 1 when a log could not be written.
-import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { batchPaths, deskConfigRoot, leverRow, namedRepos, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
 import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, stopsArms, trialArms } from './lever-registry.mjs';
@@ -411,9 +410,6 @@ function shareArg(extra) {
   return { share: null, ok: false };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 const usage = () => { console.error(USAGE); process.exit(2); };
 // What each subcommand runs, given its repo, lever, choice and any arguments after them. -> { text }
 export const SUBCOMMANDS = {
@@ -431,7 +427,7 @@ export const SUBCOMMANDS = {
     return undo({ repo, lever });
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, repo, lever, choice, ...extra] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd) || !repo || !lever) usage();
   try {

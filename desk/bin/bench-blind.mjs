@@ -36,6 +36,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { readTasks } from './skill-eval.mjs';
 import { claudeReviewCall, readOnlyCall } from './codex-exec.mjs';
 import { isolateHome } from './bench-arm3.mjs';
@@ -371,11 +372,6 @@ export function joinBlind(o) {
   return { path, joined };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // What each subcommand runs, given parseArgs' options.
 export const SUBCOMMANDS = {
   export(o) {
@@ -399,7 +395,7 @@ export const SUBCOMMANDS = {
   },
 };
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
     await SUBCOMMANDS[o.cmd](o);

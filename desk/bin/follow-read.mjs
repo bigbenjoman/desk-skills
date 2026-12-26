@@ -28,7 +28,7 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const ROOTS_ENV = 'DESK_FOLLOW_ROOTS';
 export const READ_TIMEOUT_MS = 60_000;
@@ -207,11 +207,7 @@ export function runRead({ cmd, args }, { cwd = process.cwd(), env = process.env,
   return r.status ?? 1;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const ctx = readRoots(process.env[ROOTS_ENV]);
   const v = ctx.why ? refused(ctx.why) : readVerdict(process.argv.slice(2), ctx);
   if (!v.ok) { process.stderr.write(`follow-read: refused: ${v.why}\n`); process.exit(2); }

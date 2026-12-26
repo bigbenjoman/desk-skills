@@ -39,9 +39,9 @@
 // holding what it discarded, or `pr`, the PR it opened, where there is one. So has a PR it stops trying
 // (stopped), one stuck no longer after a try (eased), and a day whose tries are used up (capped), none with a
 // `tick`.
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { listBatches } from './batches.mjs';
 import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
@@ -257,11 +257,6 @@ function push(now = Date.now()) {
   return { push: i ? unblockPush(i, now) : null };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 const usage = () => {
   console.error('usage: unblock-pass.mjs step [--busy] [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | starting --since=<time> [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | push');
   process.exit(2);
@@ -282,7 +277,7 @@ export const SUBCOMMANDS = {
   },
 };
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   const all = (name) => rest.filter((a) => a.startsWith(`--${name}=`)).map((a) => a.replace(`--${name}=`, ''));
   const opts = { idle: all('idle'), wanted: all('wanted'), tick: all('tick')[0] || null, since: Date.parse(all('since')[0] ?? '') };

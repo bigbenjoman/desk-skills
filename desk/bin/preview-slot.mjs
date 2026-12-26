@@ -8,9 +8,8 @@
 // where leases.mjs says to go on without it). A push that
 // fails starts no build, so freePreviewSlot gives back a unit it placed, unless another taker renewed
 // it since, and keeps one it only renewed.
-import { realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { leaseCli, kindMode } from './leases.mjs';
 
@@ -160,11 +159,7 @@ export const SUBCOMMANDS = {
   },
 };
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   process.exit((Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args));
 }

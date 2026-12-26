@@ -14,9 +14,9 @@
 // <db> is one name, or `<dir><TAB><db>` lines, one per app; a var line may be `<dir><TAB><var>`.
 // Prints one line per change; exits 1 if the result is not what the rule says.
 //      node env-rewrite.mjs owned <apps> <items> <app>: the items that app owns (ownedBy, below).
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { parseCommandItem } from './config-schema.mjs';
 import { nearestDir } from './test-scope.mjs';
 
@@ -109,7 +109,6 @@ export function rewriteEnvFiles({ mode, wt, db = '', dbs = null, container = '',
   return { bad, touched };
 }
 
-const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 // `<dir><TAB><rest>` lines, split at the first tab only, so a command keeps any tab of its own.
 const tabbed = (raw) => raw.split('\n').filter(Boolean).map((l) => (l.includes('\t') ? [l.slice(0, l.indexOf('\t')), l.slice(l.indexOf('\t') + 1)] : ['.', l]));
 // node env-rewrite.mjs owned <`DIR<TAB>DB` app lines> <`DIR<TAB>CMD` item lines> <app dir, or '' for none>
@@ -134,7 +133,7 @@ export const SUBCOMMANDS = {
   blank: (args) => rewrite('blank', args),
   owned,
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error(`env-rewrite.mjs: ${cmd ?? 'no mode'} is not one of ${Object.keys(SUBCOMMANDS).join(', ')}`); process.exit(2); }
   SUBCOMMANDS[cmd](args);

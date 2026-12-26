@@ -35,10 +35,11 @@
 //   desk-findings.mjs file --approved                  post that draft exactly, no new model call (§3 ask)
 //   desk-findings.mjs admit-filed <run> <KEY>...       admit a run's new Jira tickets (started detached by a run)
 //   desk-findings.mjs status                           the last run and how many findings wait
-import { readFileSync, writeFileSync, mkdirSync, realpathSync, openSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, openSync, closeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
 import { cutText } from './cut-text.mjs';
 import { designPasses } from './design-line.mjs';
@@ -674,10 +675,6 @@ export async function runStep(dir, { refused } = {}) {
 }
 
 // ---- CLI ---------------------------------------------------------------------------------------
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // What each subcommand runs, given its arguments, the state directory and desk-env's exports.
 export const SUBCOMMANDS = {
   add(rest, dir, E) {
@@ -728,7 +725,7 @@ export const SUBCOMMANDS = {
 // The CLI runs once this module has evaluated, never as a top-level await: liveDeps' imports lead back to
 // this file, and a top-level await holding its evaluation open would leave that import never settled
 // (node exits 13, having run nothing).
-if (isMain) main();
+if (isMain(import.meta.url, process.argv[1])) main();
 async function main() {
   const E = await import('./desk-env.mjs');
   const [cmd, ...rest] = process.argv.slice(2);

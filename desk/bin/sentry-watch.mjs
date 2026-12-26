@@ -32,11 +32,12 @@
 //
 //   node sentry-watch.mjs run [--json] [--force]   one poll now (--force: whether or not one is due)
 //   node sentry-watch.mjs clear <issue id>         take an issue off the digest
-import { existsSync, readFileSync, mkdirSync, openSync, closeSync, realpathSync, appendFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, openSync, closeSync, appendFileSync, rmSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { alive, tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { localDay } from './machine.mjs';
@@ -314,11 +315,6 @@ function clear(id, state = E.stateDir()) {
   } finally { unlockFile(lockFile); }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 const usage = () => { console.error('usage: sentry-watch.mjs run [--json] [--force] | sentry-watch.mjs clear <issue id>'); process.exit(2); };
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
@@ -339,7 +335,7 @@ export const SUBCOMMANDS = {
     else { console.error(`sentry: a poll is still running, so ${rest[0]} was not cleared; try again`); process.exitCode = 1; }
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 }

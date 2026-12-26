@@ -51,6 +51,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armOrder } from './bench.mjs';
 import { exportBlind } from './bench-blind.mjs';
 import { baseUrlProblem, loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
@@ -479,9 +480,6 @@ export function parseArgs(argv) {
   return o;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 // What each subcommand runs, given parseArgs' options.
 export const SUBCOMMANDS = {
   run(o) {
@@ -498,7 +496,7 @@ export const SUBCOMMANDS = {
     for (const x of s.refusals) console.log(`refused ${x.attempt_id ?? ''}${x.request ? ` request ${x.request}` : ''} ${x.refusal}: ${x.why}`);
   },
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
     SUBCOMMANDS[o.cmd](o);

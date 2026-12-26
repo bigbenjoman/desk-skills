@@ -15,8 +15,7 @@
 //
 // `node token-pass-usage.mjs credit <key file>` prints one key check, the scope check included, as one
 // JSON line, so a synchronous caller (the bench guard) can wait on it in a child process.
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { fetchCode, readBearerKey } from './logins.mjs';
 import { VERCEL_TOKEN_PASS, testHome } from './endpoint-subscriptions.mjs';
 
@@ -151,14 +150,11 @@ export function creditUsedUp(status, body) {
   return status === 403 && e?.type === 'no_providers_available' && typeof e.message === 'string' && CREDIT_USED_UP.test(e.message);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 // What each subcommand runs, given its key file.
 export const SUBCOMMANDS = {
   credit: async (file) => console.log(JSON.stringify(await checkTokenPassKey({ dir: file }, { scope: true }))),
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, file] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd) || !file) { console.error('usage: node token-pass-usage.mjs credit <key file>'); process.exit(2); }
   await SUBCOMMANDS[cmd](file);

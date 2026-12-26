@@ -28,8 +28,7 @@
 //
 // The pass asks beforeWrite the same before it marks a PR ready, closes, reopens or updates its branch
 // (pass/pr-facts.mjs).
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { failedChecks, failedLatest, normaliseRollup } from './gate.mjs';
 import { ghMerged, recordOutside, sameHead } from './merge-log.mjs';
@@ -140,9 +139,6 @@ export function beforeWrite({ kind, repo, pr, sha = null, checks = [], seen = nu
   return { code: 0, line: `ok\t${g.head}` };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 function write(a) {
   const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
   const checks = a.flatMap((x, i) => (x === '--check' && a[i + 1] != null ? [a[i + 1]] : []));
@@ -182,7 +178,7 @@ function merge(a) {
 }
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = { merge, write };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : mergeUsage)(args);
 }

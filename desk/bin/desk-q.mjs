@@ -296,6 +296,7 @@ import {
 import { VIEW_WORDS } from './desk-q-words.mjs';
 import { schedulerFresh } from './desk-ui-probes.mjs';
 import * as Full from './full-use.mjs';
+import { isMain } from './is-main.mjs';
 import { serveLevers } from './levers-refresh.mjs';
 import {
   CODES_ON,
@@ -339,7 +340,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
 } from 'node:fs';
 import {
   basename,
@@ -2236,9 +2236,5 @@ async function showView(argv, { early, saved }) {
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // Not awaited at the top level: rollback's imports reach back into this module, which must finish loading first.
-if (isMain) main();
+if (isMain(import.meta.url, process.argv[1])) main();

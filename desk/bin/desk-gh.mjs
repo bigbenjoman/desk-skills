@@ -16,8 +16,7 @@
 // file (`-F k=@path`), a method-override header, and any flag not listed in FLAGS. Usage is exit 2;
 // otherwise gh's own exit status.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { logDir, readCalls, refusal, reportLines, windowOf } from './gh-calls.mjs';
 import { refusalLines, refusalsIn } from './gh-budget.mjs';
 import { mirrorRoot } from './mirror/store.mjs';
@@ -25,9 +24,6 @@ import { mirrorRoot } from './mirror/store.mjs';
 // Whether `gh api <args>` only reads lives in gh-calls.mjs, where the gh wrapper's budget hold uses it too.
 export { refusal, writeKeyword } from './gh-calls.mjs';
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 const CALLS_USAGE = 'usage: desk-gh calls [--hour YYYY-MM-DDTHH] [--hours N] [--top N]';
 // `desk-gh calls`: -> the exit code.
 function calls(args) {
@@ -65,7 +61,7 @@ function read(args) {
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = { read, calls };
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   process.exit((Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(args));
 }

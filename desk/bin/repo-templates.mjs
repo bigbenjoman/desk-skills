@@ -19,11 +19,11 @@
 //   node repo-templates.mjs check [--force]
 //       the supervisor's: status for this repo, written to the standing batch's templates.json, at
 //       most hourly unless the installed desk version moved
-import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, realpathSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, renameSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { readInstalled } from './installed.mjs';
 
@@ -180,9 +180,6 @@ export function check({ slug = E.repoSlug(), force = false, now = Date.now() } =
   return { skipped: false, record };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 const usage = () => {
   console.error('usage: repo-templates.mjs status [--root <dir>] [--json] | diff <path> [--root <dir>] | apply [--root <dir>] [<path>...] | check [--force]');
   process.exit(2);
@@ -226,7 +223,7 @@ export const SUBCOMMANDS = {
       console.log(`${r.skipped ? 'checked recently' : 'checked'}: ${behind.length ? `behind: ${behind.join(', ')}` : 'no copy behind'}`);
     },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...argv] = process.argv.slice(2);
   const opt = (name) => { const i = argv.indexOf(name); if (i < 0) return null; const v = argv[i + 1]; argv.splice(i, 2); return v; };
   const flag = (name) => { const i = argv.indexOf(name); if (i < 0) return false; argv.splice(i, 1); return true; };

@@ -34,9 +34,9 @@
 //   node reads.mjs look <repo>                  `<mode>\t<seq>\t<why>`: mode as `mode` prints it, and the
 //                                                sequence number a loop reading the PRs now waits from
 //                                                (lookSeq), for `mirror.mjs wait --since`
-import { realpathSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from '../is-main.mjs';
 import * as E from '../desk-env.mjs';
 import * as S from './store.mjs';
 import { rollupOf } from './shadow.mjs';
@@ -256,9 +256,6 @@ export const threadsPayload = (p) => ({ data: { repository: { pullRequest: {
   reviewThreads: { nodes: (p.threads?.list ?? []).map(threadNode) },
 } } } });
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 const usage = () => {
   console.error('usage: reads.mjs mode | look <repo> | list <repo> [--base <branch>] [--json <fields>] | view <repo> <pr> --json <fields> | threads <repo> <pr>');
   return 2;
@@ -293,7 +290,7 @@ export const SUBCOMMANDS = {
     return answer(threadsRead(repo, Number(n)), (r) => r.payload);
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...a] = process.argv.slice(2);
   const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
   process.exitCode = (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)({ repo: a[0], n: a[1], flag });

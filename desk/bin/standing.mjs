@@ -21,9 +21,9 @@
 //   standing.mjs covers <pr> <head sha> <target>     exit 0 where the batch's tap approved this PR at
 //                                                    this head into this target, else 1 saying why
 // Exit 2 on usage.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const CLASSES = Object.freeze({
   merge: { row: 'standing-merge', legacy: ['autopilot-merge', 'pr-merge-green'] },
@@ -157,10 +157,6 @@ async function cli([sub, ...rest]) {
   try { return (Object.hasOwn(SUBCOMMANDS, sub) ? SUBCOMMANDS[sub] : usage)(rest, E); } catch (e) { console.error(e.message); return 2; }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // Never a top-level await: desk-env.mjs imports this file, so awaiting its import here would leave this
 // module unsettled while desk-env waits on it, and the command would exit 13.
-if (isMain) cli(process.argv.slice(2)).then((code) => process.exit(code));
+if (isMain(import.meta.url, process.argv[1])) cli(process.argv.slice(2)).then((code) => process.exit(code));

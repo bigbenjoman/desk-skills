@@ -14,6 +14,7 @@ import { hostname } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { modelSelection } from './launched-model.mjs';
 import { claudeJsonPath, holdsSignIn } from './logins.mjs';
@@ -187,9 +188,6 @@ export function codexCliFault({ env = process.env, run = (cli, args) => runCli(c
   return { at: rec.at, slug: rec.slug ?? null, version, flags, upgrade, why: `this host's ${version} does not accept ${flags}, which desk passes on its codex calls, so none ran; upgrade it with: ${upgrade}` };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 const usage = () => {
   console.error('usage: host-eligibility.mjs rights <grant|revoke> --runner <claude|codex> --sign-in <mode> --source <document> [--expires <iso>]\n'
     + '       host-eligibility.mjs recheck [--runner <claude|codex>] [--codex-home <login folder>] [--model <m>]');
@@ -215,7 +213,7 @@ export const SUBCOMMANDS = {
     process.exitCode = got.eligible ? 0 : 1;
   },
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const { run, rest: args } = pick(SUBCOMMANDS, process.argv.slice(2));
   const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] ?? null : null; };
   const runner = opt('--runner') ?? 'claude';

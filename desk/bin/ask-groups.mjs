@@ -30,9 +30,9 @@
 // kept in <digest dir>/asks.json: { v, at, groups, numbers: { <sig>: { n, seen } }, answered: { <member id>:
 // { at, action, text, since, repos } } }. Exits 0, or 11 (show the person) where any member refused the answer.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { EXIT, approveOf, asksApproval, crashShowsPerson, designHold, personStepPark, readQueueSeen } from './batch-state.mjs';
 import { bumpLevel, isDependabot, untended, untendedMode } from './dependabot.mjs';
 import * as E from './desk-env.mjs';
@@ -642,10 +642,6 @@ export function answerGroup({ n, group = null, verb, text = '', dir = digestDir(
   return { ok, lines };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 const usage = () => {
   console.error(`usage: ask-groups.mjs list [--json] | ask-groups.mjs answer <n>|--seen <seen> ${ANSWERS.join('|')} ["<text>"]`);
   process.exitCode = EXIT.SHOW_PERSON;
@@ -667,7 +663,7 @@ export const SUBCOMMANDS = {
     if (!res.ok) process.exitCode = EXIT.SHOW_PERSON;
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   crashShowsPerson();
   const [cmd, ...rest] = process.argv.slice(2);
   (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);

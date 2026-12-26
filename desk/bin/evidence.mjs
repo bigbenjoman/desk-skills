@@ -35,11 +35,10 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const DISPATCH_GRACE_MS = 30 * 60 * 1000;
 
@@ -392,9 +391,6 @@ export function dispatchCall({ argv, view, workflow, repo, ref, allowed, hold = 
   return { args: evidenceRunArgs(workflow, repo, ref, pr) };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 function dispatch(argv) {
   const safe = (f) => { try { return f(); } catch { return null; } };
   const repo = safe(ghRepo);
@@ -413,7 +409,7 @@ function dispatch(argv) {
 }
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = { dispatch };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...argv] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: evidence.mjs dispatch <branch> <pr>'); process.exit(2); }
   SUBCOMMANDS[cmd](argv);

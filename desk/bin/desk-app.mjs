@@ -18,11 +18,11 @@
 // Every build is ad-hoc signed with the fixed identifier com.desk-skills.desk and a designated
 // requirement naming only that identifier, so a rebuild meets the requirement macOS recorded when it
 // granted a permission, and the permission is kept.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { fileHolders } from './ps-rows.mjs';
 import { platform } from './run-by.mjs';
@@ -207,10 +207,6 @@ export function uninstall() {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 const usage = () => { console.error('usage: desk-app.mjs install --src <desk/shell> | install-ui --src <desk/ui> | uninstall'); return 2; };
 // What each subcommand runs, given its arguments. -> exit code
 export const SUBCOMMANDS = {
@@ -218,7 +214,7 @@ export const SUBCOMMANDS = {
   'install-ui': (flag, src) => (flag === '--src' && src ? installUi(src) : usage()),
   uninstall: (flag) => (flag === undefined ? uninstall() : usage()),
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   process.exit((Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args));
 }

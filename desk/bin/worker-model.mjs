@@ -9,9 +9,8 @@ import { limitModel, limitName, usageLimit } from './usage-limit.mjs';
 import { endProcs, processRows, workerProcs } from './worker-stop.mjs';
 import {
   readFileSync,
-  realpathSync,
 } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const safeWorkerModel = (model) => !model || /^default$/i.test(model) || workerFamily(model) === 'fable' ? 'opus' : model;
 const active = (limit, now) => limit.resetsAt != null && limit.resetsAt * 1000 > now;
@@ -80,7 +79,7 @@ export const SUBCOMMANDS = {
   },
   safe([model]) { console.log(safeWorkerModel(model)); },
 };
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url, process.argv[1])) {
   const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
   run(rest);
 }

@@ -22,8 +22,8 @@
 //   node local-inference.mjs assess <run.json>         one run's verdict: { observation, scored }, `scored` whether
 //                                                      its model has a coding score
 //   node local-inference.mjs simulate <scenario.json>  { worker, host, steps } played on a made-up host (playScenario)
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { NO_LICENCE } from './models-catalogue.mjs';
 import { isFable, isObject, site, text } from './models-common.mjs';
 import { jobReservations, reservationWhy } from './worker-cap.mjs';
@@ -190,15 +190,12 @@ export async function playScenario({ worker, host, steps }) {
   return { steps: out, sent, book };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 // What each subcommand answers, given the JSON its file holds.
 export const SUBCOMMANDS = {
   assess: (input) => localVerdict(input.observation, input.scored === true),
   simulate: (input) => playScenario(input),
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, file, ...rest] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd) || !file || rest.length) { console.error('usage: local-inference.mjs assess <run.json> | simulate <scenario.json>'); process.exit(2); }
   try {

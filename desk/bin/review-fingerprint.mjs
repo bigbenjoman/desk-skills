@@ -26,10 +26,11 @@
 //
 // An input that should be there and cannot be read leaves no fingerprint, never a null: exit 1 saying
 // why, and the round counts as unknown. Exit 2 on a usage error.
-import { existsSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { fingerprintOf } from './findings.mjs';
 import { inputsHash } from './not-now.mjs';
@@ -121,5 +122,4 @@ function main(argv) {
   }
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = main(process.argv.slice(2));

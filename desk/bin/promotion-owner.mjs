@@ -51,10 +51,10 @@
 //                                       (run in the repo; --batch <name> or DESK_BATCH names a named batch).
 //   node promotion-owner.mjs covers <promotion|epic> <pr> <head> <target>
 //                                       exit 0 where the driver may merge it there now (mergeCovered).
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { execGit } from './remote-git.mjs';
@@ -560,14 +560,13 @@ export function covers(kind, prArg, head, target, { out = console.log } = {}) {
   return c.ok ? 0 : 1;
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 // What each subcommand runs, given its arguments. -> exit code
 export const SUBCOMMANDS = {
   drive: () => drive(),
   approve: (args) => approve(...args.slice(0, 3)),
   covers: (args) => covers(...args.slice(0, 4)),
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error(`usage: promotion-owner.mjs drive | approve <pr> <head> <target> | covers <promotion|epic> <pr> <head> <target>`); process.exit(2); }
   process.exit(await SUBCOMMANDS[cmd](args));

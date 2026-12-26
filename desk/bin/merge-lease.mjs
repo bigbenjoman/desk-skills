@@ -34,10 +34,10 @@
 //       `no`, a refused `yes`, no --approved, or an autopilot worker (DESK_AUTOPILOT_WORKER=1) runs nothing.
 //       Exit: the command's own code; 3 refused or the lease held (after --wait, default 0); 4 the lease
 //       store unreadable; 2 usage.
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { parseArgs } from 'node:util';
 import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, LeaseUsageError, RESET_COMMAND, acquire, kindMode, leaseDir, logEvent, ownerClaude, release, renew } from './leases.mjs';
 import { sameHead } from './merge-log.mjs';
@@ -219,8 +219,4 @@ async function cli(argv) {
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) process.exit(await cli(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(await cli(process.argv.slice(2)));

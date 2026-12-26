@@ -12,9 +12,9 @@
 //       merge log at all, writes a `merged` line from GitHub's merged_by: `hand` where that login is
 //       §1 GitHub handle, else `other`, dated when GitHub merged it. A PR with any line already gets
 //       no second one.
-import { readdirSync, realpathSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { EXIT } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
@@ -129,9 +129,6 @@ export function backfill({ repo, prs, hand, path = logPath(), dryRun = false }) 
   }, { waitMs: 60_000 });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 const usage = 'usage: stop-review.mjs [--since <n>d|<n>h] | backfill [--repo <owner/name>] [--limit <n>] [--dry-run]';
 const die = (m) => { console.error(`stop-review: ${m}`); process.exit(EXIT.SHOW_PERSON); };
 // What each subcommand runs, given its flags; '' with none named.
@@ -151,7 +148,7 @@ export const SUBCOMMANDS = {
     process.exit(EXIT.GO_ON);
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? ''; };
   const dry = args.includes('--dry-run'); if (dry) args.splice(args.indexOf('--dry-run'), 1);

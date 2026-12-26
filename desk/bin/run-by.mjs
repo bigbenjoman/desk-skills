@@ -20,9 +20,10 @@
 // The supervisor runner, its status reader and turnOn are desk-q's too (`desk-q <repo> supervisor`).
 // DESK_SUPERVISOR_MJS and DESK_PLATFORM stand in for the script and the platform in tests.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { runOnce } from './build-memo.mjs';
 import { loadLaunchd, plistPath, readPlist, readUnit, unitPath } from './installed.mjs';
@@ -209,12 +210,9 @@ export function offer() {
   return { ask: true, recommended: 'supervisor', options: VALUES };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 // What each subcommand runs.
 export const SUBCOMMANDS = { offer, ensure, stage4 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd] = process.argv.slice(2);
   const out = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
   if (!out) { console.error('usage: run-by.mjs offer | ensure | stage4'); process.exit(2); }

@@ -15,8 +15,7 @@
 // Each port in the range no other session leases is leased (or renewed) under the label
 // "<repo> <batch> range". Its own pass may give a worker a port in that range: it hands that port's
 // lease to the worker rather than refusing it.
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { EXIT_OK, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, claudeAncestor, kindMode, list, peek, renew, tryAcquire } from './leases.mjs';
 
 // The pass's hold on a port while it spawns the worker.
@@ -184,7 +183,4 @@ async function cli() {
   return SUBCOMMANDS[cmd](E, args);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) process.exit(await cli());
+if (isMain(import.meta.url, process.argv[1]))process.exit(await cli());

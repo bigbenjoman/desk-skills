@@ -22,8 +22,8 @@
 // account id, is theirs and never routed.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import * as E from './desk-env.mjs';
 import { ENV_FALLBACK, ENV_OWNERS, lackedEnv, lackedEnvs } from './env-access.mjs';
 
@@ -574,5 +574,4 @@ function routeCommand(key) {
   });
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(main(process.argv.slice(2)));

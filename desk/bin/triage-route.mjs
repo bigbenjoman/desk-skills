@@ -1,10 +1,10 @@
 // Admission follows the coding pin: the fixed native Codex coding route, or the repo's Claude login
 // (triage-claude.mjs). Any other route waits for qualification, as one needs-you item (triage-hold.mjs).
 import { randomUUID } from 'node:crypto';
-import { readFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { SILENT } from './codex-holds.mjs';
 import { KIND_LABEL, checkLogin, signInCommand } from './logins.mjs';
@@ -169,9 +169,6 @@ async function claudeCall(route, prompt, timeout) {
   } finally { stopTouching(); }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
   resolve(after) {
@@ -181,7 +178,7 @@ export const SUBCOMMANDS = {
   },
   async call(route, seconds, prompt) { process.stdout.write(await triageCall(JSON.parse(route), prompt, Number(seconds))); },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   try {
     if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error('expected resolve or call');

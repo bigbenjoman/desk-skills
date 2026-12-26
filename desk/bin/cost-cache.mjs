@@ -19,9 +19,10 @@
 //                                           read that one supplier, and not the use
 //   node cost-cache.mjs show                print the cache
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { readCosts, vercelText, vercelToken, neonKey, neonKeyPath, tilde, NEON_UNITS } from './costs.mjs';
 import { takeBorrowLock } from './borrow.mjs';
@@ -982,10 +983,6 @@ export function startRefresh({ now = Date.now(), due = [...dueSuppliers({ now })
   return { started: true };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 const usage = () => { console.error(`usage: cost-cache.mjs refresh [--force] [--supplier ${Object.keys(READERS).join('|')}] | show`); process.exit(2); };
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
@@ -998,7 +995,7 @@ export const SUBCOMMANDS = {
   },
   show() { console.log(JSON.stringify(forCosts(readCache(), readCosts(E.costsPath())), null, 2)); },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 }

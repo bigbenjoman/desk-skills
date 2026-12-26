@@ -17,7 +17,6 @@ import { createHash } from 'node:crypto';
 import {
   mkdirSync,
   readFileSync,
-  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -25,6 +24,7 @@ import {
   join,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 // The tool names a checker is granted, each with the Bash commands that stand in for it in a build
 // without it. Bash has none: it is the floor.
@@ -74,10 +74,6 @@ export function followGrants(tools) {
 }
 
 // ---- CLI ---------------------------------------------------------------------------------------
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 const usage = () => { console.error('usage: follow-tools.mjs probe <claude>'); process.exit(2); };
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
@@ -104,7 +100,7 @@ export const SUBCOMMANDS = {
     child.on('close', () => { clearTimeout(stop); process.exit(done ? 0 : 1); });
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...rest);
 }

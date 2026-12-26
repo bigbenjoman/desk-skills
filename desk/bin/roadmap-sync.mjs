@@ -11,9 +11,9 @@
 // jira-email and atlassian-token files desk-jira signs in with (beside this repo's config). Without them
 // nothing is written, and
 // the run says what it would have written.
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { addAsk } from './asks.mjs';
 import { isNone } from './config-schema.mjs';
 import { configValue, credsDir, repoStateOf, stateDir } from './desk-env.mjs';
@@ -218,7 +218,4 @@ async function main([cmd]) {
   return 0;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`roadmap-sync: ${e.message}`); process.exitCode = 1; });
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`roadmap-sync: ${e.message}`); process.exitCode = 1; });

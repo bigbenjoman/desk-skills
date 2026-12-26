@@ -14,9 +14,9 @@
 //       capture reads "no capture". The same captures give byte-identical images.
 //       Exit 2 on a usage error, no captures, or two after captures for one cell; 5 when a single
 //       capture is over the limit on its own (written anyway, and named); 6 when Playwright is missing
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const ROLES = ['canvas', 'before', 'after'];
 const COLUMN = { canvas: 'Canvas', before: 'Before', after: 'After' };
@@ -193,14 +193,9 @@ export async function stitch(dir, { chromium, out = join(dir, 'stitched'), maxBy
 
 // ---- the command line ------------------------------------------------------------------------
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 const opt = (args, flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [target, ...rest] = process.argv.slice(2);
   try {
     if (!target || target.startsWith('-')) fail('usage: stitch-boards.mjs <captures dir> [--out <dir>] [--max-mb <n>]');

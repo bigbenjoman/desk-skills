@@ -18,9 +18,10 @@
 // the head or base did not export, the suite is not in the tree, the lock stayed busy or the run ran out
 // of time.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUTPUT_TAIL = 200 * 1024;
@@ -161,5 +162,4 @@ function main() {
   SUBCOMMANDS[o.mode](o);
 }
 
-const real = (p) => { try { return realpathSync(p); } catch { return p; } };
-if (process.argv[1] && real(fileURLToPath(import.meta.url)) === real(process.argv[1])) main();
+if (isMain(import.meta.url, process.argv[1])) main();

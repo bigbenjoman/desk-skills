@@ -87,6 +87,7 @@ import {
   browserSignins,
 } from './health.mjs';
 import { handedByIntake } from './intake.mjs';
+import { isMain } from './is-main.mjs';
 import {
   jiraSearch,
   keySearch,
@@ -173,7 +174,6 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
@@ -182,7 +182,6 @@ import {
   join,
   resolve,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // The §3b Check-in times and their slots live in checkin-slot.mjs; re-exported for this module's readers.
 export { DEFAULT_TIMES, checkinTimes, latestSlot, repoCheckinTimes };
@@ -1051,11 +1050,6 @@ export function askAgain({ slug, ticket, list = repos() }) {
   return clearPutOff({ ticket, question }, r.state);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // What each subcommand runs, given its repo slug, target and text, and `refuse`, which says why and exits.
 // `needs` names the ones it cannot run without.
 export const SUBCOMMANDS = {
@@ -1094,7 +1088,7 @@ export const SUBCOMMANDS = {
   } },
 };
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const { EXIT, crashShowsPerson } = await import('./batch-state.mjs');
   crashShowsPerson();
   const [cmd, slug, target, ...rest] = process.argv.slice(2);

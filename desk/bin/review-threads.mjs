@@ -33,9 +33,9 @@
 // merge-feedback-first no.
 import { execFileSync } from 'node:child_process';
 import { clipText } from './cut-text.mjs';
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { openCache, repoCachePath } from './read-cache.mjs';
 import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean, rowSet } from './undraft.mjs';
 import { pairs, queueFile } from './desk-env.mjs';
@@ -250,10 +250,8 @@ function threadLine(t, max = 100) {
   return first ? `${where} "${first}"` : where;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-const a = isMain ? process.argv.slice(2) : [null];
+const asCommand = isMain(import.meta.url, process.argv[1]);
+const a = asCommand ? process.argv.slice(2) : [null];
 const at = (flag) => (a.includes(flag) ? a[a.indexOf(flag) + 1] : undefined);
 // The queue record of --ticket, or null (no flag, no queue, or no such ticket).
 const ticketOf = () => {
@@ -319,7 +317,7 @@ export const SUBCOMMANDS = {
   fetch: fetchCommand,
   drop: () => dropThreads(at('--cache-dir') || null, at('--repo'), at('--pr')),
 };
-if (!isMain) { /* imported */ } else if (Object.hasOwn(SUBCOMMANDS, a[0])) SUBCOMMANDS[a[0]]();
+if (!asCommand) { /* imported */ } else if (Object.hasOwn(SUBCOMMANDS, a[0])) SUBCOMMANDS[a[0]]();
 else {
   console.error('usage: review-threads.mjs query | read --handle <login> --clean "<row>" [--pr <n> [--ticket <KEY>] [--repo <owner/name>]] < payload.json | verdict --handle <login> --clean "<row>" --base <branch> --pr <n> [--ticket <KEY>] < payload.json | approved --clean "<row>" < payload.json | fetch --repo <owner/name> --pr <n> [--cache-dir <dir>] [--head <sha> --updated <iso>] [--cached-exit <code>] | drop --repo <owner/name> --pr <n> [--cache-dir <dir>]'); process.exit(2);
 }

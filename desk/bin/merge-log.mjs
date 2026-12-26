@@ -25,9 +25,9 @@
 // `merge-driver <slug>` for the driver, `session <id or name>` for a session, and on a `merged` line
 // `github <login>` for a PR merged outside desk before its merger got to it, or `unknown` where GitHub
 // names no merger.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
 import { EXIT } from './batch-state.mjs';
@@ -193,9 +193,6 @@ export function latest(events, { repo, pr }) {
   return ended ? null : mine[i];
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 const USAGE = 'usage: merge-log.mjs claim <PR> <sha> --by <who> | record <PR> <sha> --by <who> --event merged|armed|disarmed|failed [--ticket <key>] [--why <text>] | show [--pr <n>] | show --pr <n> --latest   [--repo <owner/name>]';
 const die = (m) => { console.error(`merge-log: ${m}`); process.exit(EXIT.SHOW_PERSON); };
 const checkMerge = ({ pr, sha, by }) => { if (!/^[1-9][0-9]*$/.test(pr ?? '') || !/^[0-9a-f]{7,40}$/.test(sha ?? '') || !by) die(USAGE); };
@@ -223,7 +220,7 @@ export const SUBCOMMANDS = {
     process.exit(EXIT.GO_ON);
   },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? ''; };
   const latestFlag = args.includes('--latest'); if (latestFlag) args.splice(args.indexOf('--latest'), 1);

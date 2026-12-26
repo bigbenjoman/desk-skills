@@ -19,10 +19,11 @@
 // started again with the tickets and deps it was given, from its repo's §2 Primary repo root, except
 // that the repo's one driver (--all-batches) starts again as one, and so does a handed-over batch's
 // driver that was given no deps: a repo's per-batch drivers become its one driver.
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, openSync, closeSync, realpathSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, openSync, closeSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
 import { gitAnswer } from './git-answers.mjs';
@@ -488,9 +489,6 @@ export function restart({ stateRoot = join(E.HOME, '.desk-autopilot'), agents = 
   return lines.length ? lines : ['nothing to restart: no merge driver or supervisor agent is running'];
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 const usage = () => { console.error('usage: installed.mjs record <checkout> [<release dir>] | version | running | restart | prune | rollback'); process.exit(2); };
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
@@ -508,7 +506,7 @@ export const SUBCOMMANDS = {
   prune() { for (const l of pruneReleases()) console.log(l); },
   rollback() { const r = rollback(); console.log(r.line); if (!r.ok) process.exit(1); },
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   try {
     (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);

@@ -30,8 +30,8 @@
 //                                      `<id>\t<merge | leave | open | closed>`: closed is an ask no longer
 //                                      open that records no choice (the person said done)
 //   node dependabot.mjs drop <state dir> <ask id>   removes the ask while it is still open
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { addAsk, answerOf, readAsks, removeAsk } from './asks.mjs';
 import { configValue } from './desk-env.mjs';
 import { checkItem } from './needs-you-contract.mjs';
@@ -130,7 +130,4 @@ function main([cmd, ...rest]) {
   return 2;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = main(process.argv.slice(2));

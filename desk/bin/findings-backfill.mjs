@@ -15,10 +15,10 @@
 // Append only, and safe to run again: a second run on the same state writes nothing.
 //
 //   node findings-backfill.mjs        this repo's batches, archived ones included
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { allBatches } from './batches.mjs';
 import { readQueue } from './batch-state.mjs';
@@ -242,8 +242,7 @@ export const report = ({ written, settled, unrecoverable }) => [
   `findings backfill: ${written} round(s) recovered, ${settled} flag(s) matched to their rounds, ${unrecoverable.length} unrecoverable and still missing`,
 ].join('\n');
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   if (process.argv.length > 2) { console.error('usage: findings-backfill.mjs'); process.exit(2); }
   try {
     const repo = E.ghRepo(), logins = E.verdictLogins();

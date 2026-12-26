@@ -18,11 +18,11 @@
 // `--kept` is a kept record's run (inputs unchanged): where
 // that triage asked the checker it asks nothing, and the record keeps those answers; a record made with
 // the checker off is asked now.
-import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { isNone } from './config-schema.mjs';
 import { rulesPath, statePath, triageAsidePath } from './batch-state.mjs';
@@ -168,10 +168,6 @@ export function promptSection(sem) {
   return `**A semantic checker's answers** (${ROW}): advice, not a rule. Check each against the code before you rely on it, and where you find it wrong, say so in \`lane_reason\` or \`prior_art\`.\n\n${each.join('\n')}\n`;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-
 // What each subcommand runs, given its ticket, its options and where its answers are kept. Neither text nor
 // prompt ends with process.exit: triage.sh reads both through a pipe, whose write is asynchronous on
 // macOS, so an exit at once would cut a long ticket short with status 0.
@@ -180,7 +176,7 @@ export const SUBCOMMANDS = {
   prompt({ out }) { process.stdout.write(promptSection(readJson(out))); },
   text({ key }) { process.stdout.write(readTicket(key, { parentContext: true })); },
 };
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, key, ...rest] = process.argv.slice(2);
   const at = rest.indexOf('--base');
   const base = at >= 0 ? rest[at + 1] : null;

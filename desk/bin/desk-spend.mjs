@@ -26,11 +26,11 @@
 // a day's ledger total against provider usage, freezing the repo for the rest of the check's day when they
 // differ by more than DRIFT_CENTS. Days and months are UTC, as provider usage is. Budgets are never raised
 // by desk.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { withDirLock } from './dir-lock.mjs';
 import { SPEND_CEILING_KEY, benchSettingError } from './machine.mjs';
 
@@ -315,9 +315,6 @@ export const SUBCOMMANDS = {
 };
 const main = async ([cmd, ...rest]) => (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 // Not a top-level await: desk-env.mjs reaches this module again (config-schema.mjs, host-actions.mjs),
 // and a module still evaluating there never settles.
-if (isMain()) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });

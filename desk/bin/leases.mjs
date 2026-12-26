@@ -109,7 +109,6 @@ import {
   readSync,
   readdirSync,
   readlinkSync,
-  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -119,7 +118,7 @@ import {
   basename,
   join,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -1476,9 +1475,5 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // Run directly, nothing is mid-evaluation, so desk-env can be imported here.
-if (isMain) process.exit(leaseCli(process.argv.slice(2), { env: await import('./desk-env.mjs') }));
+if (isMain(import.meta.url, process.argv[1])) process.exit(leaseCli(process.argv.slice(2), { env: await import('./desk-env.mjs') }));

@@ -472,7 +472,7 @@ export function fold(repoDir) {
   return reduce(events, base);
 }
 
-const byOf = (by) => (by && typeof by === 'object' ? by : { proc: by ?? basename(process.argv[1] ?? 'node'), pid: process.pid });
+const byOf = (by) => (by && typeof by === 'object' ? by : { proc: by ?? basename(process.argv[1] ?? 'node'), pid: process.pid }); // main-ok: names the writer in the ledger
 
 // Appends `events` (each { type, batch, key, data } and optionally id and at) to repo `repoDir`'s log
 // as one write and one fsync, under the ledger lock. Every event is checked first: a malformed one, or
