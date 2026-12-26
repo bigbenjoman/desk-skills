@@ -206,10 +206,11 @@ export function heldLimit({ dir = usageDir(), login = null, now = Date.now(), ke
 }
 
 // The probe's environment: the caller's without ANTHROPIC_API_KEY, in the login's folder when given one,
-// on the 5-minute prompt cache, as a one-request call never reads a cache an hour later.
+// and never on the 5-minute prompt cache, even where the caller is: probes send the same prompt, often
+// more than 5 minutes apart, so each reads what an earlier one wrote only on the 1-hour cache.
 export function probeEnv(env = process.env, login = null) {
-  const { ANTHROPIC_API_KEY: _key, ...rest } = env;
-  return { ...(login ? loginEnv(asLogin(login), env) : rest), FORCE_PROMPT_CACHING_5M: '1', ...NO_FILE_MENTIONS };
+  const { ANTHROPIC_API_KEY: _key, FORCE_PROMPT_CACHING_5M: _5m, ...rest } = env;
+  return { ...(login ? loginEnv(asLogin(login), rest) : rest), ...NO_FILE_MENTIONS };
 }
 
 // The machine-wide gate on a login's probe start, which desk-q's probe and a pass's (probeShared) both
