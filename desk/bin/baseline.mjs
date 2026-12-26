@@ -3,7 +3,7 @@
 //
 // With config §4 "Baseline checks" on and a batch base, pass.mjs records the base's §4 Typecheck and
 // Lint output in the base worktree before a pass spawns, whenever the base has moved since the last
-// record. A worker runs `desk-env baseline typecheck|lint`, which runs the same commands in its own
+// record; where it can, only the files changed since are linted again (baselineLint). A worker runs `desk-env baseline typecheck|lint`, which runs the same commands in its own
 // worktree and compares; for Lint, §4 Related lint on the changed files where `desk-env lint-scope`
 // would, compared against the Lint record of the same directory (lintPlan, entryFor). Errors are counted per file, rule and message, never by line number, so an
 // edit that moves a recorded error is not a new one, and a second identical error in one file is.
@@ -12,6 +12,8 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import { lintRuns } from './lint-scope.mjs';
+import { nearestDir } from './test-scope.mjs';
 
 // How run-for.mjs ends a command that ran out of time: this exit code, and this line on stderr.
 export const RUN_FOR_STOPPED = 124;
@@ -162,21 +164,7 @@ export function readBaseline(stateDir) {
   try { return JSON.parse(readFileSync(baselineFile(stateDir), 'utf8')); } catch { return null; }
 }
 
-// Runs every Typecheck and Lint item in the base worktree and writes the baseline. `items` is
-// { typecheck: [{dir, cmd}], lint: [...] }; `run({ name, dir, cmd })` runs one and returns { out, code }.
-//   -> the baseline written: { base, sha, at, checks: { typecheck: [entry], lint: [entry] } }, where an
-//      entry is { dir, cmd, ok, tool, count, errors } or { dir, cmd, ok: false, why }
-export function recordBaseline({ stateDir, root, base, sha, items, run }) {
-  const checks = {};
-  for (const name of Object.keys(CHECKS)) {
-    checks[name] = (items[name] ?? []).map(({ dir, cmd }) => {
-      const r = readRun(run({ name, dir, cmd }));
-      if (!r.ok) return { dir, cmd, ok: false, why: r.why };
-      const problems = normalise(r.problems, { root, dir });
-      return { dir, cmd, ok: true, tool: r.tool, count: problems.length, errors: counts(problems) };
-    });
-  }
-  const b = { base, sha, at: new Date().toISOString(), checks };
+function writeBaseline(stateDir, b) {
   mkdirSync(stateDir, { recursive: true });
   const f = baselineFile(stateDir);
   writeFileSync(`${f}.tmp`, `${JSON.stringify(b, null, 2)}\n`);
@@ -184,12 +172,59 @@ export function recordBaseline({ stateDir, root, base, sha, items, run }) {
   return b;
 }
 
+// Runs every Typecheck and Lint item in the base worktree and writes the baseline. `items` is
+// { typecheck: [{dir, cmd}], lint: [...] }; `run({ name, dir, cmd })` runs one and returns { out, code }.
+// `lint`, where given, is baselineLint()'s plan: an item it kept the earlier record of runs its related
+// lints, merged into that record, or the item in full where one cannot be read.
+//   -> the baseline written: { base, sha, at, checks: { typecheck: [entry], lint: [entry] } }, where an
+//      entry is { dir, cmd, ok, tool, count, errors, from? } or { dir, cmd, ok: false, why }, `from` the
+//      commit whose record a related lint was merged into
+export function recordBaseline({ stateDir, root, base, sha, items, run, lint = null }) {
+  const checks = {};
+  for (const name of Object.keys(CHECKS)) {
+    checks[name] = ((name === 'lint' && lint) || (items[name] ?? [])).map((item) => {
+      const { dir, cmd } = item;
+      const merged = item.was ? relint(item, { root, run }) : null;
+      if (merged) return merged;
+      const r = readRun(run({ name, dir, cmd }));
+      if (!r.ok) return { dir, cmd, ok: false, why: r.why };
+      const problems = normalise(r.problems, { root, dir });
+      return { dir, cmd, ok: true, tool: r.tool, count: problems.length, errors: counts(problems) };
+    });
+  }
+  return writeBaseline(stateDir, { base, sha, at: new Date().toISOString(), checks });
+}
+
+// A Lint item's earlier entry `was` with the errors of each file in `gone` dropped and those its related
+// `runs` find added, or null where a run's output cannot be read.
+function relint({ dir, cmd, was, from, runs, gone }, { root, run }) {
+  const drop = new Set(gone);
+  const errors = Object.fromEntries(Object.entries(was.errors).filter(([k]) => !drop.has(k.split('\t')[0])));
+  let { tool } = was;
+  for (const line of runs) {
+    const r = readRun(run({ name: 'lint', dir, cmd: line }));
+    if (!r.ok) return null;
+    tool ??= r.tool;
+    for (const [k, n] of Object.entries(counts(normalise(r.problems, { root, dir })))) errors[k] = (errors[k] ?? 0) + n;
+  }
+  return { dir, cmd, ok: true, tool, count: Object.values(errors).reduce((a, n) => a + n, 0), errors, from };
+}
+
+// Marks the recorded baseline as waiting for its record at `sha`: workers compare with nothing
+// (activeBaseline), and the record keeps the errors a later related lint is merged into. Nothing where
+// none is recorded.
+export function deferBaseline({ stateDir, sha }) {
+  const b = readBaseline(stateDir);
+  if (b) writeBaseline(stateDir, { ...b, deferred: { sha } });
+}
+
 // One line per check for the pass report: `typecheck 12 error(s)` or why workers run it in full.
 export function summary(b) {
   return Object.entries(b.checks).filter(([, es]) => es.length).map(([name, es]) => {
     const bad = es.filter((e) => !e.ok);
     if (bad.length) return `${name} unreadable (${bad.map((e) => `${e.cmd}: ${e.why}`).join('; ')}), so workers run it in full`;
-    return `${name} ${es.reduce((n, e) => n + e.count, 0)} error(s)`;
+    const from = es.find((e) => e.from)?.from;
+    return `${name} ${es.reduce((n, e) => n + e.count, 0)} error(s)${from ? ` (linted again only where files changed since ${from.slice(0, 12)})` : ''}`; // cut-ok: a sha
   }).join(' · ') || 'no Typecheck or Lint command to record';
 }
 
@@ -226,6 +261,47 @@ export function lintPlan(d, fullItems = []) {
     : { dir: r.dir, cmd: r.cmd, run: r.cmd, label: r.cmd, of: null }));
 }
 
+// ---- what desk lints on a batch base ---------------------------------------------------------------
+// A lint line longer than this runs the item in full: Linux takes at most 128 KiB in one argument.
+const LINE_MAX = 100_000;
+const tooLong = (line) => Buffer.byteLength(line) > LINE_MAX;
+
+// What the base gate lints: §4 Related lint on the files the batch changed (`changes`, test-scope.mjs changesIn), as
+// lintRuns() picks for a worker, or §4 Lint in full. -> { reason, items: lintPlan()'s }
+export function gateLint({ changes, relatedItems = [], fullItems = [] }) {
+  const full = (reason) => ({ reason, items: lintPlan({ runs: fullItems.map((i) => ({ ...i, files: [] })) }) });
+  if (!relatedItems.length) return full('§4 Related lint is none or unset');
+  if (!changes) return full('the files the batch changed could not be read');
+  const d = lintRuns(changes, { relatedItems, fullItems });
+  const items = lintPlan(d, fullItems);
+  return items.some((i) => tooLong(i.run)) ? full('the changed files are too many for one command line') : { reason: d.reason, items };
+}
+
+// What the baseline lints: each §4 Lint item in full, or, where `prior` holds a readable record of it on
+// the same base, §4 Related lint on the files changed since (`changes`, changesIn), merged into that
+// record. An item runs in full where its directory has another Lint item, whose errors a related lint
+// cannot tell apart, or where a changed file under it is linted from a directory deeper down.
+//   -> [{ dir, cmd, was: entry | null, from, runs: [command lines], gone: [paths] }], `was` null for an
+//      item run in full, `gone` the files whose recorded errors no longer stand
+export function baselineLint({ prior, base, changes, relatedItems = [], fullItems = [] }) {
+  const whole = (i) => ({ dir: i.dir, cmd: i.cmd, was: null });
+  if (!relatedItems.length || prior?.base !== base || !changes) return fullItems.map(whole);
+  const d = lintRuns(changes, { relatedItems, fullItems });
+  if (d.scope === 'full') return fullItems.map(whole);
+  const near = d.files.map((f) => ({ f, dir: nearestDir([...relatedItems, ...fullItems], f)?.dir }));
+  const left = changes.flatMap((c) => (c.status === 'D' ? [c.path] : c.status === 'R' ? [c.from] : []));
+  return fullItems.map((i) => {
+    const was = (prior.checks?.lint ?? []).find((e) => e.dir === i.dir && e.cmd === i.cmd && e.ok);
+    const mine = d.runs.filter((r) => r.dir === i.dir);
+    const runs = lintPlan({ runs: mine }).map((r) => r.run);
+    const deeper = near.some((n) => n.dir !== i.dir && nearestDir([i], n.f));
+    if (!was || deeper || fullItems.filter((x) => x.dir === i.dir).length > 1 || mine.some((r) => !r.files.length) || runs.some(tooLong)) return whole(i);
+    return { ...whole(i), was, from: prior.sha, runs, gone: [...left, ...mine.flatMap((r) => r.files.map((f) => join(i.dir, f)))] };
+  });
+}
+// Whether a baselineLint() plan runs any lint at all.
+export const lintsAny = (plan) => plan.some((i) => !i.was || i.runs.length > 0);
+
 // The recorded entry an item of lintPlan() compares against: its own, or for a related run every Lint
 // item of its directory with their errors summed. Undefined where one is missing, and an unreadable one
 // where any is, so the caller runs the full check.
@@ -247,5 +323,6 @@ export function activeBaseline({ setting, base, stateDir }) {
   const b = readBaseline(stateDir);
   if (!b) return { on: false, why: 'no baseline has been recorded yet' };
   if (b.base !== base) return { on: false, why: `the baseline was recorded on ${b.base}, not ${base}` };
+  if (b.deferred) return { on: false, why: `${base} has moved to ${b.deferred.sha.slice(0, 12)}, and its record there waits for memory` }; // cut-ok: a sha
   return { on: true, b };
 }

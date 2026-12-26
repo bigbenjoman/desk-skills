@@ -84,7 +84,7 @@ import { waitsForGo } from '../worker-endpoint.mjs';
 import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notStarted, tryOf } from '../base-fix.mjs';
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
-import { summary } from '../baseline.mjs';
+import { baselineLint, lintsAny, summary } from '../baseline.mjs';
 import { baseFixWaits, creditBack, creditMark, QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
 import { MAIN_FIRST_ROW } from '../main-first.mjs';
 import { REPEAT_WINDOW_MS } from '../conflict-record.mjs';
@@ -546,6 +546,7 @@ export function* decideBaseSync(s) {
 //   prior        the baseline last recorded (baseline.mjs readBaseline), or null
 //   checks       config §4 Typecheck and Lint's items ({ typecheck, lint }), or null where they do
 //                not parse;  checksError  why not
+//   related      config §4 Related lint's items
 //   install      config §4 Install's items ([] where they do not parse)
 //   dry          a dry run
 //
@@ -556,11 +557,18 @@ export function* decideBaseSync(s) {
 //   dirty              -> whether the base worktree has uncommitted changes
 //   install {item}     -> the exit code of an Install item run there
 //   restore            -> whether the base worktree had changes, now put back
-//   record {checks, sha}  -> the baseline recorded (baseline.mjs recordBaseline)
+//   changes {from, to}  -> the files changed between two commits there (test-scope.mjs changesIn), or null
+//   lint-memory        reserve the lint's memory under the machine's ceiling, waiting a short bound
+//                      (mem-lease.mjs reserveForLint) -> { refused }: who holds it, or null once it may run
+//   lint-memory-back   give that reservation back
+//   defer-baseline {sha}  keep the record for a later related lint, with no worker comparing to it
+//   record {checks, sha, lint}  -> the baseline recorded (baseline.mjs recordBaseline)
+//
+// The lint waits for memory only briefly, since the pass waits with it: refused, a later pass records.
 export function* decideBaseline(s) {
   const { base: BASE, path, prior } = s;
   const { head, origin } = yield { type: 'heads' };
-  if (head && head === origin && prior && prior.base === BASE && prior.sha === head) return;
+  if (head && head === origin && prior && prior.base === BASE && prior.sha === head && !prior.deferred) return;
   if (s.dry) { yield baseLine(`baseline (dry run): would record ${BASE} at ${head.slice(0, 12)}`); return; }
   function* drop(why) {
     yield { type: 'drop-baseline' };
@@ -570,12 +578,30 @@ export function* decideBaseline(s) {
   if (head !== origin) { yield* drop(`the base worktree ${path} is not at origin's ${BASE} (${origin.slice(0, 12) || 'unreadable'}), which workers start from`); return; } // cut-ok: a sha
   if (yield { type: 'dirty' }) { yield* drop(`the base worktree ${path} has uncommitted changes`); return; }
   if (!s.checks) { yield* drop(s.checksError); return; }
+  const changes = s.related.length && prior?.base === BASE ? yield { type: 'changes', from: prior.sha, to: head } : null;
+  const lint = baselineLint({ prior, base: BASE, changes, relatedItems: s.related, fullItems: s.checks.lint });
+  // Reserved before the install, so a pass with no room does none of the work.
+  const reserves = lintsAny(lint);
+  if (reserves) {
+    const { refused } = yield { type: 'lint-memory' };
+    if (refused) {
+      yield { type: 'defer-baseline', sha: head };
+      yield baseLine(`baseline: deferred for ${BASE} at ${head.slice(0, 12)}: ${refused}; a later pass records it, and until then workers run the full Typecheck and Lint`); // cut-ok: a sha
+      return;
+    }
+  }
   // The base worktree is a plain checkout, so it gets the dependencies the checks need.
   for (const it of s.install) {
     const code = yield { type: 'install', item: it };
-    if (code !== 0) { yield { type: 'restore' }; yield* drop(`config §4 Install (${it.cmd}) failed there with exit ${code}`); return; }
+    if (code !== 0) {
+      if (reserves) yield { type: 'lint-memory-back' };
+      yield { type: 'restore' };
+      yield* drop(`config §4 Install (${it.cmd}) failed there with exit ${code}`);
+      return;
+    }
   }
-  const b = yield { type: 'record', checks: s.checks, sha: head };
+  const b = yield { type: 'record', checks: s.checks, sha: head, lint };
+  if (reserves) yield { type: 'lint-memory-back' };
   const changed = yield { type: 'restore' };
   yield baseLine(`baseline: recorded ${BASE} at ${head.slice(0, 12)}: ${summary(b)}${changed ? ' (the checks changed files in the base worktree; put back)' : ''}`);
 }
