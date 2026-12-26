@@ -1435,7 +1435,8 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
   if (base && keys.length !== 1) { say(`admits nothing: --base admits one ticket at a time onto ${base}, with no other: name one`); return done({ refused: keys }); }
   if (base && q?.tickets?.[keys[0]]) {
     const byPr = closedByOther(q.tickets[keys[0]]);
-    say(byPr != null ? `admits nothing: ${keys[0]} was recorded done in batch ${q.batch ?? '?'} by PR #${byPr}, not its own: /desk-admit ${keys[0]} with no --base starts it over there, then node ${join(HERE, 'queue.mjs')} transfer ${keys[0]} --base ${base} moves it` :`admits nothing: ${keys[0]} is already in batch ${q.batch ?? '?'} (${q.tickets[keys[0]].state}): move it onto ${base} with node ${join(HERE, 'queue.mjs')} transfer ${keys[0]} --base ${base}, or from /desk-needs-you once it is parked`);
+    say(byPr != null ? `admits nothing: ${keys[0]} was recorded done in batch ${q.batch ?? '?'} by PR #${byPr}, not its own: /desk-admit ${keys[0]} with no --base starts it over there, then node ${join(HERE, 'queue.mjs')} transfer ${keys[0]} --base ${base} moves it`
+      : `admits nothing: ${keys[0]} is already in batch ${q.batch ?? '?'} (${q.tickets[keys[0]].state}): move it onto ${base} with node ${join(HERE, 'queue.mjs')} transfer ${keys[0]} --base ${base}, or from /desk-needs-you once it is parked`);
     return done({ refused: keys });
   }
   // A feature batch whose start was cut off would read as live, and hold its own epic; a cut-off --base
