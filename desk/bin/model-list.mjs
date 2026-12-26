@@ -15,8 +15,10 @@ import { FetchRefused } from './bounded-fetch.mjs';
 const ID = 'desk-model-list';
 const TIMEOUT_MS = 30000;
 
-// The `value` of each model a stream of the CLI's stdout lines lists in its answer to our request, or
-// null while (or if) no such answer is among them.
+// Each model a stream of the CLI's stdout lines lists in its answer to our request, or null while (or if) no
+// such answer is among them: its `value`, `id` the exact model that stands for, which a CLI older than 2.1.197
+// does not say, so it is the value again, and the efforts it takes, none where the CLI gives none.
+const words = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x) : []);
 function listedModels(lines) {
   for (const line of lines) {
     let d;
@@ -24,14 +26,18 @@ function listedModels(lines) {
     if (d?.type !== 'control_response' || d.response?.request_id !== ID) continue;
     const models = d.response.subtype === 'success' ? d.response.response?.models : null;
     if (!Array.isArray(models)) return [];
-    return models.map((m) => (typeof m === 'string' ? m : m?.value)).filter((v) => typeof v === 'string' && v);
+    return models.map((m) => (typeof m === 'string' ? { value: m } : m)).filter((m) => typeof m?.value === 'string' && m.value)
+      .map((m) => ({ value: m.value, id: typeof m.resolvedModel === 'string' && m.resolvedModel ? m.resolvedModel : m.value, efforts: words(m.supportedEffortLevels) }));
   }
   return null;
 }
 
-// The list, asked of the CLI as `env` finds it.  -> Promise<[value]>, or of null when it gave none; one that
-// prints more than `maxBytes` before it answers is a FetchRefused
-export function listModels(env = process.env, maxBytes = Infinity) {
+// The list's values alone.  -> Promise<[value]>, or of null when the CLI gave none
+export const listModels = async (env, maxBytes) => (await modelRows(env, maxBytes))?.map((m) => m.value) ?? null;
+
+// The list, asked of the CLI as `env` finds it.  -> Promise<[{ value, id, efforts }]>, or of null when it gave
+// none; one that prints more than `maxBytes` before it answers is a FetchRefused
+export function modelRows(env = process.env, maxBytes = Infinity) {
   return new Promise((resolve, reject) => {
     const child = spawn('claude', ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--setting-sources', '', '--strict-mcp-config'], { stdio: ['pipe', 'pipe', 'ignore'], env });
