@@ -1,7 +1,7 @@
 // The pure helpers more than one phase of a pass uses, and the snapshot every phase starts from. Each
 // takes what it reads as arguments: none starts a process, calls git, gh or Jira, or writes the queue.
 // A helper that does any of those stays in pass.mjs as an action handler.
-import { onOpenPr } from '../batch-state.mjs';
+import { keyFamily, keyPattern, onOpenPr } from '../batch-state.mjs';
 import { cutText } from '../cut-text.mjs';
 import { isNone, CONFIG_ROWS, configValues } from '../desk-env.mjs';
 import { creditKind, resetText, limitName } from '../usage-limit.mjs';
@@ -144,6 +144,15 @@ export function notOwnPr(t, p, logins) {
   if (at && mine && at !== mine) return `PR #${p.pr} is on branch ${at}, not ${t.key}'s branch ${mine}`;
   if (p?.author && String(logins ?? '').trim() && !loginIn(p.author, logins)) return `PR #${p.pr} was opened by ${p.author}, not by ${String(logins).split(',').map((x) => x.trim()).join(' or ')}`;
   return null;
+}
+// The other tickets PR `p` ({ branch, title, body }) names, where it names none of ticket `t`: it did their
+// work, and `t` only builds on it. [] where it names `t`, or is on its branch, or names no ticket at all.
+// `pattern` is §4 Ticket key pattern, or null where it is unset, for t's own family alone.
+export function namesOthers(t, p, pattern) {
+  const text = [p?.branch, p?.title, p?.body].map((x) => String(x ?? '')).join('\n');
+  if ((t.branch && p?.branch === t.branch) || new RegExp(keyPattern(t.key)).test(text)) return [];
+  const any = [pattern && `(?<![A-Za-z0-9-])(?:${pattern})(?![A-Za-z0-9])`, keyFamily(t.key)].filter(Boolean).join('|');
+  return any ? [...new Set(text.match(new RegExp(any, 'g')) ?? [])] : [];
 }
 // Why ticket `t`'s recorded PR (`t.result.pr`, read into `t.pr_status`) was not opened by desk, or null:
 // adopted, or not its own (notOwnPr).
