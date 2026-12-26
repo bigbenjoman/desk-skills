@@ -19,7 +19,8 @@
 // no route, and neither does a Fable model.
 //
 // An entitlement stands for STANDS_MS from when its list was given. A list that cannot be read leaves its login's as
-// they were, to run out. Only entitlements this made (BUILT_SOURCE) are replaced, with the routes and pools only they used.
+// they were, to run out. Only entitlements this made (BUILT_SOURCE) are replaced, with the routes and pools only they used;
+// a published one goes only where its login has left the file or its account's allowance.
 import { join } from 'node:path';
 import { signedIn } from './bench-credits.mjs';
 import { readCatalog } from './codex-catalog.mjs';
@@ -118,9 +119,10 @@ const said = ({ id, version, captured_at, ...r }) => r;
 const loginOf = (e) => `${e.subscription.kind} ${e.subscription.name}`;
 
 // Snapshot `s` with the routes `lists` give in place of the ones an earlier build made. `ever` and `accounts` are as
-// models-store.mjs amend gives them, `listed` every login the subscriptions file lists.
-//   -> { snapshot, accounts: [{ kind, names, listed, releases, unknown, ambiguous, not_allowed }] }
-function withRoutes(s, ever, accounts, { owner, lists, listed, now }) {
+// models-store.mjs amend gives them, `subs` the subscriptions file.
+//   -> { snapshot, accounts: [{ kind, names, listed, releases, unknown, ambiguous, not_allowed }], dropped: how many
+//        logins had a published entitlement that no longer fits their account }
+function withRoutes(s, ever, accounts, { owner, lists, subs, now }) {
   const at = iso(now), base = { owner, captured_at: at };
   // The current record of a key is the first of `ever`, so it is the one kept.
   const held = new Map(ever.map(({ table, record }) => [`${table} ${keyOf(table, record)}`, record]).reverse());
@@ -132,17 +134,21 @@ function withRoutes(s, ever, accounts, { owner, lists, listed, now }) {
   };
   const put = (table, r) => { const i = s[table].findIndex((x) => x.id === r.id); if (i < 0) s[table].push(r); else s[table][i] = r; return r; };
 
-  // The pool an account's allowance has had, else one of its own. An account that cannot be read now keeps its login's.
-  const poolId = (kind, name, account) => {
-    const hash = account && accountHash(kind, account);
-    if (hash) return Object.keys(accounts).find((id) => accounts[id] === hash) ?? idFrom(owner, 'pool', hash);
-    return s.entitlements.find((e) => loginOf(e) === `${kind} ${name}`)?.pool_id ?? idFrom(owner, 'pool', kind, name);
-  };
-  const pools = new Map(lists.flatMap((l) => [...l.names, ...l.unread.map((u) => u.name)].map((name) => [`${l.kind} ${name}`, poolId(l.kind, name, l.account)])));
+  // Each account's one pool, by its logins: the one a published entitlement of theirs draws on, so what the person
+  // published stands, else the one its logins have, else the one recorded for the account, else one of its own. Never
+  // one recorded for another account, which a login signed in to a new account had.
+  const made = s.entitlements.filter((e) => e.source === BUILT_SOURCE), published = s.entitlements.filter((e) => e.source !== BUILT_SOURCE);
+  const pools = new Map(subscriptionPools(subs).flatMap(({ kind, names, account }) => {
+    const logins = names.map((n) => `${kind} ${n}`), hash = account && accountHash(kind, account);
+    const had = (rows) => rows.find((e) => logins.includes(loginOf(e)) && (!hash || (accounts[e.pool_id] ?? hash) === hash))?.pool_id;
+    const id = had(published) ?? had(made) ?? (hash ? Object.keys(accounts).find((p) => accounts[p] === hash) : null) ?? idFrom(owner, 'pool', hash ?? logins[0]);
+    return logins.map((l) => [l, id]);
+  }));
   const unread = new Set(lists.flatMap((l) => l.unread.map((u) => `${l.kind} ${u.name}`)));
 
-  const made = s.entitlements.filter((e) => e.source === BUILT_SOURCE);
-  s.entitlements = s.entitlements.filter((e) => listed.has(loginOf(e)) && (e.source !== BUILT_SOURCE || (unread.has(loginOf(e)) && pools.get(loginOf(e)) === e.pool_id)));
+  // One on another pool than its account's would have the whole build refused, and no longer counts as it is.
+  s.entitlements = s.entitlements.filter((e) => pools.get(loginOf(e)) === e.pool_id && (e.source !== BUILT_SOURCE || unread.has(loginOf(e))));
+  const dropped = new Set(published.filter((e) => !s.entitlements.includes(e)).map(loginOf)).size;
   const others = new Set(s.entitlements.map((e) => keyOf('entitlements', e)));
 
   const results = lists.filter((l) => l.list).map(({ kind, names, list }) => {
@@ -172,7 +178,7 @@ function withRoutes(s, ever, accounts, { owner, lists, listed, now }) {
   };
   spare('routes', 'route_id', s.observations.map((o) => o.route_id));
   spare('pools', 'pool_id', s.windows.map((w) => w.pool_id));
-  return { snapshot: s, accounts: results };
+  return { snapshot: s, accounts: results, dropped };
 }
 
 // ---- a build ------------------------------------------------------------------------------------------------
@@ -187,23 +193,20 @@ export async function buildRoutes({ env = process.env, now = Date.now() } = {}) 
   const theirs = all.filter((s) => owners.restricted(s.tool, s.name));
   const lists = await readLists(subs, (s) => s.rule !== 'off' && !theirs.some((x) => x.n === s.n), { env, now });
 
-  let accounts;
-  const { rev, problems } = amend(owner, (s, ever, published) => {
-    const got = withRoutes(s, ever, published, { owner, lists, listed: new Set(all.map((s) => `${s.tool} ${s.name}`)), now });
-    accounts = got.accounts;
-    return got.snapshot;
-  }, { subs, now });
+  let got;
+  const { rev, problems } = amend(owner, (s, ever, recorded) => (got = withRoutes(s, ever, recorded, { owner, lists, subs, now })).snapshot, { subs, now });
   if (problems.length) throw new Error(`the routes were refused, and the ones in force stay: ${problems[0].code}: ${problems[0].detail}`);
 
   const by = (l) => `${KIND_LABEL[l.kind]} ${l.names.join(', ')}`;
-  const lines = accounts.flatMap((a) => [
+  const lines = got.accounts.flatMap((a) => [
     `${by(a)}: ${a.listed} listed, ${a.releases.size} scored${a.releases.size ? `: ${some(a.releases)}` : ''}`,
     ...(a.unknown.size ? [`  no exact match in Desk's models: ${some(a.unknown)}`] : []),
     ...(a.ambiguous.size ? [`  more than one of Desk's models has this name: ${some(a.ambiguous)}`] : []),
     ...(a.not_allowed.size ? [`  not allowed: ${some(a.not_allowed)}`] : []),
   ]);
   const unread = lists.flatMap((l) => l.unread.map((u) => `${KIND_LABEL[l.kind]} ${u.name}: its model list could not be read (${u.why}). Any routes it had stand until they run out.`));
-  lines.push(...unread, ...theirs.map((s) => `#${s.n} may belong to another owner, so no route was made from it`));
+  lines.push(...unread, ...theirs.map((s) => `#${s.n} may belong to another owner, so no route was made from it`),
+    ...(got.dropped ? [`${got.dropped} login(s) had an entitlement published for another account or allowance, or are no longer listed, so it was left out`] : []));
   return { rev, failed: unread.length > 0, lines: [...lines, `revision ${rev} is in force`] };
 }
 

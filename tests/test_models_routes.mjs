@@ -63,7 +63,7 @@ subscriptions();
 
 const { buildOnce, buildRoutes } = await import('../desk/bin/models-routes.mjs');
 const { importBenchmarks, readBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
-const { publish, readModels } = await import('../desk/bin/models-store.mjs');
+const { amend, publish, readModels } = await import('../desk/bin/models-store.mjs');
 const { modelsRead } = await import('../desk/bin/desk-ui-models.mjs');
 
 // ---- the scores
@@ -143,6 +143,20 @@ t('a login on another account now has an allowance of its own', pools(), [['clau
 put(join(CONFIG, 'subscriptions.md'), readFileSync(join(CONFIG, 'subscriptions.md'), 'utf8').replace(/^\| claude \| two .*\n/m, ''));
 await build(T1);
 t('a login no longer listed has none', pools(), [['claude one'], ['codex default'], ['opencode-go kite']]);
+
+// ---- an entitlement published by hand on an allowance of its own
+let inForce = null;
+amend('ben', (s) => { inForce = structuredClone(s); return s; });
+const byHand = inForce.entitlements.find((e) => e.subscription.name === 'one'), HAND = '00000000-0000-4000-8000-0000000000aa';
+t('one is published by hand', publish('ben', { ...inForce, pools: [{ id: HAND, version: 1, owner: 'ben', captured_at: iso(NOW), provider: 'anthropic' }], routes: inForce.routes.filter((r) => r.id === byHand.route_id),
+  entitlements: [{ ...byHand, version: byHand.version + 1, pool_id: HAND, source: 'by hand' }], windows: [] }).problems, []);
+const poolsOf = (name) => readModels('ben').pools.filter((p) => p.subscriptions.includes(name)).map((p) => p.id);
+await build(T1);
+t('the next build draws that account on it, and builds the others', [poolsOf('claude one'), pools()], [[HAND], [['claude one'], ['codex default'], ['opencode-go kite']]]);
+account(LOGINS.one, 'c@x.io');
+const moved = await build(T1);
+t('once the login is on another account it is left out, and the build goes on', [poolsOf('claude one').includes(HAND), pools(), moved.lines.filter((l) => l.includes('left out')).length], [false, [['claude one'], ['codex default'], ['opencode-go kite']], 1]);
+account(LOGINS.one, 'a@x.io');
 
 // ---- a kind that serves a fixed list, as Token Pass does
 subscriptions(['| test-pass | team | ~/team.key | unused |']);
