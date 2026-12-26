@@ -239,7 +239,8 @@ import {
   usageOf,
   usageParts,
   verbOf,
-  whatsNewCommand, whatsNewOn,
+  whatsNewCommand,
+  whatsNewOn,
   whatsNewParts,
   wrap,
   writeHidden,
@@ -2116,7 +2117,6 @@ async function profileCommand(argv) {
 async function runCli(loading, [cmd, ...args]) {
   try { process.exitCode = (await loading).cli(args); } catch (e) { console.error(`desk-q ${cmd}: ${e.message}`); process.exitCode = 1; }
 }
-// `desk-q whats-new` and its opt-in, each printing what `said` answers. They read no queue.
 function whatsNew(said, args) {
   try { const { text, code } = said(args); (process.exitCode = code) ? console.error(text) : console.log(text); }
   catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
