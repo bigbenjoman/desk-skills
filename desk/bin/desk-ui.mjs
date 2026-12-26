@@ -1997,10 +1997,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
-  // Health's held answer with the heaps as they are now (desk-ui-offthread.mjs heapSizes). Its ETag is the held
-  // answer's, so a reader whose Health is otherwise unchanged is still told so.
+  // Health's held answer with the heaps as they are now (desk-ui-offthread.mjs heapSizes), less the garbage of
+  // the reads made here since it was held. Its ETag is the held answer's, so a reader whose Health is otherwise
+  // unchanged is still told so.
   function withHeaps(answer) {
     if (answer.status !== 200) return answer;
+    collect();
     const body = Buffer.from(JSON.stringify({ ...JSON.parse(answer.body), heaps: heapSizes() }));
     return { ...answer, headers: { ...answer.headers, 'Content-Length': body.length }, body };
   }

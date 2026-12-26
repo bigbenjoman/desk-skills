@@ -290,6 +290,19 @@ wNow = 4 * 60 * 1000 + 1; wRss = 900 * MB; w.sample();
 wNow = 6 * 60 * 1000; w.sample();
 t('AC4 a sample under the budget between two over it restarts the hold', w.over(), null);
 
+// ---- What a read made on the main thread leaves is collected before the next Health answer, a held one too
+const HELD_PORT = await freePort();
+const holding = makeServer({ p: HELD_PORT, log: () => {}, events: { now: () => now }, memory: { rss: () => rss, everyMs: 60 * 60 * 1000 }, panes: { ttl: 60_000 } });
+await new Promise((r) => holding.listen(HELD_PORT, '127.0.0.1', r));
+const heldEx = await callPort(HELD_PORT, 'POST', '/api/auth/exchange', { headers: { Origin: `http://127.0.0.1:${HELD_PORT}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+const heldHealth = async () => { const r = await callPort(HELD_PORT, 'GET', '/api/health', { headers: { Cookie: String(heldEx.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(heldEx.text).loadToken } }); return { etag: r.headers.etag, used: JSON.parse(r.text).heaps.main.used }; };
+await heldHealth();
+const beforeRead = await heldHealth();
+for (let i = 0; i < 12; i++) new Array(MB).fill(i + 0.5);
+const afterRead = await heldHealth();
+t('AC3 a held Health answer counts none of the garbage a read has left since', [afterRead.etag === beforeRead.etag, afterRead.used - beforeRead.used < 32 * MB || `${Math.round((afterRead.used - beforeRead.used) / MB)} MB more`], [true, true]);
+holding.close();
+
 server.close();
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);
