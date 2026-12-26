@@ -75,10 +75,11 @@ async function accepted(bin, script, src = readFileSync(join(bin, script), 'utf8
 // its command line: a subcommand run around the table, which the table cannot show.
 function comparedFirst(src) {
   const all = `process.${'argv'}.slice(2)`;
-  const lists = [...src.matchAll(/\b(?:const|let) (\w+) = ([^;\n]*)/g)].filter((m) => m[2].startsWith(all)).map((m) => m[1]);
-  const firsts = [...src.matchAll(/\b(?:const|let) \[(\w+)[^\]\n]*\] = ([^;\n]+)/g)].filter((m) => m[2] === all || lists.includes(m[2])).map((m) => m[1]);
-  const forms = [`process\\.${'argv'}\\[2\\]`, ...lists.map((l) => `${l}\\[0\\]`), ...firsts.map((f) => `(?<![.\\w])${f}`)];
-  return [...new Set(forms.flatMap((f) => [...src.matchAll(new RegExp(`${f} ?[!=]== ?'([a-z][\\w-]*)'`, 'g'))].map((m) => m[1])))];
+  const lists = [...src.matchAll(/\b(?:const|let) (\w+) = ([^;\n]*)/g)].filter((m) => m[2].startsWith(all));
+  const firsts = [...src.matchAll(/\b(?:const|let) \[(\w+)[^\]\n]*\] = ([^;\n]+)/g)].filter((m) => m[2] === all || lists.some((l) => l[1] === m[2]));
+  // Each name read only from where it is declared: another function's own variable of that name is not it.
+  const forms = [[`process\\.${'argv'}\\[2\\]`, 0], ...lists.map((m) => [`(?<![.\\w])${m[1]}\\[0\\]`, m.index]), ...firsts.map((m) => [`(?<![.\\w])${m[1]}`, m.index])];
+  return [...new Set(forms.flatMap(([f, from]) => [...src.slice(from).matchAll(new RegExp(`${f} ?[!=]== ?'([a-z][\\w-]*)'`, 'g'))].map((m) => m[1])))];
 }
 
 // Where the registry and the scripts disagree. -> { unclassified, gone, around, unread }: subcommands a
