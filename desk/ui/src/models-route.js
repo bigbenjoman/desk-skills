@@ -1,6 +1,6 @@
 // What the route drawer (models-route.jsx) says of one model's routes, as GET /api/models/<id> gives them: whether each
 // can be used and why, what it runs with, and what nobody has shown of it. The server judges; this only words it.
-import { effortName, harnessName, planLabel, poundsOf, providerName, readText, scoreText, uniq } from './models-catalogue.js';
+import { dayText, effortName, harnessName, planLabel, poundsOf, providerName, readText, scoreText, uniq } from './models-catalogue.js';
 import { sourceName } from './models-sources.js';
 import { windowWord } from './usage-figures.js';
 import { capital, listed, plural } from './words.js';
@@ -76,7 +76,7 @@ const PARTS = [['input', 'fresh input'], ['cache_read', 'cache read'], ['cache_w
 const partsText = (prices, currency, fx, missing = {}) => capital(PARTS.filter(([k]) => prices[k] != null || missing[k]).map(([k, name]) => `${name} ${prices[k] != null ? priceText(prices[k], currency, fx) : MISSING[missing[k]] ?? 'unknown'}`).join(', '));
 // Each price list that gives one for the route, desk's own only where no source does.  -> [{ text, from }]
 export function pricesOf(r, fx) {
-  const from = r.listings.filter((l) => l.currency).map((l) => ({ text: partsText(l, l.currency, fx, l.missing), from: `${sourceOfListing(l)}, ${readText(l.as_of).split(',')[0]}${l.held.length ? ', not confirmed' : ''}` }));
+  const from = r.listings.filter((l) => l.currency).map((l) => ({ text: partsText(l, l.currency, fx, l.missing), from: `${sourceOfListing(l)}, ${dayText(l.as_of, 'short')}${l.held.length ? ', not confirmed' : ''}` }));
   if (from.length || !r.list_price) return from;
   const { currency, prices, over } = r.list_price;
   return [{ text: partsText(prices, currency, fx), from: `Desk’s own API price list, undated${over ? `. A prompt over ${count(over.above)} tokens costs more` : ''}` }];
