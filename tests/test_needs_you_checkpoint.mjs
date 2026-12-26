@@ -19,8 +19,8 @@ for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|CLAUDE_CONFIG_
 Object.assign(process.env, { HOME: H, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
   DESK_LOCK_DIR: join(T, 'locks'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md') });
 for (const d of [process.env.DESK_LOCK_DIR, join(H, '.claude'), join(H, '.codex'), join(H, '.claude-logins', 'work'), join(H, '.claude-logins', 'spare')]) mkdirSync(d, { recursive: true });
-const subscriptions = (coding) => writeFileSync(process.env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n'
-  + '| `claude` | `work` | `~/.claude-logins/work` | `default` |\n| `claude` | `spare` | `~/.claude-logins/spare` | `unused` |\n| `codex` | `pro` | `~/.codex` | `default` |\n'
+const subscriptions = (coding, more = '') => writeFileSync(process.env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n'
+  + '| `claude` | `work` | `~/.claude-logins/work` | `default` |\n| `claude` | `spare` | `~/.claude-logins/spare` | `unused` |\n| `codex` | `pro` | `~/.codex` | `default` |\n' + more
   + (coding ? `\n| Coding default |\n|---|\n| \`${coding}\` |\n` : ''));
 subscriptions('codex pro');
 
@@ -41,7 +41,8 @@ for (const d of [join(state, 'workers'), join(process.env.DESK_HOME, 'repos', sl
 const NY = await import('../desk/bin/needs-you.mjs');
 const { approveCheckpoint, approvalArgs, interruptedPark, recipientFor } = await import('../desk/bin/needs-you-checkpoint.mjs');
 const { checkpointRefusal } = await import('../desk/bin/checkpoint.mjs');
-const { interruptedQuestion, refusedQuestion, resumeRefusedLine } = await import('../desk/bin/codex-attempt.mjs');
+const { interruptedQuestion, refusedQuestion, resumeRefusedLine, takenOver } = await import('../desk/bin/codex-attempt.mjs');
+const { HOLD, workerHold } = await import('../desk/bin/worker-policy.mjs');
 
 // A pid no process has, so the wrapper's group reads as gone.
 const GONE = 2147480000;
@@ -94,6 +95,13 @@ t('AC3 a refused checkpoint\'s park reads as two sentences', refusedQuestion({ k
   t('AC1 it records who approved it, for whom, and when it ends', j([c.approved?.by, c.approved?.to, Date.parse(c.approved?.at) >= from, Date.parse(c.approved?.expires_at) - Date.parse(c.approved?.at)]), j(['owner', 'work', true, 86_400_000]));
   t('AC1 the ticket is queued to resume, its session and branch kept', j([got.state, got.resume, got.park, got.session_id, got.branch]), j(['triaged', 'pending', null, w.tk.session_id, w.branch]));
   t('AC1 the check a start makes of it holds for that login', checkpointRefusal(got, { owner: 'owner', to: 'work', held: null }), null);
+  // The real start check (worker-policy.mjs), which every start on a Codex repo goes through.
+  Object.assign(process.env, { DESK_QUEUE: queue, DESK_CONFIG: join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md') });
+  const start = (x, name = 'work') => workerHold({ AUTOPILOT_LOGIN_DIR: join(H, '.claude-logins', name), AUTOPILOT_MODEL: 'opus', ...x }, { login: null, codex: { dir: join(H, '.codex') } }, () => null, w.key);
+  t('AC1 the start check lets that login, and no other, start it on a repo that codes on Codex', j([start({ AUTOPILOT_PREFLIGHT: '1' }), start({ AUTOPILOT_PREFLIGHT: '1' }, 'spare')]), j([null, HOLD]));
+  writeFileSync(queue, j({ version: 1, tickets: { [w.key]: { ...got, state: 'running', session_id: 'sid-new', login: null, checkpoint: null, checkpoint_from: takenOver(got, 'sid-new', null) } } }));
+  t('AC1 and its Stage 3 start, once the checkpoint is spent on it', start({ AUTOPILOT_START_STAGE: '3' }), null);
+  for (const k of ['DESK_QUEUE', 'DESK_CONFIG']) delete process.env[k];
   t('AC1 a second approval finds nothing to approve', record(w.key, 'approve work').ok, false);
 }
 {
@@ -155,6 +163,22 @@ for (const [field, change] of [['state', { state: 'running' }], ['session_id', {
   subscriptions(null);
   t('AC1 a repo on a Claude subscription names its login', names(), j(['work', 'work']));
   refuses('a login new sessions do not start on', 'new sessions here start on work, not spare', { action: 'approve spare' });
+  // A repo on a Token Pass subscription whose credit is used up, as pass.mjs records it.
+  subscriptions('vercel-token-pass tp', `| \`vercel-token-pass\` | \`tp\` | \`${join(H, 'tp.key')}\` | \`default\` |\n`);
+  t('AC1 a repo on a Token Pass subscription names it', names(), j(['tp', 'tp']));
+  const soon = (h) => new Date(Date.now() + h * 3_600_000).toISOString();
+  const spent = (until, name = 'tp') => (w) => writeFileSync(queue, j({ version: 1, batch: 'shop-batch', concurrency: 1, pass: { pin_held: { name, why: 'at its credit limit', until } }, tickets: { [w.key]: w.tk } }));
+  const far = soon(72);
+  refuses('a subscription out of credit for longer than an approval lasts', `approve it within 24 hours of its reset at ${far}`, { action: 'approve tp', edit: spent(far) });
+  refuses('a subscription held with no known end', 'approve it once it takes work again', { action: 'approve tp', edit: spent(null) });
+  const item = itemOf(`DS-${n}`);
+  t('AC3 its item then says what approving does and why not yet, and does not recommend it', j([item.actions[0].slice(0, 2), ['one new session on tp', 'Not yet: no session can start on tp now (at its credit limit)'].every((s) => item.actions[0][2].includes(s))]), j([['approve tp', null], true]));
+  for (const [what, edit, says] of [['whose credit resets within the approval', spent(soon(5)), 'after tp resets at '], ['whose reset has passed', spent(soon(-1)), 'with a free slot starts'], ['while another is held', spent(null, 'old'), 'with a free slot starts']]) {
+    const w = world();
+    edit(w);
+    const res = record(w.key, 'approve tp');
+    t(`AC1 a subscription ${what} takes the approval, saying when it starts`, res.ok && res.line.includes(says) ? says : res.line, says);
+  }
   rmSync(process.env.DESK_SUBSCRIPTIONS);
   t('AC1 with no subscriptions file it names the login its last pass ran on, else the build\'s', names(), j(['spare', 'own']));
 }

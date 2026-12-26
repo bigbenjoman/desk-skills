@@ -36,12 +36,13 @@ export const refusedQuestion = (t, why) => `${REFUSED(t)}${why}. No session was 
   + 'Not reached: the rest of the build, the PR, review and Jira steps';
 
 // A session started from a checkpoint is recorded with the build it took over, as the ticket's
-// `checkpoint_from`: { by, session, login, writer }, `by` the new session and `writer` the interrupted
-// one's pid record (worker-stop.mjs writerRecord), since the new one's wrapper writes over the pid file.
+// `checkpoint_from`: { by, session, login, writer, approved }, `by` the new session, `writer` the interrupted
+// one's pid record (worker-stop.mjs writerRecord), since the new one's wrapper writes over the pid file, and
+// `approved` the approval it started on (checkpoint.mjs approvedLogin).
 // Where the new session never ran, the ticket's fields go back to the interrupted build, held again with
 // its checkpoint spent, so no ordinary start takes its branch. `checkpoint_from` stays: a checkpoint
 // approved after that is still checked against `writer`.
-export const takenOver = (t, by, writer) => ({ by, session: t.session_id, login: t.login, writer });
+export const takenOver = (t, by, writer) => ({ by, session: t.session_id, login: t.login, writer, approved: t.checkpoint?.approved });
 export const heldAgain = ({ session, login }) => [`session_id=${session}`, `login=${JSON.stringify(login)}`, 'checkpoint=null', 'handoff=null', 'resume=null', 'port=null'];
 // The record of the build running session of `t` took over, or null where it did not start from a checkpoint.
 export const takeoverOf = (t) => (t?.checkpoint_from && t.checkpoint_from.by === t.session_id ? t.checkpoint_from : null);

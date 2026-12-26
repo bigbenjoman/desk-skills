@@ -32,6 +32,7 @@ credits.pin = TPFX.active;
 add('Y-2');
 await pass();
 t('AC5 credit available again: the next new ticket starts on Token Pass', [started('Y-2'), calls('Y-2')], [['running', 'tp'], on(TP_MODEL, tpKey)]);
+t('DS-1970 a pass on a pin that takes starts records no hold on it', queue().pass.pin_held, null);
 t('AC5 and the worker already running on the other provider is left there', [started('Y-1'), calls('Y-1').length], [['running', 'plus'], 2]);
 t('AC5 the return is said', /fallback: new coding work goes back to #\d+ Token Pass, which has credit again; tickets that started on OpenCode Go finish there/.test(out), true);
 
@@ -39,6 +40,7 @@ world('off', 'exhausted');
 await pass();
 t('AC4 the fallback off: nothing starts', [started('Y-1'), calls('Y-1')], [['triaged', null], []]);
 t('AC4 and the report names the Token Pass reset date', new RegExp(`new work waits for #\\d+ Token Pass, which is at its credit limit \\(.*until it resets ${RESET_DAY}\\); the vendor fallback is off`).test(out), true);
+t('DS-1970 the pass record names the pin that took no start, why and until when', [queue().pass.pin_held?.name, /^at its credit limit/.test(queue().pass.pin_held?.why), queue().pass.pin_held?.until], ['tp', true, new Date(RESET * 1000).toISOString()]);
 
 world('on', 'exhausted');
 rmSync(goKey);

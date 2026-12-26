@@ -12,6 +12,7 @@
 // has a checkpoint.
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { takeoverOf } from './codex-attempt.mjs';
 import { loginIn } from './gate.mjs';
 import { handoffTarget, roundStage } from './handoff.mjs';
 import { worktreeHead } from './live-read.mjs';
@@ -68,6 +69,15 @@ function approvalRefusal(a, { owner, to, now }) {
   if (until - at > APPROVAL_MAX_MS) return `its approval runs longer than ${APPROVAL_MAX_MS / 3_600_000} hours`;
   if (now >= until) return `its approval expired at ${a.expires_at}`;
   return a.to && a.to === to ? null : `it is approved for ${a.to || 'no recipient'}, not ${to ?? 'an unnamed login'}`;
+}
+
+// The login the owner's approval lets one session of queue row `t` run on, or null: its unspent
+// checkpoint's while that approval holds, else the one its own last session started on, which a resume of
+// that session keeps past the approval's end.
+export function approvedLogin(t, { owner, now = Date.now() }) {
+  const c = t?.checkpoint;
+  const a = c ? (c.session === t.session_id ? c.approved : null) : takeoverOf(t)?.approved;
+  return a && !approvalRefusal(a, { owner, to: a.to, now: c ? now : Date.parse(a.at) }) ? a.to : null;
 }
 
 // Why ticket `t`'s checkpoint cannot start a session now, or null. `held` is why its last writer is not

@@ -701,7 +701,7 @@ for (const [what, out, extra] of [
   // A start that fails, before or after it was recorded running, leaves the interrupted build held and parked.
   const fields = (sets) => Object.fromEntries(sets.map((f) => { const [, k, v] = /^([^=]+)=(.*)$/s.exec(f); try { return [k, JSON.parse(v)]; } catch { return [k, v]; } }));
   const { writer, ...from } = fields(own.rec.running[0][1]).checkpoint_from;
-  t('DS-1870 AC3 the running record names the build it took over, and keeps its pid record', j([from, writer.pid, writer.session, writer.at > 0]), j([{ by: 'sid-new', session: 'sid-gone', login: own.tk.login }, 4200, 'sid-gone', true]));
+  t('DS-1870 AC3 the running record names the build it took over, and keeps its pid record', j([from, writer.pid, writer.session, writer.at > 0]), j([{ by: 'sid-new', session: 'sid-gone', login: own.tk.login, approved: own.tk.checkpoint.approved }, 4200, 'sid-gone', true]));
   // The new session's wrapper writes over the pid file, then claude refuses to start: the build is held
   // again as pass/advance.mjs holds it, and a second approval starts one session, twice over.
   const refusedOnce = async (edit = () => {}) => {

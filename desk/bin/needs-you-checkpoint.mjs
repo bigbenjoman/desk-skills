@@ -35,21 +35,38 @@ export function recipientFor(r, t) {
   return s.login?.name ?? null;
 }
 
-// Why no session of `to` would take ticket `t`, or null.
-function recipientRefusal(r, t, to) {
-  const on = recipientFor(r, t);
-  if (!to) return `approve names who may take it: approve ${on ?? '<login>'}`;
-  return on === to ? null : `new sessions here start on ${on ?? 'no login now'}, not ${to}`;
+// The hold on `to` the last pass recorded (pass.mjs `pin_held`: its subscription at its limit, or its key
+// refused), or null with none or one whose reset has passed.   -> { why, until: ms, or NaN where not known }
+function holdOn(r, to, now) {
+  const held = r.q?.pass?.pin_held;
+  const until = Date.parse(held?.until);
+  return !held || held.name !== to || until <= now ? null : { why: held.why, until };
+}
+// Why an approval for `to` would end before a session could start on it, or null.
+function outlasted(r, to, now) {
+  const held = holdOn(r, to, now);
+  if (!held || held.until < now + APPROVAL_MAX_MS) return null;
+  const when = Number.isNaN(held.until) ? 'once it takes work again' : `within ${HOURS} hours of its reset at ${new Date(held.until).toISOString()}`;
+  return `no session can start on ${to} now (${held.why}), and an approval lasts only ${HOURS} hours, so approve it ${when}`;
 }
 
-// The item: approving it is recommended, and says what that does. `need`, `note` and `more` (the actions
+// Why no session of `to` would take ticket `t`, or null.
+function recipientRefusal(r, t, to, now) {
+  const on = recipientFor(r, t);
+  if (!to) return `approve names who may take it: approve ${on ?? '<login>'}`;
+  return on === to ? outlasted(r, to, now) : `new sessions here start on ${on ?? 'no login now'}, not ${to}`;
+}
+
+// The item: it says what approving does, and recommends it unless it would be refused for now. `need`, `note` and `more` (the actions
 // after approve and resume) are the parked item's own.
 export function checkpointItem(r, t, { need, note, more }) {
   let to = null;
   try { to = recipientFor(r, t); } catch { /* unreadable subscriptions: the person names the login */ }
+  const does = `hands its last commit to one new session on ${to ?? 'the login you name'}, which carries on from there and is given nothing else of the interrupted one. It is refused, with nothing changed, if the branch has moved, the worktree holds uncommitted work or the old session may still be running, and it lasts ${HOURS} hours`;
+  const wait = to && outlasted(r, to, Date.now());
   return { kind: 'parked', need, note, actions: [
-    [`approve${to ? ` ${to}` : ''}`, `hands its last commit to one new session on ${to ?? 'the login you name'}, which carries on from there and is given nothing else of the interrupted one. It is refused, with nothing changed, if the branch has moved, the worktree holds uncommitted work or the old session may still be running, and it lasts ${HOURS} hours`,
-      `${to ? '' : 'approve "<login>"; '}add "<test summary>" to say what was tested, or the new session is told no tests were run`],
+    [`approve${to ? ` ${to}` : ''}`, ...(wait ? [null, `${does}. Not yet: ${wait}`] : [does,
+      `${to ? '' : 'approve "<login>"; '}add "<test summary>" to say what was tested, or the new session is told no tests were run`])],
     ['resume', null, 'resume "<instruction>" starts the build again from the beginning instead'], ...more] };
 }
 
@@ -61,19 +78,20 @@ export function approveCheckpoint(r, t, { to, tests = '', by = null, now = Date.
   if (by === 'decider') return no('only a person approves a checkpoint');
   const owner = repoConfigValue(r.slug, 'github-handle');
   if (!owner) return no('config §1 GitHub handle is not set, so the approval would name nobody');
-  const refused = recipientRefusal(r, t, to) ?? handoffTarget({ worktree: t.worktree, branch: t.branch });
+  const refused = recipientRefusal(r, t, to, now) ?? handoffTarget({ worktree: t.worktree, branch: t.branch });
   if (refused) return no(refused);
   const base = r.q?.base ?? defaultOf(r);
   const checkpoint = newCheckpoint(t, { base, by: owner, to, tests, now });
   const { head } = checkpoint, left = t.worker_head?.sha;
   if (head && left && head !== left) return no(`its branch has moved to ${head.slice(0, 9)} since its last session left it at ${left.slice(0, 9)}`); // cut-ok: a sha
   if (head && !checkpoint.base) return no(`no commit its branch shares with ${base} could be read`);
-  const held = checkpointWriter(r.stateDir, t, { users: (reads.users ?? worktreeUsers)(t.worktree), bootMs: bootTime(process.env.DESK_BOOT_TIME, now, uptime()), rows: reads.rows });
-  const why = checkpointRefusal({ ...t, checkpoint }, { owner, to, held, now });
+  const writer = checkpointWriter(r.stateDir, t, { users: (reads.users ?? worktreeUsers)(t.worktree), bootMs: bootTime(process.env.DESK_BOOT_TIME, now, uptime()), rows: reads.rows });
+  const why = checkpointRefusal({ ...t, checkpoint }, { owner, to, held: writer, now });
   if (why) return no(why);
   // Only over the park and session it was checked on: one a pass or another answer moved on is left alone.
   const q = queue(['set', t.key, '--if', 'state=parked', '--if', `session_id=${t.session_id}`, '--if', `park.since=${t.park?.since ?? ''}`,
     `checkpoint=${JSON.stringify(checkpoint)}`, 'state=triaged', 'resume=pending', 'resume_why=null', 'handoff=null', 'park=null']);
   if (!q.ok) return no(one(q.out).replace(/\.$/, ''));
-  return { ok: true, line: `checkpoint approved at ${head.slice(0, 9)} for ${to} until ${checkpoint.approved.expires_at}, and queued to resume: the next pass with a free slot starts one new session from it. Tests, as approved: ${checkpoint.tests}.` };
+  const held = holdOn(r, to, now);
+  return { ok: true, line: `checkpoint approved at ${head.slice(0, 9)} for ${to} until ${checkpoint.approved.expires_at}, and queued to resume: the next pass with a free slot${held ? ` after ${to} resets at ${new Date(held.until).toISOString()}` : ''} starts one new session from it. Tests, as approved: ${checkpoint.tests}.` };
 }
