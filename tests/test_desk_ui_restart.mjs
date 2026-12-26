@@ -24,7 +24,8 @@ writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mo
 writeFileSync(join(BIN, 'launchctl'), `#!/bin/sh
 case "$1" in
   print) printf '\\tpid = %s\\n' "$(cat "$STUB_DIR/pid")" ;;
-  kickstart) echo "$*" >> "$STUB_DIR/kicks"; if [ -f "$STUB_DIR/refuse" ]; then cat "$STUB_DIR/refuse" >&2; exit 113; fi ;;
+  kickstart) [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] && echo own >> "$STUB_DIR/groups"
+    echo "$*" >> "$STUB_DIR/kicks"; if [ -f "$STUB_DIR/refuse" ]; then cat "$STUB_DIR/refuse" >&2; exit 113; fi ;;
 esac
 `, { mode: 0o755 });
 writeFileSync(join(BIN, 'levers-view.mjs'), `import { existsSync, writeFileSync } from 'node:fs';
@@ -110,6 +111,7 @@ turns = [{ state: 'starting' }];
 const yes = await ask({ lose_turns: true });
 t('AC2 once accepted it answers 202 and restarts', [yes.status, yes.json, await until(() => kicks().length === 2)], [202, { restarting: true }, true]);
 t('AC11 launchd is asked to restart the server\'s own job and no other', kicks(), [`kickstart -k ${TARGET}`, `kickstart -k ${TARGET}`]);
+t('AC2 launchctl runs in a process group of its own, so ending the server\'s does not end it', readFileSync(join(T, 'groups'), 'utf8'), 'own\nown\n');
 rmSync(join(T, 'writing'));
 const late = await call('POST', '/api/levers/rebuild', {});
 t('AC7 no write starts once a restart is accepted', [late.status, late.json.error.code, existsSync(join(T, 'writing'))], [503, 'restarting', false]);

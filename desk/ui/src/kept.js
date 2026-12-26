@@ -32,13 +32,16 @@ export function saveKept() {
 }
 // The keys of text typed for sending (the Inbox's answers); other kept values are filters and places.
 export const DRAFT = 'inbox:draft:';
+const visits = () => live.get('history')?.()?.entries ?? [];
 // Whether any of it is typed and not sent, on a screen now or in a visit Back returns to: a relaunch,
 // which clears sessionStorage, would lose it.
 export function hasUnsent() {
   const typed = ([key, value]) => key.startsWith(DRAFT) && typeof value === 'string' && value.trim() !== '';
-  const visits = live.get('history')?.()?.entries ?? [];
-  return [...live].map(([key, value]) => [key, value()]).some(typed) || visits.some((v) => Object.entries(v.values).some(typed));
+  return [...live].map(([key, value]) => [key, value()]).some(typed) || visits().some((v) => Object.entries(v.values).some(typed));
 }
+// Drops the text typed for `question` from every visit, once sent: its field may be off the screen by
+// then. One still on screen clears its own.
+export function draftSent(question) { for (const v of visits()) delete v.values[DRAFT + question]; }
 // Reloads the window, the kept values written first: App updated's Reload, and a terminal xterm.js
 // could not load into.
 export const reloadApp = () => { saveKept(); window.location.reload(); };

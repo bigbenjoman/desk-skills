@@ -6,6 +6,7 @@ import { Health } from './health.jsx';
 import { startHistory } from './history.jsx';
 import { DRAFT, useKept } from './kept.js';
 import { client } from './resources.js';
+import { RestartDesk } from './restart.jsx';
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const refusal = (code, message, status = 409) => json({ error: { code, message } }, status);
@@ -38,9 +39,11 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); delete window.desk; });
 
+const inDesk = (page) => <RestartDesk get={get} desk={window.desk}>{page}</RestartDesk>;
 async function open(more = null) {
-  render(<>{more}<Health snapshot={{ at: AT }} get={get} /></>);
+  const drawn = render(inDesk(<>{more}<Health snapshot={{ at: AT }} get={get} /></>));
   await vi.waitFor(() => expect(line('desk-memory')?.textContent).toMatch(/ MB/));
+  return drawn;
 }
 
 describe('Restart Desk', () => {
@@ -104,10 +107,35 @@ describe('Restart Desk', () => {
     await press(within(await dialog()).getByRole('button', { name: 'Restart Desk' }));
     await vi.waitFor(() => expect(window.desk.restart).toHaveBeenCalledTimes(1));
   });
-  it('AC6 a draft that is only spaces, or was sent, asks nothing', async () => {
+  it('AC6 a draft that is only spaces asks nothing', async () => {
     await open(<Visits text="  " />);
     await press(button());
     await vi.waitFor(() => expect(window.desk.restart).toHaveBeenCalledTimes(1));
+  });
+  it('AC2 an answer sent asks nothing, though its screen was left before Desk had recorded it', async () => {
+    const parked = { id: 'web:DS-1:parked', cause: null, kind: 'parked', repo: 'web', batch: 'web', key: 'DS-1', ticket: 'DS-1', since: AT, waited_s: 60, question: 'Which one?', note: null,
+      behind: 0, production_broken: false, repo_level: false, pr: null, approve: null, actions: [{ action: 'resume', recommended: true, why: null, note: null, needs_text: true }] };
+    let recorded, link;
+    const all = async (url, options) => {
+      if (url === '/api/setup') return json({ installed: true, checkout: '~/desk', repos: 1, found: [] });
+      if (url === '/api/snapshot') return json({ at: AT, needs_you: { count: 1 }, repos: [{ id: 'web', slug: 'web', name: 'web', error: null, needs_you: 1, production_broken: [] }] });
+      if (url.startsWith('/api/inbox')) return json({ v: 1, generated_at: AT, settled: false, count: 1, put_off: 0, items: [parked], settled_at: null, github: null, next_pass_at: null, next_checkin_at: null });
+      if (options?.method === 'POST' && url.endsWith('/record')) return new Promise((r) => { recorded = () => r(json({ exit: 0, stdout: 'recorded\n', stderr: '' })); });
+      return get(url, options);
+    };
+    window.desk.onDeepLink = (fn) => { link = fn; };
+    render(<App deps={{ get: all, Events: null, desk: window.desk }} />);
+    await vi.waitFor(() => expect(link).toBeTruthy());
+    await act(async () => { link(`/inbox/${encodeURIComponent(parked.id)}`); });
+    fireEvent.click(await screen.findByRole('radio', { name: /resume/ }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'What should the worker do?' }), { target: { value: 'use the blue one' } });
+    await press(screen.getByRole('button', { name: /^Send answer to DS-1/ }));
+    await act(async () => { link('/health'); });
+    await vi.waitFor(() => expect(line('desk-memory')).toBeTruthy());
+    await act(async () => { recorded(); });
+    await press(button());
+    await vi.waitFor(() => expect(window.desk.restart).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it('AC7 while a write command runs, it shows why and restarts neither', async () => {
@@ -136,6 +164,19 @@ describe('Restart Desk', () => {
     expect((await dialog()).textContent).toContain("macOS didn't restart Desk's server: Could not find service");
     expect(restartAsked()).toBe(false);
     expect(button()).toBeTruthy();
+  });
+
+  it('AC8 one that fails once another screen is open is still said, there', async () => {
+    let refuse;
+    window.desk.restart = vi.fn(() => new Promise((r) => { refuse = () => { held.failed = "macOS didn't restart Desk's server: Could not find service"; r(false); }; }));
+    const { rerender } = await open();
+    await press(button());
+    await vi.waitFor(() => expect(window.desk.restart).toHaveBeenCalledTimes(1));
+    rerender(inDesk(<p>Inbox</p>));
+    await act(async () => { refuse(); });
+    expect((await dialog()).textContent).toContain("macOS didn't restart Desk's server: Could not find service");
+    await press(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it('an app too old to restart itself says what to do, and the server is left alone', async () => {

@@ -214,32 +214,44 @@ export function useDialog(first, onClose) {
   return [box, { onKeyDown, onMouseDown: (e) => { if (e.target === e.currentTarget) onClose(); } }];
 }
 
+// The frame of a dialog about a write: `title` and `body`, `children` under them, then the safe button, `keep`,
+// and `action`, the button that goes ahead, where there is one. The safe button has the focus, and Esc or it
+// closes with nothing run. `name` starts the ids its title and body are read out by.
+export function WriteDialog({ role = 'dialog', name, title, body, keep, action = null, onClose, children }) {
+  const [box, backdrop] = useDialog('[data-safe]', onClose);
+  return (
+    <div {...backdrop} className="fixed inset-0 z-50 flex items-center justify-center bg-overlay">
+      <div ref={box} role={role} aria-modal="true" aria-labelledby={`${name}-title`} aria-describedby={`${name}-body`}
+        className="flex w-[480px] flex-col gap-3.5 rounded-[10px] border border-border bg-popover px-6 pt-5.5 pb-5 text-foreground shadow-lg">
+        <h2 id={`${name}-title`} className="text-base font-semibold tracking-tight">{title}</h2>
+        <div id={`${name}-body`} className="text-sm leading-[21px] text-muted-fg">{body}</div>
+        {children}
+        <div className="flex justify-end gap-2">
+          <Button data-safe="" variant="outline" onClick={onClose}>{keep}</Button>
+          {action}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // The app's one dialog for a write (screen-spec §9.4): a change for a whole batch or repo goes ahead only once
-// `word` is typed exactly. The safe button has the focus, and Esc or it closes with nothing run.
+// `word` is typed exactly.
 export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm, onClose }) {
   const [typed, setTyped] = useState('');
-  const [box, backdrop] = useDialog('[data-safe]', onClose);
   const ok = typed === word;
   const blocked = useWritesBlocked();
   const enter = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (ok && !blocked) onConfirm(typed); } };
   return (
-    <div {...backdrop} className="fixed inset-0 z-50 flex items-center justify-center bg-overlay">
-      <div ref={box} role="dialog" aria-modal="true" aria-labelledby="typed-confirm-title" aria-describedby="typed-confirm-body"
-        className="flex w-[480px] flex-col gap-3.5 rounded-[10px] border border-border bg-popover px-6 pt-5.5 pb-5 text-foreground shadow-lg">
-        <h2 id="typed-confirm-title" className="text-base font-semibold tracking-tight">{title}</h2>
-        <p id="typed-confirm-body" className="text-sm leading-[21px] text-muted-fg">{body}</p>
-        <label className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium">Type {word} to confirm</span>
-          <input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={enter} autoComplete="off" spellCheck={false}
-            className="h-9 rounded-md border border-input bg-background px-2.5 font-mono text-[13px]" />
-        </label>
-        {runs && <div className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={runs}>Runs: {runs}</div>}
-        <div className="flex justify-end gap-2">
-          <Button data-safe="" variant="outline" onClick={onClose}>{keep}</Button>
-          <WriteButton variant="primary" disabled={!ok} onClick={() => onConfirm(typed)}>{confirm}</WriteButton>
-        </div>
-      </div>
-    </div>
+    <WriteDialog name="typed-confirm" title={title} body={body} keep={keep} onClose={onClose}
+      action={<WriteButton variant="primary" disabled={!ok} onClick={() => onConfirm(typed)}>{confirm}</WriteButton>}>
+      <label className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium">Type {word} to confirm</span>
+        <input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={enter} autoComplete="off" spellCheck={false}
+          className="h-9 rounded-md border border-input bg-background px-2.5 font-mono text-[13px]" />
+      </label>
+      {runs && <div className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={runs}>Runs: {runs}</div>}
+    </WriteDialog>
   );
 }
 

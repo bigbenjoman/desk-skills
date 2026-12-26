@@ -8,7 +8,7 @@ import { Hold, Unanswered } from './loading.jsx';
 import { Afresh, BoardHead, BoardTable, Callout, CELL, GUTTER, ROW, Tag, TextLink } from './boards.jsx';
 import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
-import { heldLine, RestartButton, RestartDialog, useRestart } from './restart.jsx';
+import { heldLine, RestartButton, useHeld } from './restart.jsx';
 import { Command, clock } from './system.jsx';
 import { plural } from './words.js';
 
@@ -52,7 +52,7 @@ export function Evidence({ row }) {
   );
 }
 
-function NextAction({ row, go, routes, restart }) {
+function NextAction({ row, go, routes }) {
   const repos = row.state === 'failed' && routes.decisions ? row.repos ?? [] : [];
   const link = row.link && (
     <a href={row.link} title="Opens in your browser" onClick={(e) => { e.preventDefault(); window.desk?.openExternal?.(row.link); }} className="font-medium text-focus hover:underline">See the check ↗</a>
@@ -62,7 +62,7 @@ function NextAction({ row, go, routes, restart }) {
   return (
     <div className="flex flex-col items-start gap-1.5">
       {row.fix && <p className="m-0 leading-5 break-words" data-fix="">{row.fix}</p>}
-      {row.id === 'memory' && <RestartButton restart={restart} place="restart-memory" />}
+      {row.id === 'memory' && <RestartButton place="restart-memory" />}
       {row.run && <div className="w-full" data-run=""><Command text={row.run} /></div>}
       {link}
       {repos.map((repo) => <TextLink key={repo} data-place={`decisions-${row.id}-${repo}`} onClick={() => go?.(decisionsPath(repo, row.id))}>Review {repo} decisions</TextLink>)}
@@ -95,11 +95,11 @@ function HeadroomRow({ machine, go, routes }) {
 }
 
 // What Desk itself holds, with the button that frees it: a reading too, and so not counted either.
-function DeskMemoryRow({ restart }) {
-  const read = Number.isFinite(restart.server) || Number.isFinite(restart.app);
+function DeskMemoryRow({ held }) {
+  const read = Number.isFinite(held.server) || Number.isFinite(held.app);
   return (
-    <CheckRow id="desk-memory" name="Desk memory" tag={read ? ['Measured', 'neutral'] : ['Unknown', 'neutral']} next={<RestartButton restart={restart} place="restart" />}>
-      <p className="m-0 leading-5 tabular-nums" data-line="">{heldLine(restart)}</p>
+    <CheckRow id="desk-memory" name="Desk memory" tag={read ? ['Measured', 'neutral'] : ['Unknown', 'neutral']} next={<RestartButton place="restart" />}>
+      <p className="m-0 leading-5 tabular-nums" data-line="">{heldLine(held)}</p>
     </CheckRow>
   );
 }
@@ -114,7 +114,7 @@ const COLS = [{ name: 'Check', w: 14 }, { name: 'State', w: 11 }, { name: 'Evide
 export function Health({ snapshot, go, routes = {}, get = (u, o) => fetch(u, o) }) {
   // A read that fails after one answered keeps that answer and says nothing (connection.jsx useRead).
   const read = useRead(get, '/api/health', `${snapshot?.at} ${snapshot?.health?.rev}`, "desk can't read the health checks.");
-  const restart = useRestart(get);
+  const held = useHeld(get);
   const h = read?.body ?? null;
   const error = read?.error ?? null;
   const failing = h?.rows.filter((r) => r.state === 'failed' && r.id !== 'desk') ?? [];
@@ -138,15 +138,14 @@ export function Health({ snapshot, go, routes = {}, get = (u, o) => fetch(u, o) 
             )}
             <BoardTable label="Checks" cols={COLS}>
               <tbody>
-                {rows.map((r) => <CheckRow key={r.id} id={r.id} name={r.name ?? r.id} tag={stateOf(r)} next={<NextAction row={r} go={go} routes={routes} restart={restart} />}><Evidence row={r} /></CheckRow>)}
+                {rows.map((r) => <CheckRow key={r.id} id={r.id} name={r.name ?? r.id} tag={stateOf(r)} next={<NextAction row={r} go={go} routes={routes} />}><Evidence row={r} /></CheckRow>)}
                 <HeadroomRow machine={snapshot?.machine} go={go} routes={routes} />
-                <DeskMemoryRow restart={restart} />
+                <DeskMemoryRow held={held} />
               </tbody>
             </BoardTable>
           </Afresh>
         )}
       </div>
-      {restart.asking && <RestartDialog asking={restart.asking} confirm={restart.confirm} close={restart.close} />}
     </main>
   );
 }

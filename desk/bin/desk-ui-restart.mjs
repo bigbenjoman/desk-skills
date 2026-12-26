@@ -2,18 +2,20 @@
 // may restart now, and launchd restarting it. It restarts com.desk-skills.ui and nothing else, so the
 // workers, the supervisors and the pty daemon's terminals, which are other jobs' processes, keep running.
 // Desk.app restarts itself once it sees this server go (desk/shell/app.mjs desk:restart).
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mb } from './desk-ui-timing.mjs';
 
 // How long launchd has to stop this server, once it said it would, before the restart counts as failed.
 const GONE_MS = 10 * 1000;
 
-// `launchctl kickstart -k <target>` -> { exit, said }. In a process group of its own, as launchd ends the
-// server's group with it.
+// `launchctl kickstart -k <target>` -> { exit, said }, `exit` null where it did not run or was ended. In a
+// process group of its own, as launchd ends the server's group with it: spawn's, as execFile takes no `detached`.
 const kickstart = (target) => new Promise((resolve) => {
-  execFile('launchctl', ['kickstart', '-k', target], { detached: true, timeout: 10_000 }, (e, stdout, stderr) => {
-    resolve({ exit: e ? (Number.isInteger(e.code) ? e.code : null) : 0, said: String(stderr || stdout || '').trim() });
-  });
+  const child = spawn('launchctl', ['kickstart', '-k', target], { detached: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
+  let said = '';
+  for (const out of [child.stdout, child.stderr]) out.setEncoding('utf8').on('data', (text) => { said += text; });
+  child.on('error', (e) => resolve({ exit: null, said: e.message }));
+  child.on('close', (exit) => resolve({ exit, said: said.trim() }));
 });
 
 // `target` is the launchd job, `jobPid()` the pid it runs as, `rss()` this server's resident memory,
@@ -25,13 +27,13 @@ const kickstart = (target) => new Promise((resolve) => {
 //   ask(loseTurns) null once accepted, from when no write starts, else [status, code, message]
 //   run()          has launchd restart the server: called once the acceptance has been answered
 //   began, ended   a write request's start and end; `closed()` is whether writes are refused
-export function makeRestart({ target, jobPid, rss, turns, settling, audit, kick = kickstart, pid = process.pid, goneMs = GONE_MS }) {
+export function makeRestart({ target, jobPid, rss, turns, settling, audit, goneMs = GONE_MS }) {
   const writes = new Set();
   let asked = false, failed = null;
   const refusal = () => {
     if (asked) return [409, 'restarting', 'Desk is already restarting.'];
     if (writes.size || settling()) return [409, 'writing', 'Desk is still running a command. Try again once it has finished.'];
-    if (jobPid() !== pid) return [409, 'job', "macOS isn't running Desk's server as its own job, so Desk can't restart it. Run ./install.sh in desk-skills, then try again."];
+    if (jobPid() !== process.pid) return [409, 'job', "macOS isn't running Desk's server as its own job, so Desk can't restart it. Run ./install.sh in desk-skills, then try again."];
     return null;
   };
   const fail = (why) => { asked = false; failed = why; };
@@ -53,7 +55,7 @@ export function makeRestart({ target, jobPid, rss, turns, settling, audit, kick 
       return null;
     },
     async run() {
-      const { exit, said } = await kick(target);
+      const { exit, said } = await kickstart(target);
       if (exit !== 0) {
         audit(['launchctl', 'kickstart', '-k', target], exit);
         fail(`macOS didn't restart Desk's server${said ? `: ${said}` : '.'}`);

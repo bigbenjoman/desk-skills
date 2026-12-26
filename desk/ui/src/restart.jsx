@@ -2,11 +2,11 @@
 // to free it. The server says whether it may restart (desk/bin/desk-ui-restart.mjs); what a restart would
 // lose, a conversation's running turn or text not sent, is confirmed first; and Desk.app opens again on
 // Health once the server has gone (desk/shell/app.mjs desk:restart). A refusal or a failure is a dialog,
-// so neither moves a row.
-import { useEffect, useRef, useState } from 'react';
+// so neither moves a row, and is said on whichever screen is open by then: launchd can take seconds.
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { expectRestart } from './connection.jsx';
 import { hasUnsent } from './kept.js';
-import { Button, useDialog, WriteButton } from './system.jsx';
+import { WriteButton, WriteDialog } from './system.jsx';
 import { plural } from './words.js';
 
 const ROUTE = '/api/restart';
@@ -20,28 +20,16 @@ async function ask(get, options) {
   try { const r = await get(ROUTE, options); return { status: r.status, body: await r.json().catch(() => null) }; } catch { return { status: 0, body: null }; }
 }
 
-// { server, app, busy, asking, press, confirm, close }: the two figures in MB (undefined until read, null
-// where one can't be), whether a restart is under way, the dialog open ({ turns, text } to confirm, or
-// { why } a restart did not happen) or null, and the button's and the dialog's actions.
-export function useRestart(get, desk = globalThis.window?.desk) {
-  const [held, setHeld] = useState({});
+// { busy, press }: whether a restart is under way, and the button's action.
+const Restart = createContext({ busy: false, press: () => {} });
+
+// Around every screen, so a restart and its dialog outlast the one it was asked for on. `asking` is the
+// dialog open: { turns, text } to confirm, { why } a restart did not happen, or null.
+export function RestartDesk({ get, desk, children }) {
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(null);
-  const live = useRef(true);
-  const from = useRef(get);
-  from.current = get;
-  useEffect(() => {
-    live.current = true;
-    const read = async () => {
-      const [server, app] = await Promise.all([ask(from.current),Promise.resolve(desk?.memory?.()).catch(() => null)]);
-      if (live.current) setHeld({ server: server.body?.server_mb ?? null, app: app ?? null });
-    };
-    read();
-    const timer = setInterval(read, EVERY_MS);
-    return () => { live.current = false; clearInterval(timer); };
-  }, []);
 
-  const stop = (next) => { if (live.current) { setBusy(false); setAsking(next); } };
+  const stop = (next) => { setBusy(false); setAsking(next); };
   const restart = async (lost) => {
     setAsking(null);
     setBusy(true);
@@ -64,38 +52,52 @@ export function useRestart(get, desk = globalThis.window?.desk) {
     const lost = { turns: body.turns, text: hasUnsent() };
     return lost.turns || lost.text ? stop(lost) : restart(lost);
   };
-  return { ...held, busy, asking, press, confirm: () => restart(asking), close: () => setAsking(null) };
+  return (
+    <Restart.Provider value={{ busy, press }}>
+      {children}
+      {asking && <RestartDialog asking={asking} confirm={() => restart(asking)} close={() => setAsking(null)} />}
+    </Restart.Provider>
+  );
 }
 
 // Never disabled while it restarts (`press` then does nothing), so a dialog that follows gives it the focus back.
-export function RestartButton({ restart, place }) {
-  return <WriteButton variant="outline" data-place={place} aria-busy={restart.busy || undefined} onClick={restart.press}>{restart.busy ? 'Restarting…' : 'Restart Desk'}</WriteButton>;
+export function RestartButton({ place }) {
+  const { busy, press } = useContext(Restart);
+  return <WriteButton variant="outline" data-place={place} aria-busy={busy || undefined} onClick={press}>{busy ? 'Restarting…' : 'Restart Desk'}</WriteButton>;
+}
+
+// { server, app }: what each holds now in MB, undefined until read, null where it can't be.
+export function useHeld(get, desk = globalThis.window?.desk) {
+  const [held, setHeld] = useState({});
+  const from = useRef(get);
+  from.current = get;
+  useEffect(() => {
+    let live = true;
+    const read = async () => {
+      const [server, app] = await Promise.all([ask(from.current), Promise.resolve(desk?.memory?.()).catch(() => null)]);
+      if (live) setHeld({ server: server.body?.server_mb ?? null, app: app ?? null });
+    };
+    read();
+    const timer = setInterval(read, EVERY_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, []);
+  return held;
 }
 
 const figure = (name, mb) => `${name} ${mb === undefined ? '…' : mb === null ? 'not measured' : `${mb} MB`}`;
 export const heldLine = ({ server, app }) => `${figure('Server', server)} · ${figure('app', app)}`;
 
-const SAFE = "Workers, supervisors and open terminals keep running.";
-export function RestartDialog({ asking, confirm, close }) {
-  const [box, backdrop] = useDialog('[data-safe]', close);
+function RestartDialog({ asking, confirm, close }) {
   const { why, turns, text } = asking;
   return (
-    <div {...backdrop} className="fixed inset-0 z-50 flex items-center justify-center bg-overlay">
-      <div ref={box} role="alertdialog" aria-modal="true" aria-labelledby="restart-title" aria-describedby="restart-body"
-        className="flex w-[480px] flex-col gap-3.5 rounded-[10px] border border-border bg-popover px-6 pt-5.5 pb-5 text-foreground shadow-lg">
-        <h2 id="restart-title" className="text-base font-semibold tracking-tight">{why ? "Desk didn't restart" : 'Restart Desk?'}</h2>
-        <div id="restart-body" className="flex flex-col gap-1.5 text-sm leading-[21px] text-muted-fg">
-          {why ? <p className="break-words">{why}</p> : <>
-            {turns > 0 && <p>{turns === 1 ? 'A conversation has a turn running. That turn will be lost.' : `${plural(turns, 'conversation')} have a turn running. Those turns will be lost.`}</p>}
-            {text && <p>You have an Inbox answer typed but not sent. That text will be lost.</p>}
-            <p>{SAFE}</p>
-          </>}
+    <WriteDialog role="alertdialog" name="restart" title={why ? "Desk didn't restart" : 'Restart Desk?'} keep={why ? 'Close' : 'Keep working'} onClose={close}
+      action={!why && <WriteButton variant="primary" onClick={confirm}>Restart Desk</WriteButton>}
+      body={why ? <p className="break-words">{why}</p> : (
+        <div className="flex flex-col gap-1.5">
+          {turns > 0 && <p>{turns === 1 ? 'A conversation has a turn running. That turn will be lost.' : `${plural(turns, 'conversation')} have a turn running. Those turns will be lost.`}</p>}
+          {text && <p>You have an Inbox answer typed but not sent. That text will be lost.</p>}
+          <p>Workers, supervisors and open terminals keep running.</p>
         </div>
-        <div className="flex justify-end gap-2">
-          <Button data-safe="" variant="outline" onClick={close}>{why ? 'Close' : 'Keep working'}</Button>
-          {!why && <WriteButton variant="primary" onClick={confirm}>Restart Desk</WriteButton>}
-        </div>
-      </div>
-    </div>
+      )} />
   );
 }

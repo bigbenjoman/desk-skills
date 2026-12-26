@@ -11,6 +11,7 @@ import { OFFLINE_SINCE } from './tray.jsx';
 import { client, FRESH_MS, KEPT_HEADER, useSavedShown } from './resources.js';
 import { HistoryScreen, useHistory } from './history.jsx';
 import { usePreload } from './preload.js';
+import { RestartDesk } from './restart.jsx';
 
 // Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
 // (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
@@ -244,7 +245,9 @@ export default function App({ deps = {} }) {
   return (
     <Prefs.Provider value={prefs}>
       <Writes.Provider value={blockedIn(c.view)}>
-        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} desk={desk} Events={deps.Events ?? globalThis.EventSource} />
+        <RestartDesk get={get} desk={desk}>
+          <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} desk={desk} Events={deps.Events ?? globalThis.EventSource} />
+        </RestartDesk>
         <Toast text={c.toast} onDismiss={c.dismiss} />
       </Writes.Provider>
     </Prefs.Provider>

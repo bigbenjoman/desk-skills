@@ -16,7 +16,7 @@ import { useNow } from './usage-figures.js';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
-import { DRAFT, keep, keptList, useKept } from './kept.js';
+import { DRAFT, draftSent, keep, keptList, useKept } from './kept.js';
 import { useWritesBlocked } from './connection.jsx';
 import { ticketPath } from './routes.js';
 import { client, INBOX_KEY, rememberAnswer, ticketUrl, useSaved } from './resources.js';
@@ -1375,9 +1375,9 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   };
   const ticketRoute = (item, what) => `tickets/${encodeURIComponent(item.key)}/${what}`;
   // `confirm`, the repo's name as typed, goes with an answer that grants the whole batch.
-  const record = (item, option, text, confirm) => {
+  const record = async (item, option, text, confirm) => {
     const approving = confirm !== undefined;
-    return post(item, ticketRoute(item, 'record'),
+    const sent = await post(item, ticketRoute(item, 'record'),
       { action: option.action, ...(text === undefined ? {} : { text }), batch: item.batch, ...(approving ? { confirm } : {}) },
       { action: option.action, approving }, 'recorded', (res) => {
         // An item settled elsewhere since the list was read: nothing recorded, and nothing left to answer.
@@ -1388,6 +1388,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         if (res.phase === 'done' && STILL_LISTED.test(res.out)) return { ...res, phase: 'kept' };
         return res;
       });
+    if (sent.phase === 'done') draftSent(questionKey(item));
+    return sent;
   };
   // A park's write, approved as written: answer.mjs --approve through the answer route, with the hash of
   // the text shown, which the server refuses once the park holds another. The hash, not the text, so a
