@@ -55,7 +55,8 @@ A suite that reads a directory rather than naming files says so with a `# covers
 which it also turns on in an autopilot worker, `DESK_AUTOPILOT_WORKER=1`, so a worker's run fails
 rather than skips where shellcheck or desk's Playwright is missing, and CI's `DESK_REQUIRE_CFN_LINT`,
 which it does not: CI never takes `test_github_relay.mjs` as passed locally),
-`AUTOPILOT_*` variables (it sets its own three switches off) or `DATABASE_URL` and `DIRECT_DATABASE_URL`,
+`AUTOPILOT_*` variables (it sets its own three switches off), `DATABASE_URL` and `DIRECT_DATABASE_URL`, or
+the calling session's `CLAUDE*`, `ANTHROPIC_*`, `CODEX_*`, `OPENAI_*` and `DISABLE_COMPACT`,
 so a desk worker's environment cannot reach a suite.
 
 `bash tests/compare_pass.sh <base> [<head>]` shows whether a change moved what `pass.mjs` does. It
