@@ -49,18 +49,22 @@ const unexpected = (why) => { throw new Unexpected(why); };
 const SAID = { timeout: 'did not answer in time', transport_error: 'could not be reached', redirect: 'answered with a redirect', response_too_large: 'answered with more than Desk will read' };
 const said = (e) => SAID[e.reason] ?? `answered ${e.http}`;
 
-// get(url, { absent, ...boundedFetch's own options, headers }): one answer's text at a time, a passing failure tried again.
-// A 404 is null with `absent`. Throws Incomplete.
+// get(url, { headers, ...boundedFetch's own options }): one answer's text at a time, a passing failure tried again. With
+// `absent`, a 404 that says the page was never captured is null, and any other is no answer. Throws Incomplete.
+const NEVER_CAPTURED = /no captures found/i;
 function reader({ fetch, sleep, clock }) {
   let failed = 0, asked = false;
-  return async (url, { absent = false, headers = {}, ...options } = {}) => {
+  return async (url, { headers = {}, ...options } = {}) => {
     const what = url.startsWith(INDEX) ? "the archive's index" : "the archive's store of pages";
     for (;;) {
       if (asked) await sleep(PAUSE_MS);
       asked = true;
-      try { return (await boundedFetch(url, { method: 'GET', headers: { 'user-agent': 'desk', ...headers } }, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES, fetch, ...options })).text; } catch (e) {
+      try {
+        const got = await boundedFetch(url, { method: 'GET', headers: { 'user-agent': 'desk', ...headers } }, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES, fetch, ...options });
+        if (got.status !== 404) return got.text;
+        return NEVER_CAPTURED.test(got.text) ? null : incomplete(`${what} answered 404`);
+      } catch (e) {
         if (!(e instanceof FetchRefused)) throw e;
-        if (absent && e.http === 404) return null;
         const wait = passing(e) ? WAITS_MS[failed] : undefined, delay = retryAfterMs(e.headers?.get('retry-after'), clock()) ?? 0;
         failed += 1;
         if (wait === undefined || delay > WAITS_MS.at(-1)) incomplete(`${what} ${said(e)}${failed > 1 ? `, after ${failed} failed tries` : ''}`);

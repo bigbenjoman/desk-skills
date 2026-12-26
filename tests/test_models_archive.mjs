@@ -147,6 +147,7 @@ for (const [name, day] of [['older', '2026-12-23'], ['newer', '2026-11-01']]) {
     ['is overloaded', (url) => (url.includes('-index?') ? answer(503) : null), 5, "the archive's index answered 503, after 4 failed tries"],
     ['cannot be reached', () => { throw new Error('no route'); }, 4, "the archive's index could not be reached, after 4 failed tries"],
     ['asks for a long wait', () => answer(429, '', { 'retry-after': '3600' }), 1, "the archive's index answered 429"],
+    ['is not up yet for a crawl', (url) => (url.includes('-index?') ? answer(404, '<html>Not Found') : null), 2, "the archive's index answered 404"],
     ['refuses', () => answer(403), 1, "the archive's index answered 403"],
     ['sends it elsewhere', () => answer(302, '', { location: 'https://artificialanalysis.ai/' }), 1, "the archive's index answered with a redirect"],
     ['answers with a web page', () => answer(200, '<html>'), 1, "the archive's index gave an answer that isn't in the form Desk expects"],
