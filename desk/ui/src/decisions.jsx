@@ -6,10 +6,10 @@
 // /decisions is every repo's, /decisions/<repo> one repo's, and /decisions/<repo>/<check> one repo's
 // opened from a health check (health.jsx decisionsPath), whose evidence stays above them.
 import { Hold, Unanswered } from './loading.jsx';
-import { Afresh, BoardHead, BoardTable, Callout, CELL, Filters, GUTTER, NoMatches, RepoLink, repoNames, RepoTabs, ROW, Tag, TextLink, useFilter } from './boards.jsx';
+import { Afresh, BoardHead, BoardTable, Callout, CELL, Filters, GUTTER, NoMatches, RepoLink, RepoTabs, ROW, Tag, TextLink, useFilter, useRepoNames } from './boards.jsx';
 import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
-import { Evidence } from './health.jsx';
+import { Evidence, shapeOf } from './health.jsx';
 import { clock } from './system.jsx';
 import { stateOf, TAG_TONE } from './ticket.jsx';
 import { ticketPath, workerPath } from './routes.js';
@@ -75,15 +75,14 @@ function Decision({ d, now, snapshot, go, routes }) {
   );
 }
 
-// The health check the decisions were opened from, as it reads now.
-function Incident({ id, get, snapshot, go }) {
-  const read = useRead(get, '/api/health', `${snapshot?.at} ${snapshot?.health?.rev}`, "desk can't read the health checks.");
-  const row = read?.body?.rows.find((r) => r.id === id) ?? null;
+// The health check the decisions were opened from (`row`), as the health read has it now. `shape` is what its
+// evidence says, which is drawn afresh with it.
+function Incident({ id, read, row, shape, go }) {
   return (
     <Callout tone={row?.state === 'failed' ? 'warn' : 'plain'} data-incident={id} role="region" aria-label={`Health check ${id}`}>
       <div className="flex items-start gap-3">
         <b className="shrink-0 font-semibold">{row?.name ?? id}{row?.state === 'ok' ? ' passes now' : ''}</b>
-        <div className="min-w-0 flex-1">
+        <div key={shape} className="min-w-0 flex-1 tabular-nums">
           {row ? <Evidence row={row} /> : read?.error ? <Unanswered error={read.error} retry={() => readAgain('/api/health')} />
             : read ? <p className="m-0">The latest health read does not list this check.</p> : <Hold className="h-5 w-full" />}
         </div>
@@ -95,41 +94,53 @@ function Incident({ id, get, snapshot, go }) {
 
 const COLS = [{ name: 'Ticket', w: 12 }, { name: 'Repository', w: 14 }, { name: 'Stage', w: 14 }, { name: 'Disposition', w: 13 }, { name: 'Reason', w: 37 }, { name: 'Inspect', w: 10 }];
 
-export function Decisions({ path = '/decisions', go, routes = {}, snapshot, get = (u, o) => fetch(u, o) }) {
+export function Decisions({ path = '/decisions', go, routes = {}, snapshot, sized = snapshot != null, get = (u, o) => fetch(u, o) }) {
   const [repo = null, check = null] = path.split('/').slice(2).filter(Boolean).map(decoded);
   const read = useRead(get, '/api/decisions', `${snapshot?.at} ${snapshot?.decisions?.rev}`, "desk can't read the decisions.");
   const d = read?.body ?? null;
   const error = read?.error ?? null;
+  const health = useRead(get, check ? '/api/health' : null, `${snapshot?.at} ${snapshot?.health?.rev}`, "desk can't read the health checks.");
+  const incident = health?.body?.rows.find((r) => r.id === check) ?? null, shape = check && shapeOf([!!health, health?.error, incident]);
   const filter = useFilter('decisions-filter');
   const inRepo = (d?.items ?? []).filter((i) => !repo || i.repo === repo).map((i) => ({ i, now: whereNow(snapshot, i.repo, i.ticket) }));
   const shown = inRepo.filter(({ i, now }) => filter.keeps([i.ticket, i.repo, i.question, i.chose, ...(i.options ?? []), now.stage, now.word], now.word));
   const nowOf = new Map(shown.map(({ i, now }) => [i, now]));
   const groups = byTicket(shown.map(({ i }) => i));
+  const repos = useRepoNames(snapshot, d?.items, repo, sized);
+  // What sets the height of the rows: a call that says something new, or a ticket's state in more words, can
+  // take another line, moving every row under it and the line that closes the page.
+  const rowsBy = JSON.stringify([d?.items, inRepo.map(({ now }) => now.word)]);
   return (
     <main className="flex h-full min-h-0 flex-col" aria-label="Decisions">
       <BoardHead title="Decisions" line={d && `${d.items.length} since ${sinceText(d)}`} url="/api/decisions" data-sub="" />
       <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-auto pb-6 ${GUTTER}`}>
-        {check && <Incident id={check} get={get} snapshot={snapshot} go={go} />}
-        <RepoTabs label="Decisions by repository" all="All decisions" base="/decisions" repos={repoNames(snapshot, d?.items, repo)} current={repo} go={go} />
-        <Filters noun="decisions" by="disposition" filter={filter} groups={inRepo.map(({ now }) => now.word)} n={d ? shown.length : null} />
-        {!d && !error && <Hold className="h-9 w-full shrink-0" />}
-        {error && <Unanswered error={error} retry={() => readAgain('/api/decisions')} />}
-        {d && !inRepo.length && <p className="m-0 text-[13px] text-muted-fg" data-empty="">No decisions taken{repo ? ` in ${repo}` : ''} since {sinceText(d)}.</p>}
-        {inRepo.length > 0 && !shown.length && <NoMatches clear={filter.clear} />}
-        {/* A call that says something new can take another line, moving every row under it, so the rows are
-            then drawn afresh together. */}
-        {groups.length > 0 && (
-          <Afresh by={JSON.stringify(d.items)}>
-            <BoardTable label="Decisions" cols={COLS}>
-              {groups.map((g) => (
-                <tbody key={`${g.repo} ${g.ticket}`} aria-label={`${g.ticket ?? 'No ticket'} in ${g.repo}`} data-group={g.ticket ?? ''}>
-                  {g.items.map((i) => <Decision key={i.id} d={i} now={nowOf.get(i)} snapshot={snapshot} go={go} routes={routes} />)}
-                </tbody>
-              ))}
-            </BoardTable>
-          </Afresh>
-        )}
-        {routes.models && <p className="m-0 text-[13px] text-muted-fg">These are the calls Desk took for you. <TextLink data-place="routing" onClick={() => go?.(ROUTING)}>See what each ticket waits for →</TextLink></p>}
+        {check && <Incident id={check} read={health} row={incident} shape={shape} go={go} />}
+        {/* The evidence takes the lines its words need, so what is under it is drawn afresh when they change. */}
+        <Afresh by={shape} className="flex flex-col gap-4">
+          <RepoTabs label="Decisions by repository" all="All decisions" base="/decisions" repos={repos} current={repo} go={go} />
+          <Filters noun="decisions" by="disposition" filter={filter} groups={inRepo.map(({ now }) => now.word)} n={d ? shown.length : null} />
+          {!d && !error && <Hold className="h-9 w-full shrink-0" />}
+          {error && <Unanswered error={error} retry={() => readAgain('/api/decisions')} />}
+          {d && !inRepo.length && <p className="m-0 text-[13px] text-muted-fg" data-empty="">No decisions taken{repo ? ` in ${repo}` : ''} since {sinceText(d)}.</p>}
+          {inRepo.length > 0 && !shown.length && <NoMatches clear={filter.clear} />}
+          {groups.length > 0 && (
+            <Afresh by={rowsBy}>
+              <BoardTable label="Decisions" cols={COLS}>
+                {groups.map((g) => (
+                  <tbody key={`${g.repo} ${g.ticket}`} aria-label={`${g.ticket ?? 'No ticket'} in ${g.repo}`} data-group={g.ticket ?? ''}>
+                    {g.items.map((i) => <Decision key={i.id} d={i} now={nowOf.get(i)} snapshot={snapshot} go={go} routes={routes} />)}
+                  </tbody>
+                ))}
+              </BoardTable>
+            </Afresh>
+          )}
+          {/* Under rows not read yet it would be pushed down as they arrive, so it waits for them. */}
+          {routes.models && (d || error) && (
+            <Afresh by={`${error} ${rowsBy}`}>
+              <p className="m-0 text-[13px] text-muted-fg" data-closing="">These are the calls Desk took for you. <TextLink data-place="routing" onClick={() => go?.(ROUTING)}>See what each ticket waits for →</TextLink></p>
+            </Afresh>
+          )}
+        </Afresh>
       </div>
     </main>
   );

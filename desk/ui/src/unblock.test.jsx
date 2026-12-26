@@ -156,6 +156,26 @@ describe('the Queue by root', () => {
     expect([...document.querySelectorAll('[data-row]')].map((r) => r.dataset.row)).toEqual(VIEW.items.filter((i) => i.state === 'Put off').map((i) => i.key));
   });
 
+  it('AC1 a newer map that says something new is drawn afresh, each group left open or shut as it was (DS-1974)', async () => {
+    const { s } = await open(`/repos/${SLUG}`);
+    await press('By root');
+    const title = 'Failing checks, #52', count = () => group(title).querySelector('[data-holds]');
+    const button = () => within(group(title)).getByRole('button', { name: /^(Show|Hide)/ }), table = () => group(title).querySelector('[data-sideways]');
+    await press(`Show 2 tickets: ${title}`);
+    button().focus();
+    table().scrollLeft = 40;
+    const again = (map) => act(async () => { s.map = map; await client.refetchQueries({ queryKey: [`/api/unblock/${SLUG}`] }); });
+    const was = count();
+    await again(mapBody(VIEW, { updating: true }));
+    expect(was.isConnected).toBe(true);
+    // One of the first group's tickets is now this one's, so both counts change.
+    const [, one] = VIEW.items, to = VIEW.roots[1].id;
+    await again(mapBody({ ...VIEW, items: VIEW.items.map((i) => (i === one ? { ...i, root: to, roots: [to] } : i)) }));
+    expect(was.isConnected).toBe(false);
+    expect([count().textContent, button().getAttribute('aria-expanded'), document.activeElement, table().scrollLeft]).toEqual(['3', 'true', button(), 40]);
+    expect([...document.querySelectorAll('[data-root-group] [aria-expanded]')].map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'true', 'false', 'false', 'false']);
+  });
+
   it("a named batch's Queue holds only its own tickets", () => {
     const map = mapBody({ ...VIEW, items: VIEW.items.map((i) => (i.key === 'DEMO-142' ? { ...i, batch: 'DEMO-9' } : i)) });
     expect(groupsOf(map, 'DEMO-9').groups.map((g) => [g.row.title, g.items.map((i) => i.key)])).toEqual([['Epic pull request, #40', ['DEMO-142']]]);

@@ -2,7 +2,7 @@
 // (screen-spec §6.7), the Usage tab's tokens by day and top tickets (§11.1) and the Bills tab (§11.2).
 // The figures are token-log.mjs's and desk-q-model.mjs billsJson's; this file only words and draws them.
 import { useRef, useState } from 'react';
-import { BoardTable, CELL, GUTTER, ROW, Summary } from './boards.jsx';
+import { Afresh, BoardTable, CELL, GUTTER, ROW, Summary } from './boards.jsx';
 import { Field, Hold, PaneHead, ResourceStamp, Unanswered } from './loading.jsx';
 import { useRead } from './fetch-json.js';
 import { TicketLink } from './frame.jsx';
@@ -225,15 +225,19 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
         );
   } else {
     const series = view === 'model' && tk && !tk.empty ? modelSeries(tk.by_day) : KINDS;
+    const unknown = t?.unknown > 0 ? ` · ${t.unknown} unknown, not counted${exceptCost(t.usd_only)}` : '';
+    const unpriced = t?.unpriced > 0 ? ` · ${plural(t.unpriced, 'Codex round')} with no known cost` : '';
+    const total = t && `Tokens ${mtok(t.total)} · Notional ${money(t.usd)} · ${plural(t.rounds, 'round')}`;
     body = !read ? <ChartHold />
       : !tk ? <BlankChart><Failed retry={retry}>{read.error ?? UNREADABLE}</Failed></BlankChart>
         : tk.empty ? <BlankChart><p data-tokens-state="empty" className="m-0">{NO_HISTORY}</p></BlankChart>
           : (
             <>
-              <p key={`${t.total} ${t.usd} ${t.rounds}`} className="m-0" data-tokens-total="">
-                {`Tokens ${mtok(t.total)} · Notional ${money(t.usd)} · ${plural(t.rounds, 'round')}`}
-                {t.unknown > 0 && <span className="text-muted-fg">{` · ${t.unknown} unknown, not counted${exceptCost(t.usd_only)}`}</span>}
-                {t.unpriced > 0 && <span className="text-muted-fg">{` · ${plural(t.unpriced, 'Codex round')} with no known cost`}</span>}
+              {/* One line, as its hold is, cut in a narrow window (its title has the rest). */}
+              <p key={`${t.total} ${t.usd} ${t.rounds}`} className="m-0 truncate" title={`${total}${unknown}${unpriced}`} data-tokens-total="">
+                {total}
+                {unknown && <span className="text-muted-fg">{unknown}</span>}
+                {unpriced && <span className="text-muted-fg">{unpriced}</span>}
               </p>
               {t.rounds ? <Chart days={tk.by_day} series={series} part={view === 'model' ? MODEL_PART : KIND_PART} />
                 : <NoChart>{`No worker finished in ${shown} in the last ${drawn.days} days.`}</NoChart>}
@@ -242,7 +246,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
           );
   }
   return (
-    <section aria-labelledby="tokens-by-day" className="rounded-lg border border-border">
+    <section aria-labelledby="tokens-by-day" className="min-w-0 rounded-lg border border-border">
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
         <h2 id="tokens-by-day" className="text-[13px] font-semibold">Tokens by day</h2>
         <span className="text-[12.5px] text-muted-fg">{`· last ${shownDays} days · ${shown}`}</span>
@@ -462,8 +466,10 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
   const share = (r) => (bare(r) ? '–' : unread || r.total == null ? <UnknownBill /> : b.total > 0 ? `${Math.round((r.total / b.total) * 100)}%` : '0%');
   const figures = [{ id: 'total', label: unread ? 'Charged so far' : 'Charged', sub: unread ? `${plural(unread, 'bill')} not read` : null, value: charge(b.total, unread) },
     ...(b.suppliers ?? []).map((s) => ({ id: s.supplier, label: s.label, sub: s.unread && s.total ? 'So far' : null, value: charge(s.total, s.unread) }))];
+  // The words that say how tall each part is: when a newer read changes one, all of it is drawn afresh.
+  const words = JSON.stringify([figures.map((f) => [f.label, f.sub]), b.stale, b.rows.map((r) => r.note), b.total_note, zero.length]);
   return (
-    <div className={`flex flex-col gap-4 py-4.5 ${GUTTER}`}>
+    <div className={`py-4.5 ${GUTTER}`}><Afresh by={words} className="flex flex-col gap-4">
       <h2 className="m-0 text-[17px] font-semibold tracking-tight" data-bills-header="">{`Bills${b.month ? ` · ${b.month}` : ''}`}</h2>
       {/* Drawn afresh with new figures, so none is seen to move. */}
       <Summary key={b.header} items={figures} data-bills-summary="" />
@@ -516,7 +522,7 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
           {`${zeros ? 'Hide' : 'Show'} ${plural(zero.length, 'project')} at $0.00`}
         </button>
       )}
-    </div>
+    </Afresh></div>
   );
 }
 // As desk-q's Costs screen writes a charge: $1,234.56.

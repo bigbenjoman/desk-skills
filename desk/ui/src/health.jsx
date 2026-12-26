@@ -107,7 +107,7 @@ function DeskMemoryRow({ held }) {
 // What the rows say, but for the digits, which are all one width. A row that says something new can take
 // another line or lose its command, moving every row under it, so the rows are then drawn afresh together;
 // a time, a count or the disk's GB moving on by a digit leaves them be.
-const shapeOf = (rows) => JSON.stringify(rows).replace(/\d/g, '0');
+export const shapeOf = (rows) => JSON.stringify(rows).replace(/\d/g, '0');
 
 const COLS = [{ name: 'Check', w: 14 }, { name: 'State', w: 11 }, { name: 'Evidence', w: 42 }, { name: 'Next action', w: 33 }];
 
