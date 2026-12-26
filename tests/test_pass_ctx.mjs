@@ -174,6 +174,16 @@ const fakeWriter = ({ direct = false, refuse = null } = {}) => {
   t('DS-1965 AC5 a state=done the writer refused is its ticket\'s reason', reasons(fakeWriter({ refuse: why }), (c) => c.q('set', 'ABC-1', 'state=done')),
     j({ 'ABC-1': `its queue write was refused, so its state=done was not recorded: ${why}` }));
   t('DS-1965 AC5 a refused write of another field is none', reasons(fakeWriter({ refuse: why }), (c) => c.q('set', 'ABC-1', 'stage=2/9')), '{}');
+  // The end-of-pass write made early, only for a waiting ticket's own change out of waiting.
+  const early = (unwritten) => {
+    let flushes = 0;
+    const W = { ...fakeWriter(), unwritten: () => unwritten, flush: () => { flushes++; return { ok: false, why, lost: unwritten }; } };
+    const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => W, run: () => null, flushLines: (r) => r.lost.map((a) => `lost ${a[1]}`) });
+    ctx.report.failed.push('an earlier line');
+    return j([ctx.flushLeaving(['ABC-1']), flushes]);
+  };
+  t('DS-1965 AC5 a waiting ticket\'s unwritten park is written early, and its refusal returned to be said', early([['park', 'ABC-1', 'why']]), j([['lost ABC-1'], 1]));
+  t('DS-1965 AC5 any other unwritten change waits for the pass\'s last write', early([['set', 'ABC-1', 'stage=2/9'], ['park', 'ABC-2', 'why'], ['set-batch', 'gate=null']]), j([[], 0]));
   t('DS-1965 AC5 nor is a write that was made', reasons(fakeWriter(), (c) => { c.q('park', 'ABC-1', 'why'); c.flushQueue(); }), '{}');
 }
 

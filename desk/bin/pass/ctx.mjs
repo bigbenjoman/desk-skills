@@ -68,6 +68,14 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
     if (!r.ok) for (const args of r.lost) stillWaits(args, r.why);
     return r;
   };
+  // Writes the changes now, ahead of the pass's last write, only where one takes a ticket of `keys` out of
+  // waiting: refused, that ticket still waits, which the why-idle line must read.   -> its report lines
+  const flushLeaving = (keys) => {
+    if (!writer().unwritten().some((args) => leavesWaiting(args) && keys.includes(args[1]))) return [];
+    const said = report.failed.length;
+    flushQueue();
+    return report.failed.slice(said);
+  };
   // A command the writer does not apply in memory runs as queue.mjs, after the changes before it are
   // written, so it reads them. A missed ledger append the command reports goes in the report, as a
   // flush's does.
@@ -116,7 +124,7 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // (pass/liveness.mjs). `nudgeWindow` is the idle cloud nudge's window,
   // read the first time it is needed (pass/cloud-advance.mjs).
   return {
-    state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
+    state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, flushLeaving, qRun, qTry, qWrite, q, triageRec,
     repoCheck: null, noLoginWhy: null, loginHeld: null, subscriptionHolds: [], slowStartWait: false, loginRefused: [], heldKeys: [], limitStop: null, turnedBack, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
     uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, uploadFaults: [], selfTested: false, nudgeWindow: null,
     get Q() { return (Q ??= queue()); },

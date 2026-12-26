@@ -10232,7 +10232,7 @@ if (!DRY) {
 
 PASS_CLOCK.mark('verdict'); // -------------------------------------------------------------
 // The decisions are pass/report.mjs verdictOf, decideVerdict and decideVerdictLines.
-if (!DRY) flushQueue(); // first, so a park or finish the queue refuses is read as its ticket still waiting
+const leftLate = DRY || report.spawned.length ? [] : CTX.flushLeaving(eligible.map((r) => r.key)); // before qEnd, for the why-idle line
 const qEndFrom = Date.now(); // when the wait graph's first queue was read (keepReadyOrder)
 const qEnd = queue();
 const verdictSnap = {
@@ -10504,7 +10504,7 @@ if (!DRY) {
     ledger: LEDGER_ON ? (e) => ledgerAppend(LEDGER_AT.repoDir, [ST.stuckEvent(e, LEDGER_AT.batch)], { by: 'pass' }) : null,
   }));
 }
-const late = [...ledgerLate, ...recordPass((prev) => {
+const late = [...leftLate, ...ledgerLate,...recordPass((prev) => {
   const released = (prev.held_tickets ?? []).some((k) => qEnd.tickets[k] && !heldEnd.includes(k));
   // A merge is progress once, in the pass that first finds it merged, whoever recorded it: a merge
   // time later than the previous pass's start would count again a merge that pass already recorded.
