@@ -20,7 +20,7 @@ for (const cli of ['claude', 'codex', 'opencode']) {
 }
 Object.assign(process.env, { HOME, DESK_CONFIG_ROOT: join(HOME, '.config', 'desk'), DESK_USAGE_DIR: join(T, 'usage'), DESK_COST_DIR: join(T, 'costs'), PATH: `${FAKES}:${process.env.PATH}` });
 const { publish, readModels, snapshotProblems, migrateLegacy, reverseLegacy, readCrosswalk, identityIn } = await import('../desk/bin/models-store.mjs');
-const { parseSubscriptions } = await import('../desk/bin/logins.mjs');
+const { parseSubscriptions, subscriptionPools } = await import('../desk/bin/logins.mjs');
 const { modelsDir } = await import('../desk/bin/usage-files.mjs');
 
 let fails = 0;
@@ -135,6 +135,15 @@ t('a limit on a model the snapshot does not hold is an orphan', codes(change((s)
 const price = (value, unit) => codes(change((s) => { const o = s.observations[0]; Object.assign(o, { currency: 'USD', value, unit }); delete o.missing.currency; }));
 t('a price is a whole number of millionths', [price(300000, 'micro_per_mtok'), price(0.3, 'micro_per_mtok'), price(3, 'dollars')], [[], ['invalid_field'], ['invalid_field']]);
 t('a subscription the file does not list is an orphan', codes(change((s) => { s.entitlements[3].subscription.name = 'gone'; })), ['orphan_reference']);
+// A Vercel Token Pass subscription is a kind like any other, its account its own row's and never the default
+// Claude login's (~/.claude.json).
+writeFileSync(join(HOME, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'claude@x.io' } }));
+const TP = 'vercel-token-pass';
+const tpSubs = (account) => parseSubscriptions(subsText().replace('| opencode-go | two | ~/k/two.key | unused |', (row) => `${row}\n| ${TP} | team | ~/k/team.key | unused |`)
+  .concat(account ? `\n## Vercel Token Pass\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| team | ${account} | - | - |\n` : ''));
+const withTp = change((s) => { s.routes.push(route(24, 1, TP, `${TP}/glint/glint-3`, 'high')); s.pools.push(rec(33, { provider: TP })); s.entitlements.push(entitlement(45, 24, 33, TP, 'team')); });
+t('a Token Pass entitlement is sound', codes(withTp, { subs: tpSubs('team@x.io') }), []);
+t('a Token Pass pool is its own row\'s account, and unread with none', [tpSubs('team@x.io'), tpSubs(null)].map((subs) => subscriptionPools(subs).find((p) => p.kind === TP)), [{ kind: TP, names: ['team'], account: 'team@x.io' }, { kind: TP, names: ['team'], account: null }]);
 
 // ---- ids stay the thing they were
 t('an id moved to another route is refused', publish(OWNER, change((s) => { s.routes[2].path = 'glint/glint-3-new'; s.routes[2].version = 2; }), opts).problems.map((p) => p.code), ['identity_changed']);

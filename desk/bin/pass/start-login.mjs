@@ -17,7 +17,9 @@ import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
 import { slowHold, slowWhy } from '../codex-holds.mjs';
 import { codexReading } from '../codex-usage.mjs';
-import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
+import { GO, KIND_LABEL, aKind, accountOf, goModelCommand, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
+import { VERCEL_TOKEN_PASS, servesModel } from '../endpoint-subscriptions.mjs';
+import { subVendor } from '../machine.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
@@ -72,25 +74,28 @@ export function repoLogin(ctx) {
   }
   return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}${onSubscription(ctx, login)}` };
 }
-// A repo that codes on an OpenCode Go subscription (`ctx.repoGo`, go-usage.mjs goStartGate): its new
-// sessions run claude on OpenCode's endpoint with that subscription's model and key file
-// (spawn-worker.sh AUTOPILOT_GO_KEY), keeping the pass's own login for everything else. Its row records
-// the subscription, so a resume stays on it whatever the coding default becomes. At a limit of its own,
-// new work waits for it; with its key refused or missing, the person is told. Neither moves the work.
+// A repo that codes on an endpoint subscription (`ctx.repoGo`, go-usage.mjs goStartGate), OpenCode Go
+// or any other kind in endpoint-subscriptions.mjs's table: its new sessions run claude on that kind's
+// endpoint with that subscription's model and key file (spawn-worker.sh AUTOPILOT_GO_KEY, which carries
+// any kind's key), keeping the pass's own login for everything else. Its row records the subscription,
+// so a resume stays on it whatever the coding default becomes. At a limit of its own, new work waits
+// for it; with its key refused or missing, the person is told. Neither moves the work, but for a repo
+// pinned to Token Pass with its credit used up (movedPick; `ctx.pinStays` is why what waits does).
 function goPick(ctx, gate = ctx.repoGo) {
   const { sub, why, kind } = gate;
   const label = subTitle(sub);
   const slug = repoSlug();
-  if (!isGoModel(sub.model)) {
-    noLogin(ctx, `${slug} codes on ${label}, which codes with ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model yet'}, so nothing new starts for ${slug}; it never moves to another subscription. Choose one: ${goModelCommand(sub.n)}`);
+  const tool = sub.tool ?? GO;
+  if (!servesModel(tool, sub.model)) {
+    noLogin(ctx, `${slug} codes on ${label}, which codes with ${sub.model ? `${sub.model}, not ${aKind(tool)} model` : 'no model yet'}, so nothing new starts for ${slug}; it never moves to another subscription. Choose one: ${goModelCommand(sub.n)}`);
     return null;
   }
   if (kind === 'limit') {
-    subscriptionWait(ctx, `new work waits for ${label}, which is ${why}; it never moves to another subscription`, goHold(gate));
+    subscriptionWait(ctx, `new work waits for ${label}, which is ${why}; ${waitsOn(ctx, {})}`, goHold(gate));
     return null;
   }
   if (why) {
-    noLogin(ctx, `${slug} codes on ${label}, which has ${why}, so nothing new starts for ${slug}; it never moves to another subscription. Put a working OpenCode Go API key in ${sub.folder}, open to you only (chmod 600)`);
+    noLogin(ctx, `${slug} codes on ${label}, which has ${why}, so nothing new starts for ${slug}; it never moves to another subscription. Put a working ${KIND_LABEL[tool] ?? tool} API key in ${sub.folder}, open to you only (chmod 600)`);
     return null;
   }
   const email = sub.account ?? null;
@@ -102,7 +107,8 @@ function goPick(ctx, gate = ctx.repoGo) {
 // subscription's login (spawn-worker.sh AUTOPILOT_CODEX_HOME, codex-worker.mjs), keeping the pass's own
 // login for everything else. Set off or signed out, the person is told; at its limit, new work waits
 // for its reset. None of them moves the work to another subscription.
-function codexPick(ctx, raw = ctx.repoSub.codex) {
+// `moved`: the start is a Token Pass pin's (movedPick).
+function codexPick(ctx, raw = ctx.repoSub.codex, moved = null) {
   const sub = (ctx.subs ? numbered(ctx.subs).find((x) => x.tool === 'codex' && x.dir === raw.dir) : null) ?? raw;
   const label = sub.n ? subTitle(sub) : `Codex ${sub.name}`;
   const slug = repoSlug();
@@ -117,12 +123,12 @@ function codexPick(ctx, raw = ctx.repoSub.codex) {
   }
   const { until, claude } = (ctx.codexReading ?? codexReading)(sub);
   if (until && until * 1000 > Date.now()) {
-    subscriptionWait(ctx, `new work waits for ${label}, which is at its usage limit until ${new Date(until * 1000).toISOString()}; ${never}`, codexHold(sub, { until, claude }));
+    subscriptionWait(ctx, `new work waits for ${label}, which is at its usage limit until ${new Date(until * 1000).toISOString()}; ${waitsOn(ctx, { moved })}`, codexHold(sub, { until, claude }));
     return null;
   }
   const held = slowHold(sub.dir);
   if (held) {
-    subscriptionWait(ctx, `new work waits: ${label} ${slowWhy(held)}; ${never}`);
+    subscriptionWait(ctx, `new work waits: ${label} ${slowWhy(held)}; ${waitsOn(ctx, { moved })}`);
     return null;
   }
   const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
@@ -134,12 +140,41 @@ function codexPick(ctx, raw = ctx.repoSub.codex) {
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email: accountOf(sub), codex })}`, line: ` on ${label} (codex exec)` };
 }
 // New coding work while the repo's Claude subscription is at its usage limit and the fallback order
-// (pass/limit-chain.mjs) names a vendor usable now: that vendor's one subscription, picked as a repo
-// that codes on it picks it (goPick, codexPick), so its row records it and a resume stays on it. Null,
-// with its stall or wait said, where that subscription refuses the start after all.
+// (pass/limit-chain.mjs) names a vendor usable now: always null, as an exhausted quota never supplies an
+// alternate route (worker-policy.mjs), whichever vendor, Codex or an endpoint provider, the order names.
 export function chainPick() {
   return null;
 }
+// New coding work of a repo pinned to Token Pass, its credit used up, on the vendor the order moved it to
+// (`moved`, pass/limit-chain-run.mjs chainAfter): that vendor's own pick, its start line naming what it
+// left and when that resets, which `moved` on the pick keeps for a wait of its own.
+export function movedPick(ctx, moved) {
+  const pick = moved.vendor === 'codex' ? codexPick(ctx, moved.sub, moved.from) : goPick(ctx, moved.gate);
+  return pick && { ...pick, moved: moved.from, line: `${pick.line} (moved from ${moved.from})` };
+}
+// A later session of ticket `key`, which started on another endpoint provider than its repo's Token Pass pin
+// (pass/limit-chain-run.mjs laterStart): that provider's own pick by its start gate, whether or not the
+// pin has credit again. While the provider refuses a start, that ticket alone waits, with the reason.
+export function recordedPick(ctx, gate, key) {
+  const label = subTitle(gate.sub);
+  if (gate.kind === 'limit') { recordedWait(ctx, key, `waits for ${label}, which is ${gate.why}`, goHold(gate)); return null; }
+  if (gate.why) { ctx.personStall(`${key}: its next session runs on ${label}, where it started, which ${gate.kind === 'start' ? 'cannot start it' : 'refuses its key'}: ${gate.why}; it waits until that is put right`); return null; }
+  const pick = goPick(ctx, gate);
+  return pick && { ...pick, recorded: key, line: `${pick.line} (where its ticket started)` };
+}
+// The wait of a later session at its recorded provider's limit (`hold`, goHold's), a hold set on purpose for
+// its ticket alone.   -> its line
+function recordedWait(ctx, key, why, hold) {
+  const line = `${repoSlug()}: ${key}'s next session ${why}; its ticket started there and finishes there`;
+  ctx.heldBy(key, (ctx.loginHeld ??= line));
+  recordHold(ctx, hold);
+  ctx.sayWait('usage-reset', line);
+  return line;
+}
+// A start on pick `p` that its own subscription's limit (`hold`) holds: `why` follows "waits".  -> the wait's line
+const pickWait = (ctx, p, why, hold) => (p.recorded ? recordedWait(ctx, p.recorded, `waits${why}`, hold) : subscriptionWait(ctx, `new work waits${why}; ${waitsOn(ctx, p)}`, hold));
+// What new work waiting on pick `p`'s own limit does next.
+const waitsOn = (ctx, p) => (p.moved ? `it moved there from ${p.moved}, and the next pass tries the fallback order again` : ctx.pinStays ?? 'it never moves to another subscription');
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), or for a hold on a Codex
 // login after slow starts to lift (no `hold`), said once a pass as a wait, not a stall. Either is a hold
 // set on purpose (`ctx.loginHeld`, below), and `hold` (goHold's, codexHold's) is the usage limit waited
@@ -162,14 +197,20 @@ function recordHold(ctx, hold) {
   ctx.subscriptionHolds ??= [];
   if (!ctx.subscriptionHolds.some((h) => on(h) === on(hold))) ctx.subscriptionHolds.push({ ...hold, seen: Date.now() });
 }
-// The hold of a Go or Codex subscription at its limit, in the shape pass/hold-reading.mjs holdUsage reads:
-// a Go one from how it stood when read (go-usage.mjs goStanding), a Codex one from codexReading's answer
-// (a refused preflight's is read then).
-const goHold = ({ sub, window = null, resetsAt = null, claude = null }) => ({ vendor: 'go', login: sub, type: window, resetsAt, reading: claude });
-// Why a session on Go subscription `go` cannot resume now by OpenCode's `check`, that subscription at a limit
-// of its own, recorded as a hold; or null, as for a refused or missing key, which is no hold.
+// The hold of an endpoint or Codex subscription at its limit, in the shape pass/hold-reading.mjs holdUsage
+// reads: a Go one from how it stood when read (go-usage.mjs goStanding), a Token Pass one from its credit's
+// reset, a monthly limit with no reading, a Codex one from codexReading's answer (a refused preflight's is
+// read then).
+function goHold({ sub, window = null, resetsAt = null, claude = null }) {
+  const vendor = subVendor(sub);
+  return { vendor, login: sub, type: window ?? (vendor === VERCEL_TOKEN_PASS.kind ? 'monthly' : null), resetsAt, reading: claude };
+}
+// Why a session on endpoint subscription `go` cannot resume now by its provider's `check`, that subscription
+// at a limit of its own, recorded as a hold; or null, as for a refused or missing key, which is no hold.
+// A Token Pass one's check says its limit itself (worker-endpoint.mjs endpointResumeWhy).
 export function goResumeHeld(ctx, go, check = null) {
   if (['refused', 'missing'].includes(check?.state)) return null;
+  if (check?.state === 'limit') { recordHold(ctx, goHold({ sub: go, resetsAt: check.resetsAt })); return `${go.label} is ${check.why}`; }
   const now = ctx.goStanding?.(go, check);
   if (!now?.why) return null;
   recordHold(ctx, goHold({ ...now, sub: go }));
@@ -201,16 +242,20 @@ export const startPick = (ctx, { fable = false } = {}) => fable ? null : repoLog
 // Stage 0 (`stage` null: its worktree not kept, or its resume file refused) is a fresh build, which is
 // the Codex subscription's, never Claude's, so it is picked from the repo's subscription again (null,
 // with its stall or wait said, while that login cannot start one). A fix try (`fixing`) keeps its own.
+// A start the order moved off Token Pass (movedPick) is new work only: one that resumes at a later stage
+// after all is the pinned subscription's. So is one picked where its ticket started (recordedPick) that
+// starts over at Stage 0: it is new work again.
 export function freshPick(ctx, pick, { stage, fixing = false }) {
+  if ((pick?.moved && stage) || (pick?.recorded && !stage && !fixing)) return repoLogin(ctx);
   if (!ctx.repoSub?.codex || pick?.codex || stage || fixing) return pick;
   return repoLogin(ctx);
 }
-// Why no cloud session may start for this repo, or null: one that codes on an OpenCode Go subscription
-// (`repoGo`, go-usage.mjs goStartGate) or a Codex one (`repoSub.codex`), since a cloud session is claude
-// on the pass's login, which would take the work off that subscription. Its cloud-eligible tickets run
-// here instead, where they start there.   -> { why } | null
+// Why no cloud session may start for this repo, or null: one that codes on an endpoint subscription of
+// any kind (`repoGo`, go-usage.mjs goStartGate) or a Codex one (`repoSub.codex`), since a cloud session
+// is claude on the pass's login, which would take the work off that subscription. Its cloud-eligible
+// tickets run here instead, where they start there.   -> { why } | null
 export function subscriptionCloudGap(repoSub, repoGo) {
-  if (repoGo) return { why: `this repo codes on ${subTitle(repoGo.sub)}, and no cloud session runs on OpenCode Go` };
+  if (repoGo) return { why: `this repo codes on ${subTitle(repoGo.sub)}, and no cloud session runs on ${KIND_LABEL[repoGo.sub?.tool] ?? KIND_LABEL[GO]}` };
   const c = repoSub?.codex;
   return c ? { why: `this repo codes on ${c.n ? subTitle(c) : `Codex ${c.name}`}, and no cloud session runs on Codex` } : null;
 }
@@ -343,8 +388,8 @@ export function limitPreflight(ctx, key, pick, run) {
   // A Codex coding start refused at its subscription's limit waits for that subscription: no Claude
   // login's limit is probed, and new work never moves to another subscription.
   // So does a start the fallback order sent to OpenCode Go: its limit is Go's, never Claude's.
-  if (pre.limit && pick.go) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`, goRefused(ctx, pick.go)) };
-  if (pre.limit && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.codex.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`,
+  if (pre.limit && pick.go) return { pre, pick, wait: pickWait(ctx, pick, ` for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'})`, goRefused(ctx, pick.go)) };
+  if (pre.limit && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.codex.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); ${waitsOn(ctx, pick)}`,
     codexHold(pick.codex, (ctx.codexReading ?? codexReading)({ dir: pick.codex.folder }))) };
   const held = heldWait(ctx, pre, pick);
   if (held) return { pre, pick, wait: held };
@@ -356,18 +401,19 @@ export function limitPreflight(ctx, key, pick, run) {
 }
 // A Codex start whose preflight met a hold after slow starts, begun since codexPick read none: new work
 // waits for it to lift, with nothing failed.   -> why it waits, or null
-export const heldWait = (ctx, pre, pick) => (pre.heldWhy && pick?.codex ? subscriptionWait(ctx, `new work waits: ${pre.heldWhy}; it never moves to another subscription`) : null);
+export const heldWait = (ctx, pre, pick) => (pre.heldWhy && pick?.codex ? subscriptionWait(ctx, `new work waits: ${pre.heldWhy}; ${waitsOn(ctx, pick)}`) : null);
 // A preflight not run, as preflight's result.
 const NOT_RUN = Object.freeze({ failure: null, cost: Object.freeze({ usd: null, turns: null, skipped: true }), limit: false, drawnOnly: false });
 // A start uses the gate's OpenCode check before its preflight, or the current ledger where that
 // check carries no usage. At its limit the start waits for the
-// reset, as goPick's would, with nothing failed, and the rest of the pass's new work waits too.
+// reset, as goPick's would, with nothing failed, and the rest of the pass's new work waits too. One off the
+// repo's own subscription (`moved`, `recorded`) leaves that one's gate (`ctx.repoGo`) as it was.
 //   -> why it waits, or null
 export function goWaitWhy(ctx, pick) {
   const now = pick?.go ? ctx.goStanding?.(pick.go, pick.goCheck) : null;
   if (!now) return null;
-  ctx.repoGo = { ...ctx.repoGo, ...now, kind: now.why ? 'limit' : null };
-  return now.why ? subscriptionWait(ctx, `new work waits, as ${now.why}; it never moves to another subscription`, goHold({ ...now, sub: pick.go })) : null;
+  if (!pick.moved && !pick.recorded) ctx.repoGo = { ...ctx.repoGo, ...now, kind: now.why ? 'limit' : null };
+  return now.why ? pickWait(ctx, pick, `, as ${now.why}`, goHold({ ...now, sub: pick.go })) : null;
 }
 export const preflightNote = ({ usd, turns, skipped }) => (skipped ? 'preflight skipped on a matching fingerprint'
   : `preflight ${usd == null ? 'cost unknown' : `$${usd.toFixed(2)}`}, ${turns == null ? 'turns unknown' : `${turns} turn(s)`}`);

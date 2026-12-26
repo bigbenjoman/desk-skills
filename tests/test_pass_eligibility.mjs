@@ -115,6 +115,19 @@ function slots(s) {
   t('DS-849 a budget-stop resume is a resume, ahead of new tickets', j([toResume(due.B), keys(eligibility(snap(due)).spawnable)]), j([true, ['B', 'C']]));
 }
 
+// A ticket waiting for its subscription's credit is no candidate, and no slot is wanted for it.
+{
+  const W = triaged('W', { resume: 'usage', session_id: 's-w', expedited: true });
+  const creditWaits = new Map([['W', { why: 'at its credit limit' }]]);
+  const e = eligibility(snap(byKey(W), { creditWaits }));
+  t('DS-1956 AC2 a ticket waiting for credit is no candidate, and is listed apart', j([keys(e.eligible), keys(e.spawnable), keys(e.creditWaiting)]), j([[], [], ['W']]));
+  const got = slots(slotsSnap(e, { borrowOn: true, machineCap: 4, concurrency: 1, running: 1 }));
+  t('DS-1956 AC2 so decideSlots wants, borrows and gives no slot', j([got.slots, got.plan.slots]), j([0, 0]));
+  const both = eligibility(snap(byKey(W, triaged('N')), { creditWaits }));
+  t('DS-1956 AC2 beside a new ticket, one slot is borrowed above the batch\'s number, not two', j([keys(both.spawnable), slots(slotsSnap(both, { borrowOn: true, machineCap: 4, concurrency: 1, running: 1 })).slots]), j([['N'], 1]));
+  t('DS-1956 once its credit is back it is a candidate again', j(keys(eligibility(snap(byKey(W), { creditWaits: new Map() })).spawnable)), j(['W']));
+}
+
 // ---- the candidates and their order ----
 // AC2: five new triaged tickets and two free slots: all five are candidates, in queue order, and two slots.
 {

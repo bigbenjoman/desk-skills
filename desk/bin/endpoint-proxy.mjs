@@ -18,6 +18,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
+import { creditUsedUp } from './token-pass-usage.mjs';
 
 // The allowance a response body reports. Go puts it beside the usage the API already returns
 // (opencode.ai/docs/console/api/inference, "Cost"): `usage.opencode.allowance` on a JSON body, and in
@@ -41,9 +42,14 @@ export function bodyAllowance(text, contentType = '') {
 
 // The value a Messages response adds to the allowance file: a 2xx response's allowance, null where it
 // carries none, and { error: <status> } for any other answer, so a run an upstream error cut short says
-// so (bench-quota.mjs allowanceOf).
-export const responseValue = (status, text, contentType) =>
-  (status >= 200 && status < 300 ? bodyAllowance(text, contentType) ?? null : { error: status });
+// so (bench-quota.mjs allowanceOf), with `credit: true` where it is Token Pass's credit used up
+// (token-pass-usage.mjs creditUsedUp), which worker-endpoint.mjs reports as a limit.
+export function responseValue(status, text, contentType) {
+  if (status >= 200 && status < 300) return bodyAllowance(text, contentType) ?? null;
+  let body = null;
+  try { body = JSON.parse(text); } catch { /* not JSON: no credit answer */ }
+  return creditUsedUp(status, body) ? { error: status, credit: true } : { error: status };
+}
 
 const isMessages = (req) => req.method === 'POST' && /\/v1\/messages$/.test(new URL(req.url, 'http://x').pathname);
 

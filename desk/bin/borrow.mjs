@@ -34,13 +34,17 @@ import {
 import { parsedFile } from './parse-cache.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import {
+  baseFixHolds,
+  baseFixWaits,
   bootTime,
+  creditAhead,
   pausedOnLimit,
   readyToStart,
   rebootReady,
   runningHere,
   startsInCloud,
   unverifiedStart,
+  waitsForCredit,
 } from './pass/shared.mjs';
 import { attachArchive } from './queue-store.mjs';
 import {
@@ -276,20 +280,20 @@ export function liveRunning(slug, { queues = otherQueues({}), now = Date.now(), 
 }
 
 // The workers a queue has running here: its running tickets but those in a cloud session, which hold
-// nothing on this computer, and its base conflict fix while one runs. `unstarted` holds the keys of those
+// nothing on this computer, and its base conflict fix while one runs (baseFixHolds). `unstarted` holds the keys of those
 // whose start never came up (never-started.mjs), which hold no worker: its withUnstarted puts it
 // on each otherQueues entry.
 // A batch's live slot claim (claimSlots) counts as running too: the slots its pass counted under the
 // machine-wide lock and is still starting, so a pass that counts while it starts them sees them taken.
 // `claim: false` leaves it out, for the batch's own count of what it runs.
 export const runningIn = (q, unstarted = null, { claim = true } = {}) => {
-  const n = Object.values(q.tickets ?? {}).filter((t) => runningHere(t) && !unstarted?.has(t.key)).length + (q.base_fix?.running ? 1 : 0);
+  const n = Object.values(q.tickets ?? {}).filter((t) => runningHere(t) && !unstarted?.has(t.key)).length + (baseFixHolds(q.base_fix) ? 1 : 0);
   return claim && claimLive(q.slot_claim) ? Math.max(n, Math.floor(Number(q.slot_claim.floor) || 0)) : n;
 };
 // Those of runningIn's workers that keep their slot but do no work now: paused at a usage limit, or a
 // base conflict fix stopped for the maintenance window. They put no load on the computer.
 export const pausedIn = (q) => Object.values(q.tickets ?? {}).filter(pausedOnLimit).length + (baseFixPaused(q.base_fix) ? 1 : 0);
-export const baseFixPaused = (bf) => !!bf?.running && (bf.resume === 'maintenance' || !!bf.usage_paused);
+export const baseFixPaused = (bf) => baseFixHolds(bf) && (bf.resume === 'maintenance' || !!bf.usage_paused);
 
 // A pass's claim on the slots it counted, kept on its batch's queue as `slot_claim`: { pid, at, floor },
 // `floor` being the batch's running count once every slot it claimed has started. It holds while the
@@ -370,7 +374,8 @@ export function machineSpawnedLine(line, { all, spawned }) {
 // to finish, and not one stopped for a planned reboot that its own pass still holds
 // (pass/eligibility.mjs rebootWaits, pass/shared.mjs rebootReady): until the restart or its repo's
 // drain limit it starts nothing. Nor one whose last triage did not finish (pass/shared.mjs
-// unverifiedStart), which otherBatches leaves out.
+// unverifiedStart), or that waits to resume until its subscription's credit resets (waitsForCredit),
+// which otherBatches leaves out.
 //   held     that batch's last metrics line's held_by, { <key>: <cause> }
 //   reboot   { bootMs, drainMins, now } as that repo's pass reads them
 const rebootWaiting = (t, reboot) => t.resume === 'reboot' && !!rebootReady(t, { ...reboot, drainRow: DRAIN_ROW }).wait;
@@ -384,7 +389,11 @@ const startsNothing = (q) => { const h = q.pass?.hold; return !!h && typeof h ==
 // waits on its base counts 0 ready, keeps no slot, and its fix loses each pass to the batches that do.
 // One past its failed starts is the person's and wants no slot. A batch held on its base (cause base)
 // starts nothing else, but still starts the fix that clears that hold, so the fix counts through it.
-const baseFixDue = (q) => (startDue(q.base_fix) && (!startsNothing(q) || q.pass.hold.cause === 'base') ? 1 : 0);
+// So does one waiting to resume, or to start, on used-up credit, once the reset it records has passed.
+const baseFixDue = (q, now) => {
+  const due = baseFixWaits(q.base_fix) ? q.base_fix : startDue(q.base_fix) ? q.base_fix.start : null;
+  return due && !creditAhead(due.usage_paused, now) && (!startsNothing(q) || q.pass.hold.cause === 'base') ? 1 : 0;
+};
 
 export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}`);
 
@@ -468,7 +477,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
     const drainMins = () => { try { return drainLimit(E.repoConfigValue(slug, 'maintenance-drain')).minutes; } catch { return drainLimit(null).minutes; } };
     let reboot = null;
     const ready = (t) => isReady(t, held, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null)
-      && !unverifiedStart(t, (k) => triageUnfinished(dir, k));
+      && !waitsForCredit(t, now) && !unverifiedStart(t, (k) => triageUnfinished(dir, k));
     const limits = E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'));
     // An idle batch runs no pass until something changes, so nothing it holds ready starts: it keeps no slot.
     const idle = idlePass(q);
@@ -477,7 +486,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
       batch,
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
       running: runningIn(q, unstarted),
-      ready: idle ? 0 : (startsNothing(q) ? 0 : tickets.filter(ready).length) + baseFixDue(q),
+      ready: idle ? 0 : (startsNothing(q) ? 0 : tickets.filter(ready).length) + baseFixDue(q, now),
       urgent: idle || startsNothing(q) ? 0 : tickets.filter((t) => ready(t) && urgentOf(dir, t)).length,
       share: batchConcurrency(q, limits).n,
       cap: limits.cap,

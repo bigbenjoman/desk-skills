@@ -40,8 +40,11 @@ export const OLD_DAYS = 7;
 export const daysOld = (iso, now) => Math.floor((now - Date.parse(iso)) / DAY);
 
 // ---- what it runs on ---------------------------------------------------------------------------------
-export const PLAN = { claude: 'Claude plan', codex: 'Codex plan', 'opencode-go': 'OpenCode Go' };
-const PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
+// An endpoint subscription has desk's own name for its kind (desk/bin/endpoint-subscriptions.mjs), as its plan
+// and as its provider; tests/test_desk_ui_models.mjs holds these to it.
+const ENDPOINT = { 'opencode-go': 'OpenCode Go', 'vercel-token-pass': 'Vercel Token Pass' };
+export const PLAN = { claude: 'Claude plan', codex: 'Codex plan', ...ENDPOINT };
+const PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI', ...ENDPOINT };
 const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 export const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
 export const providerName = (p) => PROVIDER[p] ?? p;

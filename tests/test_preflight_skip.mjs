@@ -7,9 +7,10 @@
 // installed.json. Scratch HOME and repo only.
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, chmodSync, cpSync, symlinkSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { TPFX, startGateway } from './vercel-gateway.mjs';
 import { maskText } from '../desk/bin/preflight-fingerprint.mjs';
 
 let fails = 0;
@@ -95,6 +96,13 @@ if [ -e "${T}/write-reread" ] && [ "\${DESK_AUTOPILOT_WORKER-}" = 1 ] && [ "\${D
 case "$*" in *--input-format*) printf '{"type":"control_response","response":{"subtype":"success","request_id":"desk-model-list","response":{"models":[%s]}}}\\n' "$(cat "${T}/models")"; exit 0 ;; esac
 # While $T/reject-model exists, a call on the model it names is refused, as the CLI refuses a model it cannot start on.
 if [ -e "${T}/reject-model" ] && printf '%s' "$*" | grep -qE -- "--model (claude-)?$(cat "${T}/reject-model")(-5-5)?( |$)"; then echo "There's an issue with the selected model"; exit 1; fi
+# While $T/ask-endpoint exists, the session's one request goes through the endpoint proxy, and it ends as
+# Claude Code ends on a refused one: a result with the answer's status and body.
+if [ -e "${T}/ask-endpoint" ]; then
+  code=$(curl -s -o "${T}/answer" -w '%{http_code}' -X POST "$ANTHROPIC_BASE_URL/v1/messages" -H "authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -H 'content-type: application/json' -d '{"model":"zai/glm-5.3","max_tokens":1,"messages":[]}')
+  node -e 'const [c, f] = process.argv.slice(1); console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: Number(c), result: "API Error: " + c + " " + require("fs").readFileSync(f, "utf8"), total_cost_usd: 0, num_turns: 1 }))' "$code" "${T}/answer"
+  exit 1
+fi
 # $T/reply.first, while it exists, answers one call in place of $T/reply.
 if [ -e "${T}/reply.first" ]; then cat "${T}/reply.first"; rm -f "${T}/reply.first"; else cat "${T}/reply"; fi
 `);
@@ -366,6 +374,70 @@ say('reply', result(GOOD));
   rmSync(join(T, 'endpoint-env'), { force: true });
   r = preflight({ AUTOPILOT_MODEL: EP, AUTOPILOT_MODEL_DRAWN: '1', DESK_CONFIG: OFF });
   t('DS-1856 a bench draw cannot replace the repo coding subscription', [r.status, r.passed, r.calls.length, existsSync(join(T, 'endpoint-env'))], [1, false, 0, false]);
+
+  // DS-1926: the repo pinned to Token Pass. spawn-worker.sh asks the real worker policy, so a policy
+  // change that stopped Token Pass starts fails here.
+  const TP = 'vercel-token-pass';
+  const ROOT = join(T, 'desk-config');
+  const repoDir = join(ROOT, 'repos', 'acme__widgets');
+  mkdirSync(repoDir, { recursive: true });
+  const tpConfig = join(repoDir, 'config.md');
+  writeFileSync(tpConfig, readFileSync(OFF, 'utf8').replace('| `autopilot-workers` |', `| \`${TP}\` | The Token Pass models that may be sent repo content | \`no\` | \`zai/glm-5.3 us zero-retention\` |\n| \`autopilot-workers\` |`));
+  const tpKey = join(usage, 'tp.key');
+  writeFileSync(tpKey, 'vck-test-preflight\n');
+  chmodSync(tpKey, 0o600);
+  const subs = join(T, 'tp-subscriptions.md');
+  writeFileSync(subs, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| ${TP} | tp | ${tpKey} | unused |\n| opencode-go | plus | ${keyFile} | unused |\n
+## Vercel Token Pass\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| tp | - | - | ${TP}/zai/glm-5.3 |\n
+## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| plus | - | Go | ${EP} |\n
+## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| acme__widgets | ${TP} tp | - |\n`);
+  const machine = join(T, 'tp-machine.md');
+  writeFileSync(machine, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `go` | x |\n');
+  const pin = { DESK_CONFIG_ROOT: ROOT, DESK_CONFIG: tpConfig, DESK_SUBSCRIPTIONS: subs, DESK_MACHINE: machine, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/', DESK_TEST_VERCEL_GATEWAY_URL: 'http://127.0.0.1:9' };
+  const chain = join(T, 'state', 'fallback-state.json');
+  const start = (extra) => { for (const f of [record, join(T, 'endpoint-env')]) rmSync(f, { force: true }); return preflight({ ...pin, ...extra }); };
+  const held = (x) => [x.status, x.passed, x.calls.length, /Worker held/.test(x.out)];
+  const HELD = [1, false, 0, true];
+  const onTp = { AUTOPILOT_MODEL: `${TP}/zai/glm-5.3`, AUTOPILOT_GO_KEY: tpKey };
+  const onGo = { AUTOPILOT_MODEL: EP, AUTOPILOT_GO_KEY: keyFile };
+  r = start(onTp);
+  t('DS-1959 AC6 a pinned start whose key cannot be checked reads as a usage limit at the preflight, before claude runs, not a failed check', [r.status, r.calls.length, /^\[preflight\] usage-limit: /m.test(r.out), /^ .*FAIL/m.test(r.out)], [1, 0, true, false]);
+  t('DS-1926 AC2 another Token Pass model is held there', held(start({ ...onTp, AUTOPILOT_MODEL: `${TP}/zai/glm-5.3-flash` })), HELD);
+  t('DS-1926 AC2 so is another key file', held(start({ ...onTp, AUTOPILOT_GO_KEY: keyFile })), HELD);
+  t('DS-1926 AC3 a start on the next provider is held there while the pass has recorded no move', held(start(onGo)), HELD);
+  writeFileSync(chain, JSON.stringify({ pinned: { key_file: tpKey, to: 'go' } }));
+  r = start(onGo);
+  t('DS-1926 AC3 and passes once the pass has recorded one', [r.status, r.passed, /--model kimi-k3\.1-pro( |$)/.test(r.calls[0] ?? '')], [0, true, true]);
+  rmSync(chain);
+
+  // Vercel's credit run out since the pass read it, asked of the real spawn-worker.sh, endpoint and proxy.
+  // The stand-in answers from this process, so these preflights run without blocking it.
+  const credits = { pin: TPFX.active }, usedUp = ['pin'];
+  const { server, url } = await startGateway({ keys: { pin: 'vck-test-preflight' }, credits, usedUp });
+  const providersFile = join(usage, 'bench-providers.json');
+  const providersWas = readFileSync(providersFile, 'utf8');
+  writeFileSync(providersFile, JSON.stringify({ providers: { ...JSON.parse(providersWas).providers, [TP]: { base_url: url, key_file: tpKey } } }));
+  const credit = () => new Promise((done) => {
+    for (const f of [record, join(T, 'calls')]) rmSync(f, { force: true });
+    const p = spawn('bash', [join(root, 'desk/bin/spawn-worker.sh'), KEY, join(T, 'repo'), 'preflight'], { cwd: join(T, 'repo'), env: env({ ...pin, ...onTp, DESK_TEST_VERCEL_GATEWAY_URL: url }) });
+    let out = '';
+    for (const s of [p.stdout, p.stderr]) s.on('data', (d) => { out += d; });
+    p.on('close', (status) => done({ status, out, calls: calls().length }));
+  });
+  const waits = (x) => [x.status, x.calls, /^\[preflight\] usage-limit: /m.test(x.out), /^ .*FAIL/m.test(x.out)];
+  rmSync(join(T, 'endpoint-env'), { force: true });
+  r = await credit();
+  t('DS-1926 AC1 a pinned Token Pass start passes spawn-worker.sh\'s own policy check and preflight, its worker on the model after the provider', [r.status, /^\[preflight\] pass/m.test(r.out), /--model zai\/glm-5\.3( |$)/.test(calls()[0] ?? ''), existsSync(join(T, 'endpoint-env'))], [0, true, true, true]);
+  say('ask-endpoint', '');
+  r = await credit();
+  t('DS-1956 AC5 credit used up at the preflight\'s own request reads as a usage limit, not a failed check', waits(r), [1, 1, true, false]);
+  credits.pin = TPFX.exhausted;
+  r = await credit();
+  t('DS-1956 AC5 credit read as used up at the launch refuses it as a usage limit, before claude runs', waits(r), [1, 0, true, false]);
+  rmSync(join(T, 'ask-endpoint'));
+  writeFileSync(providersFile, providersWas);
+  server.close();
+  rmSync(record, { force: true });
 }
 
 // DS-1441: a ticket drawn on the preflight lever's haiku value runs the permission checks on Haiku but

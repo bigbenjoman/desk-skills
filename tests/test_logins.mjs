@@ -727,7 +727,7 @@ t('DS-1275 the Repos table is read, by name and by email', `${gs.pinsMigrated} $
 const gsText = renderSubscriptions(gs.logins, gs.removed, L.restOf(gs));
 t('DS-1275 the file round-trips with its Go rows, in place, and its Repos table', renderSubscriptions(parseSubscriptions(gsText).logins, [], L.restOf(parseSubscriptions(gsText))), gsText);
 t('DS-1275 the Go row keeps its place in the Logins table', /`default` \| `~\/\.claude`[^\n]*\n\| `opencode-go`[^\n]*\n\| `codex`/.test(gsText), true);
-t('DS-1275 a pin naming no kind is named and left out', parseSubscriptions(GO_FILE.replace('`claude default` | `-`', '`someone` | `-`')).errors[0], 'line 17: acme__web: a pin is <kind> <name> (claude, codex, opencode-go), a Claude account\'s email, or -');
+t('DS-1275 a pin naming no kind is named and left out', parseSubscriptions(GO_FILE.replace('`claude default` | `-`', '`someone` | `-`')).errors[0], `line 17: acme__web: a pin is <kind> <name> (${['claude', 'codex', ...(await import(join(BIN, 'endpoint-subscriptions.mjs'))).ENDPOINT_KINDS].join(', ')}), a Claude account's email, or -`);
 t('DS-1275 a file with no Repos table has its pins in the repos\' rows', parseSubscriptions(ROWS([])).pinsMigrated, false);
 t('DS-1275 an empty Repos table still holds the pins, so no list migrates again', parseSubscriptions(renderSubscriptions(gs.logins, [], { pinsMigrated: true })).pinsMigrated, true);
 const twoGo = parseSubscriptions(GO_FILE.replace('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `unused` |',

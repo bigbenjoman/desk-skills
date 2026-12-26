@@ -94,11 +94,12 @@ t('DS-1292 AC1 no baseline holds retired wording', [verdict(found('retired.md'),
 
 // ---- DS-885: a tagged JSON example is checked by its contract's validator -------------------------
 const { scan } = await import('./prose_scan.mjs');
+const { VENDORS } = await import('../skills/desk-review/bin/verdict.mjs');
 const tagged = found('contract.md');
 t('DS-885 the refused, unknown and unreadable examples are named; the ones their validators take, and an untagged one, pass',
   lines('contract.md'), '6 contract results, 24 contract park, 36 contract invoice, 41 contract park');
 t('DS-885 AC1 the report names the file, the line and the validator\'s message that the refuter is claude or codex', report(tagged[0]).startsWith(
-  'tests/fixtures/prose-code/contract.md:6: the results example fails its validator: finding F1: refuted_by must be the refuter\'s vendor, one of claude, codex, opencode-go, not its agent ("lena-code-reviewer")'), true);
+  `tests/fixtures/prose-code/contract.md:6: the results example fails its validator: finding F1: refuted_by must be the refuter's vendor, one of ${VENDORS.join(', ')}, not its agent ("lena-code-reviewer")`), true);
 t('DS-885 AC2 a park file field it does not declare is named', tagged[1].message, 'the park example fails its validator: its park file holds a field the park file does not declare: colour');
 t('DS-885 AC3 a contract no validator has is named', tagged[2].message, 'no contract is named invoice: tag the example with one of results, park (desk/bin/prose-facts.mjs contracts)');
 t('DS-885 a tagged block that is not JSON is named', tagged[3].message.startsWith('the park example is not JSON: '), true);
@@ -118,24 +119,28 @@ t('AC11 the reasoned lines are the ones opted out', [...optOuts('a `x` <!-- pros
 
 // ---- DS-886: generated regions --------------------------------------------------------------------
 const { regions, regenerate, REGIONS, WRITE } = await import('./prose_facts.mjs');
-const { VENDORS } = await import('../skills/desk-review/bin/verdict.mjs');
+// The fixtures under tests/fixtures/prose-code/ show the refuted-by region as it read with the vendors
+// below; their checks pin those values, so a provider row added to the table moves only the real tree's.
+const FIXTURE_VENDORS = { 'refuted-by': { vendors: ['claude', 'codex', 'opencode-go'] } };
+const either = (vs) => (vs.length < 2 ? vs.map((v) => `\`${v}\``).join('') : `${vs.slice(0, -1).map((v) => `\`${v}\``).join(', ')} or \`${vs.at(-1)}\``);
 const { SPAWN_ORDER_RULE, KEEP_ORDER_RULE } = await import('../desk/bin/spawn-order.mjs');
 const regionIn = (text, name) => { const r = regions(text).found.find((x) => x.name === name); return r && text.slice(r.from, r.to).trim(); };
 const review = readFileSync(join(R, 'skills/desk-review/SKILL.md'), 'utf8');
 const vendorsText = regionIn(review, 'refuted-by') ?? '';
 t('DS-886 AC1 the results file\'s refuted_by is a generated region naming every vendor verdict.mjs accepts',
-  [VENDORS.join(' '), VENDORS.every((v) => vendorsText.includes(`\`${v}\``)), vendorsText.includes('absent when `UNREFUTED`')].join(' '), 'claude codex opencode-go true true');
+  [VENDORS.join(' '), VENDORS.every((v) => vendorsText.includes(`\`${v}\``)), vendorsText.includes('absent when `UNREFUTED`')].join(' '), `${VENDORS.join(' ')} true true`);
+t('DS-886 AC1 verdict.mjs accepts claude, codex, then each provider row', VENDORS.slice(0, 3).join(' '), 'claude codex opencode-go');
 const holds = readFileSync(join(R, 'skills/desk-autopilot/references/order-and-holds.md'), 'utf8');
 t('DS-886 AC3 the order-and-holds ordering rule is a region equal to plan-batch\'s sentences', regionIn(holds, 'spawn-order'), `${SPAWN_ORDER_RULE}\n${KEEP_ORDER_RULE}`);
 const outside = regions(holds).found.reduceRight((s, r) => s.slice(0, r.from) + s.slice(r.to), holds);
 t('DS-886 AC3 and holds no other ordering rule', ['blockers first', 'gate the most', 'fewest planned', 'keep-order'].filter((p) => outside.includes(p)).join(', '), '');
-t('DS-886 regions that are what the code says pass, and a marker in a fenced block is no region', lines('regions.md'), '');
+t('DS-886 regions that are what the code says pass, and a marker in a fenced block is no region', check([join(F, 'regions.md')], { values: FIXTURE_VENDORS }).map((x) => `${x.line} ${x.kind} ${x.value}`).join(', '), '');
 const gemini = { 'refuted-by': { vendors: [...VENDORS, 'gemini'] } };
 const stale = check([join(F, 'regions.md')], { values: gemini });
 t('DS-886 AC4 a vendor added to the verdict code fails the unregenerated region, naming it and the regenerate command',
   stale.map((x) => `${x.line} ${x.kind} ${x.value}`).join(', ') + ` ${stale[0]?.message.includes(WRITE)}`, '3 region refuted-by true');
 t('DS-886 AC4 the command is node tests/prose_facts.mjs --write', WRITE, 'node tests/prose_facts.mjs --write');
-const reworded = check([join(F, 'regions.md')], { values: { 'spawn-order': { rule: 'Smallest first.', keep: KEEP_ORDER_RULE } } });
+const reworded = check([join(F, 'regions.md')], { values: { ...FIXTURE_VENDORS, 'spawn-order': { rule: 'Smallest first.', keep: KEEP_ORDER_RULE } } });
 t('DS-886 AC5 a changed spawn-order rule fails the order-and-holds region, naming it and the command',
   reworded.map((x) => `${x.line} ${x.value}`).join(', ') + ` ${reworded[0]?.message.includes(WRITE)}`, '7 spawn-order true');
 t('DS-886 AC6 a region edited by hand fails, naming it', lines('region-edited.md'), '3 region refuted-by');
@@ -156,7 +161,7 @@ writeFileSync(join(tmp, 'a.md'), edited);
 const before = factsCli(join(tmp, 'a.md'));
 const written = factsCli('--write', join(tmp, 'a.md'));
 t('DS-886 the command names the region, then --write restores it and touches nothing around it',
-  [before.status, written.status, readFileSync(join(tmp, 'a.md'), 'utf8') === edited.replace('`claude`, `codex` or `gemini`', '`claude`, `codex` or `opencode-go`')].join(' '), '1 0 true');
+  [before.status, written.status, readFileSync(join(tmp, 'a.md'), 'utf8') === edited.replace('`claude`, `codex` or `gemini`', either(VENDORS))].join(' '), '1 0 true');
 
 // ---- DS-889: the push-nothing rule is fix-tries' text ----------------------------------------------
 const { pushNothing } = await import('../desk/bin/fix-tries.mjs');

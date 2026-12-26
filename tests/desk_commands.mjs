@@ -254,6 +254,7 @@ export const COMMANDS = Object.freeze({
   'ticket-ledger.mjs': { '': R },
   'ticket-lint.mjs': { '': R },
   'token-log.mjs': { record: W },
+  'token-pass-usage.mjs': { credit: R },
   'triage-checker.mjs': { run: W, prompt: R, text: R },
   'triage-inputs.mjs': { hash: R, both: R },
   'triage-log.mjs': { end: W },
@@ -278,6 +279,7 @@ export const COMMANDS = Object.freeze({
   'worker-settings.mjs': { worker: W, triage: W },
   'worker-stop.mjs': { exit: W },
   'worker-model.mjs': { '': R, safe: R },
+  'worker-policy.mjs': { '': R },
   'worker-tools.mjs': { worker: R, none: R },
   // A module, not a command: it names process's argv only to read the running script (launchRefusal),
   // and a direct run of it does nothing.

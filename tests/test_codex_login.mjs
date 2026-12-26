@@ -6,12 +6,13 @@
 // shape Codex writes, and a fake codex on PATH that records the CODEX_HOME each call ran under. A folder
 // holding a `signed-out` file fails `codex login status`, and one holding `at-limit` fails each call as
 // Codex does at a usage limit. Nothing reads this computer's Codex folders.
-import { existsSync, mkdirSync, readFileSync, rmSync, chmodSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, chmodSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { reviewWaitOf } from '../desk/bin/review-wait.mjs';
+import { endpointEnv } from '../desk/bin/bench-endpoint.mjs';
 import { REVIEW_WAIT, parkCauseOf } from '../desk/bin/park-cause.mjs';
 
 let fails = 0;
@@ -30,6 +31,7 @@ m="$(printf '%s\\n' "$@" | grep -A1 -x -- -m | tail -1)"
 echo "provider: openai" >&2
 echo "model: $m" >&2
 printf '%s' "\${CODEX_HOME-unset}" > "${T}/codex-home"
+env > "${T}/codex-env"
 echo x >> "${T}/calls"
 if [ -e "\${CODEX_HOME:-$HOME/.codex}/at-limit" ]; then echo "You've hit your usage limit." >&2; exit 1; fi
 out=""; prev=""
@@ -64,10 +66,10 @@ const env = () => {
 };
 const read = (f) => (existsSync(join(T, f)) ? readFileSync(join(T, f), 'utf8') : null);
 const count = (f) => (read(f) ?? '').split('\n').filter(Boolean).length;
-let asWorker = false;
+let asWorker = false, extraEnv = {};
 const codex = (...args) => {
   for (const f of ['calls', 'statuses', 'codex-home']) rmSync(join(T, f), { force: true });
-  const r = spawnSync('node', [SCRIPT, ...args], { env: { ...env(), ...(asWorker ? { DESK_AUTOPILOT_WORKER: '1' } : {}) }, encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync('node', [SCRIPT, ...args], { env: { ...env(), ...(asWorker ? { DESK_AUTOPILOT_WORKER: '1' } : {}), ...extraEnv }, encoding: 'utf8', timeout: 30000 });
   const on = r.stderr.match(/on Codex login ([^\s,]+)/)?.[1] ?? null;
   const sub = r.stderr.match(/on subscription (.+)$/m)?.[1] ?? null;
   const until = r.stderr.match(/waits until (\S+)$/m)?.[1] ?? null;
@@ -331,6 +333,40 @@ r = codex('refuter', '--cd', prA, 'x');
 t('DS-1278 AC3 PR A\'s refuter stays on codex-2 after PR B\'s review started on codex-3', [r.status, r.on], [0, 'codex-2']);
 r = codex('refuter', '--cd', prB, 'x');
 t('DS-1278 AC3 and PR B\'s runs on codex-3', [r.status, r.on], [0, 'codex-3']);
+
+// A worker on an endpoint subscription asks for a review: its environment, as the endpoint's own launch
+// makes it, holds that endpoint's address and models, and the Codex call carries none of them.
+{
+  const plain = env();
+  const made = endpointEnv(plain, { model: 'zai/glm-5.3', baseUrl: 'https://ai-gateway.vercel.sh/claude-code', headers: { 'x-test': '1' }, sessionHeader: null }, join(T, 'endpoint-home'));
+  const added = Object.keys(made).filter((k) => made[k] !== plain[k]);
+  asWorker = true;
+  const carried = () => (read('codex-env') ?? '').split('\n').map((l) => l.split('=')[0]).filter((k) => added.includes(k) || k === 'ANTHROPIC_AUTH_TOKEN');
+  const endpoint = Object.fromEntries([...added.map((k) => [k, made[k]]), ['ANTHROPIC_AUTH_TOKEN', 'desk-endpoint-run']]);
+  const setups = [['a sole login', () => rmSync(SUBS), 'unset'], ['a sole listed login', () => subs(['default', 'default']), 'unset'],
+    ['a named login', () => subs(['codex-2', 'default'], ['codex-3', 'unused']), dir('codex-2')]];
+  t('DS-1956 the endpoint sets the names the policy refuses', ['ANTHROPIC_BASE_URL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL'].every((k) => added.includes(k)), true);
+  reading('default', five(20), week(10));
+  for (const [name, setup, home] of setups) {
+    // Without the other Codex folders a sole login is one no other was found beside.
+    const aside = home === 'unset';
+    if (aside) renameSync(join(H, '.codex-logins'), join(H, 'aside'));
+    setup();
+    newReview();
+    extraEnv = endpoint;
+    r = codex('refuter', 'x');
+    t(`DS-1956 AC4 ${name}: an endpoint worker's review runs on Codex with none of the endpoint's variables`, [r.status, r.calls, r.home, carried()], [0, 1, home, []]);
+    if (r.status) console.log(r.err);
+    for (const [k, v] of [['OPENAI_BASE_URL', 'https://other.example'], ['OPENAI_MODEL', 'other'], ['CODEX_MODEL_PROVIDER', 'other']]) {
+      extraEnv = { ...endpoint, [k]: v };
+      r = codex('refuter', 'x');
+      t(`DS-1956 AC4 ${name}: ${k} is still refused, and codex is not run`, [r.status !== 0, r.calls, r.err.includes(`the environment sets ${k},`)], [true, 0, true]);
+    }
+    if (aside) renameSync(join(H, 'aside'), join(H, '.codex-logins'));
+  }
+  extraEnv = {};
+  asWorker = false;
+}
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'codex login: all checks passed');

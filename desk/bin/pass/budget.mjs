@@ -97,7 +97,8 @@ export const firstsOf = (ctx, rankOf) => Object.fromEntries(Object.keys(ctx.fres
   .map(([k, tier]) => [k, { tier, rank: rankOf(k) }]));
 
 // The tickets running in this repo's other batches, and those handed off there while they could start
-// (handoffCanStart, under that batch's own usage hold), into ctx.elsewhereRunning; a queue that does not
+// (handoffCanStart, under that batch's own usage hold, and not waiting for this repo's Token Pass credit:
+// credit-waits.mjs), into ctx.elsewhereRunning; a queue that does not
 // read into ctx.budgetUnread.
 export const countElsewhere = (ctx, queues) => {
   const { E, elsewhereRunning, budgetUnread, budgetSlug, SWEEP, REPO_LOGIN, ownLogin } = ctx;
@@ -113,7 +114,7 @@ export const countElsewhere = (ctx, queues) => {
     for (const t of Object.values(o.q.tickets ?? {})) {
       const handoff = t?.state === 'triaged' && toHandoff(t);
       if ((t?.state !== 'running' && !handoff) || !t.key || reviewOnlyTry(t)) continue;
-      if (handoff && !handoffCanStart(t, usageHeld)) continue;
+      if (handoff && (!handoffCanStart(t, usageHeld) || ctx.handoffWaits?.(t))) continue;
       let rec = null;
       try { rec = JSON.parse(readFileSync(join(triageDir, `${t.key}.json`), 'utf8')); } catch { /* no record: names no file */ }
       elsewhereRunning.push({ key: t.key, batch: o.batch, files: scopeFiles(ctx, rec), size: sizeIn(rec), ...(handoff ? { handoff: true } : {}), ...(isSweep(rec, SWEEP.files) ? { sweep: true } : {}) });

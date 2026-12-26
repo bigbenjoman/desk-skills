@@ -228,7 +228,8 @@ re-running a ticket from scratch.
   one, or one Claude Code names some other way. A headless worker ends its session at the limit.
   `pass.mjs` reads the limit from the worker's log (`usage-limit.mjs`), keeps the ticket running,
   reports `paused on the usage limit: <TICKET> on <limit> until <reset>`, and never stops it as
-  wedged or marks it failed. While a limit holds, the batch holds every spawn and resume. A limit
+  wedged or marks it failed. A ticket whose Token Pass credit is used up is the exception: once its
+  worker has exited it goes back to waiting, takes no slot, and resumes when the credit is back. While a limit holds, the batch holds every spawn and resume. A limit
   with a known reset time lifts at that time, and no probe is made of its login before then, by a
   pass or by desk-q: when a paused worker moves to another login, the pass notes the limit it left
   beside that login's probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
@@ -271,7 +272,12 @@ re-running a ticket from scratch.
   vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
   wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
   (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.
-  Usage pacing never starts it, and a pinned repo is unchanged. The pass says each switch and each
+  Usage pacing never starts it, and a pinned repo is unchanged, but for one pinned to Token Pass.
+  With that pin's credit read as used up or under the start minimum, its new coding work starts on the
+  first vendor in the order usable, on that vendor's configured subscription and model, until the credit
+  is back; everything else it has, and a credit that cannot be read, waits. The worker policy
+  (`desk/bin/worker-policy.mjs`) allows that start only on the pass's record of it (`pinned`), with the
+  pin, the setting, the order and the subscription read again. The pass says each switch and each
   return under ADVANCED (`fallback: ...`) and records the state in `fallback-state.json`, with the
   login the limit is on. Once the default is another login, that record and a `usage_hold` naming the
   old one hold nothing: the next pass writes the record lifted and clears the hold.

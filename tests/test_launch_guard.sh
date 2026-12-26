@@ -52,8 +52,8 @@ check "DS-1520 AC4 startEngine from this checkout does not run Docker Desktop.ex
 
 # The rule (launchRefusal) against a staged install: <DESK_HOME>/releases/r1/bin, current -> releases/r1.
 H="$T/inst"; mkdir -p "$H/releases/r1/bin" "$H/releases/r0/bin"
-cp "$SRC/desk/bin/wsl-tools.mjs" "$SRC/desk/bin/usage-files.mjs" "$H/releases/r1/bin/"; : > "$H/releases/r1/bin/pass.mjs"; : > "$H/releases/r1/bin/supervisor.mjs"; : > "$H/releases/r1/bin/health.mjs"
-cp "$SRC/desk/bin/wsl-tools.mjs" "$SRC/desk/bin/usage-files.mjs" "$H/releases/r0/bin/"; : > "$H/releases/r0/bin/pass.mjs"
+cp "$SRC/desk/bin/wsl-tools.mjs" "$SRC/desk/bin/usage-files.mjs" "$SRC/desk/bin/endpoint-subscriptions.mjs" "$H/releases/r1/bin/"; : > "$H/releases/r1/bin/pass.mjs"; : > "$H/releases/r1/bin/supervisor.mjs"; : > "$H/releases/r1/bin/health.mjs"
+cp "$SRC/desk/bin/wsl-tools.mjs" "$SRC/desk/bin/usage-files.mjs" "$SRC/desk/bin/endpoint-subscriptions.mjs" "$H/releases/r0/bin/"; : > "$H/releases/r0/bin/pass.mjs"
 ln -s releases/r1 "$H/current"
 # refusal <wsl-tools.mjs to load> <script>: launchRefusal's answer, or "allowed".
 refusal(){ out=$(env -i HOME="$T/home" PATH="$PATH" DESK_HOME="$H" node --input-type=module -e 'const m = await import(process.argv[1]); console.log(m.launchRefusal({ script: process.argv[2] }) ?? "allowed")' "$1" "$2" 2>&1); }

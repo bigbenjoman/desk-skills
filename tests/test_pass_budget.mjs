@@ -109,5 +109,14 @@ const budgetCtx = ({ recs, tickets = {}, running = [], handedOff = [], config = 
   t('which is not the move-and-say order', j(off.order) !== j(got.order), true);
 }
 
+{
+  const { countElsewhere } = await import('../desk/bin/pass/budget.mjs');
+  const handedOff = (key) => ({ key, state: 'triaged', open_questions: 0, handoff: 'pending' });
+  const ctx = { E: { batchPaths: () => ({ state: '/no/such/state' }) }, elsewhereRunning: [], budgetUnread: [], budgetSlug: 'o__r', SWEEP: { files: 0 }, REPO_LOGIN: null, ownLogin: null,
+    budgetAppendOnly: [], handoffWaits: (x) => x.key === 'H-1' };
+  countElsewhere(ctx, [{ slug: 'o__r', batch: 'b', q: { tickets: { 'H-1': handedOff('H-1'), 'H-2': handedOff('H-2') } } }]);
+  t('DS-1956 another batch\'s handoff waiting for credit fills no file place, one that could start does', JSON.stringify(ctx.elsewhereRunning.map((x) => x.key)), '["H-2"]');
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

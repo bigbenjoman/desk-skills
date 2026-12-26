@@ -2,7 +2,7 @@
 // last reported of it and what desk does about it. The Usage tab lists every allowance here, and a
 // subscription's own page (account.jsx) its one. It only reads: the Subscriptions tab holds every control.
 import { BoardTable, CELL, ROW, TextLink } from './boards.jsx';
-import { byPool, decisionOf, HARNESS, level, resetOf, tagOf, windowsOf } from './usage-figures.js';
+import { byPool, creditOf, decisionOf, HARNESS, level, resetOf, tagOf, windowsOf } from './usage-figures.js';
 
 export const WINDOW_COLS = [{ name: 'Account', w: 28 }, { name: 'Window', w: 16 }, { name: 'Reported', w: 26 }, { name: 'Decision', w: 30 }];
 
@@ -16,10 +16,19 @@ function Reported({ w, now }) {
     </span>
   );
 }
+// The same of a Token Pass's credit `c` (usage-figures.js creditOf): the dollars left, then the day they reset.
+function CreditReported({ c }) {
+  return (
+    <span key={`${c.left} ${c.day}`} data-reported="" data-credit="" className="tabular-nums" title={c.why ? `desk couldn't read the credit: ${c.why}` : undefined}>
+      {c.left ? <b className={`font-semibold ${c.state === 'room' ? '' : 'text-needs'}`}>{c.left}</b> : 'Unknown'}
+      {c.day && <span className="text-muted-fg">{` resets ${c.day}`}</span>}
+    </span>
+  );
+}
 
-// The rows of one allowance. `account(i)`, where given, is the first cell of its row `i`.
+// The rows of one allowance.`account(i)`, where given, is the first cell of its row `i`.
 export function WindowRows({ s, now, account = null }) {
-  const windows = windowsOf(s);
+  const windows = windowsOf(s), credit = creditOf(s);
   const rows = windows.length ? windows : [{ k: 'none', label: 'Not reported', w: null }];
   return rows.map((x, i) => {
     const decision = s.restricted ? 'Belongs to another owner' : decisionOf(s, x, now);
@@ -27,7 +36,7 @@ export function WindowRows({ s, now, account = null }) {
       <tr key={x.k} className={ROW} data-window={`${s.n} ${x.k}`}>
         {account && <td className={`${CELL} truncate`}>{account(i)}</td>}
         <td className={CELL}>{s.restricted ? 'Not shown' : x.label}</td>
-        <td className={`${CELL} truncate`}>{s.restricted ? 'Not shown' : <Reported w={x.w} now={now} />}</td>
+        <td className={`${CELL} truncate`}>{s.restricted ? 'Not shown' : credit && x.k === 'monthly' ? <CreditReported c={credit} /> : <Reported w={x.w} now={now} />}</td>
         <td className={`${CELL} truncate`} title={decision}><span key={decision} data-decision="">{decision}</span></td>
       </tr>
     );
@@ -46,7 +55,7 @@ export function AllowanceWindows({ rows, now, open }) {
           return <WindowRows key={s.n} s={s} now={now} account={(i) => (i ? <span title={title}>{name}</span>
             : <TextLink data-place={`window-${s.n}`} className="max-w-full truncate" title={title} onClick={() => open(s.n)}>{name}</TextLink>)} />;
         })}
-        {!rows.length && <tr className={ROW}><td colSpan={4} className={`${CELL} text-muted-fg`}>{`No subscription is set up on this computer yet. Add a ${HARNESS.claude}, ${HARNESS.codex} or ${HARNESS['opencode-go']} one on the Subscriptions tab.`}</td></tr>}
+        {!rows.length && <tr className={ROW}><td colSpan={4} className={`${CELL} text-muted-fg`}>{`No subscription is set up on this computer yet. Add a ${HARNESS.claude}, ${HARNESS.codex}, ${HARNESS['opencode-go']} or ${HARNESS['vercel-token-pass']} one on the Subscriptions tab.`}</td></tr>}
       </tbody>
     </BoardTable>
   );

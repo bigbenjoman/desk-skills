@@ -11,6 +11,7 @@
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { isEndpointVendor } from './machine.mjs';
 import { nextActivities } from './next-activity.mjs';
 import { retryWait, stillWaiting } from './retry-wait.mjs';
 
@@ -29,8 +30,8 @@ const retryOf = (check, { now, retryAt = null, random }) => {
 export const deferCheck = (check, { now = Date.now(), random = Math.random } = {}) => retryOf(check, { now, random });
 
 // The check a pass's decision `line` leaves, `prev` the one kept before it, or null where no waiting ticket
-// is held by a pool's limit. Only OpenCode Go is retried past its reset, as only its reading can be made
-// again without a model call: a Claude or Codex limit is the pass's own to judge there.
+// is held by a pool's limit. Only an endpoint provider (OpenCode Go, Token Pass) is retried past its reset,
+// as only its reading can be made again at no cost: a Claude or Codex limit is the pass's own to judge there.
 // `retryAt(pool)` is when that pool's reader may next be called (ms), or null.
 export function nextCheck(prev, line, { now = Date.now(), retryAt = () => null, random = Math.random } = {}) {
   const at = ms(line?.at);
@@ -44,7 +45,7 @@ export function nextCheck(prev, line, { now = Date.now(), retryAt = () => null, 
     if (prev?.event === 'reset' && prev.resets_at === reset && samePool(prev.pool, pool) && stillWaiting(prev.set_at, prev.due_at, now)) return prev;
     return { v: 1, event: 'reset', pool, resets_at: reset, set_at: iso(now), due_at: iso(ms(reset) + Math.round(random() * RESET_JITTER_MS)), tries: 0 };
   }
-  if (!held.length || pool.vendor !== 'go') return null;
+  if (!held.length || !isEndpointVendor(pool.vendor)) return null;
   const tried = prev?.event === 'retry' && samePool(prev.pool, pool) ? prev.tries : 0;
   return retryOf({ v: 1, event: 'retry', pool, resets_at: line.usage.resets_at ?? null, tries: tried }, { now, retryAt: retryAt(pool), random });
 }

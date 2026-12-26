@@ -5,7 +5,7 @@ import {
   parkFileFault,
 } from '../desk/bin/batch-state.mjs';
 import { saveAnswer } from '../desk/bin/briefing.mjs';
-import { withCodexSessions } from '../desk/bin/codex-worker.mjs';
+import { parkQuestion, withCodexSessions } from '../desk/bin/codex-worker.mjs';
 import { answers } from '../desk/bin/decider.mjs';
 import { workerLive } from '../desk/bin/desk-q-audit.mjs';
 import {
@@ -26,7 +26,7 @@ import {
   UPLOAD_STEP,
   registryView,
 } from '../desk/bin/pass/shared.mjs';
-import { resetText } from '../desk/bin/usage-limit.mjs';
+import { endpointLimitLine, resetText } from '../desk/bin/usage-limit.mjs';
 import { waitOnly } from '../desk/bin/worker-cost.mjs';
 import { workerProcs } from '../desk/bin/worker-stop.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -798,6 +798,21 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const exited = advance(snap(ticket('U-2', { log_bytes: log.raw.length }), { ...log, path: '/state/logs/U-2.log' }), { lifted: true });
   t('one that exited at the limit, once it lifts, is queued to resume in its own session', sets(exited).includes('resume=usage'), true);
   t('and until it lifts nothing moves it', j(finishes(advance(snap(ticket('U-3', { log_bytes: log.raw.length }), log))).map((a) => a.type)), '["worker-head"]');
+  const claude = advance(snap(ticket('U-6', { log_bytes: log.raw.length }), log));
+  t('DS-1956 AC6 one that exited at a Claude limit is held, not queued to resume, until it lifts', j([claude.some((a) => a.type === 'hold'), claude.some((a) => a.type === 'lifted'), sets(claude).some((f) => /^(state|resume|usage_paused)=/.test(f))]), j([true, true, false]));
+  const asks = `AUTOPILOT_PARK: ${parkQuestion('U-7', { kind: 'limit', why: '#4 Codex Pro is at its usage limit' }, { wt: '/wt', final: '/f' })}`;
+  const codex = advance(snap(ticket('U-7'), logOf('U-7', asks, [said(asks), RESULT])));
+  t('DS-1956 AC6 one a Codex limit ended still parks on that limit', j([codex.find((a) => a.type === 'park')?.question.includes('is at its usage limit'), sets(codex).some((f) => /^(state|resume|usage_paused)=/.test(f))]), j([true, false]));
+  // An endpoint subscription's used-up credit, in place of a login's own limit.
+  const spent = { ...logOf('U-4', '', [said('working')]) };
+  spent.text += `${endpointLimitLine('vercel-token-pass', reset)}\n`;
+  spent.raw = Buffer.from(spent.text);
+  const paused = { type: 'credit:vercel-token-pass', resets_at: reset };
+  const gone = advance(snap(ticket('U-4', { log_bytes: spent.raw.length }), spent));
+  t('DS-1956 AC2 one that exited at its used-up credit is queued to resume before the reset, off its slot', j(sets(gone).filter((f) => !f.startsWith('resume_why='))),
+    j(['state=triaged', 'resume=usage', 'resume_limits=1', `usage_paused=${j(paused)}`]));
+  const live = advance(snap(ticket('U-5', { log_bytes: spent.raw.length }), spent, { sessions: [{ sessionId: 'sid-U-5', pid: 3 }] }));
+  t('DS-1956 AC3 one whose session still runs is held in its slot', j([live.some((a) => a.type === 'hold'), sets(live).some((f) => /^(state|resume)=/.test(f))]), j([true, false]));
 }
 {
   const repo = { dir: '/home/.claude', name: 'own' };
@@ -1119,8 +1134,9 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
 }
 
 // DS-1724 the fallback order at a real Claude limit: a worker paused on the repo's Claude login moves to
-// OpenCode Go (`chainGo`), never to Codex (chainGo null), and only while the limit holds the batch.
+// OpenCode Go (`chainTo`), never to Codex (chainTo null), and only while the limit holds the batch.
 {
+  const GO_TO = { vendor: 'go', label: '#3 OpenCode Go' };
   const repo = { dir: '/home/.claude', name: 'own' };
   const limit = { kind: 'limit', type: 'five_hour', resetsAt: null, resumed: false };
   const us = (s, answers) => drive(decideUsageLimit, { tickets: {}, holds: [], stored: null, preLogin: null, repoLogin: repo, now: NOW, ...s }, answers).actions;
@@ -1128,28 +1144,51 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const holds = [{ key: 'A', limit, was: null, login: repo }];
   const waiting = [{ key: 'W', login: repo }];
   const moved = [];
-  const go = us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { moved.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
+  const go = us({ tickets, holds, waiting, chainTo: GO_TO }, { 'move-login': (a) => { moved.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
   t('DS-1724 AC5 a worker paused on Claude moves to OpenCode Go, as does one waiting to resume there', j(moved), j([['A', 'go'], ['W', 'go']]));
   t('DS-1724 AC5 its line names Go as the fallback', lines(go, 'advanced').some((l) => /A: paused on .* moved to a fresh session on #3 OpenCode Go, the fallback while Claude is at its limit \(at Stage 4\)/.test(l)), true);
   t('DS-1724 AC5 the batch still holds on Claude for everything else', go.some((a) => a.type === 'usage-hold'), true);
   t('DS-1724 AC5 each move is marked as the order\'s, for Go alone', sets(go).filter((f) => f === 'login_moved.to=go').length, 2);
   const codexMoved = [];
-  const codex = us({ tickets, holds, waiting, chainGo: null }, { 'move-login': (a) => { codexMoved.push(a.key); return 'x'; } });
-  t('DS-1724 AC5 with the order on Codex (chainGo null) no paused worker moves', j(codexMoved), '[]');
+  const codex = us({ tickets, holds, waiting, chainTo: null }, { 'move-login': (a) => { codexMoved.push(a.key); return 'x'; } });
+  t('DS-1724 AC5 with the order on Codex (chainTo null) no paused worker moves', j(codexMoved), '[]');
+  const tpMoved = [];
+  const tp = us({ tickets, holds, waiting, chainTo: { vendor: 'test-provider', label: '#8 Test' } }, { 'move-login': (a) => { tpMoved.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
+  t('DS-1765 AC2 with the order on an endpoint provider, a paused worker moves to it', j(tpMoved), j([['A', 'test-provider'], ['W', 'test-provider']]));
+  t('DS-1765 AC2 each move is marked with that provider, login_moved.to', sets(tp).filter((f) => f === 'login_moved.to=test-provider').length, 2);
+  t('DS-1765 AC2 its line names the provider\'s subscription', lines(tp, 'advanced').some((l) => /A: paused on .* moved to a fresh session on #8 Test, the fallback while Claude is at its limit/.test(l)), true);
   t('DS-1724 AC5 and it waits on Claude, paused', lines(codex, 'paused').some((l) => /^A on /.test(l)), true);
   const lifted = [];
-  us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { lifted: true, 'move-login': (a) => { lifted.push(a.key); return 'x'; } });
+  us({ tickets, holds, waiting, chainTo: GO_TO }, { lifted: true, 'move-login': (a) => { lifted.push(a.key); return 'x'; } });
   t('DS-1724 AC6 once Claude has lifted nothing moves to Go', j(lifted), '[]');
   const fixMoved = [];
-  us({ tickets: { F: { key: 'F', state: 'running', fix: { pr: 9 } } }, holds: [{ key: 'F', limit, was: null, login: repo }], chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { fixMoved.push(a.key); return 'x'; } });
+  us({ tickets: { F: { key: 'F', state: 'running', fix: { pr: 9 } } }, holds: [{ key: 'F', limit, was: null, login: repo }], chainTo: GO_TO }, { 'move-login': (a) => { fixMoved.push(a.key); return 'x'; } });
   t('DS-1724 an unfinished fix try is not moved to Go: it waits to resume its own session', j(fixMoved), '[]');
   const goMoved = [];
-  us({ tickets: { G: { key: 'G', state: 'running', login: { name: 'own', config_dir: repo.dir, go: { name: 'go1' } } } }, holds: [{ key: 'G', limit, was: null, login: repo }], chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { goMoved.push(a.key); return 'x'; } });
+  us({ tickets: { G: { key: 'G', state: 'running', login: { name: 'own', config_dir: repo.dir, go: { name: 'go1' } } } }, holds: [{ key: 'G', limit, was: null, login: repo }], chainTo: GO_TO }, { 'move-login': (a) => { goMoved.push(a.key); return 'x'; } });
   t('DS-1724 a Go worker paused at its own limit keeps its session', j(goMoved), '[]');
   const other = { dir: '/home/.claude-work', name: 'work' };
   const ontoStill = [];
   us({ tickets: { O: { key: 'O', state: 'running' } }, holds: [{ key: 'O', limit, was: null, login: other }], claudeStill: true }, { 'move-login': (a) => { ontoStill.push(a.key); return 'x'; } });
   t('DS-1724 nothing moves onto the repo login while the record says Claude\'s limit stands', j(ontoStill), '[]');
+
+  // A Token Pass worker paused on its credit limit is that subscription's limit, not Claude's.
+  const credit = { kind: 'limit', type: 'credit:vercel-token-pass', resetsAt: Math.floor(NOW / 1000) + 86400, resumed: false };
+  const onTp = { key: 'P', state: 'running', login: { name: 'own', config_dir: repo.dir, go: { name: 'studia', model: 'vercel-token-pass/zai/glm-5.3' } } };
+  const tpHold = [{ key: 'P', limit: credit, was: null, login: repo }];
+  const offMoved = [];
+  const off = us({ tickets: { P: onTp }, holds: tpHold, chainTo: null }, { lifted: false, 'move-login': (a) => { offMoved.push(a.key); return 'x'; } });
+  t('DS-1767 AC4 with the fallback off it stays paused on its credit limit until the reset, holding nothing else', j([offMoved, off.some((a) => a.type === 'usage-hold'), lines(off, 'paused').some((l) => /^P on the Token Pass credit limit/.test(l))]), j([[], false, true]));
+  t('DS-1767 AC4 its pause is marked with the reset', sets(off).includes(`usage_paused=${JSON.stringify({ type: credit.type, resets_at: credit.resetsAt })}`), true);
+  const waits = us({ tickets: { P: { ...onTp, state: 'triaged', resume: 'usage', usage_paused: { type: credit.type, resets_at: credit.resetsAt } } }, holds: tpHold, chainTo: null });
+  t('DS-1956 AC2 one that exited keeps its credit pause on its row while it waits to resume', j(sets(waits)), '[]');
+  const next = [];
+  us({ tickets: { P: onTp, ...tickets }, holds: [...holds, ...tpHold], chainTo: GO_TO }, { lifted: false, 'move-login': (a) => { next.push(a.key); return 'at Stage 4'; } });
+  t('DS-1932 AC10 a worker paused on its credit is never moved in the middle of its ticket', j(next), j(['A']));
+  const kept = [];
+  const waitP = { ...onTp, key: 'Q', state: 'triaged', session_id: 's-q', usage_paused: { type: credit.type, resets_at: credit.resetsAt } };
+  const rest = us({ tickets: { P: onTp, Q: waitP }, holds: tpHold, waiting: [{ key: 'Q', login: repo }], chainTo: null }, { lifted: false, 'move-login': (a) => { kept.push(a.key); return 'x'; } });
+  t('DS-1932 AC10 with Claude not at its limit neither it nor one waiting to resume moves, and the batch is not held', j([kept, rest.some((a) => a.type === 'usage-hold')]), j([[], false]));
 }
 
 // Each park desk words itself, in any case above, carries the act code of what the person does about it.

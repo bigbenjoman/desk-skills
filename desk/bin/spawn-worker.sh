@@ -25,9 +25,10 @@
 # caller's own.
 set -euo pipefail
 
-# Check the release beside this script before loading settings, probing or resuming.
+# Check the release beside this script before loading settings, probing or resuming. The arguments name
+# the ticket, whose queue row says which provider a later session of it runs on.
 export AUTOPILOT_MODEL="${AUTOPILOT_MODEL:-opus}"
-PINNED_MODEL="$(node "$(dirname "${BASH_SOURCE[0]}")/worker-policy.mjs" </dev/null)" || exit 1
+PINNED_MODEL="$(node "$(dirname "${BASH_SOURCE[0]}")/worker-policy.mjs" "$@" </dev/null)" || exit 1
 [ -n "$PINNED_MODEL" ] || exit 1
 if [ -n "${AUTOPILOT_CODEX_HOME:-}${AUTOPILOT_GO_KEY:-}" ]; then [ "$PINNED_MODEL" = "$AUTOPILOT_MODEL" ] || exit 1; fi
 AUTOPILOT_MODEL="$PINNED_MODEL"
@@ -179,8 +180,9 @@ fi
 # config folder is its session's own, $STATE/endpoint/<ticket>/<session>: fresh and empty at the
 # session's first start, and the same folder, holding only that session, when it resumes. The key file
 # and its folder are denied to every tool in its settings. ENDPOINT is `<provider> <base url>`.
-# AUTOPILOT_GO_KEY, set by pass.mjs for a repo that codes on an OpenCode Go subscription, is that
-# subscription's key file, read in place of the providers file's.
+# AUTOPILOT_GO_KEY, set by pass.mjs for a repo that codes on an endpoint subscription (OpenCode Go or
+# any other kind in endpoint-subscriptions.mjs's table), is that subscription's key file, read in place
+# of the providers file's; its endpoint is the providers file's entry for the kind, else the table's.
 ENDPOINT=""
 ENDPOINT_LAUNCH=()
 GO_KEY="${AUTOPILOT_GO_KEY:-}"
@@ -437,8 +439,8 @@ $CHECKS" ;;
   # The json result carries the reply, its cost and its turns. With no result line (a rejected model,
   # a timeout) the raw output stands in for the reply, so its message still shows, and the cost is
   # unknown, never zero. pass.mjs reads the [preflight] cost line. One node run reads them all: the
-  # cost line, yes or no for the usage limit, yes or no for a sign-in the CLI could not make, the
-  # session id (empty when none), then the reply.
+  # cost line, yes or no for the usage limit (an endpoint's own included, worker-endpoint.mjs runEnding),
+  # yes or no for a sign-in the CLI could not make, the session id (empty when none), then the reply.
   read_raw() {
     printf '%s\n' "$RAW" | node -e '
       let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
@@ -447,7 +449,7 @@ $CHECKS" ;;
         for (const l of r ? [] : s.split("\n")) { try { const d = JSON.parse(l); if (d?.type === "result") r = d; } catch {} }
         const n = (v) => (typeof v === "number" && Number.isFinite(v) ? v : "unknown");
         console.log(`cost=${n(r?.total_cost_usd)} turns=${n(r?.num_turns)}`);
-        console.log(r?.api_error_status === 429 || r?.api_error === "usage_limit_reached" || /usage_limit_reached|hit your [a-z0-9 -]*limit/i.test(r ? String(r.result ?? "") : s) ? "yes" : "no");
+        console.log(r?.api_error_status === 429 || r?.api_error === "usage_limit_reached" || /usage_limit_reached|hit your [a-z0-9 -]*limit/i.test(r ? String(r.result ?? "") : s) || /^\{"type":"endpoint_limit"/m.test(s) ? "yes" : "no");
         const AUTH = /invalid api key|please run \/login|not logged in|oauth token (has )?(expired|been revoked|revoked)|authentication_error|failed to authenticate/i;
         console.log(r ? (r.api_error_status === 401 || (r.is_error === true && AUTH.test(String(r.result ?? ""))) ? "yes" : "no") : (AUTH.test(s) ? "yes" : "no"));
         console.log(/^[A-Za-z0-9_-]+$/.test(String(r?.session_id ?? "")) ? r.session_id : "");

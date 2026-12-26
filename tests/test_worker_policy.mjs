@@ -8,6 +8,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sendCloud, startCloud } from '../desk/bin/cloud-worker.mjs';
 import { claudeReviewCall, codexExec, execArgs } from '../desk/bin/codex-exec.mjs';
+import { forgetMachineProfile } from '../desk/bin/desk-env.mjs';
+import { writeFallbackState } from '../desk/bin/fallback-state.mjs';
 import { decideUsageLimit } from '../desk/bin/pass/advance.mjs';
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
 import { preflight } from '../desk/bin/pass/start-login.mjs';
@@ -148,7 +150,119 @@ echo ok > "$HOME/last"
   assert.equal(workerHold(go, goRoute), null);
   assert.equal(workerHold({ ...go, AUTOPILOT_MODEL: 'opencode-go/claude-fable-5' }, goRoute), HOLD);
   assert.equal(workerHold({ ...go, AUTOPILOT_GO_KEY: join(dir, 'other.key') }, goRoute), HOLD);
-  assert.equal(workerHold({ ...go, AUTOPILOT_RESUME: 'legacy' }, goRoute), HOLD);
+  // DS-1932: a handoff, a fix or base try and a resume start on the configured key and model, and on nothing else.
+  const LATER = [{ AUTOPILOT_START_STAGE: '4b' }, { AUTOPILOT_TASK: 'fix it' }, { AUTOPILOT_RESUME: 'carry on' }];
+  const laterHeld = (start, route) => {
+    for (const x of LATER) {
+      const [k] = Object.keys(x);
+      assert.equal(workerHold({ ...start, ...x }, route), null, `AC1 to AC3 ${k} on ${start.AUTOPILOT_MODEL}`);
+      assert.equal(workerHold({ ...start, ...x, AUTOPILOT_GO_KEY: join(dir, 'other.key') }, route), HOLD, `AC5 ${k} on another key`);
+      assert.equal(workerHold({ ...start, ...x, AUTOPILOT_MODEL: `${start.AUTOPILOT_MODEL}-x` }, route), HOLD, `AC5 ${k} on another model`);
+      const fable = start.AUTOPILOT_MODEL.replace(/[^/]+$/, 'claude-fable-5-2');
+      assert.equal(workerHold({ ...start, ...x, AUTOPILOT_MODEL: fable }, { ...route, go: { ...route.go, model: fable } }), HOLD, `AC5 ${k} on Fable, though configured`);
+      assert.equal(workerHold({ ...start, ...x, AUTOPILOT_MODEL_FALLBACK: 'fable' }, route), HOLD, `AC5 ${k} with a Fable fallback`);
+    }
+  };
+  laterHeld(go, goRoute);
+
+  // DS-1926: a repo pinned to Token Pass starts on its configured key and model, and on nothing else.
+  const TP = 'vercel-token-pass';
+  const tpKey = join(dir, 'tp.key');
+  const tp = { AUTOPILOT_GO_KEY: tpKey, AUTOPILOT_MODEL: `${TP}/zai/glm-5.3` };
+  const tpRoute = { source: 'row', go: { tool: TP, dir: tpKey, model: tp.AUTOPILOT_MODEL } };
+  const none = { ...process.env };
+  Object.assign(process.env, { DESK_AUTOPILOT_STATE: dir, DESK_MACHINE: join(dir, 'machine.md'), DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), DESK_CONFIG: join(dir, 'desk-config.md'), DESK_QUEUE: join(dir, 'queue.json') });
+  try {
+    const config = ({ codex = 'yes', models = 'kimi-k3.1-pro eu zero-retention' } = {}) => writeFileSync(process.env.DESK_CONFIG,
+      `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`codex-review\` | x | \`yes\` | \`${codex}\` |\n| \`opencode-go\` | x | \`no\` | \`${models}\` |\n`);
+    const row = (login) => writeFileSync(process.env.DESK_QUEUE, JSON.stringify({ version: 1, tickets: { 'DS-1': { key: 'DS-1', login } } }));
+    config();
+    const setting = (on, order = 'go, codex') => { writeFileSync(process.env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`vendor-fallback\` | \`${on}\` | x |\n| \`vendor-fallback-order\` | \`${order}\` | x |\n`); forgetMachineProfile(); };
+    const record = (pinned) => writeFallbackState({ pinned }, join(dir, 'fallback-state.json'));
+    writeFileSync(process.env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | cx | ${dir} | default |\n| ${TP} | tp | ${tpKey} | unused |\n| opencode-go | plus | ${go.AUTOPILOT_GO_KEY} | unused |\n
+## Vercel Token Pass\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| tp | - | - | ${tp.AUTOPILOT_MODEL} |\n
+## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| plus | - | Go Plus | ${go.AUTOPILOT_MODEL} |\n`);
+    setting('off');
+    record(null);
+    assert.equal(workerHold(tp, tpRoute), null, 'AC1 the configured key and model start');
+    laterHeld(tp, tpRoute);
+    for (const model of [`${TP}/zai/fable-5`, `${TP}/fable/glm-5.3`, `${TP}/anthropic/claude-fable-5-2`]) {
+      assert.equal(workerHold({ ...tp, AUTOPILOT_MODEL: model }, { ...tpRoute, go: { ...tpRoute.go, model } }), HOLD, `AC2 ${model}, configured or not`);
+    }
+    assert.equal(workerHold({ ...tp, AUTOPILOT_MODEL: `${TP}/moonshotai/kimi-k3` }, tpRoute), HOLD, 'AC2 another Token Pass model');
+    assert.equal(workerHold({ ...tp, AUTOPILOT_GO_KEY: join(dir, 'other.key') }, tpRoute), HOLD, 'AC2 another key file');
+    // What a preflight carries beside the model: the row's and the levers' Claude models, never Fable.
+    for (const [start, route] of [[tp, tpRoute], [go, goRoute], [good, { codex: { dir } }]]) {
+      for (const k of ['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL', 'MODEL_FALLBACK']) {
+        assert.equal(workerHold({ ...start, [`AUTOPILOT_${k}`]: 'haiku' }, route, (m) => nativeModel(m, dir)), null, `AC1 ${k} on ${start.AUTOPILOT_MODEL}`);
+        assert.equal(workerHold({ ...start, [`AUTOPILOT_${k}`]: 'fable' }, route, (m) => nativeModel(m, dir)), HOLD, `${k} fable on ${start.AUTOPILOT_MODEL}`);
+      }
+    }
+
+    // AC3: the one other route is where the pass recorded the pin's work moved to, checked again here.
+    const at = (m) => nativeModel(m, dir);
+    const toGo = { key_file: tpKey, to: 'go' };
+    setting('on');
+    assert.equal(workerHold(go, tpRoute), HOLD, 'nothing recorded');
+    record(toGo);
+    assert.equal(workerHold(go, tpRoute), null, 'the recorded vendor\'s configured key and model');
+    assert.equal(workerHold(tp, tpRoute), null, 'the pin itself still starts');
+    assert.equal(workerHold({ ...go, AUTOPILOT_GO_KEY: join(dir, 'other.key') }, tpRoute), HOLD, 'another key file of that vendor');
+    assert.equal(workerHold({ ...go, AUTOPILOT_MODEL: 'opencode-go/glm-5.3' }, tpRoute), HOLD, 'another model of that vendor');
+    assert.equal(workerHold({ ...go, AUTOPILOT_RESUME: 'legacy' }, tpRoute), HOLD, 'a resume of a ticket whose row names no such vendor');
+    config({ models: 'glm-5.3 eu zero-retention' });
+    assert.equal(workerHold(go, tpRoute), HOLD, 'a model config §3 does not name');
+    config();
+    assert.equal(workerHold(good, tpRoute, at), HOLD, 'a vendor the record does not name');
+    assert.equal(workerHold({ AUTOPILOT_LOGIN_DIR: dir, AUTOPILOT_MODEL: 'opus' }, tpRoute), HOLD, 'never a Claude login');
+    for (const other of [{ ...tpRoute, source: 'default' }, { source: 'row', login: { dir: join(dir, 'c') } }, { source: 'row', codex: { dir: join(dir, 'cx2') } },
+      { source: 'row', go: { tool: 'opencode-go', dir: join(dir, 'go2.key'), model: go.AUTOPILOT_MODEL } }]) assert.equal(workerHold(go, other), HOLD, 'AC6 no other repo moves on that record');
+    record({ ...toGo, key_file: join(dir, 'old.key') });
+    assert.equal(workerHold(go, tpRoute), HOLD, 'a record from another pin');
+    record(toGo);
+    setting('off');
+    assert.equal(workerHold(go, tpRoute), HOLD, 'the fallback turned off since');
+    setting('on', 'codex');
+    assert.equal(workerHold(go, tpRoute), HOLD, 'the vendor taken out of the order since');
+    record({ key_file: tpKey, to: 'codex' });
+    assert.equal(workerHold(good, tpRoute, at), null, 'moved to the configured Codex login');
+    assert.equal(workerHold({ ...good, AUTOPILOT_CODEX_HOME: join(dir, 'cx2') }, tpRoute, at), HOLD, 'another Codex login');
+    for (const codex of ['no', 'ask']) {
+      config({ codex });
+      assert.equal(workerHold(good, tpRoute, at), HOLD, `DS-1932 AC7 a moved start on Codex with codex-review ${codex}`);
+      assert.equal(workerHold(good, { source: 'row', codex: { dir, rule: 'on' } }, at), null, 'DS-1932 AC8 a repo a person pinned to Codex starts as before');
+    }
+
+    // DS-1932 AC4: with the credit back the move's record is gone, and a later session goes where the
+    // ticket's own row says it started, that vendor's subscription and permission read again.
+    config();
+    setting('off');
+    record(null);
+    const onGo = { name: 'own', go: { key_file: '/ignored', model: go.AUTOPILOT_MODEL } };
+    row(onGo);
+    const held = (env, ticket = 'DS-1', route = tpRoute) => workerHold(env, route, at, ticket);
+    for (const x of [...LATER, { AUTOPILOT_PREFLIGHT: '1' }]) {
+      const [k] = Object.keys(x);
+      assert.equal(held({ ...go, ...x }), null, `AC4 ${k} on the recorded provider`);
+      assert.equal(held({ ...tp, ...x }), null, `AC4 ${k} on the pin still starts`);
+      assert.equal(held({ ...go, ...x, AUTOPILOT_GO_KEY: '/ignored' }), HOLD, `AC5 ${k}: the row supplies no key`);
+      assert.equal(held({ ...go, ...x, AUTOPILOT_MODEL: 'opencode-go/glm-5.3' }), HOLD, `AC5 ${k} on another model`);
+      assert.equal(held({ ...go, ...x }, 'DS-2'), HOLD, `${k} of a ticket with no such row`);
+      assert.equal(held({ ...go, ...x }, 'DS-1', { ...tpRoute, source: 'default' }), HOLD, `${k} in a repo not pinned to Token Pass`);
+    }
+    assert.equal(held(go), HOLD, 'a new start does not go by the row');
+    config({ models: 'glm-5.3 eu zero-retention' });
+    assert.equal(held({ ...go, ...LATER[0] }), HOLD, 'AC4 no longer allowed by config §3');
+    config();
+    row({ name: 'own', codex: { name: 'cx' } });
+    assert.equal(held({ ...good, ...LATER[0] }), HOLD, 'a later stage never runs on Codex');
+    writeFileSync(process.env.DESK_SUBSCRIPTIONS, readFileSync(process.env.DESK_SUBSCRIPTIONS, 'utf8').replace(/^\| opencode-go .*\n/m, ''));
+    row(onGo);
+    assert.equal(held({ ...go, ...LATER[0] }), HOLD, 'AC4 no longer set up');
+  } finally {
+    for (const k of ['DESK_AUTOPILOT_STATE', 'DESK_MACHINE', 'DESK_SUBSCRIPTIONS', 'DESK_CONFIG', 'DESK_QUEUE']) { if (none[k] === undefined) delete process.env[k]; else process.env[k] = none[k]; }
+    forgetMachineProfile();
+  }
 
   assert.equal(workerHold(good, { codex: { dir: join(dir, 'other'), rule: 'on' } }), HOLD);
   assert.equal(workerHold(good, { codex: { dir, rule: 'off' } }), HOLD);
