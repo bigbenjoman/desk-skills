@@ -8675,7 +8675,7 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
 {
   const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs ${((o) => (o.who ? `${o.who}'s` : 'your'))(whoseStep(t))} merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
   let handle = null; try { handle = E.githubHandle(); } catch { /* none set */ }
-  const heldAt =(n) => {
+  const heldAt = (n) => {
     const r = shOut('node', [join(BIN, 'gate.mjs'), 'held', String(n), '--repo', GH_REPO, ...(handle ? ['--merger', handle] : []), '--files-cache', join(DRIVER_DIR, 'pr-files.json')]);
     if (!r.ok) return null;
     try { return JSON.parse(r.out); } catch { return null; }
