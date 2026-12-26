@@ -13,6 +13,7 @@
 // which the item then says. pass/ask-approvals.mjs asks the reviewers on GitHub. This also holds how a
 // check's error line reads as asking for an approval (approvalCause).
 import { promotionHolds } from './batch-state.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
 import {
   repoConfigValue,
   repoConfigValues,
@@ -259,12 +260,10 @@ function askedText(slug, t) {
 const askThem = (slug) => { const who = reviewersOf(slug).map((p) => p.name); return who.length ? `ask ${who.join(' or ')} to review it` : 'name another reviewer in config §4 Code reviewer with /desk-setup and ask them'; };
 
 // ---- who takes a step ------------------------------------------------------------------------------
-// Whether `key` is a GitHub issue's, whose assignee is a login and not a name.
-const isIssue = (key) => /^issue-\d+$/i.test(String(key ?? ''));
 // The `assignee` of ticket `key`, where they are not the person: null too where none was read, or §1 names
-// no one to compare.
+// no one to compare. A GitHub issue's is a login and not a name.
 function otherAssignee(slug, assignee, key) {
-  const who = one(assignee), mine = isIssue(key) ? [myLogin(slug)].filter(Boolean) : myNames(slug);
+  const who = one(assignee), mine = ticketIssue(key) != null ? [myLogin(slug)].filter(Boolean) : myNames(slug);
   return who && mine.length && !mine.some((n) => same(n, who)) ? who : null;
 }
 const peopleOf = (slug) => peopleRows((id) => repoConfigValue(slug, id), (id) => repoConfigValues(slug, id));
@@ -275,7 +274,7 @@ export const needsAccess = (slug, text, opts) => envRole(text, peopleOf(slug).la
 // { none } where it needs credentials no one is named for, or null where it is the person's.
 export function ownerOfStep(slug, { key = null, assignee = null, text = '', opts = {} } = {}) {
   const who = otherAssignee(slug, assignee, key);
-  if (who) return { name: who, why: `its ticket is assigned to them ${isIssue(key) ? 'on GitHub' : 'in Jira'}` };
+  if (who) return { name: who, why: `its ticket is assigned to them ${ticketIssue(key) != null ? 'on GitHub' : 'in Jira'}` };
   const people = peopleOf(slug), role = envRole(text, people.lacks, opts);
   if (!role) return null;
   const o = holderOf(slug, role, people);
