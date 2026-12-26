@@ -1058,7 +1058,8 @@ const fs = require('fs');
 const a = process.argv.slice(2);
 fs.appendFileSync('$T/ag/calls', a.join(' ') + '\n');
 const f = '$T/ag/' + a[2] + '.json';
-if (a[0] === 'pr' && a[1] === 'view') { try { process.stdout.write(fs.readFileSync(f, 'utf8')); } catch { process.exit(1); } }
+if (fs.existsSync('$T/ag/' + a[2] + '.down') && a.includes('state,isDraft,headRefOid,body,comments,reviews')) { console.error('HTTP 502: Bad Gateway'); process.exit(1); }
+else if (a[0] === 'pr' && a[1] === 'view') { try { process.stdout.write(fs.readFileSync(f, 'utf8')); } catch { process.exit(1); } }
 else if (a[0] === 'pr' && a[1] === 'comment') { const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.comments.push({ author: { login: 'ben' }, createdAt: '2026-12-09T12:00:00Z', url: 'https://github.com/acme/widgets/pull/' + a[2] + '#c1', body: a[a.indexOf('--body') + 1] }); fs.writeFileSync(f, JSON.stringify(j)); }
 else if (a[0] === 'pr' && a[1] === 'list') console.log('[]');
 else if (a[0] === 'api' && a[1] === 'graphql' && a.some((x) => x.includes('reviewThreads'))) {
@@ -1112,6 +1113,15 @@ agx 863 "$GAP_OK"
 out=$(DESK_CONFIG="$T/config-g.md" node "$B/pass.mjs" 2>&1)
 check "DS-1460 AC1 a ready PR first found stuck on such a gap is settled in the same pass, with no STUCK line for the person" \
   'grep -q "^pr comment 863 " "$T/ag/calls" && [ "$(field AG-3 fix.kind)" = "\"gaps\"" ] && ! echo "$out" | grep -q "AG-3: STUCK"'
+# A PR waiting on the person's acceptance whose status answers, but not the read of whether they accepted.
+q add AG-4; q set AG-4 state=done lane=A branch=fix/AG-4 result.pr=864 "pr_status={\"pr\":864,\"state\":\"OPEN\",\"isDraft\":false,\"head\":\"$H1\"}" \
+  "stuck={\"why\":$(jq -n --arg g "$GAP_PRODUCT" '"review gaps only you can settle: " + $g'),\"head\":\"$H1\"}"
+agx 864 "$GAP_PRODUCT"; : > "$T/ag/864.down"
+out=$(node "$B/pass.mjs" 2>&1); rm "$T/ag/864.down"
+check "DS-1961 AC5 a PR whose accepted gaps cannot be read is kept as unread with GitHub's reason, though its status answers" \
+  '[ "$(field AG-4 pr_unread.pr)" = 864 ] && field AG-4 pr_unread.why | grep -qF "HTTP 502: Bad Gateway"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC9 and the pass that reads them drops its record" '[ "$(field AG-4 pr_unread)" = null ] && [ "$(field AG-4 state)" = "\"done\"" ]'
 
 # ---- #805: rerun.sh reruns every job of a run when the gate says full, and only the failed ones otherwise.
 mkdir -p "$T/rr805/bin" "$T/rr805/sd"

@@ -1,5 +1,6 @@
 // suite: pass undraft effects: what the undraft step does once pass/undraft.mjs has decided, against a fake context
 // layer: L1
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import * as UNDRAFT_RUN_MOD from '../desk/bin/pass/undraft-run.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -28,11 +29,12 @@ const HEAD = 'a'.repeat(40);
 
 // The context pass.mjs builds, as far as pass/undraft-run.mjs reads it: every queue write, command,
 // preview-slot move and wait line goes to a list the test reads, and no process starts.
-const fakeCtx = ({ dry = false, sh = () => ({ ok: true, out: '' }), perm = 'yes', slot = {}, skip = null } = {}) => {
+const fakeCtx = ({ dry = false, sh = () => ({ ok: true, out: '' }), perm = 'yes', slot = {}, skip = null, lost = null } = {}) => {
   const log = { q: [], sh: [], slots: [], waits: [], taken: [], wrote: [] };
   const ctx = {
     state: T, dry, bin: '/desk/bin', GH_REPO: 'o/r', PASS_AT: AT, DRIVER_DIR: join(T, 'merge-driver'), OUTAGE_FILE: join(T, 'outage-hold.json'),
-    out: [], report: { say: () => {} }, facts: { confirm: () => skip, wrote: (n) => { log.wrote.push(n); } },
+    UNREADS: prUnreads(() => null),
+    out: [], report: { say: () => {} }, facts: { confirm: (write, n, seen, unread) => { if (lost) unread(lost); return lost ?? skip; }, wrote: (n) => { log.wrote.push(n); } },
     health: { reviewer: { key: 'reviewer-check', why: 'the reviewer cannot be read', kind: 'unread' } },
     E: { classPerm: () => perm, classKey: () => 'standing-ci-rerun' },
     triageRec(key) { try { return JSON.parse(readFileSync(join(this.state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } },
@@ -92,6 +94,9 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
   t('a unit another build holds is waited on, with no gh call', j([updateBranch(held.ctx, ticket(), 701, 'task/K-1'), held.log.sh]), j([{ wait: 'waits for #700\'s build' }, []]));
   const moved = fakeCtx({ skip: 'its head moved' });
   t('DS-1267 AC3 a confirming read that contradicts it skips the update as a wait, and frees the unit', j([updateBranch(moved.ctx, ticket(), 701, 'task/K-1', HEAD), moved.log.sh, moved.log.slots]), j([{ wait: 'was skipped after its live read: its head moved' }, [], [['take', 'task/K-1'], ['free']]]));
+  const failed = fakeCtx({ lost: 'HTTP 502' });
+  updateBranch(failed.ctx, ticket(), 701, 'task/K-1', HEAD);
+  t('DS-1961 AC4 a confirming read that fails is noted with its reason, and AC8 a moved head is not', j([failed, moved].map(({ ctx: c }) => [...c.UNREADS.notes].map(([key, x]) => [key, x.pr, x.why]))), j([[['K-1', 701, 'HTTP 502']], []]));
 }
 
 // The review gate's hold: recorded at the head once, the stuck record dropped, and said as a wait line;
