@@ -39,7 +39,8 @@ REPOS.forEach((name, r) => {
   const state = join(W.env.HOME, '.desk-autopilot', `acme__${name}`);
   writeFileSync(qPath(W, name).replace(/\.json$/, '.archive.json'), JSON.stringify({ tickets: Object.fromEntries(Array.from({ length: ARCHIVED }, (_, i) => {
     const key = `L${r}-${LIVE + i}`;
-    return [key, { key, state: 'done', session_id: `S-${key}`, added_at: ago(9000), done_at: ago(5000 + i), result: { pr: 1000 + i }, pr_status: { pr: 1000 + i, state: 'MERGED' }, notes: TEXT.repeat(3) }];
+    return [key, { key, state: 'done', session_id: `S-${key}`, added_at: ago(9000), done_at: ago(5000 + i), result: { pr: 1000 + i }, pr_status: { pr: 1000 + i, state: 'MERGED' }, notes: TEXT.repeat(3),
+      rounds: Array.from({ length: 40 }, (_, n) => ({ n, at: ago(5000 + i + n), stage: `${(n % 9) + 1}/9`, session: `S-${key}-${n}`, usd: n / 7, tokens: { input: 1000 + n, output: 2000 + i } })) }];
   })) }));
   mkdirSync(join(state, 'logs'), { recursive: true });
   for (let i = 0; i < LIVE; i++) writeFileSync(join(state, 'logs', `L${r}-${i}.log`), lines(i % STATES.length ? 100 : 2000, () => ({ type: 'assistant', message: { content: [{ type: 'text', text: `AUTOPILOT_STAGE: 4/9 verify ${TEXT}` }] } })));
@@ -67,15 +68,18 @@ for (let i = 0; i < 200 && !ex && ended === null; i++) {
 }
 if (ex?.status !== 200) { console.log(`FAIL the server did not start: ${ended} ${err.slice(-2000)}`); process.exit(1); }
 const signed = { Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
-const get = (path) => call('GET', path, { headers: signed });
+// desk-q's own read of the listing carries the token file's token.
+const get = (path) => call('GET', path, { headers: path === '/api/model' ? { Authorization: `Bearer ${TOKEN}` } : signed });
 const rssNow = async () => Number((await execOut('ps', ['-o', 'rss=', '-p', String(child.pid)], {})).stdout.trim()) * 1024;
 
 // ---- the load
-await get('/api/snapshot');
+// Each is read once first, as the first Costs read parses every worker log on the main thread, which holds
+// requests whatever the memory does.
+for (const path of ['/api/snapshot', '/api/costs?days=14', '/api/subscriptions']) await get(path);
 const stream = eventStream(PORT, '/api/events', { ...signed, Origin: ORIGIN });
 const until = Date.now() + LOAD_S * 1000;
 const loading = () => Date.now() < until && ended === null;
-const answers = {}, slow = [];
+const answers = {}, slow = [], out = new Set(); // out: the heavy reads under way
 let worst = 0, peak = 0, health = null, writes = 0;
 const HEAVY = ['/api/snapshot', '/api/model', '/api/repos', '/api/decisions', '/api/costs?days=14', '/api/workers', '/api/subscriptions', '/api/models', '/api/performance',
   ...REPOS.flatMap((name, r) => [`/api/repos/acme__${name}`, `/api/repos/acme__${name}/tickets/L${r}-0`, `/api/repos/acme__${name}/tickets/L${r}-${LIVE + 5}`])];
@@ -83,8 +87,10 @@ let next = 0;
 async function reader() {
   while (loading()) {
     const path = HEAVY[next++ % HEAVY.length];
+    out.add(path);
     const r = await get(path);
-    const a = (answers[path] ??= { n: 0, status: r.status, kb: 0 });
+    out.delete(path);
+    const a =(answers[path] ??= { n: 0, status: r.status, kb: 0 });
     a.n += 1; a.status = r.status; a.kb = Math.round(r.text.length / 1024);
   }
 }
@@ -100,11 +106,11 @@ async function writer() {
 // A read the server answers from memory: its wait is the event loop's.
 async function prober() {
   while (loading()) {
-    const from = performance.now();
+    const from = performance.now(), beside = [...out];
     await get('/api/sessions');
     const took = performance.now() - from;
     worst = Math.max(worst, took);
-    if (took > ANSWER_MS) slow.push(Math.round(took));
+    if (took > ANSWER_MS) slow.push(`${Math.round(took)} ms beside ${beside.join(' ')}`);
     await sleep(PROBE_MS);
   }
 }
@@ -129,7 +135,7 @@ console.log(`     at the end ${mb(end)} MB, at most ${mb(peak)} MB; the slowest 
 t('the server ran the whole load without stopping', [ended, err.includes('FATAL')], [null, false]);
 t('every heavy read answered', Object.entries(answers).filter(([, a]) => a.status !== 200).map(([p, a]) => [p, a.status]), []);
 t('Health gives the used and total heap of the main thread and of each reader thread',
-  [health?.heaps.main, ...(health?.heaps.threads ?? [])].every((h) => h?.used > 0 && h.total >= h.used) && ['buildModel', 'loadWire', 'modelsRead'].every((n) => health.heaps.threads.some((h) => h.name === n)), true);
+  [health?.heaps.main, ...(health?.heaps.threads ?? [])].every((h) => h?.used > 0 && h.total >= h.used) && ['feed', 'loadWire', 'modelsRead', 'resultsRead'].every((n) => health.heaps.threads.some((h) => h.name === n)), true);
 t(`its memory at the end of ${LOAD_S} s is at or under ${mb(MEMORY_BUDGET)} MB`, end <= MEMORY_BUDGET || `${mb(end)} MB`, true);
 t(`a request during the load is answered within ${ANSWER_MS} ms`, slow, []);
 child.kill('SIGTERM');

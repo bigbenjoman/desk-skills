@@ -90,6 +90,7 @@ let h = await read('/api/health');
 t('AC2 every check and desk pass, 8 rows', [h.rows.map((r) => [r.id, r.state]), h.failing, h.total],
   [[['gh', 'ok'], ['jira', 'ok'], ['claude', 'ok'], ['codex', 'ok'], ['browser', 'ok'], ['disk', 'ok'], ['database', 'ok'], ['desk', 'ok']], 0, 8]);
 t('AC2 checked at the newest record', h.at, iso(10, 7));
+t('the main thread\'s heap and each reader thread\'s, used and total', [Object.keys(h.heaps), h.heaps.threads.map((x) => x.name).includes('loadWire'), [h.heaps.main, ...h.heaps.threads].filter((x) => !(x.used > 0 && x.total >= x.used))], [['main', 'threads'], true, []]);
 t('AC2 a passing check names the repos it ran for', row(h, 'jira').text, 'studia-web');
 t('AC2 desk up to date', row(h, 'desk').text, `Desk ${HEAD.slice(0, 8)} · up to date with main · every supervisor and merge driver runs the installed code`);
 

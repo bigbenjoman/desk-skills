@@ -6,8 +6,8 @@
 // holds the process open only while a call is out. Each call carries this thread's environment, so the
 // export reads with what the caller's would in-process. A process that ends while a thread is
 // in a call waits for that call, up to EXIT_WAIT_MS, and starts none still queued (settleThreads below).
-// Left alone, V8 lets a thread's heap fill with garbage up to gigabytes, so a thread collects it after a call
-// once there is much of it. Its heap has no cap of its own: past one, V8 can abort the whole process rather
+// Left alone, V8 lets a heap fill with garbage up to gigabytes, so a thread collects its own after a call once
+// there is much of it, and so does the main thread. A thread's heap has no cap of its own: past one, V8 can abort the whole process rather
 // than fail the read. With `idleMs`, a thread with no call for that long is closed, and the next call starts
 // another.
 //
@@ -24,8 +24,9 @@ import { runInNewContext } from 'node:vm';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const CHILD_ARG = '--desk-off-process';
-// How much garbage a thread may hold after a call before it is collected.
-const GARBAGE = 48 * 1024 * 1024;
+// How much garbage a heap may hold before it is collected. The main thread's is higher, as a collection there
+// holds every request for as long as it takes.
+const GARBAGE = (isMainThread ? 32 : 8) * 1024 * 1024;
 
 // One runner: `open()` starts the thread or process, `post(host, message)` sends it a call, and
 // `settle(p, reply)` resolves or rejects the call's promise from its reply. One left idle for `idleMs` is ended.
@@ -106,7 +107,7 @@ export function offThread(module, name, { idleMs = null, label = name } = {}) {
   return runner(name, 'worker thread',
     () => openThread(module, name, label),
     (w, m) => w.postMessage(m),
-    (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve(reply.value)), idleMs);
+    (p, reply) => { if (reply.error) p.reject(errorOf(reply)); else p.resolve(reply.value); setImmediate(collect); }, idleMs);
 }
 
 export function offProcess(module, name) {
@@ -141,10 +142,14 @@ function serve(module, name, listen, post, around = (run) => run) {
   const run = around(one);
   listen((m) => { turn = turn.then(() => run(m)); });
 }
-// Run after each of a thread's calls: collects its garbage once there is over GARBAGE of it.
+// Collects this thread's garbage once there is over GARBAGE of it: run after each of a thread's calls, and on
+// the main thread as each answer arrives, since every one leaves a copy of itself there, and by desk-ui
+// before it samples its memory.
 let gc = null, live = 0;
-function collect() {
-  if (getHeapStatistics().used_heap_size - live < GARBAGE) return;
+export function collect() {
+  const used = getHeapStatistics().used_heap_size;
+  live = Math.min(live, used); // V8 collected it itself since, and less was live
+  if (used - live < GARBAGE) return;
   if (!gc) { setFlagsFromString('--expose-gc'); gc = runInNewContext('gc'); }
   gc();
   live = getHeapStatistics().used_heap_size;

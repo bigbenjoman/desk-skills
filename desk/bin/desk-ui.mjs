@@ -170,10 +170,12 @@
 // recording nothing (a conversation's record, exit 10); a config gap's done goes on to the record, which arms its parks.
 //
 // Health and Decisions (desk-ui-health.mjs), both read from what the passes recorded, running nothing:
-//   GET /api/health                 { at, rows, failing, moving, total }: each check's row from every
+//   GET /api/health                 { at, rows, failing, moving, total, heaps }: each check's row from every
 //                                   repo's newest health.json, a `memory` row once the server's resident
 //                                   memory has been over its 600 MB budget for over 5 minutes
-//                                   (desk-ui-timing.mjs memoryWatch), then desk's own row
+//                                   (desk-ui-timing.mjs memoryWatch), then desk's own row. `heaps` is the main
+//                                   thread's heap and each reader thread's (desk-ui-offthread.mjs heapSizes),
+//                                   as they are when the answer is sent
 //   GET /api/decisions?since=<ISO>  { since, checkin, items }: the calls taken since `since`, else since
 //                                   the latest check-in, newest first; a `since` that is no ISO time is 400
 //
@@ -276,7 +278,7 @@ import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
-import { heapSizes, offThread } from './desk-ui-offthread.mjs';
+import { collect, heapSizes, offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { PANE_TTL_MS, TICK_TTL_MS, makePaneCache, paneAnswer, sendPane } from './desk-ui-cache.mjs';
 import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
@@ -763,7 +765,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const feed = makeFeed({ memory: () => mem.over(), ...events, onChange: (repo) => { paneCache.invalidate(repo === 'machine' ? null : repo); events.onChange?.(repo); }, onModel: (m) => { events.onModel?.(m); sawNeedsYou(m?.body?.needs_you?.count); } });
   // The warning starts on the clock, between samples, so each sample compares it with the last one's.
   let memWarned = false;
-  const sampleMemory = () => { mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
+  const sampleMemory = () => { collect(); mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
   const memTimer = setInterval(sampleMemory, memory.everyMs ?? MEMORY_SAMPLE_MS);
   memTimer.unref();
   // The Levers reads (desk-ui-levers.mjs), loaded with the first one: they import the Levers build.
@@ -1991,8 +1993,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const now = clock();
       if (path === '/api/health') sampleMemory();
       const { all, health } = await loadAll(undefined, path === '/api/health' ? { now, memory: mem.over(), restart: `launchctl kickstart -k ${domain()}/${LABEL}` } : null);
-      return send(res, 200, health ? { ...health, heaps: heapSizes() } : H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
+      return send(res, 200, health ?? H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+
+  // Health's held answer with the heaps as they are now (desk-ui-offthread.mjs heapSizes). Its ETag is the held
+  // answer's, so a reader whose Health is otherwise unchanged is still told so.
+  function withHeaps(answer) {
+    if (answer.status !== 200) return answer;
+    const body = Buffer.from(JSON.stringify({ ...JSON.parse(answer.body), heaps: heapSizes() }));
+    return { ...answer, headers: { ...answer.headers, 'Content-Length': body.length }, body };
   }
 
   // The Models reads, each made in a worker thread: a full snapshot takes long enough to check to hold up
@@ -2406,7 +2416,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const appNow = (a = S.appState()) => ({ ...a, restartRequired: oldCode(running(), { commit: a.installed }) });
   let appWas = S.appState();
   let appCounting = false; // one move is counted and announced at a time, in the order they happened
-  const releasedMerges = offThread(new URL('./installed.mjs', import.meta.url), 'releasedMerges');
+  const releasedMerges = offThread(new URL('./installed.mjs', import.meta.url), 'releasedMerges', { idleMs: MODELS_IDLE_MS });
   const appWatch = setInterval(async () => {
     if (appCounting) return; // a move made meanwhile is seen on the next tick, from the one counted
     const next = S.appState();
@@ -2768,7 +2778,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       // `keep`: a pane asking git about refs, ps, or files outside the watched roots is held only to the
       // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS). A
       // preload's answer is offered to the cache rather than read through it, so no window's read waits on it.
-      const pane = (read, repo = null, keep = PANE_TTL_MS) => (pre ? paneCache.offer : paneCache.read)(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, answer));
+      const pane = (read, repo = null, keep = PANE_TTL_MS, sent = (answer) => answer) => (pre ? paneCache.offer : paneCache.read)(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, sent(answer)));
       const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now|bring-back)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
       const st = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/stop$/);
@@ -2845,7 +2855,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       }
       // Health's desk row asks git for the source checkout's main and reads installed.json, outside the
       // watched roots; Decisions reads only the state roots.
-      if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, path === '/api/health' ? TICK_TTL_MS : PANE_TTL_MS);
+      if (path === '/api/health') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, TICK_TTL_MS, withHeaps);
+      if (path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)));
       const lv = path.match(/^\/api\/levers\/([^/]+)$/);
       if (lv) {
         try {
