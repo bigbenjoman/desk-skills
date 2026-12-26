@@ -19,7 +19,6 @@
 //
 // An entitlement stands for STANDS_MS from when its list was given. A list that cannot be read leaves its login's as
 // they were, to run out. Only entitlements this made (SOURCE) are replaced, with the routes and pools only they used.
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { signedIn } from './bench-credits.mjs';
 import { readCatalog } from './codex-catalog.mjs';
@@ -32,7 +31,7 @@ import { modelRows } from './model-list.mjs';
 import { idFrom } from './models-benchmarks.mjs';
 import { MAX_BYTES } from './models-catalogue.mjs';
 import { isFable, iso, over } from './models-common.mjs';
-import { sessionOwner } from './models-owner.mjs';
+import { ownersHere, routesDue, routesStamp, sessionOwner } from './models-owner.mjs';
 import { accountHash, amend, keyOf } from './models-store.mjs';
 import { same } from './queue-store.mjs';
 import { subscriptionOwners } from './subscription-owners.mjs';
@@ -178,7 +177,7 @@ const some = (set) => [...set].sort().join(', ');
 // Builds the routes of the owner this computer reads for.  -> { rev, failed: whether a list could not be read, lines }
 export async function buildRoutes({ env = process.env, now = Date.now() } = {}) {
   const { owner, state } = sessionOwner();
-  if (!owner) throw new Error(state === 'absent' ? 'this computer holds no Models data yet: import a set of scores first' : `whose Models data to build is not known: write the owner's name in ${tilde(join(E.deskConfigRoot(), 'models-owner'))}`);
+  if (!owner || !ownersHere().includes(owner)) throw new Error(owner || state === 'absent' ? 'this computer holds no Models data yet: import a set of scores first' : `whose Models data to build is not known: write the owner's name in ${tilde(join(E.deskConfigRoot(), 'models-owner'))}`);
   const subs = readSubscriptions(E.subscriptionsPath());
   if (subs.errors.length) throw new Error('the subscriptions file has rows desk cannot read: fix them first (desk-env subscription list)');
   const owners = subscriptionOwners({ subs }), all = numbered(subs);
@@ -206,17 +205,15 @@ export async function buildRoutes({ env = process.env, now = Date.now() } = {}) 
 }
 
 // ---- once a day ----------------------------------------------------------------------------------------------
-const stampFile = () => join(E.deskHome(), 'models-routes-daily.json');
 // The day is taken before the build, so a build cut off or refused waits for the next day instead of being tried on
 // every tick: the routes in force outlast one missed day.  -> the build's result, or null where there was nothing to do
 export async function buildOnce({ day = localDay(), ...opts } = {}) {
-  const gone = () => { try { return JSON.parse(readFileSync(stampFile(), 'utf8'))?.day === day; } catch { return false; } };
-  if (gone() || sessionOwner().state === 'absent') return null;
-  const lock = `${stampFile()}.lock`;
+  if (!routesDue(day)) return null;
+  const lock = `${routesStamp()}.lock`;
   if (tryLockFile(lock) !== true) return null;
   try {
-    if (gone()) return null;
-    writeJsonAtomic(stampFile(), { day, at: new Date().toISOString() });
+    if (!routesDue(day)) return null;
+    writeJsonAtomic(routesStamp(), { day, at: new Date().toISOString() });
     return await buildRoutes(opts);
   } finally { unlockFile(lock); }
 }

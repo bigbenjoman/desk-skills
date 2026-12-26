@@ -222,6 +222,7 @@ import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, prune
 import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
+import { routesDue } from './models-owner.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
 import { appendTick, appendTrimmed, killedPass, lockOutcome, nextWake, unchangedTick } from './supervisor-ticks.mjs';
 
@@ -1379,7 +1380,7 @@ const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-
 // The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
 const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
 // Which scored models the subscriptions offer, for the desk app's Models screen, once a local day per computer.
-const modelsRoutes = (standing) => dailyRun(standing, 'models routes', 'models-routes.mjs', 5 * 60 * 1000);
+const modelsRoutes = (standing) => { if (routesDue()) dailyRun(standing, 'models routes', 'models-routes.mjs', 5 * 60 * 1000); };
 
 // The machine's load record (machine-load.mjs loadTick): a sample at most every 5 minutes, shared by every
 // repo's supervisor, and each finished hour rolled up. Only a failure is logged. AUTOPILOT_MACHINE_LOAD=off
