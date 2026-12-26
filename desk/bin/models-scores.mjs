@@ -151,11 +151,26 @@ function resultFrom(row, m, was, version, harness) {
     figures: FIGURES.map(([metric, k, unit]) => ({ metric, value: row[k], ...unit, ...(row[k] === null ? { missing: 'not_published' } : {}), ...(k === 'cost' && row.caveat ? { caveat: true } : {}) })) };
 }
 
+// The source's scores in force for `owner`, newest first. One a person took out of force says nothing of the source.
+function scoresHeld(owner, { usage, now }) {
+  const read = readBenchmarks(owner, { usage, now });
+  if (read.state === 'unreadable') refuse(`the Models data can't be read: ${read.why}`);
+  return { models: read.models, scores: read.results.independent.filter((r) => r.source.site === SITE && !r.run && r.figures.coding_index && !r.held.includes('retired')) };
+}
+// Why no reading could be imported for `owner` under the terms and credit recorded or `given`, or null.
+export function rightsRefusal(owner, given = {}, { usage, now = Date.now() } = {}) {
+  try { sourceFrom(scoresHeld(owner, { usage, now }).scores[0]?.source, given, now); return null; } catch (e) {
+    if (e instanceof Refusal) return e.message;
+    throw e;
+  }
+}
+
 // Imports reading `data`, given as its text, for `owner`.
-//   given: { date, version, terms, attribution, rights_until, details: [{ model, publisher, weights, licence }] }, all but `date` optional
+//   given: { date, version, terms, attribution, rights_until, details: [{ model, publisher, weights, licence }], archive }, all but
+//     `date` optional: `archive` the address of the public archive's copy it is from, `date` then the day of that copy
 //   -> { status: 'refused', why } with nothing written
-//      | { status: 'taken' | 'unchanged' | 'none', as_of, version, took, changed, left: [{ model, results, missing: [what] }] }: `took` the
-//        results now in force, `changed` those that were not already, and `none` where every one was left out
+//      | { status: 'taken' | 'unchanged' | 'none', as_of, version, archived, took, changed, left: [{ model, results, missing: [what] }] }: `took`
+//        the results now in force, `changed` those that were not already, and `none` where every one was left out
 export function refreshScores(owner, data, given = {}, { usage, now = Date.now() } = {}) {
   try {
     if (given.date === undefined) refuse('it needs the day the scores were read, as --date YYYY-MM-DD');
@@ -164,14 +179,12 @@ export function refreshScores(owner, data, given = {}, { usage, now = Date.now()
     if (given.version !== undefined && !text(given.version)) refuse('--version names no version');
     const rows = rowsOf(data), details = detailsFrom(given.details ?? [], rows);
 
-    const read = readBenchmarks(owner, { usage, now });
-    if (read.state === 'unreadable') refuse(`the Models data can't be read: ${read.why}`);
-    // Newest first, as they are read. One a person took out of force says nothing of the source.
-    const scores = read.results.independent.filter((r) => r.source.site === SITE && !r.run && r.figures.coding_index && !r.held.includes('retired'));
-    const onDay = scores.filter((r) => r.as_of.startsWith(given.date)), latest = onDay[0] ?? scores[0];
-    // A reading of the same day corrects the one in force, so it goes by that one's time and spellings.
+    const { models: known_models, scores } = scoresHeld(owner, { usage, now }), archived = !!given.archive;
+    const onDay = scores.filter((r) => r.as_of.startsWith(given.date) && !!r.source.archive === archived), latest = onDay[0] ?? scores[0];
+    // A reading of the same day corrects the one in force, so it goes by that one's time and spellings. An archived copy
+    // and a saved reading never correct each other.
     const as_of = onDay[0]?.as_of ?? day;
-    const source = sourceFrom(latest?.source, given, now);
+    const source = { ...sourceFrom(latest?.source, given, now), ...(archived ? { archive: given.archive } : {}) };
     const wanted = given.version ?? latest?.version ?? VERSION;
     const version = scores.find((r) => r.version && bare(r.version) === bare(wanted))?.version ?? bare(wanted);
     const harnessOf = (v) => (v === null ? null : scores.find((r) => harnessKey(r.harness) === harnessKey(v))?.harness ?? HARNESS[nameKey(v)] ?? v);
@@ -179,7 +192,7 @@ export function refreshScores(owner, data, given = {}, { usage, now = Date.now()
     const left = [], models = [], results = [];
     let took = 0;
     for (const [key, mine] of Map.groupBy(rows, (r) => nameKey(r.model))) {
-      const { known, entry, missing } = identify(mine[0].model, read.models, details.get(key));
+      const { known, entry, missing } = identify(mine[0].model, known_models, details.get(key));
       if (missing) { left.push({ model: mine[0].model, results: mine.length, missing }); continue; }
       took += mine.length;
       if (entry) models.push(entry);
@@ -188,7 +201,7 @@ export function refreshScores(owner, data, given = {}, { usage, now = Date.now()
         if (entry || !was || !saysSame(was, row, source)) results.push(resultFrom(row, entry ?? known, was, version, harnessOf(row.harness)));
       }
     }
-    const said = { as_of, version, took, changed: 0, left };
+    const said = { as_of, version, archived, took, changed: 0, left };
     if (!took) return { status: 'none', ...said };
     if (!results.length) return { status: 'unchanged', ...said };
 
@@ -214,7 +227,7 @@ const FLAGS = { '--date': 'date', '--owner': 'owner', '--terms': 'terms', '--att
 const OF_MODEL = { '--publisher': 'publisher', '--weights': 'weights', '--licence': 'licence' };
 
 // The words and flags of a command line, or null where it is not one this takes.
-function argsOf(argv) {
+export function argsOf(argv) {
   const words = [], given = { details: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -229,16 +242,17 @@ function argsOf(argv) {
 }
 
 const flagsFor = ({ model, missing }) => [`--model ${shellQuote(model)}`, ...missing.map((what) => (what.startsWith('publisher') ? "--publisher '<publisher>'" : what.startsWith('open-weight') ? "--weights open --licence '<licence>'" : "--weights closed (or --weights open --licence '<licence>')"))].join(' ');
-export function reportOf({ status, why, as_of, version, took, changed, left }) {
+// What refreshScores came to, in lines. One of `left` may say `why` it was left out in place of what is missing.
+export function reportOf({ status, why, as_of, version, archived, took, changed, left }) {
   if (status === 'refused') return [`Refused: ${why}. The scores in force are unchanged.`];
-  const out = left.reduce((n, l) => n + l.results, 0);
+  const out = left.reduce((n, l) => n + l.results, 0), unknown = left.filter((l) => !l.why);
   return [
     status === 'none' ? `Took no results and left out ${out}. The scores in force are unchanged.`
       : status === 'unchanged' ? `Nothing changed. The ${plural(took, 'result')} it could take ${took === 1 ? 'is' : 'are'} already in force. Left out ${out}.`
         : `Took ${plural(took, 'result')} and left out ${out}.${changed < took ? ` New or changed: ${changed}. Already in force: ${took - changed}.` : ''}`,
-    `Read on ${dayText(as_of)}. Coding Agent Index v${bare(version)}.`,
-    ...left.map((l) => `Left out ${l.model} (${plural(l.results, 'result')}). Desk doesn't know its ${l.missing.join(' or its ')}.`),
-    ...(left.length ? ['To take what was left out, run the command again and add:', ...left.map((l) => `  ${flagsFor(l)}`)] : []),
+    `${archived ? 'Archived' : 'Read'} on ${dayText(as_of)}. Coding Agent Index v${bare(version)}.`,
+    ...left.map((l) => `Left out ${l.model} (${plural(l.results, 'result')}). ${l.why ?? `Desk doesn't know its ${l.missing.join(' or its ')}.`}`),
+    ...(unknown.length ? ['To take what was left out, run the command again and add:', ...unknown.map((l) => `  ${flagsFor(l)}`)] : []),
   ];
 }
 

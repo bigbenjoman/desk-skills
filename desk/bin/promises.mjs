@@ -214,6 +214,8 @@ export const FLOWS = Object.freeze([
     window: '8d', evidence: { kind: 'file', path: '<desk>/behaviour-on.json' }, when: { machine: ['release-channel', 'early'] }, ticket: 'DS-1463' },
   { id: 'models-routes', what: 'on a computer with Models data, the subscriptions\' model lists are read and the routes built once a day', source: 'docs/guide/configuration.md "supervisor asks each tool for its own model list"',
     window: '2d', evidence: { kind: 'file', path: '<desk>/models-routes-daily.json' }, trigger: { kind: 'file', path: '<autopilot>/usage/models/v1/*/current.json' }, when: SUPERVISED, ticket: 'DS-1979' },
+  { id: 'models-archive', what: 'on a computer with Models data, Common Crawl\'s archive is looked in for coding scores once a week', source: 'docs/guide/configuration.md "Once a week the supervisor looks for coding scores in Common Crawl\'s public archive"',
+    window: '8d', evidence: { kind: 'file', path: '<autopilot>/usage/models/v1/*/archive.json' }, trigger: { kind: 'file', path: '<autopilot>/usage/models/v1/*/current.json' }, when: SUPERVISED, ticket: 'DS-1982' },
   // The hook runs only at an interactive session's start (a worker's has no hooks), and touches its stamp
   // there once the stamp is a day old: a weekend with no session leaves it ~3d old with nothing broken.
   // 5d allows a four-day break and still catches an unregistered hook within the working week.

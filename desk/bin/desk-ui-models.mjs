@@ -33,6 +33,8 @@
 // harness=any ranks results of every harness together, for an index that scores each model in one of its own:
 // each row still says which. A model measured at one effort in several keeps the one that does best in the order
 // asked for. `scores_read_at` is the day the newest set of scores ranked was read, never when it was imported.
+// A figure from a public archive's copy (models-archive.mjs) is dated history while its source has later scores: it is
+// shown under its own date, and is no part of the ranking or that day.
 // Costs stay in their own currency, with FX beside them to show them in pounds.
 //
 // A comparison of models at an effort gives the figures the catalogue shows for the same order and harness, what an
@@ -171,13 +173,27 @@ function page(read, params, items, from, now, more = {}) {
 const newer = (a, b) => byText(b.as_of, a.as_of) || byText(b.captured_at, a.captured_at) || byText(a.id, b.id);
 const isMeasured = (o, now) => o.basis !== 'estimate' && !past(o.source.rights_until, now);
 
+// Whether observation `o` is of an archived copy older than the scores its source has among `usable`. One read from the
+// source itself on the copy's own day is the later.
+function historyIn(usable) {
+  const last = new Map();
+  for (const { o, kind } of usable) {
+    if (kind !== 'coding_index' || o.value == null) continue;
+    const key = `${site(o.source.url)} ${!!o.source.archive}`;
+    last.set(key, Math.max(last.get(key) ?? -Infinity, Date.parse(o.as_of)));
+  }
+  const since = (o, archived) => last.get(`${site(o.source.url)} ${archived}`) ?? -Infinity;
+  return (o) => !!o.source.archive && (since(o, true) > Date.parse(o.as_of) || since(o, false) >= Date.parse(o.as_of));
+}
+
 // What was measured of each model at each effort, by model id: a row for each source, basis, harness and its
 // version, benchmark version and route, its figures the newest of each kind. A figure with no value is left out, never
 // read as zero, and where the reading that gave the index has none for its cost or time, no older one stands in.
+// Archived figures that are `history` (historyIn) have a row of their own.
 function measured(observations, now) {
   const kindOf = (o) => Object.keys(FIGURES).find((k) => FIGURES[k][0] === o.metric && FIGURES[k][1] === o.unit && (k === 'cost') === (o.currency != null));
-  const usable = observations.filter((o) => isMeasured(o, now)).map((o) => ({ o, kind: kindOf(o) })).filter((x) => x.kind);
-  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.harness_version, o.metric_version, o.route_id, o.basis, o.source.url])).entries()].flatMap(([key, xs]) => {
+  const usable = observations.filter((o) => isMeasured(o, now)).map((o) => ({ o, kind: kindOf(o) })).filter((x) => x.kind), isHistory = historyIn(usable);
+  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.harness_version, o.metric_version, o.route_id, o.basis, o.source.url, isHistory(o)])).entries()].flatMap(([key, xs]) => {
     const pick = (k) => xs.filter((x) => x.kind === k && x.o.value != null).map((x) => x.o).sort(newer)[0] ?? null;
     const index = pick('coding_index');
     const beside = (k) => {
@@ -186,7 +202,7 @@ function measured(observations, now) {
     };
     const [cost, time] = ['cost', 'time'].map(beside);
     const used = [index, cost, time].filter(Boolean);
-    return !used.length ? [] : { key, model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version, basis: used[0].basis ?? 'unstated',
+    return !used.length ? [] : { key, history: isHistory(used[0]), model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version, basis: used[0].basis ?? 'unstated',
       missing: { version: used[0].missing?.metric_version, harness: used[0].missing?.harness },
       coding_index: index?.value ?? null, cost_micro: cost?.value ?? null, currency: cost?.currency ?? null, cost_caveat: cost?.caveat === true, time_s: time?.value ?? null,
       as_of: oldest(used.map((o) => o.as_of)), source: sourceOf(used[0]), dates: { index: index?.as_of ?? null, cost: cost?.as_of ?? null } };
@@ -194,10 +210,11 @@ function measured(observations, now) {
   return Map.groupBy(rows, (r) => r.model_id);
 }
 // Whether row `r` was measured as `basis` (basisOf) was, where anything is ranked.
-const alike = (r, basis) => !!basis && !unlike([r, basis], basis.fields).length;
+const alike = (r, basis) => !!basis && !r.history && !unlike([r, basis], basis.fields).length;
 // The row every one ranked must be like, with the currency ranked and the `fields` they must share (unlike's own
 // unless given), or null where none can be. Of those measured on one day, it is one that the most others are like.
-function basisOf(rows, fields) {
+function basisOf(measuredRows, fields) {
+  const rows = measuredRows.filter((r) => !r.history);
   const kindOf = (r) => JSON.stringify([r.source.site, r.version, r.basis, r.harness]);
   const sizes = Map.groupBy(rows, kindOf), size = (r) => sizes.get(kindOf(r)).length;
   const last = (list, date) => list.filter((r) => r.dates[date]).sort((a, b) => TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || byText(b.dates[date], a.dates[date]) || byText(b.version, a.version)
@@ -251,11 +268,11 @@ const figuresOf = (r) => ({ effort: r.effort, measured: true, harness: r.harness
   as_of: r.as_of, source: r.source });
 const UNMEASURED = { measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, source: null };
 
-// One row for each effort a model was measured at, one like those ranked first, then the best by `score` where one
-// is given, the most trusted and the fullest, and one for each effort only its routes have, which reads as not measured.
+// One row for each effort a model was measured at, one like those ranked first and history last, then the best by `score`
+// where one is given, the most trusted and the fullest, and one for each effort only its routes have, which reads as not measured.
 function effortsOf(rows, routes, basis, score = () => null) {
   const full = (r) => [r.coding_index, r.cost_micro, r.time_s].filter((v) => v != null).length;
-  const best = [...Map.groupBy(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => alike(b, basis) - alike(a, basis)
+  const best = [...Map.groupBy(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => alike(b, basis) - alike(a, basis) || a.history - b.history
     || rankable(b, basis) - rankable(a, basis) || largest(score(a), score(b)) || TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
   const have = new Set(best.map((r) => r.effort));
   const none = [...new Set(routes.map((r) => r.effort))].filter((e) => e !== null && !have.has(e));

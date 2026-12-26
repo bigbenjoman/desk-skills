@@ -4,8 +4,8 @@
 // only where they were measured alike. It reads no network, runs no model and grants no route.
 //
 // A document: { v: 1, source, as_of, models, results }
-//   source   { url, licence, attribution, rights_until }, `url` where it came from (never read), `rights_until`
-//            null where the licence has no end
+//   source   { url, licence, attribution, rights_until, archive? }, `url` where it came from (never read), `rights_until`
+//            null where the licence has no end, `archive` the address of the public archive's copy it was read from
 //   models   [{ publisher, release, lifecycle, weights: 'open' | 'closed', licence }], `licence` the open weights' own,
 //            null where closed. One the snapshot already holds only has its weights filled in where they were not known
 //   results  one model at one effort:
@@ -85,8 +85,9 @@ function modelFault(m) {
 export const idFrom = (...what) => sha256(JSON.stringify(what)).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
 const nameOf = (m) => JSON.stringify([m?.publisher, m?.release]);
 const runKey = (run) => (run ? RUN_FIELDS.map((k) => run[k]) : null);
-// What makes a result the one it is, of an observation or of the row it came from.
-const resultKey = (o) => [o.model_id, o.route_id, o.source.url, Date.parse(o.as_of), o.basis ?? null, o.metric_version, o.harness, o.harness_version ?? null, o.effort, runKey(o.run)];
+// What makes a result the one it is, of an observation or of the row it came from. One from an archived copy is never
+// the one read from the source itself, whatever the day.
+const resultKey = (o) => [o.model_id, o.route_id, o.source.url, Date.parse(o.as_of), o.basis ?? null, o.metric_version, o.harness, o.harness_version ?? null, o.effort, runKey(o.run), ...(o.source.archive ? ['archived'] : [])];
 
 // Adds document model `m` to snapshot `s`, or fills in the weights the one it holds did not know.  -> why not, or null
 function takeModel(s, ever, m, base) {
@@ -120,7 +121,7 @@ export function importBenchmarks(owner, data, { usage, now = Date.now() } = {}) 
   checkedDir(owner, usage);
   let set_aside = [];
   try {
-    const d = licensedDocument(data, now, ['v', 'source', 'as_of', 'models', 'results'], ['url', 'licence', 'attribution', 'rights_until']);
+    const d = licensedDocument(data, now, ['v', 'source', 'as_of', 'models', 'results'], ['url', 'licence', 'attribution', 'rights_until'], { archived: true });
     if (!time(d.as_of) || !over(d.as_of, now) || !Array.isArray(d.models) || !Array.isArray(d.results)) refuse('invalid_schema');
     const hash = sha256(data), base = { owner, captured_at: iso(now) }, source = { ...d.source, sha256: hash };
     const named = d.models.filter((m) => !modelFault(m)).map(nameOf);
