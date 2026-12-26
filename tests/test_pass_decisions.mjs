@@ -230,8 +230,8 @@ log.launched(queued[6], 'usage_limit');
 const dir = join(root, 'ds1829');
 log.write(dir, { at: AT, repo: 'acme__w', batch: null, eligible: queued, heldBack: [], spawnable: queued, tickets: queued, usageHold: hold({ login: { name: 'ben@example.com' } }), fallback: { decision: 'none', skipped: [] } });
 const [line] = lineOf(dir);
-t('a start held for its own account or branch alone gives its slot back, and no other end does',
-  ['pool_held', 'writer_held', 'spawned', 'usage_limit', 'memory_held', 'failed'].map((o) => log.launched(queued[6], o)).join(' '), 'true true false false false false');
+t('a start held for its own account, branch or recorded provider alone gives its slot back, and no other end does',
+  ['pool_held', 'writer_held', 'own_limit', 'spawned', 'usage_limit', 'memory_held', 'failed'].map((o) => log.launched(queued[6], o)).join(' '), 'true true true false false false false');
 t('AC3 each start names its login and vendor: Claude, Go, Codex, the pass\'s own where the row names none, and a cloud session\'s',
   line.candidates.slice(0, 5).map((r) => `${r.login}/${r.vendor}`).join(' '), 'login-5/claude plus/go pro/codex default/claude login-6/claude');
 t('AC3 one that did not start names none', 'login' in line.candidates[6] || 'vendor' in line.candidates[6], false);

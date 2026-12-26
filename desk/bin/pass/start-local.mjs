@@ -636,7 +636,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   const launch = launchAttempt(STATE, t, { kind: t.fix && !t.fix.finished ? 'fix' : 'resumed', path, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Refused at the usage limit, it waits (limitPreflight).
   const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
-  if (started.wait) { ctx.heldBy(t.key, started.wait); launch.end('usage_limit', { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick }); return { outcome: started.pool ? 'pool_held' : 'usage_limit' }; }
+  if (started.wait) { ctx.heldBy(t.key, started.wait); launch.end('usage_limit', { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick }); return { outcome: started.pool ? 'pool_held' : pick.recorded ? 'own_limit' : 'usage_limit' }; }
   ({ pick } = started);
   const { pre } = started;
   const model = workerEnv.AUTOPILOT_MODEL;

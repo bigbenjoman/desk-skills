@@ -5921,7 +5921,7 @@ runSteps({
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
-    creditWaits: CREDIT_WAITS, maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, chain: !!CHAIN, poolHold: poolNow(CTX, REPO_SUB.go ?? REPO_SUB.codex ?? REPO_LOGIN), chainPoolHold: CHAIN ? poolNow(CTX, CHAIN.sub) : null, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
+    creditWaits: CREDIT_WAITS, maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, chain: !!CHAIN, poolHold: poolNow(CTX, PIN_MOVED?.sub ?? REPO_SUB.go ?? REPO_SUB.codex ?? REPO_LOGIN), chainPoolHold: CHAIN ? poolNow(CTX, CHAIN.sub) : null, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
   }),
   decide: decideEligibility,
   handlers: {
@@ -7613,9 +7613,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  // Held by its account's owner alone, it gives back the slot it took for the next ticket.
-  if (started.pool) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); DEC.launched(t, 'pool_held'); attempts -= 1; continue; }
-  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); if (pick.recorded) continue; CTX.limitStop = t.key; break; }
+  // Held by its account's owner, or by the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
+  if (started.pool || (started.wait && pick.recorded)) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); DEC.launched(t, started.pool ? 'pool_held' : 'own_limit'); attempts -= 1; continue; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = t.key; break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.

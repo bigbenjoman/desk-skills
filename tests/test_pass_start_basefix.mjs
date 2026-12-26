@@ -459,13 +459,15 @@ for (const [what, repoLogin, ends, over = {}] of [
   ['new work on another Claude login', LOGIN3, false],
   ['new work on an endpoint provider', null, true, { repoSub: { go: GO_SUB } }],
   ['new work on an endpoint provider whose account is held too', null, false, { repoSub: { go: GO_SUB }, held: ['/keys/go-2'] }],
+  ['new work moved off the repo\'s pin to an account free here', null, true, { repoSub: { go: { ...GO_SUB, dir: GO_HELD.key_file } }, go: GO_HELD, baseMoved: { sub: GO_SUB } }],
+  ['new work moved off the repo\'s pin to an account held too', null, false, { repoSub: { go: { ...GO_SUB, dir: '/keys/free' } }, go: GO_HELD, baseMoved: { sub: GO_SUB }, held: ['/keys/go-2'] }],
   ['an endpoint provider\'s try, new work on a Claude login', LOGIN3, true, { go: GO_HELD }],
   ['an endpoint provider\'s try, new work on a held Claude login', LOGIN5, false, { go: GO_HELD }],
 ]) {
   const { state, wt } = dirs();
   const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, ...(over.go ? { go: over.go } : {}) };
   const heldDirs = [LOGIN5.dir, GO_HELD.key_file, ...(over.held ?? [])];
-  const { ctx, rec } = limitCtx(state, bf, repoLogin, { poolHeld: (l) => (heldDirs.includes(l.dir) ? 'another computer owns it' : null), ...(over.repoSub ? { repoSub: over.repoSub } : {}) });
+  const { ctx, rec } = limitCtx(state, bf, repoLogin, { poolHeld: (l) => (heldDirs.includes(l.dir) ? 'another computer owns it' : null), ...(over.repoSub ? { repoSub: over.repoSub } : {}), ...(over.baseMoved ? { baseMoved: over.baseMoved } : {}) });
   await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped for the maintenance window', clear: {} });
   t(`DS-1894 AC1 a try whose account another computer owns, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}, with nothing started`,
     j([rec.ended.map((e) => e[2]), rec.waits.length, rec.calls.length]), j(ends ? [[{ usage_moved: true }], 0, 0] : [[], 1, 0]));

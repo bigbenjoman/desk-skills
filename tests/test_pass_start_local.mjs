@@ -649,6 +649,11 @@ for (const [what, out, extra] of [
   t('a spent checkpoint says no session was recorded', await startFromCheckpoint(s.ctx, s.tk, pick), 'not_recorded');
   t('DS-1870 AC2 a second try finds it spent: still one session, and the running ticket is not parked', j([s.rec.spawns.length, s.rec.q.length, s.rec.waits.at(-1)?.[0]]), j([1, 0, 'rerun']));
 
+  const shared = setup();
+  Object.assign(shared.ctx, { poolHeld: () => 'another computer owns it', heldBy: () => {} });
+  t('a checkpoint start on an account another computer owns waits, its checkpoint kept, with its reason for the why-idle line',
+    j([await startFromCheckpoint(shared.ctx, shared.tk, pick), shared.rec.spawns.length, shared.rec.q, shared.ctx.turnedBack]), j(['pool_held', 0, [], { 'DS-40': 'another computer owns it' }]));
+
   // Every way a checkpoint does not hold: the ticket parks, spent, and no session starts anywhere.
   const parks = async (what, says, { over, approved, edit = () => {}, to = pick } = {}) => {
     const c = setup(over, approved);

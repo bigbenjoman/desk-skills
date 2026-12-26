@@ -7,7 +7,7 @@
 // A throwaway HOME: nothing reads this computer's subscriptions, and nothing reaches Vercel or OpenCode.
 import { RESET_DAY, TPFX, startGateway } from './vercel-gateway.mjs';
 import { scratch } from './scratch.mjs';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,8 @@ const H = join(T, 'home'), deskHome = join(T, 'deskhome'), root = join(T, 'confi
 const slug = 'acme__widgets';
 const state = join(H, '.desk-autopilot', slug), QF = join(deskHome, 'repos', slug, 'queue.json'), CONFIG = join(root, 'repos', slug, 'config.md');
 const CALLS = join(T, 'calls');
-// The sessions `claude agents` lists, and, while it exists, a preflight refused at the usage limit.
+// The sessions `claude agents` lists, and, while it exists, a preflight refused at the usage
+// limit, on the one model it names or, empty, on any.
 const LIVE = join(T, 'live.json'), REFUSE = join(T, 'preflight-limit');
 for (const d of [join(H, '.claude'), join(deskHome, 'bin'), dirname(QF), dirname(CONFIG), usage, stub, join(T, 'locks'), join(T, 'wt')]) mkdirSync(d, { recursive: true });
 const env = { ...process.env, AUTOPILOT_LOCK_QUEUE: 'off', HOME: H, DESK_HOME: deskHome, DESK_CONFIG_ROOT: root, DESK_CONFIG: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_LOCK_DIR: join(T, 'locks'),
@@ -38,7 +39,7 @@ writeFileSync(join(deskHome, 'bin', 'setup-worktree.sh'), 'mkdir -p "$WT_DIR/$2"
 writeFileSync(join(deskHome, 'bin', 'spawn-worker.sh'), `model="$(node "${BIN}/worker-policy.mjs" "$@" </dev/null)" || { echo "[preflight] FAILED"; exit 1; }
 how="\${AUTOPILOT_START_STAGE:+stage \$AUTOPILOT_START_STAGE}\${AUTOPILOT_TASK:+task}\${AUTOPILOT_RESUME:+resume}"
 printf '%s|%s|%s|%s\\n' "$1" "$([ "$3" = preflight ] && echo preflight || echo "\${how:-start}")" "$model" "\${AUTOPILOT_GO_KEY-}" >> "${CALLS}"
-if [ "$3" = preflight ] && [ -e "${REFUSE}" ]; then echo "[preflight] cost=unknown turns=unknown"; echo "[preflight] usage-limit: the account is at its usage limit (used up)"; echo "[preflight] FAILED"; exit 1; fi
+if [ "$3" = preflight ] && [ -e "${REFUSE}" ] && { [ ! -s "${REFUSE}" ] || [ "$(cat "${REFUSE}")" = "$model" ]; }; then echo "[preflight] cost=unknown turns=unknown"; echo "[preflight] usage-limit: the account is at its usage limit (used up)"; echo "[preflight] FAILED"; exit 1; fi
 if [ "$3" = preflight ]; then echo "[preflight] pass"; else echo "[spawn] ticket=$1"; fi\n`);
 writeFileSync(LIVE, '[]');
 writeFileSync(join(stub, 'claude'), '#!/bin/sh\ncase "$1" in agents) cat "' + LIVE + '" ;; auth) echo \'{"loggedIn":true,"email":"me@example.com"}\' ;; esac\n');
@@ -252,6 +253,62 @@ world('on', 'active');
 out = await pass();
 t('DS-1956 AC5 nor is a new ticket, which waits with no session', [started('Y-1')[0], queue().tickets['Y-1'].session_id ?? null, calls('Y-1').length, /preflight was refused at its usage limit/.test(out)], ['triaged', null, 1, true]);
 rmSync(REFUSE);
+writeFileSync(REFUSE, GO_MODEL);
+await later('active', { 'M-1': [GO_LOGIN, HANDOFF], 'M-2': [GO_LOGIN, FIX] }, () => { add('Y-1'); writeFileSync(QF, JSON.stringify({ ...queue(), ...ONE })); });
+t('tickets refused at the limit of the provider they started on give back the one slot, which new work on the pin takes',
+  [['M-1', 'M-2'].map((k) => queue().tickets[k].state), started('Y-1')], [['triaged', 'triaged'], ['running', 'tp']]);
+rmSync(REFUSE);
+
+// The last pass's why-idle line: whether it gave one, and whether that line names each of `keys` with a reason.
+const idleLine = () => out.split('\n').find((l) => l.includes('why idle: ')) ?? '';
+const report = { spawnedNone: () => idleLine() !== '' && !out.includes('no reason recorded'), reasons: (...keys) => keys.map((k) => new RegExp(`\\b${k}\\b[^;]*: `).test(idleLine())) };
+// The accounts the subscriptions spend, some another computer's: a session there starts nothing here.
+{
+  const subsWas = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
+  writeFileSync(env.DESK_SUBSCRIPTIONS, subsWas.replace('| tp | - |', '| tp | tp@x.io |').replace('| plus | - |', '| plus | go@x.io |'));
+  const owned = (...accounts) => { machineRows = `| \`shared-accounts\` | \`${accounts.map((a) => `${a} owner elsewhere`).join(', ')}\` | x |\n`; };
+  const HELD = /the shared account rule holds every spawn on this computer: .* to elsewhere/;
+  owned('tp@x.io');
+  world('on', 'active');
+  out = await pass();
+  t('a pin on an account another computer owns starts nothing, its credit fine', [started('Y-1'), calls('Y-1'), HELD.test(out)], [['triaged', null], [], true]);
+  world('on', 'exhausted');
+  out = await pass();
+  t('with that credit used up, new work moves to a provider whose account is free', [started('Y-1'), calls('Y-1')], [['running', 'plus'], on(GO_MODEL, goKey)]);
+  owned('go@x.io');
+  world('on', 'exhausted');
+  out = await pass();
+  t('and to none whose account another computer owns', [started('Y-1'), calls('Y-1'), HELD.test(out)], [['triaged', null], [], true]);
+  await later('active', { 'M-1': [GO_LOGIN, HANDOFF], 'M-3': [GO_LOGIN, RESUME] }, () => { add('Y-1'); writeFileSync(QF, JSON.stringify({ ...queue(), ...ONE })); });
+  t('a handoff and a resume on such an account wait on no slot, which new work on the pin takes', [['M-1', 'M-3'].map((k) => [queue().tickets[k].state, calls(k)]), started('Y-1')], [[['triaged', []], ['triaged', []]], ['running', 'tp']]);
+  await later('active', { 'M-1': [GO_LOGIN, HANDOFF], 'M-2': [GO_LOGIN, FIX], 'M-3': [GO_LOGIN, RESUME] });
+  t('with nothing else to start, the pass gives each of a handoff, a fix try and a resume held so its reason', [report.spawnedNone(), report.reasons('M-1', 'M-2', 'M-3')], [true, [true, true, true]]);
+  owned('someone@x.io');
+  writeFileSync(env.DESK_SUBSCRIPTIONS, subsWas);
+  world('on', 'active');
+  out = await pass();
+  t('a pin whose account is not recorded is held, as desk cannot tell it from another computer\'s', [started('Y-1'), /the account new work starts on cannot be read/.test(out)], [['triaged', null], true]);
+  machineRows = '';
+}
+
+// A ticket waiting for credit whose last session has left a process running.
+{
+  const left = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)', '--', '--session-id', 'sid-S-1'], { stdio: 'ignore' });
+  const waiter = () => [queue().tickets['S-1'].state, queue().tickets['S-1'].resume, calls('S-1')];
+  await later('exhausted', { 'S-1': [TP_LOGIN, { ...RESUME, usage_paused: { type: `credit:${TP}`, resets_at: Date.parse(TPFX.exhausted.token_pass.resets_at) / 1000 }, stage: '4' }] },
+    () => { add('Y-1'); writeFileSync(QF, JSON.stringify({ ...queue(), concurrency: 1 })); });
+  t('its credit used up, it waits on no slot, which new work takes', [waiter(), started('Y-1')], [['triaged', 'usage', []], ['running', 'plus']]);
+  { const q = queue(); q.tickets['Y-1'].state = 'done'; q.tickets['Y-2'] = NEW('Y-2'); writeFileSync(QF, JSON.stringify(q)); }
+  credits.pin = TPFX.active;
+  out = await pass();
+  t('the credit back, it still waits on no slot while that process runs, and new work starts', [waiter(), started('Y-2'), /S-1: WORKTREE IN USE . its last session may still write to its branch/.test(out)], [['triaged', 'usage', []], ['running', 'tp'], true]);
+  { const q = queue(); q.tickets['Y-2'].state = 'done'; writeFileSync(QF, JSON.stringify(q)); }
+  out = await pass();
+  t('with nothing else to start, the pass gives its reason', [report.spawnedNone(), report.reasons('S-1')], [true, [true]]);
+  await new Promise((done) => { left.on('exit', done); left.kill('SIGKILL'); });
+  out = await pass();
+  t('that process gone, it resumes in its own session', [started('S-1'), calls('S-1')], [['running', 'tp'], [`preflight|${TP_MODEL}|${tpKey}`, `resume|${TP_MODEL}|${tpKey}`]]);
+}
 
 // Tickets out of Token Pass credit are asked about before any ticket is a candidate, so none takes what
 // another could use. `number` is the batch's own; each row's worktree is there, as its worker left it.

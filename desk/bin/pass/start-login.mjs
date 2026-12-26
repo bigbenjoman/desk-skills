@@ -18,8 +18,8 @@ import { refusedIn } from '../health.mjs';
 import { slowHold, slowWhy } from '../codex-holds.mjs';
 import { codexReading } from '../codex-usage.mjs';
 import { GO, KIND_LABEL, aKind, accountOf, goModelCommand, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
-import { VERCEL_TOKEN_PASS, servesModel } from '../endpoint-subscriptions.mjs';
-import { subVendor } from '../machine.mjs';
+import { VERCEL_TOKEN_PASS, isEndpointKind, servesModel } from '../endpoint-subscriptions.mjs';
+import { subVendor, vendorKind } from '../machine.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { turnBack } from './ctx.mjs';
@@ -390,9 +390,10 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null, go = null, 
 // -> { pre, pick, wait, noLogin }: the preflight and the login it ran on, and why the session waits
 // (null unless the usage limit refused it), naming the login that holds it.
 // A login whose shared account another computer owns starts nothing (poolWhy): `pool` true, with no
-// preflight run, and only that session waits.
+// preflight run, and only that session waits, with that as its reason for the why-idle line (turnBack).
 export function limitPreflight(ctx, key, pick, run) {
   const pool = poolWhy(ctx, pick);
+  if (pool) turnBack(ctx, key, pool);
   if (pool) return { pre: NOT_RUN, pick, wait: pool, pool: true };
   const goWhy = goWaitWhy(ctx, pick);
   if (goWhy) return { pre: NOT_RUN, pick, wait: goWhy };
@@ -417,10 +418,14 @@ export function limitPreflight(ctx, key, pick, run) {
 }
 // Why no session may start on `pick` ({ login, email, go, codex }, a pick or a session's own login): another
 // computer owns the account it spends (pool-owner.mjs, through `ctx.poolHeld(sub)`), or null. A Go session
-// recorded with no email spends the account of the subscription with its key file.
+// recorded with no email spends the account of the subscription with its key file, whichever endpoint
+// provider's that is.
 export function poolWhy(ctx, { login, email = null, go = null, codex = null }) {
-  const goAccount = () => email ?? (ctx.subs ? numbered(ctx.subs).find((x) => x.tool === GO && x.dir === go.key_file)?.account : null) ?? null;
-  const sub = go ? { tool: GO, name: go.name, dir: go.key_file, account: goAccount() } : codex ? { tool: 'codex', name: codex.name, dir: codex.folder }
+  const goSub = () => {
+    const row = (ctx.subs ? numbered(ctx.subs).find((x) => isEndpointKind(x.tool) && x.dir === go.key_file) : null) ?? null;
+    return { tool: row?.tool ?? vendorKind(subVendor(go)), name: go.name, dir: go.key_file, account: email ?? row?.account ?? null };
+  };
+  const sub = go ? goSub() : codex ? { tool: 'codex', name: codex.name, dir: codex.folder }
     : { ...login, account: email ?? login.account ?? null };
   return ctx.poolHeld?.(sub) ?? null;
 }

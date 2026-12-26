@@ -123,15 +123,16 @@ const LAUNCH = {
   parked: ['skipped', 'question'],
   memory_held: ['held', 'memory'],
   usage_limit: ['held', 'usage'],
+  own_limit: ['held', 'usage'],
   pool_held: ['held', 'pool'],
   writer_held: ['held', 'worktree'],
   env_outage: ['held', 'environment'],
   no_login: ['held', 'no-login'],
   not_recorded: ['held', 'not-recorded'],
 };
-// The outcomes that held a ticket for its own account or branch alone, so the local slot its start took is
+// The outcomes that held a ticket for its own account, branch or recorded provider's limit alone, so the local slot its start took is
 // the next ticket's.
-const GIVES_SLOT_BACK = new Set(['pool_held', 'writer_held']);
+const GIVES_SLOT_BACK = new Set(['pool_held', 'writer_held', 'own_limit']);
 export function launchOutcome(outcome) {
   const [verdict, reason] = LAUNCH[outcome] ?? ['held', 'unknown'];
   return { verdict, reason, ...(LAUNCH[outcome] ? {} : { hold: scrub(outcome) }) };

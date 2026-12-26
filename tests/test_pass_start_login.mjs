@@ -298,6 +298,10 @@ const reviewCtx = (limited) => {
   const accounts = [];
   poolWhy({ subs: { logins: [], go: [go] }, poolHeld: (sub) => { accounts.push(sub.account); return null; } }, { login: own, go: pick.go });
   t('DS-1894 AC1 a Go session recorded with no email is checked on its key file\'s account', j(accounts), j(['ben@x.io']));
+  const tpSub = { tool: 'vercel-token-pass', name: 'tp', folder: '/keys/tp.key', dir: '/keys/tp.key', account: 'team@x.io', model: 'vercel-token-pass/zai/glm-5.3' };
+  const seen = [];
+  for (const rows of [[go, tpSub], [go]]) poolWhy({ subs: { logins: [], go: rows }, poolHeld: (sub) => { seen.push([sub.tool, sub.account]); return null; } }, { login: own, go: { name: 'tp', key_file: tpSub.dir, model: tpSub.model } });
+  t('a Token Pass session is checked on its own subscription\'s account, and as Token Pass with that row gone', j(seen), j([['vercel-token-pass', 'team@x.io'], ['vercel-token-pass', null]]));
   const workIn = { work: { state: 'signed in', email: 'work@example.com' } };
   t('DS-1277 on a Claude-coding repo a review picks as repoLogin does', j(reviewPick(fakeCtx(workIn).ctx)), j(repoLogin(fakeCtx(workIn).ctx)));
   t('DS-1277 and its variables are kept', j(reviewVars({ AUTOPILOT_LOGIN_DIR: '/fb' })), j({ AUTOPILOT_LOGIN_DIR: '/fb' }));
