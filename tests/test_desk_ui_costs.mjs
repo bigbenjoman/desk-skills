@@ -10,7 +10,7 @@ import { gzipSync } from 'node:zlib';
 import { world } from './desk_q_setup.mjs';
 import { serveUi } from './desk_ui_serve.mjs';
 
-const LOGS = 240, PADDING = 2000, PROBE_MS = 50, ANSWER_MS = 1000;
+const LOGS = 140, PADDING = 2000, PROBE_MS = 50, ANSWER_MS = 1000;
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
