@@ -40,7 +40,7 @@ the merge path: a follow-on never holds the merge, and never makes this comment 
 change made, ends with no PR. Say so in the ticket comment, and name what fixed it on your DONE line, before any `said=`:
 `AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#871` (its pull request) or
 `already_fixed=<commit sha>`. Check the line with `~/.claude/desk/bin/harvest.mjs --check-done '<the whole DONE line>'`.
-Leave the move to §4 Done state to the pass: it reads that fix on the default branch, then closes the
+Leave the close to the pass: it reads that fix on the default branch, then closes the
 ticket under `jira-close`, or puts the close to the person. Never write the field for a finish with no
 PR for any other reason.
 
