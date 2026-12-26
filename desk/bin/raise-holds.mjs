@@ -13,7 +13,7 @@ import * as E from './desk-env.mjs';
 import { otherQueues } from './borrow.mjs';
 import { describeCrash } from './batch-state.mjs';
 import { priorityOf } from './candidates.mjs';
-import { readyToStart, startsSoon } from './pass/shared.mjs';
+import { startsSoon } from './pass/shared.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { appendOnlyFrom, collisionFiles } from './scope-report.mjs';
 import { globToRegExp } from './gate.mjs';
@@ -50,7 +50,7 @@ function batchHolds(o, key, to, { mode, order, triage, appendOnly }) {
   const rank = inheritedRank(all, (k) => (k === key ? to : priorityRank(rec(k), order)));
   const succ = {};
   for (const t of all) for (const p of blockersOf(t)) (succ[p] ??= []).push(t.key);
-  const ready = all.filter((t) => unstarted(t) && readyToStart(t) && !blockersOf(t).length).map((t) => t.key);
+  const ready = all.filter((t) => unstarted(t) && startsSoon(t, () => false)).map((t) => t.key);
   return raiseHolds(key, { mode, rank, ready, files: (k) => collisionFiles(rec(k), appendOnly),
     blocks: (a, b) => reach(a, succ[a] ?? [], succ).has(b),
     // A running ticket's collision is the pass's to read at spawn; here only a park, a blocker or a wait.

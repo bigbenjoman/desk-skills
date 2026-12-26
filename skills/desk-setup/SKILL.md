@@ -217,9 +217,8 @@ location: a path only, never the token.
 - A `CONFLICT` line names a row set against the value another row settles it
   to (a Jira permission at `yes` with §4 Tracker `none`, say); `desk-env forced` lists every such
   rule this config triggers. Offer the settled value.
-- A `JOBKEY` line names a §4 Pre-merge steps item keyed to a job of several
-  steps. Offer its proposal.
-- A `CICHECK` line names a required check's command no row runs. Offer it as §4 Lint.
+- A `JOBKEY` (§4 Pre-merge steps), `CICHECK` (§4 Lint) or `WAIVER` (§4 Ticketless PR label) line
+  prints the value to set: offer it as that row's.
 - **A changed §4 Tracker**: run `desk-env tracker-change <old> <new>` before writing the row, as
   step 1's *Tracker* says.
 - Re-detect §4 GitHub and CI on every re-run (protection and required checks change) and show any

@@ -3,7 +3,7 @@ import { BOLD, DIM, SUPPLIER_BILL, segLine } from './desk-q-model.mjs';
 // A keys line, each key bold: "↑↓ select · enter open · q quit". One wider than the terminal goes on
 // two, "move" (select, open, view, back, scroll) then "act" (the rest), each breaking between keys
 // rather than losing the last ones.
-const KEY = /^(←→ or 1–7|\+ −|1 2 3|\S+) (.+)$/;
+const KEY = /^(←→ or 1–7|\+ −|1 2 3 4|\S+) (.+)$/;
 const MOVES_ON = new RegExp(`^(select|choose|open(?! the bill|${Object.values(SUPPLIER_BILL).map((t) => ` ${t}`).join('|')})|view|back|scroll)\\b`);
 export function keyLines(s, w) {
   const items = s.split(' · ').map((k) => { const m = KEY.exec(k); return m ? [m[1], m[2]] : [k, '']; });
@@ -23,9 +23,10 @@ export function keyLines(s, w) {
 }
 
 // Keys while the add panel is waiting for a subscription to be signed in or its key to arrive.
-export function addingKeys(adding, selected, rows, go) {
+// `keyKind(tool)` is whether that kind is added by saving a key file (an endpoint subscription).
+export function addingKeys(adding, selected, rows, keyKind) {
   const row = rows.find((x) => x.id === selected);
   const remove = selected === 'adding' ? 'x cancel add · ' : row?.sub ? 'x remove · ' : '';
-  const copy = adding.tool === go ? 'y copy the path' : 'y copy command';
-  return `↑↓ select · ${remove}1 2 3 choose a kind · ${copy} · esc stop adding`;
+  const copy = keyKind(adding.tool) ? 'y copy the path' : 'y copy command';
+  return `↑↓ select · ${remove}1 2 3 4 choose a kind · ${copy} · esc stop adding`;
 }

@@ -8,11 +8,11 @@
 // `landed` is a try whose push put its `source` on origin's base, `kept` the merge a try committed and did not push ({ ref, sha }), `from` the kept merge a try
 // started from, `kept_stale` why the kept merge could not be, and `lock_wait` a try that parked only
 // on the busy test lock, which counts against no try, as `usage_moved` does: one ended at a usage limit
-// on a login new work had moved off, or whose start its OpenCode Go subscription refused.
+// on a login or subscription new work had moved off, or whose start its endpoint subscription refused.
 // A merge try that is due and does not start is kept as `start` (notStarted), never as a try:
-//   { try, files, check, since, passes, failed, why }   (check: the §4 Merged-tree check's command, for a merged-tree fix)
+//   { try, files, check, since, passes, failed, why, usage_paused? }   (check: the §4 Merged-tree check's command, for a merged-tree fix)
 // `passes` counts the passes it waited, `failed` the spawns that failed or were refused, and `why` the
-// last reason. A sync that lands drops it, and so does a try that starts.
+// last reason, `usage_paused` the used-up credit it waits for. A sync that lands drops it, and so does a try that starts.
 // and asks baseFixCall what to do whenever the sync, or the base gate, meets the conflict:
 //
 //   spawn   start try `fix.try` in the base worktree
@@ -79,10 +79,11 @@ export const START_TRIES_MAX = 3;
 // START_TRIES_MAX failed starts (from there it is the person's, needs-you.mjs).
 export const startDue = (rec) => rec?.start != null && !rec.running && (rec.start.failed ?? 0) < START_TRIES_MAX;
 // base_fix `rec` once merge try `fix` was due this pass and did not start, for `why`; `failed` where
-// its spawn failed or was refused rather than waited. `at` is when the pass began.
-export function notStarted(rec, fix, why, { failed = false, at }) {
+// its spawn failed or was refused rather than waited. `at` is when the pass began, and `paused` the used-up
+// credit it waits for ({ type, resets_at }), or null.
+export function notStarted(rec, fix, why, { failed = false, at, paused = null }) {
   const was = rec?.start ?? null;
-  const start = { try: fix.try, files: fix.files ?? null, ...(fix.check ? { check: fix.check.command } : {}), since: was?.since ?? at, passes: (was?.passes ?? 0) + 1, failed: (was?.failed ?? 0) + (failed ? 1 : 0), why };
+  const start = { try: fix.try, files: fix.files ?? null, ...(fix.check ? { check: fix.check.command } : {}), since: was?.since ?? at, passes: (was?.passes ?? 0) + 1, failed: (was?.failed ?? 0) + (failed ? 1 : 0), why, ...(paused ? { usage_paused: paused } : {}) };
   return { ...(rec ?? { tries: [], running: null, port: null }), start };
 }
 
