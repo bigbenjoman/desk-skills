@@ -87,11 +87,14 @@ export function conflictFiles(ctx, branch) {
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
 // it counts as reviewed. Read live, or as GitHub has just said it still is (`proven`), never from the
 // mirror: it decides which row lets a push go, and is asked every pass while a PR waits on that row.
-export function humanSeen(ctx, n) {
-  let v = null;
-  try { v = JSON.parse(ctx.sh('gh', ['pr', 'view', String(n), '--repo', ctx.GH_REPO, '--json', 'reviews,comments'], { proven: true, tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return true; }
-  if (!v || typeof v !== 'object') return true;
-  return humanReviewed(v, ctx.conflictHandle);
+export function humanSeen(ctx, { key, pr: n }) {
+  return ctx.UNREADS.next({ key, pr: n, type: 'human-seen' }, (unread) => {
+    const r = ctx.shOut('gh', ['pr', 'view', String(n), '--repo', ctx.GH_REPO, '--json', 'reviews,comments'], { proven: true });
+    let v = null;
+    try { v = r.ok ? JSON.parse(r.out) : null; } catch { /* unread */ }
+    if (!v || typeof v !== 'object') { unread(r.ok ? 'GitHub gave no reviews for it' : r.out); return true; }
+    return humanReviewed(v, ctx.conflictHandle);
+  });
 }
 // What a review fix try weighs a widening round against (fix-tries.mjs widening): PR n's files at head
 // that its triaged scope does not cover, as the out-of-scope report reads them (null when either
@@ -160,10 +163,10 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     // The review gaps the person accepted on the PR since desk's review at its head that settleAcceptance
     // would send to a worker, read live with its logins, which get no fix try (DS-1674). [] where unread.
     accepted: () => {
-      try { return acceptedGaps(t, ctx.readAccepting(n), { logins: ctx.conflictHandle, head: s.head }); } catch { return []; }
+      try { return acceptedGaps(t, ctx.readAccepting(n, t.key), { logins: ctx.conflictHandle, head: s.head }); } catch { return []; }
     },
     comments: (id) => {
-      const r = reviewComments(ctx, id);
+      const r = reviewComments(ctx, id, { key: t.key, pr: n });
       if (r.error) ctx.out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);
       return r.comments;
     },

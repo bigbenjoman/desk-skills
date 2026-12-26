@@ -3880,7 +3880,7 @@ function logAgentAccept(t, n, post) {
   if (!r || !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${!r ? 'its text names no criterion' : r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
 }
 const ACCEPT_FIELDS = 'state,isDraft,headRefOid,body,comments,reviews';
-function readAccepting(n) { return JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { proven: true })); }
+function readAccepting(n, key) { return UNREADS.next({ key, pr: n, type: 'accepting' }, (unread) => { try { return JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { proven: true })); } catch (e) { unread(e.message); throw e; } }); }
 // One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
 // The fix-tries step calls it for gaps desk settles itself (DS-1460) or the person accepted (DS-1674),
 // so the gap is settled in that pass, never waits on the person, and gets no fix try.
@@ -3891,7 +3891,7 @@ function settleAcceptance(t) {
   let v = PRR.tickFields(PR_TICK, n, ACCEPT_FIELDS), c, post;
   const decide = () => { c = acceptedFix(t, v, { logins: conflictHandle }); post = !c && (acceptGrant || acceptAgent) ? grantedPost(t, v, { logins: conflictHandle, agent: acceptAgent }) : null; };
   if (v) decide();
-  try { if (!v || c || post) { v = readAccepting(n); decide(); } } catch (e) {
+  try { if (!v || c || post) { v = readAccepting(n, t.key); decide(); } } catch (e) {
     sayWait('step', `${t.key}: PR #${n} waits on the person accepting review gaps, and whether they have could not be read (${e.message}): the next pass reads it again`);
     return false;
   }
@@ -3901,7 +3901,7 @@ function settleAcceptance(t) {
     if (DRY) { report.recovered.push(`${t.key} (dry run): would accept ${named} on PR #${n} ${under}, then requeue it`); return false; }
     const r = shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', post.body]);
     if (!r.ok) { sayWait('rerun', `${t.key}: posting the acceptance of ${named} on PR #${n} ${under} was refused (${lastLine(r.out)}): the next pass tries again`); return false; }
-    try { v = readAccepting(n); } catch (e) {
+    try { v = readAccepting(n, t.key); } catch (e) {
       sayWait('rerun', `${t.key}: accepted ${named} on PR #${n} ${under}, but the PR could not be read again (${e.message}): the next pass requeues it`);
       return false;
     }
@@ -5334,7 +5334,7 @@ PASS_CLOCK.mark('a Stage 7 resume whose PR is in conflict'); // ---- (issue-1669
     report,
     handlers: {
       ...PHASE_HANDLERS,
-      'human-seen': (a) => humanSeen(CTX, a.pr),
+      'human-seen': (a) => humanSeen(CTX, a),
       'conflict-files': (a) => conflictFiles(CTX, a.branch),
       'base-at': (a) => baseAtOf(a.head),
       // Its handoff stage is kept, so a requeue once the person has resolved it resumes at Stage 7, as
@@ -9041,7 +9041,7 @@ runSteps({
       missingShots: (body, t) => missingShots(body, ticketShots(t, STATE)), shotDir: (t) => ticketShotDir(t, STATE),
       nonUi: (t) => { const rec = triageRec(t.key); return !!rec && rec.renders !== true; },
       uploadBroken: (t, names) => UQ.uploadBroken(QUEUE_FILE, t.key, { names }),
-      baseReads, reviewComments: (id) => reviewComments(CTX, id),
+      baseReads, reviewComments: (id, a) => reviewComments(CTX, id, a),
     },
   }),
   decide: decideUndraft,
@@ -9136,7 +9136,7 @@ const cleanNow = new Set();
       'conflict-files': (a) => conflictFiles(CTX, a.branch),
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry, a.branch),
       'gate-hold': (a) => { const { t, s } = fixTicket(a.key); markGateHold(CTX, t, s, a.on); },
-      'human-seen': (a) => humanSeen(CTX, a.pr),
+      'human-seen': (a) => humanSeen(CTX, a),
       reads: (a) => { const { t, s } = fixTicket(a.key); return fixReads(CTX, t, s, a.dirty, a.dirtyFiles); },
       feedback: (a) => UNREADS.next(a, (unread) => readFeedback(CTX, a.pr, a.gate, fixTicket(a.key)?.t ?? null, a.fresh, unread)),
       'settle-worked': (a) => settleWorked(CTX, fixTicket(a.key).t, a.pr, a.head, a.worked),

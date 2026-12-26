@@ -131,5 +131,19 @@ check "DS-1961 AC5 AC7 a ready PR whose reviews cannot be read is kept as unread
   '[ "$(field K-3 pr_unread.pr)" = 743 ] && [ "$(field K-3 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ]'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1961 AC9 the pass whose live reviews answer drops the draft's record" '[ "$(field K-1 pr_unread)" = null ]'
+# The ready PR's review counts a P1 it gives inline alone. gh answers its threads now, but fails the read of
+# those inline comments.
+frx 743 "$H" "$H" 'p0=0 p1=1 p2=0' inline
+node -e 'const fs = require("fs"); const [f, to] = process.argv.slice(1); const v = { ...JSON.parse(fs.readFileSync(f, "utf8")), isDraft: false }; fs.writeFileSync(f, JSON.stringify(v));
+  const reviews = { nodes: v.reviews.map((r) => ({ ...r, state: "COMMENTED", submittedAt: "2026-01-01T00:00:00Z", commit: { oid: v.headRefOid } })) };
+  fs.writeFileSync(to, JSON.stringify({ data: { repository: { pullRequest: { headRefOid: v.headRefOid, reviewDecision: null, reviews, comments: { nodes: [] }, reviewThreads: { nodes: [] } } } } }))' "$T/fr/743.json" "$T/fr/743.threads"
+mv "$T/stub/gh" "$T/stub/gh-plain"
+printf '#!/bin/sh\ncase "$*" in *reviewThreads*) cat "%s"; exit ;; esac\nexec "%s" "$@"\n' "$T/fr/743.threads" "$T/stub/gh-plain" > "$T/stub/gh"; chmod +x "$T/stub/gh"
+q set K-3 pr_unread=null
+failing '*"on PullRequestReview {"*' 'HTTP 503: Service Unavailable'; out=$(node "$B/pass.mjs" 2>&1); gh_back
+check "DS-1961 AC5 a ready PR whose review's inline comments cannot be read gets no fix try and is kept as unread" \
+  '[ "$(field K-3 fix)" = null ] && [ "$(field K-3 pr_unread.pr)" = 743 ] && [ "$(field K-3 pr_unread.why)" = "\"HTTP 503: Service Unavailable\"" ]'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC9 and the pass that reads them drops its record" '! echo "$out" | grep -qF "inline comments could not be read" && [ "$(field K-3 pr_unread)" = null ]'
 
 echo "pass mirror reads: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

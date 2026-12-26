@@ -11,6 +11,7 @@ import {
 import {
   applyFix,
   fixReads,
+  humanSeen,
   readFeedback,
   recordPosted,
   scopeOutside,
@@ -56,20 +57,35 @@ const ticket = (fields = {}) => ({ key: 'K-2', state: 'done', branch: 'task/K-2'
 const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
 
 // DS-1799: the pass gives fixCall the same stale-base read its check-build call already uses.
+const behind = () => 'main';
+const readsCtx = (over = {}) => ({
+  E: { classPerm: () => 'yes', mergeGrant: () => ({ by: 'desk' }), mergeDriverHolder: () => null, configValue: () => null },
+  GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_BY: 'pass', state: T,
+  queue: () => ({ supervised: false }),
+  baseMoves: () => ({ baseMerge: () => false, behind }),
+  gateLists: () => ({ required: ['tests'], advisory: [] }),
+  clearsRows: { operator: [], builds: [], premerge: [], steps: () => [], setup: () => [] },
+  stateRow: { checks: [] }, buildRow: { checks: [] }, driverReruns: () => ({}),
+  waivedAt: () => false, baseReader: { baseAtOf: () => null }, baseReads: () => ({}),
+  ...over,
+});
+const readsOf = (ctx) => fixReads(ctx, ticket(), { pr: 702, head: HEAD, checks: [] }, false, []);
+t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.behind, behind);
+
+// The other reads a fix try is chosen on, over a gh that answers with `r`: what each gives, and the notes it left.
 {
-  const behind = () => 'main';
-  const ctx = {
-    E: { classPerm: () => 'yes', mergeGrant: () => ({ by: 'desk' }), mergeDriverHolder: () => null, configValue: () => null },
-    GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_BY: 'pass', state: T,
-    queue: () => ({ supervised: false }),
-    baseMoves: () => ({ baseMerge: () => false, behind }),
-    gateLists: () => ({ required: ['tests'], advisory: [] }),
-    clearsRows: { operator: [], builds: [], premerge: [], steps: () => [], setup: () => [] },
-    stateRow: { checks: [] }, buildRow: { checks: [] }, driverReruns: () => ({}),
-    waivedAt: () => false, baseReader: { baseAtOf: () => null }, baseReads: () => ({}),
+  const over = (r, make) => {
+    const ctx = readsCtx({ UNREADS: prUnreads(() => null), conflictHandle: 'me', out: [], shOut: () => r });
+    return [make(ctx), [...ctx.UNREADS.notes].map(([key, x]) => [key, x.pr, x.why])];
   };
-  const got = fixReads(ctx, ticket(), { pr: 702, head: HEAD, checks: [] }, false, []).ctx;
-  t('DS-1799 fixReads gives fixCall the stale-base read', got.behind, behind);
+  const lost = { ok: false, out: 'gh: x\nHTTP 502' }, noted = (why) => [['K-2', 702, why]];
+  const seen = (r) => over(r, (ctx) => humanSeen(ctx, { key: 'K-2', pr: 702 }));
+  const by = (login) => ({ ok: true, out: j({ reviews: [], comments: [{ author: { login }, body: 'a word' }] }) });
+  t('DS-1961 AC5 who has reviewed a PR in conflict, unread, still counts as reviewed and is noted with its reason', j([seen(lost), seen({ ok: true, out: '' })]), j([[true, noted('HTTP 502')], [true, noted('GitHub gave no reviews for it')]]));
+  t('DS-1961 AC5 and one that answers notes nothing', j([seen(by('ann')), seen(by('me'))]), j([[true, []], [false, []]]));
+  const comments = (r, id = 'PRR_1') => over(r, (ctx) => readsOf(ctx).comments(id));
+  t('DS-1961 AC5 a review\'s inline comments that cannot be read are noted with their reason', j(comments(lost)), j([null, noted('HTTP 502')]));
+  t('DS-1961 AC5 ones read, or a review with no id to ask for, note nothing', j([comments({ ok: true, out: '[]' }), comments(lost, null)]), j([[[], []], [null, []]]));
 }
 
 // A PR's reviews that cannot be read say why, and reviews read say nothing.
