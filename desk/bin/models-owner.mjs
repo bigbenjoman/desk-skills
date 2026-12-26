@@ -4,7 +4,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { deskConfigRoot } from './desk-env.mjs';
+import { deskConfigRoot, deskHome } from './desk-env.mjs';
+import { localDay } from './machine.mjs';
 import { NAME } from './models-common.mjs';
 import { modelsDir } from './usage-files.mjs';
 
@@ -29,6 +30,14 @@ export function sessionOwner() {
   let owners = [];
   try { owners = ownersHere(); } catch { return unset; }
   return owners.length > 1 ? unset : owners.length ? { owner: owners[0], state: 'only' } : { owner: null, state: 'absent' };
+}
+
+// The day this computer last built the owner's routes (models-routes.mjs), and whether `day`'s are still to be built:
+// never where there is no Models data to build them in. The supervisor asks on every tick.
+export const routesStamp = () => join(deskHome(), 'models-routes-daily.json');
+export function routesDue(day = localDay()) {
+  try { if (JSON.parse(readFileSync(routesStamp(), 'utf8'))?.day === day) return false; } catch { /* never built */ }
+  try { return ownersHere().length > 0; } catch { return false; }
 }
 
 // The owners with a revision here that this computer does not read for, or null where they cannot be listed.

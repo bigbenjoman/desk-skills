@@ -1488,12 +1488,27 @@ export function setOwner(subs, s, owner) {
 }
 
 // OpenCode's model list (GET <GO_MODELS_URL>, public: {"object": "list", "data": [{"id", "type", …}]}):
-// its chat models, each as desk names it, opencode-go/<id>. Throws on any other shape.
-export const GO_MODELS_URL = 'https://opencode.ai/inference/go/v1/models';
-export function goModelIds(body) {
+// its chat models, `model` as desk names each, opencode-go/<id>, `name` as OpenCode shows it, null where it gives
+// none, and the efforts it takes. Throws on any other shape.   -> [{ model, id, name, efforts }]
+const GO_MODELS_URL = 'https://opencode.ai/inference/go/v1/models';
+function goModels(body) {
   const data = body?.data;
   if (!Array.isArray(data) || data.some((m) => typeof m?.id !== 'string' || !m.id)) throw new Error('it is not a model list ({"data": [{"id": …}, …]})');
-  return data.filter((m) => m.type === undefined || m.type === 'chat').map((m) => `${GO}/${m.id}`);
+  const text = (v) => typeof v === 'string' && !!v;
+  return data.filter((m) => m.type === undefined || m.type === 'chat').map((m) => {
+    const efforts = m.capabilities?.reasoning?.effort;
+    return { model: `${GO}/${m.id}`, id: m.id, name: text(m.name) ? m.name : null, efforts: Array.isArray(efforts) ? efforts.filter(text) : [] };
+  });
+}
+// OpenCode's model list as it answers now, or as the file DESK_OPENCODE_MODELS_URL names holds it (a test's).
+// Throws where it cannot be read, naming the address.
+export async function readGoList() {
+  const url = process.env.DESK_OPENCODE_MODELS_URL || GO_MODELS_URL;
+  try {
+    const body = url.startsWith('file:') ? JSON.parse(readFileSync(new URL(url), 'utf8'))
+      : await (async () => { const res = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!res.ok) throw new Error(`it answered HTTP ${res.status}`); return res.json(); })();
+    return goModels(body);
+  } catch (e) { throw new Error(`OpenCode's model list at ${url} could not be read: ${e.message}`); }
 }
 
 // ---- what the person is shown ----------------------------------------------------------------
