@@ -209,9 +209,9 @@ t('the PR read held is preloaded, with no gh', [got.body?.source, got.body?.pr?.
   t('DS-1977 AC3 and runs no gh or Jira', [ghCalls.length - gh, jiraCalls.length], [0, 0]);
   t('DS-1977 more than a screenful, or a key no queue admits, is refused', [code(await pages(Array.from({ length: P.PAGES_MAX + 1 }, (_, i) => `DS-${i}`).join(','))), code(await pages('../x'))], [[400, 'ticket'], [400, 'ticket']]);
   t('DS-1977 only a preload may ask for them', (await pages('DS-564', {})).status, 404);
-  const [Q, { newBuild }] = await Promise.all([import('../desk/bin/desk-q-model.mjs'), import('../desk/bin/build-memo.mjs')]);
-  const one = newBuild(() => { const [r] = Q.loadRepos(); return [Q.needsOnce(r) === Q.needsOnce(r), r]; });
-  t('DS-1977 AC3 a build counts what a batch needs once, however many of its pages it makes, and the next build afresh', [one[0], newBuild(() => Q.needsOnce(one[1])) === newBuild(() => Q.needsOnce(one[1]))], [true, false]);
+  const [{ loadRepos }, { needsOnce }, { newBuild }] = await Promise.all(['desk-q-model', 'desk-q-json', 'build-memo'].map((m) => import(`../desk/bin/${m}.mjs`)));
+  const [r] = loadRepos();
+  t('DS-1977 AC3 a build counts what a batch needs once, however many of its pages it makes, and the next build afresh', [newBuild(() => needsOnce(r) === needsOnce(r)), newBuild(() => needsOnce(r)) === newBuild(() => needsOnce(r))], [true, false]);
 }
 
 // ---- AC4 and AC5: the Inbox's held list preloads, and starts no needs-you list

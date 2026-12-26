@@ -8,6 +8,7 @@ import {
   routedOpen,
 } from './batch-state.mjs';
 import { machineCap } from './borrow.mjs';
+import { buildObjects } from './build-memo.mjs';
 import {
   chargesByName,
   forCosts,
@@ -76,7 +77,6 @@ import {
   machineMemory,
   machineRunning,
   needsGroups,
-  needsOnce,
   oldestNeed,
   overviewParts,
   personHeld,
@@ -553,6 +553,12 @@ function mergedAtOf(t, pr, ps) {
   return t.pr_status == null && own ? t.merged_at ?? null : null;
 }
 
+// `r`'s needsCount, counted once in a build (build-memo.mjs buildObjects): each of a batch's ticket pages asks it.
+export function needsOnce(r) {
+  const built = buildObjects(), nc = built?.get(r.rows) ?? needsCount(r);
+  built?.set(r.rows, nc);
+  return nc;
+}
 // Whether the Inbox lists row `x` itself, now or as put off: not one dropped, nor one held only behind an
 // item it lists instead (needsCount's stepRows).
 function inInbox(r, x) {
@@ -598,7 +604,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
     pr: link ? { number: prN, url: link.url, state: ps?.state ?? null, draft: ps?.isDraft === true,
       head: ps?.head ?? null, at: isoOrNull(ps?.at), need: ps && prRow(t) ? segText(prNeed(r.q, t, r.ctx, now).segs) : null, hold: parseHoldNote(t.merge_blocked)?.why ?? null } : null,
     passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), merges: !!r.ctx?.merges, workers: r.workers ?? null },
-    schedule: x && !x.pr ? timingFields(r, forecastOf(r, { now, checkin }), x, h, now).map(field) : [],
+    schedule: x && !x.pr ? timingFields(r, forecastOf(r, { now, checkin }), x, h, now, needsOnce).map(field) : [],
     lane_reason: tr.lane_reason ?? null, files: tr.files_in_scope ?? [],
     blocks: r.rows.filter((y) => y.t.key !== key && blockersOf(y.t).includes(key)).map((y) => y.t.key),
     worker: { branch: t.branch ?? tr.branch ?? null, worktree: t.worktree ?? null, port: port ? String(port.key) : t.port ?? null,

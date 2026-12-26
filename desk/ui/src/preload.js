@@ -152,28 +152,17 @@ export async function preloadPaths(get, paths, snapshot, signal) {
   }
 }
 
-// Preloads the ticket pages at `paths`, PAGES_MAX to a read, each kept as its own read would be. Without
-// `again`, one held fresh or asked for within FRESH_MS (`asked`, by url) is left out.
-export async function preloadPages(get, paths, snapshot, signal, { asked = new Map(), again = false } = {}) {
-  const now = Date.now(), byRepo = new Map();
-  for (const p of new Set(paths)) {
-    const t = ticketAt(p), slug = t && snapshot?.repos?.find((r) => r.name === t.repo)?.slug;
-    if (!slug) continue;
-    const url = ticketUrl(slug, t.key);
-    if (!again && (freshBody(url) != null || now - (asked.get(url) ?? -Infinity) < FRESH_MS)) continue;
-    asked.set(url, now);
-    if (!byRepo.has(slug)) byRepo.set(slug, []);
-    byRepo.get(slug).push(t.key);
-  }
-  for (const [slug, keys] of byRepo) {
-    for (let i = 0; i < keys.length; i += PAGES_MAX) {
-      const url = `${queueUrl(slug)}/tickets?keys=${keys.slice(i, i + PAGES_MAX).map(encodeURIComponent).join(',')}`;
-      await inTurn(async () => {
-        const from = Date.now(), d = await ask(get, url, signal);
-        for (const [key, body] of Object.entries(d?.body.pages ?? {})) hold(ticketUrl(slug, key), { ...d, body }, from);
-      });
-    }
-  }
+// Preloads the pages of repo `slug`'s tickets `keys` (at most PAGES_MAX) in one read, each kept as its own
+// read would be. Without `again`, one held fresh or asked for within FRESH_MS (`asked`, by key) is left out.
+export async function preloadPages(get, slug, keys, signal, { asked = new Map(), again = false } = {}) {
+  const now = Date.now();
+  const due = keys.filter((k) => again || (freshBody(ticketUrl(slug, k)) == null && now - (asked.get(k) ?? -Infinity) >= FRESH_MS));
+  if (!due.length) return;
+  for (const k of due) asked.set(k, now);
+  await inTurn(async () => {
+    const from = Date.now(), d = await ask(get, `${queueUrl(slug)}/tickets?keys=${due.map(encodeURIComponent).join(',')}`, signal);
+    for (const [key, body] of Object.entries(d?.body.pages ?? {})) hold(ticketUrl(slug, key), { ...d, body }, from);
+  });
 }
 
 // Preloads `paths` while a screen gives them: any it started is cancelled once the list changes or the
@@ -196,24 +185,27 @@ export function usePreload(get, paths, snapshot, again = null) {
   }, [key, again]);
 }
 
-// The ticket pages the rows on screen in the list at `box` (a ref) open, named in `data-preload`, are
-// preloaded together, with those of the rows up to a window's height above and below, so one is held before
-// the pointer reaches its row, one just scrolled to included: a read of one started as the pointer rests
-// takes longer than the click after it. Read as rows are drawn or scrolled to, and those on screen again
-// every FRESH_MS while the window is visible.
-export function useRowPages(box, get, snapshot) {
+// The ticket pages the rows of repo `slug`'s list at `box` (a ref) open, named in `data-preload`, are
+// preloaded together, the PAGES_MAX nearest the screen, so one is held before the pointer reaches its row,
+// one just scrolled to included: a read of one started as the pointer rests takes longer than the click
+// after it. Read as rows are drawn or scrolled to, and those on screen again every FRESH_MS while the
+// window is visible.
+export function useRowPages(box, get, slug) {
   const now = useRef(null);
-  now.current = { get, snapshot };
+  now.current = { get, slug };
   const look = useRef(null);
   useEffect(() => {
     const ctrl = new AbortController(), asked = new Map();
     let timer = null, last = -Infinity;
     const read = (again) => {
       if (document.hidden || !box.current || !preloading()) return;
-      const rows = [...box.current.querySelectorAll('[data-preload]')].map((el) => ({ path: el.dataset.preload, at: el.getBoundingClientRect() }));
-      const within = (px) => rows.filter(({ at }) => at.bottom >= -px && at.top <= window.innerHeight + px).map((r) => r.path);
-      // Those on screen first, for a list that takes more than one read.
-      preloadPages(now.current.get, again ? within(0) : [...within(0), ...within(window.innerHeight)], now.current.snapshot, ctrl.signal, { asked, again });
+      // `off`: how far the row is off the screen, 0 on it.
+      const rows = [...box.current.querySelectorAll('[data-preload]')].map((el) => {
+        const { top, bottom } = el.getBoundingClientRect();
+        return { key: ticketAt(el.dataset.preload)?.key, off: Math.max(0, -bottom, top - window.innerHeight) };
+      });
+      const near = rows.filter((r) => r.key && !(again && r.off)).sort((a, b) => a.off - b.off).slice(0, PAGES_MAX);
+      preloadPages(now.current.get, now.current.slug, near.map((r) => r.key), ctrl.signal, { asked, again });
     };
     look.current = () => { timer ??= setTimeout(() => { timer = null; last = Date.now(); read(false); }, Math.max(0, last + ROWS_EVERY_MS - Date.now())); };
     const every = setInterval(() => read(true), FRESH_MS);

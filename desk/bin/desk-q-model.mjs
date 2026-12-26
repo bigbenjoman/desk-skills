@@ -2041,14 +2041,8 @@ const noHistoryText = (F) => `no ship estimate yet, with ${F.count} of the ${MIN
 // A stopped batch has no dates: the forecast assumes passes keep running.
 const stoppedNote = (r, now) => (r.last == null ? 'no pass yet, so no dates until passes start' : `passes stopped ${ago(now - r.last)}, so no dates until they resume`);
 export { needsSession };
-// `r`'s needsCount, counted once in a build (build-memo.mjs buildObjects): each of a batch's ticket pages asks it.
-export function needsOnce(r) {
-  const built = buildObjects(), nc = built?.get(r.rows) ?? needsCount(r);
-  built?.set(r.rows, nc);
-  return nc;
-}
-function idleNote(r) {
-  const { shown: you, putOff, rows, fyiRows: { size: others } } = needsOnce(r);
+function idleNote(r, count = needsCount) {
+  const { shown: you, putOff, rows, fyiRows: { size: others } } = count(r);
   const off = [putOff && `${putOff} put off with not-now`, others && `${others} wait${others === 1 ? 's' : ''} on someone else`].filter(Boolean).join(', ');
   if (!you) return `Nothing left for autopilot: ${off || 'every ticket is done'}.`;
   const session = rows.filter((x) => x.k === 'needs' && needsSession(x.t)).length;
@@ -6048,7 +6042,7 @@ function warningsOf(t, tr, lane) {
 
 // The ticket page's Starts and Ships. A ticket the forecast cannot date says what it waits for, and
 // Ships reads "no date", with the reason where it is not the hold the page leads with.
-export function timingFields(r, F, x, h, now) {
+export function timingFields(r, F, x, h, now, count = needsCount) {
   const { t, k } = x, who = OW.takerOf(r, x)?.who;
   const e = F && !undatable(F) ? F.T[t.key] : null;
   if (e) {
@@ -6080,7 +6074,7 @@ export function timingFields(r, F, x, h, now) {
         : k === 'needs' ? `once ${who ?? 'you'} ${who ? 'answers' : 'answer'} it` : k === 'failed' ? 'once it is requeued' : r.workers === 0 ? 'not until workers are raised'
           : F?.paused ? 'when passes resume' : '—';
   const b = F && !undatable(F) ? undatedBlockers(r, F, t) : [];
-  const why = !F ? null : F.idle ? idleNote(r) : F.none ? noHistory(r, F) : F.paused ? `${capital(stoppedNote(r, now))}.`
+  const why = !F ? null : F.idle ? idleNote(r, count) : F.none ? noHistory(r, F) : F.paused ? `${capital(stoppedNote(r, now))}.`
     : h || unadmittedKey(k) || ['stuck', 'running', 'failed'].includes(k) ? null : r.workers === 0 ? 'Workers are set to 0, so nothing starts.'
       : k === 'needs' ? `Press c to date it as if ${who ? `${who} had ` : ''}answered at the next check-in.` : b.length ? `Until ${listed(b)} ${b.length > 1 ? 'have dates' : 'has a date'}.` : null;
   const u = promoOf(t);

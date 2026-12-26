@@ -92,12 +92,12 @@ describe('DS-1977 AC1 the ticket pages of a list\'s rows on screen', () => {
   const url = (...keys) => `${REPO}/tickets?keys=${keys.join(',')}`;
   function List({ get, keys }) {
     const box = useRef(null);
-    useRowPages(box, get, SNAP);
+    useRowPages(box, get, 'acme__desk-skills');
     return <table ref={box}><tbody>{keys.map((k) => <tr key={k} data-preload={`/t/desk-skills/${k}`}><td>{k}</td></tr>)}</tbody></table>;
   }
-  // Rows 40 px high from the top of a 768 px window.
-  const layOut = () => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect() {
-    const i = [...document.querySelectorAll('[data-preload]')].indexOf(this);
+  // Rows 40 px high in a 768 px window, scrolled `down` rows.
+  const layOut = (down) => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect() {
+    const i = [...document.querySelectorAll('[data-preload]')].indexOf(this) - down;
     return { top: i * 40, bottom: i * 40 + 40 };
   });
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -114,16 +114,24 @@ describe('DS-1977 AC1 the ticket pages of a list\'s rows on screen', () => {
     expect(document.querySelector('[data-pending], [aria-busy="true"]')).toBeNull();
     expect(client.getQueryState([API]).fetchStatus).toBe('fetching');
   });
-  it('leave out the rows over a window\'s height below it, and a row drawn again is not asked for twice', async () => {
-    layOut();
-    const keys = Array.from({ length: 60 }, (_, i) => `DS-${i + 1}`), on = keys.slice(0, 39);
-    const s = server({ [url(...on)]: pages(...on.slice(1)) });
-    const { rerender } = render(<List get={s.get} keys={keys} />);
-    await waitFor(() => expect(held(`${REPO}/tickets/DS-2`)).toBeTruthy());
-    // DS-1 the server left out, and a new row is all there is to ask for.
-    rerender(<List get={s.get} keys={['DS-99', ...keys]} />);
+  it('are the 80 nearest the screen, those on it first, and once scrolled to the rest, none asked for twice', async () => {
+    layOut(5);
+    const keys = Array.from({ length: 100 }, (_, i) => `DS-${i + 1}`);
+    const s = server({});
+    const get = (u, o) => { s.get(u, o); return Promise.resolve(json(pages(...u.split('=')[1].split(',').slice(1)))); };
+    render(<List get={get} keys={keys} />);
+    await waitFor(() => expect(held(`${REPO}/tickets/DS-6`)).toBeTruthy());
+    const first = s.urls()[0].split('=')[1].split(',');
+    expect(first.length).toBe(80);
+    // Rows 5 to 25 touch the screen; the first of them the server left out.
+    expect(first.slice(0, 21)).toEqual(keys.slice(4, 25));
+    vi.restoreAllMocks();
+    layOut(80);
+    fireEvent.scroll(window);
     await waitFor(() => expect(s.reads.length).toBe(2));
-    expect(s.urls()).toEqual([url(...on), url('DS-99')]);
+    const rest = s.urls()[1].split('=')[1].split(',');
+    expect(new Set([...first, ...rest]).size).toBe(first.length + rest.length);
+    expect(rest).toContain('DS-100');
   });
   it('are read again once a minute, but not while the window is hidden', async () => {
     vi.useFakeTimers();
@@ -141,7 +149,7 @@ describe('DS-1977 AC1 the ticket pages of a list\'s rows on screen', () => {
     const s = server({});
     const get = (u, o) => (u === url('DS-1') ? (s.get(u, o), new Promise((ok) => { answer = () => ok(json(pages('DS-1'))); })) : s.get(u, o));
     const { signal } = new AbortController();
-    const rows = preloadPages(get, ['/t/desk-skills/DS-1'], SNAP, signal);
+    const rows = preloadPages(get, 'acme__desk-skills', ['DS-1'], signal);
     const hovered = preloadPaths(get, ['/t/desk-skills/DS-1'], SNAP, signal);
     await waitFor(() => expect(answer).toBeTruthy());
     answer();
