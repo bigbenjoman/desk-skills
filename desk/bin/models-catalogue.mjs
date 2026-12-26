@@ -236,7 +236,7 @@ function retryAfterMs(value, now) {
 }
 // When a feed that counts its requests by the window says this one ends, in ms from `now`, or null where it gives no time ahead.
 function resetMs(headers, now) {
-  const at = Number(headers?.get('x-ratelimit-reset') || NaN) * 1000;
+  const v = Number(headers?.get('x-ratelimit-reset') || NaN), at = v > 1e11 ? v : v * 1000; // in seconds, or in ms where it is too large for them
   return at > now ? Math.min(at - now, MAX_DELAY_MS) : null;
 }
 const nextDay = (now) => new Date(now).setHours(24, 0, 0, 0);

@@ -126,7 +126,8 @@ const seen = ({ wait, retry_at, ...r }) => r;
 const after = await limit(() => ({ 'retry-after': '7200' })), reset = await limit((now) => ({ 'x-ratelimit-reset': String((now + 5 * HOUR) / 1000) })), none = await limit(() => ({}));
 t('AC8 nothing is sent before the wait it asks for', [after.wait, seen(after)], [2 * HOUR, told]);
 t('AC8 nor before the time it says its window ends', [reset.wait, seen(reset)], [5 * HOUR, told]);
-const midnight = new Date(Date.parse('2026-12-23T12:00:00Z')).setHours(24, 0, 0, 0);
+t('AC8 whichever of seconds and milliseconds it gives that in', (await limit((now) => ({ 'x-ratelimit-reset': String(now + 5 * HOUR) }))).wait, 5 * HOUR);
+const midnight =new Date(Date.parse('2026-12-23T12:00:00Z')).setHours(24, 0, 0, 0);
 t('AC8 nor, where it gives neither, before the next day', [none.retry_at, seen(none)], [isoAt(midnight), told]);
 
 // ---- AC4, AC5, AC6: the key
