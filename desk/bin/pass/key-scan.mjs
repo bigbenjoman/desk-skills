@@ -111,7 +111,7 @@ export function callLabel(name, input) {
 // own name is shown, never an argument or a user. One given by its path is named by its last part, a macOS app's
 // by its bundle where that is its name (`Google Drive`). Where `run` (shellParts) is one process list whose lines
 // keep their start (keepsStart), its command says where the program is (programAt). Elsewhere, and in a listing of
-// columns not known here (`ps -elf`), a word may be a user's name, so a program is named only in the lines of a
+// columns not known here (`ps -j`), a word may be a user's name, so a program is named only in the lines of a
 // `ps aux` or a `ps -ef` (WHOLE), or by a path straight after four columns or more, a time among them.
 const BARE = /^[a-z._/][a-z._/-]{0,39}(?:\d{1,2}(?:\.\d{1,2})?)?$/;
 const COLUMN = /^(?:[\d.:,-]+|\?\??|(?:tty)?s?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}(?:\d{1,2}(?:[AP]M)?)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
@@ -123,9 +123,11 @@ const CPU_TIME = /(?:\d+-)?\d+:\d\d(?:[:.]\d\d)?/.source;
 const WHOLE = new RegExp(`^\\S+ \\d+ (?:[\\d.,]+ [\\d.,]+ \\d+ \\d+ ${TTY} ${STATE} ${STARTED}|\\d+ \\d+ (?:\\d+ \\d+ \\d+ )?${STARTED} ${TTY}) ${CPU_TIME} `);
 // The columns of a ps with ids alone (`ps`, `ps ax`), and of pgrep.
 const IDS = new RegExp(`^\\d+ (?:\\d+ )*${TTY} (?:${STATE} )?${CPU_TIME} `);
+// The columns of Linux's `ps -el` and `ps -elf`.
+const LONG = new RegExp(`^\\d [A-Z] \\S+ \\d+ \\d+ \\d+ \\S+ (?:-|-?\\d+) \\S+ \\d+ \\S+ (?:${STARTED} )?${TTY} ${CPU_TIME} `);
 const PID = /^\d+ /;
-// The columns of a ps's -o that hold a name, and those that hold the program.
-const PS_NAME = /^(?:[res]?user|[res]?group|uname|logname)$/;
+// The columns of a ps's -o that hold one word of any kind, and those that hold the program.
+const PS_WORD = /^(?:[res]?user|[res]?group|uname|logname|m?wchan|tty?|tname|cls|class|policy|f|flags?|pri)$/;
 const PS_RUN = /^(?:args|command|cmd|comm|ucomm|ucmd)$/;
 // The columns a ps's words name with -o (`-o pid=,user=`, `-axo "pid user"`, `axo pid`).
 const psFields = (words) => words.flatMap((w, i) => {
@@ -139,14 +141,14 @@ const PS_LAYOUT = (w, i) => (i ? /^-[A-NP-Za-np-z]*[jlvfFO]/ : /^(?:-[A-NP-Za-np
 const past = (columns, words) => (columns.exec(words.join(' '))?.[0].split(' ').length ?? 0) - 1;
 function programAt(words, program, flags, fields) {
   if (program === 'pgrep') return past(PID, words);
-  if (!fields.length) return Math.max(past(WHOLE, words), past(IDS, words));
+  if (!fields.length) return Math.max(...[WHOLE, IDS, LONG].map((columns) => past(columns, words)));
   if (flags.some(PS_LAYOUT)) return -1;
   let n = 0;
   for (const field of fields) {
     if (PS_RUN.test(field)) return n;
     // A start time is five words, or two once it is a day old (`Dec 25`).
     const wide = field === 'lstart' ? 5 : /^(?:bsd)?start$/.test(field) && /^[A-Z][a-z]{2}$/.test(words[n]) ? 2 : 1;
-    if (!PS_NAME.test(field) && !words.slice(n, n + wide).every((w) => COLUMN.test(w))) return -1;
+    if (!PS_WORD.test(field) && !words.slice(n, n + wide).every((w) => COLUMN.test(w))) return -1;
     n += wide;
   }
   return -1;
@@ -178,11 +180,11 @@ function listedProgram(line, { parts } = { parts: [[]] }) {
 // any of a word (`$X`, `$(…)`). The folder it starts in is not known: an earlier call's `cd` may still hold. A word
 // is all its quoted and plain pieces with nothing between them, its quotes off, so a value joined to a pattern
 // (`PASS="…"`) is never a word of its own. A command that prints nothing (`|| true`), and a last `echo` of words that
-// hold no key, is left out, since no line with a key is its. Null where the shell would do more than run those words:
-// a redirect, a group, a second line.
+// hold no key, is left out, since no line with a key is its. A new line is a `;`, but for one after an operator. Null
+// where the shell would do more than run those words: a redirect, a group.
 const EXPANSION = /\$[\w$!?#@*-]|\$\{[^}]*\}|\$\([^()]*\)|`[^`]*`/.source;
 const QUOTED = `'[^']*'|"(?:[^"\`$\\\\]|\\\\[^\\n]|\\$(?![\\w({$!?#@*-])|${EXPANSION})*"`;
-const TOKEN = new RegExp(`[ \\t]*(?:2>(?:&1|/dev/null)(?![^\\s|;&])|#[^\\n]*|([|;&]+)|((?:${QUOTED}|\\\\[^\\n]|\\$(?![\\w({$!?#@*'"-])|${EXPANSION}|[^\\s|;&<>\`$()'"\\\\])+))[ \\t]*`, 'y');
+const TOKEN = new RegExp(`[ \\t]*(?:2>(?:&1|/dev/null)(?![^\\s|;&])|#[^\\n]*|([|;&]+|\\n)\\s*|((?:${QUOTED}|\\\\[^\\n]|\\$(?![\\w({$!?#@*'"-])|${EXPANSION}|[^\\s|;&<>\`$()'"\\\\])+))[ \\t]*`, 'y');
 const PIECE = /'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/gs;
 const expandsIn = (word) => /`|\$[\w({$!?#@*-]/.test(word.replace(PIECE, (_, single, double) => (double ?? '').replace(/\\./gs, '')));
 const THEN = /^(?:;|&&|\|\|)$/;
@@ -198,7 +200,8 @@ function shellParts(command) {
   while (TOKEN.lastIndex < text.length) {
     const token = TOKEN.exec(text);
     if (!token) return null;
-    if (token[1]) parts.push(token[1], []);
+    if (token[1] === '\n') { if (parts.at(-1).length) parts.push(';', []); } // a line of a comment alone runs nothing
+    else if (token[1]) parts.push(token[1], []);
     else if (token[2]) {
       expands ||= expandsIn(token[2]);
       parts.at(-1).push(token[2].replace(PIECE, (_, single, double, plain) => single ?? plain ?? double.replace(/\\(["\\$`])/g, '$1')));
@@ -474,13 +477,23 @@ function hunkFiles(lines) {
     return hunk && file;
   });
 }
-// Whether a command (shellParts) prints diffs and nothing that could pass for the rest of a hunk cut short: each
-// part a git, gh, diff or echo, and only the last piped, through filters that drop whole lines at an end or cut
-// each line's.
+// Whether a command (shellParts) prints diffs of its own, each hunk whole, so that nothing after one passes for the
+// rest of it: a git, gh or diff with no filter, or as the last command through one that drops lines at an end only
+// or cuts each line's. Not where it names a patch file, which its key would then be in.
 function printsDiffs({ parts }) {
-  const last = parts.findLastIndex((p, i) => i % 2 && p !== '|');
-  return parts.every((p, i) => (i % 2 ? (p === '|' ? i > last : THEN.test(p))
-    : parts[i - 1] === '|' ? /^(?:cat|head|tail|cut)$/.test(keepsStart(p)?.program) : /^(?:git|gh|diff|echo)$/.test(p[0]?.split('/').at(-1))));
+  if (parts.flat().some((w) => /\.(?:patch|diff)$/i.test(w))) return false;
+  let diffs = false;
+  for (let i = 0, end; i < parts.length; i = end + 1) {
+    end = i + 1;
+    while (parts[end] === '|') end += 2;
+    const last = end >= parts.length;
+    if (!last && !THEN.test(parts[end])) return false;
+    if (!/^(?:git|gh|diff)$/.test(parts[i][0]?.split('/').at(-1))) continue;
+    const filters = parts.slice(i + 1, end).filter((p) => p !== '|');
+    if (filters.length && !(last && filters.every((p) => /^(?:cat|head|tail|cut)$/.test(keepsStart(p)?.program)))) return false;
+    diffs = true;
+  }
+  return diffs;
 }
 // Where in `text` each key sat, as far as it shows: the one file its call printed (`printed`, printedFile), else
 // the file whose diff it is in, the program of a process list's line, or the file the line names. `command` is the
