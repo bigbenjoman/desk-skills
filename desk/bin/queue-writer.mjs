@@ -325,6 +325,7 @@ export const LOCK_WAIT_MS = Number(process.env.DESK_QUEUE_LOCK_WAIT_MS) > 0 ? Nu
 //                the ledger lever's append for the write was missed (else null), `ledgerLegacy` how
 //                many legacy_set events it appended, or, when the lock is not taken within its wait or
 //                record mode refuses the write, { ok: false, why, lost } with nothing written
+//   pending()    how many commands wait for the next flush, and unwritten() those commands' args
 export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
   // The file's text as last read or written, so an unchanged file costs one read and no parse.
   let baseText = readFileSync(file, 'utf8');
@@ -461,5 +462,5 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
     }
   }
 
-  return { view, apply, flush, pending: () => ops.length };
+  return { view, apply, flush, pending: () => ops.length, unwritten: () => [...ops] };
 }

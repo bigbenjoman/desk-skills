@@ -651,6 +651,10 @@ export function heldText(hold) {
 //   collisions    keys held on a file's budget beside a running ticket (the report's held-back line)
 //   cloud         keys placed in the cloud whose cloud starts were full or shut off this pass
 //   soft          the spawn loop stopped at the pass's soft deadline (pass/soft-deadline.mjs)
+//   outage        the environment outage's hold (pass/env-outage.mjs) while it stops every start, else null
+//   turnedBack    { key: why } the starts turned back this pass (pass/ctx.mjs turnBack), each named after a
+//                 reason the whole pass had too
+//   limitStop     the ticket whose start, refused at a usage limit, ended the spawn loop, or null
 //   slotted       keys the spawn loop refused a local slot, deferred retries included
 //   slotsStarted  false where some of those slots went to starts that never came up
 //   passedOver    { key: why } the spawn loop skipped with no slot refused: a fix try it ended and the
@@ -667,13 +671,16 @@ export function whyIdle(s) {
   if (s.spawned || !s.unspawned?.length) return null;
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
-  // A vendor's own refusal comes before Claude's hold, in the words promise-holds.mjs reads as a usage limit.
-  const whole = (s.login?.why && (s.usage || s.login.stopped) ? `the usage limit was met this pass: ${s.login.why}` : null) ?? (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
+  // An outage stops every start whatever else holds. A vendor's own refusal comes before Claude's hold. Each
+  // in the words promise-holds.mjs reads.
+  const whole = (s.outage ? `claude cannot start on this computer since ${s.outage.since} (${s.outage.error}), an environment outage, so no worker starts until a probe start succeeds` : null)
+    ?? (s.login?.why && (s.usage || s.login.stopped) ? `the usage limit was met this pass: ${s.login.why}` : null) ?? (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
     ?? (s.usage ? `${s.usage?.type ? limitName(s.usage.type) : 'the usage limit'} was met this pass` : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
   if (whole) {
-    const cap = s.hold ? handCapHold(s.hold, s.handCap) : null;
-    return { line: `${lead} — ${whole}${cap ? `; ${cap}` : ''}`, unexplained: [] };
+    const cap = s.hold && !s.outage ? handCapHold(s.hold, s.handCap) : null;
+    const own = s.unspawned.filter((key) => s.turnedBack?.[key]).map((key) => `${key}: ${s.turnedBack[key]}`);
+    return { line: [`${lead} — ${whole}`, ...(cap ? [cap] : []), ...own].join('; '), unexplained: [] };
   }
   const groups = new Map();
   const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);
@@ -682,7 +689,8 @@ export function whyIdle(s) {
     ? `this pass's start slots went to starts that did not come up: ${s.running ?? 0} worker(s) running against the batch's cap of ${s.concurrency ?? 0}`
     : `every slot is taken: ${s.running ?? 0} worker(s) running against the batch's cap of ${s.concurrency ?? 0}`;
   for (const key of s.unspawned) {
-    if (s.priority?.[key]) add(`behind ${s.priority[key]} by priority`, key);
+    if (s.turnedBack?.[key]) add(s.turnedBack[key], key);
+    else if (s.priority?.[key]) add(`behind ${s.priority[key]} by priority`, key);
     else if (s.archive?.includes(key)) add('waiting for the person to archive its cloud PR\'s session', key);
     else if (s.lockQueue?.includes(key)) add('held by the test lock queue', key);
     else if (s.collisions?.includes(key)) add('held on a file\'s budget beside a running ticket', key);
@@ -691,6 +699,7 @@ export function whyIdle(s) {
     else if (keyed(s.said ?? [], key)) add('its own line above says why', key);
     else if (s.slotted?.includes(key)) add(slots, key);
     else if (s.passedOver?.[key]) add(`passed over this pass, as ${s.passedOver[key]}, and the next pass looks again`, key);
+    else if (s.limitStop) add(`the usage limit was met this pass: starts stopped at ${s.limitStop}, refused at its limit, before this one was reached`, key);
     else unexplained.push(key);
   }
   const parts = [...groups].map(([why, keys]) => `${keys.join(', ')}: ${why}`);

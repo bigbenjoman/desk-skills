@@ -25,6 +25,7 @@ export const PASS_HOLDS = [
   [EVERY_SPAWN.usage, 'a usage limit'],
   [/^the usage limit was met this pass/, 'a usage limit'],
   [/^no login could start a new session/, 'no login to start a session on'],
+  [/^claude cannot start on this computer/, 'an environment outage'],
   [/^the machine budget: /, 'the machine\'s worker cap'],
   [/^load \d.* over the limit of /, 'the computer\'s load limit'],
   [/^the repo's shared cap: /, 'the repo\'s worker cap'],
@@ -40,10 +41,11 @@ export function passHoldOn(line, key) {
   if (new RegExp(`^\\s*${esc(key)}: (.*held for a free local slot|waiting for a slot \\(held by )`).test(line)) return 'no free local slot';
   const idle = WHY_IDLE.exec(line);
   if (!idle) return null;
-  // Per-ticket reasons read `<keys>: <why>; <keys>: <why>`: the one naming `key`, else the whole line's.
+  // Per-ticket reasons read `<keys>: <why>; <keys>: <why>`, after the whole pass's where it had one: the
+  // hold the one naming `key` gives, else the whole line's.
   for (const part of idle[1].split('; ')) {
     const at = part.indexOf(': ');
-    if (at > 0 && part.slice(0, at).split(', ').includes(key)) return holdIn(part.slice(at + 2));
+    if (at > 0 && part.slice(0, at).split(', ').includes(key)) return holdIn(part.slice(at + 2)) ?? holdIn(idle[1]);
   }
   return holdIn(idle[1]);
 }

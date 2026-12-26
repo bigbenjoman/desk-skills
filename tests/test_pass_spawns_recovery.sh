@@ -32,7 +32,9 @@ const a = process.argv.slice(2);
 if (a[0] === 'set' && a.includes('state=running') && existsSync('$T/refuse-running-' + a[1])) { console.error('queue.json is locked by pid 1, past its 200ms wait'); process.exit(1); }
 process.exit(spawnSync(process.execPath, ['$B/queue.mjs', ...a], { stdio: 'inherit' }).status ?? 1);
 EOF
+# While $T/lock-at-setup exists, setup fails and the queue is locked from then on.
 cat > "$T/desk/bin/setup-worktree.sh" <<EOF
+if [ -e "$T/lock-at-setup" ]; then mkdir -p "\$DESK_QUEUE.lock"; echo $$ > "\$DESK_QUEUE.lock/pid"; echo "FAIL: no such branch"; exit 1; fi
 mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
 EOF
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
@@ -48,6 +50,8 @@ q add RR-1; q set RR-1 state=triaged lane=A branch=fix/RR-1
 refused_pass RR-1
 check "DS-752 AC1 a refused state=running write starts no worker, and the failed line names the ticket and says so" \
   '[ "$(spawns_of RR-1)" = 0 ] && [ "$(field RR-1 state)" = "\"triaged\"" ] && [ "$(field RR-1 session_id)" = null ] && [ "$(field RR-1 spawn_failed)" = null ] && echo "$out" | grep -q "RR-1: queue write refused, not recorded, so no worker was started — set state=running" && ! echo "$out" | grep -q "spawned: RR-1"'
+check "DS-1965 AC5 the why-idle line gives the refused write as that ticket's reason" \
+  'echo "$out" | grep -q "why idle: .*RR-1: its queue write was refused, so no worker was started: queue.json is locked by pid 1" && ! echo "$out" | grep -q "no reason recorded"'
 check "issue-1587 a local start refused after its worktree is set up records no place at start, so a cloud-able ticket stays cloud-able" '[ "$(field RR-1 start_place)" = null ]'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-752 AC2 with the queue writable again, the next pass starts exactly one worker" '[ "$(spawns_of RR-1)" = 1 ] && [ "$(field RR-1 state)" = "\"running\"" ]'
@@ -75,6 +79,8 @@ printf '# RR-4\n\nSource: the user, in this conversation\n\nMake the widget save
 refused_pass RR-4
 check "DS-752 AC5 a cloud ticket whose state=running write is refused starts no cloud session" \
   '[ ! -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"triaged\"" ] && [ "$(field RR-4 cloud)" = null ] && echo "$out" | grep -q "RR-4: queue write refused, not recorded, so no cloud session was started"'
+check "DS-1965 AC5 and so for a cloud start's refused write" \
+  'echo "$out" | grep -q "why idle: .*RR-4: its queue write was refused, so no cloud session was started: queue.json is locked by pid 1"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-752 AC6 with the write recorded, the cloud session starts and is recorded running" \
   '[ -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"running\"" ] && [ "$(field RR-4 stage)" = "\"cloud\"" ] && [ "$(field RR-4 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ] && echo "$out" | grep -qE "RR-4 in a cloud session on login [a-z]* on #[0-9]+ Claude[^:]*: https://claude.ai/code/"'
@@ -102,6 +108,12 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-752 and the next pass starts it at Stage 0, moving the file aside then" \
   'grep -qx "RR-5 resume= stage=" "$T/rr-spawns" && [ "$(spawns_of RR-5)" = 1 ] && [ -f "$T/state-rr/resume/RR-5.json.old" ]'
 q set RR-5 state=done session_id=null
+# A park the spawn loop makes is written as the pass ends: refused then, its ticket still waits.
+q add RR-7; q set RR-7 state=triaged lane=A branch=fix/RR-7
+touch "$T/lock-at-setup"; out=$(DESK_QUEUE_LOCK_WAIT_MS=200 node "$B/pass.mjs" 2>&1); rm -f "$T/lock-at-setup"; rm -rf "$DESK_QUEUE.lock"
+check "DS-1965 AC5 a park refused as the pass ends is that ticket's reason on the why-idle line" \
+  '[ "$(field RR-7 state)" = "\"triaged\"" ] && echo "$out" | grep -q "RR-7: queue write refused, not recorded — park" && echo "$out" | grep -q "why idle: .*RR-7: its queue write was refused, so its park was not recorded: the queue is locked by pid" && ! echo "$out" | grep -q "no reason recorded"'
+q set RR-7 state=done
 
 # ---- DS-662: a deep test lock queue holds new workers and resumes into Stage 4 ------------------------
 # The ps stub prints $T/ps.out: two wrappers wait on the test lock with no profile (1 slot x 2), one
