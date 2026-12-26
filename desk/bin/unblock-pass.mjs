@@ -49,6 +49,7 @@ import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { collect, forInfo } from './needs-you.mjs';
 import { itemTicket } from './needs-you-shared.mjs';
 import { runningSince } from './pass-metrics.mjs';
+import { UNKNOWN_OWNER } from './step-owner.mjs';
 import { appendTrimmed } from './supervisor-ticks.mjs';
 import { actsMade, driverStarts, MAX_ACTS, takeActs, tierOne } from './unblock-acts.mjs';
 import { freesOf, print } from './unblock-entry.mjs';
@@ -93,7 +94,7 @@ function freesWords(r, now) {
 }
 function wouldLine(r, now) {
   const does = r.desk_may_act === 'yes' ? r.action : r.desk_may_act === 'ask' ? `${r.action}, after your yes`
-    : `ask ${r.who === 'owner unknown' ? 'its owner (unknown)' : r.who} to ${r.action}`;
+    : `ask ${r.who === UNKNOWN_OWNER ? 'its owner (unknown)' : r.who} to ${r.action}`;
   const frees = freesWords(r, now);
   return `would do: ${does}${frees ? `: ${frees}` : ''}`;
 }

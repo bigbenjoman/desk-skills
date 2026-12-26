@@ -52,6 +52,7 @@ import { keptOpenPrs } from './pass/pr-lists.mjs';
 import { personName, unsetRow } from './route-step.mjs';
 import { actName } from './step-acts.mjs';
 import { UNKNOWN_OWNER, itemTaker } from './step-owner.mjs';
+import { batchItem } from './unblock-asks.mjs';
 import { ASK_PREFIX } from './unblock-backlog.mjs';
 import { actionOf, askedOf, byRank, unblockView, unreadAsks } from './unblock-view.mjs';
 
@@ -107,7 +108,8 @@ function mapAsks(view, items) {
       }
       const own = itemFor(inEach(m)[0], items);
       if (own && x.kind === 'ticket') m.own_pr = itemPr(own);
-      return [{ x, m, who: itemTaker(own) ?? (x.who === r.me || x.authority === OPEN_SESSION ? null : x.who) }];
+      // An approval that came through a session waits on the person's own word, whoever takes the item of its PR.
+      return [{ x, m, who: (x.act === 'approve-ticket' ? null : itemTaker(own)) ?? (x.who === r.me || x.authority === OPEN_SESSION ? null : x.who) }];
     });
     return [...new Set(members.map((y) => y.who))].map((who) => {
       const theirs = members.filter((y) => y.who === who), roots = theirs.map((y) => y.x), [first] = roots;
@@ -175,8 +177,6 @@ const inEach = (m) => m.repos.map((repo) => ({ ...m, repo }));
 // What other items call member `m`: its key, for a PR its ticket's, and the number of the PR it is or has.
 const namesOf = (m) => [m.key, m.ticket, (m.pr || m.own_pr) && `#${m.pr || m.own_pr}`].filter(Boolean);
 
-// The item of its batch or repo that a PR's ask of each code is, where it is not the PR's own.
-const BATCH_ITEM = { 'base-push': 'base-push', sync: 'base-sync', reviewer: 'reviewer' };
 // Ticket `key` out of an item that lists several (parks on one config row, plan-first work), as an item of its
 // own: record takes each by its own key too, which leaves the others alone. Null where `i` does not list it.
 function unfolded(i, key) {
@@ -202,7 +202,7 @@ function itemFor(m, items) {
   // One routed to someone has that note alone while they have not answered.
   const routed = () => pick(here.filter((i) => i.kind === 'routed' && namesOf(m).includes(i.ticket)));
   if (m.pr) {
-    const key = BATCH_ITEM[m.act.split(':')[0]], own = pick(here.filter((i) => itemPr(i) === m.pr));
+    const key = batchItem(m.act), own = pick(here.filter((i) => itemPr(i) === m.pr));
     if (!key) return own ?? pick(here.filter((i) => ownsPr(i, m.pr))) ?? routed();
     // Never its owner's item, which asks for something else. A ticket's PR behind its base asks for the sync itself.
     return (key === 'base-sync' ? own : null) ?? here.find((i) => i.t.key === key && (key === 'reviewer' || (i.r.batch ?? null) === m.batch)) ?? null;

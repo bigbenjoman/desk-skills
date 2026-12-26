@@ -528,7 +528,22 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   const onList = askList().groups.flatMap((g) => g.members.filter((m) => m.pr && REPOS.includes(m.repos[0])).map((m) => [m.repos[0], m.key, g.who])).sort();
   t('DS-1971 AC3 the map and the list name the same person for every approval', [onMap, onList], [onItems, onItems]);
   t('DS-1971 AC3 each of them, whoever takes it', onMap.map(([, pr, who]) => [pr, who]), [['#95', 'Dana Other'], ['#81', 'Dana Other'], ['#82', 'Dana Other'], ['#83', null], ['#84', null], ['#97', 'Robin Else'], ['#91', 'owner unknown']]);
-  for (const slug of REPOS) place(slug, {});
+  // The same epic PR, now waiting on a push of its base that only Sam allows, though its approval is with Dana.
+  const hold = own.promotion.merge_blocked, { merge_blocked: _, ...promotion } = own.promotion;
+  writeFileSync(join(epic[0], 'queue.json'), JSON.stringify({ ...own, base_push_ask: { since: ago, base: 'epic/EP-1', source: 'main' }, promotion: { ...promotion, hold_green: { hold }, owner: { ...promotion.owner, merge: null, next: 'sync epic/EP-1 with main' } } }));
+  // Robin's spine to approve and question, Sam's spine, and one whose approval came through a session, on Sam's own PR.
+  const spine = (since) => ({ state: 'parked', lane: 'A', result: { pr: 70 }, spine_check: { ok: true }, park: { act: 'spine', question: 'spine awaiting approval: its specs passed the check', since } });
+  place('acme__spine', { 'N-1': spine(ago), 'N-2': spine(ago), 'N-3': asks('OK to deploy it to production?', ago, { lane: 'A' }), 'N-4': openPr(74, 'sam-dev', { approved: true, approved_at: ago, approved_relayed_from: 'session-9' }) });
+  people('acme__spine', 'Dana Other (@dana)');
+  for (const k of ['N-1', 'N-3']) writeFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__spine', 'triage', `${k}.json`), JSON.stringify({ assignee: 'Robin Else' }));
+  const now = buildView(loadBatches({ slugs: ['acme__epic', 'acme__spine'] }).batches, { now: Date.now(), ...graphOptions(), mergeOf: () => 'no' });
+  const mapped = (slug, keep) => now.repos.find((r) => r.slug === slug).roots.filter(keep).map((x) => [x.key, x.act, x.who]).sort();
+  const groups = askList().groups, listedAs = (slug, keep) => groups.flatMap((g) => g.members.filter((m) => m.repos.includes(slug) && keep(m)).map((m) => [m.key, m.act, g.who ?? 'Sam Person'])).sort();
+  const isPr = (x) => x.kind === 'epic-pr', isTicket = (x) => x.kind === 'ticket';
+  t('DS-1971 AC3 a push of its base is the person\'s to allow in both, whoever approves the PR', [mapped('acme__epic', isPr), listedAs('acme__epic', isPr)], Array(2).fill([['#95', 'base-push:epic/EP-1', 'Sam Person']]));
+  t('DS-1971 AC3 a ticket\'s own approval names one person in both', [mapped('acme__spine', isTicket), listedAs('acme__spine', isTicket)],
+    Array(2).fill([['N-1', 'spine', 'Robin Else'], ['N-2', 'spine', 'Sam Person'], ['N-3', 'prod', 'Robin Else'], ['N-4', 'approve-ticket', 'Sam Person']]));
+  for (const slug of [...REPOS, 'acme__spine']) place(slug, {});
   rmSync(join(epic[0], 'queue.json'));
 }
 
