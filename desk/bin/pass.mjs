@@ -765,6 +765,7 @@ import {
   passCtx,
   queueCommand,
   refusedLine,
+  startNotRecorded,
 } from './pass/ctx.mjs';
 import { dbParksStep } from './pass/db-parks-run.mjs';
 import { deadlineConfig } from './pass/deadlines-run.mjs';
@@ -1785,9 +1786,7 @@ const recordRunning = (key, pairs, what = 'no worker was started') => {
   // Never over a try withdrawn since this pass read it (queue.mjs withdraw puts it back to done).
   const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', 'output_at=null', `running_at=${new Date().toISOString()}`, '--unless', 'state=done'];
   const r = qRun(args);
-  if (r.ok) return true;
-  report.failed.push(refusedLine(args, `not recorded, so ${what}`, r.out));
-  return false;
+  return r.ok || startNotRecorded(CTX, args, what, r.out);
 };
 process.on('exit', () => { try { if (RECORDS && QW.pending()) QW.flush(); } catch { /* nothing more to report to */ } });
 // A failed ticket keeps why (`failed`), which the status table, desk-q and needs-you quote: a reason in
@@ -7635,7 +7634,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = true; break; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = t.key; break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
@@ -10343,7 +10342,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
     spawned: report.spawned.length, unspawned: unspawnedKeys,
     hold: HOLD, usage: USAGE_HOLD || usageStop, mem: memStop, soft: softStop, login: CTX.idleLogin(), priority: priorityHeld,
     archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
-    slotted: slotFull, slotsStarted: slotsAllStarted, passedOver,
+    slotted: slotFull, slotsStarted: slotsAllStarted, passedOver, outage: envStop ? ENV_HOLD : null, turnedBack: CTX.turnedBack, limitStop: CTX.limitStop,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
   });
   if (idleWhy) {
