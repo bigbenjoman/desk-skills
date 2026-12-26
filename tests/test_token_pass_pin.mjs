@@ -193,6 +193,12 @@ const decided = () => JSON.parse(readFileSync(join(state, 'pass-decisions.jsonl'
 const rowOf = (k) => { const r = decided().candidates.find((c) => c.key === k); return r && [r.verdict, r.reason, r.vendor ?? r.pool?.vendor, r.login ?? r.pool?.login]; };
 t('DS-1762 the decision record holds each ticket waiting for credit on Token Pass, and the one that moved on the provider it runs on', [['P-1', 'P-3', 'C-1', 'M-1'].map(rowOf), decided().usage?.vendor, decided().usage?.window, Date.parse(decided().usage?.resets_at)],
   [[...Array(3).fill(['held', 'usage', TP, 'tp']), ['started', 'started', 'go', 'plus']], TP, 'monthly', Date.parse(TPFX.exhausted.token_pass.resets_at)]);
+// The provider each one started on refuses its next session at its own limit, so the pass starts nothing.
+await later('active', { 'M-1': [GO_LOGIN, HANDOFF], 'M-2': [GO_LOGIN, FIX] }, () => writeFileSync(REFUSE, ''));
+rmSync(REFUSE);
+t('a later session refused at its provider\'s limit is the why-idle line\'s usage limit, by ticket, and no finding',
+  [['M-1', 'M-2'].map((k) => queue().tickets[k].state), /why idle: 2 eligible ticket\(s\) spawned nothing — .*M-1: the usage limit was met this pass: its next session waits/.test(out), out.includes('no reason recorded')],
+  [['triaged', 'triaged'], true, false]);
 
 standard.push('pin');
 await later('active', { 'P-1': [TP_LOGIN, HANDOFF], 'P-2': [TP_LOGIN, FIX], 'P-3': [TP_LOGIN, RESUME] });

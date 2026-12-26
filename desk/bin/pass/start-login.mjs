@@ -167,6 +167,7 @@ export function recordedPick(ctx, gate, key) {
 // its ticket alone.   -> its line
 function recordedWait(ctx, key, why, hold) {
   const line = `${repoSlug()}: ${key}'s next session ${why}; its ticket started there and finishes there`;
+  turnBack(ctx, key, `the usage limit was met this pass: its next session ${why}`);
   ctx.heldBy(key, (ctx.loginHeld ??= line));
   recordHold(ctx, hold);
   ctx.sayWait('usage-reset', line);

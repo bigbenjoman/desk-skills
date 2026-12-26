@@ -14,7 +14,7 @@ export const TPFX = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pas
 const RESETS = new Date(new Date().setUTCHours(0, 0, 0, 0) + 20 * 24 * 60 * 60 * 1000);
 for (const answer of ['active', 'remaining_null', 'exhausted', 'low']) TPFX[answer].token_pass.resets_at = RESETS.toISOString();
 export const RESET_DAY = RESETS.toISOString().slice(0, 10);
-export const RESET_WORDS = `${RESETS.getUTCDate()} ${RESETS.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' }).slice(0, 3)}`;
+export const RESET_WORDS = RESETS.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const REFUSED = { error: { message: 'Invalid API key', type: 'authentication_error' } };
 const REPLY = { type: 'message', role: 'assistant', content: [{ type: 'text', text: '.' }] };
 
