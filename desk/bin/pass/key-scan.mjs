@@ -175,13 +175,13 @@ function listedProgram(line, { parts } = { parts: [[]] }) {
   const name = bundle && `${inner} `.startsWith(`${bundle} `) ? bundle : (inner ?? path.split(' ')[0].split('/').at(-1)).split(' ')[0];
   return name && name.split(' ').every((w) => shownPart(w.replace(/[()]/g, ''))) ? name : null;
 }
-// A Bash command as { parts, dir, expands }: its parts, a list of words and then each operator (`|`, `;`, `&&`) and
-// the words after it, where the `cd`s it opens with go (null with none), as typed, and whether the shell fills in
-// any of a word (`$X`, `$(…)`). The folder it starts in is not known: an earlier call's `cd` may still hold. A word
-// is all its quoted and plain pieces with nothing between them, its quotes off, so a value joined to a pattern
-// (`PASS="…"`) is never a word of its own. A command that prints nothing (`|| true`), and a last `echo` of words that
-// hold no key, is left out, since no line with a key is its. A new line is a `;`, but for one after an operator. Null
-// where the shell would do more than run those words: a redirect, a group.
+// A Bash command as { parts, dir, expands, alone }: its parts, a list of words and then each operator (`|`, `;`, `&&`)
+// and the words after it, where the `cd`s it opens with go (null with none), as typed, whether the shell fills in
+// any of a word (`$X`, `$(…)`), and whether it was typed as one command, no operator in it. The folder it starts in is
+// not known: an earlier call's `cd` may still hold. A word is all its quoted and plain pieces with nothing between them,
+// its quotes off, so a value joined to a pattern (`PASS="…"`) is never a word of its own. A command that prints nothing
+// (`|| true`), and a last `echo` of words that hold no key, is left out, since no line with a key is its. A new line is
+// a `;`, but for one after an operator. Null where the shell would do more than run those words: a redirect, a group.
 const EXPANSION = /\$[\w$!?#@*-]|\$\{[^}]*\}|\$\([^()]*\)|`[^`]*`/.source;
 const QUOTED = `'[^']*'|"(?:[^"\`$\\\\]|\\\\[^\\n]|\\$(?![\\w({$!?#@*-])|${EXPANSION})*"`;
 const TOKEN = new RegExp(`[ \\t]*(?:2>(?:&1|/dev/null)(?![^\\s|;&])|#[^\\n]*|([|;&]+|\\n)\\s*|((?:${QUOTED}|\\\\[^\\n]|\\$(?![\\w({$!?#@*'"-])|${EXPANSION}|[^\\s|;&<>\`$()'"\\\\])+))[ \\t]*`, 'y');
@@ -207,13 +207,14 @@ function shellParts(command) {
       parts.at(-1).push(token[2].replace(PIECE, (_, single, double, plain) => single ?? plain ?? double.replace(/\\(["\\$`])/g, '$1')));
     }
   }
+  const alone = parts.length === 1;
   let dir = null;
   while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[0][1] !== '-' && parts[1] === '&&') { dir = typedPath(parts[0][1], dir); parts.splice(0, 2); }
   for (let i = parts.length - 1; i > 0; i -= 2) {
     const last = i === parts.length - 1;
     if (THEN.test(parts[i - 1]) && (last || THEN.test(parts[i + 1])) && silent(parts[i], last)) parts.splice(i - 1, 2);
   }
-  return { parts, dir, expands };
+  return { parts, dir, expands, alone };
 }
 // What a filter, as its words, does to the lines piped into it, where each one it prints still starts as it did:
 // { program, numbered }, `numbered` where it puts a number before the line. Else null: it prints a part of a line,
@@ -439,9 +440,9 @@ function readName(line, lines, { revs, context, numbered, clipped }) {
   return context && name?.includes('-') ? null : name;
 }
 // The file a line names itself, where no search known here printed it: a path with a folder, an extension and a line
-// number (`src/app.ts:12:`). Not one with a number between dashes, nor one with a dash where `command` may print the
-// lines beside a match, since the name may then end at the dash.
-const PATH_LINE = /^([^\s:]*\/[^\s:/]*\.\w{1,8}):\d+:/;
+// number (`src/app.ts:12:`). Not a changed line of a diff (`+src/app.ts:12:`), one with a number between dashes, nor
+// one with a dash where `command` may print the lines beside a match, since the name may then end at the dash.
+const PATH_LINE = /^(?![+-])([^\s:]*\/[^\s:/]*\.\w{1,8}):\d+:/;
 const BESIDE = /\s-(?:\w*[ABC]|\d)|context/;
 function lineFile(line, command) {
   const path = PATH_LINE.exec(line)?.[1];
@@ -458,68 +459,74 @@ function searchedFile(line, printed, searches) {
   if (searches[0].files.some((f) => under(line, f.endsWith('/') ? f : `${f}/`))) return null;
   return /^\d+[:-]/.test(line) || /\.\w+$/.test(printed.file) ? printed.file : null;
 }
-// The file that each of `lines` is a part of by a diff they hold, or null: only a line that a hunk's own counts
-// (`@@ -3,7 +3,8 @@`) cover, so none printed after the hunk is taken for a part of it.
-// The hunk must be whole, so that no line of another command passes for the rest of one a filter cut short. The last
-// hunk may be cut where the diff is the last thing `command` prints, through filters that drop lines at an end only
-// or cut each line's. None is named where the command prints no diff that shows, pipes one and then runs another
-// command, or names a patch file, since the key would then be in that.
+// Whether a Bash command (shellParts) is one `git diff`, `git show`, `git log -p` or `gh pr diff` alone, whose output
+// is then all that git printed: no other command's line can pass for a part of a hunk, and no filter dropped one. Not
+// one told to write names its own way or to compare any two files, nor a `git show` of a file, which may be a patch.
+const PATCH = /^(?:-p|-u|-U\d*|--patch|--unified(?:=\d+)?)$/;
+const RENAMED = /^--(?:src-prefix|dst-prefix|no-index)\b/;
+const BLOB = /^(?!:[/!(^])[^:]*:/;
+function printsDiff({ parts: [[run = '', ...args]], alone }) {
+  if (!alone || args.some((a) => RENAMED.test(a))) return false;
+  const program = run.split('/').at(-1);
+  if (program === 'gh') return args[0] === 'pr' && args[1] === 'diff';
+  if (program !== 'git') return false;
+  while (/^(?:--no-pager|-P|-C|-c)$/.test(args[0])) args.splice(0, /^-[Cc]$/.test(args[0]) ? 2 : 1);
+  const [sub, ...words] = args;
+  if (sub === 'log') return words.some((w) => PATCH.test(w));
+  if (sub !== 'show') return sub === 'diff';
+  const paths = words.indexOf('--');
+  return !words.some((w, i) => (paths < 0 || i < paths) && !w.startsWith('-') && BLOB.test(w));
+}
+// The file that each of `lines`, all that one diff alone (printsDiff) printed, is a part of, or null: only a line that
+// a hunk's own counts (`@@ -3,7 +3,8 @@`) cover. A merge's combined diff (`@@@`) names none. `prefixed` is whether git
+// was left to put its `a/` and `b/` before a name.
 const DIFF_FILE = /^(?:--- a|\+\+\+ b)\/([^\t\n]+)/;
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-const DIFFS = /\b(?:diff|show|patch)\b|\s(?:-p|-u|-U\d+|--patch)\b/;
-const CONTINUED = /\\\n|(?<=\|)\s*\n/g; // a new line that does not end a command
-function hunkFiles(lines, command) {
+function hunkFiles(lines, prefixed) {
   const out = lines.map(() => null);
-  const commands = command.replace(CONTINUED, ' ').replace(/\d?[<>]&\d?|&>/g, ' ').split(/;|\n|&&|\|\||&/).filter((c) => !/^\s*(?:true|:)?\s*$/.test(c));
-  const last = commands.pop() ?? '';
-  if ((command && !DIFFS.test(command)) || /\.(?:patch|diff)\b/i.test(command) || commands.some((c) => DIFFS.test(c) && /\||<\(/.test(c))) return out;
-  const open = DIFFS.test(last) && !/\|(?!\s*(?:cat|head|tail|cut)\b)/.test(last);
   let files = null;
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].startsWith('\\ ')) continue; // no newline at the end of the file
     const hunk = files && HUNK.exec(lines[i]);
     if (!hunk) {
       const old = /^--- ([^\t\r]+)/.exec(lines[i - 1] ?? '')?.[1], now = /^\+\+\+ ([^\t\r]+)/.exec(lines[i])?.[1];
-      files = old && now && HUNK.test(lines[i + 1] ?? '') ? diffNames(old, now, command) : null;
+      files = old && now && HUNK.test(lines[i + 1] ?? '') ? diffNames(old, now, prefixed) : null;
       continue;
     }
-    let before = Number(hunk[1] ?? 1), after = Number(hunk[2] ?? 1), end = i + 1; // the lines of each version still to come
-    for (; end < lines.length && (before || after); end++) {
-      const mark = lines[end][0] ?? ' ';
+    out[i] = files.now;
+    let before = Number(hunk[1] ?? 1), after = Number(hunk[2] ?? 1); // the lines of each version still to come
+    for (; i + 1 < lines.length && (before || after); i++) {
+      const mark = lines[i + 1][0] ?? ' ';
       if (mark === '\\') continue;
       if (!/[ +-]/.test(mark) || (mark !== '+' && !before) || (mark !== '-' && !after)) break;
       if (mark !== '+') before--;
       if (mark !== '-') after--;
+      out[i + 1] = mark === '-' ? files.old : files.now;
     }
-    if ((!before && !after) || (open && (end === lines.length || TOOL_LINE.test(lines[end])))) {
-      for (let n = i; n < end; n++) out[n] = lines[n][0] === '-' ? files.old : files.now;
-    } else files = null;
-    i = end - 1;
   }
   return out;
 }
 // The names in a diff's `---` and `+++` lines, less the `a/` and `b/` that git puts before them. A file added or
 // deleted has one name.
-function diffNames(old, now, command) {
+function diffNames(old, now, prefixed) {
   const names = [old, now].map((n) => (n === '/dev/null' ? null : n));
   const [a, b] = names.map((n) => (n ? /^([abciow])\//.exec(n)?.[1] : null));
-  const git = !command || (/\b(?:git|gh)\b/.test(command) && !command.includes('--no-prefix'));
-  const [o, n] = git && a !== undefined && b !== undefined && a !== b ? names.map((x) => x && x.replace(/^\w\//, '')) : names;
+  const [o, n] = prefixed && a !== undefined && b !== undefined && a !== b ? names.map((x) => x && x.replace(/^\w\//, '')) : names;
   return { old: o ?? n, now: n ?? o };
 }
 // Where in `text` each key sat, as far as it shows: the one file its call printed (`printed`, printedFile), else
 // the file whose diff it is in, the program of a process list's line, or the file the line names. `command` is the
-// Bash command that printed the text ('' for none), `run` its words (shellParts), and `searches` how its lines name
-// their file (namedLines). Each once.
-function keyOrigins(text, { command = '', run, file: printed = null, search: searches = null }) {
+// Bash command that printed the text ('' for none), `run` its words (shellParts), `diff` whether it is one diff alone
+// (printsDiff), and `searches` how its lines name their file (namedLines). Each once.
+function keyOrigins(text, { command = '', run, file: printed = null, diff = false, search: searches = null }) {
   if (printed && !printed.folder) return [`in the file ${shownPath(printed.file)}`];
   const out = new Set();
   const lines = text.split('\n');
-  const diffed = hunkFiles(lines, command);
+  const diffed = diff ? hunkFiles(lines, !run.parts[0].includes('--no-prefix')) : null;
   for (const [at, line] of lines.entries()) {
     if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
-    const program = !diffed[at] && listedProgram(line, run);
-    const file = diffed[at] ?? (searches ? openingFile(at, lines, searches) : lineFile(line, command)) ?? searchedFile(line, printed, searches);
+    const program = !diffed && listedProgram(line, run);
+    const file = diffed ? diffed[at] : (searches ? openingFile(at, lines, searches) : lineFile(line, command)) ?? searchedFile(line, printed, searches);
     if (program) out.add(`in the command line of ${program}`);
     else if (file) out.add(`in the file ${shownPath(file)}`);
   }
@@ -556,7 +563,7 @@ export function transcriptSources(text, cwd = null) {
   const reads = new Map();
   const found = new Map();
   const held = new Map();
-  const prints = new Map(); // what each call prints: { command, run, file, search }, or { named } where its label names the file
+  const prints = new Map(); // what each call prints: { command, run, file, diff, search }, or { named } where its label names the file
   const from = new Map();
   let at = null;
   const note = (source, strings, call = null, print = prints.get(call) ?? {}) => {
@@ -585,7 +592,7 @@ export function transcriptSources(text, cwd = null) {
         const run = shellParts(c.input.command) ?? undefined;
         // A word that the shell fills in may be a flag, or several words.
         const typed = run && !run.expands ? run : null;
-        prints.set(c.id, { command: c.input.command, run, file: typed && printedFile(typed), search: typed && namedLines(typed) });
+        prints.set(c.id, { command: c.input.command, run, file: typed && printedFile(typed), diff: !!typed && printsDiff(typed), search: typed && namedLines(typed) });
       } else if (c.name === 'Grep') {
         const { path, context, ...i } = c.input ?? {};
         // The tool prints a name from the session's directory where it is in there, else whole.

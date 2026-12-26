@@ -387,20 +387,26 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
       .map(([c]) => transcriptSources(line({ type: 'system', cwd: '/w' }) + toolUse('d1', 'Bash', { command: 'cd packages/app && pnpm test' }) + resultOf('d1', 'ok') + toolUse('d2', 'Bash', { command: c }) + resultOf('d2', `KEY=${other}`)).flatMap((s) => s.from ?? [])),
     [['in the file .env'], ['in the file .env'], ['in the file .env'], ['in the file ../.env'], ['in the file app/.env'], ['in the file /w/app/../.env'], []]);
   const DIFF = '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n import x;\n+const y = 1;\n x();';
-  t('DS-1955 AC3 a line printed after a diff\'s last hunk is never shown as the diff\'s file (F19)',
-    [['git diff HEAD~1 -- src/a.ts; cat config/app.yml', `${DIFF}\nmaps:\n  key: `], ['git diff; git show HEAD:config/app.yml', `${DIFF}\n  key: `], ['git diff | head -5; cat config/app.yml', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n import x;\n  key: '],
-      ['git log -p', `${DIFF}\n\ncommit 1234567\n\n    rotate `], ['git log -p | grep -v "^+"', '--- a/src/a.ts\n@@ -1,2 +1,3 @@\n import x;\n x();\n    rotate '], ['bash x.sh', `${DIFF}\n  key: `],
-      ['git diff | head -5\ncat config/app.yml', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n import x;\n  key: '], ['git diff |\nhead -5; cat config/app.yml', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n import x;\n  key: '], ['git diff; cat old.patch', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+KEY='],
-      // Cut to where one more line would make the hunk whole, so only the command shows that it was cut.
-      ...['GIT_PAGER=cat git diff | head -5; grep key c.yml; git status', 'timeout 9 git diff | head -5\ngrep key c.yml', '{ git diff | head -5; grep key c.yml; }; git status', 'for f in a; do\ngit diff main -- $f | head -5\ngrep key c.yml\ndone', '(git diff 2>&1 | head -5; grep key c.yml)', 'git diff \\\n  | head -5 && grep key c.yml', 'bash x.sh; git status']
-        .map((c) => [c, '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n import x;\n  key: ']), ['git diff; bash x.sh', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,9 +1,9 @@\n import x;\n  key: AIza\nend\n  key: ']].map(([c, before]) => named('/w', c, `${before}${other}`)), Array(17).fill([]));
-  t('DS-1955 AC3 a key in a diff\'s hunk is named by its file: added, removed, unchanged, in a deleted file, a second hunk or a diff cut short',
-    [['git diff', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+KEY='], ['git add -A && git diff --cached', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1 @@\n-KEY='], ['git show | head -40', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,9 +1,9 @@\n KEY='],
-      ['git diff', '--- a/src/a.ts\n+++ /dev/null\n@@ -1,2 +0,0 @@\n--- a/old.sql\n-KEY='], ['gh pr diff 3', `${DIFF}\n@@ -9 +10 @@ f()\n-x\n\\ No newline at end of file\n+KEY=`], ['git diff', '--- a/b.ts\n+++ b/b.ts\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/src/a.ts b/src/a.ts\n--- /dev/null\n+++ b/src/a.ts\n@@ -0,0 +1,2 @@\n+src/k.ts:3:KEY='],
-      ...['git status\ngit diff', '# what changed\ngit diff', 'git diff; cat x', 'git diff && pnpm test | grep FAIL', 'git status --short &&\n  git diff | head -40',
-        'git diff main -- \\\n  src/a.ts', 'git status --short | head -20; git diff', 'git log --oneline | head -5\ngit diff', 'pnpm test > /tmp/out; git diff', '(cd app && git diff)', 'for b in x y; do git diff $b; done', 'git diff || true'].map((c) => [c, '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+KEY=']),
-      ['git diff --no-prefix', '--- src/a.ts\n+++ src/a.ts\n@@ -1 +1 @@\n-x\n+KEY='], ['diff -u src/a.ts src/b.ts', '--- src/a.ts\t2026-12-25 10:00:00\n+++ src/b.ts\t2026-12-25 10:00:00\n@@ -1 +1 @@\n-KEY=']]
-      .map(([c, before]) => named('/w', c, `${before}${other}`)), Array(20).fill(['in the file src/a.ts']));
+  const HUNK = '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+KEY=', PATHED = HUNK.replace('+KEY', '+src/k.ts:3:KEY');
+  const each = (cases) => cases.map(([c, before]) => [c, ...named('/w', c, `${before}${other}`)]);
+  // `from`'s first is how many items the scan raised.
+  const callAlone = (cases) => [each(cases), cases.map(([c, before]) => from(c, `${before}${other}`).slice(0, 2))];
+  const alone = (cases) => [cases.map(([c]) => [c]), cases.map(() => [1, ''])];
+  const notOne = [...['git status\ngit diff', 'git diff; cat x', 'git diff && pnpm test | grep FAIL', 'git diff || true', 'git diff; true', 'cd app && git diff', '(cd app && git diff)', 'git add -A && git diff --cached', 'git diff | head -40', 'git show |\n  cat', 'GIT_PAGER=cat git diff', 'timeout 9 git diff',
+    'for b in x y; do git diff $b; done', 'git diff $BASE', 'git diff > /tmp/d; cat /tmp/d', 'git diff --stat | tail -3; git diff', 'bash x.sh','diff -u src/a.ts src/b.ts', 'git diff --no-index a b', 'git diff --src-prefix=x/', 'git log --format=%B', 'git stash show -p', 'gh pr view 3', 'git show -q HEAD:a.patch HEAD:b.patch'].map((c) => [c, HUNK]),
+  ...['git diff | head -40', 'git diff; git status', 'bash x.sh'].map((c) => [c, PATHED]),
+  // F19 and F24 to F26: a hunk cut or thinned by a filter, a later command's line, and a side that is no file.
+  ['git diff HEAD~1 -- src/a.ts; cat config/app.yml', `${DIFF}\nmaps:\n  key: `], ['{ git diff --stat; git diff; } | head -6; grep key c.yml', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n import x;\n  key: '],
+  ["git diff main | grep '^[-+@]'", '--- a/.gitignore\n+++ b/.gitignore\n@@ -1 +1,2 @@\n+dist\n--- /dev/null\n+++ b/config/app.yml\n@@ -0,0 +1,2 @@\n+a: 1\n+key: '], ['diff -u <(git show main:.env) .env', '--- /dev/fd/63\n+++ .env\n@@ -1 +1 @@\n-KEY='], ['git show main:.env | diff -u - .env', '--- -\n+++ .env\n@@ -1 +1 @@\n-KEY=']];
+  t('DS-1955 AC3 any diff but one git diff, git show, git log -p or gh pr diff alone names the call alone, and is still raised', callAlone(notOne), alone(notOne));
+  const outside = [['git log -p', `${DIFF}\n\ncommit 1234567\n\n    src/k.ts:3: rotate `], ['git show', 'diff --cc src/a.ts\nindex 1,2..3\n--- a/src/a.ts\n+++ b/src/a.ts\n@@@ -1,1 -1,1 +1,2 @@@\n  x\n++KEY='], ['git diff', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,9 +1,9 @@\n x\n... [90 lines truncated] ...\n+KEY=']];
+  t('DS-1955 AC3 a line of one diff that no hunk covers, and a merge\'s combined diff, name the call alone', callAlone(outside), alone(outside));
+  const covered = [...['git diff', 'git diff 2>&1', '# what changed\ngit diff', 'git diff main -- \\\n  src/a.ts', 'git --no-pager diff --cached', 'git -C /w -c color.ui=never diff', 'git show', "git show --format='%h: %s' HEAD -- ':!x'", "git show ':/fix: a key'", 'git log -p -3', 'git log -U0 main..HEAD', 'gh pr diff 3'].map((c) => [c, HUNK]), ['git diff', PATHED],
+    ['git diff', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1 @@\n-KEY='], ['git show', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,9 +1,9 @@\n KEY='], ['git diff', '--- a/src/a.ts\n+++ /dev/null\n@@ -1,2 +0,0 @@\n--- a/old.sql\n-KEY='],
+    ['gh pr diff 3', `${DIFF}\n@@ -9 +10 @@ f()\n-x\n\\ No newline at end of file\n+KEY=`], ['git diff', '--- a/b.ts\n+++ b/b.ts\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/src/a.ts b/src/a.ts\n--- /dev/null\n+++ b/src/a.ts\n@@ -0,0 +1,2 @@\n+KEY='],
+    ['git diff', '--- a/src/a.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n-KEY='], ['git diff', '--- i/src/a.ts\n+++ w/src/a.ts\n@@ -1 +1 @@\n-x\n+KEY='], ['git diff --no-prefix', '--- src/a.ts\n+++ src/a.ts\n@@ -1 +1 @@\n-x\n+KEY=']];
+  t('DS-1955 AC3 a key in a hunk of one diff alone is named by its file: added, removed, unchanged, in a deleted or renamed file, a second hunk or a diff cut short',
+    each(covered), covered.map(([c]) => [c, 'in the file src/a.ts']));
   t('DS-1955 AC3 a command of several lines names the one file it prints, and none where two lines print',
     [['# the env\ncat .env', 'KEY='], ['cat .env\necho done', 'KEY='], ['cat .env\ncat x', 'KEY='], ['cd app\ncat .env', 'KEY='], ['ps -axo pid,command\ncat x', '901 node --key=']].map(([c, before]) => named('/w', c, `${before}${other}`)),
     [['in the file .env'], ['in the file .env'], [], [], []]);
