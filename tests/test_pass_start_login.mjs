@@ -6,11 +6,13 @@ import { signInCommand } from '../desk/bin/logins.mjs';
 import { passRecord } from '../desk/bin/pass-decisions.mjs';
 import { passCtx } from '../desk/bin/pass/ctx.mjs';
 import {
+  checkpointPick,
   freshPick,
   goResumeHeld,
   goResumeHitLimit,
   limitPreflight,
   noLogin,
+  poolWhy,
   preflight,
   preflightHitLimit,
   repoLogin,
@@ -267,6 +269,15 @@ const reviewCtx = (limited) => {
   t('DS-1277 and the subscription\'s limit neither holds it nor reaches its preflight', `${ar.wait} ${j(auditRuns)} ${audit.waits.length}`, 'null [{}] 0');
   t('DS-1277 a pick limitPreflight moved to that names the Go subscription reads as the pass\'s own login', j(reviewOf(ctx, pick)?.vars), '{}');
   t('DS-1277 and its variables carry no Go model or key', j(reviewVars(pick.vars)), '{}');
+  // The account checked is the one the session spends: a review's is the pass's own login, not Go's.
+  const asked = [];
+  audit.ctx.poolHeld = (sub) => { asked.push([sub.tool, sub.dir]); return sub.tool === 'claude' ? 'another computer owns it' : null; };
+  const pooled = limitPreflight(audit.ctx, 'audit.DS-9', auditPick, (vars) => { auditRuns.push(vars); return { failure: null, limit: false, cost: {} }; });
+  t('DS-1894 AC1 a review waits, with no preflight, while another computer owns the account it would spend', j([pooled.wait, pooled.pool, auditRuns.length]), j(['another computer owns it', true, 1]));
+  t('DS-1894 AC1 the coding start beside it is checked on the Go subscription, and starts', j([poolWhy(audit.ctx, pick), asked]), j([null, [['claude', '/own'], ['opencode-go', pick.go.key_file]]]));
+  const accounts = [];
+  poolWhy({ subs: { logins: [], go: [go] }, poolHeld: (sub) => { accounts.push(sub.account); return null; } }, { login: own, go: pick.go });
+  t('DS-1894 AC1 a Go session recorded with no email is checked on its key file\'s account', j(accounts), j(['ben@x.io']));
   const workIn = { work: { state: 'signed in', email: 'work@example.com' } };
   t('DS-1277 on a Claude-coding repo a review picks as repoLogin does', j(reviewPick(fakeCtx(workIn).ctx)), j(repoLogin(fakeCtx(workIn).ctx)));
   t('DS-1277 and its variables are kept', j(reviewVars({ AUTOPILOT_LOGIN_DIR: '/fb' })), j({ AUTOPILOT_LOGIN_DIR: '/fb' }));
@@ -359,6 +370,10 @@ const reviewCtx = (limited) => {
   t('DS-1829 and the decision record is told it is a slow-start wait, not a usage hold', j([heldAt.ctx.subscriptionHolds?.[0] ?? null,heldAt.ctx.slowStartWait, full.ctx.slowStartWait ?? false]), j([null, true, false]));
   const fixGone = codexCtx({ pro: { state: 'signed out' } });
   t('DS-1303 a fix try or handoff on a Codex repo holds while its Codex login is signed out', taskPick(fixGone.ctx) === null, true);
+  // DS-1870 AC2: on a Codex repo a checkpoint starts on the pass's own login, and only where its approval names it.
+  const to = (name) => checkpointPick(ctx, { approved: { to: name } });
+  t('DS-1870 AC2 a checkpoint approved for the pass\'s own login starts on it on a Codex repo', j([to('own')?.login === own, to('own')?.codex ?? null, to('own')?.vars]), j([true, null, {}]));
+  t('DS-1870 any other approval keeps the configured subscription', j([to('pro')?.codex?.name, to('spare')?.codex?.name, checkpointPick(ctx, {})?.codex?.name]), j(['pro', 'pro', 'pro']));
   // DS-1304 AC7: a review fix-up on a Codex-built PR runs as a Codex worker on the repo's subscription.
   t('DS-1304 AC7 a review fix-up on a Codex-built PR starts on the Codex subscription', j(startPick(ctx, { task: true, codexFix: true })?.vars), j({ AUTOPILOT_MODEL: 'gpt-6.2-sol', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
   t('DS-1304 AC7 and waits for that subscription while it is signed out', startPick(fixGone.ctx, { task: true, codexFix: true }), null);

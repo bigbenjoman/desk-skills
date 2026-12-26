@@ -1,15 +1,18 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
 // layer: L2
+import { heldAgain, takeoverOf } from '../desk/bin/codex-attempt.mjs';
 import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
   resumeKilled,
   setUpWorktree,
   spawnHandoff,
+  startFromCheckpoint,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
 import { resumeRefusal } from '../desk/bin/pass/shared.mjs';
-import { spawn } from 'node:child_process';
+import { writerHold } from '../desk/bin/pass/talk-holds.mjs';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { scratch } from './scratch.mjs';
@@ -333,7 +336,6 @@ for (const [what, out, extra] of [
     return rec.q.filter(([verb]) => verb === 'park').map((a) => a.slice(1, 4));
   };
   t('one resumed as often as allowed parks to be requeued', j(await parkOf({ resumeRefusal: (tk, why) => resumeRefusal({ row: 'Resume a killed worker (times)', limit: 2, bad: null }, tk, why) })), j([['DS-7', '--act', 'requeue']]));
-  t('one on a login desk no longer falls back to parks to be requeued', j(await parkOf({ subs: { logins: [{ tool: 'claude', stored: 'fallback', dir: resolve(loginDir) }] } })), j([['DS-7', '--act', 'requeue']]));
   t('one whose login is signed out parks to be signed in', j(await parkOf({ checkLogin: () => ({ state: 'signed out' }) })), j([['DS-7', '--act', 'signin']]));
 }
 
@@ -366,6 +368,38 @@ for (const [what, out, extra] of [
     j([['handoff', 'resumed', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
   t('DS-1874 its launch line names the memory lease reserved for it', lines[0]?.reservation, 'lease-local');
   t('DS-1831 AC1 and the worker is given its attempt', rec.spawns[0].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
+}
+
+// A review that ran while the ticket waited is in its Stage 4b briefing at that commit only, and its
+// session waits while one still runs.
+{
+  const { state, wt } = dirs();
+  const git = (...a) => execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'task/DS-21-x');
+  git('commit', '-q', '--allow-empty', '-m', 'one');
+  const was = { DESK_CONFIG: process.env.DESK_CONFIG, DESK_LEASE_DIR: process.env.DESK_LEASE_DIR };
+  Object.assign(process.env, { DESK_CONFIG: join(state, 'config.md'), DESK_LEASE_DIR: join(state, 'machine') });
+  writeFileSync(join(state, 'config.md'), '## 3b. Limits\n| Field | Value |\n|---|---|\n| Independent activity during a hold | `on` |\n');
+  for (const d of ['handoffs', 'independent', 'machine/claims']) mkdirSync(join(state, d), { recursive: true });
+  writeFileSync(join(state, 'handoffs', 'DS-21.json'), j({ ticket: 'DS-21', criteria: ['AC1: it works'] }));
+  const head = git('rev-parse', 'HEAD');
+  writeFileSync(join(state, 'independent', 'DS-21.review.json'), j({ v: 1, key: 'DS-21', activity: 'review', head, answer: 'NO FINDINGS' }));
+  const start = async () => {
+    const { ctx, rec } = spawnCtx(state);
+    await spawnHandoff(ctx, { key: 'DS-21', worktree: wt, branch: 'task/DS-21-x', handoff_stage: '4b' }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+    return { rec, seat: rec.spawns.length ? readFileSync(join(state, 'briefings', 'DS-21.md'), 'utf8').includes(`codex: ran at ${head}`) : null };
+  };
+  const claims = (list) => writeFileSync(join(state, 'machine', 'claims', 'claims.json'), j({ v: 1, epoch: 1, claims: list }));
+  const live = { id: 'C-1', epoch: 1, repo: 'o/r', repo_dir: state, branch: 'task/DS-21-x', ticket: 'DS-21', activity: 'review', head, pr: null, session: 's', worktree: wt, runs: 'x', pool: null, debit: {}, slots: { process: 1, test: 0 },
+    read_only: true, state: 'running', owner: { pid: 1, start: 'x' }, expires_at: new Date(Date.now() + 60_000).toISOString() };
+  claims([live]);
+  const held = await start();
+  t('DS-1869 its session waits while a review of its branch runs', j([held.rec.spawns.length, held.rec.waits[0]?.[1].includes('is still running')]), '[0,true]');
+  claims([]);
+  t('DS-1869 its briefing has the review of its commit', (await start()).seat, true);
+  git('commit', '-q', '--allow-empty', '-m', 'two');
+  t('DS-1869 AC2 and not once the head has moved', (await start()).seat, false);
+  for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
 }
 
 // A handoff the usage-limit fallback order started on another vendor says so on its line.
@@ -480,6 +514,180 @@ for (const [what, out, extra] of [
     const w = outage ? 'DS-1427 AC1 on an outage' : 'DS-1427 AC1 on no outage';
     t(`${w} a resume is ${outage ? 'held with its resume kept' : 'failed as before'}`, `${rec.failed.length} ${rec.q.length}`, outage ? '0 0' : '1 0');
     t(`${w} only its preflight ran`, rec.spawns.length, 1);
+  }
+}
+
+// DS-1870 AC1: a resume whose last session is not known to have ended starts nothing and writes nothing, so
+// its branch stays held; one whose processes are all gone resumes in its own session as before.
+{
+  const loginDir = join(T, 'login-ds1870');
+  mkdirSync(loginDir, { recursive: true });
+  const proc = (pid, ppid, pgid, args) => ({ pid, ppid, pgid, stat: 'S', tty: null, args });
+  const run = async (rows, extra = {}) => {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'workers'));
+    writeFileSync(join(state, 'workers', 'DS-30.pid'), '4100 sid-30\n');
+    const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir }, processRows: rows, ...extra });
+    await resumeKilled(ctx, { key: 'DS-30', worktree: wt, branch: 'feat/DS-30-x', session_id: 'sid-30', model: 'opus', resume: 'pending', resume_why: 'reboot or crash', resumes: 0 });
+    return { rec, said: rec.waits.map((w) => w.join(': ')).join(' ') };
+  };
+  for (const [what, rows, says] of [
+    ['a child left in its process group', () => [proc(4180, 1, 4100, 'node build.mjs')], 'pid 4180 is left in process group 4100'],
+    ['a process still running its session', () => [proc(4100, 1, 4100, 'bash -c x desk-worker claude --session-id sid-30')], 'pid 4100 still runs session sid-30'],
+    ['a process table that cannot be read', () => { throw new Error('ps could not be read'); }, 'the process table could not be read'],
+  ]) {
+    const { rec, said } = await run(rows);
+    t(`DS-1870 AC1 ${what}: no start and no queue write`, j([rec.spawns, rec.running, rec.q, rec.failed]), '[[],[],[],[]]');
+    t(`DS-1870 AC1 ${what}: the wait says so, and that the branch stays held`, j([said.startsWith('step: DS-30'), said.includes(says), said.includes('Its branch feat/DS-30-x stays held')]), j([true, true, true]));
+  }
+  const gone = await run(() => [proc(9, 1, 9, 'node other.mjs')]);
+  t('DS-1870 a session whose processes are gone resumes in its own session', j(gone.rec.spawns.map((s) => s.args.at(-1))), j(['preflight', 'sid-30']));
+  const rebooted = await run(() => [proc(4100, 1, 4100, 'node other.mjs')], { bootMs: Date.now() + 60_000 });
+  t('DS-1870 a group recorded before a restart does not hold the resume', rebooted.rec.spawns.length, 2);
+}
+
+// DS-1870 AC1: any new session on the branch (a handoff, a review try in its place, a requeued round) waits
+// on the pass's worktree hold while the last session is not known to have ended; a resume has its own check.
+{
+  const { state } = dirs();
+  mkdirSync(join(state, 'workers'));
+  writeFileSync(join(state, 'workers', 'DS-31.pid'), '4100 sid-31\n');
+  const rows = () => [{ pid: 4180, ppid: 1, pgid: 4100, args: 'node build.mjs' }];
+  const hold = (over = {}, read = rows) => writerHold({ key: 'DS-31', branch: 'feat/DS-31-x', session_id: 'sid-31', ...over }, { state, bootMs: null, rows: read });
+  const why = 'its last session may still write to its branch feat/DS-31-x: pid 4180 is left in process group 4100, which session sid-31 ran in';
+  t('DS-1870 AC1 a handoff, a review try and a ticket whose session was cleared are all held', j([{ handoff: 'pending' }, { fix: { kind: 'rereview', pr: 3 } }, { session_id: null }, { location: 'cloud', session_id: null }].map((o) => hold(o))), j([why, why, why, why]));
+  t('DS-1870 a ticket with no process left is not held, nor is one waiting to resume', j([hold({}, () => []), hold({ resume: 'pending' })]), j([null, null]));
+}
+
+// DS-1870 AC2, AC3: a new session from an interrupted writer's approved checkpoint. A synthetic one: a scratch
+// repo, a stubbed process table and a stubbed spawn, so no worker and no provider is reached.
+{
+  const HOUR = 3_600_000;
+  const iso = (ms) => new Date(Date.now() + ms).toISOString();
+  const pick = { vars: { AUTOPILOT_LOGIN_DIR: '/own' }, row: 'login=null', line: ' login=own', login: { name: 'own' } };
+  const git = (wt, ...args) => execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
+  const commit = (wt, file, text) => { writeFileSync(join(wt, file), text); git(wt, 'add', file); git(wt, 'commit', '-q', '-m', 'SECRET-SUBJECT'); return git(wt, 'rev-parse', 'HEAD'); };
+  const setup = (over = {}, approved = {}) => {
+    const { state, wt } = dirs();
+    git(wt, 'init', '-q', '-b', 'feat/DS-40-x');
+    const base = commit(wt, 'a.txt', 'one\n');
+    const cpHead = commit(wt, 'b.txt', 'one\ntwo\n');
+    for (const d of ['workers', 'handoffs', 'resume', 'logs', 'parks']) mkdirSync(join(state, d));
+    writeFileSync(join(state, 'workers', 'DS-40.pid'), '4200 sid-gone\n');
+    // What the interrupted session left, none of which may reach the new one.
+    writeFileSync(join(state, 'handoffs', 'DS-40.json'), j({ ticket: 'DS-40', criteria: ['SECRET-HANDOFF'] }));
+    writeFileSync(join(state, 'resume', 'DS-40.json'), j({ note: 'SECRET-RESUME' }));
+    writeFileSync(join(state, 'logs', 'DS-40.log'), 'SECRET-LOG\n');
+    seed(state, 'DS-40');
+    const checkpoint = { session: 'sid-gone', branch: 'feat/DS-40-x', head: cpHead, base, stage: '3', tests: '12 of 12 suites pass',
+      approved: { by: 'owner', to: 'own', at: iso(-HOUR), expires_at: iso(HOUR), ...approved }, ...over };
+    const tk = { key: 'DS-40', worktree: wt, branch: 'feat/DS-40-x', session_id: 'sid-gone', state: 'triaged', prev_park: { question: 'SECRET-PARK' }, cleared: { what: 'SECRET-CLEARED' },
+      login: { name: 'codex', codex: { n: 4, name: 'pro' } }, checkpoint };
+    const queue = { tickets: { 'DS-40': structuredClone(tk) } };
+    const { ctx, rec } = spawnCtx(state, { processRows: () => [], worktreeUsers: () => [] });
+    Object.assign(ctx.E, { configValue: (k) => ({ 'dev-port': '3200', 'github-handle': 'owner' }[k] ?? null), readQueueOrNull: () => queue });
+    // As pass.mjs recordRunning writes it: the row is the new session's, its checkpoint spent.
+    const record = ctx.recordRunning;
+    ctx.recordRunning = (key, sets) => { Object.assign(queue.tickets[key], { state: 'running', session_id: 'sid-new', checkpoint: null }); return record(key, sets); };
+    return { state, wt, base, cpHead, tk, queue, ctx, rec };
+  };
+
+  const s = setup();
+  t('a checkpoint start says how it ended', await startFromCheckpoint(s.ctx, s.tk, pick), 'spawned');
+  t('DS-1870 AC2 one new session starts, under its own id', j(s.rec.spawns.map((x) => x.args.slice(1))), j([['DS-40', s.wt, 'sid-new', join(s.state, 'briefings', 'DS-40.md')]]));
+  t('DS-1870 AC2 it starts at the approved stage and resumes no session', j([s.rec.spawns[0].env.AUTOPILOT_START_STAGE, s.rec.spawns[0].env.AUTOPILOT_RESUME ?? null]), j(['3', null]));
+  t('DS-1870 AC2 the write that records it running spends the checkpoint', s.rec.running.length === 1 && s.rec.running[0][1].includes('checkpoint=null') && s.rec.running[0][1].includes('session_id=sid-new'), true);
+  const brief = readFileSync(join(s.state, 'briefings', 'DS-40.md'), 'utf8');
+  t('DS-1870 AC2 its briefing is the checkpoint, desk\'s own sections and the owner\'s answers, and nothing else', brief, [...head(s.state, 'DS-40'),
+    ['## Checkpoint: this session starts at Stage 3', '',
+      `An earlier session on this ticket was interrupted and cannot be resumed. owner approved handing you its committed work, and nothing else of that session. You are the only writer on branch feat/DS-40-x, in worktree ${s.wt}, at commit ${s.cpHead}.`, '',
+      `Read its change with \`git diff ${s.base}..${s.cpHead}\`. Never open that session's log, transcript, resume file or handoff: take the ticket, this change and the test summary as all that is known, and check the change yourself before you build on it.`, '',
+      'Files it changes:', '', '- b.txt (+2 -0)', '', 'Tests, as approved: 12 of 12 suites pass', ''].join('\n'),
+    '## Owned\n', '## Triage\n', binding].join('\n'));
+  t('DS-1870 AC2 no text of the interrupted session reaches it', /SECRET|sid-gone/.test(brief + j(s.rec.spawns[0].args)), false);
+  t('DS-1870 AC2 that session\'s handoff and resume file are moved aside', j(['handoffs', 'resume'].map((d) => [existsSync(join(s.state, d, 'DS-40.json')), existsSync(join(s.state, d, 'DS-40.json.old'))])), j([[false, true], [false, true]]));
+  t('DS-1870 AC2 its launch line names the checkpoint path', j(launchLines(s.state, 'DS-40').map((l) => [l.path, l.outcome, l.session])), j([['checkpoint', 'spawned', 'sid-new']]));
+  t('a spent checkpoint says no session was recorded', await startFromCheckpoint(s.ctx, s.tk, pick), 'not_recorded');
+  t('DS-1870 AC2 a second try finds it spent: still one session, and the running ticket is not parked', j([s.rec.spawns.length, s.rec.q.length, s.rec.waits.at(-1)?.[0]]), j([1, 0, 'rerun']));
+
+  // AC3, and every other way a checkpoint does not hold: the ticket parks, spent, and no session starts anywhere.
+  const parks = async (what, says, { over, approved, edit = () => {}, to = pick } = {}) => {
+    const c = setup(over, approved);
+    edit(c);
+    t(`a checkpoint start refused on ${what} says it parked`, await startFromCheckpoint(c.ctx, c.tk, to), 'parked');
+    const parked = c.rec.q.find((a) => a[0] === 'park');
+    t(`DS-1870 AC3 ${what}: parked, its checkpoint spent, nothing started`, j([c.rec.spawns.length, c.rec.running.length, c.rec.q[0], parked?.[1]]), j([0, 0, ['set', 'DS-40', 'checkpoint=null', 'resume=null'], 'DS-40']));
+    t(`DS-1870 AC3 ${what}: the park says why`, parked?.[2]?.includes(says) ? says : parked?.[2], says);
+    return c;
+  };
+  await parks('a commit since the approval', 'not the approved', { edit: (c) => commit(c.wt, 'c.txt', 'late\n') });
+  await parks('an expired approval', 'its approval expired at', { approved: { at: iso(-2 * HOUR), expires_at: iso(-HOUR) } });
+  await parks('an approval longer than a day', 'runs longer than 24 hours', { approved: { expires_at: iso(48 * HOUR) } });
+  await parks('no approval', 'the owner has not approved it', { over: { approved: null } });
+  await parks('an approval by someone else', 'the owner has not approved it', { approved: { by: 'someone' } });
+  await parks('another recipient', 'it is approved for own, not spare', { to: { ...pick, login: { name: 'spare' } } });
+  await parks('a Codex recipient', 'a Codex worker starts only a build from Stage 0', { to: { ...pick, codex: { name: 'own' } } });
+  await parks('a checkpoint of another session', 'is of session sid-other', { over: { session: 'sid-other' } });
+  await parks('a checkpoint of another branch', 'is of branch feat/other', { over: { branch: 'feat/other' } });
+  await parks('a worktree on another branch', 'is on other, not its branch', { edit: (c) => git(c.wt, 'checkout', '-q', '-b', 'other') });
+  await parks('uncommitted work', 'holds 1 uncommitted file', { edit: (c) => writeFileSync(join(c.wt, 'new.txt'), 'x') });
+  await parks('no test summary', 'has no test summary', { over: { tests: ' ' } });
+  await parks('an unfinished fix try', 'an unfinished fix try', { edit: (c) => { c.tk.fix = { try: 1 }; } });
+  await parks('a process left in its group', 'is left in process group 4200', { edit: (c) => { c.ctx.processRows = () => [{ pid: 4201, ppid: 1, pgid: 4200, args: 'node x' }]; } });
+  await parks('a process working in its worktree', 'pid 77 works in its worktree', { edit: (c) => { c.ctx.worktreeUsers = () => [{ pid: 77 }]; } });
+  await parks('worktree users that cannot be read', 'could not be read', { edit: (c) => { c.ctx.worktreeUsers = () => null; } });
+  await parks('no record of its process group', 'no record names the process group', { edit: (c) => unlinkSync(join(c.state, 'workers', 'DS-40.pid')) });
+  const late = await parks('a commit landing during the preflight', 'not the approved', { edit: (c) => { const pre = c.ctx.preflightStart; c.ctx.preflightStart = (...a) => { commit(c.wt, 'late.txt', 'x'); return pre(...a); }; } });
+  t('DS-1870 AC3 its launch line records that no session was', j(launchLines(late.state, 'DS-40').map((l) => l.outcome)), j(['not_recorded']));
+  t('DS-1870 AC3 the interrupted session\'s files stay for inspection', existsSync(join(late.state, 'resume', 'DS-40.json')), true);
+  // The files desk leaves untracked (untracked.mjs) are not unsaved work.
+  const own = setup();
+  mkdirSync(join(own.wt, '.claude'));
+  writeFileSync(join(own.wt, '.claude', 'desk-ticket-DS-40.json'), '{}');
+  await startFromCheckpoint(own.ctx, own.tk, pick);
+  t('DS-1870 desk\'s own untracked files do not refuse it', own.rec.spawns.length, 1);
+  // A start that fails, before or after it was recorded running, leaves the interrupted build held and parked.
+  const fields = (sets) => Object.fromEntries(sets.map((f) => { const [, k, v] = /^([^=]+)=(.*)$/s.exec(f); try { return [k, JSON.parse(v)]; } catch { return [k, v]; } }));
+  const { writer, ...from } = fields(own.rec.running[0][1]).checkpoint_from;
+  t('DS-1870 AC3 the running record names the build it took over, and keeps its pid record', j([from, writer.pid, writer.session, writer.at > 0]), j([{ by: 'sid-new', session: 'sid-gone', login: own.tk.login }, 4200, 'sid-gone', true]));
+  // The new session's wrapper writes over the pid file, then claude refuses to start: the build is held
+  // again as pass/advance.mjs holds it, and a second approval starts one session, twice over.
+  const refusedOnce = async (edit = () => {}) => {
+    const c = setup();
+    const refuse = async (n) => {
+      await startFromCheckpoint(c.ctx, c.tk, pick);
+      const row = Object.assign(c.queue.tickets['DS-40'], fields(c.rec.running[n][1]));
+      writeFileSync(join(c.state, 'workers', 'DS-40.pid'), `${4300 + n} sid-new\n`);
+      Object.assign(row, fields(heldAgain(takeoverOf(row))), { state: 'triaged', checkpoint: structuredClone(own.tk.checkpoint) });
+      Object.assign(row.checkpoint, { head: c.cpHead, base: c.base });
+      c.tk = structuredClone(row);
+    };
+    await refuse(0);
+    edit(c);
+    return { c, refuse };
+  };
+  const again = await refusedOnce();
+  await again.refuse(1);
+  await startFromCheckpoint(again.c.ctx, again.c.tk, pick);
+  t('DS-1870 AC3 after a refused start each new approval starts one session', j([again.c.rec.spawns.length, again.c.rec.q.filter((a) => a[0] === 'park')]), j([3, []]));
+  for (const [what, says, edit] of [
+    ['a process left in the refused session\'s group', 'is left in process group 4300', (c) => { c.ctx.processRows = () => [{ pid: 4301, ppid: 1, pgid: 4300, args: 'node x' }]; }],
+    ['a process left in the interrupted session\'s group', 'is left in process group 4200', (c) => { c.ctx.processRows = () => [{ pid: 4201, ppid: 1, pgid: 4200, args: 'node x' }]; }],
+    ['a kept record of another session', 'no record names the process group', (c) => { c.tk.checkpoint_from.writer.session = 'sid-x'; }],
+  ]) {
+    const { c } = await refusedOnce(edit);
+    await startFromCheckpoint(c.ctx, c.tk, pick);
+    t(`DS-1870 AC1 after a refused start, ${what} still refuses a new approval`, j([c.rec.spawns.length, c.rec.q.find((a) => a[0] === 'park')?.[2].includes(says)]), j([1, true]));
+  }
+  for (const [what, extra] of [
+    ['a refused spawn', { spawnRefusal: () => 'no room' }],
+    ['a failed preflight', { envOutage: () => false, preflightStart: () => ({ failure: 'FAIL x', cost: { usd: 0, turns: 0, skipped: false }, limit: false }) }],
+  ]) {
+    const c = setup();
+    Object.assign(c.ctx, extra);
+    await startFromCheckpoint(c.ctx, c.tk, pick);
+    t(`DS-1870 AC3 ${what} parks, its interrupted build held again, never failed or triaged`, j([c.rec.q[0], c.rec.q[1]?.slice(0, 2), c.rec.failed]),
+      j([['set', 'DS-40', 'session_id=sid-gone', `login=${j(c.tk.login)}`, 'checkpoint=null', 'handoff=null', 'resume=null', 'port=null'], ['park', 'DS-40'], []]));
   }
 }
 

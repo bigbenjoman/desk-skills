@@ -41,7 +41,7 @@ const EVENTS = {
   'capacity-frees': ['memory', 'load', 'lock', 'slots', 'machine-cap', 'repo-cap', 'cloud-slots', 'test-lock'],
   'files-free': ['collision', 'worktree', 'upload'],
   'higher-priority-starts': ['priority'],
-  'hold-ends': ['maintenance', 'spawn-hold', 'github-budget', 'login-hold'],
+  'hold-ends': ['maintenance', 'spawn-hold', 'pool','github-budget', 'login-hold'],
   'pace-slows': ['pacing'],
   'base-green': ['base'],
   'person-acts': ['budget', 'config', 'archive', 'question', 'no-login', 'setup-failed'],
@@ -54,8 +54,8 @@ const isoAt = (t) => (t == null ? null : new Date(t).toISOString());
 // Whether the line's usage hold is what holds row `r`. A start with no login is held by it only on the
 // pool the hold is on, or may be on where the hold names no login: any other waits for a sign-in.
 const samePool = (a, b) => !!a && !!b && a.vendor === b.vendor && a.login === b.login;
-const mayBeOn = (pool, u) => samePool(pool, u) || (!!pool && !!u && !u.login && pool.vendor === u.vendor);
-const onUsage = (r, line) => r.reason === 'usage' || (r.reason === 'no-login' && mayBeOn(r.pool, line.usage));
+export const mayBeOn = (pool, u) => samePool(pool, u) || (!!pool && !!u && !u.login && pool.vendor === u.vendor);
+export const onUsage =(r, line) => r.reason === 'usage' || (r.reason === 'no-login' && mayBeOn(r.pool, line.usage));
 
 // Why the line's usage hold no longer says whether its pool has room, or null. With a known reset the
 // hold stands until then, whatever its reading's age; with none it stands on that reading alone.

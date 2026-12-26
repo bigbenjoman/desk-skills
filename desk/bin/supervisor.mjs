@@ -218,7 +218,8 @@ import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
   JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow, startRow, ticketOfItems } from './decider.mjs';
-import { recordCalls } from './usage-ledger.mjs';
+import { recover } from './run-claims.mjs';
+import { recordCalls, recordDebits } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
@@ -858,6 +859,15 @@ function noteTickLock() {
     if (stuck) logTo(state)([`== ${stamp()} tick lock stuck: ${stuck.why}. Fix: ${stuck.fix}`]);
   } catch { /* the next tick says it */ }
 }
+// Settles or holds each claim whose run stopped renewing it (run-claims.mjs recover), and records what the
+// ended ones spent. Every tick does it before it waits for any lock, so a long round never keeps an expired
+// claim past RECOVER_MS. With no claims it reads one missing file.
+function recoverClaims() {
+  let lines;
+  try { lines = [...recover(), ...recordDebits()]; } catch (e) { lines = [`claims: none could be recovered, each still holds all it took, and the next tick tries again: ${describeCrash(e)}`]; }
+  if (!lines.length) return;
+  try { const state = E.repoStateOf(E.stateDir()); mkdirSync(state, { recursive: true }); logTo(state)(lines.map((l) => `== ${stamp()} ${l}`)); } catch { /* nowhere to say it */ }
+}
 // What a woken tick does while it waits for the round in progress: passes each batch no tick has finished
 // for OVERDUE_TICKS intervals, those that can start a ticket first (passOrder), then the longest waiting,
 // so one slow batch never keeps the rest from theirs. Only one tick waits, so one does this at a time, and
@@ -904,6 +914,7 @@ function interval(early = false) {
   pushState = E.stateDir();
   try { keepAwake(tickBatches(named)); } catch { /* the round's own renewal tries again */ }
   noteTickLock();
+  recoverClaims();
   const exits = exitsDir();
   const checksDue = () => dueChecks(tickBatches(named)).length > 0;
   if (early && !checksDue()) return;

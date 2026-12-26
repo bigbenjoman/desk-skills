@@ -13,6 +13,7 @@ import { withOthers } from './desk-q-model.mjs';
 import {
   loadReading,
   loadRoom,
+  loadWords,
 } from './machine-load.mjs';
 import { RULES } from './machine.mjs';
 import { pausedOnLimit } from './pass/shared.mjs';
@@ -45,6 +46,17 @@ export function headroom({ running, paused = 0, cap, avail, gate, perWorker, loa
 export function heldLoad(now = Date.now()) {
   const r = loadReading({ get: (k) => machineValue(k), now });
   return r.state === 'held' ? r : null;
+}
+// What a pass's hold on the computer's own state means for a person (desk-q-model.mjs holdCopy's form):
+// memory harm, its processors' load, the room measured on it (host-pressure.mjs), or a shared account
+// another computer owns.
+/** @type {(h: { cause: string, detail?: string | null, numbers?: any }) => { what: string, grey: boolean, then: string }} */
+export function strainCopy(h) {
+  const said = (/** @type {RegExp} */ head) => String(h.detail ?? '').replace(head, '').replace(/; the \d+ running carr(?:y|ies) on$/, '');
+  if (h.cause === 'load') return { what: `this computer's processors are overloaded${h.numbers ? `: ${loadWords(h.numbers)}` : ''}.`, grey: true, then: 'Nothing to do: workers start once the load drops, and the running ones carry on.' };
+  if (h.cause === 'pressure') return { what: `this computer has no measured room for another worker: ${said(/^host pressure: /)}.`, grey: true, then: 'Nothing to do: workers start as room comes back, one at a time, and the running ones carry on.' };
+  if (h.cause === 'pool') return { what: `this computer does not own the shared account new work starts on: ${said(/^.*?: /)}.`, grey: true, then: 'Nothing to do if another computer owns it: its work runs there. To name or change the owner, set shared-accounts on each computer that shares it.' };
+  return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
 }
 // headroom's `room` under the memory ceiling as well (desk-q-model.mjs machineMemory's `mem`): how many
 // of the heaviest repo's workers fit in the GB the running workers' weights leave, else, where only a

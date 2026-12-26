@@ -147,7 +147,6 @@ import {
   planFirst,
   planPark,
   prParkWaits,
-  prStatusOf,
   promotionPr,
   readQueue,
   routedOpen,
@@ -525,8 +524,8 @@ import {
   resumeCheck,
   resumedStage,
   roundStage,
+  setAsideRound,
   workerHeadRecord,
-  workerResumePath,
 } from './handoff.mjs';
 import {
   FOLLOW_ON_MAX,
@@ -631,12 +630,10 @@ import { reclaimOrphans } from './lock-orphans.mjs';
 import {
   checkLogin as checkLoginNow,
   loginEnv,
-  loginUnusable,
   readSubscriptions,
   repoSubscription,
   retiredFallbacks,
   sameAccount,
-  signInCommand,
   subTitle,
   untrustedRepos,
 } from './logins.mjs';
@@ -756,6 +753,9 @@ import { checksBox } from './pass/codex-checks.mjs';
 import {
   loadNow,
   personNow,
+  poolNow,
+  pressureRead,
+  reserveSet,
 } from './pass/computer-run.mjs';
 import {
   decideCrashedUploads,
@@ -783,6 +783,8 @@ import {
   decideSlots,
   expediteLine,
   machineWait,
+  runningHereOf,
+  strainHeld,
   ticketSlotsOf,
   toHandoff,
   toResume,
@@ -825,6 +827,7 @@ import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
+import { independentStep } from './pass/independent-run.mjs';
 import { scanWorker } from './pass/key-scan.mjs';
 import * as LC from './pass/limit-chain-run.mjs';
 import {
@@ -1062,12 +1065,15 @@ import {
   refreshDesignPark,
   refreshTicketFile,
   resumeKilled,
+  resumePool,
   resumeRound,
   setUpWorktree,
   spawnHandoff,
+  startFromCheckpoint,
   writeBrief,
 } from './pass/start-local.mjs';
 import {
+  checkpointPick,
   freshPick,
   limitPreflight,
   preflight,
@@ -1082,6 +1088,7 @@ import {
   conversationHold,
   recordUnlessTalk,
   userHold,
+  writerHold,
 } from './pass/talk-holds.mjs';
 import {
   decideTicketless,
@@ -1119,7 +1126,7 @@ import {
 } from './pass/undraft.mjs';
 import * as LEFT from './pass/unfinished.mjs';
 import { waitGraphLines } from './pass/wait-graph-lines.mjs';
-import { applyCap } from './pass/worker-cap-run.mjs';
+import { adjustCap } from './pass/worker-cap-run.mjs';
 import { modeLine as personModeLine } from './person-use.mjs';
 import { passClaims } from './port-claims.mjs';
 import {
@@ -1417,12 +1424,13 @@ import {
   limitName,
 } from './usage-limit.mjs';
 import {
-  fullWindow,
   newestReading,
   paceAt,
   usagePace,
 } from './usage-pace.mjs';
 import {
+  heldLimit,
+  loginLimit,
   loginProbeLog,
   noReadingProbeDue,
   noteLimit,
@@ -1442,14 +1450,6 @@ import {
   graphOptions,
   loadBatches,
 } from './wait-graph.mjs';
-import {
-  lockShareOf,
-  nextCap,
-  readMeminfo,
-  readState as readCapState,
-  usageOf,
-  workerCapRows,
-} from './worker-cap.mjs';
 import {
   batchCost,
   batchTickets,
@@ -1908,8 +1908,8 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 // A new session starts on the repo's subscription: DESK_SUBSCRIPTION, else config §3b Subscription,
 // else this computer's Claude default (logins.mjs repoSubscription), read once a pass, so a default
 // changed since reaches the next new session. A resumed one stays on the login it started on, because
-// its session lives in that login's folder; one paused at a limit on a login other than the one new
-// sessions start on is moved to a fresh session instead (pass/advance.mjs decideUsageLimit). With no subscriptions file and
+// its session lives in that login's folder, and one paused at a limit there waits for its reset
+// (pass/advance.mjs decideUsageLimit). With no subscriptions file and
 // the repo following the default, a worker inherits the pass's login and nothing is checked.
 const SUBS = readSubscriptions(E.subscriptionsPath());
 const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS, {});
@@ -1991,6 +1991,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN, modelLimits: queue().model_limits ?? [],
+  poolHeld: (sub) => poolNow(CTX, sub),
   goStanding: (go, check) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionStanding(a.sub, a.limit, { check }); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, loginReading,
   get health() { return HEALTH; },
@@ -2010,6 +2011,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
+  get bootMs() { return bootMs; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
   get recordRunning() { return recordRunning; },
@@ -2034,7 +2036,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // What pass/start-cloud.mjs reads off the context besides, each read at the call, as this pass declares
 // some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  PASS_AT, sh, leverFor, cloudLoginPast, lateCloudPush,
+  PASS_AT, sh, leverFor, cloudLoginPast, cloudLoginHold, lateCloudPush,
   cloudEtaOf: (t) => cloudEtaOf(CTX, t),
   get REPO_LOGIN() { return REPO_LOGIN; },
   get cloudEnv() { return cloudEnv; },
@@ -2633,16 +2635,19 @@ const cloudEnv = (c) => (c.login && 'config_dir' in c.login ? loginEnv({ tool: '
 const cloudLoginOf = (c) => (c.login && 'config_dir' in c.login ? loginOf(c.login.config_dir) : OWN_LOGIN);
 // " on login <name> (<email>)": the account a message to cloud session `c` went on, for its report line.
 const cloudOn = (c) => ` on login ${c.login?.name ?? cloudLoginOf(c).name}${c.login?.email ? ` (${c.login.email})` : ''}`;
-// Why a fix try is not sent to cloud session `c`, or null (issue-1965): its login is not the one new work
-// starts on (REPO_LOGIN), and its newest reading has it at a limit. A message there would run on a login
-// new work has moved off, at its limit. Another login with no reading is not held, and with no login for
-// new work (REPO_LOGIN null) nothing is: no new writer could take the try.
-function cloudLoginPast(c) {
+// Why cloud session `c` waits rather than being sent a fix try or handed to a new writer, or null
+// (issue-1965): its login is not the one new work starts on (REPO_LOGIN), and is at a limit by a week of
+// readings, or by the reset a pass kept on its record, unless a recent reading shows that limit gone
+// (usage-probe.mjs heldLimit). Another login with neither is not held, and with no login for new work
+// (REPO_LOGIN null) nothing is. cloudLoginHold gives the same answer with the reset it waits for:
+//   -> { why, until: ISO time of that reset } | null
+function cloudLoginHold(c) {
   const login = cloudLoginOf(c);
   if (!login || !REPO_LOGIN || sameLogin(REPO_LOGIN, login)) return null;
-  const w = fullWindow(loginReading(login), Date.now());
-  return w ? `login ${login.name} is at ${limitName(w.type)}${untilText(w)}` : null;
+  const w = heldLimit({ login, kept: [c.held_until, c.unfinished?.held_until, c.fix?.held_until] });
+  return w ? { why: `login ${login.name} is at ${limitName(w.type)}${untilText(w)}`, until: new Date(w.resetsAt * 1000).toISOString() } : null;
 }
+function cloudLoginPast(c) { return cloudLoginHold(c)?.why ?? null; }
 
 // Deletes `branch` on origin, pinned to `sha`, where config §3 branch-delete is `yes`.
 //   -> null once deleted, else a clause saying it was left or why deleting it failed
@@ -2997,9 +3002,6 @@ PASS_CLOCK.mark('the usage limit'); // -----------------------------------------
 // workers it found paused hold the batch while they are still running, and so does a preflight the
 // limit refused (the queue's usage_hold), until the limit lifts.
 let USAGE_HOLD = null;
-// Why the login new sessions start on can take no fresh session (loginUnusable), else false: read once,
-// the first time a paused worker would move onto it.
-let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
 const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, holdLogin: storedHoldLogin, lifted, checkLogin, stored: fableOnly(queue().usage_hold) ? null : queue().usage_hold, pausedHere: usageHolds.some((h) => !fableOnly(h.limit) && onRepoLogin(h.login)) });
@@ -3011,26 +3013,18 @@ runSteps({
     const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, modelLimits: CTX.modelLimits, moves: false, retired: [], stored, preLogin, repoLogin: REPO_LOGIN,
+    return { tickets, holds: [...usageHolds], waiting, modelLimits: CTX.modelLimits, stored, preLogin, repoLogin: REPO_LOGIN,
       chainGo: CHAIN_IN.walk?.pick?.vendor === 'go' ? CHAIN_IN.walk.pick.label : null, claudeStill: !!CHAIN_IN.still, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
     ...PHASE_HANDLERS,
     'resume-model': (a) => WM.resumeOnModel(CTX, queue().tickets[a.key], a.model, a.limit),
-    // queue.mjs requeue's own path for a paused worker: its process ended if it still runs, its worktree
-    // committed, and the ticket queued for a fresh session from its handoff stage.
+    // queue.mjs requeue's own path for a paused worker the fallback order moves to OpenCode Go: its
+    // process ended if it still runs, its worktree committed, and the ticket queued for a fresh session
+    // from its handoff stage. Never onto another Claude login.
     'move-login': (a) => {
-      if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session (dry run)`); return null; }
-      // A login new sessions cannot start on (signed out, or signed in to another account than the one
-      // it is pinned to, as repoLogin() refuses it) takes no fresh session: the worker keeps its own, to
-      // resume once its limit lifts. A move to Go (the fallback order) starts nothing on Claude.
-      const no = a.to === 'go' ? false : (repoUnusable ??= (INHERITS ? null : loginUnusable(REPO_LOGIN, checkLogin(REPO_LOGIN))) ?? false);
-      if (no) {
-        const why = no.kind === 'signed out' ? `is signed out. Sign it in, in another terminal: ${signInCommand(REPO_LOGIN)}` : `is signed in to ${no.live} instead of ${REPO_LOGIN.account}`;
-        sayWait('usage-reset', `${a.key}: not moved off login ${a.from.name ?? a.from.dir}, as login ${REPO_LOGIN.name}, where new sessions start, ${why}; it waits on its own login`);
-        return null;
-      }
+      if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session on OpenCode Go (dry run)`); return null; }
       return requeueMoved(a, { qRun, report, noteLimit });
     },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },
@@ -5923,7 +5917,7 @@ runSteps({
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
-    maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, chain: !!CHAIN, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
+    maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, chain: !!CHAIN, poolHold: poolNow(CTX, REPO_SUB.go ?? REPO_SUB.codex ?? REPO_LOGIN), chainPoolHold: CHAIN ? poolNow(CTX, CHAIN.sub) : null, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
   }),
   decide: decideEligibility,
   handlers: {
@@ -5993,7 +5987,9 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
 // A blind audit due in the repo (levers-audit.mjs) claims its one slot too, within the batch's own
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
-const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !CHAIN && !ENV_HOLD && !HEALTH.budgetHold && !TIMED.hold
+// Audits and shadow reviews start on the login reviewPick gives, whose account another computer may own.
+const REVIEW_POOL = poolNow(CTX, REPO_SUB.go || REPO_SUB.codex ? OWN_LOGIN : REPO_LOGIN);
+const auditDue = !DRY && REPO_SLUG != null && !REVIEW_POOL && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !CHAIN && !ENV_HOLD && !HEALTH.budgetHold && !TIMED.hold
   && running.length + (fresh.base_fix?.running ? 1 : 0) < concurrency
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
 // Whether the person is using this computer, which lowers the local cap to person-use-floor and sends
@@ -6001,8 +5997,8 @@ const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE
 // which holds every new local worker while one runs here (pass/computer-run.mjs).
 const PERSON = personNow(CTX, { workerCap: MACHINE_CAP ?? LIMITS.cap, marks: [SHOWN_BIN, BIN, WORKTREES] });
 const LOAD = loadNow(CTX);
-// Whether every worker on the computer is counted: against the machine's cap, or for the load limit's room.
-const COUNT_MACHINE = MACHINE_CAP != null || LOAD.state === 'held';
+// Whether every worker on the computer is counted: against the machine's cap, or for the load limit's or the measured room.
+const COUNT_MACHINE = MACHINE_CAP != null || LOAD.state === 'held' || reserveSet(CTX);
 // A cloud-able ticket takes a local slot only once a local slot stayed free for the whole last pass
 // (local_free_at, written at the end of the spawn loop) and the person is not using the computer.
 const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
@@ -6234,6 +6230,8 @@ const SLOTS_SNAP = {
   memPool: MEM_POOL,
   load: LOAD, paused: running.filter(pausedOnLimit).length + (baseFixPaused(fresh.base_fix) ? 1 : 0),
 };
+// The room measured on this computer (host-pressure.mjs), null with the machine profile's host-reserve-gb unset.
+const PRESSURE = SLOTS_SNAP.pressure = pressureRead(CTX, { running: runningHereOf(SLOTS_SNAP), cap: MACHINE_CAP });
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
 const { machine: MACHINE, workerRoom: WORKER_ROOM, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT, capRoom: CAP_ROOM = Infinity } = SLOTS;
@@ -6380,9 +6378,9 @@ const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && P
 // A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the floor
 // too, a higher Batch priority claim, the §3b cap's room and the load limit's one start, against this
 // pass's starts so far; null: it may.
-const LOAD_ROOM = SLOTS.load?.room ?? Infinity;
+const LOAD_ROOM = Math.min(SLOTS.load?.room ?? Infinity, SLOTS.pressure?.room ?? Infinity);
 const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM && attempts < PRIORITY_ROOM && attempts < CAP_ROOM && attempts < LOAD_ROOM;
-const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts >= LOAD_ROOM ? 'the load limit left one start this pass, which is taken' : attempts >= PRIORITY_ROOM ? PRIORITY_LINE : attempts >= PERSON_ROOM ? PERSON_LINE : attempts >= CAP_ROOM ? `no room left under the §3b cap of ${LIMITS.cap}` : null);
+const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts >= LOAD_ROOM ? `the ${SLOTS.load ? 'load limit' : 'measured host pressure'} left ${LOAD_ROOM === 1 ? 'one start' : `${LOAD_ROOM} starts`} this pass, which ${LOAD_ROOM === 1 ? 'is' : 'are'} taken` : attempts >= PRIORITY_ROOM ? PRIORITY_LINE : attempts >= PERSON_ROOM ? PERSON_LINE : attempts >= CAP_ROOM ? `no room left under the §3b cap of ${LIMITS.cap}` : null);
 // Why no base worker may start this pass, the first of the holds baseFixRoom tests (machineWait: whose next slot).
 const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : lowMemory ? `memory: ${availGB.toFixed(1)}G available, under the ${MIN_AVAIL_GB}G spawn gate`
@@ -6392,34 +6390,11 @@ const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : repoUnlocked ? repoLine
   : PRIORITY_ROOM <= 0 ? PRIORITY_LINE : CAP_ROOM <= 0 ? `no room left under the §3b cap of ${LIMITS.cap}`
   : BASE_REPO.line);
-// Worker cap: adjust from data (worker-cap.mjs). With the machine profile's worker-cap-adjust row on,
-// this pass takes a reading of the computer and may raise or lower the cap in the profile's
-// autopilot-concurrency by one; the new cap binds from the next pass, as this one has counted its slots.
-// Running workers are never stopped. Off (unset), nothing is read or written. AUTOPILOT_WORKER_CAP=off
-// skips it, as every test suite but the one that tests it sets. CAP_HELD is the footer's line naming
-// what held a raise at this reading (nextCap's state.held), or null.
-let CAP_HELD = null;
-if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (() => {
-  const lim = E.concurrencyLimits(E.machineValue('autopilot-concurrency'));
-  const rows = workerCapRows((k) => E.machineValue(k), { cap: lim.cap, def: lim.def });
-  for (const p of rows.problems) sayWait('rerun', `worker cap: ${p} (machine profile)`);
-  if (!rows.on) return;
-  const profilePath = E.machineProfilePath();
-  const mem = readMeminfo() ?? { availGb: Math.round(availGB * 10) / 10, swapGb: null };
-  const openPrs = [fresh, ...otherRepos.map((o) => o.q).filter(Boolean)]
-    .reduce((n, qq) => n + Object.values(qq.tickets ?? {}).filter((t) => prStatusOf(t)?.state === 'OPEN').length, 0);
-  // The cap is the machine's, so busy counts every repo's local workers this pass can read, not only
-  // this batch's.
-  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted), 0);
-  const reading = {
-    busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
-    ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
-    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.inUse === true,
-  };
-  const prev = readCapState(profilePath);
-  const { state, change } = nextCap(prev, reading, rows, lim.cap, PASS_AT, lim.def);
-  CAP_HELD = applyCap({ profilePath, prev, state, change, passAt: PASS_AT, repo: REPO_SLUG, report });
-})();
+// Worker cap: adjust from data (pass/worker-cap-run.mjs). CAP_HELD is the footer's line naming what held a raise, or null.
+const CAP_HELD = adjustCap(CTX, {
+  machineCap: MACHINE_CAP, others: otherRepos, own: fresh, running: running.length + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers, ready: spawnableLocal.length,
+  availGB, swapGb: PRESSURE?.swapGb ?? null, lockQueue: LOCK_QUEUE, seven: READING.seven_day, personUse: PERSON.inUse === true, repo: REPO_SLUG,
+});
 if (BASE && SOURCE && BASE !== SOURCE) {
   const quiet = { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] };
   const fetchBase = (opts) => sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', `refs/heads/${BASE}:refs/remotes/origin/${BASE}`, `refs/heads/${SOURCE}:refs/remotes/origin/${SOURCE}`], opts);
@@ -6433,7 +6408,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       behindMax: BASE_BEHIND_MAX, syncEvery: BASE_SYNC_MS,
       promotionDue: promotionOpens({ promotion: fresh.promotion ?? null, featureMode: fresh.feature === true, epicOn, epicDue: epicDue(fresh), gateBusy },
         (pr) => promotionMerge(pr)?.state === 'MERGED'),
-      gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null) ?? (SLOTS.load && !LOAD_ONE ? SLOTS.load.line : null),
+      gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null) ?? strainHeld(SLOTS),
       registry: REGISTRY, fixKey: BASE_FIX_KEY, fixRoom: baseFixRoom, noFixRoom: noBaseFixRoom(), conflictPerm: E.permission('pr-conflict-unreviewed'),
       push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,
     }),
@@ -6457,10 +6432,9 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         const bytes = (() => { try { return statSync(log).size; } catch { return 0; } })();
         return { raw, text: raw.toString(), recent, bytes };
       },
-      kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
+      kill: ADVANCE_HANDLERS.kill,
       landed: (a) => baseHolds(a.sha),
       'end-try': (a) => {
-        if (a.left && !DRY) noteLimit(a.left.login, a.left.limit);
         const sid = bf?.running;
         endTry(a.outcome, a.path, a.extra);
         recordBaseStopRow(BASE_FIX_KEY, sid, { outcome: a.outcome, extra: a.extra, reaped: a.reaped === true });
@@ -6469,6 +6443,9 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'stop-row': (a) => { recordBaseStopRow(BASE_FIX_KEY, bf?.running, { resume: a.resume }); },
       'fix-login': (a) => loginOf(loginDirOf({ key: BASE_FIX_KEY, login: a.login })),
       lifted: (a) => { WM.rememberModelLimit(CTX, a.limit, a.login); return lifted(a.limit, a.login); },
+      // The login's own limit, or Opus's weekly one where that leaves the try's model nothing to run on.
+      'login-limit': (a) => loginLimit({ login: a.login })
+        ?? (WM.workerModel(bf?.model, CTX.modelLimits, a.login) ? null : WM.modelCap('opus', CTX.modelLimits, a.login)),
       'usage-hold': (a) => { WM.rememberModelLimit(CTX, a.hold, a.hold.login); USAGE_HOLD = LC.withReading(a.hold, loginReading, queue().usage_hold); },
       'usage-stop': () => { usageStop = true; },
       'origin-sha': (a) => sh('git', ['-C', MAIN, 'rev-parse', '--verify', '-q', `origin/${a.branch}`], { tolerant: true }) || null,
@@ -6684,9 +6661,9 @@ let BASE_TOOK = 0, REPAIR_GIVEN = false;
 // The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor and a
 // shadow review's kept slot (localFor: localSlots, less the extra slot where it is not t's).
 // A red base's repair also gets back any slot a base worker started before the loop took from it, but not
-// under the load limit, whose one start that was.
+// under the load limit, whose one start that was, nor past the room measured on the computer.
 const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0)
-  + (isBaseRedRepair(t) && !SLOTS.load ? BASE_TOOK : 0);
+  + (isBaseRedRepair(t) && !SLOTS.load && attempts < (SLOTS.pressure?.room ?? Infinity) ? BASE_TOOK : 0);
 // A red base's repair is held by neither the person-use floor nor a shadow review's kept slot, an
 // overdue review's held resume slot included.
 // The sync try of the PR next to merge is held by a shadow review's kept slot only once that review is
@@ -7036,6 +7013,8 @@ function holdForTalk(key, talk, cause = 'step') {
 const worktreeHold = (why, cause = 'step') => ({ why, cause });
 const pushCause = (r) => (r.unreached || transientPush(r.out) ? 'rerun' : 'step');
 function busyWorktree(t, { push = false } = {}) {
+  const writer = writerHold(t, { state: STATE, bootMs });
+  if (writer) return worktreeHold(writer);
   if (runsInCloud(t)) return null;
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);
@@ -7374,7 +7353,7 @@ const SPAWN_HANDLERS = {
   login: (a, s) => {
     // A round that resumes at a later stage (handoff.mjs resumedStage) commits and pushes, so it asks as
     // such work: on a Codex repo it starts on Claude, whatever that Codex login's state (startPick).
-    const pick = CHAIN && chainTakesTicket(s.t) ? LC.chainPick(CTX, CHAIN) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
+    const pick = CHAIN && chainTakesTicket(s.t) ? LC.chainPick(CTX, CHAIN) : a.checkpoint ? checkpointPick(CTX, s.t.checkpoint) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -7543,7 +7522,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || (usageStop && !CHAIN) || envStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
       cloudAttempts: CTX.cloudAttempts, cloudSlots, cloudRunning: cloudRunning + CTX.cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
-      rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
+      rerun: rerunAllowed.has(t.key), resume: toResume(t), pool: toResume(t) ? resumePool(CTX, t) : null, handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),
     decide: decideSpawn,
     handlers: SPAWN_HANDLERS,
@@ -7555,7 +7534,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
     else EXPEDITE_WHY = frontHeldWhy(verdict);
   }
-  if (isBaseRedRepair(t)) { if (verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, (REPAIR_THROUGH ? null : spawnHeld) ?? (SLOTS.load && !LOAD_ONE ? SLOTS.load.line : null))); else if (BASE_TOOK) REPAIR_GIVEN = true; }
+  if (isBaseRedRepair(t)) { if (verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, (REPAIR_THROUGH ? null : spawnHeld) ?? strainHeld(SLOTS))); else if (BASE_TOOK) REPAIR_GIVEN = true; }
   if (DEC.verdict(t, verdict, busyNow.get(t.key))) break;
   FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
@@ -7567,9 +7546,11 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }
   if (verdict?.type !== 'start') { if (verdict?.why) passedOver[t.key] = verdict.why; continue; }
   startedNow.add(t.key);
-  if (verdict.how === 'resume' || verdict.how === 'handoff') {
+  // The starts that carry on in the ticket's own worktree (pass/start-local.mjs).
+  const carryOn = { resume: resumeKilled, checkpoint: startFromCheckpoint, handoff: spawnHandoff }[verdict.how];
+  if (carryOn) {
     // eslint-disable-next-line no-await-in-loop
-    DEC.launched(t, verdict.how === 'resume' ? await resumeKilled(CTX, t) : await spawnHandoff(CTX, t, verdict.pick));
+    DEC.launched(t, await carryOn(CTX, t, verdict.pick));
     if ((usageStop && !CHAIN) || envStop) break;
     continue;
   }
@@ -7635,6 +7616,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
+  // Held by its account's owner alone, it gives back the slot it took for the next ticket.
+  if (started.pool) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); DEC.launched(t, 'pool_held'); attempts -= 1; continue; }
   if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = true; break; }
   ({ pick } = started);
   const { pre } = started;
@@ -7706,10 +7689,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // late push (lateCloudPush below).
   // Only once the round is recorded: a refused write leaves last_round, and a resume file kept beside
   // it is what still rules out resuming that round on the next pass (resumeCheck).
-  // A worker starting at Stage 0 writes its own handoff briefing; an earlier round's must not stand in for it.
-  if (existsSync(handoffPath(STATE, t.key))) renameSync(handoffPath(STATE, t.key), `${handoffPath(STATE, t.key)}.old`);
-  // So does its resume file: desk-ticket resumes from one it finds, and this round was not resumed.
-  if (!resumed.stage && existsSync(workerResumePath(STATE, t.key))) renameSync(workerResumePath(STATE, t.key), `${workerResumePath(STATE, t.key)}.old`);
+  setAsideRound(STATE, t.key, { resume: !resumed.stage });
   // A ticket first spawned before spawned_at was recorded keeps its earliest round's start: that
   // round's log was moved aside above, and the history measures from it.
   const now = new Date().toISOString();
@@ -7783,7 +7763,7 @@ const capFull = (b) => Number.isFinite(b.room) && b.room <= ticketSlots;
 // A cloud session holds no local slot, so only the workers on this computer are counted here.
 const localNow = localKeys();
 const capHolder = localNow.length + (baseFixLive ? 1 : 0) >= concurrency ? null
-  : capFull(MACHINE) ? (MACHINE.load ? "the computer's load limit" : MACHINE.line === memLine ? "the machine's memory reservations" : "the machine's worker cap")
+  : capFull(MACHINE) ? (MACHINE.load ? "the computer's load limit" : MACHINE.pressure ? "the computer's measured room" : MACHINE.line === memLine ? "the machine's memory reservations" : "the machine's worker cap")
   : capFull(REPO) ? "the repo's worker cap" : null;
 const slotHolders = [...localNow, ...(baseFixLive ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
 const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFrom.attempts;
@@ -9380,7 +9360,7 @@ if (!DRY) {
 // and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
 // A shadow review past its hold limit (SHADOW_OVERDUE) is not bound by the batch's own number (`batch`); the §3b cap binds both.
 const reviewRoom = ({ batch = true } = {}) => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
-  : HEALTH.budgetHold ? HEALTH.budgetHold.text : TIMED.hold ? TIMED.hold
+  : HEALTH.budgetHold ? HEALTH.budgetHold.text : TIMED.hold ? TIMED.hold : REVIEW_POOL ? REVIEW_POOL
   : lowMemory || usageStop || CHAIN || envStop || MAINT.hold || repoUnlocked || (LOAD_ONE && !borrowLock) || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || attempts >= CAP_ROOM || (batch ? attempts >= reviewSlots() : attempts >= PERSON_ROOM) ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
@@ -9487,13 +9467,12 @@ if (!DRY) {
           });
         })(),
       });
-      if (SHADOW_LIMIT.bad) out.push(SHADOW_LIMIT.bad);
-      if (sr.line) out.push(sr.line);
       const ahead = shadowKept && slotFull.length && sr.started.find((i) => i.key === SHADOW_AHEAD.key && i.pr === SHADOW_AHEAD.pr);
-      if (ahead) out.push(shadowFirstLine(ahead, slotFull[0]));
-      if (sr.summary) out.push(...sr.summary);
+      out.push(...[SHADOW_LIMIT.bad, sr.line, ahead && shadowFirstLine(ahead, slotFull[0]), ...(sr.summary ?? [])].filter(Boolean));
     } catch (e) { out.push(`shadow reviews: not run (${String(e?.message ?? e).split('\n')[0]})`); }
   }
+  out.push(...independentStep(CTX, { tickets: eligible.filter((t) => !startedNow.has(t.key)), hold: USAGE_HOLD || usageStop, repo: GH_REPO ?? REPO_SLUG, repoDir: LEDGER_AT.repoDir,
+    full: () => SOFT.defer('independent activity: none is started') || HEALTH.budgetHold || TIMED.hold || lowMemory || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 }));
   // An audit's or shadow review's preflight the usage limit refused held the batch after the save.
   saveUsage();
 }

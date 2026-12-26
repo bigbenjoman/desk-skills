@@ -21,7 +21,8 @@ export function checksBox({ key, wt, state, paths, run, platform = process.platf
   rmSync(runDir, { recursive: true, force: true });
   const home = join(runDir, 'home');
   const tmp = join(runDir, 'tmp');
-  const codexHome = join(dir, 'codex-home');
+  // This run's own, as another's checks may run meanwhile, and outside `runDir`, where the checks could write it.
+  const codexHome = join(dir, `${key}.codex-home`);
   for (const d of [home, tmp, codexHome]) mkdirSync(d, { recursive: true });
   const lockDir = process.env.DESK_LOCK_DIR || '/tmp';
   writeFileSync(join(codexHome, 'config.toml'), checksProfile([realOr(runDir), realOr(lockDir)]));

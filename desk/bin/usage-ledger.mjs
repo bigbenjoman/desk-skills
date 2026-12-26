@@ -60,6 +60,10 @@
 //                  dollars already hold the seat's (ticketRunCost); a Codex seat's line has no dollars
 // A call that left no result event has null tokens and dollars with `why`, as a session does.
 //
+// And a line for each claim that has ended (recordDebits), with neither a `run` nor a `call`: { v, id, at (when
+// it ended), debit (its token), repo, ticket, activity, session, pool, reserved, spent, outcome }, `reserved` and
+// `spent` the units of each of its pool's windows, `spent` null where nobody knows it.
+//
 // Ledger figures stay on this computer: they are read here and in the terminal only, never in a PR
 // body, a commit message or a Jira comment.
 //
@@ -114,6 +118,7 @@ import {
 } from './queue-ledger.mjs';
 import { FINISHED } from './queue-states.mjs';
 import { INSUFFICIENT, capacityEstimate, keyOf, monthUse, readingsOf } from './quota-snapshot.mjs';
+import { readClaims, tokenOf } from './run-claims.mjs';
 import { seatRows } from './seat-usage.mjs';
 import { callEvents } from './triage-log.mjs';
 import { windowEvents } from './usage-pace.mjs';
@@ -599,6 +604,21 @@ export function recordCloudUsage(stateDir, { queue, cwd, path = usageLogPath(), 
     return collectCloudUsage({ cwd, stateDir, repo: basename(repoDir), batch: batch === STANDING ? null : batch, tickets, append, ...opts });
   } catch (e) {
     return [`cloud usage: this batch's usage refs could not be collected (${String(e?.message ?? e).split('\n')[0]})`];
+  }
+}
+
+// Writes the line of each ended claim (run-claims.mjs) in lease folder `dir`: what it held of its pool and
+// what it spent, once for each claim and epoch, and again once a spend nobody knew is given. A write that
+// fails is made by the next call, as an ended claim is kept until its spend is known and for a week after.
+// -> the report lines, never a figure. Never throws.
+export function recordDebits({ dir, path = usageLogPath(), waitMs = LOCK_WAIT_MS } = {}) {
+  try {
+    appendOnce(path, readClaims(dir).claims.filter((c) => c.state === 'ended').map((c) => ({
+      id: `debit:${tokenOf(c)}:${c.spend === null ? 'unknown' : 'spent'}`, v: 1, at: c.ended_at, debit: tokenOf(c), repo: basename(c.repo_dir), ticket: c.ticket, activity: c.activity, session: c.session,
+      pool: c.pool, reserved: c.debit, spent: c.spend, outcome: c.outcome })), waitMs);
+    return [];
+  } catch (e) {
+    return [`usage ledger: the ended claims' lines could not be written (${String(e?.message ?? e).split('\n')[0]})`];
   }
 }
 

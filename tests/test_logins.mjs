@@ -5,7 +5,7 @@
 // signed-in and signed-out; no fixture token in anything shown; rule changes through the CLI. A
 // scratch HOME only; nothing reads this computer's logins.
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -733,6 +733,67 @@ t('DS-1275 an empty Repos table still holds the pins, so no list migrates again'
 const twoGo = parseSubscriptions(GO_FILE.replace('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `unused` |',
   '| `opencode-go` | `opencode-go` | `~/a/opencode-go.key` | `unused` |\n| `opencode-go` | `bench` | `~/b/bench.key` | `unused` |').replace(/\n## OpenCode Go[\s\S]*?\n\n(?=## Repos)/, '\n'));
 t('DS-1275 the bench key takes a free name where its own and bench are taken', `${twoGo.errors.length} ${L.withBenchGo(twoGo, '/k/opencode-go.key').go.map((g) => g.name).join(',')}`, '0 opencode-go,bench,bench-2');
+
+// AC4 AC5: another Claude login is never made the default while the current one is at a usage
+// limit (its newest reading at 100% with the reset ahead, or the limit the pass noted for it), through
+// setDefault and setCodingDefault, with usage-probe.mjs loginLimit reading fixture usage. Once nothing
+// shows a limit, the change goes through as before.
+{
+  const { loginLimit, noteLimit } = await import('../desk/bin/usage-probe.mjs');
+  const U = join(T, 'usage-1838');
+  const reset = () => { rmSync(U, { recursive: true, force: true }); mkdirSync(U, { recursive: true }); };
+  const ahead = Math.floor(Date.now() / 1000) + 3600;
+  const reading = (utilization, resetsAt) => writeFileSync(join(U, 'probe.log'), `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { seven_day: { utilization, resetsAt }, five_hour: { utilization: 0.2, resetsAt } } } })}\n{"type":"result","is_error":false}\n`);
+  const subs = parseSubscriptions('| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `own` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n');
+  const limitOf = (l) => loginLimit({ dir: U, login: l });
+  const tryDefault = (who) => { try { const r = L.setDefault(subs, { tool: 'claude', who, limitOf }); return `${r.login.name} was ${r.was?.name ?? 'none'}`; } catch (e) { return e.message; } };
+  const refusal = /^logins: claude own is at the weekly usage limit until \d{4}-\d\d-\d\d \d\d:\d\d UTC, and desk does not rotate Claude logins around a usage limit: it stays the default until then$/;
+  reset();
+  reading(1, ahead);
+  const full = tryDefault('b');
+  t('DS-1838 AC4 with the default\'s newest reading at 100%, another Claude login is refused as the default', refusal.test(full), true);
+  t('DS-1838 AC4 the refusal is one line', full.includes('\n'), false);
+  let coding;
+  try { coding = L.setCodingDefault(subs, L.numbered(subs).find((s) => s.tool === 'claude' && s.name === 'b'), { limitOf }).text; } catch (e) { coding = e.message; }
+  t('DS-1838 AC4 subscription default coding refuses it the same way', refusal.test(coding), true);
+  t('DS-1838 AC4 making the limited login the default again is no rotation, and goes through', tryDefault('own'), 'own was none');
+  reset();
+  noteLimit({ tool: 'claude', name: 'own', configDir: null }, { type: 'seven_day', resetsAt: ahead }, U);
+  t('DS-1838 AC4 a limit the pass noted for the default refuses it too, with no reading', refusal.test(tryDefault('b')), true);
+  reset();
+  reading(1, ahead);
+  const sevenHoursAgo = (Date.now() - 7 * 3600 * 1000) / 1000;
+  utimesSync(join(U, 'probe.log'), sevenHoursAgo, sevenHoursAgo);
+  t('DS-1838 AC4 a full reading in a log over six hours old, its reset still ahead, refuses it too', refusal.test(tryDefault('b')), true);
+  reset();
+  reading(0.4, ahead);
+  t('DS-1838 AC5 with the default under its limit, the change goes through as before', tryDefault('b'), 'b was own');
+  reset();
+  reading(1, Math.floor(Date.now() / 1000) - 60);
+  t('DS-1838 AC5 a full reading whose reset has passed holds nothing', tryDefault('b'), 'b was own');
+  reset();
+  t('DS-1838 AC5 with no reading at all, the change goes through', tryDefault('b'), 'b was own');
+  t('DS-1838 AC5 a caller that reads no usage changes it as before', L.setDefault(subs, { tool: 'claude', who: 'b' }).login.name, 'b');
+
+  // AC1: heldLimit, which a cloud session's hold reads: the limit above, or a reset kept on its record.
+  const { heldLimit } = await import('../desk/bin/usage-probe.mjs');
+  const iso = (secs) => new Date(secs * 1000).toISOString();
+  const weekly = ahead + 3 * 86400;
+  const held = (...kept) => { const h = heldLimit({ dir: U, login: null, kept }); return h ? `${h.type} ${h.resetsAt - ahead}` : 'none'; };
+  const age = () => utimesSync(join(U, 'probe.log'), sevenHoursAgo, sevenHoursAgo);
+  reset();
+  reading(1, weekly);
+  age();
+  t('DS-1838 AC1 a full weekly reading over six hours old, its reset ahead, still holds with nothing kept', held(), `seven_day ${3 * 86400}`);
+  reset();
+  t('DS-1838 AC1 with no reading, a kept reset still ahead holds until the latest of them', held(undefined, iso(ahead), iso(weekly)), `unknown ${3 * 86400}`);
+  t('DS-1838 AC1 a kept reset that has passed holds nothing', held(iso(ahead - 7200)), 'none');
+  t('DS-1838 AC1 nor does nothing kept', held(undefined, null), 'none');
+  reading(0.4, weekly);
+  t('DS-1838 AC1 a recent reading under the limit releases a kept reset: it lifted early', held(iso(weekly)), 'none');
+  age();
+  t('DS-1838 AC1 one over six hours old does not', held(iso(weekly)), `unknown ${3 * 86400}`);
+}
 
 // ---- DS-1871: the allowances the subscriptions draw on, one per kind and account
 const pooled = parseSubscriptions(['| Tool | Name | Folder | Account | Rule |', '|---|---|---|---|---|', '| `claude` | `a` | `~/p/a` | `me@x.io` | `default` |', '| `claude` | `b` | `~/p/b` | `Me@X.io` | `unused` |',

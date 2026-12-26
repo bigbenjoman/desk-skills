@@ -295,8 +295,30 @@ recorded. The ticket's cost is unknown while any part of it is. Terminal only: i
 lines and records the model router's assessment and both recommendations beside each fresh local build,
 once `model-router.json` has an `observe` block naming its activation and retention. Every other
 start gets a skip, and so does every start while it is off, before its activation or past its window.
+Each run also reads the passes recorded since the last, those that started nothing included, and records
+a route for every activity from intake to recovery (`desk/bin/model-router-activity.mjs`): software where
+it needs no model, else the first route `model-router.json`'s `router.activities` approves for it that
+passes every check, else a hold with each route's reasons and next check. It sends nothing for them and
+changes no start.
 `--audit [<KEY>]` joins each start with what was recorded, the effective route `unobserved` where no
 init confirmed one.
+Each recorded route also carries its plan's `allowance_price` (`desk/bin/allowance-price.mjs`): the share
+of the API price its allowance is worth, 0 while it would otherwise expire unused and 1 from its reserve
+line, with the window that sets it, or null with the reason where no recent reading gives one. An
+endpoint plan's is always null. The optional `allowance` block in `model-router.json`'s `router` sets the
+reserve lines, the band and the oldest usable reading. No start or usage hold reads it, and of the
+recommendations only the economic one below does.
+Each observed start, and each ticket of a pass with a build ahead of it, also has an `economic` pick
+(`desk/bin/model-router-rank.mjs`): every route in this computer's Models data that a plan covers and that
+passes the hard checks, ranked by the cost of its allowance plus the value of its time, over its measured
+chance of passing at the ticket's difficulty. The difficulty is Jev's where it is sure, else the triage
+size. `figures` beside it holds each route's coding score (never used as the chance), price, time and
+allowance, with their dates. It needs an `economics` block in `model-router.json`'s `router`, which only a
+person sets: `value_of_time_gbp_per_hour`, `allowance_rate` (pounds charged for each pound of API price
+drawn from a plan at its reserve line), `order` (the approved fixed order of route ids) and `data_handling`
+by provider. With either amount unset, or any figure of a route that passed missing, the pick is the first
+route in `order` that passed, or a hold, and `missing` says why; no value is guessed. A provider with no
+`data_handling` has no eligible route. It changes no start.
 `node ~/.claude/desk/bin/model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]`
 prints that join as evidence: Jev and control agreement, each recommendation against the drawn and,
 separately, the effective route (one the start did not run is unobserved), counts by workload tier and
@@ -308,7 +330,7 @@ interval, and a verdict: `inconclusive`, `no_go`, or `eligible_for_confirmation`
 `node ~/.claude/desk/bin/model-router-chance.mjs [--scores <scores.json>] [--json]` prints each route's
 chance of passing first time, by issue type and size: the share of this repo's finished tickets whose first
 attempt merged with no other attempt and no fix try that could change code. Attempts cut short by a usage limit, an outage or the machine are left out
-and counted apart, and a ticket whose model no init event confirmed is left out. Under 20 finished tickets
+and counted apart, and a ticket whose model neither an init event nor a Codex session's own log confirmed is left out. Under 20 finished tickets
 in the last 90 days the chance is unknown; `model-router.json`'s optional `chance` block
 (`{"min_tickets": 20, "window_days": 90}`) changes both. A public coding score, from this computer's Models
 snapshot or the `--scores` file, is shown beside it and never used in it. No start reads any of this.
@@ -317,6 +339,14 @@ and with no provider call: `prepare --spec <spec.json> --tasks <tasks.json> --ou
 approved disagreements, thresholds, digests and exposure limits before any outcome; `run --out <dir>
 --synthetic <endpoint.json>` is a fixture trial, each arm's attempts in throwaway workspaces with blind
 sheets; and `report --out <dir>` writes both reports there, never to the live bench results ledger.
+`desk/bin/model-router-trial.mjs freeze --out <dir> --opus <route id> --kimi <route id>` runs nothing: it
+writes this repo's last 14 days of tickets to `replay.json`, redacted, and `model-router-report.mjs --replay
+<replay.json>` compares routing policies on it: what ran, the two fixed routes, the control, Jev and economic picks,
+and Auto Model Router, which is described with its version and licence and never run. For each issue type and
+size it gives accepted heads per worker hour and per pound at API prices, the share accepted first time, and
+their 95% intervals, with a simulated queue delay and idle minutes. A pick that did not run is estimated from
+the tickets that did run on that route, and with under five of them the policy's figures there are withheld.
+Its best verdict is `eligible_for_confirmation`, never a win, and no start reads it.
 `desk/bin/model-router-paid.mjs run --out <dir>` runs the same plan on the provider, started by hand
 and only behind the person's `approval.json` beside the plan. That file binds the plan digest, the
 desk revision, the routes, the fixed provider endpoints and prices, and each charged account's
@@ -544,8 +574,9 @@ ticket) the pass ends it: it runs `claude archive <id>` where `claude --help` li
 sends it no message, since a session with nothing left to do needs no stop and a message would run on
 the login it started on, which new work may have moved off at its limit. Either way it records it as
 ended in the repo's `cloud-archived.json` with its branch's head on origin then. A fix try for a live
-session whose login is not the one new work starts on, and is at its limit, is not sent to it: the session is recorded abandoned, and the try goes to
-a new writer once it is archived. A try held only on that archive for more than 30 minutes (from the
+session whose login is not the one new work starts on, and is at its limit, is not sent to it until
+that login's reset: the try stays queued for its own session, never handed to a writer on another
+Claude login. A try held only on that archive for more than 30 minutes (from the
 later of the session's abandon and the try's queueing) runs on this computer once a local slot is free,
 and the pass says so in one line; the session stays on needs-you's archive list, no longer as the
 person's step. One that may go only to the cloud (cloud-able while you're using this computer) keeps
@@ -586,7 +617,10 @@ idle with no PR and no branch on origin, §3b "Nudge an idle cloud session after
 nudge, its session is recorded abandoned and listed for archiving, as `queue.mjs stop` does, and its
 ticket is parked as a **stuck cloud start** with its session link, which puts it on needs-you;
 `queue.mjs requeue <KEY>` starts it again in a new session. A session not named idle is left alone,
-and the supervisor's passes name none.
+and the supervisor's passes name none. While a session with no PR has its login at a usage limit (and
+new work runs on another), it is neither nudged, retried, parked nor called stuck: it waits for that
+reset (`cloud.held_until`), and each of those waits then runs in full from it. A kept reset holds until
+it passes, unless a reading under six hours old shows that login under its limit.
 
 **The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
 computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held

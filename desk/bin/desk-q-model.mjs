@@ -161,6 +161,7 @@ import {
   readCosts,
 } from './costs.mjs';
 import * as CT from './cut-text.mjs';
+import { dayText } from './day-keys.mjs';
 import { tookForPerson } from './decisions.mjs';
 import {
   availableGiB,
@@ -273,6 +274,7 @@ import {
   headroom,
   heldLoad,
   machinePaused,
+  strainCopy,
   weightedRoom,
   workerGB,
 } from './desk-q-room.mjs';
@@ -370,6 +372,7 @@ import {
   refresh as refreshLevers,
   whereOf,
 } from './levers-refresh.mjs';
+import * as Owners from './login-owners.mjs';
 import {
   CODES_ON,
   GO,
@@ -381,11 +384,9 @@ import {
   codexAuthPath,
   defaultLogin,
   defaultOf,
-  goModelCommand,
   groupByAccount,
   loginAccount,
   loginLabelOf,
-  migrateLogins,
   multiAccount,
   numbered,
   readSubscriptions,
@@ -422,6 +423,7 @@ import {
   itemKey,
   leaseTrialCount,
   liveClaim,
+  loginOwnerCount,
   macosWaitCount,
   needsCount,
   parkClaim,
@@ -3060,9 +3062,6 @@ const AWS_SERVICE = {
   'AWS Cost Explorer': ['Cost reports', 'Cost Explorer'],
   Tax: ['Tax', 'Tax'],
 };
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// "2027-03-31" -> "31 Mar 2027"; anything else as it is.
-const ymdText = (s) => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s ?? ''); return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : String(s ?? ''); };
 
 // A name's AWS lines for `period`, its profiles' merged by service, largest use first and tax last.
 const awsLinesOf = (cache, name, period) => [...(awsByName(cache?.aws, period)[name]?.lines ?? [])]
@@ -3097,7 +3096,7 @@ function awsParts(lines, mine) {
     ? `Credits cover all ${used} of this month's use so far. It becomes a charge when they run out.`
     : `Credits covered ${credits} of ${used} of this month's use so far. The rest was charged.`)];
   const saved = mine.filter((e) => e.credit?.usd != null);
-  notes.push(...(saved.length ? saved.map((e) => ({ tag: '◌ balance', sgr: GREY, text: [[`Credit left was ${usd(e.credit.usd)} on ${ymdText(e.credit.entered)}, ending ${ymdText(e.credit.ends)}.`, null]] }))
+  notes.push(...(saved.length ? saved.map((e) => ({ tag: '◌ balance', sgr: GREY, text: [[`Credit left was ${usd(e.credit.usd)} on ${dayText(e.credit.entered)}, ending ${dayText(e.credit.ends)}.`, null]] }))
     : [{ tag: '◌ balance', sgr: GREY, text: [["Credit left is unknown: AWS doesn't report it. Add the balance and end date in desk-setup.", null]] }]));
   return { lines: out, notes };
 }
@@ -3495,7 +3494,7 @@ const checkKey =(tool, configDir) => `${tool} ${configDir ?? defaultLogin(tool).
 // following: [slug], bySlug: Map(slug -> its repoSubscription) }, `following` the repos on the Claude
 // default; no pins and an empty `bySlug` when the rows cannot be read.
 function loginUses(subs = readSubscriptions(subscriptionsPath())) {
-  const moved = migrateLogins(subs.logins);
+  const moved = Logins.migrateLogins(subs.logins);
   let subsOf = [];
   try { subsOf = repoSubscriptions({ repoSubscription }, subs); } catch { /* no repo rows: nothing pinned */ }
   return { defaults: { claude: defaultOf(moved, 'claude'), codex: defaultOf(moved, 'codex') },
@@ -3570,10 +3569,11 @@ export function usageTable(repos, now, checked = null, keep = []) {
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
   for (const x of claude) Object.assign(x, { limit: limitOf(x, now), fullUntil: Full.untilOf(x.login, now) });
+  const pool = Owners.tagRows(claude, listedSubs(), (x) => x.login.account ?? rowAccount(x).email, now);
   const all = numberRows(repos, claude, codex, now);
   let roles = [];
   try { const s = listedSubs(); if (s) roles = subscriptionRoles(s, [...new Set(repos.map((r) => r.slug).filter(Boolean))]).repos; } catch { /* unreadable pins: none */ }
-  return { claude, codex, all, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all, now) };
+  return { claude, codex, all, pool, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all, now) };
 }
 
 // The subscriptions as `desk-env subscription list` reads them, the bench's OpenCode Go key included, or
@@ -3855,7 +3855,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     : [...fitCell(windowCell(x, 'five_hour', now), U_5H), ...fitCell(windowCell(x, 'seven_day', now), U_7D), ...fitCell(windowCell(x, 'monthly', now), U_MONTH),
       ...fitCell([subWorkers(x.workers)], U_WORKERS)];
   const [m, mk] = modelRun(x);
-  const segs = [['  ', null], ...fitCell([[x.n == null ? '' : String(x.n), null]], U_NO), ...fitCell([[cut(rowLabel(x), cols.name - 1), null]], cols.name),
+  const segs = [['  ', null], ...fitCell([[x.n == null ? '' : String(x.n), null]], U_NO), ...fitCell(Owners.nameCell(x, rowLabel(x), cols.name, GREY, WARN), cols.name),
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
@@ -4054,7 +4054,7 @@ const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
 // How to give the OpenCode Go subscription being added its key, and what the last key check found.
 function goAddPanel(a, w) {
   const path = a.login.folder;
-  const roles = [...(CODES_ON.includes(GO) ? [[' To code with it, give it a benched model ', null], [goModelCommand(a.n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] : []),
+  const roles = [...(CODES_ON.includes(GO) ? [[' To code with it, give it a benched model ', null], [Logins.goModelCommand(a.n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] : []),
     ...(REVIEWS_ON.includes(GO) ? [[' Press ', null], ['r', BOLD], [' on it to review with it.', null]] : [])];
   const found = a.checkedAt == null ? null
     : a.key === 'refused' ? `OpenCode refused the key (${a.keyWhy?.replace(/^OpenCode answered /, '') ?? 'not valid'}). Save a new one in the file.`
@@ -4152,7 +4152,7 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const key = t.claude.length <= 1 && t.codex.length <= 1
     ? leadLines('  ', [['If you have another Claude or Codex subscription, add it to code or review on it, or pin repos to it. Nothing moves to another subscription on its own. Press ', null], ['a', BOLD], [' to add a login.', null]], w)
     : [];
-  const notes = all.map(fixNote).filter(Boolean);
+  const notes = [...all.map(fixNote), Owners.usageNote(u.pool, GREY, WARN)].filter(Boolean);
   const unread = t.claude.filter((x) => inUse(x.login) && !unusable(x) && x.reading?.at == null);
   if (unread.length) {
     const probed = probedBy();
@@ -4264,7 +4264,7 @@ function accountLines(t, rows, selected, w) {
   let gone = null;
   try { gone = readSubscriptions(subscriptionsPath()).removed.find((r) => r.tool === 'claude' && r.dir === defaultLogin('claude').dir) ?? null; } catch { /* unreadable: said as not added */ }
   const said = !gone ? `${unpinned} isn't one of desk's accounts yet. Press `
-    : `${unpinned} was removed from desk's accounts ${gone.at ? `on ${ymdText(gone.at)}` : '(the date was not recorded)'}, when accounts were pinned. Press `;
+    : `${unpinned} was removed from desk's accounts ${gone.at ? `on ${dayText(gone.at)}` : '(the date was not recorded)'}, when accounts were pinned. Press `;
   return [...leadLines('  ', [['Desk keeps its own sign-ins, so switching account in your own Claude Code changes nothing here.', GREY]], w),
     ...(x?.login?.tool === 'claude' && x.login.account ? leadLines('  ', [[`${x.login.account} signs in for desk through ${x.login.folder}.`, GREY]], w) : []),
     ...(unpinned ? leadLines('  ', [[said, GREY], ['a', BOLD], [gone ? ' to add it again.' : ' to add it.', GREY]], w) : [])];
@@ -4340,13 +4340,12 @@ function holdCopy(h, g, now = Date.now()) {
         then: `Workers start once you step away. To start them now, run: ${PERSON_OFF}` };
     }
     case 'machine': return { what: 'every worker this computer allows is running.', grey: true, then: NOTHING };
-    case 'load': return { what: `this computer's processors are overloaded${h.numbers ? `: ${loadWords(h.numbers)}` : ''}.`, grey: true, then: 'Nothing to do: workers start once the load drops, and the running ones carry on.' };
     case 'repo-cap': return { what: 'this repo is running as many workers as its cap allows.', grey: true, then: NOTHING };
     case 'memory': {
       const free = gb(h.numbers?.availGB), need = gb(h.numbers?.minAvailGB);
       return { what: `the computer is low on memory${free && need ? ` (${free} free, ${need} needed to start a worker)` : ''}.`, grey: true, then: 'Nothing to do: workers start once memory frees up.' };
     }
-    case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
+    case 'harm': case 'load': case 'pressure': case 'pool': return strainCopy(h);
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
     case 'spawn-hold': case 'github-budget': {
       const end = holdEnd(h.detail), until = end && Number.isFinite(+end) ? ` until ${todayOrDay(+end, now)}` : '';
@@ -4547,7 +4546,7 @@ function oldCodeNotes(shown) {
 // grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
 // The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
-const SPAWN_HOLDS = new Set(['memory', 'harm', 'load', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'load', 'pressure', 'pool', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
@@ -4730,12 +4729,12 @@ function handOverNote(r) {
 }
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
-// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question and the wait on
-// macOS, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
+// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, the wait on
+// macOS and the subscriptions with no owner, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
 // put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
 // line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
 export function homeNeeds(repos, now) {
-  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now)].filter(Boolean);
+  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now), loginOwnerCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
     if (!seen.has(r.slug)) {
@@ -5239,7 +5238,7 @@ export function startHold(r, t) {
   // The last pass's hold on every spawn (capNow) on a slot holds it whatever slot is free. The pass
   // records that as slots, so a memory hold on every spawn is named only from its held_by, above.
   const h = r.live ? r.stall?.hold : null;
-  if (h && ['machine', 'load', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
+  if (h && ['machine', 'load', 'pressure', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
   // A pass that started anything (a cloud session, the load limit's one worker) records no hold on every
   // spawn, so the load is read here for the tickets still waiting on it.
   const load = r.live && r.machine && loadRoom(r.machine.running - (r.machine.paused ?? 0)) === 0 ? remember(['desk-q load'], () => heldLoad()) : null;

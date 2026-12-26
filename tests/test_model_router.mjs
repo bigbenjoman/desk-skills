@@ -64,7 +64,13 @@ for (const [name, b, want] of [
   ['a rule bound with min above max', block({ rules: [{ id: 'r', when: { ambiguity: { min: 0.8, max: 0.2 } }, prefer: OPUS }] }), 'rules'],
   ['two rules with one id', block({ rules: [{ id: 'r', when: { complexity: ['low'] }, prefer: OPUS }, { id: 'r', when: { complexity: ['high'] }, prefer: SONNET }] }), 'rules'],
   ['a threshold above 1', block({ threshold: 1.5 }), 'threshold'],
+  ['an activity nobody knows', block({ activities: { gardening: { routes: [OPUS] } } }), 'activities'],
+  ['routes for an activity software alone does', block({ activities: { release: { routes: [OPUS] } } }), 'activities'],
+  ['an activity route no candidate names', block({ activities: { review: { routes: ['claude/x@claude-code:low'] } } }), 'activities'],
+  ['an activity with no route', block({ activities: { review: { routes: [] } } }), 'activities'],
+  ['sensitive handling with no list', block({ sensitive: {} }), 'sensitive'],
 ]) t(`policy invalid: ${name}`, checkPolicy(b).invalid, want);
+t('DS-1895 the activity blocks change the digest only where they are set', `${load(block()).digest === load(block({ activities: undefined })).digest} ${load(block()).digest === load(block({ activities: { review: { routes: [OPUS] } } })).digest}`, 'true false');
 t('a policy with no rules and no threshold is valid', checkPolicy(block({ rules: undefined, threshold: undefined })).invalid, undefined);
 
 const dir = scratch('model-router-');
@@ -107,6 +113,13 @@ t('AC2 insufficient context', reasons({ model: 'claude-sonnet-4-5' }, unread, { 
 t('AC2 an endpoint model with no recorded window', reasons({ provider: 'opencode-go', model: 'glm-5' }, () => ({ allowance: 'ok', bench: 'passed' })).excluded.join(), 'context_unknown');
 t('AC2 exhausted allowance', reasons({}, () => ({ allowance: 'exhausted', bench: 'passed', why: 'full' })).excluded.join(), 'allowance_exhausted');
 t('AC2 disallowed provider handling', reasons({ data_handling: 'trains-on-input' }).excluded.join(), 'handling_disallowed');
+t('DS-1895 AC2 a Fable route is prohibited', reasons({ model: 'claude-fable-5-1' }).excluded.join(), 'model_prohibited');
+t('DS-1895 AC2 a provider paid per use has no approved spend', reasons({ provider: 'gateway', model: 'glm-5' }, () => ({ allowance: 'ok', bench: 'passed' })).excluded.join(), 'context_unknown,spend_unapproved');
+{
+  const both = (sensitivity) => { const r = run(P, S, null, { sensitivity }); return [r.control.route, r.jev.route, r.eligibility[0].excluded.join()]; };
+  t('DS-1895 AC2 neither arm recommends a route for a sensitive ticket, or one not known to be ordinary, the policy naming none', JSON.stringify(['sensitive', 'unknown'].map(both)), JSON.stringify(Array(2).fill([null, null, 'sensitive_disallowed'])));
+  t('DS-1895 AC2 ... and both do for an ordinary one', both('ordinary').join(), `${OPUS},${OPUS},`);
+}
 t('AC2 a bench that has not passed', reasons({ provider: 'opencode-go', model: 'glm-5' }, () => ({ allowance: 'unread', bench: 'unpassed', why: 'no bench report' })).excluded.join(), 'bench_unpassed,context_unknown');
 t('AC2 every failing check is reported, in order', reasons({ evidence: undefined, harness: 'x', tools: [] }).excluded.join(), 'evidence_missing,harness_unsupported,tools_insufficient');
 t('AC2 an endpoint whose key or allowance cannot be read is unusable', reasons({}, () => ({ allowance: 'unusable', bench: 'passed', why: 'no key' })).excluded.join(), 'endpoint_unusable');
@@ -125,7 +138,7 @@ t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy,
   const codex = (r) => ({ readings: { claude: () => null, codex: () => r } });
   const CODEX = cand({ provider: 'codex', model: 'gpt-6.1-sol' });
   const empty = { five_hour: null, seven_day: null, at: null, none: [] };
-  t('readStanding: a Claude route with no local reading is unread', JSON.stringify(readStanding(cand(), NOW, claude(empty))), '{"allowance":"unread"}');
+  t('readStanding: a Claude route with no local reading is unread', readStanding(cand(), NOW, claude(empty)).allowance, 'unread');
   t('readStanding: a Claude route whose window has room is ok', readStanding(cand(), NOW, claude({ ...empty, seven_day: { utilization: 0.4, resetsAt: SOON } })).allowance, 'ok');
   const fullClaude = readStanding(cand(), NOW, claude({ ...empty, five_hour: { utilization: 1, resetsAt: SOON }, seven_day: { utilization: 0.5, resetsAt: SOON } }));
   t('readStanding: a Claude route with a full window is exhausted, saying which', `${fullClaude.allowance} ${fullClaude.why}`, `exhausted the five_hour window is at 100% until ${new Date(SOON * 1000).toISOString()}`);
@@ -220,7 +233,9 @@ for (const [name, a, want] of [
 }
 const fbOut = run(P, S, null, { fallback: 'claude/claude-haiku-5-5@claude-code:low' });
 t('AC3 a fallback no candidate names is recorded with no eligibility', `${fbOut.fallback.route} ${fbOut.fallback.eligible}`, 'claude/claude-haiku-5-5@claude-code:low null');
-t('AC3 a fallback that differs from the control diverges as a fallback', JSON.stringify(fbOut.diverges), '{"reason":"fallback"}');
+t('DS-1895 AC3 ... and not recommended: the static order\'s first eligible route is, marked so', `${fbOut.jev.status} ${fbOut.jev.route} ${fbOut.jev.unqualified}`, `fallback ${OPUS} true`);
+t('AC3 a fallback that differs from the control diverges as a fallback', JSON.stringify(run(P, S, null, { fallback: SONNET }).diverges), '{"reason":"fallback"}');
+t('DS-1895 AC3 an ineligible fallback with no other route eligible is a hold', JSON.stringify(run(none, snap(none), null).jev), '{"status":"fallback","route":null,"reason":"classification_unavailable","unqualified":true,"parts":null}');
 const noThreshold = load(block({ threshold: undefined }));
 t('AC3 with no threshold set, a missing confidence is not a fallback', run(noThreshold, snap(noThreshold), jev('low')).jev.reason, 'rule');
 t('AC3 confidence exactly at the threshold passes', run(P, S, jev('low', 0.6)).jev.reason, 'rule');

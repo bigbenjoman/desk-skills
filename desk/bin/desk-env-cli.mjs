@@ -1170,6 +1170,10 @@ try {
       const path = machineProfilePath();
       if (sub === 'get' || sub === 'why') {
         const k = String(key ?? '').toLowerCase();
+        // A row desk no longer reads has no value, whatever the profile holds: `why` says why.
+        const gone = M.removedLine(k);
+        if (gone && sub === 'why') { console.log(gone); break; }
+        if (gone) { console.error(gone); process.exit(3); }
         const v = sub === 'get' ? machineValue(k) : machineWhy(k);
         if (v == null) process.exit(3);
         console.log(v);
@@ -1274,8 +1278,14 @@ try {
             rows.push({ key: k, value: v, why: M.overrideWhy(reason) });
             continue;
           }
-          // `load-limit-per-core=` takes the row off again: no number means no limit.
-          if (i > 0 && k === M.LOAD_LIMIT_KEY && v === '') { rows.push({ key: k, value: null }); continue; }
+          // A row desk no longer reads is only ever taken out: `<key>=`.
+          if (i > 0 && M.removedLine(k)) {
+            if (v !== '') { console.error(`nothing written: ${M.removedLine(k)}`); process.exit(1); }
+            rows.push({ key: k, value: null });
+            continue;
+          }
+          // `load-limit-per-core=` and `host-reserve-gb=` take the row off again: no number means no limit.
+          if (i > 0 && [M.LOAD_LIMIT_KEY, M.HOST_RESERVE_KEY].includes(k) && v === '') { rows.push({ key: k, value: null }); continue; }
           const bad = i > 0 ? M.benchSettingError(k, v) : `"${pair}" is not <key>=<value>`;
           if (bad) { console.error(`nothing written: ${bad}${i > 0 && !M.benchWhy(k) ? `, or a size: ${M.SIZING_KEYS.join(', ')}` : ''}`); process.exit(1); }
           rows.push({ key: k, value: v, why: M.benchWhy(k) });
@@ -1299,6 +1309,9 @@ try {
         const problems = M.profileProblems(profile, { olderWaiters });
         if (problems.length) console.log(`\nrows in ${path} it cannot read (desk-env machine set <key>=<value> rewrites one):`);
         for (const p of problems) console.log(`  ${p}`);
+        const gone = M.removedRows(profile);
+        if (gone.length) console.log(`\nrows in ${path} desk no longer reads:`);
+        for (const g of gone) console.log(`  ${g}`);
         // Listed before the no-sizes stop: `machine set` can start a profile holding only an override.
         const ovr = M.sizingOverrides(profile, proposal);
         if (ovr.length) console.log('\noverrides kept (a re-write keeps them; desk-env machine write --drop-override <key> drops one):');
@@ -1453,7 +1466,9 @@ try {
       }
       if (sub === 'default' && rest.length === 2) {
         const [tool, who] = rest;
-        const r = L.setDefault(subs, { tool, who });
+        // The Claude default at a usage limit stays the default until it resets.
+        const { loginLimit } = await import('./usage-probe.mjs');
+        const r = L.setDefault(subs, { tool, who, limitOf: (login) => loginLimit({ login }) });
         console.log(writeWithBackup(path, r.text));
         console.log(`${tool} ${r.login.name}: default${r.was ? `; ${r.was.name}: unused` : ''}`);
         break;
@@ -1514,10 +1529,23 @@ try {
       if (sub === 'list' && rest.every((a) => a === '--json')) {
         const now = migratedSubs(L, readSubs(L, path), path);
         const roles = L.subscriptionRoles(now, configuredRepos().map((r) => r.slug));
+        const O = await import('./login-owners.mjs');
+        const pool = O.ownerRule();
         if (json) {
           console.log(JSON.stringify({ file: path, exists: now.exists, errors: now.errors, subscriptions: roles.rows.map(L.subscriptionJson),
-            repos: roles.repos.map((r) => ({ slug: r.slug, coding: r.coding.sub?.n ?? null, coding_pinned: r.coding.pinned, reviews: r.reviews.sub?.n ?? null, reviews_pinned: r.reviews.pinned, same_reviewer: r.same })) }, null, 2));
-        } else for (const l of L.subscriptionLines(now, roles, path)) console.log(l);
+            repos: roles.repos.map((r) => ({ slug: r.slug, coding: r.coding.sub?.n ?? null, coding_pinned: r.coding.pinned, reviews: r.reviews.sub?.n ?? null, reviews_pinned: r.reviews.pinned, same_reviewer: r.same })),
+            owners: pool && !pool.problem ? { owner: pool.owner, pooled: pool.owners, until: pool.until, ended: pool.ended, permitted: pool.permitted, unowned: O.unowned(now).map((s) => s.n) } : null }, null, 2));
+        } else for (const l of L.subscriptionLines(now, roles, path, [O.ruleLine(pool), O.unownedLine(pool, pool ? O.unowned(now) : [])].filter(Boolean))) console.log(l);
+        break;
+      }
+      // Whose a Claude account is, recorded on its account so every folder signed in to it shares it.
+      if (sub === 'owner' && rest.length === 2) {
+        const read = readSubs(L, path);
+        const target = said(() => L.subscriptionAt(read, rest[0]));
+        const r = (() => { try { return L.setOwner(read, target, rest[1]); } catch (e) { throw nothing(e.message); } })();
+        console.log(writeWithBackup(path, r.text));
+        const owner = L.ownerOfAccount(L.readSubscriptions(path), r.account);
+        console.log(`${L.subLabel(target)}: ${r.account} is ${owner ? `owned by ${owner}` : 'owned by no one'}${r.was && r.was !== owner ? ` (was ${r.was})` : ''}`);
         break;
       }
       if (sub === 'set' && rest.length === 2) {
@@ -1547,7 +1575,9 @@ try {
         const target = said(() => L.subscriptionAt(read, rest[1]));
         const why = L.takeRefusal(target, role);
         if (why) throw nothing(why);
-        const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target) : L.setReviewsDefault(read, target)));
+        // The Claude default at a usage limit stays the default until it resets.
+        const { loginLimit } = await import('./usage-probe.mjs');
+        const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target, { limitOf: (login) => loginLimit({ login }) }) : L.setReviewsDefault(read, target)));
         console.log(writeWithBackup(path, r.text));
         const was = r.was && L.numbered(read).find((s) => s.tool === r.was.tool && s.dir === r.was.dir);
         console.log(`${role}: ${L.subLabel(target)} is the default${was ? `; ${L.subLabel(was)} no longer is` : ''}`);
@@ -1692,7 +1722,7 @@ try {
         process.exitCode = open || !r.login ? 1 : 0;
         break;
       }
-      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | fallback [<go,codex|none|on|off>] | cloud-trust');
+      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | owner <n> <work|personal|-> | fallback [<go,codex|none|on|off>] | cloud-trust');
       process.exit(2);
       break;
     }

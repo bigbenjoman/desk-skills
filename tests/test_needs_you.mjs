@@ -7272,6 +7272,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   // builder, as trustItems builds it for each login untrustedByLogin names.
   const kr = loadRepos(Date.now(), 'kinds1521').find((b) => b.q);
   if (kr) { const ti = NY.trustItem(kr, { name: 'work' }, [{ slug: 'acme__kinds1521', fix: 'claude --trust' }]); SEEN.push({ r: ti.r, t: ti.t, ...ti.item }); }
+  if (kr) { const oi = NY.loginOwnerItem(kr, [{ n: 2, name: 'work', tool: 'claude', account: 'work@example.test' }]); SEEN.push({ r: oi.r, t: oi.t, ...oi.item }); }
   // So is a stopped Codex login's, which needs a login folder too: blocked, and held after slow starts.
   if (kr) for (const stop of [{ kind: 'mismatch', reason: 'startup model mismatch', at: 1, file: '/l/x' }, { kind: 'slow', count: 3, until: 2, at: 1, file: '/l/y' }]) {
     const ci = NY.codexStopItem(kr, { name: 'work' }, stop); SEEN.push({ r: ci.r, t: ci.t, ...ci.item });
@@ -7308,6 +7309,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'others-prs': 'reviewing or merging other people\'s PRs',
     'macos-wait': 'the macOS lane passing a newer commit',
     'login-trust': 'answering a login\'s first-run prompt in its checkout',
+    'login-owner': 'saying whose each Claude account is, which only the person knows',
     'codex-stop': 'checking a Codex login\'s settings and removing the file that blocks it',
     'triage-route': 'signing a coding login in, or choosing another subscription',
     'repair-wait': 'a repair slot freeing, which desk waits on',
@@ -7359,8 +7361,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
       'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'stuck-pr'],
   };
-  // login-trust, codex-stop and triage-route are built from their builders above, in either part.
-  BUILT[PART].push('login-trust', 'codex-stop', 'triage-route');
+  // login-trust, login-owner, codex-stop and triage-route are built from their builders above, in either part.
+  BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route');
   // A usage hold is the list's note, never an item (DS-1300), so collect lists no item of its kind.
   const NOT_LISTED = ['usage'];
   t(`DS-1521 AC5 part ${PART} builds every kind it lists (it built ${[...kinds].sort().join(', ')})`, BUILT[PART].filter((k) => !kinds.has(k)).join(), '');

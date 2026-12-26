@@ -35,16 +35,16 @@ import {
 } from '../borrow.mjs';
 import { loginOf } from '../claude-logins.mjs';
 import { recordConflicts } from '../conflict-record.mjs';
-import {
-  handoffPath,
-  workerResumePath,
-} from '../handoff.mjs';
+import { setAsideRound } from '../handoff.mjs';
 import { memLeases } from '../mem-lease.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
+import { lastWriterHeld, writerHeld } from '../worker-stop.mjs';
+import { pressureRead } from './computer-run.mjs';
 import {
   decideSlots,
   machineWait,
+  runningHereOf,
 } from './eligibility.mjs';
 import {
   sameLogin,
@@ -58,6 +58,7 @@ import {
   goWaitWhy,
   heldWait,
   loginVars,
+  poolWhy,
   preflight,
   preflightHitLimit,
   preflightNote,
@@ -68,7 +69,6 @@ import {
 import {
   existsSync,
   mkdirSync,
-  renameSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -122,16 +122,25 @@ export async function sharedRoom(ctx) {
   const queues = ctx.withUnstarted(otherQueues({ self: QUEUE_FILE }));
   // The other batches' claims are read afresh too: SLOTS_SNAP's `others` is empty when the slots were
   // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
-  const [again] = decideSlots({
+  const snap = {
     ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues, others: otherBatches({ self: QUEUE_FILE, queues, sideOf: repoSideOf }),
     repoCaps: !COUNT_MACHINE ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
     repoSides: repoSidesOf(queues),
     repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
-  });
+  };
+  // The measured room is what those queues' workers leave now, not what the first count did.
+  if (snap.pressure) snap.pressure = pressureRead(ctx, { running: runningHereOf(snap), cap: snap.machineCap });
+  const [again] = decideSlots(snap);
   const none = again.machine.room <= 0 ? machineWait(again) : again.baseRepo.room <= 0 ? again.baseRepo.line
     : again.priorityRoom <= 0 ? again.priorityLine : null;
   l.claimSlots({ n: none ? 0 : 1, running: runningIn(queue(), null, { claim: false }), write: qRun, dry });
   return none;
+}
+// What worker-stop.mjs reads a base fix session's processes with; `ctx.processRows` stands in for the process table.
+const writerReads = (ctx) => ({ bootMs: ctx.bootMs ?? null, rows: ctx.processRows });
+// Says that the base stays held, since the last base fix session is not known to have ended (`writer`, the why).
+function heldWriter(ctx, what, writer) {
+  ctx.sayWait('step', `${ctx.BASE_FIX_KEY}: ${what}: its last session is not known to have ended: ${writer}. ${ctx.BASE} stays held and nothing is started on it. End what is left of that session; the next pass looks again`);
 }
 export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const { state: STATE, dry: DRY, main: MAIN, bin: BIN, E, PASS_AT, report, q, flushQueue, fresh, baseLines, BASE, SOURCE, BASE_FIX_KEY,
@@ -157,9 +166,14 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // first: with room for one, a pass starts the base try or a ticket, not both.
   if (takeLockRoom(['test', 'light'])) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
   if (DRY) { ctx.baseOut.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
+  // The last try's session may still write to the base: no try is spent, and the next pass looks again.
+  const writer = lastWriterHeld(join(STATE, 'workers'), BASE_FIX_KEY, null, writerReads(ctx));
+  if (writer) { heldWriter(ctx, `the next ${tryWhat(fix)} try waits`, writer); waited(`its last session is not known to have ended: ${writer}`); return; }
   // No login to start on: no try is spent, and the next pass looks again.
   const pick = taskPick(ctx);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
+  const pool = poolWhy(ctx, pick);
+  if (pool) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${pool}`); waited(pool); return; }
   const key = BASE_FIX_KEY;
   // The last merge try's kept merge is where this one starts, while origin's base and source are still
   // what it holds; otherwise it starts from the base, and the try says why the kept merge was not used.
@@ -228,7 +242,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   E.rotateRound(key);
   const logBytes = logPreflight(key, pre.cost);
   // Each try is a fresh session: an earlier try's handoff briefing or resume file must not stand in for it.
-  for (const p of [handoffPath(STATE, key), workerResumePath(STATE, key)]) if (existsSync(p)) renameSync(p, `${p}.old`);
+  setAsideRound(STATE, key);
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), key, wt, sid, briefPath], {
     cwd: MAIN,
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_TASK: texts.task(fixCtx), AUTOPILOT_ATTEMPT: launch.attempt },
@@ -263,11 +277,13 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     report.failed.push(`${key}: ${ended}, and ${outcome}`);
   };
   if (!wt) return fail(why ?? 'the base worktree is gone');
+  // As resumeKilled's ticket: resumed only once nothing of the session is left running.
+  const writer = writerHeld(sid, { pidFile: join(STATE, 'workers', `${key}.pid`), ...writerReads(ctx) });
+  if (writer) return heldWriter(ctx, `${ended}, and waits to resume`, writer);
   const loginDir = loginDirOf({ key, login: ctx.bf.login });
   const login = loginOf(loginDir);
-  // Ends the try spending none (usage_moved), as the base sync ends one paused on a login new work has
-  // moved off (pass/batch-base.mjs), so the next conflict starts a try on the login new work starts on.
-  // A merge try whose push put the default branch it merged on origin's base settled that conflict, so
+  // Ends a Go try spending none (usage_moved), so the next conflict starts a try on the login new work
+  // starts on. A merge try whose push put the default branch it merged on origin's base settled that conflict, so
   // the next one starts its tries afresh (base-fix.mjs liveTries), as the base sync's end of a try says.
   const endUnspent = (outcome) => {
     const trying = ctx.bf.tries?.[ctx.bf.tries.length - 1];
@@ -280,26 +296,23 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // A try started on an OpenCode Go subscription (spawnBaseFix) resumes on that subscription's key file
   // and model, whatever the repo codes on now, and needs no Claude sign-in, as resumeKilled's ticket does.
   const go = ctx.bf.go ?? null;
-  // A Claude try resumes only on the Claude login a new base try would start on now (taskLogin, the
-  // login spawnBaseFix's taskPick picks): the repo's Claude subscription, or the pass's own on a Codex
-  // repo, where a base fix commits and pushes on Claude. desk never moves a base fix off that login, so a
-  // try paused on another is an older desk's fallback, or was left behind by a change of the repo's
-  // subscription (to another login, to Go, or off). Either way it ends before its preflight, spending
-  // none, and the next try starts on what the repo codes on now. A try's record names no login, so this
-  // reads no subscriptions.md history, which any write of the file loses.
-  const onTaskLogin = sameLogin(taskLogin(ctx), login);
-  if (!go && !onTaskLogin) {
-    endUnspent(`${ended}, but its session lives on login ${login.name ?? login.dir}, which is not the login this repo's base fixes start on, so it ends`);
-    return undefined;
-  }
+  // A Claude try resumes on its own login, whichever login a new base try would start on now: ending it
+  // so the next starts on another Claude login would carry its work around that login's limit.
   const signedOutWhy = go ? null : signedOut(ctx, login);
   if (signedOutWhy) return fail(signedOutWhy);
+  const pool = poolWhy(ctx, { login, email: ctx.bf.login?.email, go });
+  if (pool) {
+    // Its wait holds the base worktree, so it ends where new work starts on an account this computer may use.
+    const next = ctx.repoSub?.go ?? taskLogin(ctx);
+    if (next && !ctx.poolHeld(next)) endUnspent(`${ended}, but ${pool}, which new work has moved off, so it ends`);
+    else sayWait('rerun', `${key}: ${pool}; it waits to resume`);
+    return undefined;
+  }
   const model = go ? ctx.bf.model ?? go.model : ctx.bf.model ?? models[tierFor({ key })];
   // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
   // Where new work starts on a Claude login instead, a Go try's wait would hold the base worktree, and every
   // spawn the base sync holds, until the Go subscription's next reset, or a person mends its key. The try
-  // ends now, spending none (usage_moved), as the base sync ends one paused on a login new work has moved
-  // off (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
+  // ends now, spending none (usage_moved), and the next conflict starts a try on the login new work starts on.
   let goCheck = null;
   const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null, onCheck: (check) => { goCheck = check; } }) : null;
   if (endpointWhy && go && ctx.REPO_LOGIN) {
@@ -310,12 +323,19 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);
-  // Refused at the usage limit. A Claude try, on the login a new base try starts on (one on any other
-  // ended above), stays running, paused, and the batch holds, as a ticket's does (preflightHitLimit). A
-  // Go try, filled since the check above, waits for its own subscription while new work has no Claude login
-  // to start on (REPO_LOGIN null), and otherwise ends, as above.
+  // Refused at the usage limit: a Claude try stays running, paused, on its own login, as a ticket's does
+  // (preflightHitLimit), holding the batch only on the login a new base try starts on. On another login
+  // the limit it hit now is noted for that login, where the base sync reads it (batch-base.mjs
+  // login-limit), so the resume is not tried again before that reset. A Go try, filled since the check
+  // above, waits for its own subscription while new work has no Claude login to start on (REPO_LOGIN null),
+  // and otherwise ends, as above.
   if (pre.limit) {
-    if (!go) { preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails); return undefined; }
+    if (!go) {
+      const noted = sameLogin(taskLogin(ctx), login) ? null : ctx.probeOnce(login)?.limit;
+      if (noted) ctx.noteLimit(login, noted);
+      preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails);
+      return undefined;
+    }
     if (!ctx.REPO_LOGIN) { goResumeHitLimit(ctx, { key }, pre.cost, go, pre.limitWhy); return undefined; }
     logPreflight(key, pre.cost);
     endUnspent(`${ended}, but its resume was refused at its usage limit on ${go.label} (${pre.limitWhy ?? 'no reason given'}), which new work has moved off, so it ends`);

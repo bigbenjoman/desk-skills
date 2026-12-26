@@ -21,6 +21,8 @@
 //              `cloudHeld` a hold on every spawn (or the row unreadable) set cloudSlots to 0, not the limit
 //   rerun      t is named in AUTOPILOT_RERUN, so a PR shipped elsewhere does not count
 //   resume     t is a killed worker waiting to resume, and `handoff` a session handed off to its next stage
+//   pool       why a killed worker's session may not resume on the account it started on (pass/start-local.mjs
+//              resumePool), or null
 //   dbDown     a worktree setup earlier this pass found the local database down
 //   dbUp       the database health check answered on this pass
 //   fetchLimit the seconds a worktree setup's git fetch is given
@@ -51,7 +53,7 @@
 //   claim-upload {key}   -> { ok: true, up }: up its last round's upload still running, else null and the
 //                           job dropped; { ok: false, why } where the upload queue could not be read
 //   read-repos {}        -> the read-only repos that could not be refreshed, once a pass: [{ repo, why }]
-//   login {key}          -> the login a new session starts on (pass.mjs repoLogin), or null; a cloud one too
+//   login {key}          -> the login a new session starts on (pass.mjs repoLogin; `checkpoint`: start-login.mjs checkpointPick), or null; a cloud one too
 //   take-slot {key}      one of the pass's local slots is taken
 //   take-cloud-slot {key} one of the pass's cloud sessions is taken
 //   setup {key}          -> the worktree setup: { wt, kept, renamed, hung } where origin was found hung
@@ -71,7 +73,8 @@
 //                        kept where already set), or { ok: false, why } where that head could not be read
 //   cloud-archive-wait {key} -> what was recorded: its cloud PR's session recorded abandoned and on
 //                        needs-you's archive list, where it is not already
-//   start {key, how, pick?, setup?, place?}   start it: `how` is resume, handoff, cloud-handoff (a handoff
+//   start {key, how, pick?, setup?, place?}   start it: `how` is resume, checkpoint (a new session from an
+//                                             interrupted Codex build's checkpoint), handoff, cloud-handoff (a handoff
 //                                             in a new cloud session from its pushed branch), send (its fix
 //                                             try to its cloud session), cloud or local; a local one carries its
 //                                             place ({where, why}), recorded once it runs
@@ -99,8 +102,10 @@ export function* decideSpawn(s) {
   }
   // A resume asked of a Codex build (codex-attempt.mjs) waits with its reason, before any slot, login or
   // setup: a Codex session cannot be resumed, and neither another Codex build nor a Claude worker may
-  // start on its worktree.
-  if (s.resume && codexAttemptOf(t)) return yield { type: 'park-ask', key, act: 'requeue', line: resumeRefusedLine(t) };
+  // start on its worktree. One with a checkpoint (checkpoint.mjs) goes on to a new session from it, which
+  // is started only where the owner's approval and the worktree hold (start-local.mjs startFromCheckpoint).
+  const checkpoint = !!(s.resume && codexAttemptOf(t) && t.checkpoint);
+  if (s.resume && codexAttemptOf(t) && !checkpoint) return yield { type: 'park-ask', key, act: 'requeue', line: resumeRefusedLine(t) };
   // A fix try on a cloud PR sent to its live session takes no slot of either kind: that session is
   // running already. The checks that stop any fix try's spawn stop the send too.
   if (s.cloudFix === 'send') {
@@ -208,6 +213,12 @@ export function* decideSpawn(s) {
     yield wait(busy.cause, `WORKTREE IN USE — ${busy.why}, so no worker was spawned. The next pass looks again`);
     return yield { ...skip, why: `its worktree is in use (${busy.why})` };
   }
+  // Held without taking a slot: a ticket on an account this computer may use starts in its place.
+  // A checkpoint's new session leaves that account: its own is checked as it starts (start-login.mjs limitPreflight).
+  if (s.pool && !checkpoint) {
+    yield wait('rerun', `${s.pool}; its session is kept, and it waits to resume`);
+    return yield { ...skip, why: "another computer owns its session's shared account" };
+  }
   // Held without taking a slot: a resume at a stage that runs no suite may still start in its place.
   // A ticket placed in the cloud runs no suite on this computer, so this computer's test lock never holds it.
   if (!cloud && (yield { type: 'lock-queue', key })) {
@@ -248,8 +259,8 @@ export function* decideSpawn(s) {
   // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude. A
   // A review fix-up on a Codex-built PR (codexFixUp) is a Codex worker's, published by the supervisor.
   const fixing = !!(t.fix && !t.fix.finished);
-  const pick = s.resume ? null : yield { type: 'login', key, task: !!s.handoff || fixing, codexFix: !s.handoff && codexFixUp(t) };
-  if (!s.resume && !pick) return yield { ...skip, why: 'no login could start a new session' };
+  const pick = s.resume && !checkpoint ? null : yield { type: 'login', key, task: !!s.handoff || fixing, codexFix: !s.handoff && codexFixUp(t), ...(checkpoint ? { checkpoint } : {}) };
+  if ((!s.resume || checkpoint) && !pick) return yield { ...skip, why: 'no login could start a new session' };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it
   // once spawn-worker.sh has started the worker. A place 'local' ends its cloud eligibility
@@ -262,6 +273,7 @@ export function* decideSpawn(s) {
   if (cloud || s.resume || s.handoff) yield { type: 'place', key, ...placed, ...pushedFix };
   if (archiveHere) yield say(key, 'advanced', `${key}: ${archiveHere.why} (${archiveHere.done}; it stays on needs-you's archive list)`);
   yield { type: cloud ? 'take-cloud-slot' : 'take-slot', key };
+  if (checkpoint) return yield { type: 'start', key, how: 'checkpoint', pick };
   if (s.resume) return yield { type: 'start', key, how: 'resume' };
   if (s.handoff) return yield { type: 'start', key, how: cloud ? 'cloud-handoff' : 'handoff', pick };
   if (cloud) return yield { type: 'start', key, how: 'cloud', pick };

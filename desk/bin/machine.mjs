@@ -124,9 +124,16 @@ const onOffRule = (key, why) => ({ text: true, onOff: true, problem: (v) => (ON_
 // budget of test-lock-slots x test-cap (leases.mjs's job pool). Off unless the row is exactly `on`.
 export const JOB_TOKENS_KEY = 'job-tokens';
 export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
-// A worker paused at a usage limit on a login other than its repo's: with this row on, the pass ends it
-// and starts it again on the repo's login. Off unless the row is exactly `on`: it waits on its own login.
-export const PAUSED_LOGIN_MOVE_KEY = 'paused-login-move';
+// Rows desk once read and no longer does, each with why: a profile still holding one is ignored, and
+// `desk-env machine` says so rather than storing it again.
+export const REMOVED_KEYS = Object.freeze({
+  'paused-login-move': 'removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits under Anthropic\'s terms, so desk never does it, whatever this row says; a paused worker waits for its own login\'s reset, or, paused on the repo\'s own login, goes to OpenCode Go through vendor-fallback where that is on',
+});
+// A removed row's line, or null for a key desk still reads.
+export const removedLine = (key) => (Object.hasOwn(REMOVED_KEYS, key) ? `\`${key}\` was ${REMOVED_KEYS[key]}` : null);
+// The removed rows a profile still holds, one line each, saying it is ignored.
+export const removedRows = (profile) => Object.keys(profile?.sizing ?? {}).filter((k) => Object.hasOwn(REMOVED_KEYS, k))
+  .map((k) => `${removedLine(k)}. It is ignored; desk-env machine set ${k}= takes it out`);
 // desk-q's home: with this row on, each Claude login a repo is pinned to gets a usage line under the
 // default's. Off unless the row is exactly `on`: the default's line counts those repos.
 export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';
@@ -232,32 +239,77 @@ export function fullUntilOf(raw) {
   const until = m ? Date.parse(m[2]) : NaN;
   return m && Number.isFinite(until) ? { login: m[1], until } : null;
 }
+// Which owners' Claude subscriptions this computer's repos may draw on: `owner=<this computer's owner>`,
+// optionally `owners=<owner>,<owner>` pooled until the day `until=YYYY-MM-DD`, from which only its own
+// owner's are. Read for what desk shows; no start picks a login by it.
+export const LOGIN_OWNERS_KEY = 'login-owners';
+export const OWNERS = Object.freeze(['work', 'personal']);
+// `owner=work owners=work,personal until=2027-01-04` -> { owner, owners, until } (until null where the
+// rule names no end); unset or `off` -> null; anything else -> { problem }.
+export function loginOwnersOf(raw) {
+  const v = String(raw ?? '').trim();
+  if (!v || v === 'off') return null;
+  const bad = (why) => ({ problem: `\`${LOGIN_OWNERS_KEY}\` is "${v}": ${why}` });
+  const parts = {};
+  for (const entry of v.split(/\s+/)) {
+    const m = /^(owner|owners|until)=(\S+)$/.exec(entry);
+    if (!m) return bad(`"${entry}" is not owner=, owners= or until=`);
+    if (parts[m[1]] != null) return bad(`${m[1]}= is given twice`);
+    parts[m[1]] = m[2];
+  }
+  const word = (w) => OWNERS.includes(w);
+  if (!parts.owner) return bad('want owner=<owner>, the owner of this computer');
+  if (!word(parts.owner)) return bad(`"${parts.owner}" is not an owner: want ${OWNERS.join(' or ')}`);
+  const owners = parts.owners ? parts.owners.split(',').filter(Boolean) : [parts.owner];
+  const other = owners.find((w) => !word(w));
+  if (other) return bad(`"${other}" is not an owner: want ${OWNERS.join(' or ')}`);
+  if (!owners.includes(parts.owner)) return bad(`owners= leaves out ${parts.owner}, this computer's own owner`);
+  if (parts.until && !isRealDay(parts.until)) return bad(`until= wants a day as YYYY-MM-DD, not "${parts.until}"`);
+  return { owner: parts.owner, owners: [...new Set(owners)], until: parts.until ?? null };
+}
 // The subscription accounts another computer also spends (allowance-runs.mjs): `<account>[ until
-// <YYYY-MM-DD>]`, comma-separated, or off. A run on one before its date has a window reading that moves
-// for both computers.  -> { accounts: [{ account, until (ms, or null for no end) }], problem }
+// <YYYY-MM-DD>][ owner <computer>]`, comma-separated, or off. A run on one before its date has a window
+// reading that moves for both computers. `owner` names the one computer that starts work on the account
+// until then (pool-owner.mjs); set the same row on each computer that shares it.
+//   -> { accounts: [{ account, until (ms, or null for no end), owner? }], problem }
 export const SHARED_ACCOUNTS_KEY = 'shared-accounts';
 export function sharedAccountsOf(raw) {
   const v = String(raw ?? '').trim();
   if (!v || v === 'off') return { accounts: [], problem: null };
   const accounts = [];
   for (const part of v.split(',').map((s) => s.trim())) {
-    const m = /^(\S+)(?:\s+until\s+(\d{4}-\d{2}-\d{2}))?$/.exec(part);
+    const m = /^(\S+)(?:\s+until\s+(\d{4}-\d{2}-\d{2}))?(?:\s+owner\s+(\S+))?$/.exec(part);
     const until = m?.[2] ? Date.parse(`${m[2]}T00:00:00Z`) : null;
-    if (!m || (m[2] && !Number.isFinite(until))) return { accounts: [], problem: `\`${SHARED_ACCOUNTS_KEY}\` is "${v}": want <account>[ until <YYYY-MM-DD>], comma-separated, or off` };
-    accounts.push({ account: m[1].toLowerCase(), until });
+    if (!m || (m[2] && !Number.isFinite(until))) return { accounts: [], problem: `\`${SHARED_ACCOUNTS_KEY}\` is "${v}": want <account>[ until <YYYY-MM-DD>][ owner <computer>], comma-separated, or off` };
+    accounts.push({ account: m[1].toLowerCase(), until, ...(m[3] ? { owner: m[3] } : {}) });
   }
   return { accounts, problem: null };
 }
+// The GB of memory kept for the person, which turns on the measured limit on new local workers
+// (host-pressure.mjs).  -> { gb, problem }: gb null where the row is unset, or is no number over 0
+export const HOST_RESERVE_KEY = 'host-reserve-gb';
+export function hostReserveOf(raw) {
+  const { n, problem } = limitRow(HOST_RESERVE_KEY, raw, HOST_RESERVE_OFF);
+  return { gb: n, problem };
+}
+// An optional number row: null where it is unset or does not read, which `problem` says with `off`.
+function limitRow(key, raw, off) {
+  if (raw == null || String(raw).trim() === '') return { n: null, problem: null };
+  const bad = benchSettingError(key, raw);
+  return bad ? { n: null, problem: `${bad}; ${off}` } : { n: Number(raw), problem: null };
+}
+const HOST_RESERVE_OFF = 'it reads as unset, so measured memory, swap and disk hold no start';
 // The load per core over which no new local worker starts (machine-load.mjs loadReading).
 export const LOAD_LIMIT_KEY = 'load-limit-per-core';
 // -> { limit, problem }: limit null where the row is unset, or is no number over 0, which `problem` says.
 export function loadLimitOf(raw) {
-  if (raw == null || String(raw).trim() === '') return { limit: null, problem: null };
-  const bad = benchSettingError(LOAD_LIMIT_KEY, raw);
-  return bad ? { limit: null, problem: `${bad}; ${LOAD_LIMIT_OFF}` } : { limit: Number(raw), problem: null };
+  const { n, problem } = limitRow(LOAD_LIMIT_KEY, raw, LOAD_LIMIT_OFF);
+  return { limit: n, problem };
 }
 const LOAD_LIMIT_OFF = 'it reads as unset, so the load holds no start';
 const BENCH_RULES = Object.freeze({
+  [LOGIN_OWNERS_KEY]: { text: true, problem: (v) => loginOwnersOf(v)?.problem ?? null,
+    why: 'owner=<owner> [owners=<owner>,<owner> until=YYYY-MM-DD]: the owner of this computer, and the owners whose Claude subscriptions its repos may draw on until that day, from which only its own owner\'s; shown in desk-q Usage and desk-env subscription list, never used to pick a login; off when unset' },
   [SPEND_CEILING_KEY]: { ok: (n) => n >= 0, want: 'a number of US dollars, 0 or more',
     why: 'US dollars a month that paid test calls from every repo on this computer may spend, read by desk-spend.mjs; every reservation is refused when unset' },
   [BENCH_CAP_KEY]: { ok: (n) => n > 0, want: 'a positive number of points of the weekly allowance',
@@ -271,7 +323,9 @@ const BENCH_RULES = Object.freeze({
   [FULL_UNTIL_KEY]: { text: true, problem: (v) => (v === 'off' || fullUntilOf(v) ? null : `\`${FULL_UNTIL_KEY}\` is "${v}": want <login> <ISO time>, or off`),
     why: 'the Claude login new work keeps starting on up to 100% of its window, past its usage pacing, until that time; desk-q\'s f on Usage sets it to the login\'s weekly reset and ends it; off when unset' },
   [SHARED_ACCOUNTS_KEY]: { text: true, problem: (v) => sharedAccountsOf(v).problem,
-    why: 'the subscription accounts another computer also spends, each with the date pooling ends if it does: the allowance report (allowance-runs.mjs) counts a run on one before that date as unknown; off when unset' },
+    why: 'the subscription accounts another computer also spends, each with the date pooling ends if it does: the allowance report (allowance-runs.mjs) counts a run on one before that date as unknown, and with owner <computer> only that computer starts work on it; off when unset' },
+  [HOST_RESERVE_KEY]: { ok: (n) => n > 0, want: 'a number of GB over 0',
+    why: 'GB of memory kept for you: a new local worker starts only where measured memory, swap and disk leave it room beside that (host-pressure.mjs), and none while they cannot be read; no limit when unset' },
   // The lease broker's per-kind lever, read as text rather than a number.
   'lease-kinds': { text: true, problem: (v) => leaseKindsProblem(v),
     why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is on' },
@@ -279,8 +333,6 @@ const BENCH_RULES = Object.freeze({
     'on gives a small light run (tests/related.sh) one light slot of its own, outside light-lock-max; off when unset'),
   [JOB_TOKENS_KEY]: onOffRule(JOB_TOKENS_KEY,
     'on makes each suite tests/run.sh starts hold one of test-lock-slots x test-cap job tokens across the machine; off when unset'),
-  [PAUSED_LOGIN_MOVE_KEY]: onOffRule(PAUSED_LOGIN_MOVE_KEY,
-    'on ends a worker paused at a usage limit on a login other than its repo\'s and starts it again on the repo\'s login; off when unset, so it waits for its own login\'s reset'),
   [VENDOR_FALLBACK_KEY]: onOffRule(VENDOR_FALLBACK_KEY,
     'on moves new coding work to the vendors of vendor-fallback-order in turn while the Claude coding default is at its usage limit; off when unset, so its repos wait for the reset'),
   [VENDOR_ORDER_KEY]: { text: true, problem: (v) => vendorOrderOf(v).problem,
@@ -371,7 +423,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged'], [LOAD_LIMIT_KEY, LOAD_LIMIT_OFF]]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged'], [LOGIN_OWNERS_KEY, 'no owner rule is read'], [LOAD_LIMIT_KEY, LOAD_LIMIT_OFF], [HOST_RESERVE_KEY, HOST_RESERVE_OFF]]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and

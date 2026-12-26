@@ -90,6 +90,17 @@ check "AC3 a record at an older head does not stop a merge at the current one" '
 fresh shadow; record merged "session other"; go
 check "AC4 in shadow it merges as before, and the lease log records a would-refuse naming the earlier path" '[ "$(merged)" = 501 ] && [ "$(jq -r "select(.event == \"would-refuse\") | .holders[0].label" "$LLOG")" = "session other" ]'
 
+# ---- DS-1893: a run's claim on the PR's branch ----------------------------------------------------------
+# claim <branch>: a held claim on <branch>, taken at an earlier commit and before its PR was known.
+claim(){
+  mkdir -p "$DESK_LEASE_DIR/claims"
+  printf '{"v":1,"epoch":1,"claims":[{"id":"C-1","epoch":1,"repo":"acme/widgets","repo_dir":"%s","branch":"%s","ticket":"T-1","activity":"build","head":"%s","pr":null,"pool":"p","debit":{"week":1},"slots":{"process":1,"test":0},"state":"held","owner":{"pid":1,"start":"x"},"expires_at":"2026-12-20T10:01:00Z"}]}\n' "$T" "$1" "$SHA2" > "$DESK_LEASE_DIR/claims/claims.json"
+}
+fresh on; claim fix/T-1; go
+check "DS-1893 AC3 the driver does not merge a PR whose branch a claim still holds, whatever has been pushed since" '[ -z "$(merged)" ] && echo "$out" | grep -q "#501 NOT merged: claim C-1:1 (T-1 build, held) still holds fix/T-1" && [ "$(events)" = "grant release" ]'
+fresh on; claim fix/T-9; go
+check "DS-1893 and a claim on another branch stops nothing" '[ "$(merged)" = 501 ]'
+
 # ---- AC1: a session holds the lease -------------------------------------------------------------------
 one(){ out=$(DESK_LEVERS=ledger MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2" 2>&1); }
 fresh on; one; hold

@@ -62,7 +62,7 @@ import { legacyIdentity } from './launched-model.mjs';
 import { LOCAL, localVerdict, sourceOf } from './local-inference.mjs';
 import { readSubscriptions, subscriptionPools } from './logins.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
-import { isFable, iso, over as past, site } from './models-common.mjs';
+import { FX, isFable, iso, over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ANY_HARNESS, LIFECYCLES, TRUST, UUID, effortAt, readCrosswalk, readModels, unlike } from './models-store.mjs';
@@ -83,8 +83,6 @@ const ORDERS = {
   speed: { coding_index: 30, cost: 10, time: 60 },
 };
 const FIGURES = { coding_index: ['coding_index', 'points'], cost: ['cost_per_task', 'micro'], time: ['time_per_task', 'seconds'] };
-// Pounds for one of each currency, and the day the rate is of: only to show a cost, never to rank one.
-const FX = { USD: { gbp: 0.78, as_of: '2026-12-23' } };
 // The name desk starts a worker on where a repo's config names no other.
 const DEFAULT_MODEL = 'opus';
 // The task a cache assumption is priced on: one size for every model, with no cache writes, its input sent over
@@ -232,9 +230,7 @@ const READINGS = ['read', 'stale', 'unread'];
 const readingOf = (windows) => (!windows.length || windows.some((w) => w.used == null) ? 'unread' : windows.some((w) => w.stale) ? 'stale' : 'read');
 // Snapshot `s` with each route's `quota`: the best reading of the allowances it can draw on.
 function withQuota(s) {
-  const pools = new Map(s.pools.map((p) => [p.id, p.windows]));
-  const read = (r, e) => readingOf(pools.get(e.pool_id).filter((w) => w.model_ids === null || w.model_ids.includes(r.model_id)));
-  return { ...s, routes: s.routes.map((r) => ({ ...r, quota: r.entitlements.filter(covers).map((e) => read(r, e)).sort((a, b) => READINGS.indexOf(a) - READINGS.indexOf(b))[0] ?? null })) };
+  return { ...s, routes: s.routes.map((r) => ({ ...r, quota: r.entitlements.filter(covers).map((e) => readingOf(e.windows)).sort((a, b) => READINGS.indexOf(a) - READINGS.indexOf(b))[0] ?? null })) };
 }
 const routeLine = (r, now) => ({ id: r.id, provider: r.provider, path: r.path, effort: r.effort, harness: r.harness, region: r.region, tools: r.tools, covered: covered(r), runnable: canRun(r), plans: plansOf(r),
   held: [...r.held, ...(retired(r) ? ['model_retired'] : [])], quota: r.quota, price_changed_at: r.price_changed_at && Date.parse(r.price_changed_at) > now - REPRICED_MS ? r.price_changed_at : null });

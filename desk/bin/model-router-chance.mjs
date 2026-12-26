@@ -2,7 +2,7 @@
 // ran on it, the share whose first attempt was accepted, by kind of work and difficulty. It reads and
 // prints; no start reads it, so it changes nothing that runs.
 //
-// A finished ticket has merged (the merge log) or ended without merging (model-router-report.mjs
+// A finished ticket has merged (the merge log) or ended without merging (model-router-evidence.mjs
 // ticketOutcomes), and counts once, dated when it did. Its attempts are model-router-evidence.mjs
 // attemptEvidence's up to its first merge, and its first attempt is its first start with the sessions that
 // carried it on: the one after a session that handed off or parked on its own question, or that replaced
@@ -14,7 +14,8 @@
 // attempt cannot be judged or placed on one route.
 //
 // A route is model-router.mjs routeId's: the provider, harness and effort the first start recorded, the
-// effort `default` where it passed none, and the model its sessions' init events proved. The kind of work and
+// effort `default` where it passed none, and the model its sessions' init events proved, or a Codex session's
+// own log named, as it has no init event (attemptEvidence's `observed_model`). The kind of work and
 // the difficulty are the issue type and size band of the projection on its launch line, `unknown` where it
 // has none.
 //
@@ -34,9 +35,8 @@ import { ghRepo, queueFile, stateDir } from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
 import { readLog } from './merge-log.mjs';
 import { only, plain, settingsPath } from './model-router-classify.mjs';
-import { NO_CODE, UNKNOWN, attemptEvidence, launchKeys } from './model-router-evidence.mjs';
-import { ticketOutcomes } from './model-router-report.mjs';
-import { parseRoute, routeId } from './model-router.mjs';
+import { NO_CODE, UNKNOWN, attemptEvidence, launchKeys, ticketOutcomes } from './model-router-evidence.mjs';
+import { parseRoute, routeOfRun } from './model-router.mjs';
 import { readBenchmarks } from './models-benchmarks.mjs';
 import { sessionOwner } from './models-owner.mjs';
 import { readModels } from './models-store.mjs';
@@ -51,7 +51,7 @@ const LEFT_OUT = Object.freeze({
   launch_unrecorded: 'a start of it left no launch evidence',
   no_first_attempt: 'no first attempt ran to its own end',
   end_unrecorded: 'how a session of its first attempt ended was not recorded, and another start came after it',
-  model_unconfirmed: 'no init event named the model a session of its first attempt ran on',
+  model_unconfirmed: 'no init event or Codex session log named the model a session of its first attempt ran on',
   several_models: 'its first attempt ran on more than one model',
   route_unrecorded: 'its first start left no start record',
 });
@@ -109,16 +109,16 @@ export function ticketResult({ ticket, attempts, outcomes, starts, ended }) {
   // A fix try mends an earlier attempt, so it is never a first one.
   if (!first || first[0].kind === 'fix') return leave('no_first_attempt');
   if (unrecorded) return leave('end_unrecorded');
-  const models = new Set(first.map((a) => outcomes.attempts.find((o) => o.attempt === a.attempt)?.actual_model ?? null));
+  const models = new Set(first.map((a) => outcomes.attempts.find((o) => o.attempt === a.attempt)?.actual_model ?? a.observed_model ?? null));
   if (models.has(null)) return leave('model_unconfirmed');
   if (models.size > 1) return leave('several_models');
   const start = starts.find((r) => r.session === first[0].session);
   if (!start) return leave('route_unrecorded');
-  const provider = runnerOf(start);
+  const route = routeOfRun({ provider: runnerOf(start), model: [...models][0], effort: start.effort });
+  if (!route) return leave('model_unconfirmed');
   const p = first[0].pilot?.projection;
   return {
-    ...base, left: null,
-    route: routeId({ provider, model: [...models][0], harness: provider === 'codex' ? 'codex' : 'claude-code', effort: start.effort ?? 'default' }),
+    ...base, left: null, route,
     kind: p?.issue_type ?? UNKNOWN, difficulty: p?.size_band ?? UNKNOWN,
     accepted: !!merged && tries.length === 1 && !its.some((a) => a.started && a.kind === 'fix'),
   };
@@ -137,6 +137,12 @@ export function finishedTickets(state, { q, repo, ghRepo: gh, entries, merges })
     const outcomes = attemptOutcomes({ repo, ghRepo: gh, ticket, attempts, entries, merges });
     return ticketResult({ ticket, attempts, outcomes, starts: spawns.filter((r) => r.ticket === ticket), ended: ended.get(ticket) }) ?? [];
   });
+}
+
+// finishedTickets of the batch whose state folder is `state`, from its own queue and this computer's records.
+export function finishedHere(state = stateDir()) {
+  const queue = queueFile();
+  return finishedTickets(state, { q: readQueue(queue), repo: basename(ledgerTarget(queue).repoDir), ghRepo: ghRepo(), entries: readUsageLog(), merges: readLog() });
 }
 
 const inWindow = (results, { window_days: days }, now) => results.filter((r) => ms(r.finished) > now - days * DAY_MS && ms(r.finished) <= now);
@@ -227,9 +233,7 @@ if (isMain()) {
   try {
     const scores = file ? JSON.parse(readFileSync(file, 'utf8')) : {};
     if (!plain(scores)) die(`${file} is not an object of scores by model`);
-    const queue = queueFile();
-    const results = finishedTickets(stateDir(), { q: readQueue(queue), repo: basename(ledgerTarget(queue).repoDir), ghRepo: ghRepo(), entries: readUsageLog(), merges: readLog() });
-    const r = chanceReport(results, { settings, scores, stored: storedScores(sessionOwner().owner) });
+    const r = chanceReport(finishedHere(), { settings, scores, stored: storedScores(sessionOwner().owner) });
     console.log(json ? JSON.stringify(r, null, 2) : renderReport(r).join('\n'));
   } catch (e) { die(e.message); }
 }

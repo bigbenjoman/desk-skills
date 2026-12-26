@@ -115,6 +115,13 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1553 its processes are read only once every other sign is missing', j(types(as)), j(['session-procs', 'set', 'report']));
   const handedOff = advance(locked(snap(ticket('NS', { running_at: OLD, handoff_stage: '4b' }), null)), { 'session-procs': 0 });
   t('DS-1553 a handoff that never came up waits for its stage again', j(sets(handedOff)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', 'handoff=pending']));
+  // DS-1870: a session started from a checkpoint goes back to the build it took over, held, never to triaged.
+  const codex = { name: 'own', codex: { n: 4, name: 'pro' } };
+  const taken = (by) => ({ checkpoint_from: { by, session: 'sid-build', login: codex } });
+  const point = advance(locked(snap(ticket('NS', { running_at: OLD, ...taken('sid-NS') }), null)), { 'session-procs': 0 });
+  t('DS-1870 AC3 a checkpoint\'s session that never came up parks, its interrupted build held again', j([sets(point), point.find((a) => a.type === 'park')?.question.includes('never came up')]),
+    j([['session_id=sid-build', `login=${j(codex)}`, 'checkpoint=null', 'handoff=null', 'resume=null', 'port=null', 'running_at=null'], true]));
+  t('DS-1870 a takeover an earlier session recorded is not this one\'s', sets(advance(locked(snap(ticket('NS', { running_at: OLD, ...taken('sid-old') }), null)), { 'session-procs': 0 }))[0], 'state=triaged');
   const preflight = logOf('NS', '', [{ type: 'desk_preflight', total_cost_usd: 0.01, num_turns: 1, at: OLD }]);
   t('DS-1553 a log holding only the preflight line is no worker log', sets(advance(locked(snap(never, preflight)), { 'session-procs': 0 }))[0], 'state=triaged');
   t('DS-1553 a running write with no running_at, from before it was recorded, counts as old', sets(advance(locked(snap(ticket('NS'), null)), { 'session-procs': 0 }))[0], 'state=triaged');
@@ -287,6 +294,10 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const as = advance(snap(ticket('T-10', { session_id: 'hung-1' }), logOf('T-10', `AUTOPILOT_STAGE: 9/9 cleanup\n${DONE}`, [said(DONE)]), { sessions: [{ sessionId: 'live-1' }, { sessionId: 'hung-1', pid: 4242 }] }));
   t('a DONE log with a live session records the ticket done, and its hung session is stopped',
     j(as.filter((a) => ['kill', 'done'].includes(a.type)).map((a) => a.line ?? a.pid)), j([4242, 'pr=10 jira=none (session still live after DONE — stopped pid 4242)']));
+  const HANDED = 'AUTOPILOT_HANDOFF: 4b';
+  const over = advance(snap(ticket('T-13', { session_id: 'hung-2' }), logOf('T-13', HANDED, [said(HANDED)]), { sessions: [{ sessionId: 'hung-2', pid: 4343 }] }));
+  t('DS-1870 AC1 a session still live after its handoff is stopped whole, by its session, before the next is queued',
+    j(over.filter((a) => ['kill', 'handoff'].includes(a.type)).map((a) => [a.type, a.sid ?? null, a.pid ?? null])), j([['kill', 'hung-2', 4343], ['handoff', null, null]]));
 }
 {
   const p1 = (stage, extra) => snap(ticket('P-1', { session_id: 'live-1', stage: '5/9', log_bytes: 0 }), logOf('P-1', `AUTOPILOT_STAGE: ${stage}`, [said(stage), ...extra]), { sessions: [{ sessionId: 'live-1' }] });
@@ -831,30 +842,26 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('and once a probe succeeds, spawns go ahead', j(lines(us({ stored, preLogin: repo }, { lifted: true }))), j(['the weekly usage limit lifted (a probe call succeeded): spawns and resumes go ahead']));
   t('one on another login no longer holds the batch', j(lines(us({ stored, preLogin: other }))), j(['the weekly usage limit on login work no longer holds the batch, as this repo\'s subscription is another: spawns go ahead']));
   const moved = us({ tickets: { M: { key: 'M', state: 'triaged', session_id: 's', login_move: { from: 'work' } }, N: { key: 'N', state: 'parked', login_move: {} } } });
-  // A started worker at a limit on a login that is not the repo's subscription moves onto the default:
-  // queue.mjs requeue (move-login) commits it and queues a fresh session; one on the default stays paused.
+  // AC1: a started worker at a limit on a login that is not the repo's subscription is never moved
+  // to another Claude login: it waits for its own login's reset, without holding the batch. One on the
+  // default stays paused at the default's limit, holding the batch.
   const asked = [];
   const onOther = us({ tickets, holds: [{ ...holds[0], login: other }] }, { 'move-login': (a) => { asked.push([a.key, a.from.name]); return 'placed at the front'; } });
-  t('a paused worker on a non-default login is moved to the default', j(asked), j([['A', 'work']]));
-  t('with one line in the report, and no paused line or hold for it', j([lines(onOther, 'advanced'), lines(onOther, 'paused'), onOther.find((a) => a.type === 'keep-holds')?.keys, types(onOther).includes('usage-hold')]),
-    j([['A: paused on the 5-hour usage limit on login work: moved to a fresh session on this repo\'s subscription own (placed at the front)'], [], [], false]));
-  const refused = us({ tickets, holds: [{ ...holds[0], login: other }] });
-  t('a move queue.mjs refuses leaves it paused there, as before', j([lines(refused, 'paused').length, refused.find((a) => a.type === 'keep-holds')?.keys]), j([1, ['A']]));
+  t('DS-1838 AC1 a paused worker on a non-default login is not moved to another Claude login', j(asked), '[]');
+  t('DS-1838 AC1 it is reported paused on its own login, kept held, and holds nothing else', j([lines(onOther, 'paused').length, onOther.find((a) => a.type === 'keep-holds')?.keys, types(onOther).includes('usage-hold')]), j([1, ['A'], false]));
   const onDefault = us({ tickets, holds }, { 'move-login': () => 'moved' });
   t('a paused worker already on the default stays paused at the default\'s limit, holding the batch', j([types(onDefault).includes('move-login'), lines(onDefault, 'paused').length, onDefault.at(-1)?.type]), j([false, 1, 'usage-hold']));
   const waitTickets = { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's' }, V: { key: 'V', state: 'triaged', resume: 'usage', session_id: 's' } };
   const waited = [];
   us({ tickets: waitTickets, waiting: [{ key: 'W', login: other }, { key: 'V', login: repo }] }, { 'move-login': (a) => { waited.push(a.key); return 'x'; } });
-  t('one about to resume on a non-default login moves too; one about to resume on the default resumes there', j(waited), '["W"]');
+  t('DS-1838 AC1 one waiting to resume on a non-default login resumes its own session there, as does one on the default', j(waited), '[]');
   const bothFull = us({ tickets: { ...tickets, C: { key: 'C', state: 'running' } }, holds: [holds[0], { ...holds[0], key: 'C', login: other }], waiting: [] }, { 'move-login': () => 'moved' });
-  t('while a limit on the login new sessions start on holds the batch, nothing moves onto it', j([types(bothFull).includes('move-login'), lines(bothFull, 'paused').length, bothFull.at(-1)?.type]), j([false, 2, 'usage-hold']));
+  t('with both logins at a limit each worker waits on its own, and the default\'s holds the batch', j([types(bothFull).includes('move-login'), lines(bothFull, 'paused').length, bothFull.at(-1)?.type]), j([false, 2, 'usage-hold']));
+  // A snapshot that still carries the removed paused-login-move (moves) moves nothing either.
+  t('DS-1838 AC3 a stale moves flag in the snapshot moves nothing', types(us({ tickets, holds: [{ ...holds[0], login: other }], moves: true }, { 'move-login': () => 'placed' })).includes('move-login'), false);
   t('with no login known for new sessions nothing moves', types(us({ tickets, holds: [{ ...holds[0], login: other }], repoLogin: null })).includes('move-login'), false);
-  // With paused-login-move off (moves: false) a worker paused on another login waits there.
-  const stay = us({ tickets, holds: [{ ...holds[0], login: other }], moves: false }, { 'move-login': () => 'placed' });
-  t('with paused-login-move off the worker waits on its own login', j([types(stay).includes('move-login'), lines(stay, 'paused').length]), '[false,1]');
   // The default is login-6 now, and workers are paused on login-5 at its limit, with a stored
-  // hold left on login-5. None holds the batch, whatever paused-login-move says; with it off none moves
-  // either, each staying paused on login-5.
+  // hold left on login-5. None holds the batch and none moves, each staying paused on login-5.
   {
     const login5 = { dir: '/home/.claude-logins/login-5', name: 'login-5' };
     const login6 = { dir: '/home/.claude-logins/login-6', name: 'login-6' };
@@ -862,49 +869,27 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
     const paused = { tickets: { A: { key: 'A', state: 'running' }, C: { key: 'C', state: 'running' }, W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's' } },
       holds: [{ key: 'A', limit: at, was: null, login: login5 }, { key: 'C', limit: at, was: null, login: login5 }], waiting: [{ key: 'W', login: login5 }],
       stored: { type: 'five_hour', resets_at: at.resetsAt, preflight: null, login_dir: login5.dir }, repoLogin: login6 };
-    const off = us({ ...paused, moves: false }, { 'move-login': () => 'placed' });
+    const stay = us(paused, { 'move-login': () => 'placed' });
     t('DS-1848 AC4 workers paused on login-5 stay paused there: no move to login-6, and no hold on the batch',
-      j([types(off).filter((x) => ['move-login', 'usage-hold', 'lifted'].includes(x)), off.find((a) => a.type === 'keep-holds')?.keys, lines(off, 'paused')]),
+      j([types(stay).filter((x) => ['move-login', 'usage-hold', 'lifted'].includes(x)), stay.find((a) => a.type === 'keep-holds')?.keys, lines(stay, 'paused')]),
       j([[], ['A', 'C'], [`A on the 5-hour usage limit until ${resetText(at.resetsAt)}, then it resumes`, `C on the 5-hour usage limit until ${resetText(at.resetsAt)}, then it resumes`]]));
-    t('DS-1848 AC4 with paused-login-move at its default they hold nothing either, moved or refused',
-      j([{ 'move-login': () => 'placed' }, {}].map((answers) => types(us(paused, answers)).includes('usage-hold'))), '[false,false]');
   }
-  // DS-1724: a worker paused on a Claude login an older desk used as the fallback moves to a fresh session
-  // on the repo's subscription whatever paused-login-move says: desk never resumes work on a second Claude
-  // login. The login is retired by its stored `fallback` row, or by the ticket's row (login.fallback).
+  // AC2: a worker paused on a Claude login an older desk used as the fallback waits there too,
+  // whether the login is retired by its stored `fallback` row or by the ticket's row (login.fallback).
   const spare = { dir: '/home/.claude-logins/spare', name: 'spare' };
   const toDefault = [];
-  const retiredRow = us({ tickets, holds: [{ ...holds[0], login: spare }], moves: false, retired: [spare] }, { 'move-login': (a) => { toDefault.push([a.key, a.from.name]); return 'placed at the front'; } });
-  t('DS-1724 a worker paused on a retired fallback login moves to the default with paused-login-move off', j(toDefault), j([['A', 'spare']]));
-  t('DS-1724 named in the report, on this repo\'s subscription, and nothing holds', j([lines(retiredRow, 'advanced'), types(retiredRow).includes('usage-hold')]),
-    j([['A: paused on the 5-hour usage limit on login spare: moved to a fresh session on this repo\'s subscription own (placed at the front)'], false]));
-  const byRow = us({ tickets: { A: { key: 'A', state: 'running', login: { name: 'spare', config_dir: spare.dir, fallback: true } } }, holds: [{ ...holds[0], login: spare }], moves: false }, { 'move-login': () => 'placed' });
-  t('DS-1724 a ticket whose row says it started on the fallback moves too', j(byRow.filter((a) => a.type === 'move-login').map((a) => a.key)), '["A"]');
+  const retiredRow = us({ tickets, holds: [{ ...holds[0], login: spare }], retired: [spare] }, { 'move-login': (a) => { toDefault.push([a.key, a.from.name]); return 'placed at the front'; } });
+  t('DS-1838 AC2 a worker paused on a retired fallback login is not moved to the default', j(toDefault), '[]');
+  t('DS-1838 AC2 it waits paused on its own login, and nothing holds the batch', j([lines(retiredRow, 'paused').length, types(retiredRow).includes('usage-hold')]), j([1, false]));
+  const byRow = us({ tickets: { A: { key: 'A', state: 'running', login: { name: 'spare', config_dir: spare.dir, fallback: true } } }, holds: [{ ...holds[0], login: spare }] }, { 'move-login': () => 'placed' });
+  t('DS-1838 AC2 a ticket whose row says it started on the fallback is not moved either', types(byRow).includes('move-login'), false);
   const retiredWait = [];
-  us({ tickets: { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's' } }, waiting: [{ key: 'W', login: spare }], moves: false, retired: [spare] }, { 'move-login': (a) => { retiredWait.push(a.key); return 'x'; } });
-  t('DS-1724 one waiting to resume on a retired fallback login is requeued fresh on the default, not resumed there', j(retiredWait), '["W"]');
-  const heldDefault = us({ tickets: { ...tickets, C: { key: 'C', state: 'running' } }, holds: [holds[0], { ...holds[0], key: 'C', login: spare }], moves: false, retired: [spare] }, { 'move-login': () => 'placed' });
-  t('DS-1724 while the default is held, nothing moves onto it, and the default\'s limit holds the batch (usage-hold)',
-    j([types(heldDefault).includes('move-login'), heldDefault.at(-1)?.type, heldDefault.at(-1)?.hold?.login?.name]), j([false, 'usage-hold', 'own']));
-  t('DS-1724 no fall-back is ever asked for', types(heldDefault).includes('fall-back'), false);
-  t('DS-1724 a login that is not retired still waits with paused-login-move off', types(us({ tickets, holds: [{ ...holds[0], login: other }], moves: false, retired: [spare] }, { 'move-login': () => 'placed' })).includes('move-login'), false);
-  // AC3/AC4: an unfinished fix try, a red-main repair's included, moves as any worker does: queue.mjs
-  // requeue keeps its worktree for the same try's fresh worker.
+  us({ tickets: { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's' } }, waiting: [{ key: 'W', login: spare }], retired: [spare] }, { 'move-login': (a) => { retiredWait.push(a.key); return 'x'; } });
+  t('DS-1838 AC2 one waiting to resume on a retired fallback login resumes its own session there', j(retiredWait), '[]');
+  t('DS-1724 no fall-back is ever asked for', types(retiredRow).includes('fall-back'), false);
+  // An unfinished fix try, a red-main repair's included, on another login waits on it as any worker does.
   const fixTry = us({ tickets: { A: { key: 'A', state: 'running', fix: { try: 1, of: 2 } }, 'base-red-main-1': { key: 'base-red-main-1', state: 'running', fix: { kind: 'checks', try: 1, of: 2 } } }, holds: [{ ...holds[0], login: other }, { ...holds[0], key: 'base-red-main-1', login: other }] }, { 'move-login': () => 'placed' });
-  t('DS-1127 AC3/AC4 an unfinished fix try, a repair\'s too, moves to a fresh session like any paused worker', j([fixTry.filter((a) => a.type === 'move-login').map((a) => a.key), lines(fixTry, 'paused').length]), j([['A', 'base-red-main-1'], 0]));
-  const fixWait = [];
-  us({ tickets: { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's', fix: { try: 1, of: 2 } } }, waiting: [{ key: 'W', login: other }] }, { 'move-login': (a) => { fixWait.push(a.key); return 'x'; } });
-  t('DS-1127 AC3 a fix try waiting to resume after a limit moves too', j(fixWait), '["W"]');
-  // A move carries each worker's own known reset, which pass.mjs notes for the login it left, so desk-q's
-  // probe does not try that login before it.
-  const known = { ...limit, resetsAt: NOW / 1000 + 3600 };
-  const later = { ...limit, type: 'seven_day', resetsAt: NOW / 1000 + 86400 };
-  const carried = us({ tickets: { ...tickets, C: { key: 'C', state: 'running' } }, holds: [{ ...holds[0], limit: known, login: other }, { ...holds[0], key: 'C', limit: later, login: other }] }, { 'move-login': () => 'placed' });
-  t('DS-1127 a move carries each worker\'s own reset, for the login it left',
-    j(carried.filter((a) => a.type === 'move-login').map((a) => [a.key, a.from.name, a.limit.resetsAt])), j([['A', 'work', known.resetsAt], ['C', 'work', later.resetsAt]]));
-  const waitPaused = [];
-  us({ tickets: { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's', usage_paused: { type: 'five_hour', resets_at: known.resetsAt } } }, waiting: [{ key: 'W', login: other }] }, { 'move-login': (a) => { waitPaused.push(a.limit); return 'x'; } });
-  t('DS-1127 one waiting to resume carries the limit its pause was marked with', j(waitPaused), j([{ type: 'five_hour', resetsAt: known.resetsAt }]));
+  t('DS-1838 AC1 an unfinished fix try, a repair\'s too, waits on its own login', j([types(fixTry).includes('move-login'), lines(fixTry, 'paused').length]), j([false, 2]));
   t('a ticket left waiting to move logins resumes its own session there, and the field goes from every ticket',
     j(moved.filter((a) => a.type === 'set')), j([{ type: 'set', key: 'M', fields: ['login_move=null', 'resume=usage', 'resume_why=was waiting to move off login work, which desk no longer does'] }, { type: 'set', key: 'N', fields: ['login_move=null'] }]));
 }
@@ -1074,6 +1059,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const handed = advance(snap(ticket('DS-8', { log_bytes: pre.length, handoff_stage: 7, stage: '7' }), refusedLog('DS-8')), { 'exit-code': 1, outage });
   t('DS-1427 AC3 a handoff session held names its stage', j(asked), j(['DS-8', EIO, '7']));
   t('DS-1427 AC3 and goes back to its pending handoff', j(sets(handed).filter((f) => /^(state|handoff|session_id)=/.test(f))), j(['state=triaged', 'session_id=null', 'handoff=pending']));
+  const point = advance(snap(ticket('DS-15', { log_bytes: pre.length, checkpoint_from: { by: 'sid-DS-15', session: 'sid-build', login: { name: 'own' } } }), refusedLog('DS-15')), { 'exit-code': 1, outage });
+  t('DS-1870 AC3 a checkpoint\'s session claude refused parks, its interrupted build held again with its record kept', j([sets(point).filter((f) => /^(state|session_id|handoff|checkpoint_from)=/.test(f)), types(point).includes('park')]), j([['session_id=sid-build', 'handoff=null'], true]));
   const notOutage = advance(snap(ticket('DS-9', { log_bytes: pre.length }), refusedLog('DS-9')), { 'exit-code': 1, outage: false });
   t('DS-1427 AC1 where the probe start does not fail the same way, it is handled as before (queued to resume)', sets(notOutage).includes('resume=pending'), true);
   // A resume claude refused to start goes back to wait to resume as it was, its session kept and its
@@ -1128,8 +1115,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const holds = [{ key: 'A', limit, was: null, login: repo }];
   const waiting = [{ key: 'W', login: repo }];
   const moved = [];
-  const go = us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { moved.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
-  t('DS-1724 AC5 a worker paused on Claude moves to OpenCode Go, as does one waiting to resume there', j(moved), j([['A', 'go'], ['W', 'go']]));
+  const go = us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { moved.push(a.key); return 'at Stage 4'; } });
+  t('DS-1724 AC5 a worker paused on Claude moves to OpenCode Go, as does one waiting to resume there', j(moved), j(['A', 'W']));
   t('DS-1724 AC5 its line names Go as the fallback', lines(go, 'advanced').some((l) => /A: paused on .* moved to a fresh session on #3 OpenCode Go, the fallback while Claude is at its limit \(at Stage 4\)/.test(l)), true);
   t('DS-1724 AC5 the batch still holds on Claude for everything else', go.some((a) => a.type === 'usage-hold'), true);
   t('DS-1724 AC5 each move is marked as the order\'s, for Go alone', sets(go).filter((f) => f === 'login_moved.to=go').length, 2);

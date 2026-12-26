@@ -68,6 +68,8 @@ t('AC1 a memory share refused after the preflight is held on memory', JSON.strin
 t('AC1 a refused spawn is refused', launchOutcome('spawn_refused').verdict, 'refused');
 t('AC1 a resume or handoff that ends parked, failed, or waiting on an outage is never started',
   ['parked', 'failed', 'env_outage'].map((o) => JSON.stringify(launchOutcome(o))).join(' '), '{"verdict":"skipped","reason":"question"} {"verdict":"refused","reason":"setup-failed"} {"verdict":"held","reason":"environment"}');
+t('DS-1870 a start whose last session may still run is held on its worktree', JSON.stringify(launchOutcome('writer_held')), '{"verdict":"held","reason":"worktree"}');
+t('DS-1894 an account another computer owns is one hold, whether it holds every spawn, a resume or a start', [holdCode('the shared account rule holds every spawn on this computer: x'), whyCode("another computer owns its session's shared account"), launchOutcome('pool_held')].map((r) => r.reason).join(), 'pool,pool,pool');
 t('AC1 a start that returned no outcome is unknown, never started', launchOutcome(undefined).verdict, 'held');
 t('AC1 the launch kinds', [launchKind({ resume: true }), launchKind({ handoff: true }), launchKind({ fix: true }), launchKind()].join(','), 'resume,handoff,fix,new');
 // Every way a local start ends is noted, and the evidence's own end still runs.

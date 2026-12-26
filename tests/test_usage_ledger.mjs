@@ -709,6 +709,25 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('DS-1876: and refuses what is no month', j([cli().status, cli('2026-13').status, cli('2026-11', '--rates').status]), j([2, 2, 2]));
 }
 
+// ---- the line of each ended claim -------------------------------------------------------------------
+{
+  const dir = join(T, 'claims-lease'), path = join(T, 'claims-costs', 'usage.jsonl');
+  const claim = (id, o) => ({ id, epoch: 1, repo: 'acme/widgets', repo_dir: join(T, 'acme__widgets'), branch: id, ticket: 'DS-30', activity: 'build', head: 'a'.repeat(40), session: `s-${id}`, pool: 'p-1', debit: { week: 5 },
+    slots: { process: 1, test: 0 }, state: 'ended', owner: { pid: 1, start: 'x' }, expires_at: at('19', '08:00'), ended_at: at('19', '08:00'), outcome: 'done', spend: { week: 3 }, ...o });
+  const put = (claims) => write(join(dir, 'claims', 'claims.json'), JSON.stringify({ v: 1, epoch: 1, claims }));
+  const debits = () => readFileSync(path, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((l) => [l.debit, l.repo, l.reserved.week, l.spent?.week ?? null]);
+  t('DS-1893 with no claims nothing is written', j([U.recordDebits({ dir, path }), existsSync(path)]), j([[], false]));
+  put([claim('A'), claim('B', { spend: null }), claim('C', { state: 'held' })]);
+  U.recordDebits({ dir, path });
+  t('DS-1893 AC1 each ended claim is written once, however often it is read', j([U.recordDebits({ dir, path }), debits()]), j([[], [['A:1', 'acme__widgets', 5, 3], ['B:1', 'acme__widgets', 5, null]]]));
+  put([claim('A'), claim('B', { spend: { week: 4 } })]);
+  U.recordDebits({ dir, path });
+  t('DS-1893 a spend given later is written once more', j(debits().at(-1)), j(['B:1', 'acme__widgets', 5, 4]));
+  t('DS-1893 no reader of sessions or calls sees one', j([U.readUsageLog(path).length, U.readCallLog(path).length]), j([0, 0]));
+  write(join(dir, 'claims', 'claims.json'), '{');
+  t('DS-1893 claims that cannot be read are said, and nothing is written', j([U.recordDebits({ dir, path }).length, debits().length]), j([1, 3]));
+}
+
 // ---- AC11: no ledger figure reaches a PR body, a commit message or a Jira comment ---------------------
 {
   // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the
@@ -723,8 +742,10 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // lines and no figure (test_models_store.mjs checks what it keeps and prints), and the measured chance, which takes
   // which attempt merged and prints counts of tickets to the terminal, and the app's Models reads, which give the signed-in
   // window on this computer a month's cost per verified task and no run's own (test_desk_ui_models.mjs), and the route
-  // performance, whose figures only those reads import, for the same window, import or run the usage ledger, and only the ticket
-  // ledger names its event; the writer's report lines carry no figure.
+  // performance, whose figures only those reads and the frozen routing evidence import, import or run the usage ledger, and
+  // only the ticket ledger names its event; the writer's report lines carry no figure. The frozen evidence keeps each ticket's
+  // cost, under no key, in the replay.json of the folder its one caller, the trial command, is given; that command prints
+  // counts of tickets alone, and the report on the file prints rates by cohort to the terminal, never a ticket's cost.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
   const all = tracked.stdout.split('\0').filter((f) => f && !f.startsWith('tests/') && f !== 'desk/bin/usage-ledger.mjs')
@@ -734,7 +755,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   const importers = users('usage-ledger');
   t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory, the Models store and reads, the measured chance, the route performance and the ticket records it shares with the plan costs import or run the usage ledger',j(importers.sort()),
     j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/desk-ui-models.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/ticket-records.mjs', 'desk/bin/triage.sh']));
-  t('AC11: only the app\'s Models reads import the route performance, whose answer holds ledger figures, and only it and the usage ledger the reader they share', j([users('route-performance'), users('desk-ui-models'), users('ticket-records')]), j([['desk/bin/desk-ui-models.mjs'], [], ['desk/bin/route-performance.mjs']]));
+  t('AC11: only the app\'s Models reads and the frozen routing evidence import the route performance, whose answer holds ledger figures, and only it and the usage ledger the reader they share', j([users('route-performance'), users('desk-ui-models'), users('ticket-records')]), j([['desk/bin/desk-ui-models.mjs', 'desk/bin/model-router-freeze.mjs'], [], ['desk/bin/route-performance.mjs']]));
+  t('AC11: only the trial command imports or runs the frozen routing evidence, which holds each ticket\'s cost', j(users('model-router-freeze')), j(['desk/bin/model-router-trial.mjs']));
   t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but its replay, which prints to the same terminal and which nothing imports or runs', j([users('fix-try-inventory'), users('fix-try-replay')]), j([['desk/bin/fix-try-replay.mjs'], []]));
   // The model trial's inputs quote past review findings word for word, and run nothing.
   const readers2 = all.filter(([f, s]) => f !== 'evals/model-trial/inputs.json' && s.includes('usage.jsonl')).map(([f]) => f);

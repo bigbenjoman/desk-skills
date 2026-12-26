@@ -246,6 +246,7 @@ import {
   unpushedOf,
 } from './pass/settle.mjs';
 import {
+  bootTime,
   isSpineOf,
   notDeskPr,
   ownsSpecsOf,
@@ -336,10 +337,13 @@ import {
   wakeUnblocked,
 } from './unblock-wake.mjs';
 import {
+  carryWriter,
   endProcs,
+  lastWriterHeld,
   processRows,
   targetPids,
   workerProcs,
+  writerHeld,
 } from './worker-stop.mjs';
 import { execFileSync } from 'node:child_process';
 import {
@@ -354,6 +358,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { uptime } from 'node:os';
 import {
   dirname,
   join,
@@ -580,6 +585,23 @@ function pausedGone(t) {
 // Whether triaged ticket `t` is a worker that exited at a usage limit, waiting to resume its own session
 // (resume=usage) once that limit lifted: its worktree may hold work its session never committed.
 const waitingUsageResume = (t) => t.state === 'triaged' && t.resume === 'usage' && !!t.session_id && !runsInCloud(t);
+// Refuses to send an interrupted session's branch to a new worker while something of that session may
+// still write to it (worker-stop.mjs writerHeld). One the pass parked or recorded done after it was
+// killed is interrupted too, as is a running one whose park only its log holds yet (exitedPark); only a
+// session that exited by itself on its park or its PR is not. Any other running ticket is requeue's to refuse.
+// One the ticket no longer names (queue.mjs stop, a start that failed) is read from its pid file.
+function refuseHeldWriter(t, key) {
+  if (runsInCloud(t) || (t.state === 'running' && !t.session_id)) return;
+  const workers = join(stateDir(), 'workers');
+  const paused = t.state === 'running' && pausedGone(t);
+  const onPark = t.state === 'running' && !paused && exitedPark?.key === key && exitedPark.session === t.session_id && !!exitedPark.park;
+  if (t.state === 'running' && !paused && !onPark) return;
+  const bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime());
+  const finished = onPark || (['parked', 'done'].includes(t.state) && !t.resume);
+  const held = (t.session_id && !finished ? writerHeld(t.session_id, { pidFile: join(workers, `${key}.pid`), bootMs }) : null)
+    ?? lastWriterHeld(workers, key, t.session_id, { bootMs });
+  if (held) throw new Error(`${key}'s last session is not known to have ended: ${held}. End what is left of it, then requeue it again. Nothing was changed`);
+}
 // What a paused worker's worktree keeps when requeue sends it to a fresh session: committed, as stop
 // commits it; but an unfinished fix try's is left as it is, so the try spawns over its interrupted
 // worker's changes at the head that worker left (pass.mjs busyWorktree), where a commit of them would
@@ -871,6 +893,7 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
   // ticket again: what it wants is a fix or review try on that PR. Only --fresh restarts it.
   const openPr = doneOnOpenPr(t);
   if (openPr != null && !fresh) throw new Error(openPrRefusal(t, key, openPr));
+  refuseHeldWriter(t, key);
   // Recorded parked as a pass's harvest records it, with the round a fresh spawn may resume and the
   // calls and notes the worker logged, before the requeue moves its log aside.
   let harvested = '';
@@ -1792,6 +1815,8 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   mkdirSync(join(dest.state, 'triage'), { recursive: true });
   copyFileSync(recFile, join(dest.state, 'triage', `${key}.json`));
   carryAnswers(key, dest.state);
+  // So does the record of its last session, whose processes that batch checks before a new writer starts.
+  carryWriter(join(stateDir(), 'workers'), join(dest.state, 'workers'), key);
   const from = listBatches(repoSlug()).find((b) => resolve(b.queue) === resolve(QUEUE)) ?? { name: q.batch };
   // A pin to this computer is the person's (queue.mjs local), so it goes with the ticket.
   if (t.location === 'local') Object.assign(tq.tickets[key], { location: 'local', ...(t.pinned ? { pinned: t.pinned } : {}) });

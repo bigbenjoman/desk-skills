@@ -15,6 +15,7 @@ import {
   resumeBaseFix,
   spawnBaseFix,
 } from '../desk/bin/pass/start-basefix.mjs';
+import { recordExit } from '../desk/bin/worker-stop.mjs';
 import { scratch } from './scratch.mjs';
 import {
   existsSync,
@@ -205,6 +206,38 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC3 with no queue write of its own and nothing run', `${rec.q.length} ${rec.calls.length}`, '0 0');
 }
 
+// DS-1870 AC1: while the last try's session is not known to have ended, no try starts or resumes on the base.
+{
+  const left = [{ pid: 4180, ppid: 1, pgid: 4100, args: 'node build.mjs' }];
+  const says = 'its last session is not known to have ended: pid 4180 is left in process group 4100, which session sid-old ran in';
+  const held = (over = {}, code = null) => {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'workers'));
+    writeFileSync(join(state, 'workers', `${KEY}.pid`), '4100 sid-old\n');
+    if (code != null) recordExit(join(state, 'workers', `${KEY}.exit.json`), 'sid-old', code);
+    return { wt, state, ...baseCtx(state, { processRows: () => left, ...over }) };
+  };
+  const s = held();
+  await spawnBaseFix(s.ctx, { wt: s.wt, fix: mergeFix });
+  t('DS-1870 AC1 a held base try runs nothing and records nothing running', j([s.rec.calls, s.ctx.attempts, s.ctx.bf.running, s.ctx.bf.tries]), j([[], 0, null, []]));
+  t('DS-1870 AC1 and spends no failed start', j([s.ctx.bf.start.failed, s.ctx.bf.start.why]), j([0, says]));
+  t('DS-1870 AC1 it says why, and that the base stays held', j(s.rec.waits), j([['step', `${KEY}: the next conflict fix try waits: ${says}. feature/x stays held and nothing is started on it. End what is left of that session; the next pass looks again`]]));
+  const review = held();
+  await spawnBaseFix(review.ctx, { wt: review.wt, fix: { kind: 'review', try: 1, of: 2, head: 'abc123', pr: 12 } });
+  t('DS-1870 AC1 a review try waits too, not counted as made at this head', j([review.rec.calls, review.rec.q, review.rec.waits.length]), j([[], [], 1]));
+  const ended = held({}, 0);
+  await spawnBaseFix(ended.ctx, { wt: ended.wt, fix: mergeFix });
+  t('DS-1870 a last session that exited by itself does not hold the next try', ended.rec.calls.length, 2);
+  const bf = { tries: [{ try: 2, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const res = held({ bf });
+  await resumeBaseFix(res.ctx, { wt: res.wt, why: null, ended: 'stopped for the maintenance window', clear: {} });
+  t('DS-1870 AC1 a held resume runs nothing, writes nothing and keeps its try', j([res.rec.calls, res.rec.q, res.rec.ended, res.ctx.bf]), j([[], [], [], bf]));
+  t('DS-1870 AC1 and says why', res.rec.waits[0]?.[1].startsWith(`${KEY}: stopped for the maintenance window, and waits to resume: ${says}`), true);
+  const unread = held({ bf, processRows: () => { throw new Error('ps could not be read'); } });
+  await resumeBaseFix(unread.ctx, { wt: unread.wt, why: null, ended: 'stopped', clear: {} });
+  t('DS-1870 AC1 a process table that cannot be read holds it', j([unread.rec.calls.length, unread.rec.waits.length]), j([0, 1]));
+}
+
 // AC3: a dry run says what it would resume.
 {
   const { state, wt } = dirs();
@@ -213,11 +246,10 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC3 a dry run says it and writes nothing', `${j(ctx.baseOut)} ${rec.q.length}`, `${j(['base conflict fix (dry run): would resume session sid-old on feature/x, which stopped'])} 0`);
 }
 
-// A Claude try resumes only on the Claude login a new base try would start on now: the repo's Claude
-// subscription, or the pass's own on a Codex repo. One paused on another login (an older desk's
-// fallback, or left behind by a change of the repo's subscription) ends before its preflight, spending
-// none, and the next starts on what the repo codes on now. A try's record names no login, so
-// subscriptions.md is not read: this holds with no `fallback` row in it at all.
+// A Claude try paused on a login other than the one a new base try would start on now (an older desk's
+// fallback, or left behind by a change of the repo's subscription) resumes on its own login, never ending
+// so the next try starts on another Claude login. Refused at the limit there again, it waits paused on
+// that login, holding nothing, with the limit it hit noted for that login.
 const LOGIN5 = { name: 'login-5', dir: '/logins/login-5', configDir: '/logins/login-5' };
 const LOGIN3 = { name: 'login-3', dir: '/logins/login-3', configDir: '/logins/login-3' };
 const WEEKLY = { type: 'seven_day', resetsAt: Date.parse('2026-12-08T08:00:00Z') / 1000 };
@@ -247,7 +279,9 @@ const limitCtx = (state, bf, repo, extra = {}) => {
   });
   return { ctx, rec };
 };
-const offRepo = (ended) => `${ended}, but its session lives on login login-5, which is not the login this repo's base fixes start on, so it ends`;
+const waitsOwn = (ctx, rec) => j([rec.ended.length, rec.stops.length, ctx.report.advanced.length, rec.calls.filter((c) => c.args.includes('preflight')).length,
+  rec.notes, ctx.report.paused.length, ctx.report.spawned.length, ctx.usageStop, ctx.usageHold]);
+const waitedOwn = j([0, 0, 0, 1, [[LOGIN5.dir, WEEKLY]], 1, 0, false, null]);
 // (a) The repo codes on login-3; the try is paused on login-5, which subscriptions.md stores `unused`
 // (as any write of the file leaves an older desk's fallback), or does not list at all.
 for (const subs of [{ logins: [{ tool: 'claude', name: 'login-5', dir: LOGIN5.dir, stored: 'unused' }] }, { logins: [] }]) {
@@ -257,23 +291,24 @@ for (const subs of [{ logins: [{ tool: 'claude', name: 'login-5', dir: LOGIN5.di
   const ended = 'exited at the 5-hour usage limit, which lifted (its reset at 2026-12-05 06:40 UTC passed)';
   await resumeBaseFix(ctx, { wt, why: null, ended, clear: { resume_limits: 1 } });
   const on = subs.logins.length ? 'stored unused' : 'not in the file';
-  t(`off the repo's login (${on}): the try ends, spending none, with no preflight`, j([rec.ended, rec.calls.length]), j([[[offRepo(ended), wt, { usage_moved: true }]], 0]));
-  t(`off the repo's login (${on}): its stop row says so, owned by desk`, j(rec.stops), j([[KEY, 'sid-old', { outcome: offRepo(ended), extra: { usage_moved: true } }]]));
-  t(`off the repo's login (${on}): no probe, no session, nothing holds the batch`, `${rec.probes.length} ${ctx.report.spawned.length} ${ctx.usageStop} ${ctx.usageHold}`, '0 0 false null');
-  t(`off the repo's login (${on}): the report says the next try starts on the login new work starts on`, j(ctx.report.advanced), j([`${KEY}: ${offRepo(ended)}; it spends no try, and the next starts on the login new work starts on`]));
-  t(`off the repo's login (${on}): nothing is reported paused or failed`, `${ctx.report.paused.length} ${ctx.report.failed.length}`, '0 0');
+  t(`AC2 off the repo's login (${on}), refused at the limit: no try ends, it waits paused on its own login with that limit noted, holding nothing`, waitsOwn(ctx, rec), waitedOwn);
 }
-// (b) With no repo Claude login (REPO_LOGIN null) and the repo not on Codex, no Claude login starts a
-// base try, so a Claude try ends the same way: the repo codes on Go (a leftover Claude try on a folder
-// not the pass's own), or its Claude default is off.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const { ctx, rec } = limitCtx(state, bf, LOGIN3);
+  ctx.shOut = (cmd, args, opts) => { rec.calls.push({ cmd, args, env: opts?.env ?? {} }); return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' }; };
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('AC2 off the repo\'s login, its limit lifted: its session resumes on its own login, ending no try', j([rec.ended.length, ctx.report.spawned.length, rec.calls.at(-1)?.args.includes('sid-old'), rec.calls.at(-1)?.env.AUTOPILOT_LOGIN_DIR]), j([0, 1, true, LOGIN5.configDir]));
+}
+// (b) With no repo Claude login (REPO_LOGIN null) and the repo not on Codex (it codes on Go, or its
+// Claude default is off), a Claude try waits on its own login the same way.
 for (const [what, repoSub] of [['a Go repo', { go: { label: 'OpenCode Go' } }], ['a Claude repo whose default is off', { login: null, off: { name: 'login-3' } }]]) {
   const { state, wt } = dirs();
   const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
   const { ctx, rec } = limitCtx(state, bf, null, { subs: { logins: [] }, repoSub, ownLogin: { dir: '/own', configDir: '/own' } });
-  const ended = 'exited at the 5-hour usage limit, which lifted';
-  await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
-  t(`${what}: the Claude try ends, spending none, with no preflight`, j([rec.ended, rec.calls.length]), j([[[offRepo(ended), wt, { usage_moved: true }]], 0]));
-  t(`${what}: nothing waits or holds the batch`, `${ctx.report.paused.length} ${ctx.usageStop} ${rec.logged.length}`, '0 false 0');
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t(`${what}: the Claude try ends nothing and waits paused on its own login`, waitsOwn(ctx, rec), waitedOwn);
 }
 // (b2) A Codex repo's base try runs on the pass's own Claude login (taskPick), with no `go` on its
 // record and REPO_LOGIN null (a Codex pin names no Claude login). Stopped for the maintenance window or
@@ -300,9 +335,8 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   const { state, wt } = dirs();
   const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
   const { ctx, rec } = limitCtx(state, bf, null, { subs: { logins: [] }, repoSub: CODEX, ownLogin: { dir: '/own', configDir: '/own' } });
-  const ended = 'exited at the 5-hour usage limit, which lifted';
-  await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
-  t('a Codex repo, a try on a folder not the pass\'s own: it ends, spending none, with no preflight', j([rec.ended, rec.calls.length]), j([[[offRepo(ended), wt, { usage_moved: true }]], 0]));
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('a Codex repo, a try on a folder not the pass\'s own: it ends nothing and waits paused on its own login', waitsOwn(ctx, rec), waitedOwn);
 }
 // (b3) A Go try whose subscription is at its own limit waits to resume, and the pass's decision record
 // names that subscription and its window.
@@ -362,11 +396,21 @@ for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['
     j([rec.ended.map((e) => [/its resume was refused on #1 Go Plus \(.+\), which new work has moved off/.test(e[0]), e[2]]), rec.waits.length, rec.calls.length]),
     j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 0]));
 }
-// A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
-// end of a try records it, so the next conflict starts its tries afresh.
+// A try on an account another computer owns starts nothing: it waits while new work is on that account too,
+// and ends, spending none, once new work starts on one this computer may use.
+for (const [what, repoLogin, ends] of [['new work on the same account', LOGIN5, false], ['new work on another', LOGIN3, true]]) {
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const { ctx, rec } = limitCtx(state, bf, repoLogin, { poolHeld: (l) => (l.dir === LOGIN5.dir ? 'another computer owns it' : null) });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped for the maintenance window', clear: {} });
+  t(`DS-1894 AC1 a try whose account another computer owns, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}, with nothing started`,
+    j([rec.ended.map((e) => e[2]), rec.waits.length, rec.calls.length]), j(ends ? [[{ usage_moved: true }], 0, 0] : [[], 1, 0]));
+}
+// A Go merge try whose push landed on origin's base before it paused ends with `landed`, as the base
+// sync's end of a try records it, so the next conflict starts its tries afresh.
 {
   const { state, wt } = dirs();
-  const bf = { tries: [{ try: 2, head: 'abc123', source: 'def456', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const bf = { tries: [{ try: 2, head: 'abc123', source: 'def456', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, go: { label: 'OpenCode Go', model: 'go-model', key_file: '/keys/go' } };
   const { ctx, rec } = limitCtx(state, bf, LOGIN3);
   ctx.landed = (sha) => { rec.landedAsked.push(sha); return true; };
   await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });

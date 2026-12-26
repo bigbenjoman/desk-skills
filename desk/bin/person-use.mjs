@@ -79,6 +79,9 @@ const procsOf = (rows) => rows.map((r) => ({ pid: r.pid, ppid: r.ppid, kb: r.rss
 // `ps -ww -axo pid=,ppid=,rss=,pcpu=,args=` output (or its fixture) -> [{ pid, ppid, kb, cpu, cmd }].
 export const parsePs = (text) => procsOf(parsePsRows(String(text ?? ''), COLUMNS));
 
+// The shell spawn-worker.sh runs a worker's session under.
+export const WORKER = /(^|[\s/])desk-worker(\s|$)/;
+
 // What processes other than desk's hold: -> { gb, cpu, procs } (cpu in cores, procs counted).
 // `marks` are substrings that make a process desk's (desk's bin directory, the worktrees directories);
 // `self` the pid asking, whose ancestors and descendants are desk's too.
@@ -97,7 +100,7 @@ export function othersHold(procs, { marks = [], self = null } = {}) {
     }
   };
   const marked = marks.filter(Boolean);
-  for (const p of procs) if (/(^|[\s/])desk-worker(\s|$)/.test(p.cmd) || marked.some((m) => p.cmd.includes(m))) mark(p.pid);
+  for (const p of procs) if (WORKER.test(p.cmd) || marked.some((m) => p.cmd.includes(m))) mark(p.pid);
   if (self != null) {
     mark(self);
     for (let p = byPid.get(self), n = 0; p && n < 64; p = byPid.get(p.ppid), n += 1) desk.add(p.pid);

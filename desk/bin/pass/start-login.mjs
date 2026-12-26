@@ -17,7 +17,7 @@ import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
 import { slowHold, slowWhy } from '../codex-holds.mjs';
 import { codexReading } from '../codex-usage.mjs';
-import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
+import { GO, accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
@@ -196,6 +196,10 @@ export const taskPick = (ctx) => repoLogin(ctx);
 export const taskLogin = (ctx) => (ctx.repoSub?.codex ? ctx.ownLogin : ctx.REPO_LOGIN) ?? null;
 // Starts, retries and later stages use the configured route. A legacy Fable try cannot start.
 export const startPick = (ctx, { fable = false } = {}) => fable ? null : repoLogin(ctx);
+// The login a session started from an interrupted Codex build's checkpoint runs on (checkpoint.mjs). A
+// Codex worker starts only a build from Stage 0, so on a Codex repo it is the pass's own login, and only
+// where the owner's approval names that login; any other pick is refused at the start.
+export const checkpointPick = (ctx, checkpoint) => (ctx.repoSub?.codex && checkpoint?.approved?.to && checkpoint.approved.to === ctx.ownLogin.name ? ownPick(ctx) : repoLogin(ctx));
 // The login a local start runs on once resumeRound has said at which stage it starts: a round asked for
 // as a later stage (startPick `later`) on a Codex repo took the pass's own login, and one sent back to
 // Stage 0 (`stage` null: its worktree not kept, or its resume file refused) is a fresh build, which is
@@ -336,7 +340,11 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null, go = null, 
 // login. `run(vars)` runs the preflight with a login's spawn variables.
 // -> { pre, pick, wait, noLogin }: the preflight and the login it ran on, and why the session waits
 // (null unless the usage limit refused it), naming the login that holds it.
+// A login whose shared account another computer owns starts nothing (poolWhy): `pool` true, with no
+// preflight run, and only that session waits.
 export function limitPreflight(ctx, key, pick, run) {
+  const pool = poolWhy(ctx, pick);
+  if (pool) return { pre: NOT_RUN, pick, wait: pool, pool: true };
   const goWhy = goWaitWhy(ctx, pick);
   if (goWhy) return { pre: NOT_RUN, pick, wait: goWhy };
   const pre = run(pick.vars);
@@ -353,6 +361,15 @@ export function limitPreflight(ctx, key, pick, run) {
   if (!pre.limit) return { pre, pick, wait: null };
   preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails);
   return { pre, pick, wait: `its preflight was refused at ${limitName(pre.limitDetails?.type)} on login ${pick.login.name}` };
+}
+// Why no session may start on `pick` ({ login, email, go, codex }, a pick or a session's own login): another
+// computer owns the account it spends (pool-owner.mjs, through `ctx.poolHeld(sub)`), or null. A Go session
+// recorded with no email spends the account of the subscription with its key file.
+export function poolWhy(ctx, { login, email = null, go = null, codex = null }) {
+  const goAccount = () => email ?? (ctx.subs ? numbered(ctx.subs).find((x) => x.tool === GO && x.dir === go.key_file)?.account : null) ?? null;
+  const sub = go ? { tool: GO, name: go.name, dir: go.key_file, account: goAccount() } : codex ? { tool: 'codex', name: codex.name, dir: codex.folder }
+    : { ...login, account: email ?? login.account ?? null };
+  return ctx.poolHeld?.(sub) ?? null;
 }
 // A Codex start whose preflight met a hold after slow starts, begun since codexPick read none: new work
 // waits for it to lift, with nothing failed.   -> why it waits, or null
