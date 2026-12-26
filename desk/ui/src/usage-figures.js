@@ -19,14 +19,34 @@ export function resetOf(at, now) {
   if (days <= 0) return dayTime(at).split(' ')[1];
   return days < 7 ? dayTime(at) : `${String(d.getDate()).padStart(2, '0')} ${MON[d.getMonth()]}`;
 }
+// A Token Pass credit's reset day, "17 Jan": the UTC day Vercel's resets_at names, as desk-env says it.
+export function creditDay(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : `${String(d.getUTCDate()).padStart(2, '0')} ${MON[d.getUTCMonth()]}`;
+}
 
 // ---- the numbered rows of GET /api/subscriptions -------------------------------------------------------
 // Each window an allowance has, and the words for it: in a table, and beside a figure.
 export const WINDOWS = [['five_hour', '5 hours', '5h'], ['seven_day', '7 days', '7d'], ['monthly', 'Month', 'month']];
-export const HARNESS = { claude: 'Claude Code', codex: 'Codex', 'opencode-go': 'OpenCode Go' };
+export const HARNESS = { claude: 'Claude Code', codex: 'Codex', 'opencode-go': 'OpenCode Go', 'vercel-token-pass': 'Vercel Token Pass' };
 // A row's windows, each { k, label, short, w }, `w` null where it has one nobody has read. One it lacks is not there.
 export const windowsOf = (s) => WINDOWS.filter(([k]) => s.reading && !s.reading.none?.includes(k)).map(([k, label, short]) => ({ k, label, short, w: s.reading[k] ?? null }));
 const readOf = (s) => windowsOf(s).filter((x) => x.w);
+
+// The credit in dollars under which desk starts nothing on Token Pass (desk/bin/token-pass-usage.mjs, which the
+// window cannot import; usage.test.jsx holds this to it).
+export const CREDIT_RESERVE_USD = 5;
+// A Token Pass row's allowance: the credit left on its team's Token Pass, as Vercel reports it (desk-env's `credit`),
+// in place of its Month window. One Vercel could not read, or whose key it would not take, is unknown, never $0.
+//   -> { left: "$145.16 left" or null where unknown, state: unknown | held | tight | room, day: "17 Jan" or null, at, why }, or null for a row with none
+export function creditOf(s) {
+  const c = s.credit;
+  if (!c) return null;
+  const n = typeof c.remaining_usd === 'number' ? c.remaining_usd : null;
+  const state = n === null ? 'unknown' : n < CREDIT_RESERVE_USD ? 'held' : c.granted_usd > 0 && level(100 - (n / c.granted_usd) * 100, false).word === 'Tight' ? 'tight' : 'room';
+  return { left: n === null ? null : `$${n.toFixed(2)} left`, state, day: c.resets_at ? creditDay(c.resets_at) : null, at: Date.parse(c.resets_at ?? ''), why: c.why ?? null };
+}
+const hasReading = (s) => readOf(s).length > 0 || creditOf(s)?.left != null;
 
 // The rows grouped by the allowance they draw on (`pool`, the first number on an account), each group
 // { s, all }: `s` is the row whose reading stands for it, one desk can use before one off or signed out, and of
@@ -34,7 +54,7 @@ const readOf = (s) => windowsOf(s).filter((x) => x.w);
 export function byPool(rows) {
   const groups = new Map();
   for (const s of rows) groups.set(s.pool ?? s.n, [...(groups.get(s.pool ?? s.n) ?? []), s]);
-  const best = (xs) => xs.find((x) => x.limit) ?? xs.find((x) => readOf(x).length) ?? xs[0];
+  const best = (xs) => xs.find((x) => x.limit) ?? xs.find(hasReading) ?? xs[0];
   return [...groups.values()].map((all) => ({ s: best(all.filter((x) => !x.unusable && x.rule !== 'off')) ?? best(all), all }));
 }
 
@@ -43,7 +63,9 @@ export function allowanceOf(s) {
   if (s.restricted) return { word: 'Restricted', tone: 'neutral' };
   if (s.unusable) return { word: s.unusable.label, tone: 'fail' };
   if (s.rule === 'off') return { word: 'Off', tone: 'neutral' };
-  if (s.limit) return { word: 'Exhausted', tone: 'warn' };
+  const credit = creditOf(s);
+  if (s.limit || credit?.state === 'held') return { word: 'Exhausted', tone: 'warn' };
+  if (credit && credit.state !== 'unknown') return credit.state === 'tight' ? { word: 'Tight', tone: 'warn' } : { word: 'Included', tone: 'good' };
   const read = readOf(s);
   if (!read.length) return { word: 'Not read', tone: 'warn' };
   return read.some(({ w }) => level(w.pct, false).word === 'Tight') ? { word: 'Tight', tone: 'warn' } : { word: 'Included', tone: 'good' };
@@ -55,9 +77,11 @@ export function nextCheck(s, now) {
   if (s.unusable) return 'Sign it in again';
   if (s.rule === 'off') return 'Turn it on to use it';
   if (s.limit) return s.limit.at != null ? `Resets ${resetOf(s.limit.at, now)}` : 'Once its limit lifts';
+  const credit = creditOf(s);
+  if (credit?.day && credit.at > now) return `Resets ${credit.day}`;
   const at = readOf(s).map(({ w }) => w.resets_at).filter((t) => t != null && t > now);
   if (at.length) return `Resets ${resetOf(Math.min(...at), now)}`;
-  return readOf(s).length ? 'At its next reading' : 'Check before use';
+  return hasReading(s) ? 'At its next reading' : 'Check before use';
 }
 
 // What desk does about window `k` of a row, `w` its reading or null.
@@ -66,6 +90,10 @@ export function decisionOf(s, { k, w }, now) {
   if (s.rule === 'off') return 'Not used: off';
   if (s.limit?.type === k) return s.limit.at != null ? `Hold until ${resetOf(s.limit.at, now)}` : 'Hold until its limit lifts';
   if (s.limit) return `Hold: ${windowWord(s.limit.type) ?? 'usage'} limit reached`;
+  const credit = k === 'monthly' ? creditOf(s) : null;
+  if (credit) {
+    return { unknown: 'Hold until it can be read', held: credit.day ? `Hold until ${credit.day}` : 'Hold until it resets', tight: 'Tight', room: 'Room left' }[credit.state];
+  }
   if (!w) return 'Check before use';
   const pace = k === 'seven_day' ? paceOf(w, now) : null;
   if (pace) return `At this pace, full ${dayTime(pace.at)}`;

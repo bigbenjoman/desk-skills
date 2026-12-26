@@ -1,10 +1,14 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
 // layer: L2
+// First, so the fixture endpoint subscription kind is in the table before any desk module reads it.
+import { TP_KIND } from './endpoint-test-row.mjs';
 import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
+  preflightFailed,
   resumeKilled,
   setUpWorktree,
+  spawnFailed,
   spawnHandoff,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
@@ -282,6 +286,37 @@ for (const [what, out, extra] of [
   for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 
+// A worker that started on a subscription of another kind in the endpoint subscription table
+// resumes on it the same way, with no providers file entry for its kind and no bench result: the
+// table row's endpoint, the repo's §3 row named by the kind.
+{
+  const { state, wt } = dirs();
+  const U = join(T, 'usage-ds1764');
+  mkdirSync(join(U, 'keys'), { recursive: true });
+  const TP = `${TP_KIND}/glm-5.3`;
+  const keyFile = join(U, 'keys', 'tp.key');
+  writeFileSync(keyFile, 'k-tp\n');
+  chmodSync(keyFile, 0o600);
+  writeFileSync(join(U, 'bench-providers.json'), j({ providers: {} }));
+  const subsFile = join(U, 'subscriptions.md');
+  writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| \`${TP_KIND}\` | \`tp\` | \`${keyFile}\` | \`unused\` |`, '',
+    '| Name | Account | Plan | Model |', '|---|---|---|---|', `| \`tp\` | \`-\` | \`-\` | \`${TP}\` |`, ''].join('\n'));
+  const configFile = join(U, 'config.md');
+  writeFileSync(configFile, `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`${TP_KIND}\` | models | \`no\` | \`glm-5.3 eu zero-retention\` |\n`);
+  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS, config: process.env.DESK_CONFIG };
+  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile, DESK_CONFIG: configFile });
+  const loginDir = join(T, 'login-ds1764');
+  mkdirSync(loginDir, { recursive: true });
+  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+  const go = { n: 1, name: 'tp', key_file: keyFile, model: TP, label: '#1 Test' };
+  await resumeKilled(ctx, { key: 'DS-9', worktree: wt, branch: 'feat/DS-9-x', session_id: 'sid-tp', model: TP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
+    login: { name: 'own', config_dir: loginDir, email: null, go } });
+  t('DS-1764 AC2 a fixture provider resume neither waits nor fails', j([rec.waits, rec.failed]), '[[],[]]');
+  t('DS-1764 AC2 it runs on its subscription\'s key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
+    j([['preflight', keyFile, TP], ['sid-tp', keyFile, TP]]));
+  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
+}
+
 // DS-1751: a Go session whose endpoint refuses its resume waits; where its subscription is at its own limit
 // that wait is a hold set on purpose, recorded with the ticket. A ticket an accidental no-login stopped
 // is not among them, and a refusal that is not the subscription's limit records no hold.
@@ -481,6 +516,69 @@ for (const [what, out, extra] of [
     t(`${w} a resume is ${outage ? 'held with its resume kept' : 'failed as before'}`, `${rec.failed.length} ${rec.q.length}`, outage ? '0 0' : '1 0');
     t(`${w} only its preflight ran`, rec.spawns.length, 1);
   }
+}
+
+// DS-1932 AC9: a later session refused before any worker ran, by the start check or by its endpoint, at its
+// preflight or its spawn, parks with the reason, the stage it was at kept for a requeue.
+for (const [by, HOLD] of [['the start check', 'Worker held: a fixed non-Fable model cannot be verified; it asked for opencode-go/x with the key file /k'],
+  ['its endpoint', 'worker-endpoint: opencode-go/x: config §3 opencode-go does not name x (it names y), so no repo content may be sent to it']]) {
+  const loginDir = join(T, 'login-ds1932');
+  mkdirSync(loginDir, { recursive: true });
+  const never = { envOutage: () => { throw new Error('a refusal is no outage'); } };
+  const stageKept = (f) => { if (!f.startsWith('last_round=')) return f; const r = JSON.parse(f.slice('last_round='.length)); return ['last_round', r.stage, r.question.includes(HOLD)]; };
+  const said = (rec) => rec.q.map((a) => (a[0] === 'park' ? [...a.slice(0, 4), a[4].includes(`: ${HOLD}. Put right`)] : a.map(stageKept)));
+  for (const at of ['preflight', 'spawn']) {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'handoffs'), { recursive: true });
+    writeFileSync(join(state, 'handoffs', 'DS-30.json'), j({ ticket: 'DS-30', criteria: ['AC1: it works'] }));
+    const extra = at === 'preflight' ? { ...never, preflightStart: () => ({ failure: `FAIL: ${HOLD}\npreflight cost unknown`, cost: { usd: null, turns: null, skipped: false }, limit: false }) }
+      : { spawnRefusal: () => `spawn refused — FAIL: ${HOLD} FAIL: DS-30 runs on the endpoint model x — refusing to spawn` };
+    const { ctx, rec } = spawnCtx(state, extra);
+    await spawnHandoff(ctx, { key: 'DS-30', worktree: wt, branch: 'task/DS-30-x', handoff_stage: '4b' }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+    t(`DS-1932 AC9 a handoff refused by ${by} at its ${at} parks, its stage kept`, j([rec.failed, said(rec), ctx.report.parked.length]),
+      j([[], [['set', 'DS-30', 'handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true', ['last_round', '4b', true]], ['park', 'DS-30', '--kind', 'failure', true]], 1]));
+    const d = dirs();
+    const r = spawnCtx(d.state, { ...(at === 'preflight' ? never : { spawnRefusal: extra.spawnRefusal }), loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+    const { shOut } = r.ctx;
+    if (at === 'preflight') r.ctx.shOut = (cmd, args, opts) => (args.includes('preflight') ? { ok: false, out: `FAIL: ${HOLD}` } : shOut(cmd, args, opts));
+    await resumeKilled(r.ctx, { key: 'DS-31', worktree: d.wt, branch: 'fix/DS-31', session_id: 'sid-31', model: 'opus', resume: 'usage', resumes: 0, stage: '5/9' });
+    t(`DS-1932 AC9 so does a resume refused by ${by} at its ${at}`, j([r.rec.failed, said(r.rec)]), j([[], [['set', 'DS-31', 'resume=null', 'port=null', 'spawn_failed=true', ['last_round', '5/9', true]], ['park', 'DS-31', '--kind', 'failure', true]]]));
+  }
+  // The spawn loop's own starts: a fix try or a round resumed at a later stage parks, new work fails.
+  const loop = (extra = {}) => { const sets = []; const { ctx, rec } = spawnCtx(dirs().state, { markFailed: (key, why, o) => sets.push([key, why, o.sets]), ...extra }); return { ctx, rec, sets }; };
+  const pre = { failure: `FAIL: ${HOLD}`, cost: { usd: null, turns: null, skipped: false } };
+  const a = loop(never);
+  t(`DS-1932 AC9 a fix try refused by ${by} at its preflight parks and the loop goes on`, j([preflightFailed(a.ctx, 'DS-32', pre, { later: true }), a.sets, said(a.rec), a.rec.logged.length]),
+    j([false, [], [['set', 'DS-32', 'spawn_failed=true'], ['park', 'DS-32', '--kind', 'failure', true]], 1]));
+  const b = loop();
+  t(`DS-1932 AC9 a new start refused by ${by} at its preflight fails`, j([preflightFailed(b.ctx, 'DS-33', { ...pre, haikuFallback: 'x' }, { later: false }), b.sets.map(([key, why, sets]) => [key, why === `preflight failed, not spawned —\n${pre.failure}`, sets]), b.rec.q]),
+    j([false, [['DS-33', true, ['spawn_failed=true', 'preflight_fallback=haiku']]], []]));
+  const refused = `spawn refused — FAIL: ${HOLD}`;
+  const c = loop();
+  spawnFailed(c.ctx, 'DS-34', refused, { later: true, stage: null, tried: true });
+  t(`DS-1932 AC9 a fix try refused by ${by} at its spawn parks, its try unspent`, j([c.sets, said(c.rec)]),
+    j([[], [['set', 'DS-34', 'session_id=null', 'port=null', 'spawn_failed=true', 'fix.started=null'], ['park', 'DS-34', '--kind', 'failure', true]]]));
+  const d = loop();
+  spawnFailed(d.ctx, 'DS-35', refused, { later: true, stage: '5', tried: false });
+  t(`DS-1932 AC9 a resumed round refused by ${by} at its spawn keeps its stage`, j([d.sets, said(d.rec)]),
+    j([[], [['set', 'DS-35', 'session_id=null', 'port=null', 'spawn_failed=true', ['last_round', '5', true]], ['park', 'DS-35', '--kind', 'failure', true]]]));
+  const e = loop();
+  spawnFailed(e.ctx, 'DS-36', refused, { later: false, stage: null, tried: false });
+  t(`DS-1932 AC9 a new start refused by ${by} at its spawn fails`, j([e.sets.map(([key, why, sets]) => [key, why === refused, sets]), e.rec.q]), j([[['DS-36', true, ['session_id=null', 'port=null', 'spawn_failed=true']]], []]));
+}
+// The key refused between the pass's check and the preflight: the endpoint refuses the preflight's own claude
+// (worker-endpoint.mjs runWorker), which spawn-worker.sh quotes on its MODEL line.
+{
+  const why = 'worker-endpoint: refusing to start DS-38 on opencode-go/x: key_unusable: #3 Go Plus: key refused (OpenCode answered 401)';
+  const { ctx, rec } = spawnCtx(dirs().state, { envOutage: () => { throw new Error('a refusal is no outage'); } });
+  const stopped = preflightFailed(ctx, 'DS-38', { failure: `  MODEL  FAIL     (no check answered on --model opencode-go/x — config §3b Worker models names "opencode-go/x"; the CLI said: ${why})\npreflight cost unknown`, cost: {} }, { later: true });
+  t('DS-1932 AC9 a later session whose preflight the endpoint refused parks with the reason', j([stopped, rec.failed.length, rec.q.map((a) => a[0]), rec.q[1]?.[4].includes(`: ${why}. Put right`)]), j([false, 0, ['set', 'park'], true]));
+}
+// Any other failed preflight of a later session is an outage, which stops the loop, or fails it.
+for (const outage of [true, false]) {
+  const { ctx, rec } = spawnCtx(dirs().state, { envOutage: () => outage });
+  t(`DS-1932 a later session's preflight that fails ${outage ? 'on an outage stops the loop' : 'otherwise fails it'}`,
+    j([preflightFailed(ctx, 'DS-37', { failure: 'FAIL (wanted OK)', cost: {} }, { later: true }), rec.failed.length, rec.q.length]), j([outage, outage ? 0 : 1, 0]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

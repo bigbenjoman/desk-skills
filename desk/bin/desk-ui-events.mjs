@@ -109,16 +109,23 @@ function readAll(Q, H, now, memory, Owners) {
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
   // An unreadable subscriptions file blanks only the Usage & costs figures, never every screen.
-  // With another owner here, it blanks the usage lines too, as whose they are cannot be told.
+  // With another owner here, it blanks the usage lines and the fallback's subscriptions too, as whose they are
+  // cannot be told.
   try {
     const subs = Q.subscriptionsJson(repos, { now });
     if (Owners && !owners) throw new Error('whose each subscription is could not be read');
     owners?.again();
     body.subscriptions = owners ? Owners.ownOnly(subs, owners) : subs;
-    if (owners) body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default), owners);
+    if (owners) {
+      body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default), owners);
+      body.fallback_chain = Owners.ownChain(body.fallback_chain, owners);
+    }
   } catch (e) {
     body.subscriptions = { error: e.message };
-    if (Owners) body.usage = Owners.ownUsage(body.usage, null, null);
+    if (Owners) {
+      body.usage = Owners.ownUsage(body.usage, null, null);
+      body.fallback_chain = Owners.ownChain(body.fallback_chain, null);
+    }
   }
   // The time of a reading left out goes with it.
   if (Owners) body.inputs = { ...body.inputs, usage: Q.inputAge(body.usage?.reading?.at, now) };
