@@ -439,7 +439,7 @@ export const INTERNAL = Object.freeze({
   'desk-env-cli.mjs add-row': "/desk-update writes a missing row the person answered; in desk-q, <repo> set adds one (desk-env row set)",
   'desk-env-cli.mjs mem watch': "the orchestrator's memory monitor",
   'desk-env-cli.mjs promises': "the supervisor's hourly check that each flow desk promises still happens, which records what it raised and cleared",
-  'desk-env-cli.mjs preview-slot':'workers and desk-pr take the preview-build lease before a push',
+  'desk-env-cli.mjs preview-slot': 'workers and desk-pr take the preview-build lease before a push',
   'desk-findings.mjs add': 'the orchestrator records a finding',
   'desk-findings.mjs step': "the supervisor's idle tick files findings",
   'desk-findings.mjs admit-filed': 'a filing run admits the tickets it filed',

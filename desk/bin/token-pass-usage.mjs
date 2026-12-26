@@ -154,8 +154,12 @@ export function creditUsedUp(status, body) {
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
+// What each subcommand runs, given its key file.
+export const SUBCOMMANDS = {
+  credit: async (file) => console.log(JSON.stringify(await checkTokenPassKey({ dir: file }, { scope: true }))),
+};
 if (isMain) {
   const [cmd, file] = process.argv.slice(2);
-  if (cmd !== 'credit' || !file) { console.error('usage: node token-pass-usage.mjs credit <key file>'); process.exit(2); }
-  console.log(JSON.stringify(await checkTokenPassKey({ dir: file }, { scope: true })));
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !file) { console.error('usage: node token-pass-usage.mjs credit <key file>'); process.exit(2); }
+  await SUBCOMMANDS[cmd](file);
 }
