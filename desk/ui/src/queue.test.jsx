@@ -224,6 +224,28 @@ describe('reading the queue', () => {
     if (view === 'list') expect(document.activeElement).toBe(at('DS-673'));
   });
 
+  it.each(['list', 'board'])('DS-1974 AC1: a ticket renamed since the last read has the %s drawn afresh, since its title may take another line', async (view) => {
+    client.clear();
+    const A = 'acme__desk-skills';
+    let rows = ROWS;
+    const get = vi.fn(async (url) => json(url.startsWith('/api/repos/') ? queue({ rows }) : {}));
+    const page = (n) => <Queue path={`/repos/${A}`} go={vi.fn()} snapshot={{ at: ago(0), repos: [{ slug: A, ready: n }] }} get={get} />;
+    const { rerender } = render(page(1));
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
+    if ((document.querySelector('[data-board]') ? 'board' : 'list') !== view) press('v');
+    const at = (key) => document.querySelector(view === 'list' ? `[data-row="${key}"]` : `[data-card="${key}"]`);
+    const was = at('DS-660');
+    // The same rows in another order are not.
+    rows = [...ROWS].reverse();
+    await act(async () => { rerender(page(2)); });
+    await waitFor(() => expect(at('DS-673').compareDocumentPosition(at('DS-660'))).toBeTruthy());
+    expect(was.isConnected).toBe(true);
+    rows = ROWS.map((x) => (x.key === 'DS-660' ? { ...x, title: 'A much longer title that takes a second line in its column' } : x));
+    await act(async () => { rerender(page(3)); });
+    await waitFor(() => expect(at('DS-660').textContent).toContain('A much longer title'));
+    expect(was.isConnected).toBe(false);
+  });
+
   it('DS-1974: the read stamp stands left of the header buttons, its words cut in a narrow window and never its Try again', async () => {
     client.clear();
     let down = false;

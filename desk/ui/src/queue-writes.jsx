@@ -151,7 +151,8 @@ export function Workers({ get, id, controls, readAt }) {
           <output className="min-w-6 text-center font-medium tabular-nums" aria-live="polite">{value}</output>
           {step(1, 'More workers', 'plus', atCap, atCap ? `${cap} is this repo's cap. Change the cap in /desk-setup.` : null)}
         </span>
-        <span className="text-muted-fg tabular-nums">of {cap}</span>
+        {/* Room for two digits: the group ends at the right, so a wider cap would move it. */}
+        <span className="text-muted-fg tabular-nums">of <span data-cap="" className="inline-block min-w-[2ch]">{cap}</span></span>
       </div>
       {phase?.kind === 'confirm' && (
         <div className="flex items-center gap-2 text-[12.5px]" data-confirm="workers">

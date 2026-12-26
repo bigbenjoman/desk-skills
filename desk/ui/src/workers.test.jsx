@@ -578,6 +578,34 @@ describe('stopping a worker', () => {
 describe('a worker\'s live view', () => {
   const backfill = (s, events, more = {}) => s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events, ...more });
 
+  it('DS-1974 AC1: unread, the view holds the room of its line, its log and its facts, and what its reads would move is drawn afresh', async () => {
+    client.clear();
+    let answer;
+    const s = server();
+    const get = vi.fn((url) => (url === '/api/workers' ? new Promise((ok) => { answer = ok; }) : s.get(url)));
+    render(<Workers path="/workers/desk-skills/DS-676" go={vi.fn()} snapshot={SNAP} routes={{ conversations: () => null }} get={get} Events={s.Events} />);
+    await logPending();
+    const room = document.querySelector('[data-hero-room]'), box = document.querySelector('[data-stream]');
+    const facts = () => [...document.querySelectorAll('dt')].map((d) => d.textContent);
+    const names = facts(), height = box.style.height, sized = room.className;
+    expect([room.textContent, sized, height, names.length]).toEqual(['', 'h-9', '50vh', 7]);
+    // The log first: a line, a stage done and the events, none of them the element that stood there before.
+    const done = document.querySelector('[data-stage="0"] span');
+    backfill(s, [{ kind: 'spawn', at: iso(20 * 60e3) }, { kind: 'stage', label: '3/9 implement', at: iso(15 * 60e3) }, { kind: 'text', text: 'Reading the ticket', at: iso(1000) }]);
+    expect(document.querySelector('[data-hero-room]')).toBe(room);
+    expect([room.className, box.style.height, done.isConnected]).toEqual([sized, height, false]);
+    const line = room.querySelector('[data-hero]');
+    expect([line.title, line.className.includes('truncate')]).toEqual(['Implementing: Reading the ticket', true]);
+    const button = screen.getByRole('button', { name: 'Open conversation about this worker' }), row = document.querySelector('[data-event="3"]'), spawned = screen.getByText(/^Spawned \d/);
+    act(() => button.focus());
+    // Then the list: a Stop beside the button, a row above the stage's and a longer divider.
+    await act(async () => { answer(json({ workers: [worker('DS-676')], ready: [], next_pass_at: null })); });
+    expect(screen.getByRole('button', { name: 'Stop worker…' })).toBeTruthy();
+    expect([button, row, spawned].map((el) => el.isConnected)).toEqual([false, false, false]);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open conversation about this worker' }));
+    expect(facts()).toEqual(names);
+  });
+
   it('AC4: a tool call the worker writes shows as a card naming the tool and its input', async () => {
     const s = focused();
     await logPending();

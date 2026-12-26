@@ -109,10 +109,10 @@ const countsOf = (f, rows) => [['running', 'Running', f.running], ['ready', 'Rea
 // The held tickets of an unblock map by batch and key, as a row names its own.
 const heldKey = (x) => `${x.batch ?? ''} ${x.key}`;
 const heldBy = (map) => new Map((map?.items ?? []).map((i) => [heldKey(i), i]));
-// The words that set how wide the list's columns are, and the roots, which are read after the rows: new ones
-// move what is beside and under them, so the rows are then drawn afresh. Rows that only change places, or one
-// with a new title, are drawn in place.
-const wordsOf = (rows, held) => JSON.stringify([[...new Set((rows ?? []).map((x) => JSON.stringify([x.state, x.stage, x.need, x.starts, x.ships])))].sort(),
+// The words that set how wide the list's columns are and how tall its rows, and the roots, which are read
+// after the rows: new ones move what is beside and under them, so the rows are then drawn afresh. Rows that
+// only change places are drawn in place.
+const wordsOf = (rows, held) => JSON.stringify([[...new Set((rows ?? []).map((x) => JSON.stringify([x.title, x.state, x.stage, x.need, x.starts, x.ships])))].sort(),
   [...held].map(([k, i]) => [k, i.held_by, i.who])]);
 // The rows the search and the status filter leave.
 const narrowed = (rows, { find, only }, held) => rows.filter((x) => (!only || x.group === only) && matches(find, [x.key, x.title, x.need, x.kind ? null : stageOf(x), isHeld(x) ? held.get(heldKey(x))?.held_by : null]));
