@@ -10,7 +10,7 @@ import { json } from './test-server.js';
 
 const { ago, effort, page, priced, rankedBody, compareBody: compared } = modelsAt(Date.now());
 const FX = { USD: { gbp: 0.5, as_of: '2026-12-23' } };
-const figures = (index, usd, minutes, more = {}) => { const { score, exact, ...own } = effort('high', index, usd, minutes, null, { as_of: ago(0), read_at: ago(0), ...more }); return own; };
+const figures = (index, usd, minutes, more = {}) => { const { score, exact, ...own } = effort('high', index, usd, minutes, null, { as_of: ago(0), ...more }); return own; };
 // Ace is best at everything but cost, Bolt the cheapest, Crux beaten by Bolt, Dune the fastest.
 const ALL = {
   Ace: { figures: figures(60, 4, 10), example: priced(2, 1) }, Bolt: { figures: figures(50, 1, 12), example: priced(1.4, 0.6) },
