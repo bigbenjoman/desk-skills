@@ -35,6 +35,7 @@ beforeEach(() => {
   held = { server_mb: 412, turns: 0, refused: null, failed: null };
   answers = [];
   posted = [];
+  window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   window.desk = { memory: vi.fn(async () => 655), restart: vi.fn(() => new Promise(() => {})) };
 });
 afterEach(() => { cleanup(); delete window.desk; });
