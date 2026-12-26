@@ -4,7 +4,8 @@
 # The real pass.mjs and queue.mjs against a gh stub whose open-PR list holds one desk-opened PR no ticket
 # owns, one a person opened, one under desk's handle without desk's body fence, and one a queued ticket
 # owns: the pass records the first, and the unfenced one marked fence false, in the queue's
-# ticketless_prs, says so once, writes nothing on a second pass, and drops them once merged or closed.
+# ticketless_prs, says so once, writes nothing on a second pass, and drops them once merged or closed. A
+# ticket done by another's PR is archived only once no PR of its own is open.
 # Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
@@ -54,5 +55,18 @@ echo '[]' > "$T/tl-prs.json"
 find "$T" -type d -name pr-lists -prune -exec rm -rf {} +
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-836 AC2 once the PR is merged or closed, the next pass drops the record" '[ "$(bfield ticketless_prs)" = null ]'
+
+# A ticket done by another's PR while its own is still open stays live, so that PR keeps its owner; it is
+# archived once its own PR has closed, and not while the open PRs cannot be read.
+tl_live(){ jq -r '.tickets | has("T-51")' "$DESK_QUEUE"; }
+tl_pass(){ find "$T" -type d -name pr-lists -prune -exec rm -rf {} +; out=$(node "$B/pass.mjs" 2>&1); }
+q add T-51; q set T-51 state=done branch=fix/change-10 merged_at=2026-11-21T10:00:00Z 'done_by={"pr":9,"why":"x"}'
+node -e 'console.log(JSON.stringify([{ number: 10, title: "fix: change 10", headRefName: "fix/change-10", baseRefName: "main", body: "<!-- desk-pr: body -->", createdAt: "2026-11-20T10:00:00Z", author: { login: "ben" } }]))' > "$T/tl-prs.json"
+tl_pass
+check "DS-1951 a ticket done by another's PR stays live while its own is open, which is not recorded ticketless" '[ "$(tl_live)" = true ] && [ "$(bfield ticketless_prs)" = null ]'
+echo 'not json' > "$T/tl-prs.json"; tl_pass
+check "DS-1951 it stays live while the open PRs cannot be read" '[ "$(tl_live)" = true ]'
+echo '[]' > "$T/tl-prs.json"; tl_pass
+check "DS-1951 AC4 once its own PR has closed, the next pass archives it" '[ "$(tl_live)" = false ] && jq -e ".tickets[\"T-51\"].done_by.pr == 9" "${DESK_QUEUE%.json}.archive.json" >/dev/null'
 
 echo "pass ticketless: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

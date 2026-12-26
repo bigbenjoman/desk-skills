@@ -5,16 +5,26 @@
 // the first part is `major`, and `major` is never admitted. Under 0.x each part counts one level up, as
 // a caret range reads it: a change in the second part is major and in the third minor; under 0.0.x any
 // change is major.
+// A patch or minor PR open for over UNTENDED_MS is admitted whatever that row says where §3b "Unblock:
+// untended Dependabot PRs" is on (untendedMode).
 // Where merging into §0 Default branch deploys production, the merge is the person's one tap: an ask in
 // the standing batch's asks.json (asks.mjs) with the choice merge or leave, which never applies itself.
 //
 //   bumpLevel(title)        -> 'patch' | 'minor' | 'major'
 //   admits(row, level)      whether the row lets the driver merge a bump of that level
+//   isDependabot(login)     whether a PR's author, as gh or GitHub's API names it, is Dependabot
+//   untended({ title, createdAt }, now)   whether the PR is a patch or minor bump open for over UNTENDED_MS
+//   untendedMode(read)      off, shadow or on, from `read(rowId)`: the lower of §3b "Auto-unblock" (unset is
+//                           off) and the rule's own row (unset is shadow, as `on` merges past §4's row)
+//   admitted({ row, mode, title, createdAt }, now)   whether the driver tries the PR: `yes` by the row or an
+//                           `on` mode, `shadow` where only an `on` mode would, else `no`
 //
 // CLI (merge-driver.sh):
-//   node dependabot.mjs list <row>     stdin: gh pr list's JSON (number, title, isDraft); one line per PR,
-//                                      `<n>\t<level>\t<admitted yes|no>\t<isDraft>`
-//   node dependabot.mjs admits <row> <title>   prints the level; exit 0 when the row admits it, else 1
+//   node dependabot.mjs untended       prints this repo's untendedMode
+//   node dependabot.mjs list <row> [<untended mode>]   stdin: gh pr list's JSON (number, title, isDraft,
+//                                      createdAt); one line per PR, `<n>\t<level>\t<admitted>\t<isDraft>`
+//   node dependabot.mjs admits <row> <title> [<untended mode> <created at>]   prints the level; exit 0 when
+//                                      the row, or the mode, admits it, else 1
 //   node dependabot.mjs tap <state dir> <n> <title> <level> <base> <prod row> [<ask id>]
 //                                      with no id, raises the ask (or finds it, by its text); prints
 //                                      `<id>\t<merge | leave | open | closed>`: closed is an ask no longer
@@ -23,7 +33,9 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { addAsk, answerOf, readAsks, removeAsk } from './asks.mjs';
+import { configValue } from './desk-env.mjs';
 import { checkItem } from './needs-you-contract.mjs';
+import { modesUnder } from './reconcile-modes.mjs';
 
 const ROWS = { none: [], patch: ['patch'], minor: ['patch', 'minor'] };
 const VERSION = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/;
@@ -48,6 +60,17 @@ export function bumpLevel(title) {
 }
 
 export const admits = (row, level) => (ROWS[String(row ?? '').trim().toLowerCase()] ?? []).includes(level);
+export const isDependabot = (login) => /^(app\/)?dependabot(\[bot\])?$/i.test(login ?? '');
+
+const UNTENDED_MS = 7 * 24 * 60 * 60 * 1000;
+const UNTENDED_ROW = 'unblock-dependabot';
+export const untended = ({ title, createdAt }, now = Date.now()) => bumpLevel(title) !== 'major' && now - Date.parse(createdAt ?? '') > UNTENDED_MS;
+export const untendedMode = (read) => modesUnder(read, 'auto-unblock', [UNTENDED_ROW], 'shadow')[UNTENDED_ROW];
+export function admitted({ row, mode = 'off', title, createdAt }, now = Date.now()) {
+  if (admits(row, bumpLevel(title))) return 'yes';
+  if (mode === 'off' || !untended({ title, createdAt }, now)) return 'no';
+  return mode === 'on' ? 'yes' : 'shadow';
+}
 
 const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
@@ -75,19 +98,21 @@ export function dropOpen(stateDir, id) {
 }
 
 function main([cmd, ...rest]) {
-  if (cmd === 'list' && rest.length === 1) {
-    let prs = [];
-    try { prs = JSON.parse(readFileSync(0, 'utf8')); } catch { return 1; }
-    for (const p of prs) {
-      const level = bumpLevel(p.title);
-      console.log([p.number, level, admits(rest[0], level) ? 'yes' : 'no', p.isDraft === true].join('\t'));
-    }
+  if (cmd === 'untended' && !rest.length) {
+    console.log(untendedMode((id) => configValue(id)));
     return 0;
   }
-  if (cmd === 'admits' && rest.length === 2) {
-    const level = bumpLevel(rest[1]);
-    console.log(level);
-    return admits(rest[0], level) ? 0 : 1;
+  if (cmd === 'list' && (rest.length === 1 || rest.length === 2)) {
+    const [row, mode] = rest;
+    let prs = [];
+    try { prs = JSON.parse(readFileSync(0, 'utf8')); } catch { return 1; }
+    for (const p of prs) console.log([p.number, bumpLevel(p.title), admitted({ row, mode, ...p }), p.isDraft === true].join('\t'));
+    return 0;
+  }
+  if (cmd === 'admits' && (rest.length === 2 || rest.length === 4)) {
+    const [row, title, mode, createdAt] = rest;
+    console.log(bumpLevel(title));
+    return admitted({ row, mode, title, createdAt }) === 'yes' ? 0 : 1;
   }
   if (cmd === 'tap' && (rest.length === 6 || rest.length === 7)) {
     const [stateDir, n, title, level, base, prod, id] = rest;
@@ -99,7 +124,7 @@ function main([cmd, ...rest]) {
     dropOpen(rest[0], Number(rest[1]));
     return 0;
   }
-  console.error('usage: dependabot.mjs list <row> | admits <row> <title> | tap <state dir> <n> <title> <level> <base> <prod row> [<ask id>] | drop <state dir> <ask id>');
+  console.error('usage: dependabot.mjs untended | list <row> [<untended mode>] | admits <row> <title> [<untended mode> <created at>] | tap <state dir> <n> <title> <level> <base> <prod row> [<ask id>] | drop <state dir> <ask id>');
   return 2;
 }
 

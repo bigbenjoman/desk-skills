@@ -6,7 +6,8 @@
 //   home      { needs_you, machine, no_batch, usage, levers, health, decisions, subscriptions }  the machine-wide figures;
 //             health { failing, total } and decisions { count, since } are the sidebar's badges (health is
 //             desk-q's { failing: [id] } where the badges' read fails)
-// `subscriptions` is desk-q-model's subscriptionsJson, the Usage & costs screen's figures. A usage
+// `subscriptions` is desk-q-model's subscriptionsJson, the Usage & costs screen's figures, without another
+// owner's (subscription-owners.mjs ownOnly). A usage
 // probe writes only a quiet .log, which the watcher leaves out, so the server's probe loop
 // (desk-ui-probes.mjs) calls the feed's changed() after each round.
 //   repo      { slug, summary }      one repo's home-view row; summary null once the repo has gone
@@ -31,7 +32,7 @@ import * as E from './desk-env.mjs';
 import { scratch } from './desk-q-stamp.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { cached } from './desk-ui-timing.mjs';
-import { revisionOf, sessionOwner, sourcesOf } from './models-owner.mjs';
+import { othersHere, revisionOf, sessionOwner, sourcesOf } from './models-owner.mjs';
 import { watch } from 'node:fs';
 import {
   join,
@@ -91,14 +92,43 @@ export async function buildModel(now, memory = null) {
   // it from that read (codex-worker.mjs readWorkersFresh). One that fails leaves the build to read it,
   // and to say why it could not where it reads it.
   try { await (await import('./codex-worker.mjs')).readWorkersFresh(); } catch { /* read in the build */ }
-  return newBuild(() => readAll(Q, H, now, memory));
+  // Loaded only where another owner has a Models snapshot here, as it brings the whole store with it.
+  const alone = () => othersHere()?.length === 0;
+  if (alone()) {
+    const model = newBuild(() => readAll(Q, H, now, memory, null));
+    if (alone()) return model; // else one arrived while it was built, so it is built again, judged
+  }
+  const Owners = await import('./subscription-owners.mjs');
+  return newBuild(() => readAll(Q, H, now, memory, Owners));
 }
-function readAll(Q, H, now, memory) {
+function readAll(Q, H, now, memory, Owners) {
   E.forgetReads(); // the server outlives edits to the machine profile and configs
+  // Whose each login is is read on both sides of the build, which can take seconds (ownersOverTime).
+  let owners = null;
+  try { owners = Owners?.ownersOverTime(); } catch { /* read again below, where a failure blanks the figures */ }
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
   // An unreadable subscriptions file blanks only the Usage & costs figures, never every screen.
-  try { body.subscriptions = Q.subscriptionsJson(repos, { now }); } catch (e) { body.subscriptions = { error: e.message }; }
+  // With another owner here, it blanks the usage lines and the fallback's subscriptions too, as whose they are
+  // cannot be told.
+  try {
+    const subs = Q.subscriptionsJson(repos, { now });
+    if (Owners && !owners) throw new Error('whose each subscription is could not be read');
+    owners?.again();
+    body.subscriptions = owners ? Owners.ownOnly(subs, owners) : subs;
+    if (owners) {
+      body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default), owners);
+      body.fallback_chain = Owners.ownChain(body.fallback_chain, owners);
+    }
+  } catch (e) {
+    body.subscriptions = { error: e.message };
+    if (Owners) {
+      body.usage = Owners.ownUsage(body.usage, null, null);
+      body.fallback_chain = Owners.ownChain(body.fallback_chain, null);
+    }
+  }
+  // The time of a reading left out goes with it.
+  if (Owners) body.inputs = { ...body.inputs, usage: Q.inputAge(body.usage?.reading?.at, now) };
   const tickets = {};
   for (const s of body.repos ?? []) {
     const r = s.error ? null : Q.repoPlace(repos, s.id);

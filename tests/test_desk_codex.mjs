@@ -8,9 +8,9 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, renameSy
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseCodexReview, parseCodexRiskyPaths } from '../desk/bin/desk-env.mjs';
-import { claudeArgs, claudeReviewCall, finderRun } from '../desk/bin/codex-exec.mjs';
+import { claudeArgs, claudeReviewCall, codexVerdict, errorText, finderRun } from '../desk/bin/codex-exec.mjs';
 import { codexCliFile } from '../desk/bin/host-eligibility.mjs';
-import { T, argv, cliAt, codex, config,env, finish, mode, pair, record, root, t } from './desk_codex_setup.mjs';
+import { T, USAGE_ERROR, argv, cliAt, codex, config,env, finish, mode, pair, record, root, t } from './desk_codex_setup.mjs';
 
 // Config §3b "Codex review".
 const parse = (...items) => { try { return JSON.stringify(parseCodexReview(items)); } catch (e) { return e.message; } };
@@ -244,6 +244,19 @@ rmSync(join(T, 'codex', '.desk-model-mismatch'));
   writeFileSync(join(T, 'help'), 'no help here\n');
   t('DS-1935 help that cannot be read is no fault: the call runs', review(['x']).status, 0);
   cliAt('0.180.1');
+}
+
+// Codex refusing its arguments is reported whole, its `error:` line first, not by the usage it ends with.
+{
+  const whole = "error: unexpected argument '--bogus-flag' found | tip: to pass '--bogus-flag' as a value, use '-- --bogus-flag' | Usage: codex exec [OPTIONS] [PROMPT] | codex exec [OPTIONS] <COMMAND> [ARGS] | For more information, try '--help'.";
+  mode('usage');
+  r = review(['x']);
+  t('DS-1944 the review form prints codex\'s full argument error', [r.status, r.out, r.err.includes(`codex-exec: codex exited 2: ${whole}\n`)], [2, '', true]);
+  r = codex(['refuter', 'x']);
+  t('DS-1944 so does desk-codex', [r.status, r.err.includes(`: ${whole}\n`)], [2, true]);
+  t('DS-1944 and a coding run\'s verdict', codexVerdict({ code: 2, timedOut: false, tail: `model: m\n${USAGE_ERROR}` }, 9).why, `codex exited 2: ${whole}`);
+  t('DS-1944 any other failure keeps its last lines, whatever a tool printed above them', errorText('error: from a tool\na\nb\n\nstream lost\n', 2), 'b | stream lost');
+  t('DS-1944 no output is said', errorText('\n', 3), 'no error text');
 }
 
 // DS-1279: a Claude or OpenCode Go reviewer's call command lines (codex-exec.mjs claudeReviewCall). A fake

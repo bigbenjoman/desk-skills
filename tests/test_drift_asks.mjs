@@ -217,5 +217,63 @@ D.recordDriftAsks({ short: 'b0b0b0b0', template: standTpl, repos: [{ slug: 'acme
 const k31 = readAsks(st);
 t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `${k31.map((a) => a.id).join()} ${checkItem(k31[0]).ok}`, '31 true');
 
+// DS-1962: an answered drift ask settles its rows until the template's text for one changes.
+{
+  const { answerAsk, answeredAsks } = await import('../desk/bin/asks.mjs');
+  const tpl = join(T, 'answered-template.md');
+  const template = (rows) => writeFileSync(tpl, `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | TODO |\n\n${table([['Dev server', 'TODO'], ...rows])}`);
+  const slug = 'acme__answered', S = E.batchPaths(slug).state;
+  const cfg = (rows = []) => config(slug, { rows: [['Dev server', '`npm run dev`'], ...rows] });
+  const install = (short) => D.recordDriftAsks({ short, template: tpl, repos: [{ slug, config: cfgPath(slug), ghRepo: 'o/r' }], upToDate: () => null });
+  const total = () => JSON.stringify([readAsks(S).length, answeredAsks(S).length]);
+  const leave = (id) => answerAsk(S, id, { chose: 'leave it unset' });
+  const PREFIXES = 'what a made-up value starts with';
+
+  template([['Env placeholder prefixes', `\`dummy\` (${PREFIXES})`]]);
+  cfg();
+  install('rel00001');
+  leave(1);
+  const later = [install('rel00002'), install('rel00003')].map((l) => l.join());
+  t('DS-1962 AC1 AC3 answered, then two later releases with the row still missing: one ask in total', `${total()} ${later[0] === later[1] && later[0]}`, '[0,1] no configured repo lacks a config row this release has that you have not answered');
+
+  for (let i = 0; i < 60; i++) leave(addAsk(S, `another ask ${i}`).id);
+  install('rel00004');
+  t('DS-1962 AC1 the answer outlasts the limit on the answers kept', `${answeredAsks(S).some((a) => a.settles === 'drift')} ${readAsks(S).length}`, 'false 0');
+
+  template([['Env placeholder prefixes', `\`changeme\` (${PREFIXES})`]]);
+  install('rel00005');
+  const again = readAsks(S);
+  t('DS-1962 AC2 the row\'s recommended value changed: one new ask, naming what changed', `${again.length} ${again[0]?.text}`,
+    '1 config drift: desk rel00005 changed a config row you answered before, which this repo\'s config still lacks: §4 "Env placeholder prefixes" said "`dummy`", now says "`changeme`". Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first');
+  install('rel00006');
+  t('DS-1962 AC2 a later release with no further change keeps that ask', readAsks(S).map((a) => a.id).join(), String(again[0]?.id));
+  template([['Env placeholder prefixes', `\`changeme\` (${PREFIXES}, in any case)`]]);
+  install('rel00007');
+  t('DS-1962 AC2 changed again while that ask is open: still one ask, naming the whole change since the answer', `${readAsks(S).length} ${/said "`dummy` .* starts with\)", now says "`changeme` .* in any case\)"\. Run/.test(readAsks(S)[0]?.text)}`, '1 true');
+  leave(readAsks(S)[0].id);
+  install('rel00008');
+  t('DS-1962 AC2 answered again, it is settled as it now reads', readAsks(S).length, 0);
+
+  template([['Env placeholder prefixes', `\`changeme\` (${PREFIXES}, in any case)`], ['Staging', 'TODO']]);
+  install('rel00009');
+  t('DS-1962 a new row beside a settled one is asked alone', JSON.stringify(readAsks(S).map((a) => a.rows)), JSON.stringify([['§4 "Staging"']]));
+  cfg([['Env placeholder prefixes', '`none`'], ['Staging', '`none`']]);
+  install('rel00010');
+  cfg([['Staging', '`none`']]);
+  install('rel00011');
+  t('DS-1962 a settled row that was set and then removed is asked again', JSON.stringify(readAsks(S).map((a) => a.rows)), JSON.stringify([['§4 "Env placeholder prefixes"']]));
+
+  // An ask answered before desk kept row texts, with one for the same row raised since.
+  const row = '§4 "Env placeholder prefixes"';
+  writeFileSync(join(S, 'asks.json'), JSON.stringify({ next: 3, asks: [{ id: 2, text: 'config drift: b', at: new Date().toISOString(), settles: 'drift', rows: [row] }],
+    answered: [{ id: 1, text: 'config drift: a', settles: 'drift', rows: [row], chose: 'Leave it unset', by: 'person', answered_at: new Date().toISOString() }] }));
+  install('rel00012');
+  t('DS-1962 AC1 an answer from before row texts were kept settles its row too', total(), '[0,1]');
+  template([['Env placeholder prefixes', `\`changeme\` (${PREFIXES})`]]);
+  install('rel00013');
+  t('DS-1962 AC2 and a change after that is asked, naming what the row no longer says', `${readAsks(S).length} ${readAsks(S)[0]?.text.includes(`${row} said "with, in any case)", now says "with)"`)}`, '1 true');
+  t('DS-1962 words only added or only taken out are said as that', [D.changeOf('| a | b |', '| a | x b |'), D.changeOf('| a | x b |', '| a | b |')].join(' / '), 'now also says "x" / no longer says "x"');
+}
+
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

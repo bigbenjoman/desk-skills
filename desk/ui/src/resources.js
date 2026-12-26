@@ -12,7 +12,7 @@ import { SNAPSHOT } from './snapshot.js';
 
 // The saved copy's data format. Bump it when a saved answer's shape changes; an install that keeps the
 // format keeps the copy, and one that changes it starts empty.
-export const FORMAT = '1';
+export const FORMAT = '2';
 export const CAP_BYTES = 10 * 1024 * 1024;
 // A saved answer shown past this age is labelled with the time it was read.
 export const FRESH_MS = 60_000;
@@ -26,11 +26,13 @@ export const INBOX_KEY = '/api/inbox';
 // A Queue's url and a ticket's, each the key its answer is held under: a screen and a preload of it share one.
 export const queueUrl = (id) => `/api/repos/${encodeURIComponent(id)}`;
 export const ticketUrl = (slug, key) => `${queueUrl(slug)}/tickets/${encodeURIComponent(key)}`;
+export const mapUrl = (slug) => `/api/unblock/${encodeURIComponent(slug)}`;
 const SAVED = [
   /^\/api\/snapshot$/,
   /^\/api\/repos$/,
   /^\/api\/repos\/[^/]+$/,
   /^\/api\/repos\/[^/]+\/tickets\/[^/]+(\/(pr|jira|cost))?$/,
+  /^\/api\/unblock\/[^/]+$/,
   /^\/api\/inbox$/,
   /^\/api\/workers$/,
   /^\/api\/health$/,

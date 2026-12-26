@@ -60,6 +60,7 @@ import { addMonths } from './day-keys.mjs';
 import * as E from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
 import { LOCAL, localVerdict, sourceOf } from './local-inference.mjs';
+import { readSubscriptions, subscriptionPools } from './logins.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
 import { isFable, iso, over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
@@ -544,6 +545,25 @@ function sources(s, cw, owner, now) {
   const items = [...some(figureItems(s, 'scores', Object.values(FIGURES).map(([metric]) => metric), now), 'scores'), ...figureItems(s, 'speeds', ['local_total_speed'], now), ...feeds.map(feedItem),
     ...some(quotaItems(s, now), 'quota'), { ...SOURCE, id: 'outcomes', kind: 'outcomes', status: cw.state === 'applied' ? 'ok' : cw.state === 'unreadable' ? 'failed' : 'missing', good_at: cw.state === 'applied' ? cw.pin.at : null }];
   return { items, from: { rev: hash(items), asOf: newest(items.map((i) => i.good_at)), state: 'current', stale: false } };
+}
+
+// ---- one subscription's routes, for GET /api/subscriptions/<n> ------------------------------------------
+// The routes that draw on the allowance of subscription `kind` `name`, by its login's own entitlements or another
+// login's on the same account: each once, by model then effort. None says what is left of the allowance, which is
+// the subscription's own and is read once.  -> { routes_state, routes }
+export function planRoutes(kind, name, now = Date.now()) {
+  const { owner, state } = sessionOwner();
+  if (!owner) return { routes_state: state, routes: [] };
+  let s;
+  let subs;
+  try { subs = readSubscriptions(E.subscriptionsPath()); s = readModels(owner, { subs, now }); } catch (e) { console.error(`desk-ui: models: ${e.message}`); return { routes_state: 'unreadable', routes: [] }; }
+  if (s.why) console.error(`desk-ui: models: ${s.why}`);
+  const names = new Set((subscriptionPools(subs).find((p) => p.kind === kind && p.names.includes(name))?.names ?? [name]).map((n) => `${kind} ${n}`));
+  const pools = new Set(s.pools.filter((p) => p.subscriptions.some((x) => names.has(x))).map((p) => p.id));
+  // Judged on this allowance alone, whatever else covers the route.
+  const routes = s.routes.map((r) => ({ ...r, entitlements: r.entitlements.filter((e) => pools.has(e.pool_id)) })).filter((r) => r.entitlements.length).sort((a, b) => byText(a.model.release, b.model.release) || byEffort(a, b) || byText(a.id, b.id));
+  return { routes_state: s.state, routes: routes.map((r) => ({ id: r.id, release: r.model.release, publisher: r.model.publisher, effort: r.effort, harness: r.harness, path: r.path,
+    state: isFable(r.model.release) ? 'prohibited' : retired(r) ? 'retired' : canRun(r) ? 'ready' : 'held' })) };
 }
 
 // ---- the read ------------------------------------------------------------------------------------------

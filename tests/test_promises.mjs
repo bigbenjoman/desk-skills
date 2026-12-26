@@ -234,6 +234,18 @@ t('a flow under a lever that is off is n/a', [tby['by-lever'].state, tby['by-lev
 levers.add('ledger');
 t('and is checked once it is on', check([tflows[7]], tctx)[0].state, 'ok');
 t('no checkout known finds no evidence', tby['no-checkout'].state, 'never');
+// The hook writes in the checkout its session runs in, so a handoff in any worktree keeps the promise.
+{
+  const co = join(S, 'co'), wts = join(S, 'co-worktrees');
+  const handoffAt = (dir, iso) => { const f = join(dir, '.handoffs', '2026-12-01.md'); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, '# h\n'); utimesSync(f, ...at(iso)); };
+  const handoff = () => { const r = check([FLOWS.find((f) => f.id === 'handoff-file')], { ...ctx, dirs: { ...dirs, checkout: co, worktrees: wts } })[0]; return [r.state, r.last]; };
+  handoffAt(co, '2026-11-20T00:00:00Z');
+  t('DS-1945 a main checkout whose last handoff is past the window, with no worktree, is late', handoff(), ['late', '2026-11-20T00:00:00.000Z']);
+  handoffAt(join(wts, 'DS-1'), '2026-12-05T00:00:00Z');
+  t('DS-1945 a handoff in a ticket worktree keeps the promise', handoff(), ['ok', '2026-12-05T00:00:00.000Z']);
+  handoffAt(join(co, '.claude', 'worktrees', 'a-session'), '2026-12-08T00:00:00Z');
+  t('DS-1945 a handoff in a session worktree keeps the promise', handoff(), ['ok', '2026-12-08T00:00:00.000Z']);
+}
 t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].what,
   'desk promises "t-late" (docs/guide/autopilot.md \"every 3 minutes\"), but it was called for 20m ago (<state>/trig.log /called/), and no <state>/trig.log /done/ since');
 t('DS-1785 AC1 a call naming no PR is left unanswered at its time', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].evidence.at(-1), 'calls left unanswered: 2026-12-09T11:40:00.000Z');
@@ -946,8 +958,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     t('DS-1821 AC2 a running worker with no PR yet is named as still running',
       noPr({ state: 'running' }).calls?.[0]?.why, 'its worker is still running and no PR is open for it, so there is nowhere to upload them');
     t('DS-1821 AC2 a ticket whose recorded PR is no longer open owes nothing, its PR merged or closed', noPr({ draft_pr: 1700 }).state, 'n/a');
-    // Done by another ticket's PR, as pass/parks.mjs doneByFields records it (both PR fields cleared): its
-    // queue never archives it, and no PR will open for it, so it owes nothing however old its shots are.
+    // Done by another ticket's PR, as pass/parks.mjs doneByFields records it (both PR fields cleared): no
+    // PR will open for it, so it owes nothing however old its shots are.
     const doneBy = noPr({ state: 'done', result: { pr: null, summary: 'done by PR #1699, not its own' }, draft_pr: null, merged_at: '2026-12-10T18:30:00Z', done_by: { pr: 1699, why: 'its title names SV-1682' } });
     t('DS-1821 a ticket done by another ticket\'s PR owes no screenshots and is named in no ask', [doneBy.state, doneBy.calls ?? null], ['n/a', null]);
     t('DS-1821 nor does one that finished with no PR at all', noPr({ state: 'done' }).state, 'n/a');

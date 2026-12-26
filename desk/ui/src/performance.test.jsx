@@ -3,21 +3,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Models } from './models.jsx';
+import { all, body, cohort, OPTIONS, RESULT, route, SMALL, spend } from './performance.fixture.js';
 import { client, readPages, saves } from './resources.js';
 import { json } from './test-server.js';
-
-const HOUR = 3_600_000;
-const all = (value, missing = 0) => ({ value, missing });
-const spend = (usd, plan = usd) => ({ api: all(usd * 1e6), plan: plan == null ? null : { low: plan * 1e6, high: plan * 1e6 } });
-// 20 of 25 attempts accepted in ten hours, for $10: at the made-up rate of £1 a dollar, the board's own figures.
-const RESULT = (more = {}) => ({ accepted: 20, retried: 5, rate: 0.8, interval: [0.6087, 0.9114], elapsed_ms: all(10 * HOUR), spend: spend(10), plan_why: [],
-  outcomes: [{ outcome: 'accepted', attempts: 20, active_ms: all(6 * HOUR), spend: spend(8) }, { outcome: 'checks', attempts: 3, active_ms: all(HOUR), spend: spend(1.2) }, { outcome: 'usage_limit', attempts: 2, active_ms: all(0.4 * HOUR), spend: spend(0.8) }], ...more });
-const cohort = (result, more = {}) => ({ attempts: 25, needed: 20, enough: !!result, open: 0, unverified: 0, result, ...more });
-const route = (id, attempts, result, more = {}) => ({ id, model_id: null, route_id: null, release: id, harness: 'claude', provider: 'anthropic', effort: 'high', last_at: '2026-12-22T07:59:00Z', attempts, needed: 20, enough: !!result, open: 0, unverified: 0, result, ...more });
-const OPTIONS = { month: ['2026-12', '2026-11'], activity: ['build', 'review'], host: ['mac', 'cloud'], repo: ['acme__shop', 'acme__web'], size: ['M', 'S'], harness: ['claude', 'codex'], effort: ['high', 'medium'] };
-const body = (more = {}) => ({ v: 1, rev: 'r1', asOf: '2026-12-22T07:59:00Z', stale: false, state: 'applied', next: null, total: 1, fx: { USD: { gbp: 1, as_of: '2026-12-23' } },
-  items: [route('Pro 5', 25, RESULT())], cohort: cohort(RESULT()), filters: { owner: null, month: '2026-12', activity: 'build', host: null, repo: null, size: null, harness: null, effort: null }, options: OPTIONS, starts: null, ...more });
-const SMALL = { items: [route('Pro 5', 3, null)], cohort: cohort(null, { attempts: 3 }) };
 
 // A server that answers `answer(filters)`, echoing the filters asked for as the real one does.
 const serve = (answer = () => ({})) => vi.fn(async (url) => {

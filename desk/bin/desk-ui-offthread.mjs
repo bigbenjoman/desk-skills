@@ -4,7 +4,8 @@
 // result cross by structured clone, so neither may hold a function. One worker per runner, started on
 // the first call and again after one dies; its calls run one at a time, in the order made. The worker
 // holds the process open only while a call is out. Each call carries this thread's environment, so the
-// export reads with what the caller's would in-process.
+// export reads with what the caller's would in-process. A process that ends while a thread is
+// in a call waits for that call, up to EXIT_WAIT_MS, and starts none still queued (settleThreads below).
 //
 // offProcess(module, name) runs it the same way in a child process at the lowest OS priority (nice 19),
 // which a thread cannot have. Its call resolves { value, cpu_ms }, and a call that throws rejects with

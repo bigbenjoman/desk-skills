@@ -39,7 +39,7 @@
 //     batch's pass left tickets to merge (where §3 autopilot-merge and pr-merge-green are both `yes`, or
 //     the batch's `approved.merge` is true where they are `yes` or `ask`: the driver reads it itself),
 //     or, under §3's own grant, the standing batch has a desk PR no ticket owns or §4 Dependabot merge
-//     admits a bump, with or without tickets, and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
+//     (or §3b "Unblock: untended Dependabot PRs" at `on`) admits a bump, with or without tickets, and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
 //     own <state>/merge-driver.lock.d is a session's driver of that batch, which it leaves), its output in that batch's
 //     <state>/merge-driver.log. A running driver logs nothing; once the one it started has stopped, the
 //     next tick logs why from that log (and keeps it in the standing batch's supervisor.json), and after
@@ -186,7 +186,7 @@ import { goRetryAt } from './go-usage.mjs';
 import { decisionsPath } from './next-activity.mjs';
 import { lastJsonLine } from './pass-metrics.mjs';
 import { readCloseouts } from './closeout.mjs';
-import { admits } from './dependabot.mjs';
+import { admits, untendedMode } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
 import { ownsDesignRef, sweepDue as designRefSweepDue } from './design-refs.mjs';
 import {
@@ -416,6 +416,8 @@ const writeState = (state, s) => writeTextAtomic(stateFile(state), `${JSON.strin
 const ticketlessHeld = (q) => Array.isArray(q.ticketless_prs) && q.ticketless_prs.length > 0;
 // A ticket whose tracker Done step the pass still owes (pass/tracker-done.mjs: another PR on its key open).
 const trackerDoneOwed = (q) => Object.values(q.tickets ?? {}).some((t) => t?.tracker_done === 'due');
+// A red-base repair whose fix the pass has not pushed yet, the base red or green (pass/repair-superseded.mjs).
+const repairPushOwed = (q) => Object.values(q.tickets ?? {}).some((t) => t?.push_owed);
 
 // What a pass of a batch with nothing to start reads, as one hash, or null where its next pass may not be
 // skipped as unchanged: a worker runs (a base conflict fix included), a ticket could start (one held only
@@ -572,7 +574,7 @@ const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by 
   || !sweptByTickets(standing ? null : 'named', q) ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && prOpen(p.pr)).map((p) => `#${p.pr}`));
 // Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
-// with a desk PR no ticket owns to merge, or §4 Dependabot merge admitting a bump, since only the
+// with a desk PR no ticket owns to merge, or §4 Dependabot merge or the untended rule admitting a bump, since only the
 // standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an
 // idle batch runs no pass: after a reboot nothing else would start the driver for them.
 function standingWantsDriver(batches) {
@@ -581,7 +583,7 @@ function standingWantsDriver(batches) {
   try { q = b && readQueue(b.queue); } catch { return false; }
   if (!q || q.supervised !== true || E.mergeGrant(q).by !== 'config') return false;
   if (ticketlessToMerge(q, true).length) return true;
-  try { return admits(E.configValue('dependabot-merge'), 'patch'); } catch { return false; }
+  try { return admits(E.configValue('dependabot-merge'), 'patch') || untendedMode((id) => E.configValue(id)) === 'on'; } catch { return false; }
 }
 
 // What a pass's verdict says needs the person, one item per ticket or entry, as pass.mjs's NOTIFY
@@ -1504,7 +1506,7 @@ function batchInterval(intake) {
   const all = Object.values(q.tickets ?? {});
   const since = Date.now() - idleAt;
   const recheck = (unchanged && (since >= IDLE_RECHECK_MS || s.settled?.length > 0 || Date.now() >= (Date.parse(s.unchanged.next ?? '') || Infinity))) || ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
-    || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)
+    || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q) || repairPushOwed(q)
       || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS)
     // A failed ticket's retry falling due, or a park's timer the last pass began too early to act on.
     || (idle && (Date.now() >= (Date.parse(s.idle_next ?? '') || Infinity) || timersOver(q, Date.now()).some((k) => !s.idle_over?.includes(k))));
@@ -2043,7 +2045,7 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
     // What rechecks on the shorter interval (the recheck in the idle tick).
     const after = Object.values(qAfter.tickets ?? {});
     const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run, a PR's checks or a lock slot"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
-    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}${s.idle_next || timersOver(qAfter, Infinity).length ? ", or a park's timer or a failed ticket's retry falls due" : ''}`);
+    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${repairPushOwed(qAfter) ? ', or a repair\'s fix still to push' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}${s.idle_next || timersOver(qAfter, Infinity).length ? ", or a park's timer or a failed ticket's retry falls due" : ''}`);
   }
   writeState(state, s);
   log(out);

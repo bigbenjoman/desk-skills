@@ -155,6 +155,50 @@ const CAP = { config: 3, effective: 3, why: null };
     `${held.length > 1} ${Math.max(...held.map((l) => l.length)) <= 96} ${held.join(' ').match(/SH-2\d\d/g)?.length} ${held.at(-1)?.endsWith('wait on this ticket')}`, 'true true 14 true');
 }
 
+// ---- the worker cap notices, the free-slot admission notice and the line on the findings last filed,
+// each cut with … at the screen's width where it is longer, and a notice printed whole where it fits
+{
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  writeFileSync(W.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n| worker-cap-adjust | `on` | x |\n');
+  const SCREEN = `const m = await import(process.argv[1]); const now = Date.now(); const repos = m.loadOrRefuse(now, 'shop');
+    const v = m.auditInput(repos, m.repoPlace(repos, m.resolveRepo(repos, 'shop').id), { now, width: Number(process.argv[2]) });
+    console.log(JSON.stringify(v.lines.filter((l) => l.view === 'queue').map((l) => l.text)));`;
+  const MODEL = join(dirname(BIN), 'desk-q-model.mjs');
+  const NOTICE = /^(worker cap: |free-slot admit )/;
+  const queueAt = (width) => {
+    const r = spawnSync('node', ['--input-type=module', '-e', SCREEN, MODEL, String(width)], { encoding: 'utf8', env: W.env, cwd: W.T });
+    return r.status === 0 ? JSON.parse(r.stdout) : [r.stderr];
+  };
+  const notices = (why, refusal) => {
+    writeFileSync(join(W.T, 'worker-cap.json'), JSON.stringify({ last: { at: minsAgo(90), from: 3, to: 2, why, figures: '2/3 busy' }, held: `raise held: ${why}`, seen_at: minsAgo(3) }));
+    writeFileSync(join(W.state, 'candidate-admit.json'), JSON.stringify({ at: minsAgo(5), admitted: null, refused: [{ key: 'SH-77', why: refusal }], why: 'the one candidate tried was refused' }));
+  };
+  notices(Array.from({ length: 6 }, (_, i) => `3.${i} GB of swap in use, over 2.3 GB; 1.${i} GB available, under 2 GB`).join('; '), 'triage failed: no approved model; '.repeat(40));
+  for (const width of [175, 80]) {
+    const lines = queueAt(width), cut = lines.filter((l) => NOTICE.test(l));
+    t(`DS-1960 AC1 AC2 AC5 no queue line is wider than ${width} columns`, lines.filter((l) => l.length > width).join(' | '), '');
+    t(`DS-1960 AC3 at ${width} columns each cut notice keeps its start and ends with …`,
+      cut.map((l) => `${/^worker cap: lowered 3 → 2, 3\.0 GB|^worker cap: raise held: 3\.0 GB|^free-slot admit 5m ago: refused SH-77 \(triage failed/.test(l)} ${l.endsWith('…')}`).join(), 'true true,true true,true true');
+  }
+  const r = W.run('audit', 'shop');
+  t('DS-1960 AC6 the audit of a queue with both notices is clean', `${r.code} ${r.out.trim()}`, '0 desk-q audit: shop clean');
+  notices('low memory', 'not Done');
+  t('DS-1960 AC4 a notice that fits is printed whole', queueAt(175).filter((l) => NOTICE.test(l)).map((l) => l.replace(/\d{4}-\d\d-\d\d \d\d:\d\d/, 'AT')).join(' | '),
+    'worker cap: lowered 3 → 2, low memory (2/3 busy) · AT | worker cap: raise held: low memory · AT | free-slot admit 5m ago: refused SH-77 (not Done) · admitted nothing: the one candidate tried was refused');
+  // The line on the findings last filed, listing 40 ticket keys.
+  const keys = Array.from({ length: 40 }, (_, i) => `SH-${300 + i}`);
+  writeFileSync(join(W.state, 'findings-runs.jsonl'), [...keys.map((key) => ({ kind: 'filed', run: 'r1', key, ids: [key] })), { kind: 'run', run: 'r1', at: minsAgo(180), tracker: 'jira', project: 'SH' }]
+    .map((e) => `${JSON.stringify(e)}\n`).join(''));
+  const FILED = 'Desk findings: last filed 3h ago to Jira SH: filed SH-300, ';
+  for (const width of [175, 80]) {
+    const lines = queueAt(width), filed = lines.filter((l) => l.startsWith('Desk findings: '));
+    t(`DS-1964 AC1 AC3 with 40 keys filed no queue line is wider than ${width} columns`, lines.filter((l) => l.length > width).join(' | '), '');
+    t(`DS-1964 AC2 at ${width} columns the line on them keeps its start and ends with …`, filed.map((l) => `${l.startsWith(FILED)} ${l.endsWith('…')}`).join(), 'true true');
+  }
+  const f = W.run('audit', 'shop');
+  t('DS-1964 AC4 the audit of that queue is clean', `${f.code} ${f.out.trim()}`, '0 desk-q audit: shop clean');
+}
+
 // ---- AC1/AC3: workers running against the live worker sessions
 {
   // issue-1785: a registry with 0 live sessions and 1 stale running row shows 0 running, so the

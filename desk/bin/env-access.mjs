@@ -12,6 +12,8 @@ export const ENV_FALLBACK = 'infra-owner';
 const WORDS = { staging: 'staging', production: '(?:production|prod)' };
 const SECRET = '(?:credentials?|creds|secrets?|(?:api|access|signing) keys?|(?:api|auth|access) tokens?|access|env(?:ironment)? var(?:iable)?s?|databases?|db|connection string|DATABASE_URL)';
 const OP = '(?:back-?fill(?:s|ing)?|dry[- ]runs?|psql|sql|seed|re-?index(?:ing)?|migrate|(?:re-?run|run|running|apply|applying|execute)\\s+(?:\\S+\\s+){0,4}?migrations?)';
+// The rest of a script's name after its operation word: "backfill.mjs", "backfill:captions".
+const NAME = '(?:[.:/@-]+\\w+)*';
 // A word that may stand between an environment and what it holds: "staging AWS creds", never "production has access".
 const BETWEEN = "(?!(?:has|have|had|is|are|was|were|with|and|or|shows?|gives?|page|pages)\\b)[\\w./'’-]+";
 // What only a credential is, for the joined form, where a looser word ("access") would read a verb as one.
@@ -22,7 +24,7 @@ const needs = (env) => new RegExp([
   `\\b${env}(?:['’]s)?(?:[\\s/-]+${NOT_ENV}${BETWEEN},?){1,3}\\s+(?:and|or|&)\\s+(?:${NOT_ENV}${BETWEEN}\\s+)?${KEYS}\\b`,
   `\\b${env}(?:['’]s)?(?:[\\s/-]+${BETWEEN}){0,2}[\\s/-]+${SECRET}\\b`,
   `\\b${SECRET}\\s+(?:to|for|on|in|of)\\s+(?:\\S+\\s+){0,2}?${env}\\b`,
-  `\\b${OP}\\b(?:\\s+\\S+){0,8}?\\s+(?:on|against|in|to|for|into)\\s+(?:the\\s+)?(?:live\\s+)?${env}\\b`,
+  `\\b${OP}\\b${NAME}(?:\\s+\\S+){0,8}?\\s+(?:on|against|in|to|for|into)\\s+(?:the\\s+)?(?:live\\s+)?${env}\\b`,
   `\\b${env}\\s+(?:${BETWEEN}\\s+)?(?:${OP}|migrations?)\\b`,
 ].join('|'), 'i');
 const byEnv = (make) => Object.fromEntries(Object.entries(WORDS).map(([env, words]) => [env, make(words)]));
@@ -35,7 +37,8 @@ const ROW_ENV = { 'staging-write': 'staging', 'standing-prod-migration': 'produc
 // The environments whose credentials the step in `text` needs. `after` is a follow step's gate and `row`
 // its §3 row: a step held until production that runs an operation and names no environment runs it there.
 export function envsNeeded(text, { after = null, row = null } = {}) {
-  const said = String(text ?? '').replace(/[`*_]/g, '');
+  // An underscore inside a lowercase name parts its words ("backfill_captions.py"); any other is markup.
+  const said = String(text ?? '').replace(/(?<=[a-z0-9])_(?=[a-z0-9])/g, '-').replace(/[`*_]/g, '');
   const sentences = said.split(/[;\n]|[.!?](?=\s|$)/);
   const out = Object.keys(WORDS).filter((env) => ROW_ENV[row] === env || sentences.some((s) => NEEDS[env].test(s)));
   if (!out.length && after === 'production' && !NAMED.staging.test(said) && DOES.test(said)) return ['production'];

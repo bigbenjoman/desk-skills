@@ -2,7 +2,7 @@
 // layer: L2
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReconcile, ruleModes } from '../desk/bin/pass/reconcile.mjs';
-import { settleModes, releaseLanded, closeSuperseded, linkMirror, sweepRedo, sweepMarker, adoptPr, headContains, dropWorktree, worktreeRead, removeFinished, supersedingPr,
+import { settleModes, releaseLanded, closeSuperseded, linkMirror, sweepRedo, sweepMarker, adoptPr, headContains, dropWorktree, keepDoneBy, worktreeRead, removeFinished, supersedingPr,
   blockedByLines, issueOf, SETTLE_ROWS, RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, SWEEP_REDO, ADOPT_PR, DROP_WORKTREE, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from '../desk/bin/pass/settle.mjs';
 import { dirUsers, usersText } from '../desk/bin/suite-wait.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -557,6 +557,22 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
     const both = run({ ...s, modes: modes('off', { [ADOPT_PR]: 'on', [CLOSE_SUPERSEDED]: 'on' }), tickets: byKey(tk({ done_by: { pr: 20 } })) }, { contains: elevenHolds });
     t('a PR the superseded close shut this pass is not settled again', j(both.settles.map((a) => [a.rule, a.pr])), j([[CLOSE_SUPERSEDED, 10], [CLOSE_SUPERSEDED, 11]]));
   }
+}
+
+// ---- a ticket done by another's PR stays out of the archive while a PR of its own is open ----
+{
+  const by = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/work', result: { pr: null }, draft_pr: null, merged_at: at(-1000), done_by: { pr: 20 }, ...more });
+  const open = (more) => ({ number: 10, title: 'fix: change 10', headRefName: 'feat/other', ...more });
+  let reads = 0;
+  const kept = (ticket, prs) => { reads = 0; return keepDoneBy({ tickets: byKey(ticket) }, (pick) => { reads++; if (!prs) throw new Error('unread'); return pick({ prs }); }, 'o/r')(ticket, ticket.key); };
+  t('DS-1951 kept while a PR on its branch is open', kept(by(), [open({ headRefName: 'feat/work' })]), true);
+  t('DS-1951 kept while a PR naming its key in the title is open', kept(by(), [open({ title: 'fix(AB-1): x' })]), true);
+  t('DS-1951 kept while the PR its status still names is open', kept(by({ pr_status: { pr: 10 } }), [open()]), true);
+  t('DS-1951 kept where the open PRs could not be read', kept(by(), null), true);
+  t('DS-1951 archived with none of its own open', kept(by(), [open()]), false);
+  t('DS-1951 one not checked before the flush is kept', keepDoneBy({ tickets: {} }, () => [], 'o/r')(by(), 'AB-1'), true);
+  t('DS-1951 a ticket with a merged PR of its own is not kept, and no PR is read for it', j([kept(by({ result: { pr: 7 }, done_by: null }), null), reads]), j([false, 0]));
+  t('DS-1951 no PR is read for one the archive would not take', j([kept(by({ tracker_done: 'due' }), []), reads]), j([true, 0]));
 }
 
 // ---- AC7 the decider is given no settle verb ----

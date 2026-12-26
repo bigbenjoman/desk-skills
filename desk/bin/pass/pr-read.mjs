@@ -223,12 +223,16 @@ export function tickOnBranch(tick, branch, fields) {
 // Before `gh pr ready` on a draft the undraft step read from the tick (`a`: { pr, head }), one fresh read
 // of its head: `view(args)` is shOut. -> null to go on, or a refusal { ok: false, moved: true, out } where
 // the head has moved, the PR is no longer a draft, or the read could not confirm either: it waits a pass.
-export function headMoved(a, view, repo) {
+// `unread(why)` is called for that last one alone.
+export function headMoved(a, view, repo, unread = () => {}) {
   if (!a?.head || !TICK_SERVED.has(Number(a.pr))) return null;
   const r = view(['pr', 'view', String(a.pr), '--repo', repo, '--json', 'headRefOid,isDraft']);
   let v = null;
   try { v = r?.ok ? JSON.parse(r.out) : null; } catch { /* unread: it waits */ }
-  if (!v?.headRefOid || typeof v.isDraft !== 'boolean') return { ok: false, moved: true, out: `its head could not be confirmed since the supervisor tick's read${r?.ok ? '' : ` (${String(r?.out ?? '').trim().split('\n').pop() || 'no answer'})`}` };
+  if (!v?.headRefOid || typeof v.isDraft !== 'boolean') {
+    unread(r?.ok ? 'GitHub gave no head or draft state for it' : r?.out);
+    return { ok: false, moved: true, out: `its head could not be confirmed since the supervisor tick's read${r?.ok ? '' : ` (${String(r?.out ?? '').trim().split('\n').pop() || 'no answer'})`}` };
+  }
   if (v.headRefOid !== a.head) return { ok: false, moved: true, out: `its head moved to ${String(v.headRefOid).slice(0, 12)} since the supervisor tick's read` };
   if (v.isDraft === false) return { ok: false, moved: true, out: 'it is out of draft already' };
   return null;
@@ -241,7 +245,7 @@ export const finishedAt = (state, key) => logWrittenAt(state, key) ?? 0;
 // PR #n's view as { v, copied, live }, or null for a failed or unread read. `tick` is the tick's reads
 // by PR number, `before(args)` the pass's own earlier answer to `gh args` (undefined for none: a read
 // this pass already made is not a live read to compare), and `run(args, opts)` runs `gh args`, opts
-// carrying the degraded mirror's env. `unread` is called where the mirror's copy is unread, so a caller
+// carrying the degraded mirror's env. `unread` is called with why where the mirror's copy is unread, so a caller
 // can tell that from a failed read. `gone` is called with the mirror's reason where its copy is GitHub
 // saying it has no such PR: a failed read, as a live one would be, never unread (a refresh would only
 // store the same answer). A PR the tick lacks is read into it with the others it lacks (PrTick topUp)
@@ -252,7 +256,7 @@ export function prView(n, { repo, args, tick, before, run, finished = null, unre
   const fromTick = tick.get(Number(n));
   if (fromTick) return { v: fromTick, copied: true, live: false };
   const m = prRead(repo, n, { since: finished });
-  if (m.source === 'unread') { unread?.(); return null; }
+  if (m.source === 'unread') { unread?.(m.why); return null; }
   if (m.source === 'gone') { gone?.(m.why); return null; }
   if (m.source === 'mirror') return { v: m.view, copied: true, live: false };
   const live = before(args) === undefined;

@@ -87,11 +87,14 @@ export function conflictFiles(ctx, branch) {
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
 // it counts as reviewed. Read live, or as GitHub has just said it still is (`proven`), never from the
 // mirror: it decides which row lets a push go, and is asked every pass while a PR waits on that row.
-export function humanSeen(ctx, n) {
-  let v = null;
-  try { v = JSON.parse(ctx.sh('gh', ['pr', 'view', String(n), '--repo', ctx.GH_REPO, '--json', 'reviews,comments'], { proven: true, tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return true; }
-  if (!v || typeof v !== 'object') return true;
-  return humanReviewed(v, ctx.conflictHandle);
+export function humanSeen(ctx, { key, pr: n }) {
+  return ctx.UNREADS.next({ key, pr: n, type: 'human-seen' }, (unread) => {
+    const r = ctx.shOut('gh', ['pr', 'view', String(n), '--repo', ctx.GH_REPO, '--json', 'reviews,comments'], { proven: true });
+    let v = null;
+    try { v = r.ok ? JSON.parse(r.out) : null; } catch { /* unread */ }
+    if (!v || typeof v !== 'object') { unread(r.ok ? 'GitHub gave no reviews for it' : r.out); return true; }
+    return humanReviewed(v, ctx.conflictHandle);
+  });
 }
 // What a review fix try weighs a widening round against (fix-tries.mjs widening): PR n's files at head
 // that its triaged scope does not cover, as the out-of-scope report reads them (null when either
@@ -160,10 +163,10 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     // The review gaps the person accepted on the PR since desk's review at its head that settleAcceptance
     // would send to a worker, read live with its logins, which get no fix try (DS-1674). [] where unread.
     accepted: () => {
-      try { return acceptedGaps(t, ctx.readAccepting(n), { logins: ctx.conflictHandle, head: s.head }); } catch { return []; }
+      try { return acceptedGaps(t, ctx.readAccepting(n, t.key), { logins: ctx.conflictHandle, head: s.head }); } catch { return []; }
     },
     comments: (id) => {
-      const r = reviewComments(ctx, id);
+      const r = reviewComments(ctx, id, { key: t.key, pr: n });
       if (r.error) ctx.out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);
       return r.comments;
     },
@@ -194,19 +197,21 @@ export function liveNamed() { try { return listBatches().map((b) => b.name).filt
 // The read comes from the disk cache the merge driver shares while the PR's head and updatedAt, as this
 // pass's status read gave them, are unchanged (PR_FINGERPRINTS); a PR not read this pass goes to GitHub,
 // and so does a `fresh` read: the one a step that resolves threads decides on (pass/pr-read.mjs).
-export function readFeedback(ctx, n, gate = false, t = null, fresh = false) {
+// `unread(why)` is called where the read failed, with GitHub's reason.
+export function readFeedback(ctx, n, gate = false, t = null, fresh = false, unread = () => {}) {
   const [owner, name] = ctx.GH_REPO.split('/');
   const r = cachedThreads({ dir: ctx.E.cacheDir(), repo: ctx.GH_REPO, n, ...(fresh ? {} : ctx.PR_FINGERPRINTS.get(String(n))),
     read: () => ctx.shOut('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`, '-f', `query=${THREADS_QUERY}`]) });
-  if (!r.ok) return null;
+  if (!r.ok) { unread(r.out); return null; }
   try {
     const payload = JSON.parse(r.out);
     const clean = ctx.E.configValue('clean-verdict');
     // Only a live read is compared with the mirror's copy: a kept one may predate it.
     const read = readThreads(payload, { handle: verdictHandle(t, n, ctx.conflictHandle, reviewNodes(payload)), clean, shadow: r.cached ? null : { repo: ctx.GH_REPO, n } });
     const g = gate && ctx.gateHandle();
+    if (!read) unread('GitHub gave no reviews for it');
     return read && { ...read, payload, ...(gate ? { gateReview: (g && readThreads(payload, { handle: g, clean })?.review) || null } : {}) };
-  } catch { return null; }
+  } catch { unread('GitHub gave no reviews for it'); return null; }
 }
 // Replies on each thread a finished feedback try worked, then resolves it: -> the ids resolved. Each
 // step is recorded on the try (fix.replied, fix.resolved), so a pass that stops between them neither
@@ -385,21 +390,32 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   // in the report's recovered group.
   const tell = (line) => (instead ? ctx.report.recovered : ctx.out).push(line);
   if (ctx.dry) { tell(`fix try (dry run): would ${requeue ? 'requeue' : 'send'} ${t.key} for ${f.kind === 'capture' ? 'a capture try' : f.extra ? `an extra ${f.kind === 'rereview' ? 'review' : 'fix'} try` : `try ${f.try} of ${f.of}`} on PR #${n} — ${f.what}${insteadOf}`); return; }
-  // The try is written first, so the spawn that follows the requeue reads it; a refused requeue takes it
-  // back, and puts back the fields written with it.
-  const pairs = Object.entries(fields);
-  const prevFix = t.fix;
-  q('set', t.key, `fix=${JSON.stringify({ ...f, at: PASS_AT })}`, ...pairs.map(([k, v]) => `${k}=${v ?? 'null'}`));
-  const rq = requeue ? ctx.qRun(['requeue', t.key]) : { ok: true };
-  if (!rq.ok) {
-    q('set', t.key, `fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
-    ctx.sayWait('rerun', `${t.key}: STUCK — PR #${n} ${f.what}, and its fix try could not be requeued (${rq.out.split('\n').pop()})`);
+  const no = sendFixTry(t, f, { at: PASS_AT, fields, set: (...pairs) => { q('set', t.key, ...pairs); return null; },
+    requeue: () => { const rq = requeue ? ctx.qRun(['requeue', t.key]) : { ok: true }; return rq.ok ? null : rq.out.split('\n').pop(); } });
+  if (no != null) {
+    ctx.sayWait('rerun', `${t.key}: STUCK — PR #${n} ${f.what}, and its fix try could not be requeued (${no})`);
     return;
   }
-  const quoted = fixTryQuote(f);
-  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.red ? { red: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
+}
+
+// Sends fix try `f`, made at `at`, to ticket `t`, with the queue `fields` written beside it: writes it on the
+// ticket, requeues it and records it among the PR's tries. The try is written first, so the spawn that
+// follows the requeue reads it; a refused requeue takes it back, and puts back the fields. `set(...pairs)`
+// writes the ticket's fields and `requeue()` requeues it, each giving why it was refused, else null.
+// -> null, or why no try was sent.
+export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
+  const pairs = Object.entries(fields);
+  const prevFix = t.fix;
+  const no = set(`fix=${JSON.stringify({ ...f, at })}`, ...pairs.map(([k, v]) => `${k}=${v ?? 'null'}`)) ?? requeue();
+  if (no != null) {
+    set(`fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
+    return no;
+  }
+  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh'].filter((k) => f[k]).map((k) => [k, true]));
+  set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null');
+  return null;
 }
 
 // What ticket t's fix tries so far cost, from its worker logs as rework.mjs ticketTries matches a start to a

@@ -22,6 +22,7 @@ import {
   turnMs,
 } from '../desk/bin/pass/merge-stall.mjs';
 import { readStalled, runStalls } from '../desk/bin/pass/merge-stall-run.mjs';
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
 import { scratch } from './scratch.mjs';
 import { execFileSync } from 'node:child_process';
@@ -757,6 +758,15 @@ function stallContext(...tickets) {
   t('DS-1798 a head that moved, or a PR closed since, is no longer the stall', j([read({}, { head: HEAD }).changed, read({ state: 'MERGED' }).changed]), j([`its head is ${head.slice(0, 9)}`, 'it is merged']));
   t('DS-1798 DS-1929 a stall\'s head known by nine characters is the head they start', read({}, { head: head.slice(0, 9) }).head, head);
   t('DS-1798 a front with no known head is read at GitHub\'s', read({}, { head: '' }).head, head);
+  // DS-1961: its reviews are read live too, and a read of them that fails is noted on the ticket's PR.
+  const reviews = (r) => {
+    const UNREADS = prUnreads(() => null);
+    const live = readStalled({ E: { configValue: (id) => (id === 'local-review' ? '/desk-review' : null), cacheDir: () => scratch('merge-stall-cache-') }, UNREADS, GH_REPO: 'acme/widgets', main: dir, conflictHandle: 'me',
+      gateLists: () => ({ required: ['tests'], advisory: [] }), lastLine: (s) => s.split('\n').pop(), stateRow: { checks: [] }, shOut: (cmd, a) => (a[0] === 'pr' ? { ok: true, out: JSON.stringify(view) } : r) }, { key: 'K-7' }, { pr: 7, head });
+    return [live.error, [...UNREADS.notes].map(([key, x]) => [key, x.pr, x.why])];
+  };
+  t('DS-1961 AC5 reviews that cannot be read leave GitHub\'s reason in the stall and as the PR\'s failed read', j([reviews({ ok: false, out: 'gh:\nHTTP 502: Bad Gateway' }), reviews({ ok: true, out: '{}' })]),
+    j(['HTTP 502: Bad Gateway', 'GitHub gave no reviews for it'].map((why) => [`its reviews could not be read: ${why}`, [['K-7', 7, why]]])));
   commit('c.txt', now - 86_400);
   t('DS-1798 AC2 a base a day ahead in other files is not stale', j(claims(read())), j([]));
   commit('b.txt', now - 3600);

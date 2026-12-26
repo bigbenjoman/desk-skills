@@ -99,7 +99,7 @@ export function updateBranch(ctx, t, pr, branch, head = null) {
   const slot = branch ? ctx.previewSlot(t, branch) : {};
   if (slot.wait) return { wait: slot.wait };
   // Skipped on its confirming read, it is a wait, so nothing records it as tried at this head.
-  const skip = ctx.facts.confirm('update-branch', pr, { head });
+  const skip = ctx.UNREADS.next({ key: t.key, pr, type: 'update-branch' }, (unread) => ctx.facts.confirm('update-branch', pr, { head }, unread));
   if (skip) { ctx.freeSlot(slot); return { wait: `was skipped after its live read: ${skip}` }; }
   const r = ctx.shOut('gh', ['pr', 'update-branch', String(pr), '--repo', ctx.GH_REPO]);
   if (r.ok) ctx.keepSlot(slot, pr); else ctx.freeSlot(slot);
@@ -321,13 +321,17 @@ export function cancelStuck(ctx, t, n, head, c, rec) {
 }
 
 // A review's inline comments as fix-tries.mjs inlineFindings reads them, by the review's GraphQL node
-// id (gh pr view's `id`), as { comments } or { comments: null, error }.
-export function reviewComments(ctx, id) {
+// id (gh pr view's `id`), as { comments } or { comments: null, error }. The review is on PR `pr` of ticket `key`.
+export function reviewComments(ctx, id, { key, pr }) {
   if (!id) return { comments: null, error: 'the review has no id' };
   const query = 'query($id: ID!) { node(id: $id) { ... on PullRequestReview { comments(first: 100) { nodes { path line originalLine body } } } } }';
-  const r = ctx.shOut('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `id=${id}`, '--jq', '.data.node.comments.nodes']);
-  let nodes;
-  try { nodes = r.ok ? JSON.parse(r.out) : null; } catch { nodes = null; }
-  if (!Array.isArray(nodes)) return { comments: null, error: r.ok ? 'gh api graphql returned no comments list' : r.out.split('\n').pop() };
-  return { comments: nodes.map((x) => ({ path: x.path, line: x.line ?? x.originalLine ?? null, body: x.body })) };
+  return ctx.UNREADS.next({ key, pr, type: 'review-comments' }, (unread) => {
+    const r = ctx.shOut('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `id=${id}`, '--jq', '.data.node.comments.nodes']);
+    let nodes;
+    try { nodes = r.ok ? JSON.parse(r.out) : null; } catch { nodes = null; }
+    if (Array.isArray(nodes)) return { comments: nodes.map((x) => ({ path: x.path, line: x.line ?? x.originalLine ?? null, body: x.body })) };
+    const error = r.ok ? 'gh api graphql returned no comments list' : r.out.split('\n').pop();
+    unread(error);
+    return { comments: null, error };
+  });
 }

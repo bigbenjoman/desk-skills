@@ -2,8 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Usage } from './usage.jsx';
-import { level, paceOf, step, usageBadge } from './usage-figures.js';
-import { fallbackChain, stubServer } from './test-server.js';
+import { CREDIT_RESERVE_USD, level, paceOf, step, usageBadge } from './usage-figures.js';
+import { fallbackChain } from './pass.fixture.js';
+import { stubServer } from './test-server.js';
 
 // Sunday 29 November 2026, 20:00 local: 132 h into a 7-day window that resets Tuesday 1 December at
 // 08:00, so 88% used fills it at Monday 14:00, 18 h before the reset.
@@ -60,8 +61,12 @@ const cmd = (key) => act(() => { fireEvent.keyDown(window, { key, metaKey: true 
 const banner = (id) => document.querySelector(`[data-banner="${id}"]`);
 const noWrite = () => Promise.reject(new Error('no write in these tests'));
 const draw = (subs) => render(<Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />);
-// A repo row's "Runs on" cell as it reads, without the subscription menu laid over it.
-const runsOnText = (row) => { const c = row.children[1].cloneNode(true); c.querySelectorAll('select, [aria-hidden]').forEach((n) => n.remove()); return c.textContent; };
+// The Usage tab over `s` (serveSubs), once its windows are drawn.
+const usageTab = async (s, subs = subscriptions(), more = {}) => {
+  const page = render(<Usage snapshot={snapshotOf(subs)} path="/usage" get={s.get} {...more} />);
+  await screen.findByRole('table', { name: 'Allowance windows' });
+  return page;
+};
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -81,142 +86,88 @@ describe('the pace', () => {
 });
 
 describe('Usage & costs', () => {
-  it('AC1 the hero names the default, its 7-day use, reset, pace and Watch', () => {
-    draw(subscriptions());
-    const hero = document.querySelector('[data-hero]');
-    expect(within(hero).getByRole('heading').textContent).toBe('Claude ben@studia.example (default) · 7d 88% · resets Tue 08:00');
-    expect(hero.querySelector('[data-pace]').textContent).toBe('At this pace: 100% Mon 14:00, 18 h before reset.');
-    expect(within(hero).getByText('Watch')).toBeTruthy();
+  const window_ = (id) => { const r = document.querySelector(`[data-window="${id}"]`); return r && [...r.children].map(text); };
+
+  it('DS-1884 lists each limit of every subscription, with what was reported of it and what desk does', async () => {
+    const rows = apiRows();
+    rows[0].reading.seven_day = WIN(88, RESET);
+    rows[5] = { ...rows[5], limit: { type: 'five_hour', at: H5 }, reading: { ...rows[5].reading, five_hour: WIN(100, H5) } };
+    await usageTab(serveSubs({ rows }));
+    expect([...screen.getByRole('table', { name: 'Allowance windows' }).querySelectorAll('th')].map((h) => h.textContent)).toEqual(['Account', 'Window', 'Reported', 'Decision']);
+    expect(window_('1 seven_day')).toEqual(['#1 Claude Ultra', '7 days', '88% resets Tue 08:00', 'At this pace, full Mon 14:00']);
+    expect(window_('6 five_hour')).toEqual(['#6 Go Plus', '5 hours', '100% resets 23:10', 'Hold until 23:10']);
+    expect(window_('6 seven_day')).toEqual(['#6 Go Plus', '7 days', '22% resets Mon 06:00', 'Hold: 5-hour limit reached']);
+    expect(window_('7 monthly')).toEqual(['#7 Go', 'Month', '3% resets 23 Dec', 'Room left']);
+    expect(window_('5 none')).toEqual(['#5 Codex', 'Not reported', 'Unknown', 'Not used: signed out']);
   });
 
-  it('DS-1851 a newer reading draws the hero line and the probe stamp afresh, so nothing in them moves along', () => {
-    const { rerender } = draw(subscriptions({ d7: 9, at: NOW - 60 * MIN }));
-    const parts = () => ['[data-hero-line]', '[data-stamp]'].map((q) => document.querySelector(q));
-    const before = parts();
-    rerender(<Usage snapshot={snapshotOf(subscriptions({ d7: 12 }))} path="/usage" get={noWrite} />);
-    expect(parts().every(Boolean)).toBe(true);
-    expect(before.map((e) => e.isConnected)).toEqual([false, false]);
+  it('DS-1884 a window nobody has read is unknown, never 0%', async () => {
+    const rows = apiRows();
+    rows[6].reading = { five_hour: null, seven_day: null, monthly: null, none: [], why: null };
+    await usageTab(serveSubs({ rows }));
+    expect(['five_hour', 'seven_day', 'monthly'].map((k) => window_(`7 ${k}`).slice(2))).toEqual(Array(3).fill(['Unknown', 'Check before use']));
   });
 
-  it('DS-1851 the cards under the usage are drawn afresh as what is over them changes its height, and stay when it does not', () => {
-    const at = (subs) => <Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />;
-    const spend = () => document.querySelector('[data-spend]');
-    const { rerender } = render(at({ error: 'it is locked' }));
-    const failed = spend();
-    rerender(at(subscriptions()));
-    const read = spend();
-    expect([read === failed, failed.isConnected]).toEqual([false, false]);
-    rerender(at(subscriptions({ d7: 90 })));
-    expect(spend()).toBe(read);
-    rerender(at({ error: 'it is locked' }));
-    expect(read.isConnected).toBe(false);
-    const again = spend();
-    rerender(at(null));
-    expect(again.isConnected).toBe(false);
+  it('DS-1884 two logins on one account are one allowance, listed once', async () => {
+    const rows = apiRows().map((r) => ({ ...r, pool: r.n === 2 ? 1 : r.n }));
+    rows[1].reading = rows[0].reading;
+    await usageTab(serveSubs({ rows }));
+    expect(window_('1 seven_day')[0]).toBe('#1, #2 Claude Ultra');
+    expect(document.querySelector('[data-window^="2 "]')).toBe(null);
   });
 
-  it('DS-1851 a subscription card draws its badge afresh when it says something new', () => {
-    const { rerender } = draw(subscriptions());
-    const rule = () => document.querySelector('[data-sub="work-2"] [data-rule]');
-    const was = rule();
-    const subs = subscriptions();
-    subs.claude[1] = { ...subs.claude[1], badge: 'Unused', pinned: [] };
-    rerender(<Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />);
-    expect(rule().textContent).toBe('Unused');
-    expect(was.isConnected).toBe(false);
-  });
-
-  it('DS-1851 with no 7-day reading yet, the hero holds the height of the figure and bar to come', () => {
-    const subs = subscriptions();
-    subs.claude[0].reading = null;
-    draw(subs);
-    expect(screen.getByText(/^No 7-day reading yet/).className).toContain('min-h-19');
-  });
-
-  it("DS-1851 a card's middle button is as wide whether it turns the subscription off, on or to unused", () => {
-    const wide = (name) => within(screen.getByRole('article', { name })).getByRole('button', { name: /^(Turn off|Turn on|Set to unused)$/ });
-    draw(subscriptions());
-    const [on, off] = [wide('ops@studia.example'), wide('ben@personal.example')];
-    expect([on.textContent, off.textContent]).toEqual(['Turn off', 'Set to unused']);
-    expect(on.className).toBe(off.className);
-    expect(on.className).toContain('min-w-28');
-    expect(document.querySelector('[data-actions]').className).toContain('@max-[20rem]:min-h-16');
-  });
-
-  it("DS-1851 the line under Subscriptions and each card's note keep two lines, whole in their tooltips, however long they are", () => {
-    draw(subscriptions());
-    const line = screen.getByText(/^Each repo runs on this computer's default/);
-    const notes = [...document.querySelectorAll('[data-note]')];
-    expect(notes.length).toBe(4);
-    for (const p of [line, ...notes]) {
-      expect(p.className).toContain('line-clamp-2 h-[2lh]');
-      expect(p.title).toBe(p.textContent);
+  it('DS-1884 a shared allowance is judged by the login in use, not one that is off or signed out', async () => {
+    const limit = { type: 'seven_day', at: RESET };
+    for (const first of [{ rule: 'off' }, { unusable: { label: 'Signed out', why: 'is signed out' } }]) {
+      const rows = apiRows().map((r) => ({ ...r, pool: r.n === 2 ? 1 : r.n }));
+      rows[1] = { ...rows[1], reading: rows[0].reading, limit, unusable: null, rule: 'unused' };
+      rows[0] = { ...rows[0], limit, ...first };
+      await usageTab(serveSubs({ rows }));
+      expect(window_('2 seven_day')[3]).toMatch(/^Hold until /);
+      expect(document.querySelector('[data-window^="1 "]')).toBe(null);
+      cleanup();
     }
   });
 
-  it('AC2 lists each repo with its subscription, and ops@studia.example reads Pinned · 2 repos', () => {
-    draw(subscriptions());
-    const card = screen.getByRole('article', { name: 'ops@studia.example' });
-    expect(within(card).getByText('Pinned · 2 repos')).toBeTruthy();
-    expect(within(card).getByText('Pinned by studia-web and ai-agents')).toBeTruthy();
-    const runs = (name) => runsOnText(document.querySelector(`[data-repo="${name}"]`));
-    expect([runs('studia-web'), runs('ai-agents'), runs('desk-skills')]).toEqual(['ops@studia.example', 'ops@studia.example', 'Default (ben@studia.example)']);
+  it('DS-1884 the Usage tab holds no control on a subscription: an account opens its page', async () => {
+    const go = vi.fn();
+    await usageTab(serveSubs(), subscriptions(), { go });
+    expect(screen.queryByRole('button', { name: /default|Turn o|Remove|Add subscription|Pin|actions/ })).toBe(null);
+    fireEvent.click(screen.getByRole('button', { name: '#6 Go Plus' }));
+    expect(go).toHaveBeenCalledWith('/usage/subscriptions/6');
   });
 
-  it('AC3 a repo waiting for its subscription\'s reset says so, with its ready tickets and start', () => {
-    draw(subscriptions({ d7: 100, limited: true }));
-    expect(document.querySelector('[data-wait="desk-skills"]').textContent).toBe("desk-skills waits for ben@studia.example's 7-day reset · 12 ready · starts Tue 08:00");
+  it('DS-1851 a newer reading draws the figure and the probe stamp afresh, so nothing in them moves along', async () => {
+    const rows = apiRows();
+    const s = serveSubs({ rows });
+    const { rerender } = await usageTab(s, subscriptions({ at: NOW - 60 * MIN }));
+    const parts = () => ['[data-window="6 seven_day"] [data-reported]', '[data-stamp]'].map((q) => document.querySelector(q));
+    const before = parts();
+    rows[5].reading = { ...rows[5].reading, seven_day: WIN(9, MON6) };
+    rerender(<Usage snapshot={snapshotOf(subscriptions())} path="/usage" get={s.get} />);
+    await waitFor(() => expect(text(parts()[0])).toBe('9% resets Mon 06:00'));
+    expect(before.map((e) => e.isConnected)).toEqual([false, false]);
   });
 
-  it('AC4 no standby, rotation or most-room word appears', () => {
-    draw(subscriptions({ d7: 100, limited: true }));
+  it('DS-1851 the cards under the windows are drawn afresh as the rows over them change, and stay when they do not', async () => {
+    const rows = apiRows();
+    const s = serveSubs({ rows });
+    const { rerender } = await usageTab(s);
+    const spend = () => document.querySelector('[data-spend]');
+    const was = spend();
+    rows[5].reading = { ...rows[5].reading, seven_day: WIN(23, MON6) };
+    rerender(<Usage snapshot={snapshotOf(subscriptions())} path="/usage" get={s.get} />);
+    await waitFor(() => expect(window_('6 seven_day')[2]).toBe('23% resets Mon 06:00'));
+    expect(spend()).toBe(was);
+    rows.pop();
+    rerender(<Usage snapshot={snapshotOf(subscriptions())} path="/usage" get={s.get} />);
+    await waitFor(() => expect(window_('7 monthly')).toBe(null));
+    expect(was.isConnected).toBe(false);
+  });
+
+  it('AC4 no standby, rotation or most-room word appears', async () => {
+    await usageTab(serveSubs(), subscriptions({ d7: 100, limited: true }));
     expect(document.body.textContent).not.toMatch(/standby|rotation|most room/i);
-    cleanup();
-    draw(subscriptions());
-    expect(document.body.textContent).not.toMatch(/standby|rotation|most room/i);
-  });
-
-  it('AC5 a repo pinned to an account no subscription here is signed in to cannot start work', () => {
-    draw(subscriptions());
-    expect(document.querySelector('[data-unknown="studia-reports"]').textContent)
-      .toBe("✕ No subscription on this computer is signed in to old@studia.example, so studia-reports can't start work. Pick another subscription for it, or add one signed in to that account.Add subscription");
-  });
-
-  it('a repo pinned to an account only a subscription set off is signed in to says to turn it back on', () => {
-    const subs = subscriptions();
-    subs.repos[2] = { ...subs.repos[2], email: 'ben@personal.example', off: 'work-3' };
-    draw(subs);
-    expect(document.querySelector('[data-unknown="studia-reports"]').textContent)
-      .toBe("✕ The subscription on this computer signed in to ben@personal.example, work-3, is off, so studia-reports can't start work. Turn work-3 back on, or pick another subscription for it.");
-  });
-
-  it('a repo whose Subscription row could not be read shows a dash, and no alert naming an account', () => {
-    const subs = subscriptions();
-    subs.repos.push(repo('studia-new', null, { source: null, known: false, unread: true, off: null }));
-    draw(subs);
-    const row = document.querySelector('[data-repo="studia-new"]');
-    expect(runsOnText(row)).toBe('—');
-    expect(row.children[3].textContent).toBe('nothing running');
-    expect(document.querySelector('[data-unknown="studia-new"]')).toBe(null);
-    expect(document.body.textContent).not.toMatch(/null/);
-    expect(screen.getAllByRole('alert').map((a) => a.getAttribute('data-unknown'))).toEqual(['studia-reports']);
-  });
-
-  it('a repo on the default with no default at all is told to set one, not to turn it back on', () => {
-    const subs = subscriptions();
-    subs.claude = subs.claude.slice(1);
-    subs.repos = subs.repos.map((r) => (r.source === 'default' ? { ...r, known: false } : r));
-    draw(subs);
-    expect(document.querySelector('[data-unknown="desk-skills"]').textContent)
-      .toBe("✕ This computer has no default Claude subscription, so desk-skills can't start work. Set one, or pick another subscription for it.");
-  });
-
-  it('AC6 at its limit the hero bar is full and says repos wait until the reset', () => {
-    draw(subscriptions({ d7: 100, limited: true }));
-    const hero = document.querySelector('[data-hero]');
-    expect(hero.querySelector('[data-limit]').textContent).toBe("Limit reached. Repos on ben@studia.example wait until Tue 08:00. desk doesn't move them.");
-    expect(within(hero).getByRole('meter', { name: '7-day window 100%' }).getAttribute('aria-valuenow')).toBe('100');
-    expect(within(hero).getByText('Limit reached')).toBeTruthy();
   });
 
   it('AC10 a reading over two probe intervals old reads as stale', () => {
@@ -243,44 +194,14 @@ describe('Usage & costs', () => {
     expect(level(99, true).word).toBe('Limit reached');
   });
 
-  it('an off default keeps its Default badge, says it is off, and the repos on the default cannot start work', () => {
-    const subs = subscriptions();
-    subs.claude[0] = { ...subs.claude[0], off: true };
-    subs.repos = subs.repos.map((r) => (r.source === 'default' ? { ...r, known: false } : r));
-    draw(subs);
-    // The Claude card: the Codex default is signed in to the same account, and its grid comes after.
-    const card = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
-    expect(card.getAttribute('data-sub')).toBe('default');
-    expect(within(card).getByText('Default')).toBeTruthy();
-    expect(within(card).getByText("Off: desk won't pick it for new work.")).toBeTruthy();
-    expect(document.querySelector('[data-hero]').textContent)
-      .toBe("This computer's default Claude subscription, ben@studia.example, is off, so repos that aren't pinned can't start work.");
-    expect(document.querySelector('[data-unknown="desk-skills"]').textContent)
-      .toBe("✕ This computer's default Claude subscription is off, so desk-skills can't start work. Turn it back on, or pick another subscription for it.");
-    expect(document.querySelector('[data-stamp]').textContent).toBe('Checked 19:59 · next 20:04');
-  });
-
-  it('a stored Claude fallback row is one more subscription: no Fallback badge, and no fallback copy', () => {
-    draw(subscriptions({ d7: 100, limited: true, fallback: true }));
-    const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
-    expect(within(fbCard).queryByText('Fallback')).toBe(null);
-    expect(within(fbCard).getByText('No repo runs on it.')).toBeTruthy();
-    expect(runsOnText(document.querySelector('[data-repo="desk-skills"]'))).toBe('Default (ben@studia.example)');
-    expect(document.querySelector('[data-limit]').textContent).toBe("Limit reached. Repos on ben@studia.example wait until Tue 08:00. desk doesn't move them.");
-    expect(document.body.textContent).not.toMatch(/the fallback|new local work/);
-    cleanup();
-    render(<Usage snapshot={{ ...snapshotOf(subscriptions({ d7: 100, limited: true })), fallback_chain: CHAIN() }} path="/usage" get={noWrite} />);
-    expect(document.querySelector('[data-limit]').textContent).toBe('Limit reached. It resets Tue 08:00.');
-  });
-
   it('AC9 the Usage tab says in one line where new coding work goes when Claude is full', () => {
-    const line = () => screen.getByRole('heading', { name: 'Subscriptions' }).nextElementSibling.textContent;
+    const line = () => { const p = document.querySelector('[data-about]'); expect([p.title, p.className.includes('line-clamp-2 h-[2lh]')]).toEqual([p.textContent, true]); return p.textContent; };
     const with_ = (chain) => render(<Usage snapshot={{ ...snapshotOf(subscriptions()), fallback_chain: chain }} path="/usage" get={noWrite} />);
     draw(subscriptions());
-    expect(line()).toBe("Each repo runs on this computer's default, or on the one it's pinned to. desk never switches subscriptions on its own.");
+    expect(line()).toBe('Each row is a distinct limit, and logins on one account share theirs. desk never switches subscriptions on its own.');
     cleanup();
     with_(CHAIN());
-    expect(line()).toBe("Each repo runs on this computer's default, or on the one it's pinned to. When Claude is full, new coding work moves to OpenCode Go, then Codex.");
+    expect(line()).toBe('Each row is a distinct limit, and logins on one account share theirs. When Claude is full, new coding work moves to OpenCode Go, then Codex.');
     cleanup();
     with_(CHAIN({ on: false }));
     expect(line()).toContain('When Claude is full, its repos wait for the reset.');
@@ -292,11 +213,13 @@ describe('Usage & costs', () => {
     expect(line()).toContain('Claude and every subscription in the fallback order are full, so new coding work waits for the first reset.');
   });
 
-  it('subscriptions the server could not read say so, and draw no figures', () => {
-    draw({ error: 'subscriptions.json: Unexpected token' });
-    expect(document.querySelector('[data-subs-error]').textContent).toBe("desk couldn't read this computer's subscriptions: subscriptions.json: Unexpected token");
-    expect(document.querySelector('[data-hero]')).toBe(null);
-    expect(document.querySelector('[data-stamp]')).toBe(null);
+  it('subscriptions the server could not read say so, draw no figures, and leave the token cards under them', async () => {
+    const get = vi.fn(async () => jsonOf({ error: { code: 'subscription', message: 'subscriptions.md: a row has no name' } }, 409));
+    render(<Usage snapshot={snapshotOf({ error: 'x' })} path="/usage" get={get} />);
+    await waitFor(() => expect(document.querySelector('[data-subs-error]')).toBeTruthy());
+    expect(document.querySelector('[data-subs-error]').textContent).toContain("desk couldn't read this computer's subscriptions: subscriptions.md: a row has no name");
+    expect([document.querySelector('[data-window]'), document.querySelector('[data-stamp]')]).toEqual([null, null]);
+    expect(document.querySelector('[data-spend]')).toBeTruthy();
   });
 });
 
@@ -456,7 +379,7 @@ function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit:
     const one = /^\/api\/subscriptions\/(\d+)$/.exec(url);
     if (one) {
       const r = rows.find((x) => x.n === Number(one[1]));
-      return r ? jsonOf({ ...r, key: key(), key_file: KEY_FILE }) : jsonOf({ error: { code: 'subscription', message: `There is no subscription #${one[1]}.` } }, 404);
+      return r ? jsonOf({ ...r, key: key(), key_file: KEY_FILE }) : jsonOf({ error: { code: 'no_subscription', message: `There is no subscription #${one[1]}.` } }, 404);
     }
     const mp = /^\/api\/subscriptions\/(\d+)\/model$/.exec(url);
     if (mp && init?.method === 'PUT') {
@@ -506,13 +429,14 @@ describe('the Subscriptions tab', () => {
   it('AC1 lists every subscription as desk-q numbers it, with its roles and its limits', async () => {
     await subsTab(serveSubs());
     await screen.findByRole('heading', { name: 'Subscriptions' });
-    expect([...document.querySelectorAll('table')[0].querySelectorAll('th')].map((h) => h.textContent).filter(Boolean))
-      .toEqual(['#', 'Subscription', 'Plan', 'Model', 'Coding', 'Reviews', '5 hour', '7 day', 'Month', 'Workers', 'Actions']);
+    expect([...document.querySelectorAll('table')[0].querySelectorAll('th')].map((h) => h.textContent)).toEqual(['Plan', 'Scope', 'Allowance', 'Next check', 'Actions']);
     expect(document.querySelectorAll('[data-sub-row]').length).toBe(7);
-    expect(cells(rowOf(6))).toBe('6 opencode-go@studia.example Go Plus kimi-k3.1-pro All repos — 9% 23:10 22% Mon 06:00 13% 23 Dec 6 ⋯');
-    expect(cells(rowOf(2))).toContain('1 repo');
-    expect(cells(rowOf(1))).toContain('Claude Ultra n/a — — n/a 25% Tue 08:00 n/a');
-    expect(cells(rowOf(7))).toContain('Go kimi-k3.1-pro');
+    const said = (n) => ['[data-place]', '[data-scope]', '[data-work]', '[data-allowance]', '[data-figures]', '[data-next]'].map((q) => { const el = rowOf(n).querySelector(q); return el && text(el); });
+    expect(said(6)).toEqual(['#6 Go Plus', 'OpenCode Gokimi-k3.1-pro', 'Coding: all repos · 6 workers', 'Included', '5h 9% · 7d 22% · month 13%', 'Resets 23:10']);
+    expect(said(4)).toEqual(['#4 Codex', 'Codex', 'Reviews: all repos · 2 workers', 'Included', '7d 31%', 'Resets Mon 06:00']);
+    expect(said(2)).toEqual(['#2 Claude Ultra', 'Claude Code', 'Reviews: 1 repo', 'Not read', null, 'Check before use']);
+    expect(said(5)).toEqual(['#5 Codex', 'Codex', 'Unused', 'Signed out', null, 'Sign it in again']);
+    expect(cells(rowOf(6))).toContain('opencode-go@studia.example');
     expect(document.querySelector('[data-roles]').textContent).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
   });
 
@@ -684,7 +608,6 @@ describe('the Subscriptions tab', () => {
     await subsTab(serveSubs());
     await screen.findByRole('heading', { name: 'Subscriptions' });
     expect(within(rowOf(5)).getByText('Signed out')).toBeTruthy();
-    expect(text(rowOf(5))).toContain("desk won't use it until you sign it back in");
     fireEvent.click(within(rowOf(5)).getByRole('button', { name: '#5 Codex actions' }));
     for (const name of [/Use for coding/, /Use for reviews/]) {
       const item = screen.getByRole('menuitem', { name });
@@ -705,6 +628,164 @@ describe('the Subscriptions tab', () => {
   });
 });
 
+// The Subscriptions tab with ai-agents' coding as `coding` and the snapshot's word on its account as `sr`.
+const cannot = async (coding, sr, rows = apiRows()) => {
+  const repos = apiRepos();
+  Object.assign(repos[0], coding);
+  const subs = tabSubs();
+  subs.repos = subs.repos.map((r) => (r.name === 'ai-agents' ? { ...r, ...sr } : r));
+  await subsTab(serveSubs({ rows, repos }), subs);
+  await screen.findByRole('heading', { name: 'Subscriptions' });
+  return [...document.querySelectorAll('[data-cannot]')].map((p) => [p.dataset.cannot, p.textContent]);
+};
+
+describe('DS-1884 what the Subscriptions tab took over from Usage', () => {
+  it('a repo pinned to an account nothing here is signed in to cannot start work', async () => {
+    expect(await cannot({ coding: null, coding_pinned: true }, { email: 'old@studia.example', known: false }))
+      .toEqual([['ai-agents', "No subscription on this computer is signed in to old@studia.example, so ai-agents can't start work. Pick another subscription for it, or add one signed in to that account."]]);
+  });
+  it('a repo pinned to a login set off, one on an off row, and one with no default each say what to do', async () => {
+    expect((await cannot({ coding: null, coding_pinned: true }, { email: 'ben@personal.example', off: 'work-3' }))[0][1])
+      .toBe("The subscription on this computer signed in to ben@personal.example, work-3, is off, so ai-agents can't start work. Turn work-3 back on, or pick another subscription for it.");
+    cleanup();
+    const rows = apiRows();
+    rows[2].rule = 'off';
+    expect((await cannot({ coding: 3, coding_pinned: true }, {}, rows))[0][1]).toBe("#3 Claude Ultra is off, so ai-agents can't start work. Turn it back on from its page, or pick another subscription for it.");
+    cleanup();
+    expect((await cannot({ coding: null }, {}))[0][1]).toBe("This computer has no coding default, so ai-agents can't start work. Set one, or pick another subscription for it.");
+  });
+  it('a repo whose row could not be read says nothing of an account', async () => {
+    expect(await cannot({ coding: null }, { email: null, unread: true })).toEqual([]);
+  });
+
+  it('a pin is undone from its toast, and an undo offers none', async () => {
+    const s = serveSubs();
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    fireEvent.click(within(document.querySelector('[data-repo-row="ai-agents"]')).getByRole('button', { name: 'ai-agents reviewed by' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Default: #4 Codex/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await vi.waitFor(() => expect(s.calls.map((c) => c.body)).toEqual([{ subscription: 'default' }, { subscription: 2, kind: 'claude', name: 'login-4' }]));
+    await screen.findByText('ai-agents is reviewed on #2 Claude Ultra.');
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBe(null);
+  });
+});
+
+// ---- one subscription's page (DS-1884) ----
+const SECRET = { account: 'boss@employer.example', name: 'employer-login', folder: '~/.claude-logins/employer', plan: 'Employer plan', reading: { five_hour: null, seven_day: WIN(77, RESET), monthly: null, none: [] } };
+// The row of another owner's subscription, as the server gives it (subscription-owners.mjs restrictedRow).
+const RESTRICTED = { n: 3, kind: 'claude', name: null, account: null, plan: null, model: null, coding: null, reviews: null, coding_repos: [], reviews_repos: [], restricted: true, reading: null, workers: null, limit: null, unusable: null, plan_label: 'Claude', model_label: 'n/a', pool: 3 };
+const ROUTE = (id, release, effort, state = 'ready') => ({ id, release, publisher: 'glint', effort, harness: 'claude', path: `glint/${release.toLowerCase()}`, state });
+function accountPage(answer, { n = 1, subs = subscriptions(), ...more } = {}) {
+  const get = vi.fn(async (url) => { if (url === `/api/subscriptions/${n}`) return typeof answer === 'function' ? answer() : jsonOf(answer); throw new Error(`no ${url} in these tests`); });
+  const at = (s = subs) => <Usage snapshot={snapshotOf(s)} path={`/usage/subscriptions/${n}`} get={get} {...more} />;
+  return { get, at, ...render(at()) };
+}
+
+describe('DS-1884 a subscription\'s page', () => {
+  it('AC1 two routes on one plan show its capacity once, then each route by name with none of it', async () => {
+    accountPage({ ...apiRows()[0], pool: 1, shared_with: [2], routes_state: 'current', routes: [ROUTE('a', 'Pro', 'high'), ROUTE('b', 'Pro', 'low', 'held')] });
+    await screen.findByRole('heading', { name: '#1 Claude Ultra' });
+    expect(document.querySelectorAll('[data-capacity]').length).toBe(1);
+    expect([...document.querySelectorAll('[data-window]')].map((r) => [...r.children].map(text))).toEqual([['7 days', '25% resets Tue 08:00', 'Room left']]);
+    expect(document.body.textContent.match(/25%/g).length).toBe(1);
+    expect(screen.getByText('One allowance, shared by 2 routes and login #2.')).toBeTruthy();
+    expect([...document.querySelectorAll('[data-route]')].map((r) => [...r.children].map(text))).toEqual([['Pro · High', 'Claude Code', 'glint/pro', 'Ready'], ['Pro · Low', 'Claude Code', 'glint/pro', 'Held']]);
+  });
+
+  it('AC3 another owner\'s opens from its row to a refusal, with none of its figures or fields anywhere', async () => {
+    const rows = apiRows();
+    rows[2] = RESTRICTED;
+    const s = serveSubs({ rows });
+    const go = vi.fn();
+    const page = render(<Usage snapshot={snapshotOf(tabSubs())} path="/usage/subscriptions" get={s.get} go={go} />);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(text(rowOf(3))).toBe('#3 ClaudeAnother owner’sClaude CodeRestrictedNot shown');
+    expect(within(rowOf(3)).queryByRole('button', { name: /actions/ })).toBe(null);
+    expect(screen.getByText(/One belongs to another owner, so its figures stay hidden\.$/)).toBeTruthy();
+    fireEvent.click(within(rowOf(3)).getByRole('button', { name: '#3 Claude' }));
+    expect(go).toHaveBeenCalledWith('/usage/subscriptions/3');
+    page.unmount();
+    accountPage(() => jsonOf({ error: { code: 'restricted', message: 'Subscription #3 belongs to another owner.' } }, 403), { n: 3 });
+    expect(await screen.findByRole('heading', { name: 'This subscription belongs to another owner' })).toBe(document.activeElement);
+    expect([document.querySelector('[data-window]'), document.querySelector('[data-route]'), document.querySelector('[data-card-actions]')]).toEqual([null, null, null]);
+    expect(screen.getByRole('button', { name: '← All subscriptions' })).toBeTruthy();
+  });
+
+  it('AC3 one that becomes another owner\'s while its page is open keeps none of what it showed', async () => {
+    let shut = false;
+    const p = accountPage(() => (shut ? jsonOf({ error: { code: 'restricted', message: 'no' } }, 403) : jsonOf({ ...apiRows()[0], ...SECRET, shared_with: [], routes: [] })));
+    await screen.findByText(/77%/);
+    shut = true;
+    p.rerender(p.at(subscriptions()));
+    await screen.findByRole('heading', { name: 'This subscription belongs to another owner' });
+    expect(document.body.textContent).not.toMatch(/77%|employer|boss@/i);
+  });
+
+  it('a number that has become another subscription\'s says so, and shows none of its figures', async () => {
+    let row_ = apiRows()[0];
+    const p = accountPage(() => jsonOf({ ...row_, shared_with: [], routes: [] }));
+    await screen.findByRole('heading', { name: '#1 Claude Ultra' });
+    row_ = { ...apiRows()[5], n: 1 };
+    p.rerender(p.at(subscriptions()));
+    await screen.findByRole('heading', { name: '#1 is another subscription now' });
+    expect(document.querySelector('[data-window]')).toBe(null);
+  });
+
+  it('a number opened again after a renumbering shows the subscription it is now, not a warning', async () => {
+    let row_ = apiRows()[0];
+    const p = accountPage(() => jsonOf({ ...row_, shared_with: [], routes: [] }));
+    await screen.findByRole('heading', { name: '#1 Claude Ultra' });
+    p.unmount();
+    row_ = { ...apiRows()[5], n: 1 };
+    render(p.at());
+    expect(await screen.findByRole('heading', { name: '#1 Go Plus' })).toBeTruthy();
+    expect(screen.queryByText(/another subscription now/)).toBe(null);
+  });
+
+  it('a subscription desk failed to read gives its reason and Try again, and never says it does not exist', async () => {
+    let out = true;
+    accountPage(() => (out ? jsonOf({ error: { code: 'subscription', message: '#1 changed while it was read. Read it again.' } }, 409) : jsonOf({ ...apiRows()[0], shared_with: [], routes: [] })));
+    expect((await screen.findByRole('alert')).textContent).toContain("desk couldn't read this subscription: #1 changed while it was read. Read it again.");
+    expect(screen.queryByRole('heading', { name: /There is no subscription/ })).toBe(null);
+    out = false;
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('heading', { name: '#1 Claude Ultra' })).toBeTruthy();
+  });
+
+  it('a number nobody has, a server that is down and a plan with no route each say so', async () => {
+    accountPage(() => jsonOf({ error: { code: 'no_subscription', message: 'There is no subscription #1.' } }, 404));
+    expect(await screen.findByRole('heading', { name: 'There is no subscription #1' })).toBeTruthy();
+    cleanup();
+    accountPage(() => { throw new TypeError('fetch failed'); });
+    expect((await screen.findByRole('alert')).textContent).toContain("Desk's server didn't answer, so this subscription can't be read.");
+    cleanup();
+    accountPage({ ...apiRows()[0], shared_with: [], routes_state: 'absent', routes: [] });
+    expect((await screen.findByText(/no route on this plan yet/)).textContent).toBe('The model catalogue lists no route on this plan yet.');
+  });
+
+  it('opens with focus on its title, under the Subscriptions tab, and links back and to the models', async () => {
+    const go = vi.fn();
+    accountPage({ ...apiRows()[0], shared_with: [], routes: [] }, { go, routes: { models: () => null } });
+    await waitFor(() => expect(document.activeElement.textContent).toBe('#1 Claude Ultra'));
+    expect(screen.getByRole('button', { name: 'Subscriptions' }).getAttribute('aria-current')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: '← All subscriptions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View my models →' }));
+    expect(go.mock.calls.map(([to]) => to)).toEqual(['/usage/subscriptions', '/models']);
+  });
+});
+
+it('DS-1889 the Repos table on the Subscriptions tab links to what each ticket waits for, only where there is a Models screen', async () => {
+  const go = vi.fn(), s = serveSubs(), shown = (routes) => render(<Usage snapshot={null} sized path="/usage/subscriptions" go={go} get={s.get} routes={routes} />);
+  shown({ models: () => null });
+  fireEvent.click(await screen.findByRole('button', { name: 'See what each ticket waits for →' }));
+  expect(go.mock.calls).toEqual([['/models/routing']]);
+  cleanup();
+  shown({});
+  expect(await screen.findByRole('heading', { name: 'Repos' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'See what each ticket waits for →' })).toBe(null);
+});
+
 // ---- a Go row's Model select (board E4) ----
 const openModels = async (n = 6, tag = '#6 Go Plus') => {
   fireEvent.click(within(rowOf(n)).getByRole('button', { name: `${tag} model` }));
@@ -717,7 +798,6 @@ describe("a Go subscription's model", () => {
     await subsTab(s);
     await screen.findByRole('heading', { name: 'Subscriptions' });
     expect(within(rowOf(1)).queryByRole('button', { name: /model$/ })).toBe(null);
-    expect(text(rowOf(1).querySelector('[data-model]'))).toBe('n/a');
     const menu = await openModels();
     expect(s.get).toHaveBeenCalledWith('/api/subscriptions/6/models');
     await within(menu).findByRole('menuitem', { name: /kimi-k3\.2/ });
@@ -825,7 +905,7 @@ describe('Add subscription', () => {
     await vi.waitFor(() => expect(document.querySelectorAll('[data-sub-row]').length).toBe(8));
     const last = [...document.querySelectorAll('[data-sub-row]')].at(-1);
     expect(last.getAttribute('data-sub-row')).toBe('8');
-    expect(cells(last)).toContain('work-kimi Go not set — —');
+    expect([cells(last).includes('work-kimi'), text(last.querySelector('[data-model-select]')), text(last.querySelector('[data-work]'))]).toEqual([true, 'not set', 'Unused']);
     expect(screen.getByText('work-kimi is added, unused for coding and reviews.')).toBeTruthy();
   });
 
@@ -910,23 +990,51 @@ const addTokenPass = async (s) => {
 };
 
 describe('a Vercel Token Pass subscription', () => {
-  it('AC1 its row shows the dollars left and the reset day in the Month column, with 5 hour and 7 day n/a', async () => {
+  const said = (n) => ['[data-place]', '[data-scope]', '[data-allowance]', '[data-figures]', '[data-next]'].map((q) => { const el = rowOf(n).querySelector(q); return el && text(el); });
+
+  it('AC1 its row shows the dollars left as its allowance and the day they reset as its next check', async () => {
     await subsTab(serveSubs({ rows: [...apiRows(), tpRow()] }));
     await screen.findByRole('heading', { name: 'Subscriptions' });
-    expect(cells(rowOf(8))).toBe('8 team-pass@studia.example Token Pass kimi-k3 — — n/a n/a $145.16 left · resets 17 Jan ⋯');
+    expect(said(8)).toEqual(['#8 Token Pass', 'Vercel Token Passkimi-k3', 'Included', '$145.16 left', 'Resets 17 Jan']);
     expect(rowOf(8).querySelector('[data-model-select]').getAttribute('title')).toBe('moonshotai/kimi-k3');
-    // The day is on a line of its own: the Month column is a fixed width the two don't fit on one line.
-    expect(text(rowOf(8).querySelector('[data-credit] .block'))).toBe('resets 17 Jan');
-    expect(text(document.querySelector('[data-token-pass-note]'))).toBe("Token Pass codes with any of its featured models. Its Month column is the credit left on the team's Token Pass and the day it resets, as Vercel reports it.");
+    expect(text(document.querySelector('[data-token-pass-note]'))).toBe("Token Pass codes with any of its featured models. Its allowance is the credit left on the team's Token Pass, and its next check the day that resets, as Vercel reports them.");
+  });
+
+  it('AC1 the Usage tab and its own page list the credit as its one limit, held under the reserve desk keeps', async () => {
+    const credit = (remaining_usd) => ({ credit: { ...CREDIT, remaining_usd } });
+    const windows = () => [...document.querySelectorAll('[data-window^="8 "]')].map((r) => [...r.children].map(text));
+    for (const [left, word, reported, decision] of [[145.16, 'Included', '$145.16 left resets 17 Jan', 'Room left'], [12, 'Tight', '$12.00 left resets 17 Jan', 'Tight'],
+      [4.99, 'Exhausted', '$4.99 left resets 17 Jan', 'Hold until 17 Jan'], [null, 'Not read', 'Unknown resets 17 Jan', 'Hold until it can be read']]) {
+      await usageTab(serveSubs({ rows: [...apiRows(), tpRow(credit(left))] }));
+      expect(windows()).toEqual([['#8 Token Pass', 'Month', reported, decision]]);
+      cleanup();
+      accountPage({ ...tpRow(credit(left)), pool: 8, shared_with: [], routes: [] }, { n: 8 });
+      await screen.findByRole('heading', { name: '#8 Token Pass' });
+      expect(text(document.querySelector('[data-account-title]').nextSibling)).toBe(word);
+      expect(windows()).toEqual([['Month', reported, decision]]);
+      cleanup();
+    }
+  });
+
+  it('the reserve its figures go by is the one desk starts a worker by', async () => {
+    const { CREDIT_RESERVE_USD: desks } = await import('../../bin/token-pass-usage.mjs');
+    expect(CREDIT_RESERVE_USD).toBe(desks);
+  });
+
+  it('another owner\'s has no model select and none of its credit', async () => {
+    await subsTab(serveSubs({ rows: [...apiRows(), { ...RESTRICTED, n: 8, kind: TP, plan_label: 'Vercel Token Pass', pool: 8 }] }));
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(said(8)).toEqual(['#8 Vercel Token Pass', 'Vercel Token Pass', 'Restricted', null, 'Not shown']);
+    expect(rowOf(8).querySelector('[data-model-select]')).toBe(null);
   });
 
   it('AC5 credit Vercel cannot read says unknown, never $0, and a key it refused says why on hover', async () => {
     await subsTab(serveSubs({ rows: [...apiRows(), tpRow({ credit: { ...CREDIT, remaining_usd: null } }),
       { ...tpRow({ credit: { remaining_usd: null, granted_usd: null, resets_at: null, why: 'Vercel answered 401: the key is not valid' } }), n: 9, name: 'old-pass' }] }));
     await screen.findByRole('heading', { name: 'Subscriptions' });
-    expect(text(rowOf(8).querySelector('[data-credit]'))).toBe('credit unknown · resets 17 Jan');
-    expect(text(rowOf(9).querySelector('[data-credit]'))).toBe('credit unknown');
-    expect(rowOf(9).querySelector('[data-credit]').getAttribute('title')).toBe("desk couldn't read the credit: Vercel answered 401: the key is not valid");
+    expect(said(8).slice(2)).toEqual(['Not read', 'credit unknown', 'Resets 17 Jan']);
+    expect(said(9).slice(2)).toEqual(['Not read', 'credit unknown', 'Check before use']);
+    expect(rowOf(9).querySelector('[data-figures]').getAttribute('title')).toBe("desk couldn't read the credit: Vercel answered 401: the key is not valid");
     expect(text(rowOf(8))).not.toContain('$0');
   });
 
@@ -956,7 +1064,7 @@ describe('a Vercel Token Pass subscription', () => {
     fireEvent.click(within(d).getByRole('button', { name: 'Add team-pass' }));
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBe(null));
     await vi.waitFor(() => expect(document.querySelectorAll('[data-sub-row]').length).toBe(8));
-    expect(cells(rowOf(8))).toContain('team-pass Token Pass not set — —');
+    expect([cells(rowOf(8)).includes('team-pass'), text(rowOf(8).querySelector('[data-model-select]')), text(rowOf(8).querySelector('[data-work]'))]).toEqual([true, 'not set', 'Unused']);
     expect(screen.getByText('team-pass is added, unused for coding and reviews.')).toBeTruthy();
     expect(s.calls).toEqual([{ method: 'POST', url: '/api/subscriptions/key-file', body: { kind: TP, name: 'team-pass' } }, { method: 'POST', url: '/api/subscriptions', body: { kind: TP, name: 'team-pass' } }]);
   });

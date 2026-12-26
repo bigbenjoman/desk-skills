@@ -4,6 +4,8 @@
 // Waiting, Put off and Done, as a list or (v) a board. The rows come from the server's queue
 // read (desk-ui.mjs GET /api/repos/<id>, desk-q-model.mjs queuePageJson), so what each needs, starts and
 // ships is desk-q's, and a row that is not a ticket (a step, an ask, a check after merge) has a `kind`.
+// Its By root tab groups the held tickets by the root that holds them, from the repo's unblock map (unblock.jsx),
+// which also names the root beside each held ticket in the list.
 // It reads again when its own repo's summary or ticket rows change. A ready or waiting row is moved by dragging it or with
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
@@ -15,24 +17,16 @@ import { fullName, TicketLink, typing } from './frame.jsx';
 import { useMoved, useRead } from './connection.jsx';
 import { place, queueUrl, readAgain, savedBody, useResource } from './resources.js';
 import { useHoverPreload } from './preload.js';
-import { inboxRepoPath, queueName, ticketPath, workerPath } from './routes.js';
+import { inboxRepoPath, mapPath, queueName, ticketPath, workerPath } from './routes.js';
 import { stageOf, STATE, StateTag, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
 import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers } from './queue-writes.jsx';
+import { ByRoot, useMap } from './unblock.jsx';
+import { passAgo, TICKET_KEY } from './words.js';
 
 // Above this many, the Waiting group starts collapsed behind "Show all <n> waiting".
 export const WAITING_SHOWN = 20;
 export const LIVE_SESSION = 'A Claude session is running this batch instead of the supervisor.';
-
-// How long ago a pass was, as the Repos and Queue headers say it: just now, 12m ago, 2h ago, 3d ago.
-export function passAgo(iso, now = Date.now()) {
-  if (!iso) return null;
-  const m = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000));
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m}m ago`;
-  if (m < 1440) return `${Math.floor(m / 60)}h ago`;
-  return `${Math.floor(m / 1440)}d ago`;
-}
 
 // Who runs the passes and when the last was, as one line with its glyph's colour: { text, tone, title }.
 export function passLine({ supervisor_off: off, live, run_by: by, last, next }, lastPass = null, now = Date.now()) {
@@ -67,7 +61,6 @@ function Need({ x, known, open, browse }) {
 }
 
 const stopping = (e) => e.stopPropagation();
-const TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
 // Where a row is in its work: a running ticket's stage opens its worker, where that screen exists.
 function Stage({ x, worker }) {
@@ -76,6 +69,9 @@ function Stage({ x, worker }) {
   if (x.state !== 'running' || !worker) return stage;
   return <TextLink data-place="stage" title={`Open ${x.key}'s worker`} onClick={() => worker(x.key)}>{stage}</TextLink>;
 }
+
+// The root that holds a ticket, over who acts on it, or a dash for one that nothing holds.
+const HeldBy = ({ item }) => (item ? <><span className="line-clamp-2" title={item.held_by}>{item.held_by}</span><span className="mt-0.5 block text-xs text-muted-fg">{item.who}</span></> : <span className="text-muted-fg">–</span>);
 
 // A row's key: a ticket's is its link by the link rule, an item about no ticket plain text.
 // A GitHub issue or slug ticket's key has no Jira page, so only opens its ticket page.
@@ -103,12 +99,18 @@ const GROUPS = (name) => [
 // batch and key alone, so a move keeps the row it moved, and its focus, for the next ⌥ arrow.
 const rowKey = (x, i) => (x.kind ? `${x.kind} ${x.key} ${i}` : `ticket ${x.batch ?? ''} ${x.key}`);
 const BOARD = ['needs', 'running', 'ready', 'merging', 'waiting'];
-const COLS = ['#', 'Ticket', 'Work', 'Status', 'Stage', 'Last decision', 'Starts', 'Ships'];
-// The groups the header counts and the status filter offers, in their order: id, heading and the figure's key.
-const COUNTED = ['running', 'ready', 'needs', 'merging', 'waiting', 'done']
-  .map((g) => ({ id: g, label: GROUPS('').find(([id]) => id === g)[1], figure: g === 'needs' ? 'needs_you' : g }));
+const COLS = ['#', 'Ticket', 'Work', 'Status', 'Stage', 'Held by', 'Last decision', 'Starts', 'Ships'];
+// The groups the status filter offers, in their order: id and heading.
+const OFFERED = ['running', 'ready', 'needs', 'merging', 'waiting', 'putoff', 'done'].map((g) => ({ id: g, label: GROUPS('').find(([id]) => id === g)[1] }));
+// The header's figures. Held is every ticket that waits, needs the person or is put off, as the unblock map counts them.
+const isHeld = (x) => !x.kind && ['needs', 'waiting', 'putoff'].includes(x.group);
+const countsOf = (f, rows) => [['running', 'Running', f.running], ['ready', 'Ready', f.ready], ['held', 'Held', rows.filter(isHeld).length], ['merging', 'Merging', f.merging], ['done', 'Done', f.done]]
+  .map(([id, label, value]) => ({ id, label, value: value ?? 0 }));
+// The held tickets of an unblock map by batch and key, as a row names its own.
+const heldKey = (x) => `${x.batch ?? ''} ${x.key}`;
+const heldBy = (map) => new Map((map?.items ?? []).map((i) => [heldKey(i), i]));
 // The rows the search and the status filter leave.
-const narrowed = (rows, { find, only }) => rows.filter((x) => (!only || x.group === only) && matches(find, [x.key, x.title, x.need, x.kind ? null : stageOf(x)]));
+const narrowed = (rows, { find, only }, held) => rows.filter((x) => (!only || x.group === only) && matches(find, [x.key, x.title, x.need, x.kind ? null : stageOf(x), isHeld(x) ? held.get(heldKey(x))?.held_by : null]));
 
 function Group({ id, label, state, empty, rows, extra, shut, fixed, toggle, row }) {
   const [glyph, , tone] = STATE[state];
@@ -164,7 +166,7 @@ function useLeftFocus(id, attr) {
 }
 
 // `rows` are q's that the search and filter leave; `narrow` is whether either is set, which opens every group.
-function List({ id, q, rows: listed, narrow, name, open, known, page, worker, mover, hover }) {
+function List({ id, q, rows: listed, held, narrow, name, open, known, page, worker, mover, hover }) {
   const [toggled, setToggled] = useState(() => LEFT.get(id)?.toggled ?? {});
   useEffect(() => { leave(id, { toggled }); }, [id, toggled]);
   const [table, focused] = useLeftFocus(id, 'data-row');
@@ -226,6 +228,7 @@ function List({ id, q, rows: listed, narrow, name, open, known, page, worker, mo
       <td className={`${TD} w-[22%] min-w-40 min-[1200px]:w-[28%]`}><span className="line-clamp-2" title={x.title ?? ''}>{x.title ?? ''}</span></td>
       <td className={TD}><StateTag t={x} data-state={x.state} /></td>
       <td className={`${TD} whitespace-nowrap`}><Stage x={x} worker={worker} /></td>
+      <td className={`${TD} max-w-[26ch] break-words`} data-held-by=""><HeldBy item={isHeld(x) ? held.get(heldKey(x)) : null} /></td>
       <td className={`${TD} max-w-[44ch]`} data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
       <td className={`${TD} whitespace-nowrap tabular-nums`}>{x.starts}</td>
       <td className={`${TD} whitespace-nowrap tabular-nums`}>{x.ships}</td>
@@ -251,7 +254,7 @@ function List({ id, q, rows: listed, narrow, name, open, known, page, worker, mo
   );
 }
 
-function Board({ id, q, rows: listed, open, known, page }) {
+function Board({ id, q, rows: listed, held, open, known, page }) {
   const [box, focused] = useLeftFocus(id, 'data-card');
   const done = listed.filter((x) => x.group === 'done').length;
   return (
@@ -274,6 +277,7 @@ function Board({ id, q, rows: listed, open, known, page }) {
                   </span>
                   {x.title && <span className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
                   {x.need && <span className="text-muted-fg"><Need x={x} known={known} open={open} browse={q.jira_browse} /></span>}
+                  {isHeld(x) && held.has(heldKey(x)) && <div data-held-by=""><span className="block text-xs text-muted-fg">Held by</span><HeldBy item={held.get(heldKey(x))} /></div>}
                 </article>
               ))}
             </section>
@@ -285,7 +289,7 @@ function Board({ id, q, rows: listed, open, known, page }) {
   );
 }
 
-function Header({ q, readAt, name, view, setView, narrowing, setNarrowing, results = null, go, routes, now, get, id, sup, off }) {
+function Header({ q, readAt, name, view, setView, tab, setTab, narrowing, setNarrowing, results = null, go, routes, now, get, id, sup, off }) {
   const f = q.figures ?? {};
   const line = passLine({ ...(q.passes ?? {}), supervisor_off: off }, f.last_pass, now);
   const seg = (v, icon, label) => (
@@ -313,16 +317,23 @@ function Header({ q, readAt, name, view, setView, narrowing, setNarrowing, resul
         <TextLink onClick={() => go('/repos')} className="text-[13px]"><span aria-hidden="true">← </span>All repos</TextLink>
         <span className="text-xs text-muted-fg">{q.slug ? fullName(q.slug) : null}</span>
         <span className="ml-auto flex gap-2">
+          <button type="button" className={BTN} onClick={() => go(mapPath(id.split(':')[0]))}>Unblock map</button>
           {routes.workers && <button type="button" className={BTN} onClick={() => go('/workers')}>Workers</button>}
           {routes.inbox && q.repo && <button type="button" aria-label="Needs you, in the Inbox" className={BTN} onClick={() => go(inboxRepoPath(q.repo))}>Needs you</button>}
         </span>
       </div>
-      <Summary data-counts="" unread={q.unread} pending={q.pending} items={COUNTED.map(({ label, figure }) => ({ id: figure, label, value: f[figure] ?? 0 }))} />
-      <div className="flex min-h-8 flex-wrap items-start gap-2.5">
+      <Summary data-counts="" unread={q.unread} pending={q.pending} items={countsOf(f, q.rows ?? [])} />
+      <nav aria-label="Queue view" className="flex gap-6 border-b border-border">
+        {[['all', 'All tickets'], ['root', 'By root']].map(([t, label]) => (
+          <button key={t} type="button" data-place={`queue-${t}`} aria-current={tab === t ? 'page' : undefined} onClick={() => setTab(t)}
+            className={`-mb-px border-b-2 py-2.5 text-[13px] font-medium ${tab === t ? 'border-primary text-focus' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</button>
+        ))}
+      </nav>
+      {tab === 'all' && <div className="flex min-h-8 flex-wrap items-start gap-2.5">
         <Search label="Find a ticket" value={narrowing.find} onChange={(find) => setNarrowing((n) => ({ ...n, find }))} />
         <select aria-label="Filter by status" value={narrowing.only} onChange={(e) => setNarrowing((n) => ({ ...n, only: e.target.value }))} className={`${FIELD} px-2.5 font-medium`}>
           <option value="">All</option>
-          {COUNTED.map(({ id: g, label }) => <option key={g} value={g}>{label}</option>)}
+          {OFFERED.map(({ id: g, label }) => <option key={g} value={g}>{label}</option>)}
         </select>
         <span className="inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
         <span className="ml-auto flex items-start gap-4">
@@ -330,13 +341,13 @@ function Header({ q, readAt, name, view, setView, narrowing, setNarrowing, resul
           {q.unread ? <Hold pending={q.pending} className="h-8 w-40" /> : q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
           {results != null && <span className="flex h-8 items-center"><Results n={results} /></span>}
         </span>
-      </div>
+      </div>}
     </header>
   );
 }
 
 const MOVED_FRESH_MS = 2000;
-// How each Queue was left in this window, by id: { view, narrowing, toggled, focus }, so one opened again
+// How each Queue was left in this window, by id: { tab, view, narrowing, toggled, focus }, so one opened again
 // is drawn as it was left.
 const LEFT = place('queue');
 const leave = (id, part) => LEFT.set(id, { ...LEFT.get(id), ...part });
@@ -378,6 +389,10 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   // A Queue just read to be moved to is not read again as it opens.
   const read = useRead(get, queueUrl(id), again, undefined, { fresh });
   named.current = read?.body?.name ?? named.current;
+  // The repo's unblock map, which a named batch's Queue takes its own tickets from.
+  const mapRead = useMap(get, slug, again), map = mapRead?.body?.at ? mapRead.body : null;
+  const [tab, setTab] = useState(() => LEFT.get(id)?.tab ?? 'all');
+  useEffect(() => { leave(id, { tab }); }, [id, tab]);
   const [view, setView] = useState(() => LEFT.get(id)?.view ?? 'list');
   useEffect(() => { leave(id, { view }); }, [id, view]);
   const [narrowing, setNarrowing] = useState(() => LEFT.get(id)?.narrowing ?? WIDE);
@@ -403,7 +418,7 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   // With no rows to draw (none read yet, or the read refused), the header stands and only the rows'
   // place says why: a placeholder while pending, else a dash and the inline error with Try again.
   const error = read?.error ?? (q?.error ? `desk can't read ${name}'s queue: ${q.error}` : null);
-  const head = { name, view, setView, narrowing, setNarrowing, go, routes, now, get, id, sup };
+  const head = { name, view, setView, tab, setTab, narrowing, setNarrowing, go, routes, now, get, id, sup };
   if (!q || q.error) return <div className={`${PAGE} gap-3.5`}>
     <Header {...head} q={{ figures: {}, passes: {}, unread: true, pending: !read }} />
     {error ? <Unanswered error={error} retry={() => readAgain(queueUrl(id))} /> : <Hold className="h-9 w-full" />}
@@ -416,8 +431,8 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   const off = turned ? turned.off : !!readOff;
   const shown = { ...q, rows: placed(q.rows, mover.pending) };
   const narrow = !!(narrowing.find.trim() || narrowing.only);
-  const rows = narrowed(shown.rows, narrowing);
-  const body = { id, q: shown, rows, narrow, name, open, known, page, worker, mover, hover };
+  const held = heldBy(map), rows = narrowed(shown.rows, narrowing, held);
+  const body = { id, q: shown, rows, held, narrow, name, open, known, page, worker, mover, hover };
   return (
     <div className={`${PAGE} gap-3.5`}>
       <Header {...head} q={q} readAt={read.at} results={rows.length} off={off} />
@@ -442,7 +457,10 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
           <span className="text-fail" aria-hidden="true">▲</span> {text}
         </p>
       ))}
-      {!q.rows.length ? (
+      {tab === 'root' ? (
+        <ByRoot read={mapRead} slug={slug} batch={id.includes(':') ? id.slice(id.indexOf(':') + 1) : null} rows={q.rows} go={go} routes={routes}
+          putOff={() => { setNarrowing({ find: '', only: 'putoff' }); setTab('all'); }} />
+      ) : !q.rows.length ? (
         <p data-empty="" className="m-0 rounded-lg border border-border bg-card px-5 py-10 text-center text-[13px] text-muted-fg">
           {q.passes ? `No tickets in ${name}’s queue. New ones show here once a pass adds them.` : `${name} has no batch yet. Run /desk-autopilot in it to start one.`}
         </p>
