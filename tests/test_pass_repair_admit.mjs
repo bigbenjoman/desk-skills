@@ -66,7 +66,7 @@ t('that pass, with another red check still going: waits for that one',
   rmSync(dir, { recursive: true, force: true });
 }
 
-// ---- more than one red check----------------------------------------------------------------------------
+// ---- more than one red check ----------------------------------------------------------------------------
 t('one of two red checks failed on the head, the other still going: a ticket', headWait(red('lint', 'tests'), head([run('lint', 'failure'), run('tests', null)])), null);
 t('one passed on the head, the other still going: waits for the other', headWait(red('lint', 'tests'), head([run('lint', 'success'), run('tests', null)])), waits);
 
