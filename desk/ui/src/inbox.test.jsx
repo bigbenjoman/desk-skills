@@ -129,6 +129,46 @@ describe('the repo tabs while the list is read (DS-1974)', () => {
     rerender(page(snapshot({ repos: [...snapshot().repos].reverse() })));
     expect(tabs()).toEqual(first);
   });
+
+  it('AC1 a list read again draws its cards and the open item afresh when an item says something new, with the text being typed kept, and leaves them when nothing does', async () => {
+    client.clear();
+    window.innerWidth = 1440;
+    const s = server();
+    const page = (at) => <Inbox get={s.get} snapshot={snapshot({ inbox: { at, count: 25, needs_you: 25 } })} />;
+    const { rerender } = render(page('a'));
+    await waitFor(() => expect(rows().length).toBe(25));
+    fireEvent.click(row('SV-4003'));
+    fireEvent.click(within(detail()).getAllByRole('radio')[0]);
+    fireEvent.click(within(detail()).getByRole('tab', { name: 'Jira' }));
+    const box = () => within(detail()).getByRole('textbox');
+    fireEvent.change(box(), { target: { value: 'use the new key' } });
+    box().focus();
+    box().setSelectionRange(4, 7);
+    const was = { text: box(), card: row('SV-4005') };
+    const again = async (at, items) => { s.list = listOf(items); const n = s.calls.length; rerender(page(at)); await waitFor(() => expect(s.calls.length).toBe(n + 1)); await act(async () => {}); };
+    await again('b', ITEMS.map((i) => ({ ...i, waited_s: i.waited_s + 60 })));
+    expect([box(), row('SV-4005')]).toEqual([was.text, was.card]);
+    await again('c', ITEMS.map((i) => (i.key === 'SV-4003' ? { ...i, note: 'The key was rotated.', behind: 2, pr: 7 } : i)));
+    expect([was.text.isConnected, was.card.isConnected]).toEqual([false, false]);
+    expect([box().value, document.activeElement, box().selectionStart, box().selectionEnd]).toEqual(['use the new key', box(), 4, 7]);
+    expect(within(detail()).getByRole('tab', { name: 'Jira' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('AC1 the stamp is drawn afresh when the filters after it arrive with the first item', async () => {
+    client.clear();
+    window.innerWidth = 1440;
+    const s = server(listOf([]));
+    const page = (at) => <Inbox get={s.get} snapshot={snapshot({ inbox: { at, count: 0, needs_you: 0 } })} />;
+    const { rerender } = render(page('a'));
+    const was = await screen.findByRole('button', { name: 'Check now' });
+    // The tabs are not drawn over an empty list, and their room is held.
+    expect([screen.queryByRole('navigation', { name: 'Repos' }), !!document.querySelector('[data-tabs-room]')]).toEqual([null, true]);
+    s.list = listOf(ITEMS);
+    rerender(page('b'));
+    await screen.findByLabelText('Kind');
+    expect(document.querySelector('[data-tabs-room]')).toBeNull();
+    expect([was.isConnected, !!screen.getByRole('button', { name: 'Check now' })]).toEqual([false, true]);
+  });
 });
 
 describe('viewing put-off items (DS-1847)', () => {

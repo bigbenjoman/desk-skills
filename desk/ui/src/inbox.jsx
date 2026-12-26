@@ -343,8 +343,9 @@ function RepoTabs({ value, onChange, repos }) {
 
 // The detail's tabs: in Compact every tab after the third sits under More.
 const COMPACT_TABS = 3;
-export function Tabs({ tabs, compact }) {
-  const [on, setOn] = useState(tabs[0]?.id);
+export function Tabs({ tabs, compact, first = tabs[0]?.id, picked }) {
+  const [on, setOnRaw] = useState(first);
+  const setOn = (id) => { setOnRaw(id); picked?.(id); };
   const [more, setMore] = useState(false);
   const shown = compact && tabs.length > COMPACT_TABS ? tabs.slice(0, COMPACT_TABS) : tabs;
   const rest = tabs.filter((t) => !shown.includes(t));
@@ -589,7 +590,7 @@ export function AnswerCard({ c, on, name, choose, text, setText, press, field, f
         {on && c.needs_text && (
           <span className="mt-2.5 flex flex-col gap-1.5">
             <span className="text-xs font-medium text-foreground" id={`text-${name}`}>{c.ask ?? textAsk(c.action)}</span>
-            <textarea ref={field} aria-labelledby={`text-${name}`} value={text} maxLength={MAX_ANSWER} rows={3}
+            <textarea ref={field} data-place="answer-text" aria-labelledby={`text-${name}`} value={text} maxLength={MAX_ANSWER} rows={3}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') e.currentTarget.blur();
@@ -660,13 +661,18 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
     (radios.find((r) => r.checked) ?? radios[0])?.focus();
   }, [focusOptions]);
 
+  // What the item says, which sets where each part under its question stands: when the list read again says
+  // something new, they are drawn afresh. The answer chosen, its text and the tab picked are kept outside it.
+  const says = JSON.stringify([item.question, item.note, item.approve, item.actions, item.pr, grants, gh, jira, !!converse, nextCheckin]);
+  const tabOn = useRef(undefined);
+  const wait = waitedText(item);
   // The question counts as read once any of it has been on screen.
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined' || !question.current) return undefined;
     const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) setSeen(true); });
     io.observe(question.current);
     return () => io.disconnect();
-  }, []);
+  }, [says]);
 
   const typed = o?.needs_text ? text : '';
   const command = gate ? null : o?.run === 'record' ? recordCommand(item, o.action, typed) : null;
@@ -724,21 +730,26 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
   return (
     <article ref={article} aria-label={`${item.key} detail`} className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-col gap-1.5 border-b border-border px-5 pt-3.5 pb-3">
-        <div className="flex flex-wrap items-center gap-2 text-[12.5px] whitespace-nowrap text-muted-fg">
-          <span className={`font-mono text-[13px] font-semibold ${item.production_broken ? 'text-fail' : 'text-needs'}`}>
-            {item.production_broken ? '!' : '◆'} {ticket ? <TicketLink ticket={ticket} browse={repo?.jira_browse ?? null} open={openTicket} /> : item.key}
-          </span>
-          <Kind kind={item.kind} />
-          <span>{item.repo}</span>
-          <span>·</span>
-          <span>waited {waitedText(item)}</span>
-          {item.behind > 0 && <><span>·</span><span>⧗ {item.behind} behind</span></>}
-          <span className="flex-1" />
+        {/* Two lines whatever it says, so a wait or a held count that arrives moves nothing under it. */}
+        <div className="flex items-start gap-2 text-[12.5px] whitespace-nowrap text-muted-fg">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className={`shrink-0 font-mono text-[13px] font-semibold ${item.production_broken ? 'text-fail' : 'text-needs'}`}>
+                {item.production_broken ? '!' : '◆'} {ticket ? <TicketLink ticket={ticket} browse={repo?.jira_browse ?? null} open={openTicket} /> : item.key}
+              </span>
+              <Kind kind={item.kind} />
+              <span className="min-w-0 truncate" title={item.repo}>{item.repo}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span>waited {wait}</span>
+              {item.behind > 0 && <span key={wait}>· ⧗ {item.behind} behind</span>}
+            </div>
+          </div>
           <button type="button" aria-label="Previous item (k)" title="Previous item · k" onClick={() => step(-1)} className="flex size-7 items-center justify-center rounded-md hover:bg-muted">‹</button>
           <button type="button" aria-label="Next item (j)" title="Next item · j" onClick={() => step(1)} className="flex size-7 items-center justify-center rounded-md hover:bg-muted">›</button>
         </div>
       </header>
-      <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}>
+      <div className={`min-h-0 flex-1 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}><Afresh by={says} className="flex flex-col gap-4">
         {done && !approved ? <Recorded item={item} result={result} next={next} nextPass={nextPass} /> : <>
         <section className="flex flex-col gap-2" aria-labelledby="needs-answer">
           <span id="needs-answer" className="text-[11px] font-semibold tracking-[.07em] text-muted-fg uppercase">Needs your answer</span>
@@ -797,8 +808,8 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
           {item.pr != null && <span className="inline-flex h-7 items-center rounded-md border border-border px-2"><ExternalLink text={`PR #${item.pr}`} url={gh ? `https://github.com/${gh}/pull/${item.pr}` : null} where="GitHub" /></span>}
           {jira && <span className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2"><TicketLink ticket={ticket} browse={repo.jira_browse} /> in Jira</span>}
         </div>
-        <Tabs key={item.id} tabs={tabs} compact={compact} />
-      </div>
+        <Tabs key={item.id} tabs={tabs} compact={compact} first={tabOn.current} picked={(id) => { tabOn.current = id; }} />
+      </Afresh></div>
       {asking && <TypedConfirm {...confirmCopy(item, asking, greens)} word={item.repo} onClose={() => setAsking(null)}
         onConfirm={(typed) => {
           const x = asking;
@@ -1592,6 +1603,10 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
     : !!(current || gone || askOpen || groupRunOf || (groupCause && groupMembers.length));
   const pad = compact ? 'px-4' : 'px-6';
 
+  // What sets where each card stands: a list read again that says something new is drawn afresh together,
+  // as an empty one's centred lines are. How long an item has waited ends its line, so it moves nothing.
+  const listSays = JSON.stringify([(data?.items ?? []).map((i) => [i.id, i.question, i.pr, i.behind, i.production_broken]), (data?.asks ?? []).map((a) => a.seen), data?.put_off,
+    items.length ? null : [snapshot?.machine?.running, data?.next_pass_at, data?.next_checkin_at, snapshot?.decisions?.count]]);
   let list;
   if (!data && !failed) {
     list = <ul aria-busy="true" aria-label="Loading the needs-you list" data-skeleton="list" className={`flex flex-col gap-3.5 pb-6 ${pad}`}>
@@ -1644,15 +1659,18 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
         <h1 className="text-2xl font-bold tracking-tight whitespace-nowrap">Inbox</h1>
         {items.length > 0 && <span className="text-[13px] whitespace-nowrap text-muted-fg tabular-nums">{items.length} need{items.length === 1 ? 's' : ''} you · oldest {waitedText(oldest)}</span>}
         <span className="flex-1" />
-        <Stamp data={data} checking={checking} check={() => load(true)} pending={!readHere} kept={!!keptCopy} retry={() => load(false)} />
+        {/* Its end stands against the filters, which are drawn only beside a list with items. */}
+        <Stamp key={items.length > 0} data={data} checking={checking} check={() => load(true)} pending={!readHere} kept={!!keptCopy} retry={() => load(false)} />
         {data && items.length > 0 && (compact
           ? <Button variant="outline" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((x) => !x)}>Filter</Button>
           : filters)}
       </div>
       {compact && filtersOpen && <div className={`flex shrink-0 flex-wrap gap-2 py-2 ${pad}`} data-filters="">{filters}</div>}
-      {(data ? items.length > 0 : !failed) && (
-        <div className={`mb-4.5 shrink-0 ${pad}`}><RepoTabs value={repoF} onChange={setRepoF} repos={repoNames.map((n) => [n, data ? count((i) => i.repo === n) : null])} /></div>
-      )}
+      {/* With no list to narrow, the tabs' room stays, so what is under them keeps its place. */}
+      <div className={`mb-4.5 shrink-0 ${pad}`}>
+        {(data ? items.length > 0 : !failed) ? <RepoTabs value={repoF} onChange={setRepoF} repos={repoNames.map((n) => [n, data ? count((i) => i.repo === n) : null])} />
+          : <div aria-hidden="true" data-tabs-room="" className="border-b border-transparent"><div className="border-b-2 border-transparent py-2.5 text-[13px]">&nbsp;</div></div>}
+      </div>
       {active.length > 0 && (
         <div className={`-mt-2 flex shrink-0 items-center gap-1.5 pb-3 text-xs ${pad}`}>
           <span className="mr-1 text-muted-fg">Showing</span>
@@ -1683,7 +1701,7 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
       <div className="flex min-h-0 flex-1">
         {/* The Start sheet takes the list's room, so the item's question stays in view beside it. */}
         {!panel && (
-        <div className={`flex min-h-0 flex-col overflow-auto ${!detailed ? 'min-w-0 flex-1' : compact ? 'w-100 shrink-0' : 'min-w-110 flex-1'}`} data-list="">
+        <div className={`flex min-h-0 flex-col overflow-auto ${!detailed ? 'min-w-0 flex-1' : compact ? 'w-100 shrink-0' : 'min-w-110 flex-1'}`} data-list=""><Afresh by={listSays} className="flex grow flex-col">
           {list}
           {shown.length > 0 && !detailed && <p className={`shrink-0 pb-4 text-[13px] text-muted-fg ${pad}`}>Choose an item to read its question, or press <Kbd>j</Kbd> to open the first.</p>}
           {data?.put_off > 0 && <>
@@ -1694,7 +1712,7 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
               {offOpen && offItems.map((i) => <PutOffRow key={i.id} item={i} on={i.id === sel} tab={i === offTab} compact={compact} pad={pad} select={() => select(i.id)} rowRef={rowRef(i.id)} />)}
             </ul>
           </>}
-        </div>
+        </Afresh></div>
         )}
         {detailed && (
           <div className={`flex min-h-0 flex-col overflow-hidden border-t border-border ${panel ? 'min-w-0 flex-1' : `border-l ${compact ? 'min-w-0 flex-1' : 'w-130 shrink-0'}`}`} data-detail="">
