@@ -1367,7 +1367,7 @@ try {
     }
     case 'costs': {
       const [, ...rest] = args;
-      const C =await import('./costs.mjs');
+      const C = await import('./costs.mjs');
       const path = costsPath();
       const saved = C.readCosts(path);
       if (sub === 'show') {
