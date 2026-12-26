@@ -26,7 +26,7 @@
 //             writes them in the standing batch's folder; failed(what, error) hears each that could not be
 //   holdFields(r, record) -> the queue fields that keep the read: hold_read, new_holds where it changed, and
 //             merge_blocked_head cleared, as the merge driver's record is now the older (step-owner.mjs holdsOn)
-//   nowNeedsText(t) ->"now needs your merge: <files>" while the ticket has new holds, else null
+//   nowNeedsText(t) -> "now needs your merge: <files>" while the ticket has new holds, else null
 //             (desk-q-merge-holds.mjs, re-exported here)
 
 import { repoStateOf } from './desk-env.mjs';
