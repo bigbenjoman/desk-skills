@@ -575,6 +575,28 @@ check "admit: it is triaged afresh, and the line says who admitted it and that t
 check "admit: the register records it, so intake never takes it again" 'grep -q "^admitted: lane A, size S, by ben$" <<< "$(handed H-1)"'
 out=$(admit H-1); rc=$?
 check "admit: a ticket already in the batch is said so, not triaged again" '[ $rc -eq 0 ] && grep -q "H-1 is already in batch b1 (triaged)" <<< "$out" && [ "$(count "$T/triage.calls")" = $((n + 1)) ]'
+# DS-1967: tickets recorded done by a PR not their own. DB-1 is live, DB-2 archived, DB-3 Done in Jira,
+# DB-4 unread there, and DB-5 is done on a PR of its own.
+cp "$T/cfg/repos/acme__widgets/config.md" "$T/config.before"
+printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Ticket key pattern | `[A-Z][A-Z0-9]*-[0-9]+` |\n' >> "$T/cfg/repos/acme__widgets/config.md"
+byother(){ printf '{"key":"%s","state":"done","added_at":"2026-01-01T00:00:00Z","merged_at":"2026-01-02T00:00:00Z","done_by":{"pr":41,"why":"x"}}' "$1"; }
+printf '{"version":1,"batch":"b1","supervised":true,"concurrency":2,"tickets":{"R":{"key":"R","state":"running"},"DB-1":%s,"DB-3":%s,"DB-4":%s,"DB-5":{"key":"DB-5","state":"done","merged_at":"2026-01-02T00:00:00Z","result":{"pr":42}}}}\n' "$(byother DB-1)" "$(byother DB-3)" "$(byother DB-4)" > "$T/queue.json"
+printf '{"tickets":{"DB-2":%s}}\n' "$(byother DB-2)" > "${DESK_QUEUE%.json}.archive.json"
+mkdir -p "$T/get"
+for k in DB-1 DB-2 DB-5; do printf '{"key":"%s","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}}}}\n' "$k" > "$T/get/$k.json"; done
+printf '{"key":"DB-3","fields":{"status":{"name":"Done","statusCategory":{"key":"done"}}}}\n' > "$T/get/DB-3.json"; touch "$T/get/DB-4.fails"
+rec DB-1 A; rec DB-2 A
+out=$(admit DB-1 DB-2 --by ben); rc=$?
+check "DS-1967 AC3: a ticket recorded done by another's PR, open in Jira, is admitted again, live or archived" \
+  '[ $rc -eq 0 ] && [ "$(qget tickets.DB-1.state) $(qget tickets.DB-2.state)" = "triaged triaged" ] && [ "$(qget tickets.DB-1.done_by) $(qget tickets.DB-1.merged_at)" = "undefined undefined" ] && grep -qx "DB-1 was recorded done in batch b1 by PR #41, not its own, and Jira has it open: admitting it again" <<< "$out" && grep -q "^admitted DB-2 by ben into batch b1" <<< "$out"'
+check "DS-1967 the live one keeps when it was admitted before" '[ "$(qget tickets.DB-1.first_added_at)" = "2026-01-01T00:00:00Z" ] && [ "$(qget tickets.DB-1.added_at)" != "2026-01-01T00:00:00Z" ]'
+out=$(admit DB-3 DB-4 DB-5); rc=$?
+check "DS-1967 one Done in Jira, or done on its own PR, stays done" \
+  '[ "$(qget tickets.DB-3.state) $(qget tickets.DB-5.state)" = "done done" ] && grep -q "^DB-3 is already done in Jira (Done)" <<< "$out" && grep -qx "DB-5 is already in batch b1 (done)" <<< "$out"'
+check "DS-1967 AC3: one Jira cannot be read for is refused, naming the PR and how to start it over" \
+  '[ $rc -eq 11 ] && [ "$(qget tickets.DB-4.state)" = done ] && grep -qx "not admitted DB-4: recorded done in batch b1 by PR #41, not its own, and whether Jira still has it open could not be read: run /desk-admit DB-4 again to start it over" <<< "$out"'
+rm -f "$T/get/DB-"* "${DESK_QUEUE%.json}.archive.json"; cp "$T/config.before" "$T/cfg/repos/acme__widgets/config.md"
+running_batch; rec H-1 A; out=$(admit H-1 --by ben)
 rec H-2 A '"unknowns":["which tier?"]'; rec H-3 C
 out=$(admit H-2 H-3); rc=$?
 check "admit: a ticket failing a check is refused to the person with why, exit 11" '[ $rc -eq 11 ] && grep -q "^not admitted H-2: open question(s): which tier?$" <<< "$out" && grep -q "^not admitted H-3: lane C: needs a plan$" <<< "$out"'
@@ -1043,6 +1065,10 @@ out=$(admit Y-1); rc=$?
 check "DS-400 AC1: a ticket already in the batch its blocker routes it to is said to be there, exit 0" '[ $rc -eq 0 ] && grep -qx "Y-1 is already in batch X-1 (parked)" <<< "$out"'
 out=$(admit X-6 --front); rc=$?
 check "DS-510 AC2: --front moves a ticket already in a feature batch to the front of that batch, not the standing one" '[ $rc -eq 0 ] && grep -qx "X-6 is already in batch X-1 (parked)" <<< "$out" && grep -q "^X-6 moved to the front of the spawn order" <<< "$out" && [ "$(order "$NQ" | cut -d" " -f1)" = X-6 ] && [ "$(cat "$DESK_QUEUE")" = "$before" ]'
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); q.tickets["X-9"]={key:"X-9",state:"done",merged_at:"2026-01-02T00:00:00Z",done_by:{pr:41,why:"x"}}; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
+n=$(count "$T/triage.calls"); out=$(admit X-9); rc=$?
+check "DS-1967 AC3: one another ticket's PR closed in a feature batch is refused, naming that PR and the requeue that starts it over" \
+  '[ $rc -eq 11 ] && [ "$(count "$T/triage.calls")" = "$n" ] && grep -q "^not admitted X-9: it was recorded done in batch X-1 by PR #41, not its own: node .*queue.mjs --batch X-1 requeue X-9 starts it over there$" <<< "$out"'
 check "DS-400 AC3: the desk-admit skill asks nothing for a ticket already where it belongs" 'grep -q "is already in batch <B> (<state>)\`, its epic.s feature" "$SK" && grep -q "batch included: ask nothing about it" "$SK"'
 mkdir -p "$DESK_HOME/repos/acme__widgets/batches/.done"; mv "$NB" "$DESK_HOME/repos/acme__widgets/batches/.done/X-1"
 out=$(intake)
@@ -1376,6 +1402,10 @@ out=$(admit S-3 S-4 --base feat/x); rc=$?
 check "DS-1319 AC1: --base takes one ticket, with no other" '[ $rc -eq 11 ] && grep -q "^admits nothing: --base admits one ticket at a time onto feat/x" <<< "$out" && [ "$(fget tickets.S-3)" = undefined ]'
 out=$(admit R --base feat/x); rc=$?
 check "DS-1319 a ticket already in the standing batch is pointed at transfer --base" '[ $rc -eq 11 ] && grep -q "^admits nothing: R is already in batch b1 (running): move it onto feat/x with node .*queue.mjs transfer R --base feat/x" <<< "$out"'
+jq -c '.tickets["DB-6"] = {key: "DB-6", state: "done", merged_at: "2026-01-02T00:00:00Z", done_by: {pr: 41, why: "x"}}' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
+out=$(admit DB-6 --base feat/x); rc=$?
+check "DS-1967 AC3: one another ticket's PR closed is told that PR, and to start it over with no --base first" '[ $rc -eq 11 ] && grep -q "^admits nothing: DB-6 was recorded done in batch b1 by PR #41, not its own: /desk-admit DB-6 with no --base starts it over there, then node .*queue.mjs transfer DB-6 --base feat/x moves it$" <<< "$out"'
+jq -c 'del(.tickets["DB-6"])' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
 # S-5 is refused in triage (lane C): a batch started for it alone is taken back, the branch left as it was.
 rm -rf "$FX" "$FXS"; rec S-5 C
 out=$(admit S-5 --base feat/x); rc=$?

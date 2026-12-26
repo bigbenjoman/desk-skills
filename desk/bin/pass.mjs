@@ -1005,6 +1005,7 @@ import {
   liveReadsUnparsed,
   mergeExtra,
   mergeOid,
+  namesOthers,
   notOwnPr,
   ownsSpecsOf,
   pausedOnLimit,
@@ -1390,6 +1391,7 @@ import {
   fold as ledgerFold,
   verdictHeld,
 } from './ticket-ledger.mjs';
+import { keyRegex } from './ticket-lint.mjs';
 import { criteria as ticketCriteria } from './ticket-refresh.mjs';
 import {
   settledLines as tmpfsSettled,
@@ -3325,10 +3327,11 @@ function ownMergedPr(t) {
   if (!/^\d+$/.test(String(found?.number ?? ''))) return null;
   return notOwnPr(t, { pr: found.number, branch: t.branch, author: found.author?.login ?? null }, conflictHandle) ? null : Number(found.number);
 }
-// The branch and author of PR n, as notOwnPr reads them. Throws where GitHub cannot be read.
+// The branch and author of PR n, as notOwnPr reads them, and the title and body namesOthers reads. Throws
+// where GitHub cannot be read.
 function prOwner(n) {
-  const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefName,author,state']));
-  return { pr: n, branch: v?.headRefName ?? null, author: v?.author?.login ?? null, state: v?.state ?? null };
+  const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefName,author,state,title,body']));
+  return { pr: n, branch: v?.headRefName ?? null, author: v?.author?.login ?? null, state: v?.state ?? null, title: v?.title ?? null, body: v?.body ?? null };
 }
 // A queued ticket shipped outside its worker: a session may merge a PR for the same key from a branch
 // of its own, or move the ticket to Done. Before a spawn, resume or handoff: { pr, branch } for the
@@ -3499,7 +3502,8 @@ const CLEARS_HANDLERS = {
   'other-merged': (a, s) => {
     const t = s.tickets[a.key];
     try {
-      const why = notOwnPr(t, prOwner(a.pr), conflictHandle);
+      const p = prOwner(a.pr);
+      const why = notOwnPr(t, p, conflictHandle);
       // #pr itself recorded on it (a not-its-own park's result.pr) is not work of its own.
       if (!why || [t.result?.pr, t.draft_pr].some((x) => x != null && Number(x) !== Number(a.pr))) return null;
       // Commits past the base in its worktree are its own work, which #pr only unblocks, unless they
@@ -3519,7 +3523,7 @@ const CLEARS_HANDLERS = {
           covered = `its ${Number(n.out)} commit(s) past ${DEFAULT_BRANCH} change only files #${a.pr} changed (${files.join(', ')})`;
         }
       }
-      return { why, at: clearsRead.pr(a.pr).mergedAt ?? null, ...(covered ? { covered } : {}) };
+      return { why, at: clearsRead.pr(a.pr).mergedAt ?? null, others: namesOthers(t, p, keyRegex(E.configValue)), ...(covered ? { covered } : {}) };
     } catch (e) { return { error: e.message }; }
   },
   'drop-worktree': (a) => {

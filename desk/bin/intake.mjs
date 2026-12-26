@@ -102,6 +102,7 @@ import { KEYWORD as CLOSING, JOIN, GAP, REF } from './closing-keywords.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting, runByValue } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
+import { closedByOther } from './queue-store.mjs';
 import { belongsElsewhere, epicMerged, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark, readAsPass } from './batches.mjs';
 import { startEpic, clearAbandoned, elapsed, triageDone, triageRun } from './epic-plan.mjs';
 import { triageCalls, decisionEntry, appendDecisions, reservedQuestions } from './decisions.mjs';
@@ -1433,7 +1434,8 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
   if (why) { say(`admits nothing: ${why}`); return done({ refused: keys }); }
   if (base && keys.length !== 1) { say(`admits nothing: --base admits one ticket at a time onto ${base}, with no other: name one`); return done({ refused: keys }); }
   if (base && q?.tickets?.[keys[0]]) {
-    say(`admits nothing: ${keys[0]} is already in batch ${q.batch ?? '?'} (${q.tickets[keys[0]].state}): move it onto ${base} with node ${join(HERE, 'queue.mjs')} transfer ${keys[0]} --base ${base}, or from /desk-needs-you once it is parked`);
+    const byPr = closedByOther(q.tickets[keys[0]]);
+    say(byPr != null ? `admits nothing: ${keys[0]} was recorded done in batch ${q.batch ?? '?'} by PR #${byPr}, not its own: /desk-admit ${keys[0]} with no --base starts it over there, then node ${join(HERE, 'queue.mjs')} transfer ${keys[0]} --base ${base} moves it` :`admits nothing: ${keys[0]} is already in batch ${q.batch ?? '?'} (${q.tickets[keys[0]].state}): move it onto ${base} with node ${join(HERE, 'queue.mjs')} transfer ${keys[0]} --base ${base}, or from /desk-needs-you once it is parked`);
     return done({ refused: keys });
   }
   // A feature batch whose start was cut off would read as live, and hold its own epic; a cut-off --base
@@ -1445,13 +1447,23 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
   const links = {};
   for (const key of keys) {
     if (!E.SAFE_ID.test(key)) { refuse(key, 'not a ticket id'); continue; }
-    if (q?.tickets?.[key]) {
+    // One another ticket's PR closed, with no work of its own, is admitted again while Jira has it open. Only a
+    // tracker's ticket can be read as open: any other is left as it is.
+    const kind = E.ticketKind(key);
+    const byPr = kind.ok && kind.kind === 'tracker' ? closedByOther(q?.tickets?.[key]) : null;
+    if (q?.tickets?.[key] && byPr == null) {
       say(`${key} is already in batch ${q.batch ?? '?'} (${q.tickets[key].state})${untilRelease ? holdKept(key, q.tickets[key]) : ''}`);
       if (front) say(toFrontIn(process.env, key, q.tickets[key].state));
       continue;
     }
     const jira = readJira(key);
     if (jira.done) { say(`${key} is already done in Jira (${jira.done}): nothing triaged or admitted`); continue; }
+    if (byPr != null) {
+      const closed = `recorded done in batch ${q.batch ?? '?'} by PR #${byPr}, not its own`;
+      if (!jira.issue) { failed.add(key); refuse(key, `${closed}, and whether Jira still has it open could not be read: run /desk-admit ${key} again to start it over`); continue; }
+      if (into) { refuse(key, `${closed}: /desk-admit ${key}, naming no other batch, starts it over there`); continue; }
+      say(`${key} was ${closed}, and Jira has it open: admitting it again`);
+    }
     // One the person dropped as already covered is not triaged again until it is edited, unless they name it.
     const drop = droppedWhy(state, key, { labels: jira.issue?.fields?.labels, updatedOf: () => jira.issue?.fields?.updated ?? null });
     if (drop && by !== 'hand') { refuse(key, drop); continue; }
@@ -1497,6 +1509,11 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
   const taken = (key) => {
     const away = belongsElsewhere(key, null, E.queueFile());
     if (!away) return false;
+    // Another ticket's PR closed it in that batch, which keeps its done tickets, so a requeue there starts it over.
+    if (away.held?.name && away.held.done_by != null) {
+      refuse(key, `it was recorded done in batch ${away.batch} by PR #${away.held.done_by}, not its own: node ${join(HERE, 'queue.mjs')} --batch ${away.held.name} requeue ${key} starts it over there`);
+      return true;
+    }
     const there = inBatch(key, away.held, away.batch);
     if (there) sayThere(key, away.held, there);
     else { if (away.unreadable) failed.add(key); refuse(key, away.why); }

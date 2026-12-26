@@ -11,7 +11,7 @@ import { cutText } from './cut-text.mjs';
 import { fileHolder } from './dir-lock.mjs';
 import * as E from './desk-env.mjs';
 import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, readQueueSeen, ticketFinished, triageGate } from './batch-state.mjs';
-import { archivedOf, everyTicket, owesReopen } from './queue-store.mjs';
+import { archivedOf, closedByOther, everyTicket, owesReopen } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
 // The named batches' folders under a standing batch's queue or state folder `dir`, sorted. A name that
@@ -559,7 +559,8 @@ export function belongsElsewhere(key, rec = null, own = E.queueFile()) {
   const held = live.find((x) => x.q.tickets?.[key]);
   if (held) {
     const move = `if it belongs elsewhere, move it from /desk-needs-you once it is parked or stopped (move "<batch>")`;
-    return { batch: label(held.b), held: { name: held.b.name, state: held.b.state, ticket: held.q.tickets[key].state },
+    const t = held.q.tickets[key];
+    return { batch: label(held.b), held: { name: held.b.name, state: held.b.state, ticket: t.state, done_by: closedByOther(t) },
       why: `${key} is in ${where(held.b)}: a ticket is in one batch at most; ${move}` };
   }
   // A ticket is queued in one repo at most. The repo handing it here (DESK_ADMIT_FROM, admitInRepo)

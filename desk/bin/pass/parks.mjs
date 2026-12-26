@@ -15,10 +15,11 @@
 //   wait {key, cause, line}       a line for the person this pass, said once however many steps say it
 //   own-merged {key}              -> {pr: the ticket's own merged PR, or null}, or {error} where unread
 //   tail-after-merge {key}        -> false where its after-merge steps were not requeued (tailAfterMerge)
-//   other-merged {key, pr}        -> {why, at, covered?} where PR pr is not the ticket's own (shared.mjs
+//   other-merged {key, pr}        -> {why, at, others, covered?} where PR pr is not the ticket's own (shared.mjs
 //                                    notOwnPr) and the ticket holds no work of its own (pr itself, recorded on
 //                                    it, is not; nor commits changing only files pr changed, which `covered`
-//                                    names), `at` when pr merged; else null, or {error} where unread
+//                                    names), `at` when pr merged, `others` the tickets it names instead of
+//                                    this one (namesOthers); else null, or {error} where unread
 //   drop-worktree {key}           -> what became of its worktree, a line for the report, or null with none
 //   write {key, fields}           -> whether the queue write was recorded
 //   requeue {key}                 -> queue.mjs requeue's {ok, out}
@@ -90,7 +91,7 @@ import {
 } from '../hold-until.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
 import { mergeAfterState, mergeOrderLift } from '../merge-lifts.mjs';
-import { blockersOf } from '../queue-states.mjs';
+import { blockersOf, isBaseRedRepair } from '../queue-states.mjs';
 import { personMoves } from '../wait-graph.mjs';
 import { tryLabel } from './fix-tries.mjs';
 import { LOCK_PARK_KIND } from './lock-requests.mjs';
@@ -278,10 +279,24 @@ function* settleClear(t, s) {
   // past the base): #X did it. Requeued, its worker could only report #X, which is not its own, and park
   // again, so it is done by #X instead, with no worker. #X stays out of result.pr, which the PR
   // status step would read as not its own. A ticket with work of its own waits on #X as a prerequisite,
-  // and is requeued as before.
+  // and is requeued as before. So is one whose #X names other tickets and not this one: #X did their work,
+  // and this one's has yet to start. Parked on #X again after that requeue, it is the person's, or each
+  // pass would send it round again. A red base's repair is done by whichever PR turned the base green.
   if (c.kind === 'pr-merged' && !c.repo) {
     const other = yield { type: 'other-merged', key: t.key, pr: c.pr };
     if (other?.error) { yield say(t.key, 'clears', `${t.key}: "${what}" holds, but whether #${c.pr} is its own could not be read (${other.error}): left parked`); return; }
+    if (other?.why && other.others?.length && !isBaseRedRepair(t)) {
+      const names = `#${c.pr} names ${other.others.slice(0, 3).join(', ')} and not ${t.key}`;
+      const prev = t.prev_park?.clears_when;
+      if (prev?.kind === 'pr-merged' && !prev.repo && Number(prev.pr) === Number(c.pr)) {
+        const stale = `${names}, and it parked on #${c.pr} again after it was requeued on that merge`;
+        yield set(t.key, `park.clears_when=${JSON.stringify({ kind: 'none' })}`, `park.stale=${stale}`);
+        yield say(t.key, 'clears', `${t.key}: "${what}" holds, but ${stale}: recorded as none, to wait for an answer`);
+        return;
+      }
+      yield* requeueCleared(t, what, `${t.key}: "${what}" holds, and ${names}, so its own work is still to do`, s);
+      return;
+    }
     if (other?.why) { yield* doneByOther(t, c.pr, other, what, s); return; }
   }
   yield* requeueCleared(t, what, `${t.key}: "${what}" holds`, s);

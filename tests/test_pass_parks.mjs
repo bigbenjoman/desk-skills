@@ -42,7 +42,7 @@ import {
   runPhase,
   runSteps,
 } from '../desk/bin/pass/run-phase.mjs';
-import { foreignQuestion } from '../desk/bin/pass/shared.mjs';
+import { foreignQuestion, namesOthers } from '../desk/bin/pass/shared.mjs';
 import { databaseBrief } from '../desk/bin/pass/start-local.mjs';
 import {
   applySet,
@@ -234,6 +234,30 @@ const BASE_CONTAINS = 'base-contains';
   const at = clears(s, { check: { holds: true }, 'other-merged': { why, at: '2026-11-23T10:00:00Z' } });
   t('#1294 #41\'s merge is recorded as the ticket\'s, so what is held behind it is released', as.length && at.find((a) => a.type === 'write').fields.includes('merged_at=2026-11-23T10:00:00Z'), true);
   t('#1290 another repo\'s PR is not read as one', types(clears(clearsSnap(byKey(parked('A', { ...PR_MERGED, repo: 'acme/other' }))), { check: { holds: true } })).includes('other-merged'), false);
+}
+// DS-1967: "PR #X merged" on a PR that did another ticket's work only unblocks this one: it is requeued.
+{
+  const why = 'PR #41 is on branch fix/B-2, not A-1\'s branch fix/A-1';
+  const waits = (more = {}) => clearsSnap(byKey(parked('A-1', PR_MERGED, more)));
+  const names = (others) => ({ check: { holds: true }, 'other-merged': { why, at: '2026-11-23T10:00:00Z', others } });
+  const as = clears(waits(), names(['B-2']));
+  t('DS-1967 AC1 a park on another ticket\'s PR merging is requeued, not recorded done', j([types(settles(as)), sets(as)]), j([['requeue', 'set'], [`cleared=${j({ what: 'PR #41 merged' })}`]]));
+  t('DS-1967 AC1 and says whose work the PR was', j(lines(as)), j(['A-1: "PR #41 merged" holds, and #41 names B-2 and not A-1, so its own work is still to do: requeued']));
+  t('DS-1967 AC2 one that names no other ticket instead of it is done by it', clears(waits(), names([])).find((a) => a.type === 'write')?.fields.includes('state=done'), true);
+  t('DS-1967 a red base\'s repair is still done by whichever PR fixed the base', types(clears(waits({ admitted_by: 'base-red' }), names(['B-2']))).includes('requeue'), false);
+  const again = clears(waits({ prev_park: { question: 'q', round: 1, clears_when: PR_MERGED } }), names(['B-2']));
+  t('DS-1967 parked on that PR again after the requeue, it is the person\'s, never requeued each pass', j([types(settles(again)), sets(again)]),
+    j([['set'], ['park.clears_when={"kind":"none"}', 'park.stale=#41 names B-2 and not A-1, and it parked on #41 again after it was requeued on that merge']]));
+
+  const A = { key: 'A-1', branch: 'fix/A-1' };
+  const others = (p, pattern = '[A-Z]+-[0-9]+') => j(namesOthers(A, p, pattern));
+  t('DS-1967 the tickets a PR names are read from its branch, title and body', others({ branch: 'fix/B-2-x', title: 'fix: C-3 y', body: 'After D-4.' }), j(['B-2', 'C-3', 'D-4']));
+  t('DS-1967 AC2 a PR naming this ticket in its branch, title or body names no other instead',
+    [{ branch: 'fix/A-1-b', title: 'B-2' }, { branch: 'x', title: 'B-2, A-1' }, { branch: 'fix/B-2', body: 'Also does A-1.' }].map((p) => others(p)).join(), '[],[],[]');
+  t('DS-1967 a longer key is not this ticket\'s', others({ branch: 'fix/A-12' }), j(['A-12']));
+  t('DS-1967 a PR on this ticket\'s own branch is its work, whatever it names', others({ branch: 'fix/A-1', title: 'B-2' }), '[]');
+  t('DS-1967 a PR naming no ticket names none', others({ branch: 'fix/typo', title: 'fix: a typo' }), '[]');
+  t('DS-1967 with no key pattern set, this ticket\'s own family is read', others({ branch: 'fix/A-7', title: 'B-2' }, null), j(['A-7']));
 }
 {
   const s = clearsSnap(byKey(parked('A', PR_MERGED, { result: { pr: 7 } })));
