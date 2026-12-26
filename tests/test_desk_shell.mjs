@@ -161,7 +161,10 @@ async function windowLoads(f, path = '/') {
   f.completed()?.fn({ url: `${ORIGIN}${path}`, statusCode: r.status, resourceType: 'mainFrame', responseHeaders: { 'X-Desk-Boot': [r.headers?.['x-desk-boot']] } });
   return r;
 }
-const settle = () => sleep(150);
+// The shell's last sign-in to the server: a slow runner can take longer than the sleep to answer it, so
+// settling waits for it too, then for the window load that follows.
+let signing = Promise.resolve();
+const settle = async () => { await sleep(150); await signing.catch(() => {}); await sleep(20); };
 // A sign-in is a round trip to the server, which a loaded CI runner can hold past settle(): wait for
 // what it ends in, up to a bound, then settle. Never true leaves the check that follows to fail.
 const until = async (done, ms = 5000) => { for (const end = Date.now() + ms; !done() && Date.now() < end;) await sleep(25); await settle(); };
@@ -188,7 +191,7 @@ let shellToken = TOKEN;
 let exchanges = 0;
 const timers = [];
 let notListening = 0; // the next sign-ins that find nothing listening yet, as a job that has just started
-const signIn = (o, tok) => { exchanges += 1; if (notListening > 0) { notListening -= 1; return Promise.resolve({ status: 0 }); } return exchange(o, tok); };
+const signIn = (o, tok) => { exchanges += 1; if (notListening > 0) { notListening -= 1; return Promise.resolve({ status: 0 }); } return (signing = exchange(o, tok)); };
 const opts = (more = {}) => ({ origin: ORIGIN, preload: join(SHELL, 'preload.cjs'), page: join(SHELL, 'status.html'), token: () => shellToken, signIn,
   install: () => '~/src/desk-skills', watch: (fn) => { watchers.push(fn); }, setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimer: () => {},
   jira: async () => ['acme.atlassian.net'], kick: async () => { kicks += 1; }, ...more });

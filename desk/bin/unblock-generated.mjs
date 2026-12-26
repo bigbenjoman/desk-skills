@@ -20,10 +20,9 @@ import { withTempIndex } from './desk-design.mjs';
 import * as E from './desk-env.mjs';
 import { queueRun, worktreeBusy } from './desk-q-model.mjs';
 import { globToRegExp } from './gate.mjs';
-import { readyToStart } from './pass/shared.mjs';
+import { startsSoon } from './pass/shared.mjs';
 import { recordUnlessTalk } from './pass/talk-holds.mjs';
 import { withBaseSyncLock } from './promotion-owner.mjs';
-import { blockersOf } from './queue-states.mjs';
 import { execGit } from './remote-git.mjs';
 import { NONE, entry, freesOf, heldAsPass, nameOf, print } from './unblock-entry.mjs';
 
@@ -122,7 +121,7 @@ export function generated({ slug, mine, rootOf, past, globs }) {
   const bases = mine.flatMap((b) => {
     const s = frozenBase(b.q), paths = s && onlyGenerated(s.path, { untracked: true, globs });
     if (!paths) return [];
-    const name = nameOf(b), startable = Object.values(b.q.tickets ?? {}).filter((t) => readyToStart(t) && !blockersOf(t).length).map((t) => t.key);
+    const name = nameOf(b), startable = Object.values(b.q.tickets ?? {}).filter((t) => startsSoon(t, () => false)).map((t) => t.key);
     return [{
       entries: [line(paths, { root: `base:${slug}:${name}`, kind: 'base', key: `base worktree ${name}`, batch: b.batch ?? null, frees: { startable, closes: [] }, since: s.since ?? null,
         action: `save the diff of ${paths.length} generated file(s) in the base worktree of ${s.base ?? name}, and discard them` })],

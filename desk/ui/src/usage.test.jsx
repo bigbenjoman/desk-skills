@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Usage } from './usage.jsx';
-import { level, paceOf, step, usageBadge } from './usage-figures.js';
+import { CREDIT_RESERVE_USD, level, paceOf, step, usageBadge } from './usage-figures.js';
 import { fallbackChain } from './pass.fixture.js';
 import { stubServer } from './test-server.js';
 
@@ -322,10 +322,11 @@ describe('the usage banners and the sidebar', () => {
 const WIN = (pct, resets_at) => ({ pct, resets_at, status: null });
 const MON6 = new Date(2026, 10, 30, 6, 0).getTime();
 const DEC23 = new Date(2026, 11, 23, 0, 0).getTime();
-const PLANS = { claude: 'Claude', codex: 'Codex', 'opencode-go': 'Go' };
+const TP = 'vercel-token-pass';
+const PLANS = { claude: 'Claude', codex: 'Codex', 'opencode-go': 'Go', [TP]: 'Token Pass' };
 const row = (n, kind, name, more = {}) => ({ n, kind, name, account: `${name}@studia.example`, plan: null, model: null, coding: null, reviews: null, coding_repos: [], reviews_repos: [],
   rule: 'unused', unusable: null, reading: { five_hour: null, seven_day: null, monthly: null, none: ['five_hour', 'seven_day', 'monthly'], why: null }, workers: null, limit: null,
-  plan_label: kind === 'claude' && more.plan ? `Claude ${more.plan}` : more.plan ?? PLANS[kind], model_label: kind !== 'opencode-go' ? 'n/a' : more.model?.replace('opencode-go/', '') ?? 'not set', ...more });
+  plan_label: kind === 'claude' && more.plan ? `Claude ${more.plan}` : more.plan ?? PLANS[kind], model_label: kind !== 'opencode-go' && kind !== TP ? 'n/a' : more.model?.replace(`${kind}/`, '') ?? 'not set', ...more });
 const apiRows = () => [
   row(1, 'claude', 'login-3', { plan: 'Ultra', reading: { five_hour: null, seven_day: WIN(25, RESET), monthly: null, none: ['five_hour', 'monthly'] } }),
   row(2, 'claude', 'login-4', { plan: 'Ultra', reviews_repos: ['studia__ai-agents'] }),
@@ -356,7 +357,8 @@ const BENCH = 'node ~/.claude/desk/bin/bench.mjs --tasks tasks.json --arm opus -
 function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit: 0, stdout: '', stderr: '', was: null }), down = false,
   models = () => jsonOf({ subscription: 6, models: MODELS() }), model = () => ({ exit: 0, stdout: '', stderr: '' }),
   add = () => ({ exit: 0, stdout: '#8 opencode-go work-kimi: added.\n', stderr: '', n: 8, key_file: KEY_FILE }),
-  key = () => ({ state: 'missing', label: 'waiting for key', why: `the key file ${KEY_FILE} does not exist: write the provider's key into it, then chmod 600 ${KEY_FILE}` }) } = {}) {
+  key = () => ({ state: 'missing', label: 'waiting for key', why: `the key file ${KEY_FILE} does not exist: write the provider's key into it, then chmod 600 ${KEY_FILE}` }),
+  keyFile = (b) => jsonOf({ kind: b.kind, name: b.name, key_file: `~/.config/desk/vercel-token-pass-logins/${b.name}.key`, key_command: 'vercel ai-gateway api-keys create --token-pass' }) } = {}) {
   const calls = [];
   const get = vi.fn(async (url, init) => {
     if (down) throw new TypeError('fetch failed');
@@ -364,8 +366,13 @@ function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit:
       const body = JSON.parse(init.body);
       calls.push({ method: 'POST', url, body });
       const out = add(body);
-      if (out.exit === 0) rows.push(row(out.n, 'opencode-go', body.name, { account: null }));
+      if (out.exit === 0) rows.push(row(out.n, body.kind, body.name, { account: null }));
       return jsonOf(out, out.error ? 400 : out.exit === 0 ? 200 : 409);
+    }
+    if (url === '/api/subscriptions/key-file' && init?.method === 'POST') {
+      const body = JSON.parse(init.body);
+      calls.push({ method: 'POST', url, body });
+      return keyFile(body);
     }
     if (url === '/api/subscriptions') return jsonOf({ file: '~/.config/desk/subscriptions.md', exists: true, errors: [], subscriptions: rows, repos, bench: BENCH });
     if (/^\/api\/subscriptions\/\d+\/models$/.test(url)) return models(url);
@@ -381,7 +388,7 @@ function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit:
       const out = model(body);
       if (out.exit === 0) {
         const r = rows.find((x) => x.n === Number(mp[1]));
-        Object.assign(r, { model: body.model, model_label: body.model.replace('opencode-go/', '') });
+        Object.assign(r, { model: body.model, model_label: body.model.replace(`${r.kind}/`, '') });
       }
       return jsonOf(out, out.exit === 0 ? 200 : 409);
     }
@@ -964,5 +971,126 @@ describe('Add subscription', () => {
     expect(within(d).queryByText(/Save it on its own/)).toBe(null);
     expect(within(d).queryByText('desk-q')).toBe(null);
     expect(within(d).getByRole('radio', { name: /Claude/ }).disabled).toBe(true);
+  });
+});
+
+// ---- a Vercel Token Pass subscription: its credit row, its models and its add ----
+const CREDIT = { remaining_usd: 145.16, granted_usd: 200, resets_at: '2027-01-17T00:00:00.000Z', why: null };
+const tpRow = (more = {}) => row(8, TP, 'team-pass', { model: `${TP}/moonshotai/kimi-k3`, credit: CREDIT,
+  reading: { five_hour: null, seven_day: null, monthly: null, none: ['five_hour', 'seven_day'], why: null }, ...more });
+const TP_MODELS = () => jsonOf({ subscription: 8, models: [{ model: `${TP}/zai/glm-5.3`, benched: false, current: false }, { model: `${TP}/moonshotai/kimi-k3`, benched: false, current: true }] });
+const TP_KEY_FILE = '~/.config/desk/vercel-token-pass-logins/team-pass.key';
+const addTokenPass = async (s) => {
+  const d = await addDialog(s);
+  fireEvent.click(within(d).getByRole('radio', { name: /Vercel Token Pass/ }));
+  fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'team-pass' } });
+  fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+  await within(d).findByText(TP_KEY_FILE);
+  return d;
+};
+
+describe('a Vercel Token Pass subscription', () => {
+  const said = (n) => ['[data-place]', '[data-scope]', '[data-allowance]', '[data-figures]', '[data-next]'].map((q) => { const el = rowOf(n).querySelector(q); return el && text(el); });
+
+  it('AC1 its row shows the dollars left as its allowance and the day they reset as its next check', async () => {
+    await subsTab(serveSubs({ rows: [...apiRows(), tpRow()] }));
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(said(8)).toEqual(['#8 Token Pass', 'Vercel Token Passkimi-k3', 'Included', '$145.16 left', 'Resets 17 Jan']);
+    expect(rowOf(8).querySelector('[data-model-select]').getAttribute('title')).toBe('moonshotai/kimi-k3');
+    expect(text(document.querySelector('[data-token-pass-note]'))).toBe("Token Pass codes with any of its featured models. Its allowance is the credit left on the team's Token Pass, and its next check the day that resets, as Vercel reports them.");
+  });
+
+  it('AC1 the Usage tab and its own page list the credit as its one limit, held under the reserve desk keeps', async () => {
+    const credit = (remaining_usd) => ({ credit: { ...CREDIT, remaining_usd } });
+    const windows = () => [...document.querySelectorAll('[data-window^="8 "]')].map((r) => [...r.children].map(text));
+    for (const [left, word, reported, decision] of [[145.16, 'Included', '$145.16 left resets 17 Jan', 'Room left'], [12, 'Tight', '$12.00 left resets 17 Jan', 'Tight'],
+      [4.99, 'Exhausted', '$4.99 left resets 17 Jan', 'Hold until 17 Jan'], [null, 'Not read', 'Unknown resets 17 Jan', 'Hold until it can be read']]) {
+      await usageTab(serveSubs({ rows: [...apiRows(), tpRow(credit(left))] }));
+      expect(windows()).toEqual([['#8 Token Pass', 'Month', reported, decision]]);
+      cleanup();
+      accountPage({ ...tpRow(credit(left)), pool: 8, shared_with: [], routes: [] }, { n: 8 });
+      await screen.findByRole('heading', { name: '#8 Token Pass' });
+      expect(text(document.querySelector('[data-account-title]').nextSibling)).toBe(word);
+      expect(windows()).toEqual([['Month', reported, decision]]);
+      cleanup();
+    }
+  });
+
+  it('the reserve its figures go by is the one desk starts a worker by', async () => {
+    const { CREDIT_RESERVE_USD: desks } = await import('../../bin/token-pass-usage.mjs');
+    expect(CREDIT_RESERVE_USD).toBe(desks);
+  });
+
+  it('another owner\'s has no model select and none of its credit', async () => {
+    await subsTab(serveSubs({ rows: [...apiRows(), { ...RESTRICTED, n: 8, kind: TP, plan_label: 'Vercel Token Pass', pool: 8 }] }));
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(said(8)).toEqual(['#8 Vercel Token Pass', 'Vercel Token Pass', 'Restricted', null, 'Not shown']);
+    expect(rowOf(8).querySelector('[data-model-select]')).toBe(null);
+  });
+
+  it('AC5 credit Vercel cannot read says unknown, never $0, and a key it refused says why on hover', async () => {
+    await subsTab(serveSubs({ rows: [...apiRows(), tpRow({ credit: { ...CREDIT, remaining_usd: null } }),
+      { ...tpRow({ credit: { remaining_usd: null, granted_usd: null, resets_at: null, why: 'Vercel answered 401: the key is not valid' } }), n: 9, name: 'old-pass' }] }));
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(said(8).slice(2)).toEqual(['Not read', 'credit unknown', 'Resets 17 Jan']);
+    expect(said(9).slice(2)).toEqual(['Not read', 'credit unknown', 'Check before use']);
+    expect(rowOf(9).querySelector('[data-figures]').getAttribute('title')).toBe("desk couldn't read the credit: Vercel answered 401: the key is not valid");
+    expect(text(rowOf(8))).not.toContain('$0');
+  });
+
+  it('AC4 its model menu lists the featured models, every one choosable, and choosing one sets it', async () => {
+    const s = serveSubs({ rows: [...apiRows(), tpRow()], models: (url) => (url === '/api/subscriptions/8/models' ? TP_MODELS() : jsonOf({ subscription: 6, models: MODELS() })) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const menu = await openModels(8, '#8 Token Pass');
+    await within(menu).findByRole('menuitem', { name: /glm-5\.3/ });
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items.map((i) => i.firstChild.textContent)).toEqual(['zai/glm-5.3', 'moonshotai/kimi-k3']);
+    expect(items.map((i) => i.disabled)).toEqual([false, false]);
+    expect(within(menu).queryByText(/benched/i)).toBe(null);
+    fireEvent.click(items[0]);
+    await vi.waitFor(() => expect(text(rowOf(8).querySelector('[data-model-select]'))).toBe('glm-5.3'));
+    expect(s.calls).toEqual([{ method: 'PUT', url: '/api/subscriptions/8/model', body: { model: `${TP}/zai/glm-5.3`, kind: TP, name: 'team-pass' } }]);
+    expect(screen.getByText('#8 Token Pass now codes with zai/glm-5.3. Running workers finish on moonshotai/kimi-k3; new workers use zai/glm-5.3.')).toBeTruthy();
+  });
+
+  it('AC2 named, it says how to make the key and where to save it, and Add team-pass adds it to the list', async () => {
+    const s = serveSubs({ add: () => ({ exit: 0, stdout: '#8 vercel-token-pass team-pass: added\n', stderr: '', n: 8, key_file: TP_KEY_FILE }) });
+    const d = await addTokenPass(s);
+    expect(within(d).getByText('vercel ai-gateway api-keys create --token-pass')).toBeTruthy();
+    expect(within(d).getByRole('button', { name: 'Copy command' })).toBeTruthy();
+    expect(within(d).getByRole('link', { name: 'Token Pass' }).getAttribute('href')).toBe('https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Ftoken-pass&title=Go+to+Token+Pass');
+    expect(within(d).getByRole('radio', { name: /OpenCode Go/ }).disabled).toBe(true);
+    fireEvent.click(within(d).getByRole('button', { name: 'Add team-pass' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBe(null));
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-sub-row]').length).toBe(8));
+    expect([cells(rowOf(8)).includes('team-pass'), text(rowOf(8).querySelector('[data-model-select]')), text(rowOf(8).querySelector('[data-work]'))]).toEqual([true, 'not set', 'Unused']);
+    expect(screen.getByText('team-pass is added, unused for coding and reviews.')).toBeTruthy();
+    expect(s.calls).toEqual([{ method: 'POST', url: '/api/subscriptions/key-file', body: { kind: TP, name: 'team-pass' } }, { method: 'POST', url: '/api/subscriptions', body: { kind: TP, name: 'team-pass' } }]);
+  });
+
+  it('AC3 a key Vercel refuses, or a team with no Token Pass, says why, adds nothing and leaves the dialog open', async () => {
+    let why = 'Vercel answered 401: the key is not valid';
+    const s = serveSubs({ add: () => ({ exit: 4, stdout: '', stderr: `desk-env subscription add: ${why}; nothing changed\n` }) });
+    const d = await addTokenPass(s);
+    fireEvent.click(within(d).getByRole('button', { name: 'Add team-pass' }));
+    const alert = await within(d).findByRole('alert');
+    expect(alert.textContent).toBe("Couldn't add team-passdesk-env subscription add: Vercel answered 401: the key is not valid; nothing changed");
+    why = 'the team has no active Token Pass';
+    fireEvent.click(within(d).getByRole('button', { name: 'Add team-pass' }));
+    await vi.waitFor(() => expect(within(d).getByRole('alert').textContent).toContain('the team has no active Token Pass'));
+    expect(screen.getByRole('dialog', { name: 'Add a subscription' })).toBe(d);
+    expect(document.querySelectorAll('[data-sub-row]').length).toBe(7);
+  });
+
+  it('a name desk refuses before the key is asked for shows its text, and no key path', async () => {
+    const s = serveSubs({ keyFile: () => jsonOf({ error: { code: 'name', message: 'there is already a Vercel Token Pass subscription named team-pass.' } }, 409) });
+    const d = await addDialog(s);
+    fireEvent.click(within(d).getByRole('radio', { name: /Vercel Token Pass/ }));
+    fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'team-pass' } });
+    fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+    expect((await within(d).findByRole('alert')).textContent).toBe("Couldn't add team-passthere is already a Vercel Token Pass subscription named team-pass.");
+    expect(within(d).queryByText(TP_KEY_FILE)).toBe(null);
+    expect(within(d).getByRole('textbox', { name: 'Name' }).disabled).toBe(false);
   });
 });

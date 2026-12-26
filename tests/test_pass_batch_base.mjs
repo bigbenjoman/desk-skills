@@ -3,6 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideBaseSync, decideBaseline } from '../desk/bin/pass/batch-base.mjs';
 import { registryView } from '../desk/bin/pass/shared.mjs';
+import { endpointLimitLine } from '../desk/bin/usage-limit.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -420,6 +421,44 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1219 negative: a dry run writes no stop row', types(sync(snap({ base_fix: running }, { dry: true, repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 })).includes('stop-row'), false);
   t('DS-1057 AC4 the batch shows a usage item naming the limit', own.some((a) => a.type === 'report' && a.list === 'stalled' && a.line.includes('weekly')), true);
   t('DS-1057 AC4 and its line names the limit, not a try still merging', j([lines(own).some((l) => l.includes('is merging')), lines(own).some((l) => l.includes('exited at the weekly usage limit') && l.includes('on login login-4') && l.includes(', and no other login takes new work: it resumes its own session there once the limit lifts'))]), '[false,true]');
+  // One gone at its Token Pass credit limit, on the repo's pin, by that pin's start gate.
+  {
+    const RESET = Math.floor(NOW / 1000) + 23 * 86400;
+    const creditLog = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 403, result: 'API Error: 403' })}\n${endpointLimitLine('vercel-token-pass', RESET)}\n`;
+    const log = { 'fix-log': { raw: Buffer.from(creditLog), text: creditLog, recent: false, bytes: creditLog.length } };
+    const onPin = { ...running, go: { key_file: '/k/tp', label: '#2 Token Pass' } };
+    const PIN = { key_file: '/k/tp', why: 'at its credit limit', resetsAt: RESET, moved: false };
+    const at = (pin, bf = onPin, fields = {}) => sync(snap({ base_fix: bf }, { repoLogin: null, pin, ...fields }), { ...log, 'end-try': endedMoved, sync: conflict });
+    const end = at({ ...PIN, moved: true }).find((a) => a.type === 'end-try');
+    t('DS-1959 AC1 with new work on the base moved, its try ends unspent on its worktree, and no login is noted at a limit',
+      j([end?.extra, end?.path, end?.left ?? null, end?.outcome.endsWith('on #2 Token Pass, which new work has moved off, so it ends')]), j([{ usage_moved: true }, WT, null, true]));
+    const MARK = { type: 'credit:vercel-token-pass', resets_at: RESET };
+    const waits = at(PIN);
+    t('DS-1959 AC3 with nowhere to move it waits, marked with the credit and its reset', j([types(waits).includes('end-try'), state(waits).bf.usage_paused, state(waits).baseFixResume]), j([false, MARK, null]));
+    t('DS-1959 AC3 and holds no login of the batch', j(['usage-hold', 'usage-stop', 'lifted'].map((x) => types(waits).includes(x))), '[false,false,false]');
+    const back = { ...PIN, why: null, resetsAt: null }, parked = { ...onPin, usage_paused: MARK };
+    const resumes = (...a) => !!state(at(...a)).baseFixResume;
+    t('DS-1959 AC3 the credit back, it resumes where a base worker has room', j([resumes(back, parked), resumes(back, parked, { fixRoom: false }), resumes(back, onPin, { fixRoom: false })]), '[true,false,true]');
+    const unread = { registry: registryView({ why: 'x' }) };
+    const blind = at(back, parked, unread);
+    t('with the session registry unread, one that waits keeps its mark and does not resume', j([state(blind).bf.usage_paused, state(blind).baseFixResume, types(blind).includes('end-try')]), j([MARK, null, false]));
+    const late = at(PIN, { ...parked, log_bytes: creditLog.length, idle_passes: 5 }, { ...unread, now: NOW + 40 * 86400_000 });
+    t('nor is it wedged by its quiet passes once its reset has passed', j([types(late).includes('end-try'), state(late).bf.usage_paused]), j([false, MARK]));
+    // One the maintenance window stopped, its log holding no limit.
+    const TPM = { model: 'vercel-token-pass/zai/glm-5.3' };
+    const stopped = { ...onPin, ...TPM, go: { ...onPin.go, ...TPM }, resume: 'maintenance' };
+    const windowOf = (pin, bf = stopped, text = '', fields = {}) => sync(snap({ base_fix: bf }, { repoLogin: null, pin, ...fields }), { 'fix-log': { raw: Buffer.from(text), text, recent: false, bytes: text.length }, 'end-try': endedMoved, sync: conflict });
+    const LIMIT = { ...PIN, kind: 'limit' };
+    const endOf = (as) => as.find((a) => a.type === 'end-try');
+    t('stopped for the window, its repo on another subscription now: it ends unspent', j(endOf(windowOf({ ...back, key_file: '/k/other' }))?.extra), j({ usage_moved: true }));
+    t('its credit fine, or its key refused, it resumes as before', j([back, { ...PIN, kind: 'key' }].map((p) => state(windowOf(p)).baseFixResume?.clear)), j([{ resume: null }, { resume: null }]));
+    t('one on another provider than the pin resumes as before', j(state(windowOf(LIMIT, { ...stopped, model: 'opencode-go/x', go: { key_file: '/k/go', model: 'opencode-go/x' } })).baseFixResume?.clear), j({ resume: null }));
+    t('one that had finished ends as finished', endOf(windowOf({ ...LIMIT, moved: true }, stopped, done))?.outcome, 'finished: pushed');
+    const refused = state(windowOf({ ...PIN, kind: 'key', resetsAt: null }, { ...stopped, usage_paused: MARK }));
+    t('one waiting so keeps its mark with its key refused since, and does not resume', j([refused.bf.usage_paused, refused.baseFixResume]), j([MARK, null]));
+    t('DS-1959 AC5 one whose session still runs is left as it was', j([types(at({ ...PIN, moved: true }, onPin, liveReg)).includes('end-try'), state(at(PIN, onPin, liveReg)).bf.usage_paused]), '[false,true]');
+    t('DS-1959 AC1 one whose repo codes on another subscription now ends too', at({ ...back, key_file: '/k/other' }).find((a) => a.type === 'end-try')?.extra.usage_moved, true);
+  }
   // DS-1127 AC3: an epic PR review or promotion check try gone at a limit on a login new work moved off
   // ends too, spending none (base-fix.mjs prTryCall then starts the next try at the same head).
   for (const kind of ['review', 'checks']) {
