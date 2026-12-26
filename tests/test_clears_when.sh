@@ -527,6 +527,8 @@ q add H-2 Story A; q set H-2 state=triaged; q hold H-2 R-9
 q add R-8 Story A; q set R-8 state=done result.pr=885 merged_at=2026-01-01T00:00:00Z 'done_by={"pr":880,"why":"x"}'; pr 885 OPEN false
 q add H-3 Story A; q set H-3 state=triaged; q hold H-3 R-8
 parked O-4 A "its PR #883 is not its own: PR #883 is on branch fix/other-883, not O-4's branch feat/O-4. desk takes as a ticket's result only a PR on the branch its worker made"; q set O-4 result.pr=883
+# A step still owed after its merge keeps O-4 out of the archive (DS-1951), so it can be requeued below.
+q set O-4 'follow_on=[{"step":"tell the team it shipped","row":null}]'
 printf '{"state":"MERGED","isDraft":false,"mergedAt":"2026-11-23T11:00:00Z","headRefName":"fix/other-883","author":{"login":"someone-else"}}\n' > "$T/gh/pr-883.json"
 parked O-2 A "waiting on my PR #881" "pr 881 merged"
 printf '{"state":"MERGED","isDraft":false,"headRefName":"feat/O-2","author":{"login":"someone-else"}}\n' > "$T/gh/pr-881.json"
