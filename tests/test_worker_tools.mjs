@@ -171,7 +171,7 @@ chmodSync(stub, 0o755);
 
 const env = (log, extra = {}) => {
   const e = { ...process.env };
-  for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete e[k];
+  for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_|CLAUDE_CONFIG_DIR$|CLAUDE_CODE_|ANTHROPIC_)/.test(k)) delete e[k];
   return { ...e, HOME: join(T, 'home'), GIT_CONFIG_NOSYSTEM: '1', PATH: `${join(T, 'stub')}:${process.env.PATH}`,
     DESK_CONFIG: join(T, 'config.md'), DESK_HOME: join(root, 'desk'), DESK_STATE: join(T, 'state'),
     DESK_AUTOPILOT_STATE: join(T, 'state'), DESK_QUEUE: join(T, 'queue.json'), DESK_SKILLS_DIR: join(root, 'skills'),
