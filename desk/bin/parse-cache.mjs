@@ -33,7 +33,8 @@ export function fileStamp(path) {
 }
 
 // parse() for `paths` (one path or a list whose files it reads), kept under `name` and the paths until
-// any of their stamps changes. A parse that throws is not kept, and throws to the caller.
+// any of their stamps changes; parse is given those stamps, joined by `|`. A parse that throws is not kept,
+// and throws to the caller.
 export function parsedFile(name, paths, parse) {
   cacheRound();
   const list = Array.isArray(paths) ? paths : [paths];
@@ -41,7 +42,7 @@ export function parsedFile(name, paths, parse) {
   const stamp = list.map(fileStamp).join('|');
   const had = kept.get(key);
   if (had && had.stamp === stamp) return had.value;
-  const value = parse();
+  const value = parse(stamp);
   kept.set(key, { stamp, value });
   return value;
 }
