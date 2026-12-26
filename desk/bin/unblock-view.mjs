@@ -51,6 +51,7 @@ import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
 import { ownHolds } from './desk-q-merge-holds.mjs';
 import { stalledHandoff } from './desk-q-model.mjs';
+import { prTaker } from './desk-q-owner.mjs';
 import { utcDay } from './desk-spend.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { healthFile } from './health.mjs';
@@ -67,7 +68,7 @@ import { stepAct } from './step-acts.mjs';
 import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
 import { CLEARED_DAYS, cappedToday, clearedRoots, didDetail, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
 import { utc } from './utc.mjs';
-import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
+import { blockerEntries, buildGraph, graphOptions, listingOf, loadBatches } from './wait-graph.mjs';
 
 const VERSION = 3;
 const HOUR_MS = 60 * 60 * 1000;
@@ -172,8 +173,8 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
     if (unfinishedPark(n.t)) return person(to.kind === 'person' ? to.key : me, `drop ${n.key}, then /desk-admit it to triage it afresh`, 'retriage');
     if (to.kind === 'session') return { who: to.key, authority: `session:${to.key}`, action: `take ${n.key} in ${to.key}` };
     if (n.kind === 'pr') {
-      const { t, why } = prOf(n), { action, ...act } = prAsk(n.key, t, why);
-      return person(to.key, action, act);
+      const { t, why, taker } = prOf(n), { action, ...act } = prAsk(n.key, t, why);
+      return person((e.kind === 'person' && taker()) || to.key, action, act); // one put off stays with whoever put it off
     }
     if (e.why === 'unadmitted') return person(to.key, `admit ${n.key}`, 'admit');
     if (e.why === 'approval') return person(to.key, `approve ${n.key} yourself`, 'approve-ticket');
@@ -196,10 +197,10 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
   const lands = incoming.some((e) => e.done), onlyAfter = incoming.length > 0 && incoming.every((e) => e.kind === 'merge-after');
   switch (n.kind) {
     case 'pr': {
-      const { routed, held, say, waits } = prOf(n);
+      const { routed, held, say, waits, taker } = prOf(n);
       if (routed) return person(routed.to, `settle the review gaps of ${n.key}`, 'gaps');
       const label = `${incoming.some((e) => e.kind === 'epic-merge') ? 'epic ' : ''}${n.key}`, w = waits(label);
-      if (w?.by === 'person') return person(me, w.action, { act: w.act, together: w.together });
+      if (w?.by === 'person') return person(taker() ?? me, w.action, { act: w.act, together: w.together });
       const states = [...new Set(incoming.flatMap((e) => (e.kind === 'pr-state' ? e.states : [])))];
       if (states.length) return desk(`clear ${n.key} (${states.map((s) => PR_STATES[s] ?? s).join(', ')})`);
       if (w) return desk(w.action);
@@ -510,12 +511,12 @@ export function buildView(batches, { now = Date.now(), slugs = [], person = null
     return deadOf.get(id) ?? (off ? { why: 'put off', by: off.by ?? null, at: off.since ?? null } : null);
   };
   // PR node `n` as its batch has it: its ticket `t`, `why` it needs the person, who its review gaps are
-  // `routed` to, what it `waits` on (at), whether a §4 Merge hold makes it theirs (`held`), and mergeOf's
-  // answer, `say`, to who may merge it once it waits on nothing.
+  // `routed` to, what it `waits` on (at), who but the person needs-you says takes it (`taker`), whether a §4
+  // Merge hold makes it theirs (`held`), and mergeOf's answer, `say`, to who may merge it once it waits on nothing.
   const prOf = (n) => {
     const { b, t, waits } = at(n);
     return { t, waits, why: t ? prWhy?.({ q: b.q, ctx: b.ctx }, t) ?? null : null, routed: routedOpen(t),
-      held: ownHolds(t).length > 0, say: b ? mergeOf(b, n.pr) : 'no' };
+      taker: () => (b ? prTaker(listingOf(b), n.pr, t) : null), held: ownHolds(t).length > 0, say: b ? mergeOf(b, n.pr) : 'no' };
   };
   const all = [...new Set([...slugs, ...batches.map((b) => b.repo)])].filter((s) => s != null);
   return { v: VERSION, at: new Date(now).toISOString(), repos: all.map((slug) => repoView(slug, graph, { now, prOf, dead, me: batches.find((b) => b.repo === slug && b.me)?.me ?? person ?? 'you' })) };

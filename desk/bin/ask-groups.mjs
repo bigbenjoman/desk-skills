@@ -51,6 +51,7 @@ import { cap, plural } from './page-words.mjs';
 import { keptOpenPrs } from './pass/pr-lists.mjs';
 import { personName, unsetRow } from './route-step.mjs';
 import { actName } from './step-acts.mjs';
+import { UNKNOWN_OWNER, itemTaker } from './step-owner.mjs';
 import { ASK_PREFIX } from './unblock-backlog.mjs';
 import { actionOf, askedOf, byRank, unblockView, unreadAsks } from './unblock-view.mjs';
 
@@ -64,7 +65,7 @@ const isoOf = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 // Whoever is to open an interactive session, which is the person: designs to render, and tickets no worker
 // takes. Any other `session:` is one already working the root.
 const OPEN_SESSION = 'session:an interactive session';
-const NO_OWNER = ['unassigned', 'owner unknown'];
+const NO_OWNER = ['unassigned', UNKNOWN_OWNER];
 
 // What a review said a check after merge needs, as an action code.
 const NEEDS = { device: 'phone', staging: 'staging' };
@@ -86,8 +87,6 @@ function rootAct(x) {
 
 // The group of asks of `who`, someone other than the person the list is for.
 const othersSig = (who) => (NO_OWNER.includes(who) ? 'owner' : `other ${who}`);
-// Who needs-you says takes item `i`, where that is not the person (step-owner.mjs), else null.
-const handedTo = (i) => (i?.theirs ? i.owner ?? NO_OWNER[1] : null);
 
 // Each ask of the map `view`, one per path step of a repo and person: { sig, act, who, authority, holds_worker,
 // startable, closes, since, members }. `who` is null for the person the list is for. A member's `repos` are where
@@ -108,7 +107,7 @@ function mapAsks(view, items) {
       }
       const own = itemFor(inEach(m)[0], items);
       if (own && x.kind === 'ticket') m.own_pr = itemPr(own);
-      return [{ x, m, who: handedTo(own) ?? (x.who === r.me || x.authority === OPEN_SESSION ? null : x.who) }];
+      return [{ x, m, who: itemTaker(own) ?? (x.who === r.me || x.authority === OPEN_SESSION ? null : x.who) }];
     });
     return [...new Set(members.map((y) => y.who))].map((who) => {
       const theirs = members.filter((y) => y.who === who), roots = theirs.map((y) => y.x), [first] = roots;
@@ -128,7 +127,7 @@ function mapAsks(view, items) {
 
 // Each check after merge that needs a person, of needs-you's `items` (collect).
 const checkAsks = (items) => items.filter((i) => i.kind === 'follow' && !forSession(i)).map((i) => {
-  const id = `${i.r.slug}\t${i.t.key}`, act = checkAct(i) ?? `check:${id}`, since = isoOf(i.since), who = handedTo(i);
+  const id = `${i.r.slug}\t${i.t.key}`, act = checkAct(i) ?? `check:${id}`, since = isoOf(i.since), who = itemTaker(i);
   // Each repo deploys on its own, so a deploy window is one repo's.
   return { sig: who ? othersSig(who) : act === 'deploy' ? `you ${i.r.slug} deploy` : `you ${act}`, act, who, authority: 'person:', holds_worker: false, startable: [], closes: [id], since: [since],
     members: [{ id, kind: 'follow', act, repos: [i.r.slug], batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, production: i.steps.some(onProduction), since, what: act === 'deploy' ? `run the deploy steps of ${i.ticket}` : `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
@@ -190,7 +189,7 @@ function unfolded(i, key) {
 const designRows = (slug, items) => items.filter((i) => i.r.slug === slug).flatMap((i) => (i.kind === 'config' ? i.parked.map((p) => unfolded(i, p.t.key)) : [i])).filter((i) => designHold(i.t.park?.question));
 // Who is to read the design of each of repo `slug`'s tickets parked on one, by ticket key: null for the person.
 const designReaders = (slug, items) => new Map([...items.filter((i) => i.r.slug === slug && i.kind === 'artifacts').flatMap((i) => i.parked.map((p) => [p.t.key, null])),
-  ...designRows(slug, items).map((i) => [i.t.key, handedTo(i)])]);
+  ...designRows(slug, items).map((i) => [i.t.key, itemTaker(i)])]);
 // needs-you's item for member `m`, whose answer record takes, or null where no item stands for it. Another
 // item about the same ticket or PR (a proposal, a link, a copy, a notice that a PR is stuck or unread) is not it.
 function itemFor(m, items) {
@@ -230,7 +229,7 @@ const waitAsk = (i, m) => i.kind === 'ask' && !!i.until?.some((k) => namesOf(m).
 function asksAbout(m, items, keys, verb, words) {
   const off = verb === 'not-now', link = m.kind === 'link', blocker = link || m.kind === 'outside', here = items.filter((i) => i.r.slug === m.repo);
   const own = m.kind === 'ticket' ? itemFor(m, items) : null;
-  const all = m.kind === 'design' ? designRows(m.repo, items).filter((i) => handedTo(i) === (m.reader ?? null))
+  const all = m.kind === 'design' ? designRows(m.repo, items).filter((i) => itemTaker(i) === (m.reader ?? null))
     : here.filter((i) => waitAsk(i, m) || (blocker && aboutBlocker(i, m.key)) || (m.kind === 'ticket' && i !== own && isStep(i, m.key)));
   // An item about a blocker asks for its link to go, or for its code to land.
   const answers = (i) => (off ? !waitsBeyond(i, keys).length : m.kind !== 'design' && !heldOn(i, m.key) && !waitAsk(i, m) && (!blocker || link === (!!i.blocker && !i.openPr)));

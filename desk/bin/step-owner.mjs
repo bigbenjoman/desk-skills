@@ -348,6 +348,10 @@ export function handItem(item, o) {
   return { ...item, fyi: true, theirs: true, owner: o.name, rawNeed: item.rawNeed ?? item.need, need: `${ended(item.need)} ${o.said ?? `This is ${o.name}'s step, not yours: ${o.why}.`}`,
     actions: unadvised(item.actions) };
 }
+// Who takes needs-you item `i` where that is not the person, by name, or null: the one answer for the unblock map
+// (desk-q-owner.mjs prTaker) and the list of asks (ask-groups.mjs).
+export const UNKNOWN_OWNER = 'owner unknown';
+export const itemTaker = (i) => (i?.theirs ? i.owner ?? UNKNOWN_OWNER : null);
 const unadvised = (actions) => actions.map(([name, why, note]) => (note ?? why ? [name, null, note ?? why] : [name]));
 // Item `item` of the person's own PR, whose reviewer answered with no approval that counts (`end`, reviewEnd's)
 // and whom desk does not ask again: a step the person takes, its need saying what was answered. `answered`

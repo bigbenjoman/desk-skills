@@ -11,13 +11,16 @@ import {
   heldDraft,
   outsideOf,
   prRow,
+  prWhy,
   shownState,
   stalledHandoff,
   worktreeBusy,
 } from './desk-q-model.mjs';
 import { requeueStage } from './handoff.mjs';
 import { workerSaidDone } from './harvest.mjs';
-import { handedTo } from './needs-you.mjs';
+import { handedTo, itemOf, mergeStalls } from './needs-you.mjs';
+import { ownerItems } from './needs-you-promotion.mjs';
+import { itemTaker } from './step-owner.mjs';
 
 // Who but the person takes the step of row `x` ({ t, k, pr }) of batch `r`: { who, need }, `need` the Queue's
 // words for it, or null where the step is the person's or nobody's.
@@ -53,6 +56,16 @@ export function needsOwner(r, t) {
   const pr = prRow(t);
   if (personsOwn(r, t) || !(pr || ['parked', 'triaged'].includes(t.state))) return null;
   return handedTo(r, { t, k: 'needs', ...(pr ? { pr } : {}) })?.who ?? null;
+}
+
+// Who but the person takes open PR `pr` of batch `r`, by name, or null, for the unblock map: read from the item
+// needs-you lists for it, so the map and the list of asks name one person. That is the item of ticket `t`, whose PR
+// it is, else its merge stall's, or, for the batch's own PR, its owner's.
+export function prTaker(r, pr, t = null) {
+  try {
+    if (t && prWhy(r, t)) return itemTaker(itemOf(r, { t, k: 'needs', pr: true }));
+    return itemTaker([...mergeStalls([r]), ...ownerItems(r)].find(({ item }) => [item.pr, item.promotionOwner].some((n) => Number(n) === Number(pr)))?.item);
+  } catch { return null; }
 }
 
 export const waitingOn = (who) => `waiting on ${who}`;

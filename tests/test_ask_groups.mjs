@@ -19,6 +19,9 @@ process.env.DESK_SPEND_DIR = join(T, 'spend');
 delete process.env.DESK_DIGEST_DIR;
 const { askLines, askList, buildAsks } = await import('../desk/bin/ask-groups.mjs');
 const { buildView } = await import('../desk/bin/unblock-view.mjs');
+const { graphOptions, loadBatches } = await import('../desk/bin/wait-graph.mjs');
+const { collect } = await import('../desk/bin/needs-you.mjs');
+const { itemPr } = await import('../desk/bin/needs-you-shared.mjs');
 const { checkin, digestDir } = await import('../desk/bin/digest.mjs');
 const { addClaim, putOffEntry } = await import('../desk/bin/not-now.mjs');
 const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
@@ -475,6 +478,58 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   const own = theirs({ r: { slug: 'acme__app', batch: null }, t: { key: 'A-1' }, kind: 'parked', actions: [['resume'], ['not-now']] });
   const l = list(batch({ 'A-1': asks('Which colour?'), 'A-2': asks('Check it on a real phone.') }), { items: [own, theirs(follow('A-3', [{ step: 'it rings', needs: 'device' }])), follow('A-4', [{ step: 'it rings', needs: 'device' }])] });
   t('AC1 a step needs-you lists as someone else\'s is in their group', l.groups.map((g) => [g.who, keys(g)]).sort(), [[null, ['A-2', 'A-4']], ['Dana Other', ['A-1', 'A-3']]]);
+}
+
+// ---- the map and the list name one person for each approval, over real queues and configs
+{
+  const REPOS = ['acme__gate', 'acme__solo', 'acme__epic', 'acme__line'];
+  const openPr = (pr, author, extra = {}) => ({ state: 'done', lane: 'A', result: { pr }, merge_blocked: 'approval: it changes the database schema: a person approves it before desk merges it', merge_blocked_approval: true,
+    pr_status: { pr, state: 'OPEN', isDraft: false, author, mergeable: 'MERGEABLE', mergeState: 'BLOCKED', head: 'a'.repeat(40), head_at: ago, base: 'main', checks: [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }] }, ...extra });
+  const people = (slug, reviewers) => {
+    const file = join(T, 'config', 'repos', slug, 'config.md'), was = readFileSync(file, 'utf8');
+    writeFileSync(file, `${was.replace('| Name | `Sam Person` |\n', '| Name | `Sam Person` |\n| GitHub handle | `sam-dev` |\n')}\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | \`${reviewers}\` | \`yes\` |\n`);
+  };
+  // Sam opened #81 and #82, so Dana approves them. A colleague opened #83 and #84, which Sam may approve.
+  place('acme__gate', { 'G-1': openPr(81, 'sam-dev'), 'G-2': openPr(82, 'sam-dev'), 'G-3': openPr(83, 'robin'), 'G-4': openPr(84, 'robin'), 'G-5': held('G-1', { lane: 'A' }), 'G-6': held('G-3', { lane: 'A' }) });
+  people('acme__gate', 'Dana Other (@dana), Sam Person (@sam-dev)');
+  // Sam opened #91, and the config names no one else who could approve it. A question of Sam's keeps each repo,
+  // whose passes are stopped, on needs-you's list.
+  place('acme__solo', { 'O-1': openPr(91, 'sam-dev'), 'O-2': asks('Which nib?', ago, { lane: 'A' }) });
+  people('acme__solo', 'Sam Person (@sam-dev)');
+  // An epic's own PR, unmoved for days and held for the same approval, which Dana was asked for.
+  const own = { epic: 'EP-1', base: 'epic/EP-1', tickets: { 'E-1': { key: 'E-1', state: 'done', merged_at: ago, result: { pr: 94 } } }, promotion: { pr: 95, ready_by_pass: true, merge_blocked: 'approval: it changes the database schema: a person approves it before desk merges it', approval_asked: { pr: 95, head: 'b'.repeat(40), to: ['dana'], at: ago },
+    review: { pr: 95, state: 'OPEN', draft: false, head: 'b'.repeat(40), author: 'sam-dev', approvals: [] }, owner: { pr: 95, owner: 'merge-driver', next: 'merge it', merge: 'driver', owned: true, mode: 'on', head: 'b'.repeat(40), target: 'main', since: new Date(Date.now() - 3 * DAY).toISOString() } } };
+  place('acme__epic', { 'E-2': held('EP-1', { lane: 'A' }), 'E-3': asks('Which ink?', ago, { lane: 'A' }) });
+  people('acme__epic', 'Dana Other (@dana)');
+  // A green PR desk may merge and gave up on, whose ticket is Robin's.
+  const stalled = 'the merge driver has not merged it';
+  place('acme__line', { 'L-1': { ...openPr(97, 'robin'), merge_blocked: undefined, merge_blocked_approval: undefined, merge_stall: { pr: 97, head: 'a'.repeat(40), why: stalled, since: ago } }, 'L-2': held('L-1', { lane: 'A' }), 'L-3': asks('Which desk?', ago, { lane: 'A' }) });
+  people('acme__line', 'Dana Other (@dana)');
+  const line = join(T, 'config', 'repos', 'acme__line', 'config.md');
+  writeFileSync(line, `${readFileSync(line, 'utf8')}\n## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| \`standing-merge\` | \`yes\` |\n| \`pr-merge-green\` | \`yes\` |\n| \`autopilot-merge\` | \`yes\` |\n`);
+  writeFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__line', 'triage', 'L-1.json'), JSON.stringify({ assignee: 'Robin Else' }));
+  const epic = [join(process.env.DESK_HOME, 'repos', 'acme__epic', 'batches', 'EP-1'), join(process.env.HOME, '.desk-autopilot', 'acme__epic', 'batches', 'EP-1')];
+  for (const d of [epic[0], join(epic[1], 'orchestrators')]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(epic[0], 'queue.json'), JSON.stringify(own));
+  // With nothing of Sam's in it, the epic's batch is on that list only while its passes run.
+  writeFileSync(join(epic[1], 'orchestrators', 'q.json'), JSON.stringify({ queue: join(epic[0], 'queue.json'), batch: 'EP-1', pid: 1, at: new Date().toISOString() }));
+  const { batches } = loadBatches({ slugs: REPOS });
+  const view = buildView(batches, { now: Date.now(), ...graphOptions(), mergeOf: () => 'no' }), repo = (slug) => view.repos.find((r) => r.slug === slug);
+  const roots = (slug) => repo(slug).roots.filter((x) => ['pr', 'epic-pr'].includes(x.kind)).map((x) => [x.key, x.who, x.act]).sort();
+  t('DS-1971 AC1 AC4 an approval that is another person\'s names them on the map, and one that is not stays the person\'s', roots('acme__gate'),
+    [['#81', 'Dana Other', 'approve'], ['#82', 'Dana Other', 'approve'], ['#83', 'Sam Person', 'approve'], ['#84', 'Sam Person', 'approve']]);
+  t('DS-1971 AC2 each person\'s approvals are a step of their own, with its own counts', repo('acme__gate').path.map((s) => [s.who, s.items, s.frees.count, s.frees.closes.length]).sort(),
+    [['Dana Other', ['#81', '#82'], 3, 2], ['Sam Person', ['#83', '#84'], 3, 2]]);
+  t('DS-1971 AC1 an approval config names no one for is not put to the person', roots('acme__solo'), [['#91', 'owner unknown', 'approve']]);
+  t('DS-1971 a stalled merge on another person\'s ticket names them on the map too', repo('acme__line').roots.filter((x) => x.kind === 'pr').map((x) => [x.who, x.action]), [['Robin Else', `merge #97: ${stalled}`]]);
+  // needs-you's own items beside both, so the list cannot agree only by taking the map's word.
+  const onItems = collect({ reads: null }).items.filter((i) => REPOS.includes(i.r.slug)).map((i) => [i.r.slug, `#${itemPr(i) || i.promotionOwner}`, i.theirs ? i.owner ?? 'owner unknown' : null]).filter(([, pr]) => /^#\d+$/.test(pr)).sort();
+  const onMap = view.repos.flatMap((r) => r.roots.filter((x) => ['pr', 'epic-pr'].includes(x.kind)).map((x) => [r.slug, x.key, x.who === r.me ? null : x.who])).sort();
+  const onList = askList().groups.flatMap((g) => g.members.filter((m) => m.pr && REPOS.includes(m.repos[0])).map((m) => [m.repos[0], m.key, g.who])).sort();
+  t('DS-1971 AC3 the map and the list name the same person for every approval', [onMap, onList], [onItems, onItems]);
+  t('DS-1971 AC3 each of them, whoever takes it', onMap.map(([, pr, who]) => [pr, who]), [['#95', 'Dana Other'], ['#81', 'Dana Other'], ['#82', 'Dana Other'], ['#83', null], ['#84', null], ['#97', 'Robin Else'], ['#91', 'owner unknown']]);
+  for (const slug of REPOS) place(slug, {});
+  rmSync(join(epic[0], 'queue.json'));
 }
 
 // ---- DS-1816: production's owner, one deploy window, and Dependabot PRs
