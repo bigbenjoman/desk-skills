@@ -2,7 +2,8 @@
 // its own worktree for it (every pass makes sure it exists), and the default branch is merged into the
 // base before a pass that will spawn, so new workers start on a current tree, and on any pass where a
 // child PR's CI waits on the base, the epic PR is open or a promotion PR opens. A base that is only
-// behind syncs once per sync interval, or at once past the lag it may have. A sync that cannot
+// behind syncs once per sync interval, or at once past the lag it may have. A sync that is due waits while
+// the base's own open PR runs or has passed its checks (pass/sync-hold.mjs). A sync that cannot
 // run is reported; in feature mode it also holds this pass's spawns, since the feature's children are
 // built and tested against the base as one. Outside feature mode it holds them only once the base lags
 // the default branch by more than it may.
@@ -18,6 +19,7 @@
 //   willSpawn    this pass has slots and tickets to spawn
 //   frozen       how many tickets are ready to spawn, which a sync that holds spawns keeps waiting
 //   epicOpen     an epic batch's epic PR is open
+//   openPr       the batch's open promotion or epic PR and its checks (pass/sync-hold.mjs prAtHead), or null
 //   sliceBad     config §3b "Promotion slice size (children)" said as unreadable, or null
 //   behindMax    how many commits behind the default branch a base outside feature mode may be and
 //                still spawn while its sync is blocked, and any base under Feature main first on while
@@ -68,6 +70,8 @@
 //   usage-hold {hold}           the batch's usage hold: { type, resetsAt, preflight, login }
 //   usage-stop                  no more workers start this pass
 //   origin-sha {branch}         -> origin's head of branch, or null
+//   merges-clean, head-pushed, must-be-current   the reads of a held sync (pass/sync-hold.mjs syncHold)
+//   catch-up {path}             the base worktree put at origin's base, with nothing merged in
 //   sync {path, front}          -> base-sync.mjs syncBase's result for the base worktree; `front`: it has
 //                               waited for the preview-build slot past SLOT_FRONT_MS, so it claims the next unit
 //   drop-ref {ref}              delete a kept ref
@@ -90,6 +94,7 @@ import { baseFixWaits, creditBack, creditMark, QUIET_PASSES, WEDGE_PASSES, sameL
 import { MAIN_FIRST_ROW } from '../main-first.mjs';
 import { REPEAT_WINDOW_MS } from '../conflict-record.mjs';
 import { utc } from '../utc.mjs';
+import { syncHold } from './sync-hold.mjs';
 
 // What endTry kept of the last try, for its report line.
 const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x.kept.sha).slice(0, 12)} is kept on ${x.kept.ref}`
@@ -369,7 +374,29 @@ export function* decideBaseSync(s) {
   // the pass that first met the conflict. `fix` is the try: { what, try, of, state }.
   let failing = null;
   const fail = (why, fix) => { failing = { base: BASE, source: SOURCE, why, ...fix }; };
-  if (!wt.ok) {
+  // A sync that is due waits for the base's open PR, whose run its push would cancel. It is a wait, not a
+  // failure, so in any mode it holds spawns only past the lag the base may have. A running fix worker's
+  // merge is its own to push, and the pass merges nothing meanwhile (below).
+  const wait = wantSync && behindNow && !gateBusy && !baseFixLive ? yield* syncHold(s, bf) : null;
+  if (wait) {
+    baseNotSynced = `held until ${utc(wait.until)} for PR #${wait.pr}'s checks`;
+    const far = behindBy > s.behindMax;
+    const spawns = far ? `${lag}, more than the ${s.behindMax} it may lag and still spawn, so nothing spawns this pass`
+      : `spawning carries on from the base as it stands (${lag}, within the ${s.behindMax} it may lag)`;
+    yield baseLine(`base sync: held until ${utc(wait.until)}, since merging ${SOURCE} into ${BASE} would restart PR #${wait.pr}'s checks, which ${wait.running ? 'are queued or running' : 'have finished with no required one failed'} at its head ${wait.head.slice(0, 12)}; it syncs sooner if the PR conflicts with ${SOURCE} or a required check fails — ${spawns}`); // cut-ok: a sha
+    if (far) {
+      baseHold = true;
+      baseLag = `${lag}, more than the ${s.behindMax} it may lag`;
+    }
+    // A conflict fix still due to start has nothing left to fix, and while it is on record the promotion
+    // owner reads a conflict and leaves the PR unmerged, green or not. Its tries stay, as no sync landed.
+    if (bf?.start && !s.dry) {
+      const { start: _settled, ...rest } = bf;
+      bf = rest.tries?.length ? rest : null;
+      yield setBatch(`base_fix=${bf ? JSON.stringify(bf) : 'null'}`);
+    }
+    if (!wt.ok) yield waitOn('step', `base worktree: ${wt.why}`);
+  } else if (!wt.ok) {
     if (wantSync) {
       yield* blocked(wt.why);
       stick(wt.why);
@@ -443,7 +470,7 @@ export function* decideBaseSync(s) {
         yield* blocked(c.person);
         // The person's whether or not it holds spawns, since no try will settle it (`holds` false when it
         // holds none). A fix worker that could not be started is needs-you's base-fix-start item already.
-        if (!c.start) stuck = { base: BASE, source: SOURCE, behind: behindBy, frozen: baseHold ? s.frozen ?? 0 : 0, why: c.person, path: wt.path, ...(baseHold ? {} : { holds: false }) };
+        if (!c.start) stuck = { base: BASE, source: SOURCE, behind: behindBy, frozen: baseHold ? s.frozen ?? 0 : 0, why: c.person, path: wt.path, ...(baseHold ? {} : { holds: false }), ...(sync.check ? { check_head: yield originSha(BASE) } : {}) };
       }
       if (c.line) {
         yield* heldForFix(c.line);
@@ -499,11 +526,12 @@ export function* decideBaseSync(s) {
   }
   // The wait for the slot is timed only while every pass waits: one that did not starts the clock again.
   if (!s.dry && !baseSlotWait && q.base_slot_wait) yield setBatch('base_slot_wait=null');
-  // Kept from the pass that first met it, so its age is the freeze's; cleared on any pass that does not.
+  // Kept from the pass that first met it, so its age is the freeze's; cleared on any pass that does not,
+  // but for one that holds the sync, which settles nothing.
   const was = q.base_sync_stuck ?? null;
-  const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd', 'holds'].every((k) => a[k] === b[k]);
+  const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd', 'holds', 'check_head'].every((k) => a[k] === b[k]);
   if (!s.dry && stuck && !(was && same(was, stuck))) yield setBatch(`base_sync_stuck=${JSON.stringify({ since: was?.since ?? s.passAt, ...stuck })}`);
-  else if (!s.dry && !stuck && was) yield setBatch('base_sync_stuck=null');
+  else if (!s.dry && !stuck && was && !wait) yield setBatch('base_sync_stuck=null');
   const wasFailing = q.base_sync_failing ?? null;
   const sameFailing = (a, b) => ['base', 'source', 'why', 'what', 'try', 'of', 'state'].every((k) => a[k] === b[k]);
   if (!s.dry && failing && !(wasFailing && sameFailing(wasFailing, failing))) yield setBatch(`base_sync_failing=${JSON.stringify({ since: wasFailing?.since ?? s.passAt, ...failing })}`);
@@ -515,6 +543,9 @@ export function* decideBaseSync(s) {
     yield { type: 'fetch' };
     if (baseFixLive) {
       gateConflict = { worker: true, line: `conflict fix try ${tryNo(bf)} of ${tryOf(tryNo(bf))} is resolving it (session ${bf.running})` };
+    } else if (wait && g.sha === wait.head) {
+      // The default branch has settled it since: a fix worker's push would restart the PR's checks too.
+      gateConflict = { worker: true, line: `it merges cleanly now, and the base syncs once its hold for PR #${wait.pr}'s checks ends` };
     } else if (g.sha && g.sha === (yield originSha(BASE))) {
       const c = yield* conflicted(g.conflict, g.tree_check ?? null);
       gateConflict = c.line ? { worker: true, line: c.line } : { worker: false, line: c.person };
@@ -540,7 +571,11 @@ export function* decideBaseSync(s) {
   // The base worktree is a running fix worker's, or about to be, so nothing else works in it this pass.
   const fixOwns = baseFixLive || baseFix != null;
   yield { type: 'synced', state: { bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt: wt.ok ? wt.path : null, baseFix, baseFixLive, baseFixResume, gateConflict } };
-  if (wt.ok && s.willSpawn && !gateBusy && !baseHold && !fixOwns && s.baselineOn) yield { type: 'baseline', path: wt.path };
+  if (wt.ok && s.willSpawn && !gateBusy && !baseHold && !fixOwns && s.baselineOn) {
+    // The baseline is of origin's base, which a sync would have moved the worktree to.
+    if (wait && !s.dry) yield { type: 'catch-up', path: wt.path };
+    yield { type: 'baseline', path: wt.path };
+  }
   // The promotion or epic PR it opens next is pass/promotion-pr.mjs decidePromotion's.
 }
 
