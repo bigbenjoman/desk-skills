@@ -30,7 +30,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, sep } from 'node:path';
-import { userInfo } from 'node:os';
+import { testHome } from './endpoint-subscriptions.mjs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { AGENTS, runningVersion } from './installed.mjs';
@@ -50,7 +50,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TERM_ID = /^[a-f0-9]{16}$/;
 const ENV_KEYS = new Set(['CLAUDE_CONFIG_DIR', 'DESK_REPO_DIR', 'DESK_REPO_ROOT']);
 
-const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
 const uiDir = () => join(E.HOME, '.desk-autopilot', 'ui');
 export const socketDir = () => join(uiDir(), 'ptyd');
 // DESK_PTYD_TEST_SOCKET moves the socket, read only under a test HOME (a scratch path can pass the

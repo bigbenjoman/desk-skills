@@ -17,6 +17,7 @@
 // A figure with nothing behind it is null with the reason, which a card draws as "No data".
 import { join } from 'node:path';
 import { GO } from './logins.mjs';
+import { OPENCODE_GO } from './endpoint-subscriptions.mjs';
 import { USAGE_CAUSES, readCounted, unionMs } from './stuck-time.mjs';
 
 export const WINDOW_DAYS = 30;
@@ -33,7 +34,7 @@ export const HOLD_CAUSES = Object.freeze([
   { cause: USAGE_CAUSES.both, label: 'Both logins past the switch share' },
   { cause: USAGE_CAUSES.escalation, label: 'Escalation waiting on usage' },
 ]);
-export const ALLOWANCE = Object.freeze([{ vendor: 'codex', label: 'Codex' }, { vendor: GO, label: 'OpenCode Go' }]);
+export const ALLOWANCE = Object.freeze([{ vendor: 'codex', label: 'Codex' }, { vendor: GO, label: OPENCODE_GO.label }]);
 export const NO_SHIPPED = 'no ticket shipped in the window';
 export const NO_HOLDS = 'no shipped ticket held by it in the window';
 export const NO_PARKS = 'no park of a shipped ticket answered by you in the window';

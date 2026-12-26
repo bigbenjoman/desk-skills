@@ -29,7 +29,7 @@ import { repoSlug } from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { mergeSpans } from './gate-conditions.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
-import { VENDOR_KIND } from './logins.mjs';
+import { vendorKind } from './machine.mjs';
 import { MODEL, QUESTION_VERSION } from './model-router-classify.mjs';
 import { NO_CODE, UNKNOWN, attemptEvidence, launchKeys, ticketOutcomes } from './model-router-evidence.mjs';
 import { auditLines } from './model-router-observe.mjs';
@@ -103,7 +103,9 @@ function readySince(log, ticket, start) {
 // repo's own, or the fallback order, which only a limit on that login starts, was walked past Claude.
 const stopsNew = (p) => (p.candidates ?? []).some((c) => c.kind !== 'resume' && c.verdict === 'held' && onUsage(c, p) && mayBeOn(c.pool, p.usage))
   || (p.usage.vendor === 'claude' && !!p.fallback && p.fallback.decision !== 'none');
-const wholePlan = (p) => !!VENDOR_KIND[p.usage?.vendor] && !p.usage.limit;
+// The kind of subscription a pass's line calls vendor `v`, or null for none.
+const planKind = (v) => (v === 'claude' ? v : vendorKind(v));
+const wholePlan = (p) => planKind(p.usage?.vendor) != null && !p.usage.limit;
 
 // When each usage limit closed a provider: from the pass that recorded it to its reset, or the first later pass that
 // started new work there. Spans that touch are one.
@@ -114,7 +116,7 @@ function closuresOf(passes, at) {
     const reopened = passes.slice(i + 1).find((x) => (x.candidates ?? []).some((c) => c.verdict === 'started' && c.kind !== 'resume' && c.vendor === p.usage.vendor));
     const ends = [ms(p.usage.resets_at), ms(reopened?.at)].filter((t) => t > ms(p.at));
     // With neither, it is known closed only until the next pass looked.
-    (spans[VENDOR_KIND[p.usage.vendor]] ??= []).push({ from: ms(p.at), to: ends.length ? Math.min(...ends) : ms(passes[i + 1]?.at) });
+    (spans[planKind(p.usage.vendor)] ??= []).push({ from: ms(p.at), to: ends.length ? Math.min(...ends) : ms(passes[i + 1]?.at) });
   }
   return Object.entries(spans).flatMap(([provider, its]) => mergeSpans(its).map((s) => ({ provider, from: at(s.from), until: at(s.to), kind: 'limit' })));
 }

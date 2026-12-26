@@ -220,7 +220,7 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
   `"fallback": true` where its named agent did not resolve and general-purpose ran its brief (not
   simplicity or domain: general-purpose by design).
 - `findings`: every finding any seat raised, kept even when `REJECTED` or `DUPLICATE`, with its
-  refutation `result` and the refuter's vendor (<!-- facts: refuted-by -->`refuted_by`: `claude`, `codex` or `opencode-go`, not an agent; absent when `UNREFUTED`<!-- /facts -->).
+  refutation `result` and the refuter's vendor (<!-- facts: refuted-by -->`refuted_by`: `claude`, `codex`, `opencode-go` or `vercel-token-pass`, not an agent; absent when `UNREFUTED`<!-- /facts -->).
   Scope findings are Bea's (`"seat": "requirements"`); `PREMISE` findings carry no result. `deferred: true` for a
   finding deliberately left unfixed; `carried: true` for a carried P2 (above). A
   merged duplicate is `"result": "DUPLICATE"` with `duplicate_of` naming the finding kept, and it

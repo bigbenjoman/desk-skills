@@ -114,6 +114,7 @@ import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { crashOf } from '../undraft.mjs';
 import { workerModel } from '../worker-model.mjs';
 import {
+  creditKind,
   fableOnly,
   limitName,
   limitModel,
@@ -735,9 +736,17 @@ export function* decideAdvance(s) {
     // limit: a resume that
     // ends before the model answers, with no new rejection, leaves the same count of limits in the log,
     // and is then handled as any other exit below rather than resumed on every pass.
-    if (yield { type: 'lifted', key: t.key, limit }) {
+    // One whose endpoint subscription's credit is used up is queued to resume at once instead, as that
+    // credit can be weeks from its reset: it holds no worker slot while it waits, and it is no candidate
+    // to start until the credit is back (credit-waits.mjs).
+    const paused = `usage_paused=${JSON.stringify({ type: limit.type, resets_at: limit.resetsAt })}`;
+    if (creditKind(limit.type) && pausedOn(limit, s.now)) {
+      const why = `exited at ${limitName(limit.type)}${untilText(limit)}`;
+      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`, paused],
+        'paused', `${t.key} ${why}: its worker slot is free, and it resumes in its own session once the credit is back`);
+    } else if (yield { type: 'lifted', key: t.key, limit }) {
       const why = `exited at ${limitName(limit.type)}, which lifted (${liftedHow(limit, s.now)})`;
-      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`, ...(limitModel(limit.type) ? [`usage_paused=${JSON.stringify({ type: limit.type, resets_at: limit.resetsAt })}`] : [])],
+      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`, ...(limitModel(limit.type) ? [paused] : [])],
         'advanced', `${t.key} ${why}: queued to resume in its own session`);
     }
   } else {
@@ -897,7 +906,7 @@ function* linksOnDone(t, pr) {
 // terms): one on a login other than the one new sessions start on (repoLogin, the repo's
 // subscription), a Claude login an older desk stored as `fallback` included, waits for its own login's
 // reset without holding the batch. One on repoLogin waits for its limit, and the batch with it. The one
-// move is the fallback order's, to OpenCode Go (chainGo below): its worktree is committed and a fresh
+// move is the fallback order's, to an endpoint provider (chainTo below): its worktree is committed and a fresh
 // session starts at the stage it stopped in, from a handoff built from its transcript (move-handoff.mjs;
 // where none can be built, from its handoff stage), as queue.mjs requeue sends a paused worker whose
 // process is gone (requeue --end-paused ends a live one first). A moved worker's limit is noted for the
@@ -911,18 +920,20 @@ function* linksOnDone(t, pr) {
 //   stored     the queue's usage_hold, or null
 //   preLogin   the login a stored preflight hold ran on
 //   repoLogin  the login new sessions start on: only a limit there holds the batch
-//   chainGo    the OpenCode Go subscription's label where the fallback order (pass/limit-chain.mjs)
-//              would send new coding work there now, else null: while a limit on repoLogin holds the
-//              batch, a worker paused on that login, or waiting there to resume, moves to a fresh
-//              session that starts on Go. No paused worker ever moves to Codex, which only builds,
-//              nor an unfinished fix try, which the order never takes: it waits to resume its session.
+//   chainTo    { vendor, label }: the endpoint provider (OpenCode Go or another, machine.mjs vendorKind)
+//              and its subscription's label where the fallback order (pass/limit-chain.mjs) would send
+//              new coding work there now, else null: while a limit on repoLogin holds the batch, a
+//              worker paused on that login, or waiting there to resume, moves to a fresh session that
+//              starts on that provider. No paused worker ever moves to Codex, which only builds, nor an
+//              unfinished fix try, which the order never takes: it waits to resume its session.
 //   claudeStill  the fallback order's record says Claude's limit on repoLogin still stands (pass.mjs
 //              CLAUDE_STILL): nothing moves onto that login, as while a limit there holds the batch
 //   now        the time, in ms
 //
 // Actions, beside `set` and `report`:
-//   move-login {key, from, limit}  -> requeue's line when the worker went to a fresh session on
-//              OpenCode Go, the fallback order's, else null;
+//   move-login {key, from, limit, to, label}  -> requeue's line when the worker went to a fresh session on
+//              the endpoint provider the fallback order names (`to` its vendor word, `label` its
+//              subscription), else null;
 //              once it went, `limit` (the one it was paused at, null when not known) is noted for `from`
 //   keep-holds {keys}          the paused workers' holds still running, which hold the pass's spawns
 //   lifted {limit, login}      -> whether the limit on that login has lifted
@@ -939,21 +950,23 @@ export function* decideUsageLimit(s) {
   }
   const { repoLogin } = s;
   const modelOnly = (limit) => !!limitModel(limit?.type);
-  // -> true when the ticket went to a fresh session on OpenCode Go; a requeue refused leaves it as it was.
-  function* move(key, from, was, paused, limit, go) {
+  // -> true when the ticket went to a fresh session on the order's endpoint provider `to` (chainTo); a
+  // requeue refused leaves it as it was.
+  function* move(key, from, was, paused, limit, to) {
     // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
     if (paused) yield paused;
-    const out = yield { type: 'move-login', key, from, limit };
+    // An endpoint subscription's credit limit is not noted for the Claude login the worker leaves.
+    const out = yield { type: 'move-login', key, from, limit: creditKind(limit?.type) ? null : limit, to: to.vendor, label: to.label };
     if (out == null) return false;
-    // Marked as the order's move, so only OpenCode Go takes its next start (pass/limit-chain.mjs chainTakes).
-    yield set(key, 'login_moved.to=go');
-    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${go}, the fallback while Claude is at its limit (${out})`);
+    // Marked as the order's move, so only an endpoint provider takes its next start (pass/limit-chain.mjs chainTakes).
+    yield set(key, `login_moved.to=${to.vendor}`);
+    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${to.label}, the fallback while Claude is at its limit (${out})`);
     return true;
   }
   const running = [];
   for (const h of s.holds) {
     if (s.tickets[h.key]?.state !== 'running') {
-      if (s.tickets[h.key]?.usage_paused && !(modelOnly(h.limit) && s.tickets[h.key]?.resume === 'usage')) yield set(h.key, 'usage_paused=null');
+      if (s.tickets[h.key]?.usage_paused && !((modelOnly(h.limit) || creditKind(h.limit.type)) && s.tickets[h.key]?.resume === 'usage')) yield set(h.key, 'usage_paused=null');
       continue;
     }
     running.push(h);
@@ -966,18 +979,19 @@ export function* decideUsageLimit(s) {
   const modelLimits = [...(s.modelLimits ?? []), ...[...(pre ? [pre] : []), ...running].filter((h) => modelOnly(h.limit)).map((h) => ({ ...h.limit, login_dir: h.login?.dir }))];
   const nextModel = (model, login) => workerModel(model, modelLimits, login, s.now);
   let holding = null;
+  // An endpoint subscription's credit limit is that subscription's, not the login's: it holds only its worker.
   for (const h of [...(pre ? [pre] : []), ...running]) {
-    if (fableOnly(h.limit)) continue;
+    if (creditKind(h.limit.type) || fableOnly(h.limit)) continue;
     if (sameLogin(repoLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { holding = h; break; }
   }
   const holds = [];
-  // Held on the repo's Claude login with the fallback order on OpenCode Go: the workers there move to Go.
+  // Held on the repo's Claude login with the fallback order on an endpoint provider: the workers there move to it.
   const blocked = !!holding || !!s.claudeStill;
   const fixing = (key) => !!(s.tickets[key]?.fix && !s.tickets[key].fix.finished);
-  // A worker on Go or Codex keeps the pass's Claude folder on its row: paused there, it is at its own
-  // vendor's limit, not Claude's, and keeps its session.
+  // A worker on an endpoint subscription or Codex keeps the pass's Claude folder on its row: paused there,
+  // it is at its own vendor's limit, a Token Pass credit one included, and keeps its session.
   const onVendor = (key) => !!(s.tickets[key]?.login?.go || s.tickets[key]?.login?.codex);
-  const toGo = (key, login) => (blocked && s.chainGo && sameLogin(repoLogin, login) && !fixing(key) && !onVendor(key) ? s.chainGo : null);
+  const toChain = (key, login) => (blocked && s.chainTo && sameLogin(repoLogin, login) && !fixing(key) && !onVendor(key) ? s.chainTo : null);
   for (const h of running) {
     if (modelOnly(h.limit)) {
       const model = nextModel(s.tickets[h.key]?.model, h.login);
@@ -990,7 +1004,7 @@ export function* decideUsageLimit(s) {
     }
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
-    const go = toGo(h.key, h.login);
+    const go = toChain(h.key, h.login);
     if (go && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit, go))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
     holds.push(go && mark ? { ...h, marked: true } : h);
@@ -998,7 +1012,7 @@ export function* decideUsageLimit(s) {
   for (const w of s.waiting ?? []) {
     const t = s.tickets[w.key];
     if (modelOnly(t?.usage_paused)) continue;
-    const go = toGo(w.key, w.login);
+    const go = toChain(w.key, w.login);
     if (!go) continue;
     // The limit it exited at, where its pause was marked: noted for its login once it moves.
     const limit = t?.usage_paused?.resets_at != null ? { type: t.usage_paused.type, resetsAt: t.usage_paused.resets_at } : null;

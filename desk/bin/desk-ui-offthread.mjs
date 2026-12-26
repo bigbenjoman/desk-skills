@@ -4,8 +4,8 @@
 // result cross by structured clone, so neither may hold a function. One worker per runner, started on
 // the first call and again after one dies; its calls run one at a time, in the order made. The worker
 // holds the process open only while a call is out. Each call carries this thread's environment, so the
-// export reads with what the caller's would in-process. A process that ends while a call is out waits for
-// it, up to EXIT_WAIT_MS: V8 aborts the process when a thread is ended while its modules are loading.
+// export reads with what the caller's would in-process. A process that ends while a thread is
+// in a call waits for that call, up to EXIT_WAIT_MS, and starts none still queued (settleThreads below).
 //
 // offProcess(module, name) runs it the same way in a child process at the lowest OS priority (nice 19),
 // which a thread cannot have. Its call resolves { value, cpu_ms }, and a call that throws rejects with
@@ -57,26 +57,35 @@ function runner(name, what, open, post, settle) {
 
 const errorOf = ({ error, cpu_ms }) => Object.assign(new Error(error.message), { stack: error.stack, cpu_ms });
 
+// A thread stopped while it imports a module that depends on one with a top-level await aborts the whole
+// process (a V8 bug: github.com/nodejs/node/issues/67550), and the read model's imports hold several. So
+// an exit waits for the call each thread is in, up to EXIT_WAIT_MS, and no thread starts another.
 const EXIT_WAIT_MS = 5000;
-const callsOut = new Set(); // each live thread's count of calls out, shared with it
-function awaitThreads() {
-  const end = Date.now() + EXIT_WAIT_MS;
-  for (const out of callsOut) {
-    for (let n = Atomics.load(out, 0); n > 0 && Date.now() < end; n = Atomics.load(out, 0)) Atomics.wait(out, 0, n, end - Date.now());
-  }
+const BUSY = 0, EXITING = 1; // each thread's shared flags
+const threads = new Set();
+function settleThreads() {
+  const until = Date.now() + EXIT_WAIT_MS;
+  for (const flags of threads) Atomics.store(flags, EXITING, 1);
+  for (const flags of threads) Atomics.wait(flags, BUSY, 1, Math.max(0, until - Date.now()));
 }
+function openThread(module, name) {
+  const flags = new Int32Array(new SharedArrayBuffer(8));
+  const w = new Worker(new URL(import.meta.url), { workerData: { deskOffThread: { module: String(module), name, flags } } });
+  if (!threads.size) process.on('exit', settleThreads);
+  threads.add(flags);
+  w.on('exit', () => { threads.delete(flags); if (!threads.size) process.off('exit', settleThreads); });
+  return w;
+}
+// `one` as a thread runs it: marked busy throughout, and not run once the process is exiting.
+const marked = (flags, one) => async (m) => {
+  Atomics.store(flags, BUSY, 1);
+  try { if (!Atomics.load(flags, EXITING)) await one(m); } finally { Atomics.store(flags, BUSY, 0); Atomics.notify(flags, BUSY); }
+};
 
 export function offThread(module, name) {
   return runner(name, 'worker thread',
-    () => {
-      const out = new Int32Array(new SharedArrayBuffer(4));
-      const w = new Worker(new URL(import.meta.url), { workerData: { deskOffThread: { module: String(module), name, out } } });
-      if (!callsOut.size) process.on('exit', awaitThreads);
-      callsOut.add(out);
-      w.on('exit', () => { callsOut.delete(out); if (!callsOut.size) process.off('exit', awaitThreads); });
-      return Object.assign(w, { out });
-    },
-    (w, m) => { w.postMessage(m); Atomics.add(w.out, 0, 1); },
+    () => openThread(module, name),
+    (w, m) => w.postMessage(m),
     (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve(reply.value)));
 }
 
@@ -95,7 +104,7 @@ export function offProcess(module, name) {
 }
 
 // The worker or the child: each call in turn, with the caller's environment in place first.
-function serve(module, name, listen, post) {
+function serve(module, name, listen, post, around = (run) => run) {
   let fn = null, turn = Promise.resolve();
   const one = async ({ id, args, env }) => {
     for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
@@ -109,11 +118,12 @@ function serve(module, name, listen, post) {
       post({ id, value, cpu_ms: cost() });
     } catch (e) { post({ id, error: { message: e?.message ?? String(e), stack: e?.stack }, cpu_ms: cost() }); }
   };
-  listen((m) => { turn = turn.then(() => one(m)); });
+  const run = around(one);
+  listen((m) => { turn = turn.then(() => run(m)); });
 }
 if (!isMainThread && workerData?.deskOffThread) {
-  const { module, name, out } = workerData.deskOffThread;
-  serve(module, name, (fn) => parentPort.on('message', fn), (m) => { parentPort.postMessage(m); Atomics.sub(out, 0, 1); Atomics.notify(out, 0); });
+  const { module, name, flags } = workerData.deskOffThread;
+  serve(module, name, (fn) => parentPort.on('message', fn), (m) => parentPort.postMessage(m), (one) => marked(flags, one));
 } else if (isMainThread && process.send && process.argv[2] === CHILD_ARG) {
   serve(process.argv[3], process.argv[4], (fn) => process.on('message', fn), (m) => process.send(m));
   process.on('disconnect', () => process.exit(0));
