@@ -7,16 +7,18 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { POOL, codexSnapshot } from './models_snapshot.mjs';
 import { scratch } from './scratch.mjs';
 
 const T = scratch('run-claims-');
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete process.env[k];
-Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
+Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg'), DESK_USAGE_DIR: join(T, 'usage'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
 mkdirSync(join(T, 'home'));
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'run-claims.mjs');
-const { acknowledge, claimOn, evidenceOf, finish, readClaims, recover, release, renew, reserve, run, runningOf, settle } = await import(BIN);
+const { acknowledge, claimOn, evidenceOf, factsFor, finish, readClaims, recover, release, renew, reserve, run, runningOf, settle } = await import(BIN);
 const { lock, lockPid, unlock } = await import('../desk/bin/dir-lock.mjs');
 const { markRemoteHung } = await import('../desk/bin/remote-git.mjs');
+const { publish } = await import('../desk/bin/models-store.mjs');
 const { startTimes } = await import('../desk/bin/leases.mjs');
 const { psRows } = await import('../desk/bin/ps-rows.mjs');
 const { ledgerPaths } = await import('../desk/bin/ticket-ledger.mjs');
@@ -404,6 +406,33 @@ for (const [name, ack, evidence, why] of [
   const both = await until(() => alive() > 1);
   writeFileSync(join(three, 'claims', 'claims.json'), JSON.stringify({ v: 1, epoch: 2, claims: [] }));
   t('AC3 a run whose claim is lost is ended whole before it returns', [both, await lost, alive()], [true, 128, 0]);
+
+  // The facts a claim rests on, read from a scratch Models snapshot, queue, machine profile and worktree.
+  {
+    const wt = join(T, 'facts-wt');
+    mkdirSync(wt);
+    const at = (...a) => spawnSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' }).stdout.trim();
+    at('init', '-q', '-b', 'feat/T-1'); at('commit', '-q', '--allow-empty', '-m', 'one');
+    process.env.DESK_MACHINE = join(T, 'machine.md');
+    writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `2 / 4` | test |\n');
+    const file = join(process.env.DESK_HOME, 'repos', 'acme__widgets', 'queue.json');
+    mkdirSync(dirname(file), { recursive: true });
+    const running = (session_id) => ({ key: session_id, state: 'running', session_id });
+    writeFileSync(file, JSON.stringify({ tickets: { a: running('sid-1'), b: running('sid-2') } }));
+    mkdirSync(join(process.env.HOME, '.codex'), { recursive: true });
+    const w = want({ worktree: wt, pool: POOL });
+    const none = await factsFor(w, 'ben');
+    t('an owner with no snapshot in force gives no facts', throws(() => none([])), 'Error');
+    t('a snapshot is put in force', publish('ben', codexSnapshot('ben')()).problems, []);
+    const read = await factsFor(w, 'ben');
+    const claim = (o = {}) => ({ session: 'sid-1', state: 'running', ...o });
+    const f = read([]);
+    t('its facts are the branch\'s head, the revision in force and what its pool has left', [f.head === at('rev-parse', 'HEAD'), f.revision, f.pool.id === POOL, f.pool.windows.map((x) => [x.window, x.free])], [true, '1', true, [['weekly', 60]]]);
+    t('each running ticket takes a slot of the cap, less one whose session holds a claim, which is counted as the claim', [f.slots.process, read([claim()]).slots.process, read([claim({ state: 'ended' })]).slots.process], [2, 3, 2]);
+    t('the next snapshot is put in force', publish('ben', codexSnapshot('ben', { readAt: Date.now() - 2 * 60 * MIN, stands: Date.now() - 60 * MIN })(2)).problems, []);
+    const stale = read([]);
+    t('a reading that no longer stands leaves nothing known to be free, and no claim', [stale.revision, stale.pool.windows[0].free, said(reserve({ ...w, head: stale.head, revision: '2', debit: { weekly: 1 } }, { read, dir: lease() }), 'has no reading that stands')], ['2', null, true]);
+  }
 
   // The command line's reserve reads its facts through modules that import this one.
   const asked = join(T, 'want.json');

@@ -4,17 +4,18 @@
 // Recorded facts replayed through the command line with every tool a run could reach made a fake that logs
 // itself; then runs under real claims on scratch repositories, their command a made-up reviewer; then the
 // pass's step with its logins and its process stood in for. Nothing reaches a model, GitHub or a real login.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as fake from './desk_codex_setup.mjs';
+import { POOL, codexSnapshot } from './models_snapshot.mjs';
 import { scratch } from './scratch.mjs';
 
 const T = scratch('independent-');
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|CODEX_)/.test(k)) delete process.env[k];
 const CONFIG = join(T, 'config.md');
-Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg'), DESK_CONFIG: CONFIG, DESK_LEASE_DIR: join(T, 'machine'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
+Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg'), DESK_CONFIG: CONFIG, DESK_LEASE_DIR: join(T, 'machine'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md'), DESK_MACHINE: join(T, 'no-machine.md'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
 const INSTALLED_BAR = join(T, 'home', '.agents', 'skills', 'desk-review', 'references', 'review-bar.md');
 mkdirSync(dirname(INSTALLED_BAR), { recursive: true });
 writeFileSync(INSTALLED_BAR, 'the default bar\n');
@@ -24,6 +25,8 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', '
 const { answerAt, frozenHead, runActivity } = await import(BIN);
 const { claimSlots } = await import('../desk/bin/pass/claim-slots.mjs');
 const { buildersOf, independentStep, independentWait, reviewerNow, withAnswers } = await import('../desk/bin/pass/independent-run.mjs');
+const { POLICY_FLAGS } = await import('../desk/bin/host-eligibility.mjs');
+const { publish } = await import('../desk/bin/models-store.mjs');
 const { checksBox } = await import('../desk/bin/pass/codex-checks.mjs');
 const { acknowledge, branchHead, claimOn, readClaims, recover, reserve, runningOf } = await import('../desk/bin/run-claims.mjs');
 
@@ -314,6 +317,57 @@ function step(r, tickets, { reads = {}, hold = { type: 'seven_day' }, full = () 
     ask({ pick: { ...pick, wait: { why: 'at its limit', until: 1 } } }), ask({ pick: { ...pick, runner: 'claude' } }), ask({ pick: { ...pick, sub: null } }), ask({ model: null }), ask({ owner: null }),
     ask({ models: () => ({ state: 'absent' }) }), ask({ model: 'gpt-6.1-luna' }), ask({ models: models({}, { held: ['pool_unread'] }) }), ask({ models: models({ catalogue_held: ['retired'] }) }), ask({ models: models({}, {}, 'tokens') }),
   ].map((x) => typeof x.why === 'string' && !x.pool), Array(10).fill(true));
+}
+
+// The facts as the pass reads them, with none stood in for: a scratch config, a Codex login signed in under the
+// scratch home, a fake codex that only prints its help, and a Models snapshot of that login's pool.
+{
+  const r = repo();
+  runsLine(r, 'claude');
+  const codexDir = join(process.env.HOME, '.codex'), bin = join(T, 'fake-codex');
+  mkdirSync(codexDir, { recursive: true });
+  mkdirSync(bin);
+  const cliAt = (flags) => { writeFileSync(join(bin, 'codex'), `#!/bin/sh\ncase "$1" in --version) echo 'codex-cli 0.180.0' ;; *) echo 'Usage: codex exec ${flags.join(' ')}' ;; esac\n`); chmodSync(join(bin, 'codex'), 0o755); };
+  cliAt(POLICY_FLAGS.codex);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  const configured = (o = {}) => writeFileSync(CONFIG, `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/widgets\` |\n\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n`
+    + `| \`autopilot-workers\` | Workers | \`yes\` | \`${o.workers ?? 'yes'}\` |\n| \`codex-review\` | Codex | \`yes\` | \`${o.review ?? 'yes'}\` |\n\n`
+    + `## 3b. Limits\n| Field | Value |\n|---|---|\n| Independent activity during a hold | \`on\` |\n| Codex review | \`finder=gpt-6.1-sol:low\` |\n${o.checks ? `\n## 4. Commands\n| Field | Value |\n|---|---|\n| Pre-push checks | \`${o.checks}\` |\n` : ''}`);
+  t('a scratch Models snapshot is put in force', publish('ben', codexSnapshot('ben')()).problems, []);
+  const real = (over = {}, o = {}) => {
+    configured(o);
+    const started = [];
+    const lines = independentStep({ state: r.state, main: r.at, DEFAULT_BRANCH: 'main', bootMs: null, ...over }, { tickets: [row(r, { session_id: `sid-real-${process.pid}` })], hold: { type: 'seven_day' }, full: () => false, repo: 'acme/widgets', repoDir: r.ledger },
+      { start: (ctx, spec) => started.push(spec) });
+    return { started: started.map((s) => [s.activity, s.pool, s.revision]), line: lines[0] };
+  };
+  t('with nothing in the way the review starts, on the login\'s own pool', real().started, [['review', POOL, '1']]);
+  const none = (name, got, why) => t(`${name}: nothing starts, and the line says why`, [got.started, got.line.includes(why)], [[], true]);
+  none('a config permission that is refused', real({}, { workers: 'no', checks: 'true' }), 'config §3 autopilot-workers is "no"');
+  t('one refused for reviews alone leaves the checks', real({}, { review: 'no', checks: 'true' }).started.map((s) => s[0]), ['checks']);
+
+  const live = spawn('/bin/sh', ['-c', 'sleep 600; :', 'claude', '--resume', `sid-real-${process.pid}`], { stdio: 'ignore', detached: true });
+  none('a last session that still runs', real({}, { checks: 'true' }), `still runs session sid-real-${process.pid}`);
+  const ended = new Promise((done) => { live.on('exit', done); });
+  process.kill(-live.pid, 'SIGKILL');
+  await ended;
+
+  const blocked = join(codexDir, '.desk-model-mismatch');
+  writeFileSync(blocked, 'blocked\n');
+  none('a login blocked for another model', real(), 'review (Worker held');
+  rmSync(blocked);
+  cliAt(POLICY_FLAGS.codex.slice(1));
+  none('a codex that lacks a flag desk passes', real(), `does not accept ${POLICY_FLAGS.codex[0]}`);
+  cliAt(POLICY_FLAGS.codex);
+
+  const asked = [];
+  const poolHeld = (sub) => { asked.push(sub); return 'another computer owns it'; };
+  none('a login whose account another computer owns', real({ poolHeld }), 'review (another computer owns it)');
+  t('it is asked of the reviews login, by its folder', [asked[0]?.tool, asked[0]?.dir], ['codex', codexDir]);
+  t('and its checks still start', real({ poolHeld }, { checks: 'true' }).started.map((s) => s[0]), ['checks']);
+  process.env.PATH = path;
+  setMode('on');
 }
 
 // ---- what Stage 4b is told -------------------------------------------------------------------------------

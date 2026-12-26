@@ -9,7 +9,9 @@
 // `codex`, or `claude` for a Claude login and for an OpenCode Go subscription (claude on OpenCode's
 // endpoint with that subscription's model and key, through worker-endpoint.mjs).
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
-import { codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
+import { slowHold, slowWhy } from './codex-holds.mjs';
+import { codexHome, codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
+import { codexCliFault } from './host-eligibility.mjs';
 import { GO, KIND_LABEL, REVIEWS_ON, SHORT_KIND, checkLogin, goModelCommand, isGoModel, loginEnv, loginUnusable, numbered, pinWord, planOf, readKey, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
 import { goFullWindow, goReading, goStartWhy, readGoHold, subscriptionLimit } from './go-usage.mjs';
 import { CLAUDE_REACH } from './bench-endpoint.mjs';
@@ -17,6 +19,7 @@ import { ledgerPath, readLedger } from './bench-quota.mjs';
 import { stillWaiting } from './retry-wait.mjs';
 import { fullWindow, newestReading } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
+import { HOLD, routeGuard } from './worker-policy.mjs';
 
 // codexReading lives in codex-usage.mjs (see the note there); kept importable here.
 export { codexReading };
@@ -119,4 +122,20 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   const until = sub.tool === 'codex' ? codexReading(sub, now).until : claudeUntil(sub, now);
   if (until && until * 1000 > now) return wait(`is at its limit until ${new Date(until * 1000).toISOString()}`, until);
   return { ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', login: sub, env: loginEnv(sub, callEnv) };
+}
+
+// Why no review call may start on `pick` (codexCallLogin's answer), or null, the first that holds: no login
+// can take it (`dead`), this host's codex lacks a flag desk passes (`fault`), or the review waits (`wait`,
+// `until` when it lifts, in epoch seconds, where known) for its subscription, for a login that is not Codex
+// or is blocked, or for a hold after slow starts to lift.
+//   -> { kind: 'dead' | 'fault' | 'wait', why, until }
+export function reviewHold(pick) {
+  const held = (kind, why, until = null) => ({ kind, why, until });
+  if (pick.dead) return held('dead', pick.dead);
+  const fault = pick.runner === 'codex' ? codexCliFault({ env: pick.env }) : null;
+  if (fault) return held('fault', fault.why);
+  if (pick.wait) return held('wait', pick.wait.why, pick.wait.until);
+  if (pick.runner !== 'codex' || !routeGuard(pick.env)) return held('wait', HOLD);
+  const until = slowHold(codexHome(pick.env));
+  return until ? held('wait', `this Codex login ${slowWhy(until)}`, until / 1000) : null;
 }

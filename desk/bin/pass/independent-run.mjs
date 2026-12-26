@@ -5,8 +5,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { slowHold, slowWhy } from '../codex-holds.mjs';
-import { codexCallLogin } from '../codex-login.mjs';
+import { codexCallLogin, reviewHold } from '../codex-login.mjs';
 import { codexHome } from '../codex-usage.mjs';
 import { isNone, parseCommandItem } from '../config-schema.mjs';
 import * as E from '../desk-env.mjs';
@@ -20,9 +19,10 @@ import { launchKind } from '../pass-decisions.mjs';
 import { spawnRecords } from '../phase0-report.mjs';
 import { revertFirstMode } from '../revert-first.mjs';
 import { claimOn, readClaims, tokenOf } from '../run-claims.mjs';
-import { HOLD, nativeModel, routeGuard } from '../worker-policy.mjs';
+import { nativeModel } from '../worker-policy.mjs';
 import { lastWriterHeld } from '../worker-stop.mjs';
 import { toHandoff, toResume } from './shared.mjs';
+import { poolWhy } from './start-login.mjs';
 
 const SELF = join(dirname(fileURLToPath(import.meta.url)), '..', 'independent-activity.mjs');
 // What one review reserves of each window of its pool, in percent. No call reports what it spent, so all of
@@ -63,13 +63,14 @@ export function reviewerNow({ pick, owner = sessionOwner().owner, models = readM
   if (pool.windows.some((w) => w.unit !== 'percent')) return { why: `Codex login ${name}'s pool is not read in percent, so a review's share of it is not known` };
   return { name, model, owner, revision: String(m.rev), pool: pool.id, debit: Object.fromEntries(pool.windows.map((w) => [w.window, REVIEW_PERCENT])) };
 }
-function reviewer() {
+// reviewerNow's answer for this repo, or why no review may start on its Codex login: what holds any review call
+// there (codex-login.mjs reviewHold), or another computer owns the account it spends (start-login.mjs poolWhy).
+function reviewer(ctx) {
   try {
     const pick = codexCallLogin({ slug: E.repoSlug() });
-    if (!pick.dead && !pick.wait && pick.runner === 'codex') {
-      if (!routeGuard(pick.env)) return { why: HOLD };
-      const until = slowHold(codexHome(pick.env));
-      if (until) return { why: `its Codex login ${slowWhy(until)}` };
+    if (pick.runner === 'codex') {
+      const why = reviewHold(pick)?.why ?? (pick.sub ? poolWhy(ctx, { codex: { name: pick.sub.name, folder: pick.sub.dir } }) : null);
+      if (why) return { why };
     }
     return reviewerNow({ pick, model: E.codexReview().finder.model ?? nativeModel(codexHome(pick.env), process.cwd()) });
   } catch (e) { return { why: line(e) }; }
@@ -137,7 +138,7 @@ const startRun = (ctx, spec) => {
 // the pass. -> the pass's lines
 export function independentStep(ctx, { tickets, hold, full, repo, repoDir }, { reads = {}, start = startRun } = {}) {
   const of = { mode: reads.mode?.() ?? mode(), hold, room: once(() => (full() ? 'this computer has no room for it this pass' : null)), repo, repoDir,
-    grants: once(reads.grants ?? grantsNow), reviewer: once(reads.reviewer ?? reviewer), commands: once(reads.commands ?? checks) };
+    grants: once(reads.grants ?? grantsNow), reviewer: once(reads.reviewer ?? (() => reviewer(ctx))), commands: once(reads.commands ?? checks) };
   if (of.mode === 'off' || !hold) return [];
   try { return startFirst(ctx, tickets, of, start); } catch (e) { return [`independent activity: not run (${line(e)})`]; }
 }
