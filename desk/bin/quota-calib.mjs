@@ -94,10 +94,11 @@ const addUsage = (into, u) => {
   return into;
 };
 
-// One call on the login.  -> { ok: true, usage } | { ok: false, why }
+// One call on the login, on the 5-minute prompt cache: a chunk's calls run back to back.
+//   -> { ok: true, usage } | { ok: false, why }
 function runCall({ login, model, call, env, claude }) {
   if (claudeHold()) return { ok: false, why: claudeHold() };
-  const r = spawnSync(claude, chunkArgs(call.prompt, model), { env: probeEnv(env, login), encoding: 'utf8', timeout: CHUNK_TIMEOUT_MS, input: call.input ?? '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(claude, chunkArgs(call.prompt, model), { env: { ...probeEnv(env, login), FORCE_PROMPT_CACHING_5M: '1' }, encoding: 'utf8', timeout: CHUNK_TIMEOUT_MS, input: call.input ?? '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   if (r.error) return { ok: false, why: r.error.code === 'ETIMEDOUT' ? `no answer within ${CHUNK_TIMEOUT_MS / 60000} minutes` : r.error.message };
   if (r.status !== 0) return { ok: false, why: `${claude} exited ${r.status ?? r.signal}${(r.stderr ?? '').trim() ? `: ${cutText(r.stderr.trim().split('\n').pop(), 200)}` : ''}` };
   const usage = modelTokens(r.stdout);

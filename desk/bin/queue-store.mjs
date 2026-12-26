@@ -160,6 +160,9 @@ export const laterMerge = (t, n, st) => st?.state === 'MERGED' && !!t.merged_at 
 // Whether another ticket's merged PR finished ticket t, which records no PR of its own: that PR is its
 // done_by, and that merge its merged_at (pass/parks.mjs doneByFields).
 export const doneByOther = (t) => t?.result?.pr == null && t?.done_by?.pr != null && !!t.merged_at;
+// The number of that PR where ticket t is done by it, or null: an admit takes such a ticket again
+// (intake.mjs byHand, queue.mjs admit), as no work of its own was ever done.
+export const closedByOther = (t) => (t?.state === 'done' && doneByOther(t) ? Number(t.done_by.pr) : null);
 
 // Whether ticket `key` of queue `q` moves to the archive: done, with its PR merged (recorded by
 // `queue.mjs merged`) or closed, or done by another's PR (doneByOther), with no follow-on steps waiting on

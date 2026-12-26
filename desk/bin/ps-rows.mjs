@@ -1,7 +1,8 @@
-// Reading the process table: desk's one `ps` call and its parser. Node's own modules only, so
-// lock-caller-watch.mjs, which every locked run starts, loads nothing else to read it. desk-env.mjs
-// psRows is this with its build memo on top.
+// Reading the process table: desk's one `ps` call and its parser, and who holds a file open. Node's
+// own modules only, so lock-caller-watch.mjs, which every locked run starts, loads nothing else to
+// read it. desk-env.mjs psRows is this with its build memo on top.
 import { spawnSync } from 'node:child_process';
+import { readdirSync, readlinkSync, realpathSync } from 'node:fs';
 
 // Every process's command line can carry a worker's whole prompt, so the list runs to megabytes.
 const PS_MAX_BUFFER = 64 * 1024 * 1024;
@@ -43,4 +44,20 @@ export function psRows(columns, env = {}, run = runPs) {
     throw new Error(`ps could not be read (${why})`);
   }
   return parsePs(r.stdout, columns);
+}
+
+// The pids holding a file open: lsof, else /proc. Null when neither can be read.
+export function fileHolders(path) {
+  const r = spawnSync('lsof', ['-w', '-t', '--', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  if (!r.error) {
+    const pids = (r.stdout ?? '').split(/\s+/).filter((p) => /^\d+$/.test(p)).map(Number);
+    // lsof exits 1 both for "no process" and for an error; an error writes to stderr.
+    if (pids.length || (r.status === 1 && !`${r.stderr ?? ''}`.trim())) return pids;
+  }
+  try {
+    const target = realpathSync(path);
+    return readdirSync('/proc').filter((d) => /^\d+$/.test(d)).filter((d) => {
+      try { return readdirSync(`/proc/${d}/fd`).some((fd) => { try { return realpathSync(readlinkSync(`/proc/${d}/fd/${fd}`)) === target; } catch { return false; } }); } catch { return false; }
+    }).map(Number);
+  } catch { return null; }
 }

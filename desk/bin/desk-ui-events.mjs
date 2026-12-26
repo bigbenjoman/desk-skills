@@ -33,7 +33,7 @@ import { scratch } from './desk-q-stamp.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { cached } from './desk-ui-timing.mjs';
 import { othersHere, revisionOf, sessionOwner, sourcesOf } from './models-owner.mjs';
-import { watch } from 'node:fs';
+import { watchTree } from './watch-tree.mjs';
 import {
   join,
   sep,
@@ -109,16 +109,23 @@ function readAll(Q, H, now, memory, Owners) {
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
   // An unreadable subscriptions file blanks only the Usage & costs figures, never every screen.
-  // With another owner here, it blanks the usage lines too, as whose they are cannot be told.
+  // With another owner here, it blanks the usage lines and the fallback's subscriptions too, as whose they are
+  // cannot be told.
   try {
     const subs = Q.subscriptionsJson(repos, { now });
     if (Owners && !owners) throw new Error('whose each subscription is could not be read');
     owners?.again();
     body.subscriptions = owners ? Owners.ownOnly(subs, owners) : subs;
-    if (owners) body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default), owners);
+    if (owners) {
+      body.usage = Owners.ownUsage(body.usage, subs.claude.find((s) => s.is_default), owners);
+      body.fallback_chain = Owners.ownChain(body.fallback_chain, owners);
+    }
   } catch (e) {
     body.subscriptions = { error: e.message };
-    if (Owners) body.usage = Owners.ownUsage(body.usage, null, null);
+    if (Owners) {
+      body.usage = Owners.ownUsage(body.usage, null, null);
+      body.fallback_chain = Owners.ownChain(body.fallback_chain, null);
+    }
   }
   // The time of a reading left out goes with it.
   if (Owners) body.inputs = { ...body.inputs, usage: Q.inputAge(body.usage?.reading?.at, now) };
@@ -295,8 +302,8 @@ export function openStream(res, headers = {}) {
 // `onChange(repo)` hears, before the rebuild it schedules, each change: the repo slug a watched path
 // starts with, or the repo of a batch whose liveness the clock moved on the tick or in a rebuild
 // (livenessMoved, clockMoved), or null for one no path names (changed(), a check-in passing, a watcher
-// error). `stale` answers the repos as livenessMoved does, or any truthy value for every repo. `watchState` is fs.watch. Timers never hold the process open.
-export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, watchState = watch, debounceMs = DEBOUNCE_MS,
+// error). `stale` answers the repos as livenessMoved does, or any truthy value for every repo. `watchState` is watchTree. Timers never hold the process open.
+export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, watchState = watchTree, debounceMs = DEBOUNCE_MS,
   memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onModel = () => {}, onChange = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
   let model = null, rev = 0, dirty = false, timer = null, building = null, lastBuild = -Infinity, lastEnd = -Infinity, rebuilds = 0, ticker = null, started = false, stopped = false;
@@ -376,7 +383,7 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     for (const root of roots()) {
       if (watchers.has(root)) continue;
       try {
-        const w = watchState(root, { recursive: true }, (_type, file) => { if (counts(file)) { onChange(file == null ? null : String(file).split(/[\\/]/)[0]); schedule(); } });
+        const w = watchState(root, { wants: (folder) => counts(join(folder, 'x')) }, (_type, file) => { if (counts(file)) { onChange(file == null ? null : String(file).split(/[\\/]/)[0]); schedule(); } });
         w.on('error', () => { w.close(); watchers.delete(root); onChange(null); schedule(); });
         watchers.set(root, w);
       } catch { /* not there yet: the next tick tries again */ }

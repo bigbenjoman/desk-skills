@@ -532,6 +532,10 @@ q set O-4 'follow_on=[{"step":"tell the team it shipped","row":null}]'
 printf '{"state":"MERGED","isDraft":false,"mergedAt":"2026-11-23T11:00:00Z","headRefName":"fix/other-883","author":{"login":"someone-else"}}\n' > "$T/gh/pr-883.json"
 parked O-2 A "waiting on my PR #881" "pr 881 merged"
 printf '{"state":"MERGED","isDraft":false,"headRefName":"feat/O-2","author":{"login":"someone-else"}}\n' > "$T/gh/pr-881.json"
+# DS-1967: O-7 and O-8 wait on merged PRs of O-9's. #889 names O-9 alone; #890 names O-8 too, in its body.
+other_pr(){ printf '{"state":"MERGED","isDraft":false,"mergedAt":"2026-11-23T13:00:00Z","headRefName":"fix/O-9-%s","title":"fix(x): O-9 a helper","body":"%s","author":{"login":"me"}}\n' "$1" "$2" > "$T/gh/pr-$1.json"; }
+parked O-7 A "waiting for O-9's PR #889, which this builds on" "pr 889 merged"; other_pr 889 "Adds the helper."
+parked O-8 A "waiting for O-9's PR #890" "pr 890 merged"; other_pr 890 "Adds the helper, and does O-8."
 # DS-1093: after a time. TA-1 waits on one two days off, TA-2 on one gone. Each transient park a worker
 # names with no condition is harvested as a timer: TW-1 a usage reset in 3 hours, TW-2 a CI run, TW-3 a
 # reset as resetText prints it three days off, TW-4 its own after line three days off, TW-5 the run its
@@ -580,6 +584,9 @@ check "#1294 a not-its-own park whose PR merged is done by it, its foreign resul
 check "a not-its-own park whose commits change only files its merged PR changed is done by it, its worktree kept" \
   '[ "$(field O-5 state)" = "\"done\"" ] && [ "$(field O-5 done_by.pr)" = 886 ] && [ -d "$T/wt-O-5" ] && grep -qF "O-5: \"PR #886 merged\" holds, and #886 is not its own (PR #886 is on branch fix/other-886, not O-5'"'"'s branch feat/O-5), and its 1 commit(s) past main change only files #886 changed (ci.yml): recorded done by #886, no worker spawned; its worktree was left" <<< "$out"'
 check "one whose commits change a file its merged PR did not is its own work: left parked" '[ "$(field O-6 state)" = "\"parked\"" ] && [ "$(field O-6 done_by)" = null ]'
+check "DS-1967 AC1 a park on a PR that names another ticket and not this one is requeued once it merges, not recorded done" \
+  '[ "$(field O-7 state)" = "\"triaged\"" ] && [ "$(field O-7 done_by)" = null ] && [ "$(field O-7 merged_at)" = null ] && grep -qF "O-7: \"PR #889 merged\" holds, and #889 names O-9 and not O-7, so its own work is still to do: requeued" <<< "$out"'
+check "DS-1967 AC2 one whose merged PR names this ticket too is recorded done by it" '[ "$(field O-8 state)" = "\"done\"" ] && [ "$(field O-8 done_by.pr)" = 890 ]'
 check "#1290 a park on its own branch's PR merging is requeued as before" '[ "$(field O-2 state)" = "\"triaged\"" ] && grep -qF "O-2: \"PR #881 merged\" holds: requeued" <<< "$out"'
 check "DS-269 AC2 a worker's park records its condition" '[ "$(field C-1 state)" = "\"parked\"" ] && [ "$(field C-1 park.clears_when)" = "{\"kind\":\"pr-merged\",\"pr\":41}" ]'
 check "DS-563 AC3 an unreadable condition is kept for the decider to restate, and reported" \
