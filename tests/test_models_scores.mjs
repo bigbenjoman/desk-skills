@@ -135,6 +135,9 @@ const full = () => { const d = desk(); d.refresh(READING, { ...TERMS, details: K
   t('AC7 and then nothing changes', [d.refresh(rows).status, d.all().length], ['unchanged', 2]);
   t('and a correction to it is made in its place, under its own time and spellings', [d.refresh([rows[0], { ...rows[1], score: 63 }]).changed, d.all().length, d.find('Glint 3', 'max').as_of, d.find('Glint 3', 'max').harness], [1, 2, '2026-12-23T10:38:00Z', 'Claude Code']);
   t('a later reading goes by its source, version and harness too', [d.refresh([rows[0]], { date: '2026-12-25' }).took, ...['harness', 'version'].map((k) => d.find('Glint 3', 'high', '2026-12-25')[k]), d.find('Glint 3', 'high', '2026-12-25').source.url], [1, 'Claude Code', 'v2.1', doc.source.url]);
+  importBenchmarks(d.owner, JSON.stringify({ ...doc, source: { ...doc.source, url: 'https://artificialanalysis.ai/', licence: 'Later' }, as_of: '2026-12-26T08:00:00Z' }), { now: NOW + 1000 });
+  const held = d.all().length, high = () => d.find('Glint 3', 'high');
+  t('a correction to an earlier day keeps that day\'s address, under the terms recorded last', [d.refresh([{ ...rows[0], score: 59 }], {}, NOW + 2000).changed, d.all().length === held, figures(high())[0], high().source.url, high().source.licence], [1, true, 59, doc.source.url, 'Later']);
   for (const sha of new Set(d.all().flatMap((r) => r.documents))) withdraw(d.owner, sha, { now: NOW });
   t('AC5 terms taken out of force with their scores are not gone by', d.refresh(rows).status, 'refused');
 }

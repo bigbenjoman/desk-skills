@@ -72,10 +72,11 @@ const amount = (v) => Number.isFinite(v) && v >= 0;
 const oneOf = (...list) => (v) => list.includes(v);
 const texts = (v) => Array.isArray(v) && v.every(text) && new Set(v).size === v.length;
 const subscription = (v) => isObject(v) && Object.keys(v).length === 2 && Object.hasOwn(PROVIDER_OF, v.kind) && text(v.name);
-// An imported source (models-benchmarks.mjs) also says who to credit and when its rights end, null where they do not.
-const SOURCE = ['url', 'sha256', 'licence', 'attribution', 'rights_until'];
+// An imported source (models-benchmarks.mjs) also says who to credit and when its rights end, null where they do not,
+// and `archive`, the address of the copy it was read from, where that was a public archive's.
+const SOURCE = ['url', 'sha256', 'licence', 'attribution', 'rights_until', 'archive'];
 const source = (v) => within(v, SOURCE) && text(v.url) && /^[0-9a-f]{64}$/.test(v.sha256) && text(v.licence)
-  && (v.attribution === undefined || text(v.attribution)) && (v.rights_until == null || time(v.rights_until));
+  && (v.attribution === undefined || text(v.attribution)) && (v.rights_until == null || time(v.rights_until)) && (v.archive === undefined || text(v.archive));
 // What a local run was measured under. A figure its source does not give is null.
 const RUN = { host: text, build: text, agents: (v) => Number.isSafeInteger(v) && v > 0, context_per_agent: amount, weights_gb: amount, context_gb: amount };
 export const RUN_FIELDS = Object.keys(RUN);
