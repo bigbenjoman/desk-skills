@@ -128,8 +128,8 @@ const moved = run(['install', '--src', SRC], { DESK_CONFIG_ROOT: join(home, 'els
 t('another config root rebuilds Desk.app with it', [moved.code, /rebuilt/.test(moved.out), baked()?.configRoot], [0, true, join(home, 'elsewhere')]);
 t('back on the first config root, it rebuilds again', [/rebuilt/.test(run(['install', '--src', SRC]).out), baked()?.configRoot], [true, env.DESK_CONFIG_ROOT]);
 
-// ---- DS-1969: macOS refuses accessibility to a process whose bundle is gone, so a replaced bundle
-// stays while a copy of Desk still runs from it.
+// ---- a rebuild under a running Desk: macOS refuses accessibility to a process whose bundle is gone,
+// so a replaced bundle stays while a copy of Desk still runs from it.
 const running = (text) => writeFileSync(join(T, 'running'), text ?? '');
 const rebuild = (text, more) => { edit(text); return run(['install', '--src', SRC], more); };
 const beside = () => readdirSync(join(home, 'Applications')).filter((n) => n !== 'Desk.app');
@@ -141,7 +141,8 @@ t('DS-1969 AC4 a second rebuild keeps the bundle in use and removes the unused o
 t('DS-1969 AC3 an install with nothing to rebuild keeps a bundle still in use', [/unchanged/.test(run(['install', '--src', SRC]).out), keptBuilds()], [true, ['changed']]);
 running();
 t('DS-1969 AC3 an install with nothing to rebuild removes one no longer in use', [/unchanged/.test(run(['install', '--src', SRC]).out), beside()], [true, []]);
-t('DS-1969 where lsof cannot say, the replaced bundle is kept', [rebuild(`${original}// four\n`, { LSOF_FAILS: '1' }).code, keptBuilds()], [0, ['three']]);
+// Elsewhere /proc answers in lsof's place, so only macOS can fail to read the processes.
+if (process.platform === 'darwin') t('DS-1969 where lsof cannot say, the replaced bundle is kept', [rebuild(`${original}// four\n`, { LSOF_FAILS: '1' }).code, keptBuilds()], [0, ['three']]);
 t('DS-1969 and goes with the next rebuild once it can', [rebuild(`${original}// changed\n`).code, beside()], [0, []]);
 
 // ---- AC8: a failed build keeps the previous Desk.app

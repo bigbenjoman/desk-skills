@@ -24,6 +24,7 @@ import { spawnSync } from 'node:child_process';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
+import { fileHolders } from './ps-rows.mjs';
 import { platform } from './run-by.mjs';
 
 export const APP_ID = 'com.desk-skills.desk';
@@ -128,12 +129,10 @@ function build(src, paths, log) {
 // none of its windows until it restarts. So a replaced Desk.app stays while a process runs from it.
 const REPLACED = '.Desk.app.old';
 const replaced = () => (existsSync(appsDir()) ? readdirSync(appsDir()).filter((n) => n.startsWith(REPLACED)).map((n) => join(appsDir(), n)) : []);
-// Kept too where lsof could not say: with no process, it exits 1 and prints nothing.
+// Kept too where the processes cannot be read (fileHolders answers null).
 function inUse(app) {
   const exe = join(app, 'Contents', 'MacOS', 'Desk');
-  if (!existsSync(exe)) return false;
-  const r = spawnSync('lsof', ['-w', '-t', exe], { encoding: 'utf8', timeout: 20000 });
-  return !(r.status === 1 && !r.stdout.trim() && !r.stderr.trim());
+  return existsSync(exe) && fileHolders(exe)?.length !== 0;
 }
 function clearReplaced() {
   for (const app of replaced()) if (!inUse(app)) rmSync(app, { recursive: true, force: true });
