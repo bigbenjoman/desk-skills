@@ -75,6 +75,7 @@ vp 201 "$SHA201" "$CLEAN"
 rv_prs ac3 "201|feat/T-201|$SHA201|feat(rail): T-201 live classes|REVIEW_REQUIRED 0"
 rvloop; rvloop
 check "DS-433 AC3: where GitHub requires an approving review, a green cleanly reviewed feat PR stays held and needs-you asks" '[ -z "$(merged)" ] && [ "$(qf T-201 .merge_blocked)" = "approval: an approving review is required at d20111111: a person approves it before desk merges it" ]'
+check "a required review's note reads as an approval" 'note_is approve T-201'
 
 sed 's/| `autopilot-merge` | Merge batch PRs | `no` | `yes` |/| `autopilot-merge` | Merge batch PRs | `no` | `no` |/' "$T/config-rv.md" > "$T/config-rv-no.md"
 vp 201 "$SHA201" "$CLEAN"
@@ -303,6 +304,8 @@ check "the first loop with no answer and no stamp yet prints no shell error, and
 printf '%s %s\n' "$SHA221" "$(( $(date +%s) - 125 ))" > "$SD/unknown-221"
 out=$(DESK_CONFIG="$T/config-rv.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 MERGE_DRIVER_UNKNOWN_SECS=0 bash "$B/merge-driver.sh" --tickets "$RV_TICKETS" 2>&1)
 check "DS-856 AC5: past the limit with §3 pr-update-branch not yes, no repair is tried and the queue asks the person, saying none was permitted" '! grep -q "pr update-branch 221" "$T/gh.log" && [ "$(qf T-221 .merge_blocked)" = "merge ref: GitHub has not worked out whether #221 conflicts with its base at d22111111 for 2 minutes, and starts no run for that head; no repair was permitted, as §3 pr-update-branch is no: push a new commit (an empty one will do) for a fresh merge ref, or open a new PR from its branch" ] && echo "$out" | grep -q "#221 at d22111111 has had no mergeability answer from GitHub for 2 minutes"'
+check "a merge ref note reads as a commit to push" 'note_is push T-221'
+check "DS-1861 AC2: the driver's line says it waits for a commit, not that the person pushes it" 'echo "$out" | grep "#221 at d22111111 has had no mergeability answer" | grep -q "it waits for a new commit$" && ! echo "$out" | grep -q "#221 .*the person"'
 jq '.["221"].mergeState = "CLEAN"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 rvloop
 check "#752 once GitHub answers, the note and the record are cleared" '[ "$(qf T-221 .merge_blocked)" = null ] && [ ! -e "$SD/unknown-221" ]'

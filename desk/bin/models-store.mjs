@@ -202,8 +202,10 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
 // Every record revision `was` or one before it held, as last published.  -> [{ table, record }]
 const everRecorded = (was) => [...tablesOf(was.snapshot).flatMap(([table, rows]) => rows.map((record) => ({ table, record }))), ...was.retired];
 
+// The hash a revision records account `account` (loginAccount's key) of a `kind` subscription by.
+export const accountHash = (kind, account) => sha256(`${kind} ${account}`);
 // The account each listed subscription spends, hashed, by its kind and name; none where it cannot be read.
-const accountHashes = (subs) => new Map((subs.errors.length ? [] : subscriptionPools(subs)).filter((a) => a.account).flatMap((a) => a.names.map((n) => [`${a.kind} ${n}`, sha256(`${a.kind} ${a.account}`)])));
+const accountHashes = (subs) => new Map((subs.errors.length ? [] : subscriptionPools(subs)).filter((a) => a.account).flatMap((a) => a.names.map((n) => [`${a.kind} ${n}`, accountHash(a.kind, a.account)])));
 // The account each entitled pool is the allowance of, hashed, where it can be read.  -> { <pool id>: hash }
 function poolAccounts(entitlements, subs) {
   const hashes = accountHashes(subs);
@@ -293,6 +295,16 @@ export function amend(owner, make, { usage, now = Date.now() } = {}) {
     const problems = snapshotProblems(next, owner, { was: was.body ?? null });
     return problems.length ? { rev: null, changed: false, problems } : { rev: putNext(dir, owner, was, next, {}, now), changed: true, problems };
   });
+}
+
+// What `owner`'s revision in force says is theirs: each subscription it entitles a route to, as `<kind> <name>`, and
+// the account each one's pool was published for, hashed (accountHash), where it could be read then.
+//   -> { names: Set, accounts: Set }, or null where the revision cannot be read
+export function claimsOf(owner, { usage } = {}) {
+  const got = revisionNow(checkedDir(owner, usage), owner);
+  if (got.state === 'unreadable') return null;
+  const mine = got.body?.snapshot.entitlements ?? [];
+  return { names: new Set(mine.map((e) => `${e.subscription.kind} ${e.subscription.name}`)), accounts: new Set(mine.map((e) => got.body.accounts[e.pool_id]).filter(Boolean)) };
 }
 
 // ---- the read model ------------------------------------------------------------------------------------

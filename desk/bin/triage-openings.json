@@ -1,5 +1,4 @@
 {
-  "_comment": "How triage.sh's first pass and its challenge pass start their prompts. cache-report.mjs and desk-checkout's claude_activity.py both read this to tell a triage session. `writes` goes before the path each pass writes its JSON to: triage.sh puts it in both prompts, and control-plane-records.mjs finds the ticket's record by it.",
-  "openings": ["Triage ticket ", "A first triage pass put ticket "],
-  "writes": "Write ONLY this JSON to "
+  "_comment": "How triage.sh's first pass and its challenge pass start their prompts, the ticket's key next. cache-report.mjs, control-plane-records.mjs and desk-checkout's claude_activity.py read this to tell a triage session.",
+  "openings": ["Triage ticket ", "A first triage pass put ticket "]
 }

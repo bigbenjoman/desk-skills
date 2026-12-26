@@ -16,12 +16,15 @@ import { archivedStates } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { readDeciderLog, runTime } from './decider.mjs';
 import { BATCHES_DIR } from './desk-env.mjs';
-import { DECIDER_STATE, FOLLOW_STATE } from './prompt-openings.mjs';
+import { DECIDER_STATE, FOLLOW_STATE, SEMANTIC_OPENING } from './prompt-openings.mjs';
 import { readTriageRuns, sessionsIn } from './triage-runs.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
 import { lastResult } from './worker-cost.mjs';
 
-const TRIAGE_WRITES = JSON.parse(readFileSync(new URL('./triage-openings.json', import.meta.url), 'utf8')).writes;
+const TRIAGE_OPENINGS = JSON.parse(readFileSync(new URL('./triage-openings.json', import.meta.url), 'utf8')).openings;
+// What went before the record's path in the prompts of triage's Claude passes, from before it ran on Codex.
+// Their transcripts are still read; triage.sh writes it no more.
+const CLAUDE_TRIAGE_WRITES = 'Write ONLY this JSON to ';
 
 // Each caller's check: whether its records hold dollars, and whether it keeps only the latest record
 // per key (a ticket, a login, a Sentry issue).
@@ -54,10 +57,21 @@ export function recordOf({ caller, prompt, cwd, projects }) {
   const named = (path) => (path ? under(dirname(dirname(path)), basename(dirname(path)), basename(path)) : null);
   if (caller === 'usage probe') return [canon(projects)];
   if (caller === 'investigator') return cwd.endsWith('.tree') ? named(cwd.replace(/\.tree$/, '')) : null;
-  if (caller === 'triage') return named(after(prompt, TRIAGE_WRITES, /(?:\.challenge)?\.json\b/));
+  if (caller === 'triage') return named(after(prompt, CLAUDE_TRIAGE_WRITES,/(?:\.challenge)?\.json\b/));
   if (caller === 'decider') return under(after(prompt, `${DECIDER_STATE} (`, /[)\n]/), 'decider');
   if (caller === 'follow-steps') return under(after(prompt, FOLLOW_STATE, /[,\n]/), 'follow');
   return null;
+}
+
+// Whether `prompt` is one of triage's: its first pass, its challenge or a semantic check.
+export const isTriagePrompt = (prompt) => [...TRIAGE_OPENINGS, SEMANTIC_OPENING].some((o) => prompt.startsWith(o));
+// recordOf for a triage's Codex session, whose prompt names its ticket and no state folder: [] where no
+// state folder read into `recs` (readRecords') holds a triage of that ticket, else null, as runs.jsonl
+// keeps every run and so nothing says the session's own record went.
+export function codexTriageRecord(prompt, recs) {
+  const opening = TRIAGE_OPENINGS.find((o) => prompt.startsWith(o));
+  const ticket = opening ? /^\S+/.exec(prompt.slice(opening.length))?.[0] : /"ticket":"([^"]+)"/.exec(prompt)?.[1];
+  return !ticket || [...recs.triage.latest.keys()].some((path) => basename(path) === ticket) ? null : [];
 }
 
 // What a call's `--output-format json` output says of it: { session, usd }, each null where it left no

@@ -20,12 +20,12 @@
 // The supervisor runner, its status reader and turnOn are desk-q's too (`desk-q <repo> supervisor`).
 // DESK_SUPERVISOR_MJS and DESK_PLATFORM stand in for the script and the platform in tests.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { runOnce } from './build-memo.mjs';
-import { plistPath, readPlist, readUnit, unitPath } from './installed.mjs';
+import { loadLaunchd, plistPath, readPlist, readUnit, unitPath } from './installed.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const supervisorMjs = () => process.env.DESK_SUPERVISOR_MJS || join(HERE, 'supervisor.mjs');
@@ -63,39 +63,18 @@ export function unloadAgent(label, file) {
   rmSync(file, { force: true });
   return { ok: true, removed: was || had };
 }
-// The plist of a long-running desk job (desk-ui's server, desk-ptyd's daemon): `script` serve, in
-// desk's bin, started at load and kept alive, stdout and stderr to `log`. Loaded from a release folder,
-// the job runs through ~/.claude/desk/bin, so its next start loads the current release.
-export function agentPlist(label, { script, log }) {
+// Loads a long-running desk job (desk-ui's server, desk-ptyd's daemon) from `file`, by loadLaunchd's
+// rules: `script` serve, in desk's bin, started at load and kept alive, stdout and stderr to `log`.
+// Loaded from a release folder, the job runs through ~/.claude/desk/bin, so its next start loads the
+// current release.  -> loadLaunchd's { changed } | { error }
+export function loadAgent(label, file, { script, log, reload }) {
   const env = { PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
   for (const k of ['DESK_HOME', 'DESK_CONFIG_ROOT']) if (process.env[k]) env[k] = process.env[k];
   const dir = E.runBin() === HERE ? E.binDir() : HERE;
-  return plist({ Label: label, ProgramArguments: [process.execPath, join(dir, script), 'serve'], EnvironmentVariables: env,
-    RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5, StandardOutPath: log, StandardErrorPath: log });
-}
-// Writes agentPlist's job to `file` and bootstraps it. The caller unloads any job of that label first.
-// -> { ok: true } | { ok: false, error }.
-export function loadAgent(label, file, opts) {
-  mkdirSync(dirname(file), { recursive: true });
-  mkdirSync(dirname(opts.log), { recursive: true });
-  writeFileSync(file, agentPlist(label, opts));
-  const r = launchctl('bootstrap', launchdDomain(), file);
-  return r.status === 0 ? { ok: true } : { ok: false, error: `launchctl bootstrap ${launchdDomain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}` };
-}
-// A launchd job as plist XML: what supervisor.mjs and desk-ui.mjs write to ~/Library/LaunchAgents.
-const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-function plistValue(v, pad) {
-  if (typeof v === 'boolean') return `${pad}<${v}/>`;
-  if (typeof v === 'number') return `${pad}<integer>${v}</integer>`;
-  if (Array.isArray(v)) return `${pad}<array>\n${v.map((x) => plistValue(x, `${pad}\t`)).join('\n')}\n${pad}</array>`;
-  if (v && typeof v === 'object') {
-    const rows = Object.entries(v).map(([k, x]) => `${pad}\t<key>${xml(k)}</key>\n${plistValue(x, `${pad}\t`)}`);
-    return `${pad}<dict>\n${rows.join('\n')}\n${pad}</dict>`;
-  }
-  return `${pad}<string>${xml(v)}</string>`;
-}
-export function plist(job) {
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${plistValue(job, '')}\n</plist>\n`;
+  mkdirSync(dirname(log), { recursive: true });
+  return loadLaunchd({ Label: label, ProgramArguments: [process.execPath, join(dir, script), 'serve'], EnvironmentVariables: env,
+    RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5, StandardOutPath: log, StandardErrorPath: log },
+  file, { loaded: () => agentLoaded(label), reload });
 }
 export const systemctl = (...args) => spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8' });
 // `exit` is a loaded agent's last run's exit, as { code, why } with launchctl's name for the code

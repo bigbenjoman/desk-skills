@@ -1,6 +1,6 @@
 // suite: model router recommendation (control and Jev arms over one eligibility snapshot)
 // layer: L1
-// covers: desk/bin/model-router.mjs desk/bin/model-windows.mjs desk/bin/model-windows.json
+// covers: desk/bin/model-router.mjs desk/bin/local-inference.mjs desk/bin/model-windows.mjs desk/bin/model-windows.json
 // Hand-written policies, snapshots and assessments go through the two arms: ties, route identity,
 // confidence below the threshold, each eligibility failure, a changed snapshot and a deliberate
 // disagreement. Standing is injected, but for readStanding's own cases, which read a scratch key file,
@@ -184,6 +184,26 @@ t('readStanding: an endpoint route with no bench row is unpassed', readStanding(
   t('readStanding: a passed endpoint with room in its allowance is ok', JSON.stringify(read(ledger('empty.jsonl'))), '{"allowance":"ok","bench":"passed"}');
   t('readStanding: a spent allowance is exhausted', read(ledger('spent.jsonl', { allowance: 0.3 }), { cap: 0.4, reserve: 10 }).allowance, 'exhausted');
   t('readStanding: an allowance that cannot be read (a run with none recorded) is unusable, never exhausted', read(ledger('unknown.jsonl', { why: 'no usage in the response' })).allowance, 'unusable');
+}
+
+// --- DS-1901: a route on a computer of the person's own ---------------------------------------------
+{
+  const FACTS = { licence: 'MIT', host: 'studio', host_key: `SHA256:${'A'.repeat(43)}`, boundary: 'owner-network', context_tokens: 200000 };
+  const LOCAL = 'local/open-coder@claude-code:high';
+  const local = (facts, over = {}) => cand({ provider: 'local', model: 'open-coder', ...(facts ? { local: { ...FACTS, ...facts } } : {}), ...over });
+  const excluded = (facts) => { const p = load(block({ candidates: [local(facts)], rules: [] })); return eligibility(p.policy, takeSnapshot(p, { now: NOW, rows: [] }))[0].excluded.join(); };
+  t('DS-1901 AC3 a local route with every fact known is still inactive', excluded({}), 'local_inactive');
+  t('DS-1901 AC2 an unknown licence', excluded({ licence: null }), 'licence_unknown,local_inactive');
+  t('DS-1901 AC2 an unknown host identity', excluded({ host_key: null }), 'host_unpinned,local_inactive');
+  t('DS-1901 AC2 an unknown data boundary', excluded({ boundary: 'anywhere' }), 'boundary_unknown,local_inactive');
+  t('DS-1901 AC2 no facts at all', excluded(null), 'context_unknown,licence_unknown,host_unpinned,boundary_unknown,local_inactive');
+  t('DS-1901 a context per agent under the policy\'s', excluded({ context_tokens: 100000 }), 'context_insufficient,local_inactive');
+  t('DS-1901 a fact of the wrong type, one nobody knows, or local facts on another provider refuse the policy',
+    [local({ licence: 1 }), local({ ssh: 'studio' }), cand({ local: FACTS })].map((c) => checkPolicy(block({ candidates: [c], rules: [] })).invalid).join(), 'candidates,candidates,candidates');
+  const first = load(block({ candidates: [local({}), cand()], rules: [{ id: 'local-first', when: { complexity: ['low'] }, prefer: LOCAL }] }));
+  const r = run(first, takeSnapshot(first, { now: NOW, rows: [], standing: (c, at, o) => (c.provider === 'local' ? readStanding(c, at, o) : unread()) }), jev('low', 0.9));
+  t('DS-1901 AC3 neither the order nor a rule picks a local route', `${r.control.route} ${r.jev.route} ${r.jev.reason}`, `${OPUS} ${OPUS} order`);
+  t('DS-1901 AC3 nor does being the configured fallback', JSON.stringify(run(P, S, null, { fallback: LOCAL }).jev), '{"status":"fallback","route":null,"reason":"local_inactive","parts":null}');
 }
 
 // --- AC3: unavailable classification and the threshold ---------------------------------------------

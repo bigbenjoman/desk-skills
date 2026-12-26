@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { AGENTS, runningVersion } from './installed.mjs';
 import { isDir, loginEnv, tilde } from './logins.mjs';
-import { agentLoaded, agentPlist, launchctl, launchdDomain as domain, loadAgent, platform, unloadAgent } from './run-by.mjs';
+import { loadAgent, platform, unloadAgent } from './run-by.mjs';
 import { npmInstall, readStamp, rebuild, stage, step, swapIn } from './desk-app.mjs';
 
 export const LABEL = 'com.desk-skills.ptyd';
@@ -341,9 +341,6 @@ function build(src, hash, had) {
   });
 }
 
-const loaded = () => agentLoaded(LABEL);
-const job = () => ({ script: 'desk-ptyd.mjs', log: logFile() });
-
 export function install(src) {
   if (platform() !== 'darwin') { console.log('desk-ptyd: skipped: Desk\'s terminals run under macOS launchd only'); return 0; }
   if (!src || !existsSync(join(src, 'package-lock.json'))) { console.error(`desk-ptyd: no ptyd source at ${src ?? '(none given)'}`); return 2; }
@@ -351,17 +348,10 @@ export function install(src) {
   const had = !!loadPty();
   const failed = (!had || readStamp(join(ptydDir(), 'source-hash')) !== hash) && !build(src, hash, had);
   if (failed && !had) return 1;
-  const same = existsSync(plistFile()) && readFileSync(plistFile(), 'utf8') === agentPlist(LABEL, job());
-  let said;
-  if (same && loaded()) said = `${LABEL} already running; its terminals keep running`;
-  else {
-    if (loaded()) launchctl('bootout', `${domain()}/${LABEL}`);
-    const r = loadAgent(LABEL, plistFile(), job());
-    if (!r.ok) { console.error(`desk-ptyd: ${r.error}`); return 1; }
-    said = `${LABEL} loaded (${tilde(socketPath())})`;
-  }
+  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ptyd.mjs', log: logFile() });
+  if (r.error) { console.error(`desk-ptyd: ${r.error}`); return 1; }
   if (failed) return 1;
-  console.log(`desk-ptyd: ${said}`);
+  console.log(`desk-ptyd: ${r.changed ? `${LABEL} loaded (${tilde(socketPath())})` : `${LABEL} already running; its terminals keep running`}`);
   return 0;
 }
 

@@ -76,7 +76,7 @@ check "the CLI with evidence runs needs-you.mjs record (refused here: no such re
 # Route 5: queue.mjs requeue.
 before=$(sum); q requeue M-1
 check "queue.mjs requeue is refused"                                      '[ $rc -ne 0 ] && [[ "$out" == *"M-1 is done on PR #3943, which is still open"* ]] && [ "$(sum)" = "$before" ]'
-check "queue.mjs requeue names the needs-you answer route"               '[[ "$out" == *"held on review gaps only the person settles"* ]] && [[ "$out" == *"$ROUTE \"<answer>\""* ]]'
+check "queue.mjs requeue names the needs-you answer route"               '[[ "$out" == *"held on review gaps only a person settles"* ]] && [[ "$out" == *"$ROUTE \"<answer>\""* ]]'
 check "and not the pass's own fix try"                                    '[[ "$out" != *"the next pass sends it its conflict or check fix try"* ]]'
 
 # A ready PR stuck on a tagged gap is held on it the same way.

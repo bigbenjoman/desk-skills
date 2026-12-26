@@ -3,6 +3,7 @@
 // measure, one section each of the batch's log-fingerprints.json) and the levers build (levers-view.mjs).
 // A store is one JSON file written whole through a rename: { v, <section>: { <id>: { sig, ...read } } }.
 // A store that cannot be read is empty, so every log is read as though none had been, and nothing is lost.
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { writeJsonAtomic } from './dir-lock.mjs';
@@ -17,6 +18,10 @@ export function fingerprintOf(file) {
 
 // The fingerprint of a set of logs: each one's name and fingerprint, in name order.
 export const logsPrint = (files) => JSON.stringify(files.map((f) => [basename(f), fingerprintOf(f)]).sort((a, b) => a[0].localeCompare(b[0])));
+
+// The fingerprint of a view's inputs: each file's path and fingerprint, and `extra`, what else it is built
+// from, hashed (levers-refresh.mjs, unblock-view.mjs).
+export const inputsPrint = (files, extra = []) => createHash('sha256').update([...extra, ...files.map((f) => `${f}\t${fingerprintOf(f) ?? '-'}`)].join('\n')).digest('hex').slice(0, 16); // cut-ok: a hash
 
 function readStore(path) {
   try {

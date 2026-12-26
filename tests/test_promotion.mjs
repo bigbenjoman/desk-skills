@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { checkin, promote, DEFAULT_TIMES } from '../desk/bin/digest.mjs';
 import { promotionRef, promotionFor, rangeCommits, personSteps, urgentPromotion, promotionSlot, recordOffered,
   standingPromotion, standingText, standingOn, readPromotionState, goPromote, recordGo, promoteApproved, promotionCommand, promotedAlready, clearRefused } from '../desk/bin/promotion.mjs';
+import { keptIn } from '../desk/bin/pass/pr-changes.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -124,6 +125,28 @@ t('a pass with no newly merged PR reads nothing', calls.length, before);
 recordOffered(U.state, { from: FROM, to: TO });
 t('AC7 the evening question ends the carried push', urgent([13], fakeExec({ log: brokenLog })), null);
 t('an ordinary merge is not pushed', urgentPromotion({ inputs: inputs({ slug: 'acme__v' }), state: repo('acme__v').state, dir, merged: [11], exec: fakeExec() }), null);
+
+// DS-1915 AC1: a pass answers a range's PRs from what an earlier pass read of them, until one changes.
+{
+  const W = repo('acme__w');
+  const cache = join(root, 'cache');
+  const updated = { 11: '2026-10-20T08:00:00Z', 13: '2026-10-20T08:00:00Z' };
+  // The newest-updated PRs as GitHub gives them to the change read.
+  const changes = () => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify(Object.entries(updated).map(([n, at]) => ({ number: Number(n), state: 'closed', merged_at: at, updated_at: at, head: { ref: `b${n}` } })))}` });
+  const seen = [];
+  const views = () => seen.splice(0).filter((c) => c.startsWith('gh pr view')).map((c) => c.split(' ')[3]).join(',');
+  // Each call is a pass of its own: a fresh reader on the same files.
+  const inPass = (merged, prs = PRS) => urgentPromotion({ inputs: inputs({ slug: 'acme__w' }), state: W.state, dir, merged, exec: fakeExec({ log: brokenLog, prs, calls: seen }),
+    kept: (r, args, read) => keptIn(cache, r, { run: changes }).through(args, read, { proven: true }) });
+  const quiet = { ...PRS, 13: { ...PRS[13], body: body('- CI green') } };
+  inPass([11], quiet);
+  t('DS-1915 the first pass to see a merge reads each PR of the range', views(), '11,13');
+  inPass([11, 13], quiet);
+  t('DS-1915 AC1 a later pass that sees another merge reads none that has not changed', views(), '');
+  updated[13] = new Date().toISOString();
+  const told = inPass([11, 13, 14]);
+  t('DS-1915 one edited since is read again, and its production-broken line is still found', `${views()} ${/fix #13 merged/.test(told?.push.text)}`, '13 true');
+}
 
 // DS-1164: the standing item. A fake git and gh: main at `to`, its checks and status as given.
 const NEWER = 'e'.repeat(40);

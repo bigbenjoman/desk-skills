@@ -188,6 +188,24 @@ export function nextCap(prev, r, rows, cap, now, def = cap) {
   return { state: state({ low, last: c }), change: c, why: c.why };
 }
 
+// What one job whose model runs on another computer reserves: its worker's place and memory where the
+// worker runs, and its agent's place and context on the inference host. They are two reservations, each
+// counted against its own computer and released on its own, so the cap above never counts a model's memory.
+//   -> { worker, inference }, each { on, slots, memory_gb }
+export const jobReservations = ({ worker, inference }) => ({
+  worker: { on: worker.host, slots: 1, memory_gb: worker.memory_gb },
+  inference: { on: inference.host, slots: 1, memory_gb: inference.memory_gb },
+});
+// Why reservation `want` does not fit in `pool` ({ on, slots, memory_gb }) beside those `held` there, or
+// null. A figure nobody measured is `capacity_unknown`, never room.
+export function reservationWhy(want, pool, held) {
+  if (want.on !== pool.on) return 'wrong_host';
+  if (![want.memory_gb, pool.slots, pool.memory_gb].every((n) => Number.isFinite(n) && n >= 0)) return 'capacity_unknown';
+  const used = (k) => held.reduce((n, r) => n + r[k], 0);
+  if (used('slots') + want.slots > pool.slots) return 'slots_full';
+  return used('memory_gb') + want.memory_gb > pool.memory_gb ? 'memory_full' : null;
+}
+
 // The autopilot-concurrency value for a new cap: the default kept (nextCap's state.def), at most the cap.
 export const capValue = (def, to) => `${Math.min(def, to)} / ${to}`;
 // The line the pass and desk-q show for a change.

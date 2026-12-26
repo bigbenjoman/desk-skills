@@ -1,0 +1,22 @@
+{
+  "supervised": true,
+  "tickets": {
+    "PN-1": { "key": "PN-1", "state": "parked", "park": { "question": "design not snapshotted: https://claude.ai/public/artifacts/aaaa-1: snapshot it from a session that can read it (/desk-admit does), or have it shared with that subscription, then resume", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-2": { "key": "PN-2", "state": "parked", "park": { "question": "design not snapshotted: https://claude.ai/public/artifacts/aaaa-1: snapshot it from a session that can read it (/desk-admit does), or have it shared with that subscription, then resume", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-3": { "key": "PN-3", "state": "parked", "park": { "question": "design not snapshotted: https://claude.ai/public/artifacts/bbbb-2: snapshot it from a session that can read it (/desk-admit does), or have it shared with that subscription, then resume", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-4": { "key": "PN-4", "state": "parked", "park": { "question": "design not snapshotted: https://claude.ai/public/artifacts/bbbb-2, https://claude.ai/public/artifacts/cccc-3: snapshot it from a session that can read it (/desk-admit does), or have it shared with that subscription, then resume", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-5": { "key": "PN-5", "state": "parked", "park": { "question": "design not snapshotted: https://claude.ai/public/artifacts/cccc-3: snapshot it from a session that can read it (/desk-admit does), or have it shared with that subscription, then resume", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-6": { "key": "PN-6", "state": "parked", "park": { "question": "lane D — its canvas is not on feat/PN-6: save https://claude.ai/public/artifacts/dddd-4 there (desk-design save), or snapshot it", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-7": { "key": "PN-7", "state": "parked", "park": { "question": "lane D — its canvas is not on feat/PN-7: save https://claude.ai/public/artifacts/eeee-5 there (desk-design save), or snapshot it", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-8": { "key": "PN-8", "state": "parked", "held_by": "PN-1", "park": { "question": "held by orchestrator: blocked by PN-1 — starts once their PRs merge", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-9": { "key": "PN-9", "state": "parked", "held_by": "PN-2", "park": { "question": "held by orchestrator: blocked by PN-2 — starts once their PRs merge", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-10": { "key": "PN-10", "state": "parked", "held_by": "PN-3", "park": { "question": "held by orchestrator: blocked by PN-3 — starts once their PRs merge", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-11": { "key": "PN-11", "state": "parked", "held_by": "PN-4|PN-5", "park": { "question": "held by orchestrator: blocked by PN-4, PN-5 — starts once their PRs merge", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-12": { "key": "PN-12", "state": "parked", "held_by": "PN-6", "park": { "question": "held by orchestrator: blocked by PN-6 — starts once their PRs merge", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-13": { "key": "PN-13", "state": "parked", "held_by": "PN-7", "park": { "question": "held by orchestrator: blocked by PN-7 — starts once their PRs merge", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-14": { "key": "PN-14", "state": "parked", "held_by": "PN-8", "park": { "question": "held by orchestrator: blocked by PN-8 — starts once their PRs merge", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-15": { "key": "PN-15", "state": "parked", "held_by": "PN-11", "park": { "question": "held by orchestrator: blocked by PN-11 — starts once their PRs merge", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-16": { "key": "PN-16", "state": "parked", "held_by": "PN-15", "park": { "question": "held by orchestrator: blocked by PN-15 — starts once their PRs merge", "since": "2026-12-20T09:00:00.000Z" } },
+    "PN-17": { "key": "PN-17", "state": "done", "result": { "pr": 70 }, "merged_at": "2026-12-19T09:00:00.000Z", "pr_status": { "pr": 70, "state": "MERGED" } }
+  }
+}

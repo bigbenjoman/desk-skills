@@ -27,6 +27,7 @@ const repo = (slug, port, tickets) => {
   mkdirSync(root, { recursive: true });
   mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
   writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
+    `## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | \`Avery Dev\` |\n\n` +
     `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${root}\` |\n\n` +
     `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${port}\` |\n| Autopilot worker concurrency | \`2 / 3\` | \`2 / 3\` |\n| Check-in times | \`08:00, 17:00\` | \`03:07, 21:43\` |\n`);
   mkdirSync(join(process.env.DESK_HOME, 'repos', slug), { recursive: true });
@@ -40,7 +41,11 @@ repo('acme__studia-web', 3700, {
   'SV-3846': { ...parked('SV-3846', 'Keep the old route or redirect it?', 2), draft_pr: 2701 },
   'SV-4021': parked('SV-4021', 'PRODUCTION BROKEN: course player 500s for every SCORM 1.2 package', 0.25),
 });
-repo('acme__desk-skills', 3800, { 'DS-1': parked('DS-1', 'Use the cached embeddings or rebuild them?', 7) });
+// DS-9 is assigned to someone else, so it is their step (DS-1861).
+repo('acme__desk-skills', 3800, { 'DS-1': parked('DS-1', 'Use the cached embeddings or rebuild them?', 7), 'DS-9': parked('DS-9', 'Which plan name goes on the invoice?', 6) });
+const TRIAGE = join(HOME, '.desk-autopilot', 'acme__desk-skills', 'triage');
+mkdirSync(TRIAGE, { recursive: true });
+writeFileSync(join(TRIAGE, 'DS-9.json'), JSON.stringify({ ticket: 'DS-9', assignee: 'Chris Anthony' }));
 
 // Every file under desk's state, with its last write.
 const STATE = [process.env.DESK_HOME, join(HOME, '.desk-autopilot')];
@@ -82,7 +87,8 @@ t('the Inbox needs the window signed in', (await call('GET', '/api/inbox')).stat
 const before = files();
 const first = await inbox();
 const after = files();
-const want = listItems({ settle: false, reads: null });
+const all = listItems({ settle: false, reads: null }), want = { ...all, items: all.items.filter((i) => !i.theirs) };
+t('DS-1861 AC2 another person\'s step is in needs-you\'s list, and not in the Inbox', [all.items.filter((i) => i.theirs).map((i) => i.key), first.items?.some((i) => i.key === 'DS-9')], [['DS-9'], false]);
 t('AC1 the Inbox lists needs-you\'s items, in its order', first.items?.map((i) => i.id), want.items.map((i) => i.id));
 t('AC1 each item carries its key, kind, repo and waited time', first.items?.map((i) => [i.key, i.kind, i.repo, i.waited_s > 0]),
   want.items.map((i) => [i.key, i.kind, i.repo, true]));

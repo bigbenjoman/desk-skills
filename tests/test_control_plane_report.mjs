@@ -10,6 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { rangeWindow } from '../desk/bin/cache-report.mjs';
 import { controlPlane, daysOf, reconcile, reportText, windowOf } from '../desk/bin/control-plane-report.mjs';
+import { semanticPrompt } from '../desk/bin/triage-checker.mjs';
+import { runRow } from '../desk/bin/triage-runs.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -69,7 +71,8 @@ t('AC3 follow-steps with a dollar gap', check(4, 'follow-steps'), ['not reconcil
 t('AC3 investigators reconcile', check(3, 'investigator'), ['reconciled', null]);
 t('AC3 investigators with a dollar gap', check(5, 'investigator'), ['not reconciled', '$0.50 in transcripts, $0.40 recorded']);
 
-// ---- AC4: triage's count against its stream logs and call records
+// ---- AC4: triage's count against its stream logs and call records, for the Claude passes it ran on before
+// Codex (its Codex calls: DS-1864 below)
 t('AC4 both passes in the log and the call record reconcile', check(3, 'triage'), ['reconciled', null]);
 t('AC4 a call record past the transcripts does not, with both counts', check(4, 'triage'), ['not reconciled', '1 call(s) in transcripts, 2 recorded']);
 
@@ -243,6 +246,47 @@ const going = of(scene('runs-going', {
   'state/triage/DS-1.log': [{ type: 'system', subtype: 'init', session_id: 'tri-d' }, { type: 'assistant', timestamp: '2026-11-03T18:00:00.000Z' }],
 }));
 t('DS-1657 a ticket\'s run with no row yet is counted from its log', [rowsOf(going), going.days[0].rows.map((r) => [r.check.state, r.check.why])], [[['triage', 2, 2]], [['reconciled', null]]]);
+
+// ---- triage on Codex: its sessions in the login's own logs, and its row as triage.sh writes one, from the
+// log triage-route.mjs left. Two semantic checks, the first pass and a challenge.
+const TICKET_KEY = 'DS-1';
+const PASSES = [['chk-1', semanticPrompt({ version: 1, ticket: TICKET_KEY, kind: 'scope' })], ['chk-2', semanticPrompt({ version: 1, ticket: TICKET_KEY, kind: 'prior-art' })],
+  ['first', `Triage ticket ${TICKET_KEY} in acme/widgets. Read-only: change nothing`], ['chal', `A first triage pass put ticket ${TICKET_KEY} in lane C, which means it will be parked`]];
+const codexTriage = (id, prompt, ts, tokens = 50000) => {
+  const [meta, ...rest] = codexLog(prompt, ts, '/x/repo', tokens);
+  return [{ ...meta, payload: { ...meta.payload, id } }, ...rest];
+};
+const triageFiles = (ids, { at = same, over = {} } = {}) => Object.fromEntries(PASSES.filter(([id]) => ids.includes(id))
+  .map(([id, prompt]) => [`codex/${LOGS}/rollout-1-${id}.jsonl`, codexTriage(id, prompt, at, over[id])]));
+const callLog = (ids) => ids.map((id) => JSON.stringify({ type: 'desk_call', call_id: `call-${id}`, session_id: id, runner: 'codex' })).join('\n');
+const triageRow = (name, ids) => {
+  scene(name, { [`state/triage/${TICKET_KEY}.log`]: callLog(ids) });
+  return runRow({ ticket: TICKET_KEY, started: same, calls: ids.length, log: join(T, name, `state/triage/${TICKET_KEY}.log`), rc: 1 });
+};
+const ALL = PASSES.map(([id]) => id);
+const person = { 'a/projects/p/w.jsonl': said('fix this', same, { entrypoint: 'cli' }) };
+const checksOf = (r) => r.days.flatMap((d) => d.rows.map((x) => [x.caller, x.check.state, x.check.why]));
+
+const onCodex = of(scene('codex-triage', { ...person, ...triageFiles(ALL), 'state/triage/runs.jsonl': [triageRow('codex-triage', ALL)] }));
+t('DS-1864 every Codex triage call is triage\'s, at its dollars, reconciled with its row, and none is codex: other',
+  [rowsOf(onCodex), checksOf(onCodex), onCodex.other], [[['triage', 4, 2]], [['triage', 'reconciled', null]], []]);
+const alone = of(scene('codex-triage-alone', { ...triageFiles(ALL), 'state/triage/runs.jsonl': [triageRow('codex-triage-alone', ALL)] }));
+t('DS-1864 a day with no Claude transcript still prints its triage row, and its dollars a day', [/^ {2}2026-11-03 .*missing: no Claude transcript under any login$/m.test(reportText(alone)),
+  /^ {2}\s+triage\s+4\s+\$2\.00\s+4\s+- {2}reconciled$/m.test(reportText(alone)), /^ {2}triage\s+4\s+\$2\.00\s+\$2\.00$/m.test(reportText(alone))], [true, true, true]);
+t('DS-1864 a Codex triage call its row does not hold does not reconcile, with both counts',
+  checksOf(of(scene('codex-triage-short', { ...person, ...triageFiles(ALL), 'state/triage/runs.jsonl': [triageRow('codex-triage-short', ALL.slice(1))] }))), [['triage', 'not reconciled', '4 call(s) in transcripts, 3 recorded']]);
+t('DS-1864 a call with no reading of its cost is counted, and its row\'s dollars say so', (() => {
+  const r = of(scene('codex-triage-unread', { ...person, ...triageFiles(['first', 'chal'], { over: { chal: 0 } }), 'state/triage/runs.jsonl': [triageRow('codex-triage-unread', ['first', 'chal'])] }));
+  return [rowsOf(r), /^ {2}2026-11-03\s+triage\s+2\s+\$0\.50\+ /m.test(reportText(r))];
+})(), [[['triage', 2, 0.5]], true]);
+t('DS-1864 a call is triage\'s by its id in a row, whatever its prompt', rowsOf(of(scene('codex-triage-id', { ...person,
+  [`codex/${LOGS}/rollout-1-first.jsonl`]: codexTriage('first', 'Some other prompt', same), 'state/triage/runs.jsonl': [triageRow('codex-triage-id', ['first'])] }))), [['triage', 1, 0.5]]);
+t('DS-1864 a Codex triage whose state folder is gone is pruned', checksOf(of(scene('codex-triage-gone', { ...person, ...triageFiles(ALL) }))), [['triage', 'pruned', 'the record of 4 of 4 call(s) removed']]);
+// Begun two minutes before the window: its row is dated by its session, so it is no call of the first day.
+t('DS-1864 a Codex triage begun before the window is no call of its first day', rowsOf(of(scene('codex-triage-late', { ...person,
+  ...triageFiles(['first'], { at: iso(midnight - 120000) }), 'state/triage/runs.jsonl': [{ ...triageRow('codex-triage-late', ['first']), at: iso(midnight + 1000) }] }))), []);
+t('DS-1864 an older review row that names no log does not take a triage\'s', rowsOf(of(scene('codex-triage-review', { ...person, ...triageFiles(['first']),
+  'state/triage/runs.jsonl': [triageRow('codex-triage-review', ['first'])], 'state/codex-review-calls.jsonl': [{ at: '2026-11-03T12:00:01.000Z', role: 'review', checkout: '/x/repo' }] }))), [['triage', 1, 0.5], ['codex: review', 1, null]]);
 
 // ---- AC10: missing, not zero
 t('AC10 a day with no transcript is missing', [day(8).missing, /^ {2}2026-11-08\s+-\s+-\s+-\s+-\s+- {2}missing: no transcript under any login$/m.test(text)], [true, true]);

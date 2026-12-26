@@ -218,6 +218,16 @@ const lastCall = () => { const call = JSON.parse(readFileSync(stubLog, 'utf8').t
   const s = worker('run', { STUB_FAIL: 'stream disconnected', STUB_SIGNIN: 'Not logged in' });
   const p2 = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
   t('AC7 signed out waits with the sign-in command', `${s.status} ${p2.codex_wait?.kind} ${/codex login/.test(p2.question)}`, '0 signed-out true');
+  // A login held after slow starts: codex never runs, and the ticket waits for the hold to lift by itself.
+  const until = Date.now() + 600_000;
+  writeFileSync(join(codexHome, '.desk-slow-starts'), j({ count: 3, at: Date.now(), until, slug: null }));
+  const h = worker('run');
+  const p3 = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
+  t('DS-1936 AC2 a run that meets a hold after slow starts waits, and a pass starts it again once it lifts',
+    j([h.status, p3.codex_wait?.kind, workerMarkers(h.stdout).filter(([k]) => k === 'AUTOPILOT_PARK_CLEARS_WHEN').map(([, v]) => v)]), j([0, 'held', [`after ${new Date(until).toISOString()}`]]));
+  const hp = worker('preflight', {}, ['--probe', 'true']);
+  t('DS-1936 AC2 and its preflight says so on the held line', `${hp.status} ${/^\[preflight\] held: .* is held until /m.test(hp.stdout)}`, '1 true');
+  rmSync(join(codexHome, '.desk-slow-starts'));
   const f = worker('run', { STUB_FAIL: 'panic' });
   t('any other failure says so and exits 1', `${f.status} ${/\[codex-worker\] FAILED: codex exited 1: .*panic/.test(f.stdout)}`, '1 true');
   // DS-1274: it closes with a result event, so the pass reads it as ended, not as a worker killed mid-run

@@ -124,6 +124,9 @@ t('DS-409 and weekly pacing still reads its 7-day window', JSON.stringify(P.newe
   log(B, 'B-1', [both(win(0.2, 4 * HOUR), win(0.4, 2 * DAY))]);
   t('DS-1448 AC6 unit: a reading of the two windows alone is the shape it always was', JSON.stringify(Object.keys(reading())), '["five_hour","seven_day","at","none"]');
 }
+// A window only an older log can give keeps that log's time, so its age is not the newest log's.
+log(B, 'B-1', [bare({ five_hour: { status: 'allowed' }, seven_day: win(0.4, 2 * DAY) })]);
+t('DS-1829 a window read from an older log than the newest carries its own time', [reading().five_hour?.utilization, Object.keys(reading().older ?? {}).join(), Math.round((reading().at - reading().older?.five_hour) / HOUR)].join(' '), '0.2 five_hour 1');
 // A log over the 1 MB tail: the tail's newest reading, and the whole log when the tail has none.
 const filler = Array(12000).fill(JSON.stringify({ type: 'user', pad: 'x'.repeat(100) }));
 log(A, 'A-1', [event(0.3, resetIn(real, 2 * DAY)), ...filler, event(0.45, resetIn(real, 2 * DAY)), ...filler.slice(0, 10)]);

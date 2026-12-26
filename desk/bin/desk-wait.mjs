@@ -70,6 +70,9 @@ const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env(?:-cli)?
 const WAIT_CLIENT = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease\.mjs|admission\.mjs|desk-env(?:-cli)?\.mjs\s+(?:get|machine)|locked-run\.mjs\s+bound)(?:\s|$)/;
 // What a waiting with-lock.sh blocks on: the lock, the pause between rounds, the lease broker's take.
 const BLOCKING = /^(?:\S*\/)?(?:flock|sleep)(?:\s|$)|^(?:\S*\/)?node\s+(?:\S*\/)?slot-lease\.mjs\s+take(?:\s|$)/;
+// A process ps can name but give no command line for, as it starts or exits, often on a loaded machine:
+// `(node)` on macOS, `[node]` on Linux.
+const UNNAMED = /^(?:\([^()]*\)|\[[^[\]]*\])$/;
 // How long a stopped queued run is followed until its wrappers have exited, and how often it is read.
 export const STOP_FOLLOW_MS = 10_000;
 const STOP_POLL_MS = 250;
@@ -94,7 +97,8 @@ export function treeOf(pids, procs) {
 // 'waiting' while a with-lock.sh wrapper and its helpers are all there is, timed from the oldest
 // wrapper, with the wrappers to stop and whether it waits on the light or the browser lock; else
 // 'started' with the topmost process that is not a waiter (the command), or the topmost of all where
-// only the shell is left between steps.
+// only the shell is left between steps. Beside a wrapper, an unnamed process does not show the command
+// has started; the wait it leaves is marked `unnamed`, since it may be the command starting.
 export function standing(run) {
   if (!run.length) return { state: 'done' };
   const top = (ps) => ps.find((p) => !ps.some((q) => q.pid === p.ppid)) ?? ps[0];
@@ -102,12 +106,13 @@ export function standing(run) {
   // the command is never their child. Not any other desk-env-cli.mjs call's: `desk-env workspace-test` runs
   // the suite.
   const helped = treeOf(run.filter((p) => WAIT_CLIENT.test(p.args)).map((p) => p.pid), run);
-  const cmd = run.filter((p) => !isWaiter(p.args) && !helped.has(p.pid));
-  if (cmd.length) return { state: 'started', pid: top(cmd).pid };
+  const others = run.filter((p) => !isWaiter(p.args) && !helped.has(p.pid));
   const wrappers = run.filter((p) => WRAPPER.test(p.args) || BROWSER.test(p.args));
+  const cmd = wrappers.length ? others.filter((p) => !UNNAMED.test(p.args)) : others;
+  if (cmd.length) return { state: 'started', pid: top(cmd).pid };
   if (!wrappers.length) return { state: 'started', pid: top(run).pid };
   const seconds = Math.max(0, ...wrappers.map((p) => etimeSeconds(p.etime) ?? 0));
-  return { state: 'waiting', seconds, wrappers: wrappers.map((p) => p.pid), light: wrappers.some((p) => LIGHT.test(p.args)), browser: wrappers.some((p) => BROWSER.test(p.args)) };
+  return { state: 'waiting', seconds, wrappers: wrappers.map((p) => p.pid), light: wrappers.some((p) => LIGHT.test(p.args)), browser: wrappers.some((p) => BROWSER.test(p.args)), ...(others.length ? { unnamed: true } : {}) };
 }
 
 // The pids holding a file open: lsof, else /proc. Null when neither can be read.
@@ -287,14 +292,15 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
       return 0;
     }
     seen = true;
-    if (last.state === 'waiting' && !last.browser && last.seconds >= skipAfter) {
+    // An unnamed process may be the command starting: never stop the run on that read, look again.
+    if (last.state === 'waiting' && !last.browser && !last.unnamed && last.seconds >= skipAfter) {
       const holder = holderNow(last);
       // The holder lookup takes a moment, in which the lock may have started the run: read it again,
       // and stop it only while it still waits, on the same wrappers.
       const again = read();
       if (!again) return 2;
       const s = again.state;
-      if (s.state === 'waiting' && s.wrappers.join() === last.wrappers.join()) {
+      if (s.state === 'waiting' && !s.unnamed && s.wrappers.join() === last.wrappers.join()) {
         const { stopped, killed } = stopRun(s.wrappers, again.procs, Number(process.env.DESK_WAIT_STOP_FOLLOW_MS) || STOP_FOLLOW_MS);
         out(`waiting (${holder}) ${Math.floor(s.seconds / 60)}`);
         out(recordLine(holder));

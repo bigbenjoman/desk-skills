@@ -1,7 +1,7 @@
 // suite: needs-you, part 2 (person's steps, fixtures, promotions and the later answers)
 // layer: L2
 // runs: tests/test_needs_you.mjs
-// budget: 425 DS-1858 (351 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
+// budget: 490 DS-1858 (406 CPU s at p90 over 20 CI runs, 2026-12-25)
 // covers: desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/driver-sweep.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // test_needs_you.mjs's top-level setup and checks, then its blocks from DS-685's on: that file runs as two
 // suites so that neither carries the whole of its CPU.

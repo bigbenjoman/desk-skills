@@ -192,11 +192,19 @@ check "DS-1557 AC2: that check fails on a return with neither" '[ "$(printf "%s\
 # the turn, so #1951 waits behind it, until it has held the turn for MERGE_DRIVER_HEAD_TURN_SECS.
 turn_prs BEHIND lint SUCCESS "$CLEAN" BEHIND; rm -f "$SD"/turn-195*; touch "$SD/updated-1950-$SHA950"; turn_loop
 check "DS-1822 AC4 loop 1: the stuck first PR keeps its turn, and the PR behind it waits" \
-  '[ "$(ups 1950)" = 0 ] && [ "$(ups 1951)" = 0 ] && echo "$out" | grep -qF "#1950 BEHIND; update already requested at e95000000 — waiting for it" && echo "$out" | grep -qF "#1951 BEHIND at e95100000, but not next in order (#1950 is first)" && [ "$(cut -d" " -f1 "$SD/turn-1950")" = "$SHA950" ]'
+  '[ "$(ups 1950)" = 0 ] && [ "$(ups 1951)" = 0 ] && echo "$out" | grep -qF "#1950 BEHIND; update already requested at e95000000 (" && echo "$out" | grep -qF "#1951 BEHIND at e95100000, but not next in order (#1950 is first)" && [ "$(cut -d" " -f1 "$SD/turn-1950")" = "$SHA950" ]'
 echo "$SHA950 $(( $(date +%s) - 1801 ))" > "$SD/turn-1950"; : > "$T/gh.log"; turn_loop
 check "DS-1822 AC1 loop 2: past MERGE_DRIVER_HEAD_TURN_SECS at one head, it is HELD as blocking, naming it" \
   'echo "$out" | grep -qF "#1950 HELD as blocking: it has been first in order at e95000000 since " && echo "$out" | grep -qF "past MERGE_DRIVER_HEAD_TURN_SECS=1800, so it is passed over until it gets one — the next ready PR takes its turn" && [ "$(cut -d" " -f3 "$SD/turn-1950")" = passed ]'
 check "DS-1822 AC1 loop 2: and the next ready PR takes the turn and is updated" '[ "$(ups 1950)" = 0 ] && [ "$(ups 1951)" = 1 ] && ! echo "$out" | grep -qF "(#1950 is first)"'
+check "DS-1903: passed over inside the bound, its pending update is still named as its hold" \
+  'echo "$out" | grep -qE "#1950 BEHIND; update already requested at e95000000 \([0-9:]{5}Z\) — HELD for it to land"'
+touch -t 202001010000 "$SD/updated-1950-$SHA950"; : > "$T/gh.log"; turn_loop
+check "DS-1903: passed over past the bound, its update is asked once more while #1951 keeps the turn" \
+  '[ "$(ups 1950)" = 1 ] && [ -f "$SD/update-reask-1950-$SHA950" ] && echo "$out" | grep -qF "#1950 BEHIND; the update requested at e95000000 is stale (no new head 45 minutes after it) — dropped, and updating again" && echo "$out" | grep -qF "#1951 BEHIND; update already requested at e95100000"'
+touch -t 202001010000 "$SD/updated-1950-$SHA950"; : > "$T/gh.log"; turn_loop; turn_loop
+check "DS-1903: that one stale too, it is HELD for a person and never asked a third time" \
+  '[ "$(ups 1950)" = 0 ] && echo "$out" | grep -qF "#1950 BEHIND; gh pr update-branch was asked twice at e95000000 and GitHub gave no new head either time — HELD"'
 # #1951's update gives it a new head, green, clean-reviewed and confirmed a loop ago; #1950 is still stuck.
 SHA951B=e951b00000000000000000000000000000000000
 vp 1951 "$SHA951B" "$CLEAN"; setsha 1951 e951b
@@ -298,8 +306,8 @@ check "DS-1503: a loop later at the same head no second ask is made, and the log
 q set T-940 base_sync.next=null; fmloop
 check "DS-1555 AC1: an ask recorded before its PR was next in order is marked so at the same head" '[ "$(qf T-940 .base_sync.next)" = true ] && [ "$(qf T-940 .base_sync.head)" = "$SHA940" ]'
 echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-1940"; date -u +%Y-%m-%d > "$SD/update-lift-1940"; setsha 1940 f940b; fmloop
-check "DS-1503: at the day's cap (its one lift spent) no sync try is asked at a new head, and the log names the cap in the route's own words" \
-  '[ "$(qf T-940 .base_sync.head)" = "$SHA940" ] && echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used) — not updated this loop"'
+check "DS-1503: at the day's cap (its one lift spent) no sync try is asked at a new head, and the log names the cap, counting sync tries and gh updates" \
+  '[ "$(qf T-940 .base_sync.head)" = "$SHA940" ] && echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (a sync try or gh pr update-branch was already asked for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used) — not updated this loop"'
 check "DS-1503: and the next PR in order takes the turn it gave up" '[ "$(qf T-941 .base_sync.head)" = "$SHA941" ] && [ "$(ups 1941)" = 0 ]'
 check "DS-1555 AC1: the ask of the PR that lost the turn is no longer next, and the one that took it is" \
   '[ "$(qf T-940 .base_sync.next)" = false ] && [ "$(qf T-941 .base_sync.next)" = true ]'
@@ -377,7 +385,7 @@ check "DS-1685: a sync try queued and not started holds the PR: logged HELD, its
   '[ "$(ups 1944)" = 0 ] && [ -f "$SD/format-sync-1944-$SHA944" ] && [ -n "$(find "$SD/updated-1944-$SHA944" -mmin +45)" ] && ! echo "$out" | grep -qF "is stale" && echo "$out" | grep -qF "#1944 BEHIND; its sync try asked at f94400000 is queued on T-944 and has not started in " && echo "$out" | grep -qE "has not started in [0-9]+ minutes — HELD for the pass to start it$"'
 marks944 old; q set T-944 open_questions=1; stloop config-format.md
 check "DS-1685: the hold names what of the ticket keeps the try from starting" \
-  '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qE "has not started in [0-9]+ minutes, and it waits on 1 open question\(s\) for the person — HELD for the pass to start it"'
+  '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qE "has not started in [0-9]+ minutes, and it waits on 1 open question\(s\) — HELD for the pass to start it"'
 marks944; q set T-944 open_questions=0 "base_sync={\"head\":\"$SHA944\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"why\":\"BEHIND\"}"; stloop config-format.md
 check "DS-1685: one asked this minute is held from the first loop, before pass/merge-stall.mjs stops excusing the wait" \
   '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qE "#1944 BEHIND; its sync try asked at f94400000 is queued on T-944 and has not started in [01] minutes — HELD for the pass to start it$"'
@@ -387,8 +395,20 @@ check "DS-1685: one already running is still waited for" \
 q set T-944 state=done fix=null base_sync=null; rm -f "$SD"/format-sync-1944-* "$SD/update-count-1944"; touch -t 202001010000 "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; stloop config-up.md
 check "DS-1593 AC2: a gh update older than the bound whose head has not moved is logged stale, dropped and asked again" \
   '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "#1944 BEHIND; the update requested at f94400000 is stale (no new head 45 minutes after it) — dropped, and updating again" && [ -f "$SD/update-reask-1944-$SHA944" ]'
+# pass/merge-stall.mjs's stalls for #1944, ready an hour at head $1, on what the driver last said of it ($out).
+stalls944(){ printf '%s\n' "$out" | node --input-type=module -e '
+import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
+const { mergeStalls } = await import(pathToFileURL(process.argv[1]).href);
+const head = process.argv[2], now = Date.now();
+const lines = readFileSync(0, "utf8").split("\n").map((l) => l.replace(/^\S+Z /, "")).filter((l) => l.startsWith("#1944 "));
+const t = { key: "T-944", state: "done", result: { pr: 1944 }, pr_status: { pr: 1944, state: "OPEN", isDraft: false, mergeState: "CLEAN", head } };
+console.log(mergeStalls({ tickets: [t], said: { 1944: { at: now, lines } }, seen: { 1944: { head, since: now - 3600000 } }, now, green: () => true }).stalls.length);' "$B/pass/merge-stall.mjs" "$1"; }
+check "DS-1903: the loop that asks for the update holds the PR for it, and the stall check reads the hold" \
+  'echo "$out" | grep -qF "#1944 BEHIND -> gh pr update-branch (new head and fresh checks follow) — HELD for them" && [ "$(stalls944 "$SHA944")" = 0 ]'
 touch "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; stloop config-up.md
-check "DS-1593: a gh update inside the bound is still waited for" '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qF "update already requested at f94400000"'
+check "DS-1903: a re-asked update inside the bound is HELD, naming its head and what follows, and is no stall" \
+  '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qE "#1944 BEHIND; update already requested at f94400000 \([0-9:]{5}Z\) — HELD for it to land; with no new head 45 minutes after the request, a person updates its branch$" && [ "$(stalls944 "$SHA944")" = 0 ]'
 touch -t 202001010000 "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; stloop config-up.md
 check "DS-1823 AC2/AC3: a re-asked gh update with no new head either is held naming the cause, not asked a third time" \
   '[ "$(ups 1944)" = 0 ] && [ ! -f "$SD/updated-1944-$SHA944" ] && [ -f "$SD/update-held-1944-$SHA944" ] && echo "$out" | grep -qF "#1944 BEHIND; the update asked again at f94400000 is stale too (no new head 45 minutes after it) — not asked a third time" && echo "$out" | grep -qF "#1944 BEHIND; gh pr update-branch was asked twice at f94400000 and GitHub gave no new head either time — HELD: the update never landed, so a person updates its branch"'
@@ -400,6 +420,76 @@ check "DS-1823: a new head is not held: its branch is updated as usual" '[ "$(up
 SHA944R=f944f00000000000000000000000000000000000
 jq --arg a "$SHA944R" '.["1944"].sha = $a | .["1944"].update_refused = "GraphQL: merge conflict between base and head (updatePullRequestBranch)"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rm -f "$SD/update-count-1944"; : > "$T/gh.log"; stloop config-up.md
 check "DS-1823 AC2: a refused update is logged with gh's cause and backed off" \
-  '[ "$(ups 1944)" = 1 ] && [ ! -f "$SD/updated-1944-$SHA944R" ] && [ -f "$SD/backoff-1944" ] && echo "$out" | grep -qF "#1944 BEHIND and update-branch refused: GraphQL: merge conflict between base and head (updatePullRequestBranch) — backed off, and asked again after it"'
+  '[ "$(ups 1944)" = 1 ] && [ ! -f "$SD/updated-1944-$SHA944R" ] && [ -f "$SD/backoff-1944" ] && echo "$out" | grep -qF "#1944 BEHIND and update-branch refused: GraphQL: merge conflict between base and head (updatePullRequestBranch) — backed off, and asked again after it" && [ "$(stalls944 "$SHA944R")" = 0 ]'
+# DS-1903 AC4: refused again at the same head, until the day's cap and its one lift are used.
+for _ in 2 3; do rm -f "$SD/backoff-1944"; stloop config-up.md; done
+check "DS-1903 AC4: a refusal with a request still left today is not held yet" \
+  '[ "$(ups 1944)" = 3 ] && echo "$out" | grep -qF "backed off, and asked again after it" && ! echo "$out" | grep -qF "HELD: gh pr update-branch"'
+refused944="#1944 BEHIND; GitHub refused the update of its branch at ${SHA944R:0:9}: GraphQL: merge conflict between base and head (updatePullRequestBranch) — HELD: gh pr update-branch already ran 4 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used, so a person clears what GitHub refused or updates the branch, else it is asked again after 00:00 UTC"
+rm -f "$SD/backoff-1944"; stloop config-up.md
+check "DS-1903 AC4: the refusal that uses the last request is HELD, naming the head, the refusal and what is next" \
+  '[ "$(ups 1944)" = 4 ] && echo "$out" | grep -qF "$refused944" && [ "$(stalls944 "$SHA944R")" = 0 ]'
+rm -f "$SD/backoff-1944"; stloop config-up.md
+check "DS-1903 AC4: the next loop asks nothing and logs the same hold, not that the PR is out of turn" \
+  '[ "$(ups 1944)" = 4 ] && echo "$out" | grep -qF "$refused944" && ! echo "$out" | grep -qF "not next in order" && [ "$(stalls944 "$SHA944R")" = 0 ]'
+echo "2000-01-01 4" > "$SD/update-count-1944"; stloop config-up.md
+check "DS-1903 AC4: a new UTC day asks again" '[ "$(ups 1944)" = 5 ]'
+
+head944(){ jq --arg a "$1" --arg m "$2" '.["1944"].sha = $a | .["1944"].mergeState = $m | del(.["1944"].update_refused)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; }
+# AC4: the request that reaches the cap (its lift used above) is accepted and never lands.
+SHA944K=f944a00000000000000000000000000000000000
+head944 "$SHA944K" BEHIND; rm -f "$SD/backoff-1944"; echo "$(date -u +%Y-%m-%d) 2" > "$SD/update-count-1944"; date -u +%Y-%m-%d > "$SD/update-lift-1944"; : > "$T/gh.log"; stloop config-up.md
+touch -t 202001010000 "$SD/updated-1944-$SHA944K"; stloop config-up.md
+lost944="#1944 BEHIND; the update of its branch asked for at ${SHA944K:0:9} never landed (no new head 45 minutes after it) — HELD: gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used, so a person updates the branch, else it is asked again after 00:00 UTC"
+check "DS-1903 AC4: an update lost with the cap used is HELD, naming the head, the lost update and what is next" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "$lost944" && [ "$(stalls944 "$SHA944K")" = 0 ]'
+stloop config-up.md
+check "DS-1903 AC4: the next loop asks nothing and logs the same hold" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "$lost944" && ! echo "$out" | grep -qF "not next in order" && [ "$(stalls944 "$SHA944K")" = 0 ]'
+echo "2000-01-01 3" > "$SD/update-count-1944"; stloop config-up.md
+check "DS-1903 AC4: a new UTC day asks for the lost update once more" '[ "$(ups 1944)" = 2 ] && [ -f "$SD/updated-1944-$SHA944K" ]'
+
+# ---- DS-1903 AC4: the same two holds where §4 Format is set, once a lost sync try sent the update to gh ----
+# lostsync944 <head>: one request below the day's cap, its lift used, and the sync try asked at the head gone.
+lostsync944(){
+  head944 "$1" BEHIND; q set T-944 state=done fix=null base_sync=null; rm -f "$SD/backoff-1944"
+  echo "$(date -u +%Y-%m-%d) 2" > "$SD/update-count-1944"; date -u +%Y-%m-%d > "$SD/update-lift-1944"
+  touch "$SD/format-sync-1944-$1" "$SD/updated-1944-$1"; : > "$T/gh.log"
+}
+capf944="HELD: a sync try or gh pr update-branch was already asked for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used, so a person"
+SHA944F=f944b10000000000000000000000000000000000; SHA944G=f944b20000000000000000000000000000000000
+lostsync944 "$SHA944F"
+jq '.["1944"].update_refused = "GraphQL: the branch is locked"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; stloop config-format.md
+refusedf944="#1944 BEHIND; GitHub refused the update of its branch at ${SHA944F:0:9}: GraphQL: the branch is locked — $capf944 clears what GitHub refused or updates the branch, else it is asked again after 00:00 UTC"
+check "DS-1903 AC4: under §4 Format, the gh update refused on the last request is HELD with the refusal and what is next" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "$refusedf944" && ! echo "$out" | grep -qF "asked again after it" && [ "$(stalls944 "$SHA944F")" = 0 ]'
+rm -f "$SD/backoff-1944"; stloop config-format.md
+check "DS-1903 AC4: under §4 Format, the next loop asks nothing and logs the same hold" \
+  '[ "$(ups 1944)" = 1 ] && [ ! -f "$SD/format-sync-1944-$SHA944F" ] && echo "$out" | grep -qF "$refusedf944" && ! echo "$out" | grep -qF "not next in order" && [ "$(stalls944 "$SHA944F")" = 0 ]'
+echo "2000-01-01 3" > "$SD/update-count-1944"; rm -f "$SD/backoff-1944"; stloop config-format.md
+check "DS-1903 AC4: under §4 Format, a new UTC day asks again, through a sync try" \
+  '[ "$(ups 1944)" = 1 ] && [ -f "$SD/format-sync-1944-$SHA944F" ] && echo "$out" | grep -qF "#1944 BEHIND -> sync try asked of the pass at f944b1000"'
+echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-1944"; stloop config-format.md
+check "DS-1903: a sync try asked since the refusal keeps its own wait, not the hold for GitHub's refusal" \
+  '[ -f "$SD/format-sync-1944-$SHA944F" ] && ! echo "$out" | grep -qF "GitHub refused the update"'
+lostsync944 "$SHA944G"; stloop config-format.md
+check "DS-1903: under §4 Format, the gh update made on the last request is HELD for it to land" \
+  '[ "$(ups 1944)" = 1 ] && [ -f "$SD/updated-1944-$SHA944G" ] && echo "$out" | grep -qF "#1944 BEHIND -> gh pr update-branch (new head and fresh checks follow) — HELD for them"'
+touch -t 202001010000 "$SD/updated-1944-$SHA944G"; stloop config-format.md
+lostf944="#1944 BEHIND; the update of its branch asked for at ${SHA944G:0:9} never landed (no new head 45 minutes after it) — $capf944 updates the branch, else it is asked again after 00:00 UTC"
+check "DS-1903 AC4: under §4 Format, one that never landed with the cap used is HELD, naming the lost update and what is next" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "$lostf944" && ! echo "$out" | grep -qF "until tomorrow" && [ "$(stalls944 "$SHA944G")" = 0 ]'
+stloop config-format.md
+check "DS-1903 AC4: under §4 Format, the next loop asks nothing and logs that hold again" \
+  '[ "$(ups 1944)" = 1 ] && [ ! -f "$SD/format-sync-1944-$SHA944G" ] && echo "$out" | grep -qF "$lostf944" && ! echo "$out" | grep -qF "not next in order" && [ "$(stalls944 "$SHA944G")" = 0 ]'
+
+# ---- DS-1903: an update that lands in time (last: it merges #1944) -----------------------------------
+SHA944L=f944a10000000000000000000000000000000000; SHA944M=f944a20000000000000000000000000000000000
+head944 "$SHA944L" BEHIND; rm -f "$SD/update-count-1944" "$SD/backoff-1944"; : > "$T/gh.log"; stloop config-up.md; stloop config-up.md
+check "DS-1903: a first request is made once, then HELD, saying it is asked once more past the bound" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qE "#1944 BEHIND; update already requested at f944a1000 \([0-9:]{5}Z\) — HELD for it to land; with no new head 45 minutes after the request, it is asked once more$" && [ "$(stalls944 "$SHA944L")" = 0 ]'
+head944 "$SHA944M" CLEAN; stloop config-up.md; stloop config-up.md
+check "DS-1903: once the update lands, its new head is not held for it, and merges" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -q "#1944 MERGED" && ! echo "$out" | grep -qF "update already requested"'
 
 finish reruns

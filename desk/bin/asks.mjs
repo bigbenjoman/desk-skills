@@ -44,7 +44,8 @@ function update(stateDir, change) {
 // `until` in the result is what is kept, so a caller says what a pass will act on. `settles: 'admit'`
 // marks an ask its tickets' admission settles too (intake.mjs admit's ask to start a session), which
 // settleAdmitted drops. `settles: 'drift'` with `rows` marks one naming config rows a release added
-// that the config lacks (drift-asks.mjs), which settleDrift drops; `settles: 'reviewer'` with `login` one
+// that the config lacks (drift-asks.mjs), which settleDrift drops, with `rowText` each row's template text,
+// which its answer settles (answerAsk); `settles: 'reviewer'` with `login` one
 // saying that gate reviewer is down (gate-reviewer.mjs), which settleReviewer drops; asked again for that
 // login with other text, it takes that text and that call's contract (none: none) under its own id. `settles: 'tmpfs'` marks the one saying what
 // still holds a tmpfs /tmp over its line (tmp-sweep.mjs), of which there is one: asked again with other
@@ -59,8 +60,12 @@ function update(stateDir, change) {
 // `settles: 'promise'` with `flow` marks the promises check's ask that a flow stopped (promises.mjs
 // watchTick): raised again for that flow within `window` ms of the one kept, it takes the new text under
 // the kept id rather than adding a second ask for the same finding.
-export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null } = {}) {
+// `on` is the ticket whose step it asks for, and `hold` the merge hold (a merge_blocked note) where that step
+// is its PR's merge: needs-you lists the ask as that ticket's assignee's, or its reviewers', where the step is
+// theirs (step-owner.mjs handAsk).
+export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, rowText = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null, on = null, hold = null } = {}) {
   const keys = [...new Set(until)];
+  const step = { ...(on ? { on } : {}), ...(on && hold ? { hold } : {}) };
   const told = contract ? Object.fromEntries(Object.entries(contract).filter(([, v]) => v)) : null;
   const pick = choice?.options?.length >= 2 ? Object.fromEntries(Object.entries({ options: [...choice.options], recommended: choice.recommended ?? null,
     apply_by: choice.apply_by ?? null, never_default: choice.never_default ?? null }).filter(([, v]) => v != null)) : null;
@@ -69,6 +74,7 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
     if (same) {
       if (keys.length) same.until = keys;
       if (keys.length && settles) same.settles = settles;
+      Object.assign(same, step, rowText ? { row_text: { ...rowText } } : {});
       if (pick) { for (const k of ['options', 'recommended', 'apply_by', 'never_default']) delete same[k]; Object.assign(same, pick); }
       if (told) { for (const k of CONTRACT_KEYS) delete same[k]; Object.assign(same, told); }
       return { id: same.id, added: false, until: same.until ?? [], ask: { ...same } };
@@ -84,9 +90,9 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
       return { id: kept.id, added: false, until: [], ask: { ...kept } };
     }
     const id = f.next ?? Math.max(0, ...f.asks.map((a) => a.id)) + 1;
-    const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows] } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles }
+    const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows], ...(rowText ? { row_text: { ...rowText } } : {}) } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles }
       : settles === 'promise' && flow ? { settles, flow } : null;
-    const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...(pick ?? {}),
+    const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...step, ...(pick ?? {}),
       ...(kind ? { kind } : {}), ...(kind && invariant ? { invariant } : {}), ...(told ?? {}) };
     f.asks.push(a);
     f.next = id + 1;
@@ -114,7 +120,28 @@ export function answerAsk(stateDir, id, { chose, by = 'person', at = Date.now(),
     const all = [...(f.answered ?? []), answered];
     const kept = new Set(all.filter((x) => x.logged !== false).slice(-ANSWERS_KEPT));
     f.answered = all.filter((x) => x.logged === false || kept.has(x));
+    if (a.settles === 'drift' && a.row_text) settleRows(f, a.row_text);
     return answered;
+  });
+}
+
+// The config rows an answered drift ask settled, in the file's `settled_rows`: { row: the template's text for
+// it when answered }. Kept apart from `answered`, whose limit drops old ones.
+function settleRows(f, texts) { f.settled_rows = { ...f.settled_rows, ...texts }; }
+// That record for the rows still missing, `texts` ({ row: its template text now }); a row no longer missing
+// is dropped from it. An answered drift ask that kept no row text settles its missing rows as `texts` has them, once.
+export function settledRows(stateDir, texts) {
+  const bare = (a) => a.settles === 'drift' && Array.isArray(a.rows) && !a.row_text;
+  let f = {};
+  try { f = JSON.parse(readFileSync(asksPath(stateDir), 'utf8')); } catch { return {}; }
+  if (!(f.answered ?? []).some(bare) && Object.keys(f.settled_rows ?? {}).every((r) => r in texts)) return f.settled_rows ?? {};
+  return update(stateDir, (now) => {
+    for (const a of (now.answered ?? []).filter(bare)) {
+      a.row_text = Object.fromEntries(a.rows.filter((r) => r in texts).map((r) => [r, texts[r]]));
+      settleRows(now, a.row_text);
+    }
+    now.settled_rows = Object.fromEntries(Object.entries(now.settled_rows ?? {}).filter(([r]) => r in texts));
+    return now.settled_rows;
   });
 }
 // Whether ask `a` applies its recommendation by itself at `now`.

@@ -156,7 +156,9 @@ t('AC2 each replay is kept under the repo\'s id, and a later run reuses it witho
 
 // ---- AC2: a replayed escalation, with git and claude stubbed ----
 const calls = [];
-const stub = (cmd, args) => {
+const plain = [];
+const stub = (cmd, args, opts) => {
+  if (cmd === 'claude') plain.push(opts.env?.CLAUDE_CODE_DISABLE_FILE_MENTIONS);
   calls.push([cmd, ...args].join(' '));
   // The judge and the worker both run on Opus; only the worker is given an effort.
   if (cmd === 'claude' && args[args.indexOf('--model') + 1] === 'opus' && !args.includes('--effort')) return { status: 0, stdout: JSON.stringify({ type: 'result', result: 'OPEN: none', total_cost_usd: 0.5 }) };
@@ -168,6 +170,7 @@ let clock = 0;
 const e = { at: 1, sent: 2, step: 'fable', kind: 'review', head: 'b2', findings: [F_A], pr: 102, duration: 3600000 };
 t('DS-1856 the real replay adapter is held before git or Claude starts', /fixed non-Fable model cannot be verified/.test(heldEscalation(rows['T-2'], e, '/repo').why), true);
 const got = runEscalation(rows['T-2'], e, '/repo', { run: stub, now: () => (clock += 60000) });
+t('an @path in the worker\'s and the judge\'s prompt stays text', plain, ['1', '1']);
 t('AC2 a replayed Fable step made progress when the judge leaves nothing open', [got.ok, got.progress, got.cost], [true, true, 2.5]);
 t('AC2 it runs on a detached checkout of the recorded head, and is never pushed', [calls.some((c) => /^git worktree add --detach \S+ b2$/.test(c)), calls.some((c) => /\bgit push\b/.test(c) && !c.includes('disallowedTools')), calls.some((c) => c.startsWith('git worktree remove --force'))], [true, false, true]);
 t('AC2 its worker runs on Opus at high effort, git push and gh denied', calls.some((c) => c.startsWith('claude -p') && c.includes('--model opus --effort high') && c.includes('Bash(git push:*)') && c.includes('Bash(gh:*)')), true);

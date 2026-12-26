@@ -1,17 +1,24 @@
 // suite: pass undraft effects: what the undraft step does once pass/undraft.mjs has decided, against a fake context
 // layer: L1
-import {
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
+import * as UNDRAFT_RUN_MOD from '../desk/bin/pass/undraft-run.mjs';
+import { scratch } from './scratch.mjs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { actCodes, coded } from './act_codes.mjs';
+
+const {
   cancelStuck,
   markGateHold,
   outageRerunRun,
   readOutageHold,
+  rerunBuilt,
   rerunDraft,
   saveUndraft,
+  startCheckBuild,
+  startEvidence,
   updateBranch,
-} from '../desk/bin/pass/undraft-run.mjs';
-import { scratch } from './scratch.mjs';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+} = coded(UNDRAFT_RUN_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -22,13 +29,15 @@ const HEAD = 'a'.repeat(40);
 
 // The context pass.mjs builds, as far as pass/undraft-run.mjs reads it: every queue write, command,
 // preview-slot move and wait line goes to a list the test reads, and no process starts.
-const fakeCtx = ({ dry = false, sh = () => ({ ok: true, out: '' }), perm = 'yes', slot = {}, skip = null } = {}) => {
+const fakeCtx = ({ dry = false, sh = () => ({ ok: true, out: '' }), perm = 'yes', slot = {}, skip = null, lost = null } = {}) => {
   const log = { q: [], sh: [], slots: [], waits: [], taken: [], wrote: [] };
   const ctx = {
     state: T, dry, bin: '/desk/bin', GH_REPO: 'o/r', PASS_AT: AT, DRIVER_DIR: join(T, 'merge-driver'), OUTAGE_FILE: join(T, 'outage-hold.json'),
-    out: [], report: { say: () => {} }, facts: { confirm: () => skip, wrote: (n) => { log.wrote.push(n); } },
+    UNREADS: prUnreads(() => null),
+    out: [], report: { say: () => {} }, facts: { confirm: (write, n, seen, unread) => { if (lost) unread(lost); return lost ?? skip; }, wrote: (n) => { log.wrote.push(n); } },
     health: { reviewer: { key: 'reviewer-check', why: 'the reviewer cannot be read', kind: 'unread' } },
     E: { classPerm: () => perm, classKey: () => 'standing-ci-rerun' },
+    triageRec(key) { try { return JSON.parse(readFileSync(join(this.state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } },
     q: (...args) => { log.q.push(args); return ''; },
     shOut: (cmd, args, opts) => { log.sh.push([cmd, ...args, ...(opts?.env?.RERUN_PERM ? [`RERUN_PERM=${opts.env.RERUN_PERM}`] : [])]); return sh(cmd, args); },
     previewSlot: (tk, branch) => { log.slots.push(['take', branch]); return slot; },
@@ -85,6 +94,9 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
   t('a unit another build holds is waited on, with no gh call', j([updateBranch(held.ctx, ticket(), 701, 'task/K-1'), held.log.sh]), j([{ wait: 'waits for #700\'s build' }, []]));
   const moved = fakeCtx({ skip: 'its head moved' });
   t('DS-1267 AC3 a confirming read that contradicts it skips the update as a wait, and frees the unit', j([updateBranch(moved.ctx, ticket(), 701, 'task/K-1', HEAD), moved.log.sh, moved.log.slots]), j([{ wait: 'was skipped after its live read: its head moved' }, [], [['take', 'task/K-1'], ['free']]]));
+  const failed = fakeCtx({ lost: 'HTTP 502' });
+  updateBranch(failed.ctx, ticket(), 701, 'task/K-1', HEAD);
+  t('DS-1961 AC4 a confirming read that fails is noted with its reason, and AC8 a moved head is not', j([failed, moved].map(({ ctx: c }) => [...c.UNREADS.notes].map(([key, x]) => [key, x.pr, x.why]))), j([[['K-1', 701, 'HTTP 502']], []]));
 }
 
 // The review gate's hold: recorded at the head once, the stuck record dropped, and said as a wait line;
@@ -134,6 +146,35 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
   const no = fakeCtx({ sh: () => ({ ok: false, out: 'refused' }) });
   cancelStuck(no.ctx, ticket(), 701, HEAD, { runs: ['7'], checks: ['tests'], why: 'w' }, {});
   t('DS-1267 AC5 a refused cancel is not', j(no.log.wrote), j([]));
+}
+
+// DS-1861: each DRAFT line for a step that could not start is the person's on their ticket, and another's,
+// by name, on one its triage record gives someone else.
+{
+  const state = scratch('desk-draft-owner-');
+  for (const d of ['triage', 'builds']) mkdirSync(join(state, d), { recursive: true });
+  process.env.DESK_CONFIG_ROOT = join(state, 'config');
+  mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'o__r'), { recursive: true });
+  writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'o__r', 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n');
+  const causeOf = (assignee, start) => {
+    writeFileSync(join(state, 'triage', 'K-1.json'), JSON.stringify({ assignee }));
+    const { ctx, log } = fakeCtx({ sh: () => ({ ok: false, out: 'refused' }) });
+    Object.assign(ctx, { state, BUILD_DIR: join(state, 'builds'), READ_DIR: join(state, 'reads'), EVIDENCE_DIR: join(state, 'evidence'), REPO_DEFAULT: 'main', readCheckout: { ok: false, why: 'no origin' }, READ_BRANCH: 'main' });
+    ctx.E.repoSlug = () => 'o__r';
+    start(ctx);
+    return log.waits.map(([cause]) => cause);
+  };
+  const theirs = [{ cause: 'others-step', who: 'Chris Anthony' }];
+  for (const [what, start] of [
+    ['check build that could not start', (ctx) => startCheckBuild(ctx, ticket(), 701, HEAD, { command: 'make image', checks: ['image'], why: 'w' }, {})],
+    ['evidence workflow that could not start', (ctx) => startEvidence(ctx, ticket(), 701, HEAD, { workflow: 'evidence.yml', why: 'w' }, {})],
+    ['re-run that was refused', (ctx) => rerunBuilt(ctx, ticket(), 701, HEAD, { runs: ['7'], checks: ['image'], why: 'w' }, {})],
+  ]) t(`DS-1861 AC2 a ${what} is the person's on their ticket, and its assignee's on another's`, j([causeOf('Avery Dev', start), causeOf('Chris Anthony', start)]), j([['step'], theirs]));
+}
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

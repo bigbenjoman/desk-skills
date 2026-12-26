@@ -11,6 +11,12 @@ import { modelsDir } from './usage-files.mjs';
 // The file in an owner's folder naming its revision in force.
 export const POINTER = 'current.json';
 
+// Every owner with a revision on this computer. Throws where the folder holding them cannot be read.
+export function ownersHere() {
+  const root = dirname(modelsDir('any'));
+  try { return readdirSync(root).filter((o) => NAME.test(o) && existsSync(join(root, o, POINTER))); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+}
+
 // The owner this computer's reads are for: the one named on the only line of <config root>/models-owner,
 // else the one owner with a revision here. `owner_unset` where that file names none, or where two have one.
 //   -> { owner, state: 'named' | 'only' | 'absent' | 'owner_unset' }, owner null for the last two
@@ -21,9 +27,14 @@ export function sessionOwner() {
     return NAME.test(named) ? { owner: named, state: 'named' } : unset;
   } catch (e) { if (e.code !== 'ENOENT') return unset; }
   let owners = [];
-  const root = dirname(modelsDir('any'));
-  try { owners = readdirSync(root).filter((o) => NAME.test(o) && existsSync(join(root, o, POINTER))); } catch (e) { if (e.code !== 'ENOENT') return unset; }
+  try { owners = ownersHere(); } catch { return unset; }
   return owners.length > 1 ? unset : owners.length ? { owner: owners[0], state: 'only' } : { owner: null, state: 'absent' };
+}
+
+// The owners with a revision here that this computer does not read for, or null where they cannot be listed.
+export function othersHere() {
+  const { owner } = sessionOwner();
+  try { return ownersHere().filter((o) => o !== owner); } catch { return null; }
 }
 
 // What changes whenever a source of `owner`'s is read, refused or put back (models-catalogue.mjs's pointers and

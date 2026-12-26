@@ -25,6 +25,16 @@ t('AC2 a repo not set up is refused', nowhere?.verdict, 'refuse');
 t('AC2 its reason is one line naming the repo', [nowhere.why.includes('o/nowhere'), nowhere.why.includes('\n')], [true, false]);
 t('AC2 a repo several configs claim names them', rulesVerdict({ repository: 'o/twice' }, { placement }).why.includes('several are (a__x, b__x)'), true);
 
+// DS-1922: a promise finding raised in another repo is refused, by slug or by hash, and one raised here is not.
+{
+  const { raisedHash } = await import('../desk/bin/raised-in.mjs');
+  const v = (raised_in, extra = {}) => rulesVerdict({ raised_in, ...extra }, { slug: 'o__here', placement });
+  t('DS-1922 AC1 a promise finding another repo raised is refused, naming that repo', [v(['o__other'])?.verdict, v(['o__other']).why.startsWith('its promise finding was raised in o__other, not in o__here, ')], ['refuse', true]);
+  t('DS-1922 AC1 so is one naming another repo by its hash', v([raisedHash('o__other')])?.verdict, 'refuse');
+  t('DS-1922 AC1 one raised here, by slug or hash, settles nothing', [v(['o__here']), v([raisedHash('o__here')]), v(undefined)], [null, null, null]);
+  t('DS-1922 a Repository field naming another set-up repo still routes first', v(['o__other'], { repository: 'o/other' })?.verdict, 'route');
+}
+
 // AC4: a blocking lint finding refuses with its line.
 const lint = (rule, message, severity = 'blocking') => ({ severity, rule, message });
 t('AC4 a blocking finding refuses with its line', rulesVerdict({ lint: [lint('criteria', 'no acceptance criteria')] }),
@@ -51,6 +61,8 @@ t('AC4 with no Size field set, an unset Size still refuses a Jira ticket',
   rulesVerdict({ lint: [noUi, unsized] }, { kind: 'tracker', fills: true })?.why, `lint (blocking): ${unsized.message}`);
 t('AC4 a Jira ticket still refuses on missing criteria',
   rulesVerdict({ lint: [noUi, lint('criteria', 'no acceptance criteria')] }, { kind: 'tracker', sizeField: 'customfield_10001', fills: true })?.why, 'lint (blocking): no acceptance criteria');
+t('DS-1815 AC1 but for the unblock pass, whose admit writes them, the model triages it, and still refuses on any other finding',
+  [[lint('criteria', 'no acceptance criteria')], [lint('criteria', 'none'), lint('open-decision', 'TBD')]].map((l) => rulesVerdict({ lint: l }, { kind: 'tracker', fills: 'criteria' })?.why ?? null), [null, 'lint (blocking): TBD']);
 t('AC4 in standing intake or push (no fills) a Jira ticket missing its "No UI." line or Size refuses with the lint line',
   rulesVerdict({ lint: [noUi, unsized] }, { kind: 'tracker', sizeField: 'customfield_10001' })?.why, `lint (blocking): ${noUi.message}; lint (blocking): ${unsized.message}`);
 t('AC4 an issue still refuses on other blocking rules',rulesVerdict({ lint: [lint('size', 'no size')] }, { kind: 'issue' })?.verdict, 'refuse');

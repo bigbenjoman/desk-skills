@@ -17,17 +17,19 @@
 // (DESK_MAINT_DIR overrides): maintenance.json and maintenance.log. A window runs at most once a week,
 // and one not opened within START_WITHIN_H hours of its time is missed for that week, so a computer
 // that was off on Monday does not drain in the middle of Thursday.
-//   node maintenance.mjs step     one step now, outside a pass (the supervisor's idle tick); prints JSON
+//   node maintenance.mjs step            one step now, outside a pass (the supervisor's idle tick); prints JSON
+//   node maintenance.mjs release-check   the release watch's check (release-watch.mjs), which a step starts in
+//                                        the background when it is due; its output is release-check.log
 //
 // Tests stand in for the clock and the commands: DESK_MAINT_NOW (ISO), DESK_BOOT_TIME (ISO or epoch
 // seconds), DESK_SOURCE_CHECKOUT (the desk-skills checkout), DESK_REBOOT_CHECK_CMD and DESK_RESTART_CMD
 // (each run with sh -c).
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { parsedFile } from './parse-cache.mjs';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
@@ -40,6 +42,7 @@ import { gitIn, mainCommitsBetween, readInstalled } from './installed.mjs';
 import { gitAnswer } from './git-answers.mjs';
 import { addAsk } from './asks.mjs';
 import { addFindings, findingEntry } from './findings-log.mjs';
+import { MACOS_SHARD, TESTED_SHA, macosShardFaults, testedSha, timedOut } from './macos-shards.mjs';
 import { bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
 
 export const WINDOW_ROW = E.CONFIG_ROWS['maintenance-window'].row;
@@ -276,9 +279,10 @@ const restart = () => (process.env.DESK_RESTART_CMD
 // a window is open. Its state is release.json beside the window's: when origin was last fetched, the
 // last reason recorded for a commit, the last commit whose check failed with the repo that pushes it,
 // the wait on Stage 7 sessions, each tests run re-run and when the stall began, and the wait on macOS
-// with the shard that failed it (macos_wait, which desk-q and needs-you read). Tests stand in for
-// the check with DESK_RELEASE_CHECK_CMD (run with sh -c, the commit appended; it prints success,
-// pending, cancelled or failure).
+// with the shard that failed it (macos_wait, which desk-q and needs-you read), and the macOS run whose
+// timed-out shards it last re-ran (macos_rerun). Tests stand in for the check with
+// DESK_RELEASE_CHECK_CMD (run with sh -c, the commit appended; it prints success, pending, cancelled or
+// failure).
 export const RELEASE_CHECK = 'tests';
 export const FETCH_EVERY_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 60 * 1000;
@@ -336,10 +340,6 @@ function checkAnswer(r) {
 // with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit appended; it prints success for a commit the
 // lane passed). -> {state: 'success' | 'none'} | {error}
 export const MACOS_WORKFLOW = 'nightly-macos.yml';
-// Its shard jobs' names: `macOS picked shard` in a run that tested a commit other than its head. Tests
-// stand in for a desk older than a change to them with DESK_RELEASE_MACOS_SHARD.
-export const MACOS_SHARD = process.env.DESK_RELEASE_MACOS_SHARD || '^macOS (picked )?shard';
-const isShard = (j) => new RegExp(MACOS_SHARD).test(String(j?.name ?? ''));
 // The successful runs read, a step at a time: about 25 days of the lane on a busy main.
 const MACOS_RUNS = 100;
 // A listed run's attempt and update time: a verdict read at another stamp, or by a desk that did not know
@@ -357,6 +357,28 @@ const keptPass = (kept) => kept.pass === false || SHA.test(String(kept.pass));
 const parsed = (text) => { try { return JSON.parse(text); } catch { return null; } };
 // A `gh run list --json` read: its runs, each with an id, else null.
 const runList = (r) => { const list = parsed(r.stdout); return Array.isArray(list) && list.every((x) => x?.databaseId != null) ? list : null; };
+// A workflow's runs, newest first, narrowed by gh's own flags. -> {list} | {error}
+function workflowRuns(dir, workflow, fields, ...flags) {
+  const l = run('gh', ['run', 'list', '--workflow', workflow, ...flags, '--json', fields], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+  const list = runList(l);
+  return l.ok && list ? { list } : { error: said(l) };
+}
+// The macOS lane's runs on every branch, whatever their state: they all share one concurrency group.
+const laneRuns = (dir) => workflowRuns(dir, MACOS_WORKFLOW, 'databaseId,headBranch,headSha,status,attempt', '--limit', '20');
+// A macOS run's shard jobs. -> {jobs} | {pending: true} while a job is queued or running | {error}
+function shardJobs(dir, id) {
+  const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | test("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}] end`;
+  const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+  if (v.ok && v.stdout === 'pending') return { pending: true };
+  const jobs = parsed(v.stdout);
+  if (v.ok && Array.isArray(jobs) && jobs.every((j) => typeof j?.name === 'string')) return { jobs };
+  return { error: `the jobs of macOS run ${id} could not be read (${v.ok ? `gh printed ${cutText(lastLine(v.stdout), 120) || 'nothing'}, not its jobs` : said(v)})` };
+}
+// Its shards that timed out or failed, or null when none did and none passed: no shard ran.
+function shardFaultsOf(jobs) {
+  const shards = macosShardFaults(jobs);
+  return shards.length || jobs.some((j) => j.conclusion === 'success') ? shards : null;
+}
 export function macosCheck(dir, sha, { runs, seen, near = null }) {
   if (process.env.DESK_RELEASE_MACOS_CMD) {
     const r = shell(`${process.env.DESK_RELEASE_MACOS_CMD} ${sha}`, { cwd: dir });
@@ -377,7 +399,7 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
     // A run found still running is read once a step.
     if (runs.pending?.has(id)) continue;
     if (!fresh(seen[id], x) || !keptPass(seen[id])) {
-      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | test("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture(" on (?<s>[0-9a-f]{7,40})$") | .s) // "head") else "skipped" end end`;
+      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | test("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture("${TESTED_SHA}") | .s) // "head") else "skipped" end end`;
       const r = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const word = lastLine(r.stdout).trim();
       if (!r.ok || !word) return { error: `the jobs of macOS run ${id} could not be read (${said(r)})` };
@@ -391,23 +413,6 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
   return { state: 'none' };
 }
 
-// A shard job cancelled at its timeout-minutes in nightly-macos.yml timed out; tests/test_ci_shards.mjs
-// holds this to the workflow's.
-export const MACOS_SHARD_TIMEOUT_MIN = 40;
-// A shard job's name ends ` on <sha>`, the commit it tested (as macosCheck reads it); a run from before
-// the lane picked its commit has none, and tested its head. testedSha: the first such commit, else null.
-const TESTED_SHA = / on ([0-9a-f]{7,40})$/;
-const testedSha = (jobs) => (Array.isArray(jobs) ? jobs : []).map((j) => TESTED_SHA.exec(String(j?.name ?? ''))?.[1]).find(Boolean) ?? null;
-// The shard jobs of a finished macOS run that timed out or failed: [{name, why}], each name without
-// its ` on <sha>`. A job's {name, conclusion, startedAt, completedAt} as `gh run view --json jobs` gives it.
-export function macosShardFaults(jobs) {
-  return (Array.isArray(jobs) ? jobs : []).filter(isShard).flatMap((j) => {
-    const ran = (Date.parse(j.completedAt) - Date.parse(j.startedAt)) / 60e3;
-    const name = String(j.name).replace(TESTED_SHA, '');
-    if (j.conclusion === 'timed_out' || (j.conclusion === 'cancelled' && ran >= MACOS_SHARD_TIMEOUT_MIN)) return [{ name, why: `timed out at ${MACOS_SHARD_TIMEOUT_MIN} min` }];
-    return j.conclusion === 'failure' ? [{ name, why: 'failed' }] : [];
-  });
-}
 export const macosFaultText = (f) => `${f.shards.map((x) => `${x.name} ${x.why}`).join(', ')} in run ${f.run} on ${short(f.sha)}`;
 
 // The shards the newest finished run of the macOS lane that tested a commit in `line` (main's commits
@@ -437,13 +442,10 @@ function macosFault(dir, line, faults) {
     const id = String(x.databaseId);
     if (!line.has(x.headSha)) continue;
     if (!fresh(faults[id], x)) {
-      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | test("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}] end`;
-      const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
-      const jobs = parsed(v.stdout);
-      if (v.ok && v.stdout === 'pending') { delete faults[id]; continue; }
-      if (!v.ok || !Array.isArray(jobs) || !jobs.every((j) => typeof j?.name === 'string')) { delete faults[id]; return { error: `the jobs of macOS run ${id} could not be read (${v.ok ? `gh printed ${cutText(lastLine(v.stdout), 120) || 'nothing'}, not its jobs` : said(v)})` }; }
-      const shards = macosShardFaults(jobs);
-      faults[id] = { stamp: runStamp(x), fault: shards.length || jobs.some((j) => j.conclusion === 'success') ? { sha: testedSha(jobs) ?? x.headSha, shards } : null };
+      const v = shardJobs(dir, id);
+      if (!v.jobs) { delete faults[id]; if (v.pending) continue; return v; }
+      const shards = shardFaultsOf(v.jobs);
+      faults[id] = { stamp: runStamp(x), fault: shards ? { sha: testedSha(v.jobs) ?? x.headSha, shards } : null };
     }
     const f = faults[id].fault;
     if (!f) continue;
@@ -452,6 +454,51 @@ function macosFault(dir, line, faults) {
     return f.shards.length ? { run: id, sha, shards: f.shards } : null;
   }
   return null;
+}
+
+// The macOS lane's newest finished run on main that ran a shard has the shards that did not pass run again,
+// once, where its first attempt had one time out (`gh run rerun --failed`, which takes the cancelled jobs too
+// and leaves the passed ones): a slow runner, not the code, is the usual cause. Whatever commit that run
+// tested and whatever else holds the release, as the red-main alarm waits for the re-run either way
+// (tests/ci_main_red.mjs RERUN_WAIT_MS). Only while no run of the lane is queued or running on any branch:
+// they share one concurrency group, where the next run would replace a waiting re-run. The run's attempt
+// keeps it to once across computers, and release.json's macos_rerun ({run, sha, at}) while GitHub's list still
+// shows the first attempt. Called when origin is fetched; one that cannot be read or started is tried again at
+// the next fetch. Not where DESK_RELEASE_MACOS_CMD stands in for the lane.
+function rerunTimedOut({ dir, src, s, save, at, lines }) {
+  if (process.env.DESK_RELEASE_MACOS_CMD) return;
+  const unread = (why) => { lines.push(`release: could not look for timed-out macOS shards to re-run: ${why}; tried again at the next fetch`); };
+  const live = laneRuns(src);
+  if (live.error) return unread(`the macOS lane's runs could not be read (${live.error})`);
+  for (const x of live.list.filter((y) => y.headBranch === 'main' && y.status === 'completed')) {
+    const id = String(x.databaseId);
+    const v = shardJobs(src, id);
+    if (v.error) return unread(v.error);
+    const shards = v.jobs && shardFaultsOf(v.jobs);
+    if (!shards) continue;
+    if (x.attempt !== 1 || !shards.some(timedOut) || s.macos_rerun?.run === id) return;
+    const sha = testedSha(v.jobs) ?? x.headSha;
+    const what = `the shards of macOS run ${id} on ${short(sha)} that did not pass (${shards.map((f) => f.name).join(', ')})`;
+    if (live.list.some((y) => y.status !== 'completed')) {
+      lines.push(`release: ${what} are re-run once no macOS run is queued or running, unless a newer run settles it first`);
+      return;
+    }
+    const r = run('gh', ['run', 'rerun', id, '--failed'], { cwd: src, timeout: FETCH_TIMEOUT_MS });
+    if (!r.ok) { lines.push(`release: could not re-run ${what}: ${said(r)}; tried again at the next fetch`); return; }
+    s.macos_rerun = { run: id, sha, at: at.toISOString() };
+    save();
+    const text = `re-ran ${what}, once`;
+    record(dir, at, `release: ${text}`);
+    lines.push(`release: ${text}`);
+    return;
+  }
+}
+// Whether that re-run may still be waiting or running: started this step, unfinished, or unreadable.
+function rerunLive(src, s, at) {
+  if (!s.macos_rerun) return false;
+  if (s.macos_rerun.at === at.toISOString()) return true;
+  const live = laneRuns(src);
+  return !live.list || live.list.some((x) => String(x.databaseId) === s.macos_rerun.run && x.status !== 'completed');
 }
 
 // When desk has been waiting on macOS this long behind main, desk-q and needs-you say so.
@@ -476,23 +523,21 @@ export function macosWaitText(w, at = Date.now()) {
 // rare while main moves faster than the schedule. Once the release has waited on macOS past
 // MACOS_DISPATCH_MS and a lane run on a commit since the installed one succeeded without a pass it
 // could count (a run the step read through gh, so not where DESK_RELEASE_MACOS_CMD stands in), it
-// dispatches the lane on main, whose run tests its own head under the old names: only while main's head
-// is the newest commit whose tests check passed (`to`), once per head (release.json's macos_dispatch,
-// {sha, at, base}). A dispatch that fails is tried again next pass.
+// dispatches the lane to test `to`, the newest commit whose tests check passed, whatever untested commits
+// main has past it: once per commit (release.json's macos_dispatch, {sha, at, base}). While `to` is main's
+// head, the run's shards carry the names an older desk knows. A dispatch that fails is tried again next pass.
 export const MACOS_DISPATCH_MS = 6 * 3600e3;
-function dispatchStalled({ dir, src, base, head, to, check, wait, memo, s, save, at, ahead, lines }) {
+function dispatchStalled({ dir, src, base, to, wait, memo, s, save, at, ahead, lines }) {
   const waited = at - Date.parse(wait.since);
   if (!(waited > MACOS_DISPATCH_MS) || !memo.runs.list?.some((x) => memo.near.has(x.headSha))) return;
-  if (to !== head) {
-    lines.push(`${ahead}; a macOS lane run since it succeeded without a pass this desk can count, so the release dispatches the macOS lane on main once main's head ${short(head)} passes its ${RELEASE_CHECK} check (${check.word})`);
-    return;
-  }
-  if (s.macos_dispatch?.sha === head) return;
-  const r = run('gh', ['workflow', 'run', MACOS_WORKFLOW, '--ref', 'main'], { cwd: src, timeout: FETCH_TIMEOUT_MS });
-  if (!r.ok) { lines.push(`${ahead}; could not dispatch the macOS lane (${MACOS_WORKFLOW}) on main: ${said(r)}; tried again next pass`); return; }
-  s.macos_dispatch = { sha: head, at: at.toISOString(), base };
+  if (s.macos_dispatch?.sha === to) return;
+  // A dispatch would replace a re-run still waiting its turn.
+  if (rerunLive(src, s, at)) { lines.push(`${ahead}; the release dispatches the macOS lane on main once the re-run of macOS run ${s.macos_rerun.run} finishes`); return; }
+  const r = run('gh', ['workflow', 'run', MACOS_WORKFLOW, '--ref', 'main', '-f', `sha=${to}`], { cwd: src, timeout: FETCH_TIMEOUT_MS });
+  if (!r.ok) { lines.push(`${ahead}; could not dispatch the macOS lane (${MACOS_WORKFLOW}) on ${short(to)}: ${said(r)}; tried again next pass`); return; }
+  s.macos_dispatch = { sha: to, at: at.toISOString(), base };
   save();
-  const text = `dispatched the macOS lane (${MACOS_WORKFLOW}) on main's head ${short(head)}, whose ${RELEASE_CHECK} check passed: the release has waited on macOS for ${minutesText(waited)} behind the installed ${short(base)}, and a lane run since it succeeded without a pass this desk can count (its shard jobs may be named as this desk does not know), so a run on its own head can be`;
+  const text = `dispatched the macOS lane (${MACOS_WORKFLOW}) on ${short(to)}, main's newest commit whose ${RELEASE_CHECK} check passed: the release has waited on macOS for ${minutesText(waited)} behind the installed ${short(base)}, and a lane run since it succeeded without a pass this desk can count (its shard jobs may be named as this desk does not know)`;
   record(dir, at, `release: ${text}`);
   lines.push(`release: ${text}`);
 }
@@ -560,11 +605,7 @@ export function rerunTests(dir, sha) {
     const word = lastLine(r.stdout).trim().toLowerCase();
     return r.ok && ['rerun', 'running', 'busy', 'none'].includes(word) ? { state: word } : { error: said(r) };
   }
-  const runs = (...more) => {
-    const l = run('gh', ['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', ...more, '--json', 'databaseId,status,conclusion'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
-    const list = runList(l);
-    return l.ok && list ? { list } : { error: said(l) };
-  };
+  const runs = (...more) => workflowRuns(dir, 'tests.yml', 'databaseId,status,conclusion', '--branch', 'main', '--event', 'push', ...more);
   const mine = runs('--commit', sha, '--limit', '5');
   if (mine.error) return { error: `the tests runs on ${short(sha)} could not be read (${mine.error})` };
   const x = mine.list[0];
@@ -652,23 +693,25 @@ const atStage7 = (t) => /^7(\/|$)/.test(String(t.stage ?? '')) || (t.stage == nu
 const awaitingStage7 = (t) => t?.handoff === 'pending' && String(t.handoff_stage) === '7' && !runsInCloud(t);
 const stage7Rows = (q) => [...runningWorkers(q), ...Object.values(q?.tickets ?? {}).filter((t) => !runningHere(t) && awaitingStage7(t))];
 
-// Whether PR `n` in the repo with slug `slug` has merged; one that cannot be read has not.
-function prMerged(slug, n) {
+// Whether PR `n` in the repo with slug `slug` has merged; one that cannot be read has not. A pass's `view`
+// (pass.mjs keptPr) answers it where given: an open one only waits, and a merged one stays merged.
+function prMerged(slug, n, view) {
   let repo = null;
   try { repo = E.repoConfigValue(slug, 'gh-repo'); } catch { /* no config: the slug names it */ }
   repo ??= slug.includes('__') ? slug.replace('__', '/') : null;
-  return !!repo && ghMerged(repo, n)?.merged === true;
+  if (!repo || !view) return !!repo && ghMerged(repo, n)?.merged === true;
+  try { return view(n, 'state', repo).state === 'MERGED'; } catch { return false; }
 }
 // Why a Stage 7 row can no longer push, so the release does not wait on it, or null: its PR has merged,
 // or it runs here and holds no worker by the rule desk-q and the audit share (workerLive: the registry
 // does not list its session and its log in `state` is not still being written), or the registry lists
 // its session with a pid that has exited. The registry is read once, and only for a running row; one
 // that cannot be read keeps every running row.
-export function stage7Gone() {
+export function stage7Gone(view = null) {
   let reg; let sids;
   return (t, slug, state) => {
     const pr = t.result?.pr ?? t.draft_pr ?? t.pr;
-    if (pr != null && prMerged(slug, pr)) return `PR #${pr} merged`;
+    if (pr != null && prMerged(slug, pr, view)) return `PR #${pr} merged`;
     if (!runningHere(t) && !t.base_fix) return null;
     reg ??= readRegistry();
     if (!Array.isArray(reg?.live)) return null;
@@ -720,8 +763,9 @@ export function releaseState({ dir = maintDir(), src = releaseSource() } = {}) {
   return { head, failed: n?.sha && head === n.sha ? { ...n } : null };
 }
 
-// One step of the auto-release. -> {lines}
-export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = null, selfView = null, src = releaseSource() } = {}) {
+// One step of the auto-release. `view(n, fields, repo)` is a pass's read of a PR it asks about every time
+// (pass.mjs keptPr); null reads each live. -> {lines}
+export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = null, selfView = null, src = releaseSource(), view = null } = {}) {
   const none = { lines: [] };
   if (!src || !existsSync(src)) return none;
   mkdirSync(dir, { recursive: true });
@@ -729,24 +773,25 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
   if (!lock.ok) return { lines: [`release: skipped, another pass is checking or installing desk-skills (${lock.why})`] };
   try {
     const s = readRelease(dir);
+    const save = () => writeRelease(dir, s);
+    const lines = [];
     const git = (...a) => run('git', ['-C', src, ...a], { timeout: FETCH_TIMEOUT_MS });
     const since = at - Date.parse(s.fetched_at ?? '');
     if (!(since >= 0 && since < FETCH_EVERY_MS)) {
       const f = git('fetch', '-q', 'origin', 'main');
       if (!f.ok) return { lines: [`release: git fetch failed in ${src}: ${said(f)}; tried again next pass`] };
       s.fetched_at = at.toISOString();
-      writeRelease(dir, s);
+      save();
+      rerunTimedOut({ dir, src, s, save, at, lines });
     }
     const head = git('rev-parse', '--verify', '-q', 'refs/remotes/origin/main').out;
     const base = readInstalled()?.commit ?? git('rev-parse', 'HEAD').out;
-    const save = () => writeRelease(dir, s);
     // macos_wait says macOS holds the release; a pass that finds something else holding it, or nothing
     // to release, drops it.
     const endMacosWait = () => { if (s.macos_wait) { delete s.macos_wait; save(); } };
-    if (!head) return none;
+    if (!head) return { lines };
     // Installed at or past origin/main (local commits on main): nothing to release.
-    if (head === base || git('merge-base', '--is-ancestor', head, base).ok) { endMacosWait(); return none; }
-    const lines = [];
+    if (head === base || git('merge-base', '--is-ancestor', head, base).ok) { endMacosWait(); return { lines }; }
     // A reason is recorded, and said, once per commit.
     const blocked = (why, sha = head) => {
       if (s.blocked?.sha === sha && s.blocked.why === why) return { lines };
@@ -765,7 +810,10 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     // tested an older one.
     const memo = { runs: {}, seen: { ...(s.macos_runs ?? {}) }, near: new Set(git('rev-list', `${base}..${head}`).out.split('\n').filter(Boolean)) };
     const c = checkOnce(src, head, memo);
-    if (c.error) return { lines: [`release: desk-skills main ${short(head)} is ahead of the installed ${short(base)}; waiting, main's ${RELEASE_CHECK} check could not be read (${c.error})`] };
+    if (c.error) {
+      lines.push(`release: desk-skills main ${short(head)} is ahead of the installed ${short(base)}; waiting, main's ${RELEASE_CHECK} check could not be read (${c.error})`);
+      return { lines };
+    }
     // A head that has not passed leaves the newest commit before it that has, if any, to install.
     let to = head;
     let why = '';
@@ -833,7 +881,7 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
       if (f && !f.error && was?.fault?.run !== f.run) record(dir, at, `release: ${short(head)} not installed: the macOS lane failed: ${macosFaultText(f)}`);
       if (JSON.stringify(faults) !== JSON.stringify(s.macos_faults ?? {}) || JSON.stringify(wait) !== JSON.stringify(s.macos_wait ?? null)) { s.macos_faults = faults; s.macos_wait = wait; save(); }
       lines.push(`${ahead}; waiting on macOS: ${failed} passed no commit since the installed one${to !== head ? ` up to ${short(to)}, the newest whose ${RELEASE_CHECK} check passed` : ''}, so the installed version stays at ${short(base)}`);
-      dispatchStalled({ dir, src, base, head, to, check: c, wait, memo, s, save, at, ahead, lines });
+      dispatchStalled({ dir, src, base, to, wait, memo, s, save, at, ahead, lines });
       await unblock({ dir, git, src, base, head, to, memo, s, save, at, lines });
       return { lines };
     }
@@ -849,10 +897,10 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     }
     // A release the release watch rolled back keeps the previous one pinned until main carries the revert.
     const watch = await releaseWatch();
-    const pinned = watch.pinBlocks({ dir, src, to });
+    const pinned = watch.pinBlocks({ dir, src, to, view });
     if (pinned) return blocked(pinned, to);
 
-    const gone = stage7Gone();
+    const gone = stage7Gone(view);
     const ignored = [];
     const o = othersRunning(selfQueue, {
       self: true, selfView, rows: stage7Rows,
@@ -903,6 +951,34 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
 // The release watch (release-watch.mjs), loaded when first used: it reads the per-ticket rows, whose
 // modules import this one.
 const releaseWatch = () => import('./release-watch.mjs');
+// The longest a check runs before run-for.mjs stops it: the rows it had read are kept, so the next one
+// has less to read.
+const RELEASE_CHECK_MS = 60 * 60 * 1000;
+export const releaseCheckLog = (dir) => join(dir, 'release-check.log');
+// Starts the release watch's check (`release-check` below) in the background and does not wait for it: it
+// reads every repo's worker logs, which takes minutes, and a pass starts no worker until its own steps are
+// done. What it finds goes to its log; a rollback raises its needs-you item itself. -> the report's line
+function startReleaseCheck(dir) {
+  const log = releaseCheckLog(dir);
+  const failed = (why) => `release watch: the check could not be started (${why}); tried again next pass`;
+  let fd = null;
+  try {
+    fd = openSync(log, 'a');
+    const self = fileURLToPath(import.meta.url);
+    const at = stamp(now()); // Never later than the check's own first line (promises.mjs release-watch-check).
+    const child = spawn(process.execPath, [join(dirname(self), 'run-for.mjs'), String(RELEASE_CHECK_MS), '--', process.execPath, self, 'release-check'],
+      { env: { ...process.env, DESK_MAINT_DIR: dir }, detached: true, stdio: ['ignore', fd, fd] });
+    child.on('error', () => { /* no pid: said below */ });
+    child.unref();
+    return child.pid ? `release watch: checking the releases not yet judged in the background (pid ${child.pid}; ${log}), started ${at}` : failed('no process');
+  } catch (e) { return failed(e.message); } finally { if (fd != null) closeSync(fd); }
+}
+// The background check itself. It waits for an install in progress, up to the longest one runs.
+async function releaseCheckRun() {
+  console.log(`== ${stamp(now())} release check`);
+  const { lines } = (await releaseWatch()).watchRelease({ dir: maintDir(), src: releaseSource(), at: now(), clock: () => +now(), waitMs: UPDATE_TIMEOUT_MS });
+  for (const l of lines) console.log(l);
+}
 // Why the release watch's pin holds an install of origin/main, or null. Fetched only while a pin is set.
 function pinHolds(watch, dir, src = releaseSource()) {
   if (!watch.readWatch(dir).pinned || !src || !existsSync(src)) return null;
@@ -912,7 +988,8 @@ function pinHolds(watch, dir, src = releaseSource()) {
 }
 
 // ---- one step ----------------------------------------------------------------------------------
-// The window's step, then, while no window is open, the auto-release's and the release watch's.
+// The window's step, then, while no window is open, the auto-release's, and the release watch's check
+// started where one is due.
 // -> {hold, lines, push}: hold is true while the window holds every new spawn.
 export async function maintenance(opts = {}) {
   const dir = opts.dir ?? maintDir();
@@ -920,8 +997,8 @@ export async function maintenance(opts = {}) {
   const m = await windowStep({ ...opts, dir, at });
   const lines = [...m.lines];
   if (!m.hold && !HOLDING.includes(readState(dir)?.phase)) {
-    lines.push(...(await autoRelease({ dir, at, selfQueue: opts.selfQueue ?? null, selfView: opts.selfView ?? null })).lines);
-    lines.push(...(await releaseWatch()).watchRelease({ dir, src: releaseSource(), at }).lines);
+    lines.push(...(await autoRelease({ dir, at, selfQueue: opts.selfQueue ?? null, selfView: opts.selfView ?? null, view: opts.view ?? null })).lines);
+    if ((await releaseWatch()).checkDue({ dir, src: releaseSource(), at })) lines.push(startReleaseCheck(dir));
   }
   // The release watch's last rollback is pushed too, where §3b Push notification allows.
   return { ...m, lines, push: [...releasePush({ dir }), ...(await releaseWatch()).rollbackPush({ dir, self: selfSlug() })] };
@@ -1105,9 +1182,13 @@ const isMain = (() => {
   catch { return false; }
 })();
 
-if (isMain) {
+const fail = (e) => { console.error(`maintenance: ${e.message}`); process.exit(1); };
+// Not awaited, here and below: the release watch's imports reach back into this module, which must finish
+// loading first.
+if (isMain && process.argv[2] === 'release-check') releaseCheckRun().catch(fail);
+else if (isMain) {
   if (process.argv[2] !== 'step') {
-    console.error('usage: maintenance.mjs step');
+    console.error('usage: maintenance.mjs step | release-check');
     process.exit(2);
   }
   // Outside a pass (an idle batch): this repo's running workers are stopped through the session
@@ -1126,6 +1207,5 @@ if (isMain) {
       setBaseFix: () => { const r = run('node', [join(E.runBin(), 'queue.mjs'), 'set-batch', `base_fix=${JSON.stringify({ ...q.base_fix, resume: 'maintenance' })}`]); return { ok: r.ok, why: lastLine(r.out) }; },
     });
   };
-  // Not awaited: the release watch's imports reach back into this module, which must finish loading first.
-  maintenance({ running, stop, selfQueue: qf }).then((r) => console.log(JSON.stringify(r)), (e) => { console.error(`maintenance: ${e.message}`); process.exit(1); });
+  maintenance({ running, stop, selfQueue: qf }).then((r) => console.log(JSON.stringify(r)), fail);
 }

@@ -17,8 +17,8 @@
 //   blockers     [{key, category, summary, type, resolution?, resolved?, assignee?, updated?, labels?, priority?}] — "is blocked by" (Blocks)
 //                links, with the blocker's status category, summary and issue type, a Done one's
 //                resolution (name, null when none is set, absent when it could not be read) and resolution
-//                date (`resolved`, ISO, null when none is set, absent when it could not be read), an open one's assignee (display name,
-//                null when unassigned, absent when it could not be read) and Jira `updated` time (ISO,
+//                date (`resolved`, ISO, null when none is set, absent when it could not be read), its assignee (display name,
+//                null when unassigned, absent when it could not be read), an open one's Jira `updated` time (ISO,
 //                absent when it could not be read), and its labels where §4
 //                Person-step labels or Person-input labels names any, an open one's priority (§4 Priority's field,
 //                absent when unset or not read: the wait graph reads post-launch from it), less any to its own epic (its parent epic or the
@@ -42,13 +42,16 @@
 // Every ticket also gets lint, desk-jira lint's findings [{severity, rule, message}] (a ticket file
 // or GitHub issue is linted here, with no size), or lint_error when the lint could not run; and
 // design, desk-design's designFact for its Design section read against the batch's base, or
-// design_error when it could not be read.
+// design_error when it could not be read; and
+//   raised_in    [slug or hash] of the repo each promise finding it was filed for was raised in, as its
+//                text says (raised-in.mjs), absent when it says none: intake refuses it in any other repo
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { configValues, ghRepo, queueFile, stateDir, ticketKind, personStepLabels, personInputLabels, proposalLabelPatterns } from './desk-env.mjs';
 import { priorityProposal } from './priority-proposal.mjs';
 import { priorityOf } from './candidates.mjs';
+import { raisedIn } from './raised-in.mjs';
 import { lintTicket, designRoot, SIZE_LINE } from './ticket-lint.mjs';
 import { issueBody } from './ticket-fill.mjs';
 import { baseRef, designFact, refsFor } from './desk-design.mjs';
@@ -66,8 +69,9 @@ const jira = (args) => JSON.parse(execFileSync('desk-jira', [...args, '--json'],
 // step. One that cannot be read gets neither: no `assignee` key, and it holds as an ordinary blocker.
 // A Done blocker is read once for its resolution (name, or null when none is set) and when it was
 // resolved (`resolved`, Jira's resolution date, or null), which the link does not carry, so a pass can
-// tell one closed without landing (closedUnlanded) and how long one has been Done; the record's last
-// read is kept while it stays Done, and one that cannot be read has neither key.
+// tell one closed without landing (closedUnlanded) and how long one has been Done, and its assignee, whose
+// step a PR of it still open is (step-owner.mjs); the record's last read is kept while it stays Done, and
+// one that cannot be read has none of these keys.
 // `fieldsOf(key)` reads a blocker's fields, or undefined when it cannot be read.
 const getFields = (key) => { try { return jira(['get', key]).fields; } catch { return undefined; } };
 // The record's blockers as last read, by key.
@@ -77,7 +81,12 @@ const resolutionKept = (p) => p?.category === 'done' && 'resolution' in p && 're
 // The blockers in `issue`'s links that setBlockers reads fields for, given its record `rec`.
 const blockersToRead = (rec, issue) => {
   const was = lastRead(rec);
-  return blockersFact(issue).filter((b) => b.category !== 'done' || !resolutionKept(was.get(b.key))).map((b) => b.key);
+  return blockersFact(issue).filter((b) => b.category !== 'done' || !resolutionKept(was.get(b.key)) || !('assignee' in was.get(b.key))).map((b) => b.key);
+};
+// The assignee in an issue's fields `f`: their display name, null when unassigned, undefined when unread.
+const assigneeOf = (f) => {
+  const who = !f || typeof f !== 'object' ? undefined : f.assignee == null ? null : f.assignee.displayName;
+  return who === null || typeof who === 'string' ? who : undefined;
 };
 function setBlockers(rec, issue, fieldsOf = getFields) {
   const { blockers, own } = splitOwnEpic(blockersFact(issue), epicFact(issue, null)?.key, queueEpic(queueFile()));
@@ -85,15 +94,20 @@ function setBlockers(rec, issue, fieldsOf = getFields) {
   const was = lastRead(rec);
   for (const b of blockers.filter((x) => x.category === 'done')) {
     const p = was.get(b.key);
-    if (resolutionKept(p)) { b.resolution = p.resolution; b.resolved = p.resolved; continue; }
-    const f = fieldsOf(b.key); // unread: its resolution unknown, an ordinary Done blocker
-    if (f && typeof f === 'object') { b.resolution = f.resolution?.name ?? null; b.resolved = f.resolutiondate ?? null; }
+    const f = resolutionKept(p) && 'assignee' in p ? null : fieldsOf(b.key);
+    if (f && typeof f === 'object') {
+      Object.assign(b, { resolution: f.resolution?.name ?? null, resolved: f.resolutiondate ?? null });
+      const who = assigneeOf(f);
+      if (who !== undefined) b.assignee = who;
+    } else if (resolutionKept(p)) { // kept as last read; one never read has no resolution known, an ordinary Done blocker
+      Object.assign(b, { resolution: p.resolution, resolved: p.resolved }, 'assignee' in p ? { assignee: p.assignee } : {});
+    }
   }
   for (const b of blockers.filter((x) => x.category !== 'done')) {
     const f = fieldsOf(b.key);
     if (f === undefined) continue; // its assignee unknown, and unlabelled
-    const who = !f || typeof f !== 'object' ? undefined : f.assignee == null ? null : f.assignee.displayName;
-    if (who === null || typeof who === 'string') b.assignee = who;
+    const who = assigneeOf(f);
+    if (who !== undefined) b.assignee = who;
     if (labelled && Array.isArray(f?.labels)) b.labels = f.labels.map(String);
     if (typeof f?.updated === 'string') b.updated = f.updated;
     const prio = f && typeof f === 'object' ? asText(f[priorityField()]) : null;
@@ -190,7 +204,9 @@ const outAt = process.argv.indexOf('--out');
 const path = outAt > 2 && process.argv[outAt + 1] ? process.argv[outAt + 1] : join(stateDir(), 'triage', `${key}.json`);
 if (!existsSync(path)) { console.error(`no triage record at ${path}`); process.exit(1); }
 const rec = JSON.parse(readFileSync(path, 'utf8'));
-for (const f of ['blockers', 'own_epic_blockers', 'other_links', 'size', 'repository', 'labels', 'components', 'priority', 'priority_proposal', 'epic', 'epic_error', 'facts_error', 'links', 'lint', 'lint_error', 'design', 'design_error']) delete rec[f];
+for (const f of ['blockers', 'own_epic_blockers', 'other_links', 'size', 'repository', 'labels', 'components', 'priority', 'priority_proposal', 'epic', 'epic_error', 'facts_error', 'links', 'lint', 'lint_error', 'design', 'design_error', 'raised_in']) delete rec[f];
+
+const raised = (text) => { const r = raisedIn(text); if (r.length) rec.raised_in = r; };
 
 // The design fact, read against the base a worker branches from, as origin has it where fetched.
 function design(text) {
@@ -226,7 +242,7 @@ if (kind.kind !== 'tracker') {
     rec.labels = issueLabels(n, ghRepo());
   } else if (existsSync(file)) text = readFileSync(file, 'utf8');
   else rec.lint_error = `no ticket file at ${file}`;
-  if (text !== null) { rec.lint = lintTicket({ key, text, wiki: false }, designRoot()); design(text); }
+  if (text !== null) { rec.lint = lintTicket({ key, text, wiki: false }, designRoot()); design(text); raised(text); }
 } else {
   let issue = null;
   try {
@@ -253,6 +269,7 @@ if (kind.kind !== 'tracker') {
     rec.priority_proposal = priorityProposal({ labels: rec.labels, description: issue.fields?.description }, proposalLabelPatterns());
     Object.assign(rec, epicOf(issue));
     design(issue.fields?.description);
+    raised(issue.fields?.description);
     // Exit 1 with findings on stdout is a blocking finding, still a result; anything else is a lint
     // that did not run.
     try { rec.lint = jira(['lint', key]); }

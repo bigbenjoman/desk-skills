@@ -1,8 +1,28 @@
 // suite: dispute judge (a review fix try's disputed finding, ruled on by the other vendor: uphold or escalate only)
 // layer: L1
 // covers: desk/bin/dispute-judge.mjs desk/bin/fix-tries.mjs
-import { parseDispute, markersSince, commentMarkers,disputesOf, findingOf, pendingDisputes, standingRulings, raisedBy, judgeFor, judgePrompt, readRuling, withRulings, ruleOn, callJudge, DISPUTED } from '../desk/bin/dispute-judge.mjs';
-import { fixBrief, fixTask, DISPUTE_LINE } from '../desk/bin/fix-tries.mjs';
+import * as DISPUTES_MOD from '../desk/bin/dispute-judge.mjs';
+import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
+import { actCodes, coded } from './act_codes.mjs';
+
+const { fixBrief, fixTask, DISPUTE_LINE } = coded(FIX_TRIES_MOD);
+const {
+  parseDispute,
+  markersSince,
+  commentMarkers,
+  disputesOf,
+  findingOf,
+  pendingDisputes,
+  standingRulings,
+  raisedBy,
+  judgeFor,
+  judgePrompt,
+  readRuling,
+  withRulings,
+  ruleOn,
+  callJudge,
+  DISPUTED,
+} = coded(DISPUTES_MOD);
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -89,7 +109,7 @@ t('AC2 an escalation goes to the person with both sides', [esc.call, esc.why.sta
 const dis = withRulings(rf, [ruling('escalate', 'dismiss', 'wrong')]);
 t('AC2 a dismissal goes to the person as an escalation, saying the judge may not dismiss', [dis.call, /answered "dismiss", which it may not, so it is escalated/.test(dis.why)], ['stuck', true]);
 t('one escalation among upholds still goes to the person', withRulings(rf, [ruling('uphold', 'uphold', 'a'), ruling('escalate', 'escalate', 'b')]).call, 'stuck');
-t('a stuck answer stays stuck, naming the uphold', withRulings({ call: 'stuck', why: 'review not clean after 4 fix tries' }, [ruling('uphold', 'uphold', 'a')]).why, 'review not clean after 4 fix tries (the judge upheld P1: src/a.ts:12 the loop never ends)');
+t('a stuck answer stays stuck, naming the uphold', withRulings({ call: 'stuck', act: 'settle', why: 'review not clean after 4 fix tries' }, [ruling('uphold', 'uphold', 'a')]).why, 'review not clean after 4 fix tries (the judge upheld P1: src/a.ts:12 the loop never ends)');
 t('no rulings change nothing', withRulings(rf, []), rf);
 
 // A ruling: the judge's answer, or an escalation saying why none was given.
@@ -119,6 +139,11 @@ t('a review try\'s brief says how to dispute a finding', fixBrief(tk).includes(D
 t('and its task allows it', /or dispute one you are sure is wrong as the briefing says/.test(fixTask(tk)), true);
 const upheld = fixBrief({ ...tk, fix: { ...tk.fix, upheld: [{ finding: 'P1: src/a.ts:12 the loop never ends', reasoning: 'It loops when the cursor is empty.', judge: 'codex' }] } });
 t('AC2 an upheld finding\'s brief quotes the judge\'s reasoning and says it must be addressed', [/upheld them, so each must be addressed in this try and may not be disputed again/.test(upheld), upheld.includes('  > It loops when the cursor is empty.')], [true, true]);
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
+}
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }
 console.log('all passed');

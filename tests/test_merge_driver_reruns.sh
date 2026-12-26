@@ -58,6 +58,7 @@ check "AC4: the driver starts with the flaky row read"                 '[ $rc -e
 check "AC4: a waivable head is held a loop like a green one, not merged yet" '[ -z "$(merged)" ] && echo "$out" | grep -q "#111 green but for WAIVED \"e2e\" at a11111111 — confirming on the next loop"'
 check "AC6: a diff touching the check'\''s paths is not waived, and says so" 'echo "$out" | grep -q "#112 the waiver for \"e2e\" does not apply: the diff touches e2e/login.spec.ts (e2e/\*\*, for \"e2e\")"'
 check "AC7: a required check is never waived, and the PR is reported"   'echo "$out" | grep -q "#113 \"test\" is in §4 Known flaky checks but is a §4 Required check" && [ "$(qf T-13 .merge_blocked)" != null ]'
+check "a red required check's note reads as failing checks" 'note_is checks T-13'
 check "AC8: an unlisted red check waives nothing and reads red as today" 'echo "$out" | grep -q "#114 red at a44444444: \"lint\" failure" && ! echo "$out" | grep -q "#114.*waive"'
 check "AC4: one rerun is not enough to waive"                          'echo "$out" | grep -q "#115 \"e2e\" is a known flaky check: waived only once still red after 2 accepted reruns at a55555555 (1 so far)"'
 check "AC4: a refused rerun counts toward the cap but never toward the waiver" 'echo "$out" | grep -q "#116 \"e2e\" is a known flaky check: waived only once still red after 2 accepted reruns at a66666666 (0 so far)" && echo "$out" | grep -q "#116 rerun of 9116 refused" && [ "$(wc -l < "$SD/reruns-116-$SHA16" | tr -d " ")" = 2 ] && [ ! -e "$SD/reruns-ok-116-$SHA16" ]'
@@ -74,6 +75,19 @@ check "AC6-8: nothing else merged once the others were all tried"      '[ "$(mer
 jq '."111".state = "open"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 DESK_CONFIG="$T/config-flaky.md" loop; DESK_CONFIG="$T/config-flaky.md" loop
 check "AC5: the ticket is filed once per PR and head"                  '[ "$(merged)" = "111 111" ] && [ "$(wc -l < "$T/jira.log" | tr -d " ")" = 1 ]'
+
+# DS-1807: a red required check's note, and one that the PR is behind, end with what they say.
+t13(){ jq "$1" "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; out=$(DESK_CONFIG="$T/config-flaky.md" MERGE_DRIVER_ONE_LOOP=1 bash "$B/merge-driver.sh" --tickets "T-13" 2>&1); }
+check "DS-1807: a required check still red keeps its note over later loops" 'qf T-13 .merge_blocked | grep -q "^red on required check \"test\", listed as flaky: "'
+t13 '."113".checks[0][1] = "QUEUED"'
+check "DS-1807: once that check runs again, the driver clears its note" '[ "$(qf T-13 .merge_blocked)" = null ]'
+t13 '."113".mergeState = "BEHIND"'
+check "DS-1807: a PR behind a base only a person updates it from is noted" 'qf T-13 .merge_blocked | grep -q "^behind main; "'
+check "a behind note reads as a branch to update" 'note_is update T-13'
+t13 '."113".mergeState = "UNKNOWN"'
+check "DS-1807: no answer from GitHub leaves that note" 'qf T-13 .merge_blocked | grep -q "^behind main; "'
+t13 '."113".mergeState = "BLOCKED"'
+check "DS-1807: once it is no longer behind, the driver clears it" '[ "$(qf T-13 .merge_blocked)" = null ]'
 
 out=$(DESK_CONFIG="$T/config-bad.md" MERGE_DRIVER_ONE_LOOP=1 bash "$B/merge-driver.sh" --tickets "T-11" 2>&1); rc=$?
 check "AC9: a row that does not parse stops the driver, naming the row" '[ $rc -eq 1 ] && echo "$out" | grep -q "FAIL: config §4 Known flaky checks does not parse: \`lint\`" && ! echo "$out" | grep -q "merge driver up"'
@@ -182,6 +196,7 @@ dloop
 check "DS-420 AC1: one refusal of a red PR for its thread is not yet recorded" '[ "$(qf T-81 .merge_blocked)" = null ] && echo "$out" | grep -q "#181 has outstanding review feedback (NONE, 1 unresolved)"'
 dloop
 check "DS-420 AC1: held a second loop, a red PR's thread is recorded as why, and it is not rerun" 'qf T-81 .merge_blocked | grep -q "^review feedback: 1 unresolved thread on a red PR, first " && ! grep -q "run rerun 9181" "$T/gh.log"'
+check "a thread's note reads as review feedback" 'note_is feedback T-81'
 check "DS-420 AC2: a red PR that needs an approving review is recorded for the person, and still rerun so its fix tries come" '[ "$(qf T-82 .merge_blocked)" = "approval: an approving review is required at b82222222: a person approves it before desk merges it" ] && grep -q "run rerun 9182" "$T/gh.log" && echo "$out" | grep -q "#182 at b82222222 needs an approving review (review decision REVIEW_REQUIRED) — not merging"'
 check "DS-420 AC2: a red required check listed as flaky does not replace the approval request" '[ "$(qf T-84 .merge_blocked)" = "approval: an approving review is required at b84444444: a person approves it before desk merges it" ] && ! echo "$out" | grep -q "#184 \"test\" is in §4 Known flaky checks"'
 check "DS-420 AC2: so is a green one, and it is not merged" '[ "$(qf T-83 .merge_blocked)" = "approval: an approving review is required at b83333333: a person approves it before desk merges it" ] && [ -z "$(merged)" ]'
@@ -218,6 +233,7 @@ check "DS-422: the driver starts with the state row read" '[ $rc -eq 0 ] && echo
 check "DS-422 AC1: red only on state checks, none is rerun" '! grep -q "run rerun 919[125]" "$T/gh.log" && [ ! -e "$SD/reruns-191-$SHA91" ]'
 check "DS-422 AC1: each is logged with the gate and why" 'echo "$out" | grep -qF "#191 \"🌿 Local Adversarial Code Review\" failed (verdict state): The review at 135ce1536 is not in the current form" && echo "$out" | grep -qF "#191 \"🔐 Review gate\" failed (approval state): Approval required — a feat(portal): title" && echo "$out" | grep -qF "#191 \"🏁 CI gate\" failed (state) — a state check: a rerun reads the same PR state, so it is not rerun"'
 check "DS-422 AC4: a red approval check puts the PR to the person, with no rerun and no cooldown" '[ "$(qf T-91 .merge_blocked)" = "approval: \"🔐 Review gate\" needs approval from a human reviewer at c91111111: a person approves it before desk merges it" ] && [ ! -e "$SD/cooldown-191" ] && ! echo "$out" | grep -q "#191 red, cooling down"'
+check "an approval check's note reads as an approval" 'note_is approve T-91'
 check "DS-422 AC2: a red build beside a state check is rerun as today, and only it is counted" 'grep -q "run rerun 9193 --repo acme/widgets --failed" "$T/gh.log" && ! grep -q "run rerun 9194" "$T/gh.log" && [ "$(cat "$SD/reruns-192-$SHA92")" = build ] && [ -e "$SD/cooldown-192" ]'
 check "DS-422 AC1: a red build sharing a run with a red state check is rerun by its job, not the run, so the state check is not" 'grep -q "run rerun --job 96001 --repo acme/widgets" "$T/gh.log" && ! grep -q "run rerun 9196" "$T/gh.log" && ! grep -q "96002 --repo" "$T/gh.log" && [ "$(cat "$SD/reruns-193-$SHA93")" = build ] && [ "$(cat "$SD/reruns-ok-193-$SHA93")" = build ]'
 check "DS-422 AC2: two red checks sharing a run with a state check rerun the run, and the log says the state check goes with it" 'grep -q "run rerun 9197 --repo acme/widgets --failed" "$T/gh.log" && ! grep -q "run rerun --job 9700" "$T/gh.log" && echo "$out" | grep -qF "#194 \"🌿 Local Adversarial Code Review\" failed (verdict state) — a state check: a rerun reads the same PR state, so it is not rerun for itself, though rerunning run 9197 for the check beside it reruns it too"'
@@ -295,5 +311,56 @@ check "DS-583 AC5: a clean verdict another account posted at the head after the 
 vsloop
 check "DS-583 AC6: red again after its one rerun at that head, it is not rerun a second time" '! grep -q "run rerun" "$T/gh.log" && echo "$out" | grep -qF "#1583 \"🔐 Review gate\" was rerun once at d58300000 for the review its run started before, and is red again — not rerunning it a second time" && [ "$(qf T-583 .merge_blocked)" = null ]'
 
+# ---- DS-1934: a red no rerun can change is not rerun ------------------------------------------------
+# The jobs are those of PR #2982's failed run (51587452330), as GitHub gave them on 24 December 2026, less the steps
+# that say nothing here; the workflow and the list of steps are this repo's own, the list read at origin/main.
+sed -e 's/| `ci-rerun` | Rerun CI | `yes` | `no` |/| `ci-rerun` | Rerun CI | `yes` | `yes` |/' -e 's/| Required checks | `test` |/| Required checks | `tests` |/' "$T/config.md" > "$T/config-fixed.md"
+mkdir -p "$T/repo/.github"; cp "$SRC/.github/desk-ci.yml" "$T/repo/.github/desk-ci.yml"
+git -C "$T/repo" add -A; git -C "$T/repo" commit -q -m ci; git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
+JOBS="$S/fixtures/ds-1934-run-jobs.json"
+sha1934(){ printf 'e%s%s' "$1" 00000000000000000000000000000000000; }   # sha1934 <four digits>: that PR's head
+jq -n --arg a "$(sha1934 2934)" --arg b "$(sha1934 2935)" --arg c "$(sha1934 2936)" --arg d "$(sha1934 2937)" --arg e "$(sha1934 2938)" '
+  def pr($n; $s; $red): { ($n): { head: ("fix/T-" + $n), base: "main", sha: $s, state: "open", draft: false, checks: [$red[] | [., "FAILURE", ($n + "0" | tonumber)]] } };
+  pr("2934"; $a; ["plan", "tests"]) + pr("2935"; $b; ["plan", "tests"]) + pr("2936"; $c; ["plan", "types", "tests"]) + pr("2937"; $d; ["plan", "tests"]) + pr("2938"; $e; ["plan", "tests"])' > "$T/prs.json"
+# 2934 as recorded; 2935 failed at checkout; 2936 with the type check red too; 2937 killed by the runner in the listed
+# step; 2938 a shard cancelled. "-H" is the fake gh's name for a raw file read: the one workflow file listed.
+jq -n --slurpfile j "$JOBS" --rawfile wf "$SRC/.github/workflows/tests.yml" --arg a "$(sha1934 2934)" '
+  def jobs($n): "repos/acme/widgets/actions/runs/" + $n + "0/jobs?filter=latest&per_page=100";
+  def step($name; $c): (.jobs[] | select(.name == "plan") | .steps[] | select(.name == $name) | .conclusion) = $c;
+  $j[0] as $r | {
+    (jobs("2934")): $r,
+    (jobs("2935")): ($r | step("Run actions/checkout@v4"; "failure") | step("The script line counts do not rise"; "skipped")),
+    (jobs("2936")): ($r | (.jobs[] | select(.name == "types")) |= (.conclusion = "failure" | .steps[1].conclusion = "failure")),
+    (jobs("2937")): ($r | (.jobs[] | select(.name == "plan") | .id) = 29370001),
+    (jobs("2938")): ($r | (.jobs[] | select(.name | startswith("shard")) | .conclusion) = "cancelled"),
+    "-H": $wf }
+  + ([["2934","2935","2936","2937","2938"][] | { ("repos/acme/widgets/contents/.github/workflows?ref=e" + . + $a[5:]): "1111111111111111111111111111111111111111 .github/workflows/tests.yml" }] | add)' > "$T/api-out.json"
+echo '{ "29370001": "Process completed with exit code 137." }' > "$T/annotations.json"
+q init merge-fixed-red
+for n in 2934 2935 2936 2937 2938; do q add "T-$n" Bug A; q set "T-$n" "branch=fix/T-$n" state=done "result.pr=$n"; done
+frloop(){ out=$(DESK_CONFIG="$T/config-fixed.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$1" 2>&1); rc=$?; }
+: > "$T/gh.log"; frloop "T-2934 T-2935 T-2936 T-2937 T-2938"
+check "DS-1934 AC3: a PR red only on a listed plan step and the tests job reporting it is not rerun, and starts no cooldown" \
+  '[ $rc -eq 0 ] && ! grep -q "run rerun.*29340" "$T/gh.log" && [ ! -e "$SD/cooldown-2934" ] && [ ! -e "$SD/reruns-2934-$(sha1934 2934)" ]'
+check "DS-1934 AC3: it is recorded on its ticket at that head, for the pass to send its fix try" \
+  '[ "$(qf T-2934 .no_rerun | jq -c .)" = "{\"head\":\"$(sha1934 2934)\",\"checks\":[\"tests\",\"plan\"]}" ]'
+check "DS-1934 AC3: and the log says why" \
+  'echo "$out" | grep -qF "#2934 red at e29340000 on what a rerun cannot change: \"tests\" reports plan, \"plan\" failed at \"The script line counts do not rise\" — not rerunning; the next pass sends it to a fix worker, or reports it stuck"'
+check "DS-1934 AC4: a plan job that failed at checkout is rerun as before" 'grep -q "run rerun 29350 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2935 .no_rerun)" = null ]'
+check "DS-1934: with another job red beside it, it is rerun as before" 'grep -q "run rerun 29360 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2936 .no_rerun)" = null ]'
+check "DS-1934: a listed step the runner killed (exit 137) is rerun" 'grep -q "run rerun 29370 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2937 .no_rerun)" = null ]'
+check "DS-1934: with a job of the run cancelled, it is rerun" 'grep -q "run rerun 29380 --repo acme/widgets --failed" "$T/gh.log"'
+: > "$T/gh.log"; frloop T-2934
+check "DS-1934: a loop later it is still not rerun, and its run's jobs are not asked for again" '! grep -q "run rerun\|actions/runs/29340/jobs" "$T/gh.log" && [ "$(qf T-2934 .no_rerun.head)" = "$(sha1934 2934)" ]'
+# The same head run again by hand, and failing at checkout this time.
+jq '."2934".checks |= map(.[2] = 29350)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+: > "$T/gh.log"; frloop T-2934
+check "DS-1934: red another way at the same head, the record is cleared and it is rerun" 'grep -q "run rerun 29350 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2934 .no_rerun)" = null ]'
+# A base whose desk-ci.yml lists no step, and one with no such file.
+jq '."2934".checks |= map(.[2] = 29340)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rm -f "$SD/cooldown-2934"
+git -C "$T/repo" rm -q .github/desk-ci.yml; git -C "$T/repo" commit -q -m none; git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
+: > "$T/gh.log"; frloop T-2934
+check "DS-1934: a repo that lists no step is rerun as before, with no read of its jobs" 'grep -q "run rerun 29340 --repo acme/widgets --failed" "$T/gh.log" && ! grep -q "actions/runs/29340/jobs" "$T/gh.log"'
+rm -f "$T/api-out.json" "$T/annotations.json"
 
 finish merge_driver_reruns

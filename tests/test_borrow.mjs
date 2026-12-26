@@ -792,6 +792,9 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   mkdirSync(state, { recursive: true });
   writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ held_by: { 'Y-3': 'collision', 'Y-1': 'slots' } })}\n`);
   t('DS-1161 AC3 nor is one its last pass held on a running ticket\'s files, while one held for slots is', ready(), 1);
+  mkdirSync(join(state, 'triage'), { recursive: true });
+  writeFileSync(join(state, 'triage', 'Y-1.earlier.json'), '{}');
+  t('DS-1864 AC3 nor is one whose last triage did not finish, which no pass starts', ready(), 0);
 }
 
 // DS-1496 AC2: a ready ticket that unblocks desk's own health takes the repo's shared slot first, from

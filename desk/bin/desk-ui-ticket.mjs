@@ -74,8 +74,9 @@ function fromPass(t, ps) {
     merged_at: ps.merged_at ?? null }, checks };
 }
 // A read from GitHub as a pr_status: the last pass's copy where it was at this head (its reruns, reopen
-// and behind readings are of that head), with what GitHub says now over it.
-const statusOf = ({ pr, rollup }, recorded) => ({ ...(recorded?.head && recorded.head === pr.head ? recorded : {}),
+// and behind readings are of that head), with what GitHub says now over it. At another head its author and its
+// reviewers' answers still hold, which say whose step the PR is (step-owner.mjs).
+const statusOf = ({ pr, rollup }, recorded) => ({ ...(recorded?.head && recorded.head === pr.head ? recorded : recorded?.author ? { author: recorded.author, answers: recorded.answers } : {}),
   state: pr.state, isDraft: pr.draft, mergeable: pr.mergeable, mergeState: pr.merge_state, reviewDecision: pr.review, head: pr.head, base: pr.base, merged_at: pr.merged_at, url: pr.url,
   checks: statusChecks(rollup) });
 

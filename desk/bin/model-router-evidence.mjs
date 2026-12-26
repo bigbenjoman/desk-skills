@@ -174,7 +174,8 @@ export function classify(line, inits) {
 
 // `key`'s launch evidence: each recorded attempt classified, and each start runs.jsonl holds that no
 // attempt names, with only what its init confirms. `records` is spawnRecords(state), for a caller that
-// reads many tickets to read once, and `inits` initModels' answer, for one that already knows it.
+// reads many tickets to read once, and `inits` initModels' answer where the caller has it without reading
+// every log (the usage ledger's `actual_model`).
 export function launchEvidence(state, key, records = spawnRecords(state), inits = initModels(state, key)) {
   const launches = launchLines(state, key).map((l) => classify(l, inits));
   const seen = new Set(launches.map((l) => l.session).filter(Boolean));

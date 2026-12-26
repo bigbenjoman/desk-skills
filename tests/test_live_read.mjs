@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync, existsSync, rmSync, statSync, mkdirSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { parseLiveReads, liveReadPark, readRecord, startRead, saveFixture, prepareCheckout, copyFixtures, WORKTREE_FIXTURES, estimateOf, capRefusal, spentOn, logSpend, spendFile } from '../desk/bin/live-read.mjs';
+import { parseLiveReads, liveReadPark, readRecord, startRead, saveFixture, prepareCheckout, copyFixtures, saveNamedFixtures, WORKTREE_FIXTURES, estimateOf, capRefusal, spentOn, logSpend, spendFile } from '../desk/bin/live-read.mjs';
 import { repoStateOf } from '../desk/bin/desk-env.mjs';
 import { waitingOnRead, batchSettled } from '../desk/bin/batch-state.mjs';
 import { shownState } from '../desk/bin/desk-q.mjs';
@@ -165,6 +165,28 @@ mkdirSync(wt5);
 symlinkSync(outside, join(wt5, WORKTREE_FIXTURES));
 copyFixtures({ state: repoState, key: 'F-1', worktree: wt5 });
 t('and a symlinked .desk-fixtures', `${existsSync(join(outside, 'F-1'))} ${readFileSync(join(wt5, WORKTREE_FIXTURES, 'F-1', 'post.json'), 'utf8')}`, 'false {"post":1}');
+// Programs are refused by content at both copy steps; an image or a recording still copies.
+{
+  const home = join(dir, 'home');
+  const cap = join(home, 'capture');
+  mkdirSync(cap, { recursive: true });
+  const pe = Buffer.alloc(132); pe.write('MZ'); pe.writeUInt32LE(128, 60); pe.write('PE\0\0', 128, 'latin1');
+  const hex = (h) => Buffer.concat([Buffer.from(h, 'hex'), Buffer.alloc(64)]);
+  const programs = { elf: hex('7f454c4602010100'), macho: hex('cffaedfe07000001'), universal: hex('cafebabe00000002'), 'tool.exe': pe, 'run.sh': '#!/bin/sh\necho hi\n' };
+  const recordings = { 'clip.mov': hex('0000001466747970'), 'mz.csv': `MZ,1\n${'x'.repeat(80)}`, 'shot.png': hex('89504e470d0a1a0a'), 'time.txt': 'Maximum resident set size (kbytes): 9\n' };
+  for (const [name, data] of Object.entries({ ...programs, ...recordings })) writeFileSync(join(cap, name), data);
+  const kept = Object.keys(recordings).join(' ');
+  const state = join(dir, 'program-state');
+  const got = saveNamedFixtures({ state, key: 'P-1', text: `Saved in ${cap}`, home });
+  t('DS-1904 an answer\'s programs are not copied, and its image and recording are', got.copied[0]?.names.join(' '), kept);
+  t('DS-1904 each is refused naming what it is', got.refused.map((r) => /it is a program \((.*)\), not a recording/.exec(r.why)?.[1]).join(', '), 'an ELF binary, a Mach-O binary, a script with a #! line, a Windows PE binary, a Mach-O binary');
+  const tool = saveNamedFixtures({ state, key: 'P-2', text: 'I measured it with `/usr/bin/env -v`, or /usr/bin/env -v', home });
+  t('DS-1904 a tool an answer names in a system program folder is not its payload', `${tool.copied.length} ${tool.refused.map((r) => r.why).join()} ${existsSync(tool.dir)}`, '0 it is in /usr/bin, where programs live, so it was read as a tool and not a recording false');
+  for (const [name, data] of Object.entries(programs)) writeFileSync(join(state, 'fixtures', 'P-1', name), data);
+  mkdirSync(join(dir, 'wt6'));
+  const cp6 = copyFixtures({ state, key: 'P-1', worktree: join(dir, 'wt6') });
+  t('DS-1904 a program already in the fixtures folder is not copied into the worktree', `${cp6.copied.join(' ')} | ${cp6.refused.map((r) => r.name).join(' ')}`, `${kept} | elf macho run.sh tool.exe universal`);
+}
 t('the repo state of a named batch\'s', `${repoStateOf(batchState) === repoState} ${repoStateOf(repoState) === repoState}`, 'true true');
 
 // Every place that describes §4 Live reads says where the command runs: a clean checkout of the

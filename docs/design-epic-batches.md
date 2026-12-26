@@ -268,7 +268,7 @@ DEPENDENCIES — from Jira links
 - `pass.mjs` idle logic, extracted to a pure function in `queue.mjs` (`batchIdle(queue)`) and
   unit-tested: held behind a running/done predecessor → not idle; held behind a failed one → idle.
 - `answer.mjs` on a held ticket: hold kept, `open_questions=0`.
-- `worker-settings.mjs`: `link` denied in triage, worker and dry-run settings even with `jira-edit
+- `worker-settings.mjs`: `link` denied in worker and dry-run settings even with `jira-edit
   yes`; `children` allowed.
 
 Skill text is checked by re-running the baseline scenario with the new skill: expected expansion,

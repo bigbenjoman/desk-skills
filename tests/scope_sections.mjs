@@ -96,9 +96,9 @@ export { importClosure } from '../desk/bin/import-closure.mjs';
 
 export const ALWAYS = ['test_lint.sh'];
 // The suites that check every test file against the repo's rules for them (a suite's layer label against
-// what it does, its sections): any change under tests/ runs them, since it can break a rule no claim
-// leads to. A helper counts too: the layer check reads every tests/ helper a suite imports.
-const TEST_CHECKS = ['test_scope_sections.mjs'];
+// what it does, its sections; its temp dirs' removal): any change under tests/ runs them, since it can
+// break a rule no claim leads to. A helper counts too: both read tests/ helpers as well as suites.
+const TEST_CHECKS = ['test_scope_sections.mjs', 'test_scratch_cleanup.mjs'];
 // Shared by everything: a change here can move any suite.
 // The CI workflow that runs the suites and the actions it uses are; another workflow, CODEOWNERS or a
 // template is not.

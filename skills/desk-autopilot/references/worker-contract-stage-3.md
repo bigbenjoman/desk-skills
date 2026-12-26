@@ -91,20 +91,22 @@ reads the verdict's vendor, it may require the cross-vendor one. Where your prom
 the codex probe, refute with the review's same-vendor refuter, tag every finding `(same-vendor)`, and
 say in `AUTOPILOT_DONE` that a gate requiring cross-vendor refutation cannot pass for that reason.
 
-**Keep every codex call a single command.** `dontAsk` allows a command only when every part of it
-matches an allow rule, so the moment a call grows a `$(mktemp)`, an `if`, a pipe or a `timeout`
-wrapper, the rule stops covering it and the harness refuses the whole thing before the shell runs,
-silently. That is the call being shaped wrong, not codex failing. The probe (`desk-codex probe` with
-the `codex` lever on):
+**Keep every codex call a single plain command.** `dontAsk` allows a command only when
+every part of it matches an allow rule, so the moment a call grows a `$(mktemp)`, an `if`, a pipe or a
+`timeout` wrapper, its rule stops covering it and the harness refuses the whole thing before
+the shell runs, silently. That is the call being shaped wrong, not codex failing. The probe, which
+passes every flag the finder and refuter do:
 
 ```bash
-node ~/.claude/desk/bin/codex-exec.mjs review "Reply with exactly: CODEX_OK"
+node ~/.claude/desk/bin/codex-exec.mjs review 'Reply with exactly: CODEX_OK'
 ```
 
 - Exit 0: proceed, cross-vendor, untagged. `codex login status` proves nothing: it reports logged in
   on a seat that is out of usage.
 - Non-zero with an error: the seat is out of usage (the error names a reset date; "start a free
   trial of Plus" means a personal seat, not the team one) or the model is at capacity.
+- Exit 78 with `config fault:`: no codex call can run here. Fall back to same-vendor and record the
+  line as the results file's `codex.fault` (desk-review Phase 0).
 - **No output at all**: the harness denied it (the call was compound, or a bare `codex exec`).
   Fix the call shape.
 

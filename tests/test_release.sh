@@ -86,6 +86,10 @@ fi
 # run view), a run view echoes the git commands gh runs on stderr, as gh does, and records its run in
 # ghdebug.calls; $T/stdout.noise, where there is one, is printed on stdout after its answer.
 if [ "\$1 \$2 \$8" = "run list completed" ]; then echo "run list completed" >> "$T/ghrun.calls"; cat "$T/macos-done.json" 2>/dev/null || echo '[]'; exit; fi
+# The lane's runs on every branch, in any state (laneRuns), come from $T/macos-live.json, none without it, and
+# a re-run records its arguments in shardrerun.calls, and fails while $T/shardrerun.down exists.
+if [ "\$1 \$2 \$5" = "run list --limit" ]; then cat "$T/macos-live.json" 2>/dev/null || echo '[]'; exit; fi
+if [ "\$1 \$2" = "run rerun" ]; then [ -f "$T/shardrerun.down" ] && exit 1; echo "\$*" >> "$T/shardrerun.calls"; exit 0; fi
 if [ "\$1 \$2" = "run list" ]; then echo "run list" >> "$T/ghrun.calls"; cat "$T/macos-runs.json"; exit; fi
 if [ "\$1 \$2" = "run view" ]; then
   echo "run view \$3" >> "$T/ghrun.calls"
@@ -652,7 +656,7 @@ refetch; release 2026-10-29T10:51:00Z
 check "DS-1565 AC2 a picked shard that failed is named as the lane failing, on the pick" \
   '[ "$(mwait)" = "$h2 1103 macOS picked shard 1/1: failed" ] && grep -q "macOS picked shard 1/1 failed in run 1103 on ${h3:0:12}" <<< "$out"'
 
-# ---- DS-1594: an installed desk older than a job-name change dispatches the lane on main's head ------
+# ---- DS-1594: a desk whose lane has run without a pass it can count dispatches the lane on main's newest tested commit
 # DESK_RELEASE_MACOS_SHARD stands in for the shard names an older desk knows: one from before
 # `macOS picked shard` counts `macOS shard` only. Run 1201 on k1 tested the pick h3 and passed, which
 # that desk cannot count, so it waits on macOS with nothing to install.
@@ -668,17 +672,19 @@ refetch; old_desk 2026-10-29T10:52:00Z; since 2026-10-29T05:00:00Z
 old_desk 2026-10-29T10:59:00Z
 check "DS-1594 AC1 under 6 hours on macOS: no dispatch" '[ "$(calls dispatch)" = 0 ] && [ "$(installed)" = "$inst" ] && grep -q "waiting on macOS" <<< "$out"'
 old_desk 2026-10-29T11:01:00Z
-check "DS-1594 AC1 past 6 hours with main's head still waiting on its tests check: no dispatch, and it says it waits for that check" \
-  '[ "$(calls dispatch)" = 0 ] && grep -q "dispatches the macOS lane on main once main.s head ${k1:0:12} passes its tests check (pending)" <<< "$out"'
+check "DS-1963 AC1 past 6 hours with main's head untested, the lane is dispatched on the newest commit whose tests check passed" \
+  '[ "$(cat "$T/dispatch.calls")" = "workflow run nightly-macos.yml --ref main -f sha=$h4" ] && [ "$(dispatched)" = "$h4" ] && mlog | grep -q "release: dispatched the macOS lane (nightly-macos.yml) on ${h4:0:12}, main.s newest commit whose tests check passed"'
+old_desk 2026-10-29T11:01:30Z
+check "DS-1963 AC1 once while that commit stays the newest" '[ "$(calls dispatch)" = 1 ]'
 pass "$k1"; old_desk 2026-10-29T11:02:00Z
-check "DS-1594 AC1 AC3 an older desk that cannot count a passed picked-shard run dispatches the lane on main's head, whose tests check passed, and logs it" \
-  '[ "$(cat "$T/dispatch.calls")" = "workflow run nightly-macos.yml --ref main" ] && [ "$(dispatched)" = "$k1" ] && [ "$(installed)" = "$inst" ] && mlog | grep -q "release: dispatched the macOS lane (nightly-macos.yml) on main.s head ${k1:0:12}, whose tests check passed"'
+check "DS-1594 AC1 AC3 an older desk that cannot count a passed picked-shard run dispatches the lane on main's head once its tests check passed, and logs it" \
+  '[ "$(tail -1 "$T/dispatch.calls")" = "workflow run nightly-macos.yml --ref main -f sha=$k1" ] && [ "$(dispatched)" = "$k1" ] && [ "$(installed)" = "$inst" ] && mlog | grep -q "release: dispatched the macOS lane (nightly-macos.yml) on ${k1:0:12}, main.s newest commit whose tests check passed"'
 old_desk 2026-10-29T11:12:00Z
-check "DS-1594 AC1 once per commit" '[ "$(calls dispatch)" = 1 ] && ! grep -q "dispatched" <<< "$out"'
+check "DS-1594 AC1 once per commit" '[ "$(calls dispatch)" = 2 ] && ! grep -q "dispatched" <<< "$out"'
 upstream k2; k2=$(originhead); pass "$k2"; touch "$T/dispatch.down"; refetch; old_desk 2026-10-29T11:20:00Z
-check "DS-1594 AC1 a dispatch that fails is said, and not recorded" '[ "$(calls dispatch)" = 1 ] && [ "$(dispatched)" = "$k1" ] && grep -q "could not dispatch the macOS lane" <<< "$out"'
+check "DS-1594 AC1 a dispatch that fails is said, and not recorded" '[ "$(calls dispatch)" = 2 ] && [ "$(dispatched)" = "$k1" ] && grep -q "could not dispatch the macOS lane" <<< "$out"'
 rm "$T/dispatch.down"; old_desk 2026-10-29T11:21:00Z
-check "DS-1594 AC1 a new head is dispatched once more" '[ "$(calls dispatch)" = 2 ] && [ "$(dispatched)" = "$k2" ]'
+check "DS-1594 AC1 a new head is dispatched once more" '[ "$(calls dispatch)" = 3 ] && [ "$(dispatched)" = "$k2" ]'
 # stalled <since> [base]: the stall began then and is raised again; with a base, the lane's dispatch was behind that one.
 stalled(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.stall = { ...s.stall, since: process.argv[2] }; delete s.stall.raised; if (process.argv[3]) s.macos_dispatch.base = process.argv[3]; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json" "$1" "${2:-}"; }
 stalled 2026-10-28T23:00:00Z; old_desk 2026-10-29T11:21:30Z
@@ -689,7 +695,63 @@ check "DS-1594 AC2 a dispatch behind another installed base is not named as the 
   'grep -q "has been ahead of the installed ${inst:0:12}" <<< "$out" && ! grep -q "The release dispatched" <<< "$out"'
 # This desk counts the picked shard (its verdict kept as an older desk kept one, so read again) and installs the pick.
 remember 1201 true; release 2026-10-29T11:22:00Z
-check "DS-1594 this desk counts the picked shard and installs the pick, with no dispatch" '[ "$(installed)" = "$h3" ] && [ "$(calls dispatch)" = 2 ]'
+check "DS-1594 this desk counts the picked shard and installs the pick, with no dispatch" '[ "$(installed)" = "$h3" ] && [ "$(calls dispatch)" = 3 ]'
+
+# ---- A run whose shard timed out has the shards that did not pass re-run, once ------------------------
+# lane <id> <attempt> <sha> [other]: the lane's runs, newest first: `other` (a run as JSON), then this finished one.
+lane(){ printf '[%s{"databaseId":%s,"headBranch":"main","headSha":"%s","status":"completed","attempt":%s}]\n' "${4:+$4,}" "$1" "$3" "$2" > "$T/macos-live.json"; }
+# timedout <id> <attempt> <sha> <shard 3's conclusion>: the lane's newest finished run, its shard 2 timed out.
+timedout(){ lane "$1" "$2" "$3"; printf '[{"databaseId":%s,"headSha":"%s","conclusion":"cancelled","attempt":%s,"updatedAt":"2026-12-12T10:%s0:00Z"}]\n' "$1" "$3" "$2" "$2" > "$T/macos-done.json"
+  printf '{"jobs":[{"name":"macOS shard 1/3 on %s","status":"completed","conclusion":"success","startedAt":"2026-12-12T09:00:00Z","completedAt":"2026-12-12T09:25:00Z"},{"name":"macOS shard 2/3 on %s","status":"completed","conclusion":"cancelled","startedAt":"2026-12-12T09:00:00Z","completedAt":"2026-12-12T09:40:20Z"},{"name":"macOS shard 3/3 on %s","status":"completed","conclusion":"%s","startedAt":"2026-12-12T09:00:00Z","completedAt":"2026-12-12T09:20:00Z"}]}\n' "$3" "$3" "$3" "$4" > "$T/jobs.$1"; }
+rerunof(){ node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).macos_rerun; console.log(r ? r.run : "")' "$T/maint/release.json"; }
+upstream s1; s1=$(originhead); pass "$s1"; echo '[]' > "$T/macos-runs.json"; inst=$(installed)
+timedout 1301 1 "$s1" success
+lane 1301 1 "$s1" '{"databaseId":1302,"headBranch":"fix/x","headSha":"0000000","status":"in_progress","attempt":1}'
+refetch; release 2026-10-29T12:00:00Z
+check "DS-1954 AC4 with another run of the lane in progress, on any branch, no re-run joins it, and the release says it waits" \
+  '[ "$(calls shardrerun)" = 0 ] && [ -z "$(rerunof)" ] && grep -q "the shards of macOS run 1301 on ${s1:0:12} that did not pass (macOS shard 2/3) are re-run once no macOS run is queued or running" <<< "$out"'
+lane 1301 1 "$s1"; touch "$T/shardrerun.down"; refetch; release 2026-10-29T12:01:00Z
+check "DS-1954 AC4 a re-run that fails is said, and not recorded" '[ -z "$(rerunof)" ] && grep -q "could not re-run the shards of macOS run 1301" <<< "$out"'
+rm "$T/shardrerun.down"; refetch; release 2026-10-29T12:02:00Z
+check "DS-1954 AC4 the shards that did not pass are re-run, only those, and it is logged" \
+  '[ "$(cat "$T/shardrerun.calls")" = "run rerun 1301 --failed" ] && [ "$(rerunof)" = 1301 ] && [ "$(installed)" = "$inst" ] && mlog | grep -q "release: re-ran the shards of macOS run 1301 on ${s1:0:12} that did not pass (macOS shard 2/3), once"'
+refetch; release 2026-10-29T12:03:00Z
+check "DS-1954 AC4 a list still showing the first attempt starts no second re-run" '[ "$(calls shardrerun)" = 1 ] && [ "$(mwait)" = "$inst 1301 macOS shard 2/3: timed out at 40 min" ]'
+timedout 1301 2 "$s1" success; refetch; release 2026-10-29T12:50:00Z
+check "DS-1954 AC4 a second attempt that times out is not re-run" '[ "$(calls shardrerun)" = 1 ] && [ "$(mwait)" = "$inst 1301 macOS shard 2/3: timed out at 40 min" ]'
+timedout 1303 2 "$s1" success; refetch; release 2026-10-29T12:51:00Z
+check "DS-1954 AC4 nor is one another computer re-ran" '[ "$(calls shardrerun)" = 1 ]'
+timedout 1304 1 "$s1" failure; refetch; release 2026-10-29T12:52:00Z
+check "DS-1954 AC4 a failed shard beside a timed-out one is re-run with it" \
+  '[ "$(calls shardrerun)" = 2 ] && grep -q "macOS run 1304 on ${s1:0:12} that did not pass (macOS shard 2/3, macOS shard 3/3), once" <<< "$out"'
+printf '[{"databaseId":1305,"headSha":"%s","conclusion":"failure","attempt":1,"updatedAt":"2026-12-12T11:00:00Z"}]\n' "$s1" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/1 on %s","status":"completed","conclusion":"failure","startedAt":"2026-12-12T10:30:00Z","completedAt":"2026-12-12T10:50:00Z"}]}\n' "$s1" > "$T/jobs.1305"
+lane 1305 1 "$s1"; refetch; release 2026-10-29T12:53:00Z
+check "DS-1954 AC4 a run that only failed is not re-run" '[ "$(calls shardrerun)" = 2 ] && [ "$(mwait)" = "$inst 1305 macOS shard 1/1: failed" ]'
+# A stalled dispatch waits while the re-run is unfinished: run 1306, on the uninstalled s1, passed no shard this older desk knows.
+printf '[{"databaseId":1306,"headSha":"%s","attempt":1,"updatedAt":"2026-12-12T11:30:00Z"}]\n' "$s1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS picked shard 1/1 on %s","status":"completed","conclusion":"success"}]}\n' "$s1" > "$T/jobs.1306"
+lane 1305 1 "$s1" '{"databaseId":1304,"headBranch":"main","headSha":"0000000","status":"queued","attempt":2}'
+since 2026-10-29T05:00:00Z; old_desk 2026-10-29T12:54:00Z
+check "DS-1954 AC4 a stalled release dispatches no run while the re-run is queued" '[ "$(calls dispatch)" = 3 ] && grep -q "once the re-run of macOS run 1304 finishes" <<< "$out"'
+lane 1305 1 "$s1"; old_desk 2026-10-29T12:55:00Z
+check "DS-1954 AC4 and dispatches one once it finishes" '[ "$(calls dispatch)" = 4 ] && [ "$(dispatched)" = "$s1" ]'
+# The re-run does not hang on the release: a run is re-run with its commit installed and nothing to release.
+remember 1306 true; release 2026-10-29T12:56:00Z; timedout 1307 1 "$s1" success; refetch; release 2026-10-29T12:57:00Z
+check "DS-1954 AC4 with main's head installed, its timed-out run is still re-run" \
+  '[ "$(installed)" = "$s1" ] && [ "$(calls shardrerun)" = 3 ] && [ "$(rerunof)" = 1307 ] && grep -q "release: re-ran the shards of macOS run 1307 on ${s1:0:12}" <<< "$out"'
+# One commit's run times out, times out again, and a later run on it passes.
+upstream s2; s2=$(originhead); pass "$s2"; echo '[]' > "$T/macos-runs.json"
+timedout 1308 1 "$s2" success; refetch; release 2026-10-29T13:00:00Z
+check "DS-1963 AC5 a timed-out lane on the only new commit installs nothing, and its shard is re-run" \
+  '[ "$(installed)" = "$s1" ] && [ "$(rerunof)" = 1308 ] && [ "$(calls shardrerun)" = 4 ]'
+timedout 1308 2 "$s2" success; refetch; release 2026-10-29T13:50:00Z
+check "DS-1963 AC3 once its re-run times out too, the release re-runs nothing and names the shard that ran out of time" \
+  '[ "$(installed)" = "$s1" ] && [ "$(calls shardrerun)" = 4 ] && grep -q "the macOS lane failed: macOS shard 2/3 timed out at 40 min in run 1308 on ${s2:0:12}" <<< "$out"'
+printf '[{"databaseId":1308,"headSha":"%s","attempt":3,"updatedAt":"2026-12-12T14:30:00Z"}]\n' "$s2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/3 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/3 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 3/3 on %s","status":"completed","conclusion":"success"}]}\n' "$s2" "$s2" "$s2" > "$T/jobs.1308"
+refetch; release 2026-10-29T14:40:00Z
+check "DS-1963 AC5 the lane then passing on that commit, the release installs it" '[ "$(installed)" = "$s2" ] && [ -z "$(mwait)" ]'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

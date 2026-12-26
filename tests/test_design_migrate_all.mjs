@@ -171,7 +171,7 @@ chmodSync(join(FAKE, 'desk-jira'), 0o755);
 const PROBE = join(T, 'probe.mjs');
 put(PROBE, [
   `const { designDir } = await import(${JSON.stringify(join(BIN, 'desk-design.mjs'))});`,
-  `const { jiraFields } = await import(${JSON.stringify(join(BIN, 'design-migrate.mjs'))});`,
+  `const { jiraFields } = await import(${JSON.stringify(join(BIN, 'jira-writer.mjs'))});`,
   'console.log(JSON.stringify({ cwd: process.cwd(), dir: designDir(), site: jiraFields(\'DS-1\')?.site }));',
 ].join('\n'));
 // The parent pinned to repo A in every way a desk process can be.

@@ -23,6 +23,13 @@
 // invalid, never a default.
 //
 // A route id is `<provider>/<model>@<harness>:<effort>`, each part free of `/`, `@` and `:`.
+//
+// A candidate of provider `local` runs on a computer of the person's own, and alone carries
+//   "local": {"licence": "MIT", "host": "studio", "host_key": "SHA256:…", "boundary": "owner-network", "context_tokens": 200000}
+// its weights' licence, its host's pinned key, where its prompts may go (local-inference.mjs
+// localProblems) and the context each agent has. A fact left out or null is not known, which excludes the
+// route. Every local route is excluded as local_inactive besides: no setting here turns one on, and the
+// configured fallback being one gives the Jev arm no route.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +40,7 @@ import { stable } from './desk-ci.mjs';
 import { SAFE_ID, queueFile, stateDir, subscriptionsPath } from './desk-env.mjs';
 import { callLogin } from './call-login.mjs';
 import { loginOf } from './claude-logins.mjs';
+import { localProblems } from './local-inference.mjs';
 import { QUESTIONS, SKIP, assess, only, plain, settingsPath, unit } from './model-router-classify.mjs';
 import { contextWindow } from './model-windows.mjs';
 import { codexReading } from './codex-login.mjs';
@@ -74,8 +82,13 @@ const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k))
 const tokens = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string' && PART.test(s)) && new Set(a).size === a.length;
 export const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(s) && Number.isFinite(Date.parse(s));
 
+const isLocal = (r) => r?.provider === 'local';
+const LOCAL_FACTS = ['licence', 'host', 'host_key', 'boundary', 'context_tokens'];
+const checkLocal = (l) => only(l, LOCAL_FACTS) && Object.entries(l).every(([k, v]) => v === null || (k === 'context_tokens' ? Number.isInteger(v) && v > 0 : typeof v === 'string'));
+
 function checkCandidate(c) {
-  if (!only(c, ['provider', 'model', 'harness', 'effort', 'tools', 'data_handling', 'evidence'])) return null;
+  if (!only(c, ['provider', 'model', 'harness', 'effort', 'tools', 'data_handling', 'evidence', 'local'])) return null;
+  if (c.local !== undefined && !(isLocal(c) && checkLocal(c.local))) return null;
   if (!['provider', 'model', 'harness', 'effort', 'data_handling'].every((k) => typeof c[k] === 'string' && PART.test(c[k]))) return null;
   if (!tokens(c.tools)) return null;
   const parts = { provider: c.provider, model: c.model, harness: c.harness, effort: c.effort };
@@ -177,8 +190,10 @@ export function subscriptionStanding(c, at, { claude = claudeReading, codex = co
 // check): its bench row, key file and allowance ledger. A Claude or Codex route's by subscriptionStanding.
 //   opts: rows (the bench results, read when absent), results, providers, readings ({ claude, codex }:
 //   each `(now) -> reading`, for subscriptionStanding), and the gate's plansOf, ledger, settings and env
-//   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login', bench?: 'passed' | 'unpassed', why? }
+// A local route has no allowance to read, and its host is never asked.
+//   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login' | 'none', bench?: 'passed' | 'unpassed', why? }
 export function readStanding(c, at, { rows = null, results, providers, readings, ...opts } = {}) {
+  if (isLocal(c)) return { allowance: 'none' };
   const lever = leverOf(c);
   if (!isEndpointModel(lever)) return subscriptionStanding(c, at, readings);
   const endpointWhy = (v) => workerEndpoint(v, { providers }).why ?? null;
@@ -199,7 +214,7 @@ function provenanceOf(c, s, at) {
   // Only `ok` and `exhausted` come from an allowance actually read; `unusable` stops before it.
   const unread = !s || !['ok', 'exhausted'].includes(s.allowance);
   return {
-    source: endpoint ? 'endpoint_gate' : 'login_reading',
+    source: isLocal(c) ? 'local_policy' : endpoint ? 'endpoint_gate' : 'login_reading',
     verified_at: e?.verified_at ?? null, expires_at: e?.expires_at ?? null, evidence,
     reading_as_of: unread ? null : endpoint ? new Date(at).toISOString() : s.as_of ?? null,
     reading: unread ? 'absent' : 'read',
@@ -223,15 +238,16 @@ export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(
   return { id: digest({ policy_digest: policyDigest, at, timing, routes, provenance }), at, policy_digest: policyDigest, timing, routes, provenance };
 }
 
-// A route's window: a Claude model's from its family and version, any other model's as model-windows.json
-// records it under `<provider>/<model>`.
-const windowOf = (c) => contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`);
+// A route's window: a Claude model's from its family and version, a local one's as the policy gives it,
+// any other model's as model-windows.json records it under `<provider>/<model>`.
+const windowOf = (c) => (isLocal(c) ? c.local?.context_tokens ?? null : contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`));
 
 // Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time. The
 // reasons, in the order checked: not_in_snapshot, evidence_missing, evidence_unverified (verified after
 // the snapshot), evidence_expired, bench_unpassed, endpoint_unusable, harness_unsupported,
 // tools_insufficient, context_unknown, context_insufficient, handling_disallowed, login_missing,
-// allowance_exhausted. A Claude route this repo's subscription has no login here to run on is
+// allowance_exhausted, then for a local route licence_unknown, host_unpinned, boundary_unknown and
+// local_inactive, which every local route has. A Claude route this repo's subscription has no login here to run on is
 // login_missing. A Claude or Codex route whose login has a window at its limit is allowance_exhausted,
 // read from that login's newest local reading. An eligible one with no local reading at all carries the caveat
 // allowance_unread: only a probe, which this does not run, would read it.
@@ -255,6 +271,7 @@ export function eligibility(policy, snapshot) {
     if (!q.data_handling.includes(c.data_handling)) why.push('handling_disallowed');
     if (s?.allowance === 'no_login') why.push('login_missing');
     if (s?.allowance === 'exhausted') why.push('allowance_exhausted');
+    if (isLocal(c)) why.push(...localProblems(c.local), 'local_inactive');
     const caveats = s?.allowance === 'unread' && s.bench !== 'unpassed' ? ['allowance_unread'] : [];
     return { route: c.route, eligible: !why.length, excluded: why, caveats };
   });
@@ -278,7 +295,7 @@ function assessmentOf(a) {
 function jevArm(policy, ranked, a, fallback, work) {
   if (work !== 'build') return { status: 'skipped', reason: 'out_of_scope' };
   if (a?.status === 'skipped' && SKIP_ROUTE[a.reason] !== 'fallback') return { status: 'skipped', reason: 'disclosure_denied' };
-  const fall = (reason) => ({ status: 'fallback', route: fallback, reason });
+  const fall = (reason) => (isLocal(parseRoute(fallback)) ? { status: 'fallback', route: null, reason: 'local_inactive' } : { status: 'fallback', route: fallback, reason });
   if (!assessed(a)) return fall('classification_unavailable');
   if (policy.threshold != null && !(unit(a.complexity.confidence) && a.complexity.confidence >= policy.threshold)) return fall('below_threshold');
   const eligible = new Set(ranked.filter((e) => e.eligible).map((e) => e.route));

@@ -190,6 +190,8 @@ t('DS-523 AC1 a last promotion a pass recorded: not live, asking GitHub nothing'
 g1With({ pr: 7 }, { 'G-2': { key: 'G-2', state: 'done', merged_at: '2026-11-09T06:00:00Z' } });
 t('DS-523 AC1 a merged promotion every ticket merged before: not live', g1Live(gh('MERGED', '2026-11-09T06:42:00Z')), 'false');
 t('DS-523 a merged slice with a ticket merged after it: still live', g1Live(gh('MERGED', '2026-11-09T05:00:00Z')), 'true');
+const g1Through = (state, at) => run(gh('OPEN'), `console.log(B.liveBatch('G-1', { state: () => '${state}', mergedAt: () => '${at}' }))`).out;
+t('DS-1915 a caller\'s own PR reads answer in place of gh', [g1Through('MERGED', '2026-11-09T06:42:00Z'), g1Through('MERGED', '2026-11-09T05:00:00Z'), g1Through('OPEN', '')].join(' '), 'false true true');
 t('DS-523 AC1 promotedEpicBatch names the batch and PR', run(gh('MERGED', '2026-11-09T06:42:00Z'), "console.log(JSON.stringify(B.promotedEpicBatch({ epic: { key: 'G-1' } })))").out, '{"batch":"G-1","pr":7}');
 r = cli('queue.mjs', ['admit', 'G-3'], gh('MERGED', '2026-11-09T06:42:00Z'));
 t('DS-523 AC1 its epic\'s child is admitted into the standing batch', r.code === 0 && JSON.parse(read(standingQ)).tickets['G-3']?.state, 'triaged');

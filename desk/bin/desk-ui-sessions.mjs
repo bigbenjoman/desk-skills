@@ -29,6 +29,7 @@ import { createServer as createSocketServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { cutText } from './cut-text.mjs';
 import { alive } from './dir-lock.mjs';
 import { frame, openStream } from './desk-ui-events.mjs';
@@ -383,7 +384,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     const token = randomBytes(24).toString('hex');
     let child;
     // With no relay socket, the relay denies every call it is asked about.
-    try { child = spawn(claude, sessionArgs(e, { socket: r?.socket ?? '', id: e.id, token }), { cwd: e.cwd, env: envOf(e), shell: false, stdio: ['pipe', 'pipe', 'pipe'] }); }
+    try { child = spawn(claude, sessionArgs(e, { socket: r?.socket ?? '', id: e.id, token }), { cwd: e.cwd, env: { ...envOf(e), ...NO_FILE_MENTIONS }, shell: false, stdio: ['pipe', 'pipe', 'pipe'] }); }
     catch (err) { return err; }
     live.set(e.id, child);
     tokens.set(e.id, token);

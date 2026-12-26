@@ -359,7 +359,40 @@ out=$(DESK_CONFIG="$T/config-rb.md" node "$B/pass.mjs" 2>&1)
 check "DS-1214 AC3 a required gate that turns green between the driver's red read and the pass shows no RED BASE line" \
   '! echo "$out" | grep -qE "RED BASE —|main is red:" && echo "$out" | grep -qF "main: RED BASE cleared — it reads green on the latest completed runs of its required checks"'
 check "DS-1214 AC1 and the batch's base_red is cleared in that same pass" '[ "$(bfield base_red)" = null ]'
-mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/state-rc/base-red.json"
+
+# DS-1943 AC1: a resting batch has no merge driver, so its red record is an hour old when the recheck pass
+# runs for a repair whose push is owed. The pass reads main itself: still red, the fix is pushed; green on a
+# rerun of the same commit, the repair is kept as flaky and pushed. $T/rc-main is what main's check reads.
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/rc-gh.log"
+case "\$*" in
+  "api repos/acme/widgets/commits/$MS/check-runs"*) printf 'HTTP/2.0 200 OK\r\n\r\n{"check_runs":[{"name":"tests","status":"completed","conclusion":"%s","details_url":null}]}\n' "\$(cat "$T/rc-main")" ;;
+  "api repos/acme/widgets/commits/"*" -i"*) printf 'HTTP/2.0 200 OK\r\n\r\n{"sha":"$MS","parents":[]}\n' ;;
+  "run view 900 "*"--attempt 1 "*) echo '{"jobs":[{"name":"tests","conclusion":"failure"}]}' ;;
+  "run view 900 "*"--attempt 2 "*) echo '{"jobs":[{"name":"tests","conclusion":"success"}]}' ;;
+  "run view 900 "*) echo '{"attempt":2,"headSha":"$MS","url":"https://github.com/acme/widgets/actions/runs/900"}' ;;
+  "pr create"*) echo "https://github.com/acme/widgets/pull/94" ;;
+esac
+exit 0
+EOF
+# owed_repair <key> <since>: a repair done with its fix unpushed and owed, its red record an hour old.
+owed_repair(){
+  git -C "$T/repo" worktree add -q -b "fix/$1" "$T/wt/$1" main
+  echo "$1" > "$T/wt/$1/owed.txt"; git -C "$T/wt/$1" add owed.txt; git -C "$T/wt/$1" commit -q -m "fix(guards): $1 owed"
+  printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"%s","at":"%s"}\n' "$MS" "$MS" "$1" "$2" "$(node -e 'console.log(new Date(Date.now() - 3600e3).toISOString())')" > "$T/state-rc/base-red.json"
+  q add "$1"; q set "$1" state=done lane=A "branch=fix/$1" "worktree=$T/wt/$1" push_owed=yes 'red_sig=["tests||"]' 'red_runs=["900"]'; }
+RK4="base-red-main-20261203080000"; echo failure > "$T/rc-main"
+owed_repair "$RK4" 2026-12-03T08:00:00Z
+out=$(DESK_CONFIG="$T/config-rb.md" node "$B/pass.mjs" 2>&1)
+check "DS-1943 AC1 an owed push whose red record went stale with no driver is pushed once the pass reads main still red" \
+  '[ "$(field "$RK4" result.pr)" = 94 ] && [ "$(field "$RK4" push_owed)" = null ] && echo "$out" | grep -qF "$RK4: its worker left an unpushed fix while main is still red: pushed fix/$RK4 and opened draft PR #94"'
+RK5="base-red-main-20261204080000"; echo success > "$T/rc-main"; rm -rf "$T/state-rc/merge-driver/base-runs.json"
+owed_repair "$RK5" 2026-12-04T08:00:00Z
+out=$(DESK_CONFIG="$T/config-rb.md" node "$B/pass.mjs" 2>&1)
+check "DS-1943 AC1 and with main green only on a rerun, it is kept as flaky and pushed, the stale red record gone" \
+  '[ "$(field "$RK5" flaky.check)" = "\"tests\"" ] && [ "$(field "$RK5" result.pr)" = 94 ] && [ "$(field "$RK5" push_owed)" = null ] && [ ! -e "$T/state-rc/base-red.json" ] && echo "$out" | grep -qF "$RK5: main went green on a rerun, not on a fix"'
+mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/state-rc/base-red.json" "$T/state-rc/base-green.json"
 
 # ---- DS-431: the clones behind §4 Worker read-only repos ------------------------------------------
 # acme/web's default branch is not main, and this repo's origin says where its neighbours are. Each
@@ -499,7 +532,7 @@ check "DS-557 AC3 a link to another project is not made: the ticket parks on its
 check "DS-557 AC3 a link to a ticket that does not exist keeps desk-jira's reason" \
   'kept L-4 "desk-jira refused it (desk-jira: Issue Does Not Exist (404)): desk-jira link L-4 relates-to L-404"'
 check "DS-557 a Blocks link is never made by the pass, and is kept for the person" \
-  '! grep -q "^link L-5" "$T/jira-calls" && kept L-5 "a Blocks link changes the order tickets spawn in, so it is yours to make: desk-jira link L-5 blocked-by L-2"'
+  '! grep -q "^link L-5" "$T/jira-calls" && kept L-5 "a Blocks link changes the order tickets spawn in, so a person makes it: desk-jira link L-5 blocked-by L-2"'
 check "DS-557 AC3 a request that does not read parks with the reason, waiting for an answer" \
   '[ "$(field L-10 state)" = "\"parked\"" ] && field L-10 park.question | grep -qF "Issue links not made: the request does not read" && [ "$(field L-10 park.clears_when.kind)" = "\"none\"" ]'
 export DESK_CONFIG="$T/config-la.md"
@@ -511,6 +544,7 @@ q set L-9 'follow_on=[{"step":"Issue link not made: earlier","row":"jira-edit"}]
 : > "$T/jira-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-557 AC2 with §3 jira-edit ask, nothing is linked and the ticket parks with the exact command" \
   '! grep -q "^link" "$T/jira-calls" && kept L-7 "config §3 jira-edit is \\\"ask\\\", so the pass did not make it: desk-jira link L-7 relates-to L-2" && [ "$(field L-7 result.pr)" = 47 ]'
+check "its park carries the links act code" '[ "$(field L-7 park.act)" = "\"links\"" ]'
 # The person runs the command: the next pass reads the link on Jira and L-7 is done again on its PR.
 echo '[{"type":{"name":"Relates","inward":"relates to","outward":"relates to"},"outwardIssue":{"key":"L-2"}}]' > "$T/jira-links-L-7.json"
 out=$(node "$B/pass.mjs" 2>&1)

@@ -36,7 +36,7 @@ import { clipText } from './cut-text.mjs';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openCache } from './read-cache.mjs';
+import { openCache, repoCachePath } from './read-cache.mjs';
 import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean, rowSet } from './undraft.mjs';
 import { pairs, queueFile } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
@@ -63,8 +63,10 @@ export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){reposi
 // (dropThreads), since a resolve need not move updatedAt. An entry also lapses after read-cache's
 // CACHE_MS, like any other read kept there.
 export const threadsKey = ({ head, updated } = {}) => (head && updated ? `${head}@${updated}` : null);
-export const threadsCachePath = (dir, repo, n) =>
-  (dir && /^[^/\s]+\/[^/\s]+$/.test(repo ?? '') && /^\d+$/.test(String(n ?? '')) ? join(dir, 'review-threads', `${repo.replace('/', '__')}-${n}.json`) : null);
+export const threadsCachePath = (dir, repo, n) => {
+  const at = /^\d+$/.test(String(n ?? '')) ? repoCachePath(dir, 'review-threads', repo) : null;
+  return at && `${at}-${n}.json`;
+};
 const payloadHead = (out) => { try { return JSON.parse(out)?.data?.repository?.pullRequest?.headRefOid ?? null; } catch { return null; } };
 // read() -> { ok, out } is the live read, sent where no entry stands for the key. Only a payload for the
 // key's head is kept. -> read()'s answer, or { ok: true, out, cached: true } from the file.

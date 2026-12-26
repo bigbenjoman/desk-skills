@@ -106,7 +106,7 @@
 //     also holds a failing state check, rerun by job instead, and stateFailing: the failing state checks,
 //     each { name, kind, listed?, runId, jobId, startedAt, why, rerunWith? } with why the first error its
 //     run annotated, or null),
-//     holds (each { glob, why, handler, files, count }), holdsMet (the code-owner holds `merger` alone
+//     holds (each { glob, why, handler, approval: holdWantsApproval, files, count }), holdsMet (the code-owner holds `merger` alone
 //     owns, so not holding it),
 //     defaultBranch (§0), holdsApply (the PR's base is that branch, so its holds hold it),
 //     autoMergeHold (autoMergeHold's why, or null: a session arms no auto-merge and the driver disarms one),
@@ -182,11 +182,8 @@ export const OFFLINE_RUNNER_MS = 20 * 60 * 1000;
 export const OFFLINE_FILE = 'offline-runners.json';
 // A time as "2026-12-01 01:10Z", the minute in UTC.
 export const utcMinute = (t) => { const d = new Date(t); return Number.isNaN(d.getTime()) ? String(t) : `${d.toISOString().slice(0, 16).replace('T', ' ')}Z`; };
-// A span as "4m", "3h 24m" or, from a day, "3d 4h": a check's age as desk-q shows it and the pass logs it.
-export const since = (ms) => {
-  const m = Math.floor(ms / 60000);
-  return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor(m / 60) % 24}h`;
-};
+// A span as "4m", "3h 24m" or "3d 4h", from since.mjs, re-exported for this module's readers.
+export { since } from './since.mjs';
 // A required check passes as branch protection passes it: success, or a job its workflow skipped by
 // `if:`. A head whose every check was skipped still fails clause 3 (no success).
 const REQUIRED_PASS = new Set(['success', 'skipped']);
@@ -917,6 +914,13 @@ export const personHolds = (held, routinePerm) => held.filter((h) => !(h.handler
 // owners, which it reads from the base branch's CODEOWNERS, the first of these that exists.
 export const CODEOWNERS_PATHS = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'];
 export const isCodeOwnerHold = (h) => /code.?owner/i.test(String(h?.why ?? ''));
+// Whether a merge hold's reason is an approval of the PR itself, not a sign-off elsewhere: a code owner's, in
+// any spelling, or one of these. A reason is read up to its first " — ", where a merge note cuts it.
+const HOLD_APPROVAL = /\breviewers?\b.{0,40}\bapprov|\bapproving review\b|\bapproval (?:on|of) (?:the|this|its) PR\b/i;
+export function holdWantsApproval(reason) {
+  const why = String(reason ?? '').replace(/\s+/g, ' ').split(' — ')[0];
+  return isCodeOwnerHold({ why }) || HOLD_APPROVAL.test(why);
+}
 
 // One CODEOWNERS pattern: a leading or inner `/` anchors it to the root, a trailing `/` owns only what
 // is under that directory, and a pattern whose last segment has no `*` also owns everything under a
@@ -1256,8 +1260,9 @@ export const readRunJobs = (repo, id) => {
 // `shadowExtra`'s fields asked as well while the shadow is active). A copy too old to decide on throws,
 // naming the refresh asked: the PR is unread this loop. So does a copy that is GitHub saying it has no
 // such PR, as a live read would, with no live read. With the mirror down, the gate's every gh call
-// runs under DESK_GH_MIRROR=degraded, so the call log names them.
-async function prView(repo, n, fields, { shadowExtra = '' } = {}) {
+// runs under DESK_GH_MIRROR=degraded, so the call log names them. `kept` (pass/pr-changes.mjs keptIn, or
+// null) answers a live read of an unchanged PR from what a pass keeps; that is not compared in shadow.
+async function prView(repo, n, fields, { shadowExtra = '', kept = null } = {}) {
   const RD = await import('./mirror/reads.mjs').catch(() => null);
   const m = RD ? RD.prRead(repo, n) : { source: 'live', mode: 'off' };
   if (m.source === 'unread') throw new Error(`PR #${n} is unread this loop: ${m.why}; a fresh copy was asked of the GitHub mirror`);
@@ -1265,8 +1270,9 @@ async function prView(repo, n, fields, { shadowExtra = '' } = {}) {
   if (m.source === 'mirror') return { ...Object.fromEntries(fields.split(',').map((k) => [k, m.view[k]])), read: 'mirror', fingerprint: m.fingerprint };
   if (m.mode === 'degraded') Object.assign(process.env, RD.DEGRADED_ENV);
   const SH = await import('./mirror/shadow.mjs').catch(() => null);
-  const shadowing = !!SH?.shadowActive();
-  const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json', `${fields}${shadowing ? shadowExtra : ''}`]));
+  const shadowing = !kept && !!SH?.shadowActive();
+  const args = ['pr', 'view', n, '--repo', repo, '--json', `${fields}${shadowing ? shadowExtra : ''}`];
+  const pr = JSON.parse(kept ? kept.through(args, gh, { proven: true }) : gh(args));
   if (shadowing) SH.shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup });
   return { ...pr, read: 'live' };
 }
@@ -1401,7 +1407,7 @@ if (isMain) {
           externalReview: externalPassed(checks, stateChecks),
           externalRunning: externalRunning(checks, stateChecks),
           unreported: unreported(gate, checks, { required, stateChecks }),
-          holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, files: h.files.slice(0, 5), count: h.files.length })), // cut-ok: a list
+          holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, approval: holdWantsApproval(h.why), files: h.files.slice(0, 5), count: h.files.length })), // cut-ok: a list
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
           autoMergeHold: autoMergeHold({ required, extra }),
@@ -1431,8 +1437,11 @@ if (isMain) {
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
       const { E, holds } = await loadConfigLists();
       const repo = optOf(rest, '--repo') ?? E.ghRepo();
-      // From the mirror, or in shadow, as gate.mjs pr's read is.
-      const pr = await prView(repo, n, 'headRefOid,baseRefName');
+      // From the reads of the pass that started it (pass/pr-changes.mjs keptByPass), which asks again every pass while
+      // the PR's files cannot be read; run any other way, from the mirror or in shadow, as gate.mjs pr's is.
+      // Never by child-reads.mjs, which reaches this module.
+      const kept = process.env.DESK_PASS_READS ? (await import('./pass/pr-changes.mjs')).keptByPass(repo) : null;
+      const pr = await prView(repo, n, 'headRefOid,baseRefName', { kept });
       const defaultBranch = defaultOf(E);
       let held = [];
       if (pr.baseRefName === defaultBranch && holds.length) {

@@ -18,6 +18,9 @@
 //   cuts     no text in desk/bin is shortened with a bare slice, which can end in half an emoji
 //            (tests/text_cuts.mjs)
 //
+// Outside CI it then runs the four checks CI's plan job makes of a pull request against its base
+// (tests/base_checks.mjs), which CI runs as steps of their own; `--only base` runs those alone.
+//
 //   node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]
 //
 // A problem line is `<check>: <file>[:<line>]: <problem>`, and each failing check ends with a line on
@@ -29,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { deadCheck } from './dead_code.mjs';
 import { datesCheck } from './fixture_dates.mjs';
 import { fileProblems } from './import_shape.mjs';
+import { passSource } from './pass_source.mjs';
 import {
   CORE_CAPS,
   UNSPLIT,
@@ -92,12 +96,7 @@ export async function proseCheck(root, { files, baseline } = {}) {
   return [...fresh.map(P.report), ...stale.map(P.staleReport)];
 }
 
-// ---- causes: the pass's source, as { path under desk/bin: text }.
-export const passSource = (root) => {
-  const bin = join(root, 'desk/bin');
-  const files = ['pass.mjs', ...readdirSync(join(bin, 'pass')).filter((f) => f.endsWith('.mjs')).sort().map((f) => `pass/${f}`)];
-  return Object.fromEntries(files.map((f) => [f, readFileSync(join(bin, f), 'utf8')]));
-};
+// ---- causes: src is the pass's source, as passSource gives it.
 const hitsIn = (src, re) => Object.entries(src).flatMap(([f, s]) => s.split('\n').map((l, i) => [f, i + 1, l]).filter(([, , l]) => re.test(l)));
 // A line put on either list other than by report.say: a push, by name or by a computed list, or the list
 // taken into a name of its own (an alias or a destructure) where a push would not read as report's.
@@ -143,30 +142,48 @@ async function runChecks(names = Object.keys(CHECKS), root = ROOT) {
   return out;
 }
 
+// Whether the checks against the base run (base_checks.mjs): asked for by name, or on a whole run of this
+// checkout outside CI. They read git, so another tree (--root) gets them only by name.
+export const wantsBase = (names, root, env = process.env) => (names ? names.includes('base') : !root && env.GITHUB_ACTIONS !== 'true' && env.CI !== 'true');
+
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
 if (isMain()) {
   const args = process.argv.slice(2);
-  const usage = (why) => { console.error(`static_checks.mjs: ${why}\nusage: node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]; checks: ${Object.keys(CHECKS).join(', ')}`); process.exit(2); };
-  let names = Object.keys(CHECKS), root = ROOT;
+  const usage = (why) => { console.error(`static_checks.mjs: ${why}\nusage: node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]; checks: ${Object.keys(CHECKS).join(', ')}, base`); process.exit(2); };
+  let names = null, root = null;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--only' && args[i + 1]) names = args[++i].split(',');
     else if (args[i] === '--root' && args[i + 1]) root = args[++i];
     else usage(`unknown argument ${args[i]}`);
   }
+  const withBase = wantsBase(names, root);
+  names = names?.filter((n) => n !== 'base') ?? Object.keys(CHECKS);
+  root ??= ROOT;
   const unknown = names.filter((n) => !Object.hasOwn(CHECKS, n));
   if (unknown.length) usage(`no check is named ${unknown.join(', ')}`);
   const t0 = Date.now();
+  // Started first: most of its time is spent waiting on git and GitHub. A git failure in it fails the stage.
+  const baseRun = withBase ? import('./base_checks.mjs').then((m) => m.baseChecks(root))
+    .catch((e) => ({ said: 'base checks: could not run', results: [{ name: 'base', problems: [e.message], fix: 'Fix what git reports, then run them alone: node tests/static_checks.mjs --only base' }] })) : null;
   const results = await runChecks(names, root);
+  if (baseRun) {
+    const base = await baseRun;
+    console.log(base.said);
+    results.push(...base.results);
+    names = [...names, ...base.results.map((r) => r.name)];
+  }
   const failed = results.filter((r) => r.problems.length);
-  for (const { name, problems } of failed) {
-    for (const p of problems) console.log(`${name}: ${p}`);
-    console.log(`${name}: ${CHECKS[name].fix}`);
+  // A check against the base says how to fix it in its own output, so its lines are no count of problems.
+  const fixOf = (r) => r.fix ?? CHECKS[r.name]?.fix;
+  for (const r of failed) {
+    for (const p of r.problems) console.log(`${r.name}: ${p}`);
+    if (fixOf(r)) console.log(`${r.name}: ${fixOf(r)}`);
   }
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   console.log(failed.length
-    ? `static checks: ${failed.map((r) => `${r.name} (${r.problems.length})`).join(', ')} failed, in ${secs}s`
-    : `static checks: ${names.join(', ')} passed, in ${secs}s`);
+    ? `static checks: ${failed.map((r) => (fixOf(r) ? `${r.name} (${r.problems.length})` : r.name)).join(', ')} failed, in ${secs}s`
+    : `static checks: ${names.length ? `${names.join(', ')} passed` : 'none run'}, in ${secs}s`);
   process.exit(failed.length ? 1 : 0);
 }

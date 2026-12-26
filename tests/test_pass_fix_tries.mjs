@@ -3,8 +3,32 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideConflictReads, decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
-import { adoptedCall, parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, withVerdictHead, renamesFix, feedbackFix, diffHunks, addressedThreads, answerable, answeredOpen, ANSWER_LEAD } from '../desk/bin/fix-tries.mjs';
+import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { actCodes, coded } from './act_codes.mjs';
+
+const {
+  adoptedCall,
+  parseOperatorChecks,
+  confirmMergeable,
+  outageRerunsMax,
+  hostFull,
+  frozenLine,
+  hostSpells,
+  baseSpells,
+  withFinish,
+  heldSpell,
+  captureTry,
+  reviewTry,
+  withVerdictHead,
+  renamesFix,
+  feedbackFix,
+  diffHunks,
+  addressedThreads,
+  answerable,
+  answeredOpen,
+  ANSWER_LEAD,
+} = coded(FIX_TRIES_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -47,7 +71,7 @@ const types = (as) => as.map((a) => a.type);
 const applied = (as) => as.filter((a) => a.type === 'apply');
 const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) => a.line);
 // What a review try the live read found a verdict for says (liveReviewHold), after the PR's lead.
-const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass is put to the person`;
+const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass goes to needs-you`;
 
 // AC1: a ready PR in conflict with its base and no fix try yet gets one fix-worker action.
 {
@@ -64,6 +88,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   const asked = drive(snap([[tk(), dirtyPr()]], { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'ask', key: 'Resolve an unreviewed PR\'s conflict' } } }));
   t('a conflict under a row that is not yes gets no try', applied(asked).length, 0);
   t('and says what the person does', lines(asked, 'report')[0], 'T-1: CONFLICT — PR #704 is out of draft and conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it: resolve it on the PR\'s branch and push');
+  t('DS-1861 AC2 that line is the step of whoever has the ticket', j(asked.filter((a) => a.type === 'report').map((a) => [a.key, a.cause, a.whose])), j([['T-1', 'grant', true]]));
   const seen = drive(snap([[tk(), dirtyPr()]], { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'ask', key: 'x' } } }), { 'human-seen': true });
   t('a PR a person has seen reads the reviewed row', applied(seen).length, 1);
 }
@@ -92,6 +117,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   t('DS-1197 AC2 it is one item for the person', j(failed.filter((a) => a.type === 'report').map((a) => [a.list, a.line])),
     j([['waiting', "T-1: PR #704 is a sweep in conflict with main, and its check `npm test` failed on the rebuilt branch: 1 failing. Nothing was pushed: resolve the conflict on the PR's branch and push"]]));
   const refused = JSON.parse(sets(failed)[0].slice('sweep_redo='.length));
+  t('DS-1861 AC2 it is the step of whoever has the ticket, at this pass and the next', j([failed, run(sweep({ sweep_redo: refused }))].map((as) => as.filter((a) => a.type === 'report').map((a) => [a.key, a.cause, a.whose]))), j([[['T-1', 'step', true]], [['T-1', 'step', true]]]));
   const again = run(sweep({ sweep_redo: refused }), {}, { 'sweep-redo': () => { throw new Error('rebuilt twice'); } });
   t('DS-1197 AC2 the item stands at the same head, with no second rebuild or fix worker', j([types(again).includes('sweep-redo'), applied(again).length, lines(again, 'report').length]), j([false, 0, 1]));
   const moved = drive(snap([[sweep({ sweep_redo: refused }), dirtyPr({ branch: 'task/T-1', head: 'f'.repeat(40) })]], on), { 'pr-body': MARK, 'sweep-redo': { ok: false, reason: 'error', why: 'x' } });
@@ -191,7 +217,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
     const second = pass(reviewed, clean, clean);
     const c = applied(second.as)[0]?.call;
     t(`DS-1668 F1 ${route}: on the second pass it is the person's, not another wait`, j([c, lines(second.as), second.as.some((a) => a.type === 'feedback' && a.fresh)]),
-      j([{ call: 'stuck', why: `a review verdict is posted at PR #697's head ${HEAD.slice(0, 12)}, and a head is reviewed once, so no review runs there again, yet ${yet}` }, [], false]));
+      j([{ call: 'stuck', act: 'review', why: `a review verdict is posted at PR #697's head ${HEAD.slice(0, 12)}, and a head is reviewed once, so no review runs there again, yet ${yet}` }, [], false]));
     const lag = applied(pass(reviewed, kept, clean).as)[0]?.call;
     t(`DS-1668 F1 ${route}: so it is where the kept read still lags`, lag?.call, 'stuck');
     const found = pass(tk(), kept, { ...clean, verdict: null, review: P1 });
@@ -674,11 +700,13 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const rowPark = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }));
   const pk = rowPark.find((x) => x.type === 'park');
   t('issue-1669 under a conflict row that is not yes it is parked, no try sent and no files read', j([types(rowPark), pk?.question]), j([['base-at', 'human-seen', 'park', 'report'], 'CONFLICT — PR #1655 conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it and it is not resumed at Stage 7: resolve it on the PR\'s branch and push']));
+  t('and its park carries the conflict act code', pk?.act, 'conflict');
   t('issue-1669 and the report says it is parked', lines(rowPark, 'report')[0], `T-1: ${pk?.question}`);
   t('issue-1669 a PR a person has seen reads the reviewed row', applied(rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }), { 'human-seen': true })).length, 1);
   const parkedRow = rDrive(rSnap([[parkedT, conflicting, { parked: true }]], { conflictRows: ask }));
   t('issue-1669 one already parked stays parked: said as waiting, not parked again', j([types(parkedRow), parkedRow.find((x) => x.type === 'report')?.list]), j([['base-at', 'human-seen', 'report'], 'waiting']));
   const dryRow = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask, dry: true }));
+  t('DS-1861 AC2 a parked ticket\'s conflict is the step of whoever has it', j(parkedRow.filter((x) => x.type === 'report').map((x) => [x.cause, x.whose])), j([['step', true]]));
   t('issue-1669 a dry run parks nothing and says it would', j([types(dryRow).includes('park'), /^T-1 \(dry run\): would park instead of resuming at Stage 7: CONFLICT — /.test(lines(dryRow, 'report')[0])]), '[false,true]');
   // A requeue note naming the conflict is the instruction to resolve it, whatever the row says.
   const noted = rDrive(rSnap([[seven, mergeable, { notes: ['Merge main in and resolve the conflict with #1656.'] }]], { conflictRows: ask }));
@@ -1125,6 +1153,11 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1923 AC2 and its escalation goes to the person with both sides', j([lastCall?.call, /^DISPUTED — /.test(lastCall?.why ?? ''), (lastCall?.why ?? '').includes(sameDispute.reasoning), (lastCall?.why ?? '').includes('it loops')]), j(['stuck', true, true, true]));
   const lastLater = applied(drive(snap([[tk({ ...lastTry, rulings: [sameRuling('escalate')] }), green]]), { feedback: inlineFb, reads: inlineReads, judge: () => { throw new Error('judged twice'); } }))[0]?.call;
   t('issue-1923 AC2 on the next pass that escalation keeps its two sides in the stuck reason', j([lastLater?.call, /^DISPUTED — /.test(lastLater?.why ?? ''), (lastLater?.why ?? '').includes(sameDispute.reasoning)]), j(['stuck', true, true]));
+}
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }

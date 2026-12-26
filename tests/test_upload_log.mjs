@@ -43,8 +43,9 @@ for (const f of ['after-desktop.png', 'after-mobile.png']) writeFileSync(join(sa
 writeFileSync(join(T, 'pw.mjs'), `
 const realNow = Date.now; let skew = 0; Date.now = () => realNow() + skew;
 let value = '';
+const box = { evaluate: async () => true, dispose: async () => {} };   // the textarea: on the page and focused
 const loc = { first: () => loc, last: () => loc, or: () => loc, locator: () => loc, count: async () => 1,
-  waitFor: async () => {}, elementHandle: async () => null, scrollIntoViewIfNeeded: async () => {}, click: async () => {},
+  waitFor: async () => {}, elementHandle: async () => box, scrollIntoViewIfNeeded: async () => {}, click: async () => {},
   setInputFiles: async (paths) => {
     for (const p of paths) {
       const f = (typeof p === 'string' ? p : p.name).split('/').pop(); const base = f.replace(/\\.[^.]+$/, '');

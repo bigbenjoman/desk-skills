@@ -31,12 +31,14 @@ mkdirSync(env.HOME, { recursive: true });
 // launchd: `print` answers while loaded, with the server's pid, `bootstrap` starts the server
 // (FAKE_OLD's script in its place, to stand in for an old one), `bootout` sends it SIGTERM without
 // waiting for it to exit, and fails (as launchctl does, "No such process") when the job is not loaded.
+// With a bsfail file, the next bootstrap removes it and fails with launchd's error 5.
 const LAUNCHCTL = join(T, 'bin', 'launchctl');
 writeFileSync(LAUNCHCTL, `#!/bin/sh
 echo "$@" >> "${T}/launchctl.calls"
 case "$1" in
   print) [ -f "${T}/loaded" ] || exit 113; [ -f "${T}/server.pid" ] && printf '\\tpid = %s\\n' "$(cat "${T}/server.pid")"; exit 0 ;;
-  bootstrap) : > "${T}/loaded"; node "\${FAKE_OLD:-${BIN}}" serve >> "${T}/server.out" 2>&1 & echo $! > "${T}/server.pid" ;;
+  bootstrap) if [ -f "${T}/bsfail" ]; then rm -f "${T}/bsfail"; echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; fi
+    : > "${T}/loaded"; node "\${FAKE_OLD:-${BIN}}" serve >> "${T}/server.out" 2>&1 & echo $! > "${T}/server.pid" ;;
   bootout) [ -f "${T}/loaded" ] || exit 3
     [ -f "${T}/server.pid" ] && kill "$(cat "${T}/server.pid")" 2>/dev/null; rm -f "${T}/loaded" "${T}/server.pid"; sleep 0.3 ;;
 esac
@@ -110,6 +112,12 @@ const again = install();
 t('a second install reloads its own server', [again.code, calls().filter((c) => /^(bootout|bootstrap) /.test(c)).map((c) => c.split(' ')[0])], [0, ['bootout', 'bootstrap']]);
 t('a second install keeps the token', readFileSync(TOKEN, 'utf8'), token);
 t('AC9 the install changes no queue or state file', state(), before);
+
+clearCalls();
+writeFileSync(join(T, 'bsfail'), '');
+const retried = install({ DESK_BOOTSTRAP_BACKOFF_MS: '20' });
+t('DS-1953 AC3 a first bootstrap that fails with error 5 is tried again, and the server answers',
+  [retried.code, /bootstrap/.test(retried.out), calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(join(T, 'loaded')), await answers(PORT)], [0, false, 2, true, true]);
 
 // ---- an old server that is slow to stop. Each stand-in holds the port, and on SIGTERM blocks its
 // event loop for FAKE_HOLD_MS before exiting, as a model build does, or with -1 never exits.

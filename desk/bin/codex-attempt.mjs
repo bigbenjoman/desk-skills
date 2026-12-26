@@ -22,5 +22,5 @@ export const interruptedQuestion = (t) => `${t.key}'s Codex build on ${labelOf(t
   + 'Not reached: the check, commit, push, PR, review and Jira steps';
 
 // The wait line for a resume asked of a Codex build.
-export const resumeRefusedLine = (t) => `${t.key}: a Codex build on ${labelOf(t)} cannot resume its session (resume=${t.resume}), so it waits for you; `
+export const resumeRefusedLine = (t) => `${t.key}: a Codex build on ${labelOf(t)} cannot resume its session (resume=${t.resume}), so it waits to be requeued; `
   + `neither another Codex build nor a Claude worker is started on its worktree ${t.worktree ?? '(none recorded)'}. Requeue it with queue.mjs requeue ${t.key} for a fresh build`;

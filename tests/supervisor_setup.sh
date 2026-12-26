@@ -100,13 +100,26 @@ if (existsSync('$T/checkin.hangs')) await new Promise((r) => setTimeout(r, 60_00
 try { d = JSON.parse(readFileSync('$T/checkin.json', 'utf8')); } catch {}
 console.log(JSON.stringify(d));
 EOF
-# The unblock step an idle tick runs (DS-1130): whatever $T/unblock.json holds, else nothing to push.
-cat > "$T/bin/unblock-push.mjs" <<EOF
-import { readFileSync } from 'node:fs';
-let d = { push: null, lines: [] };
-try { d = JSON.parse(readFileSync('$T/unblock.json', 'utf8')); } catch {}
+# The unblock pass (DS-1130, DS-1810): `push`, which an idle tick runs, gives whatever $T/unblock.json holds,
+# else nothing to push; `step`, which every tick runs, whatever $T/unblock-step.json holds, else no line. Each
+# step's arguments go in unblock-step.calls. `starting`, run before the merge driver starts, gives whatever
+# $T/unblock-starting.json holds, else no line, and its arguments go in unblock-starting.calls after how many
+# drivers had started by then. The tick each names goes in unblock-tick.calls instead, after the command.
+cat > "$T/bin/unblock-pass.mjs" <<EOF
+import { appendFileSync, readFileSync } from 'node:fs';
+const [cmd, ...args] = process.argv.slice(2), push = cmd === 'push', starting = cmd === 'starting';
+const rest = args.filter((a) => !a.startsWith('--tick='));
+let calls = 0;
+try { calls = readFileSync('$T/driver.batches', 'utf8').trim().split('\\n').length; } catch {}
+if (starting) appendFileSync('$T/unblock-starting.calls', \`\${calls} \${rest.join(' ')}\\n\`);
+else if (!push) appendFileSync('$T/unblock-step.calls', \`\${[cmd, ...rest].join(' ')}\\n\`);
+if (!push) appendFileSync('$T/unblock-tick.calls', \`\${cmd} \${args.find((a) => a.startsWith('--tick='))}\\n\`);
+let d = push ? { push: null } : { lines: [] };
+try { d = JSON.parse(readFileSync(push ? '$T/unblock.json' : starting ? '$T/unblock-starting.json' : '$T/unblock-step.json', 'utf8')); } catch {}
 console.log(JSON.stringify(d));
 EOF
+# The unblock map's refresh each tick runs: nothing to build. test_supervisor_batches.sh links the real one.
+echo "console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));" > "$T/bin/unblock-refresh.mjs"
 # The maintenance step an idle tick runs: no window.
 echo "console.log(JSON.stringify({ hold: false, lines: [] }));" > "$T/bin/maintenance.mjs"
 link_bin "$B" "$T/bin"
@@ -178,6 +191,7 @@ timed(){ printf '{"U1":{"key":"U1","state":"parked","park":{"question":"a timer"
 ticked(){ node -e 'try { console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).held)); } catch { console.log("none"); }' "${1:-$T/state}/supervisor.ticked"; }
 ticked_age(){ node -e 'console.log(Math.round((Date.now() - Date.parse(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).at)) / 1000))' "${1:-$T/state}/supervisor.ticked"; }
 ticked_next(){ node -e 'const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(Math.round((Date.parse(t.next) - Date.parse(t.at)) / 1000))' "${1:-$T/state}/supervisor.ticked"; }
+tick_record(){ node -e 'const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").at(-1)); console.log(t[process.argv[2]])' "${1:-$T/state}/supervisor.ticks.jsonl" "$2"; }
 drv(){ node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).driver ?? {}; console.log(s[process.argv[2]])' "$T/state/supervisor.json" "$1"; }
 backdate(){ node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")); s.idle_at = new Date(Date.parse(s.idle_at) - Number(process.argv[2]) * 1000).toISOString(); fs.writeFileSync(f, JSON.stringify(s))' "$T/state/supervisor.json" "$1"; }
 PL="$HOME/Library/LaunchAgents/com.desk-skills.supervisor.acme__widgets.plist"

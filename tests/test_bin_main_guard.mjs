@@ -9,6 +9,7 @@ import { readFileSync, readdirSync, mkdirSync, symlinkSync, writeFileSync, exist
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { WORKER_TOOLS } from '../desk/bin/worker-tools.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -36,14 +37,15 @@ symlinkSync('releases/abc', join(S, 'current'));
 symlinkSync('current/bin', join(S, 'bin'));
 const run = (args, env = {}) => spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, ...env } });
 
-let r = run([join(S, 'bin/worker-tools.mjs'), 'triage']);
-t('worker-tools.mjs through the links prints the triage list', [r.status, r.stdout.trim()], [0, 'Bash,Read,Write']);
+const LIST = WORKER_TOOLS.join(',');
+let r = run([join(S, 'bin/worker-tools.mjs'), 'worker']);
+t('worker-tools.mjs through the links prints the worker list', [r.status, r.stdout.trim()], [0, LIST]);
 r = run([join(S, 'bin/run-by.mjs'), 'offer'], { DESK_PLATFORM: 'win32' });
 t('run-by.mjs offer through the links prints its answer', [r.status, JSON.parse(r.stdout || '{}').value], [0, 'session']);
 
 const sh = (body, env = {}) => spawnSync('bash', ['-c', body], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_DEFAULT_TOOLS: '', ...env } });
-r = sh(`. "${S}/bin/desk-env.sh" && desk_tool_args triage && printf '%s|' "\${DESK_TOOL_ARGS[@]}"`);
-t('desk_tool_args through the links passes the triage list', [r.status, r.stdout], [0, '--tools|Bash,Read,Write|']);
+r = sh(`. "${S}/bin/desk-env.sh" && desk_tool_args worker && printf '%s|' "\${DESK_TOOL_ARGS[@]}"`);
+t('desk_tool_args through the links passes the worker list', [r.status, r.stdout], [0, `--tools|${LIST}|`]);
 
 // A tool list that comes back empty is refused, rather than launching a session with no tools at all.
 const F = join(S, 'fake');

@@ -600,11 +600,14 @@ function canResolveSelfHosted(job, awsLabels) {
 //   aws-x64-runner-labels: [voicepa-linux-x64]
 //   hosted-workflows:
 //     - release.yml
+// and the CI steps, by name, whose result a rerun cannot change (no-rerun.mjs):
+//   no-rerun-steps:
+//     - The line counts do not rise
 export const CI_CONFIG = '.github/desk-ci.yml';
 
 export function parseCiConfig(text) {
   const { lines } = parseWorkflow(text);
-  const out = { 'aws-runner-labels': [], 'aws-x64-runner-labels': [], 'hosted-workflows': [] };
+  const out = { 'aws-runner-labels': [], 'aws-x64-runner-labels': [], 'hosted-workflows': [], 'no-rerun-steps': [] };
   lines.forEach((l, idx) => {
     const kv = l.indent === 0 ? keyOf(l) : null;
     if (!kv || !(kv.key in out)) return;
@@ -619,6 +622,7 @@ export function parseCiConfig(text) {
     awsLabels: [...labels('aws-runner-labels'), ...x64Labels],
     x64Labels,
     hostedWorkflows: out['hosted-workflows'].map((x) => basename(x.value)),
+    noRerunSteps: out['no-rerun-steps'].map((x) => x.value),
     findings: ['aws-runner-labels', 'aws-x64-runner-labels'].flatMap((key) => out[key].filter((x) => notAws(x.value))
       .map((x) => ({ job: key, line: x.line, problem: `${x.value} is ${x.value === 'self-hosted' ? 'the bare self-hosted label' : 'a GitHub-hosted label'}, not an AWS runner label` }))),
   };

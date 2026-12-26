@@ -34,7 +34,11 @@ profile) still run. It is one item for the machine per login, `health:browser-si
 the first slot to find it, listed once by needs-you, and gone from needs-you and the digest once a
 slot checking that login finds it passing on a fresh check (a reused passing result clears nothing). A remote check is named under `STALLED` with the command that fixes it, and goes into
 `push` as `health:<slug>:<check>`, only once it has failed two runs in a row (the disk and the
-database on the first); it is pushed once while it stays failing. Every remote check failing
+database on the first); it is pushed once while it stays failing, and again at each check-in once
+it has held spawns for 2 hours, with its age and fix (`health:<slug>:<check>:held:<slot>`,
+repo-stall.mjs). Where §4 Health fixes names a command for the check, the pass runs it once for that
+failure, then the check again: passing, spawns resume and the line says `fixed:`; failing, the stall
+and push say what desk ran. Every remote check failing
 together, one of them unable to reach its host, is the network, one `health:<slug>:network` with no
 sign-in fix (only all of them refusing a sign-in is the sign-ins), and a single check that
 cannot reach its host names the connection, not the sign-in. Signing back in is always the
@@ -133,6 +137,20 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   ticket it does not block. It is pushed only when something is new (a question the last page did
   not list, or a call taken since); otherwise the page is written and nothing is pushed. A question
   pushed already when it was handed on (below) is listed but is not new, so it pushes nothing.
+- **What only the person can do.** First on the page, across every repo, under `Only you can do`: one
+  numbered list, most valuable first (`ask-groups.mjs`). Each line is one action that closes every ask
+  in it (a phone session, a session on staging, a round of approvals, the paid runs, one message to a
+  colleague), with a recommendation. A paid run's price is its last recorded cost in the spend ledger,
+  or `price unknown`. A group keeps its number from day to day, so the numbers need not run in order. A
+  group that was not on the last page pushes the page, a check after merge included.
+  `ask-groups.mjs answer <number> <action> "<text>"` records the answer on every member through needs-you's
+  `record`, and exits 11 naming each member that refused it. A repo's merged tickets with a deploy step
+  still to run are one deploy window listing each step. Where a production step or a deploy waits with
+  no session on it and §4 Production owner names no one, one line asks who owns production there, and
+  `answer <number> answer "<name>"` (or `"me"`) writes that row. Desk runs no production step from
+  this list. The candidates a free slot refused on a question only the person settles are one line a
+  repo, which recommends desk's drafts. Dependabot PRs desk never merges, and the untended ones waiting on a review (`merging.md`),
+  are a line each.
 - **Merging PRs that stopped moving.** Per repo, under `Merging, no change for 2h or more`: each PR
   the last pass found in Merging whose head and check results have not changed for two hours, with
   how long and the check holding it. Listed, never pushed.
@@ -228,7 +246,8 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   base-red repair. Red or rerunning at that head, its key is in `push_keep` instead: never send one,
   and keep it among the remembered keys only if it is there already, adding none that is not. So a
   held PR pushed as green is not pushed again when it turns green at that head once more, and one
-  never pushed is pushed once it is.
+  never pushed is pushed once it is. One that is someone else's step is not pushed: its ticket is
+  assigned to them, or it waits on an approval of a PR the person's own account opened.
 - **Applied by default, on `batched`.** Where a ticket's pin sets `question-handling` to `batched`, a
   park recommending a call desk may not take for its worker (`AUTOPILOT_PARK_RECOMMENDS`, a design
   or wording call without §3 `autopilot-judgement` `yes`) takes its recommendation once this page has

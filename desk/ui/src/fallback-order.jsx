@@ -9,10 +9,9 @@ import { useWritesBlocked } from './connection.jsx';
 import { Icon } from './icons.jsx';
 import { Button, Switch } from './system.jsx';
 import { resetOf, running, tagOf, windowWord } from './usage-figures.js';
-import { listed, plural } from './words.js';
+import { listed, ms, plural, VENDOR_NAME } from './words.js';
 
 const VENDORS = ['go', 'codex'];
-const VENDOR_NAME = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex' };
 const NOTE = { go: 'Codes, commits and pushes as Claude does.', codex: 'Edits only: desk commits and opens the PR.' };
 // The subscription kind each vendor's rows have, and back.
 const KIND = { claude: 'claude', go: 'opencode-go', codex: 'codex' };
@@ -30,7 +29,6 @@ const orderOf = (chain) => chain.order.filter((v) => VENDORS.includes(v));
 export const activeVendor = (chain) => (chain?.on && VENDORS.includes(stateOf(chain).active) ? stateOf(chain).active : null);
 // Every vendor in the order is full, as well as Claude: { vendor, at } of the first back, or null.
 export const holdOf = (chain) => (chain?.on && stateOf(chain).hold ? stateOf(chain).hold.first_back ?? { vendor: null, at: null } : null);
-const ms = (at) => (at == null ? null : typeof at === 'number' ? at : Date.parse(at) || null);
 
 // The subscription row (GET /api/subscriptions) a vendor's work runs on: the one the chain names, for a
 // vendor in the order (`vendors`) or not (`unused`), both from logins.mjs fallbackSubscription; Claude's is

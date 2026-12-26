@@ -98,6 +98,15 @@ reviewer right?".
 
 ## Your open work
 
+**`/desk-unblock-map`** says why nothing is running in a repo: how many roots hold its blocked tickets,
+then the steps that clear them, in order, with who takes each and what it frees. It opens the repo's
+[unblock map](desk-q.md) in the browser, building it first where there is none. It only reads.
+
+```
+/desk-unblock-map                the repo this session is in
+/desk-unblock-map storefront     another repo, by any unique prefix of its name
+```
+
 **`/desk-clearance`** takes your reviewed PRs the rest of the way in: works the comments (through
 desk-review-response, one subagent per PR), resolves threads, updates branches, watches CI, merges
 by the repo's method where §3 allows, and transitions the tickets. It only ever touches your own PRs.

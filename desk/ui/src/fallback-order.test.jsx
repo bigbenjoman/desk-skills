@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FallbackOrder, FallbackVerdict } from './fallback-order.jsx';
-import { fallbackChain } from './test-server.js';
+import { fallbackChain } from './pass.fixture.js';
 import { Usage } from './usage.jsx';
 
 // DS-1724 boards 1 to 3 on the Subscriptions tab, from fixtures shaped as the contract gives them:

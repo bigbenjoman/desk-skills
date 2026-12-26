@@ -25,9 +25,9 @@ t('nothing given is none', personStep({}), null);
 t('labels with no labels rows are not read', personStep(b({ summary: 'Queue stack', labels: ['ben-step', 'ben-input'] })), null);
 
 t('a ticket carrying an input label parks as the person\'s step, naming the row',
-  labelPark({ labels: ['ben-input'] }, STEP, INPUT), "the person's step: labelled ben-input (config §4 Person-input labels), so no worker can do it. Take the step, mark it Done in Jira, then drop it from the batch");
-t('a ticket carrying a step label parks as before', String(labelPark({ labels: ['ben-step'] }, STEP, INPUT)).startsWith("the person's step: labelled ben-step (config §4 Person-step labels)"), true);
-t('with the input row unset, a step label still parks', String(labelPark({ labels: ['ben-step'] }, STEP)).startsWith("the person's step: labelled ben-step"), true);
+  labelPark({ labels: ['ben-input'] }, STEP, INPUT), "a person's step: labelled ben-input (config §4 Person-input labels), so no worker can do it. Take the step, mark it Done in Jira, then drop it from the batch");
+t('a ticket carrying a step label parks as before', String(labelPark({ labels: ['ben-step'] }, STEP, INPUT)).startsWith("a person's step: labelled ben-step (config §4 Person-step labels)"), true);
+t('with the input row unset, a step label still parks', String(labelPark({ labels: ['ben-step'] }, STEP)).startsWith("a person's step: labelled ben-step"), true);
 t('an unlabelled ticket does not park', labelPark({ labels: ['frontend'] }, STEP, INPUT), null);
 
 // DS-687: triage's call on each open blocker, read once for plan-batch and intake, and how it meets a step.

@@ -118,6 +118,20 @@ t('DS-1226 no judge.json, no judge row', text.includes('| Blind score judge |'),
 writeFileSync(join(blind, 'judge.json'), JSON.stringify({ judge: 'ChatGPT', tool: 'codex', version: '0.98.0', scored: ['t1'], left_blank: [] }));
 t('DS-1226 AC4 run again, the report names the judge under the blind score row', run('--tasks', twoArms.set).status === 0
   && readFileSync(join(twoArms.out, 'report.md'), 'utf8').includes('| Mean blind score (1 to 5) | — | 4.50 (2 scored) | 3.00 (1 scored) |\n| Blind score judge | — | scored blind by ChatGPT (codex 0.98.0) | scored blind by ChatGPT (codex 0.98.0) |\n'), true);
+// Two judges: each arm's cell names the judge its scores came from, and a same-vendor score is said.
+const oneJudge = readFileSync(join(blind, 'joined.json'), 'utf8');
+const twoJudges = JSON.parse(oneJudge);
+twoJudges.arms.opus.scores = twoJudges.arms.opus.scores.map((s) => ({ ...s, judge: 'ChatGPT' }));
+twoJudges.arms.sonnet.scores = twoJudges.arms.sonnet.scores.map((s) => ({ ...s, judge: 'Claude' }));
+writeFileSync(join(blind, 'joined.json'), JSON.stringify(twoJudges));
+writeFileSync(join(blind, 'judge-claude.json'), JSON.stringify({ judge: 'Claude', tool: 'claude', version: '2.1.0', scored: ['t1'], left_blank: [] }));
+t('DS-1836 AC3 with two judges, each arm names the judge its scores came from', run('--tasks', twoArms.set).status === 0
+  && readFileSync(join(twoArms.out, 'report.md'), 'utf8').includes('| Blind score judge | — | scored blind by ChatGPT (codex 0.98.0) | scored blind by Claude (claude 2.1.0) |\n'), true);
+writeFileSync(join(blind, 'joined.json'), JSON.stringify({ ...JSON.parse(oneJudge), same_vendor: [{ task: 't1', arm: 'sonnet' }] }));
+t('DS-1836 AC3 a score from the arm\'s own vendor is said, with the command that fixes it', run('--tasks', twoArms.set).status === 0
+  && readFileSync(join(twoArms.out, 'report.md'), 'utf8').includes('Blind scores: sonnet scored by a judge of its own vendor. Run `bench-blind.mjs judge --judge claude`'), true);
+writeFileSync(join(blind, 'joined.json'), oneJudge);
+rmSync(join(blind, 'judge-claude.json'));
 rmSync(join(blind, 'judge.json'));
 t('AC1 a left-out sheet is named', /1 sheet\(s\) left out.*t4 \(letter B has no score\)/.test(text), true);
 t('AC2 median uncached input over accepted tasks only', row('Median uncached input tokens per accepted task').slice(1).join(' / '), '200 / 60');

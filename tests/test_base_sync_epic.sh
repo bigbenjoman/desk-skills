@@ -95,7 +95,8 @@ const file = (n, ext = 'json') => '$T/ep/' + n + '.' + ext;
 if (a[0] === 'pr' && a[1] === 'list' && fs.existsSync('$T/ep/list.held')) { console.error('desk gh wrapper: this background read was not sent'); process.exit(75); }
 if (a[0] === 'pr' && a[1] === 'view' && fs.existsSync(file(a[2]))) {
   const p = JSON.parse(fs.readFileSync(file(a[2]), 'utf8'));
-  console.log(at('--jq') === '.state' ? p.state : JSON.stringify(p));
+  const want = a.includes('--json') ? at('--json').split(',') : []; // as gh does, only the fields asked for
+  console.log(at('--jq') === '.state' ? p.state : JSON.stringify(Object.fromEntries(want.filter((k) => k in p).map((k) => [k, p[k]]))));
 } else if (a[0] === 'pr' && a[1] === 'create') {
   if (fs.existsSync('$T/ep/create.fail')) { console.error('GraphQL: Resource not accessible by integration'); process.exit(1); }
   fs.writeFileSync(file(300), JSON.stringify({ state: 'OPEN', isDraft: a.includes('--draft'), headRefOid: 'e'.repeat(40) }));
@@ -136,7 +137,11 @@ rm "$T/ep/create.fail"; pass
 check "DS-508 AC1 once every child has merged, the epic PR opens as a draft from the base, and is recorded" \
   'grep -q "^pr create --repo acme/widgets --draft --base main --head feat/x --title E-8: promote feat/x to main" "$T/ghlog" && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 300 ] && [[ "$out" == *"epic PR #300 opened as a draft, feat/x → main"* ]]'
 check "DS-508 AC1 and the batch is not idle" '[[ "$out" != *"IDLE"* ]]'
+pass
+check "DS-1961 AC6 AC7 an epic PR whose reviews cannot be read is kept as unread in that pass" \
+  '[ "$(jq -c "[.promotion.pr_unread | .pr, .why]" "$DESK_QUEUE")" = "[300,\"GitHub gave no reviews for it\"]" ] && [[ "$out" == *"PR #300 (the batch'"'"'s own) was not read this pass: GitHub gave no reviews for it"* ]]'
 review -; pass
+check "DS-1961 AC9 and the pass that reads them drops that" '[ "$(jq -r .promotion.pr_unread "$DESK_QUEUE")" = null ]'
 check "DS-508 AC2 a draft epic PR with no clean review gets a review try in the base worktree" \
   'grep -q "^base-feat-x $C/wt/base-feat-x feat/x .*It is epic PR #300, which merges this batch.s base feat/x into main" "$T/spawns" && [ "$(jq -r ".base_fix.tries[0].kind" "$DESK_QUEUE")" = review ] && [[ "$out" == *"epic PR review try 1 of 2 on feat/x, PR #300"* ]]'
 check "DS-508 AC5 and the held ticket says it waits on the epic PR by number" '[[ "$out" == *"WAITING ON EPIC PR: T-2 (E-8: epic PR #300, in draft until a clean review stands at its head)"* ]]'
@@ -310,6 +315,28 @@ echo '{"state":"MERGED","mergedAt":"2026-11-06T10:00:00Z"}' > "$T/ep/801.json"; 
 check "DS-594 AC2 with the base held in another worktree, the PR from the base to main is opened" \
   'grep -q "^pr create --repo acme/widgets --draft --base main --head feat/x --title E-8: promote feat/x to main" "$T/ghlog" && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 300 ] && [[ "$out" != *"is checked out in"* ]]'
 
+# An epic PR the person's own account opened, held for an approval: the pass records who opened it and its
+# reviews, and both of its lines, under the merge driver's note and under a hold a child carried in, say whose
+# approval it needs.
+fresh epicown; printf '| `%s` | Merge | `yes` | `yes` |\n' autopilot-merge pr-merge-green >> "$C/config.md"; epicrows
+printf '| Code reviewer | `Chris Anthony (@mousedown)` |\n' >> "$C/config.md"; rm -f "$T/ep"/* "$T/agents.json"
+# Whose step it is, is read from the config kept under the repo's slug.
+mkdir -p "$HOME/.config/desk/repos/acme__widgets"; ln -sf "$C/config.md" "$HOME/.config/desk/repos/acme__widgets/config.md"
+ownpass(){ out=$(DESK_REPO_OVERRIDE=acme/widgets node "$B/pass.mjs" 2>&1); rc=$?; }
+OWNHOLD="a code owner must approve it — db/**, 1 file(s), e.g. db/m.sql"
+node "$B/queue.mjs" set-batch epic=E-8 feature=false "promotion={\"pr\":300,\"merge_blocked\":\"merge hold: $OWNHOLD\"}" >/dev/null
+node "$B/queue.mjs" set T-1 state=done result.pr=801 merged_at=2026-11-06T10:00:00Z >/dev/null
+echo '{"state":"MERGED","mergedAt":"2026-11-06T10:00:00Z"}' > "$T/ep/801.json"
+echo "{\"state\":\"OPEN\",\"isDraft\":false,\"headRefOid\":\"$EH\",\"author\":{\"login\":\"tester\"},\"reviews\":[{\"author\":{\"login\":\"mousedown\"},\"state\":\"APPROVED\",\"commit\":{\"oid\":\"old\"}}]}" > "$T/ep/300.json"
+ASKS="Your account opened it, so its approval is not yours to give: ask Chris Anthony to review it."
+ownpass
+check "DS-1861 AC1 a pass records who opened the epic PR and its reviews" \
+  '[ "$(jq -c "[.promotion.review | .pr, .author, .approvals, .answers[0].by, .answers[0].state]" "$DESK_QUEUE")" = "[300,\"tester\",[],\"mousedown\",\"OUTDATED\"]" ]'
+check "DS-1861 AC1 its line under the merge driver's hold says whose approval it needs" '[[ "$out" == *"EPIC PR: #300 is out of draft, but the merge driver holds it: merge hold: $OWNHOLD. $ASKS"* ]]'
+node "$B/queue.mjs" set-batch promotion.merge_blocked=null >/dev/null; node "$B/queue.mjs" set T-1 "promotion_hold=$OWNHOLD" >/dev/null; ownpass
+check "DS-1861 AC1 so does its line under the hold a child carried in" '[[ "$out" == *"promotion PR #300: only a person merges it, after the §4 Merge holds its children carry — T-1 (#801): $OWNHOLD. $ASKS"* ]]'
+rm -rf "$HOME/.config/desk/repos/acme__widgets"
+
 # A gate passed at the base's head covers T-1, so no gate starts. promo <isDraft> <tests' conclusion>.
 promo(){ echo "{\"state\":\"OPEN\",\"isDraft\":$1,\"headRefOid\":\"$EH\",\"statusCheckRollup\":[{\"name\":\"tests\",\"status\":\"COMPLETED\",\"conclusion\":\"$2\"},{\"name\":\"lint\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]}" > "$T/ep/300.json"; }
 promobatch(){
@@ -334,6 +361,11 @@ check "DS-786 AC2 a try that left the head red goes to the person, recorded for 
 check "DS-786 AC2 and the batch is not idle while it is red" '[[ "$out" != *"IDLE"* ]]'
 promo false SUCCESS; pass
 check "DS-786 AC5 once its checks pass, the record is cleared and no try is sent" '[ "$(jq -r .promotion.red "$DESK_QUEUE")" = null ] && [ "$(grep -c "^base-feat-x " "$T/spawns")" = 1 ] && [[ "$out" != *"PROMOTION PR"* ]]'
+rm -f "$T/ep/300.json"; pass
+check "DS-1942 AC3 a promotion PR no read answered is kept on the promotion as unread" \
+  '[ "$(jq -r .promotion.pr_unread.pr "$DESK_QUEUE")" = 300 ] && [[ "$out" == *"PR #300 (the batch'"'"'s own) was not read this pass"* ]]'
+promo false SUCCESS; pass
+check "DS-1942 and the pass that reads it drops that" '[ "$(jq -r .promotion.pr_unread "$DESK_QUEUE")" = null ] && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 300 ]'
 # AC4: a draft promotion PR with a child still to merge into the base is red only for that.
 promobatch promo786d 2; node "$B/queue.mjs" add T-2 >/dev/null
 node "$B/queue.mjs" set T-2 state=parked 'park={"question":"Which endpoint?"}' >/dev/null

@@ -10,6 +10,7 @@
 //   unlock(dir?)                                         -> lets go of dir, or of every lock this process holds
 //   withDirLock(dir, fn, opts)                           -> fn()'s result, the lock held around it (lock()'s opts)
 //   tryLockFile(file, fields) / unlockFile(file?)        -> the same, for a lock that is a {pid} JSON file
+//   readLockFile(file)                                   -> that file's record and when it was taken, or null
 import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runPs } from './ps-rows.mjs';
@@ -32,7 +33,16 @@ const reused = (pid, sinceMs) => { const s = sinceMs ? pidStartMs(pid) : null; r
 // `pid` still holds a lock taken at `sinceMs` (null when unknown): it runs, and is the process that took it.
 export const holds = (pid, sinceMs) => alive(pid) && !reused(pid, sinceMs);
 export const pidFileMs = (dir) => { try { return statSync(join(dir, 'pid')).mtimeMs; } catch { return null; } };
-const fileSinceMs = (file) => { try { return Date.parse(JSON.parse(readFileSync(file, 'utf8')).since) || null; } catch { return null; } };
+// A file lock's record as its holder wrote it, with `pid` a number or null, `sinceMs` when it says it was
+// taken (null when it does not) and `heldFrom` that time, else the file's mtime. null while unreadable.
+export const readLockFile = (file) => {
+  try {
+    const j = JSON.parse(readFileSync(file, 'utf8'));
+    const sinceMs = Date.parse(j?.since ?? '') || null;
+    return { ...j, pid: Number(j?.pid) || null, sinceMs, heldFrom: sinceMs ?? statSync(file).mtimeMs };
+  } catch { return null; }
+};
+const fileSinceMs = (file) => readLockFile(file)?.sinceMs ?? null;
 
 // One with no pid yet is between its mkdir and its write, unless it has sat that way for a minute
 // (with-lock.sh's rule). With maxAgeMs, one older than that is stale whatever its pid, for a lock no

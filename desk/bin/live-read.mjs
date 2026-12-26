@@ -195,11 +195,30 @@ function writeNew(to, data) {
   try { writeSync(fd, data); fchmodSync(fd, 0o644); } finally { closeSync(fd); }
 }
 
+// Why the file holding `data` is a program and no recording, told by its content, or null: a `#!` line,
+// or an ELF, Mach-O or Windows PE header. An image or a screen recording is none of these.
+function programWhy(data) {
+  const is = (what) => `it is a program (${what}), not a recording`;
+  if (data.toString('latin1', 0, 2) === '#!') return is('a script with a #! line');
+  if (data.length < 8) return null;
+  const magic = data.readUInt32BE(0);
+  if (magic === 0x7f454c46) return is('an ELF binary');
+  if ([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe].includes(magic)) return is('a Mach-O binary');
+  // A universal Mach-O shares its first four bytes with a Java class, whose next four are 45 or more.
+  if ([0xcafebabe, 0xcafebabf].includes(magic) && data.readUInt32BE(4) < 45) return is('a Mach-O binary');
+  // `MZ` alone can start a text file: the header it points to settles it.
+  if (data.toString('latin1', 0, 2) === 'MZ' && data.length >= 64) {
+    const at = data.readUInt32LE(60);
+    if (data.toString('latin1', at, at + 4) === 'PE\0\0') return is('a Windows PE binary');
+  }
+  return null;
+}
+
 // Copies ticket `key`'s fixtures into `worktree`/WORKTREE_FIXTURES/<key>/, from <state>/fixtures/<key>/
 // and, for a named batch, the repo state's, where a person saves them and which a worker cannot read.
 // Only regular files of at most `max` bytes are copied; a name in both folders is copied from the
-// batch's. A file over the limit, a name holding a path separator, or anything that is not a regular
-// file (a symlink, a folder) is left, with why. A host action's output, saved for the head it ran at
+// batch's. A file over the limit, a name holding a path separator, a program (programWhy), or anything
+// that is not a regular file (a symlink, a folder) is left, with why. A host action's output, saved for the head it ran at
 // (host-actions.mjs hostFixtureName), is copied only while the worktree is still at that head;
 // otherwise it is left, and an earlier copy removed. Returns null when neither folder exists,
 // otherwise { dir, copied: [name], refused: [{ name, why }] }.
@@ -224,8 +243,11 @@ export function copyFixtures({ state, key, worktree, max = MAX_BYTES }) {
       const st = lstatSync(join(src, name));
       if (!st.isFile()) { refused.push({ name, why: `it is ${st.isSymbolicLink() ? 'a symlink' : 'not a file'}` }); continue; }
       if (st.size > max) { refused.push({ name, why: `it is ${st.size} bytes, over the ${max}-byte copy limit` }); continue; }
+      const data = readFileSync(join(src, name));
+      const program = programWhy(data);
+      if (program) { refused.push({ name, why: program }); continue; }
       if (!copied.length) { realDir(dirname(dir)); realDir(dir); }
-      writeNew(join(dir, name), readFileSync(join(src, name)));
+      writeNew(join(dir, name), data);
       copied.push(name);
     }
   }
@@ -258,10 +280,14 @@ const inside = (p, dir) => { const rel = relative(resolve(dir), p); return rel =
 const fold = (p) => (['darwin', 'win32'].includes(process.platform) ? p.toLowerCase() : p);
 const realOf = (p) => fold(realpathSync.native(p));
 
+// Where installed programs live: an answer naming a path here (`/usr/bin/time -v`) names the tool it ran.
+const PROGRAM_DIRS = ['/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/libexec', '/usr/local/bin', '/usr/local/sbin', '/opt/homebrew/bin', '/opt/homebrew/sbin', '/snap/bin'];
+
 // Copies each existing file or folder an answer names into <state>/fixtures/<key>/, where the pass
 // copies a ticket's fixtures into its worktree. A folder gives its own visible regular files, not its
 // subfolders. Nothing is copied from the state folders, from home or above it, from a hidden folder or
-// ~/Library (credentials, keychains and cookies live there), or from a git checkout's root, and a path
+// ~/Library (credentials, keychains and cookies live there), from a system program folder
+// (PROGRAM_DIRS), or from a git checkout's root, no program is copied (programWhy), and a path
 // whose files total over `max` bytes copies nothing. A file whose name an earlier path in the answer
 // already gave is not copied, so one never silently replaces another. { dir, copied: [{ path, names }],
 // notFound: [path], tooLarge: [{ path, bytes }], refused: [{ path, why }], over: [name], replaced:
@@ -279,6 +305,9 @@ export function saveNamedFixtures({ state, key, text, home = homedir(), max = NA
     const real = realOf(path), realHome = existsSync(home) ? realOf(home) : fold(resolve(home));
     if (states.some((s) => existsSync(s) && inside(real, realOf(s)))) continue;
     if (inside(realHome, real)) { res.refused.push({ path, why: 'it is your home folder or above it' }); continue; }
+    // Judged as named too: a program folder can hold links to where the program is installed.
+    const programs = PROGRAM_DIRS.find((d) => inside(fold(path), fold(d)) || inside(real, fold(d)));
+    if (programs) { res.refused.push({ path, why: `it is in ${programs}, where programs live, so it was read as a tool and not a recording` }); continue; }
     const segs = relative(inside(real, realHome) ? realHome : '/', real).split(sep);
     if (segs.some((s) => s.startsWith('.'))) { res.refused.push({ path, why: 'it is in a hidden folder' }); continue; }
     if (inside(real, realHome) && segs[0] === fold('Library')) { res.refused.push({ path, why: 'it is in ~/Library, where apps keep keychains, cookies and mail' }); continue; }
@@ -298,15 +327,18 @@ export function saveNamedFixtures({ state, key, text, home = homedir(), max = NA
     const bytes = files.reduce((n, f) => n + f.size, 0);
     if (bytes > max) { res.tooLarge.push({ path, bytes }); continue; }
     if (!files.length) continue;
-    mkdirSync(dir, { recursive: true });
     const names = [];
     for (const f of files) {
       if (given.has(fold(f.name))) { res.refused.push({ path: f.from, why: `a file named ${f.name} was already copied from ${given.get(fold(f.name))}: rename one and record it again` }); continue; }
       let there = null;
       try { there = lstatSync(join(dir, f.name)); } catch { there = null; }
       if (there && !there.isFile()) { res.refused.push({ path: f.from, why: `${join(dir, f.name)} is ${there.isSymbolicLink() ? 'a symlink' : 'a folder'}, which is never replaced` }); continue; }
+      const data = readFileSync(f.from);
+      const program = programWhy(data);
+      if (program) { res.refused.push({ path: f.from, why: program }); continue; }
       if (there) res.replaced.push(f.name);
-      writeNew(join(dir, f.name), readFileSync(f.from));
+      mkdirSync(dir, { recursive: true });
+      writeNew(join(dir, f.name), data);
       given.set(fold(f.name), path);
       names.push(f.name);
       if (f.size > MAX_BYTES) res.over.push(f.name);

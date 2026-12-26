@@ -43,11 +43,16 @@ export function baseArg(argv, script) {
   return argv[1];
 }
 
+// A base guard's problem as it prints it: in GitHub Actions an error annotation on the file, which is what
+// desk quotes to the worker it sends, and which it never reads as a platform's outage (fix-tries.mjs outageText).
+export const problemLine = (file, text) => (process.env.GITHUB_ACTIONS === 'true'
+  ? `::error file=${file}::${text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}` : text);
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const base = parse(fileAtRef(baseArg(process.argv.slice(2), 'prose_baseline_guard.mjs'), BASELINE_PATH));
   const head = parse(existsSync(BASELINE_PATH) ? readFileSync(BASELINE_PATH, 'utf8') : '');
   const added = grown(base, head);
-  for (const e of added) console.log(report(e));
+  for (const e of added) console.log(problemLine(BASELINE_PATH, report(e)));
   console.log(added.length
     ? `The prose baseline only shrinks: fix each reference, or keep it with a prose-ok opt-out and its reason, rather than adding it to ${BASELINE_PATH}.`
     : `the prose baseline does not grow (${base.length} entries at the base, ${head.length} now)`);

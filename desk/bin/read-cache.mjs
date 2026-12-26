@@ -13,8 +13,13 @@
 // costs a read, never a wrong answer.
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { httpHeader, splitHttp } from './http-answer.mjs';
+
+// Where `repo` (owner/name) keeps its `kind` of cache under the cache directory `dir`, with no suffix, or
+// null with no directory or no such repo name.
+export const repoCachePath = (dir, kind, repo) => (dir && /^[^/\s]+\/[^/\s]+$/.test(repo ?? '') ? join(dir, kind, repo.replace('/', '__')) : null);
 
 export const CACHE_MS = 30 * 60 * 1000;
 // How long a read GitHub failed is remembered: a job's or run's log it would not give once (expired,

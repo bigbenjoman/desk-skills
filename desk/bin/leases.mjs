@@ -1212,18 +1212,21 @@ const keptLog = (dir) => parsedFile('lease log start', logStartFile(dir), () => 
   return { ...k, clashes: Array.isArray(k.clashes) ? k.clashes : [] };
 });
 const emptyLog = () => ({ first: null, restarted: null, clashes: [], peaks: [] });
-// Adds the log lines in `text` to `log` (readLog's shape). Only a line that can change it is parsed: every
-// line until `first` is set, then only those holding one of the marks, found by searching the text for
-// each, never by splitting every line of a log that runs to megabytes. Lines are folded in log order.
-const lineEnd = (text, at) => { const n = text.indexOf('\n', at); return n === -1 ? text.length : n; };
-function foldLog(log, text) {
+// Adds the log lines in `bytes` (a Buffer) to `log` (readLog's shape). Only a line that can change it is
+// parsed: every line until `first` is set, then only those holding one of the marks, found by searching the
+// bytes for each, never by splitting every line of a log that runs to megabytes. Only a parsed line is
+// decoded: a 1 MB chunk's text is held outside V8's heap, so a 20 MB log's would pile up before a collection.
+// Lines are folded in log order.
+const lineEnd = (bytes, at) => { const n = bytes.indexOf(0x0a, at); return n === -1 ? bytes.length : n; };
+function foldLog(log, bytes) {
   let at = 0;
-  for (; log.first == null && at < text.length; at = lineEnd(text, at) + 1) foldLine(log, text.slice(at, lineEnd(text, at)));
+  const foldAt = (s) => { const end = lineEnd(bytes, s); foldLine(log, bytes.toString('utf8', s, end)); return end + 1; };
+  while (log.first == null && at < bytes.length) at = foldAt(at);
   const starts = new Set();
   for (const mark of ['"would-refuse"', `"${TRIAL_EVENT}"`, '"peak_rss_gb"']) {
-    for (let i = text.indexOf(mark, at); i !== -1; i = text.indexOf(mark, i + mark.length)) starts.add(text.lastIndexOf('\n', i) + 1);
+    for (let i = bytes.indexOf(mark, at); i !== -1; i = bytes.indexOf(mark, i + mark.length)) starts.add(bytes.lastIndexOf(0x0a, i) + 1);
   }
-  for (const s of [...starts].sort((a, b) => a - b)) foldLine(log, text.slice(s, lineEnd(text, s)));
+  for (const s of [...starts].sort((a, b) => a - b)) foldAt(s);
   return log;
 }
 function foldLine(log, line) {
@@ -1246,7 +1249,7 @@ const EDGE_BYTES = 256;
 const LOG_CHUNK = 1 << 20;
 // Folds `lines` (whole lines, a Buffer read at tail.offset) into `tail`, and moves it past them.
 function foldChunk(tail, lines) {
-  foldLog(tail.log, lines.toString('utf8'));
+  foldLog(tail.log, lines);
   tail.edge = Buffer.concat([tail.edge, lines.subarray(Math.max(0, lines.length - EDGE_BYTES))]).subarray(-EDGE_BYTES);
   tail.offset += lines.length;
 }
@@ -1265,7 +1268,7 @@ function readLogLines(file) {
     const st = fstatSync(fd), round = cacheRound();
     let tail = logTails.get(file);
     if (!tail || tail.round !== round || tail.ino !== st.ino || st.size < tail.offset || !sameEdge(fd, tail)) tail = { round, ino: st.ino, offset: 0, edge: Buffer.alloc(0), log: emptyLog() };
-    let rest = '';
+    let rest = Buffer.alloc(0);
     // A chunk at a time into one lent buffer (marked-lines.mjs borrow), so a log of tens of MB is never
     // held whole and its chunks are not left for the sweeper; a chunk holding no line end is read again
     // twice as long.
@@ -1279,7 +1282,7 @@ function readLogLines(file) {
         // Only whole lines are kept: a line still being written is read, but read again once it ends.
         const whole = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
         if (whole) { foldChunk(tail, buf.subarray(0, whole)); continue; }
-        if (tail.offset + got >= st.size) { rest = buf.subarray(0, got).toString('utf8'); break; }
+        if (tail.offset + got >= st.size) { rest = Buffer.from(buf.subarray(0, got)); break; }
         size *= 2;
       }
     } finally { giveBack(buf); }

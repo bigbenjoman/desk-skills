@@ -115,6 +115,7 @@ import {
 import { FINISHED } from './queue-states.mjs';
 import { INSUFFICIENT, capacityEstimate, keyOf, monthUse, readingsOf } from './quota-snapshot.mjs';
 import { seatRows } from './seat-usage.mjs';
+import { callEvents } from './triage-log.mjs';
 import { windowEvents } from './usage-pace.mjs';
 import { REVIEW_AGENTS, REVIEW_ROLES } from './worker-agents.mjs';
 import {
@@ -376,7 +377,7 @@ async function defaultReaders() {
   const L = await import('./logins.mjs');
   const { readSubs } = await import('./desk-env.mjs');
   const subs = once(() => L.numbered(readSubs(L)));
-  return { codex: once(() => codexUsageByLogin()), go: once(() => goUsageBySubscription()), claude: (n) => subs().find((s) => s.n === n && s.tool === 'claude')?.name };
+  return { codex: once(() => codexUsageByLogin()), go: once(() => goUsageBySubscription({ held: false })), claude: (n) => subs().find((s) => s.n === n && s.tool === 'claude')?.name };
 }
 
 // What a run's line read from its log, which a later reading of the same run must match for the line
@@ -429,7 +430,8 @@ async function defaultProjects() {
   return (stateDir, file) => join(loginOf(logLoginDir(stateDir, basename(file))).dir, 'projects');
 }
 const NO_SEAT_WHY = 'its transcript was not found, or names a model with no price';
-const CODEX_SEAT_WHY = 'a Codex seat runs outside any Claude session, and its call reports no dollars';
+const CODEX_CALL_WHY = 'a Codex call reports no dollars';
+const CODEX_SEAT_WHY ='a Codex seat runs outside any Claude session, and its call reports no dollars';
 
 // One call's or seat's line, its `id` a hash of what it read so a reading is written once.
 const callLine = (l) => ({ id: `${l.call}:${createHash('sha256').update(JSON.stringify([l.tokens, l.usd])).digest('hex').slice(0, 12)}`, v: 1, ...l });
@@ -549,7 +551,8 @@ function appendNew(path, lines) {
 // queue `queue`'s batch at `at`, about the one ticket `ticket` or none. With `id`, the file is one call's
 // `--output-format json` result, and a file with none is that call's line all the same, its cost unknown.
 // Without one it is a stream-json log, a call for each session it starts; one that died before its session
-// began sent nothing and has no line. Its caller reads the file this once, with no later pass to write a
+// began sent nothing and has no line. A log holding desk's own `desk_call` lines (triage-log.mjs) is a
+// Codex caller's: a line for each, a failed one too, its dollars unknown since Codex reports none. Its caller reads the file this once, with no later pass to write a
 // line a held lock refused, so it takes no lock: one append never splits a line, and a line two writers
 // both wrote is read once (readCallLog). -> the report lines, never a figure. Never throws.
 export function recordCalls({ queue, caller, ticket = null, admitted_at = null, id = null, out, at, path = usageLogPath() }) {
@@ -558,6 +561,12 @@ export function recordCalls({ queue, caller, ticket = null, admitted_at = null, 
     const repo = basename(repoDir);
     let log = '';
     try { log = readFileSync(out, 'utf8'); } catch { /* the call left no output */ }
+    const codex = id ? [] : callEvents(log);
+    if (codex.length) {
+      appendNew(path, codex.map((c) => callLine({ at, repo, batch: batch === STANDING ? null : batch, ticket, admitted_at, caller, call: `${caller}:${c.session_id ?? c.call_id}`,
+        session: c.session_id, runner: c.runner, login: c.login, model: c.model, tokens: c.tokens, usd: null, why: CODEX_CALL_WHY })));
+      return [];
+    }
     const calls = new Map();
     if (id) {
       const result = lastResult(log);
@@ -740,7 +749,7 @@ function acceptedHeads(events, { ghRepo, ticket, prs }) {
 //              ticket when it merged
 //   attempts   `held` says why one may not be counted as verified work, empty only where nothing is missing:
 //              not_started, no_decision (no launch evidence), model_unverified, cost_unknown, superseded,
-//              stale_result, no_result
+//              stale_result, no_result. `in_ledger` is whether its `lines` hold every one of its starts
 export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls = [], merges = [] }) {
   if (!repo || !ghRepo || !ticket) throw new Error('outcomes are read for one repo and one ticket');
   const own = (l) => l.repo === repo && l.ticket === ticket;
@@ -761,7 +770,8 @@ export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls
     if (a.session) taken.add(a.session);
     const actual = a.actual_model ?? its.map((l) => l.actual_model).find(Boolean) ?? null;
     // A start no run holds, such as a resume still going, has a cost not known yet.
-    const usd = startsOf(a).every((s) => its.some((l) => holdsStart(l, s))) ? known(its.map(runUsd)) : null;
+    const in_ledger = startsOf(a).every((s) => its.some((l) => holdsStart(l, s)));
+    const usd = in_ledger ? known(its.map(runUsd)) : null;
     const fence = a.fence ?? null;
     const held = !a.started ? ['not_started'] : [
       ...(a.decision ? [] : ['no_decision']), ...(actual ? [] : ['model_unverified']), ...(usd == null ? ['cost_unknown'] : []),
@@ -775,7 +785,7 @@ export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls
       launch_ms: a.elapsed_ms ?? null, started_at: its[0]?.started_at ?? null, ended_at: its.at(-1)?.ended_at ?? null, ms: known(its.map((l) => l.ms)),
       usd, tokens: its.length && its.every((l) => l.tokens) ? its.reduce((sum, l) => { addTokens(sum, l.tokens); return sum; }, zero()) : null,
       seats: its.flatMap((l) => l.seats ?? []).map(({ review, role, input, output }) => ({ review, role, input, output })),
-      result: a.result ? { class: a.result.class, at: a.result.at } : null, held, lines: its.map((l) => l.id),
+      result: a.result ? { class: a.result.class, at: a.result.at, cut: a.result.cut ?? null } : null, held, lines: its.map((l) => l.id), in_ledger,
     };
   }).sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
   const started = rows.filter((r) => !r.held.includes('not_started'));
@@ -800,7 +810,7 @@ const UNREAD_POINTS = Object.freeze({ five_hour: null, seven_day: null });
 // The subscriptions a run spent, as quota-snapshot.mjs keyOf names them (null for one its line does not name),
 // each with the points of its windows the run used: `points` of the one it ran on, and unread for one only its
 // review calls ran on. A line that shows such a call and no plan for it was written before `claude_reviews` was.
-function spendsOf(l, points) {
+export function spendsOf(l, points) {
   const runner = l.runner ?? 'claude', name = onClaude(l) ? l.login : l.subscription;
   const named = Object.entries(l.allowance ?? {}).flatMap(([kind, rows]) => (rows.length ? rows : [{}]).map((r) => (r.name ? `${kind} ${r.name}` : null)));
   const reviewed = (l.claude_reviews ?? []).map((login) => (login ? `claude ${login}` : null));
@@ -1013,39 +1023,26 @@ export function logsByRun(stateDir, queue) {
 // planCosts for UTC month `month` from this computer's records, across every repo set up on it. Tasks compare
 // within one repo and one triaged size, unless `workloadOf` groups them otherwise.
 export async function readPlanCosts(E, { month, fx = [], now = Date.now(), workloadOf = null }) {
-  const { attemptEvidence } = await import('./model-router-evidence.mjs');
-  const { spawnRecords } = await import('./phase0-report.mjs');
+  const { planPoints, ticketReader } = await import('./ticket-records.mjs');
   const { readLog } = await import('./merge-log.mjs');
   const { allBatches } = await import('./batches.mjs');
-  const { runAllowance } = await import('./allowance-runs.mjs');
   const { SHARED_ACCOUNTS_KEY, sharedAccountsOf } = await import('./machine.mjs');
-  const { sizeOf } = await import('./desk-q-eta.mjs');
   const { readBilling, readSnapshots } = await import('./quota-snapshot.mjs');
   const { accounts: shared, problem } = sharedAccountsOf(E.machineValue(SHARED_ACCOUNTS_KEY));
   // Read as none, another computer's use would be charged to this one's tasks.
   if (problem) throw new Error(problem);
-  const entries = readUsageLog(), calls = readCallLog(), merges = readLog(), lines = readLines(entries);
-  const repos = new Map(E.configuredRepos().map((r) => [r.slug, { ghRepo: r.ghRepo, states: allBatches(r.slug).map((b) => b.state) }]));
+  const entries = readUsageLog(), calls = readCallLog(), merges = readLog();
+  const repos = new Map(E.configuredRepos().map((r) => [r.slug, { ghRepo: r.ghRepo, tickets: ticketReader(allBatches(r.slug).map((b) => b.state)) }]));
   const inMonth = merges.filter((m) => m?.event === 'merged' && String(m.at).startsWith(month));
   // Each ticket with every PR its lines recorded, as attemptOutcomes matches a merge to it.
-  // Its worker logs are read only where a line of it lacks the model its session's init event named.
-  const tickets = [...Map.groupBy(entries, (l) => `${l.repo}\0${l.ticket}`).values()].map((ls) => ({ repo: ls[0].repo, ticket: ls[0].ticket, prs: new Set(ls.map((l) => String(l.pr))),
-    inits: ls.every((l) => l.actual_model) ? new Map(ls.map((l) => [l.session, l.actual_model])) : undefined }));
-  const spawned = new Map();
-  const spawnsOf = (s) => { if (!spawned.has(s)) spawned.set(s, spawnRecords(s)); return spawned.get(s); };
-  const outcomes = tickets.filter((t) => repos.has(t.repo) && inMonth.some((m) => (m.ticket ? m.ticket === t.ticket : t.prs.has(String(m.pr)))))
-    .map(({ repo, ticket, inits }) => attemptOutcomes({ repo, ghRepo: repos.get(repo).ghRepo, ticket, attempts: repos.get(repo).states.flatMap((s) => attemptEvidence(s, ticket, spawnsOf(s), inits)), entries, calls, merges }));
-  const sizes = new Map();
+  const worked = [...Map.groupBy(entries, (l) => `${l.repo}\0${l.ticket}`).values()].map((ls) => ({ repo: ls[0].repo, ticket: ls[0].ticket, entries: ls, prs: new Set(ls.map((l) => String(l.pr))) }));
+  const outcomes = worked.filter((t) => repos.has(t.repo) && inMonth.some((m) => (m.ticket ? m.ticket === t.ticket : t.prs.has(String(m.pr)))))
+    .map(({ repo, ticket, entries: ls }) => { const { ghRepo, tickets } = repos.get(repo); return tickets.outcome({ repo, ghRepo, ticket, entries: ls, calls, merges }); });
   const bySize = (repo, ticket) => {
-    const k = `${repo}\0${ticket}`;
-    if (!sizes.has(k)) sizes.set(k, (repos.get(repo)?.states ?? []).map((s) => sizeOf(s, ticket)).find((s) => s !== 'unknown') ?? null);
-    return sizes.get(k) && `${repo} ${sizes.get(k)}`;
+    const size = repos.get(repo)?.tickets.size(ticket) ?? null;
+    return size && `${repo} ${size}`;
   };
-  const pointsOf = (l) => {
-    const a = onClaude(l) ? runAllowance(l, { lines, shared }) : {};
-    return { five_hour: a.five_hour?.points ?? null, seven_day: a.seven_day?.points ?? null };
-  };
-  return planCosts({ month, now, entries, outcomes, workloadOf: workloadOf ?? bySize, pointsOf, snapshots: readSnapshots(), billing: readBilling(), fx });
+  return planCosts({ month, now, entries, outcomes, workloadOf: workloadOf ?? bySize, pointsOf: planPoints(readLines(entries), shared), snapshots: readSnapshots(), billing: readBilling(), fx });
 }
 
 // ---- CLI -------------------------------------------------------------------------------------------

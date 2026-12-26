@@ -83,6 +83,7 @@ import { summary } from '../baseline.mjs';
 import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
 import { MAIN_FIRST_ROW } from '../main-first.mjs';
 import { REPEAT_WINDOW_MS } from '../conflict-record.mjs';
+import { utc } from '../utc.mjs';
 
 // What endTry kept of the last try, for its report line.
 const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x.kept.sha).slice(0, 12)} is kept on ${x.kept.ref}`
@@ -149,8 +150,7 @@ export function* decideBaseSync(s) {
     || q.base_sync_stuck != null;
   // Deferred: behind, and nothing needs it synced before the interval is up.
   if (behindNow && !wantSync) {
-    const at = new Date(lastSynced + every).toISOString().slice(0, 16).replace('T', ' ');
-    yield baseLine(`base sync: deferred, ${BASE} is ${behindBy} commit(s) behind ${SOURCE} and was last synced ${minutesText(sinceSync)} ago; it next syncs at ${at} UTC, or sooner if a spawn, the base gate, a promotion, a child PR's CI or more than ${s.behindMax} commit(s) of lag needs it`);
+    yield baseLine(`base sync: deferred, ${BASE} is ${behindBy} commit(s) behind ${SOURCE} and was last synced ${minutesText(sinceSync)} ago; it next syncs at ${utc(lastSynced + every)}, or sooner if a spawn, the base gate, a promotion, a child PR's CI or more than ${s.behindMax} commit(s) of lag needs it`);
   }
   // A sync that does not land holds spawns in feature mode, and otherwise once the base lags too far.
   // A lag that cannot be read holds nothing outside feature mode, and the note says it was not read.

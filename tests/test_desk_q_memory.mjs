@@ -17,6 +17,7 @@
 // leaves no timer, listener or other handle behind once it finishes. Each
 // per-tick cache's cap is also checked on its own: build-memo's held answers, usage-pace's parsed logs and
 // codex-usage's log readings.
+import { cleanEnv } from './desk_q_env.mjs';
 import {
   BIN,
   qPath,
@@ -156,9 +157,8 @@ const W2 = atRealSizes(withLogs(world(bigRepos), bigRepos), bigRepos);
 // On the default login whatever login runs the suite, as a screen opened from a terminal is: under a
 // worker's own CLAUDE_CONFIG_DIR desk-q reads none of the fixture's logs for its usage, the gzipped
 // rounds among them, and the frame measured is lighter than the one a terminal's desk-q draws.
-const env2 = { ...process.env, ...W2.env, TERM: 'xterm-256color' };
+const env2 = cleanEnv({ ...W2.env, TERM: 'xterm-256color' });
 delete env2.NO_COLOR;
-delete env2.CLAUDE_CONFIG_DIR;
 const p = spawn('python3', ['-B', join(HERE, 'lib', 'pty_run.py'), '160', '45', process.execPath, ...(FLAGS ?? []), LAUNCH, '--all'], { env: env2, cwd: W2.T, stdio: ['pipe', 'pipe', 'pipe'] });
 let text = '';
 p.stdout.setEncoding('utf8').on('data', (d) => { text += d; });
@@ -195,10 +195,8 @@ const dayRepos = repos(['day-a'], 40, STATES.filter((s) => s.state !== 'running'
 const W3 = withLogs(world({ ...dayRepos, voicepa: null }), dayRepos);
 // Probe children still run throughout, without starting one every four refresh timers.
 const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: DAY_RUN, NEW_EVERY: 25, MARK_EVERY: 20, PROBE_MS: 200 };
-const env3 = { ...process.env, ...W3.env };
-delete env3.CLAUDE_CONFIG_DIR;
 const r = spawnSync(process.execPath, [...(FLAGS ?? []), join(HERE, 'lib', 'desk_q_memory_child.mjs'), JSON.stringify(args)],
-  { env: env3, cwd: W3.T, encoding: 'utf8', timeout: 600000 });
+  { env: cleanEnv(W3.env), cwd: W3.T, encoding: 'utf8', timeout: 600000 });
 const out = r.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
 const at5 = out.find((o) => o.mark === '5min'), at24 = out.find((o) => o.mark === '24h'), end = out.find((o) => o.done);
 if (!at5 || !at24 || !end) console.log(r.stdout, r.stderr);
@@ -212,19 +210,21 @@ t(`AC3 its live heap after 24 hours is within ${GROWTH * 100}% of its heap after
 // from the highest mark of the run's middle third to the highest of its last third, carried over the real
 // day's refreshes the run did not make, added to that last peak, stays within GROWTH too. Peaks, not a
 // fitted line: the heap rises for some hundreds of refreshes after the 5-minute mark, then levels off into
-// a sawtooth as capped caches trim, and a line through either reads as a climb.
+// a sawtooth as capped caches trim, and a line through either reads as a climb. The carry multiplies the rise
+// by about 105, so 50 KB of noise between two peaks would fail it: it is taken over `data`, the heap less V8's
+// own compiled code (desk_q_memory_child.mjs), against the same measure after 5 minutes.
 const dayMarks = out.filter((o) => o.mark === 'day' || o.mark === '24h');
 const third = Math.floor(dayMarks.length / 3);
-const peak = (ms) => ms.reduce((a, o) => (o.heap > a.heap ? o : a));
+const peak = (ms) => ms.reduce((a, o) => (o.data > a.data ? o : a));
 const mid = dayMarks.length >= 9 ? peak(dayMarks.slice(third, 2 * third)) : null, last = dayMarks.length >= 9 ? peak(dayMarks.slice(2 * third)) : null;
 // The thirds' centres are a third of the marks apart, so the rise is over that many refreshes.
-const perRefresh = mid && last ? Math.max(0, last.heap - mid.heap) / (third * args.MARK_EVERY) : NaN;
-const projected = last ? last.heap + perRefresh * (REAL_DAY - (at24?.tick ?? 0)) : NaN;
-if (at5 && last) console.log(`heap peaks over the day run: ${mb(mid.heap)} in its middle third, ${mb(last.heap)} in its last; ${perRefresh.toFixed(0)} bytes a refresh, ${mb(projected)} at the end of a real day's ${REAL_DAY} refreshes`);
+const perRefresh = mid && last ? Math.max(0, last.data - mid.data) / (third * args.MARK_EVERY) : NaN;
+const projected = last ? last.data + perRefresh * (REAL_DAY - (at24?.tick ?? 0)) : NaN;
+if (at5 && last) console.log(`heap peaks over the day run, compiled code aside: ${mb(at5.data)} after 5 minutes, ${mb(mid.data)} in its middle third, ${mb(last.data)} in its last; ${perRefresh.toFixed(0)} bytes a refresh, ${mb(projected)} at the end of a real day's ${REAL_DAY} refreshes`);
 t(`AC3 every mark of the day run keeps its heap within ${GROWTH * 100}% of its heap after the first 5 minutes`,
   [dayMarks.length >= 9, !!at5 && dayMarks.every((o) => o.heap <= at5.heap * (1 + GROWTH))], [true, true]);
-t(`AC3 its heap's peak, its rise carried across a real day's ${REAL_DAY} refreshes, stays within ${GROWTH * 100}% of its heap after 5 minutes`,
-  !!at5 && projected <= at5.heap * (1 + GROWTH), true);
+t(`AC3 its heap's peak, compiled code aside, its rise carried across a real day's ${REAL_DAY} refreshes, stays within ${GROWTH * 100}% of its heap after 5 minutes`,
+  !!at5 && projected <= at5.data * (1 + GROWTH), true);
 // The projection above cannot see a retention smaller than its noise, so the entries of every Map and
 // Set desk-q's modules made as they loaded (the modules' caches, whichever module holds one) are counted
 // at every mark too. A collection's largest count in the last third of the day run is no more than its

@@ -1,0 +1,27 @@
+# The heaviest suites of shard 6/6 in tests run 51750234338, attempt 1 (25 December 2026), which failed
+# on CPU budgets alone. Per line: suite, the CPU milliseconds it used there, its recorded ones (the
+# median of main's push runs 51720548046, 51744109115 and 51757055970), its budget in CPU seconds.
+test_base_sync.sh 89269 81122 150
+test_base_sync_epic.sh 191801 111371 235
+test_batch.mjs 365965 276377 350
+test_bench_arm1.mjs 31892 18308 30
+test_blast_radius.sh 118970 99665 150
+test_clears_when.sh 276827 165664 280
+test_decider.sh 206885 142966 240
+test_health.sh 497318 371577 450
+test_install_releases.sh 178004 73577 150
+test_intake_features.sh 608842 423870 585
+test_key_scan.mjs 19975 19028 30
+test_lever_pin.mjs 41772 23878 40
+test_merge_driver_offline.sh 61079 37839 150
+test_model_router_paid.mjs 40308 35535 45
+test_outside_blockers.sh 45877 24418 150
+test_pass_spawns.sh 96335 69742 100
+test_pass_spawns_files.sh 456031 264460 445
+test_pass_spawns_settlements.sh 315030 277024 550
+test_pass_workers_handoffs.sh 403921 230226 396
+test_plan_shards.mjs 64757 46663 65
+test_pre_push.sh 51745 46400 150
+test_release.sh 67543 47489 150
+test_supervisor.sh 562534 399919 600
+test_with_lock_repair.mjs 58051 30577 60

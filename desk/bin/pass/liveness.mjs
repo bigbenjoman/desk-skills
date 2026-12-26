@@ -116,7 +116,7 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   const { E, state: STATE, DEFAULT_BRANCH, q, report, queue, sh, sayWait, logDecisions, handoffRefusal, handoffPr, prAtHandoff, applyFix } = ctx;
   logDecisions(t, log, null);
   const stage = handoffStage(said);
-  const parkIt = (why) => { q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
+  const parkIt = (why) => { q('park', t.key, '--act', 'requeue', why); report.parked.push(`${t.key}: ${why}`); };
   if (!stage) return parkIt(`handed off to "${said}", which no session starts at (only Stage ${HANDOFF_ORDER.join(', ')}), so no session was spawned. ${FROM_ZERO(t)}`);
   const refused = handoffRefusal(t, stage);
   // A rebuild try whose landing waits (fix-tries.mjs landAtHandoff) is queued as handed off: its spawn
@@ -280,7 +280,8 @@ export function pumpUploads(ctx) {
     recordUpload(ctx, t, String(r.pr), r.dir, { ok: r.code === 0, code: r.code, out: r.out ?? '', until: r.until ?? null }, r.cells_before ?? null);
   }
 }
-const cellsIn = (ctx, prNo) => { const { body } = ctx.prBody(prNo); return body == null ? null : dragCells(body); };
+// `how`: prBody's; read live after an upload, which changed the body.
+const cellsIn = (ctx, prNo, how) => { const { body } = ctx.prBody(prNo, how); return body == null ? null : dragCells(body); };
 export function uploadShots(ctx, t, prNo, imgDir) {
   const { E, state: STATE, dry: DRY, main: MAIN, GH_REPO, QUEUE_FILE, report, uploadPerm } = ctx;
   if (ctx.uploadedThisPass.has(t.key)) return;
@@ -291,7 +292,7 @@ export function uploadShots(ctx, t, prNo, imgDir) {
     // filled some, so it spends no try (recordUpload), however many paced runs it took.
     const round = t.upload_round ?? null;
     const queued = UQ.readUploadQueue().jobs.find((j) => j.queue === QUEUE_FILE && j.key === t.key && String(j.pr) === String(prNo) && (j.round ?? null) === round);
-    const before = queued && 'cells_before' in queued ? queued.cells_before : cellsIn(ctx, prNo);
+    const before = queued && 'cells_before' in queued ? queued.cells_before : cellsIn(ctx, prNo, { proven: true });
     UQ.enqueue({ queue: QUEUE_FILE, repo: GH_REPO, root: MAIN, key: t.key, round, pr: Number(prNo), dir: imgDir, state: STATE, approved: uploadPerm !== 'yes' && !!process.env.DESK_UPLOAD_APPROVED, cells_before: before, profile: E.browserProfile() });
   } catch (e) {
     uploadFault(ctx, `${t.key}: image upload to PR #${prNo} did not join the machine's upload queue: ${e.message}`, 'a later pass tries again', { key: t.key, pr: Number(prNo) });
@@ -340,11 +341,11 @@ export function recordUpload(ctx, t, prNo, imgDir, run, before) {
     report.advanced.push(`${t.key} images → #${prNo} wait: GitHub's rate limit throttled the upload, so it is tried again ${until ? `after ${until}` : 'by the next pass'} without counting a try`);
   } else {
     save();
-    const after = cellsIn(ctx, prNo);
+    const after = cellsIn(ctx, prNo, { fresh: true });
     const filled = before != null && after != null && after < before ? before - after : 0;
     const tries = (was?.tries ?? 0) + (filled ? 0 : 1);
     q('set', t.key, `upload_crash=${JSON.stringify({ pr: Number(prNo), dir: imgDir, tries, log: saved, ...(filled ? { filled } : {}) })}`);
-    const next = tries < UPLOAD_TRIES ? 'the next pass tries it again' : 'its cells go to the undraft step, which puts them to the person';
+    const next = tries < UPLOAD_TRIES ? 'the next pass tries it again' : 'its cells go to the undraft step, which asks for them by hand';
     const spent = filled ? `after filling ${filled} cell(s), so it spends no try (${tries} of ${UPLOAD_TRIES} spent)` : `(try ${tries} of ${UPLOAD_TRIES})`;
     report.failed.push(`${t.key}: image upload to PR #${prNo} crashed ${spent}, and ${next}; its whole output is saved in ${saved}`);
   }

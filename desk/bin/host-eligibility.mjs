@@ -9,14 +9,15 @@
 //       reads this host's evidence now (a Codex login's from its folder, else CODEX_HOME or ~/.codex), judges it against the ledger, appends the result to this host's
 //       eligibility history (<DESK_HOME>/hosts/<host>.eligibility.jsonl) and prints it; exit 1 when held
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { modelSelection } from './launched-model.mjs';
 import { claudeJsonPath, holdsSignIn } from './logins.mjs';
+import { ownSlug } from './worker-policy.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // The files that are the worker policy: what every launch is checked against.
@@ -24,14 +25,15 @@ export const POLICY_FILES = ['worker-policy.mjs', 'claude-policy.mjs', 'native-w
 // The flags each CLI's policy launches with: a CLI whose help lacks one cannot run its route as qualified.
 export const POLICY_FLAGS = {
   claude: ['--print', '--model', '--settings', '--setting-sources', '--strict-mcp-config', '--session-id'],
-  codex: ['--sandbox', '--model', '--config', '--disable', '--no-subagents'],
+  codex: ['--sandbox', '--model', '--config', '--disable', '--no-subagents', '--skip-git-repo-check', '--cd', '--output-last-message'],
 };
 const HELP = { claude: ['--help'], codex: ['exec', '--help'] };
+const missingFrom = (help, cli) => POLICY_FLAGS[cli].filter((f) => !new RegExp(`(^|[\\s,])${f}(?![\\w-])`, 'm').test(help));
 
 // What `<cli> <args>` prints, or null when it fails or cannot run. A local read only: no model or account call.
-function runCli(cli, args) {
+function runCli(cli, args, env = process.env) {
   try {
-    const r = spawnSync(cli, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const r = spawnSync(cli, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'], env });
     return r.status === 0 ? String(r.stdout ?? '') : null;
   } catch { return null; }
 }
@@ -107,7 +109,7 @@ export function hostEvidence({ runner = 'claude', model = null, env = process.en
   const h = {
     name, policy_revision: policy.revision, ...(policy.missing.length ? { policy_missing: policy.missing } : {}),
     cli, cli_version: cliVersion(cli, run),
-    flags_missing: help == null ? null : POLICY_FLAGS[cli].filter((f) => !new RegExp(`(^|[\\s,])${f}(?![\\w-])`, 'm').test(help)),
+    flags_missing: help == null ? null : missingFrom(help, cli),
     sign_in: signIn, model_selection: modelSelection(cli, model),
     rights: signIn ? rightsAt(rights, cli, signIn, now) : { status: 'absent' },
   };
@@ -129,15 +131,59 @@ export function checkEligibility(host, { rights = readRights(), now = Date.now()
   return { eligible: !held.length, held, rights: r, unverified: host?.unverified ?? unverifiedOf(host ?? {}) };
 }
 
+const hostFile = (name, kind, home) => join(home, 'hosts', `${String(name).replace(/[^A-Za-z0-9._-]/g, '_')}.${kind}`);
 // A host's eligibility history, beside its rights ledger: one line per recheck, never rewritten.
-export const historyFile = (name, home = E.deskHome()) => join(home, 'hosts', `${String(name).replace(/[^A-Za-z0-9._-]/g, '_')}.eligibility.jsonl`);
+export const historyFile = (name, home = E.deskHome()) => hostFile(name, 'eligibility.jsonl', home);
 
 // Rechecks `host` and appends the result to its history.  -> checkEligibility's answer
 export function recheck(host, { rights = readRights(), now = Date.now(), file = historyFile(host.name) } = {}) {
   const got = checkEligibility(host, { rights, now });
   mkdirSync(dirname(file), { recursive: true });
-  appendFileSync(file, `${JSON.stringify({ at: new Date(now).toISOString(), host: host.name, cli: host.cli, policy_revision: host.policy_revision, ...got })}\n`);
+  appendFileSync(file, `${JSON.stringify({ at: new Date(now).toISOString(), host: host.name, cli: host.cli, cli_version: host.cli_version, flags_missing: host.flags_missing, policy_revision: host.policy_revision, ...got })}\n`);
   return got;
+}
+
+// ---- this host's codex CLI --------------------------------------------------------------------------------
+// Whether it accepts every flag desk passes, as last read, in <DESK_HOME>/hosts/<host>.codex-cli.json:
+// { at, slug, cli_version, flags_missing }, `at` when this version was first read lacking those flags and
+// `slug` the repo whose call read it. Only needs-you relies on it, to know a fault was found.
+export const codexCliFile = (name = hostname(), home = E.deskHome()) => hostFile(name, 'codex-cli.json', home);
+
+// The command that upgrades the codex PATH finds, by where its file really is.
+function upgradeCommand(env) {
+  for (const d of String(env.PATH ?? '').split(delimiter)) {
+    if (!d) continue;
+    try {
+      const path = realpathSync(join(d, 'codex'));
+      const s = statSync(path);
+      if (!s.isFile() || !(s.mode & 0o111)) continue;
+      return /\/Caskroom\//.test(path) ? 'brew upgrade --cask codex' : /\/node_modules\//.test(path) ? 'npm install -g @openai/codex@latest' : 'codex update';
+    } catch { /* not in this folder */ }
+  }
+  return 'codex update';
+}
+
+// Why no codex call can run on this host, or null: its codex lacks a flag desk passes. The CLI's help is read
+// each time, since a launcher (a version manager's shim, a wrapper script) can run another codex with its own
+// file unchanged. Help that could not be read says nothing, so it is neither a fault nor recorded. With
+// `recorded`, only a host whose record names a fault is read, so listing needs-you items starts no codex on a
+// sound one.
+//   -> { at, slug, version, flags, upgrade, why }
+export function codexCliFault({ env = process.env, run = (cli, args) => runCli(cli, args, env), file = codexCliFile(), now = Date.now(), recorded = false } = {}) {
+  let rec = readJson(file);
+  if (recorded && !rec?.flags_missing?.length) return null;
+  const help = run('codex', HELP.codex);
+  if (!/^\s*Usage:/m.test(help ?? '')) return null;
+  const read = { cli_version: cliVersion('codex', run), flags_missing: missingFrom(help, 'codex') };
+  if (JSON.stringify([rec?.cli_version, rec?.flags_missing]) !== JSON.stringify([read.cli_version, read.flags_missing])) {
+    rec = { at: new Date(now).toISOString(), slug: recorded ? rec.slug : ownSlug(), ...read };
+    try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${JSON.stringify(rec)}\n`); } catch { /* unrecorded: the next call tries again */ }
+  }
+  if (!rec.flags_missing.length) return null;
+  const version = rec.cli_version ?? 'codex (version unreadable)';
+  const flags = rec.flags_missing.join(', ');
+  const upgrade = upgradeCommand(env);
+  return { at: rec.at, slug: rec.slug ?? null, version, flags, upgrade, why: `this host's ${version} does not accept ${flags}, which desk passes on its codex calls, so none ran; upgrade it with: ${upgrade}` };
 }
 
 const isMain = () => {
@@ -159,6 +205,7 @@ if (isMain()) {
   } else if (args[0] === 'recheck') {
     const env = opt('--codex-home') ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') } : process.env;
     const got = recheck(hostEvidence({ runner, model: opt('--model'), env }));
+    if (runner === 'codex') codexCliFault({ env });
     console.log(JSON.stringify(got));
     process.exitCode = got.eligible ? 0 : 1;
   } else { console.error(usage); process.exit(2); }

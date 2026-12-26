@@ -9,10 +9,35 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, VerdictError } from '../skills/desk-review/bin/verdict.mjs';
-import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, ciReviewOwed, reviewOwedHold, verdictTry, feedbackFix, stuckFindings, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
+import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import { undraftCall } from '../desk/bin/undraft.mjs';
+import * as UNDRAFT_MOD from '../desk/bin/undraft.mjs';
 import { scratch } from './scratch.mjs';
+import { actCodes, coded } from './act_codes.mjs';
+
+const {
+  reviewChecks,
+  withChecks,
+  checkKind,
+  reviewFix,
+  reviewTry,
+  fixTarget,
+  verifyTarget,
+  worktreeFile,
+  regressionsBrief,
+  fixBrief,
+  fixTask,
+  triesMade,
+  draftChecksFix,
+  budgetTries,
+  ciReviewOwed,
+  reviewOwedHold,
+  verdictTry,
+  feedbackFix,
+  stuckFindings,
+  FIX_TRIES_MAX,
+} = coded(FIX_TRIES_MOD);
+const { undraftCall } = coded(UNDRAFT_MOD);
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 let fails = 0;
@@ -283,6 +308,13 @@ t('DS-1133 AC5 under the budget too, once the diagnosis try ran the ticket goes 
 const bProgress = draftChecksFix({ key: 'T-1', ...ON, fix_tries: [{ try: 1, head: HEAD, kind: 'review', findings: item }, { try: 2, head: H1, kind: 'checks', checks: ['tests', 'lint'], failing: ['tests', 'lint'] }, { try: 1, head: H2, kind: 'diagnosis' }] }, { pr: 9, head: 'd'.repeat(40), failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' });
 t('DS-1133 AC5 progress the diagnosis try made opens no more budget tries', `${bProgress?.call} ${String(bProgress?.why).includes('the diagnosis try already ran')}`, 'stuck true');
 t('DS-1133 AC5 the diagnosis try spends none of the progress budget', budgetTries([...spent, { try: 1, head: H2, kind: 'diagnosis' }]).length, 2);
+const budgetGone = reviewFix({ key: 'T-1', levers: { set: ['progress-budget'] }, fix_tries: Array.from({ length: 6 }, (_, i) => ({ try: i + 1, head: String(i).repeat(40), kind: 'checks' })) }, { pr: 9, head: H2, verdict: p1, body: p1Body });
+t('a progress budget spent with no review fix try made goes to the person to settle', [budgetGone.call, budgetGone.act, /its ceiling of 6 fix tries is reached/.test(budgetGone.why)].join(), 'stuck,settle,true');
 t('DS-1133 a withdrawn try at the head still goes straight to the person', reviewFix({ key: 'T-1', fix_tries: [{ try: 1, head: H2, kind: 'review', withdrawn: true }] }, { pr: 9, head: H2, verdict: p1, body: p1Body }).call, 'stuck');
+
+{
+  const { asked, uncoded } = actCodes();
+  t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));
+}
 
 process.exit(fails ? 1 : 0);

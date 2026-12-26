@@ -228,7 +228,7 @@ q add J-15; q set J-15 state=triaged merge_after=OPS-5; step J-15 OPS-5 ben-inpu
 q add J-16; q set J-16 state=triaged merge_after=OPS-6; step J-16 OPS-6 ben-step
 out=$(DESK_CONFIG="$T/config-jl.md" node "$B/pass.mjs" 2>&1)
 check "DS-683 AC6 a not-yet-started gate whose blocker gained an input label is a full hold again, logged once" \
-  '[ "$(field J-15 state)" = "\"parked\"" ] && [ "$(field J-15 held_outside)" = "\"OPS-5\"" ] && [ "$(field J-15 held_by)" = "\"OPS-5\"" ] && [ "$(field J-15 merge_after)" = null ] && [ "$(echo "$out" | grep -c "person-step hold: J-15: OPS-5 now labelled as your input")" = 1 ] && field J-15 park.question | grep -q "^\"held by orchestrator: blocked by OPS-5"'
+  '[ "$(field J-15 state)" = "\"parked\"" ] && [ "$(field J-15 held_outside)" = "\"OPS-5\"" ] && [ "$(field J-15 held_by)" = "\"OPS-5\"" ] && [ "$(field J-15 merge_after)" = null ] && [ "$(echo "$out" | grep -c "person-step hold: J-15: OPS-5 now labelled as a person.s input")" = 1 ] && field J-15 park.question | grep -q "^\"held by orchestrator: blocked by OPS-5"'
 check "DS-683 AC7 a merge-only gate on a blocker with no input label is never moved back" \
   '[ "$(field J-16 merge_after)" = "\"OPS-6\"" ] && [ "$(field J-16 held_outside)" = null ] && ! echo "$out" | grep -q "person-step hold: J-16"'
 out=$(DESK_CONFIG="$T/config-jl.md" node "$B/pass.mjs" 2>&1)

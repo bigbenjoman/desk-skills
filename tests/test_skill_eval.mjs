@@ -24,7 +24,7 @@ const fs = require('fs');
 const a = process.argv.slice(2);
 const val = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1]; };
 const prompt = val('-p'), sys = val('--append-system-prompt');
-fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: a, cwd: process.cwd() }) + '\\n');
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: a, cwd: process.cwd(), plain: process.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS }) + '\\n');
 const reply = () => {
   if (prompt.includes('CRASH-BASE') && !sys) { process.stderr.write('boom'); process.exit(1); }
   const marker = sys && sys.includes('MARKER-FROM-SKILL') ? ' MARKER-FROM-SKILL uses-skill' : '';
@@ -65,6 +65,7 @@ r = run(['--skill', 'stub-skill', '--tasks', keepSet, '--max-budget-usd', '0.5',
 t('runs to completion', r.status, 0);
 const c = calls();
 t('AC1 two runs per task', c.length, 6);
+t('an @path in a run\'s prompt stays text', c.every((x) => x.plain === '1'), true);
 const withSkill = c.filter((x) => x.args.includes('--append-system-prompt'));
 t('AC1 one run per task has the skill', withSkill.length, 3);
 t('AC1 the skill arm can read the skill directory', withSkill.every((x) => x.args.includes('--add-dir')), true);

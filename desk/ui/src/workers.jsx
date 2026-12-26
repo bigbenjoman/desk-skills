@@ -12,9 +12,10 @@ import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
 import { resetOf, windowWord } from './usage-figures.js';
-import { decoded, listed, plural, runningSplit, stageName } from './words.js';
+import { decoded, listed, ms, plural, runningSplit, stageName } from './words.js';
 import { rememberAnswer, savedBody, ticketUrl, useSaved } from './resources.js';
 import { ticketPath, workerPath } from './routes.js';
+import { ROUTING } from './routing.js';
 
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
 const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
@@ -47,7 +48,6 @@ const modelWord = (m) => {
   const w = /(opus|sonnet|haiku|fable)/i.exec(m);
   return w ? w[1].toLowerCase() : /codex|gpt/i.test(m) ? 'codex' : m;
 };
-const ms = (iso) => { const t = Date.parse(iso ?? ''); return Number.isNaN(t) ? null : t; };
 
 function useNow(every = 1000) {
   const [now, setNow] = useState(() => Date.now());
@@ -429,6 +429,7 @@ function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
         <p data-capacity="" className="m-0 text-[13px] text-muted-fg">
           Running counts describe this snapshot. {free ? `Host headroom is ${free}.` : 'Host headroom is unknown.'}
           {routes.health && <> <TextLink data-place="capacity" onClick={() => go('/health')}>Check capacity →</TextLink></>}
+          {routes.models && <> <TextLink data-place="routing" onClick={() => go(ROUTING)}>See what each ticket waits for →</TextLink></>}
         </p>
       </div>
     </div>

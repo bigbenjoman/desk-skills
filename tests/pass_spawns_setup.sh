@@ -102,6 +102,8 @@ echo "\$*" >> "$T/gh-calls"
 case "\$*" in "pr view "*body,commits,comments*) if [ -e "$T/cloud-view.json" ]; then cat "$T/cloud-view.json"; else echo '{"body":"","commits":[],"comments":[]}'; fi ;; esac
 # issue-1552: the PR a fix try was sent for, read for its state and head.
 case "\$*" in "pr view "*"--json number,state,headRefOid"*) [ -e "$T/cloud-fixpr.json" ] && cat "$T/cloud-fixpr.json" ;; esac
+# DS-1915: the checks at an unfinished cloud PR's head, a read of their own.
+case "\$*" in "pr view "*"--json headRefOid,statusCheckRollup") if [ -e "$T/cloud-view.json" ]; then cat "$T/cloud-view.json"; fi ;; esac
 # Its head read just before a fix try goes out to a cloud session: "x", unless a test writes its own.
 case "\$*" in "pr view "*"--json headRefOid") if [ -e "$T/cloud-head.json" ]; then cat "$T/cloud-head.json"; else echo '{"headRefOid":"x"}'; fi ;; esac
 # issue-1779: its body alone, read just before a Closes line is added to it: none, unless a test writes one.

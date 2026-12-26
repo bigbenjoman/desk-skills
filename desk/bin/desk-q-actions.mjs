@@ -35,6 +35,7 @@ export const ACTIONS = Object.freeze([
   { id: 'supervisor-install', group: 'repo', key: 's', does: "on a repo's Queue, install its supervisor and this computer's GitHub mirror where they are not, or say why not and how to retry (:<repo> supervisor install)", runs: ['run-by.mjs ensure'] },
   { id: 'set-row', group: 'repo', key: ':<repo> set <row> <value>', does: "change a row of the repo's desk config, or add it, checked against the row's form first and keeping the previous copy as config.md.bak", runs: ['desk-env-cli.mjs row set'] },
   { id: 'repo-subscription', group: 'repo', key: 'enter c r', does: 'on a repo row on Usage, choose the subscription it codes on (enter or c) or its reviewer (r); u undoes', runs: ['desk-env-cli.mjs subscription set'] },
+  { id: 'unblock-map', group: 'repo', key: 'w', does: "on a repo's own screen, see why nothing is running: its unblock map opens in the browser, rebuilt first when it is due", runs: [] },
   // This computer
   { id: 'usage', group: 'computer', key: '6', does: "open Usage, which checks this computer's logins: an old subscriptions file is migrated, and each signed-in folder is listed, unused", runs: ['desk-env-cli.mjs logins migrate', 'desk-env-cli.mjs logins pin'] },
   { id: 'use-for', group: 'computer', key: 'c r', does: 'on a subscription row on Usage, make it the coding or the reviews default; u undoes', runs: ['desk-env-cli.mjs subscription default', 'desk-env-cli.mjs logins default', 'desk-env-cli.mjs logins set'] },
@@ -54,7 +55,7 @@ export const ACTIONS = Object.freeze([
   { id: 'select', group: 'screen', key: '↑↓', does: 'select a row, or scroll a screen with none', runs: [] },
   { id: 'open', group: 'screen', key: 'enter', does: 'open the selected repo, epic or ticket', runs: [] },
   { id: 'back', group: 'screen', key: 'esc', does: 'go back to the screen before', runs: [] },
-  { id: 'view', group: 'screen', key: '←→ 1–7 tab', does: 'change view: Queue, Timeline, By day, Epics, Costs, Usage, What\'s new (w the Timeline)', runs: [] },
+  { id: 'view', group: 'screen', key: '←→ 1–7 tab', does: 'change view: Queue, Timeline, By day, Epics, Costs, Usage, What\'s new (w the Timeline, but on a repo\'s own screen its map)', runs: [] },
   { id: 'all', group: 'screen', key: 'a', does: 'on Home, show or hide the repos with no batch', runs: [] },
   { id: 'parked-dates', group: 'screen', key: 'c', does: 'date tickets waiting on you as if answered at the next check-in', runs: [] },
   { id: 'scale', group: 'screen', key: 'z', does: "change the Timeline's scale", runs: [] },

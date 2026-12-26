@@ -11,9 +11,10 @@
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
 import { GO, KIND_LABEL, REVIEWS_ON, SHORT_KIND, checkLogin, goModelCommand, isGoModel, loginEnv, loginUnusable, numbered, pinWord, planOf, readKey, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
-import { goFullWindow, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
+import { goFullWindow, goReading, goStartWhy, readGoHold, subscriptionLimit } from './go-usage.mjs';
 import { CLAUDE_REACH } from './bench-endpoint.mjs';
 import { ledgerPath, readLedger } from './bench-quota.mjs';
+import { stillWaiting } from './retry-wait.mjs';
 import { fullWindow, newestReading } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
 
@@ -41,16 +42,27 @@ export function claudeUntil(login, now = Date.now()) {
 }
 
 // Why an OpenCode Go subscription can take no review call now, and when that lifts (epoch seconds, or
-// null), from its key file and its own windows on the ledger.   -> { why, until } | null
+// null), from its key file, its kept hold (go-usage.mjs readGoHold) and its own windows on the ledger. A
+// hold counts while its reset or its next read is ahead. After that the call starts, since the read that
+// ends a hold is the one its start makes (worker-endpoint.mjs runWorker). `why` names `until` where there
+// is one: a park's requeue is read from its words (review-wait.mjs).   -> { why, until } | null
 export function goWait(sub, { ledger = ledgerPath(), now = Date.now() } = {}) {
   const k = readKey(sub.dir);
   if (k.why) return { why: `has no key desk can use: ${k.why}`, until: null };
-  const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub), now });
+  const kept = readGoHold(sub);
+  const ahead = kept?.resetsAt * 1000 > now;
+  const hold = ahead || (kept && stillWaiting(kept.tried_at, kept.retry_at, now)) ? kept : null;
+  const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub), hold, now });
   const why = goStartWhy(reading, now);
   if (!why) return null;
   const full = goFullWindow(reading, now);
-  const until = full ? reading[full].resetsAt : null;
-  return { why: until ? `is at its limit until ${new Date(until * 1000).toISOString()}` : `is ${why}`, until };
+  if (!full) return { why: `is ${why}`, until: null };
+  if (hold && !ahead) {
+    const until = Math.ceil(Date.parse(hold.retry_at) / 1000);
+    return { why: `is ${why}; not read again until ${new Date(until * 1000).toISOString()}`, until };
+  }
+  const until = reading[full].resetsAt;
+  return { why: `is at its limit until ${new Date(until * 1000).toISOString()}`, until };
 }
 
 // The caller's environment with nothing that could point claude at another account or endpoint (an

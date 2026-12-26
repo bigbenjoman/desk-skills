@@ -39,12 +39,17 @@
 # for today) it fails the run. A suite's budget is the N of a `# budget: N <ticket>` line (`//` in .mjs)
 # in its first ten lines, else 30 for a .mjs suite and 150 for any other; a line reading
 # `# budget: N (main M) <ticket>` gives M instead unless GITHUB_EVENT_NAME is pull_request (suite_env.sh's
-# budget_of). DESK_SUITE_DURATIONS names a
+# budget_of). DESK_SUITE_CPU gives suites' recorded CPU, `<suite>=<milliseconds> ...` (plan_shards.mjs's
+# matrix): where the run's other suites together used at least a tenth more than theirs, the runner is
+# slow by that share, and a suite over its budget by no more than it only warns (runner_slack). One over
+# twice its budget always fails, and with no recorded CPU every budget holds as written. A run that
+# failed on budgets alone says so first, `::error::only CPU budgets failed: <suite> ...`, which desk
+# reads to re-run it (failure-class.mjs budgetsOnly). DESK_SUITE_DURATIONS names a
 # file the run writes { seconds, cpu } to, each keyed by suite file, for tests/plan_shards.mjs --merge.
 set -u
 BUDGETS_FAIL_FROM=2026-12-22
 quiet=${DESK_STILL_RUNNING_AFTER:-300}; case "$quiet" in ''|*[!0-9]*|0) quiet=300 ;; esac
-budgets=${DESK_SUITE_BUDGETS:-}; today=${DESK_SUITE_BUDGETS_TODAY:-$(date -u +%Y-%m-%d)}; durations_out=${DESK_SUITE_DURATIONS:-}
+budgets=${DESK_SUITE_BUDGETS:-}; today=${DESK_SUITE_BUDGETS_TODAY:-$(date -u +%Y-%m-%d)}; durations_out=${DESK_SUITE_DURATIONS:-}; recorded=${DESK_SUITE_CPU:-}
 case "$budgets" in
   '') ;;
   warn|enforce) case "$today" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) echo "DESK_SUITE_BUDGETS_TODAY wants YYYY-MM-DD, not $today"; exit 2 ;; esac
@@ -152,7 +157,7 @@ trap stop_jobs EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM
 echo "bash $BASH_VERSION ($SH); scripts with #!/usr/bin/env bash get $(command -v bash)"
 [ "$jobs" -eq 1 ] || echo "up to $jobs suites at once"
-fail=0; total=0; failed=""; flaked=""; slow=""; dsec=""; dcpu=""; cpu_all=0; ran=""; start=$SECONDS
+fail=0; total=0; failed=""; flaked=""; slow=""; overs=""; used=""; dsec=""; dcpu=""; cpu_all=0; ran=""; start=$SECONDS
 # The one-minute load average now: Linux's /proc/loadavg, else macOS's `{ 1.23 1.45 1.67 }`.
 if [ -r /proc/loadavg ]; then read -r load _ </proc/loadavg; else load=$(sysctl -n vm.loadavg 2>/dev/null); load=${load#\{ }; load=${load%% *}; fi
 case "$load" in ''|*[!0-9.]*) load=null ;; esac
@@ -245,16 +250,10 @@ report() { o="$OUT/$1.out"; read -r rc took cpu runs rc1 last <"$OUT/$1.done"
   total=$((total + c)); echo "ok: $c"; echo "took: $took s"; echo "cpu: $(secs "$cpu") s"
   cpu_all=$((cpu_all + cpu)); ran="$ran${ran:+,}\"${name[$1]}\""
   [ "${kind[$1]}" = hook ] || { dsec="$dsec${dsec:+,}\"${name[$1]}\":$took"; dcpu="$dcpu${dcpu:+,}\"${name[$1]}\":$(secs "$cpu")"; }
-  over=
-  if [ -n "$budgets" ] && [ "$last" -gt $((bud[$1] * 1000)) ]; then
-    over="${name[$1]} used $(secs "$last") CPU seconds, over its budget of ${bud[$1]}"
-    slow="$slow ${name[$1]}=$(secs "$last")/${bud[$1]}"
-    case "$budgets" in
-      fail) echo "::error::$over" ;;
-      enforce) echo "::warning::$over (a failure from $BUDGETS_FAIL_FROM)" ;;
-      *) echo "::warning::$over" ;;
-    esac
-  fi
+  # A suite with a `(main M)` budget does other work on main, where its CPU was recorded, so it says
+  # nothing of the runner's speed.
+  [ -n "$(budget_main_of "${file[$1]}")" ] || used="$used ${name[$1]}=$last"
+  if [ -n "$budgets" ] && [ "$last" -gt $((bud[$1] * 1000)) ]; then overs="$overs $1=$last"; fi
   why_failed "$o" "$rc"; bad=$why
   if [ "${runs:-1}" -gt 1 ]; then
     if [ -z "$bad" ]; then echo "retried: failed its first run, passed its retry"; flaked="$flaked ${name[$1]}"; fi
@@ -262,7 +261,30 @@ report() { o="$OUT/$1.out"; read -r rc took cpu runs rc1 last <"$OUT/$1.done"
     [ -z "$bad" ] || echo "-- retry"
   fi
   [ -z "$bad" ] || show_failure "$o" "$rc"
-  if [ -n "$bad" ] || { [ -n "$over" ] && [ "$budgets" = fail ]; }; then fail=1; failed="$failed ${name[$1]}"; fi; }
+  if [ -n "$bad" ]; then fail=1; failed="$failed ${name[$1]}"; fi; }
+# Each suite over its budget (overs, `<index>=<CPU ms>`), judged once every suite has run, as the
+# runner's speed is read from all of them. GitHub keeps a step's first 10 error lines, so the line that
+# says only budgets failed comes before each suite's own.
+judge_budgets() { local x i last over slack=0 errors="" blown=""
+  for x in $overs; do
+    i=${x%%=*}; last=${x#*=}
+    runner_slack "${name[$i]}" "$used" "$recorded"
+    over="${name[$i]} used $(secs "$last") CPU seconds, over its budget of ${bud[$i]}"
+    slow="$slow ${name[$i]}=$(secs "$last")/${bud[$i]}"
+    [ "$slack" -eq 0 ] || over="$over, on a runner $((slack / 10))% slower than recorded"
+    case "$budgets" in
+      fail)
+        if within_slack "$last" "${bud[$i]}" "$slack"; then echo "::warning::$over: no further over than that, so not a failure"; continue; fi
+        errors="$errors::error::$over
+"
+        case " $failed " in *" ${name[$i]} "*) ;; *) blown="$blown ${name[$i]}" ;; esac ;;
+      enforce) echo "::warning::$over (a failure from $BUDGETS_FAIL_FROM)" ;;
+      *) echo "::warning::$over" ;;
+    esac
+  done
+  [ "$fail" = 1 ] || [ -z "$blown" ] || echo "::error::only CPU budgets failed:$blown"
+  printf '%s' "$errors"
+  [ -z "$blown" ] || { fail=1; failed="$failed$blown"; }; }
 # Every tests/test_*.sh and tests/test_*.mjs is a suite, run in name order, so adding one needs no
 # edit here. Its label is the first `# suite: <label>` (`// suite: <label>` in .mjs) line in its
 # first ten lines, or the file name without one. Its CPU budget is the N of its first `# budget: N`
@@ -346,6 +368,7 @@ while [ $shown -lt $n ]; do
 done
 wait; pids=""
 wall=$((SECONDS - start))
+[ -z "$overs" ] || { echo; judge_budgets; }
 # $1 as a JSON string, or null when it is empty.
 jstr() { local s=$1; [ -n "$s" ] || { printf null; return; }; s=${s//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
 [ -z "$runs_log" ] || ( mkdir -p "$(dirname "$runs_log")" && printf '{"date":"%s","suites":[%s],"jobs":%d,"wall_s":%d,"cpu_s":%s,"load":%s,"scope":%s,"reason":%s,"worktree":%s,"lock":%s,"wait_s":%s,"left_for_ci":%s}\n' \

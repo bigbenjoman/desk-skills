@@ -28,7 +28,9 @@ const view = F.sixWeeks();
 let now = F.NOW + 3 * 60_000;
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const PORT = await freePort();
-const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now } });
+// No state folder is watched: a build written here would start the server's model build in a worker
+// thread, and Node 24 can abort when the suite exits while that thread loads its modules (nodejs/node#67550).
+const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now, roots: () => [] } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const call = (method, path, opts) => callPort(PORT, method, path, opts);

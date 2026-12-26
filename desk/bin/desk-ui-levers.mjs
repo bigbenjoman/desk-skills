@@ -21,7 +21,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { autopilotRoot, leversDir } from './levers-view.mjs';
-import { deskHead, failureNote, pageParts } from './levers-page.mjs';
+import { deskHead, failureNote, pageParts, plural } from './levers-page.mjs';
 import { inputOf } from './levers-refresh.mjs';
 import { KEPT_STATES, TESTING_STATES } from './lever-registry.mjs';
 import { STAGES, fmt } from './merge-stages.mjs';
@@ -30,7 +30,6 @@ import { cached } from './desk-ui-timing.mjs';
 
 const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63}))$/;
 const LAST_CHANGES = 5;
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const TIMES = ['', 'once', 'twice'];
 
 // What stopped a build, as the window's banner says it: the input line it couldn't read, named by its

@@ -55,7 +55,7 @@ conflict as one `others-prs` item a repo, each with its age, to be seen only.
 
 **A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
 merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch
-bump; at `minor`, a patch or minor bump; at `none`, or unset, none. A major bump, a grouped update, a
+bump; at `minor`, a patch or minor bump; at `none`, or unset, none (but see the 7-day rule below). A major bump, a grouped update, a
 pre-release or a title with no plain versions is never merged (under 0.x each part counts one level
 up, as a caret range reads it). The rest is the gate of a desk PR no ticket owns: out of draft, green, a
 clean review at its head (a person runs it: no review worker takes one), outside §4 Merge holds,
@@ -66,6 +66,13 @@ merge or leave, never applied by default: on merge the driver merges it once the
 passes, on leave it holds it for a person, and the ask goes once the PR is closed, or the row goes back
 to `none`. As with a desk PR no ticket owns, the standing batch's driver lists them even while its
 queue is empty.
+
+One left open for over 7 days is not left to that row alone. With §3b "Auto-unblock" and "Unblock:
+untended Dependabot PRs" both `on` (`desk-env get auto-unblock`, `unblock-dependabot`; at `shadow`,
+or unset, the driver's log names each and tries none), the driver tries a patch or minor one whatever
+§4 Dependabot merge says, through the same gate and the same merge or leave. As no worker reviews one,
+the check-in's `Only you can do` list asks for its review once only that holds it, and asks about every major bump, grouped
+update or unreadable title, which desk never merges.
 
 **This section applies as written where config §3 `autopilot-merge` and `pr-merge-green` are both
 `yes`, or where the user approved merging this batch at Stage 3 (the queue's `approved.merge` is
@@ -167,6 +174,16 @@ bare one (a title check, or a CI gate red because one of these is) red with no `
 shares a workflow run with one red check to rerun, the driver reruns that check's job, not the run
 (with more, the run, and its log says the state check is rerun with it). A row that does not parse
 stops the driver at start.
+
+**A red no rerun can change is never rerun.** A repo lists such CI steps by name under
+`no-rerun-steps` in its `.github/desk-ci.yml` (`desk-ci`, *A repo's AWS runners*): checks of the PR
+against its base, which a rerun repeats on the same merge commit. Where every red check of a ready PR
+failed only at a listed step, or waits on such a job with `needs` and so only reports it, the driver
+starts no rerun and no cooldown, and records `no_rerun` (`head`, `checks`) on the ticket
+(`no-rerun.mjs`). The next pass sends its fix try with the error lines the job gave, and never counts
+the check toward an outage. The list is read from the PR's base branch at origin. Any other red
+beside them, a cancelled job, a step the runner killed, a read that failed or a repo that lists
+nothing is rerun as below. An epic or promotion PR is too.
 
 **Fix tries: what the driver cannot merge goes back to a worker, twice.** Each pass reads every
 ready batch PR (`pass.mjs`, `fix-tries.mjs`). One still red after the driver's two reruns at its
@@ -361,7 +378,11 @@ same way where the base changed a §4 Stale-check paths glob since its merge bas
 `BEHIND` where the base need not be up to date; the person updates it where §3 does not grant it, and
 it merges once green at the new head), runs `gh pr update-branch` at most `MERGE_DRIVER_UPDATE_MAX`
 (default 3) times per PR per UTC day across every path that updates a branch (once more that day for
-a PR first in order with no ready PR ahead of it, whose races are over: logged as the cap lifted; a
+a PR first in order with no ready PR ahead of it, whose races are over: logged as the cap lifted; an
+update asked for is logged `HELD` until its new head comes, asked once more after
+`MERGE_DRIVER_UPDATE_STALE_MIN` minutes (default 45) without one, then `HELD` for a person, whichever
+PR has the turn; one GitHub refuses is asked again until the cap; at the cap, one refused or never
+landed is `HELD` with the cause and what a person does next; a
 capped PR whose checks run, or that is green, keeps its turn, so no PR after it merges past it; one that
 holds the turn at one head for `MERGE_DRIVER_HEAD_TURN_SECS` (default 1800) without merging is logged
 `HELD as blocking` and passed over until it gets a new head or no other PR takes the turn), skips a `DIRTY` PR,
@@ -486,7 +507,8 @@ forever) and **no preview build starts without its team's preview-build lease** 
   lever on and §3 `ci-rerun` `yes`, a draft whose checks a worker would take all have error lines
   classed runner or resource is re-run once first; red again, its fix try says one rerun was tried.
   With the lever on or off, so is one whose runs failed only while setting up the runner (a dependency
-  or browser install, a checkout, a cache restore), before any test ran. A ready PR's is the driver's
+  or browser install, a checkout, a cache restore), before any test ran, or one whose job says every
+  test passed and only CPU budgets failed (`only CPU budgets failed: <suite> …`). A ready PR's is the driver's
   rerun, which the pass names, or the pass's own where no driver runs.
   With the lever on or off, so is one whose checks' failed logs name no file the PR changes (a flaky
   test elsewhere, or a job that crashed with no failed test): every path in the failed log is read,

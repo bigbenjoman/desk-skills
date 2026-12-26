@@ -439,9 +439,16 @@ function jiraReads() {
   };
 }
 
-export function defaultReads({ repo, root, base }) {
+// `prs` (passPrs) is a pass's own PR reads, taken in place of a list or view made here where it holds one.
+export function defaultReads({ repo, root, base, prs = null }) {
+  // What `prs` gives by `take`, else what gh prints for `args`; null where the read failed.
+  const listed = (take, args) => {
+    let held;
+    try { held = prs ? take(prs) : undefined; } catch { return null; }
+    return held === undefined ? ghJson(['pr', 'list', '--repo', repo, ...args]) : held;
+  };
   let merged;
-  const mergedList = () => (merged === undefined ? (merged = ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)])) : merged);
+  const mergedList = () => (merged === undefined ? (merged = listed((p) => p.merged(base), ['--state', 'merged', '--base', base, '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)])) : merged);
   const { get, search, description } = jiraReads();
   return {
     search,
@@ -458,13 +465,26 @@ export function defaultReads({ repo, root, base }) {
       if (r.status !== 0) return null;
       return r.stdout.split('\n').filter(Boolean).map((l) => { const [sha, ...s] = l.split('\t'); return { sha, subject: s.join('\t') }; });
     },
-    // A list OPEN_MAX long may be cut short, so it reads as unread.
-    openPrs: () => { const l = ghJson(['pr', 'list', '--repo', repo, '--state', 'open', '--json', 'number,title,headRefName,author', '--limit', String(OPEN_MAX)]); return l && l.length < OPEN_MAX ? l : null; },
-    recent: (since) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,files,mergedAt', '--limit', String(RECENT_MAX)])
+    // A list OPEN_MAX long read here may be cut short, so it reads as unread; a pass's own is whole.
+    openPrs: () => { const l = listed((p) => p.open(), ['--state', 'open', '--json', 'number,title,headRefName,author', '--limit', String(OPEN_MAX)]); return l && (prs || l.length < OPEN_MAX) ? l : null; },
+    recent: (since) => listed((p) => p.recent(base, since), ['--state', 'merged', '--base', base, '--json', 'number,files,mergedAt', '--limit', String(RECENT_MAX)])
       ?.filter((p) => Date.parse(p?.mergedAt) >= since.getTime()) ?? null,
     queued: () => { try { return new Set(repoTickets(E.repoSlug(), listBatches()).map((t) => t.key)); } catch { return new Set(); } },
-    liveEpics: () => { try { return new Set(listBatches().filter((b) => b.name && liveBatch(b.name)).map((b) => b.name)); } catch { return new Set(); } },
+    liveEpics: () => { try { return new Set(listBatches().filter((b) => b.name && liveBatch(b.name, prs?.batch)).map((b) => b.name)); } catch { return new Set(); } },
     answered: () => { try { return routedAnswered(E.stateDir()); } catch { return new Set(); } },
+  };
+}
+
+// defaultReads' `prs` for a pass: its shared `lists` (pass/pr-lists.mjs) and `view(n)`, its kept read of PR
+// n's { state, mergedAt } (a throw where unread). `now` brings the open list up to date first, for a
+// listing a ticket is admitted from.
+export function passPrs({ lists, view, now = false }) {
+  const field = (name) => (n) => { try { return view(n)[name] ?? null; } catch { return null; } };
+  return {
+    open: () => (now ? lists.openNow() : lists.open()).prs,
+    merged: (base) => lists.mergedNow(base),
+    recent: (base, since) => lists.mergedFiles(base, since, RECENT_MAX),
+    batch: { state: field('state'), mergedAt: field('mergedAt') },
   };
 }
 
@@ -480,13 +500,13 @@ export function trackerOf() {
 
 // The listing for this repo: { ok, lines, result, noTracker }, `noTracker` true where it has no Jira
 // tracker to list from. `ownOnly` lists only the person's own unstarted assigned tickets, and says
-// nothing when there are none to offer.
-export function runList({ reads, ownOnly = false } = {}) {
+// nothing when there are none to offer. `prs` is defaultReads'.
+export function runList({ reads, ownOnly = false, prs = null } = {}) {
   const t = trackerOf();
   if (t.why) return { ok: false, noTracker: true, lines: ownOnly ? [] : [`no candidates: ${t.why}`], result: { ok: false, why: t.why } };
   const base = String(E.configValue('default-branch') ?? '').trim() || 'main';
   const result = listCandidates({ project: t.project, priority: t.priority, person: t.person, handle: t.handle, ownOnly,
-    reads: reads ?? defaultReads({ repo: E.ghRepo(), root: E.repoRoot(), base }) });
+    reads: reads ?? defaultReads({ repo: E.ghRepo(), root: E.repoRoot(), base, prs }) });
   return { ok: result.ok, lines: renderLines(result, t), result };
 }
 
@@ -735,8 +755,8 @@ export function admitText(run) {
 // refused admit, so a pass killed in the next one keeps it. The admit itself assigns an
 // unassigned one to the person (intake.mjs, own-ticket.mjs) where `assignSelf` (config §3
 // jira-assign-self) is `yes`; the run says whether it did. The run is kept
-// in <state>/candidate-admit.json, which desk-q reads, unless `dry`. `on` is both §3b rows on: off, it
-// does nothing. -> the pass's lines.
+// in <state>/candidate-admit.json, which desk-q and the wait graph's backlog root read, unless `dry`;
+// `listed: false` marks one whose listing failed. `on` is both §3b rows on: off, it does nothing. -> the pass's lines.
 export function admitRun({ state, base, now = Date.now(), dry = false, list = runList, checks, admit, assignSelf = 'no',
   on = slotCandidatesOn() && admitCandidatesOn(), design = null, deadline = softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin, ADMIT_SHARE), clock = Date.now }) {
   if (!on) return [];
@@ -754,7 +774,7 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
   let tries = 0;
   const save = () => { if (!dry) { try { writeFileSync(file, `${JSON.stringify({ ...run, passed_over: passed, design_waits: waits }, null, 2)}\n`); } catch { /* run again next pass */ } } };
   const r = list({ ownOnly: false }).result;
-  if (!r?.ok) run.why = r?.why ?? 'the candidates could not be listed';
+  if (!r?.ok) Object.assign(run, { listed: false, why: r?.why ?? 'the candidates could not be listed' });
   else {
     const offered = r.offered.filter((c) => !passed[c.key]);
     if (!offered.length) run.why = r.offered.length ? 'every candidate was refused by its admit in the last day' : 'no candidates';

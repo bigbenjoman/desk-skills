@@ -13,7 +13,7 @@
 // base, or a script it does not list, raises nothing. Exit 1 on a failure, 2 on a usage error, 0 otherwise.
 import { readFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { baseArg, fileAtRef } from './prose_baseline_guard.mjs';
+import { baseArg, fileAtRef, problemLine } from './prose_baseline_guard.mjs';
 
 export const COUNTS_PATH = 'tests/fixtures/script_line_counts.json';
 export const SLACK = 100;
@@ -50,7 +50,7 @@ export function lengthProblems(counts, lines, base = { counts: {}, lines: {} }) 
 
 // The counts the head raises above the base's, one message each.
 export const raised = (base, head) => Object.entries(head).filter(([p, n]) => p in base && n > base[p])
-  .map(([p, n]) => `${COUNTS_PATH} raises ${p} from ${base[p]} at the base to ${n}`);
+  .map(([p, n]) => `${COUNTS_PATH} raises ${p} from ${base[p]} at the base to ${n}: leave the count, as ${MODULE_HINT}`);
 
 // Warnings and failures by mode: in `warn`, over-length and raised counts are warnings.
 export const sort = (mode, { soft, hard }) => (mode === 'fail' ? { warnings: [], failures: [...soft, ...hard] } : { warnings: soft, failures: hard });
@@ -66,7 +66,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   warnings.push(...baseOver);
   const gh = process.env.GITHUB_ACTIONS === 'true';
   for (const w of warnings) console.log(`${gh ? '::warning::' : 'warning: '}${w}`);
-  for (const f of failures) console.log(`${gh ? '::error::' : 'error: '}${f}`);
+  for (const f of failures) console.log(gh ? problemLine(COUNTS_PATH, f) : `error: ${f}`);
   if (!warnings.length && !failures.length) console.log(`the script line counts hold (mode ${head.mode})`);
   process.exit(failures.length ? 1 : 0);
 }

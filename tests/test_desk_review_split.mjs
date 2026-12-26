@@ -100,18 +100,17 @@ for (const [f, s, ptr] of FORWARDS) {
   t(`AC4 ${f} forwards to the core's *${s}*`, norm(read(f)).includes(`the core's *${s}*`), true);
 }
 
-// DS-427 AC2: every codex command a review runs in a worker worktree skips codex's trusted-directory
-// check, which refuses an untrusted worktree before the call reaches the model.
+// DS-1935: every documented probe is the finder's and refuter's own call, so it cannot pass where they
+// fail. None gives a bare `codex exec`, which a worker is refused (DS-1759).
 const CODEX_DOCS = [
   ...phaseFiles.map((f) => join(refs, f)),
   join(root, 'skills/desk-autopilot/references/worker-contract-stage-3.md'),
   join(root, 'skills/desk-ticket/references/stage-4b-self-review.md'),
 ];
-// The probe goes through codex-exec.mjs review too, which passes --skip-git-repo-check itself.
 const codexCalls = CODEX_DOCS.flatMap((p) => readFileSync(p, 'utf8').split('\n').filter((l) => /^\s*codex exec /.test(l)).map((l) => [label(p), l.trim()]));
 t('DS-1759 AC2 no documented codex command is a bare codex exec', JSON.stringify(codexCalls), '[]');
-const probes = CODEX_DOCS.filter((p) => readFileSync(p, 'utf8').split('\n').some((l) => /^\s*node .+\/codex-exec\.mjs review "Reply with exactly: CODEX_OK"$/.test(l)));
-t('DS-1759 AC2 each probe runs through codex-exec.mjs review', probes.length, 3);
+const probes = CODEX_DOCS.filter((p) => readFileSync(p, 'utf8').split('\n').some((l) => /^\s*node \S+(?: bin>)?\/codex-exec\.mjs review 'Reply with exactly: CODEX_OK'$/.test(l))).map(label);
+t('DS-1935 AC2 the three documented probes run through codex-exec.mjs review', probes.length, 3);
 // DS-857 AC5: the finder and refuter calls run through codex-exec.mjs review, which sets those flags
 // itself and ends the call at a timeout.
 const reviewCalls = ['phase-3-find.md', 'phase-4-refute.md'].filter((f) => read(f).split('\n').some((l) => l.startsWith('node <desk bin>/codex-exec.mjs review \'')));

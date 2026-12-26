@@ -72,6 +72,7 @@ const READS = {
   'send-back': true,
 };
 const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
+const parksSeen = []; // every park the cases below make
 function drive(decide, s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -79,6 +80,7 @@ function drive(decide, s, answers = {}) {
   }]));
   const report = { failed: [] };
   const actions = runSteps({ name: 'advance', snapshot: () => s, decide, handlers, report });
+  parksSeen.push(...actions.filter((x) => x.type === 'park'));
   return { actions, failed: report.failed };
 }
 const advance = (s, answers) => drive(decideAdvance, s, answers).actions;
@@ -706,6 +708,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const built = advance(s, { 'build-park': { pr: 9, head: 'abcdef1234567', checks: ['build'], command: 'make' } });
   t('a park waiting only on a §4 Check builds check is recorded done, and the merge question is not read',
     j([built.find((a) => a.type === 'done')?.pr, types(built).includes('merge-park')]), '["9",false]');
+  const asksMerge = advance(s, { 'merge-park': { call: 'ask', act: 'undraft', question: 'PR #5 is green: undraft it' } });
+  t('one only the person may merge parks with the act code its merge question gave', asksMerge.find((a) => a.type === 'park')?.act, 'undraft');
   const merged = advance(s, { 'merge-park': { call: 'done', pr: 5, head: 'abcdef1234567', grant: 'config §3 pr-merge is "yes"' } });
   t('a park asking only who merges a green PR desk may merge is recorded done', j(merged.find((a) => a.type === 'done')?.sets.slice(1)), '["follow_on_comment=due"]');
 }
@@ -1146,6 +1150,12 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const ontoStill = [];
   us({ tickets: { O: { key: 'O', state: 'running' } }, holds: [{ key: 'O', limit, was: null, login: other }], claudeStill: true }, { 'move-login': (a) => { ontoStill.push(a.key); return 'x'; } });
   t('DS-1724 nothing moves onto the repo login while the record says Claude\'s limit stands', j(ontoStill), '[]');
+}
+
+// Each park desk words itself, in any case above, carries the act code of what the person does about it.
+for (const [says, act] of [[/^wedged/, 'requeue'], [/^environment: /, 'requeue'], [/ is not its own: /, 'drop'], [/^stopped at the per-worker budget/, 'requeue'], [/^killed again/, 'requeue'],
+  [/^STOPPED SHORT — /, 'requeue'], [/^CONFLICT at Stage 7 — /, 'conflict'], [/^its worker ended with no marker/, 'requeue']]) {
+  t(`every park reading ${says} carries ${act}`, j([...new Set(parksSeen.filter((p) => says.test(p.question)).map((p) => p.act ?? null))]), j([act]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

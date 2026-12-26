@@ -3,9 +3,9 @@
 // Every write of a queue file goes through writeQueueFile, which numbers it one past the version it
 // replaces. A file written before versions existed has none and reads as version 0.
 //
-// A done ticket whose PR has merged or closed moves to a sibling archive (queue.json beside
-// queue.archive.json), under the queue lock, when a pass records its changes (queue-writer.mjs). A
-// queue read still finds an archived ticket by key: attachArchive puts the archived tickets behind the
+// A done ticket whose PR has merged or closed, or whose work another's PR merged, moves to a sibling
+// archive (queue.json beside queue.archive.json), under the queue lock, when a pass records its changes
+// (queue-writer.mjs). A queue read still finds an archived ticket by key: attachArchive puts the archived tickets behind the
 // live ones as their prototype, so `q.tickets[key]` and `key in q.tickets` find one, while
 // Object.keys, Object.values, Object.entries and JSON.stringify see only the live tickets.
 import { existsSync, readFileSync } from 'node:fs';
@@ -150,23 +150,28 @@ export const keys = (v) => String(v ?? '').split('|').filter(Boolean);
 export const laterMerge = (t, n, st) => st?.state === 'MERGED' && !!t.merged_at && t.merge?.pr != null && Number(t.merge.pr) !== Number(n)
   && Date.parse(st.merged_at ?? '') > Date.parse(t.merge.at ?? t.merged_at);
 
+// Whether another ticket's merged PR finished ticket t, which records no PR of its own: that PR is its
+// done_by, and that merge its merged_at (pass/parks.mjs doneByFields).
+export const doneByOther = (t) => t?.result?.pr == null && t?.done_by?.pr != null && !!t.merged_at;
+
 // Whether ticket `key` of queue `q` moves to the archive: done, with its PR merged (recorded by
-// `queue.mjs merged`) or closed, no follow-on steps waiting on the person or owed by the pass, and nothing live still
-// pointing at it (another ticket's hold or merge gate, or the batch's own key, spine or epic). A batch
-// with a base, an epic or feature mode counts its finished children, so it archives nothing.
+// `queue.mjs merged`) or closed, or done by another's PR (doneByOther), with no follow-on steps waiting on
+// the person or owed by the pass, and nothing live still pointing at it (another ticket's hold or merge
+// gate, or the batch's own key, spine or epic). A batch with a base, an epic or feature mode counts its finished children, so it archives nothing.
 export function archivable(q, key) {
   if (q.base || q.epic || q.feature === true) return false;
   const t = q.tickets[key];
-  if (t?.state !== 'done' || t.result?.pr == null || followOnPending(t)) return false;
-  const own = Number(t.pr_status?.pr) === Number(t.result.pr) ? t.pr_status : null;
+  const byOther = doneByOther(t);
+  if (t?.state !== 'done' || (t.result?.pr == null && !byOther) || followOnPending(t)) return false;
+  const own = !byOther && Number(t.pr_status?.pr) === Number(t.result.pr) ? t.pr_status : null;
   const closed = prClosed(t);
   // merged_at stays from an earlier PR once a ticket is requeued (batch-state.mjs ownPr), so it archives
   // the ticket only while its current PR is read and not open, or, with no PR status read at all, while no
   // spawn kept an earlier PR the current one is not among. A status naming another PR leaves the current
   // one unread: the ticket stays live until a pass reads it.
   const kept = mergedPrs(t).map((x) => x.pr);
-  const merged = !!t.merged_at && (own ? own.state !== 'OPEN'
-    : t.pr_status?.pr == null && (!kept.length || kept.includes(Number(t.result.pr))));
+  const merged = byOther || (!!t.merged_at && (own ? own.state !== 'OPEN'
+    : t.pr_status?.pr == null && (!kept.length || kept.includes(Number(t.result.pr)))));
   if (!merged && !closed) return false;
   // A PR the pass still owes a reopen (its retry was refused) is kept whatever its stored state, which a
   // failed reopen leaves as last read (OPEN): the next pass retries it.
@@ -187,10 +192,11 @@ export function archivable(q, key) {
 }
 
 // Moves every archivable ticket of `q` (read from `file`, its lock held) into the archive, which is
-// written first, so a crash between the two writes leaves a ticket in both, never in neither.
+// written first, so a crash between the two writes leaves a ticket in both, never in neither. One
+// `keep(t, key)` holds for stays live.
 // -> the keys moved. Throws, moving nothing, when the archive cannot be read or written.
-export function archiveDone(file, q, now = new Date().toISOString()) {
-  const moving = Object.keys(q.tickets ?? {}).filter((k) => archivable(q, k));
+export function archiveDone(file, q, { keep = () => false, now = new Date().toISOString() } = {}) {
+  const moving = Object.keys(q.tickets ?? {}).filter((k) => archivable(q, k) && !keep(q.tickets[k], k));
   if (!moving.length) return [];
   const a = readArchive(file);
   // A ticket archived before, admitted again and finished, keeps when it was first admitted

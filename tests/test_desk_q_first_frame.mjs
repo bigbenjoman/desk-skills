@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { delimiter, dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cleanEnv } from './desk_q_env.mjs';
 import { world } from './desk_q_setup.mjs';
 
 let fails = 0;
@@ -57,8 +58,8 @@ fake('gh', 'exit 1');
 // synchronous ones blocking for it, so one read per ticket on a key's way to its frame (3 x 60 tickets)
 // costs more than VIEW_MS.
 const SLOW_FS_MS = 1;
-const env = { ...process.env, ...W.env, PATH: `${SLOW}${delimiter}${W.env.PATH}`, TERM: 'xterm-256color',
-  NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import ${pathToFileURL(join(HERE, 'lib', 'slow_fs.mjs')).href}`.trim(), SLOW_FS_ROOT: W.T, SLOW_FS_MS: String(SLOW_FS_MS) };
+const env = cleanEnv({ ...W.env, PATH: `${SLOW}${delimiter}${W.env.PATH}`, TERM: 'xterm-256color',
+  NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import ${pathToFileURL(join(HERE, 'lib', 'slow_fs.mjs')).href}`.trim(), SLOW_FS_ROOT: W.T, SLOW_FS_MS: String(SLOW_FS_MS) });
 delete env.NO_COLOR;
 
 // A program run in a terminal `cols` x `rows`: what it wrote, each piece with when it arrived.

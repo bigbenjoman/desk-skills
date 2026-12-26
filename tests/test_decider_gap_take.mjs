@@ -6,6 +6,7 @@
 // alone with the answer kept for the next one, taken once. desk-q lists what desk took. Scratch dirs only.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { unfinishedParkText } from '../desk/bin/batch-state.mjs';
 import { deciderItems, presort, gapCall, takeGaps, readTakenGaps, gapTextWanted, withGapText } from '../desk/bin/decider.mjs';
 import { tookForPerson } from '../desk/bin/decisions.mjs';
 import { tookHead } from '../desk/bin/desk-q-model.mjs';
@@ -76,6 +77,11 @@ t('AC1 judgement yes: taken, not handed on', `${yes.take.length} ${yes.hand.leng
 t('AC1 judgement yes: a done ticket\'s line is taken, not dropped', presort([done], null, { judgement: 'yes' }).take.length, 1);
 const row = items([`${line('G', 2037, GAP)} (config §3 \`pr-merge-green\` is "ask")`], tk('G', 'done'));
 t('a line naming a §3 row not yes is handed on first', presort(row, null, { judgement: 'yes' }).hand[0]?.why.startsWith('needs config §3 pr-merge-green'), true);
+
+// ---- DS-1864 AC3: a park on a triage that did not finish is never the decider's to requeue ----
+const unfinished = deciderItems({ parked: [{ key: 'V', question: unfinishedParkText('V') }] }, { tickets: { V: { key: 'V', state: 'parked', lane: 'A', park: { question: unfinishedParkText('V') } } } });
+const uv = presort(unfinished, null, { judgement: 'yes' });
+t('DS-1864 AC3 it is handed to the person, not asked of the session', `${uv.hand.length} ${uv.ask.length} ${uv.take.length} ${uv.hand[0]?.why.startsWith('its last triage did not finish')}`, '1 0 0 true');
 
 // ---- AC1: recorded through needs-you record answer, and logged ----
 let dir = scratch('gap-take-');

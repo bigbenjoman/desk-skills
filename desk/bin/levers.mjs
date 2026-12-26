@@ -31,7 +31,7 @@
 import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { batchPaths, configuredRepos, deskConfigRoot, leverRow, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
+import { batchPaths, deskConfigRoot, leverRow, namedRepos, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
 import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, stopsArms, trialArms } from './lever-registry.mjs';
 import { appendChecked, BY_HAND, byHand, isStateChange, keptByDesk, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
@@ -39,7 +39,7 @@ import { armStops, exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, tri
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
 import { appendDecisions } from './decisions.mjs';
 import { readDecisions } from './digest.mjs';
-import { resolveRepo as resolveShown, shortName, shownNames, Usage } from './desk-q-model.mjs';
+import { resolveRepo as resolveShown, shortName, Usage } from './desk-q-model.mjs';
 
 
 export class LeversRefusal extends Error {}
@@ -49,9 +49,7 @@ const refuse = (why) => { throw new LeversRefusal(why); };
 // repo's name as desk-q shows it), or by its GitHub `owner/name`. Refuses a name no repo has, naming the
 // configured ones, and a name two share, naming both slugs.
 export function resolveRepo(want, root = deskConfigRoot()) {
-  const repos = configuredRepos(root);
-  const names = shownNames(repos.map((r) => r.slug));
-  const rows = repos.map((r, i) => ({ slug: r.slug, ghRepo: r.ghRepo, name: names[i], word: names[i], id: r.slug, batch: null }));
+  const rows = namedRepos(root);
   const w = String(want ?? '').trim();
   const lw = w.toLowerCase();
   const pick = (r) => ({ slug: r.slug, ghRepo: r.ghRepo, name: r.name });

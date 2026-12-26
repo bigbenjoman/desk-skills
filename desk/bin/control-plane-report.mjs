@@ -3,7 +3,7 @@
 // worker's session (the decider, triage, follow-steps, investigators, epic planning, the dispute judge,
 // review-miss learning, the usage probe, and any other headless session), from the session transcripts
 // of every Claude login, and the Codex exec calls made outside a worker's session, from every Codex
-// login's session logs.
+// login's session logs. Triage runs on Codex, and ran on Claude before: its row holds both.
 //
 //   node control-plane-report.mjs [--since <YYYY-MM-DD> [--until <YYYY-MM-DD>]]      the last 14 days by default
 //
@@ -16,7 +16,7 @@
 //   pruned           a record of one of the day's calls was overwritten or removed, so nothing is compared
 //   unknown          the caller keeps no record of its calls' cost
 // A day with no transcript of any kind under any login reads `missing`, never zero, and one with Codex
-// logs alone reads so for its Claude callers.
+// logs alone reads so for its Claude callers, and still has a triage row where one of those logs is triage's.
 //
 // Below the dollars it counts the calls that repeat: those whose recorded fingerprint of their inputs an
 // earlier call of the same caller had, and whether the verdict was the same (call-fingerprint.mjs
@@ -28,7 +28,7 @@ import { CALLERS, callerOf, firstPrompt, isSubagentFile, keepRequest, requestOf,
 import { projectsDirs } from './claude-logins.mjs';
 import { logText, reviewCallsPath, rolloutLogs, rolloutName, userPrompts } from './codex-usage.mjs';
 import { repeatVerdicts } from './call-fingerprint.mjs';
-import { RECORDED, canon, deciderCalls, lostRecord, readRecords, recordOf } from './control-plane-records.mjs';
+import { RECORDED, canon, codexTriageRecord, deciderCalls, isTriagePrompt, lostRecord, readRecords, recordOf } from './control-plane-records.mjs';
 import { clipText } from './cut-text.mjs';
 import { triageCalls } from './triage-runs.mjs';
 import { jsonEvents, jsonlRows } from './jsonl-rows.mjs';
@@ -187,19 +187,22 @@ export function controlSessions({ dirs, window, worktrees, chunk = CHUNK }) {
 // ---- Codex ---------------------------------------------------------------------------------------
 const PERSONS = /cli|tui|vscode|desktop/i;
 
-// One Codex session log: { cwd, at, end, prompt, opening, person, usd }, or null with no start to date it
-// by. `usd` is null where no token reading prices the whole of it, and `person` is whether the log says it
-// was an interactive session; one that does not say is taken as a call, never dropped.
-function codexSession(text) {
+// One Codex session log, `name` its rolloutName: { id, cwd, at, end, prompt, opening, asked, person, usd },
+// or null with no start to date it by. `id` is the one triage records (codex-usage.mjs reviewCallEvidence),
+// `asked` the whole prompt of a triage call, `usd` null where no token reading prices the whole of it, and
+// `person` whether the log says it was an interactive session; one that does not say is taken as a call,
+// never dropped.
+function codexSession(text, name) {
   const lines = jsonEvents(text);
   const meta = lines.find((e) => e.type === 'session_meta')?.payload ?? {};
   const times = lines.map((e) => Date.parse(e.timestamp)).filter(Number.isFinite);
   if (!times.length) return null;
   const prompts = userPrompts(lines);
-  const { cwd, turns } = codexTurns(text, { from: -Infinity, to: Infinity });
+  const { id, cwd, turns } = codexTurns(text, { from: -Infinity, to: Infinity });
   const says = `${typeof meta.source === 'string' ? meta.source : ''} ${meta.originator ?? ''}`;
-  return { cwd, at: times[0], end: times.at(-1), person: !/exec/i.test(says) && PERSONS.test(says),
-    opening: prompts.some((p) => p.startsWith(JUDGE_OPENING)) ? 'dispute judge' : prompts.some((p) => p.startsWith(DIAGNOSIS_OPENING)) ? 'fix diagnosis' : null,
+  const asked = prompts.find(isTriagePrompt) ?? null;
+  return { id: id ?? name, cwd, at: times[0], end: times.at(-1), person: !/exec/i.test(says) && PERSONS.test(says), asked,
+    opening: asked ? 'triage' : prompts.some((p) => p.startsWith(JUDGE_OPENING)) ? 'dispute judge' : prompts.some((p) => p.startsWith(DIAGNOSIS_OPENING)) ? 'fix diagnosis' : null,
     // The instructions and environment Codex puts before the prompt are its own.
     prompt: firstLine(prompts.find((p) => !/^(?:<|# AGENTS\.md)/.test(p)) ?? ''),
     usd: turns.every((x) => x.usd != null) ? sum(turns.map((x) => x.usd)) || null : null };
@@ -209,9 +212,9 @@ const isIn = (cwd, dir) => `${cwd}/`.startsWith(`${dir}/`);
 // The session log, of those in `logs` no row has yet, that the review-calls row `row` written at `at` is of,
 // or undefined. A row that names none (it could not tell which was its own, or is from before rows did)
 // takes its login's latest in its checkout to end just before it, or for a probe, which ran in its caller's
-// folder, its login's latest probe.
+// folder, its login's latest probe. Triage writes no such row, so its logs are never one's.
 function logOf(row, at, logs) {
-  const free = logs.filter((s) => !s.role);
+  const free = logs.filter((s) => !s.role && s.opening !== 'triage');
   if ('log' in row) return free.find((s) => s.name === row.log);
   return free.filter((s) => (!row.dir || canon(s.dir) === canon(row.dir)) && s.end <= at + 1000 && at - s.end <= LAG_MS
     && (isIn(canon(s.cwd), canon(String(row.checkout))) || (row.role === 'probe' && s.prompt === CODEX_PROBE_PROMPT))).sort((a, b) => b.end - a.end)[0];
@@ -220,14 +223,17 @@ function logOf(row, at, logs) {
 // Every Codex exec call in the window made outside a worker's session: each session log of the Codex folders
 // `dirs`, then each row of the review-calls logs (codex-usage.mjs logReviewCall) whose session log is gone.
 // A call is a worker's where its row says so or, with no row to say, where it ran in one of `worktrees`,
-// unless its prompt is a control-plane caller's.
-//   -> { calls: [{ caller, at, day, usd, prompt, cwd }], workers: how many were left to the workers,
-//        seen: Set of the days any session log started on, a person's too }
-export function codexCalls({ dirs, states, window, worktrees }) {
+// unless its prompt is a control-plane caller's. A call is triage's by its prompt, or by its id being in
+// triage's records (`recs`, readRecords'), and is kept apart from the rest.
+//   -> { calls: [{ caller, at, day, usd, prompt, cwd }], triage: [{ id, at, end, day, usd, records }],
+//        started: Map(id -> the day it started, for triage's outside the window too), workers: how many were
+//        left to the workers, seen: Set of the days any session log started on, a person's too }
+export function codexCalls({ dirs, states, window, worktrees, recs }) {
   const inWindow = (ms) => ms >= window.from && ms < window.to;
   const every = dirs.flatMap((dir) => (rolloutLogs(dir) ?? []).map((l) => ({ ...l, dir }))).filter(({ st }) => st.mtimeMs >= window.from - LAG_MS)
-    .flatMap(({ path, st, dir }) => { const s = codexSession(logText(path, st.size, true)); return s ? [{ ...s, dir, name: rolloutName(path) }] : []; });
+    .flatMap(({ path, st, dir }) => { const name = rolloutName(path), s = codexSession(logText(path, st.size, true), name); return s ? [{ ...s, dir, name }] : []; });
   const logs = every.filter((s) => !s.person);
+  for (const s of logs) if (recs.triage.ids.has(s.id)) s.opening = 'triage';
   const unlogged = [];
   // The rows that name their log first, so one that names none cannot take it.
   for (const row of states.flatMap((s) => jsonlRows(reviewCallsPath(s))).sort((a, b) => ('log' in b) - ('log' in a))) {
@@ -240,8 +246,11 @@ export function codexCalls({ dirs, states, window, worktrees }) {
   }
   const all = [...logs, ...unlogged].filter((s) => inWindow(s.at));
   const ours = all.filter((s) => s.opening || !(s.worker ?? worktrees.some((d) => isIn(s.cwd, d))));
+  const triaged = (s) => s.opening === 'triage';
   return { workers: all.length - ours.length, seen: new Set(every.map((s) => dayOf(s.at))),
-    calls: ours.map((s) => ({ caller: `codex: ${s.opening ?? s.role ?? 'other'}`, at: s.at, day: dayOf(s.at), usd: s.usd, prompt: s.prompt, cwd: s.cwd })).sort((a, b) => a.at - b.at) };
+    started: new Map(logs.filter(triaged).map((s) => [s.id, dayOf(s.at)])),
+    triage: ours.filter(triaged).map((s) => ({ id: s.id, at: s.at, end: s.end, day: dayOf(s.at), usd: s.usd, records: codexTriageRecord(s.asked ?? '', recs) })),
+    calls: ours.filter((s) => !triaged(s)).map((s) => ({ caller: `codex: ${s.opening ?? s.role ?? 'other'}`, at: s.at, day: dayOf(s.at), usd: s.usd, prompt: s.prompt, cwd: s.cwd })).sort((a, b) => a.at - b.at) };
 }
 
 // ---- the check -----------------------------------------------------------------------------------
@@ -276,16 +285,19 @@ export function reconcile(caller, sessions, calls, recs) {
 //        (repeatVerdicts'), other, workers, skipped }
 export function controlPlane({ window, dirs = projectsDirs(), worktrees = worktreeDirs(), codexDirs = codexUseDirs(), usage = usageDir(), states = statesHere(usage), chunk }) {
   const { sessions, started, seen, skipped } = controlSessions({ dirs, window, worktrees, chunk });
-  const codex = codexCalls({ dirs: codexDirs, states, window, worktrees });
   const recs = readRecords({ states, projects: [...new Set(dirs)], usage, from: window.from });
+  const codex = codexCalls({ dirs: codexDirs, states, window, worktrees, recs });
   // A recorded call is on its transcript's day where there is one, so a call over midnight is on one day.
-  const recorded = (caller, day) => (recs[caller]?.calls ?? []).filter((c) => (started.get(c.session) ?? dayOf(c.at)) === day);
+  const recorded = (caller, day) => (recs[caller]?.calls ?? []).filter((c) => (started.get(c.session) ?? codex.started.get(c.session) ?? dayOf(c.at)) === day);
   const days = daysOf(window).map((day) => {
-    const rows = !seen.has(day) ? [] : OURS.flatMap((caller) => {
-      const mine = sessions.filter((s) => s.day === day && s.caller === caller);
+    const rows = OURS.flatMap((caller) => {
+      const onCodex = caller === 'triage' ? codex.triage.filter((s) => s.day === day) : [];
+      if (!seen.has(day) && !onCodex.length) return [];
+      const mine = [...sessions.filter((s) => s.day === day && s.caller === caller), ...onCodex];
       const calls = recorded(caller, day);
       if (!mine.length && !calls.length) return [];
-      return [{ caller, calls: mine.length, usd: sum(mine.map((s) => s.usd)), unpriced: sum(mine.map((s) => s.unpriced)), check: reconcile(caller, mine, calls, recs) }];
+      const costed = mine.filter((s) => s.usd != null);
+      return [{ caller, calls: mine.length, usd: mine.length && !costed.length ? null : sum(costed.map((s) => s.usd)), unpriced: sum(mine.map((s) => s.unpriced ?? 0)), uncosted: mine.length - costed.length, check: reconcile(caller, mine, calls, recs) }];
     });
     const ran = codex.calls.filter((c) => c.day === day);
     for (const caller of [...new Set(ran.map((c) => c.caller))].sort()) {
@@ -324,13 +336,13 @@ export function reportText(rep) {
     const mine = rows.filter((r) => r.caller === caller);
     const priced = mine.filter((r) => r.usd != null);
     const all = { usd: priced.length ? sum(priced.map((r) => r.usd)) : null, unpriced: sum(mine.map((r) => r.unpriced)), uncosted: sum(mine.map((r) => r.uncosted ?? 0)) };
-    const read = caller.startsWith('codex: ') ? anyDays : claudeDays;
+    const read = caller === 'triage' || caller.startsWith('codex: ') ? anyDays : claudeDays;
     return [caller, '', sum(mine.map((r) => r.calls)), dollars(all), read && all.usd != null ? dollars({ ...all, usd: all.usd / read }) : '-'];
   });
   const at = (ms) => `${dayOf(ms)} ${new Date(ms).toTimeString().slice(0, 5)}`; // cut-ok: a time of day
   return [`CONTROL-PLANE SPEND ${span(rep.window)}: headless calls outside workers, each on the local day it started; dollars are API-equivalent at list prices`,
     `${head}  reconciliation`, ...lines.map((l, i) => `${l}  ${checks[i]}`),
-    ...(totals.length ? [`By caller, over the ${claudeDays} day(s) with ${claudeDays === anyDays ? 'transcripts' : `Claude transcripts, or for Codex the ${anyDays} with any`}`, ...table(['caller', '', 'calls', '$', '$ a day'], totals)] : []),
+    ...(totals.length ? [`By caller, over the ${claudeDays} day(s) with ${claudeDays === anyDays ? 'transcripts' : `Claude transcripts, or for Codex and triage the ${anyDays} with any`}`, ...table(['caller', '', 'calls', '$', '$ a day'], totals)] : []),
     ...(rep.repeats.length ? ['Repeat verdicts: recorded calls given the same inputs as an earlier call of the same caller, by input fingerprint',
       ...table(['caller', '', 'calls', 'first', 'repeats', 'same verdict', 'changed', 'no verdict', 'unknown'],
         rep.repeats.map((r) => [r.caller, '', r.calls, r.first, r.repeats, r.same, r.changed, r.unjudged, r.unknown])),

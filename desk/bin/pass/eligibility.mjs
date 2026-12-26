@@ -11,16 +11,17 @@
 // Actions, beside the shared `report` ({ type, key, ... }; "->" is what the handler returns):
 //   stall {line}       a stall only the person can clear: a line of the report's stalled list that the
 //                      push names too
+//   unverified {key}   -> whether it would start on a triage that did not finish (pass/shared.mjs unverifiedStart)
 //   collides {key}     -> whether a file the ticket names is at its per-file budget
 //   finished {key}     -> whether the ticket's worker already printed AUTOPILOT_DONE
 //   reboot-wait {key}  -> why a worker stopped for a planned reboot still waits, or null once it may resume
 //   eligibility {eligible, spawnable, held, spawnHeld, cloudHeld, repairThrough}   what decideEligibility
 //                      decided; cloudHeld what holds every cloud start: spawnHeld but for memory harm;
 //                      repairThrough a red base's repair takes its own slot past the GitHub budget hold
-//   slots {plan, machine, repo, repoUnlocked, slots, machineLine, repoLine, memLine}
+//   slots {plan, machine, workerRoom, load, repo, repoUnlocked, slots, machineLine, repoLine, memLine}
 //                      what decideSlots decided; machine is the strictest of the worker count
-//                      (machineLine), the memory reservations (memLine, null where none are read) and
-//                      load, the load limit's room (null while it holds nothing)
+//                      (machineLine, its room alone workerRoom), the memory reservations (memLine, null
+//                      where none are read) and load, the load limit's room (null while it holds nothing)
 import {
   borrowPlan,
   machineBudget,
@@ -136,9 +137,13 @@ export function* decideEligibility(s) {
   for (const q of s.lockQueue?.queues ?? []) if (q.unread) yield say(null, 'stalled', q.line);
 
   const eligibleBase = [];
+  const unverified = [];
   for (const r of all) {
-    if (readyToStart(r) && !(yield { type: 'collides', key: r.key })) eligibleBase.push(r);
+    if (!readyToStart(r)) continue;
+    if (yield { type: 'unverified', key: r.key }) unverified.push(r.key);
+    else if (!(yield { type: 'collides', key: r.key })) eligibleBase.push(r);
   }
+  if (unverified.length) yield say(null, 'stalled', `not spawning ${unverified.join(', ')}: the last triage of each did not finish, so its record is unverified; run triage.sh <TICKET> until it finishes`);
   const cycleWaits = all.filter((r) => r.state === 'triaged' && inCycle(r));
   if (cycleWaits.length) yield say(null, 'stalled', `not spawning ${cycleWaits.map((r) => `${r.key} (linked in Jira as blocked by ${keysOf(r.cycle_link).join(', ')}, which ${keysOf(r.cycle_link).length === 1 ? 'is' : 'are'} held behind it)`).join(', ')}: which comes first is asked in needs-you`);
   // A ticket whose worker already printed AUTOPILOT_DONE has finished, whatever its state says.
@@ -193,6 +198,38 @@ export function* decideEligibility(s) {
   // ticket stays held. Any hold behind it (a bad pacing row, the pace) still holds the repair.
   const repairThrough = spawnHeld != null && spawnHeld === s.health.budgetHold?.text && holdOf(true, !s.chain, false) == null && spawnable.some(isBaseRedRepair);
   yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced, repairThrough };
+}
+
+// The order ready tickets of several repos would start in, by fair repo share, then age, then critical path,
+// then id. It only orders: no pass starts by it, and every hold and tier above still applies to a start.
+//   entries   wait-graph.mjs readiness's entries (an array, or its `entries`); only ready ones are ordered
+//   share     what the last fairOrder or startTurn returned, or null: { clock: the turn last started, used:
+//             { [repo]: where its last start's turn ended }, turns: { [id]: the turn a ready ticket holds } }
+// A ticket takes a turn when it is first ready: the end of its repo's last one, which lasts its hours, and
+// never before `clock`, so a repo that had nothing ready neither saves up turns nor loses its next one.
+// Tickets ready together take theirs oldest first (one with no known time first of all), then the longest
+// critical path. A turn is kept while the ticket stays ready, so another ticket held or released since
+// moves nothing else, and nothing ready later passes one ahead of it in its repo.
+// -> { order: the entries in order, share }
+export function fairOrder(entries, share = null) {
+  const ready = (Array.isArray(entries) ? entries : Object.values(entries)).filter((e) => e.ready).sort(byAge);
+  const turns = {}, ends = {};
+  const take = (e, turn) => {
+    turns[e.id] = turn;
+    ends[e.repo] = Math.max(ends[e.repo] ?? 0, turn + e.hours);
+  };
+  for (const e of ready) if (share?.turns?.[e.id] != null) take(e, share.turns[e.id]);
+  for (const e of ready) if (turns[e.id] == null) take(e, Math.max(nextTurn(share, e.repo), ends[e.repo] ?? 0));
+  return { order: ready.sort((a, b) => turns[a.id] - turns[b.id] || byAge(a, b)), share: { clock: share?.clock ?? 0, used: { ...share?.used }, turns } };
+}
+const waitingSince = (e) => Date.parse(e.since ?? '') || 0;
+const byAge = (a, b) => waitingSince(a) - waitingSince(b) || b.path - a.path || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const nextTurn = (share, repo) => Math.max(share?.clock ?? 0, share?.used?.[repo] ?? 0);
+// `share` once entry `e` has started. Only a start is charged to its repo, never a place in an order.
+export function startTurn(share, e) {
+  const { [e.id]: held, ...turns } = share?.turns ?? {};
+  const turn = held ?? nextTurn(share, e.repo);
+  return { clock: Math.max(share?.clock ?? 0, turn), used: { ...share?.used, [e.repo]: Math.max(share?.used?.[e.repo] ?? 0, turn + e.hours) }, turns };
 }
 
 // Config §3b Expedite label: with an expedited ticket ready to start on this computer (`s.expedite`,
@@ -315,11 +352,11 @@ export function decideSlots(s) {
   // `capRoom` goes out too: the pass holds the starts no ticket slot counts (a shadow review past its
   // hold limit) to it, as no machine profile or sibling batch may bound them.
   if (repairSlotDue(s, slots, repoUnlocked, Math.min(mem.room, load?.room ?? Infinity))) {
-    return [{ type: 'slots', plan, machine, load, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+    return [{ type: 'slots', plan, machine, workerRoom: workers.room, load, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
       priorityRoom, priorityLine: plan.priorityLine ?? null, expedite: { key: s.expedite.key, extra: true, why: null, repair: true } }];
   }
   const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
-  return [{ type: 'slots', plan, machine, load, repo, baseRepo, repoUnlocked, slots, plainSlots, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  return [{ type: 'slots', plan, machine, workerRoom: workers.room, load, repo, baseRepo, repoUnlocked, slots, plainSlots, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
     priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
 }
 

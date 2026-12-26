@@ -100,7 +100,7 @@ cat > "$T/sentry/event.json" <<'EOF'
 {"platform":"javascript","tags":[{"key":"environment","value":"production"},{"key":"browser","value":"Chrome 131"},{"key":"user","value":"email:carol@example.com"},{"key":"url","value":"https://shop.example/cart?session=abc123"}],
  "user":{"email":"carol@example.com","ip_address":"198.51.100.23"},
  "entries":[
-  {"type":"exception","data":{"values":[{"type":"TypeError","value":"Cannot read properties of undefined (reading 'price') for bob@example.com from 203.0.113.9 with Authorization: Bearer sekrit-token-123456",
+  {"type":"exception","data":{"values":[{"type":"TypeError","value":"Cannot read properties of undefined (reading 'price') at @src/cart.js for bob@example.com from 203.0.113.9 with Authorization: Bearer sekrit-token-123456",
     "stacktrace":{"frames":[{"function":"total","filename":"src/cart.js","lineNo":1,"colNo":40,"inApp":true,"context":[[1,"export const total = (xs) => xs.reduce((a, x) => a + x.price, 0);"]],"vars":{"email":"dave@example.com"}}]}}]}},
   {"type":"request","data":{"url":"https://shop.example/cart","data":{"password":"hunter2-request-body"},"headers":[["Authorization","Basic cmVxdWVzdC1oZWFkZXI="],["Cookie","sid=cookie-value-999"]]}},
   {"type":"breadcrumbs","data":{"values":[{"message":"login erin@example.com"}]}}
@@ -115,6 +115,7 @@ echo started >> "$T/claude.calls"
 pwd > "$T/claude.cwd"
 cat src/cart.js > "$T/claude.saw" 2>/dev/null
 for a; do printf '%s\n' "\$a"; done > "$T/claude.args"
+echo "\${CLAUDE_CODE_DISABLE_FILE_MENTIONS:-unset}" > "$T/claude.plain"
 while [ -f "$T/hold" ]; do sleep 0.1; done
 node -e 'const p = require("fs").readFileSync(process.argv[1], "utf8").trim(); console.log(JSON.stringify({ type: "result", total_cost_usd: 0.42, result: "Read the code.\\nINVESTIGATOR_RESULT: " + p }))' "$T/claude.result"
 EOF
@@ -185,6 +186,8 @@ check 'AC2 desk-jira runs as a headless session, which refuses P0 and P1' '! gre
 check 'AC3 it pushes the Bug' '[ "$(cat "$T/push.calls")" = "push DS-77 --json" ]'
 out=$(watch --json)
 check 'AC3 the watcher'"'"'s register records the ticket against the issue' '[ "$(reg 101 .result)" = filed ] && [ "$(reg 101 .ticket)" = DS-77 ] && [ "$(reg 101 .ended_at)" != null ]'
+check 'an @path in the Sentry text stays text: the session has a space after it, and the setting' \
+  'grep -q "at @ src/cart.js" "$T/claude.args" && ! grep -q "@src" "$T/claude.args" && [ "$(cat "$T/claude.plain")" = 1 ]'
 check 'AC3 the tick says so' '[[ "$out" == *"WEB-101 investigated: filed DS-77 at P2 and pushed it: intake: DS-77 admitted, expedited"* ]]'
 check 'AC3 a filed Bug at its own priority is not on the digest' '[ "$(handed)" = "[]" ]'
 check 'AC6 no personal data in the ticket' '! grep -qiE "example\.com|203\.0\.113\.9|198\.51\.100|sekrit|hunter2|cookie-value|cmVxdWVzdC" "$T/created.md" "$T/jira.calls"'

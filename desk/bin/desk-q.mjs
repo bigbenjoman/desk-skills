@@ -39,9 +39,9 @@
 //   desk-q parks [<repo>] [--days=<n>]   each repo's parks in the last 7 days (or n) by cause, with
 //                                        their count and hours stuck, and what the human-capability
 //                                        ones lacked; plain text, in a terminal too
-//   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]
+//   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>] | unblock <repo>
 //                                        the view as JSON: its figures, each input's age, and its plain
-//                                        lines; home carries the Levers line's figures from view.json
+//                                        lines; home adds the Levers figures, unblock is unblock-view.mjs
 //   desk-q audit [<repo>]                renders every view, as JSON and as text at 175 columns, and
 //                                        checks what they show against the queue, passes.jsonl and the
 //                                        session registry (desk-q-audit.mjs): one line per break, exit 1
@@ -86,9 +86,9 @@
 // status, or with install run-by.mjs ensure, and changes no config row or approval. claim (k on a Queue's
 // check after merge) is needs-you.mjs claim; set and machine set (e on What's new starts one) are
 // desk-env row set and machine set, each keeping the file's previous copy and printing what it read back. The other writes are a repo's <state>/eta.jsonl,
-// which gains a ticket's first ship estimate the first time a live batch's forecast dates it,
-// delta's own record of what each caller last saw (<state>/delta/), and desk-q-start.mjs's record of
-// each view's last frame and the commands it asked (~/.desk-autopilot/machine/desk-q-start.json).
+// which gains a ticket's first ship estimate the first time a live batch's forecast dates it, delta's own record of
+// what each caller last saw (<state>/delta/), desk-q-start.mjs's of each view's last frame and the commands it asked
+// (~/.desk-autopilot/machine/desk-q-start.json), and the last unblock map built (~/.desk-autopilot/unblock/view.json).
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
@@ -138,7 +138,6 @@ import {
   DROP_W,
   FAINT,
   GREY,
-  LABEL,
   LOCAL_KINDS,
   OPT_BOLD,
   OPT_GOOD,
@@ -147,7 +146,6 @@ import {
   REREAD_MS,
   R_ROLE,
   SELECT_BG,
-  STATE_SGR,
   SUPPLIER_BILL,
   SUPPLIER_LABEL,
   UNDERLINE,
@@ -190,9 +188,9 @@ import {
   itemFor,
   jiraBrowseOf,
   keysBroken,
-  leversDue,
   loadOrRefuse,
   logPath,
+  logStateSegs,
   loginLabel,
   macosWaitLines,
   needsList,
@@ -200,7 +198,6 @@ import {
   nextNumber,
   noSupervisor,
   numberOf,
-  openLeversPage,
   overviewParts,
   parkedBadge,
   pickKeys,
@@ -222,7 +219,6 @@ import {
   settledRun,
   settles,
   shownRepos,
-  shownState,
   spawnHoldLines,
   staleReleaseLines,
   stateStamp,
@@ -248,6 +244,10 @@ import {
   writeHidden,
 } from './desk-q-model.mjs';
 import {
+  leversControl,
+  mapControl,
+} from './desk-q-pages.mjs';
+import {
   profileLines,
   profileOf,
 } from './desk-q-profile.mjs';
@@ -264,6 +264,7 @@ import {
   needsYouRun,
   queueRunBg,
   rebuildLevers,
+  rebuildMap,
   takeResume,
 } from './desk-q-run.mjs';
 import { changedHere } from './desk-q-seen.mjs';
@@ -296,10 +297,7 @@ import {
   checkGoKey,
   goSubscriptions,
 } from './go-usage.mjs';
-import {
-  pageState,
-  serveLevers,
-} from './levers-refresh.mjs';
+import { serveLevers } from './levers-refresh.mjs';
 import {
   CODES_ON,
   GO,
@@ -479,8 +477,8 @@ const placeOf = (v) => (v.kind === 'timeline' || v.kind === 'days'
 export { addWrite };
 
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
-// ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
-// and keep the place; Enter, Esc and a click on the breadcrumb change the place and keep the view.
+// ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w (on a repo's own
+// screen, its unblock map instead) and a click on the tab line change the view and keep the place; Enter, Esc and a click on the breadcrumb change the place and keep the view.
 // ↑↓ select, : takes a command, q quits, and R or an idle moment, while desk is installed at another release than
 // the one it started on, starts it again on that one where it can (desk-q-restart.mjs), opening on `resume`. Redraws every REFRESH_MS, rereading
 // the queues when their files changed (stateStamp) or REREAD_MS has passed, keeping the selection on the same repo or ticket.
@@ -488,7 +486,7 @@ export function interactive({
   input = process.stdin, output = process.stdout, start = { kind: 'overview', all: false },
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
-  addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
+  addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, unblockWith = rebuildMap, needsYouWith = needsYouRun, word = null,
   served = null, serverWith = serverModel, serverProbes = schedulerFresh,
   queueWith = queueRunBg, admitWith = admitRun,
   restart, restartCheck, idleMs, startArgs = [], resume = null, goKeyWith = checkGoKey, keysCheck = keysBroken,
@@ -634,8 +632,9 @@ export function interactive({
   // it) or running (its queue.mjs command). `admitting` ({ head, lines }) while an admit runs, which
   // leaves every other key free.
   let acting = null, admitting = null;
-  // While the Levers page rebuilds before it opens.
-  let leversBusy = false;
+  // The Levers page and each repo's unblock map, opened in the browser (desk-q-pages.mjs).
+  const paging = { clock, opener, origin: () => leversAt, say: (m) => { msg = m; draw(false); }, over: () => done };
+  const levers = leversControl({ ...paging, rebuild: (cb) => leversWith(ended(cb)) }), maps = mapControl({ ...paging, rebuild: (cb) => unblockWith(ended(cb)) });
   // What's new's rows, fixed the first time it is shown: `since`, the day it was opened before, and the
   // names listed then. Opening it records today, so the next session lists only what ships after.
   let news = null;
@@ -740,11 +739,11 @@ export function interactive({
     }
     if (view.kind === 'repo') {
       const rp = repoPlace(repos, view.slug);
-      const mid = `${VIEW_KEYS} · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}`;
-      return { badge: badge([rp]), ...repoParts(rp, { now, width: w, checkin, pinUsage: true }), ...claude(rp.q && !rp.error ? [rp] : null),
+      const mid = `${VIEW_KEYS} · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}w why nothing is running · `;
+      return { badge: badge([rp]), ...repoParts(rp, { now, width: w, checkin, pinUsage: true, mapAt: leversAt }), ...claude(rp.q && !rp.error ? [rp] : null),
         keys: `↑↓ select · enter open · ${mid}${RESOLVE_KEY} · ${cmdKeys}`, needsKeys: `enter resolve · ↑↓ select · ${mid}${cmdKeys}` };
     }
-    if (view.kind === 'epic') return { badge: badge([r]), ...repoParts(r, { now, width: w, checkin, epic: view.epic, pinUsage: true }), ...claude(own),
+    if (view.kind === 'epic') return { badge: badge([r]), ...repoParts(r, { now, width: w, checkin, epic: view.epic, pinUsage: true, mapAt: leversAt }), ...claude(own),
       keys: `↑↓ select · enter open · ${VIEW_KEYS} · c parked dates · ${RESOLVE_KEY} · ${cmdKeys}`, needsKeys: `enter resolve · ↑↓ select · ${VIEW_KEYS} · c parked dates · ${cmdKeys}` };
     if (!r.q?.tickets?.[view.key]) return { head: [`${view.key} is no longer in ${r.name}'s queue.`], rows: [], foot: [], keys: cmdKeys };
     if (view.kind === 'log') {
@@ -752,8 +751,7 @@ export function interactive({
       const lines = readFileSync(p, 'utf8').split('\n');
       if (lines.at(-1) === '') lines.pop();
       const last = lines.slice(-LOG_LINES).map(printable);
-      const k = shownState(r.q, r.q.tickets[view.key], r.ctx);
-      return { head: [segLine([[view.key, BOLD], ['  ', null], [LABEL[k], STATE_SGR[k] ?? null]]), dim(`Last ${last.length} lines of ${p}`), ''], rows: [], foot: last, keys: '↑↓ scroll · esc back · q quit', bottom: true };
+      return { head: [segLine([[view.key, BOLD], ['  ', null], ...logStateSegs(r, view.key)]), dim(`Last ${last.length} lines of ${p}`), ''], rows: [], foot: last, keys: '↑↓ scroll · esc back · q quit', bottom: true };
     }
     const jira = jiraUrlFor(r.slug, view.key);
     const s = ticketParts(r, view.key, { width: w, jiraUrl: jira, now, checkin, open: unfold });
@@ -902,8 +900,8 @@ export function interactive({
       return [{ full: paint(l, Infinity, false), cut: fit(l), n }, ...Array(n - 1).fill(SPILL)];
     };
     const head = [];
-    let leversAt = null;
-    for (const l of screen.head) { if (l?.link === 'levers') leversAt = 1 + head.length; head.push(...lay(l)); }
+    const links = [];
+    for (const l of screen.head) { if (l?.link) links.push({ at: 1 + head.length, link: l.link, slug: l.slug }); head.push(...lay(l)); }
     const body = ['', ...head, ...rows.map((x, i) => paint(x, w, i === sel && pickable(x))), ...screen.foot.flatMap(lay)];
     // A message can be longer than the line (a refused raise says what raising the cap takes). The
     // usage lines stay put above it and the keys, a blank line above them.
@@ -925,9 +923,9 @@ export function interactive({
     } else if (rows.length) scroll = 0;
     const shown = body.slice(top, top + room);
     while (shown.length < room) shown.push('');
-    // `levers`: the screen line the Levers line is drawn on, null while it is not shown.
+    // `links`: the head lines shown that a click opens a page from, each { line (on the screen), link, slug }.
     layout = { pinned: pinned.length, top, room, first, rows: rows.length,
-      levers: leversAt != null && leversAt >= top && leversAt < top + room ? pinned.length + leversAt - top : null };
+      links: links.filter((l) => l.at >= top && l.at < top + room).map((l) => ({ ...l, line: pinned.length + l.at - top })) };
     // A whole line is written in full only where every row it runs on to is shown, else cut; a SPILL
     // whose line scrolled off is a blank row.
     const out = [];
@@ -1740,8 +1738,8 @@ export function interactive({
     return [segLine([[a.label, BOLD], [`${typed}_`, null], [hint, DIM]])];
   }
 
-  // A left click on the breadcrumb goes to that place, on the tab line to that view, on home's Levers
-  // line opens the Levers page as v does, on a row selects and opens it. The wheel moves the selection as the arrows do.
+  // A left click on the breadcrumb goes to that place, on the tab line to that view, on home's Levers line opens the
+  // Levers page as v does, on the Unblock line the map it names, on a row selects and opens it. The wheel moves the selection as the arrows do.
   function onMouse(b, x, y) {
     if (done || !layout || cmd != null || picking || ask || resolveOpen() || actOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
@@ -1757,9 +1755,10 @@ export function interactive({
       const p = hit(tabParts());
       if (!p) return;
       setTab(p.id);
-    } else if (line === layout.levers) {
+    } else if (layout.links.some((l) => l.line === line)) {
+      const { link, slug } = layout.links.find((l) => l.line === line);
       drop = null; menu = null; fb.close();
-      openLevers();
+      if (link === 'levers') levers.open(); else if (slug) maps.open(slug);
     } else {
       const i = line - layout.pinned + layout.top - layout.first;
       if (line < layout.pinned || line >= layout.pinned + layout.room || i < 0 || i >= layout.rows) return;
@@ -1838,22 +1837,6 @@ export function interactive({
     then(code);
   }
 
-  // Opens the Levers page, rebuilding it first (leversWith, in the background) when it is due; the
-  // message says what happened. desk-q stays open.
-  function openLevers() {
-    const p = pageState({ now: clock() });
-    if (!leversDue(p)) { msg = openLeversPage(p, opener, undefined, leversAt); return; }
-    if (leversBusy) { msg = 'Still updating Levers…'; return; }
-    leversBusy = true;
-    msg = 'Updating Levers…';
-    leversWith(ended(() => {
-      leversBusy = false;
-      if (done) return;
-      msg = openLeversPage(pageState({ now: clock() }), opener, p.builtAt, leversAt);
-      draw();
-    }));
-  }
-
   // A change, then the queues reread so the screen shows it; the message stays until the next view.
   function act(v) {
     try { widen(v.kind === 'workers'); msg = unheld(() => apply(repos, v)); } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); }
@@ -1871,7 +1854,7 @@ export function interactive({
       if ((scope != null || widening) && (w == null || !here())) widen(true);
       const v = target(repos, words);
       if (v.kind === 'supervisor' || LOCAL_KINDS.includes(v.kind)) act(v);
-      else if (v.kind === 'levers') openLevers();
+      else if (v.kind === 'levers') levers.open();
       else if (v.kind === 'parks') msg = `Parks by cause prints as text: run desk-q ${words.join(' ')} in a shell.`;
       else if (v.kind === 'resolve') startResolve(v);
       else if (isWrite(v)) {
@@ -1934,7 +1917,7 @@ export function interactive({
       const next = ok[ok.findIndex(([id]) => id === tab) + (key.name === 'left' ? -1 : 1)];
       if (next) setTab(next[0]);
     } else if (hasTabs() && viewNo >= 0) setTab(VIEWS[viewNo][0]);
-    else if (hasTabs() && str === 'w') setTab('timeline');
+    else if (hasTabs() && str === 'w') { if (view.kind === 'repo') maps.open(repoOf(view.slug)?.slug ?? view.slug); else setTab('timeline'); }
     else if (view.kind === 'epic' && moveVerb) msg = REORDER_IN_REPO;
     else if (hasTabs() && tab !== 'queue' && moveVerb) msg = REORDER_HERE;
     else if (queueView && moveVerb) {
@@ -1989,7 +1972,7 @@ export function interactive({
       if (state === 'loaded') { ask = { name: r.repo, v: { ...v, op: 'off' } }; msg = ''; }
       else if (state) act({ ...v, op: 'on' });
     }
-    else if (str === 'v' && view.kind === 'overview' && tab === 'queue') openLevers();
+    else if (str === 'v' && view.kind === 'overview' && tab === 'queue') levers.open();
     else if ((str === 'h' || str === 'H') && view.kind === 'overview' && tab === 'queue') {
       // h hides the ▲ notes on Home now, keeping when each already hidden was; H shows every one again.
       const at = Date.now(), hidden = readHidden(at), keys = screen?.warnings ?? [];
@@ -2040,7 +2023,7 @@ export function interactive({
   home0 = view; tab0 = tab;
   if (resume?.view) { ({ view, sel = 0, selId = null, scroll = null, checkin = false, zoom = 'auto', details = false } = resume); tab = VIEWS.some(([id]) => id === resume.tab) ? resume.tab : tab; stack.splice(0, stack.length, ...(resume.stack ?? [])); unfold = new Set(resume.unfold ?? []); keepTab(); }
   const restarts = restartControl({ clock, idleMs, check: restartCheck, restart, args: startArgs, failed: resume?.failed, leave: (then) => finish(0, then), say: (m) => { msg = m; draw(false); }, done: () => done,
-    busy: () => !!(help || cmd != null || ask || picking || adding || drop || menu || fb.order || resolving || acting || admitting || saving || leversBusy || goChecking),
+    busy: () => !!(help || cmd != null || ask || picking || adding || drop || menu || fb.order || resolving || acting || admitting || saving || levers.busy() || maps.busy() || goChecking),
     state: () => ({ view, stack: [...stack], tab, sel, selId, scroll, checkin, zoom, details, unfold: [...unfold] }) }); msg = restarts.note ?? msg;
   // A sequence cut short reaches readline only once onData has waited PARTIAL_MS for the rest of it,
   // so readline waits no longer than that again before taking what it has.

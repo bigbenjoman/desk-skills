@@ -24,6 +24,7 @@ const H = join(T, 'home');
 for (const d of ['bin', 'state', H]) mkdirSync(join(T, d), { recursive: true });
 writeFileSync(join(T, 'bin', 'codex'), `#!/usr/bin/env bash
 if [ "$1 $2" = "mcp list" ]; then echo '[]'; exit 0; fi
+if [ "$1 $2" = "exec --help" ]; then exit 0; fi
 if [ "$1" = login ]; then echo x >> "${T}/statuses"; [ -e "\${CODEX_HOME:-$HOME/.codex}/signed-out" ] && exit 1; exit 0; fi
 m="$(printf '%s\\n' "$@" | grep -A1 -x -- -m | tail -1)"
 echo "provider: openai" >&2

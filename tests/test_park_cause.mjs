@@ -143,8 +143,13 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
   t('a new park takes the worker\'s own lacks', j([own.cause, own.lacks]), j([HUMAN_CAPABILITY, 'gh workflow run e2e.yml']));
   const other = newPark('out of fix tries', D(30, 9));
   t('a park of another cause carries no lacks field', j([other.cause, 'lacks' in other]), j(['fix-try cap', false]));
-  t('park arguments take --lacks out of the question', j(parkArgs(['--lacks', 'secrets', 'need', 'the', 'key'])), j({ question: 'need the key', kind: null, lacks: 'secrets' }));
-  t('park arguments take --kind and --lacks together', j(parkArgs(['--kind', 'host', 'q', '--lacks', 'sign-in'])), j({ question: 'q', kind: 'host', lacks: 'sign-in' }));
+  t('park arguments take --lacks out of the question', j(parkArgs(['--lacks', 'secrets', 'need', 'the', 'key'])), j({ question: 'need the key', kind: null, lacks: 'secrets', act: null }));
+  t('park arguments take --kind and --lacks together', j(parkArgs(['--kind', 'host', 'q', '--lacks', 'sign-in'])), j({ question: 'q', kind: 'host', lacks: 'sign-in', act: null }));
+  const coded = parkArgs(['--act', 'requeue', 'stopped: requeue it']);
+  t('park arguments take --act, which the park keeps', j([coded.question, newPark(coded.question, D(30, 9), null, null, coded.act).act, newPark('q', D(30, 9)).act ?? null]), j(['stopped: requeue it', 'requeue', null]));
+  let bad = null;
+  try { parkArgs(['--act', 'dance', 'q']); } catch (e) { bad = e.message; }
+  t('and refuse one that is no code', bad, 'bad park act "dance" (want a code of step-acts.mjs)');
   t('park arguments without --lacks give null', parkArgs(['a', 'question']).lacks, null);
   let why = '';
   try { parkArgs(['--lacks', '', 'q']); } catch (e) { why = e.message; }

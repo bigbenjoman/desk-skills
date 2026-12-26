@@ -683,6 +683,7 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   const r = withNoIo(() => decideDeadlines({ tickets: { A: a, H: h }, at: at(2 * LIMIT + 1), dry: false }));
   t('the decision starts no process and writes nothing', j([r.threw, r.calls]), j([null, []]));
   t('it sets each ticket\'s waits and says each escalation', j(r.out.map((x) => `${x.type} ${x.key}`)), j(['report A', 'set A', 'report H', 'set H']));
+  t('DS-1861 AC2 no merge answer is a step on the ticket\'s PR, its assignee\'s to take; a handoff not started is the person\'s own queue\'s', j(r.out.filter((x) => x.type === 'report').map((x) => [x.key, x.cause, x.whose === true])), j([['A', 'step', true], ['H', 'step', false]]));
   t('a wait kept on another stage is a new one', nextWaits(handedOff('H', { handoff_stage: 7, waits: h.waits }), at(31)).waits.handoff.since, at(31));
 }
 

@@ -13,8 +13,10 @@ import {
 } from '../desk/bin/cloud-worker.mjs';
 import { launchEvidence, launchLines } from '../desk/bin/model-router-evidence.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import {
   abandonCloud,
+  cloudFixHead,
   listForArchive,
   repoCloudGap,
   sendCloudFix,
@@ -113,6 +115,7 @@ const cloudCtx = (state, extra = {}) => {
     shOut: (cmd, args) => (cmd === 'gh' ? { ok: true, out: j({ headRefOid: 'abc1234def' }) }
       : { ok: false, out: 'fatal: path \'.claude/settings.json\' does not exist in \'origin/main\'' }),
     sh: () => '',
+    UNREADS: prUnreads(() => null),
     leverFor: () => null,
     handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: null }),
     sayWait: (cause, line) => rec.waits.push([cause, line]),
@@ -144,7 +147,7 @@ calls();
   const { ctx, rec } = cloudCtx(state);
   spawnCloud(ctx, { key: 'K-1', branch: 'task/K-1-x' }, pick);
   t('DS-1856 a cloud ticket is parked before it is marked running', `${rec.running.length} ${ctx.report.parked.length} ${calls().length}`, '0 1 0');
-  t('DS-1856 its park names the policy hold', rec.q.some((a) => a[0] === 'park' && a[2].includes('fixed non-Fable model cannot be verified')), true);
+  t('DS-1856 its park names the policy hold', rec.q.some(([verb, , flag, act, why]) => verb === 'park' && flag === '--act' && act === 'requeue' && why.includes('fixed non-Fable model cannot be verified')), true);
   t('DS-1856 no cloud slot or launch evidence was consumed', `${ctx.cloudSpawned} ${ctx.runningKeys.has('K-1')} ${launchLines(state, 'K-1').length}`, '0 false 0');
 }
 
@@ -174,7 +177,7 @@ calls();
 {
   const { ctx, rec } = cloudCtx(stateDir(), { leverFor: (name) => name === 'effort' });
   spawnCloud(ctx, { key: 'K-1', branch: 'task/K-1-x' }, pick);
-  t('AC2 an effort-pinned ticket parks with the merge-base\'s line', rec.q.length === 1 && rec.q[0][0] === 'park' && rec.q[0][2].startsWith('cloud worker did not start — '), true);
+  t('AC2 an effort-pinned ticket parks, to be requeued, with the merge-base\'s line', rec.q.length === 1 && j(rec.q[0].slice(0, 4)) === j(['park', 'K-1', '--act', 'requeue']) && rec.q[0][4].startsWith('cloud worker did not start — '), true);
   t('AC2 and starts nothing', `${rec.running.length} ${calls().length}`, '0 0');
 }
 
@@ -319,6 +322,18 @@ const fix = { try: 1, of: 3, kind: 'review', pr: 12 };
   t('AC4 listing it again keeps one row', `${listForArchive(ctx, tk)} ${readPending(ctx.state).length}`, `its cloud session ${URL} is recorded abandoned, and needs-you asks you to archive it 1`);
   t('AC4 one with no URL recorded is marked but not listed', listForArchive(ctx, { key: 'K-7', cloud: { session: SESSION } }), `its cloud session ${SESSION} is recorded abandoned`);
   t('AC4 and sends nothing', calls().length, 0);
+}
+
+// DS-1942 AC3: the head read before a fix try goes out. A failure is noted though the PR's status answered
+// in the same pass, and a head read ends it.
+{
+  const tk = { key: 'K-8', fix: { ...fix, pr: 12 } };
+  const { ctx } = cloudCtx(stateDir(), { shOut: () => ({ ok: false, out: 'gh: x\nHTTP 502' }) });
+  ctx.UNREADS.got({ key: 'K-8', pr: 12 });
+  t('DS-1942 AC3 a failed head read is said to its caller and noted as unread', j([cloudFixHead(ctx, tk), [...ctx.UNREADS.notes]]),
+    j([{ why: 'HTTP 502' }, [['K-8', { pr: 12, draft: false, hold: null, why: 'HTTP 502' }]]]));
+  ctx.shOut = () => ({ ok: true, out: '{"headRefOid":"abc"}' });
+  t('DS-1942 AC3 one that answers drops the note', j([cloudFixHead(ctx, tk), ctx.UNREADS.notes.size, ctx.UNREADS.read.has('12')]), j([{ head: 'abc' }, 0, true]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

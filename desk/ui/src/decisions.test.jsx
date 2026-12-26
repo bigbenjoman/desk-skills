@@ -120,6 +120,13 @@ describe('Decisions', () => {
     expect(said()).toEqual(['Running', 'Ready', 'Unknown']);
   });
 
+  it('DS-1861: a ticket whose step is someone else\'s reads as waiting on them, not as Needs you', async () => {
+    const tickets = { [SLUG]: [{ key: 'DS-1', state: 'needs', group: 'fyi', owner: 'Chris Anthony' }, { key: 'DS-2', state: 'needs', group: 'needs', owner: null }] };
+    render(<Decisions snapshot={{ at: at(10, 8), repos: REPOS, tickets }} go={vi.fn()} get={async () => json(TWO)} />);
+    await screen.findByText(/3 since/);
+    expect([...document.querySelectorAll('[data-disposition]')].map((x) => x.textContent)).toEqual(['Waiting on Chris Anthony', 'Needs you', 'Unknown']);
+  });
+
   it('DS-1881 AC3: a call arriving keeps focus on the control it was on, and the table where it was scrolled', async () => {
     const answers = [TWO, { ...TWO, items: [call(9, 'DS-9', 9, 40), ...TWO.items] }];
     const get = async () => json(answers.shift());

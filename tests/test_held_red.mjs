@@ -23,9 +23,11 @@ mkdirSync(join(T, 'home'), { recursive: true });
 const { cloudFixMsg } = await import('../desk/bin/cloud-worker.mjs');
 const { mergeFixRows } = await import('../desk/bin/config-schema.mjs');
 const { WORKER_COMMAND_IDS } = await import('../desk/bin/desk-env.mjs');
-const { heldCheckWords, heldChecks, needText, prWhy, shownState } = await import('../desk/bin/desk-q-model.mjs');
+const { heldCheckWords, heldChecks } = await import('../desk/bin/desk-q-merge-holds.mjs');
+const { needText, prWhy, shownState } = await import('../desk/bin/desk-q-model.mjs');
 const { fixBrief, fixCall, fixTask, formatScope } = await import('../desk/bin/fix-tries.mjs');
 const { evaluateGate } = await import('../desk/bin/gate.mjs');
+const { prUnreads } = await import('../desk/bin/pass/pr-unread.mjs');
 const { FORMAT_REFUSAL, updateBranch } = await import('../desk/bin/pass/undraft-run.mjs');
 
 const CONF = join(T, 'desk-config.json');
@@ -144,7 +146,7 @@ t('AC2 §4 Codegen with no check mapped to codegen runs nothing', rows({ 'codege
 t('AC2 a check mapped to codegen with §4 Codegen none runs nothing', rows({ 'codegen-cmd': ['none'], 'fix-checks': MAPPED }), '');
 t('AC2 nothing set', rows({}), '');
 const gh = [];
-const updCtx = (items) => ({ E: { configValues: () => items, isNone: (v) => /^none$/i.test(String(v).trim()) }, previewSlot: () => ({}), keepSlot() {}, freeSlot() {}, facts: { confirm: () => null }, GH_REPO: 'acme/desk', shOut: (...a) => { gh.push(a); return { ok: true, out: '' }; } });
+const updCtx = (items) => ({ E: { configValues: () => items, isNone: (v) => /^none$/i.test(String(v).trim()) }, previewSlot: () => ({}), keepSlot() {}, freeSlot() {}, facts: { confirm: () => null }, UNREADS: prUnreads(() => null), GH_REPO: 'acme/desk', shOut: (...a) => { gh.push(a); return { ok: true, out: '' }; } });
 const refused = updateBranch(updCtx(['node tests/import_order.mjs --fix desk/bin/*.mjs']), behindTk, 2382, 'fix/x');
 t('AC2 the pass runs no gh pr update-branch where §4 Format is set', `${refused.ok} ${gh.length}`, 'false 0');
 t('AC2 and says why', refused.out, FORMAT_REFUSAL);

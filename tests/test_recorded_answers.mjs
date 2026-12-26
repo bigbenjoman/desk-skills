@@ -101,7 +101,7 @@ function batch(key, p) {
     'it asks for a step its worker cannot run (ensure-grader-image.sh)');
   t('AC3 an ac-change park, named as AUTOPILOT_PARK_CAPABILITY names it, says so', R.neverApplies(park(SINCE, { capability: 'ac-change' })), 'it proposes changing the ticket\'s acceptance criteria');
   t('AC3 a park whose worker named no capability is not held by it', R.neverApplies(park(SINCE, { capability: 'none' })), null);
-  t('AC3 one the ask gate puts to the person says so', R.neverApplies(park(SINCE, { gate: { asked: true, why: 'a deploy is always asked' } })), 'the ask gate puts it to you (a deploy is always asked)');
+  t('AC3 one the ask gate puts to the person says so', R.neverApplies(park(SINCE, { gate: { asked: true, why: 'a deploy is always asked' } })), 'the ask gate asks it afresh (a deploy is always asked)');
   t('AC3 a product call is never default', R.neverApplies(park(SINCE, { recommends: call('product') })), 'its product call is one desk never takes for you');
   t('AC3 an ask category named only in the answer still blocks it', R.neverApplies(park(SINCE), 'yes, refund the customer £40') != null, true);
 }

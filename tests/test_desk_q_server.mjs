@@ -5,6 +5,7 @@
 // repos under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT. One batch is handed to the supervisor, so a
 // read of the files runs launchctl (a fake one on PATH, which also stands in for git and systemctl and
 // notes each start in a log). Nothing touches your real ~/.claude, ~/.config/desk or state.
+import { cleanEnv, dropLogin } from './desk_q_env.mjs';
 import {
   call as callPort,
   freePort,
@@ -44,12 +45,12 @@ mkdirSync(SHIMS);
 // Each start is logged only where SHIM_LOG is set: in the desk-q runs, not in this process's server.
 for (const b of ['git', 'launchctl', 'systemctl']) writeFileSync(join(SHIMS, b), `#!/bin/sh\n[ -n "$SHIM_LOG" ] && echo "${b} $*" >> "$SHIM_LOG"\nexit 1\n`, { mode: 0o755 });
 for (const k of Object.keys(process.env)) if (k.startsWith('DESK_') || k.startsWith('AUTOPILOT_')) delete process.env[k];
-Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
+Object.assign(dropLogin(), { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
   DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), DESK_LOCK_DIR: join(T, 'locks'), DESK_UI_TEST_PORT: String(PORT), PATH: `${SHIMS}:${process.env.PATH}`, NO_COLOR: '1',
   // Free memory pinned: the machine line prints it and works "room for N more" out from it, so a live
   // reading that moved between two runs would change figures the comparisons below say must match.
   DESK_MEM_AVAIL_GB: '64' });
-const env = { ...process.env };
+const env = cleanEnv();
 mkdirSync(env.DESK_LOCK_DIR, { recursive: true });
 writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 const TOKEN_FILE = join(env.DESK_CONFIG_ROOT, 'ui-token');

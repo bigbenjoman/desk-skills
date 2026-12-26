@@ -89,6 +89,6 @@ if (isMain) {
   const { lines, asks } = adoptedWrapUp({ key, pr: Number(pr), ticket, perm, review: cfg('review-state'), done: cfg('done-state'), inProgress: cfg('in-progress-state') });
   for (const l of lines) console.log(l);
   for (const a of asks) {
-    try { addAsk(E.repoStateOf(state), a); } catch (e) { console.log(`it could not be put on needs-you (${last(e.message)}): ${a}`); }
+    try { addAsk(E.repoStateOf(state), a, Date.now(), { on: key }); } catch (e) { console.log(`it could not be put on needs-you (${last(e.message)}): ${a}`); }
   }
 }

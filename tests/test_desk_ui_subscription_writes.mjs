@@ -1,11 +1,11 @@
-// suite: desk-ui subscription writes (POST /api/repos/<slug>/subscription, POST /api/logins: desk-env's
+// suite: desk-ui subscription writes (PUT /api/repos/<slug>/coding, POST /api/logins: desk-env's
 // commands, its refusals as written, the add-subscription sign-in and the change stream told at once)
 // layer: L1
 // covers: desk/bin/desk-ui.mjs
 // The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, with DESK_UI_TEST_BIN
 // holding a desk-env.mjs stub that records its argv and answers as ctl.json says, and a stub in place of
 // osascript, so no Terminal opens and nothing touches your real subscriptions or configs.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
@@ -71,28 +71,29 @@ const srv = makeServer({ p: PORT, log: () => {},
 await new Promise((r) => srv.listen(PORT, '127.0.0.1', r));
 const ex = await call('POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
 const auth = { Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
-const post = async (path, body) => { const r = await call('POST', path, { headers: auth, body: JSON.stringify(body) }); let json = null; try { json = JSON.parse(r.text); } catch { /* not JSON */ } return { status: r.status, json }; };
+const write = async (method, path, body) => { const r = await call(method, path, { headers: auth, body: JSON.stringify(body) }); let json = null; try { json = JSON.parse(r.text); } catch { /* not JSON */ } return { status: r.status, json }; };
+const post = (path, body) => write('POST', path, body);
+const toDefault = (slug) => write('PUT', `/api/repos/${slug}/coding`, { subscription: 'default' });
 const settle = () => new Promise((r) => setTimeout(r, 400));
 
-// ---- AC1, AC2: a repo's pick and its undo run desk-env subscription set
-ctl({ 'subscription set': { stdout: 'acme__desk-skills: Subscription ops@studia.example (was default)\n' } });
+// ---- AC1, AC2: putting a repo back on the default runs desk-env subscription set (test_desk_ui_usage.mjs pins one)
+const SET = 'acme__desk-skills: coding default (was ops@studia.example)\n';
+ctl({ 'subscription set': { stdout: SET } });
 const b0 = builds;
-const r1 = await post('/api/repos/acme__desk-skills/subscription', { to: 'ops@studia.example' });
-t('AC1 a pin runs desk-env subscription set <slug> <email>', calls().at(-1), ['subscription', 'set', 'acme__desk-skills', 'ops@studia.example']);
-t('AC1 it answers 200 with desk-env\'s output and the repo\'s next pass', [r1.status, r1.json?.exit, r1.json?.stdout, 'next_pass_at' in (r1.json ?? {})],
-  [200, 0, 'acme__desk-skills: Subscription ops@studia.example (was default)\n', true]);
+const r1 = await toDefault('acme__desk-skills');
+t('AC2 it runs desk-env subscription set <slug> coding default', calls().at(-1), ['subscription', 'set', 'acme__desk-skills', 'coding', 'default']);
+t('AC1 it answers 200 with desk-env\'s output', [r1.status, r1.json?.exit, r1.json?.stdout], [200, 0, SET]);
 await settle();
 t('AC12 a write that took tells the change stream at once', builds > b0, true);
-const r2 = await post('/api/repos/acme__desk-skills/subscription', { to: 'default' });
-t('AC2 the undo runs the same command with default', [r2.status, calls().at(-1)], [200, ['subscription', 'set', 'acme__desk-skills', 'default']]);
+const ran = calls().length;
+t('DS-1884 AC3 the old pin by email, which could name another owner\'s, is gone and runs nothing', [(await post('/api/repos/acme__desk-skills/subscription', { to: 'ops@studia.example' })).status, calls().length], [405, ran]);
 
 // ---- AC7: desk's refusal of an off subscription, as written
 const OFF = "desk-env subscription set: ben@personal.example is off (claude work-3), so desk starts no new work on it: set it unused first (desk-env logins set claude work-3 unused); acme__studia-web's config is unchanged\n";
 ctl({ 'subscription set': { exit: 4, stdout: '', stderr: OFF } });
-await settle(); // the undo's rebuild
 const b7 = builds;
-const r7 = await post('/api/repos/acme__studia-web/subscription', { to: 'ben@personal.example' });
-t('AC7 a refused pin is 409 with desk\'s text as written', [r7.status, r7.json], [409, { exit: 4, stdout: '', stderr: OFF, next_pass_at: null }]);
+const r7 = await toDefault('acme__studia-web');
+t('AC7 a refused pin is 409 with desk\'s text as written', [r7.status, r7.json], [409, { exit: 4, stdout: '', stderr: OFF }]);
 await settle();
 t('AC7 a refused write does not rebuild the stream', builds, b7);
 
@@ -115,10 +116,6 @@ ctl({});
 // Nothing outside the fixed commands runs.
 const before = calls().length;
 for (const [name, path, body] of [
-  ['a repo that is not configured', '/api/repos/nope/subscription', { to: 'default' }],
-  ['a to that reads as a flag', '/api/repos/acme__desk-skills/subscription', { to: '--json' }],
-  ['a to that is not an email', '/api/repos/acme__desk-skills/subscription', { to: 'work-2' }],
-  ['a field the route does not take', '/api/repos/acme__desk-skills/subscription', { to: 'default', slug: 'x' }],
   ['an op desk-env has but Desk does not offer', '/api/logins', { op: 'fee', tool: 'claude', name: 'work-2' }],
   ['a tool that is neither', '/api/logins', { op: 'remove', tool: 'gpt', name: 'work-2' }],
   ['a Codex subscription, which Desk does not change', '/api/logins', { op: 'set', tool: 'codex', name: 'default', rule: 'off' }],
@@ -163,6 +160,31 @@ await post('/api/logins', { op: 'add', tool: 'claude' });
 ctl(listing([{ tool: 'claude', name: 'login-2', configDir: dir, state: 'not set up', liveEmail: 'ben@studia.example', pinnable: false, sameAs: 'work-1' }]));
 const same = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
 t('AC11 signed in to an account another login has fails, naming it', [same.json?.state, same.json?.why, same.json?.same_as, same.json?.email], ['failed', 'same', 'work-1', 'ben@studia.example']);
+// DS-1884 AC3: the same, where work-1 is another owner's: only their (made-up) Models snapshot names it.
+{
+  const { publish } = await import('../desk/bin/models-store.mjs');
+  const { modelsDir } = await import('../desk/bin/usage-files.mjs');
+  const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const at = new Date(clock - 60_000).toISOString();
+  const rec = (n, fields) => ({ id: id(n), version: 1, owner: 'employer', captured_at: at, ...fields });
+  const made = publish('employer', { v: 1, owner: 'employer', aliases: [], windows: [], observations: [],
+    models: [rec(1, { publisher: 'glint', release: 'pro', weight_licence: 'MIT', lifecycle: 'active' })],
+    routes: [rec(2, { model_id: id(1), provider: 'anthropic', path: 'glint/pro', harness: 'claude', harness_version: '1', effort: 'high', tools: ['Bash'], context: 200000, region: 'eu' })],
+    pools: [rec(3, { provider: 'anthropic' })],
+    entitlements: [rec(4, { route_id: id(2), pool_id: id(3), subscription: { kind: 'claude', name: 'work-1' }, source: 'subscriptions file', status: 'active', observed_at: at, expires_at: new Date(clock + 86_400_000).toISOString() })] }, { now: clock });
+  t('DS-1884 the made-up snapshot is sound', made.problems, []);
+  const ownerFile = join(process.env.DESK_CONFIG_ROOT, 'models-owner');
+  writeFileSync(ownerFile, 'acme\n');
+  await post('/api/logins', { op: 'add', tool: 'claude' });
+  t('DS-1884 AC3 signed in to another owner\'s account fails, naming neither their login nor its account', (await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' })).json,
+    { name: 'login-2', folder: '~/.claude-logins/login-2', state: 'failed', why: 'same', email: null, same_as: null });
+  await post('/api/logins', { op: 'add', tool: 'claude' });
+  ctl({ 'logins check': { exit: 4, stdout: '', stderr: 'logins: claude work-1 could not be checked\n' } });
+  const failed = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
+  t('DS-1884 AC3 nor does a check that fails name it', [failed.json?.why, /work-1/.test(JSON.stringify(failed.json))], ['check', false]);
+  rmSync(ownerFile);
+  rmSync(modelsDir('employer'), { recursive: true });
+}
 await post('/api/logins', { op: 'add', tool: 'claude' });
 ctl({ 'logins check': { exit: 4, stdout: '', stderr: 'logins: the subscriptions file has rows desk cannot read\n' } });
 const bad = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });

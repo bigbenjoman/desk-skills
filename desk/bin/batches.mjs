@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { heldFile } from './build-memo.mjs';
 import { cutText } from './cut-text.mjs';
@@ -44,7 +45,9 @@ export function sweepSkip(b, q, grant) {
   if (!grant?.by) return `no merge grant: ${grant?.why}`;
   return null;
 }
-const beingArchived = (b) => existsSync(join(b.state, 'archive-driver-stopped.json'));
+// The marker `batch.mjs archive` leaves in state folder `state` once it has stopped the batch's driver.
+export const archiveMarker = (state) => join(state, 'archive-driver-stopped.json');
+const beingArchived = (b) => existsSync(archiveMarker(b.state));
 // The base that batch `b` with queue `q` keeps from the driver's light loops, handed over or not, or null
 // where it keeps none: it has no tickets, or is being archived. `home` is the repo's default branch.
 export const liveBase = (b, q, home) => (Object.keys(q?.tickets ?? {}).length && !beingArchived(b)
@@ -200,11 +203,24 @@ export function useTicketBatch(key, env = process.env) {
 // A PR's state: OPEN, MERGED or CLOSED, or null when it cannot be read. A merged or closed one stays so,
 // and is not asked again.
 const shut = new Map();
+// The kept PR reads that answer every PR read here: a pass's own (viewPrsBy, `view(n, fields)` -> the PR's
+// fields, throwing where unread), or, for a script a pass started, that pass's (readAsPass,
+// pass/child-reads.mjs). Null for any other script, which reads GitHub itself.
+let passView = null;
+export const viewPrsBy = (view) => { passView = view; };
+export async function readAsPass() {
+  if (!process.env.DESK_PASS_READS) return null;
+  const { childReads } = await import('./pass/child-reads.mjs');
+  const reads = childReads(E.ghRepo);
+  passView = reads?.view ?? null;
+  return reads;
+}
 // One field of PR `n`, or '' when it cannot be read.
-function prField(n, field) {
+function prField(n, field, path = field) {
+  if (passView) { try { return passView(n, 'state,mergedAt')[field] ?? ''; } catch { return ''; } }
   let repo;
   try { repo = E.ghRepo(); } catch { return ''; }
-  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', field, '--jq', `.${field}`], { encoding: 'utf8' });
+  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', field, '--jq', `.${path}`], { encoding: 'utf8' });
   return r.status === 0 ? r.stdout.trim() : '';
 }
 export function prState(n) {
@@ -217,6 +233,8 @@ export function prState(n) {
 export const prOpen = (n) => !['MERGED', 'CLOSED'].includes(prState(n));
 // When PR `n` merged, or null.
 export const prMergedAt = (n) => prField(n, 'mergedAt') || null;
+// The commit PR `n` merged as, or null. A pass's kept reads do not hold it, so there it is null.
+export const prMergeCommit = (n) => { const oid = prField(n, 'mergeCommit', 'mergeCommit.oid'); return /^[0-9a-f]{40}$/.test(oid) ? oid : null; };
 // Ticket t's own PR as the queue records it, asking GitHub nothing: 'MERGED' or 'CLOSED' once the
 // ticket is finished on record (batch-state.mjs ticketFinished), else null and the caller reads it. A
 // PR the pass still owes a reopen is read: it may be open again. Only t's own record answers, so a
@@ -283,14 +301,14 @@ export function lastPromotion(tickets, mergedAt) {
 
 // Whether a feature batch's last promotion PR has merged, so it takes no more tickets: as a pass
 // recorded it (pass/promotion-pr.mjs nextPromotion), or with every ticket merged before it. GitHub is asked only
-// when no pass has recorded it.
+// when no pass has recorded it, through `state(n)` and `mergedAt(n)`.
 export const lastPromotionRecorded = (q) => q?.promotion?.pr != null && (q.promotion.merged ?? []).some((m) => String(m.pr) === String(q.promotion.pr));
-function promoted(q) {
+function promoted(q, { state = prState, mergedAt = prMergedAt } = {}) {
   const p = q?.promotion?.pr;
   if (p == null) return false;
   if (lastPromotionRecorded(q)) return true;
   const r = recordedPromotion(q);
-  return (r ? true : prState(p) === 'MERGED') && lastPromotion(q.tickets, r?.mergedAt ?? prMergedAt(p));
+  return (r ? true : state(p) === 'MERGED') && lastPromotion(q.tickets, r?.mergedAt ?? mergedAt(p));
 }
 
 // The environment that points queue.mjs and triage.sh at named batch `b` (listBatches), whatever this
@@ -321,7 +339,30 @@ const finishedBy = (q, open) => {
   const any = rows.length > 0 || Object.keys(archivedOf(q)).length > 0;
   return !q.base && any && rows.every((t) => t.state === 'done') && !rows.some((t) => t.result?.pr != null && open(t));
 };
-export const finished = (q) => finishedBy(q, (t) => ticketPrOpen(t));
+export const finished = (q, state = prState) => finishedBy(q, (t) => ticketPrOpen(t, state));
+// The PRs of queue `q`'s done tickets still open as far as its record says, asking GitHub nothing: no
+// merge or close recorded on the ticket (recordedState) or in the pass's last read of the PR. -> ['#12', …]
+const unmergedOnRecord = (q) => ownRows(q)
+  .filter((t) => t.state === 'done' && t.result?.pr != null && !recordedState(t) && !['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state))
+  .map((t) => `#${t.result.pr}`);
+// What makes a batch the same batch: its name and every ticket's state. A new batch, or a ticket
+// admitted or requeued into an idle one, changes it.
+export function batchFingerprint(q) {
+  const rows = Object.values(q?.tickets ?? {}).map((t) => `${t.key}=${t.state}`).sort();
+  return createHash('sha1').update(JSON.stringify([q?.batch ?? null, rows])).digest('hex');
+}
+// Whether the last pass of the batch at `state`, with queue `q`, found it idle, and it has not changed since
+// (supervisor.json `idle`). That pass read each of its tickets' PRs merged or closed on GitHub, which the
+// queue may not record yet, so nothing there waits on the merge driver.
+export function foundIdle(state, q) {
+  try { return idleAs(JSON.parse(readFileSync(join(state, 'supervisor.json'), 'utf8')), q); } catch { return false; }
+}
+// foundIdle's rule, for a caller that holds the batch's supervisor.json, `s`.
+export const idleAs = (s, q) => Boolean(s.idle) && s.idle === batchFingerprint(q);
+// The PRs of batch `b` (queue `q`, merge grant `grant`) that wait on the repo's merge driver: the unmerged
+// ones on its record, where the driver's sweep covers it (sweepSkip) and its last pass did not find it idle
+// (foundIdle). A batch the sweep leaves out has no driver promised it. -> ['#12', …]
+export const driverOwed = (b, q, grant) => (sweepSkip(b, q, grant) || foundIdle(b.state, q) ? [] : unmergedOnRecord(q));
 // finished as the queue records it, asking GitHub nothing, for a caller that runs on every refresh: a PR
 // the queue does not record as merged or closed counts as open.
 export const finishedOnRecord = (q) => finishedBy(q, (t) => !ticketFinished(t));
@@ -391,11 +432,12 @@ export function copiesElsewhere(key, slug, copies = queuedCopies(), site = slug 
 export const copyWhere = (c) => (c.name ? `batch ${c.name} of ${c.ghRepo}` : `${c.ghRepo}'s standing batch`);
 
 // Whether the named batch `name` is listed, readable, not finished, and not past its last promotion.
-export function liveBatch(name) {
+// `reads` ({ state(n), mergedAt(n) }, prState's and prMergedAt's shapes) is a caller's own PR reads.
+export function liveBatch(name, reads = {}) {
   let b;
   try { b = listBatches().find((x) => x.name === name); } catch { return false; }
   const { q } = b ? peek(b) : {};
-  return !!q && !finished(q) && !promoted(q);
+  return !!q && !finished(q, reads.state) && !promoted(q, reads);
 }
 
 // The live named batch on branch `branch`, where a ticket is admitted alone onto a feature base (intake.mjs

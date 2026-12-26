@@ -237,8 +237,9 @@ export function handoffTarget({ worktree, branch, land = null }) {
 // The ticket's own open PR as { number, head, recorded }, or null. Its recorded PR (`pr`) when that one
 // is open, read by its number, else the one open PR whose title or head branch names `key`; a fork's PR
 // is never its own. `recorded` says which, since an unrecorded one is only a PR naming the ticket;
-// `naming: false` reads only the recorded one. Its read is bounded as a remote git call is.
-export function openPrOf({ key, pr = null, repo, worktree, naming: byName = true }) {
+// `naming: false` reads only the recorded one. Its read is bounded as a remote git call is. `view(n, fields)`
+// reads the recorded one in gh's place, a throw where unread (a pass's kept reads, batches.mjs readAsPass).
+export function openPrOf({ key, pr = null, repo, worktree, naming: byName = true, view = null }) {
   const gh = (...a) => {
     try {
       return JSON.parse(execFileSync('gh', [...a, ...(repo ? ['--repo', repo] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: REMOTE_GIT_MS, ...(worktree && existsSync(worktree) ? { cwd: worktree } : {}) }) || 'null');
@@ -247,7 +248,9 @@ export function openPrOf({ key, pr = null, repo, worktree, naming: byName = true
   const ownOpen = (p) => p?.headRefName && !p.isCrossRepository && (p.state == null || p.state === 'OPEN');
   const as = (p, recorded) => ({ number: Number(p.number), head: String(p.headRefName), recorded });
   if (pr != null) {
-    const v = gh('pr', 'view', String(pr), '--json', 'number,state,headRefName,isCrossRepository');
+    const FIELDS = 'number,state,headRefName,isCrossRepository';
+    const kept = () => { try { return view(pr, FIELDS); } catch { return null; } };
+    const v = view ? kept() : gh('pr', 'view', String(pr), '--json', FIELDS);
     if (ownOpen(v)) return as(v, true);
   }
   if (!byName) return null;

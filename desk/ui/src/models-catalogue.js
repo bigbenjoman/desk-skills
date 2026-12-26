@@ -1,19 +1,19 @@
 // What the Models screen says of the catalogue GET /api/models gives (desk-ui-models.mjs): which models a
 // choice, a search and the filters keep, and each figure in words. Every score is the server's, and so is the
 // order, but for a filter that leaves a model another best effort (rowsOf).
-import { listed, plural } from './words.js';
+import { capital, listed, plural } from './words.js';
 
 // desk's own (desk/bin/config-schema.mjs EFFORTS, models-store.mjs effortAt), which the window cannot import;
 // tests/test_desk_ui_models.mjs holds the two to the same answers.
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const EFFORT_WORD = { xhigh: 'XHigh' };
-export const effortName = (e) => (e == null ? 'No effort set' : EFFORT_WORD[e] ?? `${e[0].toUpperCase()}${e.slice(1)}`);
+export const effortName = (e) => (e == null ? 'No effort set' : EFFORT_WORD[e] ?? capital(e));
 export const effortAt = (e) => (e == null ? EFFORTS.length + 1 : EFFORTS.includes(e) ? EFFORTS.indexOf(e) : EFFORTS.length);
 export const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || String(a.effort).localeCompare(String(b.effort));
 export const nameAt = (m, e, join = ' · ') => (e?.effort == null ? m.release : `${m.release}${join}${effortName(e.effort)}`);
 
 // ---- figures -----------------------------------------------------------------------------------------
-const round = (n) => String(Number(n.toFixed(1)));
+export const round = (n) => String(Number(n.toFixed(1)));
 export const indexText = (e) => (e?.coding_index == null ? 'No index' : round(e.coding_index));
 // A cost in pounds, or null where nothing gives a rate for its currency.
 export const poundsOf = (e, fx) => {
@@ -44,7 +44,9 @@ export const PLAN = { claude: 'Claude plan', codex: 'Codex plan', 'opencode-go':
 const PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
 const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 export const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
-const uniq = (xs) => [...new Set(xs)];
+export const providerName = (p) => PROVIDER[p] ?? p;
+export const planLabel = (p) => `${PLAN[p.kind] ?? p.kind}${p.plan ? ` · ${p.plan}` : ''}`;
+export const uniq =(xs) => [...new Set(xs)];
 export const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
 // The routes its plan, a search and the filters go by: those that can be run where one can, so a model that can be
 // never names a plan it cannot be run on.
@@ -82,7 +84,10 @@ export function verdictOf(l, agents = 8) {
   if (l.verdict === 'too_slow') return { word: 'Too slow', tone: 'warn' };
   if (l.verdict === 'too_big') return { word: 'Too big', tone: 'warn' };
   if (l.verdict === 'fast_no_score') return { word: 'Fast, no score', tone: 'plain' };
-  return { word: l.total_tokens_per_second == null ? 'Not tested' : l.tested_agents === agents ? 'Memory not known' : `Not tested at ${agents}`, tone: 'plain' };
+  if (l.total_tokens_per_second == null) return { word: 'Not tested', tone: 'plain' };
+  if (l.tested_agents !== agents) return { word: `Not tested at ${agents}`, tone: 'plain' };
+  // With its memory known, what a run lacks is its build, its context per agent or its source.
+  return { word: l.weights_gb == null || l.context_gb == null ? 'Memory not known' : 'Details not given', tone: 'plain' };
 }
 // The Ranked view's short form: its verdict, and the figure behind it.
 export function localBrief(m, l) {
@@ -112,8 +117,8 @@ const FRESH = [`Read in the last ${OLD_DAYS} days`, 'Older'];
 // effort, meets every one chosen: a plan and a region on two different routes are not a way to run it.
 export const FIELDS = [
   { id: 'state', label: 'Availability', of: (m) => [availability(m)] },
-  { id: 'provider', label: 'Provider', route: (r) => [PROVIDER[r.provider] ?? r.provider] },
-  { id: 'plan', label: 'Subscription', route: (r) => r.plans.map((p) => `${PLAN[p.kind] ?? p.kind}${p.plan ? ` · ${p.plan}` : ''}`) },
+  { id: 'provider', label: 'Provider', route: (r) => [providerName(r.provider)] },
+  { id: 'plan', label: 'Subscription', route: (r) => r.plans.map(planLabel) },
   { id: 'licence', label: 'Weight licence', of: (m) => [m.weights === 'closed' ? 'Closed weights' : m.weight_licence ?? NONE] },
   { id: 'effort', label: 'Effort', effort: (e) => [effortName(e.effort)] },
   { id: 'harness', label: 'Measured in', effort: (e) => [harnessName(e.harness) ?? NONE] },

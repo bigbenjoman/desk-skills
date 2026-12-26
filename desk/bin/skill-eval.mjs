@@ -20,6 +20,7 @@
 // With --finders it is the finder eval instead (finder-eval.mjs): reviewed PRs replayed at their
 // recorded heads through review seats, each scored on recall of known P0 and P1 findings and false
 // positives after refutation, against the eval file's pass rule.
+import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -218,7 +219,7 @@ export function runEval(opts, log = () => {}) {
       mkdirSync(cwd, { recursive: true });
       log(`run ${task.id} (${arm})`);
       const proc = spawnSync('claude', claudeArgs({ prompt: task.prompt, arm, skill, budget: opts.budget, model: opts.model }), {
-        cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
+        cwd, env: { ...process.env, ...NO_FILE_MENTIONS }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
       });
       const transcript = join('transcripts', `${task.id}.${arm}.json`);
       writeFileSync(join(out, transcript), `${proc.stdout || ''}${proc.stderr ? `\n--- stderr ---\n${proc.stderr}` : ''}`);

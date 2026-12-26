@@ -30,6 +30,7 @@ import {
   ownAssignee,
   ownWaitLines,
   ownWaitText,
+  passPrs,
   personOf,
   priorityOf,
   rankOf,
@@ -667,6 +668,30 @@ esac
   const calls = readFileSync(log, 'utf8').trim().split('\n');
   t('DS-1334 AC3 the merged PRs are listed by base and state, once for both keys, with no search',
     [calls.length, calls.every((c) => /--state merged --base main /.test(c) && !/--search|--author/.test(c))], [2, true]);
+}
+
+// DS-1915: a pass's listing reads PRs through the pass's lists, and through gh only for one they do not hold.
+{
+  const S = scratch('candidates-pass-');
+  const log = join(S, 'gh.log');
+  writeFileSync(log, '');
+  writeFileSync(join(S, 'gh'), `#!/bin/sh\necho "$*" >> '${log}'\necho '[{"number":7,"title":"DS-7 x","headRefName":"b7"}]'\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${S}:${path}`;
+  const asked = [];
+  const open = (n) => ({ prs: Array.from({ length: n }, (_, i) => ({ number: i + 1 })) });
+  const lists = { open: () => { asked.push('open'); return open(300); }, openNow: () => { asked.push('openNow'); return open(1); },
+    mergedNow: (b) => [{ number: 1, title: `DS-1 into ${b}`, headRefName: 'x' }], mergedFiles: (b, since, max) => [{ number: 1, mergedAt: '2026-12-03T10:00:00Z', files: [`${b}-${max}`] }] };
+  const readsOf2 = (l, more = {}) => defaultReads({ repo: 'acme/widgets', root: S, base: 'main', prs: passPrs({ lists: l, view: () => { throw new Error('unread'); }, ...more }) });
+  const reads = readsOf2(lists);
+  t('DS-1915 the open, merged and recent PRs are the pass\'s, however many are open, with no gh call',
+    [reads.openPrs().length, reads.mergedPrs('DS-1').map((p) => p.number), reads.recent(new Date('2026-12-01T00:00:00Z')).map((p) => p.files), readFileSync(log, 'utf8')], [300, [1], [['main-100']], '']);
+  t('DS-1915 a listing a ticket is admitted from takes the open list as it is now', [readsOf2(lists, { now: true }).openPrs().length, asked], [1, ['open', 'openNow']]);
+  t('DS-1915 lists the pass could not read are unread', (({ openPrs, mergedPrs }) => [openPrs(), mergedPrs('DS-1')])(readsOf2({ open: () => { throw new Error('HTTP 502'); }, mergedNow: () => { throw new Error('HTTP 502'); } })), [null, null]);
+  t('DS-1915 merged PRs the pass does not hold are listed here', [readsOf2({ mergedNow: () => undefined }).mergedPrs('DS-7').map((p) => p.number), readFileSync(log, 'utf8').trim().split('\n').length], [[7], 1]);
+  const { batch } = passPrs({ lists, view: (n) => { if (n === 2) throw new Error('unread'); return { state: 'MERGED', mergedAt: 'm' }; } });
+  t('DS-1915 a batch\'s PR is asked for through the pass\'s view, null where unread', [batch.state(1), batch.mergedAt(1), batch.state(2), batch.mergedAt(2)], ['MERGED', 'm', null, null]);
+  process.env.PATH = path;
 }
 
 // DS-1406 AC4: the person's own ticket listed under "free slot:" a day with admit-candidates off puts

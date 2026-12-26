@@ -25,7 +25,8 @@
 // The home repo is public and a finding comes from a private client repo, so what is posted is only the
 // model's rewrite, scrubbed (publicText), and the evidence that names desk's own files: a worker's own
 // words (a group repeating eight of them in a row is dropped, echoes), its ticket keys and its repo's
-// name are never posted, and no issue body from the public repo reaches the model.
+// name are never posted, and no issue body from the public repo reaches the model. The repo a promise
+// finding was raised in is posted as a hash there, and by its slug in Jira (raised-in.mjs).
 //
 //   desk-findings.mjs add [--ticket <KEY>] '<json>'   record one finding (a batch session's)
 //   desk-findings.mjs step                             the scheduled step, if due; prints JSON {lines}
@@ -34,15 +35,16 @@
 //   desk-findings.mjs file --approved                  post that draft exactly, no new model call (§3 ask)
 //   desk-findings.mjs admit-filed <run> <KEY>...       admit a run's new Jira tickets (started detached by a run)
 //   desk-findings.mjs status                           the last run and how many findings wait
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, realpathSync, openSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, realpathSync, openSync, closeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
 import { cutText } from './cut-text.mjs';
 import { designPasses } from './design-line.mjs';
+import { withBodyFile } from './jira-writer.mjs';
 import { parseStatus } from './pass/review-move.mjs';
+import { raisedLines } from './raised-in.mjs';
 import { addFindings, append, clean, due, findingEntry, findingsPath, handledIds, parseFinding, readRuns, refLabel, retryDue, runsPath, statusLines, waiting } from './findings-log.mjs';
 
 // The log's own helpers, for the callers that import them from here.
@@ -230,10 +232,12 @@ const same = (s) => s;
 export const designText = (d) => { const s = String(d ?? '').trim(); return !s ? 'No UI.' : designPasses(s.split('\n')) ? s : `Terminal output only.\n\n${s}`; };
 
 // A new issue's title and body, in desk-skills' issue format, with every model-written field through
-// `scrub` (publicText) and only the evidence `isDeskFile` passes (deskFiles). -> {title, body}
-export function issueText(g, { scrub = same, isDeskFile } = {}) {
+// `scrub` (publicText) and only the evidence `isDeskFile` passes (deskFiles), and the repo a promise
+// finding was raised in, by name only where the tracker `isPrivate` (raised-in.mjs). -> {title, body}
+export function issueText(g, { scrub = same, isDeskFile, isPrivate = false } = {}) {
+  const raised = raisedLines(g.findings, { isPrivate });
   const body = [
-    '## What happens', '', scrub(g.what), '', reportedLine(g.findings, isDeskFile), '',
+    '## What happens', '', scrub(g.what), '', reportedLine(g.findings, isDeskFile), '', ...(raised.length ? [...raised, ''] : []),
     '## Acceptance criteria', '', ...g.acs.map((a, i) => `${i + 1}. ${scrub(a.replace(/^\d+[.)]\s*/, ''))}`), '',
     '## Design', '', designText(scrub(g.design)), '',
     '## Out of scope', '', scrub(g.outOfScope), '',
@@ -243,8 +247,9 @@ export function issueText(g, { scrub = same, isDeskFile } = {}) {
   return { title: scrub(g.title), body };
 }
 
-export function commentBody(g, { scrub = same, isDeskFile } = {}) {
-  return [`desk met this again. ${reportedLine(g.findings, isDeskFile)}`, ...(g.comment ? ['', scrub(g.comment)] : []), '', markers(g.findings)].join('\n');
+export function commentBody(g, { scrub = same, isDeskFile, isPrivate = false } = {}) {
+  const raised = raisedLines(g.findings, { isPrivate });
+  return [`desk met this again. ${reportedLine(g.findings, isDeskFile)}`, ...(raised.length ? ['', ...raised] : []), ...(g.comment ? ['', scrub(g.comment)] : []), '', markers(g.findings)].join('\n');
 }
 
 // The issue number in `gh issue create`'s output (its URL), or null: the only place a filed number is read from.
@@ -263,8 +268,8 @@ export function ghIssueCreate(gh, repo, title, body) {
 
 // ---- the step ----------------------------------------------------------------------------------
 
-export const ghRun = (args, input) => {
-  const r = spawnSync('gh', args, { encoding: 'utf8', input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: 60_000 });
+export const ghRun = (args, input, env = process.env) => {
+  const r = spawnSync('gh', args, { encoding: 'utf8', env, input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: 60_000 });
   return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: `${r.stderr ?? ''}`.trim() || r.error?.message || `exit ${r.status}` };
 };
 
@@ -281,13 +286,6 @@ const spawnRun = (cmd, args, { env, cwd, timeout }) => spawnSync(cmd, args, { en
 const said = (r) => {
   const all = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split('\n').map((l) => l.trim()).filter(Boolean);
   return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: all.slice(-3).join(' / ') || r.error?.message || `exit ${r.status}` };
-};
-// A body desk-jira reads from a .md file in a temp folder of its own (desk-jira sends a body only from a
-// temp dir, the repo or $DESK_STATE), removed once sent.
-const withBodyFile = (body, fn) => {
-  const d = mkdtempSync(join(tmpdir(), 'desk-findings-'));
-  const f = join(d, 'body.md');
-  try { writeFileSync(f, body); return fn(f); } finally { rmSync(d, { recursive: true, force: true }); }
 };
 // Each comment and new ticket needs its own §3 row too (jira-comment, jira-create), as every desk write
 // to Jira does: `yes`, or `ask` once the person has read the dry run and passed `approved`. A row that
@@ -581,7 +579,7 @@ export function file(dir, { gh, jira = null, model, target, privateNames = () =>
   }
 
   const names = [...findings.map((f) => f.ticket), ...privateNames(repo)];
-  const how = { scrub: (s) => publicText(s, { repo, names }), isDeskFile };
+  const how = { scrub: (s) => publicText(s, { repo, names }), isDeskFile, isPrivate: !!jira };
   const { comments, issues, dropped } = checkGroups(m.payload, findings, candidates, { isDeskFile, jira: !!jira });
   const posts = {
     repo,

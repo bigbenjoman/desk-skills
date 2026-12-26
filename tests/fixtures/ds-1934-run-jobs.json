@@ -1,0 +1,33 @@
+{
+  "total_count": 6,
+  "jobs": [
+    { "id": 159452919660, "name": "plan", "status": "completed", "conclusion": "failure", "steps": [
+      { "name": "Set up job", "status": "completed", "conclusion": "success" },
+      { "name": "Run actions/checkout@v4", "status": "completed", "conclusion": "success" },
+      { "name": "Run actions/setup-node@v4", "status": "completed", "conclusion": "success" },
+      { "name": "Static checks", "status": "completed", "conclusion": "success" },
+      { "name": "The prose baseline does not grow", "status": "completed", "conclusion": "success" },
+      { "name": "The script line counts do not rise", "status": "completed", "conclusion": "failure" },
+      { "name": "The dead-code baseline does not grow", "status": "completed", "conclusion": "skipped" },
+      { "name": "Every promise has its flow registry row", "status": "completed", "conclusion": "skipped" },
+      { "name": "Choose the suites", "status": "completed", "conclusion": "skipped" },
+      { "name": "Post Run actions/checkout@v4", "status": "completed", "conclusion": "success" },
+      { "name": "Complete job", "status": "completed", "conclusion": "success" }
+    ] },
+    { "id": 159452923422, "name": "types", "status": "completed", "conclusion": "success", "steps": [
+      { "name": "Set up job", "status": "completed", "conclusion": "success" },
+      { "name": "Install TypeScript", "status": "completed", "conclusion": "success" },
+      { "name": "Type check", "status": "completed", "conclusion": "success" },
+      { "name": "Complete job", "status": "completed", "conclusion": "success" }
+    ] },
+    { "id": 159453080926, "name": "tests", "status": "completed", "conclusion": "failure", "steps": [
+      { "name": "Set up job", "status": "completed", "conclusion": "success" },
+      { "name": "Fetch the shard results", "status": "completed", "conclusion": "success" },
+      { "name": "Every shard passed", "status": "completed", "conclusion": "failure" },
+      { "name": "Complete job", "status": "completed", "conclusion": "success" }
+    ] },
+    { "id": 159453082134, "name": "shard ${{ matrix.shard }}/${{ matrix.of }}", "status": "completed", "conclusion": "skipped", "steps": [] },
+    { "id": 159453082392, "name": "bash 3.2 shard ${{ matrix.shard }}/${{ matrix.of }}", "status": "completed", "conclusion": "skipped", "steps": [] },
+    { "id": 159453311825, "name": "record main", "status": "completed", "conclusion": "skipped", "steps": [] }
+  ]
+}

@@ -23,7 +23,7 @@
 //   { type: 'status', key }                  → { ok, status, out }: the ticket's status name
 //   { type: 'transitions', key }             → { ok, list: [{ id, to }], out }
 //   { type: 'transition', key, id }          → { ok, out }
-import { set, say, waitOn, sameState as same } from './shared.mjs';
+import { set, say, stepOn, sameState as same } from './shared.mjs';
 import { codedBy } from '../codex-publish.mjs';
 import { isNone } from '../desk-env.mjs';
 import { moveToReview } from './review-move.mjs';
@@ -80,6 +80,6 @@ export function* decideTrackerSteps(s) {
     if (failed) { yield say(t.key, 'failed', `${t.key}: ${f.what} #${pr}'s tracker steps not all made, ${failed}: tried again next pass`); continue; }
     yield set(t.key, `tracker_steps=${s.now}`);
     if (did.length) yield say(t.key, 'advanced', `${t.key} ${f.what} #${pr} → tracker: ${did.join(', and ')}`);
-    for (const a of asks) yield waitOn(t.key, 'step',`${t.key}: ${f.what} #${pr}'s tracker step is yours: ${a}`);
+    for (const a of asks) yield stepOn(t.key, `${t.key}: ${f.what} #${pr}'s tracker step is to be made by hand: ${a}`);
   }
 }
