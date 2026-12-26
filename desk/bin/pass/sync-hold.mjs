@@ -25,14 +25,13 @@ export function prAtHead(v, { lists = {}, stateChecks = [] } = {}) {
   return { pr: v.pr, head: v.head, tested: checks.some((c) => c.conclusion !== 'skipped'), running: checks.some((c) => c.status !== 'completed'), red: redChecks(checks, { lists, only, aside: reviewGates(stateChecks) }) };
 }
 
-// Whether the last sync met a conflict (or a failed §4 Merged-tree check) that has not been settled since,
-// or one that was left to the person: the sync is what meets it again. `head` is origin's base.
-function unsettled(q, bf, head) {
-  const tries = bf?.tries ?? [];
-  const g = q.gate;
-  return bf?.start != null || q.base_sync_stuck != null
-    || tries.slice(tries.findLastIndex((x) => x.landed) + 1).some(mergeTry)
-    || (g?.state === 'failed' && Array.isArray(g.conflict) && g.sha === head);
+// Whether a merge that failed §4 Merged-tree check is on record at `head`, origin's base: the merge itself
+// comes in clean, so `merges-clean` cannot see it, and the sync is what checks it again. A recorded
+// conflict is not asked after, since `merges-clean` reads whether it is still there.
+function checkFailed(q, bf, head) {
+  const at = (x) => !!x?.check && x.head === head;
+  return (bf?.tries ?? []).some((x) => mergeTry(x) && at(x)) || at(bf?.start) || q.base_sync_stuck?.check_head === head
+    || (q.gate?.state === 'failed' && !!q.gate.tree_check && q.gate.sha === head);
 }
 
 // The hold on a sync that is due, { pr, head, running, until (ms) }, or null where it goes ahead. `s` is
@@ -45,7 +44,7 @@ export function* syncHold(s, bf) {
   const p = s.openPr;
   if (!p?.tested ||p.red.length) return null;
   if (p.head !== (yield { type: 'origin-sha', branch: s.base })) return null;
-  if (unsettled(s.queue, bf, p.head)) return null;
+  if (checkFailed(s.queue, bf, p.head)) return null;
   if ((yield { type: 'merges-clean' }) !== true) return null;
   const pushed = yield { type: 'head-pushed', sha: p.head };
   if (pushed == null || s.now >= pushed + SYNC_HOLD_MS) return null;

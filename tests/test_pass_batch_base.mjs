@@ -234,7 +234,7 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   const atHead = sync(snap({ gate, base_fix: { tries: [], running: null, port: null, start: start1 } }, { fixRoom: false, noFixRoom: why }), { sync: { ok: true, merged: 0 } });
   t('DS-1034 a gate conflict still at the base\'s head keeps its start counting', j(batchWrites(atHead)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { ...start1, passes: 2 } })}`]));
   const checkStart = sync(snap({}, { fixRoom: false, noFixRoom: why }), { sync: { ok: false, reason: 'check', files: [], check: { command: 'make check', output: 'a' } } });
-  t('DS-1034 a merged-tree fix\'s start names its check', j(fixWrites(checkStart)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { try: 1, files: [], check: 'make check', since: start1.since, passes: 1, failed: 0, why } })}`]));
+  t('DS-1034 a merged-tree fix\'s start names its check', j(fixWrites(checkStart)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { try: 1, files: [], check: 'make check', head: HEAD, since: start1.since, passes: 1, failed: 0, why } })}`]));
   const failedOut = { tries: [], running: null, port: null, start: { ...start1, passes: 3, failed: 3, why: 'failed its spawn: no seat' } };
   const person = sync(snap({ feature: true, base_fix: failedOut }), { sync: conflict });
   t('DS-1034 AC2 three failed starts are the person\'s, naming the files and why', waiting(person)[0],
@@ -590,10 +590,24 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
 
   t('DS-1980 AC2 a PR in conflict syncs', syncs(held(pr(running), { 'merges-clean': false })), true);
   for (const c of ['failure', 'cancelled']) t(`DS-1980 AC2 one whose required check reads ${c} syncs`, syncs(held(pr([check('tests', 'completed', c), check('lint', 'in_progress')]))), true);
-  const tried = { tries: [{ try: 1, head: HEAD, outcome: 'parked: x' }], running: null, port: null };
-  t('DS-1980 AC2 so does one whose last sync met a conflict not settled since', j([{ base_fix: tried }, { base_fix: { tries: [], running: null, start: { try: 1 } } }, { base_sync_stuck: { since: 'x' } },
-    { gate: { state: 'failed', conflict: [], tree_check: { command: 'make check', output: 'x' }, sha: HEAD } }].map((queue) => syncs(held(pr(running), { queue })))), '[true,true,true,true]');
-  t('DS-1980 AC1 a conflict a fix try has settled by its push is held again', syncs(held(pr(running), { queue: { base_fix: { ...tried, tries: [{ ...tried.tries[0], landed: true }] } } })), false);
+  // The records an earlier sync left: a merged-tree check's failure at `head`, and a conflict or failed push.
+  const [tree, OLD] = [{ command: 'make check', output: 'x' }, 'e'.repeat(40)];
+  const failedAt = (head) => [{ base_fix: { tries: [{ try: 1, head, check: tree, outcome: 'parked: x' }], running: null, port: null } }, { base_fix: { tries: [], running: null, start: { try: 1, check: tree.command, head } } },
+    { base_sync_stuck: { since: 'x', check_head: head } }, { gate: { state: 'failed', conflict: [], tree_check: tree, sha: head } }];
+  const conflicts = [{ base_fix: { tries: [{ try: 1, head: HEAD, outcome: 'parked: x' }], running: null, port: null } }, { base_fix: { tries: [], running: null, start: { try: 1, files: ['a'] } } },
+    { base_sync_stuck: { since: 'x' } }, { gate: { state: 'failed', conflict: ['a'], sha: HEAD } }];
+  const each = (queues) => j(queues.map((queue) => syncs(held(pr(running), { queue }))));
+  t('DS-1980 AC2 so does one whose merge failed the merged-tree check at its head', each(failedAt(HEAD)), '[true,true,true,true]');
+  t('DS-1980 AC1 one that failed it at an older head is held', each(failedAt(OLD)), '[false,false,false,false]');
+  t('DS-1980 AC1 a conflict or failed push on record does not end the hold of a PR that merges cleanly now', each(conflicts), '[false,false,false,false]');
+  t('DS-1980 and the hold drops none of those records', j(conflicts.map((queue) => batchWrites(held(pr(running), { queue })).length)), '[0,0,0,0]');
+  const settled = state(held(pr(running), { queue: conflicts[3] }));
+  t('DS-1980 AC1 nor does the base gate\'s conflict start a fix worker, whose push would restart the checks', j([settled.baseFix, settled.gateConflict]),
+    j([null, { worker: true, line: 'it merges cleanly now, and the base syncs once its hold for PR #7\'s checks ends' }]));
+  const live = held(pr(running), { queue: { base_fix: { tries: [{ try: 1, head: HEAD }], running: 'sid-1', port: null } }, fields: { registry: { read: false, liveSids: new Set() } } });
+  t('DS-1980 AC1 a running fix worker is reported as before, and nothing syncs', j([syncs(live), lines(live).some((l) => l.includes('is merging main into feat/x'))]), '[false,true]');
+  const noCheck = written(sync(snap({}, { conflictPerm: 'no' }), { sync: { ok: false, reason: 'check', files: [], check: tree } }), 'base_sync_stuck');
+  t('DS-1980 AC2 a check failure left to the person records the head it failed at', noCheck?.check_head, HEAD);
 
   t('DS-1980 AC3 it is held to the minute before the limit, and synced at it', j([SYNC_HOLD_MS - MIN, SYNC_HOLD_MS].map((ago) => syncs(held(pr(running), { 'head-pushed': NOW - ago })))), '[false,true]');
   t('DS-1980 AC3 the limit is 60 minutes', SYNC_HOLD_MS, 60 * MIN);
@@ -612,7 +626,7 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   }
   t('DS-1980 AC5 the baseline is taken of origin\'s base, which the worktree is moved to first', j(types(held(pr(running), { fields: { willSpawn: true, baselineOn: true } })).slice(-2)), j(['catch-up', 'baseline']));
 
-  for (const [name, openPr] of [['no PR open', null], ['a PR no check has reported on', pr([])], ['a draft whose checks were all skipped', pr([check('tests', 'completed', 'skipped')], { isDraft: true })],['checks read at another head', pr(running, { head: 'd'.repeat(40) })], ['a closed PR', pr(running, { state: 'CLOSED' })]]) {
+  for (const [name, openPr] of [['no PR open', null], ['a PR no check has reported on', pr([])], ['a draft whose checks were all skipped', pr([check('tests', 'completed', 'skipped')], { isDraft: true })], ['checks read at another head', pr(running, { head: 'd'.repeat(40) })], ['a closed PR', pr(running, { state: 'CLOSED' })]]) {
     t(`DS-1980 with ${name} it syncs as before`, syncs(held(openPr)), true);
   }
   t('DS-1980 a base already current is not held', lines(held(pr(running), { behind: 0 })).some((l) => l.includes('held until')), false);

@@ -364,8 +364,9 @@ export function* decideBaseSync(s) {
   let failing = null;
   const fail = (why, fix) => { failing = { base: BASE, source: SOURCE, why, ...fix }; };
   // A sync that is due waits for the base's open PR, whose run its push would cancel. It is a wait, not a
-  // failure, so in any mode it holds spawns only past the lag the base may have.
-  const wait = wantSync && behindNow && !gateBusy ? yield* syncHold(s, bf) : null;
+  // failure, so in any mode it holds spawns only past the lag the base may have. A running fix worker's
+  // merge is its own to push, and the pass merges nothing meanwhile (below).
+  const wait = wantSync && behindNow && !gateBusy && !baseFixLive ? yield* syncHold(s, bf) : null;
   if (wait) {
     baseNotSynced = `held until ${utc(wait.until)} for PR #${wait.pr}'s checks`;
     const far = behindBy > s.behindMax;
@@ -451,7 +452,7 @@ export function* decideBaseSync(s) {
         yield* blocked(c.person);
         // The person's whether or not it holds spawns, since no try will settle it (`holds` false when it
         // holds none). A fix worker that could not be started is needs-you's base-fix-start item already.
-        if (!c.start) stuck = { base: BASE, source: SOURCE, behind: behindBy, frozen: baseHold ? s.frozen ?? 0 : 0, why: c.person, path: wt.path, ...(baseHold ? {} : { holds: false }) };
+        if (!c.start) stuck = { base: BASE, source: SOURCE, behind: behindBy, frozen: baseHold ? s.frozen ?? 0 : 0, why: c.person, path: wt.path, ...(baseHold ? {} : { holds: false }), ...(sync.check ? { check_head: yield originSha(BASE) } : {}) };
       }
       if (c.line) {
         yield* heldForFix(c.line);
@@ -507,11 +508,12 @@ export function* decideBaseSync(s) {
   }
   // The wait for the slot is timed only while every pass waits: one that did not starts the clock again.
   if (!s.dry && !baseSlotWait && q.base_slot_wait) yield setBatch('base_slot_wait=null');
-  // Kept from the pass that first met it, so its age is the freeze's; cleared on any pass that does not.
+  // Kept from the pass that first met it, so its age is the freeze's; cleared on any pass that does not,
+  // but for one that holds the sync, which settles nothing.
   const was = q.base_sync_stuck ?? null;
-  const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd', 'holds'].every((k) => a[k] === b[k]);
+  const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd', 'holds', 'check_head'].every((k) => a[k] === b[k]);
   if (!s.dry && stuck && !(was && same(was, stuck))) yield setBatch(`base_sync_stuck=${JSON.stringify({ since: was?.since ?? s.passAt, ...stuck })}`);
-  else if (!s.dry && !stuck && was) yield setBatch('base_sync_stuck=null');
+  else if (!s.dry && !stuck && was && !wait) yield setBatch('base_sync_stuck=null');
   const wasFailing = q.base_sync_failing ?? null;
   const sameFailing = (a, b) => ['base', 'source', 'why', 'what', 'try', 'of', 'state'].every((k) => a[k] === b[k]);
   if (!s.dry && failing && !(wasFailing && sameFailing(wasFailing, failing))) yield setBatch(`base_sync_failing=${JSON.stringify({ since: wasFailing?.since ?? s.passAt, ...failing })}`);
@@ -523,6 +525,9 @@ export function* decideBaseSync(s) {
     yield { type: 'fetch' };
     if (baseFixLive) {
       gateConflict = { worker: true, line: `conflict fix try ${tryNo(bf)} of ${tryOf(tryNo(bf))} is resolving it (session ${bf.running})` };
+    } else if (wait && g.sha === wait.head) {
+      // The default branch has settled it since: a fix worker's push would restart the PR's checks too.
+      gateConflict = { worker: true, line: `it merges cleanly now, and the base syncs once its hold for PR #${wait.pr}'s checks ends` };
     } else if (g.sha && g.sha === (yield originSha(BASE))) {
       const c = yield* conflicted(g.conflict, g.tree_check ?? null);
       gateConflict = c.line ? { worker: true, line: c.line } : { worker: false, line: c.person };
