@@ -446,7 +446,7 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
   t('AC8 the levers page does not redirect', run(pSix['levers.html'], { hash: '#lev-h' }).replaced, null);
 }
 
-// DS-1201: a week of 400 changes takes several Changes pages, each under 300 KB and linked by the pager,
+// A week of 400 changes takes several Changes pages, each under 300 KB and linked by the pager,
 // and a link to one change opens the page that holds it, wherever a later build has moved it.
 {
   const pr = (i) => ({ kind: 'pr', at: iso2(NOW2 - (i + 1) * 20 * MIN), pr: 3000 + i, ticket: `DS-${3000 + i}`, title: `fix: change ${i} of a busy week, with a title that fills its row in plain words`, sha: `${i}`.padStart(40, 'a'), paths: ['skills/x.md'],
