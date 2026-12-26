@@ -12,8 +12,7 @@
 //   adopted-move.mjs <KEY> --move-to <state>          moves KEY by the transition whose target is <state>
 //                                                     (shared.mjs transitionTo), else by <state> as a
 //                                                     transition's name; merge-driver.sh jira_move's one rule
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
 import { readQueueAt, attachArchive, everyTicket } from './queue-store.mjs';
@@ -60,12 +59,7 @@ export function moveTo({ key, state, run = sh }) {
   return { ok: r.ok, out: `${r.out}${r.err}` };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const take = (flag) => { const at = args.indexOf(flag); return at < 0 ? undefined : args.splice(at, 2)[1]; };
   const moveState = take('--move-to');

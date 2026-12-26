@@ -26,6 +26,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, r
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { baselineArgs, cmdItems, loadBenchTasks, parseArgs as benchArgs, printBench, readRepo, runBench, runClaude, runKey, shq } from './bench.mjs';
 import { SCORED, allInput, loadRun } from './bench-report.mjs';
 import { outcomes, WRITE_TOOLS } from './log-tool-calls.mjs';
@@ -269,12 +270,7 @@ export function renderComparison({ arms, stops }, { out, baseline }) {
   return lines.join('\n');
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
     if (!o.report) printBench(runTestOutputArms(o, (m) => console.error(m)));

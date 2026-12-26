@@ -44,10 +44,10 @@
 //   import { runTrips, findTrips, recordRun } from './levers-trips.mjs'
 //   node levers-trips.mjs record-skip --state <dir> --ticket <KEY> --worktree <dir> [--probe <cmd>]... [--jira 1] [--codex 1]
 //   node levers-trips.mjs record-step --state <dir> --ticket <KEY> --lever <name> --step <step> --exit <n> [--session <id>] [--error <text>]
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { REGISTRY, KEPT_STATES, AUDIT_P0, armOn } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, inTrialRun } from './levers-auto.mjs';
@@ -471,10 +471,7 @@ function opts(argv) {
   }
   return o;
 }
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     const o = opts(rest);

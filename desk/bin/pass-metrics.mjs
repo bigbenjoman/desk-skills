@@ -50,14 +50,13 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import {
   basename,
   join,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { promisify } from 'node:util';
 
 export const STREAK_PASSES = 10;
@@ -397,12 +396,7 @@ export function passClock({ now = Date.now, over = SLOW_CALL_MS } = {}) {
   };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...dirs] = process.argv.slice(2);
   if (cmd !== 'setup-medians') { console.error('usage: pass-metrics.mjs setup-medians [<state dir> ...]'); process.exit(2); }
   const root = join(E.HOME, '.desk-autopilot');

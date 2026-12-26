@@ -22,6 +22,7 @@
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, copyFileSync, writeFileSync, chmodSync, rmSync, realpathSync } from 'node:fs';
 import { join, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { execFileSync } from 'node:child_process';
 import { importClosure, relativeImports } from './import-closure.mjs';
 
@@ -130,13 +131,10 @@ export function build(out, root = ROOT) {
   return { manifest, files: copies.length + shims.length };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 // The usage lines of the header above, so --help and a refusal print what the header documents.
 const usage = () => readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n')
   .filter((l) => l.startsWith('//   node desk/bin/plugin-build.mjs ')).map((l) => l.slice(5)).join('\n');
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [arg] = process.argv.slice(2);
   try {
     if (arg === '--help' || arg === '-h') { console.log(usage()); process.exit(0); }

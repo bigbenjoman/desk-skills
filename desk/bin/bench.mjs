@@ -61,6 +61,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { FILE_SAFE, USD, claudeArgs, readRun, readTasks } from './skill-eval.mjs';
 import { logTokens } from './worker-cost.mjs';
 import { runItem } from './baseline.mjs';
@@ -540,12 +541,7 @@ export function printBench({ path, report, quota, leftOut = [], armStops = [] })
   console.log(`results: ${path}`);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const opts = parseArgs(process.argv.slice(2));
     printBench(runBench(opts, (m) => console.error(m)));

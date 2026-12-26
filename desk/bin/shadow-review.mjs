@@ -38,10 +38,10 @@
 //   node shadow-review.mjs file [<repo slug>]      prints where the repo's shadow-review.json is
 //
 //   import { enroll, wanted, runShadows, summaryLines, shadowsRunning, trialFromLedger } from './shadow-review.mjs'
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { batchPaths, expandHome, repoSlug } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { fold as ledgerFold } from './ticket-ledger.mjs';
@@ -726,8 +726,7 @@ export function summaryLines(trial) {
   ];
 }
 
-const isMain = (() => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, a, b] = process.argv.slice(2);
   if (cmd === 'summary') {
     const slug = a || repoSlug();

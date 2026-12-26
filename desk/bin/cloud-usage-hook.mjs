@@ -17,9 +17,8 @@
 //   node cloud-usage-hook.mjs            the hook: reads the Stop hook's JSON on stdin
 import { spawnSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from 'node:crypto';
-import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 export const USAGE_REF_ROOT = 'refs/desk-usage/';
 export const USAGE_DIR = '/opt/desk-usage';
@@ -186,5 +185,5 @@ async function main() {
   return 0;
 }
 
-const real = (p) => { try { return realpathSync(p); } catch { return p; } };
-if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main().then((c) => process.exit(c), () => process.exit(0));
+// It goes by its own file name: copied alone into the container, it cannot import is-main.mjs.
+if (basename(process.argv[1] ?? '') === 'cloud-usage-hook.mjs') main().then((c) => process.exit(c), () => process.exit(0)); // main-ok: copied alone, and no release's folder is compared

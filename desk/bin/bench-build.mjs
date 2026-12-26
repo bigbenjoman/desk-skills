@@ -19,7 +19,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, mkdte
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { FILE_SAFE } from './skill-eval.mjs';
 import { deskEnv, makeCheckout, readRepo, score, testRuns } from './bench.mjs';
 import { keyRegex, SIZE_LINE } from './ticket-lint.mjs';
@@ -283,12 +283,7 @@ export function build(opts, log = () => {}) {
   return { path, written, tasks, counts: counts(tasks), dropped };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const r = build(parseArgs(process.argv.slice(2)), (m) => console.error(m));
     console.log(`${r.tasks.length} task(s) in ${r.path}${r.written ? '' : ' (unchanged, not rewritten)'}`);

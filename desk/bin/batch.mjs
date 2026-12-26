@@ -27,10 +27,11 @@
 // in the batch, not done and not running, is moved to the standing batch first when a merged last
 // promotion leaves it ready to run, and otherwise parked and handed on the same way, holding the
 // archive until it is moved or dropped.
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, realpathSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { capacityHold, readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, leftPark, promotedAt, sliceMerged, ticketFinished, epicBatch } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -497,12 +498,7 @@ function dropArchiveItems(state, keep) {
   return [`archive: ${gone.map((e) => e.ticket).join(', ')} no longer waits on the archive, so the digest no longer lists it`];
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   crashShowsPerson((e) => console.error(`batch: ${describeCrash(e)}`));
   const [cmd, ...rest] = process.argv.slice(2);
   try {

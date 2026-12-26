@@ -17,7 +17,6 @@ import { createHash } from 'node:crypto';
 import {
   mkdirSync,
   readFileSync,
-  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -25,6 +24,7 @@ import {
   join,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 // The tool names a checker is granted, each with the Bash commands that stand in for it in a build
 // without it. Bash has none: it is the floor.
@@ -74,11 +74,7 @@ export function followGrants(tools) {
 }
 
 // ---- CLI ---------------------------------------------------------------------------------------
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'probe' && rest[0]) {
     // The init line comes before the first request; the session is stopped once it is read.

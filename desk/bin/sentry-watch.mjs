@@ -32,11 +32,12 @@
 //
 //   node sentry-watch.mjs run [--json] [--force]   one poll now (--force: whether or not one is due)
 //   node sentry-watch.mjs clear <issue id>         take an issue off the digest
-import { existsSync, readFileSync, mkdirSync, openSync, closeSync, realpathSync, appendFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, openSync, closeSync, appendFileSync, rmSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { alive, tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { localDay } from './machine.mjs';
@@ -314,12 +315,7 @@ function clear(id, state = E.stateDir()) {
   } finally { unlockFile(lockFile); }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   const json = rest.includes('--json');
   if (cmd === 'run' && rest.every((a) => ['--json', '--force'].includes(a))) {

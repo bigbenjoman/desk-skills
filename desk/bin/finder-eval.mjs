@@ -42,11 +42,12 @@
 // result against the pass rule. <out>/report.md and <out>/results.json hold the report, which is also
 // printed.
 import { claudeHold } from './worker-policy.mjs';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { FILE_SAFE, USD, claudeArgs, readRun } from './skill-eval.mjs';
 import { parseFindings, reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
 import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
@@ -489,7 +490,4 @@ export function main(argv) {
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2));

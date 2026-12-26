@@ -20,9 +20,9 @@
 // A session whose exit wrapper never wrote its line (its release pruned while it ran, the machine
 // stopped) is still in its worker log: readers given the repo's batch state folders add it from there
 // (unrecorded), as phase0-report counts it.
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { costDir } from './cost-cache.mjs';
 import { readLogFile } from './harvest.mjs';
@@ -317,8 +317,7 @@ export function tokensView({ rounds = readTokenLog(), repo = null, days = 14, no
 }
 
 // ---- CLI -----------------------------------------------------------------------------------------
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
   if (args[0] !== 'record' || !opt('--state') || !opt('--ticket') || !opt('--session') || !opt('--log')) {

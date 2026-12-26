@@ -12,13 +12,13 @@
 // --remote pushes to that URL or path instead of origin, and needs --local: a cloud session fetches only
 // its own origin. Every object is built in a scratch repository, so the checkout is never written.
 // Exit 0 only when the fetch worked and every push was accepted and deleted; 1 otherwise; 2 on a usage error.
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { deflateSync } from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { shotsRef } from './cloud-worker.mjs';
 
 export const REF_SMOKE_FILE = '.desk-cloud-ref-smoke.json';
@@ -177,6 +177,6 @@ export async function runRefSmoke(args = [], { log = console.log, cwd = process.
   return ok ? 0 : 1;
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url, process.argv[1])) {
   runRefSmoke(process.argv.slice(2)).then((c) => process.exit(c), (e) => { console.error(e.message); process.exit(1); });
 }

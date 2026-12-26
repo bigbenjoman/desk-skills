@@ -20,9 +20,10 @@
 // it holds every other process's git (a sibling batch's pass, the merge driver) with no needs-you item, as
 // the run may still be going; past it, it is a stop like any other. The process that wrote it is not held.
 import { randomBytes } from 'node:crypto';
-import { linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { repoStateOf, stateDir } from './desk-env.mjs';
 import { addAsk, removeAsk } from './asks.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
@@ -172,6 +173,4 @@ function main(argv) {
   console.error('usage: base-quarantine.mjs show|clear');
   return 2;
 }
-let direct = false;
-try { direct = !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { /* imported */ }
-if (direct) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(main(process.argv.slice(2)));

@@ -25,10 +25,11 @@ import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { noteReviewCall, refusal } from './codex-refusals.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { globToRegExp } from './gate.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 
@@ -195,10 +196,7 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
   });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
+const asCommand = isMain(import.meta.url, process.argv[1]);
 
 // A review call's `[--cd <dir>] <prompt>`, for this file's review form and desk-codex's roles: a --cd
 // that is not a directory exits 2, and anything but one non-empty prompt runs `usage`. With `base`,
@@ -352,8 +350,8 @@ async function review(rest) {
   reportCall(r, { say, timeout });
 }
 
-if (isMain && process.argv[2] === 'review') review(process.argv.slice(3));
-else if (isMain) {
+if (asCommand && process.argv[2] === 'review') review(process.argv.slice(3));
+else if (asCommand) {
   let call;
   try {
     call = JSON.parse(readFileSync(0, 'utf8'));

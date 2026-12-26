@@ -10,8 +10,8 @@
 //   triage-log.mjs end <log> <exit status>     writes the last of those (triage.sh)
 //
 // The writers below write to $DESK_TRIAGE_LOG, which triage.sh sets, and nowhere without it.
-import { appendFileSync, readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { appendFileSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 
 // Well inside desk-q-model.mjs TRIAGE_LIVE_MS, past which an untouched log reads as a triage that ended.
 const FRESH_MS = 60_000;
@@ -48,10 +48,7 @@ export function triageEnded(text) {
   return end.outcome === 'limit' ? { limit: true, resetsAt: eventsOf(text, 'desk_triage_limit').at(-1)?.resets_at ?? null } : { limit: false };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, path, rc] = process.argv.slice(2);
   if (cmd !== 'end' || !path || !/^\d+$/.test(rc ?? '')) {
     console.error('usage: triage-log.mjs end <log> <exit status>');

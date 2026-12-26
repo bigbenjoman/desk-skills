@@ -21,9 +21,9 @@
 // not the ledger, which counts desk's spend alone. While a hold stands on failed reads the endpoint is
 // asked again at growing waits (retry-wait.mjs), whichever pass or repo asks.
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { GO, accountOf, fetchCode, numbered, planOf, readBearerKey, readKey } from './logins.mjs';
@@ -322,12 +322,10 @@ export function goReadingsText(rows, now = Date.now()) {
 // ---- CLI ---------------------------------------------------------------------------------------
 //   readings          each Go subscription with its account, plan, model, key and 5-hour, 7-day and monthly use
 //   meter <key file>  the usage meter's monthly window read with that key, as JSON (meterOf)
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain && process.argv[2] === 'meter' && process.argv[3]) {
+const asCommand = isMain(import.meta.url, process.argv[1]);
+if (asCommand && process.argv[2] === 'meter' && process.argv[3]) {
   console.log(JSON.stringify(meterOf(await checkGoKey({ dir: resolve(process.argv[3]), folder: process.argv[3] }))));
-} else if (isMain) {
+} else if (asCommand) {
   if (process.argv[2] !== 'readings') { console.error('usage: go-usage.mjs readings | meter <key file>'); process.exit(2); }
   const subs = goSubscriptions();
   const checks = Object.fromEntries(await Promise.all(subs.map(async (s) => [s.name, await checkGoKey(s)])));

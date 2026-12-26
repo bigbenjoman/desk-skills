@@ -33,7 +33,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { USD } from './skill-eval.mjs';
 import { lastResult, logTokens, WORKER_LOG } from './worker-cost.mjs';
 import { readLogFile } from './harvest.mjs';
@@ -434,11 +434,7 @@ export function renderReplayReport(run) {
   return `${out.join('\n')}\n`;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
     if (o.reuse) process.stdout.write(renderReuse(reuseOpportunity(scopeOf(o)), o));

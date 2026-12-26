@@ -25,9 +25,9 @@
 // accepted and rejected runs passed (the task set's added_checks, bench-checks.mjs). A run whose
 // result.json predates that figure is counted from its test-output.log. A failed run's figure is not
 // measured, and a task frozen before bench-build recorded added checks reads not available.
-import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { quantile } from './desk-ci.mjs';
 import { GO, OWN_USE, armVendor } from './bench-quota.mjs';
 import { OPENCODE_GO } from './endpoint-subscriptions.mjs';
@@ -528,12 +528,7 @@ export function writeReport(o, { results = resultsPath() } = {}) {
   return { path, ...r };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const { path, text } = writeReport(parseArgs(process.argv.slice(2)));
     process.stdout.write(text);
