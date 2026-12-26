@@ -224,6 +224,8 @@ hfile FT-25 7 "typecheck: pass"; ftr 25 rereview ',"replaces":"7","then":"8"'; q
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1905 a review try standing in for Stage 7 is ended by the verdict too, and the stage after it still follows" \
   'echo "$out" | grep -qF "its review try on PR #925 is finished, and a fresh session from Stage 8 is queued" && [ "$(field FT-25 state)" != "\"done\"" ] && [ "$(field FT-25 handoff_stage)" = 8 ] && [ "$(field FT-25 fix.no_worker)" = true ] && field FT-25 fix.ended | grep -qF "a review verdict is posted at PR #925"'
+check "DS-1950 a ticket whose fix try the spawn loop ended, queued again in the same pass, has its reason in why idle, and no desk finding" \
+  'echo "$out" | grep -qF "why idle: 1 eligible ticket(s) spawned nothing — FT-25: passed over this pass, as its fix try ended with no worker, and the next pass looks again" && ! grep -qF "no reason recorded" "$T/state-ftr/findings.jsonl"'
 mv "$T/stub-gh.kept" "$T/stub/gh"; export DESK_CONFIG="$T/config.md"
 # FT-9's migration renames try holds the merge as an instruction does; a pass of its own, so it has a slot.
 export DESK_QUEUE="$T/queue-ft9.json" DESK_AUTOPILOT_STATE="$T/state-ft9"; mkdir -p "$T/state-ft9/logs"

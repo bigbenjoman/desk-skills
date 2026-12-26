@@ -656,6 +656,8 @@ export function heldText(hold) {
 //   soft          the spawn loop stopped at the pass's soft deadline (pass/soft-deadline.mjs)
 //   slotted       keys the spawn loop refused a local slot, deferred retries included
 //   slotsStarted  false where some of those slots went to starts that never came up
+//   passedOver    { key: why } the spawn loop skipped with no slot refused: a fix try it ended and the
+//                 fix-tries step queued again in the same pass has only this and a done line
 //   said          the pass's report lines (report.waiting, report.waits, report.stalled)
 //   running, concurrency   the batch's workers running, and its cap
 //   handCap       hand-cap.mjs handCap()'s { value, why }, or null; read from the machine profile when
@@ -691,6 +693,7 @@ export function whyIdle(s) {
     else if (s.login?.keys.includes(key)) add(`no login could start a new session: ${s.login.why}`, key);
     else if (keyed(s.said ?? [], key)) add('its own line above says why', key);
     else if (s.slotted?.includes(key)) add(slots, key);
+    else if (s.passedOver?.[key]) add(`passed over this pass, as ${s.passedOver[key]}, and the next pass looks again`, key);
     else unexplained.push(key);
   }
   const parts = [...groups].map(([why, keys]) => `${keys.join(', ')}: ${why}`);
