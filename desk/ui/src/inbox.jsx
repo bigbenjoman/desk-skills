@@ -10,7 +10,7 @@
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRepoNames } from './boards.jsx';
+import { Afresh, keptOrder, useRepoNames } from './boards.jsx';
 import { Icon } from './icons.jsx';
 import { AsOf, Hold, isStale, useDelay } from './loading.jsx';
 import { useNow } from './usage-figures.js';
@@ -312,12 +312,12 @@ function PutOffDetail({ item, result, bringBack }) {
   );
 }
 
-function Select({ label, value, onChange, options }) {
+function Select({ label, value, onChange, options, className = '' }) {
   return (
     <label className="inline-flex items-center">
       <span className="sr-only">{label}</span>
       <select data-place={`filter-${label}`} value={value} onChange={(e) => onChange(e.target.value)}
-        className="h-8 rounded-md border border-border bg-background pr-7 pl-2.5 text-[13px] font-medium">
+        className={`h-8 rounded-md border border-border bg-background pr-7 pl-2.5 text-[13px] font-medium ${className}`}>
         {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
       </select>
     </label>
@@ -1012,7 +1012,8 @@ function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
 // is read here, not by a query of the window's, so its Try again is this screen's own read (`retry`).
 // GitHub's silence takes no Try again here: the alert under the header already offers it (Try again, or
 // Check again once signed in), and two links for one read would be one too many. Its words end at the right,
-// so each form is keyed: it is drawn afresh, never moved.
+// before the filters, so each form is keyed: it is drawn afresh, never moved. The one with Check now changes
+// form by itself as the list ages, so there Afresh keeps the focus.
 function Stamp({ data, checking, check, pending, kept, retry }) {
   const slow = useDelay(pending && !data, 3000);
   const now = useNow(1000);
@@ -1023,9 +1024,9 @@ function Stamp({ data, checking, check, pending, kept, retry }) {
   if (kept) return <span key="kept" role="status"><AsOf at={at} source="Desk" failed retry={retry} /></span>;
   if (gh && !gh.ok) return <span key={`github ${gh.reason}`} role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} /></span>;
   return (
-    <span key={`read ${isStale(at, now)}`} role="status"><AsOf at={at} stale={isStale(at, now)}>
+    <Afresh key="read" by={isStale(at, now)}><span role="status"><AsOf at={at} stale={isStale(at, now)}>
       <span aria-hidden="true">·</span><button type="button" onClick={check} className="text-foreground underline decoration-ring underline-offset-2">Check now</button>
-    </AsOf></span>
+    </AsOf></span></Afresh>
   );
 }
 
@@ -1054,14 +1055,6 @@ function PutOff({ toast, undo }) {
         style={{ width: full ? '100%' : '0%', transitionDuration: `${UNDO_MS}ms` }} />
     </div>
   );
-}
-
-// `list` in the order `ids` held, rows `ids` did not hold after them in their own order: what the list
-// keeps while the pointer is over it, so a refresh never moves a row under it.
-export function keepOrder(list, ids) {
-  const at = new Map(ids.map((id, n) => [id, n]));
-  const rank = (i) => at.get(i.id) ?? ids.length;
-  return [...list].sort((a, b) => rank(a) - rank(b));
 }
 
 // The notice for answers that failed once Ben had moved on from them: never the item put back under
@@ -1149,7 +1142,7 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
   // While the pointer is over the list, a refresh keeps the rows where they were drawn.
   const [pointer, setPointer] = useState(false);
   const drawn = useRef([]);
-  const shown = useMemo(() => (pointer ? keepOrder(sorted, drawn.current) : sorted), [sorted, pointer]);
+  const shown = useMemo(() => (pointer ? keptOrder(sorted, drawn.current) : sorted), [sorted, pointer]);
   useEffect(() => { drawn.current = shown.map((i) => i.id); }, [shown]);
   const broken = shown.filter((i) => i.production_broken);
   // The groups one answer settles, in the server's order. Narrowed to one kind, the list is that kind's items instead.
@@ -1538,7 +1531,8 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
   const count = (f) => items.filter(f).length;
   const filters = (
     <>
-      <Select label="Kind" value={kindF} onChange={setKindF} options={[['', 'All kinds'], ...[...new Set(items.map((i) => i.kind))].map((k) => [k, `${k} ${count((i) => i.kind === k)}`])]} />
+      {/* One width whatever kinds and counts it lists, so new ones move nothing beside it. */}
+      <Select label="Kind" className="w-44" value={kindF} onChange={setKindF} options={[['', 'All kinds'], ...[...new Set(items.map((i) => i.kind))].map((k) => [k, `${k} ${count((i) => i.kind === k)}`])]} />
       <Select label="Sort" value={sort} onChange={setSort} options={Object.entries(SORTS)} />
     </>
   );
@@ -1650,10 +1644,10 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
         <h1 className="text-2xl font-bold tracking-tight whitespace-nowrap">Inbox</h1>
         {items.length > 0 && <span className="text-[13px] whitespace-nowrap text-muted-fg tabular-nums">{items.length} need{items.length === 1 ? 's' : ''} you · oldest {waitedText(oldest)}</span>}
         <span className="flex-1" />
+        <Stamp data={data} checking={checking} check={() => load(true)} pending={!readHere} kept={!!keptCopy} retry={() => load(false)} />
         {data && items.length > 0 && (compact
           ? <Button variant="outline" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((x) => !x)}>Filter</Button>
           : filters)}
-        <Stamp data={data} checking={checking} check={() => load(true)} pending={!readHere} kept={!!keptCopy} retry={() => load(false)} />
       </div>
       {compact && filtersOpen && <div className={`flex shrink-0 flex-wrap gap-2 py-2 ${pad}`} data-filters="">{filters}</div>}
       {(data ? items.length > 0 : !failed) && (

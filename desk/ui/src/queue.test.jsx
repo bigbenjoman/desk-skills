@@ -196,16 +196,46 @@ describe('reading the queue', () => {
     let answer;
     const get = vi.fn((url) => new Promise((ok) => { if (url.startsWith('/api/repos/')) answer = ok; }));
     render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} routes={{ inbox: () => null, workers: () => null }} snapshot={{ at: ago(0), repos: [] }} get={get} />);
-    const held = document.querySelector('[data-held-button]'), passes = document.querySelector('[data-passes]'), room = document.querySelector('[data-results-room]');
+    const held = document.querySelector('[data-held-button]'), passes = document.querySelector('[data-passes]'), room = document.querySelector('[data-results]');
     expect([held.textContent, held.className.includes('invisible'), held.getAttribute('aria-hidden')]).toEqual(['Needs you', true, 'true']);
-    expect(room.previousElementSibling.className).toContain('min-w-44');
+    expect(room.parentElement.previousElementSibling.className).toContain('min-w-44');
     await act(async () => { answer(json({ ...queue(), controls: { workers: 4, cap: 30 } })); });
     expect([held.isConnected, passes.isConnected, document.querySelector('[data-held-button]')]).toEqual([false, false, null]);
     expect(screen.getByRole('button', { name: 'Needs you, in the Inbox' }).className).toBe(held.className.replace(' invisible', ''));
     expect(document.querySelector('[data-workers]').className).toContain('min-w-44');
     // The count fills the room held for it.
-    expect(document.querySelector('[data-results-room]')).toBe(room);
+    expect(document.querySelector('[data-results]')).toBe(room);
     expect(room.textContent).toBe('9 results');
+  });
+
+  it.each(['list', 'board'])('DS-1974 AC1: the roots that hold tickets arrive after the rows, and the %s is then drawn afresh, focus kept', async (view) => {
+    client.clear();
+    let map;
+    const get = vi.fn((url) => (url.startsWith('/api/repos/') ? Promise.resolve(json(queue())) : new Promise((ok) => { map = ok; })));
+    render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ at: ago(0), repos: [] }} get={get} />);
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
+    const shown = document.querySelector('[data-board]') ? 'board' : 'list';
+    if (shown !== view) press('v');
+    const at = (key) => document.querySelector(view === 'list' ? `[data-row="${key}"]` : `[data-card="${key}"]`);
+    const was = at('DS-673');
+    if (view === 'list') act(() => was.focus());
+    await act(async () => { map(json({ at: ago(0), items: [{ key: 'DS-673', batch: null, held_by: 'The deploy key', who: 'You' }] })); });
+    expect([was.isConnected, at('DS-673').querySelector('[data-held-by]').textContent.includes('The deploy key')]).toEqual([false, true]);
+    if (view === 'list') expect(document.activeElement).toBe(at('DS-673'));
+  });
+
+  it('DS-1974: the read stamp stands left of the header buttons, its words cut in a narrow window and never its Try again', async () => {
+    client.clear();
+    let down = false;
+    const get = vi.fn(async (url) => { if (down) throw new Error('down'); return json(url.startsWith('/api/repos/') ? queue() : {}); });
+    const page = (n) => <Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ at: ago(0), repos: [{ slug: 'acme__desk-skills', ready: n }] }} get={get} />;
+    const { rerender } = render(page(1));
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
+    down = true;
+    rerender(page(2));
+    const words = await screen.findByText(/Desk did not answer/);
+    expect([words.className.includes('truncate'), words.nextElementSibling.className.includes('shrink-0')]).toEqual([true, true]);
+    expect(words.closest('.desk-resource-stamp').nextElementSibling.textContent).toMatch(/^Unblock map/);
   });
 
   it("says so when the server doesn't know the repo", async () => {
@@ -362,7 +392,7 @@ describe('two repos\' Queues (DS-1880)', () => {
     expect((await screen.findByRole('alert')).textContent).toContain(why);
     expect([...new Set(Object.values(counts()))]).toEqual(['—']);
     expect(keys()).toEqual([]);
-    expect(document.querySelector('[data-results]')).toBeNull();
+    expect(document.querySelector('[data-results]').textContent).toBe('');
     // Nothing of a queue that can't be read may be acted on.
     for (const name of ACTS) expect(screen.queryByRole('button', { name })).toBeNull();
     expect(document.body.textContent).not.toMatch(/AL-|alpha/);

@@ -156,6 +156,20 @@ describe('the Workers grid', () => {
     expect(closing()).toBeNull();
   });
 
+  it('DS-1974 AC1: with no worker running, the closing line is drawn afresh when the line over it says something new', async () => {
+    client.clear();
+    const list = { workers: [], ready: [{ repo: 'desk-skills', count: 2 }], next_pass_at: null };
+    const s = server(list);
+    const page = (running) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine: { ...SNAP.machine, running } }} get={s.get} Events={s.Events} />;
+    const { rerender } = render(page(0));
+    await screen.findByText(/2 tickets are ready in desk-skills/);
+    const was = document.querySelector('[data-capacity]');
+    list.ready = [...list.ready, { repo: 'web', count: 1 }];
+    rerender(page(1));
+    await screen.findByText(/1 in web/);
+    expect([was.isConnected, !!document.querySelector('[data-capacity]')]).toEqual([false, true]);
+  });
+
   it('DS-1881: a repo\'s tab lists its workers alone, and the search, the stage filter and Clear filters narrow and restore them', async () => {
     const list = { workers: [worker('DS-676'), worker('DS-677', { stage: { label: '4/9 verify', at: iso(60e3) } }), worker('SV-1', { slug: 'acme__web', repo: 'web' })], ready: [], next_pass_at: null };
     const s = server(list);

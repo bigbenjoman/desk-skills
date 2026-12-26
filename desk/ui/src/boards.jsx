@@ -39,12 +39,13 @@ export function Callout({ tone = 'warn', children, ...rest }) {
 // `rows` in the order the window already shows them (`was`, the ids drawn last), new ones after them. The
 // server lists repos, and each repo's batches, by newest pass, then by what needs you, so a changed count
 // would otherwise move the rows; each window starts from the server's own order.
-function keptOrder(rows, was, idOf) {
+const ownId = (r) => r.id;
+export function keptOrder(rows, was, idOf = ownId) {
   const at = new Map(was.map((id, i) => [id, i]));
   const place = (r) => at.get(idOf(r)) ?? was.length;
   return [...rows].sort((a, b) => place(a) - place(b));
 }
-export function useKeptOrder(rows, idOf = (r) => r.id) {
+export function useKeptOrder(rows, idOf = ownId) {
   const was = useRef([]);
   const out = keptOrder(rows, was.current, idOf);
   useEffect(() => { was.current = out.map(idOf); });
@@ -96,8 +97,9 @@ export const FIELD = 'h-8 rounded-md border border-border bg-background text-[13
 export function Search({ label, value, onChange }) {
   return <input type="search" aria-label={label} placeholder={label} data-place="search" value={value} onChange={(e) => onChange(e.target.value)} className={`${FIELD} w-42 px-2.5`} />;
 }
-// How many rows are left, or nothing where `n` is null: the rows are not read yet.
-export const Results = ({ n }) => <span role="status" data-results="" className="ml-auto text-xs whitespace-nowrap text-muted-fg tabular-nums">{n == null ? '' : plural(n, 'result')}</span>;
+// How many rows are left, or nothing where `n` is null: the rows are not read yet. Its words end at the right
+// of room held for them, and a new count is drawn afresh there, so none is seen to move.
+export const Results = ({ n }) => <span role="status" data-results="" className="ml-auto min-w-[12ch] text-right text-xs whitespace-nowrap text-muted-fg tabular-nums"><span key={n}>{n == null ? '' : plural(n, 'result')}</span></span>;
 
 // `groups` are the ones the rows are in now; the one chosen stays listed when its last row has gone.
 export function Filters({ noun, by, filter, groups, n }) {

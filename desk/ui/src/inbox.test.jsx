@@ -1847,6 +1847,19 @@ describe('the Inbox served from a held list (DS-1727)', () => {
     expect(s.calls.length).toBe(2);
   });
 
+  it('DS-1974 AC1 the stamp stands before the filters, which keep one width, and keeps focus on Check now as the list ages', async () => {
+    vi.setSystemTime(at(10, 7));
+    await open();
+    const check = () => screen.getByRole('button', { name: 'Check now' });
+    const was = check(), kind = screen.getByLabelText('Kind');
+    expect(was.compareDocumentPosition(kind) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(kind.className).toContain('w-44');
+    act(() => was.focus());
+    vi.setSystemTime(at(10, 9));
+    await waitFor(() => expect(screen.getByText(/^◌ As of 10:07/)).toBeTruthy(), { timeout: 3000 });
+    expect([was.isConnected, document.activeElement]).toEqual([false, check()]);
+  });
+
   it('AC3 a refresh never moves a row under the pointer, and the new order shows once the pointer leaves', async () => {
     const s = server();
     const { rerender } = render(<Inbox get={s.get} snapshot={snapshot()} />);

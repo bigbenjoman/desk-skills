@@ -409,6 +409,7 @@ function List({ read, repo, snapshot, sized, go, get, reload, routes, Events }) 
   const expected = Math.min(HELD_ROWS, (repo ? snapshot?.repos?.find((r) => r.name === repo)?.running : machine?.running) ?? 0);
   const free = machine?.avail_gib == null ? null : `${Number(machine.avail_gib).toFixed(1)} GiB`;
   const repos = useRepoNames(snapshot, listed, repo, sized);
+  const idle = !read || read.error || inRepo.length ? null : workers.length ? `No worker is running in ${repo}.` : idleLine(read);
   return (
     <div className="flex min-h-full flex-col">
       <BoardHead title="Workers" line={headerLine(machine, listed)} url="/api/workers" retry={reload ?? undefined} data-header-line="" />
@@ -417,7 +418,7 @@ function List({ read, repo, snapshot, sized, go, get, reload, routes, Events }) 
         <Filters noun="workers" by="stage" filter={filter} groups={inRepo.map(stageOf)} n={read && !read.error ? shown.length : null} />
         {read?.error && <Unanswered error={read.error} retry={reload ?? undefined} />}
         {!read && !expected && <Hold className="h-9 w-full" />}
-        {read && !read.error && !inRepo.length && <p data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{workers.length ? `No worker is running in ${repo}.` : idleLine(read)}</p>}
+        {idle && <p key={idle} data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{idle}</p>}
         {inRepo.length > 0 && !shown.length && <NoMatches clear={filter.clear} />}
         {(shown.length > 0 || (!read && expected > 0)) && (
           <BoardTable label="Workers" cols={COLS}>
@@ -430,7 +431,7 @@ function List({ read, repo, snapshot, sized, go, get, reload, routes, Events }) 
         {/* Under rows not read yet it would be pushed down as they arrive, and its links move with the figure
             before them: it waits for both reads, and is drawn afresh when either changes. */}
         {read && sized && (
-          <Afresh by={`${read.error} ${shown.length} ${free}`}>
+          <Afresh by={`${read.error} ${shown.length} ${idle} ${free}`}>
             <p data-capacity="" className="m-0 text-[13px] text-muted-fg">
               Running counts describe this snapshot. {free ? `Host headroom is ${free}.` : 'Host headroom is unknown.'}
               {routes.health && <> <TextLink data-place="capacity" onClick={() => go('/health')}>Check capacity →</TextLink></>}
