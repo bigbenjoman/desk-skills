@@ -158,7 +158,7 @@ const clean = (f) => git(f.wt, 'status', '--porcelain') === '' && git(f.wt, 'rev
 // ---- AC5 the command's environment holds no key ----
 {
   const f = fixture();
-  const keys = { FAKE_API_KEY: 'k-1', JIRA_API_TOKEN: 'k-2', GH_TOKEN: 'k-3', AWS_SECRET_ACCESS_KEY: 'k-4' };
+  const keys = { FAKE_API_KEY: 'fake-key-value-one', JIRA_API_TOKEN: 'fake-key-value-two', GH_TOKEN: 'fake-key-value-three', AWS_SECRET_ACCESS_KEY: 'fake-key-value-four' };
   const was = Object.fromEntries(Object.keys(keys).map((k) => [k, process.env[k]]));
   Object.assign(process.env, keys);
   let r;
