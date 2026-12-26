@@ -113,18 +113,26 @@ export function mirrorStep(repo, n, cmd, done, { root = S.mirrorRoot(), now = Da
   return line ? { line } : { wait: 'change', seq };
 }
 
+// What ends each subcommand's wait, given the repo and the SHA it was asked about: read a PR, and give
+// the line to print, or null to keep waiting.
+export const SUBCOMMANDS = {
+  checks: (repo) => (pr) => checksDone(pr, repo),
+  head: (repo, sha) => (pr) => headMoved(pr, sha),
+  merged: () => ended,
+};
+
 export async function main(argv, { root = S.mirrorRoot(), log = (l) => console.error(l) } = {}) {
   const opt = (name) => { const i = argv.indexOf(name); if (i < 0) return null; const v = argv[i + 1]; argv.splice(i, 2); return v ?? ''; };
   const repoArg = opt('--repo');
   const iv = opt('--interval');
   const intervalMs = (iv !== null && Number(iv) > 0 ? Number(iv) : 60) * 1000;
   const [cmd, n, sha] = argv;
-  if (!['checks', 'head', 'merged'].includes(cmd) || !/^\d+$/.test(n ?? '') || (cmd === 'head' && !/^[0-9a-f]{7,40}$/i.test(sha ?? ''))) {
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !/^\d+$/.test(n ?? '') || (cmd === 'head' && !/^[0-9a-f]{7,40}$/i.test(sha ?? ''))) {
     console.log(USAGE);
     return 2;
   }
   const repo = repoArg || (await import('./desk-env.mjs')).ghRepo();
-  const done = cmd === 'checks' ? (pr) => checksDone(pr, repo) : cmd === 'head' ? (pr) => headMoved(pr, sha) : ended;
+  const done = SUBCOMMANDS[cmd](repo, sha);
   const slug = S.slugOf(repo);
   const ownMirrorEnv = process.env.DESK_GH_MIRROR;
   let misses = 0, degraded = false, woke = false;

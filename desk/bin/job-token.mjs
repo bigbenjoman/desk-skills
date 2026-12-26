@@ -71,28 +71,35 @@ function take(pid, worktree, suite, { timeout = Infinity, as = 'run.sh', report 
   }
 }
 
+const usage = () => { console.error(USAGE); return 2; };
+// What each subcommand runs, given its arguments, those before its `--`, the words after it and a reader
+// of its options. -> exit code, or a promise of it
+export const SUBCOMMANDS = {
+  lever({ rest }) {
+    if (rest.length) return usage();
+    console.log(on() ? 'on' : 'off');
+    return EXIT_OK;
+  },
+  take({ words, opt }) {
+    const pid = pidOf(opt('pid')), worktree = opt('worktree');
+    const t = opt('timeout'), as = opt('as') ?? undefined;
+    const timeout = t == null ? Infinity : /^\d+$/.test(t) ? Number(t) : null;
+    if (!pid || !worktree || words.length !== 1 || timeout == null || as === '') return usage();
+    return as === 'with-lock.sh' ? TR.gateReport().then((report) => take(pid, worktree, words[0], { timeout, as, report })) : take(pid, worktree, words[0], { timeout, as });
+  },
+  release({ head, opt }) {
+    const pid = pidOf(opt('pid')), id = head[0];
+    if (!pid || !id || id.startsWith('--')) return usage();
+    try { return release(id, pid, { env: E }).code; } catch (e) { console.error(`run.sh: job token ${id} was not released (${e.message}); it lapses when its owner exits`); return 1; }
+  },
+};
+
 function cli(argv) {
   const [sub, ...rest] = argv;
   const at = rest.indexOf('--');
   const head = at < 0 ? rest : rest.slice(0, at);
   const opt = (n) => { const i = head.indexOf(`--${n}`); return i < 0 ? null : head[i + 1]; };
-  if (sub === 'lever' && !rest.length) { console.log(on() ? 'on' : 'off'); return EXIT_OK; }
-  if (sub === 'take') {
-    const pid = pidOf(opt('pid')), worktree = opt('worktree'), words = at < 0 ? [] : rest.slice(at + 1);
-    const t = opt('timeout'), as = opt('as') ?? undefined;
-    const timeout = t == null ? Infinity : /^\d+$/.test(t) ? Number(t) : null;
-    if (pid && worktree && words.length === 1 && timeout != null && as !== '') {
-      return as === 'with-lock.sh' ? TR.gateReport().then((report) => take(pid, worktree, words[0], { timeout, as, report })) : take(pid, worktree, words[0], { timeout, as });
-    }
-  }
-  if (sub === 'release') {
-    const pid = pidOf(opt('pid')), id = head[0];
-    if (pid && id && !id.startsWith('--')) {
-      try { return release(id, pid, { env: E }).code; } catch (e) { console.error(`run.sh: job token ${id} was not released (${e.message}); it lapses when its owner exits`); return 1; }
-    }
-  }
-  console.error(USAGE);
-  return 2;
+  return Object.hasOwn(SUBCOMMANDS, sub) ? SUBCOMMANDS[sub]({ rest, head, words: at < 0 ? [] : rest.slice(at + 1), opt }) : usage();
 }
 
 const isMain = (() => {

@@ -1247,21 +1247,26 @@ export function render({ dir = leversDir() } = {}) {
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
-if (isMain()) {
-  const [cmd] = process.argv.slice(2);
-  if (cmd !== 'build' && cmd !== 'render') { console.error('usage: levers-view.mjs build|render'); process.exit(2); }
-  try {
-    if (cmd === 'render') {
-      const { file } = render();
-      console.log(`levers-view: wrote ${file}`);
-      process.exit(0);
-    }
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  render() {
+    const { file } = render();
+    console.log(`levers-view: wrote ${file}`);
+  },
+  build() {
     const { files, record, view, kept } = build({ keep: true });
     if (kept) {
       console.error(`levers-view: couldn't read ${kept}, so the last good build stays: build.json records the failure`);
       process.exit(1);
     }
     console.log(`levers-view: wrote ${files.view} and ${files.build} (line: ${view.line.state}${record.errors.length ? `; ${record.errors.length} input error(s), see build.json` : ''})`);
+  },
+};
+if (isMain()) {
+  const [cmd] = process.argv.slice(2);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: levers-view.mjs build|render'); process.exit(2); }
+  try {
+    SUBCOMMANDS[cmd]();
   } catch (e) {
     console.error(`levers-view: ${e.message}`);
     process.exit(1);

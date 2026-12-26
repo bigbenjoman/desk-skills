@@ -17,8 +17,15 @@ set -uo pipefail
 PREFIX=chore/vendor-
 
 same(){ git -C "$1" diff --quiet origin/main "$2" -- vendor/; }
+usage(){ echo "usage: vendor-prs.sh free <checkout> <owner/name> <branch> | same <checkout> <branch> | open <checkout> <owner/name> <branch> <title> <body>" >&2; exit 2; }
 
-case "${1:-}" in
+# Every subcommand it takes: any other word is refused here, and --subcommands prints them, a line each
+# (tests/test_desk_q_reach.mjs holds tests/desk_commands.mjs equal to them).
+SUBCOMMANDS="free same open"
+[ "${1:-}" != --subcommands ] || { printf '%s\n' $SUBCOMMANDS; exit 0; }
+case " $SUBCOMMANDS " in *" ${1:-none} "*) ;; *) usage ;; esac
+
+case "$1" in
   free)
     [ "$#" = 4 ] || { echo "usage: vendor-prs.sh free <checkout> <owner/name> <branch>" >&2; exit 2; }
     D="$2"; REPO="$3"; BRANCH="$4"; where=""
@@ -42,7 +49,7 @@ case "${1:-}" in
     [ "$rc" -le 1 ] || { echo "vendor-prs.sh: could not compare $3 with origin/main in $2" >&2; exit 2; }
     exit "$rc" ;;
   open) ;;
-  *) echo "usage: vendor-prs.sh free <checkout> <owner/name> <branch> | same <checkout> <branch> | open <checkout> <owner/name> <branch> <title> <body>" >&2; exit 2 ;;
+  *) usage ;;
 esac
 
 [ "$#" = 6 ] || { echo "usage: vendor-prs.sh open <checkout> <owner/name> <branch> <title> <body>" >&2; exit 2; }

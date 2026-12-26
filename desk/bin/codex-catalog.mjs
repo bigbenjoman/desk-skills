@@ -103,10 +103,12 @@ async function printDefault() {
   if (model) console.log(model);
 }
 
+// What each subcommand runs.
+export const SUBCOMMANDS = { check, default: printDefault };
+
 if (isMain) {
   const cmd = process.argv[2];
   // Not awaited: a module check imports may import this one, which must have finished evaluating.
-  if (cmd === 'check' && process.argv.length === 3) check();
-  else if (cmd === 'default' && process.argv.length === 3) printDefault();
+  if (Object.hasOwn(SUBCOMMANDS, cmd) && process.argv.length === 3) SUBCOMMANDS[cmd]();
   else { console.error('usage: codex-catalog.mjs check | default'); process.exit(2); }
 }

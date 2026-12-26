@@ -78,13 +78,15 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) {
-  const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'probe' && rest[0]) {
+const usage = () => { console.error('usage: follow-tools.mjs probe <claude>'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  probe(claude) {
+    if (!claude) usage();
     // The init line comes before the first request; the session is stopped once it is read.
     const call = fixedClaude(['-p', 'Reply ok.', '--output-format', 'stream-json', '--verbose', '--max-turns', '1',
       '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk']);
-    const child = spawn(rest[0], call.args, { env: call.env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(claude, call.args, { env: call.env, stdio: ['ignore', 'pipe', 'ignore'] });
     let buf = '';
     let done = false;
     const stop = setTimeout(() => { child.kill('SIGKILL'); process.exit(1); }, 60_000);
@@ -100,8 +102,9 @@ if (isMain) {
     });
     child.on('error', () => process.exit(1));
     child.on('close', () => { clearTimeout(stop); process.exit(done ? 0 : 1); });
-  } else {
-    console.error('usage: follow-tools.mjs probe <claude>');
-    process.exit(2);
-  }
+  },
+};
+if (isMain) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...rest);
 }

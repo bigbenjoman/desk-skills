@@ -196,35 +196,41 @@ export function latest(events, { repo, pr }) {
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
+const USAGE = 'usage: merge-log.mjs claim <PR> <sha> --by <who> | record <PR> <sha> --by <who> --event merged|armed|disarmed|failed [--ticket <key>] [--why <text>] | show [--pr <n>] | show --pr <n> --latest   [--repo <owner/name>]';
+const die = (m) => { console.error(`merge-log: ${m}`); process.exit(EXIT.SHOW_PERSON); };
+const checkMerge = ({ pr, sha, by }) => { if (!/^[1-9][0-9]*$/.test(pr ?? '') || !/^[0-9a-f]{7,40}$/.test(sha ?? '') || !by) die(USAGE); };
+// What each subcommand runs, given the repo, its PR, its SHA and its flags.
+export const SUBCOMMANDS = {
+  claim({ repo, pr, sha, by }) {
+    checkMerge({ pr, sha, by });
+    const r = claim({ repo, pr, sha, by });
+    if (!r.ok) die(r.why);
+    console.log(`claimed ${repo}#${pr} at ${sha.slice(0, 12)} for ${by}`);
+  },
+  record({ repo, pr, sha, by, event, ticket, why }) {
+    checkMerge({ pr, sha, by });
+    if (!EVENTS.includes(event) || event === 'claim') die(USAGE);
+    const mergedBy = event === 'merged' ? ghMergedBy(repo, pr) : undefined;
+    const e = record({ repo, pr, sha, by, event, ticket, why, mergedBy });
+    console.log(`recorded ${repo}#${pr} ${event} at ${sha.slice(0, 12)} by ${e.by}${e.merged_by ? ` (GitHub: ${e.merged_by})` : ''}`);
+  },
+  show({ repo, prFlag, latestFlag }) {
+    if (latestFlag) {
+      if (!/^[1-9][0-9]*$/.test(prFlag ?? '')) die(USAGE);
+      const e = latest(readLog(), { repo, pr: prFlag });
+      if (e) console.log(JSON.stringify(e));
+    } else for (const e of readLog()) if (e.repo === repo && (prFlag == null || String(e.pr) === String(prFlag))) console.log(eventLine(e));
+    process.exit(EXIT.GO_ON);
+  },
+};
 if (isMain) {
   const args = process.argv.slice(2);
   const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? ''; };
   const latestFlag = args.includes('--latest'); if (latestFlag) args.splice(args.indexOf('--latest'), 1);
   const repoFlag = flag('--repo'); const by = flag('--by'); const event = flag('--event'); const why = flag('--why'); const prFlag = flag('--pr'); const ticket = flag('--ticket');
   const [cmd, pr, sha] = args;
-  const usage = 'usage: merge-log.mjs claim <PR> <sha> --by <who> | record <PR> <sha> --by <who> --event merged|armed|disarmed|failed [--ticket <key>] [--why <text>] | show [--pr <n>] | show --pr <n> --latest   [--repo <owner/name>]';
-  const die = (m) => { console.error(`merge-log: ${m}`); process.exit(EXIT.SHOW_PERSON); };
   let repo = repoFlag;
   if (!repo) { try { repo = E.ghRepo(); } catch (e) { die(`no --repo, and §0 GitHub repo could not be read (${e.message})`); } }
-  if (cmd === 'show' && latestFlag) {
-    if (!/^[1-9][0-9]*$/.test(prFlag ?? '')) die(usage);
-    const e = latest(readLog(), { repo, pr: prFlag });
-    if (e) console.log(JSON.stringify(e));
-    process.exit(EXIT.GO_ON);
-  }
-  if (cmd === 'show') {
-    for (const e of readLog()) if (e.repo === repo && (prFlag == null || String(e.pr) === String(prFlag))) console.log(eventLine(e));
-    process.exit(EXIT.GO_ON);
-  }
-  if (!['claim', 'record'].includes(cmd) || !/^[1-9][0-9]*$/.test(pr ?? '') || !/^[0-9a-f]{7,40}$/.test(sha ?? '') || !by) die(usage);
-  if (cmd === 'claim') {
-    const r = claim({ repo, pr, sha, by });
-    if (!r.ok) die(r.why);
-    console.log(`claimed ${repo}#${pr} at ${sha.slice(0, 12)} for ${by}`);
-  } else {
-    if (!EVENTS.includes(event) || event === 'claim') die(usage);
-    const mergedBy = event === 'merged' ? ghMergedBy(repo, pr) : undefined;
-    const e = record({ repo, pr, sha, by, event, ticket, why, mergedBy });
-    console.log(`recorded ${repo}#${pr} ${event} at ${sha.slice(0, 12)} by ${e.by}${e.merged_by ? ` (GitHub: ${e.merged_by})` : ''}`);
-  }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) die(USAGE);
+  SUBCOMMANDS[cmd]({ repo, pr, sha, by, event, ticket, why, prFlag, latestFlag });
 }

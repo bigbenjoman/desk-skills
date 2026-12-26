@@ -53,7 +53,7 @@ const FAMILY = /(?<![A-Za-z0-9])(?:claude[-_ ]?)?(?:opus|sonnet|haiku|fable)(?:[
 // argv -> { cmd, tasks, out, dest, rubric }. Throws, naming the flag, on anything missing.
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  if (!['export', 'judge', 'join'].includes(cmd)) throw new Error(USAGE);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error(USAGE);
   const names = { '--tasks': 'tasks', '--out': 'out', '--dest': 'dest', ...(cmd === 'export' ? { '--rubric': 'rubric' } : {}), ...(cmd === 'judge' ? { '--judge': 'judge' } : {}) };
   const o = { cmd };
   for (let i = 0; i < rest.length; i++) {
@@ -376,26 +376,33 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+// What each subcommand runs, given parseArgs' options.
+export const SUBCOMMANDS = {
+  export(o) {
+    const r = exportBlind(o);
+    console.log(`${r.sheets} sheet(s) in ${join(r.dest, 'sheets')}; score the ${r.rows} row(s) of ${join(r.dest, 'scores.csv')} with bench-blind.mjs judge`);
+    console.log(`key: ${join(r.dest, 'key.json')} (do not open it until every score is in)`);
+  },
+  async judge(o) {
+    const r = await judgeBlind(o, { say: (m) => console.log(m) });
+    console.log(`scored blind by ${r.judge.name} (${r.judge.tool} ${r.version}): ${r.scored.length} sheet(s) scored, ${r.left_blank.length} left blank`);
+    for (const b of r.left_blank) console.log(`left blank ${b.task}: ${b.why}`);
+    console.log(`scores: ${join(o.dest, r.judge.scores)}; judge: ${join(o.dest, r.judge.record)}`);
+    if (r.left_blank.length) process.exitCode = 1;
+  },
+  join(o) {
+    const { path, joined } = joinBlind(o);
+    for (const [arm, a] of Object.entries(joined.arms)) console.log(`${arm}: ${a.scores.length} score(s)`);
+    for (const l of joined.left_out) console.log(`left out ${l.task}: ${l.why}`);
+    if (joined.same_vendor) console.log(`scored by its own vendor (${JUDGE_NAME}): ${[...new Set(joined.same_vendor.map((s) => s.arm))].join(', ')}. Run bench-blind.mjs judge --judge claude, then join again`);
+    console.log(`joined: ${path}`);
+  },
+};
+
 if (isMain) {
   try {
     const o = parseArgs(process.argv.slice(2));
-    if (o.cmd === 'export') {
-      const r = exportBlind(o);
-      console.log(`${r.sheets} sheet(s) in ${join(r.dest, 'sheets')}; score the ${r.rows} row(s) of ${join(r.dest, 'scores.csv')} with bench-blind.mjs judge`);
-      console.log(`key: ${join(r.dest, 'key.json')} (do not open it until every score is in)`);
-    } else if (o.cmd === 'judge') {
-      const r = await judgeBlind(o, { say: (m) => console.log(m) });
-      console.log(`scored blind by ${r.judge.name} (${r.judge.tool} ${r.version}): ${r.scored.length} sheet(s) scored, ${r.left_blank.length} left blank`);
-      for (const b of r.left_blank) console.log(`left blank ${b.task}: ${b.why}`);
-      console.log(`scores: ${join(o.dest, r.judge.scores)}; judge: ${join(o.dest, r.judge.record)}`);
-      if (r.left_blank.length) process.exitCode = 1;
-    } else {
-      const { path, joined } = joinBlind(o);
-      for (const [arm, a] of Object.entries(joined.arms)) console.log(`${arm}: ${a.scores.length} score(s)`);
-      for (const l of joined.left_out) console.log(`left out ${l.task}: ${l.why}`);
-      if (joined.same_vendor) console.log(`scored by its own vendor (${JUDGE_NAME}): ${[...new Set(joined.same_vendor.map((s) => s.arm))].join(', ')}. Run bench-blind.mjs judge --judge claude, then join again`);
-      console.log(`joined: ${path}`);
-    }
+    await SUBCOMMANDS[o.cmd](o);
   } catch (e) {
     console.error(e.message);
     process.exit(e instanceof CodexMissing ? 3 : 2);

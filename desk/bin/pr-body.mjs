@@ -71,6 +71,37 @@ const gh = (args, input) => execFileSync('gh', args, { encoding: 'utf8', input, 
 const repoArgs = (repo) => (repo ? ['--repo', repo] : []);
 const liveBody = (pr, repo) => JSON.parse(gh(['pr', 'view', pr, ...repoArgs(repo), '--json', 'body'])).body ?? '';
 
+// Each subcommand: how many files it takes, `refuse` why it may not run on them (before GitHub is read),
+// and what it runs given the PR, its files and its live body. -> exit code
+export const SUBCOMMANDS = {
+  swap: { files: 2,
+    refuse([, out]) {
+      let top;
+      try { top = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+      catch { return 'swap runs inside a git checkout, and writes the body file there'; }
+      return outRefusal(out, top);
+    },
+    run({ pr, files, live }) {
+      const out = swapSection(live, readFileSync(files[0], 'utf8'));
+      if (out.error) { console.error(`pr-body: ${out.error}`); return 2; }
+      writeFileSync(files[1], out.body);
+      console.log(`pr-body: PR #${pr}'s live body with desk's section swapped is in ${files[1]}: run the PR-description checks on it, then pr-body.mjs write ${pr} ${files[1]}`);
+      return 0;
+    } },
+  write: { files: 1,
+    run({ pr, repo, files, live }) {
+      const body = readFileSync(files[0], 'utf8');
+      const mine = splitBody(body);
+      if (mine.error) { console.error(`pr-body: ${files[0]}: ${mine.error}`); return 2; }
+      const theirs = splitBody(live);
+      if (theirs.error) { console.error(`pr-body: PR #${pr}'s live body: ${theirs.error}`); return 2; }
+      if (!sameOutside(body, live)) { console.error(`pr-body: PR #${pr}'s body changed outside desk's section since the swap (CI or a bot wrote): run swap again`); return 3; }
+      try { gh(['pr', 'edit', pr, ...repoArgs(repo), '--body-file', '-'], body); } catch (e) { console.error(`pr-body: gh pr edit ${pr} failed: ${String(e.stderr || e.message).trim()}`); return 4; }
+      console.log(`pr-body: PR #${pr}'s body updated; only desk's section changed`);
+      return 0;
+    } },
+};
+
 function main(argv) {
   const args = [...argv];
   let repo = null;
@@ -79,32 +110,12 @@ function main(argv) {
   const [cmd, pr, ...files] = args;
   const usage = () => { console.error('usage: pr-body.mjs swap <pr> <section file> <out file> [--repo <owner/name>]\n       pr-body.mjs write <pr> <body file> [--repo <owner/name>]'); return 1; };
   if (!/^[1-9]\d*$/.test(pr ?? '') || (r >= 0 && !repo)) return usage();
-  if (!(cmd === 'swap' && files.length === 2) && !(cmd === 'write' && files.length === 1)) return usage();
-  if (cmd === 'swap') {
-    let top;
-    try { top = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
-    catch { console.error('pr-body: swap runs inside a git checkout, and writes the body file there'); return 1; }
-    const why = outRefusal(files[1], top);
-    if (why) { console.error(`pr-body: ${why}`); return 1; }
-  }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || files.length !== SUBCOMMANDS[cmd].files) return usage();
+  const why = SUBCOMMANDS[cmd].refuse?.(files);
+  if (why) { console.error(`pr-body: ${why}`); return 1; }
   let live;
   try { live = liveBody(pr, repo); } catch (e) { console.error(`pr-body: gh pr view ${pr} failed: ${String(e.stderr || e.message).trim()}`); return 4; }
-  if (cmd === 'swap') {
-    const out = swapSection(live, readFileSync(files[0], 'utf8'));
-    if (out.error) { console.error(`pr-body: ${out.error}`); return 2; }
-    writeFileSync(files[1], out.body);
-    console.log(`pr-body: PR #${pr}'s live body with desk's section swapped is in ${files[1]}: run the PR-description checks on it, then pr-body.mjs write ${pr} ${files[1]}`);
-    return 0;
-  }
-  const body = readFileSync(files[0], 'utf8');
-  const mine = splitBody(body);
-  if (mine.error) { console.error(`pr-body: ${files[0]}: ${mine.error}`); return 2; }
-  const theirs = splitBody(live);
-  if (theirs.error) { console.error(`pr-body: PR #${pr}'s live body: ${theirs.error}`); return 2; }
-  if (!sameOutside(body, live)) { console.error(`pr-body: PR #${pr}'s body changed outside desk's section since the swap (CI or a bot wrote): run swap again`); return 3; }
-  try { gh(['pr', 'edit', pr, ...repoArgs(repo), '--body-file', '-'], body); } catch (e) { console.error(`pr-body: gh pr edit ${pr} failed: ${String(e.stderr || e.message).trim()}`); return 4; }
-  console.log(`pr-body: PR #${pr}'s body updated; only desk's section changed`);
-  return 0;
+  return SUBCOMMANDS[cmd].run({ pr, repo, files, live });
 }
 
 const isMain = () => {

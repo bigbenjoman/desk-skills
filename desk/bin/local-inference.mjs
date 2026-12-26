@@ -193,11 +193,16 @@ export async function playScenario({ worker, host, steps }) {
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
+// What each subcommand answers, given the JSON its file holds.
+export const SUBCOMMANDS = {
+  assess: (input) => localVerdict(input.observation, input.scored === true),
+  simulate: (input) => playScenario(input),
+};
 if (isMain()) {
   const [cmd, file, ...rest] = process.argv.slice(2);
-  if (!['assess', 'simulate'].includes(cmd) || !file || rest.length) { console.error('usage: local-inference.mjs assess <run.json> | simulate <scenario.json>'); process.exit(2); }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !file || rest.length) { console.error('usage: local-inference.mjs assess <run.json> | simulate <scenario.json>'); process.exit(2); }
   try {
     const input = JSON.parse(readFileSync(file, 'utf8'));
-    console.log(JSON.stringify(cmd === 'assess' ? localVerdict(input.observation, input.scored === true) : await playScenario(input), null, 2));
+    console.log(JSON.stringify(await SUBCOMMANDS[cmd](input), null, 2));
   } catch (e) { console.error(`local-inference: ${e.message}`); process.exit(1); }
 }

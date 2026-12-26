@@ -340,12 +340,18 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) {
-  if (process.argv[2] === 'readings') {
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  readings() {
     const now = Date.now();
     console.log(allReadingsText(usageByLogin({ now }), codexUsageByLogin({ now }), now));
-  } else {
+  },
+};
+if (isMain) {
+  const cmd = process.argv[2];
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
     console.error('usage: usage-probe.mjs readings');
     process.exit(2);
   }
+  SUBCOMMANDS[cmd]();
 }

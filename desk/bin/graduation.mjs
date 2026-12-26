@@ -284,25 +284,24 @@ export async function dailyOnce(opts = {}) {
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain) {
-  const argv = process.argv.slice(2);
-  const usage = () => { console.error('usage: graduation.mjs record | daily [--json] [--root <checkout>] [--repo <owner/name>] [--day YYYY-MM-DD] | check --repo <owner/name> [--json] | open <setting> --root <checkout> --repo <owner/name> [--dry-run]'); process.exit(2); };
-  const flag = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] ?? null : null; };
-  const day = localDay();
-  const [cmd, name] = argv;
-  if (cmd === 'record') {
+const usage = () => { console.error('usage: graduation.mjs record | daily [--json] [--root <checkout>] [--repo <owner/name>] [--day YYYY-MM-DD] | check --repo <owner/name> [--json] | open <setting> --root <checkout> --repo <owner/name> [--dry-run]'); process.exit(2); };
+// What each subcommand runs, given its arguments, a reader of its flags and today.
+export const SUBCOMMANDS = {
+  record({ day }) {
     const r = recordToday({ day });
     const n = Object.keys(r.settings).length;
     console.log(releaseChannel().channel !== 'early' ? 'this computer is not on the early channel, so it records nothing for graduation'
       : `${n} new setting${n === 1 ? '' : 's'} on here: ${Object.keys(r.settings).join(', ') || 'none'}`);
-  } else if (cmd === 'daily') {
+  },
+  async daily({ argv, flag, day }) {
     const at = flag('--day') ?? day;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(at)) usage();
     try {
       const r = await dailyOnce({ day: at, ...(flag('--root') ? { root: flag('--root') } : {}), repo: flag('--repo') });
       console.log(argv.includes('--json') ? JSON.stringify(r) : r.lines.join('\n'));
     } catch (e) { console.error(`graduation: ${String(e.stderr || e.message).trim()}`); process.exit(1); }
-  } else if (cmd === 'check') {
+  },
+  check({ argv, flag, day }) {
     const repo = flag('--repo');
     if (!repo) usage();
     const record = recordToday({ day });
@@ -314,7 +313,10 @@ if (isMain) {
     else if (channel !== 'early') console.log('this computer is not on the early channel, so nothing graduates from it');
     else if (!g.due.length && !g.held.length) console.log('no new setting is on here, so nothing graduates from this computer');
     else for (const l of [...g.due.map((d) => `GRADUATE  ${d.name}  on since ${d.since} (${d.days} days) on ${record.host}; no serious issue names it`), ...g.held.map((h) => `HELD      ${h.name}  ${h.why}`)]) console.log(l);
-  } else if (cmd === 'open' && name && !name.startsWith('--')) {
+  },
+  async open({ argv, flag, day }) {
+    const [name] = argv;
+    if (!name || name.startsWith('--')) usage();
     const root = flag('--root'), repo = flag('--repo');
     if (!root || !repo) usage();
     const s = seriousIssues(repo);
@@ -324,5 +326,10 @@ if (isMain) {
       (r.code ? console.error : console.log)(r.lines.join('\n'));
       process.exit(r.code);
     } catch (e) { console.error(`graduation: ${String(e.stderr || e.message).trim()}`); process.exit(1); }
-  } else usage();
+  },
+};
+if (isMain) {
+  const [cmd, ...argv] = process.argv.slice(2);
+  const flag = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] ?? null : null; };
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)({ argv, flag, day: localDay() });
 }

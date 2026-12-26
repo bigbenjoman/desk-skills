@@ -211,9 +211,11 @@ export function offer() {
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
+// What each subcommand runs.
+export const SUBCOMMANDS = { offer, ensure, stage4 };
 if (isMain()) {
   const [cmd] = process.argv.slice(2);
-  const out = { offer, ensure, stage4 }[cmd];
+  const out = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
   if (!out) { console.error('usage: run-by.mjs offer | ensure | stage4'); process.exit(2); }
   try {
     const r = out();

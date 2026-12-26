@@ -92,6 +92,7 @@ import { codexCliFault } from './host-eligibility.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
+import { SUBCOMMANDS } from './desk-codex-commands.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
@@ -413,9 +414,10 @@ function observed(role, want, cd, since, prompt, answered) {
 
 const [role, ...rest] = process.argv.slice(2);
 const riskyNote = (at) => (at.risky === undefined ? '' : ` risky=${at.risky ?? 'no'}`);
+if (!Object.hasOwn(SUBCOMMANDS, role)) usage();
+const { cd, base, prompt } = cdAndPrompt(rest, say, usage, SUBCOMMANDS[role]);
+[cdDir, baseRef] = [cd, base];
 if (role === 'settings') {
-  const { cd, base } = cdAndPrompt(rest, say, usage, { base: true, prompt: false });
-  [cdDir, baseRef] = [cd, base];
   // The subscription the review's calls run on, read without stopping: a dead or waiting one is said by
   // the probe, and settings prints the models the roles run at there.
   const slug = ownSlug();
@@ -436,7 +438,6 @@ if (role === 'settings') {
   const unservableNote = unservable.length ? ` unservable=${unservable.map((x) => `${x.role}:${x.model}`).join(',')}` : '';
   console.log(`finder=${shown(at.model)}:${at.effort} refuter=${shown(ref.model)}:${ref.effort} timeout=${cfg.timeout}${riskyNote(at)}${pick.runner === 'claude' ? ` vendor=${vendor()}` : ''}${unservableNote}`);
 } else if (role === 'probe') {
-  cdDir = cdAndPrompt(rest, say, usage, { prompt: false }).cd;
   choose(role);
   // Refusals under an hour old on this login stand, so a fallback's pass stays fresh; an older probe,
   // or one after a fault, tries the row's own models again.
@@ -451,8 +452,6 @@ if (role === 'settings') {
     if (pick.runner === 'claude') say(`vendor ${vendor()}`);
   } else probe();
 } else if (role === 'finder') {
-  const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });
-  [cdDir, baseRef] = [cd, base];
   choose(role);
   // Every refusal recorded on this login stands for a finder or refuter call, so it starts on the
   // fallback its review's probe proved.
@@ -463,11 +462,9 @@ if (role === 'settings') {
   if (at.risky !== undefined) say(`finder at ${at.effort}: ${at.risky ? `risky path ${at.risky}` : base ? 'no risky path in the diff' : 'no --base, so no diff was read'}`);
   run(role, prompt, cd, at, base);
 } else if (role === 'refuter') {
-  const { cd, prompt } = cdAndPrompt(rest, say, usage);
-  cdDir = cd;
   choose(role);
   const r = readRecord();
   known = sameLogin(r) ? r.refused ?? [] : [];
   vetModels([role], known);
   run(role, prompt, cd);
-} else usage();
+}

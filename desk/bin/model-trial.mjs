@@ -65,7 +65,7 @@ const NEVER = ['Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task',
 // argv -> { cmd, out, inputs, activities, rest }, `rest` being bench.mjs's own arguments. Throws on anything malformed.
 export function parseArgs(argv) {
   const [cmd, ...args] = argv;
-  if (!['build', 'run', 'report'].includes(cmd)) throw new Error(USAGE);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error(USAGE);
   const o = { cmd, activities: [], rest: [], inputs: join(HERE, '..', '..', 'evals', 'model-trial', 'inputs.json') };
   for (let i = 0; i < args.length; i++) {
     if (i + 1 >= args.length) throw new Error(`${args[i]} needs a value`);
@@ -380,21 +380,26 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+const toStderr = (m) => console.error(m);
+// What each subcommand runs, given parseArgs' options.
+export const SUBCOMMANDS = {
+  build(o) { for (const b of buildInputs(o, { log: toStderr })) console.log(`${b.activity}: ${b.inputs} inputs, ${b.bytes} bytes asked, sha256 ${b.sha256}\n  ${b.file}`); },
+  run(o) {
+    const r = runTrial(o, { log: toStderr });
+    for (const s of r.sets) console.log(`${s.activity}: ${s.report.flatMap((t) => t.runs).filter((x) => x.status === 'written').length} answer(s), ${s.path}`);
+    for (const l of r.quota.accounts) console.log(l);
+    if (r.quota.stopped) console.log(r.quota.stopped);
+  },
+  report(o) {
+    const text = renderTrial(o.activities.map((activity) => ({ activity, figures: trialFigures(join(o.out, activity)) })));
+    writeFileSync(join(o.out, 'results.md'), text);
+    process.stdout.write(text);
+  },
+};
 if (isMain) {
   try {
     const o = parseArgs(process.argv.slice(2));
-    const say = (m) => console.error(m);
-    if (o.cmd === 'build') for (const b of buildInputs(o, { log: say })) console.log(`${b.activity}: ${b.inputs} inputs, ${b.bytes} bytes asked, sha256 ${b.sha256}\n  ${b.file}`);
-    else if (o.cmd === 'run') {
-      const r = runTrial(o, { log: say });
-      for (const s of r.sets) console.log(`${s.activity}: ${s.report.flatMap((t) => t.runs).filter((x) => x.status === 'written').length} answer(s), ${s.path}`);
-      for (const l of r.quota.accounts) console.log(l);
-      if (r.quota.stopped) console.log(r.quota.stopped);
-    } else {
-      const text = renderTrial(o.activities.map((activity) => ({ activity, figures: trialFigures(join(o.out, activity)) })));
-      writeFileSync(join(o.out, 'results.md'), text);
-      process.stdout.write(text);
-    }
+    SUBCOMMANDS[o.cmd](o);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

@@ -1277,10 +1277,17 @@ async function prView(repo, n, fields, { shadowExtra = '', kept = null } = {}) {
   return { ...pr, read: 'live' };
 }
 
-if (isMain) {
-  const [cmd, ...rest] = process.argv.slice(2);
-  try {
-    if (cmd === 'pr') {
+// Phase gates: `decide <gate> [--dry]`, `undo <gate>`. phase-gate.mjs runs as its own process: it
+// imports this file (through gate-report.mjs), so importing it from here never settles.
+function phaseGate(cmd, rest) {
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('./phase-gate.mjs', import.meta.url)), cmd, ...rest], { stdio: 'inherit' });
+  if (r.error) throw r.error;
+  process.exitCode = r.status ?? 1;
+}
+
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+    async pr(rest) {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs pr <number> [--repo owner/name]');
       const { E, required, advisory, extra, holds } = await loadConfigLists();
@@ -1416,7 +1423,8 @@ if (isMain) {
           designRefusal: design.files.length ? designRefusal(design.files, designDir, design.fixes) : null,
         }));
       }
-    } else if (cmd === 'may-arm') {
+    },
+    async 'may-arm'(rest) {
       // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a
       // check, and, given the PR, while it is a batch's promotion or epic PR whose children are not all
       // through (promotionReadiness): GitHub would merge a half-finished epic once its required checks pass.
@@ -1432,7 +1440,8 @@ if (isMain) {
         const held = (await import('./batch-state.mjs')).promotionArmHold(n, files);
         if (held) { console.error(`gate.mjs may-arm: not arming auto-merge: ${held}; leave it to the merge driver and the batch, which merge it once every child is through`); process.exit(3); }
       }
-    } else if (cmd === 'held') {
+    },
+    async held(rest) {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
       const { E, holds } = await loadConfigLists();
@@ -1451,26 +1460,32 @@ if (isMain) {
         held = personHolds(owned.held, routinePerm(E));
       }
       console.log(JSON.stringify({ head: pr.headRefOid, base: pr.baseRefName, holds: held.map(({ glob, why, files }) => ({ glob, why, files })) }));
-    } else if (cmd === 'holds') {
+    },
+    async holds(rest) {
       const { holds } = await loadConfigLists();
       const files = readFileSync(rest[0] ?? '/dev/stdin', 'utf8').split('\n').filter(Boolean);
       for (const h of matchHolds(files, holds)) console.log(`${h.glob}\t${h.why}\t${h.files.length}`);
-    } else if (cmd === 'hold-kind') {
+    },
+    async 'hold-kind'(rest) {
       let items = rest;
       if (!items.length) { const v = (await import('./desk-env.mjs')).configValues('merge-holds'); items = v ?? []; }
       for (const item of items) for (const h of parseHolds([item])) console.log(`${holdKind(h)}\t${item}`);
-    } else if (cmd === 'flaky') {
+    },
+    async flaky() {
       for (const f of loadFlaky(await import('./desk-env.mjs'))) console.log(`${f.name}\t${f.paths.join(' ')}${f.test ? `\t${f.test.title}` : ''}`);
-    } else if (cmd === 'state') {
+    },
+    async state() {
       for (const s of loadStateChecks(await import('./desk-env.mjs'))) console.log(`${s.name}\t${s.kind ?? ''}`);
-    } else if (cmd === 'why') {
+    },
+    async why(rest) {
       const job = rest[0];
       if (!/^\d+$/.test(job ?? '')) throw new Error('usage: gate.mjs why <job id> [--repo owner/name]');
       const repo = optOf(rest, '--repo') ?? (await import('./desk-env.mjs')).ghRepo();
       const why = failureMessage(repo, job);
       if (why === undefined) throw new Error(`job ${job}'s annotations could not be read`);
       if (why) console.log(cutText(why, 300));
-    } else if (cmd === 'design-files') {
+    },
+    async 'design-files'(rest) {
       const usage = 'usage: gate.mjs design-files <number> [--repo owner/name] | gate.mjs design-files --local [--base <branch>]';
       const E = await import('./desk-env.mjs');
       const dir = designDirOf(E.configValues('design-dir'), process.env.DESK_DESIGN_DIR);
@@ -1510,7 +1525,8 @@ if (isMain) {
         console.error(`gate: refused: ${what} ${designRefusal(check.files, dir, check.fixes)}`);
         process.exit(3);
       }
-    } else if (cmd === 'offline-record') {
+    },
+    'offline-record'(rest) {
       const [state, file] = rest;
       if (!state || !file) throw new Error('usage: gate.mjs offline-record <state dir> <seen file> [--keep]');
       let seen = [];
@@ -1534,13 +1550,16 @@ if (isMain) {
       const rec = offlineRecord(drop ? seen.filter((o) => String(o.pr) !== drop) : seen);
       if (rec) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, OFFLINE_FILE), `${JSON.stringify(rec)}\n`); }
       else rmSync(join(state, OFFLINE_FILE), { force: true });
-    } else if (cmd === 'decide' || cmd === 'undo') {
-      // Phase gates: `decide <gate> [--dry]`, `undo <gate>`. phase-gate.mjs runs as its own process: it
-      // imports this file (through gate-report.mjs), so importing it from here never settles.
-      const r = spawnSync(process.execPath, [fileURLToPath(new URL('./phase-gate.mjs', import.meta.url)), cmd, ...rest], { stdio: 'inherit' });
-      if (r.error) throw r.error;
-      process.exitCode = r.status ?? 1;
-    } else {
+    },
+    decide: (rest) => phaseGate('decide', rest),
+    undo: (rest) => phaseGate('undo', rest),
+};
+
+if (isMain) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  try {
+    if (Object.hasOwn(SUBCOMMANDS, cmd)) await SUBCOMMANDS[cmd](rest);
+    else {
       console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs design-files <number>|--local [--base <branch>] | gate.mjs offline-record <state dir> <seen file> | gate.mjs decide <gate> [--dry] | gate.mjs undo <gate>');
       process.exit(2);
     }

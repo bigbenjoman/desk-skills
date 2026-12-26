@@ -142,17 +142,23 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) {
-  const cmd = process.argv[2];
-  if (cmd === 'agents') {
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  agents() {
     const r = readRegistry();
     if (!r.ok) { console.error(r.why); process.exit(1); }
     console.log(JSON.stringify(r.live));
-  } else if (cmd === 'login-event') {
+  },
+  'login-event'() {
     const l = loginOf(process.env.CLAUDE_CONFIG_DIR);
     console.log(JSON.stringify({ login: l.name, config_dir: l.configDir, at: new Date().toISOString() }));
-  } else {
+  },
+};
+if (isMain) {
+  const cmd = process.argv[2];
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
     console.error('usage: claude-logins.mjs agents | login-event');
     process.exit(2);
   }
+  SUBCOMMANDS[cmd]();
 }

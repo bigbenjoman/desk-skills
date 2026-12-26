@@ -125,23 +125,28 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+// What each subcommand runs, given its ticket and the state directory.
+export const SUBCOMMANDS = {
+  hash(key, state) {
+    const h = liveHash(key, { state });
+    if (h.why) { console.error(`${key}: inputs not read: ${h.why}`); process.exit(1); }
+    console.log(h.hash);
+  },
+  // The hash first (empty when unread), then what is recorded, each read as its own command would.
+  both(key, state) {
+    let h = ''; try { h = liveHash(key, { state }).hash ?? ''; } catch { h = ''; }
+    let r = ''; try { r = recordedFor(key, state); } catch { r = ''; }
+    process.stdout.write(`${h}\n${r}`);
+  },
+};
 if (isMain) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--state');
   const state = at >= 0 ? args[at + 1] : stateDir();
   const [cmd, key] = at >= 0 ? args.filter((a, i) => i !== at && i !== at + 1) : args;
-  if (!key || !['hash', 'both'].includes(cmd)) {
+  if (!key || !Object.hasOwn(SUBCOMMANDS, cmd)) {
     console.error('usage: triage-inputs.mjs hash|both <TICKET> [--state <dir>]');
     process.exit(2);
   }
-  if (cmd === 'both') {
-    // The hash first (empty when unread), then what is recorded, each read as its own command would.
-    let h = ''; try { h = liveHash(key, { state }).hash ?? ''; } catch { h = ''; }
-    let r = ''; try { r = recordedFor(key, state); } catch { r = ''; }
-    process.stdout.write(`${h}\n${r}`);
-  } else {
-    const h = liveHash(key, { state });
-    if (h.why) { console.error(`${key}: inputs not read: ${h.why}`); process.exit(1); }
-    console.log(h.hash);
-  }
+  SUBCOMMANDS[cmd](key, state);
 }

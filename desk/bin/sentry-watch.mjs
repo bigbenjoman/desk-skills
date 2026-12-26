@@ -319,22 +319,27 @@ const isMain = (() => {
   catch { return false; }
 })();
 
-if (isMain) {
-  const [cmd, ...rest] = process.argv.slice(2);
-  const json = rest.includes('--json');
-  if (cmd === 'run' && rest.every((a) => ['--json', '--force'].includes(a))) {
+const usage = () => { console.error('usage: sentry-watch.mjs run [--json] [--force] | sentry-watch.mjs clear <issue id>'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  run(rest) {
+    if (!rest.every((a) => ['--json', '--force'].includes(a))) usage();
+    const json = rest.includes('--json');
     let r;
     try { r = runWatch({ force: rest.includes('--force') }); } catch (e) { r = { ran: false, failed: true, lines: [`sentry: failed, the next tick tries again: ${e.message}`] }; }
     if (json) console.log(JSON.stringify(r));
     else console.log(r.lines.length ? r.lines.join('\n') : r.ran ? 'sentry: nothing new' : 'sentry: not polled (§3 sentry-read is not yes, or not due)');
     if (r.failed) process.exitCode = 1;
-  } else if (cmd === 'clear' && rest.length === 1 && E.SAFE_ID.test(rest[0])) {
+  },
+  clear(rest) {
+    if (rest.length !== 1 || !E.SAFE_ID.test(rest[0])) usage();
     const r = clear(rest[0]);
     if (r === 'cleared') console.log(`sentry: ${rest[0]} taken off the digest`);
     else if (r === 'not handed') console.log(`sentry: ${rest[0]} is not handed on in the register`);
     else { console.error(`sentry: a poll is still running, so ${rest[0]} was not cleared; try again`); process.exitCode = 1; }
-  } else {
-    console.error('usage: sentry-watch.mjs run [--json] [--force] | sentry-watch.mjs clear <issue id>');
-    process.exit(2);
-  }
+  },
+};
+if (isMain) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 }

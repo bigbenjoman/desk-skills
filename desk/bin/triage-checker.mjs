@@ -172,22 +172,26 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
 
+// What each subcommand runs, given its ticket, its options and where its answers are kept. Neither text nor
+// prompt ends with process.exit: triage.sh reads both through a pipe, whose write is asynchronous on
+// macOS, so an exit at once would cut a long ticket short with status 0.
+export const SUBCOMMANDS = {
+  run,
+  prompt({ out }) { process.stdout.write(promptSection(readJson(out))); },
+  text({ key }) { process.stdout.write(readTicket(key, { parentContext: true })); },
+};
 if (isMain) {
   const [cmd, key, ...rest] = process.argv.slice(2);
   const at = rest.indexOf('--base');
   const base = at >= 0 ? rest[at + 1] : null;
-  if (!key || !['run', 'prompt', 'text'].includes(cmd) || (cmd === 'run' && !base)) {
+  if (!key || !Object.hasOwn(SUBCOMMANDS, cmd) || (cmd === 'run' && !base)) {
     console.error('usage: triage-checker.mjs run <TICKET> --base <ref> [--kept] [--pending] | prompt <TICKET> [--pending] | text <TICKET>');
     process.exit(2);
   }
   const state = E.stateDir();
   const pending = rest.includes('--pending');
   const out = pending ? join(state, 'triage', `${key}.semantic.pending.json`) : semanticPath(state, key);
-  // Neither ends with process.exit: triage.sh reads both through a pipe, whose write is asynchronous on
-  // macOS, so an exit at once would cut a long ticket short with status 0.
-  if (cmd === 'text') process.stdout.write(readTicket(key, { parentContext: true }));
-  else if (cmd === 'prompt') process.stdout.write(promptSection(readJson(out)));
-  else await run({ key, base, rest, state, pending, out });
+  await SUBCOMMANDS[cmd]({ key, base, rest, state, pending, out });
 }
 
 async function run({ key, base, rest, state, pending, out }) {

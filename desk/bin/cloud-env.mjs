@@ -664,8 +664,9 @@ const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { 
 // without its id would run in whatever environment the login saved.
 const ownEnvIds = (E) => E.cloudEnvironment()?.ids ?? [];
 
-async function main(cmd, args) {
-  if (cmd === 'script') {
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  async script(args) {
     const { ghRepo, root, folder } = await repoContext();
     const { readInstalled } = await import('./installed.mjs');
     const { ensureUsageKey } = await import('./cloud-worker.mjs');
@@ -678,14 +679,14 @@ async function main(cmd, args) {
     }
     process.stdout.write(text);
     return 0;
-  }
-  if (cmd === 'names') {
+  },
+  async names(args) {
     const names = new Set();
     for (const f of args) for (const { name } of envEntries(readText(f) ?? '')) names.add(name);
     for (const n of [...names].sort()) console.log(n);
     return 0;
-  }
-  if (cmd === 'hosts') {
+  },
+  async hosts() {
     const { E, root } = await repoContext();
     const files = envFilesOf(root, rowValues(E, 'env-files'));
     const found = envHosts(Object.fromEntries(files.map((f) => [f, readText(join(root, f))])));
@@ -698,9 +699,9 @@ async function main(cmd, args) {
     console.log(`VARS ${names.length ? names.join(' ') : '(none)'}`);
     console.log(`NOTE ${OWN_VARS_NOTE}`);
     return 0;
-  }
-  if (cmd === 'first-start') {
-  if (claudeHold()) throw new Error(claudeHold());
+  },
+  async 'first-start'() {
+    if (claudeHold()) throw new Error(claudeHold());
     const { E, ghRepo } = await repoContext();
     const { env, who, configDir } = await loginEnv(E);
     const W = await import('./cloud-worker.mjs');
@@ -730,16 +731,20 @@ async function main(cmd, args) {
     }
     console.log(`started: ${got.url}`);
     return 0;
-  }
-  if (cmd === 'default-env') {
+  },
+  async 'default-env'() {
     const { E } = await repoContext();
     const { L, r } = await repoSubscription(E);
     const v = defaultEnvCheck(cloudLoginsOf(r, L));
     for (const l of v.lines) console.log(l);
     return v.ok ? 0 : 1;
-  }
-  if (cmd === 'review') return runReview(args);
-  if (cmd === 'smoke') return runSmoke(args);
+  },
+  review: (args) => runReview(args),
+  smoke: (args) => runSmoke(args),
+};
+
+async function main(cmd, args) {
+  if (Object.hasOwn(SUBCOMMANDS, cmd)) return SUBCOMMANDS[cmd](args);
   console.error('usage: cloud-env.mjs script [--write] | hosts | names <file>... | default-env | first-start | review [--pr] | smoke [--timeout <minutes>] [--model <model>] [--effort <level>]');
   return 2;
 }

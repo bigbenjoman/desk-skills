@@ -647,21 +647,29 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) {
-  crashShowsPerson();
-  const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'list' && (!rest.length || (rest.length === 1 && rest[0] === '--json'))) {
+const usage = () => {
+  console.error(`usage: ask-groups.mjs list [--json] | ask-groups.mjs answer <n>|--seen <seen> ${ANSWERS.join('|')} ["<text>"]`);
+  process.exitCode = EXIT.SHOW_PERSON;
+};
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  list(rest) {
+    if (rest.length && (rest.length > 1 || rest[0] !== '--json')) return usage();
     const asks = askList();
     if (rest.length) console.log(JSON.stringify(asks, null, 2));
     else if (!asks?.groups.length) console.log('Nothing waits on something only you can do.');
     else for (const g of asks.groups) { const [head, ...more] = askLines(g); console.log([`${g.n}. ${head}`, ...more.map((l) => `   ${l}`)].join('\n')); }
-  } else if (cmd === 'answer' && ((/^\d+$/.test(rest[0] ?? '') && ANSWERS.includes(rest[1])) || (rest[0] === '--seen' && ANSWERS.includes(rest[2])))) {
+  },
+  answer(rest) {
+    if (!(/^\d+$/.test(rest[0] ?? '') && ANSWERS.includes(rest[1])) && !(rest[0] === '--seen' && ANSWERS.includes(rest[2]))) return usage();
     const said = (from) => rest.slice(from).join(' ').trim();
     const res = rest[0] === '--seen' ? answerSeen({ seen: rest[1], verb: rest[2], text: said(3) }) : answerGroup({ n: Number(rest[0]), verb: rest[1], text: said(2) });
     console.log(res.lines.join('\n'));
     if (!res.ok) process.exitCode = EXIT.SHOW_PERSON;
-  } else {
-    console.error(`usage: ask-groups.mjs list [--json] | ask-groups.mjs answer <n>|--seen <seen> ${ANSWERS.join('|')} ["<text>"]`);
-    process.exitCode = EXIT.SHOW_PERSON;
-  }
+  },
+};
+if (isMain) {
+  crashShowsPerson();
+  const [cmd, ...rest] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 }

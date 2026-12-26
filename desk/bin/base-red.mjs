@@ -737,13 +737,13 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain) {
-  const args = process.argv.slice(2);
+const usage = () => {
+  console.error('usage: base-red.mjs check --branch <name> [--repo <owner/name>] [--state <dir>] [--by <merger>] [--cache <file>] [--keys <k1,k2,…>]');
+  process.exit(2);
+};
+function check(args) {
   const flag = (name) => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1] ?? ''; };
-  if (args[0] !== 'check' || !flag('--branch')) {
-    console.error('usage: base-red.mjs check --branch <name> [--repo <owner/name>] [--state <dir>] [--by <merger>] [--cache <file>] [--keys <k1,k2,…>]');
-    process.exit(2);
-  }
+  if (!flag('--branch')) usage();
   const branch = flag('--branch');
   const repo = flag('--repo') ?? E.ghRepo();
   const state = flag('--state') ?? E.stateDir();
@@ -787,4 +787,10 @@ if (isMain) {
     if (s.state === 'green' && !s.tip_pending) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, GREEN_FILE), `${JSON.stringify({ branch, at: new Date().toISOString(), ...(tipSha ? { sha: tipSha } : {}) })}\n`); }
     console.log(JSON.stringify(s));
   }
+}
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { check };
+if (isMain) {
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(args);
 }

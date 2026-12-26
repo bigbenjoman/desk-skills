@@ -4588,6 +4588,72 @@ export function askStatus({ word, id, now = Date.now(), repos = loadRepos(now, w
   return { ok: true, line: `${r.repo} ${ASK}${id}: ${a.chose}, chosen ${a.by === 'default' ? 'by default, nobody having chosen,' : 'by the person'} at ${a.answered_at}` };
 }
 
+// What each subcommand runs, given its arguments and the run's own: `lines` to print, `end` a result to
+// stop on, `usage` that result for arguments it does not take, `at` its reads, `asksOf`, and list's flags
+// as NO.listFlags read them. -> undefined, or the result it stops on
+export const SUBCOMMANDS = {
+  list(rest, { lines, usage, at, asksOf, only, words, how }) {
+    if (words.length > 1 || words.some((a) => a.startsWith('--'))) return usage();
+    const { word, settle } = how;
+    if (rest.includes('--json')) lines.push(JSON.stringify(listItems({ ...how, asksOf }), null, 2));
+    else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ ...how, ...(only ? NO.onlyArgs(only, how.reads ?? READS, repoItem(only), READ_OWNERS) : {}) })), NM.factsLine()].filter(Boolean).join('\n'));
+  },
+  left(rest, { lines, usage }) {
+    if (rest.length > 1) return usage();
+    lines.push(leftText({ word: rest[0] ?? null }));
+  },
+  queued(rest, { lines, usage }) {
+    if (rest.length > 1) return usage();
+    const q = queuedText({ word: rest[0] ?? null });
+    if (q) lines.push(q);
+  },
+  record(rest, { lines, end, usage, at }) {
+    if (rest.length < 3) return usage();
+    // --by decider: the decider recording a review gap's recommendation it took for the person.
+    const byAt = rest.indexOf('--by');
+    const by = byAt >= 0 ? rest.splice(byAt, 2)[1] ?? '' : null;
+    if (by != null && by !== 'decider') return end(EXIT.SHOW_PERSON, `--by takes decider, not '${by}'\n`);
+    const [word, ticket, verb, ...more] = rest;
+    // An override names its decision id before the choice.
+    const [action, text] = verb === 'override' ? [`override ${more[0] ?? ''}`, more.slice(1).join(' ')] : [verb, more.join(' ')];
+    const res = record({ word, ticket, action, text, by, ...at });
+    lines.push(res.line);
+    if (res.message) lines.push(`MESSAGE ${res.message.to ?? '(no batch name recorded)'}: ${res.message.text}`);
+    if (!res.ok) return end(EXIT.SHOW_PERSON);
+  },
+  move(rest, { lines, end, usage, at }) {
+    if (rest.length !== 3) return usage();
+    const [word, ticket, to] = rest;
+    const res = record({ word, ticket, action: 'move', text: to, ...at });
+    lines.push(res.line);
+    if (!res.ok) return end(EXIT.SHOW_PERSON);
+  },
+  ask(rest, { lines, end, usage }) {
+    const f = rest.length >= 2 ? askFlags(rest.slice(2)) : null;
+    if (!f) return usage();
+    const res = ask({ word: rest[0], text: rest[1], ...f });
+    lines.push(res.line);
+    if (!res.ok) return end(EXIT.SHOW_PERSON);
+  },
+  'ask-status'(rest, { lines, usage }) {
+    if (rest.length !== 2 || !/^(ask:)?\d+$/.test(rest[1])) return usage();
+    lines.push(askStatus({ word: rest[0], id: Number(rest[1].replace(/^ask:/, '')) }).line);
+  },
+  claim(rest, { lines, end, usage }) {
+    if (rest.length < 3 || rest.length > 4 || !['--by', '--for'].includes(rest.at(-2))) return usage();
+    const [word, item] = rest.length === 4 ? rest : [null, rest[0]];
+    const who = rest.at(-1);
+    const res = claim({ word, item, ...(rest.at(-2) === '--for' ? { person: who } : { session: who }) });
+    lines.push(res.line);
+    if (!res.ok) return end(EXIT.SHOW_PERSON);
+  },
+  claimed(rest, { lines, usage }) {
+    const args = NO.claimedArgs(rest);
+    if (!args) return usage();
+    lines.push(claimedList(args));
+  },
+};
+
 // One run of the command line, in this process: { code, out, err }, which the entry below prints and exits
 // with. `reads` is what list's refresh and collect, and record, read through (READS where none is given).
 export function run(argv, { reads, asksOf = null } = {}) {
@@ -4600,45 +4666,9 @@ export function run(argv, { reads, asksOf = null } = {}) {
     const { mirror, only, words, how, error } = NO.listFlags(cmd, rest, at.reads, READS);
     NM.setMirror(mirror);
     if (error) return end(EXIT.SHOW_PERSON, error);
-    if (cmd === 'list' && words.length <= 1 && !words.some((a) => a.startsWith('--'))) {
-      const { word, settle } = how;
-      if (rest.includes('--json')) lines.push(JSON.stringify(listItems({ ...how, asksOf }), null, 2));
-      else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ ...how, ...(only ? NO.onlyArgs(only, how.reads ?? READS, repoItem(only), READ_OWNERS) : {}) })), NM.factsLine()].filter(Boolean).join('\n'));
-    }
-    else if (cmd === 'left' && rest.length <= 1) lines.push(leftText({ word: rest[0] ?? null }));
-    else if (cmd === 'queued' && rest.length <= 1) { const q = queuedText({ word: rest[0] ?? null }); if (q) lines.push(q); }
-    else if (cmd === 'record' && rest.length >= 3) {
-      // --by decider: the decider recording a review gap's recommendation it took for the person.
-      const byAt = rest.indexOf('--by');
-      const by = byAt >= 0 ? rest.splice(byAt, 2)[1] ?? '' : null;
-      if (by != null && by !== 'decider') return end(EXIT.SHOW_PERSON, `--by takes decider, not '${by}'\n`);
-      const [word, ticket, verb, ...more] = rest;
-      // An override names its decision id before the choice.
-      const [action, text] = verb === 'override' ? [`override ${more[0] ?? ''}`, more.slice(1).join(' ')] : [verb, more.join(' ')];
-      const res = record({ word, ticket, action, text, by, ...at });
-      lines.push(res.line);
-      if (res.message) lines.push(`MESSAGE ${res.message.to ?? '(no batch name recorded)'}: ${res.message.text}`);
-      if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else if (cmd === 'move' && rest.length === 3) {
-      const [word, ticket, to] = rest;
-      const res = record({ word, ticket, action: 'move', text: to, ...at });
-      lines.push(res.line);
-      if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else if (cmd === 'ask' && rest.length >= 2 && askFlags(rest.slice(2))) {
-      const f = askFlags(rest.slice(2));
-      const res = ask({ word: rest[0], text: rest[1], ...f });
-      lines.push(res.line);
-      if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else if (cmd === 'ask-status' && rest.length === 2 && /^(ask:)?\d+$/.test(rest[1])) {
-      lines.push(askStatus({ word: rest[0], id: Number(rest[1].replace(/^ask:/, '')) }).line);
-    } else if (cmd === 'claim' && rest.length >= 3 && rest.length <= 4 && ['--by', '--for'].includes(rest.at(-2))) {
-      const [word, item] = rest.length === 4 ? rest : [null, rest[0]];
-      const who = rest.at(-1);
-      const res = claim({ word, item, ...(rest.at(-2) === '--for' ? { person: who } : { session: who }) });
-      lines.push(res.line);
-      if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else if (cmd === 'claimed' && NO.claimedArgs(rest)) lines.push(claimedList(NO.claimedArgs(rest)));
-    else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live | --mirror] [--item <KEY>] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person> | claimed [<repo>] [--by <session>]\n`);
+    const usage = () => end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live | --mirror] [--item <KEY>] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person> | claimed [<repo>] [--by <session>]\n`);
+    const stop = (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest, { lines, end, usage, at, asksOf, only, words, how });
+    if (stop) return stop;
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
 }

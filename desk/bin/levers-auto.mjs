@@ -960,7 +960,10 @@ export function rollbackPin(pin, { slug, events, registry = REGISTRY, now = new 
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain && process.argv[2] === 'evaluate' && process.argv.length === 3) {
+const usage = (what) => { console.error(`usage: levers-auto.mjs ${what}`); process.exit(2); };
+const wholeUsage = () => usage('assign <TICKET> | rollback <TICKET> | evaluate');
+function evaluateCommand(args) {
+  if (args.length) wholeUsage();
   // Not awaited: levers-evaluate.mjs imports this module, which must finish evaluating first.
   import('./levers-evaluate.mjs').then(({ evaluateDue }) => {
     const r = evaluateDue();
@@ -970,10 +973,10 @@ if (isMain && process.argv[2] === 'evaluate' && process.argv.length === 3) {
     console.error(`levers-auto: ${e.message ?? e}`);
     process.exit(1);
   });
-} else if (isMain && process.argv[2] === 'rollback') {
-  // Run by spawn-worker.sh before each start: rolls the ticket's pin back off a lever held for harm.
-  const key = process.argv[3];
-  if (!key || !SAFE_ID.test(key) || key.includes('..') || process.argv.length !== 4) { console.error('usage: levers-auto.mjs rollback <TICKET>'); process.exit(2); }
+}
+// Run by spawn-worker.sh before each start: rolls the ticket's pin back off a lever held for harm.
+function rollbackCommand([key, ...more]) {
+  if (!key || !SAFE_ID.test(key) || key.includes('..') || more.length) usage('rollback <TICKET>');
   try {
     const qf = queueFile();
     const peek = existsSync(qf) ? readQueue(qf).tickets?.[key]?.levers : null;
@@ -995,9 +998,9 @@ if (isMain && process.argv[2] === 'evaluate' && process.argv.length === 3) {
     console.error(`levers-auto: ${e.message ?? e}`);
     process.exit(1);
   }
-} else if (isMain) {
-  const [cmd, key] = process.argv.slice(2);
-  if (cmd !== 'assign' || !key || !SAFE_ID.test(key) || key.includes('..')) { console.error('usage: levers-auto.mjs assign <TICKET> | rollback <TICKET> | evaluate'); process.exit(2); }
+}
+function assignCommand([key]) {
+  if (!key || !SAFE_ID.test(key) || key.includes('..')) wholeUsage();
   try {
     const qf = queueFile();
     if (!existsSync(qf)) throw new Error(`no queue at ${qf}`);
@@ -1022,4 +1025,10 @@ if (isMain && process.argv[2] === 'evaluate' && process.argv.length === 3) {
     console.error(`levers-auto: ${e.message ?? e}`);
     process.exit(1);
   }
+}
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { assign: assignCommand, rollback: rollbackCommand, evaluate: evaluateCommand };
+if (isMain) {
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : wholeUsage)(args);
 }

@@ -261,15 +261,29 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+const usage = () => {
+  console.error('usage: unblock-pass.mjs step [--busy] [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | starting --since=<time> [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | push');
+  process.exit(2);
+};
+// What each subcommand runs, given its arguments and the options read from them. -> what to print
+export const SUBCOMMANDS = {
+  step(rest, { idle, wanted, tick }) {
+    if (!rest.every((a) => a === '--busy' || /^--(tick|idle|wanted)=/.test(a))) usage();
+    return step({ busy: rest.includes('--busy'), idle, wanted, tick });
+  },
+  starting(rest, { idle, wanted, tick, since }) {
+    if (!Number.isFinite(since) || !rest.every((a) => /^--(since|tick|idle|wanted)=/.test(a))) usage();
+    return starting({ since, idle, wanted, tick });
+  },
+  push(rest) {
+    if (rest.length) usage();
+    return push();
+  },
+};
+
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   const all = (name) => rest.filter((a) => a.startsWith(`--${name}=`)).map((a) => a.replace(`--${name}=`, ''));
-  const idle = all('idle'), wanted = all('wanted'), tick = all('tick')[0] || null, since = Date.parse(all('since')[0] ?? '');
-  if (cmd === 'starting' && Number.isFinite(since) && rest.every((a) => /^--(since|tick|idle|wanted)=/.test(a))) console.log(JSON.stringify(starting({ since, idle, wanted, tick })));
-  else if (cmd === 'step' && rest.every((a) => a === '--busy' || /^--(tick|idle|wanted)=/.test(a))) console.log(JSON.stringify(await step({ busy: rest.includes('--busy'), idle, wanted, tick })));
-  else if (cmd === 'push' && !rest.length) console.log(JSON.stringify(push()));
-  else {
-    console.error('usage: unblock-pass.mjs step [--busy] [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | starting --since=<time> [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | push');
-    process.exit(2);
-  }
+  const opts = { idle: all('idle'), wanted: all('wanted'), tick: all('tick')[0] || null, since: Date.parse(all('since')[0] ?? '') };
+  console.log(JSON.stringify(await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest, opts)));
 }

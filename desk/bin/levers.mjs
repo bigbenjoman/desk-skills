@@ -414,13 +414,28 @@ function shareArg(extra) {
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
+const usage = () => { console.error(USAGE); process.exit(2); };
+// What each subcommand runs, given its repo, lever, choice and any arguments after them. -> { text }
+export const SUBCOMMANDS = {
+  decide(repo, lever, choice, extra) {
+    const { share, ok } = shareArg(extra);
+    if (!ok || !choice) usage();
+    return decide({ repo, lever, choice, share });
+  },
+  clear(repo, lever, choice, extra) {
+    if (extra.length || !choice) usage();
+    return clear({ repo, lever, arm: choice });
+  },
+  undo(repo, lever, choice, extra) {
+    if (extra.length || choice != null) usage();
+    return undo({ repo, lever });
+  },
+};
 if (isMain) {
   const [cmd, repo, lever, choice, ...extra] = process.argv.slice(2);
-  const { share, ok: shareOk } = cmd === 'decide' ? shareArg(extra) : { share: null, ok: !extra.length };
-  const ok = shareOk && repo && lever && ((['decide', 'clear'].includes(cmd) && choice) || (cmd === 'undo' && choice == null));
-  if (!ok) { console.error(USAGE); process.exit(2); }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !repo || !lever) usage();
   try {
-    const r = cmd === 'decide' ? decide({ repo, lever, choice, share }) : cmd === 'clear' ? clear({ repo, lever, arm: choice }) : undo({ repo, lever });
+    const r = SUBCOMMANDS[cmd](repo, lever, choice, extra);
     console.log(r.text);
   } catch (e) {
     console.error(e.message);

@@ -148,11 +148,15 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
 // `worker-stop.mjs exit <exit file> <session> <code> [<at>]`: recordExit, for spawn-worker.sh's wrapper.
+const usage = () => { console.error('usage: worker-stop.mjs exit <exit file> <session> <code> [<at>]'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  exit(file, sid, code, at) {
+    if (!file || !sid || !/^-?\d+$/.test(code ?? '')) usage();
+    recordExit(file, sid, Number(code), ...(at ? [at] : []));
+  },
+};
 if (isMain) {
-  const [cmd, file, sid, code, at] = process.argv.slice(2);
-  if (cmd !== 'exit' || !file || !sid || !/^-?\d+$/.test(code ?? '')) {
-    console.error('usage: worker-stop.mjs exit <exit file> <session> <code> [<at>]');
-    process.exit(2);
-  }
-  recordExit(file, sid, Number(code), ...(at ? [at] : []));
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

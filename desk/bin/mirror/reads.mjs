@@ -259,25 +259,42 @@ export const threadsPayload = (p) => ({ data: { repository: { pullRequest: {
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain) {
-  const [cmd, repo, n] = process.argv.slice(2);
-  const flag = (f) => { const a = process.argv.slice(2), i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
-  const answer = (r, ok) => {
-    if (r.source === 'mirror') { console.log(JSON.stringify(ok(r))); return 0; }
-    console.error(`${r.source === 'unread' || r.source === 'gone' ? r.source : `read live (${r.mode})`}: ${r.why}`);
-    return r.source === 'unread' ? 3 : 2;
-  };
-  if (cmd === 'mode') { const m = readMode(); console.log(m.why ? `${m.mode}\t${m.why}` : m.mode); }
-  else if (cmd === 'look' && repo) { const m = readMode(); console.log(`${m.mode}\t${lookSeq(S.slugOf(repo))}\t${m.why ?? ''}`); }
-  else if (cmd === 'list' && repo) {
-    try { process.exitCode = answer(listRead(repo, { base: flag('--base'), fields: flag('--json')?.split(',') ?? null }), (r) => r.list); }
-    catch (e) { console.error(`reads: ${e.message}`); process.exitCode = 1; }
-  }
-  else if (cmd === 'view' && repo && /^\d+$/.test(n ?? '') && flag('--json')) {
+const usage = () => {
+  console.error('usage: reads.mjs mode | look <repo> | list <repo> [--base <branch>] [--json <fields>] | view <repo> <pr> --json <fields> | threads <repo> <pr>');
+  return 2;
+};
+const answer = (r, ok) => {
+  if (r.source === 'mirror') { console.log(JSON.stringify(ok(r))); return 0; }
+  console.error(`${r.source === 'unread' || r.source === 'gone' ? r.source : `read live (${r.mode})`}: ${r.why}`);
+  return r.source === 'unread' ? 3 : 2;
+};
+// What each subcommand runs, given its repo, its PR and a reader of its flags. -> exit code
+export const SUBCOMMANDS = {
+  mode() { const m = readMode(); console.log(m.why ? `${m.mode}\t${m.why}` : m.mode); return 0; },
+  look({ repo }) {
+    if (!repo) return usage();
+    const m = readMode();
+    console.log(`${m.mode}\t${lookSeq(S.slugOf(repo))}\t${m.why ?? ''}`);
+    return 0;
+  },
+  list({ repo, flag }) {
+    if (!repo) return usage();
+    try { return answer(listRead(repo, { base: flag('--base'), fields: flag('--json')?.split(',') ?? null }), (r) => r.list); }
+    catch (e) { console.error(`reads: ${e.message}`); return 1; }
+  },
+  view({ repo, n, flag }) {
+    if (!repo || !/^\d+$/.test(n ?? '') || !flag('--json')) return usage();
     const fields = flag('--json').split(','), missing = fields.filter((f) => !VIEW_FIELDS.includes(f));
-    if (missing.length) { console.error(`reads: the mirror's copy of a PR has no ${missing.join(', ')}`); process.exitCode = 1; }
-    else process.exitCode = answer(prRead(repo, Number(n)), (r) => ({ ...Object.fromEntries(fields.map((f) => [f, r.view[f]])), fingerprint: r.fingerprint ?? null }));
-  }
-  else if (cmd === 'threads' && repo && /^\d+$/.test(n ?? '')) process.exitCode = answer(threadsRead(repo, Number(n)), (r) => r.payload);
-  else { console.error('usage: reads.mjs mode | look <repo> | list <repo> [--base <branch>] [--json <fields>] | view <repo> <pr> --json <fields> | threads <repo> <pr>'); process.exitCode = 2; }
+    if (missing.length) { console.error(`reads: the mirror's copy of a PR has no ${missing.join(', ')}`); return 1; }
+    return answer(prRead(repo, Number(n)), (r) => ({ ...Object.fromEntries(fields.map((f) => [f, r.view[f]])), fingerprint: r.fingerprint ?? null }));
+  },
+  threads({ repo, n }) {
+    if (!repo || !/^\d+$/.test(n ?? '')) return usage();
+    return answer(threadsRead(repo, Number(n)), (r) => r.payload);
+  },
+};
+if (isMain) {
+  const [cmd, ...a] = process.argv.slice(2);
+  const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
+  process.exitCode = (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)({ repo: a[0], n: a[1], flag });
 }

@@ -189,24 +189,33 @@ export function codexCliFault({ env = process.env, run = (cli, args) => runCli(c
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
-if (isMain()) {
-  const args = process.argv.slice(2);
-  const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] ?? null : null; };
-  const runner = opt('--runner') ?? 'claude';
-  const usage = 'usage: host-eligibility.mjs rights <grant|revoke> --runner <claude|codex> --sign-in <mode> --source <document> [--expires <iso>]\n'
-    + '       host-eligibility.mjs recheck [--runner <claude|codex>] [--codex-home <login folder>] [--model <m>]';
-  if (!['claude', 'codex'].includes(runner)) { console.error(usage); process.exit(2); }
-  if (args[0] === 'rights' && ['grant', 'revoke'].includes(args[1]) && opt('--sign-in') && opt('--source')
-    && (opt('--expires') == null || (args[1] === 'grant' && Number.isFinite(Date.parse(opt('--expires')))))) {
-    const line = { at: new Date().toISOString(), kind: args[1], runner, sign_in: opt('--sign-in'), source: opt('--source'), ...(opt('--expires') ? { expires_at: new Date(opt('--expires')).toISOString() } : {}) };
+const usage = () => {
+  console.error('usage: host-eligibility.mjs rights <grant|revoke> --runner <claude|codex> --sign-in <mode> --source <document> [--expires <iso>]\n'
+    + '       host-eligibility.mjs recheck [--runner <claude|codex>] [--codex-home <login folder>] [--model <m>]');
+  process.exit(2);
+};
+// What each subcommand runs, given a reader of its options, its runner and its first argument.
+export const SUBCOMMANDS = {
+  rights({ opt, runner, kind }) {
+    if (!['grant', 'revoke'].includes(kind) || !opt('--sign-in') || !opt('--source')
+      || (opt('--expires') != null && (kind !== 'grant' || !Number.isFinite(Date.parse(opt('--expires')))))) usage();
+    const line = { at: new Date().toISOString(), kind, runner, sign_in: opt('--sign-in'), source: opt('--source'), ...(opt('--expires') ? { expires_at: new Date(opt('--expires')).toISOString() } : {}) };
     mkdirSync(dirname(rightsFile()), { recursive: true });
     appendFileSync(rightsFile(), `${JSON.stringify(line)}\n`);
     console.log(JSON.stringify(line));
-  } else if (args[0] === 'recheck') {
+  },
+  recheck({ opt, runner }) {
     const env = opt('--codex-home') ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') } : process.env;
     const got = recheck(hostEvidence({ runner, model: opt('--model'), env }));
     if (runner === 'codex') codexCliFault({ env });
     console.log(JSON.stringify(got));
     process.exitCode = got.eligible ? 0 : 1;
-  } else { console.error(usage); process.exit(2); }
+  },
+};
+if (isMain()) {
+  const [cmd, ...args] = process.argv.slice(2);
+  const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] ?? null : null; };
+  const runner = opt('--runner') ?? 'claude';
+  if (!['claude', 'codex'].includes(runner) || !Object.hasOwn(SUBCOMMANDS, cmd)) usage();
+  SUBCOMMANDS[cmd]({ opt, runner, kind: args[0] });
 }

@@ -279,22 +279,28 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
 
+const usage = () => { console.error('usage: ask-gate.mjs unreviewed | review <at> <ticket> yes|no [note]'); process.exit(2); };
+// What each subcommand runs, given the state directory and its arguments.
+export const SUBCOMMANDS = {
+  unreviewed(state) {
+    const open = unreviewed(state);
+    for (const l of open) { const o = onOf(l); console.log(`${l.at} ${l.ticket}: ${l.question}\n  today: ${l.today}; on: ${o.on} (${o.why ?? 'no reason logged'})`); }
+    console.log(open.length ? `${open.length} unreviewed: record each with \`node ask-gate.mjs review <at> <ticket> yes|no [note]\`` : 'none unreviewed');
+  },
+  review(state, [at, ticket, verdict, ...note]) {
+    if (!at || !ticket || !verdict) usage();
+    const r = recordReview(state, { at, ticket, verdict, note: note.join(' ') || null });
+    console.log(`recorded ${r.verdict} against ${r.ticket} at ${r.line_at} in ${join(state, REVIEWS)}`);
+  },
+};
+
 if (isMain) {
   const { stateDir } = await import('./desk-env.mjs');
-  const [cmd, at, ticket, verdict, ...note] = process.argv.slice(2);
+  const [cmd, ...args] = process.argv.slice(2);
   const state = stateDir();
   try {
-    if (cmd === 'unreviewed') {
-      const open = unreviewed(state);
-      for (const l of open) { const o = onOf(l); console.log(`${l.at} ${l.ticket}: ${l.question}\n  today: ${l.today}; on: ${o.on} (${o.why ?? 'no reason logged'})`); }
-      console.log(open.length ? `${open.length} unreviewed: record each with \`node ask-gate.mjs review <at> <ticket> yes|no [note]\`` : 'none unreviewed');
-    } else if (cmd === 'review' && at && ticket && verdict) {
-      const r = recordReview(state, { at, ticket, verdict, note: note.join(' ') || null });
-      console.log(`recorded ${r.verdict} against ${r.ticket} at ${r.line_at} in ${join(state, REVIEWS)}`);
-    } else {
-      console.error('usage: ask-gate.mjs unreviewed | review <at> <ticket> yes|no [note]');
-      process.exit(2);
-    }
+    if (!Object.hasOwn(SUBCOMMANDS, cmd)) usage();
+    SUBCOMMANDS[cmd](state, args);
   } catch (e) {
     console.error(String(e?.message ?? e));
     process.exit(1);

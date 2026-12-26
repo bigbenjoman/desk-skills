@@ -30,6 +30,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { globToRegExp } from './gate.mjs';
+import { pick } from './subcommands.mjs';
 
 export const KILL_GRACE_MS = 5000;
 // The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker. Each
@@ -351,8 +352,8 @@ async function review(rest) {
   reportCall(r, { say, timeout });
 }
 
-if (isMain && process.argv[2] === 'review') review(process.argv.slice(3));
-else if (isMain) {
+// The call codex-worker.mjs and desk's own callers give as JSON on stdin, its result printed as JSON.
+function stdinCall() {
   let call;
   try {
     call = JSON.parse(readFileSync(0, 'utf8'));
@@ -362,4 +363,10 @@ else if (isMain) {
     process.exit(2);
   }
   codexExec({ ...call, review: false, profile: null, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
+}
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = { '': stdinCall, review };
+if (isMain) {
+  const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+  run(rest);
 }

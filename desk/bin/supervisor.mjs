@@ -222,6 +222,7 @@ import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
+import { SUBCOMMANDS, supervisorUsage } from './supervisor-commands.mjs';
 import { appendTick, appendTrimmed, killedPass, lockOutcome, nextWake, unchangedTick } from './supervisor-ticks.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2436,6 +2437,7 @@ function status() {
 
 const [cmd, ...rest] = process.argv.slice(2);
 try {
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) die(supervisorUsage(), 2);
   if (cmd === 'install') {
     const i = rest.indexOf('--interval');
     const n = i < 0 ? lastInterval() : Number(rest[i + 1]);
@@ -2451,5 +2453,4 @@ try {
       awaitCheck(owed, installed);
     } else tick();
   }
-  else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);
 } catch (e) { die(describeCrash(e)); }

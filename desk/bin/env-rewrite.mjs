@@ -112,14 +112,13 @@ export function rewriteEnvFiles({ mode, wt, db = '', dbs = null, container = '',
 const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 // `<dir><TAB><rest>` lines, split at the first tab only, so a command keeps any tab of its own.
 const tabbed = (raw) => raw.split('\n').filter(Boolean).map((l) => (l.includes('\t') ? [l.slice(0, l.indexOf('\t')), l.slice(l.indexOf('\t') + 1)] : ['.', l]));
-if (isMain && process.argv[2] === 'owned') {
-  // node env-rewrite.mjs owned <`DIR<TAB>DB` app lines> <`DIR<TAB>CMD` item lines> <app dir, or '' for none>
-  // Prints the item lines that app owns, as given.
-  const [, appsRaw = '', itemsRaw = '', app = ''] = process.argv.slice(2);
+// node env-rewrite.mjs owned <`DIR<TAB>DB` app lines> <`DIR<TAB>CMD` item lines> <app dir, or '' for none>
+// Prints the item lines that app owns, as given.
+function owned([appsRaw = '', itemsRaw = '', app = '']) {
   const items = tabbed(itemsRaw).map(([dir, cmd]) => ({ dir, cmd }));
   for (const i of ownedBy(tabbed(appsRaw).map(([dir]) => dir), items, app)) console.log(`${i.dir}\t${i.cmd}`);
-} else if (isMain) {
-  const [mode, wt, dbRaw = '', container, varsRaw = '', filesRaw = '', hostPort = ''] = process.argv.slice(2);
+}
+function rewrite(mode, [wt, dbRaw = '', container, varsRaw = '', filesRaw = '', hostPort = '']) {
   const vars = tabbed(varsRaw).map(([dir, v]) => `${dir}: ${v}`);
   const dbLines = tabbed(dbRaw);
   const dbs = dbRaw.includes('\t') ? Object.fromEntries(dbLines) : null;
@@ -128,4 +127,15 @@ if (isMain && process.argv[2] === 'owned') {
   const names = [...new Set(tabbed(varsRaw).map(([, v]) => v))];
   if (!touched && names.length) console.log(`[setup-worktree]   no copied env file sets ${names.join(', ')}`);
   process.exit(bad ? 1 : 0);
+}
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  ticket: (args) => rewrite('ticket', args),
+  blank: (args) => rewrite('blank', args),
+  owned,
+};
+if (isMain) {
+  const [cmd, ...args] = process.argv.slice(2);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error(`env-rewrite.mjs: ${cmd ?? 'no mode'} is not one of ${Object.keys(SUBCOMMANDS).join(', ')}`); process.exit(2); }
+  SUBCOMMANDS[cmd](args);
 }

@@ -678,15 +678,9 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-// The CLI runs once this module has evaluated, never as a top-level await: liveDeps' imports lead back to
-// this file, and a top-level await holding its evaluation open would leave that import never settled
-// (node exits 13, having run nothing).
-if (isMain) main();
-async function main() {
-  const E = await import('./desk-env.mjs');
-  const [cmd, ...rest] = process.argv.slice(2);
-  const dir = E.stateDir();
-  if (cmd === 'add') {
+// What each subcommand runs, given its arguments, the state directory and desk-env's exports.
+export const SUBCOMMANDS = {
+  add(rest, dir, E) {
     const ti = rest.indexOf('--ticket');
     const ticket = ti >= 0 ? rest[ti + 1] : null;
     const raw = rest.filter((_, i) => ti < 0 || (i !== ti && i !== ti + 1))[0];
@@ -695,9 +689,11 @@ async function main() {
     if (!p.ok) { console.error(`desk-findings: ${p.why}. Usage: desk-findings.mjs add [--ticket <KEY>] '{"what": "…", "evidence": ["…"], "fix": "…"}'`); process.exit(2); }
     const e = findingEntry({ finding: p.finding, source: 'session', ticket });
     console.log(`${addFindings([e], dir).length ? 'recorded' : 'already recorded'}: finding ${e.id} in ${findingsPath(dir)}`);
-  } else if (cmd === 'step') {
+  },
+  async step(rest, dir) {
     console.log(JSON.stringify(await runStep(dir)));
-  } else if (cmd === 'file') {
+  },
+  async file(rest, dir, E) {
     const dryRun = rest.includes('--dry-run'), approved = !dryRun && rest.includes('--approved');
     const perm = E.permission(PERM);
     if (!dryRun && perm !== 'yes' && !(perm === 'ask' && approved)) {
@@ -709,9 +705,9 @@ async function main() {
     if (!r) { console.error(`desk findings: another filing run holds ${lockPath(dir)}; try again once it ends`); process.exit(1); }
     console.log(r.lines.length ? r.lines.join('\n') : 'desk findings: nothing waiting');
     if (r.missing) process.exit(1);
-  } else if (cmd === 'admit-filed') {
-    // A run's admits, started by liveDeps' admitLater once the run is recorded: each recorded under it.
-    const [run, ...keys] = rest;
+  },
+  // A run's admits, started by liveDeps' admitLater once the run is recorded: each recorded under it.
+  async 'admit-filed'([run, ...keys], dir, E) {
     if (!run || Number.isNaN(Date.parse(run)) || !keys.length || !keys.every((k) => E.SAFE_ID.test(k))) { console.error('usage: desk-findings.mjs admit-filed <run> <KEY>...'); process.exit(2); }
     let jira = null;
     try { ({ jira } = await liveDeps()); } catch (e) {
@@ -724,10 +720,22 @@ async function main() {
     const { addAsk } = await import('./asks.mjs');
     const ask = (text, key) => addAsk(E.repoStateOf(dir), text, Date.now(), { until: [key], settles: 'admit' });
     console.log([`desk findings: admitting ${keys.join(', ')} (run ${run})`, ...admitFiled(dir, { run, repo, keys, admit, ask })].join('\n'));
-  } else if (cmd === 'status') {
+  },
+  status(rest, dir) {
     console.log(statusLines(dir).join('\n') || 'desk findings: none recorded');
-  } else {
+  },
+};
+// The CLI runs once this module has evaluated, never as a top-level await: liveDeps' imports lead back to
+// this file, and a top-level await holding its evaluation open would leave that import never settled
+// (node exits 13, having run nothing).
+if (isMain) main();
+async function main() {
+  const E = await import('./desk-env.mjs');
+  const [cmd, ...rest] = process.argv.slice(2);
+  const dir = E.stateDir();
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
     console.error('usage: desk-findings.mjs add [--ticket <KEY>] \'<json>\' | step | file [--dry-run | --approved] | admit-filed <run> <KEY>... | status');
     process.exit(2);
   }
+  await SUBCOMMANDS[cmd](rest, dir, E);
 }

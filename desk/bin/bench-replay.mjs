@@ -44,7 +44,7 @@ import { repoSlug } from './desk-env.mjs';
 import { allBatches } from './phase0-report.mjs';
 import { presort, readResult } from './decider.mjs';
 import { preflightDir, recordFiles } from './preflight-record.mjs';
-import { TOOL_LISTS } from './worker-tools.mjs';
+import { SUBCOMMANDS as TOOL_LISTS } from './worker-tools.mjs';
 import * as Q from './bench-quota.mjs';
 import { allInput, num } from './bench-report.mjs';
 import { renderReuse, reuseOpportunity } from './bench-reuse.mjs';

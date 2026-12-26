@@ -221,6 +221,9 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+// How each subcommand reads the JSON it is given; the entry it gives is logged.
+export const SUBCOMMANDS = { log: parseDecision, check: parseCheck };
+
 if (isMain) {
   const { EXIT, crashShowsPerson } = await import('./batch-state.mjs');
   crashShowsPerson();
@@ -233,7 +236,7 @@ if (isMain) {
   const pr = flags['--pr'] ?? null;
   const [cmd, ticket, raw] = args;
   const refuse = (why) => { console.error(why); process.exit(EXIT.SHOW_PERSON); };
-  if (!['log', 'check'].includes(cmd) || !ticket || !raw) {
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !ticket || !raw) {
     refuse('usage: decisions.mjs log [--source decider] <TICKET> \'{"question","options":[…],"chose","category"}\' [--pr <number or URL>]\n' +
       '       decisions.mjs check <TICKET> \'{"question","checked","showed"}\' [--pr <number or URL>]');
   }
@@ -242,7 +245,7 @@ if (isMain) {
   if (!SAFE_ID.test(ticket) || ticket.includes('..')) refuse(`'${ticket}' is not usable as a ticket id (letters, digits, . _ - only; no ..)`);
   const repo = ghRepo();
   if (pr != null && !prLink(pr, repo)) refuse(`--pr takes a PR number or URL, not '${pr}'`);
-  const parsed = cmd === 'check' ? parseCheck(raw) : parseDecision(raw);
+  const parsed = SUBCOMMANDS[cmd](raw);
   if (!parsed.ok) refuse(`not logged: ${parsed.why}`);
   const entry = decisionEntry({
     decision: parsed.check ?? parsed.decision, ticket, run: process.env.CLAUDE_CODE_SESSION_ID ?? source, repo, pr, source,

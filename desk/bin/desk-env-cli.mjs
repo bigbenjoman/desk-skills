@@ -300,6 +300,8 @@
 //   node desk-env.mjs subscription account <n> <email>
 //                                             record Go subscription n's account, which OpenCode does not give
 import * as B from './behaviours.mjs';
+import { DESK_ENV_COMMANDS, SUBCOMMANDS } from './desk-env-commands.mjs';
+import { pick } from './subcommands.mjs';
 import {
   CONFIG_ROWS,
   DeskConfigError,
@@ -316,7 +318,6 @@ import {
   parseTzItem,
 } from './config-schema.mjs';
 import {
-  DESK_ENV_COMMANDS,
   DONTASK_WARNING,
   GetJsonUsage,
   IDENTITY,
@@ -526,6 +527,10 @@ if (process.env.DESK_AUTOPILOT_WORKER === '1' && WORKER_DENIED_WRITES.includes(`
   process.exit(4);
 }
 if (!DESK_ENV_COMMANDS.includes(cmd)) { console.error(deskEnvUsage()); process.exit(2); }
+// The subcommand's words as desk-env-commands.mjs lists them, and its second: undefined where the word
+// after cmd is not a listed one, which leaves it an argument.
+const { name: words } = pick(SUBCOMMANDS, [cmd, ...args]);
+const sub = words.split(' ')[1];
 pinConfig();
 try {
   switch (cmd) {
@@ -608,8 +613,8 @@ try {
       // lever-log.mjs imports desk-env.mjs, so it is loaded without `await`: awaiting it here would
       // leave each module waiting for the other to finish, and node would exit with nothing written.
       const leverLog = (fn) => import('./lever-log.mjs').then(fn, (e) => { console.error(`desk-env levers: the lever log: ${e.message}`); process.exitCode = 1; });
-      if (args[0] === 'freeze' || args[0] === 'thaw') {
-        const event = setFreeze(args[0], args.slice(1).join(' ').trim());
+      if (sub === 'freeze' || sub === 'thaw') {
+        const event = setFreeze(sub, args.slice(1).join(' ').trim());
         if (event) leverLog((LL) => { process.exitCode = logEveryRepo(LL.append, event); });
         break;
       }
@@ -844,7 +849,7 @@ try {
       // Sentry API path, handing it the token on stdin, so only curl's output is printed.
       const approved = args.includes('--approved');
       const rest = args.filter((a) => a !== '--approved');
-      const isApi = rest[0] === 'api' && rest.length === 2 && /^(?![/-])(?!.*\.\.)(?!.*:\/\/)\S+$/.test(rest[1]);
+      const isApi = pick(SUBCOMMANDS, [cmd, ...rest]).name === 'sentry api' && rest.length === 2 && /^(?![/-])(?!.*\.\.)(?!.*:\/\/)\S+$/.test(rest[1]);
       if (rest.length ? !isApi : approved) { console.error('usage: desk-env.mjs sentry [api [--approved] <path under /api/0/>]'); process.exit(2); }
       const s = sentryConfig();
       for (const p of s.problems) console.error(`desk-env sentry: ${p}`);
@@ -878,11 +883,10 @@ try {
       break;
     }
     case 'mem': {
-      const what = args[0] ?? 'status';
-      if (what === 'avail') console.log(availableGiB().toFixed(1));
-      else if (what === 'used') console.log(usedGiB().toFixed(1));
-      else if (what === 'rss') console.log(rssGiB().toFixed(1));
-      else if (what === 'watch') {
+      if (sub === 'avail') console.log(availableGiB().toFixed(1));
+      else if (sub === 'used') console.log(usedGiB().toFixed(1));
+      else if (sub === 'rss') console.log(rssGiB().toFixed(1));
+      else if (sub === 'watch') {
         // Runs until killed (a Monitor); prints only when the condition has held for the window.
         const opt = (name, dflt) => { const i = args.indexOf(name); return i > 0 && Number(args[i + 1]) > 0 ? Number(args[i + 1]) : dflt; };
         const cfg = { band: sustainedBandGiB(), windowMs: opt('--window', 300) * 1000 };
@@ -1133,7 +1137,7 @@ try {
       break;
     }
     case 'row': {
-      if (args[0] !== 'set' || args.length < 3) throw new Error('usage: desk-env.mjs row set <id | §3 key | "row name"> <value> [<value>…]');
+      if (sub !== 'set' || args.length < 3) throw new Error('usage: desk-env.mjs row set <id | §3 key | "row name"> <value> [<value>…]');
       const r = setConfigRow({ config: configPathOrNull(), row: args[1], value: args.slice(2) });
       const spans = (xs) => (xs ? xs.map((x) => `\`${x}\``).join(' ') : '(no row)');
       if (r.unchanged) { console.log(`UNCHANGED §${r.section} ${r.label}: already ${spans(r.now)}. Nothing written.`); break; }
@@ -1169,7 +1173,7 @@ try {
       break;
     }
     case 'machine': {
-      const [sub, ...rest] = args;
+      const [, ...rest] = args;
       const [key] = rest;
       const path = machineProfilePath();
       if (sub === 'get' || sub === 'why') {
@@ -1185,7 +1189,7 @@ try {
         const file = wslconfigPath();
         if (!file) { console.error('the Windows user folder could not be found (cmd.exe /c echo %USERPROFILE%, then wslpath), so .wslconfig is not known'); process.exit(3); }
         const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
-        if (key === 'set') {
+        if (words === 'machine wslconfig set') {
           if (/^dropcache$/i.test(RC.wslconfigReclaim(text) ?? '')) { console.log(`${file} already sets autoMemoryReclaim=dropCache`); break; }
           console.log(writeWithBackup(file, RC.withDropCache(text)));
           console.log('autoMemoryReclaim=dropCache applies after the next WSL restart (wsl.exe --shutdown from Windows, which ends every WSL process)');
@@ -1347,15 +1351,15 @@ try {
       break;
     }
     case 'repo': {
-      const [sub, slug, pair, ...more] = args;
+      const [, slug, pair, ...more] = args;
       const i = String(pair ?? '').indexOf('=');
       if (sub !== 'set' || !slug || i <= 0 || more.length) { console.error('usage: desk-env.mjs repo set <repo> <setting>=on|off'); process.exit(2); }
       console.log(setRepoBehaviour(slug, pair.slice(0, i).trim().toLowerCase(), pair.slice(i + 1).trim()));
       break;
     }
     case 'costs': {
-      const [sub, ...rest] = args;
-      const C = await import('./costs.mjs');
+      const [, ...rest] = args;
+      const C =await import('./costs.mjs');
       const path = costsPath();
       const saved = C.readCosts(path);
       if (sub === 'show') {
@@ -1391,7 +1395,7 @@ try {
       break;
     }
     case 'logins': {
-      const [sub, ...rest] = args;
+      const [, ...rest] = args;
       const L = await import('./logins.mjs');
       const path = subscriptionsPath();
       let subs = L.readSubscriptions(path);
@@ -1505,7 +1509,7 @@ try {
       break;
     }
     case 'subscription': {
-      const [sub, ...rest] = args;
+      const [, ...rest] = args;
       const L = await import('./logins.mjs');
       const path = subscriptionsPath();
       const subs = L.readSubscriptions(path);
@@ -1654,7 +1658,7 @@ try {
         console.log(pending);
         break;
       }
-      if (sub === undefined || (sub === '--json' && !rest.length)) {
+      if (!args.length || (args[0] === '--json' && !rest.length)) {
         const r = thisRepoSubscription(L, subs);
         if (r.go) {
           // No login: its workers run claude on OpenCode's endpoint with this key file and model.

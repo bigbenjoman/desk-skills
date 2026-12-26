@@ -529,6 +529,21 @@ const USAGE = 'usage: aws-fallback.mjs watch | overflow | off --repo owner/name 
 // The AWS runner labels the checkout's .github/desk-ci.yml declares: none without one.
 const ownLabels = () => (existsSync(CI_CONFIG) ? parseCiConfig(readFileSync(CI_CONFIG, 'utf8')).awsLabels : []);
 
+// What each subcommand runs, given the environment, its --repo and the line writer. -> exit code
+export const SUBCOMMANDS = {
+  watch: ({ env, log }) => watch({ env, apiFor: ghApi, issueApi: ghApi(), now: Date.now(), sleep: sleepMs, log }),
+  overflow: ({ env, log }) => overflow({ env, read: ghApi(), write: ghApi(env.OVERFLOW_TOKEN), issueApi: ghApi(), aws: ownLabels(), now: Date.now(), sleep: sleepMs, log }),
+  off({ repo, log }) {
+    if (!repo) { console.error('usage: aws-fallback off --repo owner/name'); return 2; }
+    return off({ api: ghApi(), repo, log });
+  },
+  status({ repo, log }) {
+    let home;
+    try { home = watchHome(); } catch (e) { console.error(msg(e)); return 2; }
+    return status({ api: ghApi(), repos: repo ? [repo] : [], home, log });
+  },
+};
+
 // The CLI, for this file and desk-ci.mjs. -> exit code
 export function cli(args, env = process.env) {
   const [cmd, ...rest] = args;
@@ -536,17 +551,7 @@ export function cli(args, env = process.env) {
   const log = (l) => console.log(l);
   const repo = flag('repo');
   if (repo != null && !REPO.test(repo)) { console.error(`--repo wants owner/name, not ${repo}`); return 2; }
-  if (cmd === 'watch') return watch({ env, apiFor: ghApi, issueApi: ghApi(), now: Date.now(), sleep: sleepMs, log });
-  if (cmd === 'overflow') return overflow({ env, read: ghApi(), write: ghApi(env.OVERFLOW_TOKEN), issueApi: ghApi(), aws: ownLabels(), now: Date.now(), sleep: sleepMs, log });
-  if (cmd === 'off') {
-    if (!repo) { console.error('usage: aws-fallback off --repo owner/name'); return 2; }
-    return off({ api: ghApi(), repo, log });
-  }
-  if (cmd === 'status') {
-    let home;
-    try { home = watchHome(); } catch (e) { console.error(msg(e)); return 2; }
-    return status({ api: ghApi(), repos: repo ? [repo] : [], home, log });
-  }
+  if (Object.hasOwn(SUBCOMMANDS, cmd)) return SUBCOMMANDS[cmd]({ env, repo, log });
   console.error(USAGE);
   return 2;
 }

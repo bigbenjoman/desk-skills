@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { readInstalled } from './installed.mjs';
+import { pick } from './subcommands.mjs';
 
 const CLAUDE_TIMEOUT_MS = 20 * 1000;
 // How long a pass on one ticket stands for another ticket in the repo.
@@ -77,26 +78,38 @@ function withoutOtherWorktrees(text) {
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain) main(process.argv.slice(2));
+const usage = () => { console.error(USAGE); process.exit(2); };
+const checkPass = (state, fp) => { if (!state || !/^[0-9a-f]{64}$/.test(fp ?? '')) usage(); };
+function changePasses(state, change) {
+  const passes = readPasses(state), now = Date.now();
+  change(passes, now);
+  writePasses(state, passes, now);
+}
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = {
+  '': printFingerprint,
+  passed([state, fp, ticket]) {
+    checkPass(state, fp);
+    if (!ticket) usage();
+    changePasses(state, (passes, now) => { passes[fp] = { ticket, at: new Date(now).toISOString() }; });
+  },
+  forget([state, fp]) {
+    checkPass(state, fp);
+    changePasses(state, (passes) => { delete passes[fp]; });
+  },
+  cross([state, fp, ticket]) {
+    checkPass(state, fp);
+    if (!ticket) usage();
+    const p = crossPass(state, fp, ticket, Date.now());
+    if (p) console.log(`${p.ticket} ${p.at}`);
+  },
+};
+if (isMain) {
+  const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+  run(rest);
+}
 
-function main(args) {
-  const [cmd] = args;
-  if (['passed', 'forget', 'cross'].includes(cmd)) {
-    const [, state, fp, ticket] = args;
-    if (!state || !/^[0-9a-f]{64}$/.test(fp ?? '') || (cmd !== 'forget' && !ticket)) { console.error(USAGE); process.exit(2); }
-    const now = Date.now();
-    if (cmd === 'cross') {
-      const p = crossPass(state, fp, ticket, now);
-      if (p) console.log(`${p.ticket} ${p.at}`);
-      return;
-    }
-    const passes = readPasses(state);
-    if (cmd === 'passed') passes[fp] = { ticket, at: new Date(now).toISOString() };
-    else delete passes[fp];
-    writePasses(state, passes, now);
-    return;
-  }
-
+function printFingerprint(args) {
   const parts = {};
   const files = new Set();
   const masks = [];

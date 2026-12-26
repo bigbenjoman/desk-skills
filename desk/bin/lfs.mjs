@@ -40,17 +40,23 @@ export const LFS_PULL = 'This repository keeps files in Git LFS (its `.gitattrib
   'before you build or test, run `git lfs install && git lfs pull` (install `git-lfs` first if `git lfs version` fails), so you work on the real files.';
 
 const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  need(record) {
+    let rec = null;
+    try { rec = JSON.parse(readFileSync(record, 'utf8')); } catch { /* no record: nothing says it needs them */ }
+    const why = lfsNeeded(rec);
+    if (why) console.log(why);
+    return why ? 0 : 1;
+  },
+  'in-use'(dir, ref) {
+    const files = lfsAttributes(dir, ref ?? null);
+    for (const f of files) console.log(f);
+    return files.length ? 0 : 1;
+  },
+};
 if (isMain) {
   const [cmd, arg, ref] = process.argv.slice(2);
-  if (cmd === 'in-use' && arg) {
-    const files = lfsAttributes(arg, ref ?? null);
-    for (const f of files) console.log(f);
-    process.exit(files.length ? 0 : 1);
-  }
-  if (cmd !== 'need' || !arg) { console.error('usage: lfs.mjs need <triage record> | lfs.mjs in-use <dir> [<ref>]'); process.exit(2); }
-  let rec = null;
-  try { rec = JSON.parse(readFileSync(arg, 'utf8')); } catch { /* no record: nothing says it needs them */ }
-  const why = lfsNeeded(rec);
-  if (why) console.log(why);
-  process.exit(why ? 0 : 1);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !arg) { console.error('usage: lfs.mjs need <triage record> | lfs.mjs in-use <dir> [<ref>]'); process.exit(2); }
+  process.exit(SUBCOMMANDS[cmd](arg, ref));
 }

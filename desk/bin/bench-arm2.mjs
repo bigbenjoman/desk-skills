@@ -42,6 +42,7 @@ import { runCodex } from './bench-arm3.mjs';
 import { haveCommit } from './bench-build.mjs';
 import { loadRun, notComparable } from './bench-report.mjs';
 import { barPaths, parseCodexReview, skillsDir } from './desk-env.mjs';
+import { pick } from './subcommands.mjs';
 import { parseAgent } from './worker-agents.mjs';
 import * as Q from './bench-quota.mjs';
 
@@ -542,26 +543,34 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = {
+  '': (argv) => printBench(runArm2(parseArgs(argv), (m) => console.error(m))),
+  seed(argv) {
+    for (const s of writeSeeds(parseSeedArgs(argv), (m) => console.error(m))) {
+      console.log(`${s.task}: ${s.planted} seed(s) planted${s.kept ? ' (kept)' : ''}`);
+      for (const k of s.skipped) console.log(`  skipped ${k.finding.file}:${k.finding.line}: ${k.why}`);
+    }
+  },
+  report(argv) {
+    const { out, rest } = parseReportArgs(argv);
+    noneLeft(rest);
+    const { path, text } = writeReport(out);
+    process.stdout.write(text);
+    console.log(`report: ${path}`);
+  },
+  mark(argv) {
+    const { out, rest } = parseReportArgs(argv);
+    if (rest.length !== 2) throw new Error('usage: bench-arm2.mjs mark --tasks <file.json> [--out <dir>] <finding id> real|false-alarm');
+    const { finding } = markFinding(out, rest[0], rest[1]);
+    console.log(`${rest[0]} marked ${rest[1]}: ${finding.title}`);
+  },
+};
+
 if (isMain) {
   try {
-    const [cmd, ...argv] = process.argv.slice(2);
-    if (cmd === 'seed') {
-      for (const s of writeSeeds(parseSeedArgs(argv), (m) => console.error(m))) {
-        console.log(`${s.task}: ${s.planted} seed(s) planted${s.kept ? ' (kept)' : ''}`);
-        for (const k of s.skipped) console.log(`  skipped ${k.finding.file}:${k.finding.line}: ${k.why}`);
-      }
-    } else if (cmd === 'report') {
-      const { out, rest } = parseReportArgs(argv);
-      noneLeft(rest);
-      const { path, text } = writeReport(out);
-      process.stdout.write(text);
-      console.log(`report: ${path}`);
-    } else if (cmd === 'mark') {
-      const { out, rest } = parseReportArgs(argv);
-      if (rest.length !== 2) throw new Error('usage: bench-arm2.mjs mark --tasks <file.json> [--out <dir>] <finding id> real|false-alarm');
-      const { finding } = markFinding(out, rest[0], rest[1]);
-      console.log(`${rest[0]} marked ${rest[1]}: ${finding.title}`);
-    } else printBench(runArm2(parseArgs(process.argv.slice(2)), (m) => console.error(m)));
+    const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+    run(rest);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

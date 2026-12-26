@@ -1000,4 +1000,6 @@ function pointsLines(records, top) {
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain && process.argv[2] === 'wrap') await wrap(process.argv.slice(3));
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { wrap };
+if (isMain && Object.hasOwn(SUBCOMMANDS, process.argv[2])) await SUBCOMMANDS[process.argv[2]](process.argv.slice(3));

@@ -2112,60 +2112,64 @@ async function profileCommand(argv) {
   return profileLines(`desk-q ${view.join(' ') || 'home'}`, p).join('\n');
 }
 
-// desk-q's command line. `early`, once desk-q-launch.mjs has entered the screen and drawn the frame
-// this view last showed (`saved`) or that it is reading, hands the screen over from the launcher
-// (desk-q-start.mjs enterEarly).
-export async function main(argv = process.argv.slice(2), { early = null, saved = early != null } = {}) {
-  // Run under node, a terminal that names its tabs by process would say "node".
-  process.title = 'desk-q';
-  const cmd = argv[0];
+// The subcommands that are not a view, each given the whole command line. '' is every other one: a view,
+// or a change to a ticket, repo or setting (desk-q-actions.mjs lists those).
+export const SUBCOMMANDS = {
+  '': (argv, opts) => showView(argv, opts),
   // `desk-q rollback <commit>`: the release watch's rollback, on demand (release-watch.mjs). It reads no queue.
-  if (cmd === 'rollback') {
+  async rollback(argv) {
     try {
       const [m, w] = await Promise.all([import('./maintenance.mjs'), import('./release-watch.mjs')]);
       const r = w.manualRollback(argv.slice(1), { dir: m.maintDir(), src: m.releaseSource() });
       (r.code === 2 ? console.error : console.log)(r.text);
       process.exit(r.code);
     } catch (e) { console.error(`desk-q rollback: ${e.message}`); process.exit(1); }
-  }
+  },
   // `desk-q gate-report`: the Gate 0 to 1 report (gate-report.mjs). It reads no queue.
-  if (cmd === 'gate-report') {
+  async 'gate-report'(argv) {
     try { process.exitCode = (await import('./gate-report.mjs')).cli(argv.slice(1)); } catch (e) { console.error(`desk-q gate-report: ${e.message}`); process.exitCode = 1; }
-    return;
-  }
+  },
   // `desk-q cloud-vs-local`: cloud and local tickets compared per repo (cloud-compare.mjs). It writes nothing.
-  if (cmd === 'cloud-vs-local') {
+  async 'cloud-vs-local'(argv) {
     try { process.exitCode = (await import('./cloud-compare.mjs')).cli(argv.slice(1)); } catch (e) { console.error(`desk-q cloud-vs-local: ${e.message}`); process.exitCode = 1; }
-    return;
-  }
+  },
   // `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
-  if (cmd === 'whats-new') {
+  'whats-new'(argv) {
     try {
       const r = whatsNewCommand(argv.slice(1));
       (r.code ? console.error : console.log)(r.text);
       process.exitCode = r.code;
     } catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
-    return;
-  }
-  if (cmd === 'audit') {
+  },
+  audit(argv) {
     try {
       const r = oneBuild(() => auditCommand(argv, Date.now()));
       console.log(r.text);
       process.exitCode = r.code;
     } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
-    return;
-  }
+  },
   // `desk-q delta <repo>`: only what changed since this caller's last call (desk-q-delta.mjs); nothing
   // else is printed, so an unchanged queue prints nothing.
-  if (cmd === 'delta') {
+  async delta(argv) {
     try {
       const d = await import('./desk-q-delta.mjs');
       const r = oneBuild(() => d.deltaCommand(argv));
       if (r.text) console.log(r.text);
       process.exitCode = r.code;
     } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q delta: ${describeCrash(e)}`); process.exitCode = 2; }
-    return;
-  }
+  },
+};
+
+// desk-q's command line. `early`, once desk-q-launch.mjs has entered the screen and drawn the frame
+// this view last showed (`saved`) or that it is reading, hands the screen over from the launcher
+// (desk-q-start.mjs enterEarly).
+export async function main(argv = process.argv.slice(2), { early = null, saved = early != null } = {}) {
+  // Run under node, a terminal that names its tabs by process would say "node".
+  process.title = 'desk-q';
+  await SUBCOMMANDS[Object.hasOwn(SUBCOMMANDS, argv[0]) ? argv[0] : ''](argv, { early, saved });
+}
+
+async function showView(argv, { early, saved }) {
   let ui = null;
   // A screen the launcher entered is left before anything is printed, once.
   let entered = early != null;

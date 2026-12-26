@@ -10,7 +10,8 @@ import { commands, locks, states, statePaths, contracts } from '../desk/bin/pros
 import { validateResults } from '../skills/desk-review/bin/verdict.mjs';
 import { scratch } from './scratch.mjs';
 import { QUEUE_COMMANDS } from '../desk/bin/queue-commands.mjs';
-import { DESK_ENV_COMMANDS, LOCK_OF, WORKER_COMMAND_IDS, lockFor } from '../desk/bin/desk-env.mjs';
+import { DESK_ENV_COMMANDS } from '../desk/bin/desk-env-commands.mjs';
+import { LOCK_OF, WORKER_COMMAND_IDS, lockFor } from '../desk/bin/desk-env.mjs';
 import { STATES } from '../desk/bin/queue-writer.mjs';
 import { STATE_PATHS, validatePark, parkFileFault } from '../desk/bin/batch-state.mjs';
 

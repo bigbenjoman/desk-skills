@@ -585,6 +585,57 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+const wantsTicket = (rest, { refuse, usage }) => { if (!rest[0] || !rest[1]) refuse(usage); };
+// What each subcommand runs, given its arguments and the CLI's own: its flags, `refuse`, `usage`, and the
+// readers of its --inputs and its ticket.
+export const SUBCOMMANDS = {
+  check(rest, cli) {
+    wantsTicket(rest, cli);
+    const { dir, inputs, ticketOf } = cli;
+    const [ticket, ...q] = rest;
+    const reg = readRegister(dir);
+    if (!reg.ok) console.log(`register unreadable (${reg.why}): ask as usual`);
+    const r = lookup(reg, { ticket: ticketOf(ticket), question: q.join(' '), inputs: inputs() });
+    if (r.status === 'put_off') { console.log(`put off on ${day(r.entry.at)}${r.entry.by ? ` by ${r.entry.by}` : ''} until ${day(r.entry.deadline)}, inputs unchanged: do not ask`); process.exit(3); }
+    if (r.status === 'dismissed') { console.log(`dropped on ${day(r.entry.at)}: do not ask`); process.exit(3); }
+    console.log(r.status === 'changed' ? `ask, with this line: ${r.line}` : 'ask');
+  },
+  async add(rest, cli) {
+    wantsTicket(rest, cli);
+    const { dir, rawFor, inputs, ticketOf, refuse } = cli;
+    const [ticket, ...q] = rest;
+    ticketOf(ticket);
+    const len = putOffFor(rawFor ?? '');
+    if (rawFor != null && len.rest.trim()) refuse(`--for '${rawFor}' is not a length: give days or weeks, as 30d or 2w`);
+    let by = null;
+    try { by = configValue('name') ?? null; } catch { /* outside a repo */ }
+    const e = addPutOff(putOffEntry({ question: q.join(' '), ticket, inputs: inputs(), by, days: len.days }), dir);
+    console.log(`put off until ${day(e.deadline)}: ${e.key} in ${notNowPath(dir)}`);
+    // With the actions the ticket's needs-you item offers, where this is that item's question.
+    try { (await import('./needs-you.mjs')).stampActions({ stateDir: dir ?? stateDir(), ticket, question: e.question }); }
+    catch (err) { console.error(`put off, but without its actions, so a new one will not bring it back: ${err.message}`); }
+  },
+  clear(rest, cli) {
+    const { dir, byKey, ticketOf, refuse, usage } = cli;
+    if (!byKey) wantsTicket(rest, cli);
+    else if (rest.length) refuse(usage);
+    const [ticket, ...q] = rest;
+    const r = clearPutOff(byKey ? { key: byKey } : { ticket: ticketOf(ticket), question: q.join(' ') }, dir);
+    if (!r.ok) refuse(`not cleared: ${r.why}`);
+    console.log(`cleared: ${r.key}; the question is asked again from now on`);
+  },
+  list(rest, { dir, refuse }) {
+    const reg = readRegister(dir);
+    if (!reg.ok) refuse(`register unreadable: ${reg.why}`);
+    for (const e of [...reg.entries.values()].filter((x) => !x.claim)) console.log(`${day(e.at)} ${e.ticket || '-'} ${e.question}  ${JSON.stringify(e.inputs)}${e.dismissed ? '  (dismissed)' : `  until ${day(e.deadline)}`}`);
+  },
+  migrate(rest, { dir, dry, refuse }) {
+    const s = migrationCounts(dir, { dry: !!dry });
+    if (!s.ok) refuse(`register unreadable: ${s.why}`);
+    console.log(`${dry ? 'dry run: ' : ''}${s.migrated} legacy entr${s.migrated === 1 ? 'y' : 'ies'} ${dry ? 'would move' : 'moved'} to keys by ticket, cause and subject; ${s.merged} duplicate line${s.merged === 1 ? '' : 's'} ${dry ? 'would be merged' : 'merged'}; ${s.entries} put off after, ${s.expired} past their deadline, ${s.noTicket} with no ticket`);
+  },
+};
+
 // In a function, not at the top level: `add` imports needs-you.mjs, which imports this module, and
 // that import waits forever on a module still evaluating a top-level await.
 if (isMain) (async () => {
@@ -602,48 +653,7 @@ if (isMain) (async () => {
   const usage = 'usage: not-now.mjs check <TICKET> "<question>" [--inputs \'<json>\'] | add <TICKET> "<question>" [--inputs \'<json>\'] [--for 30d] | clear <TICKET> "<question>" | clear --key <key> | list | migrate [--dry-run] [--state <dir>]';
   const inputs = () => { const p = parseInputs(rawInputs); if (!p.ok) refuse(p.why); return p.inputs; };
   const ticketOf = (ticket) => { if (!SAFE_ID.test(ticket) || ticket.includes('..')) refuse(`'${ticket}' is not usable as a ticket id (letters, digits, . _ - only; no ..)`); return ticket; };
-  if (cmd === 'check' && rest[0] && rest[1]) {
-    const [ticket, ...q] = rest;
-    const reg = readRegister(dir);
-    if (!reg.ok) console.log(`register unreadable (${reg.why}): ask as usual`);
-    const r = lookup(reg, { ticket: ticketOf(ticket), question: q.join(' '), inputs: inputs() });
-    if (r.status === 'put_off') { console.log(`put off on ${day(r.entry.at)}${r.entry.by ? ` by ${r.entry.by}` : ''} until ${day(r.entry.deadline)}, inputs unchanged: do not ask`); process.exit(3); }
-    if (r.status === 'dismissed') { console.log(`dropped on ${day(r.entry.at)}: do not ask`); process.exit(3); }
-    console.log(r.status === 'changed' ? `ask, with this line: ${r.line}` : 'ask');
-    process.exit(0);
-  }
-  if (cmd === 'add' && rest[0] && rest[1]) {
-    const [ticket, ...q] = rest;
-    ticketOf(ticket);
-    const len = putOffFor(rawFor ?? '');
-    if (rawFor != null && len.rest.trim()) refuse(`--for '${rawFor}' is not a length: give days or weeks, as 30d or 2w`);
-    let by = null;
-    try { by = configValue('name') ?? null; } catch { /* outside a repo */ }
-    const e = addPutOff(putOffEntry({ question: q.join(' '), ticket, inputs: inputs(), by, days: len.days }), dir);
-    console.log(`put off until ${day(e.deadline)}: ${e.key} in ${notNowPath(dir)}`);
-    // With the actions the ticket's needs-you item offers, where this is that item's question.
-    try { (await import('./needs-you.mjs')).stampActions({ stateDir: dir ?? stateDir(), ticket, question: e.question }); }
-    catch (err) { console.error(`put off, but without its actions, so a new one will not bring it back: ${err.message}`); }
-    process.exit(0);
-  }
-  if (cmd === 'clear' && (byKey ? !rest.length : rest[0] && rest[1])) {
-    const [ticket, ...q] = rest;
-    const r = clearPutOff(byKey ? { key: byKey } : { ticket: ticketOf(ticket), question: q.join(' ') }, dir);
-    if (!r.ok) refuse(`not cleared: ${r.why}`);
-    console.log(`cleared: ${r.key}; the question is asked again from now on`);
-    process.exit(0);
-  }
-  if (cmd === 'list') {
-    const reg = readRegister(dir);
-    if (!reg.ok) refuse(`register unreadable: ${reg.why}`);
-    for (const e of [...reg.entries.values()].filter((x) => !x.claim)) console.log(`${day(e.at)} ${e.ticket || '-'} ${e.question}  ${JSON.stringify(e.inputs)}${e.dismissed ? '  (dismissed)' : `  until ${day(e.deadline)}`}`);
-    process.exit(0);
-  }
-  if (cmd === 'migrate') {
-    const s = migrationCounts(dir, { dry: !!dry });
-    if (!s.ok) refuse(`register unreadable: ${s.why}`);
-    console.log(`${dry ? 'dry run: ' : ''}${s.migrated} legacy entr${s.migrated === 1 ? 'y' : 'ies'} ${dry ? 'would move' : 'moved'} to keys by ticket, cause and subject; ${s.merged} duplicate line${s.merged === 1 ? '' : 's'} ${dry ? 'would be merged' : 'merged'}; ${s.entries} put off after, ${s.expired} past their deadline, ${s.noTicket} with no ticket`);
-    process.exit(0);
-  }
-  refuse(usage);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) refuse(usage);
+  await SUBCOMMANDS[cmd](rest, { dir, dry, byKey, rawFor, inputs, ticketOf, refuse, usage });
+  process.exit(0);
 })();

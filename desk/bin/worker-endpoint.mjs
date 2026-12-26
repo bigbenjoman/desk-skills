@@ -230,21 +230,25 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) {
-  const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'deny' && (rest.length === 2 || rest.length === 3)) {
+const usage = () => { console.error(USAGE); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  deny(rest) {
+    if (rest.length !== 2 && rest.length !== 3) usage();
     const row = goRowWhy(rest[1]);
     if (row) { console.error(`worker-endpoint: ${rest[1]}: ${row}`); process.exit(1); }
     const ep = workerEndpoint(rest[1], { keyFile: rest[2] || null });
     if (ep.why) { console.error(`worker-endpoint: ${rest[1]}: ${ep.why}`); process.exit(1); }
     addDenies(rest[0], ep.endpoint.keyFile);
     console.log(`${ep.endpoint.provider} ${ep.endpoint.baseUrl}`);
-  } else if (cmd === 'run') {
+  },
+  async run(rest) {
     let o;
     try { o = parseRun(rest); } catch (e) { console.error(`${e.message}\n${USAGE}`); process.exit(2); }
     process.exit(await runWorker(o));
-  } else {
-    console.error(USAGE);
-    process.exit(2);
-  }
+  },
+};
+if (isMain) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 }

@@ -132,15 +132,12 @@ export function backfill({ repo, prs, hand, path = logPath(), dryRun = false }) 
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain) {
-  const args = process.argv.slice(2);
-  const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? ''; };
-  const dry = args.includes('--dry-run'); if (dry) args.splice(args.indexOf('--dry-run'), 1);
-  const sinceArg = flag('--since'); const repoFlag = flag('--repo'); const limit = flag('--limit');
-  const usage = 'usage: stop-review.mjs [--since <n>d|<n>h] | backfill [--repo <owner/name>] [--limit <n>] [--dry-run]';
-  const die = (m) => { console.error(`stop-review: ${m}`); process.exit(EXIT.SHOW_PERSON); };
-  const [cmd] = args;
-  if (cmd === 'backfill' && args.length === 1) {
+const usage = 'usage: stop-review.mjs [--since <n>d|<n>h] | backfill [--repo <owner/name>] [--limit <n>] [--dry-run]';
+const die = (m) => { console.error(`stop-review: ${m}`); process.exit(EXIT.SHOW_PERSON); };
+// What each subcommand runs, given its flags; '' with none named.
+export const SUBCOMMANDS = {
+  '': review,
+  backfill({ repoFlag, limit, dry }) {
     let repo = repoFlag;
     if (!repo) { try { repo = E.ghRepo(); } catch (e) { die(`no --repo, and §0 GitHub repo could not be read (${e.message})`); } }
     if (limit != null && !/^[1-9][0-9]*$/.test(limit)) die(usage);
@@ -152,8 +149,18 @@ if (isMain) {
     for (const e of out) console.log(`${dry ? 'would record' : 'recorded'} ${repo}#${e.pr} merged ${e.at.slice(0, 10)} by ${e.by}${e.merged_by ? ` (GitHub: ${e.merged_by})` : ''}`);
     console.log(`${out.length} of ${prs.length} merged PR(s) ${dry ? 'would be' : 'were'} backfilled; ${prs.length - out.length} already in the merge log`);
     process.exit(EXIT.GO_ON);
-  }
-  if (cmd != null) die(usage);
+  },
+};
+if (isMain) {
+  const args = process.argv.slice(2);
+  const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? ''; };
+  const dry = args.includes('--dry-run'); if (dry) args.splice(args.indexOf('--dry-run'), 1);
+  const sinceArg = flag('--since'); const repoFlag = flag('--repo'); const limit = flag('--limit');
+  if (args.length > 1 || !Object.hasOwn(SUBCOMMANDS, args[0] ?? '')) die(usage);
+  SUBCOMMANDS[args[0] ?? '']({ sinceArg, repoFlag, limit, dry });
+}
+
+function review({ sinceArg }) {
   const since = sinceArg == null ? WEEK : parseSince(sinceArg);
   if (!since) die(usage);
   const window = sinceArg ?? '7d';

@@ -109,6 +109,11 @@ set -uo pipefail
 # This script's own directory, taken before --cwd moves us: desk-env-cli.mjs is installed beside it.
 here="$(cd "$(dirname "$0")" && pwd -P)"
 name="${1:?usage: with-lock.sh <test|tsc|browser|light|install|nolock> [--timeout <seconds>] [--tz <zone>] [--cwd <dir> -- | --] <command...>}"; shift
+# Every lock it takes: any other word is refused here, and --subcommands prints them, a line each
+# (tests/test_desk_q_reach.mjs holds tests/desk_commands.mjs equal to them).
+SUBCOMMANDS="test tsc browser light install nolock"
+[ "$name" != --subcommands ] || { printf '%s\n' $SUBCOMMANDS; exit 0; }
+case " $SUBCOMMANDS " in *" $name "*) ;; *) echo "with-lock.sh: unknown lock '$name'" >&2; exit 2 ;; esac
 # A repo whose §4 Suite weight is `light` runs its suites under the light lock instead: slots of its
 # own, box-wide, so a long light suite neither holds nor queues behind the heavy suites and typechecks
 # that share the test lock. It runs again under that name, so the pass, which counts only `test` and

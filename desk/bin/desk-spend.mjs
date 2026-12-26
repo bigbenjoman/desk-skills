@@ -287,33 +287,33 @@ export function digestLines(events, now = Date.now(), rows = SPEND_ROWS) {
   return [...lines, ...checks.map(checkLine)];
 }
 
-async function main(argv) {
-  const [cmd, ...rest] = argv;
-  const usage = () => { console.error('usage: desk-spend.mjs reserve <repo> <ticket> <cents> | settle <id> <cents> | status [<repo>]'); return 2; };
-  if (cmd === 'reserve') {
+const usage = () => { console.error('usage: desk-spend.mjs reserve <repo> <ticket> <cents> | settle <id> <cents> | status [<repo>]'); return 2; };
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  async reserve(rest) {
     if (rest.length !== 3) return usage();
     const [repo, ticket, raw] = rest;
     const r = reserve({ repo, ticket, cents: /^\d+$/.test(raw) ? Number(raw) : raw, ceiling: await ceilingNow() });
     if (r.refused) { console.error(`${REFUSED_PREFIX}${r.refused}`); return REFUSED_EXIT; }
     console.log(JSON.stringify(r));
     return 0;
-  }
-  if (cmd === 'settle') {
+  },
+  settle(rest) {
     if (rest.length !== 2) return usage();
     const [id, raw] = rest;
     const r = settle({ id, cents: /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : raw });
     if (r.error) { console.error(`desk-spend: ${r.error}`); return 1; }
     console.log(JSON.stringify(r));
     return 0;
-  }
-  if (cmd === 'status') {
+  },
+  status(rest) {
     if (rest.length > 1) return usage();
     const lines = digestLines(readLedger()).filter((l) => !rest[0] || l.startsWith(`${repoName(rest[0])}:`));
     console.log(lines.length ? lines.join('\n') : 'no paid test calls in the ledger this month');
     return 0;
-  }
-  return usage();
-}
+  },
+};
+const main = async ([cmd, ...rest]) => (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }

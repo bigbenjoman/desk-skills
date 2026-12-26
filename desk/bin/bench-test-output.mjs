@@ -30,6 +30,7 @@ import { baselineArgs, cmdItems, loadBenchTasks, parseArgs as benchArgs, printBe
 import { SCORED, allInput, loadRun } from './bench-report.mjs';
 import { outcomes, WRITE_TOOLS } from './log-tool-calls.mjs';
 import { quantile } from './quantile.mjs';
+import { pick } from './subcommands.mjs';
 import { COMPACT, REFUSED, RTK, RUNS_FILE, SHIM, classify, findRtk, testPart, unwrapped } from './test-output.mjs';
 import { logUsage } from './worker-cost.mjs';
 
@@ -90,8 +91,8 @@ const repoCommands = (tasks) => [...new Set([...new Set(tasks.map((t) => t.repo)
 
 // argv -> bench.mjs's options with the baseline arm, plus { limit, report }. An --arm of its own is refused.
 export function parseArgs(argv) {
-  const report = argv[0] === 'report';
-  const args = report ? argv.slice(1) : argv;
+  const { name, rest: args } = pick(SUBCOMMANDS, argv);
+  const report = name === 'report';
   const o = baselineArgs(args, { script: 'bench-test-output.mjs', sides: `${COMPACT} and ${RTK}`, limit: BAR.pairs, effort: EFFORT, reserved: [COMPACT, RTK] });
   // A report spends nothing, so it needs no budget.
   const b = benchArgs([...o.rest, ...(report ? ['--max-budget-usd', '1'] : []), '--arm', o.arm]);
@@ -274,11 +275,17 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+const printComparison = (o) => console.log(renderComparison(armRows(o.out), o));
+// What each subcommand runs, given parseArgs' options; '' with none named.
+export const SUBCOMMANDS = {
+  ''(o) { printBench(runTestOutputArms(o, (m) => console.error(m))); printComparison(o); },
+  report: printComparison,
+};
+
 if (isMain) {
   try {
     const o = parseArgs(process.argv.slice(2));
-    if (!o.report) printBench(runTestOutputArms(o, (m) => console.error(m)));
-    console.log(renderComparison(armRows(o.out), o));
+    SUBCOMMANDS[o.report ? 'report' : ''](o);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

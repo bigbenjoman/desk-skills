@@ -502,26 +502,37 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+const usage = () => {
+  console.error('usage: batch.mjs start <EPIC> <branch> [--no-epic] | discard <EPIC> [--keep-triage] | archive <EPIC>');
+  process.exit(EXIT.SHOW_PERSON);
+};
+// What each subcommand runs, given its arguments. -> the lines to print
+export const SUBCOMMANDS = {
+  start(rest) {
+    const names = rest.filter((a) => a !== '--no-epic');
+    if (names.length !== 2) usage();
+    return start(...names, { noEpic: rest.includes('--no-epic') });
+  },
+  discard(rest) {
+    const names = rest.filter((a) => a !== '--keep-triage');
+    if (names.length !== 1) usage();
+    return discard(names[0], { keepTriage: rest.includes('--keep-triage') });
+  },
+  archive(rest) {
+    if (rest.length !== 1) usage();
+    checkName(rest[0]);
+    const b = named(E.repoSlug(), rest[0]);
+    if (!b) refuse(`no batch ${rest[0]} in this repo`);
+    const a = archiveCheck(b);
+    return a.archived ? a.log : a.lines.length ? a.lines : [`batch ${rest[0]} is not archived: its promotion PR is not merged or closed and its base is not an empty one ${EMPTY_BASE_DAYS} days old, or a ticket still runs or waits to run`];
+  },
+};
+
 if (isMain) {
   crashShowsPerson((e) => console.error(`batch: ${describeCrash(e)}`));
   const [cmd, ...rest] = process.argv.slice(2);
   try {
-    let lines;
-    if (cmd === 'start' && rest.filter((a) => a !== '--no-epic').length === 2) {
-      const [epic, branch] = rest.filter((a) => a !== '--no-epic');
-      lines = start(epic, branch, { noEpic: rest.includes('--no-epic') });
-    }
-    else if (cmd === 'discard' && rest.filter((a) => a !== '--keep-triage').length === 1) lines = discard(rest.find((a) => a !== '--keep-triage'), { keepTriage: rest.includes('--keep-triage') });
-    else if (cmd === 'archive' && rest.length === 1) {
-      checkName(rest[0]);
-      const b = named(E.repoSlug(), rest[0]);
-      if (!b) refuse(`no batch ${rest[0]} in this repo`);
-      const a = archiveCheck(b);
-      lines = a.archived ? a.log : a.lines.length ? a.lines : [`batch ${rest[0]} is not archived: its promotion PR is not merged or closed and its base is not an empty one ${EMPTY_BASE_DAYS} days old, or a ticket still runs or waits to run`];
-    } else {
-      console.error('usage: batch.mjs start <EPIC> <branch> [--no-epic] | discard <EPIC> [--keep-triage] | archive <EPIC>');
-      process.exit(EXIT.SHOW_PERSON);
-    }
+    const lines = (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
     console.log(lines.join('\n'));
   } catch (e) {
     console.error(`batch: ${e instanceof BatchRefusal ? e.message : describeCrash(e)}`);

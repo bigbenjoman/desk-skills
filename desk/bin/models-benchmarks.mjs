@@ -251,27 +251,37 @@ const USAGE = `usage: models-benchmarks.mjs import <file.json> --owner <owner>
        models-benchmarks.mjs show --owner <owner>
        models-benchmarks.mjs compare <result id> <result id>... --owner <owner>`;
 
+// Whether each subcommand takes the words after it, and what it runs given the owner and those words.
+// -> exit code
+export const SUBCOMMANDS = {
+  import: { fits: (words) => words.length === 1, run(owner, [file]) {
+    if (statSync(file).size > MAX_BYTES) throw new Error(`${file} is over ${MAX_BYTES} bytes`);
+    const got = importBenchmarks(owner, readFileSync(file, 'utf8'));
+    console.log(JSON.stringify(got));
+    return got.status === 'rejected' ? 1 : 0;
+  } },
+  withdraw: { fits: (words) => words.length === 1, run(owner, [sha]) {
+    const got = withdraw(owner, sha);
+    console.log(`${got.withdrawn} figures taken out of force in revision ${got.rev}, kept as history`);
+    return 0;
+  } },
+  show: { fits: (words) => !words.length, run(owner) { console.log(JSON.stringify(readBenchmarks(owner), null, 2)); return 0; } },
+  compare: { fits: (words) => words.length > 1 && new Set(words).size === words.length, run(owner, words) {
+    const all = new Map(Object.values(readBenchmarks(owner).results).flat().map((r) => [r.id, r]));
+    const absent = words.filter((id) => !all.has(id));
+    if (absent.length) throw new Error(`no result ${absent.join(', ')}`);
+    const got = compareResults(words.map((id) => all.get(id)));
+    console.log(JSON.stringify(got, null, 2));
+    return got.comparable ? 0 : 1;
+  } },
+};
+
 function main(argv) {
   const at = argv.indexOf('--owner');
   const owner = at < 0 ? null : argv[at + 1];
   const [cmd, ...words] = argv.filter((_, i) => at < 0 || (i !== at && i !== at + 1));
-  const fits = { import: words.length === 1, withdraw: words.length === 1, show: !words.length, compare: words.length > 1 && new Set(words).size === words.length };
-  if (!owner || !Object.hasOwn(fits, cmd) || !fits[cmd]) { console.error(USAGE); return 2; }
-  if (cmd === 'withdraw') { const got = withdraw(owner, words[0]); console.log(`${got.withdrawn} figures taken out of force in revision ${got.rev}, kept as history`); return 0; }
-  if (cmd === 'import') {
-    if (statSync(words[0]).size > MAX_BYTES) throw new Error(`${words[0]} is over ${MAX_BYTES} bytes`);
-    const got = importBenchmarks(owner, readFileSync(words[0], 'utf8'));
-    console.log(JSON.stringify(got));
-    return got.status === 'rejected' ? 1 : 0;
-  }
-  const read = readBenchmarks(owner);
-  if (cmd === 'show') { console.log(JSON.stringify(read, null, 2)); return 0; }
-  const all = new Map(Object.values(read.results).flat().map((r) => [r.id, r]));
-  const absent = words.filter((id) => !all.has(id));
-  if (absent.length) throw new Error(`no result ${absent.join(', ')}`);
-  const got = compareResults(words.map((id) => all.get(id)));
-  console.log(JSON.stringify(got, null, 2));
-  return got.comparable ? 0 : 1;
+  if (!owner || !Object.hasOwn(SUBCOMMANDS, cmd) || !SUBCOMMANDS[cmd].fits(words)) { console.error(USAGE); return 2; }
+  return SUBCOMMANDS[cmd].run(owner, words);
 }
 
 const isMain = () => {

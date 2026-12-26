@@ -19,12 +19,19 @@ const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
 
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  mode() {
+    import('./desk-env.mjs').then(({ configValue }) => {
+      let mode = 'merge';
+      try { mode = doneWhen(configValue); } catch (e) { console.error(`done-when: config not read (${String(e?.message ?? e).split('\n')[0]}), so merge`); }
+      console.log(mode);
+    });
+  },
+};
+
 if (isMain()) {
   const [cmd] = process.argv.slice(2);
-  if (cmd !== 'mode') { console.error('usage: done-when.mjs mode'); process.exit(2); }
-  import('./desk-env.mjs').then(({ configValue }) => {
-    let mode = 'merge';
-    try { mode = doneWhen(configValue); } catch (e) { console.error(`done-when: config not read (${String(e?.message ?? e).split('\n')[0]}), so merge`); }
-    console.log(mode);
-  });
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: done-when.mjs mode'); process.exit(2); }
+  SUBCOMMANDS[cmd]();
 }
