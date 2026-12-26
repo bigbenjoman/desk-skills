@@ -542,7 +542,7 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   t('DS-1679 AC1 saying who holds it', lines(wait)[0], 'baseline: deferred for feat/x at aaaaaaaaaaaa: held by T-9; a later pass records it, and until then workers run the full Typecheck and Lint');
   t('DS-1679 a failed install gives the memory back', types(baseline(linted, { install: 1 })).includes('lint-memory-back'), true);
   t('DS-1679 a change no lint reads reserves nothing', types(baseline(linted, { changes: [{ status: 'M', path: 'docs/a.md' }] })).includes('lint-memory'), false);
-  t('DS-1679 a deferred record is taken again at the same head', types(baseline({ ...linted, prior: { ...linted.prior, sha: HEAD, deferred: { sha: HEAD, why: 'x' } } })).includes('record'), true);
+  t('DS-1679 a deferred record is taken again at the same head', types(baseline({ ...linted, prior: { ...linted.prior, sha: HEAD, deferred: { sha: HEAD } } })).includes('record'), true);
   t('a dry run says it would record',j(lines(baseline({ dry: true }))), j(['baseline (dry run): would record feat/x at aaaaaaaaaaaa']));
 }
 

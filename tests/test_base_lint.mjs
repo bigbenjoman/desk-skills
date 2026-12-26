@@ -79,13 +79,13 @@ ran.length = 0;
 const fell = record({ sha: at('c'), lint: plan(changed) }, (cmd) => (cmd.startsWith('npx') ? { out: 'Oops', code: 2 } : eslint('/base', { 'apps/web/src/z.ts': ['one'] })));
 t('a related lint that cannot be read falls back to Lint in full', [ran, fell.checks.lint[0].count], [['npx eslint src/a.ts src/new.ts', 'npm run lint'], 1]);
 
-deferBaseline({ stateDir: state, sha: at('d'), why: 'held' });
+deferBaseline({ stateDir: state, sha: at('d') });
 const active = activeBaseline({ setting: 'on', base: 'feat/x', stateDir: state });
 t('a deferred record is compared with by no worker', active, { on: false, why: 'feat/x has moved to dddddddddddd, and its record there waits for memory' });
 t('and keeps its errors for the related lint that follows', [readBaseline(state).sha, readBaseline(state).checks.lint[0].count], [at('c'), 1]);
 record({ sha: at('d'), lint: plan(changed) }, () => eslint('/base', {}));
 t('the next record ends the deferral', activeBaseline({ setting: 'on', base: 'feat/x', stateDir: state }).on, true);
-deferBaseline({ stateDir: join(S, 'empty'), sha: at('d'), why: 'held' });
+deferBaseline({ stateDir: join(S, 'empty'), sha: at('d') });
 t('deferring with nothing recorded writes nothing', readBaseline(join(S, 'empty')), null);
 
 {

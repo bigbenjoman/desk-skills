@@ -60,7 +60,7 @@ export function runBaseline({ path, base, stateDir, bin, repo, dry, cap, weight,
         return { refused: r.refused ?? null };
       },
       'lint-memory-back': () => releaseLint({ env: LEASE_ENV, id: lintMem }),
-      'defer-baseline': (a) => BL.deferBaseline({ stateDir, sha: a.sha, why: a.why }),
+      'defer-baseline': (a) => BL.deferBaseline({ stateDir, sha: a.sha }),
       record: (a) => BL.recordBaseline({ stateDir, root: path, base, sha: a.sha, items: a.checks, lint: a.lint, run: ({ name, ...it }) => run(E.lockFor(BL.CHECKS[name]), it) }),
     },
     report,

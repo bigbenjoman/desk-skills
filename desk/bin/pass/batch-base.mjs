@@ -561,7 +561,7 @@ export function* decideBaseSync(s) {
 //   lint-memory        reserve the lint's memory under the machine's ceiling, waiting a short bound
 //                      (mem-lease.mjs reserveForLint) -> { refused }: who holds it, or null once it may run
 //   lint-memory-back   give that reservation back
-//   defer-baseline {sha, why}  keep the record for a later related lint, with no worker comparing to it
+//   defer-baseline {sha}  keep the record for a later related lint, with no worker comparing to it
 //   record {checks, sha, lint}  -> the baseline recorded (baseline.mjs recordBaseline)
 //
 // The lint waits for memory only briefly, since the pass waits with it: refused, a later pass records.
@@ -585,7 +585,7 @@ export function* decideBaseline(s) {
   if (reserves) {
     const { refused } = yield { type: 'lint-memory' };
     if (refused) {
-      yield { type: 'defer-baseline', sha: head, why: refused };
+      yield { type: 'defer-baseline', sha: head };
       yield baseLine(`baseline: deferred for ${BASE} at ${head.slice(0, 12)}: ${refused}; a later pass records it, and until then workers run the full Typecheck and Lint`); // cut-ok: a sha
       return;
     }

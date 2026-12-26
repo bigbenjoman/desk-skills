@@ -213,9 +213,9 @@ function relint({ dir, cmd, was, from, runs, gone }, { root, run }) {
 // Marks the recorded baseline as waiting for its record at `sha`: workers compare with nothing
 // (activeBaseline), and the record keeps the errors a later related lint is merged into. Nothing where
 // none is recorded.
-export function deferBaseline({ stateDir, sha, why }) {
+export function deferBaseline({ stateDir, sha }) {
   const b = readBaseline(stateDir);
-  if (b) writeBaseline(stateDir, { ...b, deferred: { sha, why } });
+  if (b) writeBaseline(stateDir, { ...b, deferred: { sha } });
 }
 
 // One line per check for the pass report: `typecheck 12 error(s)` or why workers run it in full.
