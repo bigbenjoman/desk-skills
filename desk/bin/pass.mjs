@@ -1391,7 +1391,6 @@ import {
   fold as ledgerFold,
   verdictHeld,
 } from './ticket-ledger.mjs';
-import { keyRegex } from './ticket-lint.mjs';
 import { criteria as ticketCriteria } from './ticket-refresh.mjs';
 import {
   settledLines as tmpfsSettled,
@@ -3327,8 +3326,7 @@ function ownMergedPr(t) {
   if (!/^\d+$/.test(String(found?.number ?? ''))) return null;
   return notOwnPr(t, { pr: found.number, branch: t.branch, author: found.author?.login ?? null }, conflictHandle) ? null : Number(found.number);
 }
-// The branch and author of PR n, as notOwnPr reads them, and the title and body namesOthers reads. Throws
-// where GitHub cannot be read.
+// PR n as notOwnPr and namesOthers read it. Throws where GitHub cannot be read.
 function prOwner(n) {
   const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefName,author,state,title,body']));
   return { pr: n, branch: v?.headRefName ?? null, author: v?.author?.login ?? null, state: v?.state ?? null, title: v?.title ?? null, body: v?.body ?? null };
@@ -3502,13 +3500,11 @@ const CLEARS_HANDLERS = {
   'other-merged': (a, s) => {
     const t = s.tickets[a.key];
     try {
-      const p = prOwner(a.pr);
-      const why = notOwnPr(t, p, conflictHandle);
+      const p = prOwner(a.pr), why = notOwnPr(t, p, conflictHandle);
       // #pr itself recorded on it (a not-its-own park's result.pr) is not work of its own.
       if (!why || [t.result?.pr, t.draft_pr].some((x) => x != null && Number(x) !== Number(a.pr))) return null;
-      // Commits past the base in its worktree are its own work, which #pr only unblocks, unless they
-      // change only files #pr changed: then they are its own draft of what #pr shipped (a worker that
-      // found #pr doing the same fix), and #pr covers them. Its worktree keeps them, unpushed.
+      // Commits past the base in its worktree are its own work, which #pr only unblocks, unless they change
+      // only files #pr changed: its own draft of what #pr shipped, which its worktree keeps, unpushed.
       let covered = null;
       if (t.worktree && existsSync(t.worktree)) {
         const n = shOut('git', ['-C', t.worktree, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..HEAD`]);
@@ -3523,7 +3519,7 @@ const CLEARS_HANDLERS = {
           covered = `its ${Number(n.out)} commit(s) past ${DEFAULT_BRANCH} change only files #${a.pr} changed (${files.join(', ')})`;
         }
       }
-      return { why, at: clearsRead.pr(a.pr).mergedAt ?? null, others: namesOthers(t, p, keyRegex(E.configValue)), ...(covered ? { covered } : {}) };
+      return { why, at: clearsRead.pr(a.pr).mergedAt ?? null, others: namesOthers(t, p, ticketPatternRow()), ...(covered ? { covered } : {}) };
     } catch (e) { return { error: e.message }; }
   },
   'drop-worktree': (a) => {
@@ -3649,7 +3645,7 @@ const edgeGraph = () => (reconcileGraph ??= passGraph(queue()).graph);
 // not be built, and the step then keeps the hold.
 const edgeOwner = (a) => { try { return edgeGraph().ownerFrom(STATE, a.blocker); } catch { return null; } };
 // §4 Ticket key pattern as a regex source, null where the row is none, TODO or blank: it is then no pattern.
-const ticketPatternRow = () => { const v = String(E.configValue('ticket-pattern') ?? '').trim(); return !v || E.isNone(v) || /^todo\b/i.test(v) ? null : v; };
+function ticketPatternRow() { const v = String(E.configValue('ticket-pattern') ?? '').trim(); return !v || E.isNone(v) || /^todo\b/i.test(v) ? null : v; }
 // The standing line of each failed ticket the step retries or has raised, said in place of the pass's
 // own FAILED line below.
 const reconcileFailed = new Map();

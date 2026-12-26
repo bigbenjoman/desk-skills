@@ -147,7 +147,7 @@ export function notOwnPr(t, p, logins) {
 }
 // The other tickets PR `p` ({ branch, title, body }) names, where it names none of ticket `t`: it did their
 // work, and `t` only builds on it. [] where it names `t`, or is on its branch, or names no ticket at all.
-// `pattern` is the repo's ticket key pattern (ticket-lint.mjs keyRegex), or null for t's own family alone.
+// `pattern` is §4 Ticket key pattern, or null where it is unset, for t's own family alone.
 export function namesOthers(t, p, pattern) {
   const text = [p?.branch, p?.title, p?.body].map((x) => String(x ?? '')).join('\n');
   if ((t.branch && p?.branch === t.branch) || new RegExp(keyPattern(t.key)).test(text)) return [];
