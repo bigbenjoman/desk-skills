@@ -119,6 +119,7 @@
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs) and each repo's
 // unblock map (unblock-refresh.mjs), and the first of a UTC day records each subscription's quota use (quota-snapshot.mjs).
+// The first of a local day on this computer builds the Models screen's routes (models-routes.mjs).
 // After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
@@ -221,6 +222,7 @@ import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, prune
 import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
+import { routesDue } from './models-owner.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
 import { SUBCOMMANDS, supervisorUsage } from './supervisor-commands.mjs';
 import { appendTick, appendTrimmed, killedPass, lockOutcome, nextWake, unchangedTick } from './supervisor-ticks.mjs';
@@ -1144,6 +1146,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   roadmapSync(batches[0].state);
   // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
   quotaSnapshot(batches[0].state);
+  modelsRoutes(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
@@ -1377,6 +1380,8 @@ const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.
 const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
 // The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
 const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
+// Which scored models the subscriptions offer, for the desk app's Models screen, once a local day per computer.
+const modelsRoutes = (standing) => { if (routesDue()) dailyRun(standing, 'models routes', 'models-routes.mjs', 5 * 60 * 1000); };
 
 // The machine's load record (machine-load.mjs loadTick): a sample at most every 5 minutes, shared by every
 // repo's supervisor, and each finished hour rolled up. Only a failure is logged. AUTOPILOT_MACHINE_LOAD=off

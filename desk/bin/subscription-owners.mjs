@@ -28,8 +28,8 @@ const keyOf = (kind, name) => `${kind} ${name}`;
 export const RESTRICTED_WHY = 'belongs to another owner, so Desk shows none of its figures and changes nothing on it here.';
 
 // What `owners`' snapshots say is theirs, together (models-store.mjs claimsOf), and whether every one could be read.
-function claimsBy(owners) {
-  const all = owners.map((o) => { try { return claimsOf(o); } catch { return null; } });
+function claimsBy(owners, opts) {
+  const all = owners.map((o) => { try { return claimsOf(o, opts); } catch { return null; } });
   const read = all.filter(Boolean);
   return { names: new Set(read.flatMap((c) => [...c.names])), accounts: new Set(read.flatMap((c) => [...c.accounts])), whole: read.length === all.length };
 }
@@ -103,7 +103,9 @@ export function subscriptionOwners({ subs: file = readSubscriptions(E.subscripti
   // The bench's row is not listed under its name, which is only its key file's.
   const listed = new Set(all.filter((s) => s.source !== 'bench').map((s) => keyOf(s.tool, s.name)));
   const alone = !!others && !others.length;
-  const own = claimsBy(!alone && owner ? [owner] : []), other = claimsBy(others ?? []);
+  // Routes the daily build made prove no login yours, or one it covered before its owner had a snapshot would stay
+  // yours for good. Theirs do count: a login they already cover is not taken from them unasked.
+  const own = claimsBy(!alone && owner ? [owner] : [], { built: false }), other = claimsBy(others ?? []);
   const known = own.names, untold = !others || !other.whole;
   const unlisted = [...other.names].filter((k) => !listed.has(k) && !known.has(k)).map((k) => ({ tool: k.slice(0, k.indexOf(' ')), name: k.slice(k.indexOf(' ') + 1) }));
   const at = new Map(all.map((s) => [keyOf(s.tool, s.name), s.n]));

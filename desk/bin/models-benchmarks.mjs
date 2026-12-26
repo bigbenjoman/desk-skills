@@ -82,7 +82,7 @@ function modelFault(m) {
 
 // ---- an import --------------------------------------------------------------------------------------------
 // An id made from what a record is, so the same thing imported again is the same record.
-const idFrom = (...what) => sha256(JSON.stringify(what)).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
+export const idFrom = (...what) => sha256(JSON.stringify(what)).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
 const nameOf = (m) => JSON.stringify([m?.publisher, m?.release]);
 const runKey = (run) => (run ? RUN_FIELDS.map((k) => run[k]) : null);
 // What makes a result the one it is, of an observation or of the row it came from.

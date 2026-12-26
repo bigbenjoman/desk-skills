@@ -1081,6 +1081,7 @@ import {
   reviewOf,
   startPick,
 } from './pass/start-login.mjs';
+import * as SH from './pass/sync-hold-run.mjs';
 import {
   claimCause,
   conversationHold,
@@ -6245,9 +6246,8 @@ const CEILING = E.memoryCeiling();
 const localSpawned = () => report.spawned.length - CTX.cloudSpawned;
 
 PASS_CLOCK.mark('batch base'); // ------------------------------------------------------------
-// The decision is pass/batch-base.mjs decideBaseSync: whether the base is synced from the default
-// branch, what a sync that cannot run holds, and what a base fix try's worker has done. Its reads and
-// writes are the handlers below, made as the decision yields them (runSteps).
+// The decision is pass/batch-base.mjs decideBaseSync: whether the base is synced, what a sync that cannot
+// run holds, and what a base fix try's worker has done. Its reads and writes are the handlers below (runSteps).
 // §0 Default branch, not DEFAULT_BRANCH, which a named batch sets to its base.
 const REPO_DEFAULT = String(SOURCE ?? '').trim() || 'main';
 // Config §3b "Promotion slice size (children)": how many children merge into the base between base
@@ -6423,7 +6423,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
   runSteps({
     name: 'base sync',
     snapshot: () => ({
-      queue: fresh, base: BASE, source: SOURCE, willSpawn: (slots > 0 && spawnableLocal.length > 0) || (cloudSlots > 0 && spawnableCloud.length > 0), frozen: spawnable.length, epicOpen: epicPr?.state === 'OPEN', sliceBad: SLICE.bad,
+      queue: fresh, base: BASE, source: SOURCE, willSpawn: (slots > 0 && spawnableLocal.length > 0) || (cloudSlots > 0 && spawnableCloud.length > 0), frozen: spawnable.length, epicOpen: epicPr?.state === 'OPEN', openPr: SH.prAtHead(epicPr ?? promoPr, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks }), sliceBad: SLICE.bad,
       mainFirst: MAIN_FIRST.mode, mainFirstBad: MAIN_FIRST.bad,
       repeats: MAIN_FIRST.mode === 'off' ? [] : repeatBaseConflicts(readConflicts(conflictsPath(STATE)).entries, BASE_FIX_KEY, Date.now()),
       behindMax: BASE_BEHIND_MAX, syncEvery: BASE_SYNC_MS,
@@ -6435,7 +6435,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
     }),
     decide: decideBaseSync,
     handlers: {
-      ...PHASE_HANDLERS,
+      ...PHASE_HANDLERS, ...SH.syncHoldReads({ shOut, main: MAIN, repo: GH_REPO, base: BASE, source: SOURCE, protectionRow: () => E.configValues('branch-protection') }),
       'base-line': (a) => { baseLines.push(a.line); },
       taken: (a) => { try { logTaken(STATE, a.class, E.standingAnswer(a.class), { what: a.what }); } catch { /* the log never undoes the push */ } },
       'set-batch': (a) => q('set-batch', ...a.fields),
@@ -6507,10 +6507,10 @@ PASS_CLOCK.mark('parks waiting on the base'); // -------------------------------
 // pass that merges the default branch into the base also requeues what waited on it.
 runClears(true);
 
-// The epic PR of an epic batch not in feature mode, as GitHub has it: { pr, state, isDraft, head }, or
+// The epic PR of an epic batch not in feature mode, as GitHub has it: { pr, state, isDraft, head, checks }, or
 // { pr, unreadable }, or null with none open. One that merged is recorded as `promotion.merged_at`.
 function readEpicPr(qx) {
-  const r = readBasePr(qx, 'mergedAt,mergeCommit');
+  const r = readBasePr(qx, { extra: ',mergedAt,mergeCommit' });
   if (!r || r.unreadable) return r;
   const { p, v } = r;
   if (v.state === 'MERGED') {
@@ -6521,25 +6521,26 @@ function readEpicPr(qx) {
     qx.promotion = { ...p, merged_at: at, ...(oid ? { merge_commit: oid } : {}) };
     baseLines.push(`epic PR #${p.pr} merged ${BASE} into ${SOURCE}`);
   }
-  return { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null };
+  return r.view;
 }
 
 // A feature batch's promotion PR as GitHub has it: { pr, state, isDraft, head, checks }, or
 // { pr, unreadable }, or null with none recorded or one merged.
 function readPromotionPr(qx, opts) {
-  const r = readBasePr(qx, 'statusCheckRollup', opts);
-  if (!r || r.unreadable) return r;
-  const { p, v } = r;
-  return { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
+  const r = readBasePr(qx, opts);
+  return r?.view ?? r;
 }
-// The batch's recorded promotion or epic PR read from GitHub with `extra` beside its state, draft and
-// head: { p (the record), v (gh's answer) }, or { pr, unreadable }, or null with none open.
-function readBasePr(qx, extra, { fresh = false } = {}) {
+// The batch's recorded promotion or epic PR read from GitHub with the `extra` fields: { p (the record), v (gh's
+// answer), view ({ pr, state, isDraft, head, checks }) }, or { pr, unreadable }, or null with none open.
+function readBasePr(qx, { extra = '', fresh = false } = {}) {
   const p = qx.promotion;
   if (p?.pr == null || p.merged_at) return null;
-  let v = null; const r = shOut('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,author,reviews,${extra}`], { fresh });
+  let v = null; const r = shOut('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,author,reviews,statusCheckRollup${extra}`], { fresh });
   try { v = JSON.parse(r.out); } catch { /* unreadable */ }
-  UNREADS[v?.state ? 'got' : 'note']({ key: PUN.BATCH_PR, pr: p.pr }, r.ok ? 'GitHub gave no state for it' : r.out); return v?.state ? { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v } : { pr: p.pr, unreadable: true };
+  UNREADS[v?.state ? 'got' : 'note']({ key: PUN.BATCH_PR, pr: p.pr }, r.ok ? 'GitHub gave no state for it' : r.out);
+  if (!v?.state) return { pr: p.pr, unreadable: true };
+  const view = { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
+  return { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v, view };
 }
 // The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
 // still to merge into the base is not red yet: the base gate takes it out of draft once they have. A
