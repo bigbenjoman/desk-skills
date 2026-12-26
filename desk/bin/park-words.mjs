@@ -173,12 +173,16 @@ const NOT_GRANTED = String.raw`\s+(?:is|was)\s+(?:not\s+granted|not\s+["']?yes["
 const ANY_GRANT = /(?:(?:the )?(?:config )?§3 )["']?([a-z][a-z0-9]*(?:-[a-z0-9]+)+)["']?/g;
 
 function grantsPlain(s) {
-  let out = s;
+  let out = s, low = s.toLowerCase();
   for (const key of Object.keys(PERMISSION_KEYS)) {
+    // Neither pattern matches a text without the id in it, and few texts name even one.
+    if (!low.includes(key.toLowerCase())) continue;
     const words = GRANT_WORDS[key];
     out = out.replace(new RegExp(OPEN + grantRe(key) + NOT_GRANTED, 'gi'), words ? `workers can't ${words}` : 'your desk config does not allow it');
     out = out.replace(new RegExp(OPEN + grantRe(key) + CLOSE, 'gi'), words ? `the setting that lets workers ${words}` : 'a setting in your desk config');
+    low = out.toLowerCase();
   }
+  if (!low.includes('§3 ')) return out;
   return out.replace(new RegExp(ANY_GRANT.source + NOT_GRANTED, 'gi'), 'your desk config does not allow it')
     .replace(ANY_GRANT, 'a setting in your desk config');
 }

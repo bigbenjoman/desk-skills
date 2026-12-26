@@ -1154,12 +1154,13 @@ export function list({ env, dir = leaseDir(), now = Date.now, lapsed = null }) {
   });
 }
 // The leases list() would leave, read without the store lock and changing nothing, for a screen that
-// shows leases and never lapses one. Throws LeaseStoreError when the store cannot be read.
-export function peek({ env, dir = leaseDir(), now = Date.now }) {
-  const store = readStore(storeFile(dir));
-  const starts = ownerStarts(store, env);
-  const t = now();
-  return store.leases.filter((l) => !lapseOf(l, starts, t));
+// shows leases and never lapses one. Throws LeaseStoreError when the store cannot be read. `only(lease, t)`
+// narrows them first, and with none left no owner is looked up, so no ps runs.
+export function peek({ env, dir = leaseDir(), now = Date.now, only = () => true }) {
+  const t = now(), leases = readStore(storeFile(dir)).leases.filter((l) => only(l, t));
+  if (!leases.length) return [];
+  const starts = ownerStarts({ leases }, env);
+  return leases.filter((l) => !lapseOf(l, starts, t));
 }
 // A held lease past its expiry: its owner is alive and has not renewed it. A slot lease is never
 // overdue: nothing renews it, and like lapseOf's hard lapse it is held for as long as its owner runs.

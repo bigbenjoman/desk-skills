@@ -24,7 +24,7 @@
 // taken } | null, pushed: [rule] }, reset once a pass finds no stall, and kept while the whole of the
 // metrics tail read is that stall. Log, <state>/stall-sentinel.jsonl:
 // one line per diagnosis, release (would-release at shadow), release taken, and push.
-import { existsSync, readFileSync, appendFileSync } from 'node:fs';
+import { existsSync, readFileSync, appendFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG_ROWS } from './config-schema.mjs';
 import { parsedFile } from './parse-cache.mjs';
@@ -188,6 +188,28 @@ export const recentLines = (state) => parsedFile('metrics tail', metricsPath(sta
     try { const e = JSON.parse(l); if (e && typeof e === 'object' && e.at) out.push(e); } catch { /* a torn line */ }
   }
   return out;
+});
+
+// The run of metrics lines ending at the last one that `goes(line)` holds for, oldest first: recentLines
+// read from its end and only as far back as the run goes, as most runs are a line or two of the 2 MB.
+const RUN_BYTES = 64 * 1024;
+export const lastRun = (state, name, goes) => parsedFile(`last run ${name}`, metricsPath(state), () => {
+  for (const bytes of [RUN_BYTES, TAIL_BYTES]) {
+    let raw, size;
+    try { size = statSync(metricsPath(state)).size; raw = tailText(metricsPath(state), bytes, size); } catch { return []; }
+    const run = [], lines = raw.split('\n');
+    // A read that starts mid-file starts mid-line.
+    if (size > bytes) lines.shift();
+    let ended = false;
+    for (let i = lines.length - 1; i >= 0 && !ended; i -= 1) {
+      let e = null;
+      try { e = JSON.parse(lines[i]); } catch { /* blank, or a torn line */ }
+      if (!e || typeof e !== 'object' || !e.at) continue;
+      if (goes(e)) run.push(e); else ended = true;
+    }
+    if (ended || size <= bytes || bytes === TAIL_BYTES) return run.reverse();
+  }
+  return [];
 });
 
 export function readState(state) {

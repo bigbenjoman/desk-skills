@@ -152,7 +152,7 @@ export function firstRunGaps(login, checkout) {
   const file = claudeJsonPath(login);
   let projects = {};
   if (existsSync(file)) {
-    try { projects = JSON.parse(readFileSync(file, 'utf8'))?.projects ?? {}; } catch (e) { return { gaps: [], file, unread: e.message }; }
+    try { projects = parsedFile('login projects', file, () => JSON.parse(readFileSync(file, 'utf8'))?.projects ?? {}); } catch (e) { return { gaps: [], file, unread: e.message }; }
   }
   const root = resolve(checkout);
   const gaps = [];

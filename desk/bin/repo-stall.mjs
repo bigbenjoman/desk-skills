@@ -70,7 +70,7 @@ import { readHold } from './spawn-hold.mjs';
 import {
   diagnose,
   ready,
-  recentLines,
+  lastRun,
 } from './stall-sentinel.mjs';
 import {
   mkdirSync,
@@ -211,15 +211,17 @@ const slotsFull = (l) => {
 // started, oldest first.
 export function noStartRun(lines) {
   const run = [];
-  for (let i = lines.length - 1; i >= 0 && ready(lines[i]) && !slotsFull(lines[i]) && !(Number(lines[i]?.spawned) > 0); i -= 1) run.unshift(lines[i]);
-  return run.length ? { since: run[0].at, lines: run } : null;
+  for (let i = lines.length - 1; i >= 0 && startsNothing(lines[i]); i -= 1) run.unshift(lines[i]);
+  return runOf(run);
 }
+const startsNothing = (l) => ready(l) && !slotsFull(l) && !(Number(l?.spawned) > 0);
+const runOf = (run) => (run.length ? { since: run[0].at, lines: run } : null);
 
 // Its files are held while desk-q holds its reads (build-memo.mjs heldFile), so a screen reads them once a
 // refresh, and otherwise parsed once while each is unchanged (parse-cache.mjs).
 export function stallOf({ slug, batch = null, state, queue, q = null, loaded = false, now = Date.now(),
   health = heldFile(['health record', state], () => seenRecord(state)), beat = heldFile(['last beat', state, queue], () => beatSeen(state, queue)),
-  tick = heldFile(['last tick', state], () => lastTick(state)), lines = heldFile(['pass lines', state], () => recentLines(state)),
+  tick = heldFile(['last tick', state], () => lastTick(state)), lines = null,
   hold = readHold(), cap = undefined, lock = batch ? null : heldFile(['tick lock', state], () => readTickLock(state)), times = undefined } = {}) {
   const where = `${slug}${batch ? ` (batch ${batch})` : ''}`;
   const tag = `${slug}${batch ? `:${batch}` : ''}`;
@@ -280,7 +282,7 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
   // Nor while the last pass was held only by a machine worker cap someone set by hand: that stop is on
   // purpose too (hand-cap.mjs). One worker-cap-adjust lowered, or the memory ceiling, still reports.
   if (handCapHold(q?.pass?.hold, cap)) return null;
-  const run = noStartRun(lines ?? recentLines(state));
+  const run = lines ? noStartRun(lines) : runOf(heldFile(['no-start run', state], () => lastRun(state, 'no-start', startsNothing)));
   const since = run ? Date.parse(run.since) : NaN;
   const lastAt = run ? Date.parse(run.lines.at(-1)?.at ?? '') : NaN;
   const running = liveBeat(beat, now) || (Number.isFinite(lastAt) && now - lastAt < LIVE_MS);

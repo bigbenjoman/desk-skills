@@ -633,7 +633,7 @@ import {
   blockersOf,
   repairWaitLine,
 } from './queue-states.mjs';
-import { readArchive } from './queue-store.mjs';
+import { readArchiveSeen } from './queue-store.mjs';
 import { earlierAnswerLine } from './recorded-answers.mjs';
 import { stallOf } from './repo-stall.mjs';
 import {
@@ -2684,7 +2684,7 @@ function cloudAccountOf(d) {
 function cloudItems(batches) {
   return batches.filter((b) => !b.error && b.q).flatMap((r) => {
     let archive = {};
-    try { archive = readArchive(r.queuePath).tickets; } catch { /* an unreadable archive lists none of its tickets */ }
+    try { archive = readArchiveSeen(r.queuePath).tickets; } catch { /* an unreadable archive lists none of its tickets */ }
     const kept = readKept(r.stateDir);
     const done = cloudArchiveAsks(finishedCloud(r.q.tickets, archive, readArchived(r.stateDir), r.batch == null ? readPending(r.stateDir) : []), readEnded(r.stateDir))
       .filter((d) => !keptOff(kept, d));
