@@ -1411,7 +1411,7 @@ function gapAnswer(i, verb, now, say) {
 // on it (batch-state designPark): only a session that can answer the platform's prompt to read one made
 // outside the organisation can. One session reads them all, so every such ticket of the repo is one
 // item, `artifacts`, naming each artifact and its tickets; its done requeues each ticket whose
-// artifacts all have a copy now.
+// artifacts all have a copy now. One on someone else's ticket is its assignee's, listed on its own.
 const ARTIFACTS = 'artifacts';
 // Its put-off is keyed on this wording, copies included, so a copy landing brings it back: every
 // collect that keys or shows it reads the copies (list, record's not-now, the session-end queued list).
@@ -2908,7 +2908,7 @@ const handStall = (s) => {
 const mergeStalls = (batches) => mergeStallItems(batches).map(handStall);
 const listedKeys = (r) => new Set([...needsRows(r).map((x) => x.t.key), ...stuckItems([r]).map((s) => s.item.ticket)]);
 const unblockStops = (batches, listed = listedKeys) => stopItems(batches, listed).map(handStall);
-const ownRowPark = (r, t) =>!!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
+const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)));
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
 const handedPark = (r, t) => (OW.personsOwn(r, t) ? {} : SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) }));
 export const theirTicket = (r, t) => forInfo(handedPark(r, t));
@@ -3439,7 +3439,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
         groups.get(id).parked.push({ r, t: x.t, since });
         continue;
       }
-      const urls = item.kind === 'parked' && !item.personOnly ? designParkUrls(x.t.park?.question) : null;
+      const urls = item.kind === 'parked' && !item.personOnly && !forInfo(item) ? designParkUrls(x.t.park?.question) : null;
       if (urls?.length) {
         if (!unread.has(r.slug)) unread.set(r.slug, { r: standingOf(repos, r), parked: [] });
         // Read once per repo in a listing: a design published since the park is a copy.
