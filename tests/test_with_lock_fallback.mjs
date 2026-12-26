@@ -7,7 +7,7 @@
 // readable by a lease directory nothing can be created in (its store lock is a new directory there; the
 // log, already there, still takes lines). A lease is a `sleep`'s, so its slot frees when that is killed.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as W from './with_lock_cases.mjs';
 
@@ -42,6 +42,8 @@ const until = async (fn, ms = 30_000) => { for (let i = 0; i < ms / 50; i++) { i
 const lines = (c, event) => log(c).filter((e) => e.event === event && e.id == null);
 const holding = (c) => W.holding(c.locks, 'desk-test', 'repair');
 const leftOver = (c) => readdirSync(c.locks).filter((f) => f.startsWith('desk-fallback'));
+// A slot's holder files whether or not their pid lives: a run that has exited leaves none it gave back.
+const slotFiles = (c) => readdirSync(c.locks).filter((f) => /^desk-test\.lock.*\.(d|pid)$/.test(f));
 
 try {
   await Promise.all(PATHS.map(async ([path, extra]) => {
@@ -51,7 +53,7 @@ try {
       const a = await lease(c), b = await lease(c);
       breakBroker(c);
       const r = await wl(c.env, ['test', '--timeout', '2', '--', 'true']);
-      t(`DS-1972 AC1 ${path} path: with every slot leased a run whose broker call fails gives up at its timeout, holding no lock file`, [r.status, holding(c)], [75, []]);
+      t(`DS-1972 AC1 ${path} path: with every slot leased a run whose broker call fails gives up at its timeout, leaving no slot file`, [r.status, slotFiles(c)], [75, []]);
       const h = await hold(c.env, ['test'], { ms: 0 });
       await until(() => h.err().includes('waiting for test lock'));
       await W.sleep(2500);
@@ -87,8 +89,8 @@ try {
       const c = caseOf({ slots: '1', extra });
       writeFileSync(c.store, '{not json');
       const h = await hold(c.env, ['test']);
-      // The mkdir path starts its command before it logs the grant.
-      await until(() => lines(c, 'grant').length > 0);
+      // The mkdir path starts its command before it logs the grant, the flock path after.
+      await until(() => h.started() && lines(c, 'grant').length > 0);
       const [g] = lines(c, 'grant');
       t(`DS-1972 AC2 ${path} path: with the store unreadable the grant line says so, and that the leases were not counted`,
         [h.started(), g?.slot_mode, /^store unreadable: .*leases\.json is unreadable/.test(g?.fallback ?? ''), /leases\.json is unreadable/.test(g?.leases_unread ?? '')], [true, 'off', true, true]);
@@ -118,6 +120,23 @@ try {
       t(`DS-1972 AC3 ${path} path: with the kind off the grant line names no fallback`, [r.status, lines(c, 'grant').map((e) => [e.slot_mode, 'fallback' in e, 'leases_unread' in e])], [0, [['off', false, false]]]);
     }
   }));
+  // A lease granted while a run that fell back takes its lock file: the broker, holding the store lock, has
+  // read the lock files and not yet written its grant. The run's second count waits for that grant.
+  {
+    const c = caseOf({ slots: '1' });
+    const p = spawn('sleep', ['300'], { stdio: 'ignore' });
+    sleepers.push(p);
+    const read = join(S, `read-${next()}`);
+    const bin = (f) => JSON.stringify(join(W.root, 'desk', 'bin', f));
+    const broker = spawn(process.execPath, ['--input-type=module', '-e', `import * as E from ${bin('desk-env.mjs')}; import { tryAcquire } from ${bin('leases.mjs')}; import { sleepSync } from ${bin('dir-lock.mjs')}; import { writeFileSync } from 'node:fs';
+      tryAcquire({ kind: 'slot', key: 'test', units: 1, ttl: 600, label: 'a leased run', pid: ${p.pid} }, { env: E, outside: () => { writeFileSync(${JSON.stringify(read)}, ''); sleepSync(2000); return []; } });`], { env: c.env, stdio: ['ignore', 'ignore', 'inherit'] });
+    const granted = new Promise((done) => { broker.on('close', done); });
+    const midGrant = await until(() => existsSync(read));
+    mkdirSync(join(c.locks, 'desk-test.lock.d'));
+    writeFileSync(join(c.locks, 'desk-test.lock.d', 'pid'), `${process.pid}\n`);
+    const r = spawnSync(process.execPath, [join(W.root, 'desk', 'bin', 'slot-lease.mjs'), 'room', 'test', '--pid', String(process.pid)], { env: c.env, encoding: 'utf8' });
+    t('DS-1972 AC1 a run holding a lock file counts a lease whose grant had already read the lock files', [midGrant, r.status, await granted], [true, 3, 0]);
+  }
   // A lease client that dies with nothing said, and a mode that does not read, are named too.
   {
     const real = spawnSync('sh', ['-c', 'command -v node'], { encoding: 'utf8' }).stdout.trim();

@@ -57,7 +57,7 @@ import { alive, tryLock } from './dir-lock.mjs';
 import { tilde } from './logins.mjs';
 import { callerClass, priorityMode } from './lock-priority.mjs';
 import { LOCK_EXIT_KEY, LOCK_ORDER_KEY, LOCK_REPAIR_LANE_KEY, lockExitMode, lockOrderMode, lockRepairLaneMode } from './machine.mjs';
-import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LEASE_TAG, LeaseStoreError, SAMPLE_TIMEOUT_MS, acquire, capacities, kindMode, ledgerStarts, lockExitActs, logEvent, peek, poolOf, sampleLoad, waitFields } from './leases.mjs';
+import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LEASE_TAG, LeaseStoreError, SAMPLE_TIMEOUT_MS, acquire, capacities, kindMode, ledgerStarts, list, lockExitActs, logEvent, peek, poolOf, sampleLoad, waitFields } from './leases.mjs';
 import * as TR from './test-runs.mjs';
 
 // How often a run waiting in `on` tries again: each try reads the process table.
@@ -322,16 +322,20 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, wouldLane 
 // live leases, and the lock files live runs hold with no lease (suite-wait.mjs lockFileHolders), each
 // hold one. Once the run holds a lock file itself, only the files taken before its own count, so of two
 // such runs taking the last slot together one keeps it. A file's age is when its slot was taken: a mkdir
-// slot's own, as its pid file is written again once its command starts. -> EXIT_OK, EXIT_REFUSED (full),
-// or EXIT_UNREADABLE where the leases cannot be counted, saying why on stdout.
+// slot's own, as its pid file is written again once its command starts. The broker reads the lock files
+// and writes its grant under one hold of the store lock, so that count takes the lock too: a grant that
+// missed this run's file is in the store by then, and a later one sees the file. Where the lock cannot
+// be taken the store is read without it. -> EXIT_OK, EXIT_REFUSED (full), or EXIT_UNREADABLE where the
+// leases cannot be counted, saying why on stdout.
 async function room(cls, pid) {
   try {
     const { lockFileHolders } = await import('./suite-wait.mjs');
     const p = poolOf('slot', cls, capacities(E));
-    const leases = peek({ env: E }).filter((l) => l.pool === p.pool && l.owner?.pid !== pid);
-    const owners = new Set(leases.map((l) => l.owner?.pid));
     const files = lockFileHolders(E.lockDir(), p.pool).flatMap((h) => { try { return [{ ...h, at: statSync(h.file).mtimeMs }]; } catch { return []; /* let go since */ } });
     const mine = files.find((h) => h.pids.includes(pid));
+    const locked = () => { try { return list({ env: E }); } catch { return null; } };
+    const leases = ((mine && locked()) ?? peek({ env: E })).filter((l) => l.pool === p.pool && l.owner?.pid !== pid);
+    const owners = new Set(leases.map((l) => l.owner?.pid));
     const before = (h) => !mine || h.at < mine.at || (h.at === mine.at && h.file < mine.file);
     const others = files.filter((h) => h !== mine && before(h) && !h.pids.some((x) => owners.has(x)));
     return leases.reduce((n, l) => n + l.units, 0) + others.length < p.capacity ? EXIT_OK : EXIT_REFUSED;
