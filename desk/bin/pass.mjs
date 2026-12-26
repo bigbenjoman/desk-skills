@@ -766,6 +766,7 @@ import {
   passCtx,
   queueCommand,
   refusedLine,
+  startNotRecorded,
 } from './pass/ctx.mjs';
 import { dbParksStep } from './pass/db-parks-run.mjs';
 import { deadlineConfig } from './pass/deadlines-run.mjs';
@@ -1786,9 +1787,7 @@ const recordRunning = (key, pairs, what = 'no worker was started') => {
   // Never over a try withdrawn since this pass read it (queue.mjs withdraw puts it back to done).
   const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', 'output_at=null', `running_at=${new Date().toISOString()}`, '--unless', 'state=done'];
   const r = qRun(args);
-  if (r.ok) return true;
-  report.failed.push(refusedLine(args, `not recorded, so ${what}`, r.out));
-  return false;
+  return r.ok || startNotRecorded(CTX, args, what, r.out);
 };
 process.on('exit', () => { try { if (RECORDS && QW.pending()) QW.flush(); } catch { /* nothing more to report to */ } });
 // A failed ticket keeps why (`failed`), which the status table, desk-q and needs-you quote: a reason in
@@ -7618,7 +7617,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
   // Held by its account's owner alone, it gives back the slot it took for the next ticket.
   if (started.pool) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); DEC.launched(t, 'pool_held'); attempts -= 1; continue; }
-  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = true; break; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = t.key; break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
@@ -10212,6 +10211,7 @@ if (!DRY) {
 
 PASS_CLOCK.mark('verdict'); // -------------------------------------------------------------
 // The decisions are pass/report.mjs verdictOf, decideVerdict and decideVerdictLines.
+const leftLate = DRY || report.spawned.length ? [] : CTX.flushLeaving(eligible.map((r) => r.key)); // before qEnd, for the why-idle line
 const qEndFrom = Date.now(); // when the wait graph's first queue was read (keepReadyOrder)
 const qEnd = queue();
 const verdictSnap = {
@@ -10322,7 +10322,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
     spawned: report.spawned.length, unspawned: unspawnedKeys,
     hold: HOLD, usage: USAGE_HOLD || usageStop, mem: memStop, soft: softStop, login: CTX.idleLogin(), priority: priorityHeld,
     archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
-    slotted: slotFull, slotsStarted: slotsAllStarted, passedOver,
+    slotted: slotFull, slotsStarted: slotsAllStarted, passedOver, outage: envStop ? ENV_HOLD : null, turnedBack: CTX.turnedBack, limitStop: CTX.limitStop,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
   });
   if (idleWhy) {
@@ -10483,7 +10483,7 @@ if (!DRY) {
     ledger: LEDGER_ON ? (e) => ledgerAppend(LEDGER_AT.repoDir, [ST.stuckEvent(e, LEDGER_AT.batch)], { by: 'pass' }) : null,
   }));
 }
-const late = [...ledgerLate, ...recordPass((prev) => {
+const late = [...leftLate, ...ledgerLate,...recordPass((prev) => {
   const released = (prev.held_tickets ?? []).some((k) => qEnd.tickets[k] && !heldEnd.includes(k));
   // A merge is progress once, in the pass that first finds it merged, whoever recorded it: a merge
   // time later than the previous pass's start would count again a merge that pass already recorded.
