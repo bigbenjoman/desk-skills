@@ -40,7 +40,7 @@ const audits = () => { const f = join(HOME, '.desk-autopilot', 'ui', 'audit.json
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const PORT = await freePort();
 const ORIGIN = `http://127.0.0.1:${PORT}`;
-const server = makeServer({ p: PORT, log: () => {}, memory: { rss: () => 412 * 1024 * 1024, everyMs: 60 * 60 * 1000 }, restart: { goneMs: 600 } });
+const server = makeServer({ p: PORT, log: () => {}, memory: { rss: () => 412 * 1024 * 1024, everyMs: 60 * 60 * 1000 }, restart: { goneMs: 3000 } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const ex = await callPort(PORT, 'POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
 const signed = { Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };

@@ -1,8 +1,9 @@
 // The Health screen (screen-spec 9.7), as its approved board draws it: every check the passes last ran,
 // failing ones first with why, how long, what each holds and its fix, then desk's own row, this
 // computer's free memory, and the memory Desk holds with Restart Desk (restart.jsx). The checks are read
-// from GET /api/health, again on each snapshot and whenever the stream's health badge carries a new `rev`, so it moves as the passes record. A failing check opens the
-// decisions of a repo it fails in, with the check named in the path (decisionsPath).
+// from GET /api/health, again on each snapshot and whenever the stream's health badge
+// carries a new `rev`, so it moves as the passes record. A failing check opens the decisions of a repo
+// it fails in, with the check named in the path (decisionsPath).
 import { Hold, Unanswered } from './loading.jsx';
 import { Afresh, BoardHead, BoardTable, Callout, CELL, GUTTER, ROW, Tag, TextLink } from './boards.jsx';
 import { readAgain } from './resources.js';
