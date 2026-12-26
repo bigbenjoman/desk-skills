@@ -333,6 +333,43 @@ for (const [name, mark] of [["a red base's repair", { admitted_by: 'base-red' }]
   writeFileSync(LIVE, '[]');
 }
 
+// Held in its start instead, by the limit of the provider it started on or by the account rule, it keeps that extra
+// slot too: with every cap at 1, and with only the batch's own number at 1.
+{
+  const subsWas = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8'), capsWas = readFileSync(CONFIG, 'utf8');
+  const LIVE_ONE = { state: 'running', running_at: new Date().toISOString() };
+  const HOLDS = { "its recorded provider's limit": () => writeFileSync(REFUSE, GO_MODEL),
+    'the account rule': () => {
+      writeFileSync(env.DESK_SUBSCRIPTIONS, subsWas.replace('| tp | - |', '| tp | tp@x.io |').replace('| plus | - |', '| plus | go@x.io |'));
+      machineRows += '| `shared-accounts` | `go@x.io owner elsewhere` | x |\n';
+    } };
+  for (const [caps, cap] of [['the machine and the repo capped at 1', 1], ['room on the machine and in the repo', 9]]) {
+    for (const [held, hold] of Object.entries(HOLDS)) {
+      for (const [name, mark] of [["a red base's repair", { admitted_by: 'base-red' }], ['an expedited handoff', { expedited: true }]]) {
+        if (cap > 1 && mark.admitted_by) continue; // its slot is above every cap, whatever they are
+        machineRows = `| \`autopilot-concurrency\` | \`${cap} / ${cap}\` | x |\n`;
+        writeFileSync(CONFIG, capsWas.replace('`9 / 9` | `9 / 9`', `\`${cap} / ${cap}\` | \`${cap} / ${cap}\``));
+        hold();
+        await crowd('active', 1, { 'L-1': [TP_LOGIN, LIVE_ONE], 'S-1': [GO_LOGIN, { ...HANDOFF, ...mark }] }, Object.fromEntries(['N-1', 'N-2', 'N-3'].map((k) => [k, NEW(k)])), ['sid-L-1']);
+        const running = () => Object.keys(queue().tickets).filter((k) => queue().tickets[k].state === 'running');
+        const seen = [running()];
+        for (let i = 0; i < 2; i++) {
+          writeFileSync(LIVE, JSON.stringify(running().map((k) => ({ sessionId: queue().tickets[k].session_id, pid: 999999 }))));
+          out = await pass();
+          seen.push(running());
+        }
+        t(`${name} held in its start by ${held} gives its extra slot to no other ticket, over three passes with ${caps}`, [seen, queue().tickets['S-1'].state], [Array(3).fill(['L-1']), 'triaged']);
+        if (mark.admitted_by) t('... and the report says what held the repair', /S-1: a red base's repair, its own slot was kept for it but it did not start this pass \((the usage limit was met|the shared account rule)/.test(out), true);
+        rmSync(REFUSE, { force: true });
+        writeFileSync(env.DESK_SUBSCRIPTIONS, subsWas);
+      }
+    }
+  }
+  writeFileSync(CONFIG, capsWas);
+  writeFileSync(LIVE, '[]');
+  machineRows = '';
+}
+
 const SS = ['S-1', 'S-2', 'S-3', 'S-4'];
 const lockWas = env.DESK_TEST_LOCK_SLOTS;
 Object.assign(env, { DESK_TEST_LOCK_SLOTS: '1', AUTOPILOT_LOCK_QUEUE: 'on' }); // tests/run.sh turns the gate off

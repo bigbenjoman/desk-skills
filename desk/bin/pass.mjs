@@ -6652,8 +6652,8 @@ const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' 
 // slot this pass, every other ticket is held to the slots without it. EXPEDITE_TOOK is set in the loop.
 const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
 let EXPEDITE_TOOK = false, EXPEDITE_WHY = null;
-// The slots the base sync's fix try took before the spawn loop (set where it starts), and whether a red base's repair started on one given back (the cap line's `repair`).
-let BASE_TOOK = 0, REPAIR_GIVEN = false;
+// The slots the base sync's fix try took before the spawn loop (set where it starts), and the red base's repair that started on one given back (the cap line's `repair`).
+let BASE_TOOK = 0, REPAIR_GIVEN = null;
 // The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor and a
 // shadow review's kept slot (localFor: localSlots, less the extra slot where it is not t's).
 // A red base's repair also gets back any slot a base worker started before the loop took from it, but not
@@ -6672,6 +6672,12 @@ const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: resume
 // pass freed an own slot instead).
 const EXPEDITE_SAID = EXPEDITE_SLOT?.extra && !EXTRA_SLOT ? null : EXPEDITE_SLOT;
 let attempts = 0;
+// Gives back the slot ticket `t`'s start took and was held in: an expedited ticket's extra slot is its own again, offered to no other.
+const giveSlotBack = (t) => {
+  attempts -= 1;
+  if (t.key === EXPEDITE_SLOT?.key) [EXPEDITE_TOOK, EXPEDITE_WHY] = [false, CTX.turnedBack[t.key] ?? null];
+  if (isBaseRedRepair(t)) { if (REPAIR_GIVEN === t.key) REPAIR_GIVEN = null; if (CTX.turnedBack[t.key]) REPAIR_HELD.set(t.key, CTX.turnedBack[t.key]); }
+};
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
 // batches' worker blocks can meet, and a worker's port is unbound until it starts a server, so probing
 // cannot see one another batch's pass has just handed out. Only running tickets and a running base
@@ -7531,7 +7537,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
     else EXPEDITE_WHY = frontHeldWhy(verdict);
   }
-  if (isBaseRedRepair(t)) { if (verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, (REPAIR_THROUGH ? null : spawnHeld) ?? strainHeld(SLOTS))); else if (BASE_TOOK) REPAIR_GIVEN = true; }
+  if (isBaseRedRepair(t)) { if (verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, (REPAIR_THROUGH ? null : spawnHeld) ?? strainHeld(SLOTS))); else if (BASE_TOOK) REPAIR_GIVEN ??= t.key; }
   if (DEC.verdict(t, verdict, busyNow.get(t.key))) break;
   FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
@@ -7547,7 +7553,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const carryOn = { resume: resumeKilled, checkpoint: startFromCheckpoint, handoff: spawnHandoff }[verdict.how];
   if (carryOn) {
     // eslint-disable-next-line no-await-in-loop
-    if (DEC.launched(t, await carryOn(CTX, t, verdict.pick))) attempts -= 1;
+    if (DEC.launched(t, await carryOn(CTX, t, verdict.pick))) giveSlotBack(t);
     if ((usageStop && !CHAIN) || envStop) break;
     continue;
   }
@@ -7614,7 +7620,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
   // Held by its account's owner, or by the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
-  if (started.pool || (started.wait && pick.recorded)) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); DEC.launched(t, started.pool ? 'pool_held' : 'own_limit'); attempts -= 1; continue; }
+  if (started.pool || (started.wait && pick.recorded)) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); if (DEC.launched(t, started.pool ? 'pool_held' : 'own_limit')) giveSlotBack(t); continue; }
   if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = t.key; break; }
   ({ pick } = started);
   const { pre } = started;
