@@ -620,6 +620,34 @@ describe('a worker\'s live view', () => {
     expect(document.activeElement).toBe(talk());
   });
 
+  it.each([['running', [worker('issue-12')]], ['not running', []]])('DS-1974 AC1: a ticket with no tracker key, %s, has one row of one height before and after the list', async (_name, workers) => {
+    client.clear();
+    let answer;
+    const s = server();
+    const get = vi.fn((url) => (url === '/api/workers' ? new Promise((ok) => { answer = ok; }) : s.get(url)));
+    render(<Workers path="/workers/desk-skills/issue-12" go={vi.fn()} snapshot={SNAP} routes={{ conversations: () => null }} get={get} Events={s.Events} />);
+    const head = document.querySelector('[data-worker-head]');
+    expect(screen.queryByRole('button', { name: 'Open conversation about this worker' })).toBeNull();
+    await act(async () => { answer(json({ workers, ready: [], next_pass_at: null })); });
+    expect(document.querySelector('[data-worker-head]')).toBe(head);
+    // jsdom does no layout, so the rules are read as written: the row is as tall as Stop, and the panel under Stop, empty, takes no gap.
+    expect(head.className.split(' ')).toContain('min-h-7');
+    const stop = screen.queryByRole('button', { name: 'Stop worker…' }), panel = document.querySelector('[data-stop-panel]');
+    expect(!!stop).toBe(workers.length > 0);
+    if (stop) expect([stop.className.split(' ').includes('h-7'), panel.childNodes.length, panel.className.includes('empty:hidden')]).toEqual([true, 0, true]);
+  });
+
+  it("DS-1974: a call's result, wider than its \"running\", is drawn afresh with the counts beside it", async () => {
+    const s = focused();
+    await logPending();
+    backfill(s, []);
+    s.send('worker', { key: ID, ...tool('t1', 'Edit', 'a.mjs', 1000), added: 4, removed: 2 });
+    const was = ['+4', '−2', 'running'].map((t) => within(document.querySelector('[data-tool="Edit"]')).getByText(t));
+    s.send('worker', { key: ID, kind: 'output', id: 't1', offset: 812, round: 1, bytes: 90, lines: 2, error: false, at: iso(500) });
+    expect(document.querySelector('[data-tool="Edit"]').textContent).toBe('Edita.mjs+4−2✓ 2 lines');
+    expect(was.map((el) => el.isConnected)).toEqual([false, false, false]);
+  });
+
   it('AC4: a tool call the worker writes shows as a card naming the tool and its input', async () => {
     const s = focused();
     await logPending();

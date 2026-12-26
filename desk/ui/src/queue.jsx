@@ -296,7 +296,8 @@ function Board({ id, q, rows: listed, held, drawn, open, known, page }) {
                     <span data-key=""><Key x={x} browse={q.jira_browse} open={pageOf(x, page)} /></span>
                     {(x.lane || x.size) && <span className="rounded-sm border border-border px-1 text-[11px] text-muted-fg">{[x.lane, x.size].filter(Boolean).join(' · ')}</span>}
                   </span>
-                  {x.title && <span data-title={rowKey(x, i)} className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
+                  {/* Drawn with no title too, at no height, so useTitleLines sees one arrive. */}
+                  <span data-title={rowKey(x, i)} className={x.title ? 'line-clamp-2 text-[13px] leading-[18px]' : 'hidden'}>{x.title}</span>
                   {x.need && <span className="text-muted-fg"><Need x={x} known={known} open={open} browse={q.jira_browse} /></span>}
                   {isHeld(x) && held.has(heldKey(x)) && <div data-held-by=""><span className="block text-xs text-muted-fg">Held by</span><HeldBy item={held.get(heldKey(x))} /></div>}
                 </article>
@@ -324,10 +325,10 @@ function Header({ q, readAt, name, view, setView, tab, setTab, narrowing, setNar
   return (
     <header className="flex flex-col gap-3">
       <div className="flex items-center gap-x-4">
-        <h1 className={`${TITLE} max-w-[60%] shrink-0 truncate`} title={`${name} · Queue`}>{name} · Queue</h1>
+        <h1 key={`title ${name}`} className={`${TITLE} max-w-[60%] shrink-0 truncate`} title={`${name} · Queue`}>{name} · Queue</h1>
         {/* This line has the room the title leaves, whatever it says, and ends at the right: new words move
-            their start, so they are drawn afresh. */}
-        <p className="m-0 flex min-w-0 flex-1 items-center justify-end gap-2 text-xs text-muted-fg">
+            their start, so they are drawn afresh, as the title and this line are when a batch's title is read. */}
+        <p key={name} data-passes-line="" className="m-0 flex min-w-0 flex-1 items-center justify-end gap-2 text-xs text-muted-fg">
           <span key={passes} data-passes="" className="min-w-0 truncate" title={line.title ?? (q.unread ? undefined : line.text)}><span className={TEXT[line.tone]}>{q.unread ? '' : line.text.slice(0, 1)}</span>{q.unread ? <Hold pending={q.pending} className="w-48 h-4">—</Hold> : line.text.slice(1)}</span>
           {canStop && (
             <button type="button" onClick={sup.ask} className="shrink-0 rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>

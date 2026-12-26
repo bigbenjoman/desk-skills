@@ -251,6 +251,35 @@ describe('reading the queue', () => {
     vi.restoreAllMocks();
   });
 
+  it('DS-1974 AC1: a board card saved with no title has the board drawn afresh when one arrives', async () => {
+    client.clear();
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function height() { return this.textContent ? 20 : 0; });
+    let title = null;
+    const get = vi.fn(async (url) => json(url.startsWith('/api/repos/') ? queue({ rows: ROWS.map((x) => (x.key === 'DS-660' ? { ...x, title } : x)) }) : {}));
+    const page = (n) => <Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ at: ago(0), repos: [{ slug: 'acme__desk-skills', ready: n }] }} get={get} />;
+    const { rerender } = render(page(1));
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
+    if (!document.querySelector('[data-board]')) press('v');
+    const card = (key) => document.querySelector(`[data-card="${key}"]`), was = card('DS-615');
+    expect(card('DS-660').querySelector('[data-title]').className).toBe('hidden');
+    title = 'Its title';
+    await act(async () => { rerender(page(2)); });
+    await waitFor(() => expect(card('DS-660').textContent).toContain('Its title'));
+    expect(was.isConnected).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it("DS-1974: a named batch's title, read, is drawn afresh with the line beside it", async () => {
+    client.clear();
+    let answer;
+    const get = vi.fn((url) => new Promise((ok) => { if (url.startsWith('/api/repos/')) answer = ok; }));
+    render(<Queue path="/repos/acme__desk-skills:DS-631" go={vi.fn()} snapshot={{ at: ago(0), repos: [] }} get={get} />);
+    const line = document.querySelector('[data-passes-line]'), title = document.querySelector('h1');
+    await act(async () => { answer(json({ ...queue(), name: 'desk-skills · the DS-631 epic' })); });
+    await screen.findByRole('heading', { name: 'desk-skills · the DS-631 epic · Queue', level: 1 });
+    expect([line.isConnected, title.isConnected, !!document.querySelector('[data-passes-line]')]).toEqual([false, false, true]);
+  });
+
   it('DS-1974: the read stamp stands left of the header buttons, its words cut in a narrow window and never its Try again', async () => {
     client.clear();
     let down = false;

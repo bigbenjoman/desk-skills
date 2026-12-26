@@ -535,10 +535,11 @@ const ToolCard = memo(function ToolCard({ e, out, running, base, get }) {
         className="flex w-full items-center gap-2 px-3 py-2 text-left font-mono text-[12.5px] font-medium enabled:hover:bg-muted">
         <span className="text-muted-fg"><Icon name={TOOL_ICON[e.name] ?? 'square-terminal'} size={14} /></span>
         {e.name}<span className="min-w-0 truncate font-normal text-muted-fg">{e.summary}</span>
-        {e.added != null && <span className="text-done">+{e.added}</span>}
-        {e.removed != null && <span className="text-fail">−{e.removed}</span>}
+        {/* These end at the right, or follow words cut to fit, so they are drawn afresh as the result arrives. */}
+        {e.added != null && <span key={`added ${!!out}`} className="text-done">+{e.added}</span>}
+        {e.removed != null && <span key={`removed ${!!out}`} className="text-fail">−{e.removed}</span>}
         <span className="grow" />
-        {out ? <span className={out.error ? 'text-fail' : 'text-done'}>{out.error ? '✕' : '✓'} {plural(out.lines, 'line')}</span> : running && <span className="text-muted-fg">running</span>}
+        {out ? <span key="result" className={out.error ? 'text-fail' : 'text-done'}>{out.error ? '✕' : '✓'} {plural(out.lines, 'line')}</span> : running && <span key="running" className="text-muted-fg">running</span>}
         {out && <Icon name="chevron-right" size={14} className={`text-muted-fg ${open ? 'rotate-90' : ''}`} />}
       </button>
       {open && (
@@ -724,7 +725,8 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
       {!embedded && <BoardHead title="Workers" line={null} url="/api/workers" retry={reload ?? own.reload} />}
       <div className={`flex flex-col gap-3.5 pb-6 ${embedded ? 'pt-4' : ''} ${GUTTER}`}>
         {!embedded && <nav aria-label="Breadcrumb" className="flex"><TextLink onClick={() => go(`/workers/${encodeURIComponent(repo)}`)}>← {repo} workers</TextLink></nav>}
-        <div className="flex flex-wrap items-start gap-x-2.5 gap-y-2">
+        {/* As tall as its buttons whether or not it has any, so ones the list brings move nothing under it. */}
+        <div data-worker-head="" className="flex min-h-7 flex-wrap items-start gap-x-2.5 gap-y-2">
           {!embedded && (
             <div className="flex min-h-7 flex-wrap items-center gap-2.5">
               <h2 className="m-0 text-[13px] font-medium">{openTicket && !w?.base_fix ? <TextLink data-place="ticket" title={`Open ${ticket}'s page`} onClick={openTicket}>{ticket}</TextLink> : ticket}</h2>
@@ -742,7 +744,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
                 {canStop && <StopButton w={w} s={s} label="Stop worker…" variant="outline" trigger={trigger} />}
                 {!read && <Button variant="outline" disabled aria-hidden="true" data-held-stop="" className="invisible">Stop worker…</Button>}
               </div>
-              <div className="max-w-[640px]"><StopPanel w={w ?? { slug, key: ticket }} s={s} back={trigger} /></div>
+              <div data-stop-panel="" className="max-w-[640px] empty:hidden"><StopPanel w={w ?? { slug, key: ticket }} s={s} back={trigger} /></div>
             </section></Afresh>
           ) : null}
         </div>
