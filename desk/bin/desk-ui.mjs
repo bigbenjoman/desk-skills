@@ -2548,27 +2548,23 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
   // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), with the
   // rounds it lacks read from each repo's batches' worker logs, for one repo
   // or all; and `infra`, the Bills tab's charges from the cost cache (desk-q-model.mjs billsJson).
+  // The worker logs are read in a thread, which the ticket's Cost tab shares.
+  const costsWork = offThread(new URL('./desk-ui-costs.mjs', import.meta.url), 'costsWork');
   async function costsRead(res, params) {
     const days = Number(params.get('days') ?? 14);
     if (![7, 14].includes(days)) return refuse(res, 400, 'days', 'days is 7 or 14.');
     const repo = params.get('repo') || null;
     if (repo != null && !E.SAFE_ID.test(repo)) return refuse(res, 400, 'repo', 'That is not a repo.');
     try {
-      const [{ tokensView }, { billsJson }, statesOf] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs'), batchStates()]);
+      const { billsJson } = await import('./desk-q-model.mjs');
       const now = clock();
       // Every repo desk holds, so one the token log has no line for is still read from its logs.
       let repos = [];
       try { repos = [...new Set((await loadAll()).all.map((r) => r.slug))]; } catch { /* the token log's repos alone */ }
-      const tokens = tokensView({ repo, days, now, statesOf, repos });
+      const tokens = await costsWork('window', { repo, days, now, repos });
       tokens.top = await withPages(tokens.top);
       return send(res, 200, { tokens, infra: billsJson({ now }), budgets: await budgetsRead() });
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
-  }
-  // (slug) -> that repo's batch state folders, whose worker logs hold the rounds the token log lacks;
-  // a repo whose batches can't be listed reads from its token log alone.
-  async function batchStates() {
-    const { allBatches } = await import('./batches.mjs');
-    return (slug) => { try { return allBatches(slug).map((b) => b.state); } catch { return []; } };
   }
   // Each repo's budget row (budgetRows), or null when desk's state can't be read.
   async function budgetsRead() {
@@ -2642,8 +2638,7 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
     if (!E.SAFE_ID.test(key) || key.includes('..') || !E.SAFE_ID.test(slug)) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
     try {
-      const [{ readTokenLog, ticketRounds, withUnrecorded }, statesOf] = await Promise.all([import('./token-log.mjs'), batchStates()]);
-      return send(res, 200, { key, ...ticketRounds(withUnrecorded(readTokenLog(), { repos: [slug], statesOf, ticket: key }), { repo: slug, ticket: key }) });
+      return send(res, 200, { key, ...await costsWork('ticket', { repo: slug, ticket: key }) });
     } catch (e) { console.error(`desk-ui: cost: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
   }
 
