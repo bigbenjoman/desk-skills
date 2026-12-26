@@ -70,7 +70,7 @@ export function approveCheckpoint(r, t, { to, tests = '', by = null, now = Date.
   const base = r.q?.base ?? defaultOf(r);
   const checkpoint = newCheckpoint(t, { base, by: owner, to, tests, now });
   const { head } = checkpoint, left = t.worker_head?.sha;
-  if (head && left && head !== left) return no(`its branch has moved to ${head.slice(0, 9)} since its last session left it at ${left.slice(0, 9)}`);
+  if (head && left && head !== left) return no(`its branch has moved to ${head.slice(0, 9)} since its last session left it at ${left.slice(0, 9)}`); // cut-ok: a sha
   if (head && !checkpoint.base) return no(`no commit its branch shares with ${base} could be read`);
   const held = checkpointWriter(r.stateDir, t, { users: (reads.users ?? worktreeUsers)(t.worktree), bootMs: bootTime(process.env.DESK_BOOT_TIME, now, uptime()), rows: reads.rows });
   const why = checkpointRefusal({ ...t, checkpoint }, { owner, to, held, now });
