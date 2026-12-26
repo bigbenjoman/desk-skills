@@ -160,6 +160,7 @@ function listedProgram(line, { parts } = { parts: [[]] }) {
   const fields = program === 'ps' ? psFields(flags) : [];
   // Columns the shell fills in (`-o $F`, `ps $FLAGS`) are not known.
   const lists = /^(?:ps|pgrep)$/.test(program) && kept.every(Boolean) && ![flags[0] ?? '', ...fields].some((w) => /^[$`]/.test(w));
+  if (!lists && /^[+-]/.test(line)) return null; // a changed line of a diff
   const words = (lists && kept.some((k) => k.numbered) ? line.replace(/^\d+[:-]/, '') : line).trim().split(/\s+/);
   let n = lists ? programAt(words, program, flags, fields) : past(WHOLE, words);
   if (n < 0) {
@@ -266,7 +267,7 @@ function printedFile({ parts, dir }) {
   const program = run.split('/').at(-1);
   // A glob may be several files.
   const only = (file) => (file && !/[*?{]/.test(file) ? { file, folder: program === 'rg' } : null);
-  if (program === 'git') return only(args[0] === 'show' && args.length === 2 && /^[^\s:]+:(.+)$/.exec(args[1])?.[1]);
+  if (program === 'git') return only(args[0] === 'show' && args.length === 2 && /^[^\s:-][^\s:]*:(.+)$/.exec(args[1])?.[1]);
   if (!Object.hasOwn(ONE_FILE, program)) return only(typedPath(readerFile([program, ...args]), dir));
   const [known, before] = ONE_FILE[program];
   // `-A 3` as `-A3`, so a count is never taken for a word.
@@ -473,10 +474,16 @@ function printsDiff({ parts: [[run = '', ...args]], alone }) {
   while (/^(?:--no-pager|-P|-C|-c)$/.test(args[0])) args.splice(0, /^-[Cc]$/.test(args[0]) ? 2 : 1);
   const [sub, ...words] = args;
   if (sub === 'log') return words.some((w) => PATCH.test(w));
-  if (sub !== 'show') return sub === 'diff';
   const paths = words.indexOf('--');
-  return !words.some((w, i) => (paths < 0 || i < paths) && !w.startsWith('-') && BLOB.test(w));
+  if (sub === 'show') return !words.some((w, i) => (paths < 0 || i < paths) && !w.startsWith('-') && BLOB.test(w));
+  // Two paths, one outside the repo, are compared as any two files, and named less the `/` they start with.
+  const given = words.slice(paths + 1).filter((w) => !w.startsWith('-'));
+  return sub === 'diff' && !(given.length === 2 && given.some((w) => /^(?:\/|~|\.\.(?:\/|$))/.test(w)));
 }
+// Whether a command that is no such diff alone may have printed a diff among its `lines`, by its text, less what it
+// quotes, or by a hunk's first line, whole or cut. No line then shows where its key sat: it may be a diffed file's text.
+const RUNS_DIFF = /\bgit(?:\s+(?:--no-pager|-P|-[Cc]\s+\S+))*\s+(?:diff|show|format-patch|stash\s+show|log\b[^|;&\n]*\s(?:-p|-u|-U\d*|--patch))\b|\bgh\s+pr\s+diff\b|(?:^|[;&|(\n])\s*diff\s/;
+const holdsDiff = (command, lines) => RUNS_DIFF.test(command.replace(/'[^']*'|"[^"]*"/g, '""')) || lines.some((l) => /^@+ -\d+(?:,\d+)? [+-]\d/.test(l));
 // The file that each of `lines`, all that one diff alone (printsDiff) printed, is a part of, or null: only a line that
 // a hunk's own counts (`@@ -3,7 +3,8 @@`) cover. A merge's combined diff (`@@@`) names none. `prefixed` is whether git
 // was left to put its `a/` and `b/` before a name.
@@ -522,6 +529,7 @@ function keyOrigins(text, { command = '', run, file: printed = null, diff = fals
   if (printed && !printed.folder) return [`in the file ${shownPath(printed.file)}`];
   const out = new Set();
   const lines = text.split('\n');
+  if (!diff && !searches && holdsDiff(command, lines)) return [];
   const diffed = diff ? hunkFiles(lines, !run.parts[0].includes('--no-prefix')) : null;
   for (const [at, line] of lines.entries()) {
     if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
