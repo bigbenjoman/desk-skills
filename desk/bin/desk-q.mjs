@@ -243,10 +243,7 @@ import {
   whatsNewParts,
   wrap,
   writeHidden,
-  REPO_WORDS,
-  WORDS,
 } from './desk-q-model.mjs';
-import { pick } from './subcommands.mjs';
 import {
   leversControl,
   mapControl,
@@ -295,6 +292,7 @@ import {
   resumeArgs,
   setPair,
 } from './desk-q-ticket-acts.mjs';
+import { VIEW_WORDS } from './desk-q-words.mjs';
 import { schedulerFresh } from './desk-ui-probes.mjs';
 import * as Full from './full-use.mjs';
 import { serveLevers } from './levers-refresh.mjs';
@@ -321,6 +319,7 @@ import {
   findStalls,
   pushStalls,
 } from './repo-stall.mjs';
+import { pick } from './subcommands.mjs';
 import {
   PROBE_EVERY_MS,
   probe,
@@ -2117,18 +2116,14 @@ async function profileCommand(argv) {
 async function runCli(loading, [cmd, ...args]) {
   try { process.exitCode = (await loading).cli(args); } catch (e) { console.error(`desk-q ${cmd}: ${e.message}`); process.exitCode = 1; }
 }
+// `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
 function whatsNew(argv) {
-  try {
-    const { text, code } = whatsNewCommand(argv.slice(1));
-    (process.exitCode = code) ? console.error(text) : console.log(text);
-  } catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
+  try { const { text, code } = whatsNewCommand(argv.slice(1)); (process.exitCode = code) ? console.error(text) : console.log(text); }
+  catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
 }
-// The subcommands, each given the whole command line. One that is null main runs showView for, which a table
-// naming it would carry into every edit's test scope: '' (Home) and the words the model reads, a view or a
-// change to a ticket, repo or setting (desk-q-model.mjs WORDS and REPO_WORDS).
+// The subcommands, each given the whole command line.
 export const SUBCOMMANDS = {
-  '': null,
-  ...Object.fromEntries([...Object.keys(WORDS), ...Object.keys(REPO_WORDS).map((w) => `<repo> ${w}`)].map((w) => [w, null])),
+  ...VIEW_WORDS,
   // `desk-q rollback <commit>`: the release watch's rollback, on demand (release-watch.mjs). It reads no queue.
   async rollback(argv) {
     try {
@@ -2142,9 +2137,7 @@ export const SUBCOMMANDS = {
   'gate-report': (argv) => runCli(import('./gate-report.mjs'), argv),
   // `desk-q cloud-vs-local`: cloud and local tickets compared per repo (cloud-compare.mjs). It writes nothing.
   'cloud-vs-local': (argv) => runCli(import('./cloud-compare.mjs'), argv),
-  // `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
-  'whats-new': whatsNew,
-  'whats-new on': whatsNew,
+  'whats-new': whatsNew, 'whats-new on': whatsNew,
   audit(argv) {
     try {
       const { text, code } = oneBuild(() => auditCommand(argv, Date.now()));
