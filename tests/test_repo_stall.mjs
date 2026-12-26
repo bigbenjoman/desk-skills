@@ -1,6 +1,6 @@
 // suite: repo-stall: a batch stopped with nobody told is one item, whatever stopped it (DS-1462)
 // layer: L1
-// covers: desk/bin/repo-stall.mjs
+// covers: desk/bin/repo-stall.mjs desk/bin/stall-sentinel.mjs
 // repo-stall.mjs stallOf over records passed in: a health check holding spawns past 10 minutes, a
 // supervisor-run batch with its timer loaded and no tick for 15, and passes that started nothing for an
 // hour with work ready (a merge is not a start); a health record left by passes that stopped is no
@@ -32,10 +32,20 @@ const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; cons
 const TMP = scratch('repo-stall-');
 process.env.HOME = TMP;
 process.env.DESK_HOME = join(TMP, 'desk');
-const { stallOf, findStalls, pushStalls, stallPushedFile, noteTick, lastTick, tickFile } = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'repo-stall.mjs'));
+const { stallOf: stallIn, findStalls, pushStalls, stallPushedFile, noteTick, lastTick, tickFile } = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'repo-stall.mjs'));
 const NOW = Date.parse('2026-12-09T02:00:00Z');
 const ago = (m) => new Date(NOW - m * 60000).toISOString();
-const base = { slug: 'acme__web', state: '/nowhere', queue: '/nowhere/queue.json', now: NOW, health: null, beat: { at: NOW - 60000 }, tick: null, lines: [] };
+const { metricsPath } = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'pass-metrics.mjs'));
+// stallOf over a batch whose passes wrote `lines` to its metrics file, in a state folder of its own.
+let states = 0;
+const stallOf = ({ lines = [], ...o }) => {
+  if (!lines.length) return stallIn(o);
+  const state = join(TMP, `passes-${states += 1}`);
+  mkdirSync(state);
+  writeFileSync(metricsPath(state), lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+  return stallIn({ ...o, state });
+};
+const base = { slug: 'acme__web', state: '/nowhere', queue: '/nowhere/queue.json', now: NOW, health: null, beat: { at: NOW - 60000 }, tick: null };
 const held = (mins, tried, at = ago(1)) => ({ at, holding: ['database'], since: { database: ago(mins) }, results: { database: { ok: false, why: 'docker not found', ...(tried ? { tried } : {}) } }, fixes: { database: 'start Docker' } });
 
 t('nothing stopped: none', stallOf(base), null);

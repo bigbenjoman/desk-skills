@@ -207,21 +207,14 @@ const slotsFull = (l) => {
   return n > 0 && Number.isFinite(cap) && n >= cap;
 };
 
-// The run of passes ending at the last line, each with work ready, a worker slot free and nothing
-// started, oldest first.
-export function noStartRun(lines) {
-  const run = [];
-  for (let i = lines.length - 1; i >= 0 && startsNothing(lines[i]); i -= 1) run.unshift(lines[i]);
-  return runOf(run);
-}
+// A pass with work ready, a worker slot free and nothing started.
 const startsNothing = (l) => ready(l) && !slotsFull(l) && !(Number(l?.spawned) > 0);
-const runOf = (run) => (run.length ? { since: run[0].at, lines: run } : null);
 
 // Its files are held while desk-q holds its reads (build-memo.mjs heldFile), so a screen reads them once a
 // refresh, and otherwise parsed once while each is unchanged (parse-cache.mjs).
 export function stallOf({ slug, batch = null, state, queue, q = null, loaded = false, now = Date.now(),
   health = heldFile(['health record', state], () => seenRecord(state)), beat = heldFile(['last beat', state, queue], () => beatSeen(state, queue)),
-  tick = heldFile(['last tick', state], () => lastTick(state)), lines = null,
+  tick = heldFile(['last tick', state], () => lastTick(state)),
   hold = readHold(), cap = undefined, lock = batch ? null : heldFile(['tick lock', state], () => readTickLock(state)), times = undefined } = {}) {
   const where = `${slug}${batch ? ` (batch ${batch})` : ''}`;
   const tag = `${slug}${batch ? `:${batch}` : ''}`;
@@ -282,13 +275,15 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
   // Nor while the last pass was held only by a machine worker cap someone set by hand: that stop is on
   // purpose too (hand-cap.mjs). One worker-cap-adjust lowered, or the memory ceiling, still reports.
   if (handCapHold(q?.pass?.hold, cap)) return null;
-  const run = lines ? noStartRun(lines) : runOf(heldFile(['no-start run', state], () => lastRun(state, 'no-start', startsNothing)));
+  // The passes ending at the last one that each started nothing, oldest first.
+  const lines = heldFile(['no-start run', state], () => lastRun(state, 'no-start', startsNothing));
+  const run = lines.length ? { since: lines[0].at, lines } : null;
   const since = run ? Date.parse(run.since) : NaN;
-  const lastAt = run ? Date.parse(run.lines.at(-1)?.at ?? '') : NaN;
+  const lastAt = run ? Date.parse(lines.at(-1).at) : NaN;
   const running = liveBeat(beat, now) || (Number.isFinite(lastAt) && now - lastAt < LIVE_MS);
   if (run && running && Number.isFinite(since) && now - since >= NO_START_MS) {
     const d = diagnose(run, { now: new Date(now).toISOString() });
-    const holds = d.holds.map((x) => `${x.key} ${x.reason}`).join('; ') || `${run.lines.at(-1).eligible ?? 0} eligible, no hold recorded`;
+    const holds = d.holds.map((x) => `${x.key} ${x.reason}`).join('; ') || `${lines.at(-1).eligible ?? 0} eligible, no hold recorded`;
     const fix = `see what holds them: desk-q ${slug}`;
     return {
       key: `stalled:${tag}:no-start`, cause: 'no-start', since, fix,
