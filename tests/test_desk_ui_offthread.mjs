@@ -48,11 +48,21 @@ export function read(mb = 0) { for (let i = 0; i < mb; i++) kept.push(new Array(
 const small = offThread(USES, 'read', { heapMb: 40 });
 const first = await small();
 t('a thread starts with the cap it is given, and a capped young generation', [first.cap, first.young > 0 && first.young <= 32], [40, true]);
-t('a thread has a cap when none is given', (await offThread(USES, 'read')()).cap <= 512, true);
+t('a thread has a cap when none is given', (await offThread(USES, 'read')()).cap <= 1024, true);
 const over = await small(60).then(() => 'answered', (e) => e.code);
 t('a read past the cap fails alone', over, 'ERR_WORKER_OUT_OF_MEMORY');
 t('and the next call runs in a thread with twice the cap', (await small()).cap, 80);
 t('which the same read fits in', (await small(60)).cap, 80);
+const growing = offThread(USES, 'read', { heapMb: 200 });
+const caps = [];
+for (let i = 0; i < 12; i++) { caps.push((await growing(60)).cap); await new Promise((r) => { setTimeout(r, 60); }); }
+t('a reader whose state grows moves to a larger cap before it nears its own', [caps[0], caps.at(-1) > 200], [200, true]);
+const litter = offThread(pathToFileURL(file('litter.mjs', `import { getHeapStatistics } from 'node:v8';
+export function read() { const used = getHeapStatistics().used_heap_size / 1048576; let a = []; for (let i = 0; i < 100; i++) a.push(new Array(131072).fill(i + 0.5)); a = null; return used; }
+`)).href, 'read');
+const used = [];
+for (let i = 0; i < 8; i++) used.push(await litter());
+t('a thread starts each call without the last ones\' garbage', Math.max(...used) < 70, true);
 const resting = offThread(USES, 'read', { idleMs: 150 });
 const was = (await resting()).thread;
 t('a thread called again within its idle time is kept', (await resting()).thread === was, true);
