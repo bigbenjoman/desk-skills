@@ -34,6 +34,7 @@ import {
   walkChain,
 } from './limit-chain.mjs';
 import {
+  creditMark,
   sameLogin,
   toHandoff,
   toResume,
@@ -171,7 +172,7 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
 // such a worker to move.   -> { why, paused: the credit and its reset, as a queue row keeps them } | null
 function baseCreditHeld(ctx) {
   const gate = pinnedToTokenPass(ctx.repoSub) && ctx.repoGo?.kind === 'limit' && !ctx.baseMoved ? ctx.repoGo : null;
-  return gate && { why: `${subTitle(gate.sub)} is ${gate.why}; ${ctx.pinStays}`, paused: { type: creditType(gate.sub.tool), resets_at: gate.resetsAt ?? null } };
+  return gate && { why: `${subTitle(gate.sub)} is ${gate.why}; ${ctx.pinStays}`, paused: creditMark(creditType(gate.sub.tool), gate.resetsAt ?? null) };
 }
 // The pick for ticket `t` where the pinned repo's order takes it (`moved`, chainAfter's), or undefined
 // where it does not: new coding work only, as chainTakes reads it. One an older order marked as moved
@@ -188,8 +189,16 @@ export function laterStart(ctx, pin, t, worktrees) {
   const gate = recordedGate(ctx, pin, t);
   return gate && runsLater(gate, chainFacts(t, worktrees)) ? recordedPick(ctx, gate, t.key) : undefined;
 }
-const runsLater = (gate, is) => is.handoff || is.fixing || is.later || (is.pr && is.kept && !gate.why);
-export const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
+const laterFor = (is) => is.handoff || is.fixing || is.later;
+const runsLater = (gate, is) => laterFor(is) || (is.pr && is.kept && !gate.why);
+// Whether only ticket `t`'s start can tell which provider it runs on: laterStart picks its recorded one for
+// its PR and kept worktree alone, and stagePick may give it back to the pin.
+export function startDecides(ctx, pin, moved, t, worktrees) {
+  const gate = recordedGate(ctx, pin, t);
+  const is = chainFacts(t, worktrees);
+  return !!gate && !laterFor(is) && runsLater(gate, is) && !takesMoved(moved, t, is);
+}
+const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
 // The spawn loop's pick `pick` once the start's `stage` is known (null is Stage 0): a later stage of a ticket
 // that started on another endpoint provider is that provider's, waiting where it refuses a start, and any
 // other start is freshPick's.

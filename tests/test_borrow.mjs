@@ -474,6 +474,7 @@ t('DS-320 and so does borrowing', B.otherBatches({ self: queuePath('acme__a'), n
   const { runningWorkers } = await import(join(BIN, 'maintenance.mjs'));
   t('DS-1959 the maintenance window waits only for one that holds its slot', JSON.stringify([at(5), true].map((usage_paused) => runningWorkers({ base: 'feat/x', base_fix: { running: 'sid-f', usage_paused } }).length)), '[0,1]');
   const first = (usage_paused) => other({ tries: [], running: null, start: { try: 1, failed: 0, usage_paused } })[1];
+  t('DS-1762 one with no known reset is not ready, to go on or to start', JSON.stringify([held({ ...at(5), resets_at: null })[1], first({ ...at(5), resets_at: null })]), JSON.stringify([none, none]));
   t('DS-1959 AC3 a first try waiting for the credit is ready only past the reset', JSON.stringify([first(at(5)), first(at(-1))]), JSON.stringify([none, none + 1]));
   writeFileSync(fixing, was);
 }

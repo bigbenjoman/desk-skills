@@ -374,7 +374,7 @@ export function machineSpawnedLine(line, { all, spawned }) {
 // to finish, and not one stopped for a planned reboot that its own pass still holds
 // (pass/eligibility.mjs rebootWaits, pass/shared.mjs rebootReady): until the restart or its repo's
 // drain limit it starts nothing. Nor one whose last triage did not finish (pass/shared.mjs
-// unverifiedStart), or that waits to resume until its subscription's credit resets (waitsForCredit),
+// unverifiedStart), or that waits, new or not, for its subscription's used-up credit (waitsForCredit),
 // which otherBatches leaves out.
 //   held     that batch's last metrics line's held_by, { <key>: <cause> }
 //   reboot   { bootMs, drainMins, now } as that repo's pass reads them

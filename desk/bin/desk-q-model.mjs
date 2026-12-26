@@ -4341,9 +4341,9 @@ function holdCopy(h, g, now = Date.now()) {
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
     // Named by batch, since the base is one batch's: which one stalled, and why.
     case 'base': {
-      const whose = `${andList(g.map(batchName))}'s base`;
+      const whose = `${andList(g.map(batchName))}'s base`, credit = EP.baseCredit(r.q, now);
       if (/preview-build slot/.test(h.detail ?? '')) return { what: `${whose} sync is waiting for the preview-build slot.`, grey: true, then: `Nothing to do: it syncs once the slot frees, and claims the next free one after ${SLOT_FRONT_MS / 60000} minutes.` };
-      return r.q?.base_fix?.running
+      return credit ? { ...credit, what: `${whose} needs fixing before new work can start from it, and ${credit.what}` } : r.q?.base_fix?.running
         ? { what: `${whose} needs fixing before new work can start from it.`, grey: true, then: 'Nothing to do: a worker is fixing it.' }
         : { what: `${whose} cannot take the latest changes, so no new work starts from it.`, grey: false, then: 'Run /desk-needs-you in a Claude session.' };
     }
@@ -4539,10 +4539,10 @@ const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is rea
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
 const TRY_STATE = { starting: 'is starting', waiting: 'waits for a worker slot', running: 'is resolving it' };
 // A base sync a fix try holds (pass/batch-base.mjs base_sync_failing `f`), in one sentence; `when` is
-// the time it began, as the caller writes times.
-export function baseFailingText(f, when = null) {
+// the time it began, as the caller writes times, and `credit` the used-up credit that try waits for (EP.baseCredit).
+export function baseFailingText(f, when = null, credit = null) {
   return `${f.base} has not synced with ${f.source ?? 'the default branch'}${when ? ` since ${when}` : ''}: ` +
-    `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`;
+    `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${credit ? `waits: ${credit.what}` : `${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`}`;
 }
 // A red base's repair that has waited past the pass interval to start, in red: the merge driver merges
 // nothing into the base until it lands (queue-states.mjs repairWaitLine).
@@ -4571,7 +4571,7 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     // A pass with no ticket to start records no structured hold, so the fix's own reason, where it is
     // such a hold's words, is read as that hold.
     const spawnHold = (x) => (structured(x) && SPAWN_HOLDS.has(x.cause) ? x : null);
-    const h = ((x) => (x ? holdCopy(x, [r], now) : null))(spawnHold(s.hold) ?? (/^memory( harm)?:/.test(why) ? null : spawnHold(heldHoldOf(why))));
+    const h = EP.baseCredit(r.q, now) ?? ((x) => (x ? holdCopy(x, [r], now) : null))(spawnHold(s.hold) ?? (/^memory( harm)?:/.test(why) ? null : spawnHold(heldHoldOf(why))));
     // Below START_TRIES_MAX failed starts the pass tries again by itself; from it, the fix is the person's.
     if ((bs.failed ?? 0) >= START_TRIES_MAX) out.push(note(`${what}: its worker failed to start. `, 'Run /desk-needs-you in a Claude session.'));
     else if (/^no Claude login/.test(why)) out.push(note(`${what}: no signed-in Claude login may start it. `, 'Press 6 to switch subscription.'));
@@ -4585,9 +4585,9 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     // Its detail is the pass's own words for why it waited.
     out.at(-1).detail = clauses(why).map(tildeOf);
   } else if (r.q?.base_sync_failing?.base && !r.q.base_sync_stuck) {
-    // A base sync a fix try holds, from the pass that first met it: nobody's yet, so grey.
-    const f = r.q.base_sync_failing;
-    out.push({ ...greyNote(r.repo, `${r.batch != null ? `${batchName(r)}: ` : ''}${baseFailingText(f, f.since ? clock(f.since) : null)}`), detail: [tildeOf(String(f.why ?? ''))] });
+    // A base sync a fix try holds, from the pass that first met it: nobody's yet, so grey, but for used-up credit.
+    const f = r.q.base_sync_failing, credit = EP.baseCredit(r.q, now), text = `${r.batch != null ? `${batchName(r)}: ` : ''}${baseFailingText(f, f.since ? clock(f.since) : null, credit)}`;
+    out.push({ ...(credit ? note(`${text} `, credit.then) : greyNote(r.repo, text)), detail: [tildeOf(String(f.why ?? ''))] });
   }
   if (s.sessionToo) out.push(note('a session is also running this supervised batch. Close the session, or run: ', `desk-q ${r.repo} supervisor off`));
   if (s.driver && drivers.get(r.slug) === r) {
@@ -5006,7 +5006,7 @@ export const clock = (t) => new Date(t).toTimeString().slice(0, 5);
 // A time, epoch ms, as a row says it: the clock today, else the day and the clock. `now` null is now.
 const todayOrDay = (t, now) => (new Date(t).toDateString() === new Date(now ?? Date.now()).toDateString() ? clock(t) : dayAndTime(t));
 // A usage limit's reset, epoch seconds.
-const resetsWhen = (s) => todayOrDay(s * 1000);
+export const resetsWhen = (s) => todayOrDay(s * 1000);
 // The interactive screen's `clock` is its time source, so the breadcrumb's time is read through this.
 const hhmm = clock;
 
@@ -5183,7 +5183,7 @@ function heldWords(r, key) {
 const PASS_HOLD_WORDS = { memory: 'waits for memory', lock: 'waits for the borrow lock', usage: 'waits for the usage limit', other: 'waits for a hold on every spawn' };
 function passSpawnHold(r, key) {
   const why = r.passLine?.held_by?.[key];
-  if (!Object.hasOwn(PASS_HOLD_WORDS, why)) return null;
+  if (!Object.hasOwn(PASS_HOLD_WORDS, why)) return EP.creditHold(r.q?.tickets?.[key]);
   const h = r.stall?.hold;
   const every = h && (why === 'memory' ? ['memory', 'harm'].includes(h.cause) : why === 'other' && !CAP_HOLDS.has(h.cause) && heldText(h));
   return { kind: why === 'memory' ? 'memory' : 'pass', text: every ? `held with every spawn by ${capWhy(h)}` : `${why === 'usage' ? `waits for ${limitName(r.q?.usage_hold?.type)}` : PASS_HOLD_WORDS[why]} (the last pass held it there)` };

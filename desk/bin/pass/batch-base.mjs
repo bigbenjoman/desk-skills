@@ -85,7 +85,7 @@ import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notSta
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
-import { baseFixWaits, QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
+import { baseFixWaits, creditBack, creditMark, QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
 import { MAIN_FIRST_ROW } from '../main-first.mjs';
 import { REPEAT_WINDOW_MS } from '../conflict-record.mjs';
 import { utc } from '../utc.mjs';
@@ -285,8 +285,8 @@ export function* decideBaseSync(s) {
       // `usage_paused` marks one waiting at its limit, for the load limit's count (borrow.mjs pausedIn): the
       // credit and its reset where it holds no slot meanwhile (pass/shared.mjs baseFixHolds), else true. With the
       // registry unread, one that waited so still does.
-      const mark = onCredit && !up ? { type: atLimit.type, resets_at: pin.resetsAt ?? atLimit.resetsAt ?? null }
-        : freed && (up || !reg.read) ? bf.usage_paused : awaitsLift || !!paused;
+      const mark = onCredit && !up ? creditMark(atLimit.type, pin.resetsAt ?? atLimit.resetsAt ?? null, s.now)
+        : freed && up ? creditBack(bf.usage_paused, s.now) : freed && !reg.read ? bf.usage_paused : awaitsLift || !!paused;
       if (idle !== (bf.idle_passes ?? 0) || bytes !== (bf.log_bytes ?? 0) || JSON.stringify(mark) !== JSON.stringify(bf.usage_paused ?? false)) {
         const { usage_paused: _was, ...rest } = bf;
         bf = { ...rest, log_bytes: bytes, idle_passes: idle, ...(mark ? { usage_paused: mark } : {}) };
@@ -332,7 +332,7 @@ export function* decideBaseSync(s) {
     const Try = `${what[0].toUpperCase()}${what.slice(1)}`;
     const fix = (n, state) => ({ what, try: n ?? null, of: tryOf(n), state });
     if (c.call === 'person' || c.call === 'stuck') return { person: `${said}. ${c.why[0].toUpperCase()}${c.why.slice(1)}: resolve it by hand in ${wt.path} and push`, start: !!c.start };
-    if (c.call === 'wait') return { line: `${said}. ${Try} try ${c.try?.try ?? '?'} of ${tryOf(c.try?.try)} is resolving it (session ${bf.running}); the base is synced once it pushes`, fix: fix(c.try?.try, 'running') };
+    if (c.call === 'wait') return { line: `${said}. ${Try} try ${c.try?.try ?? '?'} of ${tryOf(c.try?.try)} ${baseFixWaits(bf) ? 'waits for its credit' : 'is resolving it'} (session ${bf.running}); the base is synced once it pushes`, fix: fix(c.try?.try, 'running') };
     if (!s.fixRoom) {
       bf = notStarted(bf, c.fix, s.noFixRoom, { at: s.passAt, paused: s.creditHeld });
       if (!s.dry) yield setBatch(`base_fix=${JSON.stringify(bf)}`);

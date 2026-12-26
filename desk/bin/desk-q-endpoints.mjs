@@ -1,8 +1,8 @@
 // desk-q view 6's endpoint subscriptions beyond an OpenCode Go row's windows: a row whose provider
 // reports a credit in dollars (a Vercel Token Pass's), read from its newest key check; each endpoint
-// kind's add panel and model menu words; and the key check desk-q runs for each kind. Kept out of
-// desk-q.mjs and desk-q-model.mjs, which only shrink. Everything from desk-q-model.mjs is read inside a
-// function, as the two import each other.
+// kind's add panel and model menu words; the key check desk-q runs for each kind; and what waits for a
+// used-up credit, in words. Kept out of desk-q.mjs and desk-q-model.mjs, which only shrink. Everything from
+// desk-q-model.mjs is read inside a function, as the two import each other.
 import {
   BOLD,
   GOOD,
@@ -13,6 +13,7 @@ import {
   bold,
   goChecks,
   leadLines,
+  resetsWhen,
   segLine,
   segText,
   stepLines,
@@ -32,10 +33,16 @@ import {
 } from './logins.mjs';
 import { fileStamp } from './parse-cache.mjs';
 import {
+  baseFixWaits,
+  creditAhead,
+  waitsForCredit,
+} from './pass/shared.mjs';
+import {
   NO_TOKEN_PASS,
   SCOPED_KEY_COMMAND,
   checkTokenPassKey,
 } from './token-pass-usage.mjs';
+import { limitName } from './usage-limit.mjs';
 
 export { checkGoKey, checkTokenPassKey, fileStamp };
 export const { isEndpointKind } = Endpoints;
@@ -144,3 +151,18 @@ export const keyCheck = (s, { scope = false } = {}, go = checkGoKey, tokenPass =
 export const heldCheck = (a) => !!a?.billed && fileStamp(a.login.dir) === a.stamp;
 // The saved endpoint subscriptions whose keys desk-q checks (keyCheck): each OpenCode Go and Token Pass one.
 export const checkedSubs = () => endpointSubscriptions().filter((s) => s.tool === GO || s.tool === TOKEN_PASS);
+// The used-up credit base fix of queue `q` waits for, to start or to go on in its session, as a hold's copy
+// (desk-q-model.mjs holdCopy): the limit, its reset where known, and the key that ends the wait, as for a
+// Claude limit. null while nothing of it waits for credit.
+export function baseCredit(q, now = Date.now()) {
+  const bf = q?.base_fix, paused = bf?.running ? baseFixWaits(bf) && bf.usage_paused : bf?.start?.usage_paused;
+  if (!paused || !creditAhead(paused, now)) return null;
+  return { what: `${limitName(paused.type)} is reached${paused.resets_at == null ? '' : ` and resets ${resetsWhen(paused.resets_at)}`}.`, grey: false, then: 'Press 6 to switch subscription.' };
+}
+// The hold on ready ticket `t` while its subscription has no credit (pass/credit-waits.mjs), as
+// desk-q-model.mjs startHold's, or null.
+export function creditHold(t) {
+  if (!waitsForCredit(t)) return null;
+  const { type, resets_at: at } = t.usage_paused;
+  return { kind: 'pass', text: `waits for ${limitName(type)}${at == null ? '' : `, which resets ${resetsWhen(at)}`}` };
+}
