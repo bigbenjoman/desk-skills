@@ -4553,28 +4553,6 @@ export function claimedList({ word = null, by = null, now = Date.now(), repos = 
   return all.length ? all.map((i) => claimedText(i, now)).join('\n') : `No check after merge is claimed${by ? ` by ${by}` : ''}${named ? ` in ${named.name}` : ''}.`;
 }
 
-// ask's flags after the repo and text: { until, options, recommend, applyBy, neverDefault }, or null where
-// one is unknown or has no value.
-function askFlags(args) {
-  const f = { until: [], options: [], recommend: null, applyBy: null, neverDefault: null, blocked: null, why: null, recommendation: null, ifSilent: null, reversible: false };
-  for (let i = 0; i < args.length; i += 2) {
-    if (args[i] === '--reversible') { f.reversible = true; i--; continue; }
-    const [k, v] = [args[i], args[i + 1]];
-    if (v == null) return null;
-    if (k === '--blocked') f.blocked = v;
-    else if (k === '--why') f.why = v;
-    else if (k === '--recommendation') f.recommendation = v;
-    else if (k === '--if-silent') f.ifSilent = v;
-    else if (k === '--until') f.until = v.split(',').map((x) => x.trim()).filter(Boolean);
-    else if (k === '--options') f.options = v.split('|').map((x) => x.trim()).filter(Boolean);
-    else if (k === '--recommend') f.recommend = v.trim();
-    else if (k === '--apply-by') f.applyBy = v.trim();
-    else if (k === '--never-default') f.neverDefault = v;
-    else return null;
-  }
-  return f;
-}
-
 // Whether ask `id` of the repo is open, or which option was chosen, by whom, and when.
 export function askStatus({ word, id, now = Date.now(), repos = loadRepos(now, word) }) {
   const r = standingOf(repos, batchesNamed(repos, word).named);
@@ -4598,10 +4576,7 @@ export const SUBCOMMANDS = {
     if (rest.includes('--json')) lines.push(JSON.stringify(listItems({ ...how, asksOf }), null, 2));
     else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ ...how, ...(only ? NO.onlyArgs(only, how.reads ?? READS, repoItem(only), READ_OWNERS) : {}) })), NM.factsLine()].filter(Boolean).join('\n'));
   },
-  left(rest, { lines, usage }) {
-    if (rest.length > 1) return usage();
-    lines.push(leftText({ word: rest[0] ?? null }));
-  },
+  left(rest, { lines, usage }) { if (rest.length > 1) return usage(); lines.push(leftText({ word: rest[0] ?? null })); },
   queued(rest, { lines, usage }) {
     if (rest.length > 1) return usage();
     const q = queuedText({ word: rest[0] ?? null });
@@ -4629,7 +4604,7 @@ export const SUBCOMMANDS = {
     if (!res.ok) return end(EXIT.SHOW_PERSON);
   },
   ask(rest, { lines, end, usage }) {
-    const f = rest.length >= 2 ? askFlags(rest.slice(2)) : null;
+    const f = rest.length >= 2 ? NO.askFlags(rest.slice(2)) : null;
     if (!f) return usage();
     const res = ask({ word: rest[0], text: rest[1], ...f });
     lines.push(res.line);
@@ -4647,11 +4622,7 @@ export const SUBCOMMANDS = {
     lines.push(res.line);
     if (!res.ok) return end(EXIT.SHOW_PERSON);
   },
-  claimed(rest, { lines, usage }) {
-    const args = NO.claimedArgs(rest);
-    if (!args) return usage();
-    lines.push(claimedList(args));
-  },
+  claimed(rest, { lines, usage }) { const args = NO.claimedArgs(rest); if (!args) return usage(); lines.push(claimedList(args)); },
 };
 
 // One run of the command line, in this process: { code, out, err }, which the entry below prints and exits

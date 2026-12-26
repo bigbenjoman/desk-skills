@@ -52,7 +52,7 @@ export const COMMANDS = Object.freeze({
   'cloud-smoke.mjs': { '': W },
   'cloud-usage-hook.mjs': { '': W },
   'codex-catalog.mjs': { check: R, default: R },
-  'codex-exec.mjs': { review: R },
+  'codex-exec.mjs': { '': R, review: R },
   'codex-worker.mjs': { preflight: R, run: W, model: R },
   'cohort-score.mjs': { '': R },
   'config-gaps.mjs': { queued: R, clear: W },

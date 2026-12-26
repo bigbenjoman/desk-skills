@@ -1185,7 +1185,6 @@ const isMain = (() => {
 const fail = (e) => { console.error(`maintenance: ${e.message}`); process.exit(1); };
 // Not awaited, here and below: the release watch's imports reach back into this module, which must finish
 // loading first.
-const releaseCheck = () => { releaseCheckRun().catch(fail); };
 // Outside a pass (an idle batch): this repo's running workers are stopped through the session
 // registry and queued to resume, as a pass does.
 function stepAlone() {
@@ -1206,7 +1205,7 @@ function stepAlone() {
   maintenance({ running, stop, selfQueue: qf }).then((r) => console.log(JSON.stringify(r)), fail);
 }
 // What each subcommand runs.
-export const SUBCOMMANDS = { step: stepAlone, 'release-check': releaseCheck };
+export const SUBCOMMANDS = { step: stepAlone, 'release-check': () => { releaseCheckRun().catch(fail); } };
 if (isMain) {
   const cmd = process.argv[2];
   if (!Object.hasOwn(SUBCOMMANDS, cmd)) {

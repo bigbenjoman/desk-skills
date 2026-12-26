@@ -2112,6 +2112,9 @@ async function profileCommand(argv) {
   return profileLines(`desk-q ${view.join(' ') || 'home'}`, p).join('\n');
 }
 
+async function runCli(module, [cmd, ...args]) {
+  try { process.exitCode = (await import(module)).cli(args); } catch (e) { console.error(`desk-q ${cmd}: ${e.message}`); process.exitCode = 1; }
+}
 // The subcommands that are not a view, each given the whole command line. '' is every other one: a view,
 // or a change to a ticket, repo or setting (desk-q-actions.mjs lists those).
 export const SUBCOMMANDS = {
@@ -2126,13 +2129,9 @@ export const SUBCOMMANDS = {
     } catch (e) { console.error(`desk-q rollback: ${e.message}`); process.exit(1); }
   },
   // `desk-q gate-report`: the Gate 0 to 1 report (gate-report.mjs). It reads no queue.
-  async 'gate-report'(argv) {
-    try { process.exitCode = (await import('./gate-report.mjs')).cli(argv.slice(1)); } catch (e) { console.error(`desk-q gate-report: ${e.message}`); process.exitCode = 1; }
-  },
+  'gate-report': (argv) => runCli('./gate-report.mjs', argv),
   // `desk-q cloud-vs-local`: cloud and local tickets compared per repo (cloud-compare.mjs). It writes nothing.
-  async 'cloud-vs-local'(argv) {
-    try { process.exitCode = (await import('./cloud-compare.mjs')).cli(argv.slice(1)); } catch (e) { console.error(`desk-q cloud-vs-local: ${e.message}`); process.exitCode = 1; }
-  },
+  'cloud-vs-local': (argv) => runCli('./cloud-compare.mjs', argv),
   // `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
   'whats-new'(argv) {
     try {

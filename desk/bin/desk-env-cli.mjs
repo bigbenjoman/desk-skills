@@ -300,7 +300,7 @@
 //   node desk-env.mjs subscription account <n> <email>
 //                                             record Go subscription n's account, which OpenCode does not give
 import * as B from './behaviours.mjs';
-import { DESK_ENV_COMMANDS, SUBCOMMANDS } from './desk-env-commands.mjs';
+import { DESK_ENV_COMMANDS, SUBCOMMANDS } from './desk-env-cli-commands.mjs';
 import { pick } from './subcommands.mjs';
 import {
   CONFIG_ROWS,
@@ -527,7 +527,7 @@ if (process.env.DESK_AUTOPILOT_WORKER === '1' && WORKER_DENIED_WRITES.includes(`
   process.exit(4);
 }
 if (!DESK_ENV_COMMANDS.includes(cmd)) { console.error(deskEnvUsage()); process.exit(2); }
-// The subcommand's words as desk-env-commands.mjs lists them, and its second: undefined where the word
+// The subcommand's words as desk-env-cli-commands.mjs lists them, and its second: undefined where the word
 // after cmd is not a listed one, which leaves it an argument.
 const { name: words } = pick(SUBCOMMANDS, [cmd, ...args]);
 const sub = words.split(' ')[1];

@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { QUEUE_COMMANDS } from './queue-commands.mjs';
-import { DESK_ENV_COMMANDS } from './desk-env-commands.mjs';
+import { DESK_ENV_COMMANDS } from './desk-env-cli-commands.mjs';
 import { WORKER_COMMAND_IDS, lockFor, PATH_VARS, MACHINE_PATHS } from './desk-env.mjs';
 import { MARKERS, ENV } from './markers.mjs';
 import { STATES } from './queue-writer.mjs';
