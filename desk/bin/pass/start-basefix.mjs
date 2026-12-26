@@ -363,13 +363,16 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   }
   // The start check no longer allows the subscription or model it started on: the next try starts on what is.
   // The spawn is asked too: a preflight passes on the subscription new work moved to, a resume does not.
+  // Not a Claude try whose next would start on another Claude login, which would carry its work there: that
+  // one fails, for the person.
+  const endsHere = !!go || !!ctx.repoSub?.go || sameLogin(taskLogin(ctx), login);
   const endIfRefused = (out) => {
-    const by = startRefusal(out);
+    const by = endsHere ? startRefusal(out) : null;
     if (by) endUnspent(`${ended}, but its resume was refused (${by}), so it ends`);
     return !!by;
   };
   if (endIfRefused(pre.failure)) { logPreflight(key, pre.cost); return undefined; }
-  if (pre.failure && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); sayWait('slot', `${key}: claude cannot start on this computer (an environment outage); it waits to resume once a probe start succeeds`); return undefined; }
+  if (pre.failure && !startRefusal(pre.failure) && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); sayWait('slot', `${key}: claude cannot start on this computer (an environment outage); it waits to resume once a probe start succeeds`); return undefined; }
   if (pre.failure) { logPreflight(key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
   const memWhy = memHeld(key);
   if (memWhy) { logPreflight(key, pre.cost); sayWait('slot', `${key}: ${memWhy}; it waits to resume on the next pass`); return undefined; }
