@@ -867,11 +867,12 @@ check "DS-1463 AC3: once the day's run has gone, a tick does not run it again" '
 rm -f "$T/bin/graduation.mjs"
 
 # ---- DS-1979 AC9: a tick runs the Models routes' daily build and logs what it says. A fake stands in for it.
+link_bin "$B" "$T/bin"
 rm -f "$T/bin/models-routes.mjs"
 echo "import { appendFileSync } from 'node:fs'; appendFileSync('$T/routes.calls', process.argv.slice(2).join(' ') + '\\n'); console.log('Claude one: 5 listed, 3 scored');" > "$T/bin/models-routes.mjs"
 queue true '{}' '{}' g2; verdict "$NOTHING"
 out=$(DESK_USAGE_DIR="$T/routes-usage" tick)
-check "DS-1979 AC9: a tick on a computer with no Models data builds no routes" '[ ! -e "$T/routes.calls" ]'
+check "DS-1979 AC9: a tick on a computer with no Models data builds no routes" '[ ! -e "$T/routes.calls" ] && ! grep -q "ERR_" <<< "$out"'
 mkdir -p "$T/routes-usage/models/v1/acme"; echo '{}' > "$T/routes-usage/models/v1/acme/current.json"
 out=$(DESK_USAGE_DIR="$T/routes-usage" tick)
 check "DS-1979 AC9: a tick runs the day's build of the Models routes" '[ "$(cat "$T/routes.calls" 2>/dev/null)" = run ]'
