@@ -154,7 +154,9 @@ that local slot when none is. The maintenance window, the memory gate, the usage
 hold on every spawn still hold it. While it waits to start, the pass keeps why on the batch's red
 record (`base_red.repair_wait`); once it has waited past the pass interval, desk-q draws a red line
 and needs-you lists an item at the top, each naming the repair, how long the base has been red and
-why it has not started.
+why it has not started. The pass admits a repair only where a check the base is red on failed on the
+base's current head too. A head whose run is still going, was cancelled or cannot be read is waited
+on, a head that passed gets no repair, and the RED BASE line says which.
 
 ### Dependencies from Jira links
 
