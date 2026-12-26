@@ -260,6 +260,8 @@ const SEARCH = /^-(?:[nicEFGPwHhsovxa]+|[ABCm]\d+)$/;
 const ONE_FILE = { grep: [SEARCH, 1], egrep: [SEARCH, 1], fgrep: [SEARCH, 1], rg: [/^-(?:[nicFPwHsovxaN]+|[ABCm]\d+)$/, 1],
   jq: [/^-[rcMSej]+$/, 1], awk: [/^-F.+$/, 1], cut: [/^-[dfcb].+$/, 0], sort: [/^-[nrufb]+$/, 0], uniq: [/^-[cdu]+$/, 0] };
 const FILTERS = /^(?:head|tail|sort|uniq|[ef]?grep|rg|cut|tr|sed|awk|jq|cat|nl)$/;
+// `<commit>:<file>`. A commit may hold a colon in braces (`HEAD^{/fix: x}`, `main@{10:00}`).
+const COMMIT_FILE = /^(?!-)(?:[^\s:{]|\{[^}]*\})+:(.+)$/;
 function printedFile({ parts, dir }) {
   const [read, ...rest] = parts;
   if (!rest.every((p, i) => (i % 2 ? FILTERS.test(p[0]) : p === '|'))) return null;
@@ -267,7 +269,7 @@ function printedFile({ parts, dir }) {
   const program = run.split('/').at(-1);
   // A glob may be several files.
   const only = (file) => (file && !/[*?{]/.test(file) ? { file, folder: program === 'rg' } : null);
-  if (program === 'git') return only(args[0] === 'show' && args.length === 2 && /^[^\s:-][^\s:]*:(.+)$/.exec(args[1])?.[1]);
+  if (program === 'git') return only(args[0] === 'show' && args.length === 2 && COMMIT_FILE.exec(args[1])?.[1]);
   if (!Object.hasOwn(ONE_FILE, program)) return only(typedPath(readerFile([program, ...args]), dir));
   const [known, before] = ONE_FILE[program];
   // `-A 3` as `-A3`, so a count is never taken for a word.
@@ -465,7 +467,6 @@ function searchedFile(line, printed, searches) {
 // one told to write names its own way or to compare any two files, nor a `git show` of a file, which may be a patch.
 const PATCH = /^(?:-p|-u|-U\d*|--patch|--unified(?:=\d+)?)$/;
 const RENAMED = /^--(?:src-prefix|dst-prefix|no-index)\b/;
-const BLOB = /^(?!:[/!(^])[^:]*:/;
 function printsDiff({ parts: [[run = '', ...args]], alone }) {
   if (!alone || args.some((a) => RENAMED.test(a))) return false;
   const program = run.split('/').at(-1);
@@ -475,15 +476,18 @@ function printsDiff({ parts: [[run = '', ...args]], alone }) {
   const [sub, ...words] = args;
   if (sub === 'log') return words.some((w) => PATCH.test(w));
   const paths = words.indexOf('--');
-  if (sub === 'show') return !words.some((w, i) => (paths < 0 || i < paths) && !w.startsWith('-') && BLOB.test(w));
+  if (sub === 'show') return !words.some((w, i) => (paths < 0 || i < paths) && (COMMIT_FILE.test(w) || /^:(?![/!(^])/.test(w)));
   // Two paths, one outside the repo, are compared as any two files, and named less the `/` they start with.
   const given = words.slice(paths + 1).filter((w) => !w.startsWith('-'));
   return sub === 'diff' && !(given.length === 2 && given.some((w) => /^(?:\/|~|\.\.(?:\/|$))/.test(w)));
 }
-// Whether a command that is no such diff alone may have printed a diff among its `lines`, by its text, less what it
-// quotes, or by a hunk's first line, whole or cut. No line then shows where its key sat: it may be a diffed file's text.
-const RUNS_DIFF = /\bgit(?:\s+(?:--no-pager|-P|-[Cc]\s+\S+))*\s+(?:diff|show|format-patch|stash\s+show|log\b[^|;&\n]*\s(?:-p|-u|-U\d*|--patch))\b|\bgh\s+pr\s+diff\b|(?:^|[;&|(\n])\s*diff\s/;
-const holdsDiff = (command, lines) => RUNS_DIFF.test(command.replace(/'[^']*'|"[^"]*"/g, '""')) || lines.some((l) => /^@+ -\d+(?:,\d+)? [+-]\d/.test(l));
+// Whether a command that is no such diff alone, nor a search, may have printed a diff among its `lines`: its text speaks
+// of git or a diff anywhere, or a line is a hunk's first, whole or cut. No line then shows where its key sat, as it may
+// be a diffed file's text. A diff can be run in too many ways to tell which, so a mention is enough, but for one process
+// list and its filters, which run none.
+const holdsDiff = (command, run, lines) => (/\bgit|\bgh\b|diff|patch/i.test(command)
+  && !(run && /^(?:.*\/)?(?:ps|pgrep)$/.test(run.parts[0][0]) && run.parts.every((p, i) => i % 2 === 0 || p === '|')))
+  || lines.some((l) => /^@+ -\d+(?:,\d+)? [+-]\d/.test(l));
 // The file that each of `lines`, all that one diff alone (printsDiff) printed, is a part of, or null: only a line that
 // a hunk's own counts (`@@ -3,7 +3,8 @@`) cover. A merge's combined diff (`@@@`) names none. `prefixed` is whether git
 // was left to put its `a/` and `b/` before a name.
@@ -529,7 +533,7 @@ function keyOrigins(text, { command = '', run, file: printed = null, diff = fals
   if (printed && !printed.folder) return [`in the file ${shownPath(printed.file)}`];
   const out = new Set();
   const lines = text.split('\n');
-  if (!diff && !searches && holdsDiff(command, lines)) return [];
+  if (!diff && !searches && holdsDiff(command, run, lines)) return [];
   const diffed = diff ? hunkFiles(lines, !run.parts[0].includes('--no-prefix')) : null;
   for (const [at, line] of lines.entries()) {
     if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
