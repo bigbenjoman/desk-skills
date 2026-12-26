@@ -177,7 +177,7 @@ WSL, keep a terminal open).
 **§3 permissions it reads.** `git-push` and `pr-open` for each worker, `pr-merge-green` and
 `autopilot-merge` to merge, `worker-screenshots`, `worker-local-services` and
 `worker-dependency-install` for what a worker may run, plus `pr-images`, `pr-ready`,
-`jira-close-own-merged`, `merge-hold-routine` and `machine-reboot` for the steps around them. A
+`jira-close-own-merged`, `jira-close`, `merge-hold-routine` and `machine-reboot` for the steps around them. A
 permission that is not `yes` parks the ticket with the exact payload instead of acting; a merge you
 approved once for the whole batch at the ask-once stage also counts.
 

@@ -2,7 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideDoneWhen } from '../desk/bin/pass/done-when.mjs';
-import { decideTrackerDone } from '../desk/bin/pass/tracker-done.mjs';
+import { decideTrackerDone, fixOnDefault } from '../desk/bin/pass/tracker-done.mjs';
 import { doneWhen } from '../desk/bin/done-when.mjs';
 import { shipTimes } from '../desk/bin/ship-times.mjs';
 let fails = 0;
@@ -147,6 +147,40 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   t('DS-1166: at merge, on the default branch, the tracker Done step still moves it', moves(plain), ['T-24 31']);
   const old = tdrive(tsnap(merged('T-25', { done_when: '2026-11-01T00:00:00.000Z' })));
   t('DS-1166: a hold made on an earlier merge does not hold this one', moves(old), ['T-25 31']);
+}
+
+// DS-1976: a ticket finished with no PR as already fixed closes under §3 jira-close, once the fix is on the
+// default branch, whatever §4 Done when says.
+{
+  const fixed = (key, fields = {}) => ({ key, state: 'done', result: { pr: null }, tracker_done: 'due', already_fixed: { pr: 3010 }, ...fields });
+  const run = (tk, { at = { ok: true, on: true, commit: 'c'.repeat(40) }, open = [], snapFields = {} } = {}) => {
+    let status = 'To Do';
+    return runSteps({ name: 'tracker Done step', decide: decideTrackerDone, report: { failed: [] },
+      snapshot: () => ({ tickets: { [tk.key]: tk }, tracker: new Set([tk.key]), dry: false, repo: 'o/r', now: NOW, comment: 'yes', commentRow: 'jira-comment', close: 'no', closeRow: 'jira-close-own-merged', fixClose: 'yes', fixCloseRow: 'jira-close', done: 'Done', mode: 'merge', child: false, ...snapFields }),
+      handlers: { set: () => {}, report: () => {}, out: () => {}, ask: () => {}, 'close-issues': () => {}, 'post-once': () => ({ ok: true, posted: true }), status: () => ({ ok: true, status }),
+        'open-prs': () => ({ ok: true, prs: open }), 'fix-on-default': () => at, transitions: () => ({ ok: true, list: [{ id: '31', to: 'Done' }] }), transition: () => { status = 'Done'; return { ok: true }; } } });
+  };
+  const bodies = (as) => as.filter((a) => a.type === 'post-once').map((a) => a.body);
+  const asked = (as) => as.filter((a) => a.type === 'ask').length;
+  t('DS-1976 it is moved under Done when production too, not held for a deployment', moves(run(fixed('T-30'), { snapFields: { mode: 'production' } })), ['T-30 31']);
+  const sha = run(fixed('T-31', { already_fixed: { commit: 'abf579d6a' } }));
+  t('DS-1976 AC2 a fix named by commit is moved, its comment linking the commit', [moves(sha), bodies(sha)],
+    [['T-31 31'], ['Already fixed by commit abf579d6a: https://github.com/o/r/commit/abf579d6a. Moved to Done. (T-31/desk-autopilot already fixed by commit abf579d6a)']]);
+  const unread = run(fixed('T-32'), { at: { ok: false, out: 'HTTP 502' } });
+  t('DS-1976 a fix that could not be read leaves it due for the next pass', [moves(unread), sets(unread), lines(unread, 'failed').length], [[], [], 1]);
+  const vague = run(fixed('T-33', { already_fixed: { unread: 'DS-1921' } }));
+  t('DS-1976 one naming nothing desk can read is put to the person once', [moves(vague), sets(vague), asked(vague)], [[], [`T-33 tracker_done=${NOW}`], 1]);
+  const parked = run(fixed('T-34', { state: 'parked' }));
+  t('DS-1976 AC4 one parked since is not moved, and stays owed', [moves(parked), sets(parked)], [[], []]);
+  t('DS-1976 another PR open on the key holds the close', moves(run(fixed('T-35'), { open: [44] })), []);
+
+  const MC = 'd'.repeat(40);
+  const on = (fix, pr, git = {}) => fixOnDefault(fix, { branch: 'main', readPr: (n, said) => (typeof pr === 'function' ? pr(said) : pr), git: (cmd) => ({ ok: true, ...git[cmd] }) });
+  t('DS-1976 a PR merged into the default branch is on it', on({ pr: 1 }, { state: 'MERGED', base: 'main', merge_commit: MC }), { ok: true, on: true, commit: MC });
+  t('DS-1976 one merged into another branch is, once its merge commit is', [{}, { 'merge-base': { ok: false, code: 1 } }].map((g) => on({ pr: 1 }, { state: 'MERGED', base: 'epic/x', merge_commit: MC }, g).on), [true, false]);
+  t('DS-1976 a commit git does not know is not on it', on({ commit: 'abf579d6a' }, null, { 'merge-base': { ok: false, code: 128 } }), { ok: true, on: false, why: 'commit abf579d6a is not on main' });
+  t('DS-1976 a failed fetch, or a failed PR read, is unread', [on({ commit: 'abf579d6a' }, null, { fetch: { ok: false, out: 'x' } }).ok, on({ pr: 1 }, (w) => { w.failed('HTTP 502'); return null; }).ok], [false, false]);
+  t('DS-1976 a PR GitHub does not have is not on it', on({ pr: 1 }, (w) => { w.failed('GraphQL: Could not resolve to a PullRequest with the number of 1.'); return null; }).on, false);
 }
 
 // Each line asking for a move or a check by hand is the step of whoever has the ticket (pass/causes.mjs saidCause).

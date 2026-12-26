@@ -1089,7 +1089,7 @@ import {
   decideTicketless,
   repoOwners,
 } from './pass/ticketless-prs.mjs';
-import { decideTrackerDone } from './pass/tracker-done.mjs';
+import { decideTrackerDone, fixOnDefault } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import { triageBrief } from './pass/triage-brief.mjs';
 import { baseMoveHandlers } from './pass/unblock-run.mjs';
@@ -8639,7 +8639,7 @@ runSteps({
   snapshot: () => ({
     tickets: queue().tickets, dry: DRY, repo: GH_REPO, now: new Date().toISOString(), tracker: onTracker(),
     comment: E.permission('jira-comment'), commentRow: E.permissionKey('jira-comment'),
-    close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'),
+    close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'), fixClose: E.permission('jira-close'), fixCloseRow: E.permissionKey('jira-close'),
     move: E.permission('jira-transition'), moveRow: E.permissionKey('jira-transition'),
     done: String(E.configValue('done-state') ?? '').trim(), review: String(E.configValue('review-state') ?? '').trim(),
     inProgress: String(E.configValue('in-progress-state') ?? '').trim(),
@@ -8649,7 +8649,7 @@ runSteps({
   }),
   decide: decideTrackerDone,
   handlers: {
-    ...DONE_HANDLERS,
+    ...DONE_HANDLERS, 'fix-on-default': (a) => fixOnDefault(a.fix, { readPr: readPrStatus, git: (...args) => shOut('git', ['-C', MAIN, ...args]), branch: REPO_DEFAULT }),
     out: (a) => out.push(a.line),
     ask: (a) => {
       try { addAsk(E.repoStateOf(STATE), a.text, Date.now(), { on: a.key }); sayWait(whoseKey(a.key), `${a.key}: ${a.text}; on needs-you`); }

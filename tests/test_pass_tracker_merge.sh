@@ -720,6 +720,57 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1216 AC2 so does one the merge driver merged and left where it was" '! grep -q "^transition DD-8" "$T/dd-calls" && [ "$(jq "[.asks[] | select(.text | contains(\"desk-jira transition DD-8\"))] | length" "$T/state-dd/asks.json")" = 1 ]'
 check "DS-1216 AC2 and it is asked once: the step is no longer due" '[ "$(field DD-4 tracker_done)" != "\"due\"" ] && [ "$(jq "[.asks[] | select(.text | contains(\"DD-4\"))] | length" "$T/state-dd/asks.json")" = 1 ]'
 
+# ---- DS-1976: a ticket whose worker finished with no PR because the default branch already has the fix
+# FX-1 replays DS-1947: its worker's DONE names no PR, the ticket is To Do, and PR #3010, merged into main,
+# had fixed it. FX-2 names an open PR. FX-3 finished with no PR for another reason, and FX-4 parked.
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+case "\$*" in
+  "pr view 3010 "*) echo '{"state":"MERGED","url":"https://github.com/acme/widgets/pull/3010","baseRefName":"main","mergedAt":"2026-12-25T02:48:00Z","mergeCommit":{"oid":"$MC"},"statusCheckRollup":[]}' ;;
+  "pr view 3011 "*) echo '{"state":"OPEN","url":"https://github.com/acme/widgets/pull/3011","baseRefName":"main","statusCheckRollup":[]}' ;;
+  "pr list "*) echo '[]' ;;
+  *) exit 1 ;;
+esac
+EOF
+cat > "$T/stub/desk-jira" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/fx-calls"
+case "\$1" in
+  comment) echo "\$3" > "$T/fx-said-\$2" ;;
+  get) [ -f "$T/fx-done-\$2" ] && s=Done || s="To Do"; printf '{"key":"%s","fields":{"status":{"name":"%s"}}}\n' "\$2" "\$s" ;;
+  transitions) printf '11\tTo Do\t-> To Do\n31\tDone\t-> Done\n' ;;
+  transition) touch "$T/fx-done-\$2" ;;
+  search) echo '{"issues":[]}' ;;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/gh" "$T/stub/desk-jira"
+fxconfig(){
+  ddconfig no
+  sed -e "s#^\(| \`jira-comment\` .*\)\$#\1\\
+| \`jira-close\` | Close any other way | \`yes\` | \`$1\` |#" -e 's/DD-\[0-9\]/FX-[0-9]/' "$T/config-dd.md" > "$T/config-fx.md"
+}
+fxrun(){ q add "$1"; q set "$1" state=running session_id=gone lane=A "branch=fix/$1"; { say "$2"; result_event; } > "$T/state-fx/logs/$1.log"; }
+fxconfig yes
+export DESK_CONFIG="$T/config-fx.md" DESK_QUEUE="$T/queue-fx.json" DESK_AUTOPILOT_STATE="$T/state-fx"
+mkdir -p "$T/state-fx/logs"; : > "$T/fx-calls"; q init fx
+fxrun FX-1 "AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#3010"
+fxrun FX-2 "AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#3011"
+fxrun FX-3 "AUTOPILOT_DONE: pr=none jira=To Do"
+fxrun FX-4 "AUTOPILOT_PARK: which colour?"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1976 AC1/AC2/AC5 the DS-1947 outcome is moved to Done under jira-close, with a comment naming the fixing PR" \
+  '[ "$(field FX-1 state)" = "\"done\"" ] && grep -qx "transition FX-1 31" "$T/fx-calls" && grep -qF "Already fixed by PR #3010: https://github.com/acme/widgets/pull/3010, merge commit $MC" "$T/fx-said-FX-1" && echo "$out" | grep -qF "FX-1 already fixed by PR #3010 → tracker: moved it from To Do to Done, and commented what fixed it (§3 jira-close)" || { echo "     calls: $(tr "\n" "," < "$T/fx-calls")"; false; }'
+check "DS-1976 one whose named PR has not merged is not moved, and is put to the person" \
+  '! grep -qE "^(transition|comment) FX-2" "$T/fx-calls" && [ "$(jq "[.asks[] | select(.text | contains(\"already fixed by PR #3011, but PR #3011 is open, not merged\"))] | length" "$T/state-fx/asks.json")" = 1 ]'
+check "DS-1976 AC4 a no-PR finish naming no fix, and a parked ticket, are not moved" '[ "$(field FX-3 state)" = "\"done\"" ] && [ "$(field FX-4 state)" = "\"parked\"" ] && ! grep -qE "^(transition|comment) FX-[34]" "$T/fx-calls"'
+: > "$T/fx-calls"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1976 and the next pass makes no step again" '! grep -qE "^(transition|comment) FX-" "$T/fx-calls"'
+fxconfig ask; fxrun FX-5 "AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#3010"; : > "$T/fx-calls"; out=$(node "$B/pass.mjs" 2>&1); out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1976 AC3 with jira-close not yes, one needs-you item names the ticket, the fixing PR and the move" \
+  '! grep -qE "^(transition|comment) FX-5" "$T/fx-calls" && [ "$(jq "[.asks[] | select(.text | (contains(\"FX-5 was already fixed by PR #3010\") and contains(\"jira-close is\") and contains(\"desk-jira transition FX-5\")))] | length" "$T/state-fx/asks.json")" = 1 ]'
+q requeue FX-2; check "DS-1976 a requeued ticket is no longer already fixed" '[ "$(field FX-2 already_fixed)" = null ] && [ "$(field FX-2 tracker_done)" = null ]'
+
 # ---- DS-1458: a park the routed steps route to another person is theirs for the rest of the pass.
 # RT-1 is the person's, parked on a design call with a recommended option the pass may take (§3
 # autopilot-judgement yes). The routed steps run first and route it to the Designer (§3 jira-route yes);
