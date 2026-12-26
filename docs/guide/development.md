@@ -45,7 +45,9 @@ date, suites, job count, wall and CPU seconds, the load average at its start, it
 it, and how many suites `related.sh` left for CI (`left_for_ci`). Every lock wait is in the lease log (`~/.desk-autopilot/machine/leases.log.jsonl`) too: a
 `queued` line as a run starts to wait, then its `grant` or `gave-up` line, each with the class, the
 worktree, the seconds waited, how many other runs wait, the one-minute load average, the free memory
-percentage and the compressed memory in GB (a reading that fails is left `null`). A suite that fails
+percentage and the compressed memory in GB (a reading that fails is left `null`). With the slot lease
+kind on, a run that fell back to the lock files names why in `fallback` (`store unreadable: …` or
+`broker failed: …`), and in `leases_unread` why it could not count the held leases there. A suite that fails
 runs once more: passing then, the run passes, the suite's report shows its first run's failure, and
 the summary names it under `flaked:` (CI's `tests` job prints each shard's); failing again, the run
 fails with both runs printed. `test_compare_pass.sh` is never retried. `run.sh` finds every `tests/test_*.sh` and `tests/test_*.mjs` itself, so a new suite
