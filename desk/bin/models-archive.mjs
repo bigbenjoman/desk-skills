@@ -241,17 +241,28 @@ export async function takeWeekly(options = {}) {
 const USAGE = `usage: models-archive.mjs take [--model <name> [--publisher <name>] [--weights <open|closed>] [--licence <licence>]]...
          [--terms <usage terms>] [--attribution <credit>] [--rights-until <YYYY-MM-DD>]
        models-archive.mjs run`;
+const refused = () => { console.error(USAGE); return 2; };
+// What each subcommand runs, given the flags after it. -> exit code
+export const SUBCOMMANDS = {
+  async take(given) {
+    const { owner, state } = sessionOwner();
+    if (!owner) throw new Error(state === 'absent' ? 'this computer holds no Models data yet: import a set of scores first' : `whose Models data to add to is not known: write the owner's name in ${tilde(join(deskConfigRoot(), 'models-owner'))}`);
+    const got = await takeArchive(owner, given), failed = ['refused', 'none', 'incomplete'].includes(got.status);
+    for (const line of linesOf(got)) (failed ? console.error : console.log)(line);
+    return failed ? 1 : 0;
+  },
+  async run(given) {
+    if (Object.keys(given).length > 1 || given.details.length > 0) return refused();
+    const got = await takeWeekly();
+    if (got) console.log(linesOf(got).join('\n'));
+    return 0;
+  },
+};
 async function main(argv) {
   const { words: [cmd, ...more], given } = argsOf(argv) ?? { words: [] };
   // The copy itself says its day and version, and this computer whose data it is.
-  const flags = given && (Object.keys(given).length > 1 || given.details.length > 0);
-  if (!['take', 'run'].includes(cmd) || more.length || (cmd === 'run' && flags) || ['date', 'version', 'owner'].some((k) => Object.hasOwn(given, k))) { console.error(USAGE); return 2; }
-  if (cmd === 'run') { const got = await takeWeekly(); if (got) console.log(linesOf(got).join('\n')); return 0; }
-  const { owner, state } = sessionOwner();
-  if (!owner) throw new Error(state === 'absent' ? 'this computer holds no Models data yet: import a set of scores first' : `whose Models data to add to is not known: write the owner's name in ${tilde(join(deskConfigRoot(), 'models-owner'))}`);
-  const got = await takeArchive(owner, given), failed = ['refused', 'none', 'incomplete'].includes(got.status);
-  for (const line of linesOf(got)) (failed ? console.error : console.log)(line);
-  return failed ? 1 : 0;
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || more.length || ['date', 'version', 'owner'].some((k) => Object.hasOwn(given, k))) return refused();
+  return SUBCOMMANDS[cmd](given);
 }
 
 if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`models-archive: ${e.message}`); process.exitCode = 1; });
