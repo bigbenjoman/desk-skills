@@ -353,6 +353,14 @@ three('exhausted', {}, ONE);
 out = await pass();
 claimT('once a provider can take them, one starts there and the other two keep their claim', [NEW3.filter((k) => queue().tickets[k].login?.go?.name === 'plus').length, marks(), beside()[1]], [1, Array(3).fill(null), 2]);
 
+three('exhausted', { login: GO_LOGIN }, ONE);
+rmSync(goKey);
+out = await pass();
+claimT('three that once ran on the other provider, its key gone, claim none', [beside(), marks()], [FREE, Array(3).fill(SPENT_MARK)]);
+writeFileSync(goKey, 'sk-go\n', { mode: 0o600 });
+out = await pass();
+claimT('and with its key back one starts and the other two claim their slots again', [marks(), beside()[1]], [Array(3).fill(null), 2]);
+
 three('exhausted', { result: { pr: 9 } });
 out = await pass();
 claimT('nor do three with a PR and no stage to resume, which no other provider takes', [beside(), NEW3.map((k) => calls(k).length)], [FREE, [0, 0, 0]]);
@@ -372,6 +380,21 @@ env.DESK_PASS_LIMIT_MS = '1';
 out = await pass();
 claimT('nor in a later pass that stops before it', beside(), FREE);
 delete env.DESK_PASS_LIMIT_MS;
+
+// The pass credit is back in reads the mark it cleared: a higher priority still holds the file it shares.
+const plainConfig = readFileSync(CONFIG, 'utf8');
+world('on', 'active');
+writeFileSync(CONFIG, `${readFileSync(CONFIG, 'utf8').trimEnd()}\n| Queue order: priority | \`soft\` | \`soft\` |\n`);
+const setup = join(deskHome, 'bin', 'setup-worktree.sh'), plainSetup = readFileSync(setup, 'utf8');
+writeFileSync(setup, 'if [ "$2" = Y-1 ]; then echo "fatal: setup refused" >&2; exit 1; fi; mkdir -p "$WT_DIR/$2"; echo "[setup-worktree] worktree=$WT_DIR/$2"; echo "[setup-worktree] branch=$3"\n');
+writeFileSync(QF, JSON.stringify({ ...queue(), concurrency: 2, tickets: Object.fromEntries(['Y-1', 'Y-2'].map((k) => [k, { ...NEW(k), usage_paused: SPENT_MARK }])) }));
+mkdirSync(join(state, 'triage'), { recursive: true });
+for (const [k, priority] of [['Y-1', 'Highest'], ['Y-2', 'Low']]) writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ key: k, priority, files_in_scope: ['src/one.ts'] }));
+out = await pass();
+claimT('with the credit back, a ticket sharing a file waits for the higher priority that did not start', queue().tickets['Y-2'].state, 'triaged');
+for (const k of ['Y-1', 'Y-2']) rmSync(join(state, 'triage', `${k}.json`));
+writeFileSync(setup, plainSetup);
+writeFileSync(CONFIG, plainConfig);
 
 // A supervised standing batch on Jira with a slot free and nothing to start asks for candidates.
 const asked = () => JSON.parse(readFileSync(join(state, 'passes.jsonl'), 'utf8').trim().split('\n').at(-1)).free_slot;

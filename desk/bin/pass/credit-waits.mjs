@@ -9,7 +9,7 @@ import { creditKind, creditType } from '../usage-limit.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
 import { pinnedToTokenPass, recordedVendor } from '../worker-policy.mjs';
-import { offPinSub, recordedGate } from './limit-chain-run.mjs';
+import { offPinSub, startDecides } from './limit-chain-run.mjs';
 import {
   creditBack,
   creditMark,
@@ -44,7 +44,12 @@ const refusing = (ctx) => (pinnedToTokenPass(ctx.repoSub) && ctx.repoGo?.why ? c
 export const newWorkWaits = (ctx, moved) => !!refusing(ctx) && !moved;
 const spentMark = (gate) => creditMark(creditType(TP), gate.resetsAt ?? null);
 const sameMark = (t, mark) => JSON.stringify(t.usage_paused ?? null) === JSON.stringify(mark);
-const setMark = (ctx, t, mark) => { if (!sameMark(t, mark)) ctx.q('set', t.key, `usage_paused=${JSON.stringify(mark)}`); };
+// On `t` as well as its row: the rest of the pass reads this same ticket (shared.mjs startsSoonOf).
+const setMark = (ctx, t, mark) => {
+  if (sameMark(t, mark)) return;
+  ctx.q('set', t.key, `usage_paused=${JSON.stringify(mark)}`);
+  t.usage_paused = mark;
+};
 
 // Before the candidates are read. `pin` is limit-chain-run.mjs pinBefore's, `moved` chainAfter's, `worktrees`
 // the folder that holds each ticket's. A ticket waits where its next session would run on the pin, by the
@@ -73,17 +78,14 @@ export async function creditWaits(ctx, pin, moved, tickets, worktrees) {
       continue;
     }
     // One that can start claims its slot again. A resume keeps its limit's name, which its start says, and one
-    // on another provider its known reset, which nothing here asked about.
+    // on another provider its known reset, which nothing here asked about. The mark `pinRefused` left stands on
+    // one only its start can tell from the pin's new work: a loop that stops before it would leave it claiming.
     if (toResume(t)) { if (waitsForCredit(t) && (asked || t.usage_paused.resets_at == null)) setMark(ctx, t, creditBack(t.usage_paused)); }
-    else if (creditKind(t.usage_paused?.type) && !(refused && startedOver(ctx, pin, t))) setMark(ctx, t, null);
+    else if (creditKind(t.usage_paused?.type) && !(refused && startDecides(ctx, pin, moved, t, worktrees))) setMark(ctx, t, null);
   }
   return waits;
 }
 
-// Whether ticket `t`, started on another provider, is one whose round only its start can tell from new work,
-// which is the pin's again (limit-chain-run.mjs stagePick): the mark `pinRefused` left on it stands, since a
-// loop that stops before it would leave it claiming a slot.
-const startedOver = (ctx, pin, t) => !!recordedGate(ctx, pin, t) && !toHandoff(t) && !fixing(t);
 // The spawn loop's ticket `t`, refused by the pin after it was a candidate: marked as creditWait marks one.
 export function pinRefused(ctx, t) {
   const gate = refusing(ctx);

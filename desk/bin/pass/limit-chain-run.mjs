@@ -189,8 +189,16 @@ export function laterStart(ctx, pin, t, worktrees) {
   const gate = recordedGate(ctx, pin, t);
   return gate && runsLater(gate, chainFacts(t, worktrees)) ? recordedPick(ctx, gate, t.key) : undefined;
 }
-const runsLater = (gate, is) => is.handoff || is.fixing || is.later || (is.pr && is.kept && !gate.why);
-export const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
+const laterFor = (is) => is.handoff || is.fixing || is.later;
+const runsLater = (gate, is) => laterFor(is) || (is.pr && is.kept && !gate.why);
+// Whether only ticket `t`'s start can tell which provider it runs on: laterStart picks its recorded one for
+// its PR and kept worktree alone, and stagePick may give it back to the pin.
+export function startDecides(ctx, pin, moved, t, worktrees) {
+  const gate = recordedGate(ctx, pin, t);
+  const is = chainFacts(t, worktrees);
+  return !!gate && !laterFor(is) && runsLater(gate, is) && !takesMoved(moved, t, is);
+}
+const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
 // The spawn loop's pick `pick` once the start's `stage` is known (null is Stage 0): a later stage of a ticket
 // that started on another endpoint provider is that provider's, waiting where it refuses a start, and any
 // other start is freshPick's.
