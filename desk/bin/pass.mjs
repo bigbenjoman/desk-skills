@@ -676,7 +676,7 @@ import {
   withUnstarted as markUnstarted,
 } from './never-started.mjs';
 import {
-  newHolds,
+  holdFields, newHolds,
   writeHoldAsks,
 } from './new-holds.mjs';
 import {
@@ -8684,7 +8684,7 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
     const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, read: () => heldAt(s.pr), waitOf: (hold, held) => SO.heldWait(REPO_SLUG, { hold, t: held, rec: triageRec(t.key) }) });
     if (!r || DRY) continue;
     const record = writeHoldAsks(STATE, r, (what, e) => askFailed(t, what, e));
-    q('set', t.key, `hold_read=${JSON.stringify(record)}`,...(r.changed ? [`new_holds=${JSON.stringify(r.holds)}`] : []));
+    q('set', t.key, ...holdFields(r, record));
     t.new_holds = r.holds;
     if (r.line) out.push(r.line);
   }

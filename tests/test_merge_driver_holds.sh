@@ -76,6 +76,7 @@ tworow(){ sed -e "s/| Merge holds | \`none\` |/| Merge holds | \`infra\/**: a co
 COUNTS="merge hold: a code owner must approve it (no CODEOWNERS on main, so held) — infra/**, 1 file(s), e.g. infra/main.tf (and 1 more merge hold(s))"
 tworow "needs an approving review"
 check "DS-1861 AC1 two holds that each want an approval are recorded as wanting only that" '[ "$(qf T-53 .merge_blocked)" = "$COUNTS" ] && [ "$(qf T-53 .merge_blocked_approval)" = true ]'
+check "DS-1938 AC1 with the commit it was read at" '[ "$(qf T-53 .merge_blocked_head)" = "$SHA52" ]'
 tworow "workflow change"
 check "DS-1861 AC1 the same note at the same commit, counting a hold that wants more, is recorded as not" '[ "$(qf T-53 .merge_blocked)" = "$COUNTS" ] && [ "$(qf T-53 .merge_blocked_approval)" = false ]'
 

@@ -95,7 +95,8 @@ const file = (n, ext = 'json') => '$T/ep/' + n + '.' + ext;
 if (a[0] === 'pr' && a[1] === 'list' && fs.existsSync('$T/ep/list.held')) { console.error('desk gh wrapper: this background read was not sent'); process.exit(75); }
 if (a[0] === 'pr' && a[1] === 'view' && fs.existsSync(file(a[2]))) {
   const p = JSON.parse(fs.readFileSync(file(a[2]), 'utf8'));
-  console.log(at('--jq') === '.state' ? p.state : JSON.stringify(p));
+  const want = a.includes('--json') ? at('--json').split(',') : []; // as gh does, only the fields asked for
+  console.log(at('--jq') === '.state' ? p.state : JSON.stringify(Object.fromEntries(want.filter((k) => k in p).map((k) => [k, p[k]]))));
 } else if (a[0] === 'pr' && a[1] === 'create') {
   if (fs.existsSync('$T/ep/create.fail')) { console.error('GraphQL: Resource not accessible by integration'); process.exit(1); }
   fs.writeFileSync(file(300), JSON.stringify({ state: 'OPEN', isDraft: a.includes('--draft'), headRefOid: 'e'.repeat(40) }));

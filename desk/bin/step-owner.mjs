@@ -130,8 +130,14 @@ export function holdApproval(note) {
 }
 // The merge holds read on ticket t's PR, as notes: the merge driver's, which names one hold and counts the rest,
 // and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver
-// tries no draft, so on one its note is from before and is left out.
-const holdsOn = (t) => [t.pr_status?.isDraft === true ? null : t.merge_blocked, samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read.hold : null].filter((n) => parseHoldNote(n));
+// tries no draft, so on one its note is from before and is left out. The pass's is left out where the driver has
+// since recorded, at the same commit, that every hold wants only an approval: §4 Merge holds changed between them.
+// The pass's write clears merge_blocked_head, so one that is set is the driver's later read.
+function holdsOn(t) {
+  const driver = t.pr_status?.isDraft === true ? null : t.merge_blocked, read = samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read : null;
+  const outdated = parseHoldNote(driver) && t.merge_blocked_approval === true && !!read?.head && t.merge_blocked_head === read.head;
+  return [driver, outdated ? null : read?.hold].filter((n) => parseHoldNote(n));
+}
 const beyondApproval = (t) => holdsOn(t).find((n) => !holdApproval(n)) ?? null;
 // The hold ticket t's PR is judged by: one that wants more than an approval, else any. null with none.
 export const holdNote = (t) => beyondApproval(t) ?? holdsOn(t)[0] ?? null;
