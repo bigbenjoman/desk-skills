@@ -1,4 +1,4 @@
-// The fixture test_token_pass_pin.mjs and test_token_pass_slots.mjs run pass.mjs against: a repo pinned to Token Pass.
+// The fixture test_token_pass_pin.mjs, test_token_pass_base.mjs and test_token_pass_slots.mjs run pass.mjs against: a repo pinned to Token Pass.
 // The real pass.mjs against a local stand-in for Vercel's credits read (vercel-gateway.mjs) and a stub
 // spawn-worker.sh that asks the real worker policy, as the real one does, and records what it was given.
 // A throwaway HOME: nothing reads this computer's subscriptions, and nothing reaches Vercel or OpenCode.
@@ -149,6 +149,26 @@ export const crowd = async (answer, number, rows, extra = {}, live = []) => {
   });
 };
 export const runningNow = () => Object.values(queue().tickets).filter((x) => x.state === 'running').length;
+
+export const finish = (k) => { const q = queue(); q.tickets[k].state = 'done'; writeFileSync(QF, JSON.stringify(q)); };
+
+// Whether the queue held a slot claim at any time while `run`'s pass ran: the pass clears its own as it ends.
+export const claims = async (run) => {
+  let seen = false;
+  const watch = setInterval(() => { try { seen ||= !!queue().slot_claim; } catch { /* between writes */ } }, 3);
+  await run();
+  clearInterval(watch);
+  return seen;
+};
+
+// What another repo and a sibling batch, each wanting 3 workers on a machine and a repo of 3, may start beside
+// this batch by the real counts of its queue: the slots it is ready to fill, and the slots left to each.
+export const beside = () => JSON.parse(spawnSync('node', ['--input-type=module', '-e', `import { borrowPlan, otherBatches, repoBudget } from ${JSON.stringify(join(BIN, 'borrow.mjs'))};
+const others = otherBatches({ self: '/none' }), last = new Date().toISOString();
+const plan = borrowPlan({ on: true, share: 3, cap: 9, running: 0, wanted: 3, others, machine: 3, slug: 'acme__other', last });
+console.log(JSON.stringify([others[0].live, others[0].ready, plan.slots, repoBudget({ batch: 'sibling', running: 0, wanted: 3, last, cap: 3, batches: others }).room]));`], { env, encoding: 'utf8' }).stdout);
+
+export const claimT = (name, got, want) => { const was = fails; t(`DS-1762 ${name}`, got, want); if (fails > was) console.log(out); };
 
 // Ends the suite: the stand-in stopped, and what failed counted.
 export function end() {
