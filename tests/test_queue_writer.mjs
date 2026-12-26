@@ -363,6 +363,25 @@ for (const state of ['MERGED', 'CLOSED']) {
     t('DS-1216 and the next pass\'s record of it names the PR and owes the Done step', `${rec.status} ${r.merge?.pr} ${r.tracker_done} ${r.merged_at}`, '0 442 due 2026-11-02T02:20:59Z');
     t('DS-1216 after which an archiving flush archives it only once that step is made', lw.flush({ archive: true }).archived.length, 0);
   }
+  // DS-1951: done by another ticket's PR, its own PR fields cleared, with that PR's merge as its merged_at.
+  {
+    const by = { state: 'done', result: { pr: null, summary: 'done by PR #880, not its own' }, draft_pr: null, done_by: { pr: 880, why: 'x' }, merged_at: '2026-12-10T18:30:00Z' };
+    const alone = (more) => archivable({ tickets: { D: tk('D', { ...by, ...more }) } }, 'D');
+    const behind = (more) => archivable({ tickets: { D: tk('D', by), W: tk('W', more) } }, 'D');
+    t('DS-1951 AC1 a ticket done by another\'s merged PR is archived with no PR of its own', alone({}), true);
+    t('DS-1951 AC1 nor does one with no result recorded at all throw', alone({ result: undefined }), true);
+    t('DS-1951 AC1 a status still naming its old PR does not keep it', alone({ pr_status: { pr: 879, state: 'OPEN' } }), true);
+    t('DS-1951 AC2 it stays while a live ticket points at it, by any hold or merge gate',
+      ['held_by', 'held_outside', 'merge_after', 'merge_order'].map((f) => behind({ [f]: 'D' })).join(), 'false,false,false,false');
+    t('DS-1951 AC2 and not for one that points elsewhere', behind({ held_by: 'E' }), true);
+    t('DS-1951 AC3 with no record of what finished it, or of when that merged, it is refused',
+      [alone({ done_by: null }), alone({ done_by: null, merged_at: null }), alone({ merged_at: null })].join(), 'false,false,false');
+    t('DS-1951 one not done, or with a step still owed, is refused',
+      [alone({ state: 'parked' }), alone({ tracker_done: 'due' }), alone({ done_when: 'due' }), alone({ follow_on: ['x'] })].join(), 'false,false,false,false');
+    const of = fixture({ version: 1, batch: 'b', tickets: { D: tk('D', by), A: tk('A') } });
+    t('DS-1951 AC4 one already in a queue moves on the next archiving flush', queueWriter(of).flush({ archive: true }).archived.join(), 'D');
+    t('DS-1951 AC4 and is read back by key as done by that PR', `${Object.keys(read(of).tickets).join()} ${readQueue(of).tickets.D?.done_by?.pr}`, 'A 880');
+  }
   // #1312: a blocker merged once and gone round again (requeued: waiting for its worker, or done again on a
   // PR its status reads open after that merge) is still to merge, so a new hold is laid behind it.
   const merged = { merged_at: '2026-11-02T02:20:59Z' };
