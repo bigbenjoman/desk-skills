@@ -1,7 +1,7 @@
 // Preloading: the reads of the screen about to be opened, put in the window's store (resources.js)
 // before it is, from signals the window already has: the Inbox items either side of the
-// one open, a Queue's rows on screen, a row the pointer rests on or keyboard focus lands on, a ticket page's PR tab and a red
-// check's log, and a notification's item.
+// one open, a Queue's rows on and near the screen, a row the pointer rests on or keyboard focus lands on,
+// a ticket page's PR tab and a red check's log, and a notification's item.
 //
 // Each read carries X-Desk-Preload, which the server answers from local state and the GitHub mirror only
 // (desk/bin/desk-ui-preload.mjs): never a live gh or Jira call, never a needs-you list run. One read goes
@@ -17,10 +17,10 @@ export const PRELOAD_HEADER = 'X-Desk-Preload';
 export const HOVER_MS = 80;
 // How long a screen's list of preloads must stay put before its reads start.
 export const SETTLE_MS = 30;
-// How long a list's rows on screen must stay put before their pages are preloaded.
-export const ROWS_SETTLE_MS = 100;
+// A list's rows are looked at for pages to preload at most this often: at once when drawn, then as it scrolls.
+const ROWS_EVERY_MS = 100;
 // How many ticket pages one read asks for, the server's limit (desk-ui-preload.mjs PAGES_MAX).
-export const PAGES_MAX = 40;
+const PAGES_MAX = 80;
 // How long preloading pauses once the server says its CPU budget for the hour is spent.
 export const BUDGET_PAUSE_MS = 5 * 60 * 1000;
 
@@ -197,22 +197,25 @@ export function usePreload(get, paths, snapshot, again = null) {
 }
 
 // The ticket pages the rows on screen in the list at `box` (a ref) open, named in `data-preload`, are
-// preloaded together, so one is held before the pointer reaches its row: a read of one started as the
-// pointer rests takes longer than the click after it. Read as rows come on screen (drawn, scrolled to),
-// and again every FRESH_MS while the window is visible.
+// preloaded together, with those of the rows up to a window's height above and below, so one is held before
+// the pointer reaches its row, one just scrolled to included: a read of one started as the pointer rests
+// takes longer than the click after it. Read as rows are drawn or scrolled to, and those on screen again
+// every FRESH_MS while the window is visible.
 export function useRowPages(box, get, snapshot) {
   const now = useRef(null);
   now.current = { get, snapshot };
   const look = useRef(null);
   useEffect(() => {
     const ctrl = new AbortController(), asked = new Map();
-    let timer = null;
+    let timer = null, last = -Infinity;
     const read = (again) => {
       if (document.hidden || !box.current || !preloading()) return;
-      const shown = [...box.current.querySelectorAll('[data-preload]')].filter((el) => { const r = el.getBoundingClientRect(); return r.bottom >= 0 && r.top <= window.innerHeight; });
-      preloadPages(now.current.get, shown.map((el) => el.dataset.preload), now.current.snapshot, ctrl.signal, { asked, again });
+      const rows = [...box.current.querySelectorAll('[data-preload]')].map((el) => ({ path: el.dataset.preload, at: el.getBoundingClientRect() }));
+      const within = (px) => rows.filter(({ at }) => at.bottom >= -px && at.top <= window.innerHeight + px).map((r) => r.path);
+      // Those on screen first, for a list that takes more than one read.
+      preloadPages(now.current.get, again ? within(0) : [...within(0), ...within(window.innerHeight)], now.current.snapshot, ctrl.signal, { asked, again });
     };
-    look.current = () => { clearTimeout(timer); timer = setTimeout(read, ROWS_SETTLE_MS); };
+    look.current = () => { timer ??= setTimeout(() => { timer = null; last = Date.now(); read(false); }, Math.max(0, last + ROWS_EVERY_MS - Date.now())); };
     const every = setInterval(() => read(true), FRESH_MS);
     const moves = [[window, 'scroll'], [window, 'resize'], [document, 'visibilitychange']];
     // A scroll of the list's own box reaches the window only as it is captured.

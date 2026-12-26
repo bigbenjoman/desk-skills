@@ -8,7 +8,6 @@ import {
   routedOpen,
 } from './batch-state.mjs';
 import { machineCap } from './borrow.mjs';
-import { buildObjects } from './build-memo.mjs';
 import {
   chargesByName,
   forCosts,
@@ -77,6 +76,7 @@ import {
   machineMemory,
   machineRunning,
   needsGroups,
+  needsOnce,
   oldestNeed,
   overviewParts,
   personHeld,
@@ -552,11 +552,9 @@ function mergedAtOf(t, pr, ps) {
 }
 
 // Whether the Inbox lists row `x` itself, now or as put off: not one dropped, nor one held only behind an
-// item it lists instead (needsCount's stepRows). A build of many tickets' pages counts each batch once.
+// item it lists instead (needsCount's stepRows).
 function inInbox(r, x) {
-  const built = buildObjects();
-  const { rows, offRows } = built?.get(r.rows) ?? needsCount(r);
-  built?.set(r.rows, { rows, offRows });
+  const { rows, offRows } = needsOnce(r);
   return rows.includes(x) || offRows.some((o) => o.t === x?.t);
 }
 

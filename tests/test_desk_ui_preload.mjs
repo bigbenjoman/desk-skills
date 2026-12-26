@@ -181,6 +181,23 @@ t('the PR read held is preloaded, with no gh', [got.body?.source, got.body?.pr?.
   await next;
 }
 
+// ---- DS-1977 AC2: with both running reads left, the row rested on now still waits for neither
+{
+  const started = [], stopped = [], own = P.makeBudget(), waits = [true, true, true];
+  const endless = (args, id) => { started.push(args[0]); return args[0] === 3 ? Promise.resolve({ value: { pages: { c: id } }, cpu_ms: 1 }) : new Promise(() => {}); };
+  const loader = Object.assign((...args) => endless(args, 'page'), { stop: () => stopped.push(1) });
+  const three = P.makePreloader({ loader, budget: own });
+  const ask = (n) => three.pages({ at: n }, () => waits[n - 1]).catch((e) => e.refuse?.[1] ?? e.message);
+  const a = ask(1);
+  waits[0] = false;
+  ask(2);
+  waits[1] = false;
+  await new Promise((r) => setTimeout(r, 30));
+  const c = await Promise.race([ask(3), new Promise((r) => setTimeout(() => r('held back'), 2000))]);
+  t('DS-1977 AC2 a third row is read while two left ones still run, the older of them ended', [c, started, stopped.length], [{ c: 'page' }, [1, 2, 3], 1]);
+  t('DS-1977 AC2 the read ended is answered as dropped, and charged the time it ran', [await a, own.spent() >= 25], ['preload_dropped', true]);
+}
+
 // ---- DS-1977 AC1: the pages of a Queue's rows on screen, from one model read
 {
   const from = loads.length, gh = ghCalls.length;
@@ -192,6 +209,9 @@ t('the PR read held is preloaded, with no gh', [got.body?.source, got.body?.pr?.
   t('DS-1977 AC3 and runs no gh or Jira', [ghCalls.length - gh, jiraCalls.length], [0, 0]);
   t('DS-1977 more than a screenful, or a key no queue admits, is refused', [code(await pages(Array.from({ length: P.PAGES_MAX + 1 }, (_, i) => `DS-${i}`).join(','))), code(await pages('../x'))], [[400, 'ticket'], [400, 'ticket']]);
   t('DS-1977 only a preload may ask for them', (await pages('DS-564', {})).status, 404);
+  const [Q, { newBuild }] = await Promise.all([import('../desk/bin/desk-q-model.mjs'), import('../desk/bin/build-memo.mjs')]);
+  const one = newBuild(() => { const [r] = Q.loadRepos(); return [Q.needsOnce(r) === Q.needsOnce(r), r]; });
+  t('DS-1977 AC3 a build counts what a batch needs once, however many of its pages it makes, and the next build afresh', [one[0], newBuild(() => Q.needsOnce(one[1])) === newBuild(() => Q.needsOnce(one[1]))], [true, false]);
 }
 
 // ---- AC4 and AC5: the Inbox's held list preloads, and starts no needs-you list

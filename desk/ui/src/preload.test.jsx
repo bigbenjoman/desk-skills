@@ -114,9 +114,9 @@ describe('DS-1977 AC1 the ticket pages of a list\'s rows on screen', () => {
     expect(document.querySelector('[data-pending], [aria-busy="true"]')).toBeNull();
     expect(client.getQueryState([API]).fetchStatus).toBe('fetching');
   });
-  it('leave out the rows below the window, and a row drawn again is not asked for twice', async () => {
+  it('leave out the rows over a window\'s height below it, and a row drawn again is not asked for twice', async () => {
     layOut();
-    const keys = Array.from({ length: 30 }, (_, i) => `DS-${i + 1}`), on = keys.slice(0, 20);
+    const keys = Array.from({ length: 60 }, (_, i) => `DS-${i + 1}`), on = keys.slice(0, 39);
     const s = server({ [url(...on)]: pages(...on.slice(1)) });
     const { rerender } = render(<List get={s.get} keys={keys} />);
     await waitFor(() => expect(held(`${REPO}/tickets/DS-2`)).toBeTruthy());

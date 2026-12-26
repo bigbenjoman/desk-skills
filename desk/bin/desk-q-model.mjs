@@ -2041,8 +2041,14 @@ const noHistoryText = (F) => `no ship estimate yet, with ${F.count} of the ${MIN
 // A stopped batch has no dates: the forecast assumes passes keep running.
 const stoppedNote = (r, now) => (r.last == null ? 'no pass yet, so no dates until passes start' : `passes stopped ${ago(now - r.last)}, so no dates until they resume`);
 export { needsSession };
+// `r`'s needsCount, counted once in a build (build-memo.mjs buildObjects): each of a batch's ticket pages asks it.
+export function needsOnce(r) {
+  const built = buildObjects(), nc = built?.get(r.rows) ?? needsCount(r);
+  built?.set(r.rows, nc);
+  return nc;
+}
 function idleNote(r) {
-  const { shown: you, putOff, rows, fyiRows: { size: others } } = needsCount(r);
+  const { shown: you, putOff, rows, fyiRows: { size: others } } = needsOnce(r);
   const off = [putOff && `${putOff} put off with not-now`, others && `${others} wait${others === 1 ? 's' : ''} on someone else`].filter(Boolean).join(', ');
   if (!you) return `Nothing left for autopilot: ${off || 'every ticket is done'}.`;
   const session = rows.filter((x) => x.k === 'needs' && needsSession(x.t)).length;
