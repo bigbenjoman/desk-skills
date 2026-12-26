@@ -35,11 +35,15 @@ const NEEDS = {
   'It needs production Mux and database credentials': ['production'],
   'production Mux, database and AWS credentials': ['production'],
   'Check production works and staging credentials': ['staging'],
+  'run `node scripts/backfill.mjs` against production': ['production'],
+  'scripts/backfill-captions.mjs --apply on production': ['production'],
+  'run `scripts/backfill_captions.py` on staging': ['staging'],
+  'pnpm backfill:captions on production': ['production'],
 };
 t('AC3 steps that need an environment\'s credentials', Object.keys(NEEDS).map((s) => envsNeeded(s)), Object.values(NEEDS));
 const FREE = ['Which colour should the production banner be?', 'Open the pricing page on production and check the total', 'Check that staging shows the new copy',
   'The backfill ran in CI. Check the page on staging.', 'the page on production has access to the new font', 'Which wording for the empty state?', 'run the backfill locally',
-  'Check the production banner and access the page'];
+  'Check the production banner and access the page', 'run `node scripts/backfill.mjs`', 'After the backfill, check the page on staging', 'Read the log of scripts/backfill.mjs. Check the page on staging.'];
 t('AC3 steps that only name one need none', FREE.map((s) => envsNeeded(s)), FREE.map(() => []));
 t('AC3 a check held until production runs its operation there, unless it names staging', [envsNeeded('run the caption backfill', { after: 'production' }), envsNeeded('run the caption backfill'), envsNeeded('compare the backfill with staging', { after: 'production' })], [['production'], [], []]);
 t('AC3 a step under §3 staging-write writes to staging', envsNeeded('run the seed script', { row: 'staging-write' }), ['staging']);
@@ -353,6 +357,10 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
   t('AC3 an ask needing credentials the person lacks is their owner\'s, naming a ticket or not; a choice and desk\'s own are not',
     [ask(DRY_RUN), ask({ ...DRY_RUN, on: 'B-1' }), ask({ ...DRY_RUN, on: 'A-1' }), ask({ ...DRY_RUN, options: ['now', 'later'] }), ask({ ...DRY_RUN, settles: 'promise' }), ask({ text: 'reply to the invoice email' })].map((x) => x[1]),
     ['Sam Ops', 'Sam Ops', 'Chris Anthony', null, null, null]);
+  const script = (text) => ask({ text, on: 'B-1' }).slice(0, 2);
+  t('DS-1939 AC1 a step running a backfill script against staging is listed as the Staging owner\'s, for information', script('run `node scripts/backfill.mjs` against staging'), [true, 'Sam Ops']);
+  t('DS-1939 AC2 so is one running a package script', script('pnpm backfill:captions on staging'), [true, 'Sam Ops']);
+  t('DS-1939 AC3 one naming a backfill script and no environment stays the person\'s', ['run `node scripts/backfill.mjs`', 'pnpm backfill:captions'].map(script), Array(2).fill([false, null]));
   t('AC2 desk-q names who merges a held PR on another person\'s ticket, and no one on the person\'s own', [mergeTaker(SLUG, tickets['A-1'], recs['A-1']), mergeTaker(SLUG, tickets['B-1'], recs['B-1'])], ['Chris Anthony', null]);
 }
 
