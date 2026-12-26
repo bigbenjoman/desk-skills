@@ -9923,9 +9923,47 @@ runSteps({
   report,
 });
 await epicTry;
-runSteps({ name: 'unread PRs', decide: PUN.decideUnread, handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) }, report, snapshot: () => ({ ...UNREADS, tickets: queue().tickets, promotion: queue().promotion, openPrs: () => { try { return openPrList().prs; } catch { return null; } }, dry: DRY, at: PASS_AT }) });
 const epicPending = epicPendingOf(epicNow);
 borrowLock?.release();
+
+PASS_CLOCK.mark('merge stall'); // -----------------------------------------------------------
+// Pacing holds no fix try, which stays spawnable under it.
+const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
+  ?? (baseHold ? 'the batch base holds every spawn this pass'
+    : USAGE_HOLD || usageStop ? `${limitName(USAGE_HOLD?.type)} holds every spawn and resume`
+    : envStop ? 'claude cannot start on this computer (an environment outage), so nothing spawns'
+    : lowMemory || memStop ? 'available memory holds new workers'
+    : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
+// A ready PR clean and green for 15 minutes that the merge driver neither merged nor held is a serious
+// desk finding. Three wakes that move nothing give way to a live read, then a worker or a Needs-you root.
+// It runs before the unread PRs step, which saves a read of its that failed; its lines go in the verdict.
+const stallLines = [];
+if (!DRY) {
+  const seenFile = join(DRIVER_DIR, 'ready-seen.json'), tickets = Object.values(queue().tickets), now = Date.now();
+  let seen, log = [];
+  try { seen = JSON.parse(readFileSync(seenFile, 'utf8')) ?? {}; } catch { seen = {}; }
+  // The rotated copy first (merge-driver.sh rotate_log), so a hold logged just before a rotation counts.
+  for (const f of ['merge-driver.log.1', 'merge-driver.log']) {
+    try { log = log.concat(readFileSync(join(STATE, f), 'utf8').split('\n')); } catch { /* none yet */ }
+  }
+  let r = { seen, stalls: [] };
+  // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
+  const waits = syncWaits({ tickets, holders: slotsFull || slotFull.length ? slotHolders : [],
+    // The hold kept on the ticket, re-checked this pass even where the full slots kept the loop from it.
+    // Its worktree's hold as kept on the ticket, else read now (no push, so nothing moves): full slots or
+    // the repo's cap can keep the spawn loop from reaching the sync try, which then has no hold kept.
+    heldBy: (t) => handoffHoldOf(t.key), busyBy: (t) => t.worktree_busy?.why ?? busyWorktree(t)?.why ?? null });
+  stallLines.push(...waits.map((w) => w.line));
+  try {
+    r = mergeStalls({ tickets, ...driverList(DRIVER_DIR), base: BASE ?? DEFAULT_BRANCH, said: driverSaid(DRIVER_DIR), startedAt: driverStarted(DRIVER_DIR), seen, log: log.slice(-20000), now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
+    const stalls = r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr));
+    stallLines.push(...runStalls(CTX, { stalls, seen: r.seen, wake: () => E.wakeMergeDriver(STATE), now }));
+  } catch (e) { stallLines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
+  // runStalls adds each wake and outcome to what mergeStalls kept, so the next pass continues that head's
+  // settlement rather than waking forever or listing a PR whose worker is already queued.
+  try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
+}
+runSteps({ name: 'unread PRs', decide: PUN.decideUnread, handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) }, report, snapshot: () => ({ ...UNREADS, tickets: queue().tickets, promotion: queue().promotion, openPrs: () => { try { return openPrList().prs; } catch { return null; } }, dry: DRY, at: PASS_AT }) });
 
 PASS_CLOCK.mark('promotion ledger'); // ------------------------------------------------------
 // The ledger comment on the promotion PR: pass/promotion-pr.mjs decideLedger. The snapshot reads each
@@ -10002,13 +10040,6 @@ PASS_CLOCK.mark('deadlines'); // -----------------------------------------------
 // hung worker once per head at on, and only says it at shadow; "Progress clock pauses for test runs"
 // (unset is off) pauses the progress clock for a ticket's test runs (pass/deadlines-run.mjs reads both).
 const { handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, logRestart, logRunAware, closedRuns: closedRunsOf } = deadlineConfig(E, STATE);
-// Pacing holds no fix try, which stays spawnable under it.
-const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
-  ?? (baseHold ? 'the batch base holds every spawn this pass'
-    : USAGE_HOLD || usageStop ? `${limitName(USAGE_HOLD?.type)} holds every spawn and resume`
-    : envStop ? 'claude cannot start on this computer (an environment outage), so nothing spawns'
-    : lowMemory || memStop ? 'available memory holds new workers'
-    : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
 runPhase({
   name: 'deadlines',
   snapshot: () => {
@@ -10334,38 +10365,7 @@ const mergeGapsEnd = mergeGaps(Object.values(qEnd.tickets));
   const l = mergeGapLine(Object.values(qEnd.tickets), Array.isArray(reported) ? reported : []);
   if (l) lines.push(l);
 }
-// A ready PR clean and green for 15 minutes that the merge driver neither merged nor held is a serious
-// desk finding. Three wakes that move nothing give way to a live read, then a worker or a Needs-you root.
-if (!DRY) {
-  const seenFile = join(DRIVER_DIR, 'ready-seen.json');
-  let seen = {};
-  try { seen = JSON.parse(readFileSync(seenFile, 'utf8')) ?? {}; } catch { seen = {}; }
-  let log = [];
-  // The rotated copy first (merge-driver.sh rotate_log), so a hold logged just before a rotation counts.
-  for (const f of ['merge-driver.log.1', 'merge-driver.log']) {
-    try { log = log.concat(readFileSync(join(STATE, f), 'utf8').split('\n')); } catch { /* none yet */ }
-  }
-  log = log.slice(-20000);
-  const { prs, prsAt } = driverList(DRIVER_DIR);
-  const said = driverSaid(DRIVER_DIR);
-  let r = { seen, stalls: [] };
-  // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
-  const waits = syncWaits({ tickets: Object.values(qEnd.tickets), holders: slotsFull || slotFull.length ? slotHolders : [],
-    // The hold kept on the ticket, re-checked this pass even where the full slots kept the loop from it.
-    // Its worktree's hold as kept on the ticket, else read now (no push, so nothing moves): full slots or
-    // the repo's cap can keep the spawn loop from reaching the sync try, which then has no hold kept.
-    heldBy: (t) => handoffHoldOf(t.key), busyBy: (t) => t.worktree_busy?.why ?? busyWorktree(t)?.why ?? null });
-  for (const w of waits) lines.push(w.line);
-  try {
-    const now = Date.now();
-    r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, prsAt, base: BASE ?? DEFAULT_BRANCH, said, startedAt: driverStarted(DRIVER_DIR), seen, log, now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
-    const stalls = r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr));
-    lines.push(...runStalls(CTX, { stalls, seen: r.seen, wake: () => E.wakeMergeDriver(STATE), now }));
-  } catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
-  // runStalls adds each wake and outcome to what mergeStalls kept, so the next pass continues that head's
-  // settlement rather than waking forever or listing a PR whose worker is already queued.
-  try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
-}
+lines.push(...stallLines);
 
 PASS_CLOCK.mark('ledger difference'); // ---------------------------------------------------------
 // With the ledger lever on, the pass's changes so far are written and its done tickets archived, then

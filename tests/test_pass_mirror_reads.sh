@@ -146,4 +146,33 @@ check "DS-1961 AC5 a ready PR whose review's inline comments cannot be read gets
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1961 AC9 and the pass that reads them drops its record" '! echo "$out" | grep -qF "inline comments could not be read" && [ "$(field K-3 pr_unread)" = null ]'
 
+# A ready PR the merge driver was woken for three times over, whose review is clean at its head: the fix tries
+# read its reviews, then the merge stall step's own live read of them fails.
+git init -q --bare "$T/origin.git"; git remote add origin "$T/origin.git"
+git checkout -q -b fix/K-4; git commit -q --allow-empty -m k4; H4=$(git rev-parse HEAD); git checkout -q main; git push -q origin main fix/K-4
+q set K-3 state=done merged_at=2026-01-01T00:00:00Z pr_unread=null
+q add K-4; q set K-4 state=done lane=A branch=fix/K-4 result.pr=744
+frx 744 "$H4" "$H4" 'p0=0 p1=0 p2=0'
+node -e 'const fs = require("fs"); const [f, to] = process.argv.slice(1); const v = { ...JSON.parse(fs.readFileSync(f, "utf8")), isDraft: false, mergeStateStatus: "CLEAN", baseRefName: "main" }; fs.writeFileSync(f, JSON.stringify(v));
+  const reviews = { nodes: v.reviews.map((r) => ({ ...r, state: "COMMENTED", submittedAt: "2026-01-01T00:00:00Z", commit: { oid: v.headRefOid } })) };
+  fs.writeFileSync(to, JSON.stringify({ data: { repository: { pullRequest: { headRefOid: v.headRefOid, reviewDecision: null, reviews, comments: { nodes: [] }, reviewThreads: { nodes: [] } } } } }))' "$T/fr/744.json" "$T/fr/744.threads"
+# threads_from <n>: the first n - 1 reads of the PR's reviews in a pass answer, and the rest fail.
+threads_from(){ : > "$T/threads-read"
+  printf '#!/bin/sh\ncase "$*" in *"n=744 "*reviewThreads*) echo x >> "%s"; [ "$(wc -l < "%s")" -lt %s ] && { cat "%s"; exit; }; echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$T/threads-read" "$T/threads-read" "$1" "$T/fr/744.threads" "$T/stub/gh-plain" > "$T/stub/gh"; chmod +x "$T/stub/gh"; }
+mkdir -p "$T/state-m/merge-driver"
+node -e 'const [f, head] = process.argv.slice(1); const at = Date.now() - 3600000; require("fs").writeFileSync(f, JSON.stringify({ 744: { head, since: at, wakes: 3, stalled_at: at } }))' "$T/state-m/merge-driver/ready-seen.json" "$H4"
+threads_from 2; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC5 a stalled ready PR whose reviews the merge stall step cannot read is kept as unread in that pass, with that read's reason" \
+  '[ "$(wc -l < "$T/threads-read")" -eq 2 ] && [ "$(field K-4 pr_unread.pr)" = 744 ] && [ "$(field K-4 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ] && [ "$(field K-4 fix)" = null ]'
+check "DS-1961 AC5 and the report gives the stall with GitHub's reason, and says once that the PR was not read" \
+  'echo "$out" | grep -F "merge stall: PR #744 (K-4)" | grep -qF "HTTP 502: Bad Gateway" && [ "$(echo "$out" | grep -c "PR #744 (K-4) was not read this pass")" -eq 1 ]'
+q set K-4 'pr_unread={"pr":744,"since":"2026-01-01T00:00:00.000Z","why":"x"}'
+threads_from 2; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC5 past the hour it is the person's, from when the reads began to fail" \
+  '[ "$(field K-4 pr_unread.since)" = "\"2026-01-01T00:00:00.000Z\"" ] && [ "$(field K-4 pr_unread.asked)" != null ] && echo "$out" | grep -qF "K-4: PR UNREAD"'
+threads_from 9; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC9 and the pass whose merge stall step reads them drops its record" \
+  '[ "$(wc -l < "$T/threads-read")" -ge 2 ] && [ "$(field K-4 pr_unread)" = null ]'
+
 echo "pass mirror reads: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
