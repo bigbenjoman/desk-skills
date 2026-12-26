@@ -132,4 +132,4 @@ check "DS-1961 AC5 AC7 a ready PR whose reviews cannot be read is kept as unread
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1961 AC9 the pass whose live reviews answer drops the draft's record" '[ "$(field K-1 pr_unread)" = null ]'
 
-echo "pass mirror reads:$PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
+echo "pass mirror reads: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
