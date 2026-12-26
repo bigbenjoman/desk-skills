@@ -82,11 +82,13 @@ const report = { spawnedNone: () => idleLine() !== '' && !out.includes('no reaso
   setMachineRows('');
 }
 
-// A ticket waiting for credit whose last session has left a process running.
+// A ticket waiting for credit whose last session has left a process running. A pass reads every process on this
+// computer, so the session's id is this run's own: a suite beside it never takes the process for its ticket's.
 {
-  const left = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)', '--', '--session-id', 'sid-S-1'], { stdio: 'ignore' });
+  const sid = `sid-left-${process.pid}`;
+  const left = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)', '--', '--session-id', sid], { stdio: 'ignore' });
   const waiter = () => [queue().tickets['S-1'].state, queue().tickets['S-1'].resume, calls('S-1')];
-  await later('exhausted', { 'S-1': [TP_LOGIN, { ...RESUME, usage_paused: { type: `credit:${TP}`, resets_at: Date.parse(TPFX.exhausted.token_pass.resets_at) / 1000 }, stage: '4' }] },
+  await later('exhausted', { 'S-1': [TP_LOGIN, { ...RESUME, session_id: sid, usage_paused: { type: `credit:${TP}`, resets_at: Date.parse(TPFX.exhausted.token_pass.resets_at) / 1000 }, stage: '4' }] },
     () => { add('Y-1'); writeFileSync(QF, JSON.stringify({ ...queue(), concurrency: 1 })); });
   t('its credit used up, it waits on no slot, which new work takes', [waiter(), started('Y-1')], [['triaged', 'usage', []], ['running', 'plus']]);
   { const q = queue(); q.tickets['Y-1'].state = 'done'; q.tickets['Y-2'] = NEW('Y-2'); writeFileSync(QF, JSON.stringify(q)); }
