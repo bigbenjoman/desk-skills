@@ -19,16 +19,19 @@ const RECONNECTED = 'Reconnected. Showing live data.';
 const DOWN = 'desk:down';
 // Kept across reloads: the checkout install.sh ran from, for the not-signed-in body's command.
 const CHECKOUT = 'desk:checkout';
-// Kept for this window only: the server said it is restarting after an update, so losing it is that.
+// Kept for this window only: the server said it is restarting after an update ('1'), or Restart Desk
+// asked it to ('asked'), so losing it is that.
 const RESTARTING = 'desk:restarting';
+export const expectRestart = (on) => keep('sessionStorage', RESTARTING, on ? 'asked' : null);
+export const restartAsked = () => kept('sessionStorage', RESTARTING) === 'asked';
 // §2.7's release toast; the toast draws its own ✓.
 export const releasedText = (sha, commits) =>
   `Desk updated to ${short(sha)}${Number.isInteger(commits) && commits > 0 ? ` (${plural(commits, 'commit')})` : ''}. Supervisors move to it by themselves.`;
 
 // The window's view of the server:
 //   view      loading | app | unreachable | restarting | signed-out | not-installed | first-run;
-//             restarting is unreachable after the server said it restarts after an update: the frame
-//             stays, with its banner, in place of the unreachable card
+//             restarting is unreachable after the server said it restarts after an update, or after
+//             Restart Desk: the frame stays, with its banner, in place of the unreachable card
 //   app       { updated, failed }: a newer app build than this page's is served (updated), and the
 //             source hash of a build that failed at install (failed), from /api/meta and the `server` event
 //   snapshot  the last one read (or kept from an earlier load), null for none
