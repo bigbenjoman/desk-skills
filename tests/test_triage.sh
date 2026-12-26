@@ -447,6 +447,6 @@ check "issue-1530 AC1: an entry prefixed with this repo's name is matched withou
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 out=$(DESK_CONFIG="$T/config-holds.md" LC_STUB_LANE=B LC_STUB_EXTRA=',"lane_reason":"size S","files_in_scope":["src/a.js"],"merge_holds":[{"glob":"x","why":"y","files":["x"]}]' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "issue-1530 AC4: a plan touching no held path has no merge_holds, even one the model wrote" \
-  '[ $rc -eq 0 ] && [ "$(lc .merge_holds)" = null ] && [[ "$out" != *"needs your merge"* ]]'
+  '[ $rc -eq 0 ] && [ "$(lc .merge_holds)" = null ] && [[ "$out" != *"needs a person'\''s merge"* ]]'
 
 echo "triage: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

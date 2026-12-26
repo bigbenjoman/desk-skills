@@ -141,6 +141,18 @@ const triggers = mapping(WF.on.block);
   const [, headName, pickName] = /^\$\{\{ needs\.plan\.outputs\.sha == github\.sha && '([^']+)' \|\| '([^']+)' \}\} /.exec(shardName) ?? [];
   t('DS-1565 AC2 AC3 only a run testing its own head names shards as a desk from before the pick reads them', [headName?.startsWith('macOS shard'), pickName?.startsWith('macOS shard')].join(), 'true,false');
   t('DS-1565 AC2 desk reads both names', [headName, pickName].map((n) => new RegExp(MACOS_SHARD).test(n ?? '')).join(), 'true,true');
+  // The plan's own pick script, run as a dispatch.
+  const pick = jobSteps(job('plan')).find((st) => unquote(st.name?.value ?? '') === 'Pick the commit');
+  t('DS-1963 AC1 the pick reads the dispatch\'s sha input', [mapping(triggers.workflow_dispatch?.block ?? []).inputs ? 'inputs' : '', mapping(pick.env.block).PICK?.value].join(), 'inputs,${{ inputs.sha }}');
+  const T = scratch('desk-macos-pick-');
+  const picked = (sha) => {
+    const out = join(T, 'out');
+    writeFileSync(out, '');
+    const r = spawnSync('bash', ['-c', pick.run.block.map((l) => l.text).join('\n')], { encoding: 'utf8', env: { PATH: process.env.PATH, EVENT: 'workflow_dispatch', GITHUB_SHA: HEAD, PICK: sha, GITHUB_OUTPUT: out } });
+    return `${r.status} ${readFileSync(out, 'utf8').trim()}`;
+  };
+  t('DS-1963 AC1 a dispatch tests the commit it is given, else its own head', [picked(P1), picked('')].join(), `0 sha=${P1},0 sha=${HEAD}`);
+  t('DS-1963 AC1 and refuses one that is not a full commit', [picked('main'), picked(`${P1}\ndue=x`)].join(), '1 ,1 ');
   t('DS-1565 AC1 so does the red-main alarm', [headName, pickName].map((n) => testedOf({ headSha: HEAD }, [{ name: PLAN_JOB }, { name: `${n} 1/4 on ${P1}` }])).join(), `${P1},${P1}`);
 }
 const crons = (triggers.schedule?.block ?? []).map(keyOf).filter((kv) => kv?.key === 'cron').map((kv) => unquote(kv.value).split(/\s+/));

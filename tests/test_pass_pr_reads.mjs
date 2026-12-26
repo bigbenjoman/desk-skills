@@ -10,6 +10,7 @@
 // Scratch directory only: nothing touches GitHub.
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { readQueue } from '../desk/bin/batch-state.mjs';
 import { NOW, PRS, W, batchAt, config, envSays, iso, jiraBug, jiraConfig, pass, prReads, stub, triageLimited, view, views } from './pass_reads_setup.mjs';
 
 let fails = 0;
@@ -87,8 +88,9 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   t('DS-1915 it asked GitHub once whether any PR changed', two.calls.filter((l) => l.startsWith('api repos/acme/widgets/pulls?')).length, 1);
   writeFileSync(join(views, '50.json'), JSON.stringify({ ...view(50), state: 'MERGED', mergedAt: iso(Date.now()), updatedAt: iso(Date.now() + 1000) }));
   const three = pass(waiting);
+  // Both are then done by that PR, so the pass archives them: readQueue finds them there.
   t('DS-1915 once the PR they wait on merges, the pass reads it and clears both parks',
-    [reads(three).length > 0, ['W-2', 'W-3'].map((k) => JSON.parse(readFileSync(waiting.q, 'utf8')).tickets[k].state === 'parked')], [true, [false, false]]);
+    [reads(three).length > 0, ['W-2', 'W-3'].map((k) => readQueue(waiting.q).tickets[k].state)], [true, ['done', 'done']]);
 }
 
 // A standing batch with a slot free and both §3b free-slot rows on: the listing, and the admit's own, ask

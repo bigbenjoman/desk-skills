@@ -24,7 +24,7 @@
 //   epic-line {line}                    a line of the epics report
 import { lastPromotion } from '../batches.mjs';
 import { epicCarry, epicHolders, epicDue, promotionHolds, sliceMerged } from '../batch-state.mjs';
-import { epicAcceptCall, epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
+import { epicAcceptCall, epicFreshCall, epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
 import { ledgerHash } from '../ledger.mjs';
 import { epicUnread } from '../desk-q-eta.mjs';
 import { epicKept } from '../promotion-owner.mjs';
@@ -170,8 +170,9 @@ export const epicPending = (s) => !!s.epicOn && !!s.due;
 //   driver-running         -> whether a merge driver holds this state directory
 //   acceptance {fb}        -> fix-tries.mjs gapsAccepted of the review payload: { by, at, url, gaps }, or null
 // A draft whose review tries are spent is recorded as `promotion.review_stuck` ({ pr, head, why, tried,
-// since, accepted? }), which needs-you lists with the tickets it holds until `accepted` (the person's
-// comment accepting every gap its review leaves open, which starts one more review try) is set. The
+// since, accepted?, fresh? }), which needs-you lists with the tickets it holds until `accepted` (the person's
+// comment accepting every gap its review leaves open) or `fresh` (the unblock pass's grant,
+// unblock-tries.mjs) is set, each of which starts one more review try. The
 // record goes once the step no longer finds the tries spent; a PR or review that could not be read keeps it.
 export function* decideEpicPr(s) {
   if (!epicPending(s)) return;
@@ -255,7 +256,8 @@ const READY_COST = 'Marking it ready starts its one full CI run, so mark it read
 // A draft epic PR out of review tries: recorded as `promotion.review_stuck`, written only when it changes,
 // and put to the person, unless their comment on the PR accepts every gap its review leaves open and no
 // review try has carried that acceptance yet: then the acceptance is recorded and the try's fix returned,
-// for the step to start as it starts any review try (epicAcceptCall).
+// for the step to start as it starts any review try (epicAcceptCall). So is the fix of a fresh review the
+// unblock pass granted on that record (epicFreshCall).
 function* spentReviews(s, p, fb, c, link) {
   const n = p.pr;
   const accepted = yield { type: 'acceptance', fb };
@@ -263,7 +265,9 @@ function* spentReviews(s, p, fb, c, link) {
   const go = a?.call === 'spawn';
   const why = a?.call === 'stuck' ? a.why : c.why;
   const was = p.review_stuck?.pr === n ? p.review_stuck : null;
-  const rec = { pr: n, head: fb.head, why, tried: c.tried, since: was?.since ?? s.at, ...(go ? { accepted } : {}) };
+  // One more the unblock pass granted, which its record keeps until that try has started.
+  const fresh = go ? null : epicFreshCall(s.bf, { pr: n, head: fb.head }, was);
+  const rec = { pr: n, head: fb.head, why, tried: c.tried, since: was?.since ?? s.at, ...(go ? { accepted } : {}), ...(fresh ? { fresh: was.fresh } : {}) };
   if (!s.dry && JSON.stringify(was) !== JSON.stringify(rec)) yield setBatch(`promotion.review_stuck=${JSON.stringify(rec)}`);
   if (go) {
     // The pass claims the try's slot only for an acceptance already recorded when it began (pass.mjs
@@ -271,6 +275,10 @@ function* spentReviews(s, p, fb, c, link) {
     const claimed = was?.accepted?.at === accepted.at;
     yield out(`epic PR #${n}: ${c.why}; ${accepted.by}'s comment at ${accepted.at} accepts ${accepted.gaps.join(', ')}, recorded on the batch, so one more review try reviews its head with those gaps accepted${claimed ? '' : ', from the next pass'}`);
     return claimed ? a.fix : null;
+  }
+  if (fresh) {
+    yield out(`epic PR #${n}: ${c.why}; ${was.fresh.why}, so one fresh review try reviews its head`);
+    return fresh.fix;
   }
   yield waiting('step', `EPIC PR: #${n} stays draft: ${why}. Review it yourself, fix it on ${s.base}, or post a clean review at its head; it leaves draft once one stands there. A comment from you accepting the gaps its review lists starts one more review try at the next pass. ${link}`);
   return null;

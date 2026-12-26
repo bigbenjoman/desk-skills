@@ -359,7 +359,40 @@ out=$(DESK_CONFIG="$T/config-rb.md" node "$B/pass.mjs" 2>&1)
 check "DS-1214 AC3 a required gate that turns green between the driver's red read and the pass shows no RED BASE line" \
   '! echo "$out" | grep -qE "RED BASE —|main is red:" && echo "$out" | grep -qF "main: RED BASE cleared — it reads green on the latest completed runs of its required checks"'
 check "DS-1214 AC1 and the batch's base_red is cleared in that same pass" '[ "$(bfield base_red)" = null ]'
-mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/state-rc/base-red.json"
+
+# DS-1943 AC1: a resting batch has no merge driver, so its red record is an hour old when the recheck pass
+# runs for a repair whose push is owed. The pass reads main itself: still red, the fix is pushed; green on a
+# rerun of the same commit, the repair is kept as flaky and pushed. $T/rc-main is what main's check reads.
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/rc-gh.log"
+case "\$*" in
+  "api repos/acme/widgets/commits/$MS/check-runs"*) printf 'HTTP/2.0 200 OK\r\n\r\n{"check_runs":[{"name":"tests","status":"completed","conclusion":"%s","details_url":null}]}\n' "\$(cat "$T/rc-main")" ;;
+  "api repos/acme/widgets/commits/"*" -i"*) printf 'HTTP/2.0 200 OK\r\n\r\n{"sha":"$MS","parents":[]}\n' ;;
+  "run view 900 "*"--attempt 1 "*) echo '{"jobs":[{"name":"tests","conclusion":"failure"}]}' ;;
+  "run view 900 "*"--attempt 2 "*) echo '{"jobs":[{"name":"tests","conclusion":"success"}]}' ;;
+  "run view 900 "*) echo '{"attempt":2,"headSha":"$MS","url":"https://github.com/acme/widgets/actions/runs/900"}' ;;
+  "pr create"*) echo "https://github.com/acme/widgets/pull/94" ;;
+esac
+exit 0
+EOF
+# owed_repair <key> <since>: a repair done with its fix unpushed and owed, its red record an hour old.
+owed_repair(){
+  git -C "$T/repo" worktree add -q -b "fix/$1" "$T/wt/$1" main
+  echo "$1" > "$T/wt/$1/owed.txt"; git -C "$T/wt/$1" add owed.txt; git -C "$T/wt/$1" commit -q -m "fix(guards): $1 owed"
+  printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"%s","at":"%s"}\n' "$MS" "$MS" "$1" "$2" "$(node -e 'console.log(new Date(Date.now() - 3600e3).toISOString())')" > "$T/state-rc/base-red.json"
+  q add "$1"; q set "$1" state=done lane=A "branch=fix/$1" "worktree=$T/wt/$1" push_owed=yes 'red_sig=["tests||"]' 'red_runs=["900"]'; }
+RK4="base-red-main-20261203080000"; echo failure > "$T/rc-main"
+owed_repair "$RK4" 2026-12-03T08:00:00Z
+out=$(DESK_CONFIG="$T/config-rb.md" node "$B/pass.mjs" 2>&1)
+check "DS-1943 AC1 an owed push whose red record went stale with no driver is pushed once the pass reads main still red" \
+  '[ "$(field "$RK4" result.pr)" = 94 ] && [ "$(field "$RK4" push_owed)" = null ] && echo "$out" | grep -qF "$RK4: its worker left an unpushed fix while main is still red: pushed fix/$RK4 and opened draft PR #94"'
+RK5="base-red-main-20261204080000"; echo success > "$T/rc-main"; rm -rf "$T/state-rc/merge-driver/base-runs.json"
+owed_repair "$RK5" 2026-12-04T08:00:00Z
+out=$(DESK_CONFIG="$T/config-rb.md" node "$B/pass.mjs" 2>&1)
+check "DS-1943 AC1 and with main green only on a rerun, it is kept as flaky and pushed, the stale red record gone" \
+  '[ "$(field "$RK5" flaky.check)" = "\"tests\"" ] && [ "$(field "$RK5" result.pr)" = 94 ] && [ "$(field "$RK5" push_owed)" = null ] && [ ! -e "$T/state-rc/base-red.json" ] && echo "$out" | grep -qF "$RK5: main went green on a rerun, not on a fix"'
+mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/state-rc/base-red.json" "$T/state-rc/base-green.json"
 
 # ---- DS-431: the clones behind §4 Worker read-only repos ------------------------------------------
 # acme/web's default branch is not main, and this repo's origin says where its neighbours are. Each

@@ -598,6 +598,10 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1132 AC2 slots spent on starts that did not come up are not called taken',
     whyIdle({ ...base, unspawned: ['E'], slotsStarted: false, running: 0, concurrency: 1 }).line,
     'why idle: 1 eligible ticket(s) spawned nothing — E: this pass\'s start slots went to starts that did not come up: 0 worker(s) running against the batch\'s cap of 1');
+  t('DS-1950 a ticket the spawn loop passed over has its reason, its own line and any other reason first',
+    j(whyIdle({ ...base, unspawned: ['D', 'E', 'F'], passedOver: { D: 'x', E: 'y', F: 'its fix try ended with no worker' } })),
+    j({ line: 'why idle: 3 eligible ticket(s) spawned nothing — D: its own line above says why; E: every slot is taken: 2 worker(s) running against the batch\'s cap of 2; ' +
+      'F: passed over this pass, as its fix try ended with no worker, and the next pass looks again', unexplained: [] }));
   t('DS-1132 a pass that spawned, or left nothing eligible unstarted, has no why-idle line', j([whyIdle({ ...base, spawned: 1 }), whyIdle({ ...base, unspawned: [] })]), '[null,null]');
 }
 

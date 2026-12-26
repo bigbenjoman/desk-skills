@@ -41,7 +41,7 @@ import {
   moveTargetsOf,
   needsSession,
   noDbPark,
-  openUnknowns,
+  openQuestionList,
   passRuns,
   personOnlyStep,
   planPark,
@@ -228,14 +228,8 @@ export function deciderItems(v, q = {}, state = null, { baseSha = null, askGate 
   return [...parked, ...waiting];
 }
 
-// A triaged ticket's open questions, each once: its triage record's unknowns not yet answered (read from
-// `state`, so none without it), then the ones plan-batch added when it seeded the queue entry `t` (`plan_questions`).
-export function openQuestionsOf(state, key, t = {}) {
-  const unknowns = state ? openUnknowns(readJson(join(state, 'triage', `${key}.json`), {})?.unknowns, t) : null;
-  const list = (a) => (Array.isArray(a) ? a : []);
-  const all = [...list(unknowns), ...list(t?.plan_questions)].map((s) => String(s).replace(/\s*\n\s*/g, ' ').trim()).filter(Boolean);
-  return [...new Set(all)];
-}
+// A triaged ticket's open questions (openQuestionList), its triage record read from `state`, so none of its without it.
+export const openQuestionsOf = (state, key, t = {}) => openQuestionList(state ? readJson(join(state, 'triage', `${key}.json`), {})?.unknowns : null, t);
 
 // The review gaps a line about a PR (not a park: a park's call is the session's, onTake) marks as the
 // person's call, each with the option it recommends: {pr, gaps: [{gap, answer}], answer}, or null where

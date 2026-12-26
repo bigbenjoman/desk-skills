@@ -137,12 +137,13 @@ macOS under `/bin/bash` 3.2 in seven shards (the `macOS` workflow, not a require
 pushing, a worker runs `tests/related.sh` on its own machine and the PR records what it ran and
 which suites it left to CI. Every run, pull requests included, uses
 Node 24, the version desk runs on. The `macOS` workflow's scheduled run skips the suite when main's
-head is the commit the lane last tested, green or red; a dispatch always runs it. While the Linux
+head is the commit the lane last tested, green or red; a dispatch always runs it, on the commit its `sha` input names or else main's head. While the Linux
 run is red, or the macOS lane is red, cancelled or over 12 hours old (a skip on the commit it last
 tested keeps it fresh), an issue labelled `ci-main-red` stays open, assigned to the repo's
 owner, and `/desk-needs-you` lists it for them. The auto-release installs only a commit the macOS
 lane has passed, which means all of its shards succeeded on that commit. Until the lane passes one,
-the installed version stays where it is. When a macOS shard is cancelled at its 40-minute limit, the
+the installed version stays where it is. When the auto-release starts the lane itself, it names the newest
+commit on main whose Linux run passed, even where main has newer, untested commits. When a macOS shard is cancelled at its 40-minute limit, the
 auto-release re-runs the shards that did not pass, once, as soon as no other macOS run, on any
 branch, is queued or running. If those timeouts were the run's only fault, the alarm waits for that re-run before
 calling main red: it is red once the second attempt fails, or if none has started within 3 hours.
@@ -176,7 +177,13 @@ Every suite has a CPU-second budget in CI: 30 for a `.mjs` suite and 150 for any
 name a ticket and caps at 600. A suite that does more on a main push than on a pull request (as
 `test_compare_pass.sh` replays every pass suite there) writes `# budget: N (main M) <ticket>`: N on a
 pull request, M on a main push or a local run, and the cap holds N only. A suite over its budget prints a `::warning::`; on a pull request it
-fails the run from the date `BUDGETS_FAIL_FROM` in `tests/run.sh` gives. A push to main never fails on
+fails the run from the date `BUDGETS_FAIL_FROM` in `tests/run.sh` gives. GitHub's runners differ in
+speed by about two times, so the plan gives each shard its suites' recorded CPU (the median of main's
+newest five push runs, for a suite at least three of them recorded). Where the shard's other suites
+used at least 10% more than recorded, a suite over its budget by no more than that share prints a
+`::warning::` with the runner's slowness and passes; one over twice its budget always fails. A shard
+that failed on budgets alone prints `only CPU budgets failed: <suite> …` as its first error, and desk
+re-runs it before any fix try. A push to main never fails on
 a budget: its `record` job opens or comments one issue labelled `ci-slow` for the suites over budget,
 and one labelled `ci-flaky` for those that failed and passed their retry, each assigned to the repo's
 owner. Neither is `ci-main-red`.

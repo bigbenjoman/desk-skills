@@ -3283,12 +3283,14 @@ function joinRow(cells) {
 }
 // A template row as a table line with `cell` in its setting column.
 const withSetting = (t, cell) => { const cells = t.cells.slice(); cells[settingCol(t.header)] = cell; return joinRow(cells); };
-// The template's §<section> <row> as a table line with `value` set, or null where the template has no such row.
-export function templateRowLine({ section, row, value, template = templatePath() }) {
+// The template's §<section> <row> as a table line with `value` set (none: as the template has it), or null
+// where the template has no such row.
+export function templateRowLine({ section, row, value = null, template = templatePath() }) {
   const sec = String(section).replace(/^§/, '').toLowerCase();
   const id = norm(String(row));
   const t = tableRows(readFileSync(template, 'utf8')).find((r) => r.section === sec && r.id === id);
-  return t ? withSetting(t, `\`${value}\``) : null;
+  if (!t) return null;
+  return value == null ? joinRow(t.cells) : withSetting(t, `\`${value}\``);
 }
 
 // Where the config lacks row `t`'s whole `##` section: the template's section heading, the `###`
