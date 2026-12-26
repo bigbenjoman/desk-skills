@@ -97,18 +97,25 @@ function mapAsks(view, items) {
   return view.repos.flatMap((r) => r.path.flatMap((s) => {
     const all = s.roots.map((id) => r.roots.find((x) => x.id === id));
     const act = rootAct(all[0]);
-    const members = all.filter((x) => x.desk_may_act === 'no' && !x.dead && (!x.authority.startsWith('session:') || x.authority === OPEN_SESSION)).map((x) => {
+    const readers = designReaders(r.slug, items);
+    const members = all.filter((x) => x.desk_may_act === 'no' && !x.dead && (!x.authority.startsWith('session:') || x.authority === OPEN_SESSION)).flatMap((x) => {
       const m = { id: x.id, kind: x.kind, act, map: r.slug, repos: [x.repo ?? r.slug], batch: x.batch, key: x.key, pr: ['pr', 'epic-pr'].includes(x.kind) ? Number(x.key.replace(/\D/g, '')) : null, ticket: x.ticket ?? null,
         item: null, since: x.since, what: x.action, detail: one(x.question) || null };
+      // A repo's designs are one root, asked of each person who is to read one.
+      if (x.kind === 'design') {
+        const whos = [...new Set(readers.size ? readers.values() : [null])], of = (who) => [...readers].filter(([, y]) => y === who).map(([key]) => key).join(', ');
+        return whos.map((who) => ({ x, m: { ...m, ...(who && { id: `${m.id} ${who}`, reader: who }), ...(whos.length > 1 && { what: `render the designs of ${of(who)}` }) }, who }));
+      }
       const own = itemFor(inEach(m)[0], items);
       if (own && x.kind === 'ticket') m.own_pr = itemPr(own);
-      return { x, m, who: handedTo(own) ?? (x.who === r.me || x.authority === OPEN_SESSION ? null : x.who) };
+      return [{ x, m, who: handedTo(own) ?? (x.who === r.me || x.authority === OPEN_SESSION ? null : x.who) }];
     });
     return [...new Set(members.map((y) => y.who))].map((who) => {
       const theirs = members.filter((y) => y.who === who), roots = theirs.map((y) => y.x), [first] = roots;
       // Where a root of the step is left out, the others free what each frees alone.
       const from = roots.length === all.length ? [s] : roots;
-      const keys = (k) => from.flatMap((x) => x.frees[k]).map((key) => `${r.slug}\t${key}`);
+      const elses = (key) => roots.some((x) => x.kind === 'design') && readers.has(key) && readers.get(key) !== who;
+      const keys = (k) => from.flatMap((x) => x.frees[k]).filter((key) => !elses(key)).map((key) => `${r.slug}\t${key}`);
       return {
         // A code about one thing (a base, one ticket) means it in its own repo alone.
         sig: who ? othersSig(who) : act.includes(':') && first.repo ? `you ${first.repo} ${act}` : `you ${act}`,
@@ -181,17 +188,16 @@ function unfolded(i, key) {
 }
 // The rows of repo `slug`'s tickets parked on a design, each out of an item it shares with others on a config row.
 const designRows = (slug, items) => items.filter((i) => i.r.slug === slug).flatMap((i) => (i.kind === 'config' ? i.parked.map((p) => unfolded(i, p.t.key)) : [i])).filter((i) => designHold(i.t.park?.question));
+// Who is to read the design of each of repo `slug`'s tickets parked on one, by ticket key: null for the person.
+const designReaders = (slug, items) => new Map([...items.filter((i) => i.r.slug === slug && i.kind === 'artifacts').flatMap((i) => i.parked.map((p) => [p.t.key, null])),
+  ...designRows(slug, items).map((i) => [i.t.key, handedTo(i)])]);
 // needs-you's item for member `m`, whose answer record takes, or null where no item stands for it. Another
 // item about the same ticket or PR (a proposal, a link, a copy, a notice that a PR is stuck or unread) is not it.
 function itemFor(m, items) {
   const here = items.filter((i) => i.r.slug === m.repo && (m.item || !(['follow', 'duplicate', 'pr-unread'].includes(i.kind) || i.t.key.startsWith('stuck-pr:'))));
   const pick = (found) => found.find((i) => (i.r.batch ?? null) === m.batch) ?? found[0] ?? null;
   if (m.item) return pick(here.filter((i) => i.t.key === m.item));
-  if (m.kind === 'design') {
-    // Where every design waiting is on other people's tickets, the ask is theirs.
-    const rows = designRows(m.repo, items);
-    return pick(here.filter((i) => i.kind === 'artifacts')) ?? (rows.every((i) => i.theirs) ? pick(rows) : null);
-  }
+  if (m.kind === 'design') return m.reader ? null : pick(here.filter((i) => i.kind === 'artifacts'));
   // The repo's one stall item names the check that has held it longest; any other failing check has none.
   if (m.kind === 'health') return pick(here.filter((i) => i.kind === 'repo-stalled' && (i.putOffNeed === m.id || i.putOffNeed?.startsWith(`${m.id}:held:`))));
   // One routed to someone has that note alone while they have not answered.
@@ -223,8 +229,8 @@ const waitAsk = (i, m) => i.kind === 'ask' && !!i.until?.some((k) => namesOf(m).
 // ask, which has its own words, nor a ticket's row for a design, where done would finish the ticket.
 function asksAbout(m, items, keys, verb, words) {
   const off = verb === 'not-now', link = m.kind === 'link', blocker = link || m.kind === 'outside', here = items.filter((i) => i.r.slug === m.repo);
-  const own = ['ticket', 'design'].includes(m.kind) ? itemFor(m, items) : null;
-  const all = m.kind === 'design' ? designRows(m.repo, items).filter((i) => i !== own && handedTo(i) === handedTo(own))
+  const own = m.kind === 'ticket' ? itemFor(m, items) : null;
+  const all = m.kind === 'design' ? designRows(m.repo, items).filter((i) => handedTo(i) === (m.reader ?? null))
     : here.filter((i) => waitAsk(i, m) || (blocker && aboutBlocker(i, m.key)) || (m.kind === 'ticket' && i !== own && isStep(i, m.key)));
   // An item about a blocker asks for its link to go, or for its code to land.
   const answers = (i) => (off ? !waitsBeyond(i, keys).length : m.kind !== 'design' && !heldOn(i, m.key) && !waitAsk(i, m) && (!blocker || link === (!!i.blocker && !i.openPr)));
