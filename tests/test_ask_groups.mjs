@@ -371,6 +371,8 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
     [[[11, true, true], [11, true, true], [11, true, true]], ['parked', 'parked', 'parked']]);
   const put2 = cli('answer', String(robin.n), 'not-now');
   t('DS-1940 and not-now puts off that person\'s designs alone, which are then asked of no one', [put2.code, ...['V-7', 'V-8', 'V-10'].map((k) => new RegExp(`${k}: put off`).test(put2.out)), allDesigns('acme__pens').map((x) => x.who)], [0, true, true, false, ['Kit Third']]);
+  const put3 = cli('answer', String(designs('acme__pens', 'Kit Third').n), 'not-now');
+  t('DS-1940 with every design put off, none is asked of the person instead', [put3.code, allDesigns('acme__pens').map((x) => x.who), askList().groups.some((x) => keys(x).includes('V-9'))], [0, [], true]);
   place('acme__pens', {});
 }
 {

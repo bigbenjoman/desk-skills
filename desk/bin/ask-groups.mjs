@@ -101,9 +101,9 @@ function mapAsks(view, items) {
     const members = all.filter((x) => x.desk_may_act === 'no' && !x.dead && (!x.authority.startsWith('session:') || x.authority === OPEN_SESSION)).flatMap((x) => {
       const m = { id: x.id, kind: x.kind, act, map: r.slug, repos: [x.repo ?? r.slug], batch: x.batch, key: x.key, pr: ['pr', 'epic-pr'].includes(x.kind) ? Number(x.key.replace(/\D/g, '')) : null, ticket: x.ticket ?? null,
         item: null, since: x.since, what: x.action, detail: one(x.question) || null };
-      // A repo's designs are one root, asked of each person who is to read one.
+      // A repo's designs are one root, asked of each person who is to read one, and of no one once all are put off.
       if (x.kind === 'design') {
-        const whos = [...new Set(readers.size ? readers.values() : [null])], of = (who) => [...readers].filter(([, y]) => y === who).map(([key]) => key).join(', ');
+        const whos = [...new Set(readers.values())], of = (who) => [...readers].filter(([, y]) => y === who).map(([key]) => key).join(', ');
         return whos.map((who) => ({ x, m: { ...m, ...(who && { id: `${m.id} ${who}`, reader: who }), ...(whos.length > 1 && { what: `render the designs of ${of(who)}` }) }, who }));
       }
       const own = itemFor(inEach(m)[0], items);
