@@ -26,7 +26,9 @@ import { MAX_BYTES, NO_LICENCE } from './models-catalogue.mjs';
 import { isObject, over, text } from './models-common.mjs';
 import { plural } from './page-words.mjs';
 
-const SITE = 'artificialanalysis.ai', URL_OF = `https://${SITE}/`;
+// The one site whose saved readings this takes.
+export const SITE = 'artificialanalysis.ai';
+const URL_OF = `https://${SITE}/`;
 // The benchmark's version where no scores in force say it.
 const VERSION = '2.1';
 const FIELDS = ['harness', 'model', 'effort', 'score', 'usd', 'flag', 'min', 'hours'];
@@ -45,7 +47,7 @@ const harnessKey = (v) => (v == null ? null : HARNESS[nameKey(v)] ?? nameKey(v))
 const bare = (version) => version.replace(/^v/i, '');
 const micro = (usd) => Math.round(usd * 1e6);
 const seconds = (min) => Number((min * 60).toFixed(3));
-const dayText = (time) => new Date(time).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
+export const dayText = (time) => new Date(time).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
 // The start of day `v` in UTC, or null where it is no date.
 const dayStart = (v) => (isRealDay(v) ? `${v}T00:00:00Z` : null);
 

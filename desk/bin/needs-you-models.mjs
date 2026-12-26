@@ -7,6 +7,7 @@ import { clearNews, newsOf } from './models-catalogue.mjs';
 import { sha256 } from './models-common.mjs';
 import { GENERAL } from './models-general.mjs';
 import { sessionOwner } from './models-owner.mjs';
+import { SITE, dayText } from './models-scores.mjs';
 import { one } from './needs-you-shared.mjs';
 
 const NEW_MODEL = 'new-model';
@@ -17,9 +18,6 @@ export const isModelsKey = (key) => key === SCORES_DUE || key.startsWith(`${NEW_
 const DAY = 24 * 60 * 60 * 1000, DUE_DAYS = 7;
 // Counted in UTC days, as the scores are dated.
 const daysOld = (at, now) => Math.floor(now / DAY) - Math.floor(Date.parse(at) / DAY);
-const dayText = (at) => new Date(at).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
-// The one site whose saved readings models-scores.mjs takes.
-const SAVED = 'artificialanalysis.ai';
 
 function newModel(r, owner, m) {
   return { r, dir: deskHome(), t: { key: `${NEW_MODEL}:${sha256(m.path).slice(0, 8)}` }, item: { kind: NEW_MODEL, repoLevel: true, fyi: true, owner_id: owner, path: m.path,
@@ -31,7 +29,7 @@ function newModel(r, owner, m) {
 function scoresDue(r, owner, now) {
   const newest = readBenchmarks(owner, { now }).results.independent.find((x) => !x.run && !x.held.length && x.figures.coding_index?.value != null);
   if (!newest || daysOld(newest.as_of, now) < DUE_DAYS) return [];
-  const command = newest.source.site === SAVED ? 'models-scores.mjs refresh <reading.json> --date <YYYY-MM-DD>' : 'models-benchmarks.mjs import <file.json>';
+  const command = newest.source.site === SITE ? 'models-scores.mjs refresh <reading.json> --date <YYYY-MM-DD>' : 'models-benchmarks.mjs import <file.json>';
   return [{ r, dir: deskHome(), t: { key: SCORES_DUE }, item: { kind: SCORES_DUE, repoLevel: true, fyi: true,
     need: `the coding scores are due a refresh: they were read on ${dayText(newest.as_of)}. Save a new reading, then run: node ~/.claude/desk/bin/${command} --owner ${owner}`,
     putOffNeed: `read on ${newest.as_of}`,

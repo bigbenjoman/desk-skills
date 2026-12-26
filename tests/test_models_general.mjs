@@ -15,7 +15,7 @@ const HOME = join(T, 'home'), CONFIG = join(HOME, '.config', 'desk'), KEY_FILE =
 mkdirSync(CONFIG, { recursive: true });
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_USAGE_DIR: join(T, 'usage'), DESK_COST_DIR: join(T, 'costs') });
 for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_SUBSCRIPTIONS']) delete process.env[k];
-const { FEEDS, clearNews, newsOf, readCatalogue, refresh } = await import('../desk/bin/models-catalogue.mjs');
+const { FEEDS, clearNews, newsOf, readCatalogue, refresh, rollback } = await import('../desk/bin/models-catalogue.mjs');
 const { buildOnce } = await import('../desk/bin/models-routes.mjs');
 const { importBenchmarks, readBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
 const { modelsRead } = await import('../desk/bin/desk-ui-models.mjs');
@@ -108,6 +108,20 @@ t('AC7 a model that is not sound is left out by itself, with why', [(await a.ref
 a.now += DAY;
 a.pages = pagesOf([model(1), model(2), model(3)]);
 t('AC9 and is not new once it is sound', (await a.refresh()).added, 0);
+{
+  const b = desk(), next = async (...models) => { b.now += DAY; b.pages = pagesOf(models, 9); const got = await b.refresh(); return [got.added, b.news()]; };
+  const late = model(3, { release_date: 'soon' });
+  await next(model(1), model(2, { release_date: 'soon' }));
+  t('AC9 a model not sound when it is first listed waits', [await next(model(1), model(2), late), await next(model(1), model(2), late)], [[0, []], [0, []]]);
+  t('AC9 and is new once it is, though one the first copy set aside is not', await next(model(1), model(2), model(3)), [1, ['Glint 3 from Glintworks']]);
+  clearNews(b.owner, FEED, 'id-3');
+  const { pricing, ...bare } = model(3);
+  t('AC9 one cleared is not new again after a day without its prices', [await next(model(1), model(2), bare), b.read().quarantined.map((q) => q.path), await next(model(1), model(2), model(3))], [[0, []], ['id-3'], [0, []]]);
+  await next(model(1), model(2), model(3), model(4));
+  clearNews(b.owner, FEED, 'id-4');
+  rollback(b.owner, FEED, { now: b.now });
+  t('AC9 nor after a copy from before it is put back, though one listed since is', [b.read().rows.map((r) => r.path), await next(model(1), model(2), model(3), model(4), model(5))], [['id-1', 'id-2', 'id-3'], [1, ['Glint 5 from Glintworks']]]);
+}
 
 // ---- AC8: the request limit
 const limit = async (headers) => {
@@ -127,7 +141,8 @@ const after = await limit(() => ({ 'retry-after': '7200' })), reset = await limi
 t('AC8 nothing is sent before the wait it asks for', [after.wait, seen(after)], [2 * HOUR, told]);
 t('AC8 nor before the time it says its window ends', [reset.wait, seen(reset)], [5 * HOUR, told]);
 t('AC8 whichever of seconds and milliseconds it gives that in', (await limit((now) => ({ 'x-ratelimit-reset': String(now + 5 * HOUR) }))).wait, 5 * HOUR);
-const midnight =new Date(Date.parse('2026-12-23T12:00:00Z')).setHours(24, 0, 0, 0);
+t('AC8 or in the seconds left', (await limit(() => ({ 'x-ratelimit-reset': '18000' }))).wait, 5 * HOUR);
+const midnight = new Date(Date.parse('2026-12-23T12:00:00Z')).setHours(24, 0, 0, 0);
 t('AC8 nor, where it gives neither, before the next day', [none.retry_at, seen(none)], [isoAt(midnight), told]);
 
 // ---- AC4, AC5, AC6: the key

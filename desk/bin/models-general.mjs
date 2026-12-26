@@ -52,12 +52,12 @@ const trimmed = (v) => (typeof v === 'string' ? v.trim() : v);
 const speed = (v) => (v === 0 ? null : v ?? null);
 
 // The models of page `body` as catalogue rows, each known by the feed's own id, which a new name does not change. One not
-// in the form this reads is left without a path, which sets it aside.
+// in the form this reads is left with its id alone, which sets it aside.
 export function generalRows(body) {
   const version = body.intelligence_index_version ?? null;
   return body.data.map((m) => {
     const prices = blockOf(m?.pricing, PRICES, PRICES.input, micros), scores = blockOf(m?.evaluations, SCORES, SCORES.intelligence_index), speeds = blockOf(m?.performance, SPEEDS, SPEEDS.output_tokens_per_second, speed);
-    if (!prices || !scores || !speeds || m.release_date === undefined || m.model_creator === undefined) return { path: null };
+    if (!prices || !scores || !speeds || m.release_date === undefined || m.model_creator === undefined) return { path: m?.id ?? null, currency: null };
     const row = { path: m.id, currency: Object.values(prices).some((p) => p !== null) ? 'USD' : null, ...prices,
       name: trimmed(m.name), creator: trimmed(m.model_creator?.name) || null, released: m.release_date, index_version: version === null ? null : String(version), ...scores, ...speeds };
     return { ...row, missing: Object.fromEntries(Object.keys(row).filter((f) => row[f] === null).map((f) => [f, 'not_published'])) };

@@ -14,7 +14,7 @@
 //                                        every path (`gone`) that another revision has listed and it does not, and
 //                                        when each path it lists last had a price move (`repriced`); of a feed that
 //                                        `announces`, each model newly listed since its first copy that nobody has
-//                                        cleared (`news`)
+//                                        cleared (`news`), and each one not sound since it was first listed (`unsound`)
 //   catalogue/<source>.attempt.json      the last refresh: why it failed, and the time before which none is made
 //
 //   node models-catalogue.mjs refresh <feed> --owner <owner>       reads the feed once more; exit 1 unless it is confirmed
@@ -179,12 +179,15 @@ function repricedIn(was, rows, at) {
   return Object.fromEntries(rows.map((r) => [r.path, before.has(r.path) && moved(r, before.get(r.path)) ? at : was?.pin.repriced?.[r.path]]).filter(([, t]) => t));
 }
 
-// The newly listed models nobody has cleared, once `rows` follow `was`: each one `was` neither kept nor set aside joins
-// them, dated `at`. A first copy has none.
-function newsIn(was, rows, at) {
-  if (!was) return [];
-  const held = was.pin.news ?? [], known = new Set([...was.body.rows, ...was.body.quarantined, ...held].map((r) => r.path));
-  return [...held, ...rows.filter((r) => !known.has(r.path)).map(({ path, name, creator }) => ({ path, name, creator, at }))];
+// What a feed newly lists, once its `rows` and `quarantined` follow `was`: `news`, the models nobody has cleared, which
+// each one `was` did not list joins, dated `at`; and `unsound`, the paths of those set aside since they first came, which
+// join it once they are sound. A first copy has neither, and a copy put back knows what the one it replaced listed.
+function newsIn(was, rows, quarantined, at) {
+  if (!was) return { news: [], unsound: [] };
+  const held = was.pin.news ?? [], waiting = was.pin.unsound ?? [];
+  const known = new Set([...[...was.body.rows, ...was.body.quarantined, ...held].map((r) => r.path), ...(was.pin.rolled_back_at ? was.pin.gone : [])].filter((p) => !waiting.includes(p)));
+  const fresh = (list) => list.filter((r) => r.path !== null && !known.has(r.path));
+  return { news: [...held, ...fresh(rows).map(({ path, name, creator }) => ({ path, name, creator, at }))], unsound: fresh(quarantined).map((r) => r.path) };
 }
 
 // Puts an input that passed every check in force: as the next revision, or, where it says what the one in
@@ -208,10 +211,10 @@ function accept(owner, usage, { kind, source, sha, raw, as_of, effective_from, e
       const prev = was ? { rev: was.pin.rev, file: was.pin.file, sha256: was.pin.sha256 } : null;
       pin = { rev, ...writePinned(dir, kindOf(id), rev, { v: 1, owner, kind, sha256: sha, ...next, prev }) };
     }
-    const news = feed?.announces ? newsIn(was, rows, at) : null;
-    writePointer(dir, kindOf(id), { v: 1, owner, ...pin, last: Math.max(pin.rev, was?.pin.last ?? 0), gone: goneFrom(was, rows), repriced: repricedIn(was, rows, at), ...(news ? { news } : {}), etag, checked_at, fresh_until, changed_at: at, rolled_back_at: null });
+    const listed = feed?.announces ? newsIn(was, rows, quarantined, at) : null;
+    writePointer(dir, kindOf(id), { v: 1, owner, ...pin, last: Math.max(pin.rev, was?.pin.last ?? 0), gone: goneFrom(was, rows), repriced: repricedIn(was, rows, at), ...listed, etag, checked_at, fresh_until, changed_at: at, rolled_back_at: null });
     attempted(dir, id, started, now);
-    return { status: again ? 'unchanged' : 'published', rev: pin.rev, coverage, ...(news ? { added: news.length - (was?.pin.news?.length ?? 0) } : {}) };
+    return { status: again ? 'unchanged' : 'published', rev: pin.rev, coverage, ...(listed ? { added: listed.news.length - (was?.pin.news?.length ?? 0) } : {}) };
   });
 }
 // The feed answered that what `was` holds still stands.
@@ -236,7 +239,7 @@ function retryAfterMs(value, now) {
 }
 // When a feed that counts its requests by the window says this one ends, in ms from `now`, or null where it gives no time ahead.
 function resetMs(headers, now) {
-  const v = Number(headers?.get('x-ratelimit-reset') || NaN), at = v > 1e11 ? v : v * 1000; // in seconds, or in ms where it is too large for them
+  const v = Number(headers?.get('x-ratelimit-reset') || NaN), at = v > 1e11 ? v : v > 1e9 ? v * 1000 : now + v * 1000; // a time in ms or in seconds, or, too small for either, the seconds left
   return at > now ? Math.min(at - now, MAX_DELAY_MS) : null;
 }
 const nextDay = (now) => new Date(now).setHours(24, 0, 0, 0);
