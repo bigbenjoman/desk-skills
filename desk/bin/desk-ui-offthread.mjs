@@ -7,8 +7,10 @@
 // export reads with what the caller's would in-process. A process that ends while a call is out waits for
 // it, up to EXIT_WAIT_MS: V8 aborts the process when a thread is ended while its modules are loading.
 // Each thread's heap is capped (`heapMb`), as V8 lets an uncapped one fill with garbage up to gigabytes. A
-// call that needs more rejects, and the next runs in a thread with twice the cap. With `idleMs`, a thread
-// with no call for that long is closed, and the next call starts another.
+// call that outgrows it rejects, and the next runs in a thread with twice the cap; but one allocation too big
+// for what is left can make V8 abort the whole process, so HEAP_MB is well over what any reader needs (the
+// feed's build, the largest, under 192 MB). With `idleMs`, a thread with no call for that long is closed, and
+// the next call starts another.
 //
 // offProcess(module, name) runs it the same way in a child process at the lowest OS priority (nice 19),
 // which a thread cannot have. Its call resolves { value, cpu_ms }, and a call that throws rejects with
@@ -21,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const CHILD_ARG = '--desk-off-process';
-const HEAP_MB = 256;
+const HEAP_MB = 512;
 const MAX_HEAP_MB = 4096;
 const YOUNG_MB = 24;
 
