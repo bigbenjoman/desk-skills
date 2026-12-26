@@ -474,6 +474,55 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     t(`DS-1284 ${name} is refused by the server and changes nothing`, [r.status, r.json?.error?.code, snapOf() === snap], [status, code, true]);
   }
 
+  // A Vercel Token Pass subscription. Vercel's gateway is a local server: GET /v1/credits answers
+  // the team's pass by key (tests/fixtures/vercel-token-pass-credits.json's shapes), and the scope check's
+  // Messages request is the 403 a Token Pass-scoped key gets.
+  const TP = { kind: 'vercel-token-pass', name: 'team-pass' };
+  const pass = (token_pass) => ({ balance: '0', total_used: '0', token_pass });
+  const { server: vercel, url: vercelUrl } = await (await import('./vercel-gateway.mjs')).startGateway({ keys: { good: 'tp-good', none: 'tp-none', unknown: 'tp-unknown' },
+    credits: { good: pass({ remaining: '145.16', granted: '200.00', resets_at: '2027-01-17T00:00:00Z' }), none: pass(null),
+      unknown: pass({ remaining: null, granted: '200.00', resets_at: '2027-01-17T00:00:00Z' }) } });
+  process.env.DESK_TEST_VERCEL_GATEWAY_URL = vercelUrl;
+  const tpKeys = join(env.DESK_CONFIG_ROOT, 'vercel-token-pass-logins');
+  const tpKey = (text) => { writeFileSync(join(tpKeys, 'team-pass.key'), text); chmodSync(join(tpKeys, 'team-pass.key'), 0o600); };
+  const kf = await api('POST', '/api/subscriptions/key-file', TP);
+  t('DS-1769 AC2 Token Pass is told where its key goes before it is added, in a folder open to you only',
+    [kf.status, kf.json?.key_file, existsSync(tpKeys) && (statSync(tpKeys).mode & 0o777).toString(8), snapOf() === snap], [200, join(tpKeys, 'team-pass.key'), '700', true]);
+  t('DS-1769 AC2 and the command that makes a Token Pass-scoped key, as desk-env names it', kf.json?.key_command, 'vercel ai-gateway api-keys create --token-pass');
+  const noFile = await api('POST', '/api/subscriptions', TP);
+  t('DS-1769 AC3 adding it with no key saved is 409 saying so, and adds nothing', [noFile.status, /does not exist/.test(noFile.json?.stderr ?? ''), snapOf() === snap], [409, true, true]);
+  tpKey('tp-none\n');
+  const none = await api('POST', '/api/subscriptions', TP);
+  t('DS-1769 AC3 a team with no Token Pass is 409 saying so, and adds nothing', [none.status, /the team has no active Token Pass/.test(none.json?.stderr ?? ''), snapOf() === snap], [409, true, true]);
+  tpKey('tp-bad\n');
+  const bad = await api('POST', '/api/subscriptions', TP);
+  t('DS-1769 AC3 a key Vercel refuses is 409 saying so, and adds nothing', [bad.status, /Vercel answered 401: the key is not valid/.test(bad.json?.stderr ?? ''), snapOf() === snap], [409, true, true]);
+  tpKey('tp-good\n');
+  const added = await api('POST', '/api/subscriptions', TP);
+  t('DS-1769 AC2 a key Vercel takes is added, with its number and key file', [added.status, added.json?.n, added.json?.key_file], [200, 9, join(tpKeys, 'team-pass.key')]);
+  const tpRow = async () => (await list()).subscriptions.find((r) => r.n === 9);
+  const r9 = await tpRow();
+  t('DS-1769 AC1 its row has its PLAN and MODEL words, and no 5 hour or 7 day window', [r9?.kind, r9?.plan_label, r9?.model_label, r9?.unusable, r9?.reading?.none], [TP.kind, 'Token Pass', 'not set', null, ['five_hour', 'seven_day']]);
+  t('DS-1769 AC1 and its credit: $145.16 left of $200, resetting 17 Jan', r9?.credit, { remaining_usd: 145.16, granted_usd: 200, resets_at: '2027-01-17T00:00:00.000Z', why: null });
+  const again = await api('POST', '/api/subscriptions/key-file', TP);
+  t('DS-1769 a Token Pass name already added is refused before its key is asked for', [again.status, /already a Vercel Token Pass subscription named team-pass/.test(again.json?.error?.message ?? '')], [409, true]);
+  tpKey('tp-unknown\n');
+  t('DS-1769 AC5 a balance Vercel cannot read is null, not 0', (await tpRow())?.credit?.remaining_usd, null);
+  const m9 = await api('GET', '/api/subscriptions/9/models');
+  t('DS-1769 AC4 its models are Token Pass\'s featured ones', [m9.status, m9.json?.models?.map((m) => m.model)],
+    [200, ['vercel-token-pass/zai/glm-5.3', 'vercel-token-pass/zai/glm-5.3-flash', 'vercel-token-pass/moonshotai/kimi-k3', 'vercel-token-pass/moonshotai/kimi-k3.1-pro']]);
+  const set9 = await api('PUT', '/api/subscriptions/9/model', { model: 'vercel-token-pass/zai/glm-5.3', ...TP });
+  t('DS-1769 AC4 choosing one sets it, benched or not', [set9.status, (await tpRow())?.model, (await tpRow())?.model_label], [200, 'vercel-token-pass/zai/glm-5.3', 'zai/glm-5.3']);
+  for (const [name, body, code] of [['a key file for an OpenCode Go subscription', { kind: 'opencode-go', name: 'x' }, 'kind'], ['a key file under a name that reads as a flag', { kind: TP.kind, name: '--json' }, 'name']]) {
+    const r = await api('POST', '/api/subscriptions/key-file', body);
+    t(`DS-1769 ${name} is refused by the server`, [r.status, r.json?.error?.code], [400, code]);
+  }
+  vercel.close();
+  delete process.env.DESK_TEST_VERCEL_GATEWAY_URL;
+  // The checks under this one number the subscriptions without it.
+  rmSync(tpKeys, { recursive: true });
+  writeFileSync(env.DESK_SUBSCRIPTIONS, snap);
+
   // ---- DS-1884: a subscription's page, and another owner's subscription. Two made-up owners' Models snapshots:
   // acme's two routes draw on #1 claude personal, and employer's one on #2 claude work and one on #4 codex cx1.
   {
@@ -718,6 +767,66 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     t('DS-1884 AC3 and the snapshot leaves it out', await shown(), { names: ['personal', 'spare'], leaks: false });
     renameSync(THEIRS, WORK);
     writeFileSync(env.DESK_SUBSCRIPTIONS, beforeGo);
+
+    // A Token Pass subscription of theirs beside one of yours. Neither has a key where Vercel would be asked about it.
+    {
+      const kind = TP.kind, who = { kind, name: 'theirs-pass' }, kimi = beforeGo.split('\n').find((l) => l.startsWith('| `opencode-go` | `work-kimi` |'));
+      const tpLine = (name) => kimi.replace('`opencode-go`', `\`${kind}\``).replace('`work-kimi`', `\`${name}\``).replace(/`[^`]*work-kimi\.key`/, `\`${join(tpKeys, `${name}.key`)}\``);
+      const alone = beforeGo.replace(kimi, `${kimi}\n${tpLine('mine-pass')}`), withPass = alone.replace(tpLine('mine-pass'), `${tpLine('mine-pass')}\n${tpLine('theirs-pass')}`);
+      writeFileSync(env.DESK_SUBSCRIPTIONS, withPass);
+      const { problems } = publish('employer', { v: 1, owner: 'employer', ...none, models: [e.model(2, 'secret-model')], routes: [e.route(13, 2, 'anthropic', 'secret/path', 'high'), e.route(14, 2, 'openai', 'secret/codex', 'high'), e.route(17, 2, kind, 'secret/pass', 'high')],
+        pools: [e.pool(22, 'anthropic'), e.pool(23, 'openai'), e.pool(27, kind)], entitlements: [e.draws(33, 13, 22, 'claude', 'work'), e.draws(34, 14, 23, 'codex', 'cx1'), e.draws(37, 17, 27, kind, 'theirs-pass')] }, { now: FIXED });
+      const l = await list();
+      t('DS-1884 AC3 another owner\'s Token Pass one is restricted, with none of its credit, and yours is not', [problems, l.subscriptions.filter((r) => r.kind === kind).map((r) => [r.n, r.restricted ?? false, r.name, 'credit' in r]), /theirs-pass/.test(JSON.stringify(l))],
+        [[], [[9, false, 'mine-pass', true], [10, true, null, false]], false]);
+      const refused = async (tries, how) => {
+        const kept_ = snapOf();
+        for (const [what, method, path, body] of tries) {
+          const r = await api(method, path, body);
+          t(`DS-1884 AC3 ${what} is refused where another owner's Token Pass one ${how}, and changes nothing`, [r.status, r.json?.error?.code, /theirs-pass/.test(JSON.stringify(r.json)), snapOf() === kept_], [403, 'restricted', false, true]);
+        }
+      };
+      const byName = [['adding it by name', 'POST', '/api/subscriptions', who], ['asking where its key goes', 'POST', '/api/subscriptions/key-file', who]];
+      const cased = await api('POST', '/api/subscriptions/key-file', { kind, name: 'Theirs-Pass' });
+      t('DS-1884 AC3 nor does asking by its name in another case give the name listed', [cased.status, cased.json?.error?.code, /theirs-pass/.test(JSON.stringify(cased.json))], [403, 'restricted', false]);
+      t('DS-1884 control: yours, already added, is refused by its name', await api('POST', '/api/subscriptions/key-file', { kind, name: 'mine-pass' }).then((r) => [r.status, /named mine-pass/.test(r.json?.error?.message ?? '')]), [409, true]);
+      await refused([['its detail', 'GET', '/api/subscriptions/10'], ['its models', 'GET', '/api/subscriptions/10/models'], ['setting its model', 'PUT', '/api/subscriptions/10/model', { model: `${kind}/zai/glm-5.3`, ...who }],
+        ['pinning a repo to it', 'PUT', '/api/repos/ai-agents/coding', { subscription: 10, ...who }], ...byName], 'is listed');
+      const orphan = (name) => `line 3: a Vercel Token Pass row for ${name}, which is not one of the subscriptions`;
+      t('DS-1884 AC3 a file error naming it keeps its line alone, and one naming yours is whole', O.ownErrors([orphan('theirs-pass'), orphan('mine-pass')], O.subscriptionOwners()), [`line 3: ${HIDDEN}`, orphan('mine-pass')]);
+      passSays(kind, 'theirs-pass', 'mine-pass');
+      t('DS-1884 AC3 what the last pass says of it gives its vendor alone', saidOf(await drawn()), [[['K-1', kind, null, null, null, null], ['K-2', kind, 'mine-pass', null, null, null]], [null]]);
+      // The vendor fallback names the subscription each vendor would use, and keeps where the pass moved work from.
+      const { fallbackStatePath, writeFallbackState } = await import(join(BIN, 'fallback-state.mjs'));
+      const statePath = fallbackStatePath(join(H, '.desk-autopilot', 'studia__desk-skills'));
+      const chainOf = async (order) => { const put = await api('PUT', '/api/fallback', { order }); return [put.json?.fallback_chain, (await E.buildModel(FIXED)).body.fallback_chain]; };
+      const passOf = (c) => { const v = [...c.vendors, ...c.unused].find((x) => x.vendor === kind); return [v.subscription, v.why ?? null, c.state.skipped.map((x) => x.why), c.state.pinned]; };
+      writeFallbackState({ skipped: [{ vendor: kind, why: '#9 vercel-token-pass theirs-pass has no key' }], pinned: { key_file: join(tpKeys, 'theirs-pass.key'), to: 'go' } }, statePath, new Date(FIXED));
+      const NOT_YOURS = 'its subscription belongs to another owner';
+      writeFileSync(env.DESK_SUBSCRIPTIONS, beforeGo.replace(kimi, `${kimi}\n${tpLine('theirs-pass')}`));
+      for (const [where, order, why] of [['in the order', [kind, 'go', 'codex'], NOT_YOURS], ['out of it', ['go', 'codex'], null]]) {
+        const chains = await chainOf(order);
+        t(`DS-1884 AC3 the fallback, written and in the snapshot, gives theirs by number alone with its vendor ${where}`, [chains.map(passOf), /theirs-pass|cx1/.test(JSON.stringify(chains))],
+          [Array(2).fill([{ n: 9, name: null }, why, [NOT_YOURS], null]), false]);
+      }
+      writeFileSync(env.DESK_SUBSCRIPTIONS, withPass);
+      t('DS-1884 control: and yours by its name', (await chainOf(['go', 'codex'])).map((c) => passOf(c)[0]), Array(2).fill({ n: 9, name: 'mine-pass' }));
+      // When a limit resets is the login's it is on: WORK is theirs, PERSONAL yours, and codex cx1 theirs.
+      const BACK = '2026-12-01T08:00:00.000Z', CLAUDE = { vendor: 'claude', at: BACK };
+      for (const [whose, login, first, back, firstAt] of [['their Claude login\'s', WORK, CLAUDE, null, null], ['a login\'s nobody recorded', undefined, CLAUDE, null, null],
+        ['their Codex login\'s, beside yours', PERSONAL, { vendor: 'codex', at: BACK }, BACK, null], ['yours', PERSONAL, CLAUDE, BACK, BACK]]) {
+        writeFallbackState({ claude_login: login, claude_back_at: BACK, hold: { first_back: first } }, statePath, new Date(FIXED));
+        t(`DS-1884 AC3 the fallback gives a reset only where it is of a login of yours: ${whose}`, (await chainOf(['go', 'codex'])).map(({ state: x }) => [x.claude_back_at, x.hold.first_back, x.claude_login]),
+          Array(2).fill([back, { vendor: first.vendor, at: firstAt }, null]));
+      }
+      rmSync(statePath);
+      writeFileSync(env.DESK_SUBSCRIPTIONS, alone);
+      mkdirSync(tpKeys, { recursive: true });
+      writeFileSync(join(tpKeys, 'theirs-pass.key'), 'tp-theirs\n', { mode: 0o600 });
+      await refused(byName, 'has no row and its key file is there');
+      rmSync(tpKeys, { recursive: true });
+      writeFileSync(env.DESK_SUBSCRIPTIONS, beforeGo);
+    }
 
     rmSync(modelsDir('employer'), { recursive: true });
     t('DS-1884 control: with one owner here every subscription is its own', [(await list()).subscriptions.some((r) => r.restricted), (await api('GET', '/api/subscriptions/2')).status, await drawn().then((x) => [x.claude.length, x.codex.length])], [false, 200, [3, 2]]);

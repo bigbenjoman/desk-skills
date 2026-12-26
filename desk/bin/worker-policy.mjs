@@ -1,10 +1,13 @@
-// Only qualified local Claude, Codex and fixed-model Go routes may launch.
+// Only qualified local Claude, Codex and fixed-model Go and Token Pass routes may launch.
 // Unverified adapters, including cloud, remain held regardless of quota.
 import { readCatalog } from './codex-catalog.mjs';
 import { claudeModel, ownModelVar } from './claude-policy.mjs';
 import { START_LIMIT_MS, mismatchFile } from './codex-holds.mjs';
 import * as E from './desk-env.mjs';
+import { VERCEL_TOKEN_PASS, isEndpointKind, servesModel, splitModel } from './endpoint-subscriptions.mjs';
+import { readFallbackState } from './fallback-state.mjs';
 import * as L from './logins.mjs';
+import { vendorKind, vendorWord } from './machine.mjs';
 import { existsSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -13,17 +16,80 @@ import { isAbsolute, join } from 'node:path';
 export const FIXED_MODEL = 'gpt-6.1-sol';
 const nativeModelPattern = /^gpt-[0-9]+\.[0-9]+-(sol|astra|terra|luna)$/;
 export const isFixedNativeModel = (model) => nativeModelPattern.test(model ?? '');
-export const isFixedGoModel = (model) => /^opencode-go\/[a-z0-9.-]+$/i.test(model ?? '') && !/fable/i.test(model ?? '');
+const isFixedGoModel = (model) => /^opencode-go\/[a-z0-9.-]+$/i.test(model ?? '') && !/fable/i.test(model ?? '');
+// A Token Pass model names its maker after the provider: vercel-token-pass/zai/glm-5.3.
+const isFixedTokenPassModel = (model) => /^vercel-token-pass\/[a-z0-9.-]+\/[a-z0-9.-]+$/i.test(model ?? '') && !/fable/i.test(model ?? '');
+export const isFixedEndpointModel = (model) => isFixedGoModel(model) || isFixedTokenPassModel(model);
 export const HOLD = 'Worker held: a fixed non-Fable model cannot be verified';
 export const claudeHold = () => HOLD;
 
 // Resolve the configured coding subscription. An alternate route may never be
-// supplied by an environment override, a retry, an exhausted quota or a probe.
+// supplied by an environment override, a retry, an exhausted quota or a probe:
+// movedRoute and recordedRoute, for a Token Pass pin alone, are the exceptions.
 export function configuredRoute() {
   try {
     const subs = L.readSubscriptions(E.subscriptionsPath());
     if (subs.errors.length || !E.parseConfig().exists) return null;
     return E.thisRepoSubscription(L, subs, {});
+  } catch { return null; }
+}
+
+// The repo is pinned to a Token Pass subscription by its own row, not by the coding default.
+export const pinnedToTokenPass = (route) => route?.source === 'row' && route.go?.tool === VERCEL_TOKEN_PASS.kind;
+
+// Why this repo's work may not move to Codex, or null: its config §3 codex-review must be `yes`.
+export function codexRefused() {
+  let v;
+  try { v = E.permission('codex-review'); } catch { v = 'not readable'; }
+  return v === 'yes' ? null : `is not allowed here (config §3 codex-review is ${v})`;
+}
+
+// The route onto fallback vendor `vendor`: its subscription and model as set up now, where this repo's
+// config §3 allows it.   -> { go } | { codex }, as configuredRoute gives them, or null
+export function vendorRoute(vendor, subs = L.readSubscriptions(E.subscriptionsPath())) {
+  const sub = subs.errors?.length ? null : L.fallbackSubscription(subs, vendor);
+  if (!sub) return null;
+  if (vendor === 'codex') return codexRefused() ? null : { codex: sub };
+  const kind = vendorKind(vendor);
+  return servesModel(kind, sub.model) && !E.endpointModelWhy(kind, sub.model) ? { go: sub } : null;
+}
+
+// Whether `ticket` is the key of the batch base's own worker (a base fix, epic review or check try).
+const onBase = (ticket) => { try { const base = ticket ? E.batchBase() : null; return !!base && ticket === E.baseFixKey(base); } catch { return false; } };
+
+// Where new work of a repo pinned to Token Pass `route` moved to, as the pass recorded it, its credit used
+// up (fallback-state.mjs `pinned`). The record names only the vendor: the pin, the setting, the order and
+// that vendor's subscription and permission are read again here, so neither the record nor the
+// environment supplies a key, a login or a model. The batch base's worker (`ticket` its key) goes
+// to `base_to` where the record has one, as it never moves to Codex.   -> vendorRoute's, or null
+export function movedRoute(route, ticket = null) {
+  try {
+    if (!pinnedToTokenPass(route)) return null;
+    const { pinned } = readFallbackState();
+    const { on, order } = E.vendorFallback();
+    const to = onBase(ticket) ? pinned?.base_to ?? pinned?.to : pinned?.to;
+    if (!to || pinned.key_file !== route.go.dir || !on || !order.includes(to)) return null;
+    return vendorRoute(to);
+  } catch { return null; }
+}
+
+// The endpoint vendor queue row `t` records its last session on, other than the one its repo is pinned to
+// (`route`), or null. A Codex one is not given: a later stage never runs on Codex.
+export function recordedVendor(t, route) {
+  const kind = splitModel(t?.login?.go?.model).provider;
+  return isEndpointKind(kind) && kind !== route?.go?.tool ? vendorWord(kind) : null;
+}
+
+// Where a later session of `ticket` runs once it started on another vendor than its Token Pass pin
+// `route`: the vendor its own queue row (the batch base's worker: the queue's base_fix) records, and nothing
+// else of that row, read again as movedRoute reads its own. It needs no move recorded now, as credit coming back clears that record.
+//   -> { go } | null
+export function recordedRoute(route, ticket) {
+  try {
+    if (!ticket || !pinnedToTokenPass(route)) return null;
+    const q = E.readQueueOrNull();
+    const vendor = recordedVendor(onBase(ticket) ? { login: { go: q?.base_fix?.go } } : q?.tickets?.[ticket], route);
+    return vendor ? vendorRoute(vendor) : null;
   } catch { return null; }
 }
 
@@ -70,25 +136,52 @@ export function readNative(home, cwd = process.cwd(), reviewModel = null) {
 
 export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null;
 
-export function workerHold(env, route = configuredRoute(), modelOf = nativeModel) {
+// Why the worker `env` describes may not start, or null: it must be on the repo's configured route, or, for
+// a Token Pass pin, on the one its new work moved to (movedRoute), or, for a later session of `ticket`, on
+// the one that ticket started on (recordedRoute). A preflight does not say which start it is for, so
+// either will do; the start itself is checked again.
+export function workerHold(env, route = configuredRoute(), modelOf = nativeModel, ticket = null) {
+  const hold = routeHold(env, route, modelOf);
+  if (!hold) return null;
+  const later = ['RESUME', 'START_STAGE', 'TASK'].some((k) => env['AUTOPILOT_' + k]);
+  const starts = !later || (!env.AUTOPILOT_RESUME && !env.AUTOPILOT_START_STAGE && onBase(ticket));
+  const others = [...(starts ? [movedRoute] : []), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute] : [])];
+  return others.some((of) => { const r = of(route, ticket); return r && !routeHold(env, r, modelOf); }) ? null : hold;
+}
+// Why a start was refused before any worker ran, from its output, without its FAIL mark: this check's hold, or
+// spawn-worker.sh's endpoint refusal (worker-endpoint.mjs deny), as where config §3 no longer names the model,
+// or the endpoint's refusal of the preflight's own claude (runWorker), as where the key was refused since the
+// pass checked it, which the preflight's MODEL line quotes. Null where none refused. A spawn's output reaches
+// here as one line.
+export const startRefusal = (out) => /(?:Worker held: a fixed non-Fable model|(?<=FAIL: )worker-endpoint: ).*?(?= FAIL: |$)|(?<=; the CLI said: )worker-endpoint: refusing to start .*(?=\)$)/m.exec(String(out ?? ''))?.[0].trim() ?? null;
+
+// The finder and text models a preflight proves beside the worker's own, on the pass's Claude login: each
+// must be a Claude model desk can fix.
+const sideModelHeld = (env) => ['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k] && !claudeModel(env['AUTOPILOT_' + k]));
+// The model a start was drawn on before its subscription's replaced it: only recorded, but never Fable.
+const fableFallback = (env) => /fable/i.test(env.AUTOPILOT_MODEL_FALLBACK ?? '');
+
+function routeHold(env, route, modelOf) {
+  // A later session (a handoff, a fix try, a resume) starts as a first one does: the endpoint proxy fixes
+  // the model of every request to the one checked here, whatever the session ran on before.
   if (env.AUTOPILOT_GO_KEY) {
     const go = route?.go;
-    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !isFixedGoModel(go.model)) return HOLD;
-    if (['CODEX_HOME', 'RESUME', 'START_STAGE', 'TASK', 'MODEL_FALLBACK', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !isFixedEndpointModel(go.model)) return HOLD;
+    if (fableFallback(env) || sideModelHeld(env) || env.AUTOPILOT_CODEX_HOME) return HOLD;
     return inheritedHold(env);
   }
   if (!env.AUTOPILOT_CODEX_HOME && route?.login) {
     const home = Object.hasOwn(env, 'AUTOPILOT_LOGIN_DIR') ? env.AUTOPILOT_LOGIN_DIR || join(E.HOME, '.claude') : env.CLAUDE_CONFIG_DIR || join(E.HOME, '.claude');
     if (route.login.dir !== home || !claudeModel(env.AUTOPILOT_MODEL)) return HOLD;
-    if (['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k] && !claudeModel(env['AUTOPILOT_' + k]))) return HOLD;
+    if (sideModelHeld(env)) return HOLD;
     return inheritedHold(env);
   }
   const home = env.AUTOPILOT_CODEX_HOME;
   const model = qualifiedRoute(route, home) && modelOf(home);
   if (!model || env.AUTOPILOT_MODEL !== model) return HOLD;
-  if (env.AUTOPILOT_MODEL_FALLBACK && /fable/i.test(env.AUTOPILOT_MODEL_FALLBACK)) return HOLD;
+  if (fableFallback(env) || sideModelHeld(env)) return HOLD;
   if (env.AUTOPILOT_TASK && !/^[1-9]\d*$/.test(env.AUTOPILOT_CODEX_FIX ?? '')) return HOLD;
-  if (['RESUME', 'START_STAGE', 'GO_KEY', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+  if (['RESUME', 'START_STAGE', 'GO_KEY'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
   return inheritedHold(env);
 }
 
@@ -124,7 +217,10 @@ export function fixedExec(args, env, cwd, review = false, profile = null) {
   const inherited = inheritedNames(env);
   if (inherited.length) return no(`the environment sets ${inherited.join(', ')}, which could change the model or where it runs`, `Unset ${inherited.join(', ')} where desk starts`);
   const codingWorker = env.DESK_AUTOPILOT_WORKER === '1' && !review;
-  if (codingWorker && !qualifiedRoute(configuredRoute(), env.CODEX_HOME)) return no("a coding worker's call is not on the repo's coding subscription");
+  if (codingWorker) {
+    const route = configuredRoute();
+    if (!qualifiedRoute(route, env.CODEX_HOME) && !qualifiedRoute(movedRoute(route), env.CODEX_HOME)) return no("a coding worker's call is not on the repo's coding subscription");
+  }
   const badFlag = (flag) => no(`it passes ${flag} in a form the policy does not allow`);
   let model;
   let sandbox = profile ? 'read-only' : undefined;
@@ -177,15 +273,17 @@ export function routeGuard(env) {
   };
 }
 
+// spawn-worker.sh passes its own arguments, so the first is the ticket (desk-env.mjs has taken --batch).
 if (import.meta.main) {
-  const why = workerHold(process.env);
+  const why = workerHold(process.env, configuredRoute(), nativeModel, process.argv[2] ?? null);
   if (why) {
     const env = process.env;
+    const asked = env.AUTOPILOT_GO_KEY ? `; it asked for ${env.AUTOPILOT_MODEL} with the key file ${env.AUTOPILOT_GO_KEY}` : '';
     const model = !env.AUTOPILOT_CODEX_HOME && !env.AUTOPILOT_GO_KEY && [
       ['worker', env.AUTOPILOT_MODEL], ['finder', env.AUTOPILOT_FINDER_MODEL],
       ['finder', env.AUTOPILOT_FINDER_DRAWN], ['text', env.AUTOPILOT_TEXT_MODEL],
     ].find(([, value]) => value && !claudeModel(value));
-    console.error('FAIL: ' + why + (model ? `; Worker models names ${model[0]}=${JSON.stringify(model[1])}` : ''));
+    console.error('FAIL: ' + why + asked + (model ? `; Worker models names ${model[0]}=${JSON.stringify(model[1])}` : ''));
     process.exitCode = 1;
   }
   // On a Claude login, the family: the CLI runs its newest model whatever version the row names.

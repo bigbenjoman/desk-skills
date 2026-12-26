@@ -87,6 +87,13 @@ const STALE_WHY = 'its fix try ended with no worker';
 const DB_WHY = 'the local database is not answering';
 const ORIGIN_WHY = 'origin did not answer';
 
+// The record-done verdict on a ticket shipped outside its worker (the `shipped` action's answer).
+export function shippedDone(key, shipped) {
+  const how = shipped.pr != null ? `PR #${shipped.pr} merged from ${shipped.branch}` : 'done in Jira with no PR';
+  return { type: 'record-done', key, how, pr: shipped.pr ?? null, mergedAt: shipped.mergedAt ?? null, ...(shipped.dropStatus ? { dropStatus: true } : {}),
+    line: `${key}: ${how}, outside its worker: recorded done, no worker spawned` };
+}
+
 export function* decideSpawn(s) {
   const { t } = s;
   const key = t.key;
@@ -186,11 +193,7 @@ export function* decideSpawn(s) {
   if (yield { type: 'fix-try-stale', key }) return yield { ...skip, why: STALE_WHY };
   // Shipped outside its worker: recorded done without taking a slot, and nothing spawns.
   const shipped = s.rerun ? null : yield { type: 'shipped', key };
-  if (shipped) {
-    const how = shipped.pr != null ? `PR #${shipped.pr} merged from ${shipped.branch}` : 'done in Jira with no PR';
-    return yield { type: 'record-done', key, how, pr: shipped.pr ?? null, mergedAt: shipped.mergedAt ?? null, ...(shipped.dropStatus ? { dropStatus: true } : {}),
-      line: `${key}: ${how}, outside its worker: recorded done, no worker spawned` };
-  }
+  if (shipped) return yield shippedDone(key, shipped);
   // Its code wholly in another repo by its triage record: handed over without taking a slot. Whether it
   // starts fresh is read here, not in the snapshot: the fix-try check above can finish its fix try.
   const fresh = yield { type: 'fresh', key };

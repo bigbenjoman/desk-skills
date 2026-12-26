@@ -68,6 +68,7 @@ import {
 import { readDecisions } from './decisions.mjs';
 import { configEntries } from './desk-changes.mjs';
 import * as E from './desk-env.mjs';
+import { baseCredit } from './desk-q-endpoints.mjs';
 import {
   STALL_FOR,
   andList,
@@ -356,7 +357,7 @@ export function baseSyncLine(r, q = readJson(r.queue, null)) {
   const s = q?.base_sync_stuck;
   if (s?.base) return `${s.base} has not synced with ${s.source ?? 'the default branch'}${s.since ? ` since ${when(s.since)}` : ''}, and it is yours: ${s.why} (its base-sync item in /desk-needs-you)`;
   const f = q?.base_sync_failing;
-  return f?.base ? `${baseFailingText(f, when(f.since))} ${f.why ?? ''}`.trim() : null;
+  return f?.base ? `${baseFailingText(f, when(f.since), baseCredit(q))} ${f.why ?? ''}`.trim() : null;
 }
 
 export function openQuestions(r, answered = {}, register = readRegister(r.state)) {

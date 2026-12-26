@@ -26,7 +26,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { GO, accountOf, numbered, planOf, readKey } from './logins.mjs';
+import { GO, accountOf, fetchCode, numbered, planOf, readBearerKey, readKey } from './logins.mjs';
+import { VERCEL_TOKEN_PASS, isEndpointKind } from './endpoint-subscriptions.mjs';
+import { checkTokenPassKey, tokenPassGate } from './token-pass-usage.mjs';
 import * as Logins from './logins.mjs';
 import { GO_WINDOWS, endedAt, goPlanLimit, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
 import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
@@ -45,9 +47,12 @@ export const GO_KEYS = Object.freeze(Object.values(GO_READING_KEYS));
 const LONG = { five_hour: '5-hour', seven_day: '7-day', monthly: 'monthly' };
 const lower = (s) => String(s ?? '').toLowerCase();
 
-// The Go subscriptions, numbered as `desk-env subscription list` numbers them, the bench's key included.
+// The endpoint subscriptions of every kind in the table (endpoint-subscriptions.mjs), and the Go ones
+// alone, numbered as `desk-env subscription list` numbers them, the bench's key included.
+export const endpointSubscriptions = (path = subscriptionsPath()) =>
+  numbered(readSubs(Logins, path)).filter((s) => isEndpointKind(s.tool));
 export const goSubscriptions = (path = subscriptionsPath()) =>
-  numbered(readSubs(Logins, path)).filter((s) => s.tool === GO);
+  endpointSubscriptions(path).filter((s) => s.tool === GO);
 
 // The ledger lines spent on subscription `sub`'s model with its key; `benchKey` is the bench's key file.
 export function subscriptionLines(entries, sub, benchKey = benchGoKeyFile()) {
@@ -148,15 +153,12 @@ export function parseGoUsage(body) {
 //   -> { state: 'accepted', usage, usageWhy, at } | { state: 'refused' | 'missing' | 'error', why }
 export const GO_USAGE_URL = 'https://opencode.ai/inference/go/v1/usage';
 export async function checkGoKey(sub, { fetch = globalThis.fetch, url = process.env.DESK_OPENCODE_USAGE_URL || GO_USAGE_URL, timeoutMs = 15000 } = {}) {
-  const k = readKey(sub.dir);
+  const k = readBearerKey(sub.dir, sub.folder);
   if (k.why) return { state: 'missing', why: k.why };
   const { key } = k;
-  // The reason is printed, so none may carry the key: a key with a space or a line break is refused by
-  // name, and a failed fetch, whose error can quote the header, by its code alone.
-  if (!/^[\x21-\x7e]+$/.test(key)) return { state: 'missing', why: `its key file ${sub.folder} does not hold one key on one line` };
   let r;
   try { r = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeoutMs) }); }
-  catch (e) { return { state: 'error', why: `OpenCode could not be reached: ${e?.cause?.code ?? e?.name ?? 'error'}` }; }
+  catch (e) { return { state: 'error', why: `OpenCode could not be reached: ${fetchCode(e)}` }; }
   if (r.status === 401) return { state: 'refused', why: 'OpenCode answered 401: the key is not valid' };
   if (r.status === 403) return { state: 'refused', why: 'OpenCode answered 403: the key has no Go subscription' };
   if (r.ok) {
@@ -271,10 +273,19 @@ export async function readGoForStart(sub, limit, { check = checkGoKey, ledger = 
 // (`kind` 'key') or a window of its own at its limit ('limit'), with when that window resets
 // (`resetsAt`, epoch seconds, or null) and which it is (`window`), and `claude` the reading it judged
 // (readGoForStart), in a Claude reading's shape.
-//   -> { sub, check, why, kind, resetsAt, window, claude }
-export async function goStartGate(row, { subs = goSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now(), random = Math.random } = {}) {
+// A Token Pass subscription's key never goes to OpenCode: its gate is its credit as Vercel reads it
+// (token-pass-usage.mjs tokenPassGate), held under the reserve. A subscription of another endpoint kind
+// has no windows desk reads yet: only its key file is checked, as readKey reads it.
+//   -> { sub, why, kind, resetsAt, check, window, claude, spent }, `check`, `window` and `claude` a Go
+//      subscription's alone, `spent` tokenPassGate's
+export async function goStartGate(row, { subs = endpointSubscriptions(), check = checkGoKey, checkTokenPass = checkTokenPassKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now(), random = Math.random } = {}) {
   const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
   if (!sub.model) return { sub, why: null, kind: null };
+  if (sub.tool === VERCEL_TOKEN_PASS.kind) return { sub, ...(await tokenPassGate(sub, { check: checkTokenPass })) };
+  if (isEndpointKind(sub.tool) && sub.tool !== GO) {
+    const k = readKey(sub.dir);
+    return k.why ? { sub, why: `no key (${k.why})`, kind: 'key', resetsAt: null } : { sub, why: null, kind: null, resetsAt: null };
+  }
   const { check: c, reading } = await readGoForStart(sub, subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), { check, ledger, now, random });
   const { why, ...standing } = goStanding(reading, now);
   return { sub, check: c, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit', ...standing };
