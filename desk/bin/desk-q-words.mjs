@@ -1,6 +1,7 @@
 // The words desk-q reads as a view, or as a change to a ticket, repo or setting: each to what it names, for the
-// one-shot command line and the screen's ":" prompt alike.
-import { PARKS_DAYS, Usage, costWord, quotedWords, resolveRepo } from './desk-q-model.mjs';
+// one-shot command line and the screen's ":" prompt alike; and the views --json prints.
+import { costsJson, homeJson, repoJson, ticketJson, unblockJson, usageViewJson } from './desk-q-json.mjs';
+import { PARKS_DAYS, Usage, costCheck, costWord, quotedWords, repoPlace, resolveRepo } from './desk-q-model.mjs';
 import { pick } from './subcommands.mjs';
 
 const named = (words) => words.filter((a) => !a.startsWith('--'));
@@ -107,9 +108,40 @@ const REPO_WORDS = {
 // The verbs a refusal names, without the words nested below one: `when` is another word for `ships`.
 const VERBS = Object.keys(REPO_WORDS).filter((v) => v !== 'when' && !v.includes(' '));
 
+const JSON_USAGE = 'Which view? desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>] | unblock <repo>.';
+// A --json view that takes `least` to `most` words after its own.
+const jsonView = (least, most, build) => (repos, rest, run) => {
+  if (rest.length < least || rest.length > most) throw new Usage(JSON_USAGE);
+  return build(repos, rest, run);
+};
+// What each view of --json is built by, given the words after it and the run's { argv, now, costWith }.
+const JSON_WORDS = {
+  home: jsonView(0, 0, (repos, _, { argv, now }) => homeJson(repos, { all: argv.includes('--all'), now })),
+  repo: jsonView(1, 1, (repos, [repo], { now }) => repoJson(repos, repoPlace(repos, resolveRepo(repos, repo).id), { now })),
+  ticket: jsonView(2, 2, (repos, [repo, key], { now }) => {
+    const t = target(repos, [repo, 'show', key]);
+    if (t.kind !== 'ticket') throw new Usage(JSON_USAGE);
+    return ticketJson(repos.find((x) => x.id === t.slug), t.key, { now });
+  }),
+  usage: jsonView(0, 0, (repos, _, { now }) => usageViewJson(repos, { now })),
+  costs: jsonView(0, 1, (repos, rest, { now, costWith }) => {
+    const v = target(repos, ['costs', ...rest]);
+    costCheck(costWith, now);
+    return costsJson(repos, v, { now });
+  }),
+  unblock: jsonView(1, 1, (repos, [repo], { now }) => unblockJson(resolveRepo(repos, repo).slug, { now })),
+};
+export function jsonCommand(repos, argv, now, costWith) {
+  const [view, ...rest] = named(argv);
+  const { run } = pick(JSON_WORDS, view ? [view.toLowerCase()] : []);
+  if (!run) throw new Usage(JSON_USAGE);
+  return JSON.stringify(run(repos, rest, { argv, now, costWith }), null, 2);
+}
+
 // These words as desk-q.mjs's SUBCOMMANDS lists them, '' being Home: null, since its main runs showView for
 // each, which a table naming it would carry into every edit's test scope.
-export const VIEW_WORDS = Object.fromEntries(['', ...Object.keys(WORDS), ...Object.keys(REPO_WORDS).map((w) => `<repo> ${w}`)].map((w) => [w, null]));
+const under = (first, table) => Object.keys(table).map((w) => `${first} ${w}`);
+export const VIEW_WORDS = Object.fromEntries(['', ...Object.keys(WORDS), ...under('<repo>', REPO_WORDS), ...under('--json', JSON_WORDS)].map((w) => [w, null]));
 
 // What the words name: a view, or a move or workers change.
 export function target(repos, words) {

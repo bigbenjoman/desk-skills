@@ -242,7 +242,6 @@ import {
   usageLines,
 } from './desk-q-home-usage.mjs';
 import {
-  jsonCommand,
   limitJson,
   prRepoOf,
 } from './desk-q-json.mjs';
@@ -297,7 +296,10 @@ import {
   readyWaits,
   roundNeed,
 } from './desk-q-waits.mjs';
-import { target } from './desk-q-words.mjs';
+import {
+  jsonCommand,
+  target,
+} from './desk-q-words.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import * as Endpoints from './endpoint-subscriptions.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
