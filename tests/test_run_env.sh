@@ -5,7 +5,8 @@
 # run.sh clears every DESK_* variable but CI's DESK_REQUIRE_SHELLCHECK, DESK_REQUIRE_PLAYWRIGHT (both of
 # which an autopilot worker's run, DESK_AUTOPILOT_WORKER=1, gets on) and DESK_REQUIRE_CFN_LINT, and DESK_COMPOSER_SMOKE
 # (an opt-in), and DATABASE_URL and DIRECT_DATABASE_URL, and every AUTOPILOT_* variable
-# (AUTOPILOT_TASK, ...) but the four it turns off, before any suite runs; tests/related.sh runs through run.sh, so its suites get
+# (AUTOPILOT_TASK, ...) but the four it turns off, and the calling session's login and model variables
+# (CLAUDE_CONFIG_DIR, CODEX_HOME, ...), before any suite runs; tests/related.sh runs through run.sh, so its suites get
 # the same. Each suite's TMPDIR is a symlink to the real temporary directory, as on a Mac, even where
 # the caller's is not. A copy of both runners in a scratch repo runs a probe suite that records its
 # environment.
@@ -31,6 +32,7 @@ env | grep -E '^(DESK_|DATABASE_URL=|DIRECT_DATABASE_URL=)' | grep -vE '^DESK_(W
 { echo "wsl=${DESK_WSL-unset}"; echo "conf=${DESK_WSL_CONF-}"; echo "confroot=$(sed -n 's/^root = //p' "${DESK_WSL_CONF:-/dev/null}")"; echo "guard=${DESK_WINDOWS_GUARD-}"; echo "root=${DESK_WINDOWS_GUARD_ROOT-}"
   echo "path=$PATH"; } > "$PROBE_WSL"
 env | grep -E '^AUTOPILOT_' | sort > "$PROBE_AP"
+env | grep -E '^(CLAUDE|ANTHROPIC_|CODEX_|OPENAI_|DISABLE_COMPACT)' | cut -d= -f1 | sort > "$PROBE_SESSION"
 t=${TMPDIR%/}; d=$(mktemp -d "${TMPDIR:-/tmp}/probe.XXXXXX")
 { [ -L "$t" ] && echo link; echo "real $(cd "$t" && pwd -P)"
   [ "$d" = "$(cd "$d" && pwd -P)" ] || echo "mktemp path is not its resolved form"; } > "$PROBE_TMP"
@@ -38,7 +40,7 @@ rmdir "$d"
 echo "ok probe"
 EOF
 git init -q -b main "$R"; git -C "$R" add -A; git -C "$R" commit -q -m init
-export PROBE_OUT="$T/probe.env" PROBE_TMP="$T/probe.tmp" PROBE_AP="$T/probe.ap" PROBE_WSL="$T/probe.wsl"
+export PROBE_OUT="$T/probe.env" PROBE_TMP="$T/probe.tmp" PROBE_AP="$T/probe.ap" PROBE_WSL="$T/probe.wsl" PROBE_SESSION="$T/probe.session"
 # A temporary directory with no symlink in its path, as Linux's /tmp is.
 LIN="$(cd "$T" && pwd -P)/lintmp"; mkdir -p "$LIN"
 
@@ -46,6 +48,10 @@ export DESK_GH_REPO=bigbenjoman/desk-skills DESK_BATCH=DS-528 DESK_SLUG=x__y DES
   DESK_REQUIRE_PLAYWRIGHT=1 DESK_REQUIRE_CFN_LINT=1 DATABASE_URL=postgresql://u@localhost/db DIRECT_DATABASE_URL=postgresql://u@localhost/db
 # An autopilot worker's own variables, as a worker running the suites has them.
 export AUTOPILOT_TASK="Follow the autopilot worker contract" AUTOPILOT_LOCK_QUEUE=on AUTOPILOT_WORKER_CAP=on
+# And its session's, on a Claude or a Codex login.
+export CLAUDE_CONFIG_DIR="$T/login" CLAUDE_CODE_SUBAGENT_MODEL=opus CLAUDECODE=1 ANTHROPIC_DEFAULT_FABLE_MODEL=none \
+  CODEX_HOME="$T/codex" OPENAI_BASE_URL=http://127.0.0.1:9 DISABLE_COMPACT=1
+echo stale > "$PROBE_SESSION"
 
 # AC2: a suite sees no DESK_* it did not set, but CI's DESK_REQUIRE_* switches, and no database URL.
 CI_ENV="DESK_REQUIRE_CFN_LINT=1
@@ -66,6 +72,8 @@ AUTOPILOT_PERSON_USE=off
 AUTOPILOT_WORKER_CAP=off"
 out=$(cat "$PROBE_AP")
 check "the suite sees no AUTOPILOT_TASK, only suite_env.sh's AUTOPILOT_* switches" '[ "$out" = "$AP_ENV" ]'
+out=$(cat "$PROBE_SESSION")
+check "the suite sees none of the calling session's login, model or session variables" '[ -z "$out" ]'
 
 # An autopilot worker's run (DESK_AUTOPILOT_WORKER=1) gets CI's two DESK_REQUIRE_* switches
 # though it set neither, so test_lint.sh, test_stitch.mjs and test_design.mjs fail without shellcheck or
