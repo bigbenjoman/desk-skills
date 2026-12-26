@@ -349,8 +349,8 @@ function gatedRunner({ out, plan, c, approval, key, adapter, attemptId }) {
 // ---- the paid trial -----------------------------------------------------------------------------
 // Runs every selected case on both arms, behind every gate.  -> { records, refusals, stopped, path }
 // `meter`, `revision`, `live` (the live providers file) and `shared` (the qualification state's folder)
-// are this computer's unless given; `config` is this repo's parsed config, read for an OpenCode Go
-// route's §3 opencode-go row.
+// are this computer's unless given; `config` is this repo's parsed config, read for the §3 row of
+// an endpoint subscription route's provider (OpenCode Go, Token Pass).
 export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null, revision = runningVersion(), live = providersPath(), shared = dirname(resultsPath()), config = null } = {}) {
   const plan = readPlan(out);
   if (existsSync(resultsFile(out)) && !existsSync(ledgerFile(out))) throw new Error(`refusing to run paid attempts: ${resultsFile(out)} holds a fixture trial's outcomes`);

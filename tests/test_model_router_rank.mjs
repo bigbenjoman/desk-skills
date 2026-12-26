@@ -125,6 +125,48 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
       policy({ provider: 'claude' }).invalid, policy({ model: 'a/b/c' }).invalid, checkPolicy(block({ order: [`${TP}/anthropic/claude-fable-5-1@claude-code:high`] })).invalid], [null, null, null, null, null, 'candidates', 'candidates', 'economics']);
 }
 
+// ---- a Token Pass route's credit, from the quota snapshot -------------------------------------------------
+{
+  const TP = 'vercel-token-pass', EP = `${TP}/zai/glm-5.3`, route = `${EP}@claude-code:high`;
+  const keys = join(T, 'keys');
+  mkdirSync(keys);
+  const key = (name) => { const f = join(keys, name); writeFileSync(f, 'vck-test\n', { mode: 0o600 }); return f; };
+  const subs = [{ n: 1, tool: TP, name: 'tp', dir: key('tp.key'), rule: 'unused' }];
+  const arm = (name, m) => ({ arm: name, model: m, ran: ['t1'], accepted: 1, rejected: 0, failed: 0, gbp_per_task: 1 });
+  const rows = [{ at: AT, report: '/r.md', baseline: 'opus', arms: [arm('opus', 'opus'), arm('glm', EP)] }];
+  const read = (left, over = {}) => ({ v: 1, day: '2026-12-23', at: AT, kind: TP, name: 'tp', read_at: AT, windows: {}, credit: { remaining_usd: left, granted_usd: 200, resets_at: LATER, why: null }, ...over });
+  const refused = read(null, { read_at: null, credit: { remaining_usd: null, granted_usd: null, resets_at: null, why: 'Vercel answered 401: the key is not valid' } });
+  // Through prepareRanking and readStanding, the network refused: a reading that asked for it would throw.
+  const fetchWas = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = (url) => { asked.push(String(url)); throw new Error('no network here'); };
+  const at = (snapshots, over = {}) => {
+    const ready = prepareRanking(load(block({ ...ECONOMICS, order: [route, OPUS], data_handling: { ...ECONOMICS.data_handling, [TP]: 'no-training' } })),
+      { ...BASE, routes: [...BASE.routes, { ...BASE.routes[0], provider: TP, path: EP }], results: HISTORY, chance: CHANCE },
+      { now: NOW, rows, subs, snapshots, providers: join(T, 'no-providers.json'), readings: { claude: () => claude(0.2875), codex: () => codex(0.2875) }, ...over });
+    const r = rankRoutes(ready, { projection: medium, sensitivity: 'ordinary' });
+    return { excluded: why(r, route), ranked: row(r, route), standing: ready.snapshot.routes[route], from: ready.snapshot.provenance[route] };
+  };
+  const good = at([read(120)]);
+  t('a Token Pass route with credit over the reserve is ranked, its score unknown for want of its allowance\'s price', [good.excluded, good.ranked?.score, good.ranked?.missing.includes('allowance'), good.standing.allowance], [null, null, true, 'ok']);
+  t('... its reading dated when Vercel was asked', [good.from.reading, good.from.reading_as_of], ['read', AT]);
+  const spent = at([read(120, { at: iso(NOW - DAY) }), read(4.5)]);
+  t('one whose newest reading is under the reserve is left out as used up, with its reset', [spent.excluded, spent.ranked ?? null, spent.standing.resets_at, /\$4\.50 of credit left, under the \$5\.00 reserve/.test(spent.standing.why)], [['allowance_exhausted'], null, LATER, true]);
+  const left = { 'no reading': [[], /no credit reading is recorded/], 'another subscription\'s reading alone': [[read(120, { name: 'other' })], /no credit reading is recorded/], 'a refused key': [[read(120, { at: iso(NOW - DAY) }), refused], /credit cannot be read: Vercel answered 401/],
+    'a balance Vercel could not give': [[read(null)], /credit is unknown/], 'a reading over two days old': [[read(120, { at: iso(NOW - 3 * DAY), read_at: iso(NOW - 3 * DAY) })], /too old to go by/],
+    'credit that has reset since': [[read(120, { credit: { remaining_usd: 120, granted_usd: 200, resets_at: iso(NOW - 1), why: null } })], /has reset since/], 'a reading taken after the snapshot': [[read(120, { at: LATER, read_at: LATER })], /no credit reading is recorded/] };
+  for (const [name, [snapshots, says]] of Object.entries(left)) {
+    const r = at(snapshots);
+    t(`one with ${name} is left out, saying so`, [r.excluded, r.standing.allowance, says.test(r.standing.why) || r.standing.why, r.from.reading], [['endpoint_unusable'], 'unusable', true, 'absent']);
+  }
+  const using = (list, snapshots = [read(120)]) => at(snapshots, { subs: list });
+  t('one with its key file gone, its subscription off or none set up is left out', [using([{ ...subs[0], dir: join(keys, 'gone.key') }]), using([{ ...subs[0], rule: 'off' }]), using([])].map((r) => [r.excluded, r.standing.why.includes('gone.key') || /no Vercel Token Pass subscription here is set to be used/.test(r.standing.why)]), Array(3).fill([['endpoint_unusable'], true]));
+  t('of two subscriptions the one with credit stands for the route', using([...subs, { n: 2, tool: TP, name: 'spare', dir: key('spare.key'), rule: 'unused' }], [read(1), read(90, { name: 'spare' })]).standing.allowance, 'ok');
+  t('one that has not passed the bench is still left out', at([read(120)], { rows: [] }).excluded, ['bench_unpassed']);
+  t('and no reading asked the network', asked, []);
+  globalThis.fetch = fetchWas;
+}
+
 // ---- every route that passes the hard checks is scored -------------------------------------------------
 {
   const r = rank();
