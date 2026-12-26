@@ -65,7 +65,7 @@ export const ACTIONS = Object.freeze([
   { id: 'log', group: 'screen', key: 'l', does: "on a ticket's screen, show the end of its worker's log", runs: [] },
   { id: 'open-out', group: 'screen', key: 'o g', does: "open the ticket in Jira or its PR in the browser, or a supplier's bill on Costs", runs: [] },
   { id: 'command', group: 'screen', key: ':', does: 'type a command, as desk-q takes it in a shell', runs: ['desk-q.mjs', 'desk-q.mjs resolve', 'desk-q.mjs machine set',
-    ...['up', 'down', 'top', 'bottom', 'move', 'workers', 'supervisor on', 'supervisor off', 'supervisor install','claim', 'set'].map((w) => `desk-q.mjs <repo> ${w}`)] },
+    ...['up', 'down', 'top', 'bottom', 'move', 'workers', 'supervisor on', 'supervisor off', 'supervisor install', 'claim', 'set'].map((w) => `desk-q.mjs <repo> ${w}`)] },
   { id: 'help', group: 'screen', key: '?', does: 'show or hide this list', runs: [] },
   { id: 'restart', group: 'screen', key: 'R', does: 'restart on the installed release, when one newer than this desk-q is installed', runs: [] },
   { id: 'quit', group: 'screen', key: 'q', does: 'quit', runs: [] },
