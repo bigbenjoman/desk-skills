@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { carryWriter, exitedItself, lastWriterHeld, recordExit, stopsFile, writerHeld, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
+import { carryWriter, exitedItself, groupLeft, lastWriterHeld, recordExit, stopsFile, writerHeld, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
 import { baseStopRowOf, logMarkersOf, recordBaseStop, recordSessionStop, stopRowOf } from '../desk/bin/stop-row.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -193,6 +193,14 @@ t('worker-stop.mjs exit refuses a code that is not a number', rc, 2);
   t('DS-1870 its record keeps its time, and one with none carries nothing', j([lastWriterHeld(moved, 'P', null, { rows: () => left, bootMs: 2_000_000 }), readdirSync(moved).sort()]), j([null, ['P.exit.json', 'P.pid']]));
   writeFileSync(pidFile, '500 s-1\n');
   t('DS-1870 a group recorded before a restart is another\'s now', j([held(left, { bootMs: Date.now() + 60_000 }), held(left, { bootMs: 1000 }) != null]), j([null, true]));
+}
+
+// groupLeft: what is left of a group whose leader is the run itself, not a wrapper.
+{
+  const rows = [{ pid: 500, pgid: 500 }, { pid: 501, pgid: 500 }, { pid: 9, pgid: 9 }];
+  const left = (o = {}, at = 5000, table = rows) => groupLeft({ id: 500, at }, table, o);
+  t('a group whose live leader is the run\'s is all of it, and one whose leader is not is another\'s', j([left({ leads: (r) => r.pid === 500 }), left()]), j([[500, 501], []]));
+  t('one whose leader has gone is the run\'s, unless the computer restarted since it was recorded', j([left({ bootMs: 4000 }, 5000, rows.slice(1)), left({ bootMs: 6000 }, 5000, rows.slice(1)), left({ bootMs: 6000 }, null, rows.slice(1))]), j([[501], [], [501]]));
 }
 
 // writtenSince: a handoff briefing written since the session's spawn.

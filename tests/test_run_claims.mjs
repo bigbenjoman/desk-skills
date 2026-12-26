@@ -17,6 +17,8 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', '
 const { acknowledge, claimOn, evidenceOf, finish, readClaims, recover, release, renew, reserve, run, runningOf, settle } = await import(BIN);
 const { lock, lockPid, unlock } = await import('../desk/bin/dir-lock.mjs');
 const { markRemoteHung } = await import('../desk/bin/remote-git.mjs');
+const { startTimes } = await import('../desk/bin/leases.mjs');
+const { psRows } = await import('../desk/bin/ps-rows.mjs');
 const { ledgerPaths } = await import('../desk/bin/ticket-ledger.mjs');
 const { processRows, runGroup } = await import('../desk/bin/worker-stop.mjs');
 
@@ -246,6 +248,9 @@ for (const [name, ack, evidence, why] of [
   const alive = (rows, starts = () => new Map([[1, null]])) => runningOf(c, { rows: () => rows, starts });
   t('the process that renews it is known by its pid and its birth', [alive([], () => new Map([[1, 'x']])), alive([], () => new Map([[1, 'y']]))], ['owner', 'gone']);
   t('its session on another command line, or its command\'s group, is an orphan', [alive([{ pid: 9, pgid: 9, args: 'claude -p x --session-id sid-real' }]), runningOf({ ...c, group: 9 }, { rows: () => [{ pid: 10, pgid: 9, args: 'sh' }], starts: () => new Map() })], ['orphan', 'orphan']);
+  const grouped = (o = {}, birth = 'b1', boot = NOW - MIN) => runningOf({ ...c, group: 9, group_start: 'b1', acked_at: iso(NOW), ...o }, { rows: () => [{ pid: 9, pgid: 9, args: 'sh' }, { pid: 10, pgid: 9, args: 'sh' }], starts: () => new Map([[9, birth]]), bootMs: boot });
+  t('its command is known by its group\'s number and its birth, and by the number alone where that was not recorded', [grouped(), grouped({}, 'b2'), grouped({ group_start: null }, 'b2')], ['orphan', 'gone', 'orphan']);
+  t('a group recorded before the computer restarted is another\'s', grouped({}, 'b1', NOW + MIN), 'gone');
   t('a process table that cannot be read says nothing', runningOf(c, { rows: () => { throw new Error('ps'); }, starts: () => new Map() }), 'unknown');
 }
 
@@ -347,6 +352,7 @@ for (const [name, ack, evidence, why] of [
   const up = await until(() => existsSync(begun) && seen().group && !existsSync(join(root, 'claims', '.lock')));
   t('a runner records its command\'s group before the command starts', up, true);
   const group = seen().group;
+  t('and the birth of the process that leads it', [typeof seen().group_start, startTimes([group], psRows).get(group) === seen().group_start], ['string', true]);
   // Reaped before anything below blocks: until then it counts as alive, and so does a lock it died holding.
   const reaped = new Promise((r) => { child.on('exit', r); });
   child.kill('SIGKILL');
@@ -359,6 +365,27 @@ for (const [name, ack, evidence, why] of [
   if (group) process.kill(-group, 'SIGKILL');
   await until(() => runningOf(seen()) === 'gone');
   t('once it is gone they can', release(two.token, { reason: 'killed by hand', dir: root }).ok, true);
+
+  // A group number another process has been given since: the live group of this suite's own making stands for it.
+  const reused = async (read_only) => {
+    const root2 = lease();
+    const theirs = spawn('/bin/sh', ['-c', 'sleep 600 & wait'], { stdio: 'ignore', detached: true });
+    await until(() => processRows().filter((r) => r.pgid === theirs.pid).length > 1);
+    const token = take(root2, { read_only }, pool(100, Date.now()), Date.now()).token;
+    acknowledge(token, { dir: root2 });
+    renew(token, { group: theirs.pid, dir: root2, starts: (pids) => new Map([...startTimes(pids, psRows)].map(([p, s]) => [p, p === theirs.pid ? 'the run\'s own birth' : s])) });
+    const file = join(root2, 'claims', 'claims.json');
+    const store = JSON.parse(readFileSync(file, 'utf8'));
+    store.claims[0].owner = { pid: 999999, start: 'gone' };
+    writeFileSync(file, JSON.stringify(store));
+    recover({ dir: root2, now: () => Date.now() + 2 * MIN });
+    const after = claims(root2)[0];
+    const freed = after.state === 'held' ? release(token, { reason: 'looked', dir: root2 }).ok : null;
+    process.kill(-theirs.pid, 'SIGKILL');
+    return [after.state, after.why ?? after.outcome, freed];
+  };
+  t('a read-only claim whose group number is another\'s now is freed by recover', await reused(true), ['ended', 'abandoned', null]);
+  t('and one that may have written is held as stopped, and a person can release it', await reused(false), ['held', 'its run stopped without giving a result', true]);
 
   // The command waits until its claim names its group, so a runner that dies before then has started nothing.
   const made = join(T, 'gated');

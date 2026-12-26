@@ -9,7 +9,7 @@
 //
 // A claim: { id, epoch, repo, repo_dir, branch, ticket, activity, head, revision, pr, session, worktree,
 // runs, pool, debit: { <window>: units }, slots: { process, test }, state, owner: { pid, start }, group,
-// reserved_at, expires_at, acked_at, why, ended_at, outcome, spend, result }. Its token is `<id>:<epoch>`.
+// group_start, reserved_at, expires_at, acked_at, why, ended_at, outcome, spend, result }. Its token is `<id>:<epoch>`.
 // `pool` is null, and its debit empty, for a run that calls no model. `read_only` marks one that writes nothing
 // to its branch or worktree (independent-activity.mjs).
 //
@@ -46,16 +46,18 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { uptime } from 'node:os';
 import { parseArgs } from 'node:util';
 import { quarantined } from './base-quarantine.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, leaseDir, startTimes } from './leases.mjs';
 import { sameHead } from './merge-log.mjs';
+import { bootTime } from './pass/shared.mjs';
 import { psRows } from './ps-rows.mjs';
 import { execGit } from './remote-git.mjs';
 import { ledgerPaths } from './ticket-ledger.mjs';
 import { claimRoom } from './worker-cap.mjs';
-import { endProcs, processRows, runGroup, startsSession } from './worker-stop.mjs';
+import { endProcs, groupLeft, processRows, runGroup, startsSession } from './worker-stop.mjs';
 
 const RENEW_MS = 15_000;
 export const TTL_MS = 60_000;
@@ -201,7 +203,7 @@ export function reserve(asked, { read, pid = process.pid, dir, now = Date.now(),
     store.epoch += 1;
     const c = { id: `C-${randomBytes(5).toString('hex')}`, epoch: store.epoch, repo: want.repo, repo_dir: want.repo_dir, branch: want.branch, ticket: want.ticket, activity: want.activity,
       head: want.head, revision: want.revision, pr: want.pr ?? null, session: want.session, worktree: want.worktree, runs: want.runs, pool: want.pool, debit: { ...want.debit },
-      slots: { process: want.slots.process, test: want.slots.test }, ...(want.read_only === true ? { read_only: true } : {}), state: 'reserved', owner: { pid, start }, group: null, reserved_at: iso(now), expires_at: iso(now + TTL_MS), acked_at: null, why: null };
+      slots: { process: want.slots.process, test: want.slots.test }, ...(want.read_only === true ? { read_only: true } : {}), state: 'reserved', owner: { pid, start }, group: null, group_start: null, reserved_at: iso(now), expires_at: iso(now + TTL_MS), acked_at: null, why: null };
     store.claims.push(c);
     log('reserve', c, { pool: c.pool, debit: c.debit, slots: c.slots, owner: c.owner });
     return { ok: true, claim: c, token: tokenOf(c) };
@@ -233,7 +235,7 @@ export function renew(token, { pid = process.pid, group = null, dir, now = Date.
     if (c.state === 'ended') return { ...no(`${nameOf(c)} has ended`), lost: true };
     if (!owns(c, pid, starts)) return { ...no(`${nameOf(c)} is owned by pid ${c.owner.pid}, not ${pid}`), lost: true };
     // Known before the claim is looked at for its age: recover() needs it of a run that then stops renewing.
-    if (group) c.group = group;
+    if (group && c.group !== group) Object.assign(c, { group, group_start: starts([group]).get(group) ?? null });
     if (!['reserved', 'running'].includes(c.state) || lapsed(c, now)) return no(past(c));
     c.expires_at = iso(now + TTL_MS);
     return { ok: true, claim: c };
@@ -318,11 +320,15 @@ export function settle(token, { spend, dir, now = Date.now() }) {
 // ---- recovery ----------------------------------------------------------------------------------------
 // What still runs of claim `c`: `owner` the process that renews it, `orphan` its session or its command's
 // group with nobody renewing, `gone` none of them, `unknown` where the process table cannot be read. An
-// owner that is `self`, the process asking, is not counted.
-export function runningOf(c, { self = null, rows = processRows, starts = startsOf } = {}) {
+// owner that is `self`, the process asking, is not counted, nor is a group whose number is another's now
+// (worker-stop.mjs groupLeft): its leader is the command itself, known by its birth where that was recorded.
+export function runningOf(c, { self = null, rows = processRows, starts = startsOf, bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()) } = {}) {
   try {
     if (c.owner.pid !== self && starts([c.owner.pid]).get(c.owner.pid) === c.owner.start) return 'owner';
-    return rows().some((r) => startsSession(r.args, c.session) || (c.group && r.pgid === c.group)) ? 'orphan' : 'gone';
+    const table = rows();
+    const leads = () => c.group_start == null || starts([c.group]).get(c.group) === c.group_start;
+    const left = c.group ? groupLeft({ id: c.group, at: Date.parse(c.acked_at ?? c.reserved_at) || null }, table, { bootMs, leads }) : [];
+    return left.length || table.some((r) => startsSession(r.args, c.session)) ? 'orphan' : 'gone';
   } catch { return 'unknown'; }
 }
 
