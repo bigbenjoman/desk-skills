@@ -7450,9 +7450,9 @@ const slotless = (x) => cloudFixOf(x) === 'send' || archiveHeld(x);
 const localOnlyAhead = (ahead) => ahead.filter((x) => !cloudStartable(x) && !slotless(x)).length;
 const loopFrom = { attempts, running: localKeys().length };
 // For the why-idle line: the tickets placed in the cloud and held there this pass (its cloud starts full
-// or shut off), those refused a local slot (a deferred retry's too), and those stopped at the login step.
-const cloudFull = [];
-const slotFull = [];
+// or shut off), those refused a local slot (a deferred retry's too), those stopped at the login step, and
+// why the loop passed over any other, by key.
+const cloudFull = [], slotFull = [], passedOver = {};
 const loginRefused = CTX.loginRefused;
 // The memory share a local start was refused: no later local ticket starts this pass, though a cloud one may.
 let memStop = false;
@@ -7565,7 +7565,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     (verdict.cloud ? cloudFull : slotFull).push(t.key);
     continue;
   }
-  if (verdict?.type !== 'start') continue;
+  if (verdict?.type !== 'start') { if (verdict?.why) passedOver[t.key] = verdict.why; continue; }
   startedNow.add(t.key);
   if (verdict.how === 'resume' || verdict.how === 'handoff') {
     // eslint-disable-next-line no-await-in-loop
@@ -10313,7 +10313,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
     spawned: report.spawned.length, unspawned: unspawnedKeys,
     hold: HOLD, usage: USAGE_HOLD || usageStop, mem: memStop, soft: softStop, login: CTX.idleLogin(), priority: priorityHeld,
     archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
-    slotted: slotFull, slotsStarted: slotsAllStarted,
+    slotted: slotFull, slotsStarted: slotsAllStarted, passedOver,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
   });
   if (idleWhy) {
