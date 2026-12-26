@@ -11,7 +11,7 @@
 //   permission_request { requestId, toolUseId, tool, input, seeded }   a call waiting on the person
 //   permission         { requestId, decision }   allow | deny, or cancelled when Claude withdrew it
 // Nothing here runs anything, and it imports only cut-text.mjs and log-tool-calls.mjs, which import
-// nothing, so the panel's tests read the same frames.
+// nothing but prompt-openings.mjs's strings, so the panel's tests read the same frames.
 import { cutText } from './cut-text.mjs';
 import { resultsIn } from './log-tool-calls.mjs';
 

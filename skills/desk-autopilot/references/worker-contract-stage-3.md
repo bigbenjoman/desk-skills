@@ -81,8 +81,9 @@ and say in the review that a round was discarded. Subagents may also be denied c
 so run the suite yourself and hand them the result.
 
 **`codex` follows config §3 `codex-review`.** Where the review refutes its findings with codex and
-the key is `yes`, `codex exec --sandbox read-only …` and `codex --version` (and the resolved absolute
-path's same forms) are in the worker allow-list and the
+the key is `yes`, `node ~/.claude/desk/bin/codex-exec.mjs review …` (or `desk-codex …` with the `codex`
+lever on) and `codex --version` (and the resolved absolute path's same forms) are in the worker
+allow-list, never `codex exec` itself, which nothing ends, and the
 spawn preflight asserted `CODEX=OK` before you were launched, so the refutation is a **real
 cross-vendor refutation** and findings are **not** tagged `(same-vendor)`. Where a required check
 reads the verdict's vendor, it may require the cross-vendor one. Where your prompt lists
@@ -106,7 +107,8 @@ node ~/.claude/desk/bin/codex-exec.mjs review 'Reply with exactly: CODEX_OK'
   trial of Plus" means a personal seat, not the team one) or the model is at capacity.
 - Exit 78 with `config fault:`: no codex call can run here. Fall back to same-vendor and record the
   line as the results file's `codex.fault` (desk-review Phase 0).
-- **No output at all**: the harness denied it (the call was compound). Fix the call shape.
+- **No output at all**: the harness denied it (the call was compound, or a bare `codex exec`).
+  Fix the call shape.
 
 **Refutation prompts: one finding per call, under ~800 characters, mechanism stated flat.** Name the
 `file:line` and let codex read the file; never paste a diff or ask it to run `git show`: a large

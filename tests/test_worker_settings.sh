@@ -788,17 +788,21 @@ unset CLAUDE_CONFIG_DIR
 check "DS-463 AC8 a worker on another login is granted the default login's memory folder" '[ $rc -eq 0 ] && readable "$MEM"'
 
 # The codex lever, under §3 codex-review yes: on, desk-codex is allowed and a direct codex call may not
-# pass a model, profile or output file; off, codex is allowed and denied as it always was.
+# pass a model, profile or output file; off, codex-exec.mjs review is. Either way `codex exec` itself,
+# which no desk wrapper ends, is refused, and `codex --version` is allowed.
 settings '`bash tests/run.sh`' '' "$(rows3 codex-review=yes)"; cp "$T/ws.json" "$T/ws-codex-off.json"
-check "DS-445 AC7 codex lever off: desk-codex is not allowed, and codex keeps its rules" \
-  '[ $rc -eq 0 ] && no "desk-codex probe" && ok "codex exec --sandbox read-only --skip-git-repo-check '"'x'"'" "codex exec --sandbox read-only -m gpt-5 '"'x'"'" && no "codex exec --sandbox workspace-write '"'x'"'"'
-check "DS-1933 AC3 codex lever off: a worker's settings allow the review's Codex call (test_codex_refusals.mjs runs it)" \
-  'ok "node $B/codex-exec.mjs review '"'x'"'" "node $B/codex-exec.mjs review --cd $T/repo '"'x'"'"'
-# Every bare probe install.sh and the skills give turns hooks off, and a worker may run it as written.
+# Every bare probe install.sh and the skills give turns hooks off. They are the person's own session's:
+# a worker is refused each, and probes through codex-exec.mjs review.
 PROBES="$(cat "$SRC/install.sh" "$SRC"/skills/*/SKILL.md "$SRC"/skills/*/references/*.md | grep -oE 'codex exec [^"\]*\\?"Reply with exactly: CODEX_OK\\?"' | tr -d '\\')"
 probesOk(){ local p; [ "$(grep -c . <<< "$PROBES")" = 3 ] || { out="found: $PROBES"; return 1; }
-  while IFS= read -r p; do [[ "$p" == *" --disable hooks "* ]] && ok "$p" </dev/null || { out="not covered: $p"; return 1; }; done <<< "$PROBES"; }
-check "DS-1927 AC5 codex lever off: every bare codex probe carries --disable hooks and is allowed" 'probesOk'
+  while IFS= read -r p; do [[ "$p" == *" --disable hooks "* ]] && no "$p" </dev/null || { out="not covered: $p"; return 1; }; done <<< "$PROBES"; }
+check "DS-1927 AC5 codex lever off: every bare codex probe carries --disable hooks and is refused to a worker" 'probesOk'
+check "DS-445 AC7 codex lever off: desk-codex is not allowed, and codex-exec.mjs review is" \
+  '[ $rc -eq 0 ] && no "desk-codex probe" && ok "node $B/codex-exec.mjs review '"'x'"'" "$B/codex-exec.mjs review --cd $T/repo '"'x'"'" "codex --version"'
+check "DS-1759 AC1 codex lever off: a bare codex exec is refused, read-only or not" \
+  'no "codex exec --sandbox read-only --skip-git-repo-check '"'x'"'" "codex exec --sandbox read-only '"'x'"'" "codex exec --sandbox workspace-write '"'x'"'" "node $B/codex-exec.mjs '"'x'"'"'
+check "DS-1933 AC3 codex lever off: a worker's settings allow the review's Codex call (test_codex_refusals.mjs runs it)" \
+  'ok "node $B/codex-exec.mjs review '"'x'"'" "node $B/codex-exec.mjs review --cd $T/repo '"'x'"'"'
 # A review's lever-off probe is codex-exec.mjs review, which turns hooks off itself; <desk bin> is this install's.
 REVIEW_PROBES="$(cat "$SRC"/skills/*/references/*.md | grep -oE "/codex-exec\.mjs review 'Reply with exactly: CODEX_OK'")"
 reviewProbesOk(){ local p; [ "$(grep -c . <<< "$REVIEW_PROBES")" = 4 ] || { out="found: $REVIEW_PROBES"; return 1; }
@@ -813,7 +817,7 @@ check "DS-445 AC6 codex lever on: exactly the model, profile and output deny rul
 check "DS-445 codex lever on: the only allow rules added are desk-codex" \
   'jq -e --slurpfile off "$T/ws-codex-off.json" "(.permissions.allow - \$off[0].permissions.allow) | length > 0 and all(test(\"desk-codex\"))" "$T/ws.json" >/dev/null'
 check "DS-445 codex lever on: desk-codex runs by name, installed path and module" \
-  'ok "desk-codex probe" "desk-codex refuter '"'x'"'" "$HOME/.local/bin/desk-codex finder --cd $T/repo '"'x'"'" "node $B/desk-codex.mjs settings" "codex exec --sandbox read-only --skip-git-repo-check '"'x'"'"'
+  'ok "desk-codex probe" "desk-codex refuter '"'x'"'" "$HOME/.local/bin/desk-codex finder --cd $T/repo '"'x'"'" "node $B/desk-codex.mjs settings" "codex --version" && no "codex exec --sandbox read-only --skip-git-repo-check '"'x'"'"'
 check "DS-445 AC6 codex lever on: a direct call with a model, profile, output file, config or other sandbox is refused" \
   'no "codex exec --sandbox read-only -m gpt-5 '"'x'"'" "codex exec --sandbox read-only --model=gpt-5 '"'x'"'" "codex exec --sandbox read-only -p fast '"'x'"'" \
       "codex exec --sandbox read-only --profile fast '"'x'"'" "codex exec --sandbox read-only -o out.txt '"'x'"'" "codex exec --sandbox read-only --output-last-message out.txt '"'x'"'" \
