@@ -1,5 +1,5 @@
 // suite: warm desk-q builds (an unchanged queue archive, triage log or old log folder is not read again, by this process or the next)
-// layer: L1
+// layer: L2
 // covers: desk/bin/seen-disk.mjs desk/bin/desk-q-seen.mjs desk/bin/desk-q-prime.mjs desk/bin/queue-store.mjs
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
