@@ -60,7 +60,7 @@ import {
   syncTryNext,
 } from '../spawn-order.mjs';
 import { statusOfView } from './pr-status.mjs';
-import { readyToStart } from './shared.mjs';
+import { readyToStart, waitsForCredit } from './shared.mjs';
 import { minute } from './stuck-prs.mjs';
 import {
   readFileSync,
@@ -392,7 +392,8 @@ export const mergeStallItems = (batches) => batches.filter((b) => !b.error && b.
 // what fills the slots (none where one is free); a ticket of `tickets` is said with its stage. `heldBy(t)`
 // is what else holds `t`, or null. `busyBy(t)` is why this pass passed `t` over for its worktree (pass.mjs
 // busyWorktree), or null: that is then the cause, and the slots, which it would not have taken, are not
-// named. Such a wait accounts for its PR: it is no stall of the driver's.
+// named, nor are they for one waiting for its subscription's credit. Such a wait accounts for its PR: it is
+// no stall of the driver's.
 export function syncWaits({ tickets, holders = [], heldBy = () => null, busyBy = () => null, now = Date.now() }) {
   const byKey = new Map(tickets.map((t) => [t.key, t]));
   const named = (h) => { const st = byKey.get(h)?.stage; return st == null ? h : `${h} (Stage ${String(st).split('/')[0]})`; };
@@ -400,9 +401,10 @@ export function syncWaits({ tickets, holders = [], heldBy = () => null, busyBy =
   return tickets.filter((t) => readyToStart(t) && syncTryNext(t)).flatMap((t) => {
     const since = Date.parse(t.base_sync.at);
     if (!(now - since >= STALL_MS)) return [];
-    const held = heldBy(t);
+    const credit = waitsForCredit(t) ? "it waits for its subscription's credit" : null;
+    const held = credit ?? heldBy(t);
     const busy = busyBy(t);
-    const fills = busy ? null : slotsBy;
+    const fills = busy || credit ? null : slotsBy;
     const why = [busy && `its worktree is in use (${busy})`, fills, held].filter(Boolean).join('; ') || 'this pass did not start it';
     return [{ key: t.key, pr: t.fix.pr, since, line: `merge stall: PR #${t.fix.pr} (${t.key}) is next to merge, and its sync try has waited ${Math.floor((now - since) / 60_000)} minutes to start: ${why}${fills && !held ? '; it takes the next one free' : ''}` }];
   });

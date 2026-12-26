@@ -609,12 +609,17 @@ export function neverStarted(t, { wrote, live, procs, locked, now }) {
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
 export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';
-// Whether ticket `t`'s next session waits for its endpoint subscription's used-up credit, until the reset
-// its row records (credit-waits.mjs): its own pass still asks for the credit, but it holds no slot, and
-// none is kept for it.
+// Whether ticket `t`'s next session waits for its endpoint subscription's used-up credit, as its row records
+// (credit-waits.mjs): its own pass still asks for the credit, and clears the row on the first pass that can
+// start it, but it holds no slot, and none is kept for it.
 export const waitsForCredit = (t, now = Date.now()) => t?.state === 'triaged' && creditAhead(t.usage_paused, now);
-// Whether `paused` ({ type, resets_at }) is a used-up credit whose recorded reset is still ahead.
-export const creditAhead = (paused, now = Date.now()) => creditKind(paused?.type) != null && paused.resets_at != null && now < paused.resets_at * 1000;
+// Whether `paused` ({ type, resets_at }) is a used-up credit whose recorded reset is still ahead, or not known.
+export const creditAhead = (paused, now = Date.now()) => creditKind(paused?.type) != null && (paused.resets_at == null || now < paused.resets_at * 1000);
+// A used-up credit of limit type `type` as a queue row records it: its reset in epoch seconds, or null where
+// none is known, or the one known has passed and the subscription still refuses a start.
+export const creditMark = (type, resetsAt, now = Date.now()) => ({ type, resets_at: resetsAt != null && now < resetsAt * 1000 ? resetsAt : null });
+// `paused` once its credit is back: the same limit, its reset now, so what waited for it counts as able to start.
+export const creditBack = (paused, now = Date.now()) => (creditAhead(paused, now) ? { ...paused, resets_at: Math.floor(now / 1000) } : paused);
 // Whether base fix record `bf`'s running try holds a worker slot: not one whose session exited at its used-up
 // credit, which pass/batch-base.mjs marks with that credit and its reset, and which waits to resume.
 export const baseFixHolds = (bf) => !!bf?.running && creditKind(bf.usage_paused?.type) == null;
@@ -842,8 +847,9 @@ export function priorityPool(t, ahead, { local, cloud, localSpare = false, perso
 }
 // Whether a higher ticket `t` held anyway may start soon, so it holds a lower one for a shared file
 // (spawn-order.mjs priorityHold `soon`): eligible to spawn (readyToStart, and `collides(t)`, the pass's
-// collision with a running ticket, false), with no unmerged blocker. A park is not triaged.
-export const startsSoon = (t, collides) => readyToStart(t) && !blockersOf(t).length && !collides(t);
+// collision with a running ticket, false), with no unmerged blocker, and not waiting for its
+// subscription's credit. A park is not triaged.
+export const startsSoon = (t, collides) => readyToStart(t) && !waitsForCredit(t) && !blockersOf(t).length && !collides(t);
 // Whether a handed-off ticket could start this pass, so its files' places stay filled against new
 // tickets (pass.mjs budgetHolds): ready by its own record, no unmerged blocker, and its batch not held
 // on a usage limit (`usageHeld`). One that cannot start fills none until it can.

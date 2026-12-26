@@ -563,6 +563,8 @@ t('DS-280 AC8 the page\'s count line says so', page11.includes('; 2 merging PR(s
     `feat/x has not synced with main since 2026-11-28 15:02: conflict fix try 1 of 2 is starting. Nothing to do: the base syncs once the try pushes. ${failing.why}`);
   t('DS-1186 AC4 a stuck sync is the person\'s, named with its item', baseSyncLine({}, { base_sync_failing: failing, base_sync_stuck: { since: failing.since, base: 'feat/x', source: 'main', why: 'still in conflict' } }),
     'feat/x has not synced with main since 2026-11-28 15:02, and it is yours: still in conflict (its base-sync item in /desk-needs-you)');
+  t('DS-1762 a try that waits for used-up credit says so, not that nothing is to do', baseSyncLine({}, { base_sync_failing: { ...failing, state: 'running' }, base_fix: { running: 's', usage_paused: { type: 'credit:vercel-token-pass', resets_at: null } } }),
+    `feat/x has not synced with main since 2026-11-28 15:02: conflict fix try 1 of 2 waits: the Token Pass credit limit is reached. ${failing.why}`);
   t('DS-1186 AC5 a base that syncs has no line', baseSyncLine({}, { tickets: {} }), null);
   t('DS-1186 AC1 desk-q says the same in its note', baseFailingText(failing, '15:02'), 'feat/x has not synced with main since 15:02: conflict fix try 1 of 2 is starting. Nothing to do: the base syncs once the try pushes.');
 }

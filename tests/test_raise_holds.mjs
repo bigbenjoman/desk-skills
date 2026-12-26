@@ -49,6 +49,8 @@ t('soft: only a ready ticket sharing a file, ./ and a test file not counted', so
 t('the limit is read with it', [soft.mode, soft.maxH], ['soft', 2]);
 t('off: none', count('P0', 'off').held, []);
 const parked = [{ ...queues[0], q: { tickets: { ...standing, 'D-1': tk('D-1', { open_questions: 1 }) } } }, queues[1]];
+const spent = (key) => [{ ...queues[0], q: { tickets: { ...standing, [key]: tk(key, { usage_paused: { type: 'credit:vercel-token-pass', resets_at: null } }) } } }, queues[1]];
+t('DS-1762 a raised ticket out of credit holds no shared file, and one out of credit is not ready to be held', [count('P1', 'soft', { queues: spent('D-1') }).held, count('P0', 'strict', { queues: spent('D-7') }).held.map((h) => h.key)], [[], ['D-2']]);
 t('soft: a raised ticket waiting on a question holds no shared file', count('P1', 'soft', { queues: parked }).held, []);
 const lapsed = [{ ...queues[0], q: { tickets: { ...standing, 'D-7': tk('D-7', { priority_holds: { 'D-1': { since: 'a', released: 'b' } } }) } } }, queues[1]];
 t('soft: a hold behind it already lapsed is not counted', count('P1', 'soft', { queues: lapsed }).held, []);

@@ -314,6 +314,105 @@ await later('active', { 'C-2': [own({}), { state: 'running', stage: '4', model: 
 });
 t('DS-1956 AC6 a worker that exited at a Claude limit stays running, paused, in its slot', [queue().tickets['C-2'].state, queue().tickets['C-2'].usage_paused?.type, queue().tickets['C-2'].resume ?? null, started('Y-1')[0]], ['running', 'five_hour', null, 'triaged']);
 
+// What another repo and a sibling batch, each wanting 3 workers on a machine and a repo of 3, may start beside
+// this batch by the real counts of its queue: the slots it is ready to fill, and the slots left to each.
+const beside = () => JSON.parse(spawnSync('node', ['--input-type=module', '-e', `import { borrowPlan, otherBatches, repoBudget } from ${JSON.stringify(join(BIN, 'borrow.mjs'))};
+const others = otherBatches({ self: '/none' }), last = new Date().toISOString();
+const plan = borrowPlan({ on: true, share: 3, cap: 9, running: 0, wanted: 3, others, machine: 3, slug: 'acme__other', last });
+console.log(JSON.stringify([others[0].live, others[0].ready, plan.slots, repoBudget({ batch: 'sibling', running: 0, wanted: 3, last, cap: 3, batches: others }).room]));`], { env, encoding: 'utf8' }).stdout);
+const NEW3 = ['Y-1', 'Y-2', 'Y-3'];
+const three = (answer, more = {}, top = {}) => { world('on', answer); writeFileSync(QF, JSON.stringify({ ...queue(), ...top, tickets: Object.fromEntries(NEW3.map((k) => [k, { ...NEW(k), ...more }])) })); };
+const marks = () => NEW3.map((k) => queue().tickets[k].usage_paused ?? null);
+const SPENT_MARK = { type: `credit:${TP}`, resets_at: RESET };
+const FREE = [true, 0, 3, 3];
+const claimT = (name, got, want) => { const was = fails; t(`DS-1762 ${name}`, got, want); if (fails > was) console.log(out); };
+
+three('exhausted');
+fallback('off');
+for (const n of ['first', 'second']) {
+  out = await pass();
+  claimT(`three new tickets out of credit with the fallback off claim no slot of another repo or a sibling batch, ${n} pass`, [beside(), marks()], [FREE, Array(3).fill(SPENT_MARK)]);
+}
+writeFileSync(QF, JSON.stringify({ ...queue(), ...ONE }));
+credits.pin = TPFX.active;
+out = await pass();
+claimT('the credit back before that reset: one starts, and the other two claim their slots again in that pass', [NEW3.filter((k) => queue().tickets[k].state === 'running').length, marks(), beside()[1]], [1, Array(3).fill(null), 2]);
+
+three('exhausted');
+credits.pin = { ...TPFX.exhausted, token_pass: { ...TPFX.exhausted.token_pass, resets_at: null } };
+fallback('off');
+out = await pass();
+claimT('nor with a spent credit that names no reset', [beside(), marks()], [FREE, Array(3).fill({ ...SPENT_MARK, resets_at: null })]);
+
+three('exhausted');
+rmSync(goKey);
+out = await pass();
+claimT('nor with the fallback on and no provider it may use', beside(), FREE);
+writeFileSync(goKey, 'sk-go\n', { mode: 0o600 });
+three('exhausted', {}, ONE);
+out = await pass();
+claimT('once a provider can take them, one starts there and the other two keep their claim', [NEW3.filter((k) => queue().tickets[k].login?.go?.name === 'plus').length, marks(), beside()[1]], [1, Array(3).fill(null), 2]);
+
+three('exhausted', { login: GO_LOGIN }, ONE);
+rmSync(goKey);
+out = await pass();
+claimT('three that once ran on the other provider, its key gone, claim none', [beside(), marks()], [FREE, Array(3).fill(SPENT_MARK)]);
+writeFileSync(goKey, 'sk-go\n', { mode: 0o600 });
+out = await pass();
+claimT('and with its key back one starts and the other two claim their slots again', [marks(), beside()[1]], [Array(3).fill(null), 2]);
+
+three('exhausted', { result: { pr: 9 } });
+out = await pass();
+claimT('nor do three with a PR and no stage to resume, which no other provider takes', [beside(), NEW3.map((k) => calls(k).length)], [FREE, [0, 0, 0]]);
+
+three('exhausted');
+fallback('off');
+env.DESK_PASS_LIMIT_MS = '1';
+out = await pass();
+claimT('nor in a pass whose loop stopped before it reached one', [beside(), marks()], [FREE, Array(3).fill(SPENT_MARK)]);
+delete env.DESK_PASS_LIMIT_MS;
+
+// Started on the other provider, its PR open and no stage to resume: only its start shows it is new work,
+// which is the pin's.
+await later('exhausted', { 'M-1': [GO_LOGIN, { result: { pr: 9 } }] });
+claimT('nor does one the spawn loop finds is the pin\'s work', [beside(), queue().tickets['M-1'].state, queue().tickets['M-1'].usage_paused], [FREE, 'triaged', SPENT_MARK]);
+env.DESK_PASS_LIMIT_MS = '1';
+out = await pass();
+claimT('nor in a later pass that stops before it', beside(), FREE);
+delete env.DESK_PASS_LIMIT_MS;
+
+// The pass credit is back in reads the mark it cleared: a higher priority still holds the file it shares.
+const plainConfig = readFileSync(CONFIG, 'utf8');
+world('on', 'active');
+writeFileSync(CONFIG, `${readFileSync(CONFIG, 'utf8').trimEnd()}\n| Queue order: priority | \`soft\` | \`soft\` |\n`);
+const setup = join(deskHome, 'bin', 'setup-worktree.sh'), plainSetup = readFileSync(setup, 'utf8');
+writeFileSync(setup, 'if [ "$2" = Y-1 ]; then echo "fatal: setup refused" >&2; exit 1; fi; mkdir -p "$WT_DIR/$2"; echo "[setup-worktree] worktree=$WT_DIR/$2"; echo "[setup-worktree] branch=$3"\n');
+writeFileSync(QF, JSON.stringify({ ...queue(), concurrency: 2, tickets: Object.fromEntries(['Y-1', 'Y-2'].map((k) => [k, { ...NEW(k), usage_paused: SPENT_MARK }])) }));
+mkdirSync(join(state, 'triage'), { recursive: true });
+for (const [k, priority] of [['Y-1', 'Highest'], ['Y-2', 'Low']]) writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ key: k, priority, files_in_scope: ['src/one.ts'] }));
+out = await pass();
+claimT('with the credit back, a ticket sharing a file waits for the higher priority that did not start', queue().tickets['Y-2'].state, 'triaged');
+for (const k of ['Y-1', 'Y-2']) rmSync(join(state, 'triage', `${k}.json`));
+writeFileSync(setup, plainSetup);
+writeFileSync(CONFIG, plainConfig);
+
+// A supervised standing batch on Jira with a slot free and nothing to start asks for candidates.
+const asked = () => JSON.parse(readFileSync(join(state, 'passes.jsonl'), 'utf8').trim().split('\n').at(-1)).free_slot;
+writeFileSync(CONFIG, `${configWas.trimEnd()}\n\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n`);
+const free = [];
+for (const set of ['off', 'on']) { three('exhausted', { result: { pr: 9 } }, { supervised: true }); fallback(set); out = await pass(); free.push(asked()); }
+claimT('a free slot asks for new tickets only while a provider could take one', free, [false, true]);
+writeFileSync(CONFIG, configWas);
+
+writeFileSync(CONFIG, `${configWas.trimEnd()}\n| Requeue an unstarted handoff | \`off\` | \`on\` |\n`);
+await later('exhausted', { 'P-1': [TP_LOGIN, { ...HANDOFF, waits: { handoff: { since: '2026-12-20T00:00:00.000Z', deadline: '2026-12-20T00:30:00.000Z', escalate_to: 'requeue', stage: '4b' } } }] });
+claimT('a handoff out of credit past its deadline is not requeued as one that nothing holds', [/requeued from Stage 4b/.test(out), queue().tickets['P-1'].waits?.handoff?.requeued ?? null], [false, null]);
+writeFileSync(CONFIG, configWas);
+
+await crowd('active', 1, { 'L-1': [TP_LOGIN, { state: 'running', running_at: new Date().toISOString() }], 'S-1': [TP_LOGIN, PAUSED] }, {}, ['sid-L-1']);
+claimT('a resume whose credit is back before its reset, with its batch full, claims its slot again', [queue().tickets['S-1'].state, queue().tickets['S-1'].usage_paused?.type, beside()[1]], ['triaged', `credit:${TP}`, 1]);
+writeFileSync(LIVE, '[]');
+
 const SUBS = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
 const cx = join(T, 'cx');
 mkdirSync(cx, { recursive: true });
@@ -409,6 +508,7 @@ writeFileSync(LIVE, JSON.stringify([{ sessionId: queue().tickets['Y-1'].session_
 credits.pin = TPFX.active;
 out = await pass();
 baseT('AC3 the credit back with the slot taken: it waits for the slot', [bf().running, calls(BKEY), runningIn(queue(), null, { claim: false })], ['sid-b', [], 1]);
+claimT('and claims it, before its recorded reset', beside()[1], 1);
 writeFileSync(LIVE, '[]');
 finish('Y-1');
 add('Y-2');

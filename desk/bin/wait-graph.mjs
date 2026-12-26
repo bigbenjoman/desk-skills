@@ -51,7 +51,7 @@ import { DESK_STEP_KINDS } from './step-label.mjs';
 import { beatSeen, liveBeat, repoCap } from './borrow.mjs';
 import { NOBODY, groupOf, heldAsks, holdContext, keysOf, liveSessions, prRow, prWhy, shownState, worktreeBusy } from './desk-q-model.mjs';
 import { passLineSeen } from './desk-q-seen.mjs';
-import { readyToStart, unverifiedStart } from './pass/shared.mjs';
+import { readyToStart, unverifiedStart, waitsForCredit } from './pass/shared.mjs';
 import { prMergeRead } from './post-merge.mjs';
 import { rowPutOff } from './needs-you.mjs';
 import { ADMIT_FILE, admitCandidatesOn, slotCandidatesOn } from './candidates.mjs';
@@ -772,10 +772,11 @@ function factsOf(n, nodes, named, was, { onBase, tipOf }) {
   if ((t.open_questions ?? 0) > 0) waits.push({ kind: 'review', why: 'open question' });
   // One held behind blockers alone is triaged once they let it go. What else keeps a triaged one from
   // starting is readyToStart's to say (with no question and no cycle, a deferred child's move), then
-  // unverifiedStart's.
+  // waitsForCredit's and unverifiedStart's.
   const next = isHeld(t) && held.size ? { ...t, state: 'triaged' } : t;
   if (next.state !== 'triaged') waits.push({ kind: 'state', why: t.state ?? null });
   else if (!readyToStart({ ...next, open_questions: 0, cycle_link: null })) waits.push({ kind: 'state', why: 'deferred' });
+  else if (waitsForCredit(next)) waits.push({ kind: 'state', why: 'out of credit' });
   else if (triageHolds(next, b)) waits.push({ kind: 'state', why: 'triage unfinished' });
   const size = String(rec?.size ?? '').trim().toUpperCase();
   return { waits, deps, links: [...links].sort(), since: t.added_at ?? null, hours: FALLBACK_SLOT_HOURS[size] ?? FALLBACK_SLOT_HOURS.unknown };

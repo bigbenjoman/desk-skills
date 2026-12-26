@@ -767,6 +767,7 @@ for (const [inv, breakIt] of Object.entries(broken)) {
 }
 t('sectionsOf counts the rows under each heading', JSON.stringify(sectionsOf(['  Ready · 2', 'a', 'b', '  Put off · 1', 'c'])), '{"Ready":{"n":2,"rows":2},"Put off":{"n":1,"rows":1}}');
 t('shownHold reads a collision', shownHold('waits for X-1 (shared files)'), 'collision');
+t('DS-1762 shownHold reads a wait for credit as none: the pass never made the ticket a candidate', ['', ', which resets Thu 14 Jan 12:57', ' (the last pass held it there)'].map((x) => shownHold(`waits for the Token Pass credit limit${x}`)).join(), 'none,none,other');
 t('shownHold reads a full batch as slots', shownHold('waits for a worker (2 of 2 busy)'), 'slots');
 t('DS-1533 shownHold reads workers set to 0 as slots, the batch having none', shownHold('workers set to 0'), 'slots');
 // DS-1533: a hold on every spawn is read by its cause, never by its detail's words.

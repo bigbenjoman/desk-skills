@@ -162,7 +162,7 @@ import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, openTicketPrs, waitingOnRun } from './batch-state.mjs';
-import { readyToStart } from './pass/shared.mjs';
+import { readyToStart, waitsForCredit } from './pass/shared.mjs';
 import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen, driverOwed, batchFingerprint as fingerprint, foundIdle, idleAs } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
@@ -1016,7 +1016,7 @@ function passOrder(batches) {
   const starts = (b) => {
     try {
       const q = readQueue(b.queue), rows = Object.values(q.tickets ?? {});
-      return q.supervised === true && rows.some(readyToStart) && runningIn(q) < batchConcurrency(q, limits).n;
+      return q.supervised === true && rows.some((t) => readyToStart(t) && !waitsForCredit(t)) && runningIn(q) < batchConcurrency(q, limits).n;
     } catch { return false; }
   };
   const first = new Set(batches.filter(starts));
