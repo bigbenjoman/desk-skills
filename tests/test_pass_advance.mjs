@@ -9,6 +9,7 @@ import { withCodexSessions } from '../desk/bin/codex-worker.mjs';
 import { answers } from '../desk/bin/decider.mjs';
 import { workerLive } from '../desk/bin/desk-q-audit.mjs';
 import {
+  alreadyFixedIn,
   budgetStop,
   startFailure,
 } from '../desk/bin/harvest.mjs';
@@ -174,6 +175,19 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-193 AC1 a finished worker with no screenshot records none', j(sets(as)), j([`log_bytes=${logOf('D', DONE, [said(DONE), RESULT]).size}`, 'idle_passes=0', 'images_uploaded=none']));
   const parkedLinks = advance(snap(ticket('D'), logOf('D', DONE, [said(DONE), RESULT])), { 'settle-links': [{ why: 'no grant', link: null }] });
   t('links a DONE worker asked for that were not made go to park-links', j(parkedLinks.at(-1)), j({ type: 'park-links', key: 'D', needs: [{ why: 'no grant', link: null }], pr: '12' }));
+}
+// A DONE with no PR that names what already fixed its ticket owes the ticket its tracker close
+// (pass/tracker-done.mjs); one with a PR, or naming no fix, owes none.
+{
+  const setsOf = (marker, answers = { 'open-pr': '' }) => advance(snap(ticket('D'), logOf('D', marker, [said(marker), RESULT])), answers).find((a) => a.type === 'done')?.sets;
+  t('DS-1976 AC1 the fixing PR is kept and the tracker step owed', j(setsOf('AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#3010')), j(['already_fixed={"pr":3010}', 'tracker_done=due']));
+  t('DS-1976 AC4 a no-PR finish naming no fix owes none', j(setsOf('AUTOPILOT_DONE: pr=none jira=To Do')), '[]');
+  t('DS-1976 AC4 nor does one that only mentions it in said=', setsOf('AUTOPILOT_DONE: pr=none jira=To Do said=not already_fixed=#3010').some((f) => /^(already_fixed|tracker_done)=/.test(f)), false);
+  t('DS-1976 AC4 a finish on its own PR owes none', j(setsOf('AUTOPILOT_DONE: pr=12 jira=Done already_fixed=#3010')), '[]');
+  const parked = 'AUTOPILOT_PARK: is it already_fixed=#3010?';
+  t('DS-1976 AC4 a park owes none', sets(advance(snap(ticket('D'), logOf('D', parked, [said(parked), RESULT])))).some((f) => /^(already_fixed|tracker_done)=/.test(f)), false);
+  t('DS-1976 the field reads as a PR, a commit, or unread', j(['#3010', 'PR #3010', 'ABF579D6A', 'DS-1921', '3010', ''].map((x) => alreadyFixedIn(`pr=none already_fixed=${x} jira=To Do`))),
+    j([{ pr: 3010 }, { pr: 3010 }, { commit: 'abf579d6a' }, { unread: 'DS-1921' }, { unread: '3010' }, { unread: '' }]));
 }
 // DS-1468 AC2: a DONE that names no PR, or names it pr=#n, is still recorded on its PR.
 {

@@ -589,6 +589,8 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   t('issue-1549 AC4 and an object', check('AUTOPILOT_DONE: pr=1 follow_on={} said=x').startsWith('1 not a JSON array: follow_on=['), true);
   t('issue-1549 AC4 the array passes', check('AUTOPILOT_DONE: pr=1 jira=none follow_on=[{"step": "run x", "row": null}] said=y'), '0 reads as 1 follow-on step(s)');
   t('issue-1549 AC4 no follow_on= passes', check('AUTOPILOT_DONE: pr=1 jira=none'), '0 no follow_on=');
+  t('DS-1976 the self-check refuses an already_fixed= naming no PR or commit', check('AUTOPILOT_DONE: pr=none jira=To Do already_fixed=DS-1921').startsWith('1 already_fixed= is "DS-1921"; write the pull request or commit'), true);
+  t('DS-1976 and passes one that does', check('AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#3010'), '0 no follow_on=');
   // #1599 AC2 AC4: a step a follow-step checker runs that names a desk file desk never writes is refused.
   const checkStep = (s, row = null) => check(`AUTOPILOT_DONE: pr=1 follow_on=${JSON.stringify([{ step: s, row }])}`);
   t('#1599 AC2 AC4 the self-check refuses a step naming a missing file, naming it',
