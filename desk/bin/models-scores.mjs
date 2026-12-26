@@ -88,10 +88,10 @@ function rowsOf(data) {
 }
 
 // ---- whose they are, and what is known of each model ---------------------------------------------------------
-// The source the results are imported under: that of `held`, scores in force, but for the terms given now.
+// The terms and credit the results are imported under: those of source `held`, but for the ones given now.
 function sourceFrom(held, given, now) {
   const until = given.rights_until === undefined ? null : dayStart(given.rights_until) ?? refuse(`--rights-until is not a date, as in 2027-01-31: ${shown(given.rights_until)}`);
-  const source = { url: held?.url ?? URL_OF, licence: given.terms ?? held?.licence, attribution: given.attribution ?? held?.attribution, rights_until: until ?? (given.terms ? null : held?.rights_until ?? null) };
+  const source = { licence: given.terms ?? held?.licence, attribution: given.attribution ?? held?.attribution, rights_until: until ?? (given.terms ? null : held?.rights_until ?? null) };
   const missing = [(!text(source.licence) || NO_LICENCE.test(source.licence)) && 'usage terms (--terms)', !text(source.attribution) && 'attribution (--attribution)'].filter(Boolean);
   if (missing.length) refuse(`no ${missing.join(' or ')} ${missing[0].startsWith('usage') ? 'are' : 'is'} recorded for these scores, and none was given`);
   if (over(source.rights_until, now)) refuse(`the usage terms ended on ${dayText(source.rights_until)}. Give the ones now in force with --terms`);
@@ -187,7 +187,8 @@ export function refreshScores(owner, data, given = {}, { usage, now = Date.now()
     // A reading of the same day corrects the one in force, so it goes by that one's time and spellings. An archived copy
     // and a saved reading never correct each other.
     const as_of = onDay[0]?.as_of ?? day;
-    const source = { ...sourceFrom(lastRecorded(scores), given, now),...(archived ? { archive: given.archive } : {}) };
+    // Its address is part of what a result is known by, so a correction keeps the one it corrects.
+    const source = { url: latest?.source.url ?? URL_OF, ...sourceFrom(lastRecorded(scores), given, now), ...(archived ? { archive: given.archive } : {}) };
     const wanted = given.version ?? latest?.version ?? VERSION;
     const version = scores.find((r) => r.version && bare(r.version) === bare(wanted))?.version ?? bare(wanted);
     const harnessOf = (v) => (v === null ? null : scores.find((r) => harnessKey(r.harness) === harnessKey(v))?.harness ?? HARNESS[nameKey(v)] ?? v);
