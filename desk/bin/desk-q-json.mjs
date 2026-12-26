@@ -149,6 +149,7 @@ import {
   itemKey,
   needsCount,
 } from './needs-you.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { keysOf } from './pass/shared.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -484,8 +485,9 @@ export function ticketJson(r, key, { now = Date.now() } = {}) {
 }
 
 // The last start in a worker's log (worker-cost.mjs lastSpawnStart): the model and effort its session started on, or null.
+// Kept until the log changes, as a read of many pages would scan megabytes of each.
 function spawnOf(file) {
-  try { return lastSpawnStart(readFileSync(file)); } catch { return null; }
+  try { return parsedFile('last spawn', file, () => lastSpawnStart(readFileSync(file))); } catch { return null; }
 }
 // The repo a ticket's PR is in: the one its status names (a ticket done on a PR in another repo), else
 // the repo's §0 GitHub repo, else its slug's.
