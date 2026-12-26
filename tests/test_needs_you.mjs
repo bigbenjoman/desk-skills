@@ -6635,7 +6635,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   writeFileSync(join(modelsDir('acme'), 'sources.json'), JSON.stringify({ v: 1, sources: [{ id: FEED, url: FEEDS[FEED].url, licence: 'Example terms', attribution: 'Example', rights_until: null }] }));
   const source = { url: 'https://artificialanalysis.ai/', licence: 'Example terms', attribution: 'Example', rights_until: null };
   // Scores read `days` UTC days ago.
-  const scores = (days) => importBenchmarks('acme', JSON.stringify({ v: 1, source, as_of: `${new Date(Date.now() - days * DAY).toISOString().slice(0, 10)}T00:00:00Z`,
+  const scores = (days, more = {}) => importBenchmarks('acme', JSON.stringify({ v: 1, source: { ...source, ...more }, as_of: `${new Date(Date.now() - days * DAY).toISOString().slice(0, 10)}T00:00:00Z`,
     models: [{ publisher: 'glint', release: 'Glint 1', lifecycle: 'active', weights: 'closed', licence: null }],
     results: [{ publisher: 'glint', release: 'Glint 1', basis: 'independent', version: '2.1', harness: 'claude', harness_version: null, effort: 'high', missing: { harness_version: 'not_published' }, figures: [{ metric: 'coding_index', value: 60, unit: 'points' }] }] }));
   const model = (n) => ({ id: `id-${n}`, name: `Glint ${n}`, release_date: null, model_creator: { name: 'Glintworks' }, pricing: null, performance: null, evaluations: null });
@@ -6667,6 +6667,9 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   rmSync(join(modelsDir('acme'), 'current.json'));
   scores(8);
   t('DS-1981 scores of another date that are due are listed', of('scores-due').length, 1);
+  rmSync(join(modelsDir('acme'), 'current.json'));
+  scores(9, { archive: 'https://data.commoncrawl.org/crawl-data/example.warc.gz' });
+  t('DS-1981 scores from an archived copy are dated by the day it was archived', / they were archived on /.test(of('scores-due')[0]?.need), true);
   scores(0);
   t('DS-1981 AC12 once newer scores are imported the line is gone', of('scores-due').length, 0);
   rmSync(keyFile);

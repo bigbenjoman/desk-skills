@@ -222,6 +222,13 @@ fails leaves the last good copy in force. `/desk-needs-you` lists each model tha
 under `For your information`, and says there when the coding scores were read 7 days ago or more, since
 the free list does not carry those.
 
+Once a week the supervisor looks for coding scores in Common Crawl's public archive, in its newest copy
+of Artificial Analysis's page (`models-archive.mjs`). It asks Common Crawl only, never Artificial
+Analysis, and spends no model turn. A copy is weeks old: its scores are dated by the day it was archived
+and stay out of the ranking while later ones are in force. It needs the usage terms and attribution
+recorded with the scores you imported. `node ~/.claude/desk/bin/models-archive.mjs take` looks now, and
+names each model it left out and what to add to take it.
+
 A repo's pins live in the file's Repos table:
 `subscription list` (or `set`) moves a repo's config §3b Subscription pin there while the table has no
 row for it, a repo set up later included, and from then on that row alone decides it.

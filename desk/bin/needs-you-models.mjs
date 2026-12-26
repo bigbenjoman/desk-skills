@@ -31,7 +31,7 @@ function scoresDue(r, owner, now) {
   if (!newest || daysOld(newest.as_of, now) < DUE_DAYS) return [];
   const command = newest.source.site === SITE ? 'models-scores.mjs refresh <reading.json> --date <YYYY-MM-DD>' : 'models-benchmarks.mjs import <file.json>';
   return [{ r, dir: deskHome(), t: { key: SCORES_DUE }, item: { kind: SCORES_DUE, repoLevel: true, fyi: true,
-    need: `the coding scores are due a refresh: they were read on ${dayText(newest.as_of)}. Save a new reading, then run: node ~/.claude/desk/bin/${command} --owner ${owner}`,
+    need: `the coding scores are due a refresh: they were ${newest.source.archive ? 'archived' : 'read'} on ${dayText(newest.as_of)}. Save a new reading, then run: node ~/.claude/desk/bin/${command} --owner ${owner}`,
     putOffNeed: `read on ${newest.as_of}`,
     actions: [['done', null, 'newer scores drop this item by themselves; done takes it off your list until those are due in turn'], ['gone', null, 'gone does the same as done'], ['not-now']],
     since: Date.parse(newest.as_of) + DUE_DAYS * DAY } }];
