@@ -30,14 +30,14 @@ export function costText(e, fx) {
 }
 export const timeText = (e) => (e?.time_s == null ? 'No time' : e.time_s >= 3600 ? `${(e.time_s / 3600).toFixed(1)} hours` : `${(e.time_s / 60).toFixed(1)} min`);
 export const scoreText = (e) => (e?.score == null ? 'No score' : String(Math.round(e.score)));
-export const readText = (iso) => {
-  const d = new Date(iso), of = (o) => d.toLocaleString('en-GB', { timeZone: 'UTC', ...o });
-  return `${of({ day: 'numeric', month: 'short', year: 'numeric' })}, ${of({ hour: '2-digit', minute: '2-digit' })} UTC`;
-};
+// The day alone, as scores are dated: a saved reading says no more of when it was taken.
+export const dayText = (iso, month = 'long') => new Date(iso).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month, year: 'numeric' });
+export const readText = (iso) => `${dayText(iso, 'short')}, ${new Date(iso).toLocaleTimeString('en-GB', { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' })} UTC`;
 const DAY = 24 * 60 * 60 * 1000;
 // Scores are saved readings, taken by hand, so a week is the age they are first called old at.
 export const OLD_DAYS = 7;
-export const daysOld = (iso, now) => Math.floor((now - Date.parse(iso)) / DAY);
+// Counted in UTC days, as they are dated, so an age never disagrees with the day beside it.
+export const daysOld = (iso, now) => Math.floor(now / DAY) - Math.floor(Date.parse(iso) / DAY);
 
 // ---- what it runs on ---------------------------------------------------------------------------------
 // An endpoint subscription has desk's own name for its kind (desk/bin/endpoint-subscriptions.mjs), as its plan
@@ -68,7 +68,7 @@ export function limitsOf(m) {
   const moved = (m.routes ?? []).map((r) => r.price_changed_at).filter(Boolean).sort().at(-1);
   return [
     every((r) => r.quota === 'unread') ? { id: 'unread', word: 'Quota unread', note: '' } : every((r) => ['stale', 'unread'].includes(r.quota)) ? { id: 'stale', word: 'Quota expired', note: '' } : null,
-    moved ? { id: 'price', word: 'Price changed', note: readText(moved).split(',')[0] } : null,
+    moved ? { id: 'price', word: 'Price changed', note: dayText(moved, 'short') } : null,
   ].filter(Boolean);
 }
 export function runsOn(m, best) {
@@ -128,7 +128,7 @@ export const FIELDS = [
   { id: 'tool', label: 'Capability', route: (r) => r.tools },
   { id: 'region', label: 'Region', route: (r) => [r.region ?? NONE] },
   { id: 'version', label: 'Benchmark version', effort: (e) => [e.version ?? NONE] },
-  { id: 'fresh', label: 'Freshness', effort: (e, now) => [FRESH[daysOld(e.read_at, now) < OLD_DAYS ? 0 : 1]] },
+  { id: 'fresh', label: 'Freshness', effort: (e, now) => [FRESH[daysOld(e.as_of, now) < OLD_DAYS ? 0 : 1]] },
 ];
 const valuesOf = (f, m, now) => (f.of ? f.of(m) : f.route ? waysOf(m).flatMap(f.route) : m.efforts.filter((e) => e.measured).flatMap((e) => f.effort(e, now)));
 export const optionsOf = (f, items, now) => uniq(items.flatMap((m) => valuesOf(f, m, now))).sort(f.id === 'effort' ? (a, b) => effortAt(a.toLowerCase()) - effortAt(b.toLowerCase()) : undefined);
