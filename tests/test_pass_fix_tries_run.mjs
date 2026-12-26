@@ -11,11 +11,13 @@ import {
 import {
   applyFix,
   fixReads,
+  readFeedback,
   recordPosted,
   scopeOutside,
   triageTitle,
 } from '../desk/bin/pass/fix-tries-run.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
@@ -43,7 +45,7 @@ const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: 
     q: (...args) => { log.q.push(args); return ''; },
     qRun: (args) => { log.run.push(args); return requeue; },
     shOut: (cmd, args) => { log.sh.push([cmd, ...args]); return update; },
-    previewSlot: () => ({}), keepSlot: () => {}, freeSlot: () => {}, facts: { confirm: () => null, wrote: (n) => log.wrote.push(n) },
+    previewSlot: () => ({}), keepSlot: () => {}, freeSlot: () => {}, UNREADS: prUnreads(() => null), facts: { confirm: () => null, wrote: (n) => log.wrote.push(n) },
     sayWait: (cause, line) => { log.waits.push([cause, line]); },
     lastLine: (s) => String(s ?? '').trim().split('\n').pop(),
     hostFullNow: () => null, leverFor: () => false, addWaiverLabel: () => false,
@@ -68,6 +70,20 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   };
   const got = fixReads(ctx, ticket(), { pr: 702, head: HEAD, checks: [] }, false, []).ctx;
   t('DS-1799 fixReads gives fixCall the stale-base read', got.behind, behind);
+}
+
+// DS-1961 AC5: a PR's reviews that cannot be read say why, and reviews read say nothing.
+{
+  const read = (r) => {
+    const whys = [];
+    const ctx = { GH_REPO: 'o/r', conflictHandle: 'me', E: { cacheDir: () => join(T, 'cache'), configValue: () => null }, shOut: () => r };
+    const fb = readFeedback(ctx, 702, false, null, true, (w) => whys.push(w));
+    return [fb?.head ?? null, whys];
+  };
+  const pr = { headRefOid: HEAD, reviewDecision: null, reviews: { nodes: [] }, reviewThreads: { nodes: [] } };
+  const answer = (pullRequest) => ({ ok: true, out: JSON.stringify({ data: { repository: { pullRequest } } }) });
+  t('DS-1961 AC5 reviews that cannot be read give GitHub\'s reason, and those read give none', j([read({ ok: false, out: 'HTTP 502' }), read({ ok: true, out: '' }), read(answer(null)), read(answer(pr))]),
+    j([[null, ['HTTP 502']], [null, ['GitHub gave no reviews for it']], [null, ['GitHub gave no reviews for it']], [HEAD, []]]));
 }
 
 // A fix call carried out: the try written first, the ticket requeued, then the try appended to fix_tries

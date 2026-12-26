@@ -52,6 +52,19 @@ frx 741 "$H" "$H" 'p0=0 p1=0 p2=0'; node -e 'const fs = require("fs"); const f =
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1267 AC3 a live read that contradicts the decision skips the write and says so" \
   '! grep -q "^pr ready 741" "$T/gh-calls" && echo "$out" | grep -qF "marking it ready was skipped after its live read: it is merged"'
+check "DS-1961 AC8 and as that read answered, the PR is not kept as unread" '[ "$(field K-1 pr_unread)" = null ]'
+
+# failing <case pattern> <reason>: gh fails for the calls whose arguments match, until gh_back.
+failing(){ mv "$T/stub/gh" "$T/stub/gh-ok"
+  printf '#!/bin/sh\ncase "$*" in %s) echo "%s" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$1" "$2" "$T/stub/gh-ok" > "$T/stub/gh"; chmod +x "$T/stub/gh"; }
+gh_back(){ mv "$T/stub/gh-ok" "$T/stub/gh"; }
+q set K-1 undraft=null pr_status=null
+mirrored 1000; failing '*state,headRefOid,mergedBy*' 'HTTP 502: Bad Gateway'; run; gh_back
+check "DS-1961 AC2 a draft whose confirming read before ready fails stays draft and is kept as unread, with that read's reason" \
+  '! grep -q "^pr ready 741" "$T/gh-calls" && [ "$(field K-1 pr_unread.pr)" = 741 ] && [ "$(field K-1 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ]'
+q set K-1 undraft=null pr_status=null pr_unread=null
+mirrored 1000; failing '*/issues/741/events*' 'HTTP 504: Gateway Timeout'; run; gh_back
+check "DS-1961 AC3 so is one whose events cannot be read" '! grep -q "^pr ready 741" "$T/gh-calls" && [ "$(field K-1 pr_unread.why)" = "\"HTTP 504: Gateway Timeout\"" ]'
 
 q set K-1 undraft=null pr_status=null
 mirrored 130000; run
@@ -105,4 +118,18 @@ q add K-2; q set K-2 state=parked lane=A branch=fix/K-2 'park={"question":"waiti
 frx 742 "$H" "$H" 'p0=0 p1=0 p2=0'; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1267 AC6 with mirror reads off, a park waiting on a PR's checks clears once they pass" '[ "$(field K-2 park)" = null ]'
 
-echo "pass mirror reads: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
+# A draft with no verdict at its head, its status read, whose live reviews fail before its review try; and
+# a ready PR whose reviews fail as its fix try is chosen, which is after the draft's step.
+q set K-1 undraft=null pr_status=null 'pr_unread={"pr":741,"since":"2026-01-01T00:00:00.000Z","why":"x"}'
+q add K-3; q set K-3 state=done lane=A branch=fix/K-3 result.pr=743
+frx 741 "$H" "$H0" 'p0=0 p1=0 p2=0'; frx 743 "$H" "$H" 'p0=0 p1=0 p2=0'
+node -e 'const fs = require("fs"); const f = process.argv[1]; fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), isDraft: false }))' "$T/fr/743.json"
+failing '*"--json state,headRefOid,reviews"|*reviewThreads*' 'HTTP 502: Bad Gateway'; out=$(node "$B/pass.mjs" 2>&1); gh_back
+check "DS-1961 AC1 past the hour a draft whose live reviews cannot be read before a review try is the person's, with what gh said" \
+  '[ "$(field K-1 pr_status.state)" = "\"OPEN\"" ] && [ "$(field K-1 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ] && [ "$(field K-1 pr_unread.asked)" != null ] && [ "$(field K-1 state)" = "\"done\"" ]'
+check "DS-1961 AC5 AC7 a ready PR whose reviews cannot be read is kept as unread in that pass" \
+  '[ "$(field K-3 pr_unread.pr)" = 743 ] && [ "$(field K-3 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ]'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC9 the pass whose live reviews answer drops the draft's record" '[ "$(field K-1 pr_unread)" = null ]'
+
+echo "pass mirror reads:$PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

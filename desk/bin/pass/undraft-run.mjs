@@ -99,7 +99,7 @@ export function updateBranch(ctx, t, pr, branch, head = null) {
   const slot = branch ? ctx.previewSlot(t, branch) : {};
   if (slot.wait) return { wait: slot.wait };
   // Skipped on its confirming read, it is a wait, so nothing records it as tried at this head.
-  const skip = ctx.facts.confirm('update-branch', pr, { head });
+  const skip = ctx.UNREADS.next({ key: t.key, pr, type: 'update-branch' }, (unread) => ctx.facts.confirm('update-branch', pr, { head }, unread));
   if (skip) { ctx.freeSlot(slot); return { wait: `was skipped after its live read: ${skip}` }; }
   const r = ctx.shOut('gh', ['pr', 'update-branch', String(pr), '--repo', ctx.GH_REPO]);
   if (r.ok) ctx.keepSlot(slot, pr); else ctx.freeSlot(slot);

@@ -162,6 +162,17 @@ t('AC3 the reviews it was decided from, and a reply with no body, do not', why('
 t('AC3 ready on a PR already out of draft, reopen on an open one, update of a closed one are contradicted', [why('ready', { ...open, isDraft: false }), why('reopen', open), why('update-branch', { ...open, state: 'CLOSED' })], ['it is already out of draft', 'it is open, not closed', 'it is closed']);
 t('AC3 reopen of a closed PR goes ahead', why('reopen', { ...open, state: 'CLOSED' }), null);
 t('AC3 a read GitHub does not answer skips the write', why('ready', null), 'GitHub could not be read for PR #1');
+// Why each confirming read was unread, over a `run` that answers with `r`: before a write of `kind`, and the live reviews.
+const unreadOf = (r, kind = 'ready') => {
+  const F = prFacts({ repo: () => 'o/r', run: () => r }), whys = [];
+  F.write(kind, { pr: 1, head: HEAD }, () => ({ ok: true }), (w) => whys.push(w));
+  F.liveReviews(1, (w) => whys.push(w));
+  return whys;
+};
+const answers = (v) => ({ ok: true, out: JSON.stringify(v) });
+t('DS-1961 a confirming read that fails says why, before ready, a branch update and a review try', [unreadOf({ ok: false, out: 'HTTP 502' }), unreadOf({ ok: false, out: 'HTTP 502' }, 'update-branch')], [['HTTP 502', 'HTTP 502'], ['HTTP 502', 'HTTP 502']]);
+t('DS-1961 so does one that gives no state or head', unreadOf(answers({ state: 'OPEN' })), Array(2).fill('GitHub gave no state or head for it'));
+t('DS-1961 AC8 one that answers with a moved head, or a merged PR, is not unread', [unreadOf(answers({ ...open, headRefOid: 'abcdef1234567890' })), unreadOf(answers({ ...open, state: 'MERGED' }))], [[], []]);
 
 // ---- the write notice ----------------------------------------------------
 {
@@ -227,6 +238,8 @@ mirror('off', [[value(1)]]);
   const R = prFacts({ repo: () => 'o/r', run: (args, opts) => { asked.push([args.join(' '), !!opts?.proven, !!opts?.fresh]); return { ok: true, out: JSON.stringify({ state: 'OPEN', headRefOid: 'h1', reviews: [{ id: 'r' }] }) }; } });
   t('DS-1915 AC1 with mirror reads off, a draft\'s live reviews may be an earlier pass\'s once GitHub says it is unchanged', [R.liveReviews(1), asked],
     [{ headRefOid: 'h1', reviews: [{ id: 'r' }] }, [['pr view 1 --repo o/r --json state,headRefOid,reviews', true, false]]]);
+  const lost = (r) => { const whys = []; prFacts({ repo: () => 'o/r', run: () => r }).liveReviews(1, (w) => whys.push(w)); return whys; };
+  t('DS-1961 AC1 with mirror reads off, live reviews that fail say why, and a closed PR\'s are not unread', [lost({ ok: false, out: 'HTTP 502' }), lost({ ok: true, out: '{}' }), lost({ ok: true, out: '{"state":"CLOSED","headRefOid":"h1"}' })], [['HTTP 502'], ['GitHub gave no state or head for it'], []]);
   const read = { ...live, ...p };
   t('AC6 a parked ticket\'s condition is read by the pass\'s own readers', [read.pr(1), read.checks(1), read.reviews(1)], ['live pr', 'live checks', 'live reviews']);
   t('AC6 no confirming read is added, and the kept reads stay', [F.confirm('ready', 1, {}), F.memo('kept'), calls.length], [null, 'kept', 1]);

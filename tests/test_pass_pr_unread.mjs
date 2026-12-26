@@ -79,6 +79,22 @@ t('a failed read before one that answered counts for nothing, and a draft\'s or 
   return u.notes.size;
 }), [0, 0, 1, 1]);
 
+// ---- a step's later reads (`next`) ---------------------------------------------------------------------------
+// The notes kept after a status read that answered and then `steps`, each [action type, its failure's reason or null].
+const later = (steps, a = { key: 'K-7', pr: 7 }) => {
+  const u = prUnreads(() => null);
+  u.got(a);
+  const gave = steps.map(([type, why]) => u.next({ ...a, type }, (unread) => { if (why) unread(why); return why ? null : 'answer'; }));
+  return { u, gave, notes: [...u.notes].map(([key, x]) => [key, x.pr, x.why]) };
+};
+t('a later read that fails is noted with its reason, and what it gave handed back', (({ gave, notes }) => [gave, notes])(later([['events', 'gh: x\nHTTP 502']])), [[null], [['K-7', 7, 'HTTP 502']]]);
+t('one that answers notes nothing, whatever it answered', (({ gave, notes }) => [gave, notes])(later([['ready', null]])), [['answer'], []]);
+t('the same read answering later in the pass takes its failure back, and another read does not', [later([['feedback', 'x'], ['feedback', null]]).notes, later([['events', 'x'], ['ready', null]]).notes], [[], [['K-7', 7, 'x']]]);
+t('an action with no ticket is the batch\'s own PR', later([['feedback', 'HTTP 502']], { pr: 5 }).notes, [[BATCH_PR, 5, 'HTTP 502']]);
+const nextPass = (x, why) => [...decideUnread({ ...later([['events', why]]).u, tickets: { 'K-7': x }, promotion: null, openPrs: () => [{ number: 7 }], dry: false, at: AT })].filter((a) => /^set/.test(a.type)).map((a) => a.fields[0]);
+t('at the hour a later read still failing is the person\'s, and the pass where it answers drops the record',
+  [JSON.parse(nextPass(done(7, { pr_unread: spell(7, UNREAD_LIMIT_MS) }), 'HTTP 504')[0].slice('pr_unread='.length)), nextPass(done(7, { pr_unread: past.rec }), null)], [{ ...spell(7, UNREAD_LIMIT_MS), why: 'HTTP 504', asked: AT }, ['pr_unread=null']]);
+
 // ---- a pass GitHub's budget holds ----------------------------------------------------------------------------
 const held = () => 'GitHub reads are held until 10:00';
 t('a read the budget holds starts no spell', pass(done(7), 'x', { held }).rec, 'untouched');

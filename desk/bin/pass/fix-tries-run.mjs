@@ -194,19 +194,21 @@ export function liveNamed() { try { return listBatches().map((b) => b.name).filt
 // The read comes from the disk cache the merge driver shares while the PR's head and updatedAt, as this
 // pass's status read gave them, are unchanged (PR_FINGERPRINTS); a PR not read this pass goes to GitHub,
 // and so does a `fresh` read: the one a step that resolves threads decides on (pass/pr-read.mjs).
-export function readFeedback(ctx, n, gate = false, t = null, fresh = false) {
+// `unread(why)` is called where the read failed, with GitHub's reason.
+export function readFeedback(ctx, n, gate = false, t = null, fresh = false, unread = () => {}) {
   const [owner, name] = ctx.GH_REPO.split('/');
   const r = cachedThreads({ dir: ctx.E.cacheDir(), repo: ctx.GH_REPO, n, ...(fresh ? {} : ctx.PR_FINGERPRINTS.get(String(n))),
     read: () => ctx.shOut('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`, '-f', `query=${THREADS_QUERY}`]) });
-  if (!r.ok) return null;
+  if (!r.ok) { unread(r.out); return null; }
   try {
     const payload = JSON.parse(r.out);
     const clean = ctx.E.configValue('clean-verdict');
     // Only a live read is compared with the mirror's copy: a kept one may predate it.
     const read = readThreads(payload, { handle: verdictHandle(t, n, ctx.conflictHandle, reviewNodes(payload)), clean, shadow: r.cached ? null : { repo: ctx.GH_REPO, n } });
     const g = gate && ctx.gateHandle();
+    if (!read) unread('GitHub gave no reviews for it');
     return read && { ...read, payload, ...(gate ? { gateReview: (g && readThreads(payload, { handle: g, clean })?.review) || null } : {}) };
-  } catch { return null; }
+  } catch { unread('GitHub gave no reviews for it'); return null; }
 }
 // Replies on each thread a finished feedback try worked, then resolves it: -> the ids resolved. Each
 // step is recorded on the try (fix.replied, fix.resolved), so a pass that stops between them neither
