@@ -6510,7 +6510,7 @@ runClears(true);
 // The epic PR of an epic batch not in feature mode, as GitHub has it: { pr, state, isDraft, head, checks }, or
 // { pr, unreadable }, or null with none open. One that merged is recorded as `promotion.merged_at`.
 function readEpicPr(qx) {
-  const r = readBasePr(qx, 'mergedAt,mergeCommit,statusCheckRollup');
+  const r = readBasePr(qx, { extra: ',mergedAt,mergeCommit' });
   if (!r || r.unreadable) return r;
   const { p, v } = r;
   if (v.state === 'MERGED') {
@@ -6521,25 +6521,26 @@ function readEpicPr(qx) {
     qx.promotion = { ...p, merged_at: at, ...(oid ? { merge_commit: oid } : {}) };
     baseLines.push(`epic PR #${p.pr} merged ${BASE} into ${SOURCE}`);
   }
-  return { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
+  return r.view;
 }
 
 // A feature batch's promotion PR as GitHub has it: { pr, state, isDraft, head, checks }, or
 // { pr, unreadable }, or null with none recorded or one merged.
 function readPromotionPr(qx, opts) {
-  const r = readBasePr(qx, 'statusCheckRollup', opts);
-  if (!r || r.unreadable) return r;
-  const { p, v } = r;
-  return { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
+  const r = readBasePr(qx, opts);
+  return r?.view ?? r;
 }
-// The batch's recorded promotion or epic PR read from GitHub with `extra` beside its state, draft and
-// head: { p (the record), v (gh's answer) }, or { pr, unreadable }, or null with none open.
-function readBasePr(qx, extra, { fresh = false } = {}) {
+// The batch's recorded promotion or epic PR read from GitHub with the `extra` fields: { p (the record), v (gh's
+// answer), view ({ pr, state, isDraft, head, checks }) }, or { pr, unreadable }, or null with none open.
+function readBasePr(qx, { extra = '', fresh = false } = {}) {
   const p = qx.promotion;
   if (p?.pr == null || p.merged_at) return null;
-  let v = null; const r = shOut('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,author,reviews,${extra}`], { fresh });
+  let v = null; const r = shOut('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,author,reviews,statusCheckRollup${extra}`], { fresh });
   try { v = JSON.parse(r.out); } catch { /* unreadable */ }
-  UNREADS[v?.state ? 'got' : 'note']({ key: PUN.BATCH_PR, pr: p.pr }, r.ok ? 'GitHub gave no state for it' : r.out); return v?.state ? { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v } : { pr: p.pr, unreadable: true };
+  UNREADS[v?.state ? 'got' : 'note']({ key: PUN.BATCH_PR, pr: p.pr }, r.ok ? 'GitHub gave no state for it' : r.out);
+  if (!v?.state) return { pr: p.pr, unreadable: true };
+  const view = { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
+  return { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v, view };
 }
 // The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
 // still to merge into the base is not red yet: the base gate takes it out of draft once they have. A

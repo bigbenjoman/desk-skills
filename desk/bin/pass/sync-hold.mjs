@@ -14,14 +14,15 @@ import { redChecks } from './base-gate.mjs';
 export const SYNC_HOLD_MS = 60 * 60_000;
 
 // The base's open PR as the base sync's snapshot holds it, from pass.mjs's read of it ({ pr, state, head,
-// checks }): { pr, head, reported, running, red }, or null with none open. `red` is its failed or cancelled
-// §4 Required checks (with none configured, every check but the advisory ones), less its review gates: they
-// wait on a review of the head, which a new head only puts off.
+// checks }): { pr, head, tested, running, red }, or null with none open. `tested` is false where every check
+// was skipped, as CI that does not run on a draft leaves them: a new head then cancels nothing. `red` is its
+// failed or cancelled §4 Required checks (with none configured, every check but the advisory ones), less its
+// review gates: they wait on a review of the head, which a new head only puts off.
 export function prAtHead(v, { lists = {}, stateChecks = [] } = {}) {
   if (v?.state !== 'OPEN' || !v.head) return null;
   const checks = v.checks ?? [];
   const only = lists.required?.length ? lists.required : null;
-  return { pr: v.pr, head: v.head, reported: checks.length, running: checks.some((c) => c.status !== 'completed'), red: redChecks(checks, { lists, only, aside: reviewGates(stateChecks) }) };
+  return { pr: v.pr, head: v.head, tested: checks.some((c) => c.conclusion !== 'skipped'), running: checks.some((c) => c.status !== 'completed'), red: redChecks(checks, { lists, only, aside: reviewGates(stateChecks) }) };
 }
 
 // Whether the last sync met a conflict (or a failed §4 Merged-tree check) that has not been settled since,
@@ -42,7 +43,7 @@ function unsettled(q, bf, head) {
 //   must-be-current     -> whether the default branch's protection needs a PR up to date with it, or null unread
 export function* syncHold(s, bf) {
   const p = s.openPr;
-  if (!p?.reported || p.red.length) return null;
+  if (!p?.tested ||p.red.length) return null;
   if (p.head !== (yield { type: 'origin-sha', branch: s.base })) return null;
   if (unsettled(s.queue, bf, p.head)) return null;
   if ((yield { type: 'merges-clean' }) !== true) return null;

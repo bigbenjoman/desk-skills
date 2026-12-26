@@ -45,7 +45,7 @@ report's base line says the sync is deferred and when it next syncs. A sync that
 batch's own promotion or epic PR is open, merges cleanly into §0 Default branch and has its checks
 queued, running or passed at its head, since the push would cancel that run: the report says until when,
 which is 60 minutes after that head was pushed. Tickets still start from the base as it stands, up to the
-lag it may have (below). A conflict, a failed or cancelled §4 Required check, or a branch protection that
+lag it may have (below). A conflict, checks that were all skipped (a draft's), a failed or cancelled §4 Required check, or a branch protection that
 needs the PR up to date syncs it as before. The base gate syncs the base itself before it checks it. A park recorded as `base contains <§0 Default branch>` is checked after that
 sync, so the pass that syncs the base requeues it (and lifts any not-now on it); one whose sync could
 not run stays parked, its line under `clears-when:` saying why. A push refused as non-fast-forward (the merge

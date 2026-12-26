@@ -31,7 +31,7 @@ const READS = {
   'note-conflict': null, 'fix-log': { raw: Buffer.alloc(0), text: '', recent: false, bytes: 0 }, 'end-try': null, 'fix-login': { dir: '/login' }, lifted: false,
   landed: false, 'merges-clean': null, 'head-pushed': null, 'must-be-current': null,
 };
-const WRITES = ['catch-up','report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row', 'taken'];
+const WRITES = ['catch-up', 'report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row', 'taken'];
 function drive(decide, s, answers = {}, reads = READS, writes = WRITES) {
   const handlers = Object.fromEntries([...Object.keys(reads), ...writes].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : reads[type];
@@ -612,7 +612,7 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   }
   t('DS-1980 AC5 the baseline is taken of origin\'s base, which the worktree is moved to first', j(types(held(pr(running), { fields: { willSpawn: true, baselineOn: true } })).slice(-2)), j(['catch-up', 'baseline']));
 
-  for (const [name, openPr] of [['no PR open', null], ['a PR no check has reported on', pr([])], ['checks read at another head', pr(running, { head: 'd'.repeat(40) })], ['a closed PR', pr(running, { state: 'CLOSED' })]]) {
+  for (const [name, openPr] of [['no PR open', null], ['a PR no check has reported on', pr([])], ['a draft whose checks were all skipped', pr([check('tests', 'completed', 'skipped')], { isDraft: true })],['checks read at another head', pr(running, { head: 'd'.repeat(40) })], ['a closed PR', pr(running, { state: 'CLOSED' })]]) {
     t(`DS-1980 with ${name} it syncs as before`, syncs(held(openPr)), true);
   }
   t('DS-1980 a base already current is not held', lines(held(pr(running), { behind: 0 })).some((l) => l.includes('held until')), false);
