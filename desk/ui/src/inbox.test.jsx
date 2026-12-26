@@ -1168,10 +1168,13 @@ describe('a group with one cause', () => {
     fireEvent.click(within(detail()).getByRole('radio', { name: /^resume/ }));
     const typed = 'Post the review, then merge.';
     fireEvent.change(within(detail()).getByRole('textbox'), { target: { value: typed } });
+    const was = [detail().querySelector('header'), document.getElementById('group-members')];
     s.list = listOf([two[0], ...ITEMS.slice(0, 2)]);
     rerender(<Inbox get={s.get} snapshot={snapshot({ needs_you: { count: 3 } })} />);
     await waitFor(() => expect(s.calls.length).toBe(2));
     await waitFor(() => expect(within(detail()).getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['Include SV-3952']));
+    // Drawn afresh, so nothing in it is seen to move (DS-1974).
+    expect(was.map((el) => el.isConnected)).toEqual([false, false]);
     expect(detail().querySelector('[data-group-detail]')).toBeTruthy();
     expect(within(detail()).getByRole('textbox').value).toBe(typed);
   });

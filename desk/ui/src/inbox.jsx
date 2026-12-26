@@ -9,7 +9,7 @@
 // route), and a grant for a whole batch (a base push's approve, merging every green PR) goes only once the
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Afresh, keptOrder, useRepoNames } from './boards.jsx';
 import { Icon } from './icons.jsx';
 import { AsOf, Hold, isStale, useDelay } from './loading.jsx';
@@ -925,14 +925,16 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
   const stopped = run && run.phase === 'over' ? ran.find((m) => ['refused', 'failed'].includes(run.status[m.id].phase)) : null;
   const left = stopped ? run.members.slice(run.members.indexOf(stopped)) : [];
   const n = list.length;
+  // As in Detail: members that say something new are drawn afresh, and what Ben has set here is kept outside.
+  const says = JSON.stringify(list.map((m) => [m.id, m.question, m.note, m.pr, m.actions]));
 
   return (
     <article aria-label={`${n} ${noun(list)} with one cause`} className="flex min-h-0 flex-1 flex-col" data-group-detail={cause}>
-      <header className="flex shrink-0 items-center gap-2 border-b border-border px-5 pt-3.5 pb-3 text-[12.5px] whitespace-nowrap text-muted-fg">
+      <header key={`${n} ${noun(list)}`} className="flex shrink-0 items-center gap-2 border-b border-border px-5 pt-3.5 pb-3 text-[12.5px] whitespace-nowrap text-muted-fg">
         <span className="font-mono text-[13px] font-semibold text-needs">◆ {n} {noun(list)}</span>
         <span>·</span><span>{list[0].repo}</span><span>·</span><span>oldest {waitedText(oldestOf(list))}</span>
       </header>
-      <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}>
+      <div className={`min-h-0 flex-1 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}><Afresh by={says} className="flex flex-col gap-4">
         <section className="flex flex-col gap-2" aria-labelledby="group-needs">
           <span id="group-needs" className="text-[11px] font-semibold tracking-[.07em] text-muted-fg uppercase">Needs your answer · same cause</span>
           <div data-question="" className="max-w-[60ch] rounded-r-md border-l-[3px] border-needs-solid bg-needs-bg py-3 pr-4 pl-[15px] text-[15px] leading-6 break-words whitespace-pre-wrap">
@@ -992,7 +994,7 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
             </div>
           )}
         </div>
-      </div>
+      </Afresh></div>
     </article>
   );
 }
@@ -1305,8 +1307,9 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
     if (repo) { setRepoF(repo); setKindF(''); }
   }, [path]);
   // /inbox/root/<id>, the unblock map's Answer in Inbox, opens the group that holds that root, waiting for this
-  // screen's own read as a ticket's link does.
-  useEffect(() => {
+  // screen's own read as a ticket's link does. Both open before the list is painted, so it is never seen at full
+  // width and then narrowed.
+  useLayoutEffect(() => {
     const m = /^\/inbox\/root\/([^/]+)$/.exec(path ?? '');
     if (!m || !data) return;
     let id = null;
@@ -1320,7 +1323,7 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
   // item once the list is read: a production break first, then one of that kind, then any of the
   // ticket's. <repo> is the repo's slug or its name. A saved list without the item may predate it, so
   // the route waits for this screen's own read before it gives up.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = /^\/inbox\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path ?? '');
     if (!m || !data) return;
     let repo, key;
@@ -1604,8 +1607,9 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
   const pad = compact ? 'px-4' : 'px-6';
 
   // What sets where each card stands: a list read again that says something new is drawn afresh together,
-  // as an empty one's centred lines are. How long an item has waited ends its line, so it moves nothing.
-  const listSays = JSON.stringify([(data?.items ?? []).map((i) => [i.id, i.question, i.pr, i.behind, i.production_broken]), (data?.asks ?? []).map((a) => a.seen), data?.put_off,
+  // as an empty one's centred lines are. How long an item has waited ends its line, so it moves nothing. A group
+  // counts whole: `seen` leaves out its price, its recommendation and whether it is answered.
+  const listSays = JSON.stringify([(data?.items ?? []).map((i) => [i.id, i.cause, i.question, i.pr, i.behind, i.production_broken]), (data?.asks ?? []).map((a) => [a, a.members.flatMap((m) => m.repos.map(repoName))]), data?.put_off,
     items.length ? null : [snapshot?.machine?.running, data?.next_pass_at, data?.next_checkin_at, snapshot?.decisions?.count]]);
   let list;
   if (!data && !failed) {
