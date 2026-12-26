@@ -80,7 +80,7 @@ const wrongForm = () => incomplete("the archive's index gave an answer that isn'
 async function crawlsOf(get) {
   const list = jsonOf(await get(`${INDEX}/collinfo.json`), wrongForm);
   const ids = Array.isArray(list) ? list.map((c) => c?.id).filter((id) => typeof id === 'string' && CRAWL.test(id)).sort().reverse() : [];
-  return ids.length ? ids.slice(0, CRAWLS) : wrongForm();
+  return ids.length ? ids.slice(0, CRAWLS) : wrongForm(); // cut-ok: a list
 }
 // The newest copy of the page crawl `id` holds, or null.  -> { timestamp, file, offset, length }
 async function copyIn(get, id) {
@@ -108,7 +108,7 @@ function pageOf(bytes, copy) {
   try { record = gunzipSync(bytes, { maxOutputLength: MAX_PAGE_BYTES }).toString('utf8'); } catch { unexpected('it could not be unpacked'); }
   const http = record.indexOf(BREAK), body = http < 0 ? -1 : record.indexOf(BREAK, http + BREAK.length);
   if (body < 0) unexpected('it is not an archive record');
-  const headers = new Map(record.slice(0, http).split('\r\n').map((l) => [l.slice(0, l.indexOf(':')).toLowerCase(), l.slice(l.indexOf(':') + 1).trim()]));
+  const headers = new Map(record.slice(0, http).split('\r\n').map((l) => [l.slice(0, l.indexOf(':')).toLowerCase(), l.slice(l.indexOf(':') + 1).trim()])); // cut-ok: at a header's end and its colon
   const [, page] = /^https?:\/\/(?:www\.)?([^?#]+?)\/?$/.exec(headers.get('warc-target-uri') ?? '') ?? [];
   if (headers.get('warc-type') !== 'response' || page !== PAGE || !(headers.get('warc-date') ?? '').replace(/\D/g, '').startsWith(copy.timestamp)) unexpected('it is not the copy the index named');
   if (headers.has('warc-truncated')) unexpected('the archive kept only part of it');

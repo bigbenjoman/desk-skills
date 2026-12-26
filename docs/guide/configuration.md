@@ -203,7 +203,7 @@ does it now, and names each listed model with no match and each list it could no
 list has not been read for two days stops counting as one you can run. None of this changes which model
 or subscription a worker uses.
 
-Once a week the supervisor looks for coding scores in Common Crawl's public archive, which keeps copies
+Once a week the supervisor looks for coding scores in Common Crawl's public archive, in its newest copy
 of Artificial Analysis's page (`models-archive.mjs`). It asks Common Crawl only, never Artificial
 Analysis, and spends no model turn. A copy is weeks old: its scores are dated by the day it was archived
 and stay out of the ranking while later ones are in force. It needs the usage terms and attribution
