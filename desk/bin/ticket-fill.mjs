@@ -4,11 +4,13 @@
 // missing Out of scope and the repo's test command under a missing Verification. intake.mjs admit
 // writes them (a GitHub issue under config §3 gh-issue-edit, a ticket file always), lints the ticket
 // again and admits it on that. A Jira ticket (fillJira) gets "No UI." and its companions the same way,
-// and the size triage judged where §4 Size field is set, under §3 jira-edit; never criteria. The free-slot
+// and the size triage judged where §4 Size field is set, under §3 jira-edit; criteria only for the unblock
+// pass (unblock-backlog.mjs), which asks for them where no question is on a reserved topic. The free-slot
 // admit (candidates.mjs) writes a design link borrowed from a sibling ticket the same way (borrowDesign).
 import { sections } from './desk-design.mjs';
 import * as E from './desk-env.mjs';
 import { SIZES } from './desk-q-eta.mjs';
+import { writeRefusal } from './jira-field-repairs.mjs';
 import {
   CRITERIA,
   designRoot,
@@ -32,10 +34,11 @@ const blocking = (rec, rule, re = null) => (rec.lint ?? []).some((f) => f.severi
 // Whether /desk-admit may fill lint finding `f` from triage's record for a ticket of `kind` (desk-env
 // ticketKind's), so a rule run before triage (triage-rules.mjs) leaves it for the model: a GitHub issue's
 // or a ticket file's criteria and design (fillTicket), and a Jira ticket's missing "No UI." line and, where
-// §4 Size field (`sizeField`) is set, its unset Size (fillJira).
-export function fillable(f, kind, { sizeField = null } = {}) {
+// §4 Size field (`sizeField`) is set, its unset Size, and with `criteria` its criteria (fillJira).
+export function fillable(f, kind, { sizeField = null, criteria = false } = {}) {
   if (['issue', 'work-id', 'slug'].includes(kind)) return f?.rule === 'criteria' || f?.rule === 'design';
   if (kind !== 'tracker') return false;
+  if (criteria && f?.rule === 'criteria') return true;
   return (f?.rule === 'design' && NO_DESIGN.test(String(f.message ?? ''))) || (f?.rule === 'size' && !!sizeField);
 }
 // Triage's drafted criteria: null where it drafted none (the ticket had criteria, or an older record),
@@ -71,7 +74,7 @@ export function testCommand(read = (id) => E.configValues(id)) {
 // The sections to write into `text` for triage record `rec`: [{name, body}], empty when the record's
 // blocking findings hold neither a missing criteria section triage drafted, nor a missing design on a
 // ticket that renders nothing.
-// `criteria: false` (a Jira ticket) leaves criteria to the person: only the Design section is drafted.
+// `criteria: false` leaves criteria to the person: only the Design section is drafted.
 export function fillSections(rec, text, { test = testCommand(), criteria = true } = {}) {
   const have = new Set(sections(text).filter((s) => s.lines.some((l) => l.text.trim())).map((s) => s.name.toLowerCase()));
   const has = (re) => [...have].some((n) => re.test(n));
@@ -114,6 +117,12 @@ export function withSections(text, secs, { wiki = false } = {}) {
 // markup reads as formatting escaped, so a path's hyphens never render as strikethrough.
 const wikiEscape = (s) => s.replace(/[-*_+^~{}[\]|!]/g, '\\$&');
 export const wikiBody = (s) => String(s).split(/(`[^`]*`)/).map((p, i) => (i % 2 ? `{{${wikiEscape(p.slice(1, -1))}}}` : wikiEscape(p))).join('');
+// A section fillSections drafted, as wiki markup: its list items and its italic note keep their marks. One
+// made of the ticket's own lines (`drop`) is in wiki markup already.
+const wikiSection = (s) => ({ ...s, body: s.drop ? s.body.replace(/^- /gm, '* ') : s.body.split('\n').map((l) => {
+  const note = /^_(.*)_$/.exec(l);
+  return note ? `_${wikiBody(note[1])}_` : l.startsWith('- ') ? `* ${wikiBody(l.replace(/^- /, ''))}` : wikiBody(l);
+}).join('\n') });
 
 // The printed record of the write, as gate 2's block is: what was written, where, verbatim.
 const block = (kind, key, target, said, secs) => [`${kind} ${key} — ${said}`, `target : ${target}`, '---',
@@ -131,10 +140,11 @@ export const issueBody = (n, repo) => {
 // record, its lint replaced by the written ticket's where something was written; otherwise it carries
 // `fill`, {path, why}: the whole new text left in `path` and why it was not written. `lines` is what
 // to say: the write's block, or why it waits.
-// A Jira ticket goes to fillJira.
-export function fillTicket(key, rec, { state, perm = (id) => E.permission(id) } = {}) {
+// A Jira ticket goes to fillJira. `criteria` says whether criteria may be written, and left out it is no
+// for a Jira ticket and yes for any other. `unasked`: no person named the ticket.
+export function fillTicket(key, rec, { state, perm = (id) => E.permission(id), criteria, unasked = false } = {}) {
   const kind = E.ticketKind(key);
-  if (kind.ok && kind.kind === 'tracker') return fillJira(key, rec, { state, perm });
+  if (kind.ok && kind.kind === 'tracker') return fillJira(key, rec, { state, perm, criteria, unasked });
   if (!kind.ok || !['issue', 'work-id', 'slug'].includes(kind.kind)) return { rec, lines: [] };
   const file = join(state, 'tickets', `${key}.md`);
   const n = key.replace(/^issue-/, '');
@@ -147,7 +157,7 @@ export function fillTicket(key, rec, { state, perm = (id) => E.permission(id) } 
     text = b.text;
   } else if (existsSync(file)) text = readFileSync(file, 'utf8');
   else return { rec, lines: [] };
-  const secs = fillSections(rec, text);
+  const secs = fillSections(rec, text, { criteria });
   if (!secs.length) return { rec, lines: [] };
   const next = withSections(text, secs);
   const names = secs.map((s) => s.name).join(', ');
@@ -192,22 +202,25 @@ const deskJira = (args, state) => spawnSync('desk-jira', args, { encoding: 'utf8
 // A Jira ticket refused only for what triage settled: "No UI." (with "None." and the test command
 // beside it) where nothing renders, and the size triage judged where §4 Size field is set. Under §3
 // jira-edit `yes` both go in one `desk-jira edit`, whose read-back is printed, and the ticket is linted
-// again; otherwise the JIRA EDIT block awaits approval and `fill` names the edit to run. Criteria are
-// never written here: the person writes those.
-export function fillJira(key, rec, { state, perm = (id) => E.permission(id), sizeField = E.jiraSizeFieldId() } = {}) {
+// again; otherwise the JIRA EDIT block awaits approval and `fill` names the edit to run. With `criteria`
+// the ones triage drafted, or numbered from the ticket's own, go in the same edit; without it the person
+// writes those. With `unasked`, a ticket that is not assigned to the person needs §3 jira-others too.
+export function fillJira(key, rec, { state, perm = (id) => E.permission(id), sizeField = E.jiraSizeFieldId(), criteria = false, unasked = false } = {}) {
   const size = sizeField ? triageSize(rec) : null;
   const design = rec.renders === false && blocking(rec, 'design', NO_DESIGN);
-  if (!size && !design) return { rec, lines: [] };
+  if (!size && !design && !(criteria && blocking(rec, 'criteria'))) return { rec, lines: [] };
   let text = '';
   let secs = [];
-  if (design) {
+  let refused = null;
+  if (design || criteria || unasked) {
     const d = jiraDescription(key, state);
     if (d.line) return { rec, lines: [d.line] };
     text = d.text;
-    secs = fillSections(rec, text, { criteria: false }).map((s) => ({ ...s, body: wikiBody(s.body) }));
+    if (design || criteria) secs = fillSections(rec, text, { criteria }).map(wikiSection);
+    if (unasked) refused = writeRefusal(d.fields, { perms: { edit: perm('jira-edit'), others: perm('jira-others') }, me: E.personOf() });
   }
   if (!secs.length && !size) return { rec, lines: [] };
-  return writeJira(key, rec, { text, secs, size, sizeField, state, perm });
+  return writeJira(key, rec, { text, secs, size, sizeField, state, perm, refused });
 }
 
 // A Design section holding `link.url` for Jira ticket `key`, borrowed from a recent ticket in the same
@@ -220,19 +233,20 @@ export function borrowDesign(key, link, { state, perm = (id) => E.permission(id)
   return writeJira(key, rec, { text: d.text, secs: [{ name: 'Design', body }], state, perm });
 }
 
-// Jira ticket `key`'s description read with `desk-jira get` -> {text}, or {line} saying it could not be.
+// Jira ticket `key`'s description read with `desk-jira get` -> {text, fields}, or {line} saying it could not be.
 function jiraDescription(key, state) {
   const g = deskJira(['get', key, '--json'], state);
   let issue = null;
   try { issue = g.status === 0 ? JSON.parse(g.stdout) : null; } catch { /* said below */ }
   if (!issue?.fields || typeof issue.fields !== 'object') return { line: `fill: ${key}'s description could not be read (${g.status === 0 ? 'not an issue' : lastLine(g)}), so nothing was written` };
-  return { text: String(issue.fields?.description ?? '') };
+  return { text: String(issue.fields.description ?? ''), fields: issue.fields };
 }
 
 // One `desk-jira edit` of `key`: `secs` written into its description `text` and its Size set to
 // `size` in `sizeField`, under §3 jira-edit `yes`, its read-back printed and the ticket linted again;
-// otherwise the JIRA EDIT block awaits approval and `fill` names the edit to run. -> {rec, lines}.
-function writeJira(key, rec, { text = '', secs = [], size = null, sizeField = null, state, perm }) {
+// otherwise, or with a `refused` reason, the JIRA EDIT block awaits approval and `fill` names the edit to
+// run. -> {rec, lines}.
+function writeJira(key, rec, { text = '', secs = [], size = null, sizeField = null, state, perm, refused = null }) {
   const args = ['edit', key];
   let draft = null;
   if (secs.length) {
@@ -248,6 +262,7 @@ function writeJira(key, rec, { text = '', secs = [], size = null, sizeField = nu
   const wait = (why) => ({ rec: { ...rec, fill: { why, names, jira: `${draft ? `DESK_STATE=${state} ` : ''}desk-jira ${args.join(' ')}` } }, lines: [show('awaiting approval')] });
   const p = perm('jira-edit');
   if (p !== 'yes') return wait(`config §3 jira-edit is "${p}"`);
+  if (refused) return wait(refused);
   const w = deskJira(args, state);
   const back = `${w.stdout ?? ''}`.trim();
   if (w.status !== 0) return wait(`desk-jira edit failed (${lastLine(w)})`);

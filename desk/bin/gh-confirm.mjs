@@ -48,6 +48,17 @@ export function openPrFrom(branch, run) {
   try { const [pr] = JSON.parse(r.out); return pr?.number ? pr : null; } catch { return null; }
 }
 
+// The issue of `repo` titled exactly `title`, open or closed, { title, url }, read once as a confirming read
+// before one is filed, or null for none. Throws where it could not be read. `run(args, env)` -> { ok, out, err }
+// runs gh.
+export function issueTitled(repo, title, run) {
+  const r = run(['issue', 'list', '--repo', repo, '--state', 'all', '--search', `"${title.replace(/["\\]/g, ' ')}" in:title`, '--limit', '50', '--json', 'title,url'], { ...process.env, ...CONFIRM_ENV });
+  if (!r.ok) throw new Error(r.err);
+  let issues;
+  try { issues = JSON.parse(r.out); } catch { throw new Error('gh did not return JSON'); }
+  return issues.find((i) => i.title === title) ?? null;
+}
+
 // The checks failed on their latest run, as the gate judges them (gate.mjs failedChecks), from
 // statusCheckRollup nodes.
 export const failedNames = (nodes) => failedChecks(normaliseRollup(nodes));

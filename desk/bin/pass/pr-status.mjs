@@ -99,6 +99,7 @@ import {
 import { headApprovals, reviewAnswers } from '../step-owner.mjs';
 import { invalid } from '../ticket-ledger.mjs';
 import {
+  NEEDS_KEPT,
   STEP_TYPES,
   fromReview,
   latestReview,
@@ -273,7 +274,7 @@ export function* decidePrStatus(s) {
     // A criterion typed ops or person is a step only an operator or a person takes, so a worker's own steps never stand in for it:
     // it is added beside them, and a step already worded the same under the same gate takes its type, criterion and PR.
     const same = (h, x) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null);
-    const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: cutText(reviewStep(x.step), FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}) }));
+    const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: cutText(reviewStep(x.step), FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}), ...(NEEDS_KEPT.includes(x.needs) ? { needs: x.needs } : {}) }));
     const later = fresh.filter((x) => !have.some((h) => same(h, x)));
     const kept = have.map((h) => {
       const x = h?.type ? null : fresh.find((f) => f.type && same(h, f));

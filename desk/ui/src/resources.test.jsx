@@ -234,7 +234,7 @@ describe('a pane opened again', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Board' }));
     cleanup();
     let reply;
-    const again = vi.fn(() => new Promise((ok) => { reply = ok; }));
+    const again = vi.fn((url) => new Promise((ok) => { if (url.startsWith('/api/repos/')) reply = ok; }));
     render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ repos: [] }} get={again} />);
     expect(screen.getByRole('heading', { name: 'desk-skills · Queue', level: 1 })).toBeTruthy();
     expect(document.querySelector('[data-board]')).toBeTruthy();

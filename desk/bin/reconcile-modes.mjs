@@ -11,11 +11,11 @@ export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-s
 const RANK = { off: 0, shadow: 1, on: 2 };
 const modeOf = (raw, unset) => { const v = String(raw ?? '').trim().toLowerCase(); return Object.hasOwn(RANK, v) ? v : unset; };
 // Each of `rules`' modes, from `read(rowId)`: the lower of the master row `masterRow` (unset is off) and
-// its own (unset is on).
-export function modesUnder(read, masterRow, rules) {
+// its own (unset is `unset`).
+export function modesUnder(read, masterRow, rules, unset = 'on') {
   const master = modeOf(read(masterRow), 'off');
   return Object.fromEntries(rules.map((r) => {
-    const own = modeOf(read(r), 'on');
+    const own = modeOf(read(r), unset);
     return [r, RANK[own] < RANK[master] ? own : master];
   }));
 }

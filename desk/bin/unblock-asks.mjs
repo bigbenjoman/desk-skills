@@ -113,7 +113,7 @@ function ownWaits(b, label) {
   // A red check's note is over once the driver reads the PR green, before its next look clears the note.
   const note = draft || (merges && RED_NOTE.test(p.merge_blocked ?? '')) ? null : p.merge_blocked;
   if (note) return unconfirmed(note) ? desk(label, UNCONFIRMED) : person(byNote(label, note));
-  // Its gaps accepted, one more review try is desk's (epicAcceptCall).
+  // Its gaps accepted, or a fresh review granted, one more review try is desk's (epicAcceptCall, epicFreshCall).
   if (p.review_stuck?.pr != null && p.review_stuck.pr === p.pr) return desk(label, 'one more review try');
   // With no owner recorded (the row off, or no look yet) it is still the draft it was opened as, unless the
   // pass took it out.

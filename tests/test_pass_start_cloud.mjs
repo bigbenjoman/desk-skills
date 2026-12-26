@@ -13,8 +13,10 @@ import {
 } from '../desk/bin/cloud-worker.mjs';
 import { launchEvidence, launchLines } from '../desk/bin/model-router-evidence.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import {
   abandonCloud,
+  cloudFixHead,
   listForArchive,
   repoCloudGap,
   sendCloudFix,
@@ -30,6 +32,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 let fails = 0;
@@ -113,6 +116,7 @@ const cloudCtx = (state, extra = {}) => {
     shOut: (cmd, args) => (cmd === 'gh' ? { ok: true, out: j({ headRefOid: 'abc1234def' }) }
       : { ok: false, out: 'fatal: path \'.claude/settings.json\' does not exist in \'origin/main\'' }),
     sh: () => '',
+    UNREADS: prUnreads(() => null),
     leverFor: () => null,
     handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: null }),
     sayWait: (cause, line) => rec.waits.push([cause, line]),
@@ -180,6 +184,8 @@ calls();
 
 // DS-1480: a session starts only in the repo's own environment. Without one, a first session goes back to
 // wait for a local worker, placed here and saying why, and claude --cloud is never run.
+// The reason such a ticket has where no local worker takes it that pass.
+const handedBack = (key, why) => j({ [key]: `not started in the cloud, since ${why}, so it waits to start on this computer` });
 const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 'location=auto', 'requeued_at=<at>', `start_place=${j({ where: 'local', why, at: '<at>' })}`]]);
 {
   const { ctx, rec } = cloudCtx(stateDir(), { E: { ...cloudCtx('').ctx.E, cloudEnvironment: () => ({ ...OWN_ENV, id: null }) } });
@@ -187,6 +193,31 @@ const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 
   t('DS-1480 AC2 with no environment id the ticket is placed here, saying the repo has none of its own', at(rec.q), localPlace('K-6', NO_OWN_ENV));
   t('DS-1480 AC2 and no session is started, recorded running, parked or counted', `${calls().length} ${rec.running.length} ${ctx.report.parked.length} ${ctx.cloudSpawned}`, '0 0 0 0');
   t('DS-1480 AC2 the report says it runs here', ctx.report.advanced[0], `K-6: not started in the cloud: ${NO_OWN_ENV}. It runs on this computer instead`);
+  t('DS-1965 AC2 being handed back is its reason for not starting', j(ctx.turnedBack ?? null), handedBack('K-6', NO_OWN_ENV));
+  const dry = cloudCtx(stateDir(), { dry: true, E: ctx.E }).ctx;
+  spawnCloud(dry, { key: 'K-6', branch: 'task/K-6-x' }, pick);
+  t('DS-1965 AC2 in a dry run too', j(dry.turnedBack ?? null), handedBack('K-6', NO_OWN_ENV));
+}
+// A design no cloud session could read hands its ticket back past the policy hold, so this one start runs in
+// a module instance of its own with that hold lifted. It starts nothing.
+{
+  const url = new globalThis.URL('../desk/bin/pass/start-cloud.mjs?qualified', import.meta.url).href;
+  const policy = new globalThis.URL('../desk/bin/worker-policy.mjs', import.meta.url).href;
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    const found = next(specifier, context);
+    return context.parentURL === url && found.url === policy ? { url: 'data:text/javascript,export const claudeHold=()=>null', shortCircuit: true } : found;
+  } });
+  const qualified = await import(url);
+  hook.deregister();
+  const { ctx, rec } = cloudCtx(stateDir());
+  writeFileSync(join(ctx.state, 'tickets', 'K-17.md'), '# K-17\n\n## Design\nhttps://claude.ai/design/p/nowhere\n');
+  process.env.DESK_DESIGN_DIR = 'docs/design';
+  qualified.spawnCloud(ctx, { key: 'K-17', branch: 'task/K-17-x' }, pick);
+  delete process.env.DESK_DESIGN_DIR;
+  const why = 'no design ref or copy on main holds https://claude.ai/design/p/nowhere, which it links, so a cloud session could not read it';
+  t('DS-1965 AC2 a ticket handed back over a design no cloud session could read is placed here', at(rec.q), localPlace('K-17', why));
+  t('DS-1965 AC2 and that is its reason for not starting', j(ctx.turnedBack ?? null), handedBack('K-17', why));
+  t('DS-1965 AC2 and it starts no session', `${calls().length} ${rec.running.length}`, '0 0');
 }
 {
   const { ctx, rec } = cloudCtx(stateDir());
@@ -227,6 +258,7 @@ const pinnedHere = (key, why) => ['set', key, 'location=local', `start_place=${j
   writeFileSync(join(ctx.state, 'handoffs', 'K-11.json'), j({ ticket: 'K-11', criteria: ['AC1: it works'] }));
   spawnCloud(ctx, { key: 'K-11', branch: 'task/K-11-x', state: 'triaged', handoff: 'pending', handoff_stage: 7 }, pick, { handoff: true });
   t('DS-1480 AC2 a handoff with no environment id is pinned here, saying why, not parked', at(rec.q), j([pinnedHere('K-11', NO_OWN_ENV)]));
+  t('DS-1965 AC2 and being handed back is its reason for not starting', j(ctx.turnedBack ?? null), handedBack('K-11', NO_OWN_ENV));
   t('DS-1480 AC2 and starts nothing or parks', `${calls().length} ${rec.running.length} ${ctx.report.parked.length}`, '0 0 0');
   t('DS-1480 AC2 the report says it runs here', ctx.report.advanced[0],
     `K-11: its handoff not started in the cloud: ${NO_OWN_ENV}. Pinned to this computer (queue.mjs set K-11 location=auto clears that), where a local worker carries it on`);
@@ -319,6 +351,18 @@ const fix = { try: 1, of: 3, kind: 'review', pr: 12 };
   t('AC4 listing it again keeps one row', `${listForArchive(ctx, tk)} ${readPending(ctx.state).length}`, `its cloud session ${URL} is recorded abandoned, and needs-you asks you to archive it 1`);
   t('AC4 one with no URL recorded is marked but not listed', listForArchive(ctx, { key: 'K-7', cloud: { session: SESSION } }), `its cloud session ${SESSION} is recorded abandoned`);
   t('AC4 and sends nothing', calls().length, 0);
+}
+
+// DS-1942 AC3: the head read before a fix try goes out. A failure is noted though the PR's status answered
+// in the same pass, and a head read ends it.
+{
+  const tk = { key: 'K-8', fix: { ...fix, pr: 12 } };
+  const { ctx } = cloudCtx(stateDir(), { shOut: () => ({ ok: false, out: 'gh: x\nHTTP 502' }) });
+  ctx.UNREADS.got({ key: 'K-8', pr: 12 });
+  t('DS-1942 AC3 a failed head read is said to its caller and noted as unread', j([cloudFixHead(ctx, tk), [...ctx.UNREADS.notes]]),
+    j([{ why: 'HTTP 502' }, [['K-8', { pr: 12, draft: false, hold: null, why: 'HTTP 502' }]]]));
+  ctx.shOut = () => ({ ok: true, out: '{"headRefOid":"abc"}' });
+  t('DS-1942 AC3 one that answers drops the note', j([cloudFixHead(ctx, tk), ctx.UNREADS.notes.size, ctx.UNREADS.read.has('12')]), j([{ head: 'abc' }, 0, true]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

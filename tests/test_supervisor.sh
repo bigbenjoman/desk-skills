@@ -692,6 +692,10 @@ check "DS-1228 an empty standing queue with nothing to merge and §4 Dependabot 
 SECTION4='| Dependabot merge | `patch` |'; config yes yes
 out=$(tick); waitlines "$T/driver.calls" "$(started)"
 check "DS-1228 AC1 with §4 Dependabot merge admitting a bump, an empty standing queue starts the merge driver" '[ "$(started)" = $((n + 1)) ]'
+n=$(started); SECTION4=""; SECTION3B=$'| Auto-unblock | `shadow` | `on` |\n| Unblock: untended Dependabot PRs | `shadow` | `on` |'; config yes yes
+out=$(tick); waitlines "$T/driver.calls" "$(started)"
+check "DS-1816 AC3 so does the rule for untended Dependabot PRs, with §4 Dependabot merge unset" '[ "$(started)" = $((n + 1)) ]'
+SECTION3B=""; SECTION4='| Dependabot merge | `patch` |'
 n=$(started); config yes ask; out=$(tick)
 check "DS-1228 nor does it under only a batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
 SECTION4=""; config yes yes
@@ -708,6 +712,15 @@ check "DS-1216 an idle batch owing a tracker Done step runs no pass before the r
 backdate 600
 out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-1216 once the interval has passed, it runs a pass, which makes the step" '[ "$(count "$T/pass.calls")" = 2 ]'
+# DS-1943: so does a repair kept for a flaky check whose fix is not pushed yet.
+SETTLED='{"base-red-main":{"key":"base-red-main","state":"done","result":{"pr":null},"push_owed":"yes"}}'
+tl_queue b1943 ''
+: > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1943 AC1 an idle batch whose kept repair owes a push runs no pass before the recheck interval" '[ "$(count "$T/pass.calls")" = 1 ] && grep -q "or a repair.s fix still to push" "$LOG"'
+backdate 600
+out=$(DESK_IDLE_RECHECK_MS=300000 tick)
+check "DS-1943 AC1 once the interval has passed, it runs a pass, which tries the push again" '[ "$(count "$T/pass.calls")" = 2 ]'
 SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7}}}'
 queue true '{}' "$DONE" b1216b
 

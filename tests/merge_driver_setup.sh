@@ -113,7 +113,7 @@ if (a[0] === 'pr' && a[1] === 'list') {
       && (!a.includes('--head') || p.head === at('--head')) && (!a.includes('--author') || (p.author ?? 'tester') === at('--author')))
     .map(([n, p]) => ({ number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN',
       reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null, statusCheckRollup: rollup(p),
-      body: p.body ?? '', createdAt: '2026-11-29T10:00:00Z', author: { login: p.author ?? 'tester' } }))
+      body: p.body ?? '', createdAt: p.createdAt ?? '2026-11-29T10:00:00Z', author: { login: p.author ?? 'tester' } }))
     // Only the fields --json names, as gh returns them, so a read of a field never asked for shows.
     .map((o) => (at('--json') ? Object.fromEntries(at('--json').split(',').map((k) => [k, o[k]])) : o));
   // GitHub's GraphQL times out a list asking every PR's checks once it is long (HTTP 504 after about 11s on

@@ -21,6 +21,7 @@
 // the list is read without them, so a repo whose token cannot read a team reviewer spends one call a
 // read, not two. Any other failure of that read (a 5xx, a timeout) leaves them out of that read alone.
 import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { openCache, repoCachePath } from '../read-cache.mjs';
 import { memo } from '../base-reads.mjs';
 import { MERGED_WINDOW } from '../desk-q-eta.mjs';
@@ -41,7 +42,10 @@ const UNREADABLE = /not accessible|required scopes|read:org|INSUFFICIENT_SCOPES|
 
 export const listsPath = (dir, repo) => { const at = repoCachePath(dir, 'pr-lists', repo); return at && `${at}.json`; };
 
-const none = (v) => v == null || (Array.isArray(v) && v.length === 0);
+// `repo`'s open PRs as its passes last listed them in state folder `stateDir`, or null where they keep no list now.
+export const keptOpenPrs = (stateDir, repo, now) => openCache(listsPath(join(stateDir, 'cache'), repo), { now }).get('open')?.prs ?? null;
+
+const none = (v) =>v == null || (Array.isArray(v) && v.length === 0);
 
 // The number of the open PR from `branch` (not from a fork) in `lists` (prLists), as `gh pr list --head
 // <branch> --state open -q '.[0].number'` prints it, or '' with none: from the kept open list, and read

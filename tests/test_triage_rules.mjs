@@ -61,6 +61,8 @@ t('AC4 with no Size field set, an unset Size still refuses a Jira ticket',
   rulesVerdict({ lint: [noUi, unsized] }, { kind: 'tracker', fills: true })?.why, `lint (blocking): ${unsized.message}`);
 t('AC4 a Jira ticket still refuses on missing criteria',
   rulesVerdict({ lint: [noUi, lint('criteria', 'no acceptance criteria')] }, { kind: 'tracker', sizeField: 'customfield_10001', fills: true })?.why, 'lint (blocking): no acceptance criteria');
+t('DS-1815 AC1 but for the unblock pass, whose admit writes them, the model triages it, and still refuses on any other finding',
+  [[lint('criteria', 'no acceptance criteria')], [lint('criteria', 'none'), lint('open-decision', 'TBD')]].map((l) => rulesVerdict({ lint: l }, { kind: 'tracker', fills: 'criteria' })?.why ?? null), [null, 'lint (blocking): TBD']);
 t('AC4 in standing intake or push (no fills) a Jira ticket missing its "No UI." line or Size refuses with the lint line',
   rulesVerdict({ lint: [noUi, unsized] }, { kind: 'tracker', sizeField: 'customfield_10001' })?.why, `lint (blocking): ${noUi.message}; lint (blocking): ${unsized.message}`);
 t('AC4 an issue still refuses on other blocking rules',rulesVerdict({ lint: [lint('size', 'no size')] }, { kind: 'issue' })?.verdict, 'refuse');

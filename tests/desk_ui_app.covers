@@ -1,4 +1,6 @@
 desk/bin/desk-ui-frames.mjs
+desk/bin/page-words.mjs
+desk/bin/unblock-page.mjs
 desk/ui/**
 desk/ui/public/sw.js
 desk/ui/src/build.test.js

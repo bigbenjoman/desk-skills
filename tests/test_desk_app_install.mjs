@@ -55,6 +55,12 @@ if (!REAL_CODESIGN) {
 case "$1" in -d) r=$(grep -- '--identifier' "${T}/codesign.calls" | tail -1 | sed 's/.*--requirements =//; s/ [^ ]*$//'); echo "$r" ;; esac`);
 }
 if (process.platform !== 'darwin') exe('ditto', 'cp -R "$1" "$2"');
+// `lsof -t <file>` prints a pid while a running Desk was started from that file: the bundle whose
+// build is named in <T>/running. LSOF_FAILS stands for a computer where lsof cannot run.
+exe('lsof', `[ -n "$LSOF_FAILS" ] && { echo "lsof: cannot run" >&2; exit 1; }
+for f; do :; done
+[ -s "${T}/running" ] && cmp -s "${T}/running" "$(dirname "$f")/../Resources/main.mjs" && { echo 4242; exit 0; }
+exit 1`);
 
 const lines = (f) => { try { return readFileSync(join(T, f), 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
 const run = (args, more = {}) => { const r = spawnSync('node', [BIN, ...args], { env: { ...env, ...more }, encoding: 'utf8', timeout: 60000 }); return { code: r.status, out: r.stdout + r.stderr }; };
@@ -122,6 +128,23 @@ const moved = run(['install', '--src', SRC], { DESK_CONFIG_ROOT: join(home, 'els
 t('another config root rebuilds Desk.app with it', [moved.code, /rebuilt/.test(moved.out), baked()?.configRoot], [0, true, join(home, 'elsewhere')]);
 t('back on the first config root, it rebuilds again', [/rebuilt/.test(run(['install', '--src', SRC]).out), baked()?.configRoot], [true, env.DESK_CONFIG_ROOT]);
 
+// ---- a rebuild under a running Desk: macOS refuses accessibility to a process whose bundle is gone,
+// so a replaced bundle stays while a copy of Desk still runs from it.
+const running = (text) => writeFileSync(join(T, 'running'), text ?? '');
+const rebuild = (text, more) => { edit(text); return run(['install', '--src', SRC], more); };
+const beside = () => readdirSync(join(home, 'Applications')).filter((n) => n !== 'Desk.app');
+const keptBuilds = () => beside().map((n) => readFileSync(join(home, 'Applications', n, 'Contents', 'Resources', 'main.mjs'), 'utf8').split('// ').pop().trim());
+t('DS-1969 AC2 with Desk not running, a rebuild leaves no replaced bundle', beside(), []);
+running(builtFrom());
+t('DS-1969 AC1 with Desk running, a rebuild keeps the bundle it runs from', [rebuild(`${original}// two\n`).code, builtFrom()?.endsWith('// two\n'), keptBuilds()], [0, true, ['changed']]);
+t('DS-1969 AC4 a second rebuild keeps the bundle in use and removes the unused one', [rebuild(`${original}// three\n`).code, builtFrom()?.endsWith('// three\n'), keptBuilds()], [0, true, ['changed']]);
+t('DS-1969 AC3 an install with nothing to rebuild keeps a bundle still in use', [/unchanged/.test(run(['install', '--src', SRC]).out), keptBuilds()], [true, ['changed']]);
+running();
+t('DS-1969 AC3 an install with nothing to rebuild removes one no longer in use', [/unchanged/.test(run(['install', '--src', SRC]).out), beside()], [true, []]);
+// Elsewhere /proc answers in lsof's place, so only macOS can fail to read the processes.
+if (process.platform === 'darwin') t('DS-1969 where lsof cannot say, the replaced bundle is kept', [rebuild(`${original}// four\n`, { LSOF_FAILS: '1' }).code, keptBuilds()], [0, ['three']]);
+t('DS-1969 and goes with the next rebuild once it can', [rebuild(`${original}// changed\n`).code, beside()], [0, []]);
+
 // ---- AC8: a failed build keeps the previous Desk.app
 edit(`${original}// BREAK\n`);
 const broken = run(['install', '--src', SRC]);
@@ -169,9 +192,13 @@ t('install.sh: the next good build replaces it', [fixed.status, /ok Desk\.app: r
 t('install.sh: off macOS the step is skipped', /note skipped/.test(step({ OS: 'linux' }).stdout), true);
 
 // ---- AC9: uninstall removes Desk.app, and no queue or state file changes
+running(builtFrom());
+writeFileSync(join(T, 'desk', 'shell', 'main.mjs'), `${original}// last\n`);
+t('DS-1969 AC5 a bundle in use is beside Desk.app before the uninstall', [step().status, beside().length], [0, 1]);
 exe('launchctl', 'exit 3');
 const un = spawnSync('bash', [join(ROOT, 'install.sh'), '--uninstall-ui'], { env, encoding: 'utf8', timeout: 60000 });
 t('install.sh --uninstall-ui removes Desk.app and its build cache', [un.status, existsSync(APP), existsSync(join(env.DESK_HOME, 'shell')), /removed .*Desk\.app/.test(un.stdout)], [0, false, false, true]);
+t('DS-1969 AC5 uninstalling removes the kept bundle too', beside(), []);
 t('no queue or state file changed', state(), stateBefore);
 t('uninstalling again says it was not installed', /was not installed/.test(run(['uninstall']).out), true);
 

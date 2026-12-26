@@ -4,7 +4,8 @@
 // result cross by structured clone, so neither may hold a function. One worker per runner, started on
 // the first call and again after one dies; its calls run one at a time, in the order made. The worker
 // holds the process open only while a call is out. Each call carries this thread's environment, so the
-// export reads with what the caller's would in-process.
+// export reads with what the caller's would in-process. A process that ends while a call is out waits for
+// it, up to EXIT_WAIT_MS: V8 aborts the process when a thread is ended while its modules are loading.
 //
 // offProcess(module, name) runs it the same way in a child process at the lowest OS priority (nice 19),
 // which a thread cannot have. Its call resolves { value, cpu_ms }, and a call that throws rejects with
@@ -56,10 +57,26 @@ function runner(name, what, open, post, settle) {
 
 const errorOf = ({ error, cpu_ms }) => Object.assign(new Error(error.message), { stack: error.stack, cpu_ms });
 
+const EXIT_WAIT_MS = 5000;
+const callsOut = new Set(); // each live thread's count of calls out, shared with it
+function awaitThreads() {
+  const end = Date.now() + EXIT_WAIT_MS;
+  for (const out of callsOut) {
+    for (let n = Atomics.load(out, 0); n > 0 && Date.now() < end; n = Atomics.load(out, 0)) Atomics.wait(out, 0, n, end - Date.now());
+  }
+}
+
 export function offThread(module, name) {
   return runner(name, 'worker thread',
-    () => new Worker(new URL(import.meta.url), { workerData: { deskOffThread: { module: String(module), name } } }),
-    (w, m) => w.postMessage(m),
+    () => {
+      const out = new Int32Array(new SharedArrayBuffer(4));
+      const w = new Worker(new URL(import.meta.url), { workerData: { deskOffThread: { module: String(module), name, out } } });
+      if (!callsOut.size) process.on('exit', awaitThreads);
+      callsOut.add(out);
+      w.on('exit', () => { callsOut.delete(out); if (!callsOut.size) process.off('exit', awaitThreads); });
+      return Object.assign(w, { out });
+    },
+    (w, m) => { w.postMessage(m); Atomics.add(w.out, 0, 1); },
     (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve(reply.value)));
 }
 
@@ -95,7 +112,8 @@ function serve(module, name, listen, post) {
   listen((m) => { turn = turn.then(() => one(m)); });
 }
 if (!isMainThread && workerData?.deskOffThread) {
-  serve(workerData.deskOffThread.module, workerData.deskOffThread.name, (fn) => parentPort.on('message', fn), (m) => parentPort.postMessage(m));
+  const { module, name, out } = workerData.deskOffThread;
+  serve(module, name, (fn) => parentPort.on('message', fn), (m) => { parentPort.postMessage(m); Atomics.sub(out, 0, 1); Atomics.notify(out, 0); });
 } else if (isMainThread && process.send && process.argv[2] === CHILD_ARG) {
   serve(process.argv[3], process.argv[4], (fn) => process.on('message', fn), (m) => process.send(m));
   process.on('disconnect', () => process.exit(0));

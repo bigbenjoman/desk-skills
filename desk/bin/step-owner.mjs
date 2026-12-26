@@ -13,12 +13,14 @@
 // which the item then says. pass/ask-approvals.mjs asks the reviewers on GitHub. This also holds how a
 // check's error line reads as asking for an approval (approvalCause).
 import { promotionHolds } from './batch-state.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
 import {
   repoConfigValue,
   repoConfigValues,
   repoPermission,
 } from './desk-env.mjs';
 import { parseHoldNote, samePr } from './desk-q-merge-holds.mjs';
+import { ENV_OWNERS, lackedEnv } from './env-access.mjs';
 import {
   approvalHand,
   approvalOnly,
@@ -26,6 +28,8 @@ import {
 } from './feedback-options.mjs';
 import {
   draftHasGaps,
+  measureGapFor,
+  measureNeeds,
   personGapsIn,
   stuckFindings,
 } from './fix-tries.mjs';
@@ -126,8 +130,15 @@ export function holdApproval(note) {
 }
 // The merge holds read on ticket t's PR, as notes: the merge driver's, which names one hold and counts the rest,
 // and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver
-// tries no draft, so on one its note is from before and is left out.
-const holdsOn = (t) => [t.pr_status?.isDraft === true ? null : t.merge_blocked, samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read.hold : null].filter((n) => parseHoldNote(n));
+// tries no draft, so on one its note is from before and is left out. The pass's is left out where the driver has
+// since recorded, at the same commit, that every hold wants only an approval: §4 Merge holds changed between them.
+// The pass's write clears merge_blocked_head, and the driver sets it only while the config is as its loop began,
+// so one that is set was read under the config of the driver's write, no older than the pass's.
+function holdsOn(t) {
+  const driver = t.pr_status?.isDraft === true ? null : t.merge_blocked, read = samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read : null;
+  const outdated = parseHoldNote(driver) && t.merge_blocked_approval === true && !!read?.head && t.merge_blocked_head === read.head;
+  return [driver, outdated ? null : read?.hold].filter((n) => parseHoldNote(n));
+}
 const beyondApproval = (t) => holdsOn(t).find((n) => !holdApproval(n)) ?? null;
 // The hold ticket t's PR is judged by: one that wants more than an approval, else any. null with none.
 export const holdNote = (t) => beyondApproval(t) ?? holdsOn(t)[0] ?? null;
@@ -256,12 +267,10 @@ function askedText(slug, t) {
 const askThem = (slug) => { const who = reviewersOf(slug).map((p) => p.name); return who.length ? `ask ${who.join(' or ')} to review it` : 'name another reviewer in config §4 Code reviewer with /desk-setup and ask them'; };
 
 // ---- who takes a step ------------------------------------------------------------------------------
-// Whether `key` is a GitHub issue's, whose assignee is a login and not a name.
-const isIssue = (key) => /^issue-\d+$/i.test(String(key ?? ''));
 // The `assignee` of ticket `key`, where they are not the person: null too where none was read, or §1 names
-// no one to compare.
+// no one to compare. A GitHub issue's is a login and not a name.
 function otherAssignee(slug, assignee, key) {
-  const who = one(assignee), mine = isIssue(key) ? [myLogin(slug)].filter(Boolean) : myNames(slug);
+  const who = one(assignee), mine = ticketIssue(key) != null ? [myLogin(slug)].filter(Boolean) : myNames(slug);
   return who && mine.length && !mine.some((n) => same(n, who)) ? who : null;
 }
 const peopleOf = (slug) => peopleRows((id) => repoConfigValue(slug, id), (id) => repoConfigValues(slug, id));
@@ -272,14 +281,33 @@ export const needsAccess = (slug, text, opts) => envRole(text, peopleOf(slug).la
 // { none } where it needs credentials no one is named for, or null where it is the person's.
 export function ownerOfStep(slug, { key = null, assignee = null, text = '', opts = {} } = {}) {
   const who = otherAssignee(slug, assignee, key);
-  if (who) return { name: who, why: `its ticket is assigned to them ${isIssue(key) ? 'on GitHub' : 'in Jira'}` };
+  if (who) return { name: who, why: `its ticket is assigned to them ${ticketIssue(key) != null ? 'on GitHub' : 'in Jira'}` };
   const people = peopleOf(slug), role = envRole(text, people.lacks, opts);
   if (!role) return null;
-  const names = myNames(slug), o = ownerOf(role, people, { me: names.at(-1) });
+  const o = holderOf(slug, role, people);
   const lacks = `it needs ${role.replace('-owner', '')} credentials, which config §4 says you do not have`;
-  if (o && !names.some((n) => same(n, o.name))) return { name: o.name, why: `${lacks}, and gives to them as ${o.label}` };
+  if (o) return { name: o.name, why: `${lacks}, and gives to them as ${o.label}` };
   return { none: `${lacks[0].toUpperCase()}${lacks.slice(1)}, and names no one else for: name who has them on the ${ROLES[role]} row with /desk-setup.` };
 }
+// Who but the person config gives the credentials of `role`'s environment to (route-step.mjs ownerOf), or null.
+function holderOf(slug, role, people) {
+  const names = myNames(slug), o = ownerOf(role, people, { me: names.at(-1) });
+  return o && !names.some((n) => same(n, o.name)) ? o : null;
+}
+// Who runs measurement gap `gap`'s command where it needs credentials the person lacks: { env, row, name, label },
+// `name` null where config names no one, or null where it needs none of them. The gap stays the person's to answer,
+// so words that make a step theirs (envRole) change nothing here. `$STAGING_DATABASE_URL` is read as its words.
+function measureTaker(slug, gap) {
+  const need = measureNeeds(gap);
+  if (!need) return null;
+  const people = peopleOf(slug), cmd = need.cmd.replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, (v) => v.replace(/_/g, ' '));
+  const env = lackedEnv(`${cmd}\n${need.why}`, people.lacks);
+  if (!env) return null;
+  const role = ENV_OWNERS[env], o = holderOf(slug, role, people);
+  return { env, row: ROLES[role], name: o?.name ?? null, label: o?.label ?? null };
+}
+// Review gap `gap` as needs-you lists it: a measurement says who runs its command where the person cannot.
+export const measureGap = (slug, gap) => measureGapFor(gap, measureTaker(slug, gap));
 // Who but the person takes step ticket `key`, from what the tickets waiting on it ([batch, ticket] pairs)
 // last read of it: its assignee, the pass's read before triage's, and its summary.
 export const stepOwner = (slug, waits, key, triageOf) => ownerOfStep(slug, { key, ...readOf(waits, key, triageOf) });

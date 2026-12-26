@@ -1,5 +1,5 @@
-// What the unblock pass (unblock-pass.mjs) does itself about a repo's roots, with no one asked: six
-// mechanical repairs, none of which changes what a product repo's branches hold but by a PR.
+// What the unblock pass (unblock-pass.mjs) does itself about a repo's roots, with no one asked: repairs, none
+// of which changes what a product repo's branches hold but by a PR.
 //   driver    a batch with unmerged PRs has no live merge driver: the supervisor is asked to start the
 //             repo's one driver, which serves every batch. Cleared once a later step finds it running. None
 //             is asked for where the batch's last pass found it idle, its PRs merged or closed (foundIdle)
@@ -9,12 +9,15 @@
 //   env       a ticket's kept worktree whose env file has lost a placeholder value to an earlier copy
 //             (env-secrets.mjs): put back from the main checkout's file, never while a worker runs there
 //   register  duplicate lines in a batch's put-off register (not-now.mjs): merged
-//   base, worktree   a base worktree or a ticket's, frozen by generated files alone: their diff is saved and
+//   base, worktree  a base worktree or a ticket's, frozen by generated files alone: their diff is saved and
 //             they are put back (unblock-generated.mjs)
 //   design-copy      design folders the default branch tracks that hide a design ref's copy: one PR removes
 //             them (unblock-designs.mjs)
+//   field     a Jira description that repeats a field desk may tidy (unblock-fields.mjs)
+//   counter   two open PRs that rewrite one generated file or version counter (unblock-counters.mjs)
+//   ask, regroom   a free slot's refused candidates (unblock-backlog.mjs). Last, as an admit may take minutes
 //
-//   tierOne({ slug, view, past, now, idle, wanted })  -> { records, todo }, reading only; `idle` names the
+//   tierOne({ slug, view, past, now, idle, wanted })  -> { records, todo, unread }, reading only; `idle` names the
 //              batches a pass has just found idle, whose state may not record it yet, and `wanted` those the
 //              supervisor wants the driver for whatever their record says:
 //     records  ledger lines for what desk's own repairs have already done and the ledger does not hold
@@ -23,17 +26,20 @@
 //              to do), or null where a pass holds the batch and it waits. It is one repair however many roots
 //              it clears, but with `split` one for each line, and may be given only the first of them.
 //              `driver`: it asks for the merge driver
+//     unread   why the tickets, the PRs or the refused candidates could not be looked at, a line each: the
+//              other repairs go on without them
 //   takeActs({ records, todo, made })   -> { entries, driver, left }: takes them, the driver's ask first, at
 //              most MAX_ACTS with what is already done and the `made` of this tick, and gives the lines with
 //              their results. `driver`: start the driver; `left`: how many wait for the next tick
 //   actsMade(past, tick)                -> how many repairs the ledger has for the tick `tick`
 //   driverStarts({ slug, past, since, tick, idle, wanted }) -> { entries, hold }: the lines of a driver start
 //              the step did not ask for, or `hold` where MAX_ACTS are made and it waits for the next tick
-// A `result` is asked (the driver, not yet seen running), opened (a PR, not yet merged), cleared or failed. A
-// failed try is not made again while its `inputs` stand.
+// A `result` is asked (the driver, not yet seen running), opened (a PR, not yet merged), raised (put on
+// needs-you), cleared or failed, and for the tries it takes from unblock-tries.mjs, sent. A failed try is not
+// made again while its `inputs` stand.
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { readQueue } from './batch-state.mjs';
+import { readQueue, RESTING } from './batch-state.mjs';
 import { driverOwed, foundIdle } from './batches.mjs';
 import { envRows } from './codex-publish.mjs';
 import * as E from './desk-env.mjs';
@@ -42,8 +48,11 @@ import { writeTextAtomic } from './dir-lock.mjs';
 import { restorePlaceholders } from './env-secrets.mjs';
 import { HEALTH_TTL_MS, health, healthFixes, readRecord, standingFix } from './health.mjs';
 import { notNowPath, readRegister, registerMerges } from './not-now.mjs';
+import { backlogActs, refusedKeys } from './unblock-backlog.mjs';
+import { counterTickets } from './unblock-counters.mjs';
 import { designCopies } from './unblock-designs.mjs';
-import { entry, freesOf, heldAsPass, nameOf, print } from './unblock-entry.mjs';
+import { entry, freesOf, heldAsPass, mainCheckout, nameOf, print } from './unblock-entry.mjs';
+import { fieldRepairs } from './unblock-fields.mjs';
 import { generated, generatedGlobs } from './unblock-generated.mjs';
 import { lineKey } from './unblock-ledger.mjs';
 import { buildView } from './unblock-view.mjs';
@@ -152,10 +161,8 @@ function checks({ slug, batches, mine, rootOf, now, fixes }) {
 
 // §4 Env files and Env placeholder prefixes, and the main checkout they are copied from.
 function envSource() {
-  const { envFiles, placeholders } = envRows(E), files = envFileRels(envFiles);
-  let main = null;
-  try { main = E.repoRoot(); } catch { /* no main checkout to copy from */ }
-  return { files, placeholders, main };
+  const { envFiles, placeholders } = envRows(E);
+  return { files: envFileRels(envFiles), placeholders, main: mainCheckout() };
 }
 const text = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
 // The env file `rel` of worktree `wt`, or null where it is missing, or resolves outside the worktree.
@@ -169,7 +176,6 @@ const lostIn = (wt, { files, placeholders, main }) => files.flatMap((rel) => {
   const r = restorePlaceholders(has, source, placeholders);
   return r.names.length ? [{ file, rel, ...r }] : [];
 });
-const RESTING = new Set(['queued', 'triaged', 'parked', 'failed']);
 
 function envs({ slug, mine, rows }) {
   if (!rows.files.length || !rows.main) return { records: [], todo: [] };
@@ -213,6 +219,21 @@ function registers({ slug, mine, now }) {
   return { records, todo };
 }
 
+// ---- tickets, PRs and refused candidates -------------------------------------------------------
+
+// The parts that read Jira, git and the last admits, each on its own: one that fails is named in `unread`
+// and keeps none of the rest back.
+function ticketParts(at) {
+  const { slug, mine } = at, dir = E.batchPaths(slug).state, unread = [];
+  const part = (what, look) => { try { return look(); } catch (e) { unread.push(`${what} could not be looked at: ${String(e?.message ?? e).split('\n')[0]}`); return { records: [], todo: [] }; } };
+  const parts = [
+    part('repeated ticket fields', () => fieldRepairs({ ...at, dir, refused: refusedKeys(mine) })),
+    part('PRs that change one counter', () => counterTickets({ ...at, dir, root: mainCheckout() })),
+    part('refused candidates', () => backlogActs({ ...at, dir })),
+  ];
+  return { parts, unread };
+}
+
 // ---- the step's own ----------------------------------------------------------------------------
 
 const viewOf = (batches, slug, now) => buildView(batches, { now, slugs: [slug], ...graphOptions() }).repos.find((r) => r.slug === slug);
@@ -222,13 +243,16 @@ const viewOf = (batches, slug, now) => buildView(batches, { now, slugs: [slug], 
 export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatches().batches, fixes = healthFixes(), rows = envSource(), globs = generatedGlobs(), idle = [], wanted = [] }) {
   let fresh = null;
   const rootOf = (id) => view?.roots.find((r) => r.id === id) ?? (fresh ??= viewOf(batches, slug, now)).roots.find((r) => r.id === id) ?? null;
-  const at = { slug, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows, globs, idle, wanted };
+  const at = { slug, view, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows, globs, idle, wanted };
   const had = new Set(past.filter((e) => e.result && e.result !== 'asked').map(lineKey));
   const isNew = (e) => !had.has(lineKey(e));
   // A driver's ask and its clearing share their inputs, so one cleared before is not taken for this one. So do
   // a PR's opening and the clearing it brings.
-  const driver = drivers(at), designs = designCopies({ slug, past, main: rows.main, now }), rest = [generated(at), checks(at), envs(at), registers(at), { records: [], todo: designs.todo }];
+  const { parts, unread } = ticketParts(at);
+  const driver = drivers(at), designs = designCopies({ slug, past, main: rows.main, now });
+  const rest = [generated(at), checks(at), envs(at), registers(at), { records: [], todo: designs.todo }, ...parts];
   return {
+    unread,
     records: [...driver.records, ...designs.records, ...rest.flatMap((p) => p.records).filter(isNew).map((r) => (r.line ? r.line() : r))],
     todo: [...driver.todo, ...rest.flatMap((p) => p.todo).map((a) => ({ ...a, entries: a.entries.filter(isNew) })).filter((a) => a.entries.length)],
   };

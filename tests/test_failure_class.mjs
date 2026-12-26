@@ -283,6 +283,29 @@ t('DS-1554 AC2 with no driver and its one rerun had: a fix try', ready({ rerunsR
 t('DS-1554 AC2 with no driver and no ci-rerun grant: a fix try', ready({ rerunsRun: false, rerunPerm: 'no' })?.call, 'requeue');
 }
 
+// ---- a draft whose shard failed only on CPU budgets is re-run once, lever on or off. The lines are
+// tests/run.sh's error lines, and the summary check's own log line, as run 51750234338 gave them.
+{
+const job = (name, mins, o = {}) => ({ ...red(name, '9'), started: `2026-12-25T08:${mins[0]}:00Z`, completed: `2026-12-25T08:${mins[1]}:00Z`, ...o });
+const OVER = ['only CPU budgets failed: test_batch.mjs', 'test_batch.mjs used 365.965 CPU seconds, over its budget of 350'];
+const shard = job('shard 6/6', ['10', '40'], { errors: OVER });
+const summary = job('tests', ['41', '42'], { errors: [], log_errors: ['shard 6/6 failed: test_batch.mjs', 'shards: failure'] });
+const over = [shard, summary];
+const changed = ['desk/bin/batch.mjs', 'tests/test_batch.mjs'];
+const draft = (checks, o = {}) => draftOf(checks.map((c) => red(c.name, '9')), checks, crun({ classes: false, changed, ...o }));
+const c = draft(over);
+t('DS-1958 AC4 a shard failed only on CPU budgets, and the summary check over it: re-run, with no fix try', `${c?.call} ${c?.fix} ${c?.gate?.failedRuns}`, 'rerun undefined 9');
+t('DS-1958 AC4 and it says why', c?.why, 'its "shard 6/6", "tests" checks are classed runner or resource (every test passed, only CPU budgets failed), ended by the runner or a resource and not the code, so they are re-run once before any fix worker');
+t('DS-1958 AC4 the summary check alone reads as its shard, its log read or not', [summary, { ...summary, log_errors: [] }].map((s) => draftOf([red('tests', '9')], [shard, s], crun({ classes: false, changed }))?.call).join(), 'rerun,rerun');
+t('DS-1958 a shard that says a suite is over budget but not that only budgets failed: a fix try', draft([{ ...shard, errors: OVER.slice(1) }, summary])?.call, 'requeue');
+t('DS-1958 another shard failing its tests: a fix try', draft([...over, job('shard 5/6', ['10', '30'], { errors: [], log_errors: ['FAIL cart: got 0'] })])?.call, 'requeue');
+t('DS-1958 the summary check alone, with another shard failing its tests: a fix try', draftOf([red('tests', '9')], [...over, job('shard 5/6', ['10', '30'], { errors: [], log_errors: ['FAIL cart: got 0'] })], crun({ classes: false, changed }))?.call, 'requeue');
+t('DS-1958 a check that ran beside the shard is no summary of it', draft([shard, job('unit', ['10', '42'], { errors: [], log_errors: ['FAIL cart: got 0'] })])?.call, 'requeue');
+t('DS-1958 over budget again after its one rerun: the fix try goes ahead and says so', draft(over, { reruns: () => 1, rerunsOk: () => 1 })?.fix?.what, 'red: shard 6/6, tests; classed runner or resource (every test passed, only CPU budgets failed); one rerun was already tried at this head and it failed again');
+const ready = (o = {}) => fixCall({ key: 'T-1' }, pr(over), ctx({ rerunPerm: 'yes', reruns: () => 0, rerunsOk: () => 0, ...o }));
+t('DS-1958 AC4 a ready PR waits on the driver\'s rerun with no fix try, and with no driver the pass re-runs it', `${ready()?.call} ${ready()?.fix} ${ready({ rerunsRun: false })?.call}`, 'wait undefined rerun');
+}
+
 // ---- #805: a draft's red check whose failed log names no file the PR changes is re-run once at its head,
 // every job of its run, before a fix try, with the failure-class lever on or off.
 {

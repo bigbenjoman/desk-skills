@@ -36,14 +36,19 @@ const firstLine = (s) => String(s ?? '').split('\n')[0];
 // ---- links -------------------------------------------------------------------------------------
 
 const quiet = (fn) => { try { return fn(); } catch { return null; } };
-// Where repo `slug`'s page links to. The Inbox is Desk.app's, so there is a link to it only where that is installed.
-function linksOf(slug) {
-  const browse = quiet(() => jiraBrowseOf(slug)), app = existsSync(appPath());
+// Where repo `slug`'s map links to, `inbox(key)` its link into the Inbox.
+export function mapLinks(slug, inbox) {
+  const browse = quiet(() => jiraBrowseOf(slug));
   return {
     pr: (repo, n) => { const gh = quiet(() => E.ghRepoOfSlug(repo)); return gh ? `https://github.com/${gh}/pull/${n}` : null; },
     ticket: (key) => (browse ? `${browse}${encodeURIComponent(key)}` : null),
-    inbox: (key) => (app ? `desk://inbox${key ? `/${slug}/${encodeURIComponent(key)}/parked` : ''}` : null),
+    inbox,
   };
+}
+// The page's. The Inbox is Desk.app's, so there is a link to it only where that is installed.
+function linksOf(slug) {
+  const app = existsSync(appPath());
+  return mapLinks(slug, (key) => (app ? `desk://inbox${key ? `/${slug}/${encodeURIComponent(key)}/parked` : ''}` : null));
 }
 
 // ---- writing -----------------------------------------------------------------------------------

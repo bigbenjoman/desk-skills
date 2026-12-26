@@ -34,7 +34,7 @@ grants, and each ticket that needs it parks naming it (needs-you lists those par
   worker's settings read the row when each worker spawns, so the answer takes effect on the next spawn.
 - **No `MISSING  §3` line, no permission question.** A config with every template row asks none.
 - `MISSING` rows in §2, §3b, §4 and §5 are detected facts, not grants: report them on one ROW line and
-  offer `/desk-setup` (a re-run asks exactly those). `INVALID`, `CONFLICT`, `STALLS`, `GRANT`, `UNLISTED`, `UNBOUND`, `FULLLINT`, `NODEV`, `JOBKEY` and `DONTASK` lines are
+  offer `/desk-setup` (a re-run asks exactly those). `INVALID`, `CONFLICT`, `STALLS`, `GRANT`, `UNLISTED`, `UNBOUND`, `FULLLINT`, `NODEV`, `JOBKEY`, `WAIVER` and `DONTASK` lines are
   `/desk-setup`'s too: report them, change nothing. Report a `CICHECK` line with its command as the
   §4 Lint value, and offer `/desk-setup` to write it.
 
@@ -49,7 +49,9 @@ sign-in as a user the repo's seed files create, where it runs one app; §4 Stale
 repo has where the branch need not be up to date, so listing them stays the person's. Each is written noted
 `set by desk: <why>` and logged as a taken decision, so the check-in digest lists it with how to
 change it. Only the rest go to the person, as one `config drift: …` ask pointing at `/desk-setup`,
-which puts each as a choice. A pass drops that ask once the config has those rows. Before a ticket
+which puts each as a choice. A pass drops that ask once the config has those rows. Any answer to it
+settles its rows: a later install asks about one still missing only once the template's text for that
+row changes, and says what changed. Before a ticket
 that renders spawns, the pass checks §4 Test sign-in the same way: with a seeded user it sets the
 row and spawns; with none, the ticket parks at once (`NEEDS ROW — …`) rather than at its screenshots.
 

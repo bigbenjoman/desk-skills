@@ -30,6 +30,8 @@ const ACTS = {
   sync: (base) => `one round of PRs on ${base} (sync it for each)`,
   'base-push': (base) => `one push of ${base} to allow`,
   outage: (login) => `one outage of ${login} to settle`,
+  bump: 'one round of Dependabot PRs desk never merges', // these two are ask-groups.mjs's
+  'bump-review': 'one round of Dependabot PRs to review',
   // to a ticket
   admit: 'one admit',
   'approve-ticket': 'one approval',
@@ -39,6 +41,7 @@ const ACTS = {
   release: 'one round of releases',
   worktree: 'one round of worktrees to free',
   design: 'one round of designs',
+  session: 'one round of interactive sessions', // tickets no worker takes (ask-groups.mjs)
   land: 'one round of code to land',
   links: 'one round of links to make',
   unlink: 'one round of links to remove',
@@ -48,11 +51,13 @@ const ACTS = {
   phone: 'one phone session',
   prod: 'one round of production OKs',
   staging: 'one session on staging',
+  production: 'one look at production', // a check after merge's (ask-groups.mjs); `prod` is an OK to give
+  deploy: 'one deploy window', // a repo's merged tickets' own deploy steps (ask-groups.mjs)
   signin: 'one sitting of sign-ins',
   signoff: 'one sign-off sitting',
   connection: "one look at this machine's connection",
   // one of a kind: its own question, step, ticket or cause
-  answer: null, step: null, first: null, finish: null, clear: null, fix: null, backlog: null, look: null,
+  answer: null, step: null, first: null, finish: null, clear: null, fix: null, backlog: null, look: null, 'prod-owner': null,
 };
 
 export const isAct = (act) => Object.hasOwn(ACTS, act ?? '');
@@ -61,4 +66,9 @@ export const isAct = (act) => Object.hasOwn(ACTS, act ?? '');
 export function stepAct(act, on = null) {
   const name = ACTS[act];
   return { act: typeof name === 'string' ? act : `${act}:${on ?? ''}`, together: typeof name === 'function' ? name(on) : name ?? null };
+}
+// The name several steps of code `code` go by, as stepAct gave it (`trigger:main`), or null where it joins none.
+export function actName(code) {
+  const [act, ...on] = String(code ?? '').split(':');
+  return isAct(act) ? stepAct(act, on.join(':')).together : null;
 }

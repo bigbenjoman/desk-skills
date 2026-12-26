@@ -39,7 +39,8 @@
 # afresh at the merge: at `yes`, or unset, it is held, and one needs-you item asks the person to merge it.
 # And, in the standing batch's loop only, the open Dependabot PRs into its base, where §4 Dependabot merge
 # admits their bump (dependabot.mjs: `patch`, or `minor` for patch and minor; a major bump, a grouped
-# update or a title with no plain "from X to Y" never). Each goes through the gate as a desk PR no ticket
+# update or a title with no plain "from X to Y" never), or §3b "Unblock: untended Dependabot PRs" is on
+# and a patch or minor one has been open for over 7 days. Each goes through the gate as a desk PR no ticket
 # owns does, the row and its title's bump read again at the merge. Into §0 Default branch where §4 Main
 # deploys production is not `no`, it is held and one needs-you ask offers the person merge or leave: on
 # merge, the driver merges it once the rest of the gate passes; the ask goes once the PR is closed.
@@ -740,6 +741,7 @@ config_tag(){
     && printf '%s ' "$GATE" && cksum < "$GATE"; } 2>/dev/null ) || tag=""
   echo "${tag:-unread}"
 }
+config_kept(){ [ "$CONFIG_TAG" != unread ] && [ "$(config_tag)" = "$CONFIG_TAG" ]; } # whether it is as this loop began
 # pr_state <n> -> one JSON line, nothing where no list holds a head and checks for #n.
 pr_state(){
   local f lists=()
@@ -867,10 +869,10 @@ EPIC_KEY=""
 TICKETLESS=""
 # A Dependabot PR is one of those too, set beside it.
 DEPENDABOT_PR=""
-queue_note(){ # queue_note <key> <note|null> [<true|false: every hold the note counts wants only an approval>, kept as merge_blocked_approval]
+queue_note(){ # queue_note <key> <note|null> [<true|false: every hold the note counts wants only an approval> <sha it was read at>], kept as merge_blocked_approval and merge_blocked_head
   [ -n "$1" ] || return 0
   if [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ]; then node "$Q" set-batch "promotion.merge_blocked=$2" >/dev/null 2>&1 || true
-  else node "$Q" set "$1" "merge_blocked=$2" ${3:+"merge_blocked_approval=$3"} >/dev/null 2>&1 || true; fi
+  else node "$Q" set "$1" "merge_blocked=$2" "merge_blocked_approval=${3:-null}" "merge_blocked_head=${4:-null}" >/dev/null 2>&1 || true; fi
 }
 # A PR held for unresolved threads on two loops in a row, green or not, is recorded naming the first
 # thread: the hold is why it is not merging (a red one is not rerun either), so desk-q and needs-you say
@@ -2003,39 +2005,53 @@ dependabot_row(){
   case "$row" in patch|minor) printf '%s' "$row" ;; *) printf none ;; esac
 }
 
-# The open Dependabot PRs into the base that §4 Dependabot merge admits, out of draft ->
+# §3b "Unblock: untended Dependabot PRs" under "Auto-unblock", read afresh: off, shadow or on. At `on` a
+# patch or minor bump open for over 7 days is tried whatever §4 Dependabot merge says.
+UNTENDED_NAME='§3b "Unblock: untended Dependabot PRs"'
+dependabot_untended(){
+  local mode
+  mode=$(node "$DEPENDABOT" untended 2>/dev/null)
+  case "$mode" in shadow|on) printf '%s' "$mode" ;; *) printf off ;; esac
+}
+
+# The open Dependabot PRs into the base that §4 Dependabot merge or the untended rule admits, out of draft ->
 # `<n>\t-\tdependabot` to try. Only the standing batch's loop lists them, so a sweep tries each once. One
-# the row does not admit is logged only. The ask of a PR no longer open is dropped. It runs in a $( ):
+# neither admits is logged only. The ask of a PR no longer open, or no longer admitted, is dropped. It runs in a $( ):
 # what it logs goes to stderr.
 dependabot_prs(){
-  local row raw lines n level ok draft
+  local row late raw lines n level ok draft
   [ -z "${DESK_BATCH:-}" ] || return 0
-  row=$(dependabot_row)
-  # At none no Dependabot PR is tried, so no ask the driver raised still stands.
-  if [ "$row" = none ]; then dependabot_drop_asks "  "; return 0; fi
+  row=$(dependabot_row); late=$(dependabot_untended)
+  # At none, with the rule not on, no Dependabot PR is tried, so no ask the driver raised still stands.
+  if [ "$row" = none ] && [ "$late" != on ]; then dependabot_drop_asks "  "; [ "$late" = shadow ] || return 0; fi
   # Every author's PRs into the base, filtered to Dependabot's here: --author is a GitHub search
   # (open_prs). gh names a GitHub App's PR author app/<its slug>.
-  raw=$(open_prs "$REPO" "$BASE_BRANCH" app/dependabot "$PR_LIST_LIMIT" number,title,isDraft,baseRefName,author states) || return 0
+  raw=$(open_prs "$REPO" "$BASE_BRANCH" app/dependabot "$PR_LIST_LIMIT" number,title,isDraft,baseRefName,author,createdAt states) || return 0
   # With each PR's state, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_DEPENDABOT" 2>/dev/null || true
-  lines=$(printf '%s' "$raw" | node "$DEPENDABOT" list "$row" 2>/dev/null) || return 0
-  dependabot_drop_asks " $(printf '%s\n' "$lines" | cut -f1 | paste -sd' ' -) "
+  lines=$(printf '%s' "$raw" | node "$DEPENDABOT" list "$row" "$late" 2>/dev/null) || return 0
+  dependabot_drop_asks " $(printf '%s\n' "$lines" | awk -F'\t' '$3 == "yes" { print $1 }' | paste -sd' ' -) "
   while IFS="$TAB" read -r n level ok draft; do
     [ -n "$n" ] || continue
     if [ "$ok" != yes ]; then
       if [ "$level" = major ]; then log "#$n a Dependabot major bump, or a title with no single plain \"from X to Y\": desk never merges it" >&2
+      elif [ "$ok" = shadow ]; then log "#$n a Dependabot $level bump open for over 7 days: $UNTENDED_NAME is at shadow, so desk would try it and does not" >&2
       else log "#$n a Dependabot $level bump: §4 Dependabot merge is $row, so desk does not merge it" >&2; fi
-    elif [ "$draft" = true ]; then log "#$n draft, a Dependabot $level bump" >&2
+    elif [ "$draft" = true ]; then rm -f "$SD/unreviewed-$n"; log "#$n draft, a Dependabot $level bump" >&2
     else printf '%s\t-\tdependabot\n' "$n"; fi
   done <<EOF_DEPENDABOT
 $lines
 EOF_DEPENDABOT
 }
 
-# dependabot_drop_asks " <open n> ... " -> drops the ask of every PR not in the list, and its file, and
-# the held-green record (held_green) of every PR not in it, so a merged or closed one is never pushed.
+# dependabot_drop_asks " <tried n> ... " -> drops the ask of every PR not in the list, and its file, its
+# wait for a review (dependabot_unreviewed), and the held-green record (held_green) of every PR not in it,
+# so a merged or closed one is never pushed.
 dependabot_drop_asks(){
   local f n
+  for f in "$SD"/unreviewed-*; do
+    case "$1" in *" ${f##*-} "*) ;; *) rm -f "$f" ;; esac
+  done
   for f in "$SD"/dependabot-ask-*; do
     [ -f "$f" ] || continue
     n="${f##*-}"
@@ -2046,6 +2062,18 @@ dependabot_drop_asks(){
     case "$1" in *" $n "*) continue ;; esac
     node "$Q" set-batch "dependabot_hold_green.$n=null" >/dev/null 2>&1 || true
   done
+}
+
+# dependabot_unreviewed <n>: `unreviewed-<n>` holds the head of a Dependabot PR whose last try found it
+# green and held for want of a clean review there (UNREVIEWED), with ` by-hand` after it where no review
+# can be read, so a person merges it; it is gone after any other try. The check-in's list asks the person
+# from it (ask-groups.mjs dependabotBumps). One they chose leave on at this title is theirs already.
+UNREVIEWED=""
+dependabot_unreviewed(){
+  local was="" seen=""
+  [ ! -f "$SD/dependabot-ask-$1" ] || IFS="$TAB" read -r _ was seen < "$SD/dependabot-ask-$1" || true
+  if [ "$seen" = leave ] && [ "$was" = "$(jq -r --argjson n "$1" '.[] | select(.number == $n) | .title' "$LIST_DEPENDABOT" 2>/dev/null)" ]; then UNREVIEWED=""; fi
+  if [ -n "$UNREVIEWED" ]; then printf '%s\n' "$UNREVIEWED" > "$SD/unreviewed-$1"; else rm -f "$SD/unreviewed-$1"; fi
 }
 
 # dependabot_tap <n> <sha> <title> <level> -> 0 once the person chose merge on the PR's one ask. Raises the
@@ -2422,14 +2450,14 @@ held_waits(){ [ -n "$2" ] && grep -Fxqs -- "$2" "$SD/held-$1"; }
 CONFIRM_DUE=""; CONFIRM_PR=""
 confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
 try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
-  local n="$1" key="$2" g pst psha reused kept sha ms conf crc state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" fresh="" owner="a desk PR no ticket owns"
+  local n="$1" key="$2" g pst psha reused kept sha ms conf crc state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" bump_by="" title="" created="" fresh="" owner="a desk PR no ticket owns"
   # A feature's promotion PR merges the base into §0 Default branch as the epic PR does, under its key.
   EPIC_KEY=""; PROMO_KIND=""; PROMO_GRANT=""
   case "${3:-}" in epic|promotion) EPIC_KEY="$key"; PROMO_KIND="$3" ;; esac
   # A Dependabot PR has no ticket either: it takes the gate of a desk PR no ticket owns, with its bump checked too.
   DEPENDABOT_PR=""; if [ "${3:-}" = dependabot ]; then DEPENDABOT_PR=1; owner="a Dependabot PR"; fi
   TICKETLESS=""; if [ "${3:-}" = ticketless ] || [ -n "$DEPENDABOT_PR" ]; then TICKETLESS=1; key=""; fi
-  THREADS_PR=""
+  THREADS_PR=""; UNREVIEWED=""
   # A PR whose checks this loop did not read leaves the light loop's offline record kept, not replaced.
   backed_off "$n" && { OFFLINE_PARTIAL=1; log "#$n backed off after a refused merge — retrying later"; return 1; }
   pst=$(pr_state "$n"); g=""; reused=""
@@ -2493,8 +2521,14 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   out=$(printf '%s' "$g" | jq -r '(.designLegacy // []) | map(. + "/") | join(", ")')
   [ -n "$out" ] && log "#$n changes legacy design folder(s) $(printf '%s' "$g" | jq -r .defaultBranch) still tracks, which do not hold it: $out"
   # Its title at this head gives the bump: Dependabot retitles a PR it moves to a newer version.
-  if [ -n "$DEPENDABOT_PR" ] && ! bump=$(node "$DEPENDABOT" admits "$(dependabot_row)" "$(printf '%s' "$g" | jq -r '.title // ""')" 2>/dev/null); then
-    log "#$n a Dependabot ${bump:-major} bump at ${sha:0:9}: §4 Dependabot merge does not admit it — not merging it"; return 1
+  if [ -n "$DEPENDABOT_PR" ]; then
+    title=$(printf '%s' "$g" | jq -r '.title // ""'); bump_by="§4 Dependabot merge"
+    if ! bump=$(node "$DEPENDABOT" admits "$(dependabot_row)" "$title" 2>/dev/null); then
+      created=$(jq -r --argjson n "$n" '.[] | select(.number == $n) | .createdAt // empty' "$LIST_DEPENDABOT" 2>/dev/null)
+      node "$DEPENDABOT" admits none "$title" "$(dependabot_untended)" "$created" >/dev/null 2>&1 \
+        || { log "#$n a Dependabot ${bump:-major} bump at ${sha:0:9}: §4 Dependabot merge does not admit it — not merging it"; return 1; }
+      bump_by="$UNTENDED_NAME, as it was open for over 7 days"
+    fi
   fi
   # First, so nothing updates or reruns a branch a worker is on, and an armed auto-merge is disarmed red or green.
   instruction_held "$n" "$key" "$g" && return 1
@@ -2533,11 +2567,12 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
       else
         # The note quotes the first hold; any others it touches are counted, so no reader takes the
         # first one's step for the PR's last (needs-you never says only the merge is left). Recorded with it:
-        # whether each of them wants only an approval, so the step is the reviewer's (step-owner.mjs approvalHold).
+        # whether each of them wants only an approval, so the step is the reviewer's (step-owner.mjs approvalHold),
+        # and the head, unless the config changed in this loop: the pass may have read the holds under the newer one.
         nbare=$(printf '%s\n' "$bare" | grep -c .)
         bare_more=""
         if [ "$nbare" -gt 1 ]; then bare_more=" (and $((nbare - 1)) more merge hold(s))"; fi
-        queue_note "$key" "merge hold: $(printf '%s' "$bare" | head -1)$bare_more" "$(printf '%s' "$g" | jq '[.holds[].approval == true] | all')"
+        queue_note "$key" "merge hold: $(printf '%s' "$bare" | head -1)$bare_more" "$(printf '%s' "$g" | jq '[.holds[].approval == true] | all')" "$(config_kept && echo "$sha")"
       fi
       held_rerun "$n" "$sha" "$g" "$state" "$key"
       return 1
@@ -2598,6 +2633,10 @@ EOF_RESOLVE
       return 1 ;;
     BEHIND)
       approval_clear "$key"
+      # It is not updated before its review, so a Dependabot PR's is asked for here, whoever's turn it is.
+      if [ -n "$DEPENDABOT_PR" ] && [ "$state" = pass ] && unreviewed "$n" "$key" "$g"; then
+        case "$NOT_NEXT" in "it has no clean review"*) UNREVIEWED="$sha" ;; esac
+      fi
       # Only the next in order is brought up to date: updating every PR behind a moving base restarts
       # their checks each time it moves, for PRs that cannot merge yet anyway. A red one is updated where its
       # red is the base's (stale_base); red only on checks the written waiver covers, it takes its turn as a
@@ -2715,7 +2754,7 @@ EOF_RESOLVE
   elif [ -n "$TICKETLESS" ] && [ -z "$REVIEW_HOLD" ] && [ -z "$external_ok" ]; then
     # No worker reviews a PR no ticket owns, so with no review to read at its head it is a person's to merge.
     disarm "$n" "$g"
-    rm -f "$SD/green-$n" "$SD/held-$n"
+    rm -f "$SD/green-$n" "$SD/held-$n"; UNREVIEWED="$sha by-hand"
     log "#$n $label at ${sha:0:9}, HELD: no review can be read at its head (§4 Local review command is unset or none) and no ticket owns it, so a person reviews and merges it"
     next_release "$n"; return 1
   elif [ -n "$REVIEW_HOLD" ]; then
@@ -2724,7 +2763,7 @@ EOF_RESOLVE
     if [ -z "$verdict" ]; then log "#$n could not read its review verdict — not merging it this loop"; next_release "$n"; return 1; fi
     if [ "$(printf '%s' "$verdict" | jq -r --arg sha "$sha" '.clean == true and .head == $sha')" != true ]; then
       disarm "$n" "$g"
-      rm -f "$SD/green-$n" "$SD/held-$n"
+      rm -f "$SD/green-$n" "$SD/held-$n"; UNREVIEWED="$sha"
       log "#$n $label at ${sha:0:9}, HELD with no clean review at its head: $(printf '%s' "$verdict" | jq -r '.why // "the head moved as it was read"') — $(if [ -n "$TICKETLESS" ]; then echo "no ticket owns it, so it waits for a clean review a person runs"; else echo "the pass sends it to a review worker, or to needs-you"; fi)"
       next_release "$n"; return 1
     fi
@@ -2928,7 +2967,7 @@ EOF_RESOLVE
       if [ -n "$mat" ] && node "$Q" set-batch --if-promotion-pr "$n" "promotion.merged_at=$mat" ${moid:+"promotion.merge_commit=$moid"} >/dev/null 2>&1; then log "#$n epic PR merged: recorded on the queue"
       else log "#$n epic PR merge not recorded on the queue — the next pass reads it from GitHub"; fi
     elif [ -n "$DEPENDABOT_PR" ]; then
-      log "#$n no ticket to record the merge on: a Dependabot $bump bump, merged under §4 Dependabot merge"
+      log "#$n no ticket to record the merge on: a Dependabot $bump bump, merged under $bump_by"
     elif [ -n "$BASE_ONLY" ]; then
       log "#$n no ticket or batch to record the merge on: the merge log holds it"
     elif [ -n "$TICKETLESS" ]; then
@@ -3151,6 +3190,7 @@ while true; do
     [ -n "$n" ] || continue
     # stdin from /dev/null: nothing inside may eat the list this loop is reading.
     if try_pr "$n" "$key" "$kind" </dev/null; then merged=1; [ -n "$BASE_ONLY" ] || release_chain </dev/null; break; fi
+    [ "$kind" != dependabot ] || dependabot_unreviewed "$n"
     stop_if_asked
   done <<EOF_READY
 $ready

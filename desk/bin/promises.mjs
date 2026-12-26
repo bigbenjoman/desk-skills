@@ -568,10 +568,10 @@ function liveShot(ev, ctx) {
 
 // Whether queue record `t` has no PR recorded (draft_pr or result.pr) and may still open one: any state
 // but done. A done ticket with none never opens one: another ticket's PR shipped its work (done_by,
-// pass/parks.mjs doneByFields, which clears both fields) or it finished with nothing to merge. Its queue
-// keeps it live for good (queue-store.mjs archivable moves only a ticket with a PR), so screenshots owed
-// to it would be an ask nothing could ever answer. The pass's sweep draws the same line: it keeps the
-// screenshots of an unfinished ticket with no PR and removes a done one's (pass/image-sweep.mjs).
+// pass/parks.mjs doneByFields, which clears both fields) or it finished with nothing to merge.
+// Screenshots owed to it would be an ask nothing could ever answer. The pass's sweep draws the same
+// line: it keeps the screenshots of an unfinished ticket with no PR and removes a done one's
+// (pass/image-sweep.mjs).
 const awaitsPr = (t) => (t?.draft_pr ?? t?.result?.pr) == null && t?.state !== 'done';
 
 // Every ticket record in every queue in `queueDir` (standing or a batch's), archived copies included,

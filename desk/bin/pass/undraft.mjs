@@ -163,7 +163,7 @@ export function* decideRenames(snap) {
 //                 scope, baseMerge, mergedOnly, behind }, driver(n, head) (the merge driver's rerun record),
 //                 built(n, head), evidenceRun(n, head), missingShots(body, t) (the files body's cells
 //                 name that t's screenshot directory does not hold), shotDir(t), baseReads(head),
-//                 reviewComments(id) -> { comments } or { comments: null, error },
+//                 reviewComments(id, { key, pr }) -> { comments } or { comments: null, error },
 //                 waived(n, head, checks, names) (the merge driver waives these red checks: pass.mjs waivedAt),
 //                 evidenceHold(n) (why PR n, having a preview database, takes no evidence run, or null:
 //                 preview-db.mjs evidenceHold), uploadHold(n, t, shots) (why those files in t's
@@ -182,7 +182,7 @@ export function* decideUndraft(snap) {
   for (const { t, s } of snap.drafts) {
     const n = s.pr;
     const v = yield { type: 'pr-view', key: t.key, pr: n };
-    if (!v || typeof v !== 'object') { yield out(`undraft: PR #${n} (${t.key}) could not be read; the next pass tries again`); continue; }
+    if (!v || typeof v !== 'object') continue; // pass/pr-unread.mjs says it, with the read's reason
     const head = v.headRefOid;
     const spine = t.key === snap.spine || t.spine_check != null || t.approved === true;
     // A verdict for an older head holds at this one when only clean merges of the base and empty commits came since.
@@ -259,7 +259,7 @@ export function* decideUndraft(snap) {
     let commentsRead;
     const comments = () => (commentsRead ??= { got: readComments() }).got;
     const readComments = () => {
-      const r = reads.reviewComments(c.reviewId);
+      const r = reads.reviewComments(c.reviewId, { key: t.key, pr: n });
       if (r.error) unreadComments.push(out(`undraft: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`));
       return r.comments;
     };

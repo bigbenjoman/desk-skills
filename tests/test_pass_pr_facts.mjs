@@ -3,7 +3,7 @@
 // covers: desk/bin/pass/pr-facts.mjs desk/bin/mirror/reads.mjs
 // A stub mirror store and a `run` that counts the gh calls it is given: a draft and a parked ticket's
 // PR are read from the mirror, a copy over 2 minutes old is unread with a refresh asked and no live
-// read, a mirror down reads live and marked degraded, and each write gets one confirming read that
+// read but a draft's, a mirror down reads live and marked degraded, and each write gets one confirming read that
 // skips it on a contradiction. With mirror reads off, reads are as before. No process starts.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -70,8 +70,32 @@ mirror('fresh', [[value(1)], [value(2, { draft: false })]]);
 {
   const root = mirror('old', [[value(1), 130000]]);
   const { F, calls } = facts();
-  t('AC7 a draft whose copy is over 2 minutes old is unread, with a refresh asked and no live read', [F.draft(1), !!S.readRequest(SLUG, 1, root), calls.length], [null, true, 0]);
   t('AC7 a parked ticket\'s condition read throws, so it is unread rather than false', [/unread this pass/.test(throws(() => F.parked(live).pr(1))), F.state(1), F.openOf('b1', 'number'), calls.length], [true, null, null, 0]);
+  t('AC7 with a refresh asked', !!S.readRequest(SLUG, 1, root), true);
+}
+// A draft is read live, once, where its copy is past the mirror's own cadence, so it always undrafts.
+const DRAFT_FIELDS = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
+const cadence = (root, ms) => S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), cadence_ms: ms }, root);
+{
+  const root = mirror('old-draft', [[value(1), 130000]]);
+  const { F, calls } = facts({ headRefOid: 'now' });
+  const v = F.draft(1);
+  t('DS-1942 AC1 a draft whose copy is past its window is read live, with one confirming read', [v.headRefOid, v.mirrored ?? false, calls], ['now', false, [[`pr view 1 --repo o/r --json ${DRAFT_FIELDS}`, 'confirm']]]);
+  t('DS-1942 AC1 and a refresh is still asked of the mirror', !!S.readRequest(SLUG, 1, root), true);
+}
+{
+  cadence(mirror('idle-draft', [[value(1), 330000]]), S.SNAPSHOT_IDLE_MS);
+  const { F, calls } = facts({ body: 'live body', comments: [] });
+  t('DS-1942 AC2 a copy as old as the mirror\'s cadence leaves it is taken, its text alone read', [F.draft(1).headRefOid, calls.map((c) => c[0])], ['head1', ['pr view 1 --repo o/r --json body,comments']]);
+  t('DS-1942 AC2 but not where the supervisor tick has seen another head since', [F.draft(1, new Map([[1, { headRefOid: 'pushed' }]])).mirrored ?? false, calls.at(-1)[1]], [false, 'confirm']);
+}
+{
+  const root = mirror('failed-draft', [[value(1), 130000]]);
+  const why = [];
+  const F = prFacts({ repo: () => 'o/r', run: () => ({ ok: false, out: 'HTTP 502' }) });
+  t('DS-1942 AC3 a live read that fails gives null, with its reason', [F.draft(1, null, (w) => why.push(w)), why], [null, ['HTTP 502']]);
+  S.writeClosed(SLUG, { prs: { 9: { value: null, fetched_at: iso(Date.now()), source: 'request', fingerprint: null } } }, root);
+  t('DS-1942 AC3 so does a PR GitHub has none of', [F.draft(9, null, (w) => why.push(w)), why.at(-1)], [null, 'GitHub has no PR 9 in this repo']);
 }
 // Each in its own mirror: a first read asks for a newer copy, which by itself leaves the next unread.
 function shut(name, ago, o = {}) {
@@ -111,7 +135,7 @@ mirror('down', [[value(1)]], { beat: 11 * 60 * 1000 });
   const { F, calls } = facts({ state: 'OPEN' });
   F.draft(1); F.parked(live).pr(1); F.openOf('b1', 'number');
   t('AC8 with no heartbeat for over 10 minutes, each is read live, marked degraded', calls.map((c) => c[1]), ['degraded', 'degraded', 'degraded']);
-  const ticked = new Map([[1, Object.fromEntries('headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup'.split(',').map((f) => [f, `tick ${f}`]))]]);
+  const ticked = new Map([[1, Object.fromEntries(DRAFT_FIELDS.split(',').map((f) => [f, `tick ${f}`]))]]);
   t('AC3 AC8 with the mirror down a draft the supervisor tick holds is still read live, so ready follows one confirming read', [F.draft(1, ticked).headRefOid ?? null, calls.length], [null, 4]);
 }
 
@@ -138,6 +162,17 @@ t('AC3 the reviews it was decided from, and a reply with no body, do not', why('
 t('AC3 ready on a PR already out of draft, reopen on an open one, update of a closed one are contradicted', [why('ready', { ...open, isDraft: false }), why('reopen', open), why('update-branch', { ...open, state: 'CLOSED' })], ['it is already out of draft', 'it is open, not closed', 'it is closed']);
 t('AC3 reopen of a closed PR goes ahead', why('reopen', { ...open, state: 'CLOSED' }), null);
 t('AC3 a read GitHub does not answer skips the write', why('ready', null), 'GitHub could not be read for PR #1');
+// Why each confirming read was unread, over a `run` that answers with `r`: before a write of `kind`, and the live reviews.
+const unreadOf = (r, kind = 'ready') => {
+  const F = prFacts({ repo: () => 'o/r', run: () => r }), whys = [];
+  F.write(kind, { pr: 1, head: HEAD }, () => ({ ok: true }), (w) => whys.push(w));
+  F.liveReviews(1, (w) => whys.push(w));
+  return whys;
+};
+const answers = (v) => ({ ok: true, out: JSON.stringify(v) });
+t('DS-1961 a confirming read that fails says why, before ready, a branch update and a review try', [unreadOf({ ok: false, out: 'HTTP 502' }), unreadOf({ ok: false, out: 'HTTP 502' }, 'update-branch')], [['HTTP 502', 'HTTP 502'], ['HTTP 502', 'HTTP 502']]);
+t('DS-1961 so does one that gives no state or head', unreadOf(answers({ state: 'OPEN' })), Array(2).fill('GitHub gave no state or head for it'));
+t('DS-1961 AC8 one that answers with a moved head, or a merged PR, is not unread', [unreadOf(answers({ ...open, headRefOid: 'abcdef1234567890' })), unreadOf(answers({ ...open, state: 'MERGED' }))], [[], []]);
 
 // ---- the write notice ----------------------------------------------------
 {
@@ -148,12 +183,12 @@ t('AC3 a read GitHub does not answer skips the write', why('ready', null), 'GitH
   t('a read asks nothing of the mirror', S.readRequest(SLUG, 1, root), null);
   await new Promise((r) => setTimeout(r, 20));
   memo.after('gh', ['pr', 'ready', '1', '--repo', 'o/r']);
-  t('AC5 after a write, the next read by any process is unread until the mirror has fetched it again', [F.draft(1), listRead('o/r', { root }).list.map((p) => [p.number, !!p.unread])], [null, [[2, false], [1, true]]]);
+  t('AC5 after a write, the next read by any process is unread until the mirror has fetched it again, and a draft\'s is live', [F.state(1), F.draft(1).mirrored ?? false, listRead('o/r', { root }).list.map((p) => [p.number, !!p.unread])], [null, false, [[2, false], [1, true]]]);
   t('with mirror reads on nothing is answered from the pass\'s kept reads', memo.before('gh', ['pr', 'view', '1']), undefined);
   t('a push names the PRs open on its branch', writtenPrs(SLUG, 'git', ['-C', '/wt', 'push', '--force-with-lease=x', 'origin', 'abc:refs/heads/b2']), [2]);
   t('a gh read names none', [writtenPrs(SLUG, 'gh', ['pr', 'list']), writtenPrs(SLUG, 'git', ['-C', '/wt', 'fetch', 'origin', 'b2'])], [[], []]);
   F.wrote(2);
-  t('AC5 a write no gh pr command names, a thread reply or resolve, is told to the mirror too', [!!S.readRequest(SLUG, 2, root), F.draft(2)], [true, null]);
+  t('AC5 a write no gh pr command names, a thread reply or resolve, is told to the mirror too', [!!S.readRequest(SLUG, 2, root), F.state(2)], [true, null]);
 }
 
 // ---- DS-1273: a body or comments from the mirror, with the relay in events mode ----
@@ -196,14 +231,15 @@ mirror('off', [[value(1)]]);
   F.draft(1);
   const p = F.parked(live);
   const before = F.onBranch({ branch: 'b1' }, 'number', () => 'decided', { clear: true, before: () => 'as before' });
-  const fields = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
-  t('AC6 with mirror reads off, a draft and a branch\'s PR are read as before', [before, calls], ['as before', [[`pr view 1 --repo o/r --json ${fields}`, null]]]);
-  const ticked = Object.fromEntries(fields.split(',').map((f) => [f, `tick ${f}`]));
+  t('AC6 with mirror reads off, a draft and a branch\'s PR are read as before', [before, calls], ['as before', [[`pr view 1 --repo o/r --json ${DRAFT_FIELDS}`, null]]]);
+  const ticked = Object.fromEntries(DRAFT_FIELDS.split(',').map((f) => [f, `tick ${f}`]));
   t('with mirror reads off, a draft the supervisor tick holds is not read again', [F.draft(1, new Map([[1, ticked]])).headRefOid, calls.length], ['tick headRefOid', 1]);
   const asked = [];
   const R = prFacts({ repo: () => 'o/r', run: (args, opts) => { asked.push([args.join(' '), !!opts?.proven, !!opts?.fresh]); return { ok: true, out: JSON.stringify({ state: 'OPEN', headRefOid: 'h1', reviews: [{ id: 'r' }] }) }; } });
   t('DS-1915 AC1 with mirror reads off, a draft\'s live reviews may be an earlier pass\'s once GitHub says it is unchanged', [R.liveReviews(1), asked],
     [{ headRefOid: 'h1', reviews: [{ id: 'r' }] }, [['pr view 1 --repo o/r --json state,headRefOid,reviews', true, false]]]);
+  const lost = (r) => { const whys = []; prFacts({ repo: () => 'o/r', run: () => r }).liveReviews(1, (w) => whys.push(w)); return whys; };
+  t('DS-1961 AC1 with mirror reads off, live reviews that fail say why, and a closed PR\'s are not unread', [lost({ ok: false, out: 'HTTP 502' }), lost({ ok: true, out: '{}' }), lost({ ok: true, out: '{"state":"CLOSED","headRefOid":"h1"}' })], [['HTTP 502'], ['GitHub gave no state or head for it'], []]);
   const read = { ...live, ...p };
   t('AC6 a parked ticket\'s condition is read by the pass\'s own readers', [read.pr(1), read.checks(1), read.reviews(1)], ['live pr', 'live checks', 'live reviews']);
   t('AC6 no confirming read is added, and the kept reads stay', [F.confirm('ready', 1, {}), F.memo('kept'), calls.length], [null, 'kept', 1]);

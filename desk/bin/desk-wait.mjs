@@ -35,11 +35,11 @@
 // It never detaches or re-parents anything: the run stays a child of the worker's session, so the
 // session ending kills it as before and no lock slot outlives the worker.
 // Exits 0 with one of those, 2 on a usage error or a run it cannot read.
-import { existsSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { lockDir, machineValue, psRows } from './desk-env.mjs';
 import { waitsForever } from './lock-priority.mjs';
+import { fileHolders } from './ps-rows.mjs';
 import { etimeSeconds, holdersNow, holdersText, wrapperOf } from './suite-wait.mjs';
 import { claudeAncestor } from './leases.mjs';
 
@@ -113,22 +113,6 @@ export function standing(run) {
   if (!wrappers.length) return { state: 'started', pid: top(run).pid };
   const seconds = Math.max(0, ...wrappers.map((p) => etimeSeconds(p.etime) ?? 0));
   return { state: 'waiting', seconds, wrappers: wrappers.map((p) => p.pid), light: wrappers.some((p) => LIGHT.test(p.args)), browser: wrappers.some((p) => BROWSER.test(p.args)), ...(others.length ? { unnamed: true } : {}) };
-}
-
-// The pids holding a file open: lsof, else /proc. Null when neither can be read.
-export function fileHolders(path) {
-  const r = spawnSync('lsof', ['-w', '-t', '--', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  if (!r.error) {
-    const pids = (r.stdout ?? '').split(/\s+/).filter((p) => /^\d+$/.test(p)).map(Number);
-    // lsof exits 1 both for "no process" and for an error; an error writes to stderr.
-    if (pids.length || (r.status === 1 && !`${r.stderr ?? ''}`.trim())) return pids;
-  }
-  try {
-    const target = realpathSync(path);
-    return readdirSync('/proc').filter((d) => /^\d+$/.test(d)).filter((d) => {
-      try { return readdirSync(`/proc/${d}/fd`).some((fd) => { try { return realpathSync(readlinkSync(`/proc/${d}/fd/${fd}`)) === target; } catch { return false; } }); } catch { return false; }
-    }).map(Number);
-  } catch { return null; }
 }
 
 // This script and its ancestors (the shell the Bash tool started, the session), nearest first.

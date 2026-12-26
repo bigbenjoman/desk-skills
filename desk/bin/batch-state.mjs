@@ -38,6 +38,7 @@ import {
   keys as keysIn,
   mergedPrs,
 } from './queue-store.mjs';
+import { utc } from './utc.mjs';
 import {
   existsSync,
   readFileSync,
@@ -120,6 +121,11 @@ export const openUnknowns = (unknowns, t) => {
   return unknownsOf(unknowns).filter((u) => !done.has(u));
 };
 
+// Every question ticket `t` has open, each once: its triage record's `unknowns` not yet answered, then the ones
+// plan-batch added when it seeded the queue entry (`plan_questions`).
+export const openQuestionList = (unknowns, t) => [...new Set([...openUnknowns(unknowns, t), ...(Array.isArray(t?.plan_questions) ? t.plan_questions : [])]
+  .map((s) => String(s).replace(/\s*\n\s*/g, ' ').trim()).filter(Boolean))];
+
 // The PR state the last pass recorded for a done ticket's PR (pr_status), or null when none was read.
 // Nothing here calls GitHub.
 export const prStatusOf = (t) => (t?.state === 'done' && t.result?.pr != null && t.pr_status?.pr === t.result.pr ? t.pr_status : null);
@@ -164,6 +170,8 @@ const through = (t) => t.state === 'done' && (t.result?.pr == null || prStatusOf
 export const awaitingWorker = (t) => ['triaged', 'running'].includes(t.state)
   || (t.state === 'parked' && String(t.park?.question ?? '').startsWith('held by orchestrator') && blockersOf(t).length > 0)
   || (t.state === 'failed' && t.spawn_failed === true && !t.session_id);
+// The states of a ticket with work left and no worker on it.
+export const RESTING = new Set(['queued', 'triaged', 'parked', 'failed']);
 const openLater = (t) => prStatusOf(t)?.state === 'OPEN' && Date.parse(t.pr_status.at) > Date.parse(t.merged_at);
 // Done on a PR other than the one its status names: that status is from an earlier round.
 const otherRound = (t) => t.state === 'done' && t.result?.pr != null && t.pr_status?.pr != null && Number(t.pr_status.pr) !== Number(t.result.pr);
@@ -224,7 +232,7 @@ export function mergedTailPr(t) {
 // writeBrief).
 export function mergedTailSteps(t, pr, mergedAt = null) {
   const stage = t.handoff_stage != null ? [`handoff_stage=${t.handoff_stage}`] : [];
-  const at = mergedAt ? ` at ${String(mergedAt).slice(0, 16).replace('T', ' ')} UTC` : '';
+  const at = mergedAt ? ` at ${utc(mergedAt)}` : '';
   return {
     before: stage.length ? ['set', t.key, 'handoff_stage=null'] : null,
     refused: ['set', t.key, `merged_tail=${pr}`, ...stage],

@@ -27,6 +27,18 @@ export function listFlags(cmd, rest, reads, fallback) {
   return { mirror, only, words, how, error };
 }
 
+// Runs `main(opts)`, a run of the command line `argv`: for list --asks, which it takes out of `argv`, with
+// `asksOf` for listItems (ask-groups.mjs inboxAsks), giving null where the asks cannot be grouped.
+export function withAsks(argv, main) {
+  const at = argv[0] === 'list' ? argv.indexOf('--asks') : -1;
+  if (at < 0) { main(); return; }
+  argv.splice(at, 1);
+  // Not awaited: ask-groups.mjs imports needs-you.mjs, so it loads only once that module, the caller, has finished.
+  import('./ask-groups.mjs').then(({ inboxAsks }) => main({ asksOf: (items, when) => {
+    try { return inboxAsks(items, when); } catch (e) { console.error(`needs-you: the asks could not be grouped: ${e.message}`); return null; }
+  } }));
+}
+
 // `claimed`'s arguments `rest`, `[<repo>] [--by <session>]`, as { word, by }, or null where they are not those.
 export function claimedArgs(rest) {
   const at = rest.indexOf('--by'), by = at >= 0 ? rest[at + 1] : null;

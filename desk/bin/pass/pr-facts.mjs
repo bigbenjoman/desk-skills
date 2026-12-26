@@ -1,16 +1,16 @@
 // What a pass reads of a PR, and confirms before writing to it, with the machine's mirror reads on
 // (mirror/reads.mjs). Draft and parked PR facts come from the GitHub mirror's copy: one too old is
 // unread for this pass, a refresh asked and nothing read from GitHub; only a mirror that is down reads
-// live, marked degraded in the call log. A read of a body or comments that decides no write (memo) is
+// live, marked degraded in the call log, and a draft read before an undraft (draft, below). A read of a body or comments that decides no write (memo) is
 // answered from the mirror where the relay is in events mode and the copy is fresh, its comments whole
 // and not dirty (reads.mjs textRead); else, in polling mode too, it is read live. Before a PR is marked
 // ready, closed, reopened or has its branch updated, one live read says whether it still should be, and
 // after any write the mirror is told, so the next read by any process waits for a copy that shows it.
 // With mirror reads off every read is as the pass made it before, and no confirming read is added.
-import { beforeWrite, confirmPr } from '../gh-confirm.mjs';
+import { CONFIRM_ENV, beforeWrite, confirmPr } from '../gh-confirm.mjs';
 import { githubHandle } from '../desk-env.mjs';
 import { touch } from '../mirror/client.mjs';
-import { degradedRun, listRead, prRead, readMode, readsOn, textRead } from '../mirror/reads.mjs';
+import { FRESH_MS, degradedRun, draftWindowMs, listRead, prRead, readMode, readsOn, textRead } from '../mirror/reads.mjs';
 import { readPrs, slugOf } from '../mirror/store.mjs';
 import { FRESH_PR_FIELDS, prViewOf, pushedBranch } from '../pr-reads.mjs';
 import { prCopy, tickView, UNDRAFT_FIELDS } from './pr-read.mjs';
@@ -50,7 +50,20 @@ export function prFacts({ repo, run }) {
   const gh = (args, opts) => { const r = run(args, opts); return r.ok ? r.out : ''; };
   // `run` as gh-confirm.mjs's reads call it: a fresh read, never a kept or mirrored answer.
   const viaPass = (cmd, args, { env }) => { const r = run(args, { env, fresh: true }); return { status: r.ok ? 0 : 1, stdout: r.out }; };
-  const viewed = (n, fields, opts) => parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', fields], opts));
+  // `unread(why)` is called where a read gives null.
+  const viewed = (n, fields, opts, unread = () => {}) => {
+    const r = run(['pr', 'view', String(n), '--repo', repo(), '--json', fields], opts), v = r.ok ? parse(r.out) : null;
+    if (!v) unread(r.ok ? 'GitHub gave no answer' : r.out);
+    return v;
+  };
+  // PR n from one confirming read, as confirmPr gives it, or null unread.
+  const confirmed = (n, reviews, unread = () => {}) => {
+    let last = null;
+    const g = confirmPr(repo(), n, { reviews, run: (...x) => (last = viaPass(...x)) });
+    if (g?.state && g.head) return g;
+    unread(last?.status ? last.stdout : 'GitHub gave no state or head for it');
+    return null;
+  };
   // PR n's mirror view, or live `gh pr view --json fields`. Throws where neither gives it, so a
   // condition read from it is unread rather than false.
   const view = (n, fields, { checks = false } = {}) => {
@@ -85,25 +98,34 @@ export function prFacts({ repo, run }) {
     // read through `run` (the pass's, which answers them as memo does), and `mirrored` tells stuckCall (../undraft.mjs) to read no run for a check still inside its
     // pending limit. With mirror reads off it is the supervisor tick's read (`tick`) where that holds it.
     // A down mirror reads live: the tick's read would add a head check to the confirming read.
-    draft(n, tick) {
-      const m = prRead(repo(), n);
-      if (m.source === 'unread' || m.source === 'gone') return null;
+    // The mirror's copy may be as old as its own cadence leaves it (reads.mjs draftWindowMs). One past that, one
+    // a newer copy was asked for since, or one past FRESH_MS at another head than the tick's is read live, as
+    // a confirming read, so a draft never waits on the mirror. `unread(why)` is called where it gives null.
+    draft(n, tick, unread = () => {}) {
+      const read = (fields, opts) => viewed(n, fields, opts, unread);
+      const m = prRead(repo(), n, { maxAgeMs: draftWindowMs(repo()) });
+      if (m.source === 'gone') { unread(m.why); return null; }
       if (m.source === 'live' && m.mode === 'off') tick?.topUp?.([n]);
-      if (m.source === 'live') return (m.mode === 'off' ? tickView(tick, n, UNDRAFT_FIELDS) : null) ?? parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', UNDRAFT_FIELDS], degradedRun(m.mode)));
-      const text = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'body,comments']));
+      if (m.source === 'live') return (m.mode === 'off' ? tickView(tick, n, UNDRAFT_FIELDS) : null) ?? read(UNDRAFT_FIELDS, degradedRun(m.mode));
+      const ticked = tick?.get?.(Number(n))?.headRefOid;
+      const moved = m.source === 'mirror' && ticked && ticked !== m.view.headRefOid && !(Date.now() - Date.parse(m.fetched_at) <= FRESH_MS);
+      if (m.source === 'unread' || moved) return read(UNDRAFT_FIELDS, { env: { ...process.env, ...CONFIRM_ENV }, fresh: true });
+      const text = read('body,comments');
       return text ? { ...m.view, ...text, mirrored: true } : null;
     },
     // Open PR n's head and reviews, from one confirming read (never the mirror's or the tick's copy),
     // or null where it is unread, merged or closed. With mirror reads off an earlier pass's read stands
     // while GitHub has just said the PR is unchanged since (`proven`): a draft whose review tries are
-    // spent is asked for them every pass.
-    liveReviews(n) {
+    // spent is asked for them every pass. `unread(why)` is called where the read failed, not for one that
+    // shows the PR merged or closed.
+    liveReviews(n, unread = () => {}) {
       if (!readsOn()) {
-        const v = viewed(n, 'state,headRefOid,reviews', { proven: true });
+        const v = viewed(n, 'state,headRefOid,reviews', { proven: true }, unread);
+        if (v && !(v.state && v.headRefOid)) unread('GitHub gave no state or head for it');
         return v?.state === 'OPEN' && v.headRefOid ? { headRefOid: v.headRefOid, reviews: v.reviews ?? [] } : null;
       }
-      const g = confirmPr(repo(), n, { run: viaPass, reviews: true });
-      return g && g.state === 'OPEN' && g.head ? { headRefOid: g.head, reviews: g.reviews ?? [] } : null;
+      const g = confirmed(n, true, unread);
+      return g?.state === 'OPEN' ? { headRefOid: g.head, reviews: g.reviews ?? [] } : null;
     },
     // The readers a parked ticket's condition is checked with (clears-when.mjs checkCond), over `live`,
     // which answers with mirror reads off and for another repo. Its checks reader is `live`'s own
@@ -142,14 +164,15 @@ export function prFacts({ repo, run }) {
       return parse(gh(['pr', 'list', '--repo', repo(), '--head', branch, '--state', 'open', '--json', fields, '-q', '.[0]'], degradedRun(mode)) || 'null');
     },
     // With mirror reads on, the one live read before `write` to PR n: why not to make it, or null.
-    confirm(write, n, { head = null, seen = null, reviews = null } = {}) {
+    // `unread(why)` is called where that read failed, with its own reason.
+    confirm(write, n, { head = null, seen = null, reviews = null } = {}, unread) {
       if (readMode().mode === 'off') return null;
-      const c = beforeWrite({ kind: write, repo: repo(), pr: n, sha: head, seen, reviews, read: (r, p) => confirmPr(r, p, { run: viaPass, reviews: !!reviews }) });
+      const c = beforeWrite({ kind: write, repo: repo(), pr: n, sha: head, seen, reviews, read: () => confirmed(n, !!reviews, unread) });
       return c.code === 0 ? null : c.line.slice(c.line.indexOf('\t') + 1);
     },
     // `go()` once the confirming read allows `write` to PR `a.pr`; else a refusal shaped as shOut's.
-    write(write, a, go) {
-      const why = this.confirm(write, a.pr, a);
+    write(write, a, go, unread) {
+      const why = this.confirm(write, a.pr, a, unread);
       return why ? { ok: false, skipped: true, out: `skipped after its live read: ${why}` } : go();
     },
   };

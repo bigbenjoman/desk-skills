@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Queue, WAITING_SHOWN, passAgo } from './queue.jsx';
+import { Queue, WAITING_SHOWN } from './queue.jsx';
+import { passAgo } from './words.js';
 import { json } from './test-server.js';
 import { ALPHA, BETA } from './two-queues.fixture.js';
 
@@ -60,8 +61,8 @@ describe('the Queue list', () => {
     expect(within(header('done')).getByRole('button').getAttribute('aria-expanded')).toBe('false');
     expect(header('done').textContent).toBe('✓Done· 2');
     expect([...document.querySelector('[data-row="DS-660"]').children].map((td) => td.textContent))
-      .toEqual(['9', 'DS-660', 'DS-660 title', 'Ready', 'Queued', 'waits for a free worker', 'today 12:40', 'today 19:02']);
-    expect([...document.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual(['#', 'Ticket', 'Work', 'Status', 'Stage', 'Last decision', 'Starts', 'Ships']);
+      .toEqual(['9', 'DS-660', 'DS-660 title', 'Ready', 'Queued', '–', 'waits for a free worker', 'today 12:40', 'today 19:02']);
+    expect([...document.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual(['#', 'Ticket', 'Work', 'Status', 'Stage', 'Held by', 'Last decision', 'Starts', 'Ships']);
     fireEvent.click(within(header('done')).getByRole('button'));
     expect(rowsIn('done')).toEqual(['DS-591', 'DS-590']);
   });
@@ -98,7 +99,7 @@ describe('the Queue list', () => {
     expect(rowsIn('needs')).toEqual(['DS-700', 'DS-700', 'sign-in']);
     expect(header('follow').textContent).toBe('▹For a session· 1');
     const follow = document.querySelector('[data-group="follow"] [data-row]');
-    expect([...follow.children].map((td) => td.textContent)).toEqual(['–', 'DS-590', '', 'Check', '–', 'check the prod page', '—', '—']);
+    expect([...follow.children].map((td) => td.textContent)).toEqual(['–', 'DS-590', '', 'Check', '–', '–', 'check the prod page', '—', '—']);
     // An item about no ticket is plain text, not a link.
     const signIn = document.querySelector('[data-row="sign-in"]');
     expect(signIn.dataset.kind).toBe('auth');
@@ -152,7 +153,8 @@ describe('the Queue list', () => {
 
   it('the header names the repo, counts each group and says who runs the passes', async () => {
     const { go } = await open();
-    expect(counts()).toEqual({ running: '2', ready: '2', needs_you: '1', merging: '1', waiting: '1', done: '2' });
+    // Held is the ticket that needs the person and the one that waits.
+    expect(counts()).toEqual({ running: '2', ready: '2', held: '2', merging: '1', done: '2' });
     expect(document.querySelector('[data-passes]').textContent).toMatch(/^● supervisor · last pass just now · next pass \d\d:\d\d$/);
     fireEvent.click(screen.getByRole('button', { name: 'All repos' }));
     expect(go).toHaveBeenCalledWith('/repos');
@@ -208,6 +210,8 @@ describe('reading the queue', () => {
   const repoEvent = (s, slug) => ({ ...s, repos: s.repos.map((r) => (r.slug === slug ? { ...r, ready: r.ready + 1 } : r)) });
   const ticketsEvent = (s, slug) => ({ ...s, tickets: { ...s.tickets, [slug]: [{ key: 'X-1' }] } });
   const homeEvent = (s) => ({ ...s, needs_you: { count: s.needs_you.count + 1 } });
+  // How many times `get` read the Queue; its unblock map is a read of its own.
+  const reads = (get) => get.mock.calls.filter(([url]) => url.startsWith('/api/repos/')).length;
   const mountQueue = async (path = `/repos/${A}`) => {
     let q = queue();
     const get = vi.fn(async () => json(q));
@@ -222,7 +226,8 @@ describe('reading the queue', () => {
     let s = SNAP;
     for (const step of [(x) => repoEvent(x, B), (x) => ticketsEvent(x, B), homeEvent]) { s = step(s); show(s); }
     await act(async () => {});
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(reads(get)).toBe(1);
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   it("reads the queue again, once, when its own repo's summary or tickets change", async () => {
@@ -232,9 +237,9 @@ describe('reading the queue', () => {
     const s = repoEvent(SNAP, A);
     show(s);
     await waitFor(() => expect(rowsIn('ready')).toEqual(['DS-615']));
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(reads(get)).toBe(2);
     show(ticketsEvent(s, A));
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(reads(get)).toBe(3));
   });
 
   it('reads a repo with no batch again once home stops listing it, not for other repos leaving the list', async () => {
@@ -247,18 +252,18 @@ describe('reading the queue', () => {
     show({ ...at, no_batch: ['idle'] });
     show({ ...at, no_batch: ['idle'], needs_you: { count: 2 } });
     await act(async () => {});
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(reads(get)).toBe(1);
     show({ ...at, no_batch: [] });
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reads(get)).toBe(2));
   });
 
   it("reads a named batch's queue again for its repo's events only", async () => {
     const { get, show } = await mountQueue(`/repos/${A}:DS-631`);
     show(repoEvent(SNAP, B));
     await act(async () => {});
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(reads(get)).toBe(1);
     show(ticketsEvent(SNAP, A));
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reads(get)).toBe(2));
   });
 
   it('says a pass time the way the headers do', () => {
@@ -282,16 +287,16 @@ describe('two repos\' Queues (DS-1880)', () => {
   it("AC1 the counts, rows and results are the selected repo's own, before and after the selection changes", async () => {
     const { to } = mount();
     await title('alpha');
-    await waitFor(() => expect(counts()).toEqual({ running: '3', ready: '12', needs_you: '1', merging: '1', waiting: '0', done: '1' }));
+    await waitFor(() => expect(counts()).toEqual({ running: '3', ready: '12', held: '1', merging: '1', done: '1' }));
     // A running row's stage has its own column, so its last decision is when that began.
-    expect([...document.querySelector('[data-row="AL-1"]').children].slice(3, 6).map((td) => td.textContent)).toEqual(['Running', '3/9 Implement', 'At this stage since 07:40']);
+    expect([...document.querySelector('[data-row="AL-1"]').children].slice(3, 7).map((td) => td.textContent)).toEqual(['Running', '3/9 Implement', '–', 'At this stage since 07:40']);
     // Done is folded, so its one row is counted and not listed.
     expect(keys()).toHaveLength(17);
     expect(keys().every((k) => k.startsWith('AL-'))).toBe(true);
     expect(document.querySelector('[data-results]').textContent).toBe('18 results');
     to('/repos/acme__beta');
     await title('beta');
-    expect(counts()).toEqual({ running: '2', ready: '2', needs_you: '1', merging: '1', waiting: '0', done: '0' });
+    expect(counts()).toEqual({ running: '2', ready: '2', held: '1', merging: '1', done: '0' });
     expect(keys()).toHaveLength(6);
     expect(keys().every((k) => k.startsWith('BE-'))).toBe(true);
     expect(document.querySelector('[data-results]').textContent).toBe('6 results');

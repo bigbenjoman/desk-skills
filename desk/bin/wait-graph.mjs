@@ -64,7 +64,7 @@ const POST_LAUNCH = /\bpost[\s_-]?launch\b/i;
 // Park kinds desk clears by itself: a date, or a step desk runs.
 const DESK_KINDS = ['date', ...DESK_STEP_KINDS];
 // A tracker key (PROJ-123) names one ticket in every repo; an issue-<n> or a work id only within its own.
-const TRACKER_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+const TRACKER_KEY =/^[A-Z][A-Z0-9_]*-\d+$/;
 
 const OUTSIDE = '';
 const idOf = (batch, key) => `${batch}\t${key}`;
@@ -532,7 +532,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
 // the pass's own free-slot admit's (`admit`), as { at, source: the newest run's file, reasons }, or null
 // where neither is recorded or the newest admitted a ticket. An older run that admitted one is left out.
 // A ticket both refused is listed once, by the newer, and one in a batch of the repo since is refused no longer.
-function repoRefusals(bs) {
+export function repoRefusals(bs) {
   const runs = bs.flatMap((b) => [{ run: intakeRefusals(b.intake), source: b.intakeFile ?? null }, { run: admitRefusals(b.admit), source: b.admitFile ?? null }])
     .filter((x) => x.run).sort((a, b) => Date.parse(b.run.at) - Date.parse(a.run.at));
   if (!runs.length || runs[0].run.admitted) return null;

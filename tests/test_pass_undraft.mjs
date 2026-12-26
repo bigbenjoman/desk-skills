@@ -372,7 +372,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 // A draft that cannot be read, and a record that already says the call, write nothing.
 {
   const { actions } = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]));
-  t('an unread draft is said for the next pass', j(lines(actions)), j(['undraft: PR #701 (A) could not be read; the next pass tries again']));
+  t('DS-1942 an unread draft is left to the unread PRs step to say, with nothing done to it', j(types(actions)), j(['pr-view']));
   const rec = { call: 'ready', why: null, action: null, sha: HEAD, carried_from: null, pr: 701 };
   t('a record that already says it is not written again', undraftWrite(ticket('A', { undraft: { ...rec, at: 'x' } }), rec, { dry: false, at: AT }), null);
   t('nor on a dry run', undraftWrite(ticket('A'), rec, { dry: true, at: AT }), null);

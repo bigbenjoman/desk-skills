@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
-import { newHolds, nowNeedsText, writeHoldAsks, NOW_NEEDS } from '../desk/bin/new-holds.mjs';
+import { holdFields, newHolds, nowNeedsText, writeHoldAsks, NOW_NEEDS } from '../desk/bin/new-holds.mjs';
 import { readAsks, pruneAsks } from '../desk/bin/asks.mjs';
 import { newHoldPrs } from '../desk/bin/desk-q.mjs';
 import { ownHolds } from '../desk/bin/desk-q-merge-holds.mjs';
@@ -48,6 +48,11 @@ t('AC3 the ask recommends keeping the change and leaving the merge to the person
   t('DS-1861 AC2 a new hold on another person\'s PR says it needs them, not the person', [o.line, o.ask].map((x) => `${x.includes('now needs Chris Anthony: ') || x.includes('now needs Chris Anthony:')} ${/you\b|your /.test(x)}`).join(), 'true false,true false');
   writeHoldAsks(owned, o);
   t('DS-1861 AC2 its ask keeps the ticket and the hold, for needs-you to list as theirs', J([asked, readAsks(owned).map((a) => [a.on, a.hold])]), J([['merge hold: deploys the stack — `infra/**`'], [['T-1', 'merge hold: deploys the stack — `infra/**`']]]));
+  let judged = null;
+  newHolds({ ...t1, merge_blocked_head: 'b2' }, s('b2'), { ...opts({ head: 'b2', holds: [ci, src] }), waitOf: (_, x) => { judged = x; return null; } });
+  t('DS-1938 AC2 a new read is judged as later than the merge driver\'s record of the same commit', J([judged.hold_read.head, judged.merge_blocked_head]), J(['b2', null]));
+  t('DS-1938 AC2 ... and is written so, with new_holds only where it changed', J([holdFields({ changed: true, holds: ['x'] }, { pr: 7 }), holdFields({ changed: false, holds: [] }, { pr: 7 })]),
+    J([['hold_read={"pr":7}', 'merge_blocked_head=null', 'new_holds=["x"]'], ['hold_read={"pr":7}', 'merge_blocked_head=null']]));
   const both = newHolds(t1, s('b2'), opts({ head: 'b2', holds: [{ glob: 'db/**', why: 'a code owner must approve it', files: ['db/m.sql'] }, src] }));
   t('DS-1861 AC1 held for an approval and another step, it is judged by the other step', both.hold, 'merge hold: deploys the stack — `infra/**`');
 }
