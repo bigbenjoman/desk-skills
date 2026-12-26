@@ -1,5 +1,6 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
 // layer: L2
+import { newCheckpoint } from '../desk/bin/checkpoint.mjs';
 import { heldAgain, takeoverOf } from '../desk/bin/codex-attempt.mjs';
 import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
@@ -613,6 +614,13 @@ for (const [what, out, extra] of [
   t('DS-1870 AC2 its launch line names the checkpoint path', j(launchLines(s.state, 'DS-40').map((l) => [l.path, l.outcome, l.session])), j([['checkpoint', 'spawned', 'sid-new']]));
   t('a spent checkpoint says no session was recorded', await startFromCheckpoint(s.ctx, s.tk, pick), 'not_recorded');
   t('DS-1870 AC2 a second try finds it spent: still one session, and the running ticket is not parked', j([s.rec.spawns.length, s.rec.q.length, s.rec.waits.at(-1)?.[0]]), j([1, 0, 'rerun']));
+
+  // The checkpoint the person's approval writes (needs-you-checkpoint.mjs) starts one session as this does.
+  const made = setup();
+  git(made.wt, 'branch', 'main', made.base);
+  made.tk.checkpoint = newCheckpoint(made.tk, { base: 'main', by: 'owner', to: 'own' });
+  made.queue.tickets['DS-40'].checkpoint = structuredClone(made.tk.checkpoint);
+  t('DS-1970 AC1 an approved checkpoint starts one new session', j([await startFromCheckpoint(made.ctx, made.tk, pick), made.rec.spawns.length, made.tk.checkpoint.base === made.base]), j(['spawned', 1, true]));
 
   // Every way a checkpoint does not hold: the ticket parks, spent, and no session starts anywhere.
   const parks = async (what, says, { over, approved, edit = () => {}, to = pick } = {}) => {

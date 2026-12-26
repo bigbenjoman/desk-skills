@@ -16,13 +16,22 @@ export const codexFixUp = (t) => !!(t?.codex_built && t.fix && !t.fix.finished &
 
 const labelOf = (t) => codexAttemptOf(t)?.label ?? codexAttemptOf(t)?.name ?? 'its Codex subscription';
 
+// How each park of a held Codex build opens: interruptedQuestion, refusedQuestion and resumeRefusedLine.
+const INTERRUPTED = (t) => `${t.key}'s Codex build on ${labelOf(t)} was interrupted: `;
+const REFUSED = (t) => `${t.key}'s approved checkpoint was not used: `;
+const NO_RESUME = (t) => `${t.key}: a Codex build on ${labelOf(t)} cannot resume its session `;
+// Whether `t` is parked as an interrupted Codex build whose checkpoint a person may approve. Never an
+// unfinished fix try, which keeps its own task (checkpoint.mjs checkpointRefusal).
+export const interruptedPark = (t) => t?.state === 'parked' && !!codexAttemptOf(t) && !!t.session_id && !(t.fix && !t.fix.finished)
+  && [INTERRUPTED, REFUSED, NO_RESUME].some((opens) => String(t.park?.question ?? '').startsWith(opens(t)));
+
 // The park question for a Codex build whose process is gone with no exit record.
-export const interruptedQuestion = (t) => `${t.key}'s Codex build on ${labelOf(t)} was interrupted: its process is gone and it left no exit record. `
+export const interruptedQuestion = (t) => `${INTERRUPTED(t)}its process is gone and it left no exit record. `
   + `Its worktree ${t.worktree ?? '(none recorded)'} is kept as it was for inspection, and it is not resumed, since a Codex session cannot be. `
   + 'Not reached: the check, commit, push, PR, review and Jira steps';
 
 // The park question for an approved checkpoint (checkpoint.mjs) that started no session.
-export const refusedQuestion = (t, why) => `${t.key}'s approved checkpoint was not used: ${why}. No session was started, and its last session is not resumed or moved to another login. `
+export const refusedQuestion = (t, why) => `${REFUSED(t)}${why}.No session was started, and its last session is not resumed or moved to another login. `
   + `Its worktree ${t.worktree ?? '(none recorded)'} and branch ${t.branch ?? '(none recorded)'} are kept as they are. A new approval, at the branch's commit now, is needed to hand its work on. `
   + 'Not reached: the rest of the build, the PR, review and Jira steps';
 
@@ -38,5 +47,5 @@ export const heldAgain = ({ session, login }) => [`session_id=${session}`, `logi
 export const takeoverOf = (t) => (t?.checkpoint_from && t.checkpoint_from.by === t.session_id ? t.checkpoint_from : null);
 
 // The wait line for a resume asked of a Codex build.
-export const resumeRefusedLine = (t) => `${t.key}: a Codex build on ${labelOf(t)} cannot resume its session (resume=${t.resume}), so it waits to be requeued; `
+export const resumeRefusedLine = (t) => `${NO_RESUME(t)}(resume=${t.resume}), so it waits to be requeued; `
   + `neither another Codex build nor a Claude worker is started on its worktree ${t.worktree ?? '(none recorded)'}. Requeue it with queue.mjs requeue ${t.key} for a fresh build`;

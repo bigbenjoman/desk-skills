@@ -63,7 +63,8 @@
 //                           batch's `base-push` item records approved.base_push on its queue; on its
 //                           `approve-batch` item, the merge class's one tap (standing.mjs), approved.merge
 //                           pinned to the target and each PR's head the item shows (queue.mjs
-//                           approve-batch), refused if they changed since; approve
+//                           approve-batch), refused if they changed since; approve "<login> [<test summary>]" on an
+//                           interrupted Codex build lets a new session there carry on (needs-you-checkpoint.mjs); approve
 //                           on a `gap:` item queues its proposed §3 row for the next /desk-setup
 //                           (config-gaps.mjs), and its done arms its tickets to requeue once the row is yes
 //       override <id> "<choice>"    a decision its worker took (digest.mjs override)
@@ -495,6 +496,7 @@ import {
   macosWaitHeld,
   macosWaitText,
 } from './maintenance.mjs';
+import * as CP from './needs-you-checkpoint.mjs';
 import {
   CONTRACT_KEYS,
   byRoot,
@@ -3098,6 +3100,7 @@ function itemFor(r, x, reads, finds) {
     // A worker's park names where the resume after it starts (handoff.mjs requeueStage).
     const at = requeueStage(t)?.stage;
     const resumeNote = noteWith(at ? `A requeue resumes it at Stage ${at}.` : '');
+    if (CP.interruptedPark(t)) return CP.checkpointItem(r, t, { need, note, more: [['drop', null, DROP_NOTE], ['not-now'], ...moveAction(r)] });
     if (planPark(t)) return { kind: 'plan', need, note, actions: [['answer', 'say start, discard, or the edit to make; the supervisor acts on it at its next tick: an edit is applied and the batch starts, and one it cannot apply comes back here naming why'], ['not-now']] };
     const sp = spinePark(t);
     if (sp === 'approval') return { kind: 'spine', need, note, actions: [['approve', 'its acceptance specs passed the spec check: approve records the spine done on its PR, and the tickets held behind it are released once that PR merges'], ['reject'], ['not-now']] };
@@ -4105,6 +4108,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     }
     // queue.mjs's own lines: they name any undraft or merge left for the person to do.
     case 'approve': {
+      if (CP.interruptedPark(x.t)) return (({ ok, line }) => say(ok, line))(CP.approveCheckpoint(r, x.t, { ...CP.approvalArgs(id, text), by, now, queue: (args) => queueCmd(r, args) }));
       // Pinned to what this item shows: refused if the batch's PRs changed since it was read.
       if (item.kind === 'approve-batch') {
         const q = queueCmd(r, ['approve-batch', '--shown', item.shown]);
@@ -4117,10 +4121,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
       const q = queueCmd(r, ['approve', ticket]);
       return q.ok ? say(true, `spine approved: ${q.out}`) : say(false, q.out);
     }
-    case 'reject': {
-      const q = queueCmd(r, ['reject', ticket, text]);
-      return q.ok ? say(true, 'spine sent back with your note.') : say(false, q.out);
-    }
+    case 'reject': { const q = queueCmd(r, ['reject', ticket, text]); return q.ok ? say(true, 'spine sent back with your note.') : say(false, q.out); }
     case 'override': {
       if (!id) return say(false, 'override needs the decision id.');
       const o = override({ slug: r.slug, id, choice: text, list: digestList(r), now: new Date(now) });
