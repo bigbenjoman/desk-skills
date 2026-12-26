@@ -128,6 +128,9 @@ const LAUNCH = {
   no_login: ['held', 'no-login'],
   not_recorded: ['held', 'not-recorded'],
 };
+// The outcomes that held a ticket for its own account or branch alone, so the local slot its start took is
+// the next ticket's.
+const GIVES_SLOT_BACK = new Set(['pool_held', 'writer_held']);
 export function launchOutcome(outcome) {
   const [verdict, reason] = LAUNCH[outcome] ?? ['held', 'unknown'];
   return { verdict, reason, ...(LAUNCH[outcome] ? {} : { hold: scrub(outcome) }) };
@@ -287,7 +290,8 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
       return stop;
     },
     // How a start ended (launchOutcome): a resume's or a handoff's return, or a local start's launch outcome.
-    launched(t, outcome) { decided(t, launchOutcome(outcome)); },
+    //   -> whether the slot it took goes back to the pass
+    launched(t, outcome) { decided(t, launchOutcome(outcome)); return GIVES_SLOT_BACK.has(outcome); },
     // A cloud start returns nothing: it started where it was recorded running this pass.
     cloud(t) { decided(t, started(t.key) ? { ...launchOutcome('spawned'), cloud: true } : { verdict: 'held', reason: 'unknown', hold: 'its cloud start ended with no session started' }); },
     // A launch attempt whose end also records the start's outcome (notingEnd).

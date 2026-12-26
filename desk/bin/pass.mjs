@@ -7550,7 +7550,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const carryOn = { resume: resumeKilled, checkpoint: startFromCheckpoint, handoff: spawnHandoff }[verdict.how];
   if (carryOn) {
     // eslint-disable-next-line no-await-in-loop
-    DEC.launched(t, await carryOn(CTX, t, verdict.pick));
+    if (DEC.launched(t, await carryOn(CTX, t, verdict.pick))) attempts -= 1;
     if ((usageStop && !CHAIN) || envStop) break;
     continue;
   }

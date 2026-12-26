@@ -19,7 +19,8 @@ import {
   processCwds,
   usersText,
 } from '../suite-wait.mjs';
-import { lastWriterHeld } from '../worker-stop.mjs';
+import { codexAttemptOf } from '../codex-attempt.mjs';
+import { lastWriterHeld, writerHeld } from '../worker-stop.mjs';
 import { toResume } from './shared.mjs';
 import { join } from 'node:path';
 
@@ -41,10 +42,14 @@ export function userHold(wt, { fresh = false } = {}) {
   return users.length ? `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start` : null;
 }
 // Ticket `t`'s last session where it is not known to have ended (worker-stop.mjs lastWriterHeld), as the
-// hold's why, or null: every start of a new session on its branch waits on it, here or in the cloud. A
-// session to be resumed is checked as it resumes (start-local.mjs resumeKilled, startFromCheckpoint).
+// hold's why, or null: every start on its branch waits on it, here or in the cloud, and takes no slot. A
+// session to be resumed is held by its own processes alone, whatever its exit record says, as it is again
+// as it resumes (start-local.mjs resumeKilled). A checkpoint's is checked only as its new session starts
+// (startFromCheckpoint), which parks it.
 export function writerHold(t, { state, bootMs, rows }) {
-  const held = toResume(t) ? null : lastWriterHeld(join(state, 'workers'), t.key, t.session_id, { bootMs, rows });
+  const workers = join(state, 'workers');
+  const held = !toResume(t) ? lastWriterHeld(workers, t.key, t.session_id, { bootMs, rows })
+    : codexAttemptOf(t) && t.checkpoint ? null : writerHeld(t.session_id, { pidFile: join(workers, `${t.key}.pid`), bootMs, rows });
   return held ? `its last session may still write to its branch ${t.branch ?? '(none recorded)'}: ${held}` : null;
 }
 // Runs `record()`, which records `key`'s worker running in worktree `wt`, unless a Desk conversation

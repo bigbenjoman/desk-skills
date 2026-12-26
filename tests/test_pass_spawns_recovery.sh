@@ -103,6 +103,43 @@ check "DS-752 and the next pass starts it at Stage 0, moving the file aside then
   'grep -qx "RR-5 resume= stage=" "$T/rr-spawns" && [ "$(spawns_of RR-5)" = 1 ] && [ -f "$T/state-rr/resume/RR-5.json.old" ]'
 q set RR-5 state=done session_id=null
 
+# ---- One slot, and a ticket that holds without starting: the slot goes to the next ticket --------------
+# SL-1's killed session left a process in its group, working outside its worktree; SL-3's handoff waits for a
+# run on its branch that holds a claim. Neither takes the batch's one slot from a fresh ticket.
+SLQ="$DESK_QUEUE" SLS="$DESK_AUTOPILOT_STATE"
+export DESK_QUEUE="$T/queue-sl.json" DESK_AUTOPILOT_STATE="$T/state-sl"; mkdir -p "$T/state-sl/logs" "$T/state-sl/tickets" "$T/state-sl/handoffs" "$T/state-sl/workers"
+: > "$T/rr-spawns"; q init sl; q set-batch concurrency=1
+sl_config(){ { cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | `2 / 3` | `%s` |\n| Independent activity during a hold | `off` | `on` |\n' "$1"; } > "$T/config-sl.md"; }
+sl_config '1 / 3'
+sl_pass(){ out=$(DESK_CONFIG="$T/config-sl.md" node "$B/pass.mjs" 2>&1); }
+# sl_claim <state> <branch>: the claims this computer holds, one, of a run in this repo.
+sl_claim(){ mkdir -p "$HOME/.desk-autopilot/machine/claims"; node -e 'const [f, state, branch, dir] = process.argv.slice(1); const at = (ms) => new Date(Date.now() + ms).toISOString();
+  require("fs").writeFileSync(f, JSON.stringify({ v: 1, epoch: 1, claims: [{ id: "C-1", epoch: 1, repo: "acme/widgets", repo_dir: dir, branch, ticket: "SL-9", activity: "review", head: "a".repeat(40), revision: "7", pr: null, session: "sid-claim",
+    worktree: "/", runs: "/none", pool: null, debit: {}, slots: { process: 1, test: 0 }, read_only: true, state, owner: { pid: 1, start: "x" }, group: null, reserved_at: at(-1000), expires_at: at(3600000), acked_at: at(-1000), why: null,
+    ...(state === "ended" ? { ended_at: at(0), outcome: "done", spend: {} } : {}) }] }))' "$HOME/.desk-autopilot/machine/claims/claims.json" "$1" "$2" "$T/desk/repos/acme__widgets"; }
+git -C "$T/repo" worktree add -q -b fix/SL-1 "$T/wt/SL-1"
+( cd / && perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' bash -c 'sleep 300 >/dev/null 2>&1 & echo "$$ $!" > "$0"' "$T/sl-left" )
+read -r SLGROUP SLCHILD < "$T/sl-left"; echo "$SLGROUP sess-sl1" > "$T/state-sl/workers/SL-1.pid"
+q add SL-1; q set SL-1 state=triaged lane=A branch=fix/SL-1 "worktree=$T/wt/SL-1" session_id=sess-sl1 resume=pending resume_why=x
+q add SL-2; q set SL-2 state=triaged lane=A branch=fix/SL-2
+sl_pass
+check "a resume held for its last session's leftover process takes no slot: the fresh ticket after it starts" \
+  '[ "$(spawns_of SL-1)" = 0 ] && [ "$(field SL-1 resume)" = "\"pending\"" ] && [ "$(spawns_of SL-2)" = 1 ] && [ "$(field SL-2 state)" = "\"running\"" ]'
+check "and the pass names the process that holds it" 'echo "$out" | grep -qF "SL-1: WORKTREE IN USE" && echo "$out" | grep -qF "pid $SLCHILD is left in process group $SLGROUP"'
+kill "$SLCHILD"; q set SL-2 state=done session_id=null
+sl_pass
+check "with that process gone it resumes, and its worktree hold is dropped" 'grep -qx "SL-1 resume=yes stage=" "$T/rr-spawns" && [ "$(field SL-1 worktree_busy)" = null ]'
+q set SL-1 state=done session_id=null
+git -C "$T/repo" worktree add -q -b fix/SL-3 "$T/wt/SL-3"
+q add SL-3; q set SL-3 state=triaged lane=A branch=fix/SL-3 "worktree=$T/wt/SL-3" handoff=pending handoff_stage=4b; hfile SL-3 4b "typecheck: pass"
+q add SL-4; q set SL-4 state=triaged lane=A branch=fix/SL-4
+sl_claim running fix/SL-3; sl_pass
+check "a handoff held as it starts gives its slot back: the fresh ticket after it starts" \
+  'echo "$out" | grep -qF "SL-3: its independent review at" && [ "$(spawns_of SL-3)" = 0 ] && [ "$(field SL-3 handoff)" = "\"pending\"" ] && [ "$(spawns_of SL-4)" = 1 ]'
+q set SL-3 state=done; q set SL-4 state=done session_id=null
+rm -rf "$HOME/.desk-autopilot/machine/claims"
+export DESK_QUEUE="$SLQ" DESK_AUTOPILOT_STATE="$SLS"
+
 # ---- DS-662: a deep test lock queue holds new workers and resumes into Stage 4 ------------------------
 # The ps stub prints $T/ps.out: two wrappers wait on the test lock with no profile (1 slot x 2), one
 # from another repo; a third holds it. Every other suite runs its passes with the gate off (run.sh).

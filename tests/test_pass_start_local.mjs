@@ -547,7 +547,8 @@ for (const [what, out, extra] of [
 }
 
 // DS-1870 AC1: any new session on the branch (a handoff, a review try in its place, a requeued round) waits
-// on the pass's worktree hold while the last session is not known to have ended; a resume has its own check.
+// on the pass's worktree hold while the last session is not known to have ended. So does a resume, which that
+// session's own exit record does not free; a checkpoint's new session is checked as it starts.
 {
   const { state } = dirs();
   mkdirSync(join(state, 'workers'));
@@ -556,7 +557,10 @@ for (const [what, out, extra] of [
   const hold = (over = {}, read = rows) => writerHold({ key: 'DS-31', branch: 'feat/DS-31-x', session_id: 'sid-31', ...over }, { state, bootMs: null, rows: read });
   const why = 'its last session may still write to its branch feat/DS-31-x: pid 4180 is left in process group 4100, which session sid-31 ran in';
   t('DS-1870 AC1 a handoff, a review try and a ticket whose session was cleared are all held', j([{ handoff: 'pending' }, { fix: { kind: 'rereview', pr: 3 } }, { session_id: null }, { location: 'cloud', session_id: null }].map((o) => hold(o))), j([why, why, why, why]));
-  t('DS-1870 a ticket with no process left is not held, nor is one waiting to resume', j([hold({}, () => []), hold({ resume: 'pending' })]), j([null, null]));
+  t('DS-1870 a ticket with no process left is not held, waiting to resume or not', j([hold({}, () => []), hold({ resume: 'pending' }, () => [])]), j([null, null]));
+  writeFileSync(join(state, 'workers', 'DS-31.exit.json'), j({ session: 'sid-31', code: 1 }));
+  t('a killed worker\'s resume is held before it takes a slot, though its session\'s exit is on record', j([hold({ resume: 'pending' }), hold()]), j([why, null]));
+  t('one with a checkpoint is not', hold({ resume: 'pending', login: { codex: { name: 'pro' } }, checkpoint: { session: 'sid-31' } }), null);
 }
 
 // DS-1870 AC2, AC3: a new session from an interrupted writer's approved checkpoint. A synthetic one: a scratch
