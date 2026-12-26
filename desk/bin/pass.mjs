@@ -796,6 +796,7 @@ import {
   outageText,
   tellDue,
 } from './pass/env-outage.mjs';
+import { fixOnDefault } from './pass/fix-on-default.mjs';
 import {
   applyFix,
   conflictFiles,
@@ -1089,7 +1090,7 @@ import {
   decideTicketless,
   repoOwners,
 } from './pass/ticketless-prs.mjs';
-import { decideTrackerDone, fixOnDefault } from './pass/tracker-done.mjs';
+import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import { triageBrief } from './pass/triage-brief.mjs';
 import { baseMoveHandlers } from './pass/unblock-run.mjs';
@@ -8632,8 +8633,7 @@ const DONE_HANDLERS = {
 };
 
 PASS_CLOCK.mark('a merged tracker ticket\'s Done step'); // ----------------------------------
-// The decision is pass/tracker-done.mjs decideTrackerDone: after PR status, which records a merge made
-// outside the merge driver, so the pass that first reads the PR merged moves its ticket to Done.
+// The decision is pass/tracker-done.mjs decideTrackerDone: after PR status, which records an outside merge.
 runSteps({
   name: 'tracker Done step',
   snapshot: () => ({

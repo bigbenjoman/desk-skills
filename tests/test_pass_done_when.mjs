@@ -2,7 +2,8 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideDoneWhen } from '../desk/bin/pass/done-when.mjs';
-import { decideTrackerDone, fixOnDefault } from '../desk/bin/pass/tracker-done.mjs';
+import { fixOnDefault } from '../desk/bin/pass/fix-on-default.mjs';
+import { decideTrackerDone } from '../desk/bin/pass/tracker-done.mjs';
 import { doneWhen } from '../desk/bin/done-when.mjs';
 import { shipTimes } from '../desk/bin/ship-times.mjs';
 let fails = 0;
