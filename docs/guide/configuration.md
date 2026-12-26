@@ -176,7 +176,9 @@ AI Gateway key, found by one one-token request for a model Token Pass does not s
 key is refused at no cost. `subscription list` shows each one's credit as Vercel's credits read gives
 it now, dollars left of the grant and the reset day, or `credit unknown` while Vercel cannot read the
 balance (never `$0`), and the daily quota snapshot records the same. Its models are Token Pass's
-featured ones, benched or not. A worker starts on it only for a model the repo's config §3
+featured ones, benched or not. Vercel gives its key no email either: with a `shared-accounts` entry
+another computer owns, record its account (`desk-env subscription account 9 you@example.com`), as desk
+starts nothing on an account it cannot tell from that one. A worker starts on it only for a model the repo's config §3
 `vercel-token-pass` row names (`<model> <region> zero-retention`); with the row `no` or unset, no repo
 content is sent to it. With the credit used up or under $5, new tickets of a repo pinned to it wait for
 the reset day, or, with `desk-env subscription fallback` on, start on the first provider in that order

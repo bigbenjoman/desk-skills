@@ -380,7 +380,7 @@ snap = readFileSync(S2, 'utf8');
 t('DS-1696 AC4 a plan the table does not name is refused, naming the Go plans it knows', unchanged(subP(['plan', '6', 'Ultra']), '"Ultra" is not a plan the newest bench report\'s plan table names: choose one of Go, Go Plus') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1696 AC4 with no plan table, a plan is refused saying why', unchanged(sub(['plan', '6', 'Go']), 'desk knows no OpenCode Go plan yet: no bench report names a plan table') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1696 an account that is not an email is refused', unchanged(subP(['account', '6', 'ben']), '"ben" is not an email address') && readFileSync(S2, 'utf8') === snap, true);
-t('DS-1696 a Claude or Codex subscription takes neither by hand', unchanged(subP(['plan', '1', 'Go']), 'only an OpenCode Go subscription takes its plan by hand') && unchanged(subP(['account', '4', 'a@x.io']), 'only an OpenCode Go subscription takes its account by hand'), true);
+t('DS-1696 a Claude or Codex subscription takes neither by hand', unchanged(subP(['plan', '1', 'Go']), 'only an OpenCode Go subscription takes its plan by hand') && unchanged(subP(['account', '4', 'a@x.io']), 'only an API key subscription takes its account by hand'), true);
 t('DS-1696 both exit 4 in a worker, saying so', ['plan 6 Go', 'account 6 a@x.io'].every((c) => {
   const r = sub(c.split(' '), { DESK_USAGE_DIR: U2, DESK_AUTOPILOT_WORKER: '1' });
   return r.code === 4 && r.err === `desk-env subscription ${c.split(' ')[0]}: refused in an autopilot worker; this change is the user's to confirm.`;
