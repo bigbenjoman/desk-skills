@@ -176,7 +176,7 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const parkedLinks = advance(snap(ticket('D'), logOf('D', DONE, [said(DONE), RESULT])), { 'settle-links': [{ why: 'no grant', link: null }] });
   t('links a DONE worker asked for that were not made go to park-links', j(parkedLinks.at(-1)), j({ type: 'park-links', key: 'D', needs: [{ why: 'no grant', link: null }], pr: '12' }));
 }
-// DS-1976: a DONE with no PR that names what already fixed its ticket owes the ticket its tracker close
+// A DONE with no PR that names what already fixed its ticket owes the ticket its tracker close
 // (pass/tracker-done.mjs); one with a PR, or naming no fix, owes none.
 {
   const setsOf = (marker, answers = { 'open-pr': '' }) => advance(snap(ticket('D'), logOf('D', marker, [said(marker), RESULT])), answers).find((a) => a.type === 'done')?.sets;

@@ -720,9 +720,9 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1216 AC2 so does one the merge driver merged and left where it was" '! grep -q "^transition DD-8" "$T/dd-calls" && [ "$(jq "[.asks[] | select(.text | contains(\"desk-jira transition DD-8\"))] | length" "$T/state-dd/asks.json")" = 1 ]'
 check "DS-1216 AC2 and it is asked once: the step is no longer due" '[ "$(field DD-4 tracker_done)" != "\"due\"" ] && [ "$(jq "[.asks[] | select(.text | contains(\"DD-4\"))] | length" "$T/state-dd/asks.json")" = 1 ]'
 
-# ---- DS-1976: a ticket whose worker finished with no PR because the default branch already has the fix
-# FX-1 replays DS-1947: its worker's DONE names no PR, the ticket is To Do, and PR #3010, merged into main,
-# had fixed it. FX-2 names an open PR. FX-3 finished with no PR for another reason, and FX-4 parked.
+# ---- a ticket whose worker finished with no PR because the default branch already has the fix
+# FX-1's DONE names no PR of its own, its ticket is To Do, and PR #3010, merged into main, has the fix.
+# FX-2 names an open PR. FX-3 finished with no PR for another reason, and FX-4 parked.
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
@@ -766,6 +766,12 @@ check "DS-1976 one whose named PR has not merged is not moved, and is put to the
 check "DS-1976 AC4 a no-PR finish naming no fix, and a parked ticket, are not moved" '[ "$(field FX-3 state)" = "\"done\"" ] && [ "$(field FX-4 state)" = "\"parked\"" ] && ! grep -qE "^(transition|comment) FX-[34]" "$T/fx-calls"'
 : > "$T/fx-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1976 and the next pass makes no step again" '! grep -qE "^(transition|comment) FX-" "$T/fx-calls"'
+fxsha=$(git -C "$T/repo" rev-parse main); git clone -q --bare "$T/repo" "$T/fx-origin.git"; git -C "$T/repo" remote add origin "$T/fx-origin.git"
+fxrun FX-6 "AUTOPILOT_DONE: pr=none jira=To Do already_fixed=$fxsha"; fxrun FX-7 "AUTOPILOT_DONE: pr=none jira=To Do already_fixed=$MC"
+: > "$T/fx-calls"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1976 AC2 a fix named by a commit on main closes its ticket, and one by a commit not there does not" \
+  'grep -qx "transition FX-6 31" "$T/fx-calls" && grep -qF "https://github.com/acme/widgets/commit/$fxsha" "$T/fx-said-FX-6" && ! grep -qE "^(transition|comment) FX-7" "$T/fx-calls" && [ "$(jq "[.asks[] | select(.text | contains(\"FX-7\") and contains(\"is not on main\"))] | length" "$T/state-fx/asks.json")" = 1 ] || { echo "$out" | grep "FX-[67]"; false; }'
+git -C "$T/repo" remote remove origin
 fxconfig ask; fxrun FX-5 "AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#3010"; : > "$T/fx-calls"; out=$(node "$B/pass.mjs" 2>&1); out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1976 AC3 with jira-close not yes, one needs-you item names the ticket, the fixing PR and the move" \
   '! grep -qE "^(transition|comment) FX-5" "$T/fx-calls" && [ "$(jq "[.asks[] | select(.text | (contains(\"FX-5 was already fixed by PR #3010\") and contains(\"jira-close is\") and contains(\"desk-jira transition FX-5\")))] | length" "$T/state-fx/asks.json")" = 1 ]'

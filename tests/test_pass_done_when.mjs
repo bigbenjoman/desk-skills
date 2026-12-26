@@ -150,7 +150,7 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   t('DS-1166: a hold made on an earlier merge does not hold this one', moves(old), ['T-25 31']);
 }
 
-// DS-1976: a ticket finished with no PR as already fixed closes under §3 jira-close, once the fix is on the
+// A ticket finished with no PR as already fixed closes under §3 jira-close, once the fix is on the
 // default branch, whatever §4 Done when says.
 {
   const fixed = (key, fields = {}) => ({ key, state: 'done', result: { pr: null }, tracker_done: 'due', already_fixed: { pr: 3010 }, ...fields });
@@ -176,11 +176,12 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   t('DS-1976 another PR open on the key holds the close', moves(run(fixed('T-35'), { open: [44] })), []);
 
   const MC = 'd'.repeat(40);
-  const on = (fix, pr, git = {}) => fixOnDefault(fix, { branch: 'main', readPr: (n, said) => (typeof pr === 'function' ? pr(said) : pr), git: (cmd) => ({ ok: true, ...git[cmd] }) });
+  const on = (fix, pr, commitOn = () => ({ holds: true })) => fixOnDefault(fix, { branch: 'main', readPr: (n, said) => (typeof pr === 'function' ? pr(said) : pr), commitOn });
+  const notThere = () => ({ holds: false }), noGit = () => { throw new Error('git fetch main: x'); };
   t('DS-1976 a PR merged into the default branch is on it', on({ pr: 1 }, { state: 'MERGED', base: 'main', merge_commit: MC }), { ok: true, on: true, commit: MC });
-  t('DS-1976 one merged into another branch is, once its merge commit is', [{}, { 'merge-base': { ok: false, code: 1 } }].map((g) => on({ pr: 1 }, { state: 'MERGED', base: 'epic/x', merge_commit: MC }, g).on), [true, false]);
-  t('DS-1976 a commit git does not know is not on it', on({ commit: 'abf579d6a' }, null, { 'merge-base': { ok: false, code: 128 } }), { ok: true, on: false, why: 'commit abf579d6a is not on main' });
-  t('DS-1976 a failed fetch, or a failed PR read, is unread', [on({ commit: 'abf579d6a' }, null, { fetch: { ok: false, out: 'x' } }).ok, on({ pr: 1 }, (w) => { w.failed('HTTP 502'); return null; }).ok], [false, false]);
+  t('DS-1976 one merged into another branch is, once its merge commit is', [undefined, notThere].map((c) => on({ pr: 1 }, { state: 'MERGED', base: 'epic/x', merge_commit: MC }, c).on), [true, false]);
+  t('DS-1976 a commit not on the branch is not on it', on({ commit: 'abf579d6a' }, null, notThere), { ok: true, on: false, why: 'commit abf579d6a is not on main' });
+  t('DS-1976 a git read that cannot say, or a failed PR read, is unread', [on({ commit: 'abf579d6a' }, null, noGit).ok, on({ pr: 1 }, (w) => { w.failed('HTTP 502'); return null; }).ok], [false, false]);
   t('DS-1976 a PR GitHub does not have is not on it', on({ pr: 1 }, (w) => { w.failed('GraphQL: Could not resolve to a PullRequest with the number of 1.'); return null; }).on, false);
 }
 

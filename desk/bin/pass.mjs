@@ -8649,7 +8649,7 @@ runSteps({
   }),
   decide: decideTrackerDone,
   handlers: {
-    ...DONE_HANDLERS, 'fix-on-default': (a) => fixOnDefault(a.fix, { readPr: readPrStatus, git: (...args) => shOut('git', ['-C', MAIN, ...args]), branch: REPO_DEFAULT }),
+    ...DONE_HANDLERS, 'fix-on-default': (a) => fixOnDefault(a.fix, { readPr: readPrStatus, commitOn: clearsRead.commitOn, branch: REPO_DEFAULT }),
     out: (a) => out.push(a.line),
     ask: (a) => {
       try { addAsk(E.repoStateOf(STATE), a.text, Date.now(), { on: a.key }); sayWait(whoseKey(a.key), `${a.key}: ${a.text}; on needs-you`); }

@@ -2,9 +2,10 @@
 // step (tracker-done.mjs) makes before it closes a ticket finished with no PR.
 
 // Whether `fix` ({ pr } or { commit }, harvest.mjs alreadyFixedIn) is on origin's default `branch`, by the
-// PR's status (`readPr`, pass.mjs readPrStatus) and `git(...args)` -> { ok, code, out }.
+// PR's status (`readPr`, pass.mjs readPrStatus) and `commitOn(sha, branch)` -> { holds }, which throws
+// where git cannot say (pass.mjs clearsRead).
 //   -> { ok: true, on, commit, why }: `why` where it is not; { ok: false, out } unread
-export function fixOnDefault(fix, { readPr, git, branch }) {
+export function fixOnDefault(fix, { readPr, commitOn, branch }) {
   let commit = fix.commit ?? null;
   if (fix.pr != null) {
     let gone = null, out = 'GitHub gave no status for it';
@@ -15,10 +16,7 @@ export function fixOnDefault(fix, { readPr, git, branch }) {
     if (pr.base === branch) return { ok: true, on: true, commit };
     if (!commit) return { ok: false, out: `PR #${fix.pr}'s merge commit was not given` };
   }
-  const f = git('fetch', '-q', 'origin', branch);
-  if (!f.ok) return { ok: false, out: f.out };
-  const r = git('merge-base', '--is-ancestor', commit, `origin/${branch}`);
-  if (r.ok) return { ok: true, on: true, commit };
-  // 1: not an ancestor. 128: no such commit, though the branch was just fetched.
-  return [1, 128].includes(r.code) ? { ok: true, on: false, why: `commit ${commit.slice(0, 12)} is not on ${branch}` } : { ok: false, out: r.out };
+  try {
+    return commitOn(commit, branch).holds ? { ok: true, on: true, commit } : { ok: true, on: false, why: `commit ${commit.slice(0, 12)} is not on ${branch}` };
+  } catch (e) { return { ok: false, out: e.message }; }
 }
