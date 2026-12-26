@@ -32,7 +32,8 @@
 // evidence of its model alone: it is no measurement, in the ranks, a comparison or a verdict.
 // harness=any ranks results of every harness together, for an index that scores each model in one of its own:
 // each row still says which. A model measured at one effort in several keeps the one that does best in the order
-// asked for. Costs stay in their own currency, with FX beside them to show them in pounds.
+// asked for. `scores_read_at` is the day the newest set of scores ranked was read, never when it was imported.
+// Costs stay in their own currency, with FX beside them to show them in pounds.
 //
 // A comparison of models at an effort gives the figures the catalogue shows for the same order and harness, what an
 // EXAMPLE task costs at each one's list price, and, with basis=desk, what this computer's own work on each came to
@@ -52,7 +53,7 @@
 // `short` (how many of its `of` accounts are at that status) on a quota's. `kind` is `scores`, `speeds`, `models`,
 // `tariffs`, `quota` or `outcomes`; `status` `ok`, `stale`, `offline`, `limited` (asked to wait until
 // `retry_at`), `refused` (a sign-in or its rights), `failed` (what came back could not be used), `unread` or
-// `missing`. `good_at` is its last good reading, which a failure never moves, and `until` how long that stands.
+// `missing`. `good_at` is its last good reading, which a failure never moves (for scores and speeds the day they are of, not of their import), and `until` how long that stands.
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { atCacheShare, costBill } from './costs.mjs';
@@ -171,18 +172,24 @@ const newer = (a, b) => byText(b.as_of, a.as_of) || byText(b.captured_at, a.capt
 const isMeasured = (o, now) => o.basis !== 'estimate' && !past(o.source.rights_until, now);
 
 // What was measured of each model at each effort, by model id: a row for each source, basis, harness and its
-// version, benchmark version and route, its figures the newest of each kind. A figure with no value is left out, never read as zero.
+// version, benchmark version and route, its figures the newest of each kind. A figure with no value is left out, never
+// read as zero, and where the reading that gave the index has none for its cost or time, no older one stands in.
 function measured(observations, now) {
   const kindOf = (o) => Object.keys(FIGURES).find((k) => FIGURES[k][0] === o.metric && FIGURES[k][1] === o.unit && (k === 'cost') === (o.currency != null));
-  const usable = observations.filter((o) => isMeasured(o, now)).map((o) => ({ o, kind: o.value == null ? null : kindOf(o) })).filter((x) => x.kind);
-  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.harness_version, o.metric_version, o.route_id, o.basis, o.source.url])).entries()].map(([key, xs]) => {
-    const pick = (k) => xs.filter((x) => x.kind === k).map((x) => x.o).sort(newer)[0] ?? null;
-    const [index, cost, time] = ['coding_index', 'cost', 'time'].map(pick);
+  const usable = observations.filter((o) => isMeasured(o, now)).map((o) => ({ o, kind: kindOf(o) })).filter((x) => x.kind);
+  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.harness_version, o.metric_version, o.route_id, o.basis, o.source.url])).entries()].flatMap(([key, xs]) => {
+    const pick = (k) => xs.filter((x) => x.kind === k && x.o.value != null).map((x) => x.o).sort(newer)[0] ?? null;
+    const index = pick('coding_index');
+    const beside = (k) => {
+      const o = pick(k), blank = index && xs.some((x) => x.kind === k && x.o.value == null && x.o.as_of === index.as_of);
+      return o && blank && Date.parse(o.as_of) < Date.parse(index.as_of) ? null : o;
+    };
+    const [cost, time] = ['cost', 'time'].map(beside);
     const used = [index, cost, time].filter(Boolean);
-    return { key, model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version, basis: used[0].basis ?? 'unstated',
+    return !used.length ? [] : { key, model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version, basis: used[0].basis ?? 'unstated',
       missing: { version: used[0].missing?.metric_version, harness: used[0].missing?.harness },
       coding_index: index?.value ?? null, cost_micro: cost?.value ?? null, currency: cost?.currency ?? null, cost_caveat: cost?.caveat === true, time_s: time?.value ?? null,
-      as_of: oldest(used.map((o) => o.as_of)), read_at: oldest(used.map((o) => o.captured_at)), source: sourceOf(used[0]), dates: { index: index?.as_of ?? null, cost: cost?.as_of ?? null } };
+      as_of: oldest(used.map((o) => o.as_of)), source: sourceOf(used[0]), dates: { index: index?.as_of ?? null, cost: cost?.as_of ?? null } };
   });
   return Map.groupBy(rows, (r) => r.model_id);
 }
@@ -241,8 +248,8 @@ const routeLine = (r, now) => ({ id: r.id, provider: r.provider, path: r.path, e
 const modelLine = (m, routes) => ({ id: m.id, publisher: m.publisher, release: m.release, lifecycle: m.lifecycle, weights: m.weights, weight_licence: m.weight_licence,
   runnable: routes.some(canRun), prohibited: isFable(m.release) });
 const figuresOf = (r) => ({ effort: r.effort, measured: true, harness: r.harness, version: r.version, basis: r.basis, coding_index: r.coding_index, cost_micro: r.cost_micro, currency: r.currency, cost_caveat: r.cost_caveat, time_s: r.time_s,
-  as_of: r.as_of, read_at: r.read_at, source: r.source });
-const UNMEASURED = { measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, read_at: null, source: null };
+  as_of: r.as_of, source: r.source });
+const UNMEASURED = { measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, source: null };
 
 // One row for each effort a model was measured at, one like those ranked first, then the best by `score` where one
 // is given, the most trusted and the fullest, and one for each effort only its routes have, which reads as not measured.
@@ -306,7 +313,7 @@ function catalogue(s, { order, view, harness, provider, weights, runnable, lifec
   return {
     items: items.map(({ exact, item }, i) => (order ? { ...item, rank: exact == null ? null : i + 1 } : item)),
     more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over, version: basis?.version ?? null, basis: basis?.basis ?? null, harness: harness ? null : basis?.harness ?? null, currency: basis?.currency ?? null,
-      scores_read_at: oldest(used.map((r) => r.read_at)), sources: [...new Set(used.map((r) => r.source.site))].sort(byText) }, fx: FX } : {},
+      scores_read_at: newest(used.map((r) => r.dates.index)), sources: [...new Set(used.map((r) => r.source.site))].sort(byText) }, fx: FX } : {},
   };
 }
 
@@ -520,7 +527,7 @@ const feedItem = (f) => ({ ...SOURCE, id: f.id, kind: (FEEDS[f.id] ? !FEEDS[f.id
 // Whose figures of `metrics` the snapshot holds, a source each, an estimate's left out; one with nothing usable any more is refused.
 const figureItems = (s, kind, metrics, now) => [...Map.groupBy(s.observations.filter((o) => metrics.includes(o.metric) && o.value != null && o.basis !== 'estimate'), (o) => site(o.source.url))].map(([from, os]) => {
   const lapsed = !os.some((o) => isMeasured(o, now)), { attribution, licence } = sourceOf([...os].sort(newer)[0]);
-  return { ...SOURCE, id: `${kind}:${from}`, kind, status: lapsed ? 'refused' : 'ok', code: lapsed ? 'rights_expired' : null, good_at: newest(os.map((o) => o.captured_at)), attribution, licence, site: from };
+  return { ...SOURCE, id: `${kind}:${from}`, kind, status: lapsed ? 'refused' : 'ok', code: lapsed ? 'rights_expired' : null, good_at: newest(os.map((o) => o.as_of)), attribution, licence, site: from };
 });
 
 // Each kind of plan that covers a route: how its accounts' allowances were last read, the worst of them. `until` on one

@@ -7,7 +7,7 @@ export const VisitState = createContext(null);
 // position and its filters). Each value is written to
 // sessionStorage as the page goes away (pagehide, or saveKept() before a reload) and read back once by
 // the next page. Within history, a visit also keeps its values while its screen is unmounted.
-const live = new Map(); // key -> () => its current value
+const live = new Map(); // key -> { read: () => its current value, set }
 const restored = new Map(); // key -> the value the last page left, until a mount takes it
 let armed = false;
 
@@ -28,7 +28,23 @@ const PREFIX = 'desk:kept:';
 export function saveKept() {
   const s = session();
   if (!s) return;
-  for (const [key, value] of live) { try { s.setItem(PREFIX + key, JSON.stringify(value())); } catch { /* storage refused: only the restore is lost */ } }
+  for (const [key, { read }] of live) { try { s.setItem(PREFIX + key, JSON.stringify(read())); } catch { /* storage refused: only the restore is lost */ } }
+}
+// The keys of text typed for sending (the Inbox's answers); other kept values are filters and places.
+export const DRAFT = 'inbox:draft:';
+const visits = () => live.get('history')?.read()?.entries ?? [];
+// Whether any of it is typed and not sent, on a screen now or in a visit Back returns to: a relaunch,
+// which clears sessionStorage, would lose it.
+export function hasUnsent() {
+  const typed = ([key, value]) => key.startsWith(DRAFT) && typeof value === 'string' && value.trim() !== '';
+  return [...live].map(([key, { read }]) => [key, read()]).some(typed) || visits().some((v) => Object.entries(v.values).some(typed));
+}
+// Drops the text typed for `question` once sent, from the field on screen and from every visit: the one
+// it was sent from may have been left by then, or gone back to.
+export function draftSent(question) {
+  const key = DRAFT + question;
+  live.get(key)?.set('');
+  for (const v of visits()) delete v.values[key];
 }
 // Reloads the window, the kept values written first: App updated's Reload, and a terminal xterm.js
 // could not load into.
@@ -68,9 +84,9 @@ export function useKept(key, initial) {
   useEffect(() => {
     arm();
     restored.delete(key); // taken: a later mount in this page starts from `initial`
-    const read = () => now.current;
-    live.set(key, read);
-    return () => { if (live.get(key) === read) live.delete(key); };
+    const mine = { read: () => now.current, set: setValue };
+    live.set(key, mine);
+    return () => { if (live.get(key) === mine) live.delete(key); };
   }, [key]);
   return [value, setValue];
 }

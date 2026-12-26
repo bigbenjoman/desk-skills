@@ -12,8 +12,8 @@
 // --units <GiB> --owner claude --ttl <seconds>`, and every pass counts it. The pass reserves under its
 // own pid with a short TTL, then hands the reservation to the worker's pid once the worker has
 // started, so it returns to the pool when the worker exits. With no memory-ceiling-gb nothing is reserved.
-import { capacities, kindMode, list, peek, tryAcquire } from './leases.mjs';
-import { PICK_TTL, handLeaseToWorker } from './port-lease.mjs';
+import { acquire, capacities, kindMode, list, peek, release, tryAcquire } from './leases.mjs';
+import { PICK_TTL, WORKER_TTL, handLeaseToWorker } from './port-lease.mjs';
 // A worker's share of `ceiling` GiB with a worker cap of `cap`, where its repo sets no weight: at least
 // 1, null with no ceiling.
 import { flatShare as memShare } from './borrow.mjs';
@@ -77,6 +77,38 @@ export function reserveForWorker({ env, pool, label, key }) {
     const r = tryAcquire({ ...memReq(key, pool.share, PICK_TTL, label, process.pid), final: true }, { env, mode: pool.mode });
     return r.lease ? { id: r.lease.id } : { refused: r.refused };
   } catch (e) { return { why: e.message }; }
+}
+
+// A waiting lint asks this often: each try reads the process table, and it waits for a worker to exit.
+const LINT_POLL_MS = 2000;
+// Reserves memory for desk's own lint of a batch base (the base gate's, the baseline's), so it waits for
+// room beside the workers as one of them would. It takes a worker's share or the ceiling over the worker
+// cap, whichever is more: at a cap of 1 it runs beside no worker. `wait` is the seconds it may wait
+// (Infinity: until there is room), and `say` gets a line naming who holds the budget as it starts to
+// wait; in shadow it never waits, and the line says what on would have done.
+// -> { id } once reserved, { refused } where `wait` ran out, or {} where nothing is reserved and the lint
+//    runs as it is (the kind off, no ceiling, or the broker failing, which `say` is told).
+/** @param {{ env: any, cap: number, weight?: number | null, label: string, wait?: number, say?: (line: string) => void }} o */
+export function reserveForLint({ env, cap, weight = null, label, wait = 0, say = () => {} }) {
+  const pool = memPool({ env, cap, weight });
+  if (pool.unreadable) { say(`${label}: leases were unreadable (${pool.unreadable}), so it runs without a memory reservation`); return {}; }
+  if (pool.mode === 'off' || pool.ceiling == null) return {};
+  const units = Math.max(pool.share, memShare(pool.ceiling, cap));
+  const asks = `${units}G of the ${pool.ceiling}G memory ceiling`;
+  try {
+    const r = acquire({ kind: 'mem', key: 'base lint', units, ttl: WORKER_TTL, label, pid: process.pid, wait },
+      { env, mode: pool.mode, poll: LINT_POLL_MS, onWait: (why) => say(`${label} waits for ${asks}: ${why}`) });
+    if (!r.lease) return { refused: `${label} asked for ${asks} and ${r.why}` };
+    if (r.why) say(`${label} would have waited for ${asks} (${r.why})`);
+    return { id: r.lease.id };
+  } catch (e) {
+    say(`${label}: the lease broker failed (${e.message}), so it runs without a memory reservation`);
+    return {};
+  }
+}
+// Gives a lint's reservation back; one that cannot be given back lapses when this process exits.
+export function releaseLint({ env, id }) {
+  if (id) try { release(id, process.pid, { env }); } catch { /* lapses with this process */ }
 }
 
 // Hands reservation `id` from the pass to the worker's process. -> null, or why it stays with the pass.
