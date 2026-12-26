@@ -317,7 +317,7 @@ export function claimLive(c, now = Date.now()) {
 //   ceiling   the machine's memory ceiling (machineCeiling), or null: with one, each running worker
 //             counts its repo's weight against it as well as one against the cap, and both must hold
 //   weight    this repo's workerWeight; weightOf another repo's GB per worker by its slug
-//   sideOf    another repo's running blind audits and shadow reviews by its slug, which belong to no
+//   sideOf    another repo's running blind audits, shadow reviews and claimed runs by its slug, which belong to no
 //             batch's queue: counted once per repo (none where `running` covers it, `slug` this repo's,
 //             or where a queue of it cannot be read and its cap already stands for all it runs)
 // -> { room, line }   room is Infinity with no machine total

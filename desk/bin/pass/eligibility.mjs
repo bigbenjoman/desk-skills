@@ -294,11 +294,12 @@ const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
 // profile its worker cap is a hard limit across every repo (machineBudget), and the repo's §3b cap is
 // shared by all its batches (repoBudget). Snapshot, beside planOf's:
 //   running       this batch's running tickets, and ownBaseFix 1 while its base conflict fix runs
-//   auditWorkers  the repo's blind audits running (levers-audit.mjs), which belong to no batch's queue
+//   auditWorkers  the repo's blind audits, shadow reviews and claimed runs (pass.mjs repoSideOf), which
+//                 belong to no batch's queue
 //   baseWanted    whether a base worker with no ticket to spawn wants its one slot
 //   auditWanted   whether a blind audit due in the repo wants its one slot, within the batch's own number
 //   machineProfiled  whether there is a machine profile; repoCaps each repo's §3b cap, by slug
-//   repoSides     each other repo's running audits and shadow reviews, by slug (pass.mjs repoSideOf)
+//   repoSides     each other repo's audits, shadow reviews and claimed runs, by slug (pass.mjs repoSideOf)
 //   machineCeiling   the machine profile's memory ceiling, or null; weight this repo's workerWeight and
 //                    repoWeights each other repo's GB per worker, by slug (borrow.mjs)
 //   otherRepos    every other queue (borrow.mjs otherQueues), and repoBatches this repo's other batches

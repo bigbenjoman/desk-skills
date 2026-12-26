@@ -137,6 +137,12 @@ sl_claim running fix/SL-3; sl_pass
 check "a handoff held as it starts gives its slot back: the fresh ticket after it starts" \
   'echo "$out" | grep -qF "SL-3: its independent review at" && [ "$(spawns_of SL-3)" = 0 ] && [ "$(field SL-3 handoff)" = "\"pending\"" ] && [ "$(spawns_of SL-4)" = 1 ]'
 q set SL-3 state=done; q set SL-4 state=done session_id=null
+# A claimed run fills one of the repo's workers: with it and batch X-1's one, a cap of two leaves no room.
+sl_config '1 / 2'; q add SL-5; q set SL-5 state=triaged lane=A branch=fix/SL-5
+sl_claim running fix/SL-9; sl_pass
+check "a claimed run counts against the worker cap" '[ "$(spawns_of SL-5)" = 0 ] && [ "$(field SL-5 state)" = "\"triaged\"" ]'
+sl_claim ended fix/SL-9; sl_pass
+check "and once its claim ends the ticket starts" '[ "$(spawns_of SL-5)" = 1 ]'
 rm -rf "$HOME/.desk-autopilot/machine/claims"
 export DESK_QUEUE="$SLQ" DESK_AUTOPILOT_STATE="$SLS"
 

@@ -1,6 +1,6 @@
 // suite: independent activity (a review or checks of a held ticket's commit: what is due, what one run may record, and what the pass starts)
 // layer: L2
-// covers: desk/bin/independent-activity.mjs desk/bin/pass/independent-run.mjs desk/bin/run-claims.mjs
+// covers: desk/bin/independent-activity.mjs desk/bin/pass/claim-slots.mjs desk/bin/pass/independent-run.mjs desk/bin/run-claims.mjs
 // Recorded facts replayed through the command line with every tool a run could reach made a fake that logs
 // itself; then runs under real claims on scratch repositories, their command a made-up reviewer; then the
 // pass's step with its logins and its process stood in for. Nothing reaches a model, GitHub or a real login.
@@ -22,6 +22,7 @@ const setMode = (v) => writeFileSync(CONFIG, `## 3b. Limits\n| Field | Value |\n
 setMode('on');
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'independent-activity.mjs');
 const { answerAt, frozenHead, runActivity } = await import(BIN);
+const { claimSlots } = await import('../desk/bin/pass/claim-slots.mjs');
 const { buildersOf, independentStep, independentWait, reviewerNow, withAnswers } = await import('../desk/bin/pass/independent-run.mjs');
 const { checksBox } = await import('../desk/bin/pass/codex-checks.mjs');
 const { acknowledge, branchHead, claimOn, readClaims, recover, reserve, runningOf } = await import('../desk/bin/run-claims.mjs');
@@ -334,6 +335,12 @@ function step(r, tickets, { reads = {}, hold = { type: 'seven_day' }, full = () 
   const live = reserve({ ...specOf(r), ticket: r.key, runs: join(r.at, 'runs'), slots: { process: 1, test: 0 }, read_only: true }, { read: readFor(r) });
   acknowledge(live.token);
   t('its coding session waits while the review runs', [independentWait(row(r), 'Acme/Widgets')?.includes('review at'), independentWait(row(r, { branch: 'other' }), 'acme/widgets')], [true, null]);
+  const slug = r.ledger.split('/').at(-1);
+  const q = (o) => () => [{ slug, q: { tickets: { [r.key]: { key: r.key, ...o } } } }];
+  const session = readClaims().claims.find((c) => c.branch === r.branch && c.state === 'running').session;
+  t('the slot its claim holds is counted for its repo alone, and not beside its own running ticket', [
+    claimSlots(slug, { queues: q({ state: 'triaged', session_id: session }) }), claimSlots('acme__other', { queues: q({}) }), claimSlots(slug, { queues: q({ state: 'running', session_id: session }) })], [1, 0, 0]);
+  t('with no claim nothing is read', claimSlots(slug, { dir: join(T, 'no-claims'), queues: () => { throw new Error('read'); } }), 0);
   t('and one review at a time runs on this computer', (() => { const b = repo(); runsLine(b, 'claude'); const s = step(b, [row(b)]); return [s.started.length, s.lines[0].includes(`(${r.key} review, running)`)]; })(), [0, true]);
   setMode('off');
   t('rolled back, no coding session waits on one', independentWait(row(r), 'acme/widgets'), null);

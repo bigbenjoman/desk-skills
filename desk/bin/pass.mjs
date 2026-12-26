@@ -744,6 +744,7 @@ import {
 } from './pass/causes.mjs';
 import { endCheckClaims } from './pass/check-claims.mjs';
 import { childEnv } from './pass/child-reads.mjs';
+import { claimSlots } from './pass/claim-slots.mjs';
 import { PASS_CLOCK } from './pass/clock.mjs';
 import {
   advanceCloud,
@@ -6096,11 +6097,10 @@ if (((BORROW.on || COUNT_MACHINE || SIBLINGS) && concurrency > 0 && lockWanted &
 }
 // Read under the lock when it was taken; without it the count may race another pass, and says so. Once counted, the slots it may take are claimed on the queue and the machine-wide lock let go, the repo's kept (borrow.mjs takeSlotLocks; claimSlots below SLOTS).
 const otherRepos = COUNT_MACHINE || borrowLock || SIBLINGS ? withUnstarted(otherQueues({ self: QUEUE_FILE })) : [];
-// A repo's blind audits and shadow reviews running: workers that belong to no batch's queue, which its
+// A repo's blind audits, shadow reviews and claimed runs: workers that belong to no batch's queue, which its
 // passes count against its §3b cap (borrow.mjs otherBatches' `sideOf`).
 function repoSideOf(slug) {
-  const n = (f) => { try { return f(slug); } catch { return 0; } };
-  return n(auditsRunning) + n(shadowsRunning);
+  return [auditsRunning, shadowsRunning, claimSlots].reduce((n, f) => { try { return n + f(slug); } catch { return n; } }, 0);
 }
 // Each other repo's, by slug, for the machine budget (borrow.mjs machineBudget's `sideOf`); this repo's
 // are the snapshot's `auditWorkers`.
@@ -6211,7 +6211,7 @@ const SLOTS_SNAP = {
   // This batch's own base conflict fix is a running worker too, as other batches count it (borrow.mjs).
   ownBaseFix: fresh.base_fix?.running ? 1 : 0,
   // So are the repo's blind audits (levers-audit.mjs), which belong to no batch's queue.
-  // And its shadow reviews of cloud verdicts (shadow-review.mjs).
+  // And its shadow reviews of cloud verdicts (shadow-review.mjs) and claimed runs (pass/claim-slots.mjs).
   auditWorkers: repoSideOf(REPO_SLUG),
   // A base conflict fix, epic review or promotion check try due with no ticket to spawn still wants its one slot.
   baseWanted: !!(gateFixDue || epicReviewDue || promotionChecksDue),
