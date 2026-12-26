@@ -3,8 +3,9 @@
 // covers: desk/bin/model-router-activity.mjs desk/bin/model-router.mjs
 // Hand-written policies, snapshots and ticket facts: what software does, the static order, each gate's
 // refusal, and when a held activity is worth checking again. Nothing is read or sent.
-import { activitiesOf, evaluateActivities, makerOf } from '../desk/bin/model-router-activity.mjs';
+import { activitiesOf, evaluateActivities } from '../desk/bin/model-router-activity.mjs';
 import { ACTIVITIES, checkPolicy, sensitivityOf, takeSnapshot } from '../desk/bin/model-router.mjs';
+import { makerOf } from '../desk/bin/models-common.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };

@@ -370,6 +370,38 @@ for (const [what, out, extra] of [
   t('DS-1831 AC1 and the worker is given its attempt', rec.spawns[0].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
 }
 
+// A review that ran while the ticket waited is in its Stage 4b briefing at that commit only, and its
+// session waits while one still runs.
+{
+  const { state, wt } = dirs();
+  const git = (...a) => execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'task/DS-21-x');
+  git('commit', '-q', '--allow-empty', '-m', 'one');
+  const was = { DESK_CONFIG: process.env.DESK_CONFIG, DESK_LEASE_DIR: process.env.DESK_LEASE_DIR };
+  Object.assign(process.env, { DESK_CONFIG: join(state, 'config.md'), DESK_LEASE_DIR: join(state, 'machine') });
+  writeFileSync(join(state, 'config.md'), '## 3b. Limits\n| Field | Value |\n|---|---|\n| Independent activity during a hold | `on` |\n');
+  for (const d of ['handoffs', 'independent', 'machine/claims']) mkdirSync(join(state, d), { recursive: true });
+  writeFileSync(join(state, 'handoffs', 'DS-21.json'), j({ ticket: 'DS-21', criteria: ['AC1: it works'] }));
+  const head = git('rev-parse', 'HEAD');
+  writeFileSync(join(state, 'independent', 'DS-21.review.json'), j({ v: 1, key: 'DS-21', activity: 'review', head, answer: 'NO FINDINGS' }));
+  const start = async () => {
+    const { ctx, rec } = spawnCtx(state);
+    await spawnHandoff(ctx, { key: 'DS-21', worktree: wt, branch: 'task/DS-21-x', handoff_stage: '4b' }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+    return { rec, seat: rec.spawns.length ? readFileSync(join(state, 'briefings', 'DS-21.md'), 'utf8').includes(`codex: ran at ${head}`) : null };
+  };
+  const claims = (list) => writeFileSync(join(state, 'machine', 'claims', 'claims.json'), j({ v: 1, epoch: 1, claims: list }));
+  const live = { id: 'C-1', epoch: 1, repo: 'o/r', repo_dir: state, branch: 'task/DS-21-x', ticket: 'DS-21', activity: 'review', head, pr: null, session: 's', worktree: wt, runs: 'x', pool: null, debit: {}, slots: { process: 1, test: 0 },
+    read_only: true, state: 'running', owner: { pid: 1, start: 'x' }, expires_at: new Date(Date.now() + 60_000).toISOString() };
+  claims([live]);
+  const held = await start();
+  t('DS-1869 its session waits while a review of its branch runs', j([held.rec.spawns.length, held.rec.waits[0]?.[1].includes('is still running')]), '[0,true]');
+  claims([]);
+  t('DS-1869 its briefing has the review of its commit', (await start()).seat, true);
+  git('commit', '-q', '--allow-empty', '-m', 'two');
+  t('DS-1869 AC2 and not once the head has moved', (await start()).seat, false);
+  for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+}
+
 // A handoff the usage-limit fallback order started on another vendor says so on its line.
 {
   const { state, wt } = dirs();

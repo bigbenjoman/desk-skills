@@ -10,12 +10,15 @@
 // A claim: { id, epoch, repo, repo_dir, branch, ticket, activity, head, revision, pr, session, worktree,
 // runs, pool, debit: { <window>: units }, slots: { process, test }, state, owner: { pid, start }, group,
 // reserved_at, expires_at, acked_at, why, ended_at, outcome, spend, result }. Its token is `<id>:<epoch>`.
+// `pool` is null, and its debit empty, for a run that calls no model. `read_only` marks one that writes nothing
+// to its branch or worktree (independent-activity.mjs).
 //
 //   reserved     taken, its run not yet up. Its owner is the process that took it
 //   running      its run said it is up. Its owner is the process renewing it, every RENEW_MS
 //   reconciling  past its TTL: recover() is reading what became of it
 //   held         what became of it is not known, or a person must look. It still holds everything
-//   ended        done, denied, never_started or released
+//   ended        done, denied, never_started, released, or abandoned: a read-only one whose run stopped
+//                without a result, all its debit counted as spent
 //
 // Every state but ended holds the branch, the debit and the slots, whatever the clock says: an expiry
 // starts recover(), and never frees anything by itself. The supervisor runs recover() each tick
@@ -38,7 +41,7 @@
 //   run-claims.mjs list [--json]                         the claims that hold something, or whose spend is not known
 //
 // Exit 0 done, 2 usage, 3 refused, 4 the claims cannot be read; `run` exits with its command's code.
-// Nothing in Desk reserves a claim yet: starting runs under them is a switch of its own.
+// Only independent-activity.mjs reserves one: starting coding runs under them is a switch of its own.
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -85,7 +88,7 @@ const no = (why) => ({ ok: false, why });
 const STATES = ['reserved', 'running', 'reconciling', 'held', 'ended'];
 const holding = (c) => c.state !== 'ended';
 const isClaim = (c) => isObject(c) && text(c.id) && isCount(c.epoch) && STATES.includes(c.state) && text(c.repo) && text(c.repo_dir) && text(c.branch)
-  && isSha(c.head) && text(c.pool) && isSpend(c.debit) && isCount(c.slots?.process) && isCount(c.slots?.test) && Number.isInteger(c.owner?.pid)
+  && isSha(c.head) && (text(c.pool) || c.pool === null) && isSpend(c.debit) && isCount(c.slots?.process) && isCount(c.slots?.test) && Number.isInteger(c.owner?.pid)
   && Number.isFinite(Date.parse(c.expires_at)) && (c.state !== 'ended' || (Number.isFinite(Date.parse(c.ended_at)) && (c.spend === null || isSpend(c.spend))));
 
 // The claims in lease folder `dir`, read without a lock. Throws ClaimStoreError where they cannot be read, and
@@ -146,17 +149,18 @@ function taken(claims, id, w) {
 }
 
 function wantProblem(w) {
-  const missing = ['repo', 'repo_dir', 'branch', 'ticket', 'activity', 'revision', 'session', 'worktree', 'runs', 'pool'].filter((k) => !text(w?.[k]));
+  const missing = ['repo', 'repo_dir', 'branch', 'ticket', 'activity', 'revision', 'session', 'worktree', 'runs', ...(w?.pool === null ? [] : ['pool'])].filter((k) => !text(w?.[k]));
   if (missing.length) return `it names no ${missing.join(', ')}`;
   if (!isSha(w.head)) return 'its head is not a full commit SHA';
-  if (!isSpend(w.debit) || !Object.keys(w.debit).length) return 'its debit gives no units for any window of its pool';
+  const debits = isSpend(w.debit) ? Object.keys(w.debit).length : null;
+  if (w.pool === null ? debits !== 0 : !debits) return w.pool === null ? 'it names no pool, and its debit is not empty' : 'its debit gives no units for any window of its pool';
   if (!isCount(w.slots?.process) || w.slots.process < 1 || !isCount(w.slots?.test)) return 'its slots are not whole numbers, at least one process';
   if (w.pr != null && !(isCount(w.pr) && w.pr > 0)) return 'its PR is not a PR number';
   return null;
 }
 
 // Takes one claim for `asked` ({ repo, repo_dir, branch, ticket, activity, head, revision, session, worktree,
-// runs, pool, debit, slots, pr? }), owned by process `pid` until its run acknowledges it. `read(claims)`
+// runs, pool, debit, slots, pr?, read_only? }), owned by process `pid` until its run acknowledges it. `read(claims)`
 // gives the facts as they are now and is called inside both locks: { head, revision, pool: { id, windows:
 // [{ window, free, observed_at }] }, slots: { process, test } }, `slots` those this computer has for claims.
 // A fact that is missing, or not what `asked` was decided on, refuses it and changes nothing.
@@ -177,10 +181,11 @@ export function reserve(asked, { read, pid = process.pid, dir, now = Date.now(),
     try { f = read(store.claims); } catch (e) { return no(`the facts it rests on could not be read (${String(e.message).split('\n')[0]})`); }
     if (f?.head !== want.head) return no(`${want.branch} is at ${f?.head?.slice(0, 9) ?? 'no commit that could be read'}, not ${want.head.slice(0, 9)}`);
     if (f.revision !== want.revision) return no(`it was decided on revision ${want.revision}, and ${f.revision ?? 'none'} is in force`);
-    if (f.pool?.id !== want.pool || !f.pool.windows?.length) return no(`pool ${want.pool} has no reading`);
-    const unnamed = Object.keys(want.debit).filter((w) => !f.pool.windows.some((x) => x.window === w));
+    const windows = want.pool === null ? [] : f.pool?.id === want.pool ? f.pool.windows ?? [] : [];
+    if (want.pool !== null && !windows.length) return no(`pool ${want.pool} has no reading`);
+    const unnamed = Object.keys(want.debit).filter((w) => !windows.some((x) => x.window === w));
     if (unnamed.length) return no(`pool ${want.pool} has no ${unnamed.join(', ')} window`);
-    for (const w of f.pool.windows) {
+    for (const w of windows) {
       if (!Number.isFinite(w.free) || !Number.isFinite(Date.parse(w.observed_at))) return no(`pool ${want.pool}'s ${w.window} window has no reading that stands`);
       if (!(w.window in want.debit)) return no(`its debit says nothing of pool ${want.pool}'s ${w.window} window`);
       const left = w.free - taken(store.claims, want.pool, w);
@@ -196,7 +201,7 @@ export function reserve(asked, { read, pid = process.pid, dir, now = Date.now(),
     store.epoch += 1;
     const c = { id: `C-${randomBytes(5).toString('hex')}`, epoch: store.epoch, repo: want.repo, repo_dir: want.repo_dir, branch: want.branch, ticket: want.ticket, activity: want.activity,
       head: want.head, revision: want.revision, pr: want.pr ?? null, session: want.session, worktree: want.worktree, runs: want.runs, pool: want.pool, debit: { ...want.debit },
-      slots: { process: want.slots.process, test: want.slots.test }, state: 'reserved', owner: { pid, start }, group: null, reserved_at: iso(now), expires_at: iso(now + TTL_MS), acked_at: null, why: null };
+      slots: { process: want.slots.process, test: want.slots.test }, ...(want.read_only === true ? { read_only: true } : {}), state: 'reserved', owner: { pid, start }, group: null, reserved_at: iso(now), expires_at: iso(now + TTL_MS), acked_at: null, why: null };
     store.claims.push(c);
     log('reserve', c, { pool: c.pool, debit: c.debit, slots: c.slots, owner: c.owner });
     return { ok: true, claim: c, token: tokenOf(c) };
@@ -329,7 +334,7 @@ function git(c, ...args) {
   if (why) throw new Error(`git not run: ${why}`);
   return String(execGit('git', ['-C', c.worktree, ...args], { ...GIT, alone: true, timeout: args[0] === 'ls-remote' ? ORIGIN_MS : LOCAL_GIT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).trim();
 }
-const branchHead = (c) => git(c, 'rev-parse', '--verify', `refs/heads/${c.branch}^{commit}`);
+export const branchHead = (c) => git(c, 'rev-parse', '--verify', `refs/heads/${c.branch}^{commit}`);
 const attempt = (fn) => { try { return fn(); } catch { return 'unknown'; } };
 
 // What claim `c`'s run left: { run (runningOf), started (its session has a start record), worktree (`clean`
@@ -352,9 +357,11 @@ export function evidenceOf(c, { running = runningOf } = {}) {
 }
 
 // What evidence `e` (evidenceOf) makes of expired claim `c`: an acknowledged run still renewing goes on
-// under the same epoch, one proved never to have started ends with nothing spent, and all else is held.
-//   -> { state, why }
+// under the same epoch, one proved never to have started ends with nothing spent, and all else is held. A
+// read-only one with nothing left running can have left nothing to look at, so it ends too.
+//   -> { state, why, outcome?, spend? }
 function verdictOf(c, e) {
+  if (c.read_only && e.run === 'gone') return { state: 'ended', why: null, ...(c.acked_at ? { outcome: 'abandoned', spend: { ...c.debit } } : {}) };
   if (c.acked_at) {
     if (e.run === 'owner') return { state: 'running', why: null };
     return { state: 'held', why: { orphan: 'its command still runs with nobody renewing it', gone: 'its run stopped without giving a result', unknown: 'whether it still runs could not be read' }[e.run] };
@@ -389,12 +396,12 @@ export function recover({ dir, now = Date.now, evidence = evidenceOf } = {}) {
         if (!['reconciling', 'held'].includes(c.state)) return no('settled meanwhile');
         const v = verdictOf(c, e);
         if (v.state === c.state && v.why === c.why) return no('as it was');
-        if (v.state === 'ended') end(c, now(), 'never_started', {});
+        if (v.state === 'ended') end(c, now(), v.outcome ?? 'never_started', v.spend ?? {});
         else Object.assign(c, v, v.state === 'running' ? { expires_at: iso(now() + TTL_MS) } : {});
         log(v.state === 'ended' ? 'release' : v.state === 'held' ? 'hold' : 'adopt', c, { evidence: e, ...(v.why ? { why: v.why } : {}) });
         return { ok: true, claim: c };
       });
-      if (r.ok) lines.push(`claims: ${nameOf(r.claim)} on ${r.claim.branch} ${{ running: 'goes on', ended: 'never started, so all it held is free', held: `is held: ${r.claim.why}` }[r.claim.state]}`);
+      if (r.ok) lines.push(`claims: ${nameOf(r.claim)} on ${r.claim.branch} ${{ running: 'goes on', ended: r.claim.outcome === 'abandoned' ? 'stopped without a result, so its branch is free' : 'never started, so all it held is free', held: `is held: ${r.claim.why}` }[r.claim.state]}`);
     } catch (e) { lines.push(`claims: ${nameOf(seen)} could not be reconciled, still holds all it took, and is tried again: ${String(e.message).split('\n')[0]}`); }
   }
   return lines;
@@ -409,20 +416,20 @@ export const claimOn = ({ repo, pr, sha, branch = null }, { dir } = {}) => readC
 // ---- the command line ----------------------------------------------------------------------------------
 // The facts `want` is checked against (reserve's read): the branch's head from its worktree, the pool and the
 // revision from `owner`'s Models snapshot (models-store.mjs), and the slots of this computer's worker cap and
-// lock less the workers running outside any claim.
-async function factsFor(want, owner) {
+// lock less the workers running outside any claim. One that calls no model needs no snapshot.
+export async function factsFor(want, owner) {
   const [{ readModels }, { machineCap, otherQueues, runningIn }, E] = await Promise.all([import('./models-store.mjs'), import('./borrow.mjs'), import('./desk-env.mjs')]);
   return (claims) => {
-    const m = readModels(owner);
-    if (m.state !== 'current') throw new Error(`${owner}'s Models snapshot is ${m.state}`);
-    const pool = m.pools.find((p) => p.id === want.pool);
+    const m = want.pool === null ? null : readModels(owner);
+    if (m && m.state !== 'current') throw new Error(`${owner}'s Models snapshot is ${m.state}`);
+    const pool = m?.pools.find((p) => p.id === want.pool);
     const sessions = new Set(claims.filter(holding).map((c) => c.session));
     const loose = otherQueues({}).reduce((n, o) => {
       if (o.error) throw new Error(o.error);
       return n + runningIn(o.q) - Object.values(o.q.tickets ?? {}).filter((t) => t?.state === 'running' && sessions.has(t.session_id)).length;
     }, 0);
     const cap = machineCap();
-    return { head: branchHead(want), revision: String(m.rev),
+    return { head: branchHead(want), revision: m ? String(m.rev) : want.revision,
       pool: pool && { id: pool.id, windows: pool.windows.map((w) => ({ window: w.window, observed_at: w.observed_at, free: w.stale || w.used == null || w.limit == null ? null : w.limit - w.used })) },
       slots: { process: cap == null ? null : Math.max(0, cap - Math.max(0, loose)), test: E.testLockSlots() } };
   };

@@ -280,6 +280,14 @@ re-running a ticket from scratch.
   return under ADVANCED (`fallback: ...`) and records the state in `fallback-state.json`, with the
   login the limit is on. Once the default is another login, that record and a `usage_hold` naming the
   old one hold nothing: the next pass writes the record lifted and clears the hold.
+- **A review or checks can go on while a limit holds coding.** With config §3b "Independent activity
+  during a hold" at `on` (unset is `off`), a pass starts a Codex review of the committed head of a
+  ticket waiting at Stage 4b, or the §4 Pre-push checks on it, one at a time and never by a coding
+  worker (`independent-activity.mjs`). It says so as `independent activity: started …`, or why none
+  was. The answer reaches that ticket's Stage 4b session only at the same commit; a head that moved,
+  or a claim that passed to another run, drops it. One refused before it started (no room in its pool,
+  or no machine worker cap set) waits 30 minutes, and what else is due starts meanwhile. Resumes and fix tries still wait. Each run logs one
+  line in `independent/runs.log` in the state directory.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before
   left, of a login set aside at its limit or of a ticket waiting to move to another login, is
   cleared, and that ticket resumes its own session on its own login, as a paused worker does.

@@ -176,6 +176,24 @@ for (const [name, ack, evidence, why] of [
   t('AC2 one proved never to have started ends with nothing spent, and frees what it held', [states(dir), claims(dir)[0].outcome, take(dir, {}, pool(10), NOW + 5 * MIN).ok, claims(dir).at(-1).epoch], [['T-1:ended'], 'never_started', true, 2]);
 }
 {
+  // A run that writes nothing to its branch leaves nothing for a person to look at.
+  const dir = lease(), only = { read_only: true };
+  expired(dir, only, true);
+  const lines = recoverAt(dir, { run: 'gone' });
+  t('DS-1869 a read-only run that stopped with no result frees its branch, all its debit still counted', [states(dir), claims(dir)[0].outcome, claims(dir)[0].spend, lines[0].includes('stopped without a result'), said(take(dir, { activity: 'fix' }, pool(15), NOW + 5 * MIN), '5 left')], [['T-1:ended'], 'abandoned', { week: 10 }, true, true]);
+  t('DS-1869 and may be tried again', take(dir, only, {}, NOW + 5 * MIN).ok, true);
+  for (const run of ['orphan', 'unknown']) {
+    const held = lease();
+    expired(held, only, true);
+    recoverAt(held, { run });
+    t(`DS-1869 one whose run reads ${run} is held like any other`, states(held), ['T-1:held']);
+  }
+  const free = lease(), none = { pool: null, debit: {}, slots: { process: 1, test: 1 } };
+  const got = take(free, none, { pool: undefined });
+  t('DS-1869 a run that calls no model takes a claim with no pool, and its slots', [got.ok, got.claim.pool, said(take(free, { ...none, ...other(2) }, { pool: undefined }), '0 of 1 test slots')], [true, null, true]);
+  t('DS-1869 but no debit without a pool, nor a pool without a debit', [said(take(free, { ...none, ...other(3), debit: { week: 1 } }), 'names no pool'), said(take(free, other(3, { debit: {} })), 'gives no units'), said(take(free, other(3, { pool: '' })), 'names no pool')], [true, true, true]);
+}
+{
   // Evidence that throws keeps only its own claim waiting.
   const dir = lease();
   expired(dir); expired(dir, other(2));
