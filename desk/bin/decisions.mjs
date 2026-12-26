@@ -90,6 +90,16 @@ export function triageCalls(rec) {
   return { ask, taken };
 }
 
+// The questions of a triage record not yet split that wait for the person only for want of a recommendation
+// triage could defend: a take category, and no criterion reserving the call. triage.sh keeps them on the
+// record as `unreserved`, since a split record's questions no longer say their category.
+export const unreservedQuestions = (rec) => (Array.isArray(rec?.unknowns) ? rec.unknowns : [])
+  .filter((u) => u && typeof u === 'object' && TAKE_CATEGORIES.includes(u.category) && (u.reserved === undefined || u.reserved === false))
+  .flatMap((u) => triageCalls({ unknowns: [u] }).ask);
+// A split triage record's open questions on a topic reserved for the person: every one but those it keeps as
+// `unreserved`, so one of no known category counts as reserved.
+export const reservedQuestions = (rec) => triageCalls(rec).ask.filter((q) => !(Array.isArray(rec?.unreserved) ? rec.unreserved : []).includes(q));
+
 // One ticket's calls and checks from a decision log as digest.mjs readDecisions splits it, each taken
 // call with the person's override applied: `chose` is the override's, `was` the call triage or a worker
 // took, `by` who overrode it.

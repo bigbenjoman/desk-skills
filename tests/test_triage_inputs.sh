@@ -98,6 +98,8 @@ check "DS-613 AC3: the prompt says a call a criterion reserves for the person's 
   'P0 | grep -qF "A call an acceptance criterion reserves for the person'"'"'s record is asked, not taken" && P0 | grep -qF "\"reserved\": <true only for a call a criterion reserves for the user'"'"'s record>"'
 check "DS-394 AC2/AC3: the record keeps only the questions for the user in unknowns, as strings" \
   '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "[\"a plain question\",\"what does the pro tier cost?\",\"keep the old export?\"]" ]'
+check "DS-1815 AC1: and says which of them is on no reserved topic, left open only for want of a recommendation" \
+  '[ "$(lc -c .unreserved)" = "[\"keep the old export?\"]" ]'
 check "DS-394 AC2: the call taken on its recommendation goes to decided" \
   '[ "$(lc -c .decided)" = "[{\"question\":\"which retry backoff?\",\"options\":[\"fixed\",\"exponential\"],\"chose\":\"exponential\",\"category\":\"engineering\"}]" ] && [[ "$out" == *"took 1 call(s) on their recommendation"* ]]'
 check "DS-394 AC4: the prompt says already met is verify-only, proved with tests, and never an unknown" \
@@ -185,6 +187,11 @@ rm -f "$STUB_LOG".*
 out=$(LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
 check "DS-823 AC1: triaging again carries them again, never twice" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(lc ".unknowns | length")" = 1 ] && [ "$(lc ".ben_steps | length")" = 1 ]'
+check "DS-1815 AC2: one the earlier record had on a reserved topic stays reserved" '[ "$(lc -c .unreserved)" = "[]" ]'
+rm -f "$STUB_LOG".*; earlier ",\"unreserved\":[\"$EQ\"]"
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1815 AC1: one it had on no reserved topic is carried as that" \
+  '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "$(jq -cn --arg q "$EQ" "[\$q]")" ] && [ "$(lc -c .unreserved)" = "$(lc -c .unknowns)" ]'
 rm -f "$STUB_LOG".*; earlier
 out=$(LC_STUB_LANE=A LC_STUB_NOREC=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 rm -f "$STUB_LOG".*

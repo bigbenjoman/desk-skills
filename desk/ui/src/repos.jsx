@@ -10,10 +10,11 @@ import { Hold, ResourceStamp } from './loading.jsx';
 import { fullName, TicketLink } from './frame.jsx';
 import { useKept } from './kept.js';
 import { useMoved, useRead } from './connection.jsx';
-import { inboxRepoPath, ticketPath } from './routes.js';
+import { inboxRepoPath, mapAt, ticketPath } from './routes.js';
 import { useHoverPreload } from './preload.js';
 import { Queue, passLine } from './queue.jsx';
 import { TEXT } from './ticket.jsx';
+import { UnblockMap } from './unblock.jsx';
 
 const DASH = <span className="text-muted-fg">–</span>;
 const COLS = ['Repo', 'Last pass', 'Run', 'Ready', 'Merging', 'Wait', 'Needs you', 'Done', 'Workers'];
@@ -275,7 +276,9 @@ export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }
   );
 }
 
-// /repos is the table, /repos/<id> one repo's Queue.
+// /repos is the table, /repos/<id> one repo's Queue, /repos/<slug>/map its unblock map.
 export function ReposRoute(props) {
+  const map = mapAt(props.path);
+  if (map) return <UnblockMap key={map.slug} {...props} slug={map.slug} at={map.at} />;
   return props.path === '/repos' ? <Repos {...props} /> : <Queue {...props} />;
 }

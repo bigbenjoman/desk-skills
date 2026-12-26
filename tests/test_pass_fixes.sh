@@ -351,6 +351,20 @@ check "DS-850 AC2 a red main is one line for the batch, naming the check, its ru
   '! echo "$out" | grep -q "FB-4: BASE RED" && echo "$red" | grep -qF "main is red: \"Lint\" (run https://github.com/acme/widgets/actions/runs/77) failed" && echo "$red" | grep -qF "The last merges desk made: #802 (FB-0), #801." && echo "$red" | grep -qF "It holds #813 (FB-4)."'
 check "DS-850 AC5 with no grant for a base worker, no repair is started, and the line says no ticket in the batch owns it, apart from WAITING ON YOU" \
   'echo "$red" | grep -qF "The repair is a change on main that no ticket in the batch owns, so it is not one of your own steps" && [ "$(field base-red-main state)" = null ] && ! printf "%s\n" "$out" | sed -n "/^WAITING ON YOU:/,\$p" | grep -q "main is red"'
+# With the grant, the repair waits on main's current head: its run still going, or passed since the
+# recorded failure, admits none. mainhead <check run>: what main's head HM has of Lint.
+HM=2323232323232323232323232323232323232323
+api "repos/acme/widgets/commits/main" '{"sha":"'"$HM"'","parents":[{"sha":"'"$MB5"'"}]}'
+mainhead(){ api "repos/acme/widgets/commits/$HM/check-runs?filter=latest&per_page=100" '{"total_count":1,"check_runs":[{"name":"Lint",'"$1"',"details_url":null}]}'; }
+mainhead '"status":"in_progress","conclusion":null'
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+check "DS-1952 AC4 main's head has no completed run yet: no repair is admitted, and the pass logs that it waits" \
+  '[ "$(field base-red-main state)" = null ] && printf "%s\n" "$out" | grep -A1 "^RED BASE:" | grep -qF "No repair ticket is admitted yet: main'"'"'s head ${HM:0:12} has no run of \"Lint\" that passed or failed yet, so desk waits for one"'
+mainhead '"status":"completed","conclusion":"success"'
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+check "DS-1952 AC2 AC5 an old failure followed by a newer pass on main's head admits no repair" \
+  '[ "$(field base-red-main state)" = null ] && ! echo "$out" | grep -q "base-red-main port=" && [ "$(jq -r .base_red.repair "$DESK_QUEUE")" = "base-red-main waiting" ]'
+mainhead '"status":"completed","conclusion":"failure"'
 # An earlier red spell's repair left a finished log under the same key: it must not keep this one from starting.
 mkdir -p "$T/state-fb/logs"; printf 'AUTOPILOT_DONE: pr=700 jira=none\n' > "$T/state-fb/logs/base-red-main.log"
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
@@ -360,6 +374,12 @@ q set base-red-main session_id=live-1
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "DS-850 AC4 with the repair running, no second one starts, and (DS-903 AC2) the same red spell sends no second notice" \
   '[ "$(field base-red-main state)" = "\"running\"" ] && ! echo "$out" | grep -q "base-red-main port=" && ! echo "$out" | grep -q "^RED BASE:" && [ "$(jq -r .base_red.check "$DESK_QUEUE")" = Lint ]'
+# A second repair, for one that stalled, waits on main's head the same way.
+q set base-red-main state=failed session_id=null; mainhead '"status":"in_progress","conclusion":null'
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+check "DS-1952 AC4 main's head still going: no second repair is admitted for a stalled one" \
+  '[ "$(jq "[.tickets | keys[] | select(startswith(\"base-red-main\"))] | length" "$DESK_QUEUE")" = 1 ] && echo "$out" | grep -qF "No repair ticket is admitted yet: base-red-main is failed, and main'"'"'s head ${HM:0:12} has no run of \"Lint\""'
+mainhead '"status":"completed","conclusion":"failure"'
 # This spell's repair, its PR closed unmerged and archived: done with, so the key is admitted again. Its
 # reopening marker names an earlier PR (700), so owes #901 nothing.
 q set base-red-main state=done session_id=null result.pr=901 'pr_status={"pr":901,"state":"CLOSED"}' reopening=700

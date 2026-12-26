@@ -213,6 +213,9 @@ const staying = {
   // What the unblock pass would do, and when it last saw a worker (unblock-pass.mjs).
   'unblock-ledger.jsonl': '{"at":"then","root":"r"}\n',
   'unblock-busy.json': '{"at":"then"}\n',
+  // What it last found in the tickets and the open PRs (unblock-fields.mjs, unblock-counters.mjs).
+  'unblock-fields.json': '{"at":"then","read":{},"found":[]}\n',
+  'unblock-counters.json': '{"print":"p","found":[]}\n',
   'ref/acme__web/f.txt': 'a read-only clone is the repo\'s, not a batch\'s\n',
   'batches/OTHER/parks/O-1.json': '{"question":"other batch"}',
 };

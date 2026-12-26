@@ -32,6 +32,7 @@ import { rangeWindow } from './cache-report.mjs';
 import { leverStatesIn } from './levers-auto.mjs';
 import { isStateChange } from './lever-log.mjs';
 import { lockOrderMode, parseLeaseKinds } from './machine.mjs';
+import { plural } from './page-words.mjs';
 
 const DAY_MS = 86_400_000;
 const unset = (v) => v == null || v === 'null';
@@ -206,7 +207,6 @@ export function valueNow(r, env = E) {
   return null;
 }
 
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const spanText = (xs) => (day(xs[0].at) === day(xs.at(-1).at) ? day(xs[0].at) : `${day(xs[0].at)}..${day(xs.at(-1).at)}`);
 
 // Whether window `w` ran with every entry of `reqs` in force: { met, lines }, one line per entry, saying

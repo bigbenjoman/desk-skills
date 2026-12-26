@@ -22,6 +22,7 @@ import {
   turnMs,
 } from '../desk/bin/pass/merge-stall.mjs';
 import { readStalled, runStalls } from '../desk/bin/pass/merge-stall-run.mjs';
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
 import { scratch } from './scratch.mjs';
 import { execFileSync } from 'node:child_process';
@@ -299,6 +300,8 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     why({ heldBy: () => 'available memory holds new workers' }), 'N-1 (Stage 0), N-2 (Stage 3), N-3 (Stage 4b) hold the slots; available memory holds new workers');
   t('DS-1555 AC2 with a slot free, what else holds it is named', why({ holders: [], heldBy: () => 'available memory holds new workers' }), 'available memory holds new workers');
   t('DS-1555 AC2 and with nothing known to hold it, the line says only that it did not start', why({ holders: [] }), 'this pass did not start it');
+  t('DS-1762 one out of credit waits for that, not for a slot', read(sync({ usage_paused: { type: 'credit:vercel-token-pass', resets_at: null } })).map((w) => w.line.split(' to start: ')[1]).join(),
+    "it waits for its subscription's credit");
   const busy = 'its branch fix/DS-1 is 72 commit(s) ahead of origin/fix/DS-1, not pushed';
   t('DS-1686 AC2 passed over for its worktree, the line names the worktree and not the tickets in the slots',
     why({ busyBy: (x) => (x.key === 'DS-1' ? busy : null) }), `its worktree is in use (${busy})`);
@@ -331,13 +334,20 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
 }
 // ---- DS-1920: a pass that reads the driver's record while its loop is still on the PR --------------------
 // Each PR's head, the driver's lines and the times are from the findings and merge-driver.log. The record
-// held only the loop's first line; the hold that ends the loop came up to five seconds after the read.
+// held only the loop's first line; the hold that ends the loop comes seconds after the read, and the log
+// leaves it out where the loop before said the same.
 {
   const behind = (files, ran, first) => `, but main changed ${files} since its checks ran at ${ran}, and it is not next in order (#${first} is first) — HELD, not updated this loop`;
   const cases = [
     [2677, '9a85735bc', '17T14:18:40.469', '17T14:48:07.374', '14:19', behind('CHANGELOG.md, desk/bin/desk-ui.mjs, desk/bin/gh-direct-reads.mjs and 19 more', '0ba181986', 2673)],
     [2818, '8f642ee29', '19T12:54:34.937', '19T14:28:39.163', '14:24', behind('desk/bin/desk-q-model.mjs, desk/bin/desk-q-waits.mjs, desk/bin/evidence.mjs and 10 more', '5cef68f25', 2816)],
     [2821, '669044a81', '19T14:58:19.626', '19T15:39:50.806', '15:29', behind('desk/bin/promises.mjs, docs/guide/autopilot.md, tests/test_promises.mjs', '356662e95', 2817)],
+    [2817, '2abdc84e5', '19T17:01:09.087', '19T17:23:16.989', '17:02', behind('desk/bin/promise-holds.mjs, desk/bin/promises.mjs, docs/guide/autopilot.md and 1 more', '6ad756df7', 2816)],
+    [2820, '2dcf3d0ac', '19T15:04:17.180', '19T17:25:20.435', '16:56', behind('desk/bin/evidence.mjs, desk/bin/promise-holds.mjs, desk/bin/promises.mjs and 4 more', 'd2fdb697f', 2816)],
+    [2832, '39f57c293', '19T19:43:31.762', '19T20:19:17.299', '20:16', behind('desk/bin/desk-ui-jira.mjs, desk/ui/src/App.jsx, desk/ui/src/conversations.jsx and 31 more', 'b31c212e9', 2817)],
+    [2820, '018b9f1e9', '19T19:21:35.137', '19T20:23:16.486', '20:22', behind('desk/bin/borrow.mjs, desk/bin/desk-ui-jira.mjs, desk/bin/mirror/events.mjs and 42 more', 'a14401926', 2817)],
+    [2847, 'd34e6f62e', '20T13:58:58.609', '20T16:25:04.836', '16:04', behind('bin/desk-jira, desk/bin/codex-catalog.mjs, desk/bin/desk-codex.mjs and 12 more', '60840d588', 2843)],
+    [2856, 'aa4ef9a9f', '20T16:36:17.107', '20T19:34:00.897', '19:17', behind('bin/desk-jira, desk-config.md, desk/bin/borrow.mjs and 26 more', 'fd6ceaaa3', 2850)],
   ];
   const day = (s) => Date.parse(`2026-12-${s}Z`);
   const reused = (pr, h, at) => `#${pr} verdict reused at ${h}, read at ${at}Z: its head, checks and merge state are unchanged — no gate reads`;
@@ -346,9 +356,9 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     const lines = [reused(pr, h, verdict)];
     return mergeStalls({ tickets: [ready(`DS-${pr}`, pr, { head })], said: { [pr]: { at: day(at) - 100, lines, prev: [...lines, `#${pr} green at ${h}${tail}`], ...rec } }, seen: { [pr]: { head, since: day(since) } }, now: day(at), green });
   };
-  t('DS-1920 the three read mid-loop are held by what the loop before said of them', j(cases.map((c) => read(c).stalls.length)), j([0, 0, 0]));
-  t('DS-1920 the PR each waits behind keeps its place through such a read', j(cases.map((c) => Object.keys(read(c).seen).filter((k) => k.startsWith('front:')))), j([['front:2673'], ['front:2816'], ['front:2817']]));
-  t('DS-1920 one whose loop before gave no hold either is a stall', j(cases.map((c) => read(c, { prev: [reused(c[0], c[1], c[4])] }).stalls.length)), j([1, 1, 1]));
+  t('DS-1920 DS-1946 each read mid-loop is held by what the loop before said of it', j(cases.map((c) => read(c).stalls.length)), j(cases.map(() => 0)));
+  t('DS-1920 DS-1946 the PR each waits behind keeps its place through such a read', j(cases.map((c) => Object.keys(read(c).seen).filter((k) => k.startsWith('front:')))), j([2673, 2816, 2817, 2816, 2816, 2817, 2817, 2843, 2850].map((n) => [`front:${n}`])));
+  t('DS-1920 DS-1946 one whose loop before gave no hold either is a stall', j(cases.map((c) => read(c, { prev: [reused(c[0], c[1], c[4])] }).stalls.length)), j(cases.map(() => 1)));
   t('DS-1920 nor does a hold of an earlier head account for it', read(cases[0], { prev: ['#2677 red at bbbbbbbbb: test failed'] }).stalls.length, 1);
   t('DS-1920 nor the loop before, once the driver has said nothing for 15 minutes', read(cases[0], { at: day(cases[0][3]) - STALL_MS }).stalls.length, 1);
   const fronts = (line) => Object.keys(read(cases[0], { lines: [reused(...cases[0].slice(0, 2), '14:19'), line] }).seen).filter((k) => k.startsWith('front:'));
@@ -755,6 +765,15 @@ function stallContext(...tickets) {
   t('DS-1798 a head that moved, or a PR closed since, is no longer the stall', j([read({}, { head: HEAD }).changed, read({ state: 'MERGED' }).changed]), j([`its head is ${head.slice(0, 9)}`, 'it is merged']));
   t('DS-1798 DS-1929 a stall\'s head known by nine characters is the head they start', read({}, { head: head.slice(0, 9) }).head, head);
   t('DS-1798 a front with no known head is read at GitHub\'s', read({}, { head: '' }).head, head);
+  // DS-1961: its reviews are read live too, and a read of them that fails is noted on the ticket's PR.
+  const reviews = (r) => {
+    const UNREADS = prUnreads(() => null);
+    const live = readStalled({ E: { configValue: (id) => (id === 'local-review' ? '/desk-review' : null), cacheDir: () => scratch('merge-stall-cache-') }, UNREADS, GH_REPO: 'acme/widgets', main: dir, conflictHandle: 'me',
+      gateLists: () => ({ required: ['tests'], advisory: [] }), lastLine: (s) => s.split('\n').pop(), stateRow: { checks: [] }, shOut: (cmd, a) => (a[0] === 'pr' ? { ok: true, out: JSON.stringify(view) } : r) }, { key: 'K-7' }, { pr: 7, head });
+    return [live.error, [...UNREADS.notes].map(([key, x]) => [key, x.pr, x.why])];
+  };
+  t('DS-1961 AC5 reviews that cannot be read leave GitHub\'s reason in the stall and as the PR\'s failed read', j([reviews({ ok: false, out: 'gh:\nHTTP 502: Bad Gateway' }), reviews({ ok: true, out: '{}' })]),
+    j(['HTTP 502: Bad Gateway', 'GitHub gave no reviews for it'].map((why) => [`its reviews could not be read: ${why}`, [['K-7', 7, why]]])));
   commit('c.txt', now - 86_400);
   t('DS-1798 AC2 a base a day ahead in other files is not stale', j(claims(read())), j([]));
   commit('b.txt', now - 3600);

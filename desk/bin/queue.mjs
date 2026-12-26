@@ -273,8 +273,10 @@ import {
   isBaseRedRepair,
 } from './queue-states.mjs';
 import {
+  admissionsOf,
   archivePath,
   archivedOf,
+  closedByOther,
   isArchived,
   keepPrs,
   mergedPrs,
@@ -1028,6 +1030,8 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
     requeued_fresh: restarting || null,
     // Done by another's PR no longer, once sent back for work of its own.
     spine_check: null, spec_check: null, approved: null, approved_at: null, approved_relayed_from: null, done_by: null,
+    // Nor already fixed, so the tracker close that owed goes with it.
+    ...(t.already_fixed ? { already_fixed: null, tracker_done: null } : {}),
     // Its priority holds (pass.mjs, spawn-order.mjs timedPriorityHold) start over, released ones too.
     priority_holds: null,
     // So does a sweep's wait for its files (pass.mjs, spawn-order.mjs timedSweepWait).
@@ -1444,9 +1448,12 @@ const KEPT_ON_ADMIT = ['added_at', 'placed', 'expedited', 'location', 'pinned', 
 // Admit `key` into `q` from its triage record and save it -> the admit line. `was`, its `queued` entry
 // (added, never admitted), takes the record in place: same slot in the spawn order, same levers pin, the
 // fields KEPT_ON_ADMIT, and, with no holds given, its record's blockers held as intake holds them (holdsFor).
-async function admitRecorded(q, key, { was = null, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false, release = null } = {}) {
+// `over`, the live or archived entry this admit starts over, gives the new one its earlier admission times,
+// and its last round's files move aside, or the AUTOPILOT_DONE in its log would keep any worker from starting.
+// One another ticket's PR closed in another batch is started over here (belongsElsewhere's startOver).
+async function admitRecorded(q, key, { was = null, over = null, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false, release = null } = {}) {
   const r = readTriage(stateDir(), key);
-  const elsewhere = belongsElsewhere(key, r, QUEUE);
+  const elsewhere = belongsElsewhere(key, r, QUEUE, { startOver: true });
   if (elsewhere) throw new Error(elsewhere.why);
   let asked = holds.length + outside.length + mergeAfter.length;
   if (was && !asked && r.blockers?.length) {
@@ -1463,6 +1470,9 @@ async function admitRecorded(q, key, { was = null, by = null, holds = [], outsid
   }
   const said = admitInto(q, key, r, { state: stateDir(), by, holds, outside, mergeAfter, holdSpine, release, pin: was ? was.levers ?? null : undefined });
   if (was) Object.assign(q.tickets[key], Object.fromEntries(KEPT_ON_ADMIT.filter((f) => was[f] != null).map((f) => [f, was[f]])));
+  const before = [...new Set(admissionsOf(over))].sort();
+  if (before.length) Object.assign(q.tickets[key], { first_added_at: before[0], earlier_added_at: before });
+  if (over) rotateRound(key, { answers: true });
   save(q);
   return `admitted ${key}${by ? ` by ${by}` : ''}${was ? ' in place of its queued entry' : ''}: ${said}${r.blockers?.length && !asked ? ` — its own Jira blockers (${r.blockers.map((b) => b.key).join(', ')}) are not applied: hold it with queue.mjs hold if they are in this batch` : ''}`;
 }
@@ -2145,13 +2155,16 @@ switch (cmd) {
       // One parked on a Person-input label makes what the build reads: it holds the build instead.
       if (q.tickets[p] && (!personStepPark(q.tickets[p]) || personInputPark(q.tickets[p]))) throw new Error(`${p} is in this batch: hold ${key} behind it with --hold`);
     }
-    const was = Object.hasOwn(q.tickets, key) ? q.tickets[key] : null;
+    let was = Object.hasOwn(q.tickets, key) ? q.tickets[key] : null;
+    // One done by another ticket's PR, with no work of its own, starts over as a new entry, live or archived.
+    const over = closedByOther(q.tickets[key]) != null ? q.tickets[key] : null;
+    if (over) { delete q.tickets[key]; was = null; }
     if (was && was.state !== 'queued') throw new Error(`${key} is already in the queue (${was.state})`);
     // --queued: only an entry still queued, read under the lock, so one dropped since the caller read it stays dropped.
     if (!was && args.includes('--queued')) throw new Error(`${key} is no longer queued: nothing admitted`);
     const recPath = join(stateDir(), 'triage', `${key}.json`);
     if (!existsSync(recPath)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first`);
-    console.log(await admitRecorded(q, key, { was, by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine'), release: args.includes('--until-release') ? { holder: by } : null }));
+    console.log(await admitRecorded(q, key, { was, over, by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine'), release: args.includes('--until-release') ? { holder: by } : null }));
     break;
   }
 
@@ -2653,7 +2666,8 @@ switch (cmd) {
     // A merge owes the ticket its tracker Done step (pass/tracker-done.mjs): its first, and any later one
     // naming a PR (the last PR on the key, merged after an earlier one), whoever made it. Where the merge
     // driver already moved the ticket (merge-driver.sh close_merged), the step reads it Done and does nothing.
-    if (first || pr != null) t.tracker_done = 'due';
+    // The PR named is then what finished the ticket, not a fix a worker found there before it.
+    if (first || pr != null) Object.assign(t, { tracker_done: 'due' }, t.already_fixed ? { already_fixed: null } : {});
     t.updated_at = new Date().toISOString();
     // One PR can finish several tickets: a ticket done by this PR (done_by, pass/parks.mjs doneByFields) takes
     // its merge time, as blockerThrough reads it, so what is held behind that ticket is released. It gets

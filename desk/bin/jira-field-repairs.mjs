@@ -3,6 +3,7 @@
 // place that decides them. In the Design section, a repeated hand-off line with the same value keeps
 // its last copy, and any other repeated line there is refused, naming its label.
 import { canonicalUrl, claudeDesignLinks, sections } from './desk-design.mjs';
+import { SIZES } from './desk-q-eta.mjs';
 
 const HANDOFF_LINES = ['Claude Design', 'Design ref'];
 export const REPAIRABLE_FIELD_LINES = ['Status', 'Priority', 'Size', ...HANDOFF_LINES];
@@ -64,4 +65,42 @@ export function repairDuplicateFieldLines(text, facts = []) {
   if (blocked.length) return { text: String(text ?? ''), removed: [], blocked, pending: remove.size };
   const removed = [...remove].sort((a, b) => a - b).map((i) => ({ name: LABELLED.exec(lines[i])?.[1].trim() ?? '', text: lines[i] }));
   return { text: lines.filter((_, i) => !remove.has(i)).join('\n'), removed, blocked: [], pending: remove.size };
+}
+
+// The comment a repair leaves on the ticket, `by` naming the desk step that made it.
+export const repairComment = (by, removed) => `${by}: removed ${removed.length === 1 ? 'a description line that copies a Jira field or repeats a Design line' : 'description lines that copy a Jira field or repeat a Design line'}: ${removed.map((l) => JSON.stringify(l.text.trim())).join(', ')}`;
+
+// Whether description `s` still holds every line that an edit to `sent` removed: more copies of each than
+// `sent` has.
+export function stillHeld(s, sent, removed) {
+  const copies = (text, line) => text.split('\n').filter((l) => l.trim() === line.trim()).length;
+  return removed.every((l) => copies(s, l.text) > copies(sent, l.text));
+}
+
+// Why config §3 (`perms`, { edit: jira-edit, others: jira-others }) does not let desk write a ticket with
+// these Jira `fields`, or null. `me` is §1 Jira account id.
+export function writeRefusal(fields, { perms, me }) {
+  if (perms.edit !== 'yes') return `config §3 jira-edit is "${perms.edit ?? 'unset'}"`;
+  const who = fields.assignee?.accountId ?? null;
+  if ((me && who === me) || perms.others === 'yes') return null;
+  return `${who ? `it is assigned to ${fields.assignee.displayName ?? who}` : 'it is unassigned'}, and config §3 jira-others is "${perms.others ?? 'unset'}"`;
+}
+
+const nameOf = (v) => String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim();
+const STATUSES = ['to do', 'in progress', 'done'];
+const labelled = (line) => { const m = LABELLED.exec(line ?? ''); return { label: m?.[1].trim().toLowerCase() ?? '', value: (m?.[2] ?? '').replace(/[*_\s.]+$/, '').toLowerCase() }; };
+// The lines of `text` desk-jira refuses (`facts`) that do not only copy a field the ticket has set. A copy's
+// label is the field's, and its whole value one that field takes; with no Size field, it repeats the
+// description's first line, where desk-jira has the size kept. Any other ("Size: 44px", "P1: the rule", a
+// size the Size field does not hold) is the ticket's own words, which only a write that cannot go without
+// removing them may take out. `sizeField` and `priorityField` are the fields' ids, and `priorities` the
+// priority names in lower case.
+export function ownWords(text, facts, fields, { sizeField = null, priorityField = 'priority', priorities = [] } = {}) {
+  const lines = String(text ?? '').split('\n'), top = labelled(lines.find((l) => l.trim()));
+  return facts.map((n) => lines[n - 1] ?? '').filter((line) => {
+    const { label, value } = labelled(line);
+    if (label === 'size') return !(SIZES.includes(value.toUpperCase()) && (sizeField ? nameOf(fields?.[sizeField]) : top.label === 'size' && top.value === value));
+    if (/^(?:[a-z]+ )?priority$/.test(label)) return !(nameOf(fields?.[priorityField]) && priorities.includes(value));
+    return !(label === 'status' && value && [...STATUSES, nameOf(fields?.status).toLowerCase()].includes(value));
+  });
 }

@@ -21,6 +21,7 @@ import {
 import { pageState } from './levers-refresh.mjs';
 import { mapFile } from './unblock-page.mjs';
 import { mapState } from './unblock-refresh.mjs';
+import { cappedWords } from './unblock-view.mjs';
 
 // A map's URL: its http one under `origin` while desk-q serves the pages (levers-refresh.mjs serveLevers), none
 // while `origin` is null (to be served, not yet listening), else its file's.
@@ -43,6 +44,8 @@ export function unblockLine(slugs, now, width = null, { origin, dir } = {}) {
   else {
     if (failed) fields.push([[`map from ${agoShort(Math.max(0, now - failed.builtAt))} ago, its last update failed`, WARN]]);
     else if (stale) fields.push([[`map built ${agoShort(Math.max(0, now - stale.builtAt))} ago`, WARN]]);
+    const capped = built.filter((r) => cappedWords(r.line.capped, now));
+    if (capped.length) fields.push([[`${built.length > 1 ? `${capped.map((r) => r.name).join(', ')}: ` : ''}the day's review and fix tries are used up`, WARN]]);
     if (lost) fields.push([[`${plural(lost, 'ticket')} ${lost === 1 ? 'matches' : 'match'} no root (logged)`, WARN]]);
     // A run that opens with a blank starts a field (fitRuns), so each field's words are kept in one run.
     if (roots) fields.push([[`${plural(roots, 'root')} ${roots === 1 ? 'holds' : 'hold'} ${sum('held')}`, BOLD]]);

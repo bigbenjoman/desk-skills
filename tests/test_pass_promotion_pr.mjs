@@ -178,6 +178,14 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('DS-1796 AC3 and it is a wait on the person again', carried.some((a) => a.list === 'waiting'), true);
   const newer = { ...acc, at: '2026-11-19T10:00:00Z' };
   t('DS-1796 AC3 a newer acceptance, once recorded, starts a try again', j(stuckRun({ ...recAcc(newer), bf: { running: null, tries: [...spent, { kind: 'review', pr: 7, head: 'abc', accepted: acc.at }] } }, { acceptance: newer }).at(-1).fix?.try), '4');
+  // A fresh review the unblock pass granted on the record starts as an acceptance's try does.
+  const fresh = { at: '2026-12-25T09:00:00.000Z', why: 'its review tries are spent and 3 tickets wait behind it' };
+  const withFresh = { promotion: { pr: 7, url: 'https://x/7', review_stuck: { ...rec, fresh } } };
+  const freshRun = stuckRun(withFresh);
+  t('DS-1813 AC1 a granted fresh review starts one more try, and is not a wait on the person', j([freshRun.at(-1), freshRun.some((a) => a.list === 'waiting'), sets(freshRun)]), j([{ type: 'start-try', fix: { kind: 'review', try: 3, of: 3, head: 'abc', pr: 7, fresh } }, false, []]));
+  t('DS-1813 AC5 with no room for a base worker it waits, its grant kept', j([lines(stuckRun({ ...withFresh, baseFixRoom: false, noRoom: 'every slot is taken' })).at(-1), sets(stuckRun({ ...withFresh, baseFixRoom: false }))]), j(['epic PR #7: review try 3 of 3 starts once a worker may (none may this pass: every slot is taken)', []]));
+  const freshRan = stuckRun({ ...withFresh, bf: { running: null, tries: [...spent, { kind: 'review', pr: 7, head: 'abc', fresh: fresh.at }] } });
+  t('DS-1813 AC1 after that try the PR is the person\'s again, the grant dropped', j([freshRan.some((a) => a.type === 'start-try'), freshRan.some((a) => a.list === 'waiting'), sets(freshRan).some((s) => s.includes('fresh'))]), j([false, true, false]));
   t('DS-1796 AC3 the acceptance is read from the PR\'s review payload', j(stuckRun({}, { acceptance: (a) => { t('the acceptance read gets the review read', a.fb, fb); return null; } }).filter((a) => a.type === 'acceptance').length), '1');
   const was = { promotion: { pr: 7, url: 'https://x/7', review_stuck: rec } };
   t('DS-1796 a clean review at its head clears the record', sets(drive(decideEpicPr, epicSnap(was), { feedback: fb, verdict: { clean: true }, merger: { driver: true }, ready: { ok: true, out: '' } }).actions).includes('promotion.review_stuck=null'), true);

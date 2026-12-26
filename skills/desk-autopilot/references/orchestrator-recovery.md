@@ -51,7 +51,7 @@ How to resume, by what was parked:
 | any park whose worker read an answer | clear `<state>/answers/<TICKET>.txt` yourself: workers cannot delete it, and a stale one answers the next park instantly. A requeue moves it aside for you |
 | a failed worktree setup | fix the cause the setup log names, then requeue; the failed worktree was already removed |
 | a park whose clears-when did not read (`kept for the decider to restate` under `clears-when:`) | restate it once, as the decider does in a batch the supervisor runs: where it names one fact a script can read, `queue.mjs clears-when <TICKET> "<a form>"`, keeping its meaning and adding nothing; where it names nothing a script can read, `queue.mjs clears-when <TICKET> none`, and it is the person's. One left unrestated for an hour a pass records `none` |
-| a park whose recorded `clears_when` now holds | nothing: the next pass settles it by these rules (lane C, or a lane D parked at triage on its design, left for a person, its own PR merged recorded done, a fix try parked before its worker started dropped and its PR read again for the try it needs now, otherwise requeued) and says so under `clears-when:` |
+| a park whose recorded `clears_when` now holds | nothing: the next pass settles it by these rules (lane C, or a lane D parked at triage on its design, left for a person, its own PR merged recorded done, one with no work of its own that waited on another branch's PR recorded done by that PR unless the PR names other tickets and not this one, a fix try parked before its worker started dropped and its PR read again for the try it needs now, otherwise requeued) and says so under `clears-when:` |
 | a worker's park naming only §4 Live reads entries (`desk-env list live-reads`) and the not-reached tail | nothing: the pass runs each on the host from its own clean checkout of the default branch (`<state>/live-read-checkout`, fetched before each run; never the ticket's worktree), saves up to 1 MiB of its output to `<state>/fixtures/<ticket>/<name>.json` and requeues it; one that exits non-zero, prints more, or finds that checkout unable to reach the default branch comes back as a park with the reason, which is the person's |
 | a worker's push or draft PR refused, with its `AUTOPILOT_PR_BODY_BEGIN:`/`END:` body in the log | nothing, where §3 `git-push` and `pr-open` are `yes`: the next pass pushes the branch as it stands (never a force-push), opens the draft from that body and records the ticket done on it, naming what else the park listed. A dirty worktree, an existing PR or a refused push leaves it parked, said once under `recovered:` |
 | a branch that adds nothing to `<default>`, where a merged PR names the ticket | nothing: the next pass records it done on that PR, removes its worktree and local branch, and deletes it on origin only where §3 `branch-delete` is `yes`. A dirty worktree leaves it parked |
@@ -228,7 +228,8 @@ re-running a ticket from scratch.
   one, or one Claude Code names some other way. A headless worker ends its session at the limit.
   `pass.mjs` reads the limit from the worker's log (`usage-limit.mjs`), keeps the ticket running,
   reports `paused on the usage limit: <TICKET> on <limit> until <reset>`, and never stops it as
-  wedged or marks it failed. While a limit holds, the batch holds every spawn and resume. A limit
+  wedged or marks it failed. A ticket whose Token Pass credit is used up is the exception: once its
+  worker has exited it goes back to waiting, takes no slot, and resumes when the credit is back. While a limit holds, the batch holds every spawn and resume. A limit
   with a known reset time lifts at that time, and no probe is made of its login before then, by a
   pass or by desk-q: when a paused worker moves to another login, the pass notes the limit it left
   beside that login's probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
@@ -271,7 +272,12 @@ re-running a ticket from scratch.
   vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
   wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
   (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.
-  Usage pacing never starts it, and a pinned repo is unchanged. The pass says each switch and each
+  Usage pacing never starts it, and a pinned repo is unchanged, but for one pinned to Token Pass.
+  With that pin's credit read as used up or under the start minimum, its new coding work starts on the
+  first vendor in the order usable, on that vendor's configured subscription and model, until the credit
+  is back; everything else it has, and a credit that cannot be read, waits. The worker policy
+  (`desk/bin/worker-policy.mjs`) allows that start only on the pass's record of it (`pinned`), with the
+  pin, the setting, the order and the subscription read again. The pass says each switch and each
   return under ADVANCED (`fallback: ...`) and records the state in `fallback-state.json`, with the
   login the limit is on. Once the default is another login, that record and a `usage_hold` naming the
   old one hold nothing: the next pass writes the record lifted and clears the hold.

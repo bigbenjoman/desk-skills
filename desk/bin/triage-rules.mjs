@@ -31,7 +31,8 @@
 //      record (ticket-fill.mjs fillable): a GitHub issue's or a ticket file's criteria and design, and a
 //      Jira ticket's missing "No UI." line and, where §4 Size field is set, its unset Size. Only a
 //      by-hand admission fills them (intake.mjs sets DESK_TRIAGE_FILLS): in standing intake and push
-//      nothing does, so they refuse there, with no model call
+//      nothing does, so they refuse there, with no model call. The unblock pass's admission fills a Jira
+//      ticket's criteria too (DESK_TRIAGE_FILLS=criteria)
 //   3. a Blocks link to a ticket in no batch and not in this call (DESK_TRIAGE_PEERS) that is open, or
 //      Done with its code not on the batch's base (intake.mjs landedOn): hold until each lands. A
 //      blocker that is the person's step, or whose landing cannot be read, settles nothing. A named base
@@ -69,9 +70,9 @@ export function rulesMode(raw = (() => { try { return E.configValue('triage-rule
 
 // The blocking lint findings that refuse a ticket before triage (batch-state.mjs lintBlocking), less the
 // ones /desk-admit fills from triage's record for a ticket of `kind` (ticket-fill.mjs fillable) where
-// this admission is one that fills them (`fills`, a by-hand admission's).
+// this admission is one that fills them (`fills`, a by-hand admission's, 'criteria' the unblock pass's).
 function blockingLint(rec, kind, sizeField, fills) {
-  return lintBlocking(rec).filter((f) => !(fills && fillable(f, kind, { sizeField })));
+  return lintBlocking(rec).filter((f) => !(fills && fillable(f, kind, { sizeField, criteria: fills === 'criteria' })));
 }
 
 // What the rules settle for the facts `rec` (ticket-facts.mjs's fields), or null for the model to triage:
@@ -83,7 +84,8 @@ function blockingLint(rec, kind, sizeField, fills) {
 //   inBatch(key)          -> whether a live batch holds it, where intake's holds wait for it
 //   kind                  -> desk-env ticketKind's kind
 //   sizeField             -> §4 Size field's id (desk-env jiraSizeFieldId), or null
-//   fills                 -> whether this admission fills what fillable names (a by-hand one, DESK_TRIAGE_FILLS)
+//   fills                 -> whether this admission fills what fillable names (a by-hand one, DESK_TRIAGE_FILLS),
+//                            'criteria' where a Jira ticket's criteria are among it
 //   ontoBase              -> whether this admission is onto a base it names (admit --base,
 //                            DESK_TRIAGE_FREE_ON_BASE): an open blocker is freed by `onBase`, as intake.mjs
 //                            holdsFor's freeOnBase frees it
@@ -206,7 +208,7 @@ if (isMain) {
     inBatch: batchHolds(),
     kind: kind.kind,
     sizeField: E.jiraSizeFieldId(),
-    fills: process.env.DESK_TRIAGE_FILLS === '1',
+    fills: process.env.DESK_TRIAGE_FILLS === 'criteria' ? 'criteria' : process.env.DESK_TRIAGE_FILLS === '1',
     ontoBase: freeOnBase,
     onBase: (k) => { const t = blockerTruth(k, base); return t.onBase === null ? null : t.onBase === true && !t.open.length; },
     epicMerged: (k) => epicMergedOf(k),

@@ -4,7 +4,7 @@ import { readFileSync, rmSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseDecision, parseCheck, decisionEntry, appendDecisions, decisionsPath, ASK_CATEGORIES, prLink, triageCalls } from '../desk/bin/decisions.mjs';
+import { parseDecision, parseCheck, decisionEntry, appendDecisions, decisionsPath, ASK_CATEGORIES, prLink, reservedQuestions, triageCalls, unreservedQuestions } from '../desk/bin/decisions.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -32,6 +32,12 @@ const takenSplit = split({ reserved: false });
 t('DS-613 AC2 an unreserved call with a recommendation is taken, as today', `${takenSplit.ask.length} ${JSON.stringify(takenSplit.taken)}`, '0 [{"question":"Which Opus drafting effort?","options":["high","medium"],"chose":"high","category":"scope"}]');
 t('DS-613 AC2 and with no reserved field', split({}).taken.length, 1);
 for (const v of ['yes', 1, null, {}]) t(`DS-613 AC4 reserved ${JSON.stringify(v)} keeps the call asked`, `${JSON.stringify(split({ reserved: v }).ask)} ${split({ reserved: v }).taken.length}`, '["Which Opus drafting effort? (recommended: high)"] 0');
+// Which open questions are on a topic reserved for the person, once the record holds them as bare strings.
+const unknowns = [{ ...effort, question: 'Which name?', recommended: null }, { ...effort, question: 'What price?', category: 'money', recommended: null }, { ...effort, reserved: true }, 'Plain?'];
+const kept = { unknowns: triageCalls({ unknowns }).ask, unreserved: unreservedQuestions({ unknowns }) };
+t('DS-1815 AC1 only a take-category call left open for want of a recommendation is on no reserved topic', JSON.stringify(kept.unreserved), '["Which name?"]');
+t('DS-1815 AC2 every other open question is, one of no known category included', JSON.stringify(reservedQuestions(kept)), '["What price?","Which Opus drafting effort? (recommended: high)","Plain?"]');
+t('DS-1815 AC2 and all are on a record from before they were told apart', reservedQuestions({ unknowns: kept.unknowns }).length, 4);
 
 const dir = scratch('desk-decisions-');
 const e = decisionEntry({ decision: parseDecision(raw()).decision, ticket: 'D-1', run: 'run-1', repo: 'acme/widgets', pr: 7, source: 'worker' });

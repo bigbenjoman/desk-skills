@@ -229,7 +229,7 @@ export function mergeRecorded(was, got, files) {
 // can post one, so nothing else counts. Suites whose result depends on the machine's tools never
 // count: the lint suite (shellcheck), the browser suites (Playwright) and the relay suite (cfn-lint),
 // the ones the shard job requires those tools for.
-export const NEVER_LOCAL = ['test_lint.sh', 'test_stitch.mjs', 'test_design.mjs', 'test_github_relay.mjs'];
+export const NEVER_LOCAL = ['test_lint.sh', 'test_stitch.mjs', 'test_design.mjs', 'test_approved_boards.mjs', 'test_github_relay.mjs'];
 
 // context: local-gate.mjs's CONTEXT; statuses: the head commit's statuses as GitHub lists them;
 // appIdOf(slug): the id of the App with that slug, or null. -> { suites, why }: the suites passed

@@ -52,6 +52,19 @@ frx 741 "$H" "$H" 'p0=0 p1=0 p2=0'; node -e 'const fs = require("fs"); const f =
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1267 AC3 a live read that contradicts the decision skips the write and says so" \
   '! grep -q "^pr ready 741" "$T/gh-calls" && echo "$out" | grep -qF "marking it ready was skipped after its live read: it is merged"'
+check "DS-1961 AC8 and as that read answered, the PR is not kept as unread" '[ "$(field K-1 pr_unread)" = null ]'
+
+# failing <case pattern> <reason>: gh fails for the calls whose arguments match, until gh_back.
+failing(){ mv "$T/stub/gh" "$T/stub/gh-ok"
+  printf '#!/bin/sh\ncase "$*" in %s) echo "%s" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$1" "$2" "$T/stub/gh-ok" > "$T/stub/gh"; chmod +x "$T/stub/gh"; }
+gh_back(){ mv "$T/stub/gh-ok" "$T/stub/gh"; }
+q set K-1 undraft=null pr_status=null
+mirrored 1000; failing '*state,headRefOid,mergedBy*' 'HTTP 502: Bad Gateway'; run; gh_back
+check "DS-1961 AC2 a draft whose confirming read before ready fails stays draft and is kept as unread, with that read's reason" \
+  '! grep -q "^pr ready 741" "$T/gh-calls" && [ "$(field K-1 pr_unread.pr)" = 741 ] && [ "$(field K-1 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ]'
+q set K-1 undraft=null pr_status=null pr_unread=null
+mirrored 1000; failing '*/issues/741/events*' 'HTTP 504: Gateway Timeout'; run; gh_back
+check "DS-1961 AC3 so is one whose events cannot be read" '! grep -q "^pr ready 741" "$T/gh-calls" && [ "$(field K-1 pr_unread.why)" = "\"HTTP 504: Gateway Timeout\"" ]'
 
 q set K-1 undraft=null pr_status=null
 mirrored 130000; run
@@ -104,5 +117,62 @@ mv "$T/stub/gh-ok" "$T/stub/gh"
 q add K-2; q set K-2 state=parked lane=A branch=fix/K-2 'park={"question":"waiting on CI","clears_when":{"kind":"checks-pass","pr":742,"checks":["tests"]}}'
 frx 742 "$H" "$H" 'p0=0 p1=0 p2=0'; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1267 AC6 with mirror reads off, a park waiting on a PR's checks clears once they pass" '[ "$(field K-2 park)" = null ]'
+
+# A draft with no verdict at its head, its status read, whose live reviews fail before its review try; and
+# a ready PR whose reviews fail as its fix try is chosen, which is after the draft's step.
+q set K-1 undraft=null pr_status=null 'pr_unread={"pr":741,"since":"2026-01-01T00:00:00.000Z","why":"x"}'
+q add K-3; q set K-3 state=done lane=A branch=fix/K-3 result.pr=743
+frx 741 "$H" "$H0" 'p0=0 p1=0 p2=0'; frx 743 "$H" "$H" 'p0=0 p1=0 p2=0'
+node -e 'const fs = require("fs"); const f = process.argv[1]; fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), isDraft: false }))' "$T/fr/743.json"
+failing '*"--json state,headRefOid,reviews"|*reviewThreads*' 'HTTP 502: Bad Gateway'; out=$(node "$B/pass.mjs" 2>&1); gh_back
+check "DS-1961 AC1 past the hour a draft whose live reviews cannot be read before a review try is the person's, with what gh said" \
+  '[ "$(field K-1 pr_status.state)" = "\"OPEN\"" ] && [ "$(field K-1 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ] && [ "$(field K-1 pr_unread.asked)" != null ] && [ "$(field K-1 state)" = "\"done\"" ]'
+check "DS-1961 AC5 AC7 a ready PR whose reviews cannot be read is kept as unread in that pass" \
+  '[ "$(field K-3 pr_unread.pr)" = 743 ] && [ "$(field K-3 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ]'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC9 the pass whose live reviews answer drops the draft's record" '[ "$(field K-1 pr_unread)" = null ]'
+# The ready PR's review counts a P1 it gives inline alone. gh answers its threads now, but fails the read of
+# those inline comments.
+frx 743 "$H" "$H" 'p0=0 p1=1 p2=0' inline
+node -e 'const fs = require("fs"); const [f, to] = process.argv.slice(1); const v = { ...JSON.parse(fs.readFileSync(f, "utf8")), isDraft: false }; fs.writeFileSync(f, JSON.stringify(v));
+  const reviews = { nodes: v.reviews.map((r) => ({ ...r, state: "COMMENTED", submittedAt: "2026-01-01T00:00:00Z", commit: { oid: v.headRefOid } })) };
+  fs.writeFileSync(to, JSON.stringify({ data: { repository: { pullRequest: { headRefOid: v.headRefOid, reviewDecision: null, reviews, comments: { nodes: [] }, reviewThreads: { nodes: [] } } } } }))' "$T/fr/743.json" "$T/fr/743.threads"
+mv "$T/stub/gh" "$T/stub/gh-plain"
+printf '#!/bin/sh\ncase "$*" in *reviewThreads*) cat "%s"; exit ;; esac\nexec "%s" "$@"\n' "$T/fr/743.threads" "$T/stub/gh-plain" > "$T/stub/gh"; chmod +x "$T/stub/gh"
+q set K-3 pr_unread=null
+failing '*"on PullRequestReview {"*' 'HTTP 503: Service Unavailable'; out=$(node "$B/pass.mjs" 2>&1); gh_back
+check "DS-1961 AC5 a ready PR whose review's inline comments cannot be read gets no fix try and is kept as unread" \
+  '[ "$(field K-3 fix)" = null ] && [ "$(field K-3 pr_unread.pr)" = 743 ] && [ "$(field K-3 pr_unread.why)" = "\"HTTP 503: Service Unavailable\"" ]'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC9 and the pass that reads them drops its record" '! echo "$out" | grep -qF "inline comments could not be read" && [ "$(field K-3 pr_unread)" = null ]'
+
+# A ready PR the merge driver was woken for three times over, whose review is clean at its head: the fix tries
+# read its reviews, then the merge stall step's own live read of them fails.
+git init -q --bare "$T/origin.git"; git remote add origin "$T/origin.git"
+git checkout -q -b fix/K-4; git commit -q --allow-empty -m k4; H4=$(git rev-parse HEAD); git checkout -q main; git push -q origin main fix/K-4
+q set K-3 state=done merged_at=2026-01-01T00:00:00Z pr_unread=null
+q add K-4; q set K-4 state=done lane=A branch=fix/K-4 result.pr=744
+frx 744 "$H4" "$H4" 'p0=0 p1=0 p2=0'
+node -e 'const fs = require("fs"); const [f, to] = process.argv.slice(1); const v = { ...JSON.parse(fs.readFileSync(f, "utf8")), isDraft: false, mergeStateStatus: "CLEAN", baseRefName: "main" }; fs.writeFileSync(f, JSON.stringify(v));
+  const reviews = { nodes: v.reviews.map((r) => ({ ...r, state: "COMMENTED", submittedAt: "2026-01-01T00:00:00Z", commit: { oid: v.headRefOid } })) };
+  fs.writeFileSync(to, JSON.stringify({ data: { repository: { pullRequest: { headRefOid: v.headRefOid, reviewDecision: null, reviews, comments: { nodes: [] }, reviewThreads: { nodes: [] } } } } }))' "$T/fr/744.json" "$T/fr/744.threads"
+# threads_from <n>: the first n - 1 reads of the PR's reviews in a pass answer, and the rest fail.
+threads_from(){ : > "$T/threads-read"
+  printf '#!/bin/sh\ncase "$*" in *"n=744 "*reviewThreads*) echo x >> "%s"; [ "$(wc -l < "%s")" -lt %s ] && { cat "%s"; exit; }; echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$T/threads-read" "$T/threads-read" "$1" "$T/fr/744.threads" "$T/stub/gh-plain" > "$T/stub/gh"; chmod +x "$T/stub/gh"; }
+mkdir -p "$T/state-m/merge-driver"
+node -e 'const [f, head] = process.argv.slice(1); const at = Date.now() - 3600000; require("fs").writeFileSync(f, JSON.stringify({ 744: { head, since: at, wakes: 3, stalled_at: at } }))' "$T/state-m/merge-driver/ready-seen.json" "$H4"
+threads_from 2; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC5 a stalled ready PR whose reviews the merge stall step cannot read is kept as unread in that pass, with that read's reason" \
+  '[ "$(wc -l < "$T/threads-read")" -eq 2 ] && [ "$(field K-4 pr_unread.pr)" = 744 ] && [ "$(field K-4 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ] && [ "$(field K-4 fix)" = null ]'
+check "DS-1961 AC5 and the report gives the stall with GitHub's reason, and says once that the PR was not read" \
+  'echo "$out" | grep -F "merge stall: PR #744 (K-4)" | grep -qF "HTTP 502: Bad Gateway" && [ "$(echo "$out" | grep -c "PR #744 (K-4) was not read this pass")" -eq 1 ]'
+q set K-4 'pr_unread={"pr":744,"since":"2026-01-01T00:00:00.000Z","why":"x"}'
+threads_from 2; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC5 past the hour it is the person's, from when the reads began to fail" \
+  '[ "$(field K-4 pr_unread.since)" = "\"2026-01-01T00:00:00.000Z\"" ] && [ "$(field K-4 pr_unread.asked)" != null ] && echo "$out" | grep -qF "K-4: PR UNREAD"'
+threads_from 9; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1961 AC9 and the pass whose merge stall step reads them drops its record" \
+  '[ "$(wc -l < "$T/threads-read")" -ge 2 ] && [ "$(field K-4 pr_unread)" = null ]'
 
 echo "pass mirror reads: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

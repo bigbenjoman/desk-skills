@@ -16,19 +16,9 @@ import { tilde } from './costs.mjs';
 import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { fmtHours as hrs } from './stuck-time.mjs';
+import { ageWords, cap, esc, plural } from './page-words.mjs';
 
-// An age in seconds as words, for the view model and the page alike: "3 hours ago". `short` gives
-// minutes as "min", as the page's header does. Runs in the browser too, so it uses nothing from outside
-// its own body.
-export function ageWords(s, short) {
-  if (s == null) return 'never recorded';
-  const m = Math.round(s / 60);
-  if (m < 1) return 'under a minute ago';
-  if (m < 60) return short ? `${m} min ago` : `${m} minute${m === 1 ? '' : 's'} ago`;
-  const h = Math.round(s / 3600);
-  if (h < 48) return `${h} hour${h === 1 ? '' : 's'} ago`;
-  return `${Math.round(s / 86400)} days ago`;
-}
+export { ageWords, cap, esc, plural };
 
 // The page's age when opened: stale after an hour, out of date after 26. Runs in the browser too, so it
 // uses nothing from outside its own body but ageWords, which the page script also carries.
@@ -65,9 +55,6 @@ export function bannerHtml(age, since, failed, now, sups, clock) {
 }
 
 // ---- small formatters ---------------------------------------------------------------------------------
-export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
-export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const DASH = '—';
 const MINUS = '−';
 const basename = (p) => String(p ?? '').split('/').pop();
@@ -458,7 +445,7 @@ function lastChanges(pages, tz, nowMs) {
   const all = pages.flatMap((p) => p.days.flatMap((d) => d.entries.map((e) => ({ e, p }))));
   const five = all.slice(0, 5); // cut-ok: a list
   const list = five.length
-    ? `<div class="card list">${five.map(({ e, p }) => `<a class="li" href="${changeHref(p.page, e.id)}" data-place="change-${esc(e.id)}"><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(clip(e.title))}</span><span class="ef">${esc(effectWords(e, p, nowMs))}</span></a>`).join('')}</div>`
+    ? `<div class="card list">${five.map(({ e, p }) => `<a class="li" href="${changeHref(p.page, e.id)}" data-place="change-${esc(e.id)}"><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="w">${esc(when(e.at, tz))}</span><span class="t" title="${esc(clip(e.title))}">${esc(clip(e.title))}</span><span class="ef">${esc(effectWords(e, p, nowMs))}</span></a>`).join('')}</div>`
     : '<div class="card list"><p class="li-empty muted">Nothing has changed how desk works in the last 7 days.</p></div>';
   return `<section aria-labelledby="lc"><div class="sec-h"><h2 id="lc">Last 5 changes</h2><span class="sub">all kinds, newest first</span><a class="lnk end" href="changes.html">All changes in the last 7 days</a></div>${list}</section>`;
 }
@@ -1426,22 +1413,33 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 // ---- the shell ------------------------------------------------------------------------------------------
 // The page script: ages the page when it is opened and every minute after; switches every chart's range
 // and keeps the choice for the next visit; copies a decision's command; filters the change list; sends
-// a link to the single page's old sections to the page that now holds them.
+// a link to the single page's old sections to the page that now holds them, and a link to one change to
+// the Changes page that holds it now: a change moves to a later page as newer ones land, so a Changes
+// page without it asks the Overview, whose head lists each page's changes.
 const SCRIPT = `(function () {
 var ageWords = ${ageWords.toString()};
 var pageAge = ${pageAge.toString()};
 var esc = ${esc.toString()};
 var bannerHtml = ${bannerHtml.toString()};
+var changesFile = ${changesFile.toString()};
 var head = JSON.parse(document.getElementById('levers-view').textContent);
 var build = document.getElementById('levers-build');
 var failed = build ? JSON.parse(build.textContent) : null;
 var OLD = { 'lev-h': 'levers.html', 'tr-h': 'trends.html', 'ch-h': 'changes.html', 'asks-h': 'levers.html', 'handoffs-h': 'levers.html', 'values-h': 'levers.html', 'bench-h': 'levers.html' };
 if (head.page === 'overview' && window.location && window.location.hash) {
   var h = decodeURIComponent(window.location.hash.slice(1));
-  var to = (head.moved && head.moved[h]) || OLD[h] || (/^change-/.test(h) ? 'changes.html' : null);
+  var to = (head.moved && head.moved[h]) || OLD[h] || null;
+  if (!to && /^change-/.test(h)) {
+    to = 'changes.html';
+    for (var p = 0; p < (head.changes || []).length; p++) if (head.changes[p].indexOf(h.slice(7)) >= 0) to = changesFile(p + 1) + '#' + h;
+  }
   var m = /^decide-(.+)-([^-]+)$/.exec(h);
   if (!to && m && head.levers) { for (var i = 0; i < head.levers.length; i++) if (h.indexOf('decide-' + head.levers[i].replace(/[^A-Za-z0-9_-]/g, '-') + '-') === 0) to = 'lever-' + head.levers[i].replace(/[^A-Za-z0-9_-]/g, '-') + '.html#' + h; }
   if (to) { window.location.replace(to); return; }
+}
+if (head.page === 'changes' && window.location && /^#change-/.test(window.location.hash) && !document.getElementById(decodeURIComponent(window.location.hash.slice(1)))) {
+  window.location.replace('index.html' + window.location.hash);
+  return;
 }
 var banner = document.getElementById('age-banner');
 var stamp = document.getElementById('stamp');
@@ -1631,7 +1629,7 @@ export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) 
   const ch = changesSlices(view, { now: built });
   const parts = (page, s) => pageParts(page, s, { view, changes: ch, now });
   const out = {};
-  out['index.html'] = shell(view, { page: 'overview', ...parts('overview', overviewSlice(view)), now, extraHead: { line: { state: view.line?.state ?? null }, moved: movedAnchors(view) } });
+  out['index.html'] = shell(view, { page: 'overview', ...parts('overview', overviewSlice(view)), now, extraHead: { line: { state: view.line?.state ?? null }, moved: movedAnchors(view), changes: ch.map((p) => p.days.flatMap((d) => d.entries.map((e) => e.id))) } });
   out['levers.html'] = shell(view, { page: 'levers', ...parts('levers', leversSlice(view)), now });
   for (const l of view.panels.board?.levers ?? []) out[leverFile(l.lever)] = shell(view, { page: 'lever', ...parts('lever', leverSlice(view, l.lever)), now });
   out['trends.html'] = shell(view, { page: 'trends', ...parts('trends', trendsSlice(view)), now });

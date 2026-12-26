@@ -73,6 +73,9 @@ t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 
     { ok: false, moved: true, out: 'its head could not be confirmed since the supervisor tick\'s read (HTTP 502)' });
   t('so does one that does not parse, or gives no head or draft state', [() => ({ ok: true, out: 'nope' }), live({ isDraft: true }), live({ headRefOid: 'h9' })].map((f) => headMoved({ pr: 9, head: 'h9' }, f, 'o/r')?.moved),
     [true, true, true]);
+  const lost = (view) => { const whys = []; headMoved({ pr: 9, head: 'h9' }, view, 'o/r', (w) => whys.push(w)); return whys; };
+  t('DS-1961 AC2 the reason a fresh read failed is given, and AC8 none for a head that moved',
+    [lost(() => ({ ok: false, out: 'HTTP 502' })), lost(live({ isDraft: true })), lost(live({ headRefOid: 'h10', isDraft: true }))], [['HTTP 502'], ['GitHub gave no head or draft state for it'], []]);
   const { tickFields, tickOnBranch } = await import('../desk/bin/pass/pr-read.mjs');
   TICK_SERVED.clear();
   t('a first look at a PR\'s fields takes the body and comments from the tick, and leaves the undraft confirm alone',

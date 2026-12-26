@@ -13,6 +13,7 @@
 // which the item then says. pass/ask-approvals.mjs asks the reviewers on GitHub. This also holds how a
 // check's error line reads as asking for an approval (approvalCause).
 import { promotionHolds } from './batch-state.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
 import {
   repoConfigValue,
   repoConfigValues,
@@ -35,6 +36,7 @@ import {
 import { approvalFiles, holdWantsApproval } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { one } from './needs-you-shared.mjs';
+import { UNKNOWN_OWNER } from './page-words.mjs';
 import {
   ROLES,
   envRole,
@@ -129,8 +131,15 @@ export function holdApproval(note) {
 }
 // The merge holds read on ticket t's PR, as notes: the merge driver's, which names one hold and counts the rest,
 // and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver
-// tries no draft, so on one its note is from before and is left out.
-const holdsOn = (t) => [t.pr_status?.isDraft === true ? null : t.merge_blocked, samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read.hold : null].filter((n) => parseHoldNote(n));
+// tries no draft, so on one its note is from before and is left out. The pass's is left out where the driver has
+// since recorded, at the same commit, that every hold wants only an approval: §4 Merge holds changed between them.
+// The pass's write clears merge_blocked_head, and the driver sets it only while the config is as its loop began,
+// so one that is set was read under the config of the driver's write, no older than the pass's.
+function holdsOn(t) {
+  const driver = t.pr_status?.isDraft === true ? null : t.merge_blocked, read = samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read : null;
+  const outdated = parseHoldNote(driver) && t.merge_blocked_approval === true && !!read?.head && t.merge_blocked_head === read.head;
+  return [driver, outdated ? null : read?.hold].filter((n) => parseHoldNote(n));
+}
 const beyondApproval = (t) => holdsOn(t).find((n) => !holdApproval(n)) ?? null;
 // The hold ticket t's PR is judged by: one that wants more than an approval, else any. null with none.
 export const holdNote = (t) => beyondApproval(t) ?? holdsOn(t)[0] ?? null;
@@ -259,12 +268,10 @@ function askedText(slug, t) {
 const askThem = (slug) => { const who = reviewersOf(slug).map((p) => p.name); return who.length ? `ask ${who.join(' or ')} to review it` : 'name another reviewer in config §4 Code reviewer with /desk-setup and ask them'; };
 
 // ---- who takes a step ------------------------------------------------------------------------------
-// Whether `key` is a GitHub issue's, whose assignee is a login and not a name.
-const isIssue = (key) => /^issue-\d+$/i.test(String(key ?? ''));
 // The `assignee` of ticket `key`, where they are not the person: null too where none was read, or §1 names
-// no one to compare.
+// no one to compare. A GitHub issue's is a login and not a name.
 function otherAssignee(slug, assignee, key) {
-  const who = one(assignee), mine = isIssue(key) ? [myLogin(slug)].filter(Boolean) : myNames(slug);
+  const who = one(assignee), mine = ticketIssue(key) != null ? [myLogin(slug)].filter(Boolean) : myNames(slug);
   return who && mine.length && !mine.some((n) => same(n, who)) ? who : null;
 }
 const peopleOf = (slug) => peopleRows((id) => repoConfigValue(slug, id), (id) => repoConfigValues(slug, id));
@@ -275,7 +282,7 @@ export const needsAccess = (slug, text, opts) => envRole(text, peopleOf(slug).la
 // { none } where it needs credentials no one is named for, or null where it is the person's.
 export function ownerOfStep(slug, { key = null, assignee = null, text = '', opts = {} } = {}) {
   const who = otherAssignee(slug, assignee, key);
-  if (who) return { name: who, why: `its ticket is assigned to them ${isIssue(key) ? 'on GitHub' : 'in Jira'}` };
+  if (who) return { name: who, why: `its ticket is assigned to them ${ticketIssue(key) != null ? 'on GitHub' : 'in Jira'}` };
   const people = peopleOf(slug), role = envRole(text, people.lacks, opts);
   if (!role) return null;
   const o = holderOf(slug, role, people);
@@ -342,6 +349,9 @@ export function handItem(item, o) {
   return { ...item, fyi: true, theirs: true, owner: o.name, rawNeed: item.rawNeed ?? item.need, need: `${ended(item.need)} ${o.said ?? `This is ${o.name}'s step, not yours: ${o.why}.`}`,
     actions: unadvised(item.actions) };
 }
+// Who takes needs-you item `i` where that is not the person, by name, or null: the one answer for the unblock map
+// (desk-q-owner.mjs prTaker) and the list of asks (ask-groups.mjs).
+export const itemTaker = (i) => (i?.theirs ? i.owner ?? UNKNOWN_OWNER : null);
 const unadvised = (actions) => actions.map(([name, why, note]) => (note ?? why ? [name, null, note ?? why] : [name]));
 // Item `item` of the person's own PR, whose reviewer answered with no approval that counts (`end`, reviewEnd's)
 // and whom desk does not ask again: a step the person takes, its need saying what was answered. `answered`

@@ -66,6 +66,8 @@ export const NO_ROW = Object.freeze([
     why: 'a stop left standing beside unmerged PRs reads the same as a finished batch whose queue has yet to record them merged; only the archive check, which asks GitHub, tells the two apart (tests/test_batch.mjs covers the lift)' },
   { quote: 'the auto-release re-runs the shards that did not pass, once, as soon as no other macOS run, on any branch, is queued or running',
     why: 'the log line a timed-out shard leaves here reads the same when another computer re-ran it or a newer run settled it; one never re-run is caught by the ci-main-red flow, which calls main red 3 hours on (tests/test_release.sh covers the re-run)' },
+  { quote: 'When the auto-release starts the lane itself, it names the newest commit on main whose Linux run passed',
+    why: 'the wait on macOS that calls for it reads the same in the log whether or not a lane run passed without a pass this desk can count; a lane never started leaves nothing installed, which the release stall finding raises (tests/test_release.sh covers the start)' },
 ]);
 
 export const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();

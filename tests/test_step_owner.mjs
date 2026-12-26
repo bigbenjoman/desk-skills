@@ -35,11 +35,15 @@ const NEEDS = {
   'It needs production Mux and database credentials': ['production'],
   'production Mux, database and AWS credentials': ['production'],
   'Check production works and staging credentials': ['staging'],
+  'run `node scripts/backfill.mjs` against production': ['production'],
+  'scripts/backfill-captions.mjs --apply on production': ['production'],
+  'run `scripts/backfill_captions.py` on staging': ['staging'],
+  'pnpm backfill:captions on production': ['production'],
 };
 t('AC3 steps that need an environment\'s credentials', Object.keys(NEEDS).map((s) => envsNeeded(s)), Object.values(NEEDS));
 const FREE = ['Which colour should the production banner be?', 'Open the pricing page on production and check the total', 'Check that staging shows the new copy',
   'The backfill ran in CI. Check the page on staging.', 'the page on production has access to the new font', 'Which wording for the empty state?', 'run the backfill locally',
-  'Check the production banner and access the page'];
+  'Check the production banner and access the page', 'run `node scripts/backfill.mjs`', 'After the backfill, check the page on staging', 'Read the log of scripts/backfill.mjs. Check the page on staging.'];
 t('AC3 steps that only name one need none', FREE.map((s) => envsNeeded(s)), FREE.map(() => []));
 t('AC3 a check held until production runs its operation there, unless it names staging', [envsNeeded('run the caption backfill', { after: 'production' }), envsNeeded('run the caption backfill'), envsNeeded('compare the backfill with staging', { after: 'production' })], [['production'], [], []]);
 t('AC3 a step under §3 staging-write writes to staging', envsNeeded('run the seed script', { row: 'staging-write' }), ['staging']);
@@ -334,6 +338,17 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
       t(`AC1 a counted note stays the person's where the pass recorded ${what} at the same commit, unless the merge driver recorded that every hold wants an approval`,
         [{}, { merge_blocked_approval: false }, { merge_blocked_approval: true }].map((x) => itself(COUNTED, { hold_read: read, ...x })), [[null, 0, null], [null, 0, null], ['Chris Anthony', 1, 'Chris Anthony']]);
     }
+    // The pass's read of c3 names a hold since taken out of §4 Merge holds, and the driver has read that commit since.
+    {
+      const old = { hold_read: { ...own.hold_read, head: 'c3', hold: WORKFLOW }, merge_blocked_approval: true }, REVIEWERS = ['Chris Anthony', 1, 'Chris Anthony'], MINE = [null, 0, null];
+      t('DS-1938 AC1 a hold the pass read is dropped once the merge driver records, later and at the same commit, that every hold wants an approval',
+        [itself(APPROVE, { ...old, merge_blocked_head: 'c3' }), itself(COUNTED, { ...old, merge_blocked_head: 'c3' })], [REVIEWERS, REVIEWERS]);
+      t('DS-1938 AC1 so is it for the merge ask', listed({ ...old, merge_blocked: APPROVE, merge_blocked_head: 'c3' }), [[WORKFLOW, 'Chris Anthony']]);
+      t('DS-1938 AC2 a commit pushed after the merge driver\'s record, read by the pass under a hold that wants more, stays the person\'s',
+        [itself(APPROVE, { ...old, merge_blocked_head: 'b2' }), itself(APPROVE, { ...old, merge_blocked_head: null })], [MINE, MINE]);
+      t('DS-1938 the pass\'s read counts where the driver recorded that a hold wants more, and on a draft, which the driver does not read',
+        [itself(COUNTED, { ...old, merge_blocked_approval: false, merge_blocked_head: 'c3' })[0], mergeTaker(ASKING, { ...own, ...old, ...asDraft(APPROVE), merge_blocked_head: 'c3' }, null)], [null, null]);
+    }
     t('AC1 the review an ask says the next pass requests is requested, though the merge driver has written no note', itself(null), ['Chris Anthony', 1, 'Chris Anthony']);
     t('AC1 a note counting a hold no pass has read stays the person\'s', itself(COUNTED, { hold_read: null }), [null, 0, null]);
     t('AC1 on a PR put back to draft, the merge driver\'s old note keeps no ask on the person\'s list; out of draft its note counts', [listed(asDraft(WORKFLOW)), listed(asDraft(WORKFLOW, false))], [[[WORKFLOW, 'Chris Anthony']], [[WORKFLOW, null]]]);
@@ -353,6 +368,10 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
   t('AC3 an ask needing credentials the person lacks is their owner\'s, naming a ticket or not; a choice and desk\'s own are not',
     [ask(DRY_RUN), ask({ ...DRY_RUN, on: 'B-1' }), ask({ ...DRY_RUN, on: 'A-1' }), ask({ ...DRY_RUN, options: ['now', 'later'] }), ask({ ...DRY_RUN, settles: 'promise' }), ask({ text: 'reply to the invoice email' })].map((x) => x[1]),
     ['Sam Ops', 'Sam Ops', 'Chris Anthony', null, null, null]);
+  const script = (text) => ask({ text, on: 'B-1' }).slice(0, 2);
+  t('DS-1939 AC1 a step running a backfill script against staging is listed as the Staging owner\'s, for information', script('run `node scripts/backfill.mjs` against staging'), [true, 'Sam Ops']);
+  t('DS-1939 AC2 so is one running a package script', script('pnpm backfill:captions on staging'), [true, 'Sam Ops']);
+  t('DS-1939 AC3 one naming a backfill script and no environment stays the person\'s', ['run `node scripts/backfill.mjs`', 'pnpm backfill:captions'].map(script), Array(2).fill([false, null]));
   t('AC2 desk-q names who merges a held PR on another person\'s ticket, and no one on the person\'s own', [mergeTaker(SLUG, tickets['A-1'], recs['A-1']), mergeTaker(SLUG, tickets['B-1'], recs['B-1'])], ['Chris Anthony', null]);
 }
 

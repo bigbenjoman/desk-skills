@@ -11,9 +11,9 @@
 // mirrored link is under config §3 jira-edit the same way.
 // A sweep rebuild (sweepRedo) is called by the fix tries step (pass/fix-tries.mjs), where a ready PR's
 // conflict is read, rather than by reconcile.
-import { DESK_PR_FENCE } from './ticketless-prs.mjs';
+import { DESK_PR_FENCE, ownerOf } from './ticketless-prs.mjs';
 import { loginIn } from '../gate.mjs';
-import { mergedPrs, recordedPr } from '../queue-store.mjs';
+import { archivable, doneByOther, mergedPrs, recordedPr } from '../queue-store.mjs';
 import { HELD_PREFIX, keyPattern } from '../batch-state.mjs';
 import { repoOfPr } from './pr-status.mjs';
 import { blockersFact } from '../desk-q-eta.mjs';
@@ -390,6 +390,23 @@ export function prTicket(p, tickets, repo) {
     || [t.result?.pr, t.draft_pr, t.pr_status?.pr].some((x) => x != null && Number(x) === n && recorded(t, x))
     || new RegExp(keyPattern(String(t.key))).test(String(p.headRefName ?? '')));
   return own.length === 1 ? own[0] : null;
+}
+
+// Which tickets of queue `q` done by another's PR (queue-store.mjs doneByOther) an archiving flush keeps, as
+// its `keep(t, key)`: one with a PR of its own still open, which the queue does not record. The close of a
+// superseded PR and the ticketless step find a PR's ticket among the live ones only, so archiving it would
+// leave that PR with no owner and no close. `openPrs(pick)` is `pick` of the repo's open PRs, confirmed live
+// where it is empty (pass/pr-lists.mjs openConfirmed): read here, before the flush takes the queue lock, and
+// only where such a ticket would be archived. One not read clear here is kept.
+export function keepDoneBy(q, openPrs, repo) {
+  const clear = new Set();
+  try {
+    for (const [k, t] of Object.entries(q.tickets)) {
+      if (!doneByOther(t) || !archivable(q, k)) continue;
+      if (!openPrs((l) => l.prs.filter((p) => ownerOf(p, [t]) || prTicket(p, [t], repo))).length) clear.add(k);
+    }
+  } catch { /* the open PRs could not be read: the rest are kept for the next pass */ }
+  return (t, k) => doneByOther(t) && !clear.has(k);
 }
 
 // The PR in `repo` (§0 GitHub repo) that may supersede open PR `n` of ticket `t`, whose merge the caller

@@ -72,6 +72,7 @@ import {
   parseLevers,
   parseLocalShare,
   parseOpencodeGo,
+  MODEL_SPAN_FORM,
   parseServicePort,
   parseTzItem,
   parseWorkerEffort,
@@ -94,6 +95,7 @@ import {
   clipText,
   cutText,
 } from './cut-text.mjs';
+import { OPENCODE_GO, endpointRow, withoutProvider } from './endpoint-subscriptions.mjs';
 import {
   dollars,
   readSources,
@@ -580,8 +582,8 @@ export function setVendorFallback({ on, order } = {}) {
   const rows = [];
   if (order !== undefined) {
     const refused = (why) => ({ refused: `${FALLBACK_REFUSED_PREFIX}${why}; nothing changed` });
-    const odd = Array.isArray(order) ? order.find((w) => !/^[a-z]+$/.test(w) || w === 'none') : undefined;
-    if (odd !== undefined) return refused(`"${odd}" is not a vendor desk falls back to: list go and codex, or none`);
+    const odd = Array.isArray(order) ? order.find((w) => !/^[a-z0-9][a-z0-9-]*$/.test(w) || w === 'none') : undefined;
+    if (odd !== undefined) return refused(M.notVendorWhy(odd));
     const o = M.vendorOrderOf(Array.isArray(order) ? (order.length ? order.join(',') : 'none') : order);
     if (o.problem) return refused(o.problem.replace(/^`[^`]+` is "[^"]*": /, ''));
     rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' });
@@ -776,7 +778,9 @@ export function admitResult(x, key, busyWhy = 'intake is busy') {
     if (!l.startsWith('{')) continue;
     try { out = JSON.parse(l); break; } catch { /* not the report */ }
   }
-  const mine = (out?.lines ?? said.filter((l) => !l.startsWith('{'))).filter((l) => l.includes(key));
+  // The summary names every ticket and gives no reason, so it is never read as one.
+  const told = (out?.lines ?? said.filter((l) => !l.startsWith('{'))).filter((l) => !l.startsWith('summary: '));
+  const mine = told.filter((l) => l.includes(key));
   if (x.status === 0 && out?.admitted?.includes(key)) return { ok: true, line: mine.find((l) => /^admitted /.test(l)) ?? `admitted ${key}` };
   // An epic is admitted there as its own feature batch, listed under `epics`, not `admitted`.
   if (x.status === 0 && out?.epics?.includes(key)) return { ok: true, line: `started epic ${key}'s feature batch` };
@@ -787,10 +791,10 @@ export function admitResult(x, key, busyWhy = 'intake is busy') {
   const refusal = [...mine, ...errLines].findLast((l) => l.startsWith(`not admitted ${key}:`));
   // A refusal of the whole call (`admits nothing: why`: another base, an unread queue, no supervisor)
   // names no key, so the report's last line stands in before the exit code.
-  const whole = (out?.lines ?? said.filter((l) => !l.startsWith('{'))).findLast((l) => /^admits nothing: /.test(l) || /^intake: admits nothing/.test(l));
+  const whole = told.findLast((l) => /^admits nothing: /.test(l) || /^intake: admits nothing/.test(l));
   const why = refusal ?? out?.error ?? mine.at(-1) ?? whole ?? (x.error?.message || errLines.at(-1) || (out?.lines ?? []).at(-1) || said.filter((l) => !l.startsWith('{')).at(-1) || `intake.mjs exited ${x.status}`);
   // That repo's intake was busy (its lock held past the wait): nothing was refused, so it is tried again.
-  if (out?.ran === false && !out.error) return { ok: false, busy: true, why: (out.lines ?? []).at(-1) ?? busyWhy };
+  if (out?.ran === false && !out.error) return { ok: false, busy: true, why: told.at(-1) ?? busyWhy };
   // A usage limit stopped its triage: nothing was refused, so it is tried again once the limit lifts.
   return { ok: false, why, ...(out?.limited?.includes(key) ? { limited: true } : {}) };
 }
@@ -1515,24 +1519,36 @@ export function codexRiskyPaths() {
   try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
 }
 
-// §3 opencode-go in a parsed config (this repo's by default), read by parseOpencodeGo (config-schema.mjs):
-// the OpenCode Go models that may be sent repo content. No config at all reads as the row unset.
-//   -> [{ model, region }], [] unset or `no`; throws DeskConfigError on a span it refuses
-function opencodeGoModels(parsed) {
-  const items = parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS['opencode-go'])]?.items;
-  return parseOpencodeGo(!items || unset(items[0]) ? [] : items);
+// The §3 data-permission row of endpoint subscription kind `kind` in a parsed config (this repo's by
+// default), read by parseOpencodeGo (config-schema.mjs): the models of that kind that may be sent repo
+// content. Each kind's row is named by the kind, opencode-go's among them. No config at all reads as
+// the row unset; `absent` says the config has no such row at all.
+//   -> { models: [{ model, region }], [] unset or `no`; absent }; throws DeskConfigError on a span it refuses
+function endpointModels(kind, parsed) {
+  const row = parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS[kind] ?? kind)];
+  const items = row?.items;
+  return { models: parseOpencodeGo(!items || unset(items[0]) ? [] : items, kind), absent: !row };
+}
+// Why a start on `model` of endpoint subscription kind `kind` (with or without its `<kind>/`) may not
+// run under that kind's §3 row of `parsed`, or null where the row names it. A kind the config schema
+// declares no row for (a row added to the provider table before its §3 row) and the config leaves out
+// is refused naming the row to add.
+export function endpointModelWhy(kind, model, parsed = parseConfig()) {
+  const name = withoutProvider(kind, model);
+  const label = endpointRow(kind)?.label ?? kind;
+  let allowed;
+  try { allowed = endpointModels(kind, parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
+  const where = parsed.exists ? `config §3 ${kind}` : `config §3 ${kind} (no config at ${parsed.path ?? configPathHint()})`;
+  if (allowed.absent && parsed.exists && !PERMISSION_KEYS[kind]) {
+    return `config §3 has no ${kind} row, so no repo content may be sent to ${label}: add one, \`| \`${kind}\` | ${label} models that may be sent repo content | \`no\` | \`${MODEL_SPAN_FORM}\` |\`, naming ${name}`;
+  }
+  if (!allowed.models.length) return `${where} names no ${label} model, so no repo content may be sent to ${label}`;
+  if (allowed.models.some((a) => a.model === name)) return null;
+  return `${where} does not name ${name} (it names ${allowed.models.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
 }
 // Why an OpenCode Go start on `model` (with or without its `opencode-go/`) may not run under the §3
 // opencode-go row of `parsed`, or null where the row names it.
-export function goModelWhy(model, parsed = parseConfig()) {
-  const name = String(model).replace(/^opencode-go\//, '');
-  let allowed;
-  try { allowed = opencodeGoModels(parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
-  const where = parsed.exists ? 'config §3 opencode-go' : `config §3 opencode-go (no config at ${parsed.path ?? configPathHint()})`;
-  if (!allowed.length) return `${where} names no OpenCode Go model, so no repo content may be sent to OpenCode Go`;
-  if (allowed.some((a) => a.model === name)) return null;
-  return `${where} does not name ${name} (it names ${allowed.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
-}
+export const goModelWhy = (model, parsed = parseConfig()) => endpointModelWhy(OPENCODE_GO.kind, model, parsed);
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
 // `standard`; lane B, size M and an unsized ticket are `high`.
@@ -3251,7 +3267,7 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], wholeLint = [], weight = null, jobKeyed = [], ciChecks = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], wholeLint = [], weight = null, jobKeyed = [], ciChecks = [], waiver = null, startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not${m.keep ? keepText(m.keep) : ''}`),
     ...invalid.map(invalidLine),
@@ -3267,6 +3283,7 @@ export function driftLines({ missing, stalls, grants = [], budgets = [], unliste
     ...(weight ? [`WEIGHT   §4 Suite weight is ${weight.row} in the config but ${weight.committed} in the repo's committed settings (env.DESK_SUITE_WEIGHT in ${weight.file}), which win: set the row to ${weight.committed} or remove it`] : []),
     ...jobKeyed.map(jobKeyedLine),
     ...ciChecks,
+    ...(waiver ? [waiver] : []),
     ...startup.map(startupLine),
     ...(dontAsk ? [`DONTASK  ${dontAsk}: ${DONTASK_WARNING}`] : []),
   ];
@@ -3283,12 +3300,14 @@ function joinRow(cells) {
 }
 // A template row as a table line with `cell` in its setting column.
 const withSetting = (t, cell) => { const cells = t.cells.slice(); cells[settingCol(t.header)] = cell; return joinRow(cells); };
-// The template's §<section> <row> as a table line with `value` set, or null where the template has no such row.
-export function templateRowLine({ section, row, value, template = templatePath() }) {
+// The template's §<section> <row> as a table line with `value` set (none: as the template has it), or null
+// where the template has no such row.
+export function templateRowLine({ section, row, value = null, template = templatePath() }) {
   const sec = String(section).replace(/^§/, '').toLowerCase();
   const id = norm(String(row));
   const t = tableRows(readFileSync(template, 'utf8')).find((r) => r.section === sec && r.id === id);
-  return t ? withSetting(t, `\`${value}\``) : null;
+  if (!t) return null;
+  return value == null ? joinRow(t.cells) : withSetting(t, `\`${value}\``);
 }
 
 // Where the config lacks row `t`'s whole `##` section: the template's section heading, the `###`

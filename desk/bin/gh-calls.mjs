@@ -66,6 +66,7 @@ import { httpHeader, splitHttp } from './http-answer.mjs';
 import { isClaudeProcess } from './leases.mjs';
 import { passThrough } from './lock-orphans.mjs';
 import { localDay } from './machine.mjs';
+import { plural } from './page-words.mjs';
 import { psRows } from './ps-rows.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -938,7 +939,6 @@ function bypassLines(records, top) {
 }
 
 const pointsOf = (r) => (Number.isFinite(r.cost) ? r.cost : 1);
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 // Calls of one repo by the mirror closer together than this are one read: a snapshot's pages, the
 // changed PRs it then reads, and their review threads.
 export const MIRROR_READ_GAP_MS = 30 * 1000;

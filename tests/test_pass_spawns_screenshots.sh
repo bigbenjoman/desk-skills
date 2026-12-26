@@ -211,6 +211,15 @@ check "#1982 AC2 the PR leaves draft past the broken uploader, its job still que
   'grep -q "^pr ready 777" "$T/gh-calls" && echo "$out" | grep -qF "P-7 images → #777 wait in the machine'"'"'s upload queue: desk'"'"'s screenshot uploader is broken: GitHub'"'"'s PR page changed" && echo "$out" | grep -qF "undraft: PR #777 (P-7) leaves draft with its screenshots queued: upload broken (" && echo "$out" | grep -qF "its body could not be given the names of the screenshots queued (config §3" && ! echo "$out" | grep -q "P-7: DRAFT"'
 : > "$T/uploads"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-790 AC3 the next pass under the same install tries no upload and spends no try" '! grep -q "^777 " "$T/uploads" && [ "$(field P-7 upload_crash)" = null ] && grep -qE "\"key\": ?\"P-7\"" "$T/desk/upload-queue.json"'
+# With pr-edit granted, the draft needs its body read for that note before it leaves draft, and gh fails that read alone.
+node -e 'const fs = require("fs"); const [a, b] = process.argv.slice(1); const row = "| `pr-ready` | Undraft PRs | `yes` | `yes` |";
+  fs.writeFileSync(b, fs.readFileSync(a, "utf8").replace(row, `${row}\n| \`pr-edit\` | Edit PR bodies | \`yes\` | \`yes\` |`));' "$T/config-s.md" "$T/config-e.md"
+frx 777 "$H1" "$H1" 'p0=0 p1=0 p2=0'; dragbody 777 '_drag p-7.png_'; q set P-7 undraft=null pr_status=null pr_unread=null
+mv "$T/stub/gh" "$T/stub/gh-ok"
+printf '#!/bin/sh\ncase "$*" in "pr view 777 "*"--json body") echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$T/stub/gh-ok" > "$T/stub/gh"; chmod +x "$T/stub/gh"
+: > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-e.md" node "$B/pass.mjs" 2>&1); mv "$T/stub/gh-ok" "$T/stub/gh"
+check "DS-1961 AC3 a draft whose body cannot be read for its queued screenshots stays draft and is kept as unread, with that read's reason" \
+  '! grep -q "^pr ready 777" "$T/gh-calls" && echo "$out" | grep -qF "PR #777 (P-7) stays draft for now" && [ "$(field P-7 pr_unread.pr)" = 777 ] && [ "$(field P-7 pr_unread.why)" = "\"HTTP 502: Bad Gateway\"" ]'
 # desk installed again with the fix: the install the pause recorded is no longer the one installed.
 rm -f "$T/upload-page-777"; : > "$T/upload-fills"
 node -e 'const f = process.argv[1]; const q = JSON.parse(require("fs").readFileSync(f, "utf8")); q.page.install = "/an/earlier/release/bin"; require("fs").writeFileSync(f, JSON.stringify(q))' "$T/desk/upload-queue.json"

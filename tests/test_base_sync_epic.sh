@@ -95,7 +95,8 @@ const file = (n, ext = 'json') => '$T/ep/' + n + '.' + ext;
 if (a[0] === 'pr' && a[1] === 'list' && fs.existsSync('$T/ep/list.held')) { console.error('desk gh wrapper: this background read was not sent'); process.exit(75); }
 if (a[0] === 'pr' && a[1] === 'view' && fs.existsSync(file(a[2]))) {
   const p = JSON.parse(fs.readFileSync(file(a[2]), 'utf8'));
-  console.log(at('--jq') === '.state' ? p.state : JSON.stringify(p));
+  const want = a.includes('--json') ? at('--json').split(',') : []; // as gh does, only the fields asked for
+  console.log(at('--jq') === '.state' ? p.state : JSON.stringify(Object.fromEntries(want.filter((k) => k in p).map((k) => [k, p[k]]))));
 } else if (a[0] === 'pr' && a[1] === 'create') {
   if (fs.existsSync('$T/ep/create.fail')) { console.error('GraphQL: Resource not accessible by integration'); process.exit(1); }
   fs.writeFileSync(file(300), JSON.stringify({ state: 'OPEN', isDraft: a.includes('--draft'), headRefOid: 'e'.repeat(40) }));
@@ -136,7 +137,11 @@ rm "$T/ep/create.fail"; pass
 check "DS-508 AC1 once every child has merged, the epic PR opens as a draft from the base, and is recorded" \
   'grep -q "^pr create --repo acme/widgets --draft --base main --head feat/x --title E-8: promote feat/x to main" "$T/ghlog" && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 300 ] && [[ "$out" == *"epic PR #300 opened as a draft, feat/x → main"* ]]'
 check "DS-508 AC1 and the batch is not idle" '[[ "$out" != *"IDLE"* ]]'
+pass
+check "DS-1961 AC6 AC7 an epic PR whose reviews cannot be read is kept as unread in that pass" \
+  '[ "$(jq -c "[.promotion.pr_unread | .pr, .why]" "$DESK_QUEUE")" = "[300,\"GitHub gave no reviews for it\"]" ] && [[ "$out" == *"PR #300 (the batch'"'"'s own) was not read this pass: GitHub gave no reviews for it"* ]]'
 review -; pass
+check "DS-1961 AC9 and the pass that reads them drops that" '[ "$(jq -r .promotion.pr_unread "$DESK_QUEUE")" = null ]'
 check "DS-508 AC2 a draft epic PR with no clean review gets a review try in the base worktree" \
   'grep -q "^base-feat-x $C/wt/base-feat-x feat/x .*It is epic PR #300, which merges this batch.s base feat/x into main" "$T/spawns" && [ "$(jq -r ".base_fix.tries[0].kind" "$DESK_QUEUE")" = review ] && [[ "$out" == *"epic PR review try 1 of 2 on feat/x, PR #300"* ]]'
 check "DS-508 AC5 and the held ticket says it waits on the epic PR by number" '[[ "$out" == *"WAITING ON EPIC PR: T-2 (E-8: epic PR #300, in draft until a clean review stands at its head)"* ]]'

@@ -63,6 +63,7 @@ import {
 import { ticketNeeds } from '../ticket-needs.mjs';
 import { ticketText } from '../ticket-text.mjs';
 import { wallTime } from '../worker-cost.mjs';
+import { turnBack } from './ctx.mjs';
 import {
   toHandoff,
   toResume,
@@ -129,6 +130,9 @@ export function publishedLinks(root, text, ref, { dir: given, key = null } = {})
     return { designs: [...new Map(designs.map((d) => [d.ref, d])).values()], dir, missing, error: null };
   } catch (e) { return { designs: [], dir, missing: [], error: e.message || String(e) }; }
 }
+// Ticket `key`'s cloud start handed back to this computer for `why`: its reason where no local worker
+// takes it this pass.
+const handedBack = (ctx, key, why) => turnBack(ctx, key, `not started in the cloud, since ${why}, so it waits to start on this computer`);
 // A ticket whose design a cloud session could not read goes back to waiting, placed on this computer,
 // where the local spawn unpacks its design or parks for it (spawn-loop.mjs).
 function designLocal(ctx, t, why) {
@@ -136,6 +140,7 @@ function designLocal(ctx, t, why) {
   const at = new Date().toISOString();
   q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`,
     `start_place=${JSON.stringify({ where: 'local', why, at })}`);
+  handedBack(ctx, t.key, why);
   report.advanced.push(`${t.key}: not started in the cloud, since ${why}. It runs on this computer instead`);
 }
 // The commit author a cloud session is told and its PR is checked against: §1 Git author, else the
@@ -266,6 +271,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   // waits here (placedLocal); a handoff or a fix try on its cloud PR is pinned here, `back` putting back
   // what recordRunning wrote, so a local worker carries it on from its pushed branch (fromCloudPr).
   const notInCloud = (why, back = []) => {
+    handedBack(ctx, t.key, why);
     if (!f && !handoff) {
       placedLocal(ctx, t, why);
       report.advanced.push(`${t.key}: not started in the cloud: ${why}. It runs on this computer instead`);
@@ -280,7 +286,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const desk = deskTarget(readInstalled());
   const noCloud = noOwnEnvironment(ctx, cloudEnvRow) ?? ctx.cloudModeRefused?.why ?? desk.why;
   if (noCloud) {
-    if (DRY) { report.advanced.push(`${t.key} (dry run: not started in the cloud: ${noCloud})`); return; }
+    if (DRY) { handedBack(ctx, t.key, noCloud); report.advanced.push(`${t.key} (dry run: not started in the cloud: ${noCloud})`); return; }
     notInCloud(noCloud);
     return;
   }

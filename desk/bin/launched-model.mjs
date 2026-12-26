@@ -9,9 +9,10 @@
 //   modelSelection whether a start's model is fixed by the worker policy (host-eligibility.mjs)
 import { claudeModel } from './claude-policy.mjs';
 import { ALIAS, MODEL_BASELINE } from './config-schema.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 import { REGISTRY } from './lever-registry.mjs';
 import { PROVIDER_OF } from './logins.mjs';
-import { isFixedGoModel, isFixedNativeModel } from './worker-policy.mjs';
+import { isFixedEndpointModel, isFixedNativeModel } from './worker-policy.mjs';
 
 export const WORKER_LEVER = 'worker-model';
 // The share of an arm's starts that must be proven on its model for the arm to be judged.
@@ -22,11 +23,11 @@ export const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:[\]/-]{0,79}$/;
 export const initModel = (d) => (typeof d?.model === 'string' && MODEL_ID.test(d.model) ? d.model : null);
 
 // `fixed` where the worker policy pins the model `cli` launches on (a Claude model it names, `default` being
-// its Opus; a fixed native Codex model; a fixed OpenCode Go model on Claude's CLI), `mutable` where the CLI or
-// its config could choose another. A Fable model is never fixed.
+// its Opus; a fixed native Codex model; a fixed OpenCode Go or Token Pass model on Claude's CLI), `mutable` where
+// the CLI or its config could choose another. A Fable model is never fixed.
 export function modelSelection(cli, model) {
   const m = model ?? 'default';
-  const fixed = cli === 'codex' ? isFixedNativeModel(m) : !!claudeModel(m) || isFixedGoModel(m);
+  const fixed = cli === 'codex' ? isFixedNativeModel(m) : !!claudeModel(m) || isFixedEndpointModel(m);
   return fixed ? 'fixed' : 'mutable';
 }
 
@@ -34,11 +35,13 @@ const triedModels = (registry) => (registry[WORKER_LEVER]?.values ?? []).filter(
 
 // Whether the model a session named, `launched`, is the one asked for, `want`: an alias (`sonnet`) is any
 // model of that family, a full name is itself or its dated release, and an endpoint model
-// (`<provider>/<model>`) is the model after the slash, which is all its session is told.
+// (`<provider>/<model>`) is the model after its first slash, slashes and all, which is all its session is
+// told; a launched name that still carries the provider is read the same way.
 export function isModel(want, launched) {
-  const bare = (m) => String(m).toLowerCase().split('/').pop().replace(/\[.*\]$/, '');
-  const [w, l] = [bare(want), bare(launched)];
-  return l === w || (ALIAS.test(w) ? l.split(/[-.]/).includes(w) : l.startsWith(`${w}-`) && /^\d{8}$/.test(l.slice(w.length + 1)));
+  const bare = (m) => String(m).toLowerCase().replace(/\[.*\]$/, '');
+  const w = bare(splitModel(String(want)).model);
+  return [String(launched), splitModel(String(launched)).model].map(bare)
+    .some((l) => l === w || (ALIAS.test(w) ? l.split(/[-.]/).includes(w) : l.startsWith(`${w}-`) && /^\d{8}$/.test(l.slice(w.length + 1))));
 }
 
 // Which model and route of a Models snapshot (models-store.mjs) a start recorded as `{ model, runner, effort,

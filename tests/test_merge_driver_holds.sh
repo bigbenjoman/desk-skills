@@ -76,8 +76,12 @@ tworow(){ sed -e "s/| Merge holds | \`none\` |/| Merge holds | \`infra\/**: a co
 COUNTS="merge hold: a code owner must approve it (no CODEOWNERS on main, so held) — infra/**, 1 file(s), e.g. infra/main.tf (and 1 more merge hold(s))"
 tworow "needs an approving review"
 check "DS-1861 AC1 two holds that each want an approval are recorded as wanting only that" '[ "$(qf T-53 .merge_blocked)" = "$COUNTS" ] && [ "$(qf T-53 .merge_blocked_approval)" = true ]'
+check "DS-1938 AC1 with the commit it was read at" '[ "$(qf T-53 .merge_blocked_head)" = "$SHA52" ]'
 tworow "workflow change"
 check "DS-1861 AC1 the same note at the same commit, counting a hold that wants more, is recorded as not" '[ "$(qf T-53 .merge_blocked)" = "$COUNTS" ] && [ "$(qf T-53 .merge_blocked_approval)" = false ]'
+printf '%s' "echo 'edited' >> '$T/config-holds3.md'" > "$T/gh.atlist"
+tworow "needs an approving review"
+check "DS-1938 AC2 with the config edited since the loop began, no commit is recorded, so a pass's read under the edited row still counts" '[ ! -e "$T/gh.atlist" ] && [ "$(tail -1 "$T/config-holds3.md")" = edited ] && [ "$(qf T-53 .merge_blocked_approval)" = true ] && [ "$(qf T-53 .merge_blocked_head)" = null ]'
 
 # DS-1097 AC3: a file list neither gh (after its retries) nor git can give leaves the PR unmerged and
 # unevaluated, with no hold and nothing for the person, and its armed auto-merge disarmed.
@@ -247,7 +251,7 @@ check "DS-407 AC2: and it is not left for a person to merge by hand"     '[ "$(q
 # DS-1221 AC1: a merge_after key that is a ticket of the batch still holds the merge, worded as merge order.
 q add T-60 Story A; q set T-61 merge_after=T-60
 confirmed 161; sloop
-check "DS-1221 AC1: a green PR merging after a ticket of its batch is held as merge order, not the person's step" '[ -z "$(merged)" ] && echo "$out" | grep -qF "#161 green at f11111111, HELD until T-60 is done (merge order: another ticket'"'"'s code)" && ! echo "$out" | grep -q "person.s step T-60"'
+check "DS-1221 AC1: a green PR merging after a ticket of its batch is held as merge order, not the person's step" '[ -z "$(merged)" ] && echo "$out" | grep -qF "#161 green at f11111111, HELD until T-60 is done (merge order: another ticket'"'"'s code)" && ! echo "$out" | grep -q "step T-60"'
 q set T-61 merge_after=null
 confirmed 161; sloop
 check "DS-407 AC3: once the step is lifted, it merges with no other answer, pinned to its head" '[ "$(merged)" = 161 ] && grep -qx "161 main $SHA61" "$T/merges.log"'

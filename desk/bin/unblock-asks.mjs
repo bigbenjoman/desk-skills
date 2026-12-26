@@ -73,6 +73,11 @@ export function prAsk(label, t, why) {
   }
 }
 
+// The needs-you item of its batch or repo that a PR's ask of code `act` is, by that item's key, where it is not
+// the PR's own, else null.
+const BATCH_ITEM = { 'base-push': 'base-push', sync: 'base-sync', reviewer: 'reviewer' };
+export const batchItem = (act) => BATCH_ITEM[String(act ?? '').split(':')[0]] ?? null;
+
 // What open PR `label` of batch `b` waits on that no edge of the graph says, or null where only the merge is
 // left: { by: 'person' | 'desk', action, act?, together? }. `t` is its ticket, null for the batch's own PR.
 export function prWaits(b, t, label) {
@@ -113,7 +118,7 @@ function ownWaits(b, label) {
   // A red check's note is over once the driver reads the PR green, before its next look clears the note.
   const note = draft || (merges && RED_NOTE.test(p.merge_blocked ?? '')) ? null : p.merge_blocked;
   if (note) return unconfirmed(note) ? desk(label, UNCONFIRMED) : person(byNote(label, note));
-  // Its gaps accepted, one more review try is desk's (epicAcceptCall).
+  // Its gaps accepted, or a fresh review granted, one more review try is desk's (epicAcceptCall, epicFreshCall).
   if (p.review_stuck?.pr != null && p.review_stuck.pr === p.pr) return desk(label, 'one more review try');
   // With no owner recorded (the row off, or no look yet) it is still the draft it was opened as, unless the
   // pass took it out.

@@ -50,7 +50,20 @@ export function prFacts({ repo, run }) {
   const gh = (args, opts) => { const r = run(args, opts); return r.ok ? r.out : ''; };
   // `run` as gh-confirm.mjs's reads call it: a fresh read, never a kept or mirrored answer.
   const viaPass = (cmd, args, { env }) => { const r = run(args, { env, fresh: true }); return { status: r.ok ? 0 : 1, stdout: r.out }; };
-  const viewed = (n, fields, opts) => parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', fields], opts));
+  // `unread(why)` is called where a read gives null.
+  const viewed = (n, fields, opts, unread = () => {}) => {
+    const r = run(['pr', 'view', String(n), '--repo', repo(), '--json', fields], opts), v = r.ok ? parse(r.out) : null;
+    if (!v) unread(r.ok ? 'GitHub gave no answer' : r.out);
+    return v;
+  };
+  // PR n from one confirming read, as confirmPr gives it, or null unread.
+  const confirmed = (n, reviews, unread = () => {}) => {
+    let last = null;
+    const g = confirmPr(repo(), n, { reviews, run: (...x) => (last = viaPass(...x)) });
+    if (g?.state && g.head) return g;
+    unread(last?.status ? last.stdout : 'GitHub gave no state or head for it');
+    return null;
+  };
   // PR n's mirror view, or live `gh pr view --json fields`. Throws where neither gives it, so a
   // condition read from it is unread rather than false.
   const view = (n, fields, { checks = false } = {}) => {
@@ -89,11 +102,7 @@ export function prFacts({ repo, run }) {
     // a newer copy was asked for since, or one past FRESH_MS at another head than the tick's is read live, as
     // a confirming read, so a draft never waits on the mirror. `unread(why)` is called where it gives null.
     draft(n, tick, unread = () => {}) {
-      const read = (fields, opts) => {
-        const r = run(['pr', 'view', String(n), '--repo', repo(), '--json', fields], opts), v = r.ok ? parse(r.out) : null;
-        if (!v) unread(r.ok ? 'GitHub gave no answer' : r.out);
-        return v;
-      };
+      const read = (fields, opts) => viewed(n, fields, opts, unread);
       const m = prRead(repo(), n, { maxAgeMs: draftWindowMs(repo()) });
       if (m.source === 'gone') { unread(m.why); return null; }
       if (m.source === 'live' && m.mode === 'off') tick?.topUp?.([n]);
@@ -107,14 +116,16 @@ export function prFacts({ repo, run }) {
     // Open PR n's head and reviews, from one confirming read (never the mirror's or the tick's copy),
     // or null where it is unread, merged or closed. With mirror reads off an earlier pass's read stands
     // while GitHub has just said the PR is unchanged since (`proven`): a draft whose review tries are
-    // spent is asked for them every pass.
-    liveReviews(n) {
+    // spent is asked for them every pass. `unread(why)` is called where the read failed, not for one that
+    // shows the PR merged or closed.
+    liveReviews(n, unread = () => {}) {
       if (!readsOn()) {
-        const v = viewed(n, 'state,headRefOid,reviews', { proven: true });
+        const v = viewed(n, 'state,headRefOid,reviews', { proven: true }, unread);
+        if (v && !(v.state && v.headRefOid)) unread('GitHub gave no state or head for it');
         return v?.state === 'OPEN' && v.headRefOid ? { headRefOid: v.headRefOid, reviews: v.reviews ?? [] } : null;
       }
-      const g = confirmPr(repo(), n, { run: viaPass, reviews: true });
-      return g && g.state === 'OPEN' && g.head ? { headRefOid: g.head, reviews: g.reviews ?? [] } : null;
+      const g = confirmed(n, true, unread);
+      return g?.state === 'OPEN' ? { headRefOid: g.head, reviews: g.reviews ?? [] } : null;
     },
     // The readers a parked ticket's condition is checked with (clears-when.mjs checkCond), over `live`,
     // which answers with mirror reads off and for another repo. Its checks reader is `live`'s own
@@ -153,14 +164,15 @@ export function prFacts({ repo, run }) {
       return parse(gh(['pr', 'list', '--repo', repo(), '--head', branch, '--state', 'open', '--json', fields, '-q', '.[0]'], degradedRun(mode)) || 'null');
     },
     // With mirror reads on, the one live read before `write` to PR n: why not to make it, or null.
-    confirm(write, n, { head = null, seen = null, reviews = null } = {}) {
+    // `unread(why)` is called where that read failed, with its own reason.
+    confirm(write, n, { head = null, seen = null, reviews = null } = {}, unread) {
       if (readMode().mode === 'off') return null;
-      const c = beforeWrite({ kind: write, repo: repo(), pr: n, sha: head, seen, reviews, read: (r, p) => confirmPr(r, p, { run: viaPass, reviews: !!reviews }) });
+      const c = beforeWrite({ kind: write, repo: repo(), pr: n, sha: head, seen, reviews, read: () => confirmed(n, !!reviews, unread) });
       return c.code === 0 ? null : c.line.slice(c.line.indexOf('\t') + 1);
     },
     // `go()` once the confirming read allows `write` to PR `a.pr`; else a refusal shaped as shOut's.
-    write(write, a, go) {
-      const why = this.confirm(write, a.pr, a);
+    write(write, a, go, unread) {
+      const why = this.confirm(write, a.pr, a, unread);
       return why ? { ok: false, skipped: true, out: `skipped after its live read: ${why}` } : go();
     },
   };

@@ -5,6 +5,7 @@ import { epicBatch, heldInRepo, promotedAt } from './batch-state.mjs';
 import { andList, timeOf } from './desk-q-model.mjs';
 import { followOnPending } from './harvest.mjs';
 import { plainWords } from './needs-you-shared.mjs';
+import { stopWords } from './needs-you-unblock.mjs';
 import { ownerWords, staleOwner } from './promotion-owner.mjs';
 import * as SO from './step-owner.mjs';
 
@@ -46,19 +47,19 @@ export function promotionItems(r) {
 // A draft epic PR with no clean review once its review tries are spent is one `pr` item,
 // `epic-review:<n>`, naming the tickets held behind the epic key in any of the repo's batches
 // (heldInRepo), or that it holds none, and ranked by them. It goes once the pass records
-// the person's comment accepting the gaps its review lists (`accepted`), the PR leaves draft or merges,
-// or the record is cleared. done records nothing: the next pass reads the PR and its comments again.
+// the person's comment accepting the gaps its review lists (`accepted`) or the unblock pass grants it one
+// fresh review (`fresh`), the PR leaves draft or merges, or the record is cleared. done records nothing: the next pass reads the PR and its comments again.
 export const EPIC_REVIEW = 'epic-review:';
 // What a PR out of review tries holds, by key: the held tickets waiting behind `key`, or none.
 export const holdsLine = (keys, key) => (keys.length ? `It holds ${keys.length} ticket${keys.length === 1 ? '' : 's'} behind ${key}: ${andList(keys)}.` : `It holds no tickets behind ${key}.`);
 export function epicReviewItems(r) {
   const p = r.q?.promotion, st = p?.review_stuck;
-  if (!epicBatch(r.q) || !st || st.pr == null || st.pr !== p.pr || p.merged_at || st.accepted) return [];
+  if (!epicBatch(r.q) || !st || st.pr == null || st.pr !== p.pr || p.merged_at || st.accepted || st.fresh) return [];
   const holds = heldInRepo(r.q, r.q.epic);
   const base = r.q.base ?? 'the base';
   return [{ r, t: { key: `${EPIC_REVIEW}${st.pr}` }, behind: holds.length,
     item: { kind: 'pr', epicReview: st.pr, head: st.head ?? '', holds,
-      need: `epic PR #${st.pr} (${base} into the default branch) stays in draft: ${plainWords(st.why ?? `no clean review after ${Number(st.tried) || 0} review tries`)}, so desk sends it no more review tries. ${holdsLine(holds, r.q.epic)} Review it yourself, fix it on ${base}, or post a clean review at its head; a comment from you accepting the gaps its review lists starts one more review try at the next pass. Then say done`,
+      need: `epic PR #${st.pr} (${base} into the default branch) stays in draft: ${plainWords(st.why ?? `no clean review after ${Number(st.tried) || 0} review tries`)}, so desk sends it no more review tries. ${holdsLine(holds, r.q.epic)}${p.unblock_stop?.pr === st.pr ? ` ${stopWords(p.unblock_stop)}` : ''} Review it yourself, fix it on ${base}, or post a clean review at its head; a comment from you accepting the gaps its review lists starts one more review try at the next pass. Then say done`,
       actions: [['done', 'once a clean review stands at its head, or you have accepted its gaps on the PR, the next pass reads it again and this item goes'], ['not-now']],
       since: timeOf(st.since) } }];
 }
@@ -73,11 +74,12 @@ export function epicReviewItems(r) {
 // held by an approval the person cannot give, as their account opened it, is the reviewers' once they are
 // asked, and until then the person's to ask them (step-owner.mjs batchPrStep).
 export const PROMOTION_OWNER = 'promotion-owner:';
-// The acceptance is on promotion.review_stuck until the try starts, then on the running base_fix try.
+// The acceptance, or the grant of a fresh review, is on promotion.review_stuck until the try starts, then on
+// the running base_fix try.
 function acceptanceTry(q) {
   const p = q.promotion, st = p.review_stuck, bf = q.base_fix;
   const live = bf?.running ? bf.tries?.at(-1) : null;
-  return (st?.pr === p.pr && !!st.accepted) || (live?.kind === 'review' && live.pr === p.pr && !!live.accepted);
+  return (st?.pr === p.pr && !!(st.accepted || st.fresh)) || (live?.kind === 'review' && live.pr === p.pr && !!(live.accepted || live.fresh));
 }
 export function ownerItems(r) {
   const o = staleOwner(r.q);

@@ -1,4 +1,4 @@
-// A PR a pass could not read, for its status or as a draft to undraft, kept on its ticket as `pr_unread`
+// A PR a pass could not read, for its status or for what its next step needs, kept on its ticket as `pr_unread`
 // { pr, since, why, asked }, or on the batch's `promotion` for its own promotion or epic PR: `since` the
 // first pass in a row that could not, `why` the read's reason. It is said on that first pass, and once
 // UNREAD_LIMIT_MS has passed it is the person's: `asked` is set, needs-you lists the PR as one item with
@@ -14,22 +14,34 @@ export const UNREAD_LIMIT_MS = 60 * 60 * 1000;
 export const PR_UNREAD = 'pr-unread';
 export const BATCH_PR = 'promotion';
 
-// The reads made after another read of the PR answered, so they count though it did: a draft's, and what a
-// fix try or cloud session needs next (its head, commits, checks or body).
+// The reads made after another read of the PR answered, so they count though it did: a draft's, and what the
+// pass, a fix try or a cloud session needs next (its head, reviews, events, commits, checks or body).
 const LATER_READS = new Set(['pr-view', 'pr-next']);
 // What this pass's PR reads came to. `note` keeps, by ticket key, the first read that failed: its PR, the
 // last line of its reason, whether it was a draft's (`pr-view`), and `hold`, why GitHub's budget holds
 // reads (`held()`), which says nothing of the PR. `got` is a read that answered: the status read, or, for a
 // ticket whose fix try is queued or whose cloud session is running, the one made instead of it.
+// `next` makes one of a step's later reads for its action `a` ({ key, pr, type }, no key for the batch's own
+// PR) and gives back what `make(unread)` does: noted as `make` calls `unread(why)`, so one that then throws is
+// kept too. Where it returns without that call, the same action's earlier failure in this pass is dropped, so
+// the last of its reads decides; `got` leaves it, as a status read says nothing of that action's own read.
+// `unread` is for a read that failed, never for one that answered with a moved head.
 // `unread` is every PR whose status was not read, those left for the budget included: the outage hold keeps
 // what it holds of them (fix-tries.mjs outagePlan).
 export function prUnreads(held) {
   const notes = new Map(), read = new Set();
-  const note = ({ key, pr, type }, why) => {
+  const note = ({ key, pr, type, step = null }, why) => {
     if (notes.has(key) || (!LATER_READS.has(type) && read.has(String(pr)))) return;
-    notes.set(key, { pr, draft: type === 'pr-view', hold: held() || null, why: String(why || 'the read gave no reason').trim().split('\n').pop() });
+    notes.set(key, { pr, ...(step && { step }), draft: type === 'pr-view', hold: held() || null, why: String(why || 'the read gave no reason').trim().split('\n').pop() });
   };
-  return { notes, read, note, got: ({ key, pr }) => { notes.delete(key); read.add(String(pr)); }, unread: new Set() };
+  const next = ({ key = BATCH_PR, pr, type }, make) => {
+    let failed = false;
+    const gave = make((why) => { failed = true; note({ key, pr, type: 'pr-next', step: type }, why); });
+    if (!failed && notes.get(key)?.step === type) notes.delete(key);
+    return gave;
+  };
+  const got = ({ key, pr }) => { if (!notes.get(key)?.step) notes.delete(key); read.add(String(pr)); };
+  return { notes, read, note, next, got, unread: new Set() };
 }
 
 // Whether PR n of ticket t is known merged or closed, so no read of it is owed: one closed to start its CI

@@ -22,6 +22,7 @@ import { CLOUD_TOKENS_UNKNOWN, CLOUD_USAGE_WHY } from './cloud-worker.mjs';
 import { DAY_MS, perTicket } from './phase0-report.mjs';
 import { quantile } from './quantile.mjs';
 import { read as readLedger } from './ticket-ledger.mjs';
+import { utc } from './utc.mjs';
 import { TOKEN_KINDS, tokenTotal } from './worker-cost.mjs';
 
 export const DEFAULT_DAYS = 7;
@@ -87,7 +88,7 @@ const HEAD = ['REPO', 'WHERE', 'STARTED', 'MERGED', 'TOKENS / MERGED', 'ADMIT TO
 
 // The table, under a line naming the window, and notes on what each figure is and what it leaves out.
 export function compareText(result, { days, until, unread = [] }) {
-  const out = [`Cloud vs local: tickets admitted in the ${days} day(s) to ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC that started, per repo and where they ran`];
+  const out = [`Cloud vs local: tickets admitted in the ${days} day(s) to ${utc(until)} that started, per repo and where they ran`];
   if (!result.length) out.push('', '  no ticket admitted in the window has started');
   else {
     const table = [HEAD, ...result.flatMap((r) => r.figures.map((f) => cells(r.slug, f)))];

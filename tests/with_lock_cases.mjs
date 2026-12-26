@@ -1,5 +1,5 @@
-// The real-wrapper fixtures the with-lock lane suites share (test_with_lock_express.mjs,
-// test_with_lock_repair.mjs): a scratch directory, machine profiles, a PATH with no flock(1), the lease
+// The real-wrapper fixtures the with-lock lane and fallback suites share (test_with_lock_express.mjs,
+// test_with_lock_repair.mjs, test_with_lock_fallback.mjs): a scratch directory, machine profiles, a PATH with no flock(1), the lease
 // log, a one-shot run and a held run, and the lock's holders as the lock files and the pass see them.
 // `prefix` names the scratch directory.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';

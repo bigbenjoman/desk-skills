@@ -17,14 +17,13 @@ import { join } from 'node:path';
 import { attachName, attachedBy, canonicalUrl, claudeDesignLinks, designSection, gitJson, renderedScreens, sendScreens, ticketScreens, unpackTree, withSectionLines } from './desk-design.mjs';
 import { projectOf } from './link-requests.mjs';
 import { andList } from './needs-you-contract.mjs';
-import { REPAIRABLE_FIELD_LINES, repairDuplicateFieldLines } from './jira-field-repairs.mjs';
+import { REPAIRABLE_FIELD_LINES, repairComment, repairDuplicateFieldLines, stillHeld, writeRefusal } from './jira-field-repairs.mjs';
 
 const firstLine = (e) => String(e?.message ?? e).split('\n').find((l) => l.trim())?.trim() ?? 'unknown failure';
 
 // The lines a hand-off adds to a Design section.
 export const linkLine = (url) => `Claude Design: ${url}`;
 export const refLine = (ref, folder) => `Design ref: ${ref} on origin (desk-design fetch ${folder} unpacks it)`;
-const repairComment = (removed) => `design hand-off: removed ${removed.length === 1 ? 'a description line that copies a Jira field or repeats a Design line' : 'description lines that copy a Jira field or repeat a Design line'}: ${removed.map((l) => JSON.stringify(l.text.trim())).join(', ')}`;
 // Whether a ticket already carries screens of <folder>, whoever attached them.
 export const designAttached = (folder, attachments) => (attachments ?? []).some((a) => attachedBy(folder, String(a?.filename ?? '')));
 
@@ -120,12 +119,8 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     if (!edits && !want.screens) { skip('already handed off'); return; }
     // Past the skip there is something to write, a line or only screens: a repeat desk may not repair stops it all.
     if (repair.blocked.length) { fail(`its Design section repeats ${andList(repair.blocked)}, which is not on the repair allow-list (${REPAIRABLE_FIELD_LINES.join(', ')})`); return; }
-    if (perms.edit !== 'yes') { fail(`config §3 jira-edit is "${perms.edit ?? 'unset'}"`); return; }
-    const who = fields.assignee?.accountId ?? null;
-    if ((!me || who !== me) && perms.others !== 'yes') {
-      fail(`${who ? `it is assigned to ${fields.assignee.displayName ?? who}` : 'it is unassigned'}, and config §3 jira-others is "${perms.others ?? 'unset'}"`);
-      return;
-    }
+    const refused = writeRefusal(fields, { perms, me });
+    if (refused) { fail(refused); return; }
     const wrote = [];
     const byHand = (note) => `the comment naming the lines removed is not posted, so post it by hand: ${note}`;
     let owed = null, failure = null; // `owed`: the comment config §3 leaves to the person
@@ -133,12 +128,10 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
       if (edits) {
         // The removal is written with the edit, so a rerun has nothing to comment on: until the comment
         // is posted, every failure carries its text for the ask.
-        let note = repair.removed.length ? repairComment(repair.removed) : null;
+        let note = repair.removed.length ? repairComment('design hand-off', repair.removed) : null;
         const removal = `the removal of ${repair.removed.length === 1 ? 'a line' : `${repair.removed.length} lines`}`;
-        // Whether a description still holds every line this edit removed: more copies of each than the text
-        // it wrote has. A rerun then removes them and comments.
-        const copies = (s, line) => s.split('\n').filter((l) => l.trim() === line.trim()).length;
-        const stillHeld = (s) => repair.removed.every((l) => copies(s, l.text) > copies(draft, l.text));
+        // Whether a description still holds the lines this edit removed: a rerun then removes them and comments.
+        const held = (s) => stillHeld(s, draft, repair.removed);
         try { jira.edit(key, draft); } catch (e) {
           if (!note) throw e;
           // desk-jira edit can fail after its write landed (its own read-back failing), so the ticket says.
@@ -146,7 +139,7 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
           try {
             const now = jira.read(key);
             if (!now) throw new Error(`Jira could not return ${key}`);
-            still = stillHeld(String(now.description ?? ''));
+            still = held(String(now.description ?? ''));
           } catch (e2) {
             throw new Error(`${firstLine(e)}, and whether it was written could not be checked (${firstLine(e2)}); if the lines this comment names are gone from the description, post it by hand: ${note}`);
           }
@@ -159,7 +152,7 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
           const back = designSection(backText) ?? '';
           if (note) {
             // The lines are still there, so a rerun repairs and comments: nothing to post by hand.
-            if (stillHeld(backText)) { note = null; throw new Error('written, but its description reads back with the lines removed still in it'); }
+            if (held(backText)) { note = null; throw new Error('written, but its description reads back with the lines removed still in it'); }
             wrote.push(removal);
           }
           if (want.link && !hasLink(back)) throw new Error(`written, but its Design section reads back without ${source.url}`);

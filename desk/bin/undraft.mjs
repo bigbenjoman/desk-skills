@@ -346,9 +346,12 @@ export const fromReview = (s) => s?.from === 'review' || String(s?.step ?? '').s
 export const reviewStep = (step) => String(step ?? '').replace(OLD_PREFIX, '');
 const NEEDS_GATE = { production: 'production', staging: 'main', deployed: 'main' };
 export const STEP_TYPES = ['ops', 'person'];
+// What a step keeps of its `needs`, which neither its type nor its gate says: where the person checks it.
+export const NEEDS_KEPT = ['device', 'staging'];
 export const postMergeSteps = (body) => postMergeIn(body).map((p) => ({ step: p.step, row: null, from: 'review', gap: p.gap,
   ...(STEP_TYPES.includes(p.needs) ? { type: p.needs } : {}),
-  ...(NEEDS_GATE[p.needs] ? { after: NEEDS_GATE[p.needs] } : {}) }));
+  ...(NEEDS_GATE[p.needs] ? { after: NEEDS_GATE[p.needs] } : {}),
+  ...(NEEDS_KEPT.includes(p.needs) ? { needs: p.needs } : {}) }));
 
 // lever-part: review reuse start
 // Whether a path is a dependency manifest, a lockfile or repo configuration, which every review rests

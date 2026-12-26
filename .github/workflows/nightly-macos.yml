@@ -10,13 +10,18 @@ name: macOS
 # Node 24, the version desk runs on. It is not a required check: no job is
 # named `tests`, so nothing here writes a check the merge gate counts. A scheduled run tests main's
 # pick only when it is not the commit the lane last tested, green or red (tests/ci_main_red.mjs
-# nightly-due); a dispatch always tests its own head. One run per push would ask for more macOS runner-hours a
+# nightly-due); a dispatch always runs, on its `sha` input (the auto-release gives it) or else its own head. One run per push would ask for more macOS runner-hours a
 # day than the repo's 5 runners give.
 # ci-main-red.yml opens an issue while it is red, cancelled or stale, naming the commits since the last green run.
 on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
+    inputs:
+      sha:
+        description: The full commit to test (the run's own head without one)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -54,8 +59,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          PICK: ${{ inputs.sha }}
         run: |
           if [ "$EVENT" = schedule ]; then node tests/ci_main_red.mjs nightly-target --head "$GITHUB_SHA" --github-output
+          elif [ -n "$PICK" ]; then
+            [[ "$PICK" =~ ^[0-9a-f]{40}$ ]] || { echo "sha is not a full commit: $PICK"; exit 1; }
+            echo "sha=$PICK" >> "$GITHUB_OUTPUT"
           else echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"; fi
       - name: Due
         id: due

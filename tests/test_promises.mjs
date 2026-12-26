@@ -958,8 +958,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     t('DS-1821 AC2 a running worker with no PR yet is named as still running',
       noPr({ state: 'running' }).calls?.[0]?.why, 'its worker is still running and no PR is open for it, so there is nowhere to upload them');
     t('DS-1821 AC2 a ticket whose recorded PR is no longer open owes nothing, its PR merged or closed', noPr({ draft_pr: 1700 }).state, 'n/a');
-    // Done by another ticket's PR, as pass/parks.mjs doneByFields records it (both PR fields cleared): its
-    // queue never archives it, and no PR will open for it, so it owes nothing however old its shots are.
+    // Done by another ticket's PR, as pass/parks.mjs doneByFields records it (both PR fields cleared): no
+    // PR will open for it, so it owes nothing however old its shots are.
     const doneBy = noPr({ state: 'done', result: { pr: null, summary: 'done by PR #1699, not its own' }, draft_pr: null, merged_at: '2026-12-10T18:30:00Z', done_by: { pr: 1699, why: 'its title names SV-1682' } });
     t('DS-1821 a ticket done by another ticket\'s PR owes no screenshots and is named in no ask', [doneBy.state, doneBy.calls ?? null], ['n/a', null]);
     t('DS-1821 nor does one that finished with no PR at all', noPr({ state: 'done' }).state, 'n/a');

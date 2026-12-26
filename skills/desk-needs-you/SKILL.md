@@ -100,9 +100,11 @@ Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `overrid
 
 Never run `queue.mjs`, `answer.mjs` or `digest.mjs` yourself, or edit a queue: `record` does.
 
+An answer by number ("3: done"): read `references/groups.md`.
+
 ## 4. Until nothing is left
 
-Run `list` again (same repo) and ask only tickets not yet asked, until none are left.
+Run `list` again (same repo) and ask only tickets not yet asked.
 
 ## 5. End
 
@@ -113,4 +115,4 @@ node ~/.claude/desk/bin/needs-you.mjs left
 node ~/.claude/desk/bin/needs-you.mjs left <repo>
 ```
 
-Print its output last: what is left, and how to resume each stopped repo.
+Print its output last.

@@ -233,6 +233,23 @@ t('AC3 each start names its login and vendor: Claude, Go, Codex, the pass\'s own
 t('AC3 one that did not start names none', 'login' in line.candidates[6] || 'vendor' in line.candidates[6], false);
 t('AC4 no email anywhere in the line, though the queue rows hold one and a login is named by one', /@/.test(readFileSync(decisionsPath(dir), 'utf8')), false);
 t('AC4 that login is still named, as an email taken out', [line.candidates[5].login, line.usage.login].join(), '<email>,<email>');
+// A Token Pass subscription is its own vendor, never OpenCode Go: a start on it, a repo pinned to it and the order naming it.
+const TP = 'vercel-token-pass';
+const onTp = [{ key: 'T-1', login: { name: 'own', go: { name: 'tp', model: `${TP}/zai/glm-5.3` } } }, { key: 'T-2' }];
+const tpLog = decisionLog({ resume: () => false, handoff: () => false, started: () => true, holds: () => ({}), rooms: () => ({}), spawned: () => 0, repoSub: { source: 'row', go: { tool: TP, name: 'tp', model: `${TP}/zai/glm-5.3` } } });
+tpLog.launched(onTp[0], 'spawned'); tpLog.launched(onTp[1], 'no_login');
+const tpDir = join(root, 'token-pass');
+tpLog.write(tpDir, { at: AT, repo: 'acme__w', batch: null, eligible: onTp, heldBack: [], spawnable: onTp, tickets: onTp, fallback: { decision: TP, skipped: [{ vendor: 'go', reason: 'limited' }] } });
+const [tpLine] = lineOf(tpDir);
+// A ticket that started on another provider waits there, not on the pin, and one out of credit has its row only once decided.
+const offPin = decisionLog({ resume: () => false, handoff: () => false, started: () => false, holds: () => ({}), rooms: () => ({}), spawned: () => 0, repoSub: { source: 'row', go: { tool: TP, name: 'tp' } }, drawsOn: (x) => (x.key === 'M-1' ? { go: { tool: 'opencode-go', name: 'plus' } } : null) });
+offPin.launched({ key: 'M-1' }, 'no_login'); offPin.decided({ key: 'W-1' }, { verdict: 'held', reason: 'usage' });
+const offDir = join(root, 'off-pin');
+const goHold = { vendor: 'go', login: { name: 'plus' }, type: 'monthly', resetsAt: RESET, reading: null, seen: NOW };
+offPin.write(offDir, { at: AT, repo: 'acme__w', batch: null, eligible: [{ key: 'M-1' }], waiting: [{ key: 'W-1' }, { key: 'W-2' }], heldBack: [], spawnable: [], tickets: [], limits: [goHold] });
+const [offLine] = lineOf(offDir);
+t('DS-1762 each waits on the subscription its next session draws on, and the pass looks again at that one\'s reset', JSON.stringify([offLine.candidates.map((r) => [r.key, r.pool.vendor]), offLine.next_check]), JSON.stringify([[['M-1', 'go'], ['W-1', TP]], { event: 'usage-reset', at: iso(RESET) }]));
+t('DS-1762 Token Pass is named as its own vendor on a start, a pool and the order\'s decision', JSON.stringify([tpLine.candidates[0].vendor, tpLine.candidates[1].pool, tpLine.fallback.decision]), JSON.stringify([TP, { login: 'tp', vendor: TP }, TP]));
 }
 
 rmSync(root, { recursive: true, force: true });

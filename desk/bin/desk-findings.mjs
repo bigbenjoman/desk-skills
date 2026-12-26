@@ -35,14 +35,14 @@
 //   desk-findings.mjs file --approved                  post that draft exactly, no new model call (§3 ask)
 //   desk-findings.mjs admit-filed <run> <KEY>...       admit a run's new Jira tickets (started detached by a run)
 //   desk-findings.mjs status                           the last run and how many findings wait
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, realpathSync, openSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, realpathSync, openSync, closeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
 import { cutText } from './cut-text.mjs';
 import { designPasses } from './design-line.mjs';
+import { withBodyFile } from './jira-writer.mjs';
 import { parseStatus } from './pass/review-move.mjs';
 import { raisedLines } from './raised-in.mjs';
 import { addFindings, append, clean, due, findingEntry, findingsPath, handledIds, parseFinding, readRuns, refLabel, retryDue, runsPath, statusLines, waiting } from './findings-log.mjs';
@@ -268,8 +268,8 @@ export function ghIssueCreate(gh, repo, title, body) {
 
 // ---- the step ----------------------------------------------------------------------------------
 
-export const ghRun = (args, input) => {
-  const r = spawnSync('gh', args, { encoding: 'utf8', input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: 60_000 });
+export const ghRun = (args, input, env = process.env) => {
+  const r = spawnSync('gh', args, { encoding: 'utf8', env, input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: 60_000 });
   return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: `${r.stderr ?? ''}`.trim() || r.error?.message || `exit ${r.status}` };
 };
 
@@ -286,13 +286,6 @@ const spawnRun = (cmd, args, { env, cwd, timeout }) => spawnSync(cmd, args, { en
 const said = (r) => {
   const all = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split('\n').map((l) => l.trim()).filter(Boolean);
   return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: all.slice(-3).join(' / ') || r.error?.message || `exit ${r.status}` };
-};
-// A body desk-jira reads from a .md file in a temp folder of its own (desk-jira sends a body only from a
-// temp dir, the repo or $DESK_STATE), removed once sent.
-const withBodyFile = (body, fn) => {
-  const d = mkdtempSync(join(tmpdir(), 'desk-findings-'));
-  const f = join(d, 'body.md');
-  try { writeFileSync(f, body); return fn(f); } finally { rmSync(d, { recursive: true, force: true }); }
 };
 // Each comment and new ticket needs its own §3 row too (jira-comment, jira-create), as every desk write
 // to Jira does: `yes`, or `ask` once the person has read the dry run and passed `approved`. A row that

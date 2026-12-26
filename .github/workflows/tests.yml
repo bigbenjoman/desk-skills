@@ -232,7 +232,7 @@ jobs:
       # Desk's pinned Playwright (install.sh's PLAYWRIGHT_VERSION) and its Chromium, where and as
       # install.sh puts them, for the suites that render in a browser.
       - name: Install desk's Playwright
-        if: contains(matrix.suites, 'test_stitch.mjs') || contains(matrix.suites, 'test_design.mjs')
+        if: contains(matrix.suites, 'test_stitch.mjs') || contains(matrix.suites, 'test_design.mjs') || contains(matrix.suites, 'test_approved_boards.mjs')
         run: |
           v=$(sed -n 's/^PLAYWRIGHT_VERSION="\(.*\)"$/\1/p' install.sh)
           [ -n "$v" ] || { echo "no PLAYWRIGHT_VERSION in install.sh"; exit 1; }

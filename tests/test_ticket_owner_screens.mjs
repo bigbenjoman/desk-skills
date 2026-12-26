@@ -26,7 +26,7 @@ for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'), DESK_PLATFORM: 'none',
   DESK_LOCK_DIR: join(T, 'locks'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SKILLS_DIR: join(T, 'skills'), NO_COLOR: '1' });
 
-const { SPINE_APPROVAL_PREFIX, unfinishedParkText } =await import(join(BIN, 'batch-state.mjs'));
+const { SPINE_APPROVAL_PREFIX, designPark, unfinishedParkText } = await import(join(BIN, 'batch-state.mjs'));
 const SLUG = 'acme__own';
 const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 const table = (rows) => `| Field | Value |\n|---|---|\n${Object.entries(rows).map(([k, v]) => `| ${k} | \`${v}\` |\n`).join('')}\n`;
@@ -274,6 +274,26 @@ t('DS-1861 AC2 refusing a claim says whom the ticket needs', ['P-1', 'P-2'].map(
   // Where config names an environment the person lacks and who has it, a read's words do not hand it on, as another park's do.
   write(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__lacks', 'config.md'), `## 1. Who you are\n\n${table({ 'Jira display name': 'Avery Dev' })}## 4. Repo\n\n${table({ 'Environments you cannot reach': 'production', 'Production owner': 'Pat Prod' })}`);
   t('DS-1861 AC2 whatever credentials its words name', [{ queued: 'browser-read' }, {}].map((q) => handed({ slug: 'acme__lacks' }, r.q.tickets['X-2'], { need: 'x', actions: [], ...q }, { assignee: 'Avery Dev', text: 'It needs the production credentials.' }).owner ?? 'the person'), ['the person', 'Pat Prod']);
+}
+{
+  // A park on a claude.ai artifact no session has read is its ticket's assignee's too, and one item only for the person's own.
+  const parkOf = (n) => parked(designPark({ design: { canvases: [{ url: `https://claude.ai/design/p/art-${n}`, saved: null, snapshot: null }] } }));
+  const listOf = (word, assignees) => {
+    const slug = `acme__${word}`, state = join(HOME, '.desk-autopilot', slug);
+    write(join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'), `## 1. Who you are\n\n${table({ 'Jira display name': 'Avery Dev' })}## 2. Paths\n\n${table({ 'Primary repo root': join(T, 'checkout') })}`);
+    write(join(process.env.DESK_HOME, 'repos', slug, 'queue.json'), JSON.stringify({ version: 1, batch: word, concurrency: 2, tickets: Object.fromEntries(Object.keys(assignees).map((k, i) => [k, { key: k, added_at: minsAgo(600), ...parkOf(i) }])) }));
+    for (const [k, assignee] of Object.entries(assignees)) write(join(state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, summary: `${k} title`, size: 'M', lane: 'A', assignee }));
+    const its = Q.loadRepos(NOW).filter((x) => x.slug === slug), b = { slug, stateDir: state, q: its[0].q }, { items } = N.collect({ word, repos: its, now: NOW, reads: null });
+    return { items, atEnd: N.queuedText({ word, repos: its, now: NOW }), theirs: (k) => [N.itemOwner(b, k), N.theirTicket(b, b.q.tickets[k])] };
+  };
+  const both = listOf('art', { 'K-1': 'Chris Anthony', 'K-2': 'Avery Dev' }), only = listOf('arts', { 'K-3': 'Chris Anthony', 'K-4': 'Chris Anthony' });
+  const k1 = both.items.find((i) => i.t.key === 'K-1') ?? {}, shared = both.items.find((i) => i.kind === 'artifacts');
+  t('DS-1940 AC1 an unread artifact on someone else\'s ticket is listed for information, as its assignee\'s step', [N.forInfo(k1), k1.owner, /art-0.* This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira\./.test(k1.need), /queued for your/.test(k1.need), k1.actions?.some(([, why]) => why)],
+    [true, 'Chris Anthony', true, false, false]);
+  t('DS-1940 AC1 and is not counted as the person\'s, in a pass\'s lookups either', [both.items.filter((i) => !N.forInfo(i)).map((i) => i.t.key), both.theirs('K-1'), both.theirs('K-2')], [['artifacts'], ['Chris Anthony', true], [null, false]]);
+  t('DS-1940 AC2 the shared artifacts item names the person\'s ticket alone', [shared?.parked.map((p) => p.t.key), shared?.need.startsWith('A ticket (K-2) links a claude.ai artifact'), shared?.need.includes('K-1')], [['K-2'], true, false]);
+  t('DS-1940 AC3 with such parks on other people\'s tickets alone there is no shared item', only.items.map((i) => [i.t.key, i.kind, i.owner]).sort(), [['K-3', 'parked', 'Chris Anthony'], ['K-4', 'parked', 'Chris Anthony']]);
+  t('DS-1940 AC4 the session-end list names the person\'s ticket and not the other', [both.atEnd.includes('K-2'), both.atEnd.includes('K-1'), only.atEnd], [true, false, '']);
 }
 
 // ---- the ships list and the dated views

@@ -1,7 +1,7 @@
 // suite: config values (list items, trailing notes)
 // layer: L2
 // budget: 45 DS-1418 (36 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
-// covers: desk/bin/ci-commands.mjs
+// covers: desk/bin/ci-commands.mjs desk/bin/waiver-label.mjs
 // Config value cells: one item per backtick span, except spans inside a trailing parenthesised note.
 import {
   ciCheckLine,
@@ -31,9 +31,11 @@ import {
   clerkSecretKeyIn,
   configRows,
   declaredRows,
+  endpointModelWhy,
   isClerkDevKey,
   parseConfigFile,
 } from '../desk/bin/desk-env.mjs';
+import { waiverLabelsIn } from '../desk/bin/waiver-label.mjs';
 import { scratch } from './scratch.mjs';
 import {
   execFileSync,
@@ -524,6 +526,18 @@ t('DS-1452 AC4 drift names the refused span of a set row, whichever span it is',
 t('DS-1452 AC5 drift names a span without the mark', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu' } })).out.includes('span `kimi-k3.1-pro eu` has no `zero-retention` mark'), true);
 t('DS-1452 AC2 a row of good spans is no drift', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu zero-retention` `glm-5.3 us zero-retention' } })).out, 'no drift');
 t('DS-1452 AC1 the row at no is no drift', drift(conf({ perms: { 'opencode-go': 'no' } })).out, 'no drift');
+// §3 vercel-token-pass takes the gateway's model ids, slashes and all; opencode-go still takes one word.
+const tpParse = (...items) => { const r = parseRow(ROWS.find((e) => e.id === 'vercel-token-pass'), items); return r.error ?? JSON.stringify(r.value); };
+t('DS-1767 a Token Pass span names a gateway model id, with or without its vercel-token-pass/', tpParse('zai/glm-5.3 us zero-retention', 'vercel-token-pass/moonshotai/kimi-k3.1-pro EU zero-retention'),
+  '[{"model":"zai/glm-5.3","region":"us"},{"model":"moonshotai/kimi-k3.1-pro","region":"eu"}]');
+t('DS-1767 a Token Pass span without the mark is refused, naming the row', /^desk: config §3 vercel-token-pass span `zai\/glm-5\.3 us` has no `zero-retention` mark/.test(tpParse('zai/glm-5.3 us')), true);
+t('DS-1767 an empty path segment is refused', /is not one model, its region and the mark/.test(tpParse('zai//glm-5.3 us zero-retention')), true);
+t('DS-1767 an OpenCode Go span still takes no slash', /is not one model, its region and the mark/.test(goParse('zai/glm-5.3 us zero-retention')), true);
+{
+  const tpConf = (perms) => { const c = join(T, `tp-${Object.keys(perms).length}.md`); writeFileSync(c, conf({ perms })); return parseConfigFile(c); };
+  t('DS-1767 AC1 the row allows a Token Pass start on the model it names', endpointModelWhy('vercel-token-pass', 'vercel-token-pass/zai/glm-5.3', tpConf({ 'vercel-token-pass': 'zai/glm-5.3 us zero-retention' })), null);
+  t('DS-1767 and with the row unset none starts', /names no Vercel Token Pass model/.test(endpointModelWhy('vercel-token-pass', 'vercel-token-pass/zai/glm-5.3', tpConf({})) ?? ''), true);
+}
 t('DS-871 AC5 every row unset or fitting its type is no drift',drift(`${conf({ b3rows: '| Worker effort | `none` | `0=medium 4b=high` |\n| Phase 0 levers | `none` | `codex` `effort` |\n| Promotion slice size (children) | `8` | `TODO` |\n' })}| Local services | \`search: 8108\` \`mailpit :8025\` |\n| Evidence workflow | \`pr-evidence.yml\` |\n| Merge method | \`squash\` |\n`).out, 'no drift');
 
 // An app directory other command rows name, with a dev script and no Dev server item, is named NODEV.
@@ -735,6 +749,49 @@ t('DS-567 AC4 an item named after a step its job shares a name with is keyed to 
 t('DS-567 AC4 a row of none is not drift', drift(pre('`none`')).out, 'no drift');
 rmSync(join(repoDir, '.github'), { recursive: true, force: true });
 
+// A label the repo's review gate or CLAUDE.md names in place of a ticket key is named WAIVER while §4
+// Ticketless PR label is `none`.
+{
+  const gate = join(repoDir, '.github/workflows/review-gate.yml');
+  const md = join(repoDir, 'CLAUDE.md');
+  const wf = (...run) => { mkdirSync(join(repoDir, '.github/workflows'), { recursive: true }); writeFileSync(gate, ['name: Review gate', 'on: [pull_request]', 'jobs:', '  gate:', '    runs-on: ubuntu-latest', '    steps:', '      - run: |', ...run.map((l) => `          ${l}`), ''].join('\n')); };
+  const row = (v, more = '') => `${conf()}| Ticketless PR label | \`${v}\` |\n${more}`;
+  const line = (label, file) => `WAIVER   §4 Ticketless PR label is none, but ${file} names \`${label}\` as a label that waives the ticket key, so a PR desk opens with no key fails that gate: set the row to \`${label}\``;
+  const GATE = '.github/workflows/review-gate.yml';
+  wf('echo "::error::No Jira key found. Add one, or apply the \'no-jira\' label"');
+  d = drift(row('none'));
+  t('DS-1596 AC1 a review gate naming a waiver label, with the row none, is a gap naming the row and the label', d.out, line('no-jira', GATE));
+  t('DS-1596 AC1 and exits 1', d.code, 1);
+  t('DS-1596 AC3 with the row set there is no gap', drift(row('no-jira')).out, 'no drift');
+  t('DS-1596 AC3 nor with it set to another label', drift(row('chore')).out, 'no drift');
+  t('DS-1596 with Tracker none there is no key to waive', drift(row('none', '| Tracker | `none` |\n')).out, 'no drift');
+  writeFileSync(md, 'Every PR title carries a key. A PR with none\ntakes the `no-ticket` label.\n');
+  t('DS-1596 AC1 each label found is named with its file', drift(row('none')).out,
+    `WAIVER   §4 Ticketless PR label is none, but ${GATE} names \`no-jira\` and CLAUDE.md names \`no-ticket\` as a label that waives the ticket key, so a PR desk opens with no key fails that gate: set the row to \`no-jira\` or \`no-ticket\``);
+  rmSync(gate);
+  t('DS-1596 AC1 CLAUDE.md alone is read', drift(row('none')).out, line('no-ticket', 'CLAUDE.md'));
+  writeFileSync(md, 'Every PR title carries a Jira key. Add the `run-e2e` label to run the browser tests.\n');
+  wf('echo "No Jira key found. Add one"', 'echo "apply the \'deploy-preview\' label for a preview"');
+  t('DS-1596 AC3 a gate naming no waiver label is no gap', drift(row('none')).out, 'no drift');
+  rmSync(gate); rmSync(md);
+  t('DS-1596 AC3 nor is a repo with neither file', drift(row('none')).out, 'no drift');
+  const found = (text, prose) => waiverLabelsIn(text, { prose }).join(' ') || 'none';
+  for (const [text, want, prose] of [
+    ["if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-jira') }}", 'no-jira'],
+    ["if: ${{ !contains(github.event.pull_request.labels.*.name, 'skip-e2e') }}", 'none'],
+    ['echo "Missing ticket key. Add one, or apply the \'internal\' label"', 'internal'],
+    ['The `internal` label waives\nthe ticket key.', 'internal', true],
+    ['PRs labelled `chore` are exempt from the ticket check.', 'chore', true],
+    ['PRs with no ticket get the `needs-ticket` label.', 'none', true],
+    ['Never apply the `no-jira` label.', 'none', true],
+    ['- Titles need a ticket key\n- Add the `docs` label or use `skip-e2e`', 'none', true],
+    ['run: node check-label.mjs --no-jira ./no-jira-label.txt', 'none'],
+    ["echo \"skip-ticket=${{ contains(github.event.pull_request.labels.*.name, 'chore') }}\" >> $GITHUB_OUTPUT", 'none'],
+    ["SKIP_JIRA=\"${{ contains(github.event.pull_request.labels.*.name, 'no-jira') }}\"", 'no-jira'],
+    ['if [ "$SKIP_JIRA" != true ] && [ "${SKIP_TICKET}" != true ]; then echo "label missing"; fi', 'none'],
+  ]) t(`DS-1596 ${JSON.stringify(text)} names ${want}`, found(text, prose), want);
+}
+
 // A command a required check runs that no §4 row workers run covers is named CICHECK, proposed for §4 Lint.
 {
   const wf = (...lines) => { mkdirSync(join(repoDir, '.github/workflows'), { recursive: true }); writeFileSync(join(repoDir, '.github/workflows/tests.yml'), `${lines.join('\n')}\n`); };
@@ -920,6 +977,7 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
 {
   const SAMPLES = {
     'opencode-go': { valid: ['kimi-k3.1-pro eu zero-retention', 'minimax-m4 eu zero-retention', 'glm-5.4 us zero-retention'], bad: 'kimi-k3.1-pro eu' },
+    'vercel-token-pass': { valid: ['zai/glm-5.3 us zero-retention', 'moonshotai/kimi-k3.1-pro eu zero-retention'], bad: 'zai/glm-5.3 us' }, // DS-1767
   };
   const own = ROWS.filter(ownCellPerm);
   t('DS-1532 AC3 opencode-go is a §3 row with its own cell parser', own.some((e) => e.id === 'opencode-go'), true);
@@ -1420,11 +1478,14 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'fix-repeat-stop|3b|Stop a repeated fix try', // DS-1833: the fix tries step reads it
     'unblock-pass|3b|Unblock pass', 'unblock-idle-passes|3b|Unblock pass: idle passes',
     'unblock-held-tickets|3b|Unblock pass: tickets held', 'unblock-held-hours|3b|Unblock pass: hours held', // DS-1810
+    'unblock-daily-tries|3b|Unblock pass: tries a day', // DS-1813
+    'unblock-dependabot|3b|Unblock: untended Dependabot PRs', // DS-1816: dependabot.mjs untendedMode reads it
     'no-access-envs|4|Environments you cannot reach', 'staging-owner|4|Staging owner', 'production-owner|4|Production owner', // DS-1861: step-owner.mjs reads them
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
     'pr-close-superseded', 'opencode-go', // DS-1452
+    'vercel-token-pass', // DS-1767
     'ask-peer-sessions']; // DS-1510
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
@@ -1477,6 +1538,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['budget', '25', '25 USD', true], ['worker-models', 'default', 'fast', true], ['worker-effort', 'task=low', '4b=extreme', true],
     ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true], ['codex-risky-paths', 'src/billing/**', '/etc/x', true],
     ['opencode-go', 'kimi-k3.1-pro us zero-retention', 'kimi-k3.1-pro us', true], // DS-1452
+    ['vercel-token-pass', 'zai/glm-5.3 us zero-retention', 'zai/glm-5.3 us', true], // DS-1767
     ['spawn-gate', 'start work > 8 GiB', null], ['file-budget', '2', 'two', false],
     ['git-author', 'Pat <pat@example.com>', 'Pat', true], ['review-account', 'none', 'agent pullbot', true],
     ['gate-reviewers', 'agent-pullbot', 'agent pullbot', true],
