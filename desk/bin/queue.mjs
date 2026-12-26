@@ -1053,6 +1053,8 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
     requeued_fresh: restarting || null,
     // Done by another's PR no longer, once sent back for work of its own.
     spine_check: null, spec_check: null, approved: null, approved_at: null, approved_relayed_from: null, done_by: null,
+    // Nor already fixed, so the tracker close that owed goes with it.
+    ...(t.already_fixed ? { already_fixed: null, tracker_done: null } : {}),
     // Its priority holds (pass.mjs, spawn-order.mjs timedPriorityHold) start over, released ones too.
     priority_holds: null,
     // So does a sweep's wait for its files (pass.mjs, spawn-order.mjs timedSweepWait).
@@ -2689,7 +2691,8 @@ switch (cmd) {
     // A merge owes the ticket its tracker Done step (pass/tracker-done.mjs): its first, and any later one
     // naming a PR (the last PR on the key, merged after an earlier one), whoever made it. Where the merge
     // driver already moved the ticket (merge-driver.sh close_merged), the step reads it Done and does nothing.
-    if (first || pr != null) t.tracker_done = 'due';
+    // The PR named is then what finished the ticket, not a fix a worker found there before it.
+    if (first || pr != null) Object.assign(t, { tracker_done: 'due' }, t.already_fixed ? { already_fixed: null } : {});
     t.updated_at = new Date().toISOString();
     // One PR can finish several tickets: a ticket done by this PR (done_by, pass/parks.mjs doneByFields) takes
     // its merge time, as blockerThrough reads it, so what is held behind that ticket is released. It gets

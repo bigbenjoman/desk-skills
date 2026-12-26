@@ -799,6 +799,7 @@ import {
   outageText,
   tellDue,
 } from './pass/env-outage.mjs';
+import { fixOnDefault } from './pass/fix-on-default.mjs';
 import {
   applyFix,
   conflictFiles,
@@ -8612,14 +8613,13 @@ const DONE_HANDLERS = {
 };
 
 PASS_CLOCK.mark('a merged tracker ticket\'s Done step'); // ----------------------------------
-// The decision is pass/tracker-done.mjs decideTrackerDone: after PR status, which records a merge made
-// outside the merge driver, so the pass that first reads the PR merged moves its ticket to Done.
+// The decision is pass/tracker-done.mjs decideTrackerDone: after PR status, which records an outside merge.
 runSteps({
   name: 'tracker Done step',
   snapshot: () => ({
     tickets: queue().tickets, dry: DRY, repo: GH_REPO, now: new Date().toISOString(), tracker: onTracker(),
     comment: E.permission('jira-comment'), commentRow: E.permissionKey('jira-comment'),
-    close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'),
+    close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'), fixClose: E.permission('jira-close'), fixCloseRow: E.permissionKey('jira-close'),
     move: E.permission('jira-transition'), moveRow: E.permissionKey('jira-transition'),
     done: String(E.configValue('done-state') ?? '').trim(), review: String(E.configValue('review-state') ?? '').trim(),
     inProgress: String(E.configValue('in-progress-state') ?? '').trim(),
@@ -8629,7 +8629,7 @@ runSteps({
   }),
   decide: decideTrackerDone,
   handlers: {
-    ...DONE_HANDLERS,
+    ...DONE_HANDLERS, 'fix-on-default': (a) => fixOnDefault(a.fix, { readPr: readPrStatus, commitOn: clearsRead.commitOn, branch: REPO_DEFAULT }),
     out: (a) => out.push(a.line),
     ask: (a) => {
       try { addAsk(E.repoStateOf(STATE), a.text, Date.now(), { on: a.key }); sayWait(whoseKey(a.key), `${a.key}: ${a.text}; on needs-you`); }
