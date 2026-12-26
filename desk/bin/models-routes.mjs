@@ -138,10 +138,13 @@ function withRoutes(s, ever, accounts, { owner, lists, subs, now }) {
   // published stands, else the one its logins have, else the one recorded for the account, else one of its own. Never
   // one recorded for another account, which a login signed in to a new account had.
   const made = s.entitlements.filter((e) => e.source === BUILT_SOURCE), published = s.entitlements.filter((e) => e.source !== BUILT_SOURCE);
+  // A login whose account cannot be read has one made from its name, which may since have been recorded for an account
+  // it was on: then the next one no account is recorded for.
+  const unrecorded = (login) => { for (let n = 0; ; n++) { const id = idFrom(owner, 'pool', login, ...(n ? [n] : [])); if (!accounts[id]) return id; } };
   const pools = new Map(subscriptionPools(subs).flatMap(({ kind, names, account }) => {
     const logins = names.map((n) => `${kind} ${n}`), hash = account && accountHash(kind, account);
     const had = (rows) => rows.find((e) => logins.includes(loginOf(e)) && (!hash || (accounts[e.pool_id] ?? hash) === hash))?.pool_id;
-    const id = had(published) ?? had(made) ?? (hash ? Object.keys(accounts).find((p) => accounts[p] === hash) : null) ?? idFrom(owner, 'pool', hash ?? logins[0]);
+    const id = had(published) ?? had(made) ?? (hash ? Object.keys(accounts).find((p) => accounts[p] === hash) ?? idFrom(owner, 'pool', hash) : unrecorded(logins[0]));
     return logins.map((l) => [l, id]);
   }));
   const unread = new Set(lists.flatMap((l) => l.unread.map((u) => `${l.kind} ${u.name}`)));

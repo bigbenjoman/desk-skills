@@ -49,8 +49,8 @@ const codexList = (fetched_at) => put(join(LOGINS.codex, 'models_cache.json'), {
 const goRow = (id, name, more = {}) => ({ id, object: 'model', owned_by: 'opencode', name, type: 'chat', capabilities: { reasoning: { effort: ['low', 'high', 'max'] } }, ...more });
 const goLists = (rows) => put(GO_LIST, { object: 'list', data: rows });
 const GO_ROWS = [goRow('kite-k3.1-pro', 'Kite K3.1 Pro'), goRow('kite-k3.1-pro-fast', 'Kite K3.1 Pro Fast'), goRow('twin-1', 'Twin 1'), goRow('pick-1', 'Pick 1', { type: 'decision' })];
-const subscriptions = (more = []) => put(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | one | ~/.claude-logins/one | default |', '| claude | two | ~/.claude-logins/two | unused |',
-  '| codex | default | ~/.codex | default |', '| opencode-go | kite | ~/kite.key | unused |', ...more, '', '| Name | Account | Plan | Model |', '|---|---|---|---|', '| kite | a@x.io | Go Plus | - |', ''].join('\n'));
+const subscriptions = (more = [], accounts = []) =>put(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | one | ~/.claude-logins/one | default |', '| claude | two | ~/.claude-logins/two | unused |',
+  '| codex | default | ~/.codex | default |', '| opencode-go | kite | ~/kite.key | unused |', ...more, '', '| Name | Account | Plan | Model |', '|---|---|---|---|', '| kite | a@x.io | Go Plus | - |', ...accounts, ''].join('\n'));
 
 const DAY = 24 * 60 * 60 * 1000, NOW = Date.now(), iso = (at) => new Date(at).toISOString();
 account(LOGINS.one, 'a@x.io');
@@ -164,6 +164,19 @@ t('a fixed-list subscription with no key is named, and offers nothing', [(await 
 writeFileSync(join(HOME, 'team.key'), 'k\n', { mode: 0o600 });
 t('with one, its models are matched by the name after their vendor', [(await build(T1)).lines.filter((l) => l.includes('test-pass/')), (await shown(T1)).find((m) => m.release === 'Far 1').routes.map((r) => [r.path, r.harness, r.runnable])],
   [["  no exact match in Desk's models: test-pass/maker/none-1"], [['test-pass/maker/far-1', 'claude', true]]]);
+
+// ---- a login with no readable account, on a name whose allowance has since been recorded for an account
+const KEYS = ['lone', 'mate'], keyRow = (n) => `| opencode-go | ${n} | ~/${n}.key | unused |`, onAccount = (n) => `| ${n} | d@x.io | Go Plus | - |`;
+for (const n of KEYS) writeFileSync(join(HOME, `${n}.key`), 'k\n', { mode: 0o600 });
+const buildWith = async (names, accounts) => { subscriptions(names.map(keyRow), accounts.map(onAccount)); await build(T1); return names.map((n) => poolsOf(`opencode-go ${n}`)); };
+const [[byName]] = await buildWith(['lone'], []);
+t('once its account is known it and a second key on that account share its allowance', await buildWith(KEYS, KEYS), [byName, byName].map((id) => [id]));
+t('with the login gone the second key keeps it', await buildWith(['mate'], ['mate']), [[byName]]);
+const [apart, mates] = await buildWith(KEYS, ['mate']);
+t('listed again with no account it has another allowance, and the build goes on', [apart.length, apart[0] !== byName, mates], [1, true, [byName]]);
+t('which the next build keeps', await buildWith(KEYS, ['mate']), [apart, mates]);
+t('and nothing holds its routes for another account\'s allowance', [...new Set(readModels('ben', { now: T1 }).routes.flatMap((r) => r.entitlements).filter((e) => e.subscription.name === 'lone').flatMap((e) => e.held))], ['pool_unread']);
+t('its account known again, the two share one', new Set((await buildWith(KEYS, KEYS)).flat()).size, 1);
 
 // ---- another owner's
 subscriptions();
