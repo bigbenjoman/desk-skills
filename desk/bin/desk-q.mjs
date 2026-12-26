@@ -243,7 +243,10 @@ import {
   whatsNewParts,
   wrap,
   writeHidden,
+  REPO_WORDS,
+  WORDS,
 } from './desk-q-model.mjs';
+import { pick } from './subcommands.mjs';
 import {
   leversControl,
   mapControl,
@@ -2114,10 +2117,18 @@ async function profileCommand(argv) {
 async function runCli(loading, [cmd, ...args]) {
   try { process.exitCode = (await loading).cli(args); } catch (e) { console.error(`desk-q ${cmd}: ${e.message}`); process.exitCode = 1; }
 }
-// The subcommands that are not a view, each given the whole command line. '' is every other one: a view,
-// or a change to a ticket, repo or setting (desk-q-actions.mjs lists those).
+function whatsNew(argv) {
+  try {
+    const { text, code } = whatsNewCommand(argv.slice(1));
+    (process.exitCode = code) ? console.error(text) : console.log(text);
+  } catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
+}
+// The subcommands, each given the whole command line. One that is null main runs showView for, which a table
+// naming it would carry into every edit's test scope: '' (Home) and the words the model reads, a view or a
+// change to a ticket, repo or setting (desk-q-model.mjs WORDS and REPO_WORDS).
 export const SUBCOMMANDS = {
-  '': null, // main runs showView, which a table naming it would carry into every edit's test scope
+  '': null,
+  ...Object.fromEntries([...Object.keys(WORDS), ...Object.keys(REPO_WORDS).map((w) => `<repo> ${w}`)].map((w) => [w, null])),
   // `desk-q rollback <commit>`: the release watch's rollback, on demand (release-watch.mjs). It reads no queue.
   async rollback(argv) {
     try {
@@ -2132,12 +2143,8 @@ export const SUBCOMMANDS = {
   // `desk-q cloud-vs-local`: cloud and local tickets compared per repo (cloud-compare.mjs). It writes nothing.
   'cloud-vs-local': (argv) => runCli(import('./cloud-compare.mjs'), argv),
   // `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
-  'whats-new'(argv) {
-    try {
-      const { text, code } = whatsNewCommand(argv.slice(1));
-      (process.exitCode = code) ? console.error(text) : console.log(text);
-    } catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
-  },
+  'whats-new': whatsNew,
+  'whats-new on': whatsNew,
   audit(argv) {
     try {
       const { text, code } = oneBuild(() => auditCommand(argv, Date.now()));
@@ -2161,7 +2168,7 @@ export const SUBCOMMANDS = {
 export async function main(argv = process.argv.slice(2), { early = null, saved = early != null } = {}) {
   // Run under node, a terminal that names its tabs by process would say "node".
   process.title = 'desk-q';
-  await ((Object.hasOwn(SUBCOMMANDS, argv[0]) && SUBCOMMANDS[argv[0]]) || showView)(argv, { early, saved });
+  await (pick(SUBCOMMANDS, argv).run ?? showView)(argv, { early, saved });
 }
 
 async function showView(argv, { early, saved }) {

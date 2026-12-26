@@ -6,9 +6,10 @@
 // check fails on that pull request, not first on main.)
 // Reads the repo's own files and writes only a scratch directory.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { ACTIONS, GROUPS } from '../desk/bin/desk-q-actions.mjs';
 import { QUEUE_COMMANDS } from '../desk/bin/queue-commands.mjs';
 import { pick } from '../desk/bin/subcommands.mjs';
@@ -52,10 +53,25 @@ function reach({ commands = COMMANDS, actions = ACTIONS, exempt = EXEMPT, intern
   };
 }
 
-// The subcommands `script` accepts, read from the table it dispatches from, so from what it runs: the
-// SUBCOMMANDS it exports, or its sibling <script>-commands.mjs does where the script runs on import, and for
-// a bash script what it prints under --subcommands. -> { words } ('' for a run with none named), null for a
-// script with no table, which does one thing, or { why } where its table cannot be read.
+// The words a script that runs on import asks its command line for, given the `words` its sibling lists: it
+// prints them under --subcommands (subcommands.mjs asker), and the nested ones under their first word.
+const run = promisify(execFile);
+async function asked(file, words, home) {
+  const env = { ...process.env, HOME: home };
+  delete env.DESK_AUTOPILOT_WORKER; // a worker is refused before some branches ask
+  const under = [...new Set(words.filter((w) => w.includes(' ')).map((w) => w.split(' ')[0]))];
+  const outs = await Promise.all([[], ...under.map((w) => [w])].map((a) => run(process.execPath, [file, ...a, '--subcommands'], { env, timeout: 60000 }).catch((e) => e)));
+  const [top, ...nested] = outs.map((r) => [...String(r.stdout ?? '').matchAll(/^subcommand: (.+)$/gm)].map((m) => m[1]));
+  return { top, nested: nested.flat() };
+}
+// Its words pick which settings its one run writes, so no branch is any one's alone.
+const ONE_RUN = 'worker-settings.mjs';
+
+// The subcommands `script` accepts, read from what it runs: the SUBCOMMANDS table it exports and dispatches
+// from; where it runs on import, the words its branches ask for, and its sibling <script>-commands.mjs's list
+// for those another suite holds equal to them (desk-env-cli.mjs's first words, test_desk_env_commands.mjs);
+// and for a bash script what it prints under --subcommands. -> { words } ('' for a run with none named), null
+// for a script with no table, which does one thing, or { why } where its table cannot be read.
 const HAS_TABLE = /^export const SUBCOMMANDS\b/m;
 async function accepted(bin, script, src = readFileSync(join(bin, script), 'utf8')) {
   if (script === 'queue.mjs') return { words: Object.keys(QUEUE_COMMANDS) };
@@ -67,26 +83,22 @@ async function accepted(bin, script, src = readFileSync(join(bin, script), 'utf8
   const sibling = script.replace(/\.mjs$/, '-commands.mjs');
   const from = existsSync(join(bin, sibling)) ? sibling : HAS_TABLE.test(src) ? script : null;
   if (!from) return null;
-  try { return { words: Object.keys((await import(pathToFileURL(join(bin, from)).href)).SUBCOMMANDS) }; }
+  let words;
+  try { words = Object.keys((await import(pathToFileURL(join(bin, from)).href)).SUBCOMMANDS); }
   catch (e) { return { why: `${from} could not be imported: ${e.message}` }; }
+  if (from === script || script === ONE_RUN) return { words };
+  const S = scratch('reach-home-');
+  const { top, nested } = await asked(join(bin, script), words, S);
+  rmSync(S, { recursive: true, force: true });
+  if (!top.length && !nested.length) return { why: 'it printed no subcommands under --subcommands' };
+  return { words: [...(top.length ? top : words.filter((w) => !w.includes(' '))), ...nested] };
 }
 
-// The words a script's code compares its first argument with, where it takes that argument straight off
-// its command line: a subcommand run around the table, which the table cannot show.
-function comparedFirst(src) {
-  const all = `process.${'argv'}.slice(2)`;
-  const lists = [...src.matchAll(/\b(?:const|let) (\w+) = ([^;\n]*)/g)].filter((m) => m[2].startsWith(all));
-  const firsts = [...src.matchAll(/\b(?:const|let) \[(\w+)[^\]\n]*\] = ([^;\n]+)/g)].filter((m) => m[2] === all || lists.some((l) => l[1] === m[2]));
-  // Each name read only from where it is declared: another function's own variable of that name is not it.
-  const forms = [[`process\\.${'argv'}\\[2\\]`, 0], ...lists.map((m) => [`(?<![.\\w])${m[1]}\\[0\\]`, m.index]), ...firsts.map((m) => [`(?<![.\\w])${m[1]}`, m.index])];
-  return [...new Set(forms.flatMap(([f, from]) => [...src.slice(from).matchAll(new RegExp(`${f} ?[!=]== ?'([a-z][\\w-]*)'`, 'g'))].map((m) => m[1])))];
-}
-
-// Where the registry and the scripts disagree. -> { unclassified, gone, around, unread }: subcommands a
-// script accepts that the registry lacks; ones the registry lists that its script no longer accepts;
-// words a script tests its first argument for that are not in its table; tables that cannot be read.
+// Where the registry and the scripts disagree. -> { unclassified, gone, unread }: subcommands a script
+// accepts that the registry lacks; ones the registry lists that its script no longer accepts; tables that
+// cannot be read.
 async function drift(bin, commands) {
-  const out = { unclassified: [], gone: [], around: [], unread: [] };
+  const out = { unclassified: [], gone: [], unread: [] };
   for (const [script, subs] of Object.entries(commands)) {
     if (!existsSync(join(bin, script))) continue;
     const src = readFileSync(join(bin, script), 'utf8');
@@ -95,7 +107,6 @@ async function drift(bin, commands) {
     const words = got?.words ?? [''];
     out.unclassified.push(...words.filter((w) => !Object.hasOwn(subs, w)).map((w) => keyOf(script, w)));
     out.gone.push(...Object.keys(subs).filter((w) => !words.includes(w)).map((w) => keyOf(script, w)));
-    if (extname(script) === '.mjs') out.around.push(...comparedFirst(src).filter((w) => !words.some((x) => x.split(' ')[0] === w)).map((w) => keyOf(script, w)));
   }
   return out;
 }
@@ -112,12 +123,11 @@ t('a script with a #! line and no arguments is a command too', found.includes('m
 t('AC1 every command under desk/bin is classified (add it to COMMANDS in tests/desk_commands.mjs)', found.filter((f) => !COMMANDS[f]), []);
 t('the registry names only commands that are there', Object.keys(COMMANDS).filter((f) => !found.includes(f)), []);
 
-// DS-1523: every script's registry entry equals the table the script dispatches from.
+// Every script's registry entry equals what the script dispatches from.
 const d = await drift(bin, COMMANDS);
 t('DS-1523 every table of subcommands can be read', d.unread, []);
 t('DS-1523 AC1 every subcommand a script accepts is classified (add it to its entry in tests/desk_commands.mjs)', d.unclassified, []);
 t('DS-1523 AC2 every subcommand the registry lists is one its script still accepts (remove it from tests/desk_commands.mjs)', d.gone, []);
-t('DS-1523 AC1 no script runs a subcommand its table lacks (put it in the script\'s SUBCOMMANDS)', d.around, []);
 
 // The same check on scripts of its own: one that gains a subcommand and one that loses one, each kind.
 {
@@ -125,24 +135,27 @@ t('DS-1523 AC1 no script runs a subcommand its table lacks (put it in the script
   mkdirSync(join(S, 'sub'));
   const file = (name, text) => writeFileSync(join(S, name), text);
   const tables = (words) => `export const SUBCOMMANDS = { ${words.map((w) => `'${w}': () => {}`).join(', ')} };\n`;
-  const args = `process.${'argv'}`;
   file('gains.mjs', tables(['go', 'new-one', 'set deep']));
   file('loses.mjs', `// it once took 'dropped'\n${tables(['go'])}`);
-  file('sub/plain.mjs', `const [cmd] = ${args}.slice(2);\nif (cmd === 'first') console.log('ran');\n`);
-  file('around.mjs', `${tables(['go'])}const args = ${args}.slice(2);\nif (args[0] === 'beside') console.log('ran');\nelse if (args[0] === 'go') SUBCOMMANDS.go();\n`);
+  file('sub/first.mjs', tables(['go']));
   file('broken.mjs', `${tables(['go'])}throw new Error('no');\n`);
-  file('runs.mjs', "throw new Error('it ran on import');\n");
-  file('runs-commands.mjs', tables(['go', 'more']));
+  // It runs on import, and its list still holds 'kept', whose branch is gone.
+  file('runs.mjs', `import { asker } from '${pathToFileURL(join(bin, 'subcommands.mjs')).href}';
+const cmd = process.${'argv'}[2], is = asker(cmd, { print: cmd === '--subcommands' });
+if (is('go') || is('more')) console.log('ran'); else process.exitCode = 2;\n`);
+  file('runs-commands.mjs', tables(['go', 'more', 'kept']));
+  file('mute.mjs', 'process.exitCode = 2;\n');
+  file('mute-commands.mjs', tables(['go']));
   file('shell.sh', 'SUBCOMMANDS="go extra"\n[ "$1" != --subcommands ] || { printf \'%s\\n\' $SUBCOMMANDS; exit 0; }\nexit 2\n');
   const got = await drift(S, {
-    'gains.mjs': { go: 'read' }, 'loses.mjs': { go: 'read', dropped: 'write' }, 'sub/plain.mjs': { '': 'read' }, 'around.mjs': { go: 'read' },
-    'broken.mjs': { go: 'read' }, 'runs.mjs': { go: 'read' }, 'shell.sh': { go: 'read', less: 'read' },
+    'gains.mjs': { go: 'read' }, 'loses.mjs': { go: 'read', dropped: 'write' }, 'sub/first.mjs': { '': 'read' },
+    'broken.mjs': { go: 'read' }, 'runs.mjs': { go: 'read', kept: 'read' }, 'mute.mjs': { go: 'read' }, 'shell.sh': { go: 'read', less: 'read' },
   });
-  t('DS-1523 AC1 a subcommand a classified script gains is named, a nested, a sibling table\'s and a bash one too', got.unclassified,
-    ['gains.mjs new-one', 'gains.mjs set deep', 'runs.mjs more', 'shell.sh extra']);
-  t('DS-1523 AC2 a subcommand its script lost is named, though its words are still in the script\'s text', got.gone, ['loses.mjs dropped', 'shell.sh less']);
-  t('DS-1523 AC1 a subcommand run around the table is named, on a script that did one thing too', got.around, ['sub/plain.mjs first', 'around.mjs beside']);
-  t('DS-1523 a table that cannot be read is named', got.unread.map((l) => l.split(':')[0]), ['broken.mjs']);
+  t('DS-1523 AC1 a subcommand a classified script gains is named, a nested, a one-purpose script\'s first, a branch\'s and a bash one too', got.unclassified,
+    ['gains.mjs new-one', 'gains.mjs set deep', 'sub/first.mjs go', 'runs.mjs more', 'shell.sh extra']);
+  t('DS-1523 AC2 a subcommand its script lost is named, though its words are still in the script\'s text or its list', got.gone,
+    ['loses.mjs dropped', 'sub/first.mjs', 'runs.mjs kept', 'shell.sh less']);
+  t('DS-1523 a table that cannot be read is named', got.unread.map((l) => l.split(':')[0]), ['broken.mjs', 'mute.mjs']);
   rmSync(S, { recursive: true, force: true });
 }
 // How a script finds its subcommand: the longest words listed, else its own '' entry, and never an

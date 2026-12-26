@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { modelSelection } from './launched-model.mjs';
 import { claudeJsonPath, holdsSignIn } from './logins.mjs';
+import { pick } from './subcommands.mjs';
 import { ownSlug } from './worker-policy.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -194,16 +195,18 @@ const usage = () => {
     + '       host-eligibility.mjs recheck [--runner <claude|codex>] [--codex-home <login folder>] [--model <m>]');
   process.exit(2);
 };
-// What each subcommand runs, given a reader of its options, its runner and its first argument.
+const recordRight = (kind) => ({ opt, runner }) => {
+  if (!opt('--sign-in') || !opt('--source')
+    || (opt('--expires') != null && (kind !== 'grant' || !Number.isFinite(Date.parse(opt('--expires')))))) usage();
+  const line = { at: new Date().toISOString(), kind, runner, sign_in: opt('--sign-in'), source: opt('--source'), ...(opt('--expires') ? { expires_at: new Date(opt('--expires')).toISOString() } : {}) };
+  mkdirSync(dirname(rightsFile()), { recursive: true });
+  appendFileSync(rightsFile(), `${JSON.stringify(line)}\n`);
+  console.log(JSON.stringify(line));
+};
+// What each subcommand runs, given a reader of its options and its runner.
 export const SUBCOMMANDS = {
-  rights({ opt, runner, kind }) {
-    if (!['grant', 'revoke'].includes(kind) || !opt('--sign-in') || !opt('--source')
-      || (opt('--expires') != null && (kind !== 'grant' || !Number.isFinite(Date.parse(opt('--expires')))))) usage();
-    const line = { at: new Date().toISOString(), kind, runner, sign_in: opt('--sign-in'), source: opt('--source'), ...(opt('--expires') ? { expires_at: new Date(opt('--expires')).toISOString() } : {}) };
-    mkdirSync(dirname(rightsFile()), { recursive: true });
-    appendFileSync(rightsFile(), `${JSON.stringify(line)}\n`);
-    console.log(JSON.stringify(line));
-  },
+  'rights grant': recordRight('grant'),
+  'rights revoke': recordRight('revoke'),
   recheck({ opt, runner }) {
     const env = opt('--codex-home') ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') } : process.env;
     const got = recheck(hostEvidence({ runner, model: opt('--model'), env }));
@@ -213,9 +216,9 @@ export const SUBCOMMANDS = {
   },
 };
 if (isMain()) {
-  const [cmd, ...args] = process.argv.slice(2);
+  const { run, rest: args } = pick(SUBCOMMANDS, process.argv.slice(2));
   const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] ?? null : null; };
   const runner = opt('--runner') ?? 'claude';
-  if (!['claude', 'codex'].includes(runner) || !Object.hasOwn(SUBCOMMANDS, cmd)) usage();
-  SUBCOMMANDS[cmd]({ opt, runner, kind: args[0] });
+  if (!['claude', 'codex'].includes(runner) || !run) usage();
+  run({ opt, runner });
 }

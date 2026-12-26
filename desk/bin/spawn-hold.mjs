@@ -89,16 +89,16 @@ export function holdStep({ dir = maintDir(), now = new Date(), dry = false } = {
   return { hold: null, line: liftHold(dir) ? ended : null };
 }
 
-// `desk-env hold …`: -> { out, code }.
-export function holdCli(args, { dir = maintDir(), now = new Date(), worker = process.env.DESK_AUTOPILOT_WORKER === '1' } = {}) {
+// `desk-env hold …`: -> { out, code }. `is` says whether a word is the one asked for (subcommands.mjs asker).
+export function holdCli(args, { dir = maintDir(), now = new Date(), worker = process.env.DESK_AUTOPILOT_WORKER === '1', is = (w) => w === args[0] } = {}) {
   const [what, ...more] = args;
   if (more.length) return { out: HOLD_USAGE, code: 2 };
-  if (what === 'status') {
+  if (is('status')) {
     const h = activeHold({ dir, now });
     return { out: h ? `held: no local worker starts on this computer until ${localText(h.until)} local (${stamp(h.until)})` : 'no spawn hold', code: 0 };
   }
   if (worker) return { out: `${`desk-env hold ${what ?? ''}`.trim()}: refused in an autopilot worker; a hold on the whole computer is the person's to set.`, code: 4 };
-  if (what === 'off') {
+  if (is('off')) {
     return { out: liftHold(dir) ? 'spawn hold lifted: the next pass starts local workers as before' : 'no spawn hold to lift', code: 0 };
   }
   const p = parseUntil(what, now);

@@ -6,10 +6,10 @@
 //   node trial-probe.mjs write <dir>               creates a file in the folder, and removes it again
 //   node trial-probe.mjs overwrite <file>          opens an existing file for writing, writing nothing
 import { randomBytes } from 'node:crypto';
-import { closeSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const WENT_THROUGH = 0;
 const REFUSED = 3;
@@ -41,10 +41,7 @@ export const SUBCOMMANDS = {
   },
 };
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [kind, ...args] = process.argv.slice(2);
   if (!Object.hasOwn(SUBCOMMANDS, kind)) {
     console.error('usage: trial-probe.mjs read <file> | connect <host> <port> | write <dir> | overwrite <file>');

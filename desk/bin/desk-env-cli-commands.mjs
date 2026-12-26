@@ -1,8 +1,8 @@
 // The subcommands desk-env's command line (desk-env-cli.mjs) takes, nested words included ('machine set'),
 // each by its words. It refuses a first word that is not here, and reads a later one as a subcommand only
 // where it is here, so a new one does nothing until it is listed. tests/test_desk_env_commands.mjs holds its
-// switch equal to the first words, and tests/test_desk_q_reach.mjs holds tests/desk_commands.mjs equal to all
-// of them. Imported without side effects (desk-env-cli.mjs runs its command on import, so the list lives here).
+// switch equal to the first words, and tests/test_desk_q_reach.mjs holds tests/desk_commands.mjs equal to
+// those and to the nested words its branches ask for. Imported without side effects (desk-env-cli.mjs runs its command on import, so the list lives here).
 const WORDS = [
   'where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'levers freeze', 'levers thaw',
@@ -21,7 +21,7 @@ const WORDS = [
   'logins list', 'logins check', 'logins set', 'logins default', 'logins remove', 'logins pin', 'logins fee', 'logins migrate',
   'subscription', 'subscription list', 'subscription set', 'subscription default', 'subscription add', 'subscription remove',
   'subscription models', 'subscription model', 'subscription plan', 'subscription account', 'subscription fallback', 'subscription cloud-trust',
-  'lease', 'preview-slot', 'hold', 'tree-status', 'seats', 'promises',
+  'lease', 'preview-slot', 'hold', 'hold off', 'hold status', 'tree-status', 'seats', 'promises',
 ];
 export const SUBCOMMANDS = Object.freeze(Object.fromEntries(WORDS.map((w) => [w, w])));
 
