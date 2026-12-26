@@ -715,13 +715,19 @@ export function describe(r) {
   return out.join('\n');
 }
 
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  async build() {
+    const { stateDir, queueFile, ghRepo } = await import('./desk-env.mjs');
+    const { readQueue } = await import('./batch-state.mjs');
+    try {
+      const queue = existsSync(queueFile()) ? readQueue(queueFile()) : { tickets: {} };
+      console.log(describe(buildHistory({ state: stateDir(), queue, mergedPrs: () => ghMergedPrs(ghRepo()) })));
+    } catch (e) { console.error(`desk-q-eta: ${e.message ?? e}`); process.exit(11); }
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
-  const { stateDir, queueFile, ghRepo } = await import('./desk-env.mjs');
-  const { readQueue } = await import('./batch-state.mjs');
   const [cmd] = process.argv.slice(2);
-  if (cmd !== 'build') { console.error('usage: desk-q-eta.mjs build   (adds every merged ticket not yet in <state>/eta-history.jsonl)'); process.exit(2); }
-  try {
-    const queue = existsSync(queueFile()) ? readQueue(queueFile()) : { tickets: {} };
-    console.log(describe(buildHistory({ state: stateDir(), queue, mergedPrs: () => ghMergedPrs(ghRepo()) })));
-  } catch (e) { console.error(`desk-q-eta: ${e.message ?? e}`); process.exit(11); }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: desk-q-eta.mjs build   (adds every merged ticket not yet in <state>/eta-history.jsonl)'); process.exit(2); }
+  await SUBCOMMANDS[cmd]();
 }

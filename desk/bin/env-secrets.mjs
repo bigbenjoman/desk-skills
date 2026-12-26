@@ -683,8 +683,14 @@ export const secretEnvNames = (env = process.env, { keepRuntime = false, keepWor
   return Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v) && !kept(k)).map(([k]) => k);
 };
 
-function cli([cmd, ...args]) {
-  if (cmd === 'strip' && (args.length === 2 || (args.length > 3 && args[2] === '--placeholders'))) {
+const usage = () => {
+  console.error('usage: env-secrets.mjs strip <src> <dest> [--placeholders <prefix>...|none] | env-secrets.mjs names [--keep-runtime|--keep-worker] | env-secrets.mjs pathspecs');
+  return 2;
+};
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  strip(args) {
+    if (args.length !== 2 && !(args.length > 3 && args[2] === '--placeholders')) return usage();
     const [src, dest, , ...given] = args;
     const placeholders = !given.length ? PLACEHOLDER_PREFIXES : /^none$/i.test(given[0]) ? [] : given;
     for (const p of placeholders.filter((x) => !PLACEHOLDER_PREFIX.test(x))) console.error(`env-secrets.mjs: "${p}" is no placeholder prefix (3 characters or more, no space, quote or #): ignored`);
@@ -709,19 +715,21 @@ function cli([cmd, ...args]) {
     // hard, is replaced so, not written through: a hard link shares the original's contents.
     writeTextAtomic(dest, text, { mode });
     return say();
-  }
-  if (cmd === 'names' && (!args.length || (args.length === 1 && ['--keep-runtime', '--keep-worker'].includes(args[0])))) {
+  },
+  names(args) {
+    if (args.length > 1 || (args.length && !['--keep-runtime', '--keep-worker'].includes(args[0]))) return usage();
     const opts = { keepRuntime: args[0] === '--keep-runtime', keepWorker: args[0] === '--keep-worker' };
     for (const n of secretEnvNames(process.env, opts)) console.log(n);
     return 0;
-  }
-  if (cmd === 'pathspecs' && !args.length) {
+  },
+  pathspecs(args) {
+    if (args.length) return usage();
     // git pathspecs for every env file name at any depth, for copy-env.sh --existing with no §4 Env files row.
     for (const n of ENV_FILE_NAMES) console.log(`:(glob,icase)**/${n}`);
     return 0;
-  }
-  console.error('usage: env-secrets.mjs strip <src> <dest> [--placeholders <prefix>...|none] | env-secrets.mjs names [--keep-runtime|--keep-worker] | env-secrets.mjs pathspecs');
-  return 2;
-}
+  },
+};
+
+const cli = ([cmd, ...args]) => (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(args);
 
 if (isMain(import.meta.url, process.argv[1])) process.exit(cli(process.argv.slice(2)));

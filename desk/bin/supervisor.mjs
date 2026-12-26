@@ -225,6 +225,8 @@ import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
 import { archiveDue, routesDue } from './models-owner.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
+import { asker } from './subcommands.mjs';
+import { supervisorUsage } from './supervisor-commands.mjs';
 import { appendTick, appendTrimmed, killedPass, lockOutcome, nextWake, unchangedTick } from './supervisor-ticks.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2446,21 +2448,21 @@ function status() {
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
+const is = asker(cmd, { print: cmd === '--subcommands' });
 try {
-  if (cmd === 'install') {
+  if (is('install')) {
     const i = rest.indexOf('--interval');
     const n = i < 0 ? lastInterval() : Number(rest[i + 1]);
     if (!validInterval(n)) die(`--interval wants whole seconds, at least ${MIN_INTERVAL}`, 2);
     install(n, rest.includes('--reload'));
-  } else if (cmd === 'uninstall') { recordInterval(); uninstall(); }
-  else if (cmd === 'status') status();
-  else if (cmd === 'tick') {
+  } else if (is('uninstall')) { recordInterval(); uninstall(); }
+  else if (is('status')) status();
+  else if (is('tick')) {
     if (rest.includes('--foreground')) {
       backgroundGh();
       const owed = checksOwed(), installed = isInstalled();
       interval(rest.includes('--due'));
       awaitCheck(owed, installed);
     } else tick();
-  }
-  else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);
+  } else die(supervisorUsage(), 2);
 } catch (e) { die(describeCrash(e)); }

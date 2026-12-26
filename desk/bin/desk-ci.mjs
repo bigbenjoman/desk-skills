@@ -38,6 +38,7 @@ import { parseVerdict as gateVerdict } from '../templates/scripts/desk/review-ga
 import { parseWorkflow, checkNameOf, keyOf, blockAfter, mapping, unquote } from './workflow-yaml.mjs';
 import { quantile } from './quantile.mjs';
 import { repoRunnerFile, runListPath, storedRunList, storeRunList } from './run-lists.mjs';
+import { pick } from './subcommands.mjs';
 export { parseWorkflow, checkNameOf };
 
 // ---- the rules --------------------------------------------------------------------------------
@@ -2075,7 +2076,8 @@ function printChecks(snap) {
   console.log(`GitHub Actions app: ${snap.actionsAppId ?? 'no Actions check run found'}`);
 }
 
-function runProtection(args) {
+// What `protection <sub> …` works with, read from its arguments.
+function protectionArgs(args) {
   const [sub, ...rest] = args;
   const file = sub === 'restore' ? rest.shift() : null;
   if (sub === 'restore' && (!file || file.startsWith('--'))) throw new Error('usage: desk-ci.mjs protection restore <snapshot file> [--apply <plan id>]');
@@ -2089,8 +2091,12 @@ function runProtection(args) {
       : `nothing applied: config §3 ci-protection is ${perm}, so protection and settings writes are off`);
   };
   const needSnapshot = (repo) => { if (!hasSnapshot(dir, repo)) throw new Error(`no protection snapshot of ${repo} in ${dir}: run \`protection snapshot\` before changing anything`); };
+  return { file, f, dir, branches, applyHint, needSnapshot };
+}
 
-  if (sub === 'snapshot') {
+// What each `protection` subcommand runs, given protectionArgs. -> exit code
+const PROTECTION = {
+  snapshot({ f, dir, branches }) {
     if (!f.ticket) throw new Error('pass --ticket <the cut-over ticket> to attach the snapshot to, or --ticket none to save it only');
     const repo = f.repo ?? originRepo();
     const snap = snapshot({ repo, branches });
@@ -2107,9 +2113,9 @@ function runProtection(args) {
     }
     console.log(`attached to ${f.ticket}`);
     return 0;
-  }
+  },
 
-  if (sub === 'restore') {
+  restore({ file, f, applyHint }) {
     const snap = JSON.parse(readFileSync(file, 'utf8'));
     if (snap.kind !== 'desk-ci protection snapshot') throw new Error(`${file} is not a desk-ci protection snapshot`);
     if (snap.repo !== targetRepo(f)) throw new Error(`${file} is a snapshot of ${snap.repo}: restore it from a checkout of ${snap.repo}, whose config gates the write`);
@@ -2129,9 +2135,9 @@ function runProtection(args) {
     for (const d of diffs) console.log(`differs: ${d}`);
     console.log(diffs.length || notes.length ? `not restored: read back, ${snap.repo} still differs from ${file}` : `restored: read back, ${snap.repo} matches ${file}`);
     return diffs.length || notes.length ? 1 : 0;
-  }
+  },
 
-  if (sub === 'pin') {
+  pin({ f, branches, applyHint, needSnapshot }) {
     const repo = targetRepo(f);
     const cur = snapshot({ repo, branches });
     const files = committedProtectionFiles(committedRef(ghCall, repo, cur.defaultBranch));
@@ -2158,9 +2164,9 @@ function runProtection(args) {
       ? `pinned: every required check accepts only GitHub Actions (app ${cur.actionsAppId}), read back`
       : `not pinned: ${[unverified.length && `${unverified.length} check(s) did not read back pinned`, plan.left.length && `${plan.left.length} check(s) left`, plan.other.length && `${plan.other.length} check(s) bound to another app`, plan.files.length && `${plan.files.length} committed file(s) would undo the pin`].filter(Boolean).join('; ')}`);
     return ok ? 0 : 1;
-  }
+  },
 
-  if (sub === 'token') {
+  token({ f, applyHint, needSnapshot }) {
     const repo = targetRepo(f);
     const ref = committedRef(ghCall, repo, ghCall(`repos/${repo}`).default_branch);
     const current = ghCall(`repos/${repo}/actions/permissions/workflow`);
@@ -2177,10 +2183,8 @@ function runProtection(args) {
     const now = ghCall(`repos/${repo}/actions/permissions/workflow`).default_workflow_permissions;
     console.log(now === 'read' ? 'read-only: the default workflow token is read, read back' : `not changed: the default workflow token reads back as ${now}`);
     return now === 'read' ? 0 : 1;
-  }
-
-  throw new Error('usage: desk-ci.mjs protection snapshot [--repo owner/name] [--branches a,b] [--ticket KEY] | restore <file> | pin | token  [--apply <plan id>]');
-}
+  },
+};
 
 // ---- CLI --------------------------------------------------------------------------------------
 
@@ -2202,51 +2206,63 @@ function ciOptions(file, cfg = ciConfigFor(file)) {
   return cfg ? { awsLabels: cfg.awsLabels, x64Labels: cfg.x64Labels, hostedWorkflow: cfg.hostedWorkflows.includes(basename(file)) } : {};
 }
 
+function runClassify(rest) {
+  const count = { hosted: 0, 'self-hosted': 0, aws: 0 };
+  let jobs = 0;
+  let aws = false;
+  for (const f of workflowFiles(rest)) {
+    const opts = ciOptions(f);
+    if (opts.awsLabels?.length) aws = true;
+    for (const r of classify(readFileSync(f, 'utf8'), opts)) {
+      jobs++; count[r.placement]++;
+      const also = r.also.length ? `  (also ${r.also.map((a) => `${a.kind} :${a.line.n}`).join(', ')})` : '';
+      console.log(`${f}:${r.line}  ${r.job}  ${r.placement}  ${r.why}${also}`);
+    }
+  }
+  const others = aws ? `aws=${count.aws}${count['self-hosted'] ? ` self-hosted=${count['self-hosted']}` : ''}` : `self-hosted=${count['self-hosted']}`;
+  console.log(`summary: jobs=${jobs} hosted=${count.hosted} ${others}`);
+}
+
+function runLint(rest) {
+  let n = 0;
+  const configs = new Set();
+  for (const f of workflowFiles(rest)) {
+    const cfg = ciConfigFor(f);
+    if (cfg && !configs.has(cfg.file)) {
+      configs.add(cfg.file);
+      for (const r of cfg.findings) { n++; console.log(`${relative(process.cwd(), cfg.file)}:${r.line}  ${r.job}  ${r.problem}`); }
+    }
+    for (const r of lint(readFileSync(f, 'utf8'), ciOptions(f, cfg))) { n++; console.log(`${f}:${r.line}  ${r.job}  ${r.problem}`); }
+  }
+  console.log(`summary: findings=${n}`);
+  process.exit(n ? 1 : 0);
+}
+
+// Not awaited: aws-fallback.mjs imports this file, and a top-level await here would leave this
+// module evaluating while that one waits for it, so Node exits 13 with nothing run. exitCode, not
+// process.exit, as exiting just after the import can hang Node's shutdown.
+function awsFallback(args) {
+  import('./aws-fallback.mjs').then((m) => { process.exitCode = m.cli(args); }).catch((e) => { console.error(e.message); process.exitCode = 2; });
+}
+
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  classify: runClassify,
+  'ci-lint': runLint,
+  lint: runLint,
+  measure: (rest) => runMeasure(rest),
+  profile: (rest) => runProfile(rest),
+  'batch-red': (rest) => process.exit(runBatchRed(rest)),
+  ...Object.fromEntries(Object.entries(PROTECTION).map(([sub, run]) => [`protection ${sub}`, (rest) => process.exit(run(protectionArgs([sub, ...rest])))])),
+  'aws-fallback off': (rest) => awsFallback(['off', ...rest]),
+  'aws-fallback status': (rest) => awsFallback(['status', ...rest]),
+};
+
 if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, ...rest] = process.argv.slice(2);
+  const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
   try {
-    if (cmd === 'classify') {
-      const count = { hosted: 0, 'self-hosted': 0, aws: 0 };
-      let jobs = 0;
-      let aws = false;
-      for (const f of workflowFiles(rest)) {
-        const opts = ciOptions(f);
-        if (opts.awsLabels?.length) aws = true;
-        for (const r of classify(readFileSync(f, 'utf8'), opts)) {
-          jobs++; count[r.placement]++;
-          const also = r.also.length ? `  (also ${r.also.map((a) => `${a.kind} :${a.line.n}`).join(', ')})` : '';
-          console.log(`${f}:${r.line}  ${r.job}  ${r.placement}  ${r.why}${also}`);
-        }
-      }
-      const others = aws ? `aws=${count.aws}${count['self-hosted'] ? ` self-hosted=${count['self-hosted']}` : ''}` : `self-hosted=${count['self-hosted']}`;
-      console.log(`summary: jobs=${jobs} hosted=${count.hosted} ${others}`);
-    } else if (cmd === 'ci-lint' || cmd === 'lint') {
-      let n = 0;
-      const configs = new Set();
-      for (const f of workflowFiles(rest)) {
-        const cfg = ciConfigFor(f);
-        if (cfg && !configs.has(cfg.file)) {
-          configs.add(cfg.file);
-          for (const r of cfg.findings) { n++; console.log(`${relative(process.cwd(), cfg.file)}:${r.line}  ${r.job}  ${r.problem}`); }
-        }
-        for (const r of lint(readFileSync(f, 'utf8'), ciOptions(f, cfg))) { n++; console.log(`${f}:${r.line}  ${r.job}  ${r.problem}`); }
-      }
-      console.log(`summary: findings=${n}`);
-      process.exit(n ? 1 : 0);
-    } else if (cmd === 'measure') {
-      runMeasure(rest);
-    } else if (cmd === 'profile') {
-      runProfile(rest);
-    } else if (cmd === 'batch-red') {
-      process.exit(runBatchRed(rest));
-    } else if (cmd === 'protection') {
-      process.exit(runProtection(rest));
-    } else if (cmd === 'aws-fallback' && ['off', 'status'].includes(rest[0])) {
-      // Not awaited: aws-fallback.mjs imports this file, and a top-level await here would leave this
-      // module evaluating while that one waits for it, so Node exits 13 with nothing run. exitCode, not
-      // process.exit, as exiting just after the import can hang Node's shutdown.
-      import('./aws-fallback.mjs').then((m) => { process.exitCode = m.cli(rest); }).catch((e) => { console.error(e.message); process.exitCode = 2; });
-    } else {
+    if (run) run(rest);
+    else {
       throw new Error('usage: desk-ci.mjs classify|ci-lint [<workflow file or directory>...] | measure [--repo owner/name] [--days 90] [--budget 600] [--out <dir>] | batch-red [--prs a,b | --queue <file>] [--baseline <file>] | profile [<workflow file or directory>...] [--required <check>]... [--measure <file>] [--batch-prs <n>] [--default <branch>] | protection snapshot|restore <file>|pin|token | aws-fallback off --repo owner/name | aws-fallback status [--repo owner/name]');
     }
   } catch (e) {

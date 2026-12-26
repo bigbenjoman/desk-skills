@@ -124,11 +124,17 @@ export async function runChecks({ dir = spendDir(), now = () => Date.now(), read
   } finally { unlock(lock); }
 }
 
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  async run() {
+    const r = await runChecks();
+    if (r.busy) { console.log('spend check: another check is running'); return; }
+    for (const c of r.checks.filter((x) => x.recorded)) console.log(checkLine(c));
+  },
+};
 async function main(argv) {
-  if (argv[0] !== 'run' || argv.length !== 1) { console.error('usage: spend-check.mjs run'); return 2; }
-  const r = await runChecks();
-  if (r.busy) { console.log('spend check: another check is running'); return 0; }
-  for (const c of r.checks.filter((x) => x.recorded)) console.log(checkLine(c));
+  if (!Object.hasOwn(SUBCOMMANDS, argv[0]) || argv.length !== 1) { console.error('usage: spend-check.mjs run'); return 2; }
+  await SUBCOMMANDS[argv[0]]();
   return 0;
 }
 

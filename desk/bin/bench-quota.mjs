@@ -599,10 +599,16 @@ function limitStart({ account, ledger, id, fields, now }) {
   return { line, before: null, entry };
 }
 
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  settle([run, dollars, ...why]) {
+    const r = settleGo({ run, usd: dollars, why: why.join(' ') });
+    if (r.why) { console.error(`not settled: ${r.why}`); process.exit(1); }
+    console.log(`settled ${r.entry.id}: $${r.entry.allowance} counted against ${r.entry.name} (${GO_WINDOWS.map((w) => `${w.name} ${r.entry.points[w.name]}%`).join(', ')})`);
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, run, dollars, ...why] = process.argv.slice(2);
-  if (cmd !== 'settle') { console.error('usage: node bench-quota.mjs settle <run id> <usd> [why...]'); process.exit(2); }
-  const r = settleGo({ run, usd: dollars, why: why.join(' ') });
-  if (r.why) { console.error(`not settled: ${r.why}`); process.exit(1); }
-  console.log(`settled ${r.entry.id}: $${r.entry.allowance} counted against ${r.entry.name} (${GO_WINDOWS.map((w) => `${w.name} ${r.entry.points[w.name]}%`).join(', ')})`);
+  const [cmd, ...args] = process.argv.slice(2);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: node bench-quota.mjs settle <run id> <usd> [why...]'); process.exit(2); }
+  SUBCOMMANDS[cmd](args);
 }

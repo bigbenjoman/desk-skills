@@ -260,15 +260,21 @@ export function reportOf({ status, why, as_of, version, archived, took, changed,
   ];
 }
 
+// What each subcommand runs, given its file and flags. -> exit code
+export const SUBCOMMANDS = {
+  refresh(file, { owner, ...rest }) {
+    if (statSync(file).size > MAX_BYTES) throw new Error(`${file} is over ${MAX_BYTES} bytes`);
+    const got = refreshScores(owner, readFileSync(file, 'utf8'), rest);
+    const failed = ['refused', 'none'].includes(got.status);
+    for (const line of reportOf(got)) (failed ? console.error : console.log)(line);
+    return failed ? 1 : 0;
+  },
+};
+
 function main(argv) {
   const { words: [cmd, file, ...more], given } = argsOf(argv) ?? { words: [] };
-  if (cmd !== 'refresh' || !file || more.length || !given.owner) { console.error(USAGE); return 2; }
-  if (statSync(file).size > MAX_BYTES) throw new Error(`${file} is over ${MAX_BYTES} bytes`);
-  const { owner, ...rest } = given;
-  const got = refreshScores(owner, readFileSync(file, 'utf8'), rest);
-  const failed = ['refused', 'none'].includes(got.status);
-  for (const line of reportOf(got)) (failed ? console.error : console.log)(line);
-  return failed ? 1 : 0;
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !file || more.length || !given.owner) { console.error(USAGE); return 2; }
+  return SUBCOMMANDS[cmd](file, given);
 }
 
 if (isMain(import.meta.url, process.argv[1])) {

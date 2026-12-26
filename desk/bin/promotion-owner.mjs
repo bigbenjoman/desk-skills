@@ -560,10 +560,14 @@ export function covers(kind, prArg, head, target, { out = console.log } = {}) {
   return c.ok ? 0 : 1;
 }
 
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  drive: () => drive(),
+  approve: (args) => approve(...args.slice(0, 3)),
+  covers: (args) => covers(...args.slice(0, 4)),
+};
 if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
-  if (cmd === 'approve') process.exit(approve(...args.slice(0, 3)));
-  if (cmd === 'covers') process.exit(covers(...args.slice(0, 4)));
-  if (cmd !== 'drive') { console.error(`usage: promotion-owner.mjs drive | approve <pr> <head> <target> | covers <promotion|epic> <pr> <head> <target>`); process.exit(2); }
-  process.exit(await drive());
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error(`usage: promotion-owner.mjs drive | approve <pr> <head> <target> | covers <promotion|epic> <pr> <head> <target>`); process.exit(2); }
+  process.exit(await SUBCOMMANDS[cmd](args));
 }

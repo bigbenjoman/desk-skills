@@ -227,11 +227,23 @@ export async function buildOnce({ day = localDay(), ...opts } = {}) {
   } finally { unlockFile(lock); }
 }
 
+// What each subcommand runs. -> exit code
+export const SUBCOMMANDS = {
+  async build() {
+    const got = await buildRoutes();
+    console.log(got.lines.join('\n'));
+    return got.failed ? 1 : 0;
+  },
+  async run() {
+    const got = await buildOnce();
+    if (got) console.log(got.lines.join('\n'));
+    return 0;
+  },
+};
+
 async function main([cmd, ...rest]) {
-  if (!['build', 'run'].includes(cmd) || rest.length) { console.error('usage: models-routes.mjs build|run'); return 2; }
-  const got = cmd === 'build' ? await buildRoutes() : await buildOnce();
-  if (got) console.log(got.lines.join('\n'));
-  return cmd === 'build' && got.failed ? 1 : 0;
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || rest.length) { console.error('usage: models-routes.mjs build|run'); return 2; }
+  return SUBCOMMANDS[cmd]();
 }
 
 if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`models-routes: ${e.message}`); process.exitCode = 1; });

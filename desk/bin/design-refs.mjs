@@ -363,10 +363,16 @@ function cleanup(approved) {
   for (const l of lines.filter((x) => x.includes('not swept'))) console.error(l);
 }
 
+const usage = () => { console.error('usage: design-refs.mjs cleanup [--apply <ref>:<sha> ...]'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  cleanup(flag, ...pairs) {
+    const apply = flag === '--apply' && pairs.length > 0 && pairs.every((p) => APPROVED.test(p));
+    if (flag !== undefined && !apply) usage();
+    cleanup(apply ? new Map(pairs.map((p) => APPROVED.exec(p).slice(1, 3))) : null);
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, flag, ...pairs] = process.argv.slice(2);
-  const plan = cmd === 'cleanup' && flag === undefined;
-  const apply = cmd === 'cleanup' && flag === '--apply' && pairs.length > 0 && pairs.every((p) => APPROVED.test(p));
-  if (!plan && !apply) { console.error('usage: design-refs.mjs cleanup [--apply <ref>:<sha> ...]'); process.exit(2); }
-  cleanup(apply ? new Map(pairs.map((p) => APPROVED.exec(p).slice(1, 3))) : null);
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { globToRegExp } from './gate.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
+import { pick } from './subcommands.mjs';
 
 export const KILL_GRACE_MS = 5000;
 // The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker. Each
@@ -196,8 +197,6 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
   });
 }
 
-const asCommand = isMain(import.meta.url, process.argv[1]);
-
 // A review call's `[--cd <dir>] <prompt>`, for this file's review form and desk-codex's roles: a --cd
 // that is not a directory exits 2, and anything but one non-empty prompt runs `usage`. With `base`,
 // `--base <ref>` is taken too, before the prompt; with `prompt` false, no prompt is.
@@ -350,8 +349,8 @@ async function review(rest) {
   reportCall(r, { say, timeout });
 }
 
-if (asCommand && process.argv[2] === 'review') review(process.argv.slice(3));
-else if (asCommand) {
+// The call codex-worker.mjs and desk's own callers give as JSON on stdin, its result printed as JSON.
+function stdinCall() {
   let call;
   try {
     call = JSON.parse(readFileSync(0, 'utf8'));
@@ -361,4 +360,10 @@ else if (asCommand) {
     process.exit(2);
   }
   codexExec({ ...call, review: false, profile: null, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
+}
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = { '': stdinCall, review };
+if (isMain(import.meta.url, process.argv[1])) {
+  const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+  run(rest);
 }

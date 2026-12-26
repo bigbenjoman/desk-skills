@@ -184,29 +184,35 @@ function ownerPid(opt, env) {
 // The folded ledger of the queue $DESK_QUEUE names, else this repo's queue as desk-env finds it.
 export const repoLedger = (env) => () => fold(ledgerTarget(env.queueFile()).repoDir);
 
+async function takeCli(rest) {
+  let pos, opt;
+  try { ({ positionals: pos, values: opt } = parseArgs({ args: rest, options: OPTIONS, allowPositionals: true, strict: true })); }
+  catch (e) { throw new LeaseUsageError(e.message); }
+  if (pos.length !== 2) throw new LeaseUsageError('take takes a PR number and its head SHA');
+  for (const f of ['repo', 'base', 'by']) if (!opt[f]) throw new LeaseUsageError(`take needs --${f}`);
+  const pr = whole(pos[0], 'the PR');
+  const ttl = opt.ttl == null ? HOLD_S : whole(opt.ttl, '--ttl');
+  if (!ttl) throw new LeaseUsageError('--ttl is 1 second or more');
+  const env = await import('./desk-env.mjs');
+  const pid = ownerPid(opt, env);
+  const key = mergeKey(opt.repo, opt.base);
+  const onWait = (why) => console.error(`${new Date().toISOString().slice(11, 19)}Z #${pr} waiting for the merge lease on ${key}: ${why}`);
+  const r = take({ pr, sha: pos[1], repo: opt.repo, base: opt.base, by: opt.by, pid, ttl,
+    wait: opt.wait == null ? 2 * ttl : whole(opt.wait, '--wait'), env, ledger: ledgerOn(), onWait, readLedger: repoLedger(env) });
+  // One log line each: a JSON parse error's message spans lines.
+  const lines = r.lines.map((l) => l.replace(/\s*\n\s*/g, ' '));
+  console.log(JSON.stringify({ lease: r.lease, owner: pid, mode: r.mode, unreadable: r.unreadable, lines }));
+  return r.code;
+}
+
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = { take: takeCli, prod: prodCli };
+
 async function cli(argv) {
   const [sub, ...rest] = argv;
   try {
-    if (sub === 'prod') return await prodCli(rest);
-    if (sub !== 'take') throw new LeaseUsageError(sub ? `unknown command "${sub}"` : 'which command?');
-    let pos, opt;
-    try { ({ positionals: pos, values: opt } = parseArgs({ args: rest, options: OPTIONS, allowPositionals: true, strict: true })); }
-    catch (e) { throw new LeaseUsageError(e.message); }
-    if (pos.length !== 2) throw new LeaseUsageError('take takes a PR number and its head SHA');
-    for (const f of ['repo', 'base', 'by']) if (!opt[f]) throw new LeaseUsageError(`take needs --${f}`);
-    const pr = whole(pos[0], 'the PR');
-    const ttl = opt.ttl == null ? HOLD_S : whole(opt.ttl, '--ttl');
-    if (!ttl) throw new LeaseUsageError('--ttl is 1 second or more');
-    const env = await import('./desk-env.mjs');
-    const pid = ownerPid(opt, env);
-    const key = mergeKey(opt.repo, opt.base);
-    const onWait = (why) => console.error(`${new Date().toISOString().slice(11, 19)}Z #${pr} waiting for the merge lease on ${key}: ${why}`);
-    const r = take({ pr, sha: pos[1], repo: opt.repo, base: opt.base, by: opt.by, pid, ttl,
-      wait: opt.wait == null ? 2 * ttl : whole(opt.wait, '--wait'), env, ledger: ledgerOn(), onWait, readLedger: repoLedger(env) });
-    // One log line each: a JSON parse error's message spans lines.
-    const lines = r.lines.map((l) => l.replace(/\s*\n\s*/g, ' '));
-    console.log(JSON.stringify({ lease: r.lease, owner: pid, mode: r.mode, unreadable: r.unreadable, lines }));
-    return r.code;
+    if (!Object.hasOwn(SUBCOMMANDS, sub)) throw new LeaseUsageError(sub ? `unknown command "${sub}"` : 'which command?');
+    return await SUBCOMMANDS[sub](rest);
   } catch (e) {
     if (e instanceof LeaseUsageError) { console.error(`merge-lease: ${e.message}`); console.error(USAGE); return EXIT_USAGE; }
     throw e;

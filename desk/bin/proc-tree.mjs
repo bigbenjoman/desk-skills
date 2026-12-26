@@ -183,12 +183,18 @@ export function treeTick(batches, { get, standing, bin = HERE, ps = () => psRows
   return { ...w, notices };
 }
 
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  async cap() {
+    // A profile that cannot be read leaves the cap at its default, never off.
+    let get = () => null;
+    try { get = (await import('./desk-env.mjs')).machineValue; } catch { /* the default */ }
+    const safe = (k) => { try { return get(k); } catch { return null; } };
+    console.log(treeSettings(safe).cap);
+  },
+};
 if (isMain(import.meta.url, process.argv[1])) {
   const cmd = process.argv[2];
-  if (cmd !== 'cap') { console.error('usage: proc-tree.mjs cap'); process.exit(2); }
-  // A profile that cannot be read leaves the cap at its default, never off.
-  let get = () => null;
-  try { get = (await import('./desk-env.mjs')).machineValue; } catch { /* the default */ }
-  const safe = (k) => { try { return get(k); } catch { return null; } };
-  console.log(treeSettings(safe).cap);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: proc-tree.mjs cap'); process.exit(2); }
+  await SUBCOMMANDS[cmd]();
 }

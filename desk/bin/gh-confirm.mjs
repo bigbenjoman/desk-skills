@@ -139,9 +139,7 @@ export function beforeWrite({ kind, repo, pr, sha = null, checks = [], seen = nu
   return { code: 0, line: `ok\t${g.head}` };
 }
 
-const asCommand = isMain(import.meta.url, process.argv[1]);
-if (asCommand && process.argv[2] === 'write') {
-  const a = process.argv.slice(3);
+function write(a) {
   const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
   const checks = a.flatMap((x, i) => (x === '--check' && a[i + 1] != null ? [a[i + 1]] : []));
   const [kind, pr] = a, sha = flag('--sha');
@@ -157,14 +155,15 @@ if (asCommand && process.argv[2] === 'write') {
     console.log(`unread\t${String(e?.message ?? e).split('\n')[0]}`);
     process.exitCode = 4;
   }
-} else if (asCommand) {
-  const a = process.argv.slice(2);
+}
+const mergeUsage = () => {
+  console.error('usage: gh-confirm.mjs merge <PR> <sha> [--state <json>] [--base <branch>] [--ticket <key>] [--repo <owner/name>]');
+  process.exit(2);
+};
+function merge(a) {
   const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
-  const [cmd, pr, sha] = a;
-  if (cmd !== 'merge' || !/^[1-9]\d*$/.test(pr ?? '') || !/^[0-9a-f]{7,40}$/.test(sha ?? '')) {
-    console.error('usage: gh-confirm.mjs merge <PR> <sha> [--state <json>] [--base <branch>] [--ticket <key>] [--repo <owner/name>]');
-    process.exit(2);
-  }
+  const [pr, sha] = a;
+  if (!/^[1-9]\d*$/.test(pr ?? '') || !/^[0-9a-f]{7,40}$/.test(sha ?? '')) mergeUsage();
   // Any failure here is an unread confirm, never one the driver could take for a merge on GitHub.
   try {
     const repo = flag('--repo') ?? E.ghRepo();
@@ -176,4 +175,10 @@ if (asCommand && process.argv[2] === 'write') {
     console.log(`unread\t${String(e?.message ?? e).split('\n')[0]}`);
     process.exitCode = 4;
   }
+}
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { merge, write };
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : mergeUsage)(args);
 }

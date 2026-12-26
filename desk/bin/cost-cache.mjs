@@ -983,14 +983,19 @@ export function startRefresh({ now = Date.now(), due = [...dueSuppliers({ now })
   return { started: true };
 }
 
-if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, ...rest] = process.argv.slice(2);
-  const i = rest.indexOf('--supplier');
-  const only = i < 0 ? null : rest[i + 1];
-  if (cmd === 'refresh' && (only === null || Object.hasOwn(READERS, only))) {
+const usage = () => { console.error(`usage: cost-cache.mjs refresh [--force] [--supplier ${Object.keys(READERS).join('|')}] | show`); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  async refresh(rest) {
+    const i = rest.indexOf('--supplier');
+    const only = i < 0 ? null : rest[i + 1];
+    if (only !== null && !Object.hasOwn(READERS, only)) usage();
     const force = rest.includes('--force');
     console.log(JSON.stringify(only ? await refresh({ force, only }) : { ...(await refresh({ force })), use: await refreshUse({ force }) }));
-  }
-  else if (cmd === 'show') console.log(JSON.stringify(forCosts(readCache(), readCosts(E.costsPath())), null, 2));
-  else { console.error(`usage: cost-cache.mjs refresh [--force] [--supplier ${Object.keys(READERS).join('|')}] | show`); process.exit(2); }
+  },
+  show() { console.log(JSON.stringify(forCosts(readCache(), readCosts(E.costsPath())), null, 2)); },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 }

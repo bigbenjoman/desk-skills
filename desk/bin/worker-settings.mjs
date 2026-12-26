@@ -87,6 +87,7 @@ import {
 import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
 import { parseRecipe } from './preview-db.mjs';
+import { SUBCOMMANDS } from './worker-settings-commands.mjs';
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
@@ -109,7 +110,7 @@ for (let i = 0; i < rest.length; i++) {
   if (k === '--dry') opt.dry = true;
   else if (k.startsWith('--')) opt[k.slice(2)] = rest[++i];
 }
-if (!['worker', 'triage'].includes(mode) || !opt.out || (mode === 'worker' ? !opt.ticket || !opt.wt : !opt.policy)) {
+if (!Object.hasOwn(SUBCOMMANDS, mode) || !SUBCOMMANDS[mode].every((o) => opt[o])) {
   console.error('usage: worker-settings.mjs worker --ticket <TICKET> --wt <worktree> --out <file> [--branch <b>] [--database <db|none|shared>] [--dry]\n       worker-settings.mjs triage --policy <file> --out <file>');
   process.exit(2);
 }
