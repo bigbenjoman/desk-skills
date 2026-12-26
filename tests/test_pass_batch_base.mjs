@@ -471,10 +471,10 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
 }
 
 // The baseline checks.
-const BL_READS = { heads: { head: HEAD, origin: HEAD }, dirty: false, install: 0, restore: false, record: { checks: { typecheck: [{ ok: true, count: 2 }], lint: [] } } };
-const BL_WRITES = ['report', 'base-line', 'drop-baseline'];
+const BL_READS = { heads: { head: HEAD, origin: HEAD }, dirty: false, install: 0, restore: false, record: { checks: { typecheck: [{ ok: true, count: 2 }], lint: [] } }, changes: [{ status: 'M', path: 'src/a.ts' }], 'lint-memory': { refused: null } };
+const BL_WRITES = ['report', 'base-line', 'drop-baseline', 'lint-memory-back', 'defer-baseline'];
 const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
-  base: 'feat/x', path: WT, prior: { base: 'feat/x', sha: 'e'.repeat(40) }, checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, checksError: null, install: [], dry: false, ...fields,
+  base: 'feat/x', path: WT, prior: { base: 'feat/x', sha: 'e'.repeat(40) }, checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, checksError: null, related: [], install: [], dry: false, ...fields,
 }, answers, BL_READS, BL_WRITES);
 {
   const moved = baseline({}, { heads: { head: HEAD, origin: 'f'.repeat(40) } });
@@ -488,10 +488,23 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   t('saying which', waiting(inst)[0].includes(': config §4 Install (npm ci) failed there with exit 1 — '), true);
   const rec = baseline({ install: [{ dir: '.', cmd: 'npm ci' }] }, { restore: true });
   t('a base that moved is recorded at its head, then put back', j(types(rec)), j(['heads', 'dirty', 'install', 'record', 'restore', 'base-line']));
-  t('the record is of the parsed checks', j(rec.find((a) => a.type === 'record')), j({ type: 'record', checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, sha: HEAD }));
+  t('the record is of the parsed checks', j(rec.find((a) => a.type === 'record')), j({ type: 'record', checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, sha: HEAD, lint: { reason: '§4 Related lint is none or unset', items: [] } }));
   t('and said', lines(rec)[0].startsWith('baseline: recorded feat/x at aaaaaaaaaaaa: ') && lines(rec)[0].endsWith(' (the checks changed files in the base worktree; put back)'), true);
   t('a base recorded at its head already is left as it is', j(types(baseline({ prior: { base: 'feat/x', sha: HEAD } }))), j(['heads']));
-  t('a dry run says it would record', j(lines(baseline({ dry: true }))), j(['baseline (dry run): would record feat/x at aaaaaaaaaaaa']));
+  const lint = [{ dir: '.', cmd: 'eslint .' }];
+  const linted = { checks: { typecheck: [], lint }, related: [{ dir: '.', cmd: 'eslint' }], install: [{ dir: '.', cmd: 'npm ci' }],
+    prior: { base: 'feat/x', sha: 'e'.repeat(40), checks: { lint: [{ ...lint[0], ok: true, tool: 'eslint', count: 0, errors: {} }] } } };
+  const ok = baseline(linted);
+  t('DS-1679 AC1 a lint reserves its memory before the install, and gives it back once recorded', j(types(ok)),
+    j(['heads', 'dirty', 'changes', 'lint-memory', 'install', 'record', 'lint-memory-back', 'restore', 'base-line']));
+  t('DS-1679 AC2 it is of the files changed since the record', j(ok.find((a) => a.type === 'record').lint.items[0].runs), j(['eslint src/a.ts']));
+  const wait = baseline(linted, { 'lint-memory': { refused: 'held by T-9' } });
+  t('DS-1679 AC1 with no memory the record is put off, not dropped, and nothing runs', j(types(wait)), j(['heads', 'dirty', 'changes', 'lint-memory', 'defer-baseline', 'base-line']));
+  t('DS-1679 AC1 saying who holds it', lines(wait)[0], 'baseline: deferred for feat/x at aaaaaaaaaaaa: held by T-9; a later pass records it, and until then workers run the full Typecheck and Lint');
+  t('DS-1679 a failed install gives the memory back', types(baseline(linted, { install: 1 })).includes('lint-memory-back'), true);
+  t('DS-1679 a change no lint reads reserves nothing', types(baseline(linted, { changes: [{ status: 'M', path: 'docs/a.md' }] })).includes('lint-memory'), false);
+  t('DS-1679 a deferred record is taken again at the same head', types(baseline({ ...linted, prior: { ...linted.prior, sha: HEAD, deferred: { sha: HEAD, why: 'x' } } })).includes('record'), true);
+  t('a dry run says it would record',j(lines(baseline({ dry: true }))), j(['baseline (dry run): would record feat/x at aaaaaaaaaaaa']));
 }
 
 // A stuck base sync on needs-you is read again by every pass, with no ticket to spawn and the

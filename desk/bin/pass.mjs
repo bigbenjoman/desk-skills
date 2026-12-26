@@ -723,10 +723,8 @@ import {
   repairStall,
   stalledRepair,
 } from './pass/base-repair-stalled.mjs';
-import {
-  decideBaseSync,
-  decideBaseline,
-} from './pass/batch-base.mjs';
+import { runBaseline } from './pass/baseline-run.mjs';
+import { decideBaseSync } from './pass/batch-base.mjs';
 import {
   RESORT,
   budgetFiles,
@@ -6587,43 +6585,10 @@ function openPromotionNow(path, carry, title) {
 PASS_CLOCK.mark('baseline checks'); // -------------------------------------------------------
 // The decision is pass/batch-base.mjs decideBaseline, run from the base sync once it may record: whether
 // the base's Typecheck and Lint errors are recorded again, and the record dropped where they cannot be.
-// Its reads and writes are the handlers below.
+// Its reads and writes are pass/baseline-run.mjs's.
 function recordBaseline(path) {
-  const items = (id) => { const v = E.configValues(id); return v && !E.isNone(v) ? v.map(E.parseCommandItem) : []; };
-  const run = (lock, { dir, cmd }) => BL.runItem({ bin: BIN, root: path, dir, cmd, lock, prefix: E.commandPrefix() });
-  runSteps({
-    name: 'baseline checks',
-    snapshot: () => {
-      let checks = null;
-      let checksError = null;
-      try { checks = { typecheck: items('typecheck-cmd'), lint: items('lint-cmd') }; } catch (e) { checksError = e.message; }
-      let install = [];
-      try { install = items('install-cmd'); } catch { /* read as none */ }
-      return { base: BASE, path, prior: BL.readBaseline(STATE), checks, checksError, install, dry: DRY };
-    },
-    decide: decideBaseline,
-    handlers: {
-      ...PHASE_HANDLERS,
-      heads: () => ({
-        head: sh('git', ['-C', path, 'rev-parse', 'HEAD'], { tolerant: true }),
-        origin: sh('git', ['-C', path, 'rev-parse', `origin/${BASE}`], { tolerant: true }),
-      }),
-      'base-line': (a) => { baseLines.push(a.line); },
-      'drop-baseline': () => { try { unlinkSync(BL.baselineFile(STATE)); } catch { /* none recorded */ } },
-      dirty: () => !!sh('git', ['-C', path, 'status', '--porcelain'], { tolerant: true }),
-      install: (a) => run('install', a.item).code,
-      restore: () => restore(path),
-      record: (a) => BL.recordBaseline({ stateDir: STATE, root: path, base: BASE, sha: a.sha, items: a.checks, run: ({ name, ...it }) => run(E.lockFor(BL.CHECKS[name]), it) }),
-    },
-    report,
-  });
-}
-// An install or a lint fixer can write to the base worktree, and the next sync refuses a dirty one.
-function restore(path) {
-  if (!sh('git', ['-C', path, 'status', '--porcelain'], { tolerant: true })) return false;
-  sh('git', ['-C', path, 'checkout', '-q', '--', '.'], { tolerant: true });
-  sh('git', ['-C', path, 'clean', '-fdq'], { tolerant: true });
-  return true;
+  runBaseline({ path, base: BASE, stateDir: STATE, bin: BIN, repo: GH_REPO, dry: DRY, cap: MACHINE_CAP ?? LIMITS.cap, weight: WEIGHT.gb,
+    sh, line: (l) => baseLines.push(l), handlers: PHASE_HANDLERS, report });
 }
 const baselineBrief = () => {
   const a = BL.activeBaseline({ setting: baselineSetting, base: BASE && BASE !== SOURCE ? BASE : null, stateDir: STATE });

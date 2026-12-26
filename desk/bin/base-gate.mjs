@@ -26,9 +26,11 @@ import { join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { readQueue, crashShowsPerson, describeCrash } from './batch-state.mjs';
 import { ensureBaseWorktree, syncBase, mergedTreeCheck } from './base-sync.mjs';
-import { baseSyncSlot, openPrLookup } from './preview-slot.mjs';
+import { LEASE_ENV, baseSyncSlot, openPrLookup } from './preview-slot.mjs';
 import { declarations, ownedSpecs, specFilesAt, runSpecs, batchSpecPaths, idScope } from './spine-check.mjs';
-import { runItem } from './baseline.mjs';
+import { changesIn, gateLint, runItem } from './baseline.mjs';
+import { machineCap, machineCeiling, workerWeight } from './borrow.mjs';
+import { releaseLint, reserveForLint } from './mem-lease.mjs';
 import { takesFiles } from './test-scope.mjs';
 import { withBaseSyncLock, promotionChecks, readyPromotion } from './promotion-owner.mjs';
 import { logTaken } from './standing.mjs';
@@ -122,6 +124,28 @@ function closeOut() {
   } catch { return null; }
 }
 
+// Lints the base in `path`: §4 Related lint on the files the batch changed against the default branch, or
+// §4 Lint in full (baseline.mjs gateLint). It waits for memory beside the workers for as long as it takes,
+// before it asks for the lint's lock, so a suite never queues behind a lint that is only waiting.
+function lintBase(path, run) {
+  const fullItems = items('lint-cmd');
+  if (!fullItems.length) return;
+  const relatedItems = items('related-lint-cmd');
+  const plan = gateLint({ changes: relatedItems.length ? changesIn(path, `origin/${SOURCE}...HEAD`) : null, relatedItems, fullItems });
+  console.log(`base lint: ${plan.items.map((i) => `${i.dir === '.' ? '' : `${i.dir}: `}${i.label}`).join(' · ') || 'nothing to lint'} (${plan.reason})`);
+  if (!plan.items.length) return;
+  const cap = machineCap() ?? E.concurrencyLimits().cap;
+  const { gb: weight } = workerWeight(E.configValue('worker-memory'), { ceiling: machineCeiling(), cap });
+  const mem = reserveForLint({ env: LEASE_ENV, cap, weight, label: `${E.ghRepo()} base lint on ${BASE}`, wait: Infinity,
+    say: (l) => console.log(`${new Date().toISOString()} ${l}`) });
+  try {
+    for (const it of plan.items) {
+      const r = run(E.lockFor(it.of ? 'related-lint-cmd' : 'lint-cmd'), { dir: it.dir, cmd: it.run });
+      if (r.code !== 0) failures.push(`§4 ${it.of ? 'Related lint' : 'Lint'} (${it.dir === '.' ? '' : `${it.dir}: `}${it.label}) failed with exit ${r.code}: ${tail(r.out)}`);
+    }
+  } finally { releaseLint({ env: LEASE_ENV, id: mem.id }); }
+}
+
 function gate() {
   if (!BASE || !SOURCE || BASE === SOURCE) { failures.push('the batch has no base'); return; }
   const wt = ensureBaseWorktree({ main: E.repoRoot(), worktrees: E.worktreesDir(), base: BASE });
@@ -191,6 +215,7 @@ function gate() {
   const capRaw = E.configValue('test-cap');
   const cap = /^\d+$/.test(String(capRaw ?? '').trim()) ? String(capRaw).trim() : null;
   for (const [id, label] of [['typecheck-cmd', 'Typecheck'], ['lint-cmd', 'Lint'], ['test-cmd', 'Unit tests']]) {
+    if (id === 'lint-cmd') { lintBase(path, run); continue; }
     for (const it of items(id)) {
       const c = id === 'test-cmd' && cap && takesFiles(it.cmd) ? `${it.cmd} --maxWorkers=${cap}` : it.cmd;
       const r = run(E.lockFor(id), { dir: it.dir, cmd: c });
