@@ -13,12 +13,17 @@ import { JOB } from '../desk/bin/desk-ui.mjs';
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-ui.mjs');
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+// The job's own setting that gives freed blocks of several MB back to the system is macOS's alone. On Linux,
+// where only the suites run the server, glibc keeps them unless its threshold for mapping a block by itself
+// is fixed, and keeps a pool of freed memory for every thread unless told how many. Without these a suite
+// there measures glibc's pools, not what the server holds.
+const GLIBC = process.platform === 'linux' ? { MALLOC_MMAP_THRESHOLD_: '131072', MALLOC_ARENA_MAX: '2' } : {};
 
 export async function serveUi(W) {
   for (const [cli, says] of [['claude', '[]'], ['codex', ''], ['gh', '[]'], ['opencode', '']]) writeFileSync(join(W.T, 'bin', cli), `#!/bin/sh\necho '${says}'\n`, { mode: 0o755 });
   const port = await freePort(), origin = `http://127.0.0.1:${port}`, token = `tok${'e5'.repeat(30)}`;
   writeFileSync(join(W.env.DESK_CONFIG_ROOT, 'ui-token'), `${token}\n`, { mode: 0o600 });
-  const child = spawn(process.execPath, [...JOB.nodeArgs, SERVER, 'serve'], { env: cleanEnv({ ...W.env, ...JOB.vars, DESK_UI_TEST_PORT: String(port) }), cwd: W.T, stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, [...JOB.nodeArgs, SERVER, 'serve'], { env: cleanEnv({ ...W.env, ...JOB.vars, ...GLIBC, DESK_UI_TEST_PORT: String(port) }), cwd: W.T, stdio: ['ignore', 'ignore', 'pipe'] });
   let err = '', ended = null;
   child.stderr.on('data', (d) => { err += d; });
   child.on('close', (code, signal) => { ended = signal ?? code; });
