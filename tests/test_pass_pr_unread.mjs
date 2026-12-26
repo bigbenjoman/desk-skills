@@ -90,6 +90,19 @@ const later = (steps, a = { key: 'K-7', pr: 7 }) => {
 t('a later read that fails is noted with its reason, and what it gave handed back', (({ gave, notes }) => [gave, notes])(later([['events', 'gh: x\nHTTP 502']])), [[null], [['K-7', 7, 'HTTP 502']]]);
 t('one that answers notes nothing, whatever it answered', (({ gave, notes }) => [gave, notes])(later([['ready', null]])), [['answer'], []]);
 t('the same read answering later in the pass takes its failure back, and another read does not', [later([['feedback', 'x'], ['feedback', null]]).notes, later([['events', 'x'], ['ready', null]]).notes], [[], [['K-7', 7, 'x']]]);
+t('one that says it failed and then throws is noted, and its error still thrown', (() => {
+  const u = prUnreads(() => null);
+  let threw = null;
+  try { u.next({ key: 'K-7', pr: 7, type: 'accepting' }, (unread) => { unread('HTTP 502'); throw new Error('no answer'); }); } catch (e) { threw = e.message; }
+  return [threw, u.notes.get('K-7')?.why];
+})(), ['no answer', 'HTTP 502']);
+t('a status read that answers after it leaves its failure noted, until that same read answers', (() => {
+  const { u } = later([['accepting', 'HTTP 502']]);
+  u.got({ key: 'K-7', pr: 7 });
+  const kept = u.notes.get('K-7')?.why;
+  u.next({ key: 'K-7', pr: 7, type: 'accepting' }, () => 'answer');
+  return [kept, u.notes.size];
+})(), ['HTTP 502', 0]);
 t('an action with no ticket is the batch\'s own PR', later([['feedback', 'HTTP 502']], { pr: 5 }).notes, [[BATCH_PR, 5, 'HTTP 502']]);
 const nextPass = (x, why) => [...decideUnread({ ...later([['events', why]]).u, tickets: { 'K-7': x }, promotion: null, openPrs: () => [{ number: 7 }], dry: false, at: AT })].filter((a) => /^set/.test(a.type)).map((a) => a.fields[0]);
 t('at the hour a later read still failing is the person\'s, and the pass where it answers drops the record',

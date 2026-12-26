@@ -86,6 +86,11 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   const comments = (r, id = 'PRR_1') => over(r, (ctx) => readsOf(ctx).comments(id));
   t('DS-1961 AC5 a review\'s inline comments that cannot be read are noted with their reason', j(comments(lost)), j([null, noted('HTTP 502')]));
   t('DS-1961 AC5 ones read, or a review with no id to ask for, note nothing', j([comments({ ok: true, out: '[]' }), comments(lost, null)]), j([[[], []], [null, []]]));
+  const accepted = over(lost, (ctx) => {
+    ctx.readAccepting = (pr, key) => ctx.UNREADS.next({ key, pr, type: 'accepting' }, (unread) => { unread(lost.out); throw new Error(lost.out); });
+    return readsOf(ctx).accepted();
+  });
+  t('DS-1961 AC5 accepted gaps that cannot be read count as none, and are noted with their reason', j(accepted), j([[], noted('HTTP 502')]));
 }
 
 // A PR's reviews that cannot be read say why, and reviews read say nothing.

@@ -22,25 +22,26 @@ const LATER_READS = new Set(['pr-view', 'pr-next']);
 // reads (`held()`), which says nothing of the PR. `got` is a read that answered: the status read, or, for a
 // ticket whose fix try is queued or whose cloud session is running, the one made instead of it.
 // `next` makes one of a step's later reads for its action `a` ({ key, pr, type }, no key for the batch's own
-// PR) and gives back what `make(unread)` does: noted where `make` calls `unread(why)`. Where it does not, the
-// same action's earlier failure in this pass is dropped, so the last of its reads decides. `unread` is for a
-// read that failed, never for one that answered with a moved head.
+// PR) and gives back what `make(unread)` does: noted as `make` calls `unread(why)`, so one that then throws is
+// kept too. Where it returns without that call, the same action's earlier failure in this pass is dropped, so
+// the last of its reads decides; `got` leaves it, as a status read says nothing of that action's own read.
+// `unread` is for a read that failed, never for one that answered with a moved head.
 // `unread` is every PR whose status was not read, those left for the budget included: the outage hold keeps
 // what it holds of them (fix-tries.mjs outagePlan).
 export function prUnreads(held) {
   const notes = new Map(), read = new Set();
   const note = ({ key, pr, type, step = null }, why) => {
     if (notes.has(key) || (!LATER_READS.has(type) && read.has(String(pr)))) return;
-    notes.set(key, { pr, step, draft: type === 'pr-view', hold: held() || null, why: String(why || 'the read gave no reason').trim().split('\n').pop() });
+    notes.set(key, { pr, ...(step && { step }), draft: type === 'pr-view', hold: held() || null, why: String(why || 'the read gave no reason').trim().split('\n').pop() });
   };
   const next = ({ key = BATCH_PR, pr, type }, make) => {
-    let failed = null;
-    const got = make((why) => { failed = { why }; });
-    if (failed) note({ key, pr, type: 'pr-next', step: type }, failed.why);
-    else if (notes.get(key)?.step === type) notes.delete(key);
-    return got;
+    let failed = false;
+    const gave = make((why) => { failed = true; note({ key, pr, type: 'pr-next', step: type }, why); });
+    if (!failed && notes.get(key)?.step === type) notes.delete(key);
+    return gave;
   };
-  return { notes, read, note, next, got: ({ key, pr }) => { notes.delete(key); read.add(String(pr)); }, unread: new Set() };
+  const got = ({ key, pr }) => { if (!notes.get(key)?.step) notes.delete(key); read.add(String(pr)); };
+  return { notes, read, note, next, got, unread: new Set() };
 }
 
 // Whether PR n of ticket t is known merged or closed, so no read of it is owed: one closed to start its CI
