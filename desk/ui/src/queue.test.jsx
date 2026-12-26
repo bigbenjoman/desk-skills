@@ -224,8 +224,10 @@ describe('reading the queue', () => {
     if (view === 'list') expect(document.activeElement).toBe(at('DS-673'));
   });
 
-  it.each(['list', 'board'])('DS-1974 AC1: a ticket renamed since the last read has the %s drawn afresh, since its title may take another line', async (view) => {
+  it.each(['list', 'board'])('DS-1974 AC1: a ticket renamed since the last read has the %s drawn afresh only where its title takes another line, focus kept', async (view) => {
     client.clear();
+    // jsdom lays nothing out, so a title is given the height its words would take.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function height() { return this.textContent.length > 40 ? 40 : 20; });
     const A = 'acme__desk-skills';
     let rows = ROWS;
     const get = vi.fn(async (url) => json(url.startsWith('/api/repos/') ? queue({ rows }) : {}));
@@ -235,15 +237,18 @@ describe('reading the queue', () => {
     if ((document.querySelector('[data-board]') ? 'board' : 'list') !== view) press('v');
     const at = (key) => document.querySelector(view === 'list' ? `[data-row="${key}"]` : `[data-card="${key}"]`);
     const was = at('DS-660');
-    // The same rows in another order are not.
-    rows = [...ROWS].reverse();
-    await act(async () => { rerender(page(2)); });
-    await waitFor(() => expect(at('DS-673').compareDocumentPosition(at('DS-660'))).toBeTruthy());
+    if (view === 'list') act(() => at('DS-673').focus());
+    const rename = async (n, title) => {
+      rows = ROWS.map((x) => (x.key === 'DS-660' ? { ...x, title } : x));
+      await act(async () => { rerender(page(n)); });
+      await waitFor(() => expect(at('DS-660').textContent).toContain(title));
+    };
+    await rename(2, 'A short title');
     expect(was.isConnected).toBe(true);
-    rows = ROWS.map((x) => (x.key === 'DS-660' ? { ...x, title: 'A much longer title that takes a second line in its column' } : x));
-    await act(async () => { rerender(page(3)); });
-    await waitFor(() => expect(at('DS-660').textContent).toContain('A much longer title'));
+    await rename(3, 'A much longer title that takes a second line in its column');
     expect(was.isConnected).toBe(false);
+    if (view === 'list') expect(document.activeElement).toBe(at('DS-673'));
+    vi.restoreAllMocks();
   });
 
   it('DS-1974: the read stamp stands left of the header buttons, its words cut in a narrow window and never its Try again', async () => {

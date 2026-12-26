@@ -734,12 +734,13 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
             </div>
           )}
           {(w && !w.base_fix) || s.result || converse ? (
-            // They end at the right, so a Stop that comes or goes would move the button beside it.
-            <Afresh by={canStop} className={`max-w-full ${embedded ? '' : 'ml-auto'}`}><section aria-label="Actions" className={`flex min-w-0 flex-col gap-2 ${embedded ? '' : 'items-end'}`}>
+            // They end at the right, so Stop's room is held until the list is read, and they are drawn afresh where it has no Stop.
+            <Afresh by={!read || canStop} className={`max-w-full ${embedded ? '' : 'ml-auto'}`}><section aria-label="Actions" className={`flex min-w-0 flex-col gap-2 ${embedded ? '' : 'items-end'}`}>
               {embedded && held && <p data-state-line="" className="m-0 text-[13px] font-medium text-needs">◆ held <span className="font-normal">{heldLine(held, label)}</span></p>}
               <div className="flex flex-wrap items-center gap-2">
                 {converse && <button type="button" className={OUTLINE} onClick={converse}>Open conversation about this worker</button>}
                 {canStop && <StopButton w={w} s={s} label="Stop worker…" variant="outline" trigger={trigger} />}
+                {!read && <Button variant="outline" disabled aria-hidden="true" data-held-stop="" className="invisible">Stop worker…</Button>}
               </div>
               <div className="max-w-[640px]"><StopPanel w={w ?? { slug, key: ticket }} s={s} back={trigger} /></div>
             </section></Afresh>

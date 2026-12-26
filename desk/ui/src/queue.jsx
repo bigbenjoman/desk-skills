@@ -109,10 +109,10 @@ const countsOf = (f, rows) => [['running', 'Running', f.running], ['ready', 'Rea
 // The held tickets of an unblock map by batch and key, as a row names its own.
 const heldKey = (x) => `${x.batch ?? ''} ${x.key}`;
 const heldBy = (map) => new Map((map?.items ?? []).map((i) => [heldKey(i), i]));
-// The words that set how wide the list's columns are and how tall its rows, and the roots, which are read
-// after the rows: new ones move what is beside and under them, so the rows are then drawn afresh. Rows that
-// only change places are drawn in place.
-const wordsOf = (rows, held) => JSON.stringify([[...new Set((rows ?? []).map((x) => JSON.stringify([x.title, x.state, x.stage, x.need, x.starts, x.ships])))].sort(),
+// The words that set how wide the list's columns are, and the roots, which are read after the rows: new ones
+// move what is beside and under them, so the rows are then drawn afresh. Rows that only change places, or one
+// with a new title as tall as its last (useTitleLines), are drawn in place.
+const wordsOf = (rows, held) => JSON.stringify([[...new Set((rows ?? []).map((x) => JSON.stringify([x.state, x.stage, x.need, x.starts, x.ships])))].sort(),
   [...held].map(([k, i]) => [k, i.held_by, i.who])]);
 // The rows the search and the status filter leave.
 const narrowed = (rows, { find, only }, held) => rows.filter((x) => (!only || x.group === only) && matches(find, [x.key, x.title, x.need, x.kind ? null : stageOf(x), isHeld(x) ? held.get(heldKey(x))?.held_by : null]));
@@ -170,12 +170,26 @@ function useLeftFocus(id, attr) {
   return [box, focused];
 }
 
+// Goes up when new `rows` give a title already in `box` another height, a line more or less, which moves every
+// row under it. It is measured before the paint, so rows drawn afresh by it are never seen to move.
+function useTitleLines(box, rows) {
+  const last = useRef(new Map());
+  const [n, setN] = useState(0);
+  useLayoutEffect(() => {
+    const had = last.current;
+    last.current = new Map([...box.current.querySelectorAll('[data-title]')].map((el) => [el.dataset.title, el.offsetHeight]));
+    if ([...last.current].some(([k, h]) => had.has(k) && had.get(k) !== h)) setN((x) => x + 1);
+  }, [box, rows]);
+  return n;
+}
+
 // `rows` are q's that the search and filter leave; `narrow` is whether either is set, which opens every group.
 // `drawn` (wordsOf) draws the table afresh when it changes.
 function List({ id, q, rows: listed, held, drawn, narrow, name, open, known, page, worker, mover, hover }) {
   const [toggled, setToggled] = useState(() => LEFT.get(id)?.toggled ?? {});
   useEffect(() => { leave(id, { toggled }); }, [id, toggled]);
   const [table, focused] = useLeftFocus(id, 'data-row');
+  const lines = useTitleLines(table, q.rows);
   // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.
   const dragging = useRef(null);
   const by = (g) => listed.filter((x) => x.group === g);
@@ -231,7 +245,7 @@ function List({ id, q, rows: listed, held, drawn, narrow, name, open, known, pag
       </td>
       {/* The key's own click (⌘-click opens Jira) stays its own, not the row's too. */}
       <td className={`${TD} whitespace-nowrap [&_a]:text-focus`}><span data-key="" onClick={stopping}><Key x={x} browse={q.jira_browse} open={click} /></span></td>
-      <td className={`${TD} w-[22%] min-w-40 min-[1200px]:w-[28%]`}><span className="line-clamp-2" title={x.title ?? ''}>{x.title ?? ''}</span></td>
+      <td className={`${TD} w-[22%] min-w-40 min-[1200px]:w-[28%]`}><span data-title={rowKey(x, i)} className="line-clamp-2" title={x.title ?? ''}>{x.title ?? ''}</span></td>
       <td className={TD}><StateTag t={x} data-state={x.state} /></td>
       <td className={`${TD} whitespace-nowrap`}><Stage x={x} worker={worker} /></td>
       <td className={`${TD} max-w-[26ch] break-words`} data-held-by=""><HeldBy item={isHeld(x) ? held.get(heldKey(x)) : null} /></td>
@@ -242,7 +256,7 @@ function List({ id, q, rows: listed, held, drawn, narrow, name, open, known, pag
     );
   };
   return (
-    <Afresh by={drawn} className={TABLE_BOX}>
+    <Afresh by={`${lines} ${drawn}`} className={TABLE_BOX}>
       <table ref={table} {...hover} onFocus={(e) => { focused(e); hover?.onFocus(e); }} className={TABLE}>
         <thead className="sticky top-0 z-10">
           <tr>{COLS.map((c) => <th key={c} scope="col" className={`${TH} ${c === '#' ? 'text-right! px-2!' : ''}`}>{c}</th>)}</tr>
@@ -262,9 +276,10 @@ function List({ id, q, rows: listed, held, drawn, narrow, name, open, known, pag
 
 function Board({ id, q, rows: listed, held, drawn, open, known, page }) {
   const [box, focused] = useLeftFocus(id, 'data-card');
+  const lines = useTitleLines(box, q.rows);
   const done = listed.filter((x) => x.group === 'done').length;
   return (
-    <Afresh by={drawn}><div ref={box} onFocus={focused} className="flex min-w-0 flex-col gap-3">
+    <Afresh by={`${lines} ${drawn}`}><div ref={box} onFocus={focused} className="flex min-w-0 flex-col gap-3">
       <div className="grid grid-cols-5 gap-3" data-board="">
         {BOARD.map((g) => {
           const [, label, state] = GROUPS(q.name).find(([id]) => id === g);
@@ -281,7 +296,7 @@ function Board({ id, q, rows: listed, held, drawn, open, known, page }) {
                     <span data-key=""><Key x={x} browse={q.jira_browse} open={pageOf(x, page)} /></span>
                     {(x.lane || x.size) && <span className="rounded-sm border border-border px-1 text-[11px] text-muted-fg">{[x.lane, x.size].filter(Boolean).join(' · ')}</span>}
                   </span>
-                  {x.title && <span className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
+                  {x.title && <span data-title={rowKey(x, i)} className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
                   {x.need && <span className="text-muted-fg"><Need x={x} known={known} open={open} browse={q.jira_browse} /></span>}
                   {isHeld(x) && held.has(heldKey(x)) && <div data-held-by=""><span className="block text-xs text-muted-fg">Held by</span><HeldBy item={held.get(heldKey(x))} /></div>}
                 </article>

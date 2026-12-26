@@ -597,13 +597,27 @@ describe('a worker\'s live view', () => {
     const line = room.querySelector('[data-hero]');
     expect([line.title, line.className.includes('truncate')]).toEqual(['Implementing: Reading the ticket', true]);
     const button = screen.getByRole('button', { name: 'Open conversation about this worker' }), row = document.querySelector('[data-event="3"]'), spawned = screen.getByText(/^Spawned \d/);
-    act(() => button.focus());
-    // Then the list: a Stop beside the button, a row above the stage's and a longer divider.
+    expect(document.querySelector('[data-held-stop]').textContent).toBe('Stop worker…');
+    // Then the list: Stop in the room held for it, a row above the stage's and a longer divider.
     await act(async () => { answer(json({ workers: [worker('DS-676')], ready: [], next_pass_at: null })); });
     expect(screen.getByRole('button', { name: 'Stop worker…' })).toBeTruthy();
-    expect([button, row, spawned].map((el) => el.isConnected)).toEqual([false, false, false]);
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open conversation about this worker' }));
+    expect(document.querySelector('[data-held-stop]')).toBeNull();
+    expect([button, row, spawned].map((el) => el.isConnected)).toEqual([true, false, false]);
     expect(facts()).toEqual(names);
+  });
+
+  it('DS-1974 AC1: a list read with no such worker has no Stop, so the button beside its room is drawn afresh, focus kept', async () => {
+    client.clear();
+    let answer;
+    const s = server();
+    const get = vi.fn((url) => (url === '/api/workers' ? new Promise((ok) => { answer = ok; }) : s.get(url)));
+    render(<Workers path="/workers/desk-skills/DS-676" go={vi.fn()} snapshot={SNAP} routes={{ conversations: () => null }} get={get} Events={s.Events} />);
+    const talk = () => screen.getByRole('button', { name: 'Open conversation about this worker' });
+    const was = talk();
+    act(() => was.focus());
+    await act(async () => { answer(json({ workers: [], ready: [], next_pass_at: null })); });
+    expect([was.isConnected, document.querySelector('[data-held-stop]')]).toEqual([false, null]);
+    expect(document.activeElement).toBe(talk());
   });
 
   it('AC4: a tool call the worker writes shows as a card naming the tool and its input', async () => {
