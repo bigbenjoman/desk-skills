@@ -72,10 +72,11 @@
 // triaged afresh unless Jira has it done (then it is said so, exit 0), up to config §3b "Triage
 // concurrency" at once, each admitted as soon as it and its blockers in the call are triaged; a usage
 // limit starts no more triages, and the tickets left are named to admit again. Each line is printed as
-// it happens, a final `summary:` line last, naming each ticket's outcome, however the run ends (a kill
-// aside); with --json, all of them at the end. What fails a check is refused back to the person (exit 11) rather than handed to
-// the digest; so is one linking a Claude Design canvas with no snapshot, which the person's session
-// snapshots first. It admits only into a batch the supervisor runs, or starts a standing one as intake does.
+// it happens, a final `summary:` line last, naming each ticket's outcome, however the run ends, but for a
+// kill; with --json, all of them at the end, and a refused flag says only why, on stderr. What fails a check
+// is refused back to the person (exit 11) rather than handed to the digest; so is one linking a Claude Design
+// canvas with no snapshot, which the person's session snapshots first. It admits only into a batch the
+// supervisor runs, or starts a standing one as intake does.
 // An epic has its own feature batch started beside the standing batch and any other epic's, its plan
 // drafted headless and left for the person in needs-you (epic-plan.mjs); without config §3
 // autopilot-workers `yes` it is reported as one to plan in a session (the /desk-autopilot epic flow).
@@ -2049,6 +2050,8 @@ if (isMain(import.meta.url, process.argv[1])) {
     if (!code) process.exitCode = EXIT.SHOW_PERSON;
   });
   crashShowsPerson((e) => (json ? console.log(JSON.stringify({ ran: false, error: describeCrash(e), lines: [`intake: failed: ${describeCrash(e)}`, ...(admitting.length ? [cutOffSummary(admitting, printed)] : [])] })) : console.error(`intake: ${describeCrash(e)}`)));
+  // Named before the arguments are checked, so a flag given no value is one more refusal that says what became of them.
+  if (cmd === 'admit') admitting = [...new Set(rest.filter((a) => E.SAFE_ID.test(a) && /^[A-Z][A-Z0-9]*-\d+$/.test(a)))];
   readThrough(await readAsPass());
   if (cmd === 'run') {
     const r = await runIntake({ force: rest.includes('--force') });

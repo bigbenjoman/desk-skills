@@ -2505,6 +2505,8 @@ out=$(admit NS-1 --base feat/nope); rc=$?
 check "DS-1563 AC1: so does a call that admits nothing before any triage" '[ $rc -eq 11 ] && grep -q "^admits nothing: " <<< "$out" && [ "$(last)" = "summary: 0 of 1 admitted, 1 not admitted: NS-1 not admitted" ]'
 out=$(admit NS-1 --assign maybe); rc=$?
 check "DS-1563 AC1: so does a call refused for a flag" '[ $rc -eq 11 ] && grep -q "^intake: --assign wants yes or no" <<< "$out" && [ "$(last)" = "summary: stopped before it finished, 0 of 1 admitted: NS-1 not reported admitted" ]'
+out=$(admit NS-1 --by); rc=$?
+check "DS-1563 AC1: so does a flag given no value" '[ $rc -eq 11 ] && [ "$(last)" = "summary: stopped before it finished, 0 of 1 admitted: NS-1 not reported admitted" ]'
 mv "$T/state/intake.json" "$T/intake.kept"; mkdir "$T/state/intake.json"
 out=$(admit NS-1 --by ben); rc=$?
 check "DS-1563 AC1: so does an admit that crashes" '[ $rc -eq 11 ] && grep -q "EISDIR" <<< "$out" && [ "$(last)" = "summary: stopped before it finished, 0 of 1 admitted: NS-1 not reported admitted" ]'
