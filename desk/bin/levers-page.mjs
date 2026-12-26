@@ -1421,6 +1421,7 @@ var ageWords = ${ageWords.toString()};
 var pageAge = ${pageAge.toString()};
 var esc = ${esc.toString()};
 var bannerHtml = ${bannerHtml.toString()};
+var changesFile = ${changesFile.toString()};
 var head = JSON.parse(document.getElementById('levers-view').textContent);
 var build = document.getElementById('levers-build');
 var failed = build ? JSON.parse(build.textContent) : null;
@@ -1430,7 +1431,7 @@ if (head.page === 'overview' && window.location && window.location.hash) {
   var to = (head.moved && head.moved[h]) || OLD[h] || null;
   if (!to && /^change-/.test(h)) {
     to = 'changes.html';
-    for (var p = 0; p < (head.changes || []).length; p++) if (head.changes[p].indexOf(h.slice(7)) >= 0) to = (p ? 'changes-' + (p + 1) : 'changes') + '.html#' + h;
+    for (var p = 0; p < (head.changes || []).length; p++) if (head.changes[p].indexOf(h.slice(7)) >= 0) to = changesFile(p + 1) + '#' + h;
   }
   var m = /^decide-(.+)-([^-]+)$/.exec(h);
   if (!to && m && head.levers) { for (var i = 0; i < head.levers.length; i++) if (h.indexOf('decide-' + head.levers[i].replace(/[^A-Za-z0-9_-]/g, '-') + '-') === 0) to = 'lever-' + head.levers[i].replace(/[^A-Za-z0-9_-]/g, '-') + '.html#' + h; }
