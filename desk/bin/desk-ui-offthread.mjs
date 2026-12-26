@@ -75,17 +75,25 @@ const errorOf = ({ error, cpu_ms }) => Object.assign(new Error(error.message), {
 const EXIT_WAIT_MS = 5000;
 const BUSY = 0, EXITING = 1; // each thread's shared flags
 const threads = new Set();
+// What each live thread last said of its heap (it says so as it starts and after each call's collection), by worker.
+const heaps = new Map();
+const heapNow = () => { const h = getHeapStatistics(); return { used: h.used_heap_size, total: h.total_heap_size }; };
+// The heaps this process holds, in bytes: { main: { used, total }, threads: [{ name, used, total }] }. A thread
+// in a call shows its heap as that call began, and one still starting shows null.
+export const heapSizes = () => ({ main: heapNow(), threads: [...heaps.values()] });
 function settleThreads() {
   const until = Date.now() + EXIT_WAIT_MS;
   for (const flags of threads) Atomics.store(flags, EXITING, 1);
   for (const flags of threads) Atomics.wait(flags, BUSY, 1, Math.max(0, until - Date.now()));
 }
-function openThread(module, name) {
+function openThread(module, name, label) {
   const flags = new Int32Array(new SharedArrayBuffer(8));
   const w = new Worker(new URL(import.meta.url), { workerData: { deskOffThread: { module: String(module), name, flags } } });
   if (!threads.size) process.on('exit', settleThreads);
   threads.add(flags);
-  w.on('exit', () => { threads.delete(flags); if (!threads.size) process.off('exit', settleThreads); });
+  heaps.set(w, { name: label, used: null, total: null });
+  w.on('message', (m) => { if (m.heap && heaps.has(w)) heaps.set(w, { name: label, ...m.heap }); });
+  w.on('exit', () => { heaps.delete(w); threads.delete(flags); if (!threads.size) process.off('exit', settleThreads); });
   return w;
 }
 // `one` as a thread runs it: marked busy throughout, and not run once the process is exiting.
@@ -94,9 +102,9 @@ const marked = (flags, one) => async (m) => {
   try { if (!Atomics.load(flags, EXITING)) await one(m); } finally { Atomics.store(flags, BUSY, 0); Atomics.notify(flags, BUSY); }
 };
 
-export function offThread(module, name, { idleMs = null } = {}) {
+export function offThread(module, name, { idleMs = null, label = name } = {}) {
   return runner(name, 'worker thread',
-    () => openThread(module, name),
+    () => openThread(module, name, label),
     (w, m) => w.postMessage(m),
     (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve(reply.value)), idleMs);
 }
@@ -143,7 +151,9 @@ function collect() {
 }
 if (!isMainThread && workerData?.deskOffThread) {
   const { module, name, flags } = workerData.deskOffThread;
-  serve(module, name, (fn) => parentPort.on('message', fn), (m) => parentPort.postMessage(m), (one) => marked(flags, async (m) => { await one(m); collect(); }));
+  const say = () => parentPort.postMessage({ heap: heapNow() });
+  say();
+  serve(module, name, (fn) => parentPort.on('message', fn), (m) => parentPort.postMessage(m), (one) => marked(flags, async (m) => { await one(m); collect(); say(); }));
 } else if (isMainThread && process.send && process.argv[2] === CHILD_ARG) {
   serve(process.argv[3], process.argv[4], (fn) => process.on('message', fn), (m) => process.send(m));
   process.on('disconnect', () => process.exit(0));

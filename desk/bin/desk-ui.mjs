@@ -276,7 +276,7 @@ import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
-import { offThread } from './desk-ui-offthread.mjs';
+import { heapSizes, offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { PANE_TTL_MS, TICK_TTL_MS, makePaneCache, paneAnswer, sendPane } from './desk-ui-cache.mjs';
 import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
@@ -1991,14 +1991,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const now = clock();
       if (path === '/api/health') sampleMemory();
       const { all, health } = await loadAll(undefined, path === '/api/health' ? { now, memory: mem.over(), restart: `launchctl kickstart -k ${domain()}/${LABEL}` } : null);
-      return send(res, 200, health ?? H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
+      return send(res, 200, health ? { ...health, heaps: heapSizes() } : H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
   // The Models reads, each made in a worker thread: a full snapshot takes long enough to check to hold up
   // every other request. What desk's own runs came to, for Compare or My performance, is read from a month of them,
   // so those reads have a thread to themselves.
-  const [modelsRead, resultsRead] = Array.from({ length: 2 }, () => offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead', { idleMs: MODELS_IDLE_MS }));
+  const [modelsRead, resultsRead] = ['modelsRead', 'resultsRead'].map((label) => offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead', { idleMs: MODELS_IDLE_MS, label }));
   async function modelsAnswer(res, path, query) {
     try {
       const { body, refuse: no } = await (path === '/api/performance' || new URLSearchParams(query).get('basis') === 'desk' ? resultsRead : modelsRead)(path, query, clock());
@@ -2994,6 +2994,11 @@ function ensureToken() {
   return 'kept';
 }
 
+// How launchd runs the server, for its memory. Answers of several MB cross from the worker threads all day,
+// and macOS keeps freed blocks that size unless its large cache is off; node's young generation is capped as
+// the threads' is.
+export const JOB = { nodeArgs: ['--max-semi-space-size=8'], vars: { MallocLargeCache: '0' } };
+
 async function install() {
   if (platform() !== 'darwin') { console.log('desk-ui: skipped: the server runs under macOS launchd only'); return 0; }
   const made = ensureToken();
@@ -3008,10 +3013,7 @@ async function install() {
   for (let i = 0; taken && i < 10; i++) { await sleep(300); taken = await portTaken(p); }
   const claim = claimOn(p);
   if (claim && !taken) { console.error(claimMessage(p, claim)); return 3; }
-  // Answers of several MB cross from the worker threads all day, and macOS keeps freed blocks that size
-  // unless its large cache is off; node's young generation is capped as the threads' is.
-  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log'), reload: true,
-    nodeArgs: ['--max-semi-space-size=8'], vars: { MallocLargeCache: '0' } });
+  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log'), reload: true, ...JOB });
   if (r.error) { console.error(`desk-ui: ${r.error}`); return 1; }
   // Loaded all the same, so launchd starts the server once the port frees. serve() also refuses a
   // claimed port, so a claim is named too: the server starts only once that repo moves off it.
