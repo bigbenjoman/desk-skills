@@ -2,12 +2,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { blockedIn, Writes } from './connection.jsx';
 import { HistoryScreen } from './history.jsx';
 import { headline, Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
 import { client, INBOX_KEY, remember } from './resources.js';
 import { json } from './test-server.js';
+import { INBOX as GROUPED, PROD, SNAPSHOT as SHOP } from './unblock.fixture.js';
 
 // Half a minute more, so a waited time read a moment later still rounds down to the same minute.
 const hoursAgo = (h) => new Date(Date.now() - h * 3_600_000 - 30_000).toISOString();
@@ -513,6 +515,43 @@ describe('the Inbox list', () => {
     await act(async () => { answer(json(s.list)); });
     expect(await screen.findByRole('article', { name: 'SV-4100 detail' })).toBeTruthy();
     expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
+  });
+
+  // The one saved item opens by itself, and the read that brings the linked one drops it (DS-1974).
+  it.each([['ticket', '/inbox/acme__studia-web/SV-4100/parked', listOf([item('SV-4100', 'studia-web', 0.5)]), 'SV-4100 detail'],
+    ['group', `/inbox/root/${encodeURIComponent(PROD[0].id)}`, GROUPED, `${GROUPED.asks[2].title} detail`]])('AC1 a link to a %s opens it though the same read drops the item that was open', async (_, path, next, name) => {
+    remember(INBOX_KEY, listOf([ITEMS[0]]));
+    const s = server(next);
+    let answer;
+    s.hold = new Promise((ok) => { answer = ok; });
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot({ repos: [...snapshot().repos, ...SHOP.repos] })} go={vi.fn()} path={path} />);
+    expect(screen.getByRole('article', { name: 'SV-3844 detail' })).toBeTruthy();
+    await act(async () => { answer(json(s.list)); });
+    expect(await screen.findByRole('article', { name })).toBeTruthy();
+  });
+
+  // Drawn outside act, as a browser does it: a MutationObserver sees the page before any effect that waits for a paint.
+  it.each([['the only item, which opens by itself,', '/inbox', [ITEMS[0]], [true, 1]], ['an item the popover names', `/inbox/${encodeURIComponent(ITEMS[2].id)}`, ITEMS, [true, 25]],
+    ["a link's one repo", '/inbox/repo/desk-skills', ITEMS, [false, 1]]])('AC1 over a saved list, %s is there in the first frame (DS-1974)', async (_, path, items, want) => {
+    remember(INBOX_KEY, listOf(items));
+    const s = server(listOf(items)), box = document.body.appendChild(document.createElement('div')), frames = [], env = globalThis.IS_REACT_ACT_ENVIRONMENT;
+    window.innerWidth = 1440;
+    const seen = new MutationObserver(() => frames.push([!!detail(), rows().length]));
+    seen.observe(box, { childList: true, subtree: true });
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+    const root = createRoot(box);
+    try {
+      root.render(<Inbox get={s.get} snapshot={snapshot()} go={() => {}} path={path} />);
+      await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
+      expect(frames[0]).toEqual(want);
+    } finally {
+      root.unmount();
+      await new Promise((ok) => { setTimeout(ok, 0); });
+      seen.disconnect();
+      box.remove();
+      globalThis.IS_REACT_ACT_ENVIRONMENT = env;
+    }
   });
 
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {

@@ -1202,9 +1202,11 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
   // The detail opens by itself on a production-broken item, or on the only item; otherwise Ben picks.
   // A refresh that drops the open item Desk did not record: it was answered elsewhere (or settled by
   // itself), which the detail says, with needs-you's records log line where it has one.
+  // This and the links below select before the list is painted, so it is never seen at full width and then
+  // narrowed. They run in this order, so what a link opens is never undone here.
   const before = useRef([]);
   const beforeAt = useRef(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!data) return;
     const all = data.items ?? [];
     const listed = new Set(all.map((i) => i.id));
@@ -1285,7 +1287,7 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
   // /inbox/<item id>, the popover's row, opens that item, then the route goes back to the Inbox's own.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = /^\/inbox\/([^/]+)$/.exec(path ?? '');
     if (!m) return;
     let id = null;
@@ -1298,7 +1300,7 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
     if (data && !data.items?.some((i) => i.id === id)) load(false);
   }, [path]);
   // /inbox/repo/<name>, a Repos needs-you cell, shows only that repo's items.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = /^\/inbox\/repo\/([^/]+)$/.exec(path ?? '');
     if (!m) return;
     let repo = null;
@@ -1307,8 +1309,7 @@ export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/in
     if (repo) { setRepoF(repo); setKindF(''); }
   }, [path]);
   // /inbox/root/<id>, the unblock map's Answer in Inbox, opens the group that holds that root, waiting for this
-  // screen's own read as a ticket's link does. Both open before the list is painted, so it is never seen at full
-  // width and then narrowed.
+  // screen's own read as a ticket's link does.
   useLayoutEffect(() => {
     const m = /^\/inbox\/root\/([^/]+)$/.exec(path ?? '');
     if (!m || !data) return;

@@ -119,18 +119,18 @@ export function Filters({ noun, by, filter, groups, n }) {
 export const NoMatches = ({ clear }) => <p data-no-matches="" className="m-0 text-[13px] text-muted-fg">No matches. <TextLink onClick={clear}>Clear filters</TextLink></p>;
 
 // Its content drawn afresh together whenever `by` changes, so no row is seen to move, with focus, the caret in
-// a text field and the table's sideways scroll put back where they were.
+// a text field and each table's sideways scroll put back where they were. A table is known by its data-sideways.
 export class Afresh extends Component {
   box = createRef();
-  sideways() { return this.box.current.querySelector('[data-sideways]'); }
+  tables() { return [...this.box.current.querySelectorAll('[data-sideways]')]; }
   getSnapshotBeforeUpdate(was) {
     if (was.by === this.props.by) return null;
     const { selectionStart, selectionEnd } = document.activeElement ?? {};
-    return { place: focusPlace(this.box.current), caret: selectionStart == null ? null : [selectionStart, selectionEnd], left: this.sideways()?.scrollLeft };
+    return { place: focusPlace(this.box.current), caret: selectionStart == null ? null : [selectionStart, selectionEnd], left: new Map(this.tables().map((el) => [el.dataset.sideways, el.scrollLeft])) };
   }
   componentDidUpdate(_props, _state, kept) {
     if (!kept) return;
-    if (kept.left && this.sideways()) this.sideways().scrollLeft = kept.left;
+    for (const el of this.tables()) el.scrollLeft = kept.left.get(el.dataset.sideways) ?? 0;
     if (!kept.place) return;
     refocus(this.box.current, kept.place);
     if (kept.caret) document.activeElement.setSelectionRange?.(...kept.caret);
