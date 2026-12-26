@@ -234,7 +234,9 @@ How to turn what you find into rows:
   on `contains(github.event.pull_request.labels.*.name, 'no-jira')`, or an error such as "No Jira key
   found. Add one, or apply the 'no-jira' label"). Propose it with where it was found; with nothing
   found, or with Tracker `none`, write `none`. Say that a PR desk opens with no ticket key, such as a
-  red-base repair, carries it from creation under §3 `pr-edit`.
+  red-base repair, carries it from creation under §3 `pr-edit`. While the row is `none` and one of
+  those files names such a label, `desk-env drift` prints it as `WAIVER`: on a re-run, propose that
+  label as the row's value.
 - **Gate reviewers.** Where a verdict check counts only some accounts' reviews, read the logins from
   its workflow: an env list on the verdict job, such as `PULLBOT_REVIEWERS: "agent-pullbot"`, or a
   list the job's script compares the reviewer's login with. Propose them for §4 Gate reviewers, one

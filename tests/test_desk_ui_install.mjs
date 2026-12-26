@@ -104,6 +104,8 @@ t('AC9 and answers on 127.0.0.1', [await answers(PORT), first.out.includes(`answ
 const plist = existsSync(PLIST) ? readFileSync(PLIST, 'utf8') : '';
 t('AC9 the job runs desk-ui serve, kept alive by launchd',
   [/<key>Label<\/key>\s*<string>com\.desk-skills\.ui<\/string>/.test(plist), /desk-ui\.mjs<\/string>\s*<string>serve<\/string>/.test(plist), /<key>KeepAlive<\/key>\s*<true\/>/.test(plist)], [true, true, true]);
+t('the server runs with macOS\'s large-allocation cache off and a capped young generation',
+  [/<key>MallocLargeCache<\/key>\s*<string>0<\/string>/.test(plist), /<string>--max-semi-space-size=8<\/string>\s*<string>[^<]*desk-ui\.mjs<\/string>/.test(plist)], [true, true]);
 const token = readFileSync(TOKEN, 'utf8');
 
 // Run again, the server it already runs is not a clash, and the token stays.

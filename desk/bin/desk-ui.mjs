@@ -313,6 +313,8 @@ const MODELS_PER_S = 30;
 // The longest /api/snapshot waits on a rebuild of a model it already holds, leaving room under 2 s to answer.
 const SNAPSHOT_WAIT_MS = 1500;
 const MEMORY_SAMPLE_MS = 30 * 1000;
+// How long a Models reader's thread is kept with nothing to read.
+const MODELS_IDLE_MS = 2 * 60 * 1000;
 
 const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
 export function port() {
@@ -1267,7 +1269,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return done;
   }
 
-  const planRoutes = offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'planRoutes');
+  const planRoutes = offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'planRoutes', { idleMs: MODELS_IDLE_MS });
   // GET /api/subscriptions and GET /api/subscriptions/<n>. One OpenCode Go subscription carries `key`,
   // its key as OpenCode judges it now (go-usage.mjs checkGoKey), and `key_file`.
   async function subscriptionsGet(res, part) {
@@ -1955,7 +1957,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // The Models reads, each made in a worker thread: a full snapshot takes long enough to check to hold up
   // every other request. What desk's own runs came to, for Compare or My performance, is read from a month of them,
   // so those reads have a thread to themselves.
-  const [modelsRead, resultsRead] = Array.from({ length: 2 }, () => offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead'));
+  const [modelsRead, resultsRead] = Array.from({ length: 2 }, () => offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead', { idleMs: MODELS_IDLE_MS }));
   async function modelsAnswer(res, path, query) {
     try {
       const { body, refuse: no } = await (path === '/api/performance' || new URLSearchParams(query).get('basis') === 'desk' ? resultsRead : modelsRead)(path, query, clock());
@@ -2901,6 +2903,7 @@ async function serve() {
   // Checked on every start, not only at install: a repo's ports can move onto 4823 after it.
   const claim = claimOn(p);
   if (claim) { console.error(claimMessage(p, claim)); process.exit(3); }
+  delete process.env.MallocLargeCache; // this process's own, read as it started: not for what it starts
   const server = makeServer({ p });
   server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `desk-ui: port ${p} on ${HOST} is in use by another process; not serving.` : `desk-ui: ${e.message}`); process.exit(3); });
   server.listen(p, HOST, () => console.log(`${new Date().toISOString()} desk-ui ${version()} listening on http://${HOST}:${p}`));
@@ -2963,7 +2966,10 @@ async function install() {
   for (let i = 0; taken && i < 10; i++) { await sleep(300); taken = await portTaken(p); }
   const claim = claimOn(p);
   if (claim && !taken) { console.error(claimMessage(p, claim)); return 3; }
-  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log'), reload: true });
+  // Answers of several MB cross from the worker threads all day, and macOS keeps freed blocks that size
+  // unless its large cache is off; node's young generation is capped as the threads' is.
+  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log'), reload: true,
+    nodeArgs: ['--max-semi-space-size=8'], vars: { MallocLargeCache: '0' } });
   if (r.error) { console.error(`desk-ui: ${r.error}`); return 1; }
   // Loaded all the same, so launchd starts the server once the port frees. serve() also refuses a
   // claimed port, so a claim is named too: the server starts only once that repo moves off it.
