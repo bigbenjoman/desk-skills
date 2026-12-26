@@ -111,7 +111,12 @@ finds nothing to merge and never reaches it.
 base has moved since the last record, the pass runs §4 Install, Typecheck and Lint in the base
 worktree and records their errors in `<state>/baseline.json`. The report says
 `baseline: recorded <base> at <sha>: typecheck <n> error(s) · lint <n> error(s)`, or names a check
-whose output it could not read (workers run that one in full). Each worker's briefing then carries a
+whose output it could not read (workers run that one in full). Where §4 Related lint is set and the
+last record is of the same base, it lints only the files changed since and merges them into that
+record; a lockfile or lint config change, or a record it cannot read, lints in full. The lint first
+reserves memory as a worker does (`concurrency-and-memory.md`). With no room within 30 seconds the
+report says `baseline: deferred`, naming who holds the memory, workers run the full checks, and a
+later pass records it. Each worker's briefing then carries a
 `Baseline checks` section telling it to check with `desk-env baseline typecheck|lint`, which fails
 only on errors its branch adds. A base that cannot be recorded (a dirty base worktree, a failed
 install) goes under `WAITING ON YOU` and leaves no baseline, so workers run the full checks. CI and

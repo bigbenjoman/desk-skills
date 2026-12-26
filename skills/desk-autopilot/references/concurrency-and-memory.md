@@ -262,6 +262,12 @@ fit beside what is reserved, naming the ceiling, the reserved total and the larg
 `shadow` it starts by the rules above and the lease log records each would-refuse; `off` reserves
 nothing. The avail ladder still applies beside it, and the stricter decides.
 
+desk's own lints of a batch base reserve from the same ceiling: a worker's weight, or the ceiling over
+the worker cap where that is more, so at a cap of 1 a base lint runs beside no worker. With the kind
+`on`, the base gate's lint waits until there is room and the baseline's waits 30 seconds, then leaves the
+record to a later pass; each names who holds the memory. In `shadow` they run at once and say they
+would have waited.
+
 **No worker's process tree can grow without bound.** Every local worker starts under `ulimit -u`, the
 machine profile's `worker-proc-cap` (2500 when unset, 10000 on Linux, where the limit counts threads;
 the hard limit where that is lower; `0` for none), which every process it starts inherits. macOS
