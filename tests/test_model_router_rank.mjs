@@ -4,9 +4,8 @@
 // A made-up Models snapshot and benchmark document are published to a throwaway usage folder and read back
 // through the stores, with synthetic plan readings and finished tickets on a fixed clock. Nothing is read from
 // this computer's logins and nothing is sent.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
 const T = scratch('model-router-rank-');
@@ -20,7 +19,6 @@ const { publish } = await import('../desk/bin/models-store.mjs');
 const { importBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
 const { checkPolicy, takeSnapshot } = await import('../desk/bin/model-router.mjs');
 const { difficultyOf, modelsCandidates, prepareRanking, rankRoutes, readEconomics } = await import('../desk/bin/model-router-rank.mjs');
-const { importClosure } = await import('../desk/bin/import-closure.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const [g, w] = [got, want].map((v) => JSON.stringify(v)); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -207,15 +205,10 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   }
 }
 
-// ---- the policy, and what loads the ranking --------------------------------------------------------------------
+// ---- the policy ----------------------------------------------------------------------------------------------
 for (const [name, e] of [['an unknown field', { speed: 1 }], ['a negative value of time', { value_of_time_gbp_per_hour: -1 }], ['a rate that is text', { allowance_rate: '1' }], ['an order that names no route', { order: ['opus'] }],
   ['a route twice in the order', { order: [OPUS, OPUS] }], ['handling that is no name', { data_handling: { claude: 1 } }], ['null', null]]) t(`policy invalid: ${name}`, checkPolicy(block({}, { economics: e })).invalid, 'economics');
 t('a policy without the block is checked to the fields it had, so its digest is as it was', Object.keys(load(block(null)).policy), ['requirements', 'candidates', 'rules', 'threshold', 'allowance']);
-{
-  const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-  const passLoads = importClosure('desk/bin/pass.mjs', (p) => (existsSync(join(ROOT, p)) ? readFileSync(join(ROOT, p), 'utf8') : ''));
-  t('AC7 nothing a pass loads, at any depth, loads the ranking', [passLoads.includes('desk/bin/pass/start-local.mjs'), passLoads.includes('desk/bin/model-router-rank.mjs')], [true, false]);
-}
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

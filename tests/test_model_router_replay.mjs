@@ -230,7 +230,7 @@ const decision = { policy_digest: 'p1', control: { route: OPUS, reason: 'order' 
   appendFileSync(join(state, 'workers', 'APP-1.runs.jsonl'), `${JSON.stringify({ ticket: 'APP-1', session: 's1', at: iso(began) })}\n`);
   writeStopRow(join(state, 'workers', 'APP-1.exit.json'), 's1', { class: 'done', at: iso(began + HOUR) });
   writeFileSync(join(HOME, 'costs', 'usage.jsonl'), `${JSON.stringify({ v: 1, id: 'l1', repo: 'acme__app', batch: null, ticket: 'APP-1', session: 's1', run: 's1', attempt: a.attempt, runner: 'claude', login: 'plan', model: 'claude-opus-5-5',
-    actual_model: 'claude-opus-5-5', effort: 'high', started_at: iso(began), ended_at: iso(began + HOUR), at: iso(began + HOUR), ms: HOUR, usd: 3, start: 'fresh', start_stage: '0' })}\n`);
+    actual_model: 'claude-opus-5-5', effort: 'high', started_at: iso(began), ended_at: iso(began + HOUR), at: iso(began + HOUR), ms: HOUR, usd: 3.1734, start: 'fresh', start_stage: '0' })}\n`);
   writeFileSync(env.DESK_MERGE_LOG, `${JSON.stringify({ at: iso(began + 2 * HOUR), repo: 'acme/app', pr: '7', sha: 'c'.repeat(40), by: 'merger', event: 'merged', ticket: 'APP-1' })}\n`);
   writeFileSync(join(state, 'pass-decisions.jsonl'), `${JSON.stringify({ at: iso(began - HOUR), candidates: [{ key: 'APP-1', verdict: 'held' }] })}\n`);
   const store = auditFile('acme__app', usage);
@@ -241,7 +241,8 @@ const decision = { policy_digest: 'p1', control: { route: OPUS, reason: 'order' 
   const froze = run('model-router-trial.mjs', 'freeze', '--out', out, '--opus', OPUS, '--kimi', KIMI);
   t('freeze writes the evidence of this repo\'s records', [froze.status, froze.stderr, existsSync(file)], [0, '', true]);
   const [c] = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).cases : [{}];
-  t('... the ticket as its ledger, merge, pass and shadow records have it', [c.ran, c.accepted, c.first_time, c.usd, (c.start - c.ready) / MIN, c.picks?.jev?.route], [OPUS, true, true, 3, 60, CODEX]);
+  t('... the ticket as its ledger, merge, pass and shadow records have it', [c.ran, c.accepted, c.first_time, c.usd, (c.start - c.ready) / MIN, c.picks?.jev?.route], [OPUS, true, true, 3.1734, 60, CODEX]);
+  t('... and what it cost is in the file alone, not in what the command prints', [readFileSync(file, 'utf8'), froze.stdout, froze.stderr].map((s) => s.includes('3.1734')), [true, false, false]);
   t('... and will not freeze over it', [run('model-router-trial.mjs', 'freeze', '--out', out, '--opus', OPUS, '--kimi', KIMI)].map((r) => [r.status, /already holds frozen evidence/.test(r.stderr)]), [[2, true]]);
   const report = run('model-router-report.mjs', '--replay', file);
   t('the report prints the cohort and its limits', [report.status, /^Frozen policy replay/.test(report.stdout), /Cohort unknown unknown: 1 ticket/.test(report.stdout), /auto_router: not_comparable/.test(report.stdout)], [0, true, true, true]);
