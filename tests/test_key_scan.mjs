@@ -282,7 +282,7 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
     ['cd /w && cat .env', 'cat /w/.env | head -5', "grep -n 'KEY|TOKEN$' /w/.env 2>/dev/null", '/usr/bin/grep -r KEY /w', 'cat /w/a /w/b', 'cat /w/.env; printenv'].map((c) => from(c, `3:KEY=${other}`)[1]),
     [', in the file /w/.env', ', in the file /w/.env', ', in the file /w/.env', '', '', '']);
   t('DS-1955 AC3 a file git show prints is named, and one whose name is words with capitals',
-    [from('git show HEAD:app/GoogleService-Info.plist', `<string>${other}</string>`)[1], from('grep KEY app.log', `2026-12-25T10:00:00Z KEY=${other}`)[1]], [', in the file app/GoogleService-Info.plist', '']);
+    [from('git show HEAD:app/GoogleService-Info.plist', `<string>${other}</string>`)[1], from('grep KEY app.log', `2026-12-25T10:00:00Z KEY=${other}`)[1]], [', in the file app/GoogleService-Info.plist', ', in the file app.log']);
   const PWD = 'hunter2pw', WORD = 'hunterpw';
   const named = (cwd, command, text) => transcriptSources(line({ type: 'system', cwd }) + toolUse('n1', 'Bash', { command }) + resultOf('n1', text)).flatMap((s) => s.from ?? []);
   t('DS-1955 AC3 a search\'s pattern is never shown as a file, whatever its flags',
@@ -297,13 +297,13 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
       named('/w', 'git grep KEY HEAD', `HEAD:src/app.ts:KEY=${other}`), named('/w', 'git grep -n KEY HEAD', `HEAD:src/app.ts:12:KEY=${other}`), named('/w', 'rg KEY', `config/app.yml:  key: ${other}`)],
     [['in the file src/app.ts'], [], [], ['in the file ./a/b.js'], ['in the file src/app.ts'], ['in the file src/app.ts'], ['in the file config/app.yml']]);
   t('DS-1955 AC3 one file printed by a search with a count, a quoted escape, jq, awk or cut is named',
-    ['grep -n -A 3 KEY .env', 'grep -n "KEY\\|TOKEN" .env', 'jq . .env', "awk '/KEY/' .env", 'cut -d= -f2 .env', '/usr/bin/grep KEY .env', 'rg KEY .env'].map((c) => named('/w', c, `KEY=${other}`)), Array(7).fill(['in the file /w/.env']));
+    ['grep -n -A 3 KEY .env', 'grep -n "KEY\\|TOKEN" .env', 'jq . .env', "awk '/KEY/' .env", 'cut -d= -f2 .env', '/usr/bin/grep KEY .env', 'rg KEY .env'].map((c) => named('/w', c, `KEY=${other}`)), Array(7).fill(['in the file .env']));
   t('DS-1955 AC3 a pattern with a quoted part joined on, or an escaped quote, is one word and never shown as the file',
     [`rg -n PASS="${PWD}" | cut -d: -f2-`, `rg -n "PASS=\\"hunter.pw" | cut -d: -f2-`, `rg -n "PASS="${PWD}`, `grep -rn 'PASS='"hunter.pw"`, `rg "-tjs" hunter.pw`, `cat x | grep KEY"${PWD}"`, `sed "s/KEY="${PWD}`, `rg KEY #hunter.pw`]
-      .map((c) => named('/w', c, `12:KEY=${other}`)), Array(8).fill([]).with(5, ['in the file /w/x']));
+      .map((c) => named('/w', c, `12:KEY=${other}`)), Array(8).fill([]).with(5, ['in the file x']));
   t('DS-1955 AC3 a quoted part joined to a flag, a pattern or a path leaves the one file named',
     [`cut -d'=' -f2 .env`, `grep -n KEY="x" .env`, `grep KEY "a"/.env`, `cat a/".env"`].map((c) => named('/w', c, `KEY=${other}`)),
-    [['in the file /w/.env'], ['in the file /w/.env'], ['in the file /w/a/.env'], ['in the file /w/a/.env']]);
+    [['in the file .env'], ['in the file .env'], ['in the file a/.env'], ['in the file a/.env']]);
   t('DS-1955 AC3 a search\'s line is named by its file whatever the file is called',
     [['grep -r KEY .', './app/Dockerfile:ENV KEY='], ['rg KEY', 'config/.env.production:KEY='], ['rg KEY', 'Dockerfile:ENV KEY='], ['rg -n KEY config', 'config/.env.production:3:KEY='], ['cd app && rg KEY . | head -5', './Dockerfile:KEY='],
       ['grep KEY app/Dockerfile .env', 'app/Dockerfile:KEY='], ['rg -g "*.env*" KEY; true', 'config/.env.production:KEY='], ['grep -H KEY config/*', 'config/.env.production:KEY='], ['grep KEY config/*', 'config/.env.production:KEY='],
@@ -363,7 +363,7 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
     ['my docs/app.yml', 'my docs/app.yml', './my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml', '/w/my docs/app.yml', 'my docs/app.yml', 'my docs/app.yml'].map((f) => [`in the file ${f}`]));
   t('DS-1955 AC3 a few words of a file before a colon are not shown as its name',
     [['rg KEY app/x', `my ${WORD}:`], ['grep KEY /w/*', `/w/deploy --pw ${WORD}:`], ['grep KEY run.sh; rg KEY src', `src/deploy --pw ${WORD}:`], ['rg -C2 maps', `app.yml-  my ${WORD}:`], ['rg -n -C2 maps app/x', `3-my ${WORD}-4-x: `], ['rg -n -C2 maps /w/*', `3-my ${WORD}-4-x: `],
-      ['rg -C2 maps', `my:maps\nmy-new ${WORD}.yml:`], ['rg -n -C2 maps', `app.yml-4-my ${WORD}-5-`], ['cat a b | grep KEY', `my ${WORD}:`]].map(([c, before]) => named('/w', c, `${before}${other}`)), Array(9).fill([]).with(4, ['in the file /w/app/x']));
+      ['rg -C2 maps', `my:maps\nmy-new ${WORD}.yml:`], ['rg -n -C2 maps', `app.yml-4-my ${WORD}-5-`], ['cat a b | grep KEY', `my ${WORD}:`]].map(([c, before]) => named('/w', c, `${before}${other}`)), Array(9).fill([]).with(4, ['in the file app/x']));
   t('DS-1955 AC3 a file whose name a search prints on a line above its matches is named',
     [['rg -n --heading KEY src', `src/a.ts\n3:KEY=${other}`], ['rg -n --heading KEY src', `src/a.ts\n3:KEY=x\n\nsrc/my docs/b.ts\n1:KEY=x\n4:KEY=${other}`], ['rg -n --heading -C1 KEY | head', `a.ts\n3:KEY=x\n--\n8-KEY=${other}`],
       ['rg -n --heading KEY | tail -3', `3:x\n\nb.ts\n1:KEY=${other}`], ['git grep -n --heading KEY HEAD', `HEAD:a.ts\n3:KEY=x\nHEAD:src/b.ts\n1:KEY=${other}`], ['git grep -n --heading --break KEY', `2026-12-25/b.ts\n1:KEY=${other}`], ['rg -n --heading KEY .env', `3:KEY=${other}`],
@@ -381,7 +381,27 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
       ['rg -C2 token ./conf.d/', './conf.d/a-b.yml:token: '], ['rg KEY .github | cut -d: -f2-', 'KEY='], ['rg -n KEY src | cut -d: -f2-', '3:KEY='], ['rg KEY .github | sed s/x/y/', '.github/a:KEY='], ['rg KEY .github | grep -n KEY', '1:.github/a-b:KEY=']]
       .map(([c, before]) => named('/w', c, `${before}${other}`)), Array(8).fill([]));
   t('DS-1955 AC3 the one file searched is named with lines beside a match, and past a last command that prints no key',
-    ['rg -C2 KEY .env', 'rg KEY .env || true', 'grep KEY .env || echo "none"', 'cat .env; true', 'rg KEY .env | head -5; echo done'].map((c) => named('/w', c, `KEY=${other}`)), Array(5).fill(['in the file /w/.env']));
+    ['rg -C2 KEY .env', 'rg KEY .env || true', 'grep KEY .env || echo "none"', 'cat .env; true', 'rg KEY .env | head -5; echo done'].map((c) => named('/w', c, `KEY=${other}`)), Array(5).fill(['in the file .env']));
+  t('DS-1955 AC3 a path is named as typed, from a cd in its own command alone, since an earlier call\'s cd may still hold (F18)',
+    [['cat .env', ''], ['grep KEY .env', ''], ['rg KEY .env', ''], ['cat ../.env', ''], ['cd app && cat .env', ''], ['cd /w/app && cat ../.env', ''], ['cd - && cat .env', '']]
+      .map(([c]) => transcriptSources(line({ type: 'system', cwd: '/w' }) + toolUse('d1', 'Bash', { command: 'cd packages/app && pnpm test' }) + resultOf('d1', 'ok') + toolUse('d2', 'Bash', { command: c }) + resultOf('d2', `KEY=${other}`)).flatMap((s) => s.from ?? [])),
+    [['in the file .env'], ['in the file .env'], ['in the file .env'], ['in the file ../.env'], ['in the file app/.env'], ['in the file /w/app/../.env'], []]);
+  const DIFF = '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n import x;\n+const y = 1;\n x();';
+  t('DS-1955 AC3 a line printed after a diff\'s last hunk is never shown as the diff\'s file (F19)',
+    [['git diff HEAD~1 -- src/a.ts; cat config/app.yml', `${DIFF}\nmaps:\n  key: `], ['git diff; git show HEAD:config/app.yml', `${DIFF}\n  key: `], ['git diff | head -5; cat config/app.yml', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n import x;\n  key: '],
+      ['git log -p', `${DIFF}\n\ncommit 1234567\n\n    rotate `], ['git log -p | grep -v "^+"', '--- a/src/a.ts\n@@ -1,2 +1,3 @@\n import x;\n x();\n    rotate '], ['bash x.sh', `${DIFF}\n  key: `]].map(([c, before]) => named('/w', c, `${before}${other}`)), Array(6).fill([]));
+  t('DS-1955 AC3 a key in a diff\'s hunk is named by its file: added, removed, unchanged, in a deleted file, a second hunk or a diff cut short',
+    [['git diff', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+KEY='], ['git add -A && git diff --cached', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1 @@\n-KEY='], ['git show | head -40', '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,9 +1,9 @@\n KEY='],
+      ['git diff', '--- a/src/a.ts\n+++ /dev/null\n@@ -1,2 +0,0 @@\n--- a/old.sql\n-KEY='], ['gh pr diff 3', `${DIFF}\n@@ -9 +10 @@ f()\n-x\n\\ No newline at end of file\n+KEY=`], ['git diff', '--- a/b.ts\n+++ b/b.ts\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/src/a.ts b/src/a.ts\n--- /dev/null\n+++ b/src/a.ts\n@@ -0,0 +1,2 @@\n+src/k.ts:3:KEY=']]
+      .map(([c, before]) => named('/w', c, `${before}${other}`)), Array(6).fill(['in the file src/a.ts']));
+  const LONG = '4 S ben 901 1 0 80 0 - 1234 ep_pol 10:02 ? 00:00:01', SERVER = `node s.js --key=${other}`;
+  t('DS-1955 AC3 a user, or a word of a column, is never shown as the program, wherever the columns put it (F20)',
+    [['ps -elf | grep node', `${LONG} ${SERVER}`], ['ps -elf', `${LONG} ${NODE}`], ['ps -eo pid,ppid,rss,vsz,pcpu,pmem,etime,user,args | awk "$3 > 100"', `901 1 5120 34000 0.0 0.1 01:02 ben ${SERVER}`], ['ps -eo pid,wchan,args', `901 ep_pol ${SERVER}`],
+      ['ps -l -o user,args', `501 901 1 4006 ben ${SERVER}`], ['ps j -o comm', `ben 901 ${SERVER}`], ['ps aux', `ben 901 0.0 0.1 1 1 ?? S 9:01AM 0:01.00 R script.r --key=${other}`], ['ps -eo pid,user', `901 ben ${SERVER}`],
+      ['ps -eo user,args', other], ['ps -eo pid,lstart,args', other], ['ps', other], ['pgrep -fl x', other]].map(([c, l]) => named('/w', c, l)), Array(12).fill([]));
+  t('DS-1955 AC3 the program is named past a start time of one word or two, and in the lines of each common listing',
+    [['ps -eo pid,start,user,args', `901 Dec 25 ben ${SERVER}`], ['ps -eo pid,start,user,args', `901 10:02:03 ben ${SERVER}`], ['ps -eo pid,bsdstart,args', `901 Dec 25 ${SERVER}`], ['ps -eo pid,lstart,user,args', `901 Fri Dec 25 10:10:36 2026 ben ${SERVER}`], ['ps -ef', `ben 901 1 0 Dec25 ? 00:00:01 ${SERVER}`], ['ps -ef | awk 1', `501 901 1 0 9:01AM ttys001 0:01.00 ${SERVER}`],
+      ['ps -eF', `ben 901 1 0 1 2 3 10:02 pts/0 00:00:01 ${SERVER}`], ['ps ax', `901 s001 S+ 0:01.00 ${SERVER}`], ['ps -A', `901 ?? 0:01.00 ${SERVER}`], ['pgrep -fl node', `901 ${SERVER}`], ['ps -eo user,pid,rss,etime,args | awk 1', `ben 901 5120 01:02 ${NODE}`]].map(([c, l]) => named('/w', c, l)), Array(11).fill(['in the command line of node']));
   const proc = `901 ${NODE}`;
   t('DS-1955 AC3 a process list is named through every filter that keeps the start of a line',
     ['ps -axo pid,command | sort -k2 -nr | head -20', 'ps -axo pid,command | grep -E "node|python"', 'pgrep -fl "node|python"', 'ps -axo pid,command | cut -c1-200', 'ps -axo pid,command | cut -c 1-200', 'ps -axo pid,command | grep node || true',
@@ -401,7 +421,8 @@ t('the ask holds no credential from the command that printed a key', [asks.at(-1
     [[['in the file k.yml']], [[]], [[]], [['in the file src/a.ts']], [['in the file /v/src/a.ts']], [['in the file Dockerfile']]]);
   t('DS-1955 AC3 the Grep tool\'s search of a folder never shows the folder as the file (F17)',
     [inGrep({ pattern: 'token', path: '.github', '-n': false, '-A': 2 }, `.github/workflows/ci.yml-  value: ${other}`, '/w'), inGrep({ pattern: 'token', path: '/w/.github', '-n': false, '-A': 2 }, `.github/ci-main.yml:token: ${other}`, '/w'),
-      inGrep({ pattern: 'token', path: '/w/.github', '-n': false, '-A': 2 }, `ci-main.yml:token: ${other}`, '/w/.github'), inGrep({ pattern: 'KEY', path: '/w/.env', '-n': false }, `KEY=${other}`, '/w')], [[[]], [[]], [[]], [['in the file /w/.env']]]);
+      inGrep({ pattern: 'token', path: '/w/.github', '-n': false, '-A': 2 }, `ci-main.yml:token: ${other}`, '/w/.github'), inGrep({ pattern: 'KEY', path: '/w/.env', '-n': false }, `KEY=${other}`, '/w'),
+      inGrep({ pattern: 'KEY', path: '/w/logs', '-C': 2 }, `2026-12-25/app-4-KEY=${other}`, '/w')], Array(5).fill([[]]));
   t('DS-1955 AC3 the Grep tool\'s output names its file, or the one file it searched',
     [inGrep({ pattern: 'KEY' }, `app/maps.js:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/.env' }, `3:KEY=${other}`), inGrep({ pattern: 'KEY', '-C': 2 }, `app/Dockerfile-3-KEY=${other}`),
       inGrep({ pattern: 'KEY' }, `my docs/app.yml:3:KEY=${other}`), inGrep({ pattern: 'KEY', path: '/w/my docs', '-n': false }, `my docs/app.yml:KEY=${other}`, '/w')],

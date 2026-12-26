@@ -107,21 +107,50 @@ export function callLabel(name, input) {
   return `${tool} \`${shown.length > SHOWN ? `${cutText(shown, SHOWN)}…` : shown}\``;
 }
 
-// The program whose command line a process list's `line` is, or null where it cannot be told: what follows the
-// list's own columns (ids, sizes, times, a terminal, a state, and a user where `run` (shellParts), the ps, puts
-// one). Only the program's own name is shown, never an argument. One given by its path is named by its last part,
-// a macOS app's by its bundle where that is its name (`Google Drive`). Unless `run` is one process list whose
-// lines keep their start (keepsStart), a line may start at an argument, so it must look like a whole one: a time
-// among four columns or more, seven where the program has no path.
+// The program whose command line a process list's `line` is, or null where it cannot be told. Only the program's
+// own name is shown, never an argument or a user. One given by its path is named by its last part, a macOS app's
+// by its bundle where that is its name (`Google Drive`). Where `run` (shellParts) is one process list whose lines
+// keep their start (keepsStart), its command says where the program is (programAt). Elsewhere, and in a listing of
+// columns not known here (`ps -elf`), a word may be a user's name, so a program is named only in the lines of a
+// `ps aux` or a `ps -ef` (WHOLE), or by a path straight after four columns or more, a time among them.
 const BARE = /^[a-z._/][a-z._/-]{0,39}(?:\d{1,2}(?:\.\d{1,2})?)?$/;
 const COLUMN = /^(?:[\d.:,-]+|\?\??|(?:tty)?s?\d+|pts\/\d+|[DIRSTUWXZ][+<>sNLElVWX]*|\d+:\d\d[AP]M|[A-Z][a-z]{2}(?:\d{1,2}(?:[AP]M)?)?|\d{1,2}[A-Z][a-z]{2}\d\d)$/;
+const TTY = /(?:\?\??|-|console|(?:tty)?[sS]?\d+|tty[a-zA-Z]+\d*|pts\/\d+)/.source;
+const STATE = /[DIRSTUWXZt][+<>sNLElVWX]*/.source;
+const STARTED = /(?:\d?\d:\d\d(?::\d\d)?(?:[AP]M)?|[A-Z][a-z]{2}\d\d(?:[AP]M)?|\d{1,2}[A-Z][a-z]{2}\d\d|\d{4})/.source;
+const CPU_TIME = /(?:\d+-)?\d+:\d\d(?:[:.]\d\d)?/.source;
+// The columns of `ps aux` and of `ps -ef` (`-eF` has three more), each a user first.
+const WHOLE = new RegExp(`^\\S+ \\d+ (?:[\\d.,]+ [\\d.,]+ \\d+ \\d+ ${TTY} ${STATE} ${STARTED}|\\d+ \\d+ (?:\\d+ \\d+ \\d+ )?${STARTED} ${TTY}) ${CPU_TIME} `);
+// The columns of a ps with ids alone (`ps`, `ps ax`), and of pgrep.
+const IDS = new RegExp(`^\\d+ (?:\\d+ )*${TTY} (?:${STATE} )?${CPU_TIME} `);
+const PID = /^\d+ /;
+// The columns of a ps's -o that hold a name, and those that hold the program.
 const PS_NAME = /^(?:[res]?user|[res]?group|uname|logname)$/;
-// The columns a ps's words name with -o (`-o pid=,user=`, `-axo "pid user"`, `axo pid`), a start time (`lstart`)
-// being five words.
+const PS_RUN = /^(?:args|command|cmd|comm|ucomm|ucmd)$/;
+// The columns a ps's words name with -o (`-o pid=,user=`, `-axo "pid user"`, `axo pid`).
 const psFields = (words) => words.flatMap((w, i) => {
   const value = (i ? /^-[A-Za-z]*?o(.*)$/ : /^-?[A-Za-z]*?o(.*)$/).exec(w)?.[1];
   return value === undefined ? [] : (value || (words[i + 1] ?? '')).split(/[\s,]+/).filter(Boolean);
-}).map((f) => f.replace(/[=:].*/, '')).flatMap((f) => (f === 'lstart' ? Array(5).fill(f) : [f]));
+}).map((f) => f.replace(/[=:].*/, ''));
+// A flag that gives a ps columns of its own beside those of -o.
+const PS_LAYOUT = (w, i) => (i ? /^-[A-NP-Za-np-z]*[jlvfFO]/ : /^(?:-[A-NP-Za-np-z]*[jlvfFO]|[A-NP-Za-np-z]*[jlvfuO])/).test(w);
+// How many of `words` (the start of a line) come before the program, in a line that a pgrep, a ps of columns not
+// given, or a ps with the columns `fields` printed. -1 where that is not known, or a word is not what its column holds.
+const past = (columns, words) => (columns.exec(words.join(' '))?.[0].split(' ').length ?? 0) - 1;
+function programAt(words, program, flags, fields) {
+  if (program === 'pgrep') return past(PID, words);
+  if (!fields.length) return Math.max(past(WHOLE, words), past(IDS, words));
+  if (flags.some(PS_LAYOUT)) return -1;
+  let n = 0;
+  for (const field of fields) {
+    if (PS_RUN.test(field)) return n;
+    // A start time is five words, or two once it is a day old (`Dec 25`).
+    const wide = field === 'lstart' ? 5 : /^(?:bsd)?start$/.test(field) && /^[A-Z][a-z]{2}$/.test(words[n]) ? 2 : 1;
+    if (!PS_NAME.test(field) && !words.slice(n, n + wide).every((w) => COLUMN.test(w))) return -1;
+    n += wide;
+  }
+  return -1;
+}
 function listedProgram(line, { parts } = { parts: [[]] }) {
   const [[lister = '', ...flags], ...piped] = parts;
   const kept = piped.map((p, i) => (i % 2 ? keepsStart(p) : p === '|'));
@@ -130,26 +159,27 @@ function listedProgram(line, { parts } = { parts: [[]] }) {
   // Columns the shell fills in (`-o $F`, `ps $FLAGS`) are not known.
   const lists = /^(?:ps|pgrep)$/.test(program) && kept.every(Boolean) && ![flags[0] ?? '', ...fields].some((w) => /^[$`]/.test(w));
   const words = (lists && kept.some((k) => k.numbered) ? line.replace(/^\d+[:-]/, '') : line).trim().split(/\s+/);
-  const isName = (n) => (lists && fields.length ? PS_NAME.test(fields[n]) : n === 0 && COLUMN.test(words[1]));
-  let n = 0;
-  while (n < words.length && (isName(n) || COLUMN.test(words[n]))) n++;
-  if (!lists && (n < 4 || !words.slice(0, n).some((w) => /\d:\d\d/.test(w)))) return null;
-  const run = words.slice(n).join(' ');
-  if (!run.startsWith('/')) {
-    const bare = (lists ? n || fields.length : n >= 7) ? words[n] ?? '' : '';
-    return BARE.test(bare) && !isSecret('', bare) ? bare : null;
+  let n = lists ? programAt(words, program, flags, fields) : past(WHOLE, words);
+  if (n < 0) {
+    if (lists && fields.length) return null;
+    const user = COLUMN.test(words[1]) ? 0 : -1;
+    n = words.findIndex((w, i) => i !== user && !COLUMN.test(w));
+    if (n < 4 || !words[n].startsWith('/') || !words.slice(0, n).some((w) => /\d:\d\d/.test(w))) return null;
   }
+  const run = words.slice(n).join(' ');
+  if (!run.startsWith('/')) return run && BARE.test(words[n]) && !isSecret('', words[n]) ? words[n] : null;
   const path = run.split(/ [-/]/)[0].replace('/Application Support/', '/');
   const [, bundle, inner] = /^\/(?:[^/]+\/)*?([^/]+)\.app\/Contents\/(?:[^/ ]+\/)+(.*)$/.exec(path) ?? [];
   const name = bundle && `${inner} `.startsWith(`${bundle} `) ? bundle : (inner ?? path.split(' ')[0].split('/').at(-1)).split(' ')[0];
   return name && name.split(' ').every((w) => shownPart(w.replace(/[()]/g, ''))) ? name : null;
 }
 // A Bash command as { parts, dir, expands }: its parts, a list of words and then each operator (`|`, `;`, `&&`) and
-// the words after it, the directory it runs in, `cwd` or where the `cd`s it opens with go, and whether the shell
-// fills in any of a word (`$X`, `$(…)`). A word is all its quoted and plain pieces with nothing between them, its
-// quotes off, so a value joined to a pattern (`PASS="…"`) is never a word of its own. A command that prints nothing
-// (`|| true`), and a last `echo` of words that hold no key, is left out, since no line with a key is its. Null
-// where the shell would do more than run those words: a redirect, a group, a second line.
+// the words after it, where the `cd`s it opens with go (null with none), as typed, and whether the shell fills in
+// any of a word (`$X`, `$(…)`). The folder it starts in is not known: an earlier call's `cd` may still hold. A word
+// is all its quoted and plain pieces with nothing between them, its quotes off, so a value joined to a pattern
+// (`PASS="…"`) is never a word of its own. A command that prints nothing (`|| true`), and a last `echo` of words that
+// hold no key, is left out, since no line with a key is its. Null where the shell would do more than run those words:
+// a redirect, a group, a second line.
 const EXPANSION = /\$[\w$!?#@*-]|\$\{[^}]*\}|\$\([^()]*\)|`[^`]*`/.source;
 const QUOTED = `'[^']*'|"(?:[^"\`$\\\\]|\\\\[^\\n]|\\$(?![\\w({$!?#@*-])|${EXPANSION})*"`;
 const TOKEN = new RegExp(`[ \\t]*(?:2>(?:&1|/dev/null)(?![^\\s|;&])|#[^\\n]*|([|;&]+)|((?:${QUOTED}|\\\\[^\\n]|\\$(?![\\w({$!?#@*'"-])|${EXPANSION}|[^\\s|;&<>\`$()'"\\\\])+))[ \\t]*`, 'y');
@@ -158,7 +188,10 @@ const expandsIn = (word) => /`|\$[\w({$!?#@*-]/.test(word.replace(PIECE, (_, sin
 const THEN = /^(?:;|&&|\|\|)$/;
 const silent = ([run, ...words], last) => run === 'true' || run === ':'
   || (last && (!run || (run === 'echo' && !words.some((w) => /[$`]/.test(w)) && !keyPrefixesIn(words.join(' ')).length)));
-function shellParts(command, cwd = null) {
+// A path as typed, from the folder `dir` where one is given.
+const HOMED = /^~[^/]*(?:\/|$)/;
+const typedPath = (file, dir) => (!file || !dir || isAbsolute(file) || HOMED.test(file) ? file : `${dir.replace(/\/+$/, '')}/${file}`);
+function shellParts(command) {
   const parts = [[]], text = command.trim();
   let expands = false;
   TOKEN.lastIndex = 0;
@@ -171,8 +204,8 @@ function shellParts(command, cwd = null) {
       parts.at(-1).push(token[2].replace(PIECE, (_, single, double, plain) => single ?? plain ?? double.replace(/\\(["\\$`])/g, '$1')));
     }
   }
-  let dir = cwd;
-  while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[1] === '&&') { dir = absolute(parts[0][1], dir ?? '/'); parts.splice(0, 2); }
+  let dir = null;
+  while (parts[0][0] === 'cd' && parts[0].length === 2 && parts[0][1] !== '-' && parts[1] === '&&') { dir = typedPath(parts[0][1], dir); parts.splice(0, 2); }
   for (let i = parts.length - 1; i > 0; i -= 2) {
     const last = i === parts.length - 1;
     if (THEN.test(parts[i - 1]) && (last || THEN.test(parts[i + 1])) && silent(parts[i], last)) parts.splice(i - 1, 2);
@@ -213,7 +246,7 @@ function keepsStart([run = '', ...args]) {
   }
   return words > (pattern ? 0 : takes) ? null : { program, numbered };
 }
-// The one file a Bash command (shellParts) prints, by its path, where its output does not say: a plain read
+// The one file a Bash command (shellParts) prints, by its path as typed, where its output does not say: a plain read
 // (readerFile), a program of ONE_FILE given one file or a `git show <commit>:<file>`, after a `cd` or piped through
 // filters. A search's pattern may be a credential, so a flag not known here, which may take the next word as its
 // value, names nothing. -> { file, folder }, `folder` where the path may be a directory's, or null.
@@ -230,13 +263,13 @@ function printedFile({ parts, dir }) {
   // A glob may be several files.
   const only = (file) => (file && !/[*?{]/.test(file) ? { file, folder: program === 'rg' } : null);
   if (program === 'git') return only(args[0] === 'show' && args.length === 2 && /^[^\s:]+:(.+)$/.exec(args[1])?.[1]);
-  if (!Object.hasOwn(ONE_FILE, program)) return only(readerFile([program, ...args], dir));
+  if (!Object.hasOwn(ONE_FILE, program)) return only(typedPath(readerFile([program, ...args]), dir));
   const [known, before] = ONE_FILE[program];
   // `-A 3` as `-A3`, so a count is never taken for a word.
   const words = args.flatMap((a, i) => (/^-[ABCm]$/.test(a) && /^\d+$/.test(args[i + 1]) ? [a + args[i + 1]] : /^-[ABCm]$/.test(args[i - 1]) && /^\d+$/.test(a) ? [] : [a]));
   const operands = words.filter((a) => !a.startsWith('-'));
   if (operands.length !== before + 1 || operands[before].includes('=') || words.some((a) => a.startsWith('-') && !known.test(a))) return null;
-  return only(absolute(operands[before], dir));
+  return only(typedPath(operands[before], dir));
 }
 // How the lines a Bash command prints open with their file's name, where it is one search, or several, that puts a
 // name on every line, piped at most through filters that keep the start of a line (keepsStart): each search as { files, sure, revs, context, numbered, heading, cut, clipped }, else null.
@@ -413,27 +446,55 @@ function lineFile(line, command) {
 }
 // The one path a search was given (`printed`, printedFile), where `line` shows that it is a file: null where the line
 // opens with a name in that path, which is then a folder, or where a filter may have taken that name off (`searches`
-// null). The line must open with its number, or the path have an extension.
+// null). The line must open with its number, or the path have an extension. The Grep tool prints a name from the
+// folder an earlier `cd` left, so its line must open with its number and hold no other: a name comes before one.
+const ONLY_NUMBER = /^\d+(?=[:-])(?!.*([:-])\d+\1)/;
 function searchedFile(line, printed, searches) {
   if (!printed || searches?.length !== 1 || !searches[0].files.length) return null;
+  if (printed.tool) return searches[0].numbered && ONLY_NUMBER.test(line) ? printed.file : null;
   if (searches[0].files.some((f) => under(line, f.endsWith('/') ? f : `${f}/`))) return null;
   return /^\d+[:-]/.test(line) || /\.\w+$/.test(printed.file) ? printed.file : null;
 }
-// Where in `text` each key sat, as far as it shows: the one file its call printed (`printed`, printedFile), else
-// the program of a process list's line, or the file the line or a diff names. `command` is the Bash command that
-// printed the text ('' for none), `run` its words (shellParts), and `searches` how its lines name their file
-// (namedLines). Each once.
+// The file that each of `lines` is a part of by a diff they hold, or null: only a line that a hunk's own counts
+// (`@@ -3,7 +3,8 @@`) cover, so none printed after the hunk is taken for a part of it.
 const DIFF_FILE = /^(?:--- a|\+\+\+ b)\/([^\t\n]+)/;
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+function hunkFiles(lines) {
+  let file = null, before = 0, after = 0; // how many lines of the file's two versions the hunk has left
+  return lines.map((line) => {
+    if (line.startsWith('\\ ')) return null; // no newline at the end of the file
+    if (before || after) {
+      const old = line[0] === '+' ? 0 : 1, now = line[0] === '-' ? 0 : 1;
+      if (/^(?:[ +-]|$)/.test(line) && before >= old && after >= now) { before -= old; after -= now; return file; }
+      file = null; before = after = 0;
+    }
+    const hunk = HUNK.exec(line);
+    if (hunk && file) [before, after] = [hunk[1] ?? 1, hunk[2] ?? 1].map(Number);
+    else file = DIFF_FILE.exec(line)?.[1] ?? (line === '+++ /dev/null' ? file : null);
+    return hunk && file;
+  });
+}
+// Whether a command (shellParts) prints diffs and nothing that could pass for the rest of a hunk cut short: each
+// part a git, gh, diff or echo, and only the last piped, through filters that drop whole lines at an end or cut
+// each line's.
+function printsDiffs({ parts }) {
+  const last = parts.findLastIndex((p, i) => i % 2 && p !== '|');
+  return parts.every((p, i) => (i % 2 ? (p === '|' ? i > last : THEN.test(p))
+    : parts[i - 1] === '|' ? /^(?:cat|head|tail|cut)$/.test(keepsStart(p)?.program) : /^(?:git|gh|diff|echo)$/.test(p[0]?.split('/').at(-1))));
+}
+// Where in `text` each key sat, as far as it shows: the one file its call printed (`printed`, printedFile), else
+// the file whose diff it is in, the program of a process list's line, or the file the line names. `command` is the
+// Bash command that printed the text ('' for none), `run` its words (shellParts), and `searches` how its lines name
+// their file (namedLines). Each once.
 function keyOrigins(text, { command = '', run, file: printed = null, search: searches = null }) {
   if (printed && !printed.folder) return [`in the file ${shownPath(printed.file)}`];
   const out = new Set();
-  let diffed = null;
   const lines = text.split('\n');
+  const diffed = run && printsDiffs(run) ? hunkFiles(lines) : [];
   for (const [at, line] of lines.entries()) {
-    diffed = DIFF_FILE.exec(line)?.[1] ?? diffed;
     if (!line.includes('PRIVATE KEY-----') && !keyPrefixesIn(line).length) continue;
-    const program = listedProgram(line, run);
-    const file = (searches ? openingFile(at, lines, searches) : lineFile(line, command)) ?? ((/^[ +-]/.test(line) && diffed) || searchedFile(line, printed, searches));
+    const program = !diffed[at] && listedProgram(line, run);
+    const file = diffed[at] ?? (searches ? openingFile(at, lines, searches) : lineFile(line, command)) ?? searchedFile(line, printed, searches);
     if (program) out.add(`in the command line of ${program}`);
     else if (file) out.add(`in the file ${shownPath(file)}`);
   }
@@ -496,7 +557,7 @@ export function transcriptSources(text, cwd = null) {
       const file = fileRead(c.name, c.input, cwd);
       if (file) reads.set(c.id, file);
       if (c.name === 'Bash' && typeof c.input?.command === 'string') {
-        const run = shellParts(c.input.command, cwd) ?? undefined;
+        const run = shellParts(c.input.command) ?? undefined;
         // A word that the shell fills in may be a flag, or several words.
         const typed = run && !run.expands ? run : null;
         prints.set(c.id, { command: c.input.command, run, file: typed && printedFile(typed), search: typed && namedLines(typed) });
@@ -506,7 +567,7 @@ export function transcriptSources(text, cwd = null) {
         const given = typeof path !== 'string' ? [] : cwd ? [relative(cwd, resolve(cwd, path)), resolve(cwd, path)] : [path];
         const sure = !given[0]; // no path, or the session's directory
         const beside = !!(context || i['-A'] || i['-B'] || i['-C']);
-        prints.set(c.id, { command: 'grep', file: typeof path === 'string' ? { file: path, folder: true } : null,
+        prints.set(c.id, { command: 'grep', file: typeof path === 'string' ? { file: path, folder: true, tool: true } : null,
           search: [{ files: sure ? [] : given, sure, revs: [], context: beside, numbered: i['-n'] !== false, cut: true }] });
       }
       else if (typeof c.input?.file_path === 'string') prints.set(c.id, { named: true });
@@ -534,18 +595,17 @@ export function transcriptSources(text, cwd = null) {
 // Each reader, and whether its -n and -c take a value (head and tail; sed's -n takes none).
 const READERS = { cat: false, nl: false, head: true, tail: true, sed: false };
 const VALUED = /^-[nc]$/;
-// A path in the home folder stays as typed, since the log may not say where that is.
-const HOMED = /^~[^/]*(?:\/|$)/;
-const absolute = (file, cwd) => (!file ? null : isAbsolute(file) || HOMED.test(file) ? file : !cwd ? null : HOMED.test(cwd) ? join(cwd, file) : resolve(cwd, file));
+const absolute = (file, cwd) => (!file ? null : isAbsolute(file) ? file : cwd ? resolve(cwd, file) : null);
 export function fileRead(name, input, cwd = null) {
   if (name === 'Read') return typeof input?.file_path === 'string' ? absolute(input.file_path, cwd) : null;
   if (name !== 'Bash' || typeof input?.command !== 'string' || /[|;&<>`$()\n\\]/.test(input.command.trim())) return null;
   const words = shellParts(input.command)?.parts[0];
-  const file = words ? readerFile(words, cwd) : null;
-  return file && HOMED.test(file) ? null : file;
+  const file = words ? readerFile(words) : null;
+  // The log may not say where a home folder is.
+  return file && HOMED.test(file) ? null : absolute(file, cwd);
 }
-// The one file a reader's `words` print, as above.
-function readerFile([cmd, ...args], cwd) {
+// The one file a reader's `words` print, as typed.
+function readerFile([cmd, ...args]) {
   if (!Object.hasOwn(READERS, cmd ?? '')) return null;
   const operands = [];
   for (let i = 0; i < args.length; i++) {
@@ -556,7 +616,7 @@ function readerFile([cmd, ...args], cwd) {
   }
   // sed's first operand is its script, not a file.
   const paths = cmd === 'sed' ? operands.slice(1) : operands;
-  return paths.length === 1 ? absolute(paths[0], cwd) : null;
+  return paths.length === 1 ? paths[0] : null;
 }
 
 // Whether a printed key is the repo's own is one question with one rule, however it was printed (judgeKey):
