@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: spawns (the memory ladder, the soft deadline, placeholder branches, Test sign-in, --batch)
 # layer: L3
-# budget: 100 DS-1858 (81 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
+# budget: 107 DS-1965 (81 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22, est. 86 with DS-1965's one pass more)
 # pass.mjs deciding what starts: the memory ladder, a pass past its soft deadline, an environment outage,
 # a branch with a placeholder left in, a ticket that renders with §4 Test sign-in unset, and --batch. The first of five
 # parts: cloud workers are tests/test_pass_spawns_cloud.sh; refused spawn writes, the test lock queue,

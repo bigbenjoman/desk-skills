@@ -32,6 +32,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 let fails = 0;
@@ -197,6 +198,27 @@ const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 
   spawnCloud(dry, { key: 'K-6', branch: 'task/K-6-x' }, pick);
   t('DS-1965 AC2 in a dry run too', j(dry.turnedBack ?? null), handedBack('K-6', NO_OWN_ENV));
 }
+// A design no cloud session could read hands its ticket back past the policy hold, so this one start runs in
+// a module instance of its own with that hold lifted. It starts nothing.
+{
+  const url = new globalThis.URL('../desk/bin/pass/start-cloud.mjs?qualified', import.meta.url).href;
+  const policy = new globalThis.URL('../desk/bin/worker-policy.mjs', import.meta.url).href;
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    const found = next(specifier, context);
+    return context.parentURL === url && found.url === policy ? { url: 'data:text/javascript,export const claudeHold=()=>null', shortCircuit: true } : found;
+  } });
+  const qualified = await import(url);
+  hook.deregister();
+  const { ctx, rec } = cloudCtx(stateDir());
+  writeFileSync(join(ctx.state, 'tickets', 'K-17.md'), '# K-17\n\n## Design\nhttps://claude.ai/design/p/nowhere\n');
+  process.env.DESK_DESIGN_DIR = 'docs/design';
+  qualified.spawnCloud(ctx, { key: 'K-17', branch: 'task/K-17-x' }, pick);
+  delete process.env.DESK_DESIGN_DIR;
+  const why = 'no design ref or copy on main holds https://claude.ai/design/p/nowhere, which it links, so a cloud session could not read it';
+  t('DS-1965 AC2 a ticket handed back over a design no cloud session could read is placed here', at(rec.q), localPlace('K-17', why));
+  t('DS-1965 AC2 and that is its reason for not starting', j(ctx.turnedBack ?? null), handedBack('K-17', why));
+  t('DS-1965 AC2 and it starts no session', `${calls().length} ${rec.running.length}`, '0 0');
+}
 {
   const { ctx, rec } = cloudCtx(stateDir());
   process.env.FAKE_CLAUDE = 'old';
@@ -237,7 +259,7 @@ const pinnedHere = (key, why) => ['set', key, 'location=local', `start_place=${j
   spawnCloud(ctx, { key: 'K-11', branch: 'task/K-11-x', state: 'triaged', handoff: 'pending', handoff_stage: 7 }, pick, { handoff: true });
   t('DS-1480 AC2 a handoff with no environment id is pinned here, saying why, not parked', at(rec.q), j([pinnedHere('K-11', NO_OWN_ENV)]));
   t('DS-1965 AC2 and being handed back is its reason for not starting', j(ctx.turnedBack ?? null), handedBack('K-11', NO_OWN_ENV));
-  t('DS-1480 AC2 and starts nothing or parks',`${calls().length} ${rec.running.length} ${ctx.report.parked.length}`, '0 0 0');
+  t('DS-1480 AC2 and starts nothing or parks', `${calls().length} ${rec.running.length} ${ctx.report.parked.length}`, '0 0 0');
   t('DS-1480 AC2 the report says it runs here', ctx.report.advanced[0],
     `K-11: its handoff not started in the cloud: ${NO_OWN_ENV}. Pinned to this computer (queue.mjs set K-11 location=auto clears that), where a local worker carries it on`);
 }
