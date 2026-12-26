@@ -76,6 +76,7 @@ t('AC3 every park of a held Codex build takes an approval', j([interruptedQuesti
   const k = { key: 'DS-0', state: 'parked', session_id: 's', login: { codex: { name: 'pro' } }, resume: 'pending' };
   return interruptedPark({ ...k, park: { question: q(k) } });
 })), j([true, true, true]));
+t('AC3 a refused checkpoint\'s park reads as two sentences', refusedQuestion({ key: 'DS-0' }, 'it expired').includes('was not used: it expired. No session was started'), true);
 {
   const k = { key: 'DS-0', state: 'parked', session_id: 's', login: { codex: { name: 'pro' } } };
   const park = { question: interruptedQuestion(k) };

@@ -31,7 +31,7 @@ export const interruptedQuestion = (t) => `${INTERRUPTED(t)}its process is gone 
   + 'Not reached: the check, commit, push, PR, review and Jira steps';
 
 // The park question for an approved checkpoint (checkpoint.mjs) that started no session.
-export const refusedQuestion = (t, why) => `${REFUSED(t)}${why}.No session was started, and its last session is not resumed or moved to another login. `
+export const refusedQuestion = (t, why) => `${REFUSED(t)}${why}. No session was started, and its last session is not resumed or moved to another login. `
   + `Its worktree ${t.worktree ?? '(none recorded)'} and branch ${t.branch ?? '(none recorded)'} are kept as they are. A new approval, at the branch's commit now, is needed to hand its work on. `
   + 'Not reached: the rest of the build, the PR, review and Jira steps';
 
