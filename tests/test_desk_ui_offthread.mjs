@@ -1,4 +1,4 @@
-// suite: desk-ui worker threads at exit (a process that ends while a thread is loading or reading)
+// suite: desk-ui worker threads: at exit (a process that ends while a thread is loading or reading), their memory cap, and closing an idle one
 // layer: L2
 // covers: desk/bin/desk-ui-offthread.mjs
 import { spawn } from 'node:child_process';
@@ -39,5 +39,29 @@ const [loading, reading, idle] = await Promise.all([ends(LOADS, 'loading'), ends
 t('a process that ends while a thread loads its modules exits with its own code', [loading.end, loading.err], [3, '']);
 t('a thread that never answers holds the exit for its cap, not for good', [reading.end, reading.ms >= 4500, reading.ms < 30_000], [3, true, true]);
 t('a thread with no call out does not hold the exit', [idle.end, idle.ms < 4500], [3, true]);
+// Each thread's heap is capped, one that runs out is followed by one with a larger cap, and an idle one is closed.
+const { offThread } = await import(OFF);
+const USES = pathToFileURL(file('uses.mjs', `import { resourceLimits, threadId } from 'node:worker_threads';
+const kept = [];
+export function read(mb = 0) { for (let i = 0; i < mb; i++) kept.push(new Array(131072).fill(i + 0.5)); return { cap: resourceLimits.maxOldGenerationSizeMb, young: resourceLimits.maxYoungGenerationSizeMb, thread: threadId }; }
+`)).href;
+const small = offThread(USES, 'read', { heapMb: 40 });
+const first = await small();
+t('a thread starts with the cap it is given, and a capped young generation', [first.cap, first.young > 0 && first.young <= 32], [40, true]);
+t('a thread has a cap when none is given', (await offThread(USES, 'read')()).cap <= 512, true);
+const over = await small(60).then(() => 'answered', (e) => e.code);
+t('a read past the cap fails alone', over, 'ERR_WORKER_OUT_OF_MEMORY');
+t('and the next call runs in a thread with twice the cap', (await small()).cap, 80);
+t('which the same read fits in', (await small(60)).cap, 80);
+const resting = offThread(USES, 'read', { idleMs: 150 });
+const was = (await resting()).thread;
+t('a thread called again within its idle time is kept', (await resting()).thread === was, true);
+const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
+for (let i = 0; resting.host() && i < 100; i++) await pause(50);
+t('an idle thread is closed', resting.host(), null);
+t('and the next call starts another', (await resting()).thread !== was, true);
+const slow = offThread(pathToFileURL(file('slow.mjs', `export const read = async (ms) => { await new Promise((r) => setTimeout(r, ms)); return 'read'; };\n`)).href, 'read', { idleMs: 100 });
+await slow(1);
+t('a read longer than the idle time is not cut off', await slow(500), 'read');
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

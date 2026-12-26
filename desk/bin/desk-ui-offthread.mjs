@@ -6,6 +6,9 @@
 // holds the process open only while a call is out. Each call carries this thread's environment, so the
 // export reads with what the caller's would in-process. A process that ends while a call is out waits for
 // it, up to EXIT_WAIT_MS: V8 aborts the process when a thread is ended while its modules are loading.
+// Each thread's heap is capped (`heapMb`), as V8 lets an uncapped one fill with garbage up to gigabytes. A
+// call that needs more rejects, and the next runs in a thread with twice the cap. With `idleMs`, a thread
+// with no call for that long is closed, and the next call starts another.
 //
 // offProcess(module, name) runs it the same way in a child process at the lowest OS priority (nice 19),
 // which a thread cannot have. Its call resolves { value, cpu_ms }, and a call that throws rejects with
@@ -18,11 +21,14 @@ import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const CHILD_ARG = '--desk-off-process';
+const HEAP_MB = 256;
+const MAX_HEAP_MB = 4096;
+const YOUNG_MB = 24;
 
 // One runner: `open()` starts the thread or process, `post(host, message)` sends it a call, and
-// `settle(p, reply)` resolves or rejects the call's promise from its reply.
-function runner(name, what, open, post, settle) {
-  let host = null, next = 0;
+// `settle(p, reply)` resolves or rejects the call's promise from its reply. One left idle for `idleMs` is ended.
+function runner(name, what, open, post, settle, idleMs = null) {
+  let host = null, next = 0, idle = null;
   const pending = new Map(); // id -> { resolve, reject }
   const fail = (h, e) => {
     if (host !== h) return;
@@ -37,7 +43,10 @@ function runner(name, what, open, post, settle) {
       const p = pending.get(reply.id);
       if (!p) return;
       pending.delete(reply.id);
-      if (!pending.size) h.unref();
+      if (!pending.size) {
+        h.unref();
+        if (idleMs != null) idle = setTimeout(() => { if (host === h) { host = null; h.terminate(); } }, idleMs).unref();
+      }
       settle(p, reply);
     });
     h.on('error', (e) => fail(h, e));
@@ -45,6 +54,7 @@ function runner(name, what, open, post, settle) {
     return h;
   }
   const call = (...args) => new Promise((resolve, reject) => {
+    clearTimeout(idle);
     host ??= start();
     const id = ++next;
     pending.set(id, { resolve, reject });
@@ -66,18 +76,20 @@ function awaitThreads() {
   }
 }
 
-export function offThread(module, name) {
+export function offThread(module, name, { heapMb = HEAP_MB, idleMs = null } = {}) {
+  let cap = heapMb;
   return runner(name, 'worker thread',
     () => {
       const out = new Int32Array(new SharedArrayBuffer(4));
-      const w = new Worker(new URL(import.meta.url), { workerData: { deskOffThread: { module: String(module), name, out } } });
+      const w = new Worker(new URL(import.meta.url), { resourceLimits: { maxOldGenerationSizeMb: cap, maxYoungGenerationSizeMb: YOUNG_MB }, workerData: { deskOffThread: { module: String(module), name, out } } });
+      w.on('error', (e) => { if (e?.code === 'ERR_WORKER_OUT_OF_MEMORY') { cap = Math.min(cap * 2, MAX_HEAP_MB); console.error(`${name}: its worker thread ran out of memory; the next has ${cap} MB`); } });
       if (!callsOut.size) process.on('exit', awaitThreads);
       callsOut.add(out);
       w.on('exit', () => { callsOut.delete(out); if (!callsOut.size) process.off('exit', awaitThreads); });
       return Object.assign(w, { out });
     },
     (w, m) => { w.postMessage(m); Atomics.add(w.out, 0, 1); },
-    (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve(reply.value)));
+    (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve(reply.value)), idleMs);
 }
 
 export function offProcess(module, name) {
