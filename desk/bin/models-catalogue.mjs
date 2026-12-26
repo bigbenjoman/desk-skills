@@ -12,7 +12,9 @@
 //   catalogue/<source>/<rev>-<hash>.json a revision, never rewritten
 //   catalogue/<source>.json              the revision in force, when it was last confirmed, how long that stands,
 //                                        every path (`gone`) that another revision has listed and it does not, and
-//                                        when each path it lists last had a price move (`repriced`)
+//                                        when each path it lists last had a price move (`repriced`); of a feed that
+//                                        `announces`, each model newly listed since its first copy that nobody has
+//                                        cleared (`news`)
 //   catalogue/<source>.attempt.json      the last refresh: why it failed, and the time before which none is made
 //
 //   node models-catalogue.mjs refresh <feed> --owner <owner>       reads the feed once more; exit 1 unless it is confirmed
@@ -26,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { FetchRefused, boundedFetch } from './bounded-fetch.mjs';
 import { catalogPath, readCatalog } from './codex-catalog.mjs';
 import { GATEWAY_URL, PRICE_FIELDS, catalogueRows } from './gateway-broker.mjs';
-import { PROVIDER_OF } from './logins.mjs';
+import { PROVIDER_OF, readBearerKey } from './logins.mjs';
 import { listModels } from './model-list.mjs';
 import {
   MISSING,
@@ -46,10 +48,11 @@ import {
   writePrivate,
   writing,
 } from './models-common.mjs';
+import { GENERAL, GENERAL_FIELDS, GENERAL_URL, generalFault, generalKeyFile, generalRows, pageFault } from './models-general.mjs';
 import { same } from './queue-store.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
-const TIMEOUT_MS = 5000;
+const TIMEOUT_MS = 5000, PAGE_TIMEOUT_MS = 20_000;
 export const MAX_BYTES = 5 * 1024 * 1024;
 const TRIES = 3;
 const BACKOFF_MS = 1000;
@@ -69,16 +72,20 @@ async function codexList(env) {
 }
 // The only addresses a refresh reads. One with `read` is a list on this computer, read by its own tool under the
 // same byte limit: { list, at }, `at` when its provider gave it, in ms, which for a list the tool keeps is
-// before it was read.
+// before it was read. One with `keyFile` is sent the key in that file and read page by page, `pageFault` saying why an
+// answer is not one. `fields` are what its rows hold beyond a path and prices, `fault` why a row's are not sound, and
+// `offScreen` keeps it off the desk app's Models screen, which has no design for it.
 export const FEEDS = Object.freeze({
   gateway: { provider: 'vercel-ai-gateway', url: `${GATEWAY_URL}/models`, rows: catalogueRows },
   codex: { provider: PROVIDER_OF.codex, url: 'local:codex-catalog', rows: listed, read: codexList },
   claude: { provider: PROVIDER_OF.claude, url: 'local:claude-model-list', rows: listed, read: async (env, clock) => ({ list: await listModels(env, MAX_BYTES), at: clock() }) },
+  [GENERAL]: { provider: GENERAL, url: GENERAL_URL, rows: generalRows, keyFile: generalKeyFile, pageFault, fields: GENERAL_FIELDS, fault: generalFault, announces: true, offScreen: true },
 });
 
 // ---- what may be kept -------------------------------------------------------------------------------------
-export class Refused extends Error { constructor(code) { super(code); this.code = code; } }
-export const refuse = (code) => { throw new Refused(code); };
+// `why` is for the person, where the code alone would not say what to do.
+export class Refused extends Error { constructor(code, why = null) { super(code); this.code = code; this.why = why; } }
+export const refuse = (code, why) => { throw new Refused(code, why); };
 export const NO_LICENCE = /^(unknown|unlicen[sc]ed|none|n\/?a|tbc|tbd|todo|-|\?)$/i;
 
 // Refuses a source whose rights are not recorded or have ended.
@@ -90,12 +97,14 @@ function checkRights({ licence, attribution, rights_until: until }, now) {
 function feedSource(dir, id, now) {
   const { provider, url } = FEEDS[id];
   const file = join(dir, 'sources.json');
-  if (!existsSync(file)) refuse('rights_missing');
+  const unrecorded = () => refuse('rights_missing', FEEDS[id].keyFile
+    && `the terms it is used under are not recorded: add { "id": "${id}", "url": "${url}", "licence": "<its terms>", "attribution": "<its credit>", "rights_until": null } to the sources in ${file}`);
+  if (!existsSync(file)) unrecorded();
   let all;
   try { all = JSON.parse(readFileSync(file, 'utf8')); } catch { refuse('rights_unreadable'); }
   if (all?.v !== 1 || !Array.isArray(all.sources)) refuse('rights_unreadable');
   const mine = all.sources.filter((s) => s?.id === id && s.url === url);
-  if (mine.length !== 1) refuse('rights_missing');
+  if (mine.length !== 1) unrecorded();
   const { licence, attribution, rights_until = null } = mine[0];
   const source = { id, provider, url, licence, attribution, rights_until };
   checkRights(source, now);
@@ -107,22 +116,22 @@ function feedSource(dir, id, now) {
 const PRICES = Object.keys(PRICE_FIELDS);
 const ROW = ['path', 'currency', ...PRICES, 'missing'];
 const goodPath = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,200}$/.test(v);
-function rowFault(r) {
+function rowFault(r, { fields = [], fault = () => null } = {}) {
   if (!isObject(r) || !goodPath(r.path)) return 'invalid_path';
-  if (Object.keys(r).some((k) => !ROW.includes(k))) return 'unknown_field';
+  if (Object.keys(r).some((k) => !ROW.includes(k) && !fields.includes(k))) return 'unknown_field';
   const missing = r.missing ?? {};
   if (!isObject(missing) || Object.keys(missing).some((f) => r[f] !== null)) return 'missing_reason';
   for (const f of ['currency', ...PRICES]) if (r[f] === null && !MISSING.includes(missing[f])) return 'missing_reason';
   if (r.currency !== null && !/^[A-Z]{3}$/.test(r.currency)) return 'invalid_currency';
   if (PRICES.some((f) => r[f] !== null && (!Number.isSafeInteger(r[f]) || r[f] < 0 || r.currency === null))) return 'invalid_price';
-  return null;
+  return fault(r);
 }
 // The rows that are sound, and the others set aside with why. Two rows of one path, or none sound, refuse the lot.
-function checkRows(raw) {
+function checkRows(raw, feed) {
   if (!Array.isArray(raw)) refuse('invalid_schema');
   const paths = raw.map((r) => r?.path).filter(goodPath);
   if (new Set(paths).size !== paths.length) refuse('duplicate_record');
-  const faults = raw.map(rowFault);
+  const faults = raw.map((r) => rowFault(r, feed));
   const rows = raw.filter((_, i) => !faults[i]);
   if (!rows.length) refuse('no_valid_rows');
   const quarantined = faults.flatMap((code, index) => (code ? [{ index, path: goodPath(raw[index]?.path) ? raw[index].path : null, code }] : []));
@@ -170,11 +179,19 @@ function repricedIn(was, rows, at) {
   return Object.fromEntries(rows.map((r) => [r.path, before.has(r.path) && moved(r, before.get(r.path)) ? at : was?.pin.repriced?.[r.path]]).filter(([, t]) => t));
 }
 
+// The newly listed models nobody has cleared, once `rows` follow `was`: each one `was` neither kept nor set aside joins
+// them, dated `at`. A first copy has none.
+function newsIn(was, rows, at) {
+  if (!was) return [];
+  const held = was.pin.news ?? [], known = new Set([...was.body.rows, ...was.body.quarantined, ...held].map((r) => r.path));
+  return [...held, ...rows.filter((r) => !known.has(r.path)).map(({ path, name, creator }) => ({ path, name, creator, at }))];
+}
+
 // Puts an input that passed every check in force: as the next revision, or, where it says what the one in
 // force says, as that one confirmed again.  -> { status: 'published' | 'unchanged' | 'superseded', rev }
 function accept(owner, usage, { kind, source, sha, raw, as_of, effective_from, effective_to, fresh_until, checked_at, etag = null, started }, now) {
-  const { rows, quarantined, coverage } = checkRows(raw);
-  const { id } = source;
+  const { id } = source, feed = kind === 'feed' ? FEEDS[id] : undefined;
+  const { rows, quarantined, coverage } = checkRows(raw, feed);
   return locked(owner, usage, id, (dir) => {
     const was = inForce(dir, id, owner);
     if (overtaken(was, started)) return { status: 'superseded', rev: was.pin.rev };
@@ -191,9 +208,10 @@ function accept(owner, usage, { kind, source, sha, raw, as_of, effective_from, e
       const prev = was ? { rev: was.pin.rev, file: was.pin.file, sha256: was.pin.sha256 } : null;
       pin = { rev, ...writePinned(dir, kindOf(id), rev, { v: 1, owner, kind, sha256: sha, ...next, prev }) };
     }
-    writePointer(dir, kindOf(id), { v: 1, owner, ...pin, last: Math.max(pin.rev, was?.pin.last ?? 0), gone: goneFrom(was, rows), repriced: repricedIn(was, rows, at), etag, checked_at, fresh_until, changed_at: at, rolled_back_at: null });
+    const news = feed?.announces ? newsIn(was, rows, at) : null;
+    writePointer(dir, kindOf(id), { v: 1, owner, ...pin, last: Math.max(pin.rev, was?.pin.last ?? 0), gone: goneFrom(was, rows), repriced: repricedIn(was, rows, at), ...(news ? { news } : {}), etag, checked_at, fresh_until, changed_at: at, rolled_back_at: null });
     attempted(dir, id, started, now);
-    return { status: again ? 'unchanged' : 'published', rev: pin.rev, coverage };
+    return { status: again ? 'unchanged' : 'published', rev: pin.rev, coverage, ...(news ? { added: news.length - (was?.pin.news?.length ?? 0) } : {}) };
   });
 }
 // The feed answered that what `was` holds still stands.
@@ -216,17 +234,25 @@ function retryAfterMs(value, now) {
   const ms = /^\d+$/.test(v) ? Number(v) * 1000 : Date.parse(v) - now;
   return Number.isNaN(ms) ? null : Math.min(Math.max(ms, 0), MAX_DELAY_MS);
 }
+// When a feed that counts its requests by the window says this one ends, in ms from `now`, or null where it gives no time ahead.
+function resetMs(headers, now) {
+  const at = Number(headers?.get('x-ratelimit-reset') || NaN) * 1000;
+  return at > now ? Math.min(at - now, MAX_DELAY_MS) : null;
+}
+const nextDay = (now) => new Date(now).setHours(24, 0, 0, 0);
 const passing = (e) => ['timeout', 'transport_error'].includes(e.reason) || (e.reason === 'http_refused' && (e.http >= 500 || [408, 425, 429].includes(e.http)));
 
 // The feed's answer (boundedFetch), a 304 where its last one, tagged `etag`, still stands. A passing failure
 // is tried again twice, no sooner than the provider asks this refresh or, by `waiting`, another one meanwhile.
-// Throws FetchRefused, `retry_at` when to try next.
-async function readFeed(url, etag, waiting, { fetch, sleep, random, clock }) {
-  const headers = { accept: 'application/json', ...(etag ? { 'if-none-match': etag } : {}) };
+// Throws FetchRefused, `retry_at` when to try next. A feed sent a `key` counts that key's requests: once it says they are
+// used up, none is sent before the time it gives, else the next day.
+async function readFeed(url, etag, waiting, { fetch, sleep, random, clock, key = null }) {
+  const headers = { accept: 'application/json', ...(etag ? { 'if-none-match': etag } : {}), ...(key ? { 'x-api-key': key } : {}) };
   for (let n = 1; ; n++) {
-    try { return await boundedFetch(url, { method: 'GET', headers }, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES, conditional: !!etag, fetch }); } catch (e) {
+    try { return await boundedFetch(url, { method: 'GET', headers }, { timeoutMs: key ? PAGE_TIMEOUT_MS : TIMEOUT_MS, maxBytes: MAX_BYTES, conditional: !!etag, fetch }); } catch (e) {
       if (!(e instanceof FetchRefused) || !passing(e)) throw e;
-      const asked = retryAfterMs(e.headers?.get('retry-after'), clock());
+      const at = clock(), usedUp = !!key && e.http === 429;
+      const asked = retryAfterMs(e.headers?.get('retry-after'), at) ?? (usedUp ? resetMs(e.headers, at) ?? nextDay(at) - at : null);
       if (n === TRIES || asked > MAX_WAIT_MS) { e.retry_at = iso(clock() + (asked ?? OUTAGE_MS)); throw e; }
       await sleep(Math.max(asked ?? 0, BACKOFF_MS * 2 ** (n - 1)) + random() * BACKOFF_MS);
       const until = waiting();
@@ -235,23 +261,50 @@ async function readFeed(url, etag, waiting, { fetch, sleep, random, clock }) {
   }
 }
 
+// Every page of `feed`, read with `key`, or none: one that fails or is not in the form expected refuses them all.
+//   -> { raw: the rows of every page, sha }
+async function readPages(feed, key, waiting, how) {
+  const raw = [], texts = [];
+  for (let n = 1, total = null; total === null || n <= total; n++) {
+    let got, body;
+    try { got = await readFeed(`${feed.url}?page=${n}`, null, waiting, { ...how, key }); } catch (e) {
+      if (e instanceof FetchRefused) e.why = `page ${n} could not be read (${e.http ? `HTTP ${e.http}` : e.reason})`;
+      throw e;
+    }
+    const bad = (why) => refuse('invalid_schema', `page ${n} is not in the form expected: ${why}`);
+    try { body = JSON.parse(got.text); } catch { bad('it is not JSON'); }
+    const fault = feed.pageFault(body, n, total);
+    if (fault) bad(fault);
+    const rows = feed.rows(body);
+    if (rows.every((r) => rowFault(r, feed))) bad('none of its models can be read');
+    total = body.pagination.total_pages;
+    raw.push(...rows);
+    texts.push(got.text);
+  }
+  return { raw, sha: sha256(texts.join('\n')) };
+}
+
 // Reads feed `id` for `owner` once more. Nothing is sent before the time its provider last asked for, nor
-// without its rights. Whatever goes wrong, the revision in force stays and the failure is kept beside it.
-//   -> { status: 'published' | 'unchanged' | 'superseded', rev } | { status: 'waiting', retry_at }
-//      | { status: 'rejected' | 'unavailable', code, http, retry_at }
+// without its rights and any key it takes. Whatever goes wrong, the revision in force stays and the failure is kept beside it.
+//   -> { status: 'published' | 'unchanged' | 'superseded', rev, added? } | { status: 'waiting', retry_at }
+//      | { status: 'rejected' | 'unavailable', code, http, retry_at, why? }, `added` how many models a feed that
+//        `announces` newly lists, and `why` for the person
 export async function refresh(owner, id, { usage, env = process.env, fetch = globalThis.fetch, clock = Date.now, random = Math.random, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) } = {}) {
   if (!Object.hasOwn(FEEDS, id)) throw new Error(`no feed ${id}: ${Object.keys(FEEDS).join(', ')}`);
   const dir = checkedDir(owner, usage), feed = FEEDS[id], started = clock();
   const waiting = () => waitNow(dir, id, clock());
-  const failed = (status, code, http = null, retry_at = null) => locked(owner, usage, id, () => (
-    { status, code, http, retry_at: attempted(dir, id, started, clock(), { code, http, retry_at }) }));
+  const failed = (status, code, http = null, retry_at = null, why = null) => locked(owner, usage, id, () => (
+    { status, code, http, retry_at: attempted(dir, id, started, clock(), { code, http, retry_at }), ...(why ? { why } : {}) }));
   try {
+    const { key = null, why } = feed.keyFile ? readBearerKey(feed.keyFile()) : {};
+    if (why) refuse('key_unusable', why);
     const source = feedSource(dir, id, started);
     const wait = waiting();
     if (wait) return { status: 'waiting', retry_at: wait };
     const was = inForce(dir, id, owner);
-    let body, sha, etag = null, answered = null;
-    if (feed.read) {
+    let body, raw, sha, etag = null, answered = null;
+    if (key) ({ raw, sha } = await readPages(feed, key, waiting, { fetch, sleep, random, clock }));
+    else if (feed.read) {
       const { list, at } = await feed.read(env, clock);
       if (!list?.length) return failed('unavailable', 'list_unreadable');
       if (!Number.isFinite(at)) return failed('unavailable', 'list_undated');
@@ -268,12 +321,26 @@ export async function refresh(owner, id, { usage, env = process.env, fetch = glo
       etag = got.headers.get('etag');
     }
     const now = clock(), from = Math.min(answered ?? now, now), as_of = iso(from);
-    return accept(owner, usage, { kind: 'feed', source, sha, raw: feed.rows(body), as_of, effective_from: as_of, effective_to: null, fresh_until: iso(from + FRESH_MS), checked_at: as_of, etag, started }, now);
+    return accept(owner, usage, { kind: 'feed', source, sha, raw: raw ?? feed.rows(body), as_of, effective_from: as_of, effective_to: null, fresh_until: iso(from + FRESH_MS), checked_at: as_of, etag, started }, now);
   } catch (e) {
-    if (e instanceof Refused) return failed('rejected', e.code);
-    if (e instanceof FetchRefused) return failed(passing(e) ? 'unavailable' : 'rejected', e.reason, e.http ?? null, e.retry_at ?? null);
+    if (e instanceof Refused) return failed('rejected', e.code, null, null, e.why);
+    if (e instanceof FetchRefused) return failed(passing(e) ? 'unavailable' : 'rejected', e.reason, e.http ?? null, e.retry_at ?? null, e.why);
     throw e;
   }
+}
+
+// ---- what a feed newly lists ------------------------------------------------------------------------------
+// The models feed `id` has newly listed that nobody has cleared.  -> [{ path, name, creator, at }]
+export function newsOf(owner, id, { usage } = {}) {
+  const got = pinnedNow(checkedDir(owner, usage), kindOf(id), owner);
+  return got.state === 'current' ? got.pin.news ?? [] : [];
+}
+// Takes the model at `path` off that list.
+export function clearNews(owner, id, path, { usage } = {}) {
+  locked(owner, usage, id, (dir) => {
+    const got = inForce(dir, id, owner);
+    if (got) writePointer(dir, kindOf(id), { ...got.pin, news: (got.pin.news ?? []).filter((m) => m.path !== path) });
+  });
 }
 
 // ---- an import -------------------------------------------------------------------------------------------

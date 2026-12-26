@@ -1379,7 +1379,8 @@ const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.
 const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
 // The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
 const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
-// Which scored models the subscriptions offer, for the desk app's Models screen, once a local day per computer.
+// Which scored models the subscriptions offer, for the desk app's Models screen, and what Artificial Analysis's free feed
+// lists, once a local day per computer.
 const modelsRoutes = (standing) => { if (routesDue()) dailyRun(standing, 'models routes', 'models-routes.mjs', 5 * 60 * 1000); };
 
 // The machine's load record (machine-load.mjs loadTick): a sample at most every 5 minutes, shared by every

@@ -203,6 +203,25 @@ does it now, and names each listed model with no match and each list it could no
 list has not been read for two days stops counting as one you can run. None of this changes which model
 or subscription a worker uses.
 
+The same daily run reads Artificial Analysis's free list of models: each one's creator, release date,
+general scores, list prices and speeds. It needs two things from you:
+
+- **A key**, on one line of `~/.config/desk/artificial-analysis-key`, readable by you only
+  (`chmod 600 ~/.config/desk/artificial-analysis-key`). Desk sends it only to Artificial Analysis and never
+  prints it.
+- **The terms you use the list under**, in
+  `~/.desk-autopilot/usage/models/v1/<owner>/sources.json`:
+
+  ```json
+  { "v": 1, "sources": [{ "id": "artificial-analysis", "url": "https://artificialanalysis.ai/api/v2/language/models/free", "licence": "<its terms>", "attribution": "<its credit>", "rights_until": null }] }
+  ```
+
+Without either, nothing is sent, and the supervisor's log says what is missing. To read it now, run
+`node ~/.claude/desk/bin/models-catalogue.mjs refresh artificial-analysis --owner <owner>`. A read that
+fails leaves the last good copy in force. `/desk-needs-you` lists each model that is new to the list
+under `For your information`, and says there when the coding scores were read 7 days ago or more, since
+the free list does not carry those.
+
 A repo's pins live in the file's Repos table:
 `subscription list` (or `set`) moves a repo's config §3b Subscription pin there while the table has no
 row for it, a repo set up later included, and from then on that row alone decides it.
