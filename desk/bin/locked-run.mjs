@@ -195,4 +195,4 @@ async function cli(argv) {
   return SUBCOMMANDS[sub](lock, ws, peak);
 }
 
-if (isMain(import.meta.url, process.argv[1]))process.exitCode = await cli(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = await cli(process.argv.slice(2));

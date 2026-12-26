@@ -1000,4 +1000,4 @@ function pointsLines(records, top) {
 
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = { wrap };
-if (isMain(import.meta.url, process.argv[1]) &&Object.hasOwn(SUBCOMMANDS, process.argv[2])) await SUBCOMMANDS[process.argv[2]](process.argv.slice(3));
+if (isMain(import.meta.url, process.argv[1]) && Object.hasOwn(SUBCOMMANDS, process.argv[2])) await SUBCOMMANDS[process.argv[2]](process.argv.slice(3));

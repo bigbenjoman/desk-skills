@@ -183,4 +183,4 @@ async function cli() {
   return SUBCOMMANDS[cmd](E, args);
 }
 
-if (isMain(import.meta.url, process.argv[1]))process.exit(await cli());
+if (isMain(import.meta.url, process.argv[1])) process.exit(await cli());
