@@ -1601,7 +1601,8 @@ section "Desk's terminals  -> pty daemon (launchd com.desk-skills.ptyd, node-pty
 
 # node-pty is installed with npm ci from desk/ptyd's committed lockfile, and only when that changed or
 # the installed copy cannot start a program and cannot be repaired. One that does not build leaves
-# terminals unavailable (the app says so) and is a warning, never a failed install. A daemon already running keeps running, and with it every open terminal.
+# terminals unavailable (the app says so) and is a warning, never a failed install. A daemon already
+# running keeps running, and with it every open terminal.
 install_desk_ptyd() {
   local out
   if [ "$OS" != mac ]; then
