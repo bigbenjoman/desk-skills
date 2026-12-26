@@ -168,8 +168,9 @@ whole, a killed worker's, is marked incomplete, never 0.
 
 **Worker main chains write to the 1-hour prompt cache; review seats write to the 5-minute one.**
 `spawn-worker.sh` unsets `FORCE_PROMPT_CACHING_5M` for the worker and its preflight. Triage's two
-passes (`triage.sh`), the decider (`decider.mjs`) and the usage probe (`usage-probe.mjs probeEnv`)
-each set it to `1`. Moving either one costs more. A worker often goes more than 5 minutes between
+passes (`triage.sh`) and the decider (`decider.mjs`) each set it to `1`. The usage probe leaves it out
+(`usage-probe.mjs probeEnv`): its calls send the same prompt, often more than 5 minutes apart, and its
+cache reads fell from 98.9% to 65.4% of its prompt on the 5-minute cache. Moving any of them costs more. A worker often goes more than 5 minutes between
 requests (a test run, a CI wait, a review round). On the 5-minute cache it would write its whole prefix
 again after each such gap, where the 1-hour cache writes it once and then reads it. A review seat ends
 within minutes, so the 1-hour cache would charge its higher write price (Opus list: $8/M against $5/M,
@@ -180,8 +181,8 @@ and prices them. Its before/after mode (`--before <from>..<to> --after <from>..<
 caller's write dollars per request and per session across a TTL change: read across DS-649, which
 moved the review seats to the 5-minute cache, for DS-650's keep-or-revert check. That closed the
 cache-TTL audit (DS-1439) with no change. `tests/test_spawn_worker_agents.mjs` holds the worker's
-unset override. `tests/test_triage_inputs.sh`, `tests/test_decider.sh` and `tests/test_desk_q_usage.mjs`
-hold the review seats' `1`.
+unset override, and `tests/test_desk_q_usage.mjs` the probe's. `tests/test_triage_claude.sh` and
+`tests/test_decider.sh` hold the review seats' `1`.
 
 **Review rounds that re-read identical inputs are counted, not skipped.** Each round's findings row holds
 a versioned fingerprint of what it was about to read (`review-fingerprint.mjs`: the commit, the base and
