@@ -89,10 +89,10 @@
 //   node levers-auto.mjs rollback <TICKET> rolls a queued ticket's pin back off any lever held for harm
 //                                          since it was drawn, recording it on the pin (rollbackPin)
 import { randomBytes } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, subscriptionsPath, thisRepoSubscription, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
 import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, stopsArms, trialArms, trialValues } from './lever-registry.mjs';
@@ -957,10 +957,8 @@ export function rollbackPin(pin, { slug, events, registry = REGISTRY, now = new 
   return out;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain && process.argv[2] === 'evaluate' && process.argv.length === 3) {
+const asCommand = isMain(import.meta.url, process.argv[1]);
+if (asCommand && process.argv[2] === 'evaluate' && process.argv.length === 3) {
   // Not awaited: levers-evaluate.mjs imports this module, which must finish evaluating first.
   import('./levers-evaluate.mjs').then(({ evaluateDue }) => {
     const r = evaluateDue();
@@ -970,7 +968,7 @@ if (isMain && process.argv[2] === 'evaluate' && process.argv.length === 3) {
     console.error(`levers-auto: ${e.message ?? e}`);
     process.exit(1);
   });
-} else if (isMain && process.argv[2] === 'rollback') {
+} else if (asCommand && process.argv[2] === 'rollback') {
   // Run by spawn-worker.sh before each start: rolls the ticket's pin back off a lever held for harm.
   const key = process.argv[3];
   if (!key || !SAFE_ID.test(key) || key.includes('..') || process.argv.length !== 4) { console.error('usage: levers-auto.mjs rollback <TICKET>'); process.exit(2); }
@@ -995,7 +993,7 @@ if (isMain && process.argv[2] === 'evaluate' && process.argv.length === 3) {
     console.error(`levers-auto: ${e.message ?? e}`);
     process.exit(1);
   }
-} else if (isMain) {
+} else if (asCommand) {
   const [cmd, key] = process.argv.slice(2);
   if (cmd !== 'assign' || !key || !SAFE_ID.test(key) || key.includes('..')) { console.error('usage: levers-auto.mjs assign <TICKET> | rollback <TICKET> | evaluate'); process.exit(2); }
   try {

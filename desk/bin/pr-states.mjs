@@ -16,8 +16,8 @@
 // does give. Exit 0 when every page answered; otherwise the list is still printed, gh's last error
 // line goes to stderr, and the exit is 1. Input that is not a JSON list is exit 2 with nothing printed.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 
 export const PAGE = 20;
 // A CheckRun or StatusContext node as gh's --json statusCheckRollup gives it.
@@ -98,6 +98,4 @@ function main(argv) {
   return 0;
 }
 
-const self = (() => { try { return realpathSync(fileURLToPath(import.meta.url)); } catch { return null; } })();
-const invoked = (() => { try { return realpathSync(process.argv[1]); } catch { return null; } })();
-if (self && self === invoked) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = main(process.argv.slice(2));

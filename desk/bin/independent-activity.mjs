@@ -22,9 +22,10 @@
 //   independent-activity.mjs run <spec.json>       one run, under its claim (independent-run.mjs starts it)
 //   independent-activity.mjs work <spec.json>      the claimed command itself
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { barFile, configValue, deskConfigRoot, deskHome, skillsDir } from './desk-env.mjs';
 import { checksBox } from './pass/codex-checks.mjs';
@@ -255,6 +256,5 @@ async function cli([cmd, file, ...rest]) {
   return r.ok ? 0 : 1;
 }
 
-const isMain = (() => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 // Never a top-level await: run-claims.mjs says why.
-if (isMain) cli(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+if (isMain(import.meta.url, process.argv[1])) cli(process.argv.slice(2)).then((code) => { process.exitCode = code; });

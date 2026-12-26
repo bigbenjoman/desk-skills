@@ -16,9 +16,9 @@
 // round's fixes. A round is of unknown cost, and counted apart, where its session recorded none, its log is
 // gone, no turn lies in its span, or a turn ran on a model with no list price. Read-only: it reads the
 // queues, the rows and the worker logs and writes nothing.
-import { readdirSync, realpathSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { allBatches } from './batches.mjs';
 import { turnsIn } from './bench-reuse.mjs';
 import { table, usd } from './cache-report.mjs';
@@ -122,8 +122,7 @@ export function reportText({ repos, days, now }) {
   ].join('\n');
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const days = args.length ? Number(args[1]) : DAYS;
   if ((args.length && (args[0] !== '--days' || args.length !== 2)) || !(days > 0)) {

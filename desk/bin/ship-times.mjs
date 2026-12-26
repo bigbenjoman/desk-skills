@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { gh as ghRead } from './gate.mjs';
 import { vercelJsonSync, vercelToken } from './costs.mjs';
 import { gitAnswer } from './git-answers.mjs';
+import { isMain } from './is-main.mjs';
 
 export const TARGETS = Object.freeze({ prod: 'production', staging: 'staging' });
 const NAMED = { prod: (n) => /^prod(uction)?(?![a-z0-9])/i.test(n) && !NAMED.staging(n), staging: (n) => /(^|[^a-z])staging(?![a-z])/i.test(n) };
@@ -366,7 +367,7 @@ export function firstProd(repo, pr, mergedAt, sha, gh = ghRead) {
   return { state: 'none', why: out.unshipped[0]?.why ?? 'no production deployment holds it', recorded: recorded > 0 };
 }
 
-if (process.argv[1] && process.argv[1].endsWith('ship-times.mjs') && process.argv[2] === 'first') {
+if (isMain(import.meta.url, process.argv[1]) && process.argv[2] === 'first') {
   const [repo, pr, mergedAt, sha] = process.argv.slice(3);
   if (!repo || !pr || !mergedAt || !sha) { console.error('usage: ship-times.mjs first <owner/repo> <pr> <merged_at> <merge sha>'); process.exit(2); }
   console.log(JSON.stringify(firstProd(repo, Number(pr), mergedAt, sha)));

@@ -46,8 +46,8 @@
 // route. Every local route is excluded as local_inactive besides: no setting here turns one on, and the
 // configured fallback being one gives the Jev arm no route.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { readQueue, readTriage } from './batch-state.mjs';
 import { endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
 import { armVendor, metered } from './bench-quota.mjs';
@@ -442,12 +442,9 @@ export function recommend({ policy: loaded, snapshot, assessment = null, fallbac
   return { decision_id: digest(out), ...out };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 // Run by hand: `node model-router.mjs <TICKET> --fallback <route id>` assesses the ticket's triage
 // record, takes a snapshot and prints both recommendations for a build.
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [key, flag, fallback, ...rest] = process.argv.slice(2);
   const usage = () => { console.error('usage: model-router.mjs <TICKET> --fallback <provider>/<model>@<harness>:<effort>'); process.exit(2); };
   if (!key || !SAFE_ID.test(key) || flag !== '--fallback' || !parseRoute(fallback) || rest.length) usage();

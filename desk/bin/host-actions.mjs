@@ -30,6 +30,7 @@ import { cutText } from './cut-text.mjs';
 import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { REFUSED_EXIT, REFUSED_PREFIX, repoName, reserve, settle } from './desk-spend.mjs';
 
 // The installed desk code this module belongs to: <release>/ for <release>/bin/host-actions.mjs.
@@ -601,12 +602,7 @@ export function runHoldCheck(id, { repo, pr, head }, { dir, registry = REGISTRY,
   return c.error ? no(c.error) : runHandler(def, c.params, { dir, deskCode });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, id, ...rest] = process.argv.slice(2);
   const opt = (name) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] ?? null : null; };
   const pr = Number(opt('--pr'));

@@ -43,9 +43,9 @@
 // Exit 0 done, 2 usage, 3 refused, 4 the claims cannot be read; `run` exits with its command's code.
 // Only independent-activity.mjs reserves one: starting coding runs under them is a switch of its own.
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { uptime } from 'node:os';
 import { parseArgs } from 'node:util';
 import { quarantined } from './base-quarantine.mjs';
@@ -534,13 +534,9 @@ async function cli(argv) {
   return EXIT_OK;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // Never a top-level await: factsFor imports models-store.mjs, which imports this file through usage-ledger.mjs,
 // so it would wait on itself and the command would exit 13.
-if (isMain) cli(process.argv.slice(2)).catch((e) => {
+if (isMain(import.meta.url, process.argv[1])) cli(process.argv.slice(2)).catch((e) => {
   if (!(e instanceof ClaimUsageError || e instanceof ClaimStoreError)) throw e;
   console.error(`run-claims: ${e.message}`);
   if (e instanceof ClaimUsageError) console.error(USAGE);

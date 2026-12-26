@@ -23,12 +23,11 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { gunzipSync } from 'node:zlib';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
@@ -415,12 +414,9 @@ export const postMergeOwed = (t, n = t?.result?.pr) => (t?.pr_status?.post_merge
 export const postMergeUnmade = (t) => t?.state === 'done' && !!t.merged_at && t.result?.pr != null
   && (Number(t.pr_status?.pr) === Number(t.result.pr) ? postMergeOwed(t) : Number(t.shipped_pr) === Number(t.result.pr));
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
+const asCommand = isMain(import.meta.url, process.argv[1]);
 
-if (isMain && process.argv[2] === '--check-done') {
+if (asCommand && process.argv[2] === '--check-done') {
   // A worker's check on its DONE line before printing it: its follow_on= must be the exact JSON array,
   // since a field the pass has to repair or cannot read loses each step's row and gate, and a step a
   // follow-step checker runs must name only desk files that exist or that desk writes
@@ -447,7 +443,7 @@ if (isMain && process.argv[2] === '--check-done') {
   });
 }
 
-if (isMain && process.argv[2] !== '--check-done') {
+if (asCommand && process.argv[2] !== '--check-done') {
   const log = process.argv[2];
   const wantBody = process.argv.includes('--pr-body');
   if (!log) { console.error('usage: harvest.mjs <worker.log> [--pr-body]'); process.exit(1); }

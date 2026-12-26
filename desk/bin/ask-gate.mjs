@@ -17,9 +17,9 @@
 //
 //   node ask-gate.mjs unreviewed                      the would-not-ask lines with no review
 //   node ask-gate.mjs review <at> <ticket> yes|no [note]   records one (yes: right not to ask)
-import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { askCategoryIn, ASK_CATEGORIES } from './decisions.mjs';
 import { personOnlyStep } from './batch-state.mjs';
 import { cutText } from './cut-text.mjs';
@@ -275,11 +275,7 @@ export function shadowLine({ at, ticket, question, fields, unreadable = [], resu
   };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const { stateDir } = await import('./desk-env.mjs');
   const [cmd, at, ticket, verdict, ...note] = process.argv.slice(2);
   const state = stateDir();

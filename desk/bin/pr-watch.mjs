@@ -27,8 +27,7 @@
 // A read the gh wrapper held for an empty GitHub budget (exit BUDGET_EXIT) is unread, never a failure:
 // it neither ends the watch at start nor counts as a miss, and the watch reads again next interval.
 // `checks` and `head` also end on a PR that merges or closes, since what they wait on cannot follow.
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { normaliseRollup, latestPerCheck, evaluateGate, readRuns, gh } from './gate.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
 import * as S from './mirror/store.mjs';
@@ -176,7 +175,4 @@ export async function main(argv, { root = S.mirrorRoot(), log = (l) => console.e
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.log(`pr-watch: ${e.message}`); process.exit(1); });
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.log(`pr-watch: ${e.message}`); process.exit(1); });

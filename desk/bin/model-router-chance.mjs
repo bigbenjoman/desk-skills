@@ -27,9 +27,9 @@
 //       every route, kind and difficulty with a finished ticket in the window. The public score is this
 //       computer's Models snapshot's (storedScores), or for a model scores.json names, that file's:
 //       {"<model>": {"value": <n>, "source": "<name>", "date": "<ISO date>"}}
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { readQueue } from './batch-state.mjs';
 import { ghRepo, queueFile, stateDir } from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
@@ -215,10 +215,7 @@ export const renderReport = (r) => [
   ...r.chances.flatMap(renderChance),
 ];
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const usage = () => { console.error('usage: model-router-chance.mjs [--scores <scores.json>] [--json]'); process.exit(2); };
   const die = (m) => { console.error(`model-router-chance: ${m}`); process.exit(1); };

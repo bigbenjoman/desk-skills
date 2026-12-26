@@ -16,9 +16,9 @@
 //                                            schedule its next tick with (nextPace), from whether the
 //                                            batch changed since the last pace (--batch <name> too)
 // queue.mjs next-pass logs the re-arm made (markRearmed) once the session records its next pass.
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { LIVE_MS, dueTick, lastBeat } from './borrow.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
@@ -118,9 +118,8 @@ export async function pace(now = Date.now()) {
   return { seconds, changed };
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 const fail = (e) => { console.error(`loop-tick: ${e.message}`); process.exit(1); };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
   try {
     // Not a top-level await: desk-q's imports reach this module again, which would wait on itself.

@@ -472,6 +472,7 @@ import {
   staleUpload,
 } from './harvest.mjs';
 import { reviewerRecord } from './health.mjs';
+import { isMain } from './is-main.mjs';
 import {
   TRIAL_DAYS,
   heldLog,
@@ -679,7 +680,6 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   readFileSync,
-  realpathSync,
 } from 'node:fs';
 import {
   join,
@@ -4647,11 +4647,7 @@ export function run(argv, { reads, asksOf = null } = {}) {
 // The records log's reader, which desk-ui reads through this module.
 export { readRecords } from './needs-you-records.mjs';
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const argv = process.argv.slice(2);
   const main = (opts) => {
     const { code, out, err } = run(argv, opts);

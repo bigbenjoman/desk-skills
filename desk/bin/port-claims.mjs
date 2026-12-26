@@ -13,9 +13,9 @@
 //   port-claims.mjs list
 //       the claims in force, one line each.
 // `who` names the peer as its handshake did (its session name).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { EXIT } from './batch-state.mjs';
 
@@ -100,10 +100,7 @@ export function release({ by, now = Date.now(), path = claimsPath() }) {
 }
 export const claimLine = (c) => `${rangeOf(c)}  by ${c.by}  until ${c.until}`;
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? ''; };
   const by = flag('--by'); const hoursText = flag('--hours');

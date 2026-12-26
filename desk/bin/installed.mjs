@@ -19,10 +19,11 @@
 // started again with the tickets and deps it was given, from its repo's §2 Primary repo root, except
 // that the repo's one driver (--all-batches) starts again as one, and so does a handed-over batch's
 // driver that was given no deps: a repo's per-batch drivers become its one driver.
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, openSync, closeSync, realpathSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, openSync, closeSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
 import { gitAnswer } from './git-answers.mjs';
@@ -488,10 +489,7 @@ export function restart({ stateRoot = join(E.HOME, '.desk-autopilot'), agents = 
   return lines.length ? lines : ['nothing to restart: no merge driver or supervisor agent is running'];
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, arg, rel] = process.argv.slice(2);
   try {
     if (cmd === 'record' && arg) {

@@ -19,8 +19,8 @@
 //
 //   node ask-ledger.mjs        every ask this repo's ledger holds, one JSON line each
 import { basename, join } from 'node:path';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { append, fold, tokensKey, LOCK_WAIT_MS } from './ticket-ledger.mjs';
 import { ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { parkKind } from './batch-state.mjs';
@@ -110,7 +110,7 @@ export function recordAsks(at, steps, { on = ledgerOn(), by, now = new Date(), w
   try {
     const { repoDir, batch } = typeof at === 'string' ? ledgerTarget(at) : at;
     events = list.map((s) => eventOf(s, batch, iso(now))).filter(Boolean);
-    if (events.length) append(repoDir, events, { by: by ?? basename(process.argv[1] ?? 'node'), waitMs, skip: holds });
+    if (events.length) append(repoDir, events, { by: by ?? basename(process.argv[1] ?? 'node'), waitMs, skip: holds }); // main-ok: names the writer in the ledger
     return [];
   } catch (e) {
     const what = [...new Set((events.length ? events.map((ev) => `${ev.key}'s ${ev.type}`) : list.map((s) => `${s.key}'s ask_${s.step}`)))].join(', ');
@@ -303,10 +303,7 @@ export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = n
   return lines;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     if (process.argv.length > 2) { console.error('usage: ask-ledger.mjs'); process.exit(2); }
     const { queueFile } = await import('./desk-env.mjs');

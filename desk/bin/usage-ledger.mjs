@@ -145,7 +145,6 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   statSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -153,7 +152,7 @@ import {
   basename,
   join,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const CALLER = 'worker';
 const START_KINDS = ['fresh', 'resume', 'task'];
@@ -1066,7 +1065,6 @@ export async function readPlanCosts(E, { month, fx = [], now = Date.now(), workl
 }
 
 // ---- CLI -------------------------------------------------------------------------------------------
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 // Never awaited at the top level: a module `outcomes` imports imports this one, and would wait on it for ever.
 async function main() {
   const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>] | outcomes <TICKET> | plan-cost <YYYY-MM> [--rates <file.json>] | admission <TICKET> | triage <TICKET> <log> <started> [<admitted>]';
@@ -1140,4 +1138,4 @@ async function main() {
     process.exit(1);
   }
 }
-if (isMain()) main();
+if (isMain(import.meta.url, process.argv[1])) main();

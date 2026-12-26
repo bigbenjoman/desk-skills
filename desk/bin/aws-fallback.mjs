@@ -34,9 +34,9 @@
 // (DESK_CI_OVERFLOW_CAP, default 10,000), it turns it off again, the latter with an issue. Runs and
 // jobs are read with GH_TOKEN, which opens the issue; the variables, cancels and re-runs need
 // OVERFLOW_TOKEN, a fine-grained token with Variables and Actions write on that repo alone.
-import { realpathSync, readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { parseCiConfig, CI_CONFIG, ghCall, awsSet, readJobs } from './desk-ci.mjs';
 import { configValue } from './desk-env.mjs';
 import { ROWS } from './config-schema.mjs';
@@ -551,9 +551,6 @@ export function cli(args, env = process.env) {
   return 2;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try { process.exitCode = cli(process.argv.slice(2)); } catch (e) { console.error(msg(e)); process.exitCode = 2; }
 }

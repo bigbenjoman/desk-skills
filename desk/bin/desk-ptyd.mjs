@@ -31,7 +31,7 @@ import { createRequire } from 'node:module';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, sep } from 'node:path';
 import { testHome } from './endpoint-subscriptions.mjs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { AGENTS, runningVersion } from './installed.mjs';
 import { isDir, loginEnv, tilde } from './logins.mjs';
@@ -362,11 +362,7 @@ export function uninstall() {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, flag, src] = process.argv.slice(2);
   if (cmd === 'serve' && flag === undefined) await serve();
   else if (cmd === 'install' && flag === '--src' && src) process.exit(install(src));

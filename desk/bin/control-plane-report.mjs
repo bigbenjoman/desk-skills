@@ -21,8 +21,8 @@
 // Below the dollars it counts the calls that repeat: those whose recorded fingerprint of their inputs an
 // earlier call of the same caller had, and whether the verdict was the same (call-fingerprint.mjs
 // repeatVerdicts). The decider records one per call, and triage one per run (triage-runs.mjs). It only reads.
-import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { localDay } from './batch-state.mjs';
 import { CALLERS, callerOf, firstPrompt, isSubagentFile, keepRequest, requestOf, requestUsd, round6, sessionOfFile, span, table, textOf, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
@@ -364,11 +364,7 @@ export function windowOf(argv, now = Date.now()) {
   return { name: 'window', from: from.getTime(), to: now + 1 };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const window = windowOf(process.argv.slice(2));
   if (!window) { console.error('usage: control-plane-report.mjs [--since <YYYY-MM-DD> [--until <YYYY-MM-DD>]]'); process.exit(2); }
   console.log(reportText(controlPlane({ window })));

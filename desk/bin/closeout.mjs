@@ -7,9 +7,9 @@
 // (exit 1), naming the PR.
 //
 //   closeout.mjs <TICKET> [--pr <n>] [--how merged|done]
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { prState, useTicketBatch } from './batches.mjs';
 import { recordedPr } from './queue-store.mjs';
@@ -71,12 +71,7 @@ export function readCloseouts(state) {
   });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const opt = (name) => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1] ?? ''; };
   const pr = opt('--pr');

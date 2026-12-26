@@ -10,10 +10,10 @@
 //
 // Where the text comes from follows triage.sh: a tracker key from desk-jira, `issue-<n>` from gh, and
 // any other id from its ticket file under <state>/tickets/.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { stateDir, ticketKind, ghRepo } from './desk-env.mjs';
 import { inputsHash } from './not-now.mjs';
 import { collectAnswers, capBriefing } from './briefing.mjs';
@@ -120,12 +120,7 @@ export function liveChange(rec, key, opts = {}) {
   return { changed: now.hash !== rec?.inputs_hash, hash: now.hash };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--state');
   const state = at >= 0 ? args[at + 1] : stateDir();
