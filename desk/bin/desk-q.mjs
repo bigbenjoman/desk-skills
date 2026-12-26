@@ -239,8 +239,7 @@ import {
   usageOf,
   usageParts,
   verbOf,
-  whatsNewCommand,
-  whatsNewOn,
+  whatsNewCommand, whatsNewOn,
   whatsNewParts,
   wrap,
   writeHidden,
@@ -2118,8 +2117,8 @@ async function runCli(loading, [cmd, ...args]) {
   try { process.exitCode = (await loading).cli(args); } catch (e) { console.error(`desk-q ${cmd}: ${e.message}`); process.exitCode = 1; }
 }
 // `desk-q whats-new` and its opt-in, each printing what `said` answers. They read no queue.
-function whatsNew(said) {
-  try { const { text, code } = said(); (process.exitCode = code) ? console.error(text) : console.log(text); }
+function whatsNew(said, args) {
+  try { const { text, code } = said(args); (process.exitCode = code) ? console.error(text) : console.log(text); }
   catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
 }
 // The subcommands, each given the whole command line.
@@ -2138,8 +2137,7 @@ export const SUBCOMMANDS = {
   'gate-report': (argv) => runCli(import('./gate-report.mjs'), argv),
   // `desk-q cloud-vs-local`: cloud and local tickets compared per repo (cloud-compare.mjs). It writes nothing.
   'cloud-vs-local': (argv) => runCli(import('./cloud-compare.mjs'), argv),
-  'whats-new': (argv) => whatsNew(() => whatsNewCommand(argv.slice(1))),
-  'whats-new on': (argv) => whatsNew(() => whatsNewOn(argv.slice(2))),
+  'whats-new': (argv) => whatsNew(whatsNewCommand, argv.slice(1)), 'whats-new on': (argv) => whatsNew(whatsNewOn, argv.slice(2)),
   audit(argv) {
     try {
       const { text, code } = oneBuild(() => auditCommand(argv, Date.now()));
