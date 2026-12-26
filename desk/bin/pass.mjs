@@ -676,7 +676,8 @@ import {
   withUnstarted as markUnstarted,
 } from './never-started.mjs';
 import {
-  holdFields, newHolds,
+  holdFields,
+  newHolds,
   writeHoldAsks,
 } from './new-holds.mjs';
 import {
@@ -8673,9 +8674,8 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
 // are the repo's (asks.mjs), in the standing batch's folder, and one whose files are held no more goes.
 {
   const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs ${((o) => (o.who ? `${o.who}'s` : 'your'))(whoseStep(t))} merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
-  let handle = null;
-  try { handle = E.githubHandle(); } catch { handle = null; }
-  const heldAt = (n) => {
+  let handle = null; try { handle = E.githubHandle(); } catch { /* none set */ }
+  const heldAt =(n) => {
     const r = shOut('node', [join(BIN, 'gate.mjs'), 'held', String(n), '--repo', GH_REPO, ...(handle ? ['--merger', handle] : []), '--files-cache', join(DRIVER_DIR, 'pr-files.json')]);
     if (!r.ok) return null;
     try { return JSON.parse(r.out); } catch { return null; }
