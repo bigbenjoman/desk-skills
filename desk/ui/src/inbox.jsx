@@ -10,6 +10,7 @@
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRepoNames } from './boards.jsx';
 import { Icon } from './icons.jsx';
 import { AsOf, Hold, isStale, useDelay } from './loading.jsx';
 import { useNow } from './usage-figures.js';
@@ -323,18 +324,19 @@ function Select({ label, value, onChange, options }) {
   );
 }
 
-// The Inbox's tabs: every item, then one repo's, each with how many it holds. `repos` is [name, count].
+// The Inbox's tabs: every item, then one repo's, each with how many it holds. `repos` is [name, count]. A
+// count keeps room for three digits, read or not, so one that arrives or grows moves no tab after it.
 function RepoTabs({ value, onChange, repos }) {
-  const tab = (name, label, n) => (
+  const tab = (name, label, count = null) => (
     <button key={name} type="button" data-place={`filter-repo-${name}`} aria-current={value === name || undefined} onClick={() => onChange(name)}
       className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 py-2.5 text-[13px] font-medium focus-visible:-outline-offset-2 ${value === name ? 'border-primary text-foreground' : 'border-transparent text-muted-fg hover:text-foreground'}`}>
-      {label}{n != null && <> <span className="font-normal text-muted-fg tabular-nums">{n}</span></>}
+      {label}{count}
     </button>
   );
   return (
     <nav aria-label="Repos" className="flex gap-6 overflow-x-auto border-b border-border whitespace-nowrap">
       {tab('', 'All items')}
-      {repos.map(([name, n]) => tab(name, name, n))}
+      {repos.map(([name, n]) => tab(name, name, <> <span data-count="" className="min-w-[3ch] text-left font-normal text-muted-fg tabular-nums">{n}</span></>))}
     </nav>
   );
 }
@@ -1009,18 +1011,19 @@ function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
 // window), whether GitHub answered, and Check now; "Asking GitHub…" after 3 s with no list held. The list
 // is read here, not by a query of the window's, so its Try again is this screen's own read (`retry`).
 // GitHub's silence takes no Try again here: the alert under the header already offers it (Try again, or
-// Check again once signed in), and two links for one read would be one too many.
+// Check again once signed in), and two links for one read would be one too many. Its words end at the right,
+// so each form is keyed: it is drawn afresh, never moved.
 function Stamp({ data, checking, check, pending, kept, retry }) {
   const slow = useDelay(pending && !data, 3000);
   const now = useNow(1000);
-  if (checking) return <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-fg" role="status"><Ring />Checking GitHub and Jira…</span>;
-  if (!data) return slow ? <span role="status" className="text-xs whitespace-nowrap text-muted-fg">Asking GitHub…</span> : null;
+  if (checking) return <span key="checking" className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-fg" role="status"><Ring />Checking GitHub and Jira…</span>;
+  if (!data) return slow ? <span key="asking" role="status" className="text-xs whitespace-nowrap text-muted-fg">Asking GitHub…</span> : null;
   const gh = data.github;
   const at = gh && !gh.ok ? (data.settled_at ?? data.generated_at) : data.generated_at;
-  if (kept) return <span role="status"><AsOf at={at} source="Desk" failed retry={retry} /></span>;
-  if (gh && !gh.ok) return <span role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} /></span>;
+  if (kept) return <span key="kept" role="status"><AsOf at={at} source="Desk" failed retry={retry} /></span>;
+  if (gh && !gh.ok) return <span key={`github ${gh.reason}`} role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} /></span>;
   return (
-    <span role="status"><AsOf at={at} stale={isStale(at, now)}>
+    <span key={`read ${isStale(at, now)}`} role="status"><AsOf at={at} stale={isStale(at, now)}>
       <span aria-hidden="true">·</span><button type="button" onClick={check} className="text-foreground underline decoration-ring underline-offset-2">Check now</button>
     </AsOf></span>
   );
@@ -1078,7 +1081,7 @@ function LateFailures({ ids, review }) {
 // the server holds (its `inbox`), reads the list again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
 // (Desk.app's popover) opens that item, /inbox/repo/<name> (a Repos needs-you cell) the list filtered
 // to that repo. `routes` holds the screens that exist: a link to one is drawn only once it does.
-export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
+export function Inbox({ get, snapshot, sized = snapshot != null, go,path = '/inbox', routes = {} }) {
   // The list is held with the window's other reads (resources.js): the screen opened again, a new window
   // or the popover draws the last one until the server's next.
   const data = useSaved(INBOX_KEY);
@@ -1531,7 +1534,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     return () => window.removeEventListener('keydown', key);
   });
 
-  const repoNames = [...new Set([...(snapshot?.repos ?? []).filter((r) => !r.error).map((r) => r.name), ...items.map((i) => i.repo)])];
+  const repoNames = useRepoNames({ repos: (snapshot?.repos ?? []).filter((r) => !r.error) }, items, null, sized);
   const count = (f) => items.filter(f).length;
   const filters = (
     <>

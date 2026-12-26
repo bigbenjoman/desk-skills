@@ -132,6 +132,30 @@ describe('the Workers grid', () => {
     expect(screen.queryByText(/No worker is running/)).toBeNull();
   });
 
+  it('DS-1974 AC1: the repo tabs and the closing line wait for the snapshot, the tabs then keep their order, and the line waits for the list too', async () => {
+    client.clear();
+    const s = server({ workers: [worker('SV-1', { slug: 'acme__web', repo: 'web' })], ready: [], next_pass_at: null });
+    const WEB = { ...SNAP.repos[0], id: 'acme__web', slug: 'acme__web', name: 'web' };
+    const page = (snapshot, get = s.get) => <Workers path="/workers" go={vi.fn()} snapshot={snapshot} get={get} Events={s.Events} />;
+    const tabs = () => within(screen.getByRole('navigation', { name: 'Workers by repository' })).getAllByRole('button').map((b) => b.textContent);
+    const closing = () => document.querySelector('[data-capacity]');
+    const { rerender } = render(page(null));
+    await screen.findByText('SV-1');
+    expect([tabs(), closing()]).toEqual([['All workers'], null]);
+    rerender(page({ ...SNAP, repos: [...SNAP.repos, WEB] }));
+    expect(tabs()).toEqual(['All workers', 'desk-skills', 'web']);
+    const was = closing();
+    expect(was).toBeTruthy();
+    rerender(page({ ...SNAP, repos: [WEB, ...SNAP.repos], machine: { ...SNAP.machine, avail_gib: 9.5 } }));
+    expect(tabs()).toEqual(['All workers', 'desk-skills', 'web']);
+    // The figure in it pushes the links after it along, so the line is drawn afresh.
+    expect(was.isConnected).toBe(false);
+    cleanup();
+    client.clear();
+    render(page(SNAP, () => new Promise(() => {})));
+    expect(closing()).toBeNull();
+  });
+
   it('DS-1881: a repo\'s tab lists its workers alone, and the search, the stage filter and Clear filters narrow and restore them', async () => {
     const list = { workers: [worker('DS-676'), worker('DS-677', { stage: { label: '4/9 verify', at: iso(60e3) } }), worker('SV-1', { slug: 'acme__web', repo: 'web' })], ready: [], next_pass_at: null };
     const s = server(list);

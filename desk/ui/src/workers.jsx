@@ -7,7 +7,7 @@
 // POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Hold, Unanswered } from './loading.jsx';
-import { BoardHead, BoardTable, CELL, Filters, GUTTER, NoMatches, RepoLink, repoNames, RepoTabs, ROW, Tag, TextLink, useFilter } from './boards.jsx';
+import { Afresh, BoardHead, BoardTable, CELL, Filters, GUTTER, NoMatches, RepoLink, RepoTabs, ROW, Tag, TextLink, useFilter, useRepoNames } from './boards.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
@@ -380,7 +380,7 @@ function stopsMoved(stops, read) {
 const HELD_ROWS = 12;
 
 // Every repo's workers, or only `repo`'s.
-function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
+function List({ read, repo, snapshot, sized, go, get, reload, routes, Events }) {
   const now = useNow();
   const filter = useFilter('workers-filter');
   // Each stop this window ran, by worker id: { w, gone, ...its result }. A worker its stop held keeps its
@@ -408,11 +408,12 @@ function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
   const machine = snapshot?.machine;
   const expected = Math.min(HELD_ROWS, (repo ? snapshot?.repos?.find((r) => r.name === repo)?.running : machine?.running) ?? 0);
   const free = machine?.avail_gib == null ? null : `${Number(machine.avail_gib).toFixed(1)} GiB`;
+  const repos = useRepoNames(snapshot, listed, repo, sized);
   return (
     <div className="flex min-h-full flex-col">
       <BoardHead title="Workers" line={headerLine(machine, listed)} url="/api/workers" retry={reload ?? undefined} data-header-line="" />
       <div className={`flex grow flex-col gap-4 pb-6 ${GUTTER}`}>
-        <RepoTabs label="Workers by repository" all="All workers" base="/workers" repos={repoNames(snapshot, listed, repo)} current={repo} go={go} />
+        <RepoTabs label="Workers by repository" all="All workers" base="/workers" repos={repos} current={repo} go={go} />
         <Filters noun="workers" by="stage" filter={filter} groups={inRepo.map(stageOf)} n={read && !read.error ? shown.length : null} />
         {read?.error && <Unanswered error={read.error} retry={reload ?? undefined} />}
         {!read && !expected && <Hold className="h-9 w-full" />}
@@ -426,11 +427,17 @@ function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
               held={heldOf(stops[idOf(w)], listed.find((x) => idOf(x) === idOf(w)))} stopped={stopped(w)} />)}
           </BoardTable>
         )}
-        <p data-capacity="" className="m-0 text-[13px] text-muted-fg">
-          Running counts describe this snapshot. {free ? `Host headroom is ${free}.` : 'Host headroom is unknown.'}
-          {routes.health && <> <TextLink data-place="capacity" onClick={() => go('/health')}>Check capacity →</TextLink></>}
-          {routes.models && <> <TextLink data-place="routing" onClick={() => go(ROUTING)}>See what each ticket waits for →</TextLink></>}
-        </p>
+        {/* Under rows not read yet it would be pushed down as they arrive, and its links move with the figure
+            before them: it waits for both reads, and is drawn afresh when either changes. */}
+        {read && sized && (
+          <Afresh by={`${read.error} ${shown.length} ${free}`}>
+            <p data-capacity="" className="m-0 text-[13px] text-muted-fg">
+              Running counts describe this snapshot. {free ? `Host headroom is ${free}.` : 'Host headroom is unknown.'}
+              {routes.health && <> <TextLink data-place="capacity" onClick={() => go('/health')}>Check capacity →</TextLink></>}
+              {routes.models && <> <TextLink data-place="routing" onClick={() => go(ROUTING)}>See what each ticket waits for →</TextLink></>}
+            </p>
+          </Afresh>
+        )}
       </div>
     </div>
   );
@@ -808,7 +815,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
 // /workers, /workers/<repo> and /workers/<repo>/<KEY>: <repo> is the snapshot's repos[].name. A worker's view opens the
 // Start sheet on its ticket beside it (Open conversation about this worker), once the Conversations
 // route exists; forking the worker's own session is the conversation transcript's to add.
-export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
+export function Workers({ path, go, snapshot, sized = snapshot != null, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
   const [, , name, key] = path.split('/').map(decoded);
   // Read again as a worker starts, ends, pauses at a usage limit or resumes from one.
   const { read, reload } = useWorkers(get, `${snapshot?.machine?.running ?? ''}/${snapshot?.machine?.paused ?? ''}`);
@@ -828,5 +835,5 @@ export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch
       </div>
     );
   }
-  return <List read={read} repo={name || null} snapshot={snapshot} go={go} get={get} reload={reload} routes={routes} Events={Events} />;
+  return <List read={read} repo={name || null} snapshot={snapshot} sized={sized} go={go} get={get} reload={reload} routes={routes} Events={Events} />;
 }

@@ -1,6 +1,6 @@
 // The pieces the approved workspace boards share: a pane's heading, its repo tabs, the search and filter
 // over a table, the table itself, a state's tag and a link in the boards' own ink.
-import { Component, createRef } from 'react';
+import { Component, createRef, useEffect, useRef } from 'react';
 import { HeadLine, Hold } from './loading.jsx';
 import { focusPlace, refocus } from './history.jsx';
 import { useKept } from './kept.js';
@@ -36,9 +36,27 @@ export function Callout({ tone = 'warn', children, ...rest }) {
   return <div {...rest} className={`rounded-lg px-4 py-3.5 text-[13px] leading-5 ${tone === 'warn' ? 'bg-needs-bg text-needs' : 'bg-sidebar-accent text-foreground'}`}>{children}</div>;
 }
 
-// The repos a pane has tabs for: the snapshot's, then any only its rows or its path name.
-export const repoNames = (snapshot, rows = [], current = null) =>
-  [...new Set([...(snapshot?.repos ?? []).map((r) => r.name), ...rows.map((r) => r.repo), current].filter(Boolean))];
+// `rows` in the order the window already shows them (`was`, the ids drawn last), new ones after them. The
+// server lists repos, and each repo's batches, by newest pass, then by what needs you, so a changed count
+// would otherwise move the rows; each window starts from the server's own order.
+function keptOrder(rows, was, idOf) {
+  const at = new Map(was.map((id, i) => [id, i]));
+  const place = (r) => at.get(idOf(r)) ?? was.length;
+  return [...rows].sort((a, b) => place(a) - place(b));
+}
+export function useKeptOrder(rows, idOf = (r) => r.id) {
+  const was = useRef([]);
+  const out = keptOrder(rows, was.current, idOf);
+  useEffect(() => { was.current = out.map(idOf); });
+  return out;
+}
+
+// The repos a pane has tabs for: the snapshot's, then any only its rows or its path name. None until the
+// snapshot is in or known not to be coming (`sized`), since its repos go before the others.
+export function useRepoNames(snapshot, rows = [], current = null, sized = snapshot != null) {
+  const names = sized ? [...(snapshot?.repos ?? []).map((r) => r.name), ...rows.map((r) => r.repo), current] : [];
+  return useKeptOrder([...new Set(names.filter(Boolean))], (name) => name);
+}
 
 // A row's repo, which opens its Queue where the snapshot has one.
 export function RepoLink({ name, snapshot, routes, go }) {
@@ -112,8 +130,9 @@ export class Afresh extends Component {
     if (kept.place) refocus(this.box.current, kept.place);
   }
   render() {
-    const { by, children, ...rest } = this.props;
-    return <div ref={this.box} className="shrink-0"><div key={by} {...rest}>{children}</div></div>;
+    const { by, children, className = '', ...rest } = this.props;
+    // The outer element outlives each drawing, so it has no box of its own to move.
+    return <div ref={this.box} className="contents"><div key={by} className={`shrink-0 ${className}`} {...rest}>{children}</div></div>;
   }
 }
 

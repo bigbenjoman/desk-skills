@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Queue, WAITING_SHOWN } from './queue.jsx';
+import { client } from './resources.js';
 import { passAgo } from './words.js';
 import { json } from './test-server.js';
 import { ALPHA, BETA } from './two-queues.fixture.js';
@@ -190,6 +191,23 @@ describe('the Queue board', () => {
 });
 
 describe('reading the queue', () => {
+  it('DS-1974 AC1: unread, the header holds the room of what the read brings, and its passes line is drawn afresh', async () => {
+    client.clear();
+    let answer;
+    const get = vi.fn((url) => new Promise((ok) => { if (url.startsWith('/api/repos/')) answer = ok; }));
+    render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} routes={{ inbox: () => null, workers: () => null }} snapshot={{ at: ago(0), repos: [] }} get={get} />);
+    const held = document.querySelector('[data-held-button]'), passes = document.querySelector('[data-passes]'), room = document.querySelector('[data-results-room]');
+    expect([held.textContent, held.className.includes('invisible'), held.getAttribute('aria-hidden')]).toEqual(['Needs you', true, 'true']);
+    expect(room.previousElementSibling.className).toContain('min-w-44');
+    await act(async () => { answer(json({ ...queue(), controls: { workers: 4, cap: 30 } })); });
+    expect([held.isConnected, passes.isConnected, document.querySelector('[data-held-button]')]).toEqual([false, false, null]);
+    expect(screen.getByRole('button', { name: 'Needs you, in the Inbox' }).className).toBe(held.className.replace(' invisible', ''));
+    expect(document.querySelector('[data-workers]').className).toContain('min-w-44');
+    // The count fills the room held for it.
+    expect(document.querySelector('[data-results-room]')).toBe(room);
+    expect(room.textContent).toBe('9 results');
+  });
+
   it("says so when the server doesn't know the repo", async () => {
     const get = vi.fn(async () => json({ error: { code: 'repo', message: 'That is not a configured repo or batch.' } }, 404));
     render(<Queue path="/repos/acme__nope" go={vi.fn()} snapshot={{ at: ago(0) }} get={get} />);

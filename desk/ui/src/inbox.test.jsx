@@ -98,6 +98,39 @@ describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
   });
 });
 
+describe('the repo tabs while the list is read (DS-1974)', () => {
+  const tabs = () => within(screen.getByRole('navigation', { name: 'Repos' })).getAllByRole('button').map((b) => b.textContent.trim());
+  const count = (name) => repoTab(name).querySelector('[data-count]');
+
+  it('AC1 a tab holds the room of its count before it is known, and the count fills that room', async () => {
+    client.clear();
+    let answer;
+    const s = server();
+    s.hold = new Promise((ok) => { answer = ok; });
+    await open({ s });
+    const held = count('ai-agents');
+    expect([held.textContent, held.className.includes('min-w-[3ch]')]).toEqual(['', true]);
+    await act(async () => { answer(json(listOf(ITEMS))); });
+    expect(count('ai-agents')).toBe(held);
+    expect(held.textContent).toBe('10');
+  });
+
+  it('AC1 the tabs wait for the snapshot, then keep their order when a newer one ranks the repos another way', async () => {
+    client.clear();
+    window.innerWidth = 1440;
+    const s = server();
+    const page = (snap) => <Inbox get={s.get} snapshot={snap} />;
+    const { rerender } = render(page(null));
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    expect(tabs()).toEqual(['All items']);
+    rerender(page(snapshot()));
+    const first = tabs();
+    expect(first.map((t) => t.split(' ')[0])).toEqual(['All', 'studia-web', 'studia-zendesk', 'ai-agents', 'desk-skills']);
+    rerender(page(snapshot({ repos: [...snapshot().repos].reverse() })));
+    expect(tabs()).toEqual(first);
+  });
+});
+
 describe('viewing put-off items (DS-1847)', () => {
   const off = Array.from({ length: 3 }, (_, n) => item(`DS-${800 + n}`, 'desk-skills', 1, {
     put_off_at: '2026-12-21T10:00:00Z', until: '2026-12-23T17:00:00Z', entry_key: `off-${n}`,

@@ -92,6 +92,9 @@ export function workersSet({ n, running = 0, room = null, next_pass_at: next = n
   return `Workers set to ${n}. Up to ${more} more start at the next pass${next ? ` (${clock(next)})` : ''}.`;
 }
 
+// The width the stepper keeps with a cap of two digits, which its place takes while the queue is unread.
+export const WORKERS_ROOM = 'min-w-44';
+
 // The workers stepper (§5.5): each click stages a count, set STAGE_MS after the last or on Enter. 0 is a
 // pause, asked in place first. Above the repo's cap + is off.
 export function Workers({ get, id, controls, readAt }) {
@@ -139,7 +142,7 @@ export function Workers({ get, id, controls, readAt }) {
     </span>
   );
   return (
-    <div className="flex flex-col items-end gap-1" data-workers="">
+    <div className={`flex flex-col items-end gap-1 ${WORKERS_ROOM}`} data-workers="">
       <div role="group" aria-label="Workers" className="flex items-center gap-1.5 text-[13px]"
         onKeyDown={(e) => { if (e.key === 'Enter' && staged != null) { e.preventDefault(); apply(value); } }}>
         <span className="text-muted-fg">Workers</span>

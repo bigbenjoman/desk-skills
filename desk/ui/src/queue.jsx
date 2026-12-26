@@ -20,7 +20,7 @@ import { useHoverPreload } from './preload.js';
 import { inboxRepoPath, mapPath, queueName, ticketPath, workerPath } from './routes.js';
 import { stageOf, STATE, StateTag, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
-import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers } from './queue-writes.jsx';
+import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers, WORKERS_ROOM } from './queue-writes.jsx';
 import { ByRoot, useMap } from './unblock.jsx';
 import { passAgo, TICKET_KEY } from './words.js';
 
@@ -298,14 +298,18 @@ function Header({ q, readAt, name, view, setView, tab, setTab, narrowing, setNar
       <Icon name={icon} size={14} />{label}
     </button>
   );
+  const canStop = q.passes?.run_by === 'supervisor' && !off && sup.phase?.kind !== 'running';
+  const passes = q.unread ? 'unread' : `${line.text} ${canStop}`;
   return (
     <header className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <h1 className={TITLE}>{name} · Queue</h1>
-        <p className="m-0 ml-auto flex items-center gap-2 text-xs text-muted-fg">
-          <ResourceStamp className="w-auto! max-w-none!" url={queueUrl(id)} /><span data-passes="" title={line.title ?? undefined}><span className={TEXT[line.tone]}>{q.unread ? '' : line.text.slice(0, 1)}</span>{q.unread ? <Hold pending={q.pending} className="w-48 h-4">—</Hold> : line.text.slice(1)}</span>
-          {q.passes?.run_by === 'supervisor' && !off && sup.phase?.kind !== 'running' && (
-            <button type="button" onClick={sup.ask} className="rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>
+      <div className="flex items-center gap-x-4">
+        <h1 className={`${TITLE} max-w-[60%] shrink-0 truncate`} title={`${name} · Queue`}>{name} · Queue</h1>
+        {/* This line has the room the title leaves, whatever it says, and ends at the right: new words move
+            their start, so the line and the stamp before it are drawn afresh. */}
+        <p className="m-0 flex min-w-0 flex-1 items-center justify-end gap-2 text-xs text-muted-fg">
+          <ResourceStamp key={`read ${passes}`} className="w-auto! max-w-none!" url={queueUrl(id)} /><span key={passes} data-passes="" className="min-w-0 truncate" title={line.title ?? (q.unread ? undefined : line.text)}><span className={TEXT[line.tone]}>{q.unread ? '' : line.text.slice(0, 1)}</span>{q.unread ? <Hold pending={q.pending} className="w-48 h-4">—</Hold> : line.text.slice(1)}</span>
+          {canStop && (
+            <button type="button" onClick={sup.ask} className="shrink-0 rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>
           )}
         </p>
       </div>
@@ -319,7 +323,9 @@ function Header({ q, readAt, name, view, setView, tab, setTab, narrowing, setNar
         <span className="ml-auto flex gap-2">
           <button type="button" className={BTN} onClick={() => go(mapPath(id.split(':')[0]))}>Unblock map</button>
           {routes.workers && <button type="button" className={BTN} onClick={() => go('/workers')}>Workers</button>}
-          {routes.inbox && q.repo && <button type="button" aria-label="Needs you, in the Inbox" className={BTN} onClick={() => go(inboxRepoPath(q.repo))}>Needs you</button>}
+          {/* Unread, there is no repo to open, so the button's room is held and nothing can be pressed. */}
+          {routes.inbox && (q.repo ? <button type="button" aria-label="Needs you, in the Inbox" className={BTN} onClick={() => go(inboxRepoPath(q.repo))}>Needs you</button>
+            : q.unread && <span aria-hidden="true" data-held-button="" className={`${BTN} invisible`}>Needs you</span>)}
         </span>
       </div>
       <Summary data-counts="" unread={q.unread} pending={q.pending} items={countsOf(f, q.rows ?? [])} />
@@ -337,9 +343,9 @@ function Header({ q, readAt, name, view, setView, tab, setTab, narrowing, setNar
         </select>
         <span className="inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
         <span className="ml-auto flex items-start gap-4">
-          {/* Unread, the stepper's place is held, so it fills in without moving what is beside it. */}
-          {q.unread ? <Hold pending={q.pending} className="h-8 w-40" /> : q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
-          {results != null && <span className="flex h-8 items-center"><Results n={results} /></span>}
+          {/* Unread, the stepper's place and the count's are held, so both fill in without moving what is beside them. */}
+          {q.unread ? <Hold pending={q.pending} className={`h-8 ${WORKERS_ROOM}`} /> : q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
+          <span className="flex h-8 min-w-[12ch] items-center justify-end text-xs" data-results-room="">{results != null && <Results n={results} />}</span>
         </span>
       </div>}
     </header>

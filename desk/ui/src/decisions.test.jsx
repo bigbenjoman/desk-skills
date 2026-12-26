@@ -155,6 +155,39 @@ describe('Decisions', () => {
     expect(document.querySelector('[data-empty]').textContent).toBe('No decisions taken in idle since the 08:00 check-in.');
   });
 
+  it('DS-1974 AC1-2: the closing line waits for the calls, is drawn afresh when they change, and stands under a failed read', async () => {
+    const closing = () => document.querySelector('[data-closing]');
+    let answer;
+    const get = vi.fn(() => new Promise((ok) => { answer = ok; }));
+    const page = (rev) => <Decisions snapshot={{ at: at(10, 8), repos: REPOS, decisions: { rev } }} go={vi.fn()} routes={{ models: () => null }} get={get} />;
+    client.clear();
+    const { rerender } = render(page('a'));
+    expect(closing()).toBeNull();
+    await act(async () => { answer(json(TWO)); });
+    const was = closing();
+    expect(was.textContent).toMatch(/^These are the calls Desk took for you\./);
+    rerender(page('b'));
+    await act(async () => { answer(json({ ...TWO, items: TWO.items.slice(1) })); });
+    expect([was.isConnected, !!closing()]).toEqual([false, true]);
+    cleanup();
+    client.clear();
+    render(page('a'));
+    await act(async () => { answer(json({ error: { message: 'No.' } }, 500)); });
+    expect(closing()).toBeTruthy();
+  });
+
+  it('DS-1974 AC1: the repo tabs wait for the snapshot, then keep their order when a newer one ranks the repos another way', async () => {
+    const tabs = () => within(screen.getByRole('navigation', { name: 'Decisions by repository' })).getAllByRole('button').map((b) => b.textContent);
+    const page = (repos) => <Decisions snapshot={repos && { at: at(10, 8), repos }} go={vi.fn()} get={async () => json(TWO)} />;
+    const { rerender } = render(page(null));
+    await screen.findByText(/3 since/);
+    expect(tabs()).toEqual(['All decisions']);
+    rerender(page(REPOS));
+    expect(tabs()).toEqual(['All decisions', 'desk-skills', 'web']);
+    rerender(page([{ id: 'new', slug: 'new', name: 'new' }, ...[...REPOS].reverse()]));
+    expect(tabs()).toEqual(['All decisions', 'desk-skills', 'web', 'new']);
+  });
+
   it('DS-1881 AC2: opened from a health check, its repo stays selected and its evidence stays on show as both reads move on', async () => {
     let check = BROWSER;
     const get = vi.fn(async (url) => json(url === '/api/health' ? { at: at(10, 7), rows: [check] } : TWO));

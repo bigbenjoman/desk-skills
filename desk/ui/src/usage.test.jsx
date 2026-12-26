@@ -4,6 +4,7 @@ import App from './App.jsx';
 import { Usage } from './usage.jsx';
 import { level, paceOf, step, usageBadge } from './usage-figures.js';
 import { fallbackChain } from './pass.fixture.js';
+import { client } from './resources.js';
 import { stubServer } from './test-server.js';
 
 // Sunday 29 November 2026, 20:00 local: 132 h into a 7-day window that resets Tuesday 1 December at
@@ -99,6 +100,22 @@ describe('Usage & costs', () => {
     expect(window_('6 seven_day')).toEqual(['#6 Go Plus', '7 days', '22% resets Mon 06:00', 'Hold: 5-hour limit reached']);
     expect(window_('7 monthly')).toEqual(['#7 Go', 'Month', '3% resets 23 Dec', 'Room left']);
     expect(window_('5 none')).toEqual(['#5 Codex', 'Not reported', 'Unknown', 'Not used: signed out']);
+  });
+
+  it('DS-1974 AC1 the link under the windows waits for them, and is drawn afresh when they change height', async () => {
+    client.clear();
+    const link = () => screen.queryByRole('button', { name: 'Review route eligibility →' });
+    const rows = apiRows(), s = serveSubs({ rows });
+    const page = (subs) => <Usage snapshot={snapshotOf(subs)} path="/usage" get={s.get} routes={{ models: () => null }} />;
+    const { rerender } = render(page(subscriptions({ at: NOW - 60 * MIN })));
+    expect(link()).toBeNull();
+    await screen.findByRole('table', { name: 'Allowance windows' });
+    const was = link();
+    expect(was).toBeTruthy();
+    rows.pop();
+    rerender(page(subscriptions()));
+    await waitFor(() => expect(was.isConnected).toBe(false));
+    expect(link()).toBeTruthy();
   });
 
   it('DS-1884 a window nobody has read is unknown, never 0%', async () => {
