@@ -5006,7 +5006,7 @@ function stuckNote(l, repos, now) {
 // (the Queue view carries that warning).
 export function portLeaseOf(r, key, now) {
   let held;
-  try { held = peek({ env: LEASE_ENV, now: () => now }); } catch { return null; }
+  try { held = remember(['leases held', now], () => peek({ env: LEASE_ENV, now: () => now })); } catch { return null; }
   const repo = r.slug.toLowerCase();
   return held.filter((l) => {
     const h = l.kind === 'port' && leaseHolder('port', l.label);

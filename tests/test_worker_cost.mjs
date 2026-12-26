@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { logUsage, ticketCost, batchCost, batchTickets, costTable, wallTime, preflightLine, spawnEvent, wroteSince } from '../desk/bin/worker-cost.mjs';
+import { logUsage, ticketCost, batchCost, batchTickets, costTable, wallTime, preflightLine, lastSpawnStart, spawnEvent, spawnStarts, wroteSince } from '../desk/bin/worker-cost.mjs';
 import { attachArchive, archivePath, archiveDone } from '../desk/bin/queue-store.mjs';
 import { execFileSync } from 'node:child_process';
 import { parseWorkerLocation } from '../desk/bin/desk-env.mjs';
@@ -99,6 +99,15 @@ t('DS-158 AC3 a preflight with no result is unknown, not zero', costTable([{ key
 // Each run's start, model and effort, from the desk_spawn lines spawn-worker.sh writes. E-1 ran a
 // Stage 0 session with the lever off, then a resumed Stage 4b session at high in the next round.
 const start = (o) => spawnEvent({ session: 's', ...o }).trim();
+{
+  const last = (...lines) => JSON.stringify(lastSpawnStart(Buffer.from(lines.join('\n'))));
+  const a = start({ model: 'opus', effort: 'low' }), b = start({ model: 'opus', effort: 'high' });
+  const want = JSON.stringify(spawnStarts(b)[0]);
+  t('the last start in a log is found from its end', last(a, say('é'), b, say('done'), ''), want);
+  t('a later line that only quotes one is passed over', last(a, b, say(a)), want);
+  t('the first line of a log counts', last(b), want);
+  t('a log with no start has none', last(say('desk_spawn')), 'null');
+}
 log('E-1.log.round1', preflightLine({ usd: 0.1, turns: 2 }).trim(), start({ stage: '0', model: 'default', effort: 'default' }), result({ cost: 1, ms: 1000, input: 1, output: 1 }));
 log('E-1.log', start({ stage: '4b', model: 'opus', effort: 'high' }), result({ cost: 2, ms: 1000, input: 1, output: 1 }),
   start({ stage: 'resume', model: 'opus', effort: 'low' }), result({ cost: 3, ms: 1000, input: 1, output: 1 }));

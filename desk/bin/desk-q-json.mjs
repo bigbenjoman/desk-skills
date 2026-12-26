@@ -8,6 +8,7 @@ import {
   routedOpen,
 } from './batch-state.mjs';
 import { machineCap } from './borrow.mjs';
+import { buildObjects } from './build-memo.mjs';
 import {
   chargesByName,
   forCosts,
@@ -155,7 +156,7 @@ import { mergedPrs } from './queue-store.mjs';
 import { unblockLines, unblockView } from './unblock-view.mjs';
 import { windowUse } from './usage-pace.mjs';
 import { PROBE_EVERY_MS } from './usage-probe.mjs';
-import { spawnStarts } from './worker-cost.mjs';
+import { lastSpawnStart } from './worker-cost.mjs';
 import {
   readFileSync,
   statSync,
@@ -482,9 +483,9 @@ export function ticketJson(r, key, { now = Date.now() } = {}) {
   return envelope('ticket', now, { queues: queueAges([r], now) }, { ticket }, ticketParts(r, key, { now }));
 }
 
-// The last start in a worker's log (worker-cost.mjs spawnStarts): the model and effort its session started on, or null.
+// The last start in a worker's log (worker-cost.mjs lastSpawnStart): the model and effort its session started on, or null.
 function spawnOf(file) {
-  try { return spawnStarts(readFileSync(file, 'utf8')).at(-1) ?? null; } catch { return null; }
+  try { return lastSpawnStart(readFileSync(file)); } catch { return null; }
 }
 // The repo a ticket's PR is in: the one its status names (a ticket done on a PR in another repo), else
 // the repo's §0 GitHub repo, else its slug's.
@@ -551,9 +552,11 @@ function mergedAtOf(t, pr, ps) {
 }
 
 // Whether the Inbox lists row `x` itself, now or as put off: not one dropped, nor one held only behind an
-// item it lists instead (needsCount's stepRows).
+// item it lists instead (needsCount's stepRows). A build of many tickets' pages counts each batch once.
 function inInbox(r, x) {
-  const { rows, offRows } = needsCount(r);
+  const built = buildObjects();
+  const { rows, offRows } = built?.get(r.rows) ?? needsCount(r);
+  built?.set(r.rows, { rows, offRows });
   return rows.includes(x) || offRows.some((o) => o.t === x?.t);
 }
 

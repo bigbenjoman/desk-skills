@@ -162,6 +162,38 @@ t('the PR read held is preloaded, with no gh', [got.body?.source, got.body?.pr?.
   t('AC6 the one the window closed starts no model read', loads.slice(from).map((a) => a[2]?.ticket?.key ?? 'queue'), ['DS-564', 'DS-565']);
 }
 
+// ---- DS-1977 AC2: a running preload nobody waits for any more gives way to a newer one
+{
+  const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i += 1) await new Promise((r) => setTimeout(r, 10)); };
+  const from = loads.length, seen = () => loads.slice(from).map((a) => a[2]?.ticket?.key);
+  let release;
+  hold = new Promise((r) => { release = r; });
+  const left = eventStream(PORT, api('DS-564', '/pr'), { ...signed, 'X-Desk-Preload': '1' });
+  await until(() => loads.length > from);
+  hold = null; // only the first read is held
+  const next = pre(api('DS-565'));
+  await new Promise((r) => setTimeout(r, 100));
+  t('DS-1977 AC2 a preload still waited for holds the next one back', seen(), ['DS-564']);
+  left.close();
+  const answered = await Promise.race([next, new Promise((r) => setTimeout(() => r(null), 5000))]);
+  t('DS-1977 AC2 once its row is left, the next is answered without waiting for it to finish', [answered?.status ?? null, seen()], [200, ['DS-564', 'DS-565']]);
+  release();
+  await next;
+}
+
+// ---- DS-1977 AC1: the pages of a Queue's rows on screen, from one model read
+{
+  const from = loads.length, gh = ghCalls.length;
+  const pages = (keys, headers = { 'X-Desk-Preload': '1' }) => read(`/api/repos/${SLUG}/tickets?keys=${keys}`, headers);
+  const got = await pages('DS-564,DS-565,DS-999');
+  t('DS-1977 AC1 the pages asked for are answered by key, from one model read, one no batch holds left out', [got.status, Object.keys(got.body?.pages ?? {}), loads.length - from], [200, ['DS-564', 'DS-565'], 1]);
+  const still = ({ schedule, ...page }) => page; // its times move with the clock
+  t('DS-1977 AC1 each as its own read answers it', still(got.body.pages['DS-564']), still((await read(api('DS-564'))).body));
+  t('DS-1977 AC3 and runs no gh or Jira', [ghCalls.length - gh, jiraCalls.length], [0, 0]);
+  t('DS-1977 more than a screenful, or a key no queue admits, is refused', [code(await pages(Array.from({ length: P.PAGES_MAX + 1 }, (_, i) => `DS-${i}`).join(','))), code(await pages('../x'))], [[400, 'ticket'], [400, 'ticket']]);
+  t('DS-1977 only a preload may ask for them', (await pages('DS-564', {})).status, 404);
+}
+
 // ---- AC4 and AC5: the Inbox's held list preloads, and starts no needs-you list
 const box = await pre('/api/inbox?settle=0');
 t('AC4 the Inbox list held is preloaded', [box.status, box.body?.items?.map((i) => i.id)], [200, ['i1']]);
