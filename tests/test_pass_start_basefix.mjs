@@ -396,12 +396,24 @@ for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['
     j([rec.ended.map((e) => [/its resume was refused on #1 Go Plus \(.+\), which new work has moved off/.test(e[0]), e[2]]), rec.waits.length, rec.calls.length]),
     j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 0]));
 }
-// A try on an account another computer owns starts nothing: it waits while new work is on that account too,
-// and ends, spending none, once new work starts on one this computer may use.
-for (const [what, repoLogin, ends] of [['new work on the same account', LOGIN5, false], ['new work on another', LOGIN3, true]]) {
+// A try on an account another computer owns starts nothing. A Claude try waits on its own login, wherever new
+// Claude work starts, as ending it would carry its work to another Claude login. It ends, spending none, where
+// new work starts on an endpoint provider this computer may use, as an endpoint provider's own try does where
+// it starts on a Claude login.
+const GO_HELD = { n: 1, name: 'go-1', label: 'OpenCode Go', model: 'go-model', key_file: '/keys/go' };
+const GO_SUB = { tool: 'opencode-go', name: 'go-2', dir: '/keys/go-2' };
+for (const [what, repoLogin, ends, over = {}] of [
+  ['new work on the same account', LOGIN5, false],
+  ['new work on another Claude login', LOGIN3, false],
+  ['new work on an endpoint provider', null, true, { repoSub: { go: GO_SUB } }],
+  ['new work on an endpoint provider whose account is held too', null, false, { repoSub: { go: GO_SUB }, held: ['/keys/go-2'] }],
+  ['an endpoint provider\'s try, new work on a Claude login', LOGIN3, true, { go: GO_HELD }],
+  ['an endpoint provider\'s try, new work on a held Claude login', LOGIN5, false, { go: GO_HELD }],
+]) {
   const { state, wt } = dirs();
-  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
-  const { ctx, rec } = limitCtx(state, bf, repoLogin, { poolHeld: (l) => (l.dir === LOGIN5.dir ? 'another computer owns it' : null) });
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, ...(over.go ? { go: over.go } : {}) };
+  const heldDirs = [LOGIN5.dir, GO_HELD.key_file, ...(over.held ?? [])];
+  const { ctx, rec } = limitCtx(state, bf, repoLogin, { poolHeld: (l) => (heldDirs.includes(l.dir) ? 'another computer owns it' : null), ...(over.repoSub ? { repoSub: over.repoSub } : {}) });
   await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped for the maintenance window', clear: {} });
   t(`DS-1894 AC1 a try whose account another computer owns, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}, with nothing started`,
     j([rec.ended.map((e) => e[2]), rec.waits.length, rec.calls.length]), j(ends ? [[{ usage_moved: true }], 0, 0] : [[], 1, 0]));
