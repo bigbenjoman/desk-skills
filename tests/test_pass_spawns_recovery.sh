@@ -32,7 +32,9 @@ const a = process.argv.slice(2);
 if (a[0] === 'set' && a.includes('state=running') && existsSync('$T/refuse-running-' + a[1])) { console.error('queue.json is locked by pid 1, past its 200ms wait'); process.exit(1); }
 process.exit(spawnSync(process.execPath, ['$B/queue.mjs', ...a], { stdio: 'inherit' }).status ?? 1);
 EOF
+# While $T/lock-at-setup exists, setup fails and the queue is locked from then on.
 cat > "$T/desk/bin/setup-worktree.sh" <<EOF
+if [ -e "$T/lock-at-setup" ]; then mkdir -p "\$DESK_QUEUE.lock"; echo $$ > "\$DESK_QUEUE.lock/pid"; echo "FAIL: no such branch"; exit 1; fi
 mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
 EOF
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
@@ -106,6 +108,12 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-752 and the next pass starts it at Stage 0, moving the file aside then" \
   'grep -qx "RR-5 resume= stage=" "$T/rr-spawns" && [ "$(spawns_of RR-5)" = 1 ] && [ -f "$T/state-rr/resume/RR-5.json.old" ]'
 q set RR-5 state=done session_id=null
+# A park the spawn loop makes is written as the pass ends: refused then, its ticket still waits.
+q add RR-7; q set RR-7 state=triaged lane=A branch=fix/RR-7
+touch "$T/lock-at-setup"; out=$(DESK_QUEUE_LOCK_WAIT_MS=200 node "$B/pass.mjs" 2>&1); rm -f "$T/lock-at-setup"; rm -rf "$DESK_QUEUE.lock"
+check "DS-1965 AC5 a park refused as the pass ends is that ticket's reason on the why-idle line" \
+  '[ "$(field RR-7 state)" = "\"triaged\"" ] && echo "$out" | grep -q "RR-7: queue write refused, not recorded — park" && echo "$out" | grep -q "why idle: .*RR-7: its queue write was refused, so its park was not recorded: the queue is locked by pid" && ! echo "$out" | grep -q "no reason recorded"'
+q set RR-7 state=done
 
 # ---- DS-662: a deep test lock queue holds new workers and resumes into Stage 4 ------------------------
 # The ps stub prints $T/ps.out: two wrappers wait on the test lock with no profile (1 slot x 2), one

@@ -59,7 +59,7 @@ check "DS-1827 AC1 the next pass's decision record has SD-1 started, and no room
 check "pass soft deadline: its heartbeat records when the supervisor kills it, about the limit after the pass, so its batch reads live until then" \
   'node -e "const b = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const d = Date.parse(b.until) - Date.parse(b.pass); process.exit(d > 1100e3 && d <= 1200e3 ? 0 : 1)" "$T"/state-sd/orchestrators/*.json'
 
-# ---- DS-1965: an environment outage (every preflight check unanswered, and a probe start failing too)
+# ---- An environment outage (every preflight check unanswered, and a probe start failing too)
 # stops the spawn loop at the first ticket, and is the reason given for it and for the one never reached.
 export DESK_QUEUE="$T/queue-eo.json" DESK_AUTOPILOT_STATE="$T/state-eo"
 mkdir -p "$T/state-eo/logs"

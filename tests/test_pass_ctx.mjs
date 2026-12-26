@@ -145,7 +145,7 @@ const fakeWriter = ({ direct = false, refuse = null } = {}) => {
   t('DS-1855 AC3 a start refused at a vendor\'s limit names that hold, each ticket it stopped, and that the loop ended there', j(ctx.idleLogin()), j({ why: ctx.loginHeld, keys: ['ABC-2', 'ABC-1'], stopped: true }));
 }
 
-// DS-1965: a start turned back keeps its ticket's reason, which the why-idle line gives.
+// A start turned back keeps its ticket's reason, which the why-idle line gives.
 {
   const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => fakeWriter(), run: () => null, flushLines: () => [] });
   const args = ['set', 'ABC-1', 'state=running'];
@@ -154,6 +154,27 @@ const fakeWriter = ({ direct = false, refuse = null } = {}) => {
   t('DS-1965 AC5 and the refused write is its reason', j(ctx.turnedBack), j({ 'ABC-1': 'its queue write was refused, so no worker was started: the queue is locked' }));
   turnBack(ctx, 'ABC-2', 'why');
   t('DS-1965 each ticket keeps its own reason', j(Object.keys(ctx.turnedBack)), j(['ABC-1', 'ABC-2']));
+}
+// A park, drop or finish the queue refused leaves its ticket waiting, so the refusal is its reason. A
+// refused write of any other field, or one back to waiting, gives none.
+{
+  const reasons = (writer, act, run = () => null) => {
+    const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => writer, run, flushLines: () => [] });
+    act(ctx);
+    return j(ctx.turnedBack);
+  };
+  const why = 'the queue is locked';
+  const lost = [['park', 'ABC-1', '--act', 'requeue', 'why'], ['set', 'ABC-2', 'state=done', 'park=null'], ['set', 'ABC-3', 'stage=2/9'], ['set', 'ABC-4', 'state=triaged'], ['set-batch', 'gate=null'], ['front', 'ABC-5']];
+  t('DS-1965 AC5 a park or finish lost at a flush is its ticket\'s reason, and no other lost write is',
+    reasons({ ...fakeWriter(), flush: () => ({ ok: false, why, lost }) }, (c) => c.flushQueue()),
+    j({ 'ABC-1': `its queue write was refused, so its park was not recorded: ${why}`, 'ABC-2': `its queue write was refused, so its state=done was not recorded: ${why}` }));
+  t('DS-1965 AC5 a drop queue.mjs refused is its ticket\'s reason',
+    reasons(fakeWriter({ direct: true }), (c) => c.q('drop', 'ABC-1'), () => ({ status: 1, stdout: '', stderr: `x\n${why}` })),
+    j({ 'ABC-1': `its queue write was refused, so its drop was not recorded: ${why}` }));
+  t('DS-1965 AC5 a state=done the writer refused is its ticket\'s reason', reasons(fakeWriter({ refuse: why }), (c) => c.q('set', 'ABC-1', 'state=done')),
+    j({ 'ABC-1': `its queue write was refused, so its state=done was not recorded: ${why}` }));
+  t('DS-1965 AC5 a refused write of another field is none', reasons(fakeWriter({ refuse: why }), (c) => c.q('set', 'ABC-1', 'stage=2/9')), '{}');
+  t('DS-1965 AC5 nor is a write that was made', reasons(fakeWriter(), (c) => { c.q('park', 'ABC-1', 'why'); c.flushQueue(); }), '{}');
 }
 
 console.log(fails ? `\n${fails} failure(s)` : '\nall passed');

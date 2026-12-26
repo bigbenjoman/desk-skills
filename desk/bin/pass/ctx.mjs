@@ -5,6 +5,7 @@ import {
   LEDGER_BY_ENV,
   MISSED_PREFIX,
 } from '../queue-ledger.mjs';
+import { CAPACITY_FROM } from '../queue-writer.mjs';
 import { cutText } from '../cut-text.mjs';
 import { causedReport } from './causes.mjs';
 import { spawnSync } from 'node:child_process';
@@ -29,6 +30,14 @@ export function startNotRecorded(ctx, args, what, why) {
   return false;
 }
 
+// What queue write `args` would have recorded that takes its ticket out of waiting (a park, a drop, or a
+// set to another state), else null: a refused write of any other field leaves nothing to explain.
+function leavesWaiting([cmd, , ...rest]) {
+  if (cmd === 'park' || cmd === 'drop') return cmd;
+  const state = cmd === 'set' ? rest.findLast((p) => p.startsWith('state=')) : null;
+  return state && !CAPACITY_FROM.includes(state.slice('state='.length)) ? state : null;
+}
+
 // One queue.mjs command from release `bin` as its own process, the ticket ledger naming the pass as its
 // writer: -> spawnSync's result. `more()` is what each run adds to its environment (child-reads.mjs childEnv).
 export const queueCommand = (bin, more = () => ({})) => (args) => spawnSync('node', [join(bin, 'queue.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...more(), [LEDGER_BY_ENV]: 'pass' } });
@@ -43,6 +52,12 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // the next pass, nobody's. A line reaches either only through `report.say(cause, line)` (pass/causes.mjs).
   const report = causedReport({ advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], waits: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] });
   const notes = [];
+  const turnedBack = {};
+  // A refused write that leaves its ticket waiting is that ticket's reason (turnBack).
+  const stillWaits = (args, why) => {
+    const what = leavesWaiting(args);
+    if (what) turnBack({ turnedBack }, args[1], `its queue write was refused, so its ${what} was not recorded: ${String(why).split('\n').pop()}`);
+  };
   const queue = () => writer().view();
   // Writes every change applied since the last write, in one locked write. A change another writer
   // made to the same field since is kept, and the report names the ticket and field; when the lock is
@@ -50,6 +65,7 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   const flushQueue = () => {
     const r = writer().flush();
     report.failed.push(...flushLines(r));
+    if (!r.ok) for (const args of r.lost) stillWaits(args, r.why);
     return r;
   };
   // A command the writer does not apply in memory runs as queue.mjs, after the changes before it are
@@ -66,7 +82,9 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // reporting a refusal: -> { ok, out }, out being the refusal when not ok.
   const qTry = (args) => {
     const a = writer().apply(args);
-    return a.direct ? qRun(args) : a.ok ? a : { ok: false, out: a.why };
+    const r = a.direct ? qRun(args) : a.ok ? a : { ok: false, out: a.why };
+    if (!r.ok) stillWaits(args, r.out);
+    return r;
   };
   // A queue write that is refused (the queue locked past its wait, a bad value) goes in the report as
   // a failure naming the ticket and the change: the pass carries on as if it had been made, so silence
@@ -99,7 +117,7 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // read the first time it is needed (pass/cloud-advance.mjs).
   return {
     state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
-    repoCheck: null, noLoginWhy: null, loginHeld: null, subscriptionHolds: [], slowStartWait: false, loginRefused: [], heldKeys: [], limitStop: null, turnedBack: {}, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
+    repoCheck: null, noLoginWhy: null, loginHeld: null, subscriptionHolds: [], slowStartWait: false, loginRefused: [], heldKeys: [], limitStop: null, turnedBack, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
     uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, uploadFaults: [], selfTested: false, nudgeWindow: null,
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },

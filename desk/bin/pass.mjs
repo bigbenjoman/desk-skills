@@ -10232,6 +10232,7 @@ if (!DRY) {
 
 PASS_CLOCK.mark('verdict'); // -------------------------------------------------------------
 // The decisions are pass/report.mjs verdictOf, decideVerdict and decideVerdictLines.
+if (!DRY) flushQueue(); // first, so a park or finish the queue refuses is read as its ticket still waiting
 const qEndFrom = Date.now(); // when the wait graph's first queue was read (keepReadyOrder)
 const qEnd = queue();
 const verdictSnap = {

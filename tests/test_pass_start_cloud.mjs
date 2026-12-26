@@ -184,7 +184,7 @@ calls();
 
 // DS-1480: a session starts only in the repo's own environment. Without one, a first session goes back to
 // wait for a local worker, placed here and saying why, and claude --cloud is never run.
-// DS-1965 AC2: the reason such a ticket has where no local worker takes it that pass.
+// The reason such a ticket has where no local worker takes it that pass.
 const handedBack = (key, why) => j({ [key]: `not started in the cloud, since ${why}, so it waits to start on this computer` });
 const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 'location=auto', 'requeued_at=<at>', `start_place=${j({ where: 'local', why, at: '<at>' })}`]]);
 {
