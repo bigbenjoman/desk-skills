@@ -128,7 +128,7 @@ const TABLES = {
     basis: optional(must(oneOf(...BASES))), harness_version: optional(may(text)), run: optional(must(localRun)), caveat: optional(must(oneOf(true))) } },
 };
 const keyPart = (r, k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null);
-const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));
+export const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));
 // Whether `now` may be the record `old` was: the same key, bar a field `old` had not learned.
 const stillIs = (table, now, old) => TABLES[table].key.every((k) => same(keyPart(now, k), keyPart(old, k)) || (old[k] === null && old.missing?.[k] !== 'not_applicable'));
 const tablesOf = (s) => Object.keys(TABLES).map((name) => [name, Array.isArray(s?.[name]) ? s[name].filter(isObject) : []]);
@@ -282,28 +282,34 @@ function putNext(dir, owner, was, snapshot, accounts, now) {
   return rev;
 }
 // Puts what `make` gives in force as `owner`'s next revision: make(a copy of the snapshot in force, or an
-// empty one; every record a revision has held) under the writer's lock. It is for evidence, so its entitlements
-// are not checked against the subscriptions file again. One that changes nothing writes nothing.
+// empty one; every record a revision has held; the account hash each pool was published for) under the writer's
+// lock. Its entitlements are checked against the subscriptions file, as publish does, only where `subs` gives it:
+// evidence changes none. One that changes nothing writes nothing.
 //   -> { rev, changed, problems }, rev null when refused
-export function amend(owner, make, { usage, now = Date.now() } = {}) {
+export function amend(owner, make, { usage, subs = null, now = Date.now() } = {}) {
   return writing(owner, usage, (dir) => {
     const was = revisionNow(dir, owner);
     if (was.state === 'unreadable') throw new Error(`the revision in force cannot be read, so its ids cannot be kept: ${was.why}`);
     const before = was.body?.snapshot ?? { v: 1, owner, ...Object.fromEntries(Object.keys(TABLES).map((k) => [k, []])) };
-    const next = make(structuredClone(before), was.body ? everRecorded(was.body) : []);
+    const next = make(structuredClone(before), was.body ? everRecorded(was.body) : [], { ...was.body?.accounts });
     if (same(next, before)) return { rev: was.pin?.rev ?? null, changed: false, problems: [] };
-    const problems = snapshotProblems(next, owner, { was: was.body ?? null });
-    return problems.length ? { rev: null, changed: false, problems } : { rev: putNext(dir, owner, was, next, {}, now), changed: true, problems };
+    const problems = snapshotProblems(next, owner, { subs, was: was.body ?? null });
+    return problems.length ? { rev: null, changed: false, problems }
+      : { rev: putNext(dir, owner, was, next, subs ? poolAccounts(next.entitlements, subs) : {}, now), changed: true, problems };
   });
 }
 
+// The `source` of an entitlement the daily build made from a tool's own model list (models-routes.mjs).
+export const BUILT_SOURCE = 'tool model list';
 // What `owner`'s revision in force says is theirs: each subscription it entitles a route to, as `<kind> <name>`, and
-// the account each one's pool was published for, hashed (accountHash), where it could be read then.
+// the account each one's pool was published for, hashed (accountHash), where it could be read then. With `built`
+// false, leaving out what the daily build made (BUILT_SOURCE): it covers each login no one had claimed that day,
+// which does not prove whose the login is.
 //   -> { names: Set, accounts: Set }, or null where the revision cannot be read
-export function claimsOf(owner, { usage } = {}) {
+export function claimsOf(owner, { usage, built = true } = {}) {
   const got = revisionNow(checkedDir(owner, usage), owner);
   if (got.state === 'unreadable') return null;
-  const mine = got.body?.snapshot.entitlements ?? [];
+  const mine = (got.body?.snapshot.entitlements ?? []).filter((e) => built || e.source !== BUILT_SOURCE);
   return { names: new Set(mine.map((e) => `${e.subscription.kind} ${e.subscription.name}`)), accounts: new Set(mine.map((e) => got.body.accounts[e.pool_id]).filter(Boolean)) };
 }
 
