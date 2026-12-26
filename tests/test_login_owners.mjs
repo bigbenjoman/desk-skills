@@ -1,4 +1,4 @@
-// suite: each Claude account's owner and this computer's owner rule (DS-1837)
+// suite: each Claude account's owner and this computer's owner rule
 // layer: L2
 // covers: desk/bin/login-owners.mjs desk/bin/logins.mjs desk/bin/machine.mjs desk/bin/desk-env-cli.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/day-keys.mjs
 // The Owners table in subscriptions.md, the machine profile's login-owners row, and what desk-env
@@ -69,7 +69,7 @@ t('a day that is not real does not read', /until= wants a day/.test(M.loginOwner
 t('machine set refuses a rule that does not read', M.benchSettingError('login-owners', 'owner=work owners=x') != null, true);
 t('machine set takes the rule', M.benchSettingError('login-owners', RULE), null);
 
-// ---- AC2: both owners before the day, only this computer's own on and after it ---------------------
+// ---- both owners before the day, only this computer's own on and after it --------------------------
 const before = O.poolingOf(RULE, at(2027, 1, 3, 23));
 t('AC2 before 4 Jan 2027 both owners are permitted', JSON.stringify(before.permitted), JSON.stringify(['work', 'personal']));
 t('AC2 before it pooling has not ended', before.ended, false);
@@ -80,12 +80,12 @@ t('AC2 personal is permitted before and not after', [before.permitted.includes('
 t('AC2 the line says the pooling ended', O.ruleLine(on), 'Pooling ended on Mon 4 Jan 2027: this computer\'s repos may draw only on work subscriptions, this computer\'s own.');
 t('AC2 the line before it says until when', O.ruleLine(before), 'Pooled until Mon 4 Jan 2027: this computer\'s repos may draw on work and personal subscriptions; from then, only on work subscriptions, this computer\'s own.');
 
-// ---- AC3: a subscription with no owner is never permitted, and is named ----------------------------
+// ---- a subscription with no owner is never permitted, and is named ---------------------------------
 let subs = L.readSubscriptions(env.DESK_SUBSCRIPTIONS);
 t('AC3 every Claude account with no owner is named once: work2 is the work account\'s second folder', JSON.stringify(O.unowned(subs).map(O.unownedName)),
   JSON.stringify(['#1 (work@example.test)', '#3 (me@example.test)']));
 
-// ---- AC1: owner set on a subscription, shown by desk-env -------------------------------------------
+// ---- owner set on a subscription, shown by desk-env ------------------------------------------------
 let r = deskEnv('subscription', 'owner', '1', 'work');
 t('AC1 desk-env subscription owner sets it', r.status, 0);
 t('AC1 it says whose the account is', r.stdout.trim().split('\n').at(-1), '#1 claude work: work@example.test is owned by work');
@@ -104,13 +104,13 @@ t('with no rule set, subscription list says nothing of pooling', /Pooled|Pooling
 r = deskEnv('logins', 'set', 'claude', 'home', 'unused');
 t('another write keeps the Owners table', /^\| `me@example\.test` \| `personal` \|$/m.test(subsText()), true);
 
-// ---- AC4: two folders on one account are one account with one owner --------------------------------
+// ---- two folders on one account are one account with one owner -------------------------------------
 subs = L.readSubscriptions(env.DESK_SUBSCRIPTIONS);
 const [w1, w2] = L.numbered(subs).filter((s) => s.name === 'work' || s.name === 'work2');
 t('AC4 the second folder on the work account has the work owner', [L.ownerOf(subs, w1), L.ownerOf(subs, w2)].join(), 'work,work');
 t('AC4 and no subscription is left with no owner', O.unowned(subs).length, 0);
 
-// ---- AC3 again, with a rule: the needs-you item --------------------------------------------------
+// ---- no owner, with a rule: the needs-you item ---------------------------------------------------
 const NY = await import(join(BIN, 'needs-you.mjs'));
 const batch = { slug, name: slug, repo: slug, stateDir: join(T, 'state'), q: { tickets: {} }, rows: [], prs: [] };
 profile(RULE);
@@ -136,7 +136,7 @@ profile(RULE);
 r = deskEnv('subscription', 'list');
 t('AC3 subscription list names it as not permitted', r.stdout.includes('No owner, so not permitted for pooling: #3 (me@example.test).'), true);
 
-// ---- AC1, AC2: desk-q's Usage ---------------------------------------------------------------------
+// ---- desk-q's Usage -------------------------------------------------------------------------------
 deskEnv('subscription', 'owner', '3', 'personal');
 const Q = await import(join(BIN, 'desk-q-model.mjs'));
 process.env.NO_COLOR = '1';
@@ -164,7 +164,7 @@ t('AC1 a pinned row shows its own account\'s owner, not the one its folder is si
 account(HOMEL, 'me@example.test');
 writeFileSync(env.DESK_SUBSCRIPTIONS, beforePin);
 
-// ---- AC5: the login a start picks is the one it picks with no owners or rule ------------------------
+// ---- the login a start picks is the one it picks with no owners or rule -----------------------------
 const pick = (s) => { const d = L.roleDefault(s, 'coding'); const c = L.repoSubscription(s, { value: 'default', source: 'default' }); return `${d?.name} ${c.login?.name}`; };
 const withOwners = L.readSubscriptions(env.DESK_SUBSCRIPTIONS);
 t('AC5 the coding default and the default Claude login are the same with owners and a rule set', pick(withOwners), pick({ ...withOwners, owners: [] }));

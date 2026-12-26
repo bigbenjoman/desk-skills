@@ -389,7 +389,7 @@ t('vendor order refuses another word, reading as go,codex', `${/"kimi" is not a 
 t('vendor-fallback is an on/off lever', benchSettingError('vendor-fallback', 'yes') != null && benchSettingError('vendor-fallback', 'on') == null, true);
 t('vendor-fallback-order is checked as the order', benchSettingError('vendor-fallback-order', 'go,go') != null && benchSettingError('vendor-fallback-order', 'codex') == null, true);
 t('a hand-edited order row is a profile problem', profileProblems({ sizing: { 'vendor-fallback-order': { value: 'claude' } } }).some((p) => /the order reads as go,codex/.test(p)), true);
-// AC3: a profile still holding the removed paused-login-move row is told it is ignored, and why
+// A profile still holding the removed paused-login-move row is told it is ignored, and why
 // (desk-env machine detect prints these lines); it is no profile problem.
 {
   const held = { sizing: { 'paused-login-move': { value: 'on' }, 'job-tokens': { value: 'on' } } };

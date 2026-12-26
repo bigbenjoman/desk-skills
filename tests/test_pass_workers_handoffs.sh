@@ -53,7 +53,7 @@ check "DS-155 AC4 the briefing holds the key, criteria, branch, lane, verificati
 check "DS-155 AC4 and nothing else: no field the briefing does not hold, and no sibling notes" '! brief H-1 | grep -q "SCRATCH-FIELD" && ! brief H-1 | grep -q "SIBLING-NOTE"'
 check "DS-155 the handoff session's briefing still carries the binding answer" 'brief H-1 | grep -q "use the blue widget"'
 
-# DS-1870 AC1: a session killed just after it printed its handoff leaves a process in its wrapper's group:
+# A session killed just after it printed its handoff leaves a process in its wrapper's group:
 # no new session starts on the branch, and the ticket keeps its handoff and old session, until it has ended.
 handing H-90; hfile H-90 4b "typecheck: pass"; mkdir -p "$T/state-h/workers"
 hlog H-90 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_HANDOFF: 4b')"

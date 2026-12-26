@@ -396,7 +396,7 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('issue-1490 a fix worker paused on the repo\'s login holds the batch', j(['usage-hold', 'usage-stop'].map((x) => types(pausedHeld).includes(x))), '[true,true]');
   t('issue-1490 and says it stalled', pausedHeld.some((a) => a.type === 'report' && a.list === 'stalled'), true);
   t('issue-1490 and the worker is reported paused', pausedHeld.some((a) => a.type === 'report' && a.list === 'paused'), true);
-  // AC1: a fix worker that exited at a weekly limit on a login new work has moved off (the repo's
+  // A fix worker that exited at a weekly limit on a login new work has moved off (the repo's
   // subscription changed) waits for that login's reset: its try is never ended so a new one starts on
   // another Claude login. Its limit holds nothing else, as it is not on the repo's login.
   const weekly = `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: Math.floor(NOW / 1000) + 4 * 86400 } })}\n`;
@@ -417,7 +417,7 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1219 negative: a dry run writes no stop row', types(sync(snap({ base_fix: running }, { dry: true, repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 })).includes('stop-row'), false);
   t('DS-1057 AC4 the batch shows a usage item naming the limit', own.some((a) => a.type === 'report' && a.list === 'stalled' && a.line.includes('weekly')), true);
   t('DS-1057 AC4 and its line names the limit, not a try still merging', j([lines(own).some((l) => l.includes('is merging')), lines(own).some((l) => l.includes('exited at the weekly usage limit') && l.includes('on login login-4') && l.includes(', and no other login takes new work: it resumes its own session there once the limit lifts'))]), '[false,true]');
-  // AC1: an epic PR review or promotion check try gone at a limit on a login new work moved off waits
+  // An epic PR review or promotion check try gone at a limit on a login new work moved off waits
   // there too.
   for (const kind of ['review', 'checks']) {
     const prTry = { ...running, tries: [{ kind, try: 1, head: HEAD, pr: 300 }] };

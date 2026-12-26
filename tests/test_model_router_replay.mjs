@@ -68,7 +68,7 @@ const both = Array.from({ length: 40 }, (_, i) => kase(i + 1, i % 2 ? kimiRan : 
   t('a cost nobody recorded leaves heads per pound unknown, never cheaper', [free.heads_per_gbp.value, free.heads_per_gbp.interval, round(free.heads_per_hour.value)], [null, null, round(40 / 60)]);
 }
 
-// ---- AC3: what cannot be compared ----------------------------------------------------------------
+// ---- what cannot be compared ---------------------------------------------------------------------
 {
   const r = replayReport(evidence({ cases: both })), auto = r.cohorts[0].policies.auto_router;
   t('AC3 a comparator never run has no figure and no claim', [auto.verdict, auto.figures, auto.missing, auto.queue], ['not_comparable', null, { not_run: 40 }, { delay_min: null, idle_min: null }]);
@@ -106,7 +106,7 @@ const both = Array.from({ length: 40 }, (_, i) => kase(i + 1, i % 2 ? kimiRan : 
   t('evidence with no ticket is a report of none', renderReplay(replayReport(evidence({ cases: [] }))).some((l) => /No ticket started in the window/.test(l)), true);
 }
 
-// ---- AC2: the simulation -------------------------------------------------------------------------
+// ---- the simulation ------------------------------------------------------------------------------
 const job = (id, ready, route, minutes) => ({ id, cohort: 'story M', ready: ready * MIN, route, ms: minutes * MIN });
 const shut = (provider, from, until, kind) => ({ provider, from: from * MIN, until: until === null ? null : until * MIN, kind });
 const ran = (runs) => runs.map((r) => [r.id, r.from / MIN, r.to / MIN, r.cut]);

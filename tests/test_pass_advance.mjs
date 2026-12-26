@@ -115,7 +115,7 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1553 its processes are read only once every other sign is missing', j(types(as)), j(['session-procs', 'set', 'report']));
   const handedOff = advance(locked(snap(ticket('NS', { running_at: OLD, handoff_stage: '4b' }), null)), { 'session-procs': 0 });
   t('DS-1553 a handoff that never came up waits for its stage again', j(sets(handedOff)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', 'handoff=pending']));
-  // DS-1870: a session started from a checkpoint goes back to the build it took over, held, never to triaged.
+  // A session started from a checkpoint goes back to the build it took over, held, never to triaged.
   const codex = { name: 'own', codex: { n: 4, name: 'pro' } };
   const taken = (by) => ({ checkpoint_from: { by, session: 'sid-build', login: codex } });
   const point = advance(locked(snap(ticket('NS', { running_at: OLD, ...taken('sid-NS') }), null)), { 'session-procs': 0 });
@@ -842,7 +842,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('and once a probe succeeds, spawns go ahead', j(lines(us({ stored, preLogin: repo }, { lifted: true }))), j(['the weekly usage limit lifted (a probe call succeeded): spawns and resumes go ahead']));
   t('one on another login no longer holds the batch', j(lines(us({ stored, preLogin: other }))), j(['the weekly usage limit on login work no longer holds the batch, as this repo\'s subscription is another: spawns go ahead']));
   const moved = us({ tickets: { M: { key: 'M', state: 'triaged', session_id: 's', login_move: { from: 'work' } }, N: { key: 'N', state: 'parked', login_move: {} } } });
-  // AC1: a started worker at a limit on a login that is not the repo's subscription is never moved
+  // A started worker at a limit on a login that is not the repo's subscription is never moved
   // to another Claude login: it waits for its own login's reset, without holding the batch. One on the
   // default stays paused at the default's limit, holding the batch.
   const asked = [];
@@ -874,7 +874,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
       j([types(stay).filter((x) => ['move-login', 'usage-hold', 'lifted'].includes(x)), stay.find((a) => a.type === 'keep-holds')?.keys, lines(stay, 'paused')]),
       j([[], ['A', 'C'], [`A on the 5-hour usage limit until ${resetText(at.resetsAt)}, then it resumes`, `C on the 5-hour usage limit until ${resetText(at.resetsAt)}, then it resumes`]]));
   }
-  // AC2: a worker paused on a Claude login an older desk used as the fallback waits there too,
+  // A worker paused on a Claude login an older desk used as the fallback waits there too,
   // whether the login is retired by its stored `fallback` row or by the ticket's row (login.fallback).
   const spare = { dir: '/home/.claude-logins/spare', name: 'spare' };
   const toDefault = [];

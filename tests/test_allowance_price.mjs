@@ -22,32 +22,32 @@ const reading = (over = {}) => ({ five_hour: null, seven_day: null, at: NOW, non
 const weekly = (used, left = MID, over = {}) => reading({ seven_day: win(used, left), ...over });
 const price = (r, s) => allowancePrice(r, NOW, s);
 
-// --- AC1 -------------------------------------------------------------------------------------------
+// --- the price: free when the week will end under its line -----------------------------------------
 t('AC1 a plan projected to end its week at 40% is free', price(weekly(0.2)).share, 0);
 t('AC1 the record holds the use, its projection and the line it was judged against', price(weekly(0.2)).windows.seven_day,
   { used: 0.2, projected: 0.4, reserve: 0.65, share: 0, resets_at: '2026-12-07T00:00:00.000Z' });
 t('AC1 use is carried forward from when it was read, not from now', price({ ...weekly(0.2), at: NOW - 3 * H }).windows.seven_day.projected, 0.4148);
 
-// --- AC2 -------------------------------------------------------------------------------------------
+// --- the price as use rises ------------------------------------------------------------------------
 const rising = Array.from({ length: 101 }, (_, i) => price(weekly(i / 100)).share);
 t('AC2 the price never falls as use rises', rising.every((s, i) => i === 0 || s >= rising[i - 1]), true);
 t('AC2 it is nothing at the foot of the band, half way up inside it and the full API price at the line', [0.25, 0.2875, 0.325].map((u) => price(weekly(u)).share), [0, 0.5, 1]);
 t('AC2 past the line, used up included, it stays at the API price', [0.6, 1].map((u) => price(weekly(u)).share), [1, 1]);
 
-// --- AC3 -------------------------------------------------------------------------------------------
+// --- which window sets the price -------------------------------------------------------------------
 const both = (five, seven) => { const p = price(weekly(seven, MID, { five_hour: win(five, 2.5 * H) })); return [p.share, p.window]; };
 t('AC3 the short window is the dearer: it sets the price and is named', both(0.3, 0.2), [0.6667, 'five_hour']);
 t('AC3 the weekly window is the dearer', both(0.1, 0.3), [0.6667, 'seven_day']);
 t('AC3 at the same price the window nearer its line is named', [both(0.1, 0.2), both(0.2, 0.1)], [[0, 'seven_day'], [0, 'five_hour']]);
 
-// --- AC4 -------------------------------------------------------------------------------------------
+// --- the line near a reset -------------------------------------------------------------------------
 // Projected to end the week at 70% either way: past the usual line, short of the late one.
 const at70 = (left) => price(weekly(0.7 * (1 - left / (7 * DAY)), left));
 t('AC4 in the week\'s last 36 hours the reserve line is higher and the price lower', [at70(37 * H), at70(36 * H)].map((p) => [p.windows.seven_day.reserve, p.share]), [[0.65, 1], [0.85, 0]]);
 t('AC4 a weekly plan with little left near its reset is still at the API price', price(weekly(0.84, 12 * H)).share, 1);
 t('AC4 the short window, always within 36 hours of its reset, keeps the usual line', price(weekly(0.1, MID, { five_hour: win(0.1, H) })).windows.five_hour.reserve, 0.65);
 
-// --- AC5 -------------------------------------------------------------------------------------------
+// --- no price, and why -----------------------------------------------------------------------------
 const why = (r) => { const p = price(r); return [p.share, p.why]; };
 t('AC5 no reading', [why(null), why(reading())], [[null, 'no_reading'], [null, 'no_reading']]);
 t('AC5 a reading at the oldest usable age prices, one past it does not', [why({ ...weekly(0.1), at: NOW - 4 * H }), why({ ...weekly(0.1), at: NOW - 4 * H - 1 })], [[0, null], [null, 'reading_too_old']]);
@@ -59,7 +59,7 @@ t('a window reset since a recent reading counts as unused', [why(weekly(0.9, -60
 t('... but not since a reading too old to use', why({ ...weekly(0.9, -60_000), at: NOW - 5 * H }), [null, 'reading_too_old']);
 t('a window one minute old is projected as if an hour old', price(weekly(0.1, MID, { five_hour: win(0.02, 5 * H - 60_000) })).windows.five_hour.projected, 0.1197);
 
-// --- AC6 -------------------------------------------------------------------------------------------
+// --- two plans that can run one model --------------------------------------------------------------
 t('AC6 of two plans that can run one model, the mostly unused one is cheaper', [price(weekly(0.05)).share, price(weekly(0.95)).share], [0, 1]);
 
 // --- Codex readings ----------------------------------------------------------------------------------
@@ -96,7 +96,7 @@ t('the policy\'s own settings price it', priced(snap(weekly(0.05), checkPolicy({
 t('a policy whose allowance settings are not sound is invalid', checkPolicy({ ...block, allowance: { band: 2 } }).invalid, 'allowance');
 t('a policy with none given takes the defaults', loaded.policy.allowance, { ...ALLOWANCE_DEFAULTS });
 
-// --- AC7 -------------------------------------------------------------------------------------------
+// --- the price changes no pick ---------------------------------------------------------------------
 const picks = (s) => { const { eligibility, control, jev } = recommend({ policy: loaded, snapshot: s, fallback: OPUS, work: 'build' }); return { eligibility, control, jev }; };
 t('AC7 a dear plan and a free one get the same eligibility and recommendations', picks(dear), picks(cheap));
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');

@@ -150,7 +150,7 @@ const pushed = (calls) => calls.filter((c) => c.includes('push')).length;
     j(Array(2).fill(j([[[12, 'ERROR: HTTP 502']], false]))));
 }
 
-// AC1:a session with no PR and nothing pushed, named idle, whose login is at its limit. It waits
+// A session with no PR and nothing pushed, named idle, whose login is at its limit. It waits
 // for that reset, neither nudged, parked nor called stuck, and then has its full waits from it.
 const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
 const idleRun = (record, { hold = null, dry = false } = {}) => {
@@ -197,7 +197,7 @@ const acted = ({ rec, report: r }) => `${rec.q.length} ${r.parked.length} ${r.st
   t('DS-1838 AC1 and so is a session never held', ends(idleRun(past, { dry: true })), '[true]');
 }
 
-// AC1:a fix try out to a session quiet past its window at its login's limit is a usage-reset wait.
+// A fix try out to a session quiet past its window at its login's limit is a usage-reset wait.
 {
   const { ctx, rec } = cloudCtx(stateDir(), { view: { number: 12, state: 'OPEN', headRefOid: 'x', comments: [], reviews: [] } });
   const until = new Date(Date.now() + 3600e3).toISOString();

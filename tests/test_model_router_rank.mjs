@@ -99,7 +99,7 @@ const says = (r) => [r.route, r.basis, r.reason, r.missing];
 const row = (r, routeName) => r.ranked.find((x) => x.route === routeName);
 const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.reasons ?? null;
 
-// ---- AC6: the candidates -----------------------------------------------------------------------------
+// ---- the candidates ----------------------------------------------------------------------------------
 {
   const names = BASE.routes.length ? modelsCandidates(BASE).map((c) => c.route) : null;
   t('AC6 the candidates are the Models data\'s routes a plan covers, not the policy\'s one, with no retired model and none on no plan', names, [OPUS, SONNET, SOL]);
@@ -112,7 +112,7 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   t('AC6 with no Models data there is no candidate, whatever the policy lists', says(rank({ data: { ...readEconomics(join(T, 'state'), { dir: join(T, 'empty'), now: NOW }) } })), [null, 'hold', 'models_absent', []]);
 }
 
-// ---- AC1: every route that passes the hard checks is scored --------------------------------------------
+// ---- every route that passes the hard checks is scored -------------------------------------------------
 {
   const r = rank();
   t('AC1 every route that passes is scored, the cheapest expected build first', [says(r), r.ranked.map((x) => x.route)], [[SOL, 'score', 'lowest_expected_cost', []], [SOL, OPUS, SONNET]]);
@@ -137,7 +137,7 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   t('AC1 none left is a hold', says(rank({ use: 1, sol: 1, over: { requirements: { ...block().requirements, harnesses: ['claude-code'] } } })), [null, 'hold', 'none_eligible', []]);
 }
 
-// ---- AC2: the figures and their dates ------------------------------------------------------------------
+// ---- the figures and their dates -----------------------------------------------------------------------
 {
   const f = ready().figures;
   t('AC2 the score, price, time and allowance are recorded with their dates', f.routes[OPUS], { route_id: id(21),
@@ -154,7 +154,7 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   t('AC2 a coding score is never the chance of passing: another score changes neither the chance nor the ranking', picked(rank({ data: swapped })), picked(rank()));
 }
 
-// ---- AC3: difficulty -------------------------------------------------------------------------------------
+// ---- difficulty ------------------------------------------------------------------------------------------
 {
   const easy = rank({}, { projection: small }), hard = rank({}, { projection: medium });
   t('AC3 the same routes, an easy ticket and a harder one: another route comes first', [easy.route, hard.route], [SONNET, SOL]);
@@ -164,7 +164,7 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   t('AC3 XS and S tickets are one difficulty, counted together', row(rank({ results: both }, { projection: small }), OPUS).chance.tickets, 20);
 }
 
-// ---- AC4: a figure that is missing -------------------------------------------------------------------------
+// ---- a figure that is missing ------------------------------------------------------------------------------
 {
   const without = (i) => modelsData({ figures: { ...FIGURES, 'claude-sonnet-5-5 medium': FIGURES['claude-sonnet-5-5 medium'].map((v, k) => (k === i ? null : v)) } });
   for (const [i, name] of ['coding_index', 'price', 'time'].entries()) {
@@ -195,7 +195,7 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   t('AC4 a route that has never passed is known to, and comes last', [never.route, never.basis, never.ranked.map((x) => x.score != null)], [SONNET, 'score', [true, false, false]]);
 }
 
-// ---- AC5: Jev ------------------------------------------------------------------------------------------------
+// ---- Jev -----------------------------------------------------------------------------------------------------
 {
   const jev = (value, confidence) => ({ status: 'assessed', complexity: { value, confidence }, ambiguity: { value: 0.3 }, verifiability: { value: 0.8 } });
   const { policy } = load(block());
@@ -207,7 +207,7 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   }
 }
 
-// ---- the policy, and AC7 ---------------------------------------------------------------------------------------
+// ---- the policy, and what loads the ranking --------------------------------------------------------------------
 for (const [name, e] of [['an unknown field', { speed: 1 }], ['a negative value of time', { value_of_time_gbp_per_hour: -1 }], ['a rate that is text', { allowance_rate: '1' }], ['an order that names no route', { order: ['opus'] }],
   ['a route twice in the order', { order: [OPUS, OPUS] }], ['handling that is no name', { data_handling: { claude: 1 } }], ['null', null]]) t(`policy invalid: ${name}`, checkPolicy(block({}, { economics: e })).invalid, 'economics');
 t('a policy without the block is checked to the fields it had, so its digest is as it was', Object.keys(load(block(null)).policy), ['requirements', 'candidates', 'rules', 'threshold', 'allowance']);

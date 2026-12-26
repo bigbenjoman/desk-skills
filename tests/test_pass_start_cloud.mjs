@@ -291,7 +291,7 @@ const fix = { try: 1, of: 3, kind: 'review', pr: 12 };
   t('DS-1856 its next step is a policy wait, not a failed send retry', rec.waits[0]?.[0], 'step');
 }
 
-// AC1: a session on a login at its limit is sent nothing until that login's reset, and never given up on
+// A session on a login at its limit is sent nothing until that login's reset, and never given up on
 // for a writer on another Claude login: the try stays queued for its own session.
 {
   const { ctx, rec } = cloudCtx(stateDir(), { cloudLoginPast: () => 'login main is at the weekly usage limit' });
@@ -300,7 +300,7 @@ const fix = { try: 1, of: 3, kind: 'review', pr: 12 };
   t('AC1 and sends nothing', `${rec.running.length} ${calls().length}`, '0 0');
   t('AC1 said as waiting for the usage reset, naming its limit', j([rec.waits[0]?.[0], rec.waits[0]?.[1].includes('login main is at the weekly usage limit') && rec.waits[0]?.[1].endsWith('It stays queued for that session until the limit lifts')]), j(['usage-reset', true]));
 }
-// AC2: a session an older desk started on a Claude fallback login, not at a limit, is kept as any other
+// A session an older desk started on a Claude fallback login, not at a limit, is kept as any other
 // is: it waits on the adapter's hold, not given up on for a new writer. tests/test_pass_spawns_cloud.sh,
 // which lifts that hold, checks that the try is then sent on the session's own login.
 {

@@ -62,12 +62,12 @@ stopped(){
   limit_event "$(( $(date +%s) + 3600 ))"; age_log
   echo "$on $(( $(date +%s) + 3600 ))" > "$LIM"
 }
-# AC1: a conflict fix try gone at its login's limit, while new work starts on another login, waits for
+# A conflict fix try gone at its login's limit, while new work starts on another login, waits for
 # that login's reset: its try is never ended so a new one starts on another Claude login.
 logins default b; stopped m1conflict conflict; pass
 check "AC1 a conflict try gone at b's limit, the default with room, waits on b rather than ending" \
   '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = sid-old ] && [[ "$out" == *"exited at the 5-hour usage limit until "*" on login b (session sid-old): it resumes its own session there once the limit lifts"* ]] && [[ "$out" != *"which new work has moved off"* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
-# AC1, for an epic PR review try: it waits on b too, and once b's limit lifts its own session resumes there.
+# An epic PR review try waits on b too, and once b's limit lifts its own session resumes there.
 logins default b; stopped m1review review; pass
 check "AC1 review: a review try gone at b's limit, the default with room, waits on b rather than ending" \
   '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = sid-old ] && [[ "$out" == *"epic PR review try 1 of 2 in "*" exited at the 5-hour usage limit until "*" on login b (session sid-old): it resumes its own session there once the limit lifts"* ]] && [[ "$out" != *"which new work has moved off"* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'

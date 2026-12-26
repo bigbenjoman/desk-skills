@@ -184,7 +184,7 @@ const { threw, calls } = withNoIo(() => {
     t('DS-1315 AC8 a resume on a Codex build is a park-ask, saying why', `${r.verdict.type} ${/a Codex build on #4 Codex Pro cannot resume its session/.test(r.verdict.line)}`, 'park-ask true');
     t('DS-1315 AC8 with no slot, login, setup or start: neither Codex nor Claude is launched',
       types(r.actions).filter((x) => ['take-slot', 'take-cloud-slot', 'login', 'setup', 'start', 'place'].includes(x)).length, 0);
-    // DS-1870: only a checkpoint takes such a build on, as a new session on a login picked for it, never a resume.
+    // Only a checkpoint takes such a build on, as a new session on a login picked for it, never a resume.
     const point = (extra, over) => step(snap(ticket('A', { resume: 'pending', worktree: '/wt/A', checkpoint: { session: 's' }, ...extra }), { resume: true }), { fresh: false, ...over });
     const approved = point(codex);
     t('DS-1870 AC2 a Codex build with a checkpoint starts from it, on a login picked for its checkpoint',

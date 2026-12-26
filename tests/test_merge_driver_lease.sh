@@ -90,7 +90,7 @@ check "AC3 a record at an older head does not stop a merge at the current one" '
 fresh shadow; record merged "session other"; go
 check "AC4 in shadow it merges as before, and the lease log records a would-refuse naming the earlier path" '[ "$(merged)" = 501 ] && [ "$(jq -r "select(.event == \"would-refuse\") | .holders[0].label" "$LLOG")" = "session other" ]'
 
-# ---- DS-1893: a run's claim on the PR's branch ----------------------------------------------------------
+# ---- a run's claim on the PR's branch -------------------------------------------------------------------
 # claim <branch>: a held claim on <branch>, taken at an earlier commit and before its PR was known.
 claim(){
   mkdir -p "$DESK_LEASE_DIR/claims"
