@@ -8,8 +8,8 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CONFIG, FIX, GO_LOGIN, GO_MODEL, HANDOFF, LIVE, NEW, ONE, QF, REFUSE, RESUME, TP, TP_LOGIN, TP_MODEL, add, calls, credits, crowd, end, env, goKey,
-  later, machineRows, on, out, pass, queue, setMachineRows, started, state, t, tpKey, world,
+  CONFIG, FIX, GO_LOGIN, GO_MODEL, HANDOFF, LIVE, NEW, ONE, QF, REFUSE, RESUME, TP, TP_LOGIN, TP_MODEL, add, calls, credits, crowd, end, env, fallback,
+  goKey, later, machineRows, on, out, pass, queue, setMachineRows, started, state, t, tpKey, world,
 } from './token_pass_pin_setup.mjs';
 
 // Tickets refused in their start give their slot back: a handoff and a fix try at their recorded provider's limit.
@@ -52,6 +52,22 @@ const report = { spawnedNone: () => idleLine() !== '' && !out.includes('no reaso
   await later('active', { 'P-3': [TP_LOGIN, RESUME] }, () => oneSlot('Y-1'));
   t('a resume the pin itself refuses keeps its slot, as new work would meet the same limit', [queue().tickets['P-3'].state, calls('P-3').length, started('Y-1'), calls('Y-1')], ['triaged', 1, ['triaged', null], []]);
   rmSync(REFUSE);
+}
+// Tickets with a PR open and no stage to resume, which only their start finds to be the pin's work, while the pin is
+// out of credit.
+{
+  const PR = [GO_LOGIN, { result: { pr: 9 } }];
+  const crowded = async (keys, on) => {
+    await later('exhausted', Object.fromEntries(keys.map((k) => [k, PR])), () => { fallback(on); add('Y-1'); writeFileSync(QF, JSON.stringify({ ...queue(), concurrency: keys.length })); });
+    const seen = [started('Y-1')];
+    { const q = queue(); q.tickets['Y-1'].state = 'done'; q.tickets['Y-2'] = NEW('Y-2'); writeFileSync(QF, JSON.stringify(q)); }
+    await pass();
+    return [...seen, started('Y-2'), keys.map((k) => [queue().tickets[k].state, calls(k)])];
+  };
+  for (const keys of [['M-1'], ['M-1', 'M-2']]) {
+    t(`new work moved off the pin: ${keys.length} such ticket(s) in as many slots give them back to new work, pass after pass`, await crowded(keys, 'on'), [['running', 'plus'], ['running', 'plus'], keys.map(() => ['triaged', []])]);
+  }
+  t('with new work not moved, nothing starts', await crowded(['M-1'], 'off'), [['triaged', null], ['triaged', null], [['triaged', []]]]);
 }
 // The accounts the subscriptions spend, some another computer's: a session there starts nothing here.
 {
