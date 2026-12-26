@@ -856,7 +856,7 @@ try {
       // Sentry API path, handing it the token on stdin, so only curl's output is printed.
       const approved = args.includes('--approved');
       const rest = args.filter((a) => a !== '--approved');
-      const isApi = (is('api') || rest[0] === 'api') && rest.length === 2 && /^(?![/-])(?!.*\.\.)(?!.*:\/\/)\S+$/.test(rest[1]);
+      const word = 'api', isApi = (is(word) || rest[0] === word) && rest.length === 2 && /^(?![/-])(?!.*\.\.)(?!.*:\/\/)\S+$/.test(rest[1]);
       if (rest.length ? !isApi : approved) { console.error('usage: desk-env.mjs sentry [api [--approved] <path under /api/0/>]'); process.exit(2); }
       const s = sentryConfig();
       for (const p of s.problems) console.error(`desk-env sentry: ${p}`);
