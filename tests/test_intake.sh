@@ -2198,7 +2198,7 @@ sofar=$(sed -E 's/\([0-9]+s\)$/(t)/' "$T/admit.out")
 release SL-2; wait "$pid"; rc=$?
 out=$(sed -E 's/\([0-9]+s\)$/(t)/' "$T/admit.out")
 check "DS-507 AC2: each line is printed in order while the run is still going" '[ "$running" -eq 0 ] && [ "$sofar" = "$(printf "%s\n" "triage: started SL-1 (1/4 running)" "triage: started SL-2 (2/4 running)" "triage: done SL-1 lane A (t)" "triage: SL-1 made 0 model calls" "admitted SL-1 by ben into batch b1 (lane A, size S)" "triage: started SL-3 (2/4 running)" "triage: done SL-3 lane A (t)" "triage: SL-3 made 0 model calls" "waiting: SL-3 for blocker SL-2" "triage: started SL-4 (2/4 running)" "triage: done SL-4 lane C (t)" "triage: SL-4 made 0 model calls" "not admitted SL-4: lane C: needs a plan")" ]'
-check "DS-507 AC2: the rest follows when the blocker ends, a final summary last, and nothing is printed twice" '[ $rc -eq 11 ] && [ "$out" = "$(printf "%s\n" "$sofar" "triage: done SL-2 lane A (t)" "triage: SL-2 made 0 model calls" "admitted SL-2 by ben into batch b1 (lane A, size S)" "admitted SL-3 by ben into batch b1 (lane A, size S), held behind SL-2" "the supervisor'\''s next tick picks them up" "summary: 3 of 4 admitted, 1 not admitted (t)")" ]'
+check "DS-507 AC2: the rest follows when the blocker ends, a final summary last, and nothing is printed twice" '[ $rc -eq 11 ] && [ "$out" = "$(printf "%s\n" "$sofar" "triage: done SL-2 lane A (t)" "triage: SL-2 made 0 model calls" "admitted SL-2 by ben into batch b1 (lane A, size S)" "admitted SL-3 by ben into batch b1 (lane A, size S), held behind SL-2" "the supervisor'\''s next tick picks them up" "summary: 3 of 4 admitted, 1 not admitted: SL-1 SL-2 SL-3 admitted; SL-4 not admitted (t)")" ]'
 # An epic's children are triaged in its feature batch, and each says so while the epic is still starting.
 # SC-3's triage in the feature batch ends only once the test has read what was said so far.
 rec SC-1 A '"type":"Epic","branch":"feat/SC-1-lines"'; epicget SC-1; rec SC-2 A; rec SC-3 A
@@ -2266,7 +2266,7 @@ out=$(DESK_MEM_AVAIL_GB=64 admit SJ-1 SJ-2 --by ben); rc=$?; ungate
 check "DS-507 AC2: a ticket's triage that ends while another joins a batch says so at once" \
   '[ $rc -eq 0 ] && grep -qx "triage: started SJ-1 in batch SC-1" <<< "$out" && [ "$(sed -n "/^triage: done SJ-2 /,\$p" <<< "$out" | grep -c "^triage: done SJ-1 ")" = 1 ] && grep -q "^admitted SJ-2 " <<< "$out"'
 rec JS-1 A; pool 1; out=$(admit JS-1 --by ben --json)
-check "DS-507 AC2: --json stays one object, holding the same lines" '[ "$(wc -l <<< "$out" | tr -d " ")" = 1 ] && [ "$(node -e "console.log(JSON.parse(process.argv[1]).lines.at(-1).replace(/ \(\d+s\)$/, \"\"))" "$out")" = "summary: 1 of 1 admitted" ]'
+check "DS-507 AC2: --json stays one object, holding the same lines" '[ "$(wc -l <<< "$out" | tr -d " ")" = 1 ] && [ "$(node -e "console.log(JSON.parse(process.argv[1]).lines.at(-1).replace(/ \(\d+s\)$/, \"\"))" "$out")" = "summary: 1 of 1 admitted: JS-1 admitted" ]'
 for k in DA DB DC DD; do rec "$k" A; done
 pool TODO; out=$(DESK_MEM_AVAIL_GB=64 admit DA DB DC DD --by ben); rc=$?
 check "DS-507 AC3: with Triage concurrency left TODO, one triage runs at a time" '[ $rc -eq 0 ] && [ "$(most)" = 1 ] && [ "$(grep -c "^triage: started D[ABCD] (1/4 running)$" <<< "$out")" = 4 ]'
@@ -2474,5 +2474,48 @@ check "DS-1136 AC4: a by-hand admission, which fills what triage drafted, says s
   'grep -q "^RH-3 1 .* fills=1$" "$T/triage.admission" && grep -q "^RH-2 1 .* fills=0$" "$T/triage.admission"'
 check "DS-1136: an admission naming no base leaves its triage on the batch's own base (no DESK_TRIAGE_BASE)" \
   'grep -qx "RH-3 standing base=none free=0" "$T/triage.base" && grep -qx "RH-2 standing base=none free=0" "$T/triage.base"'
+
+# ---- DS-1563: an admit never ends without a summary --------------------------------------------------
+# ~/.claude/desk/bin is a link to the current release, and an install can move it while an admit's modules
+# load. Release a's first import moves the link to release b, so the move always lands in that window.
+last(){ tail -n 1 <<< "$out" | sed -E 's/ \([0-9]+s\)$//'; }
+RL="$T/rel"; mkdir -p "$RL/releases/a/bin" "$RL/releases/b/bin"
+for r in a b; do cp "$T/bin/intake.mjs" "$T/bin/triage.sh" "$RL/releases/$r/bin/"; done
+cat > "$RL/releases/a/bin/cut-text.mjs" <<EOF
+import { renameSync, symlinkSync } from 'node:fs';
+symlinkSync('releases/b', '$RL/.next'); renameSync('$RL/.next', '$RL/current');
+export * from '$B/cut-text.mjs';
+EOF
+for r in a b; do link_bin "$T/bin" "$RL/releases/$r/bin"; done
+ln -s releases/a "$RL/current"; ln -s current/bin "$RL/bin"
+rec FL-1 A; out=$(cd "$T/repo" && node "$RL/bin/intake.mjs" admit FL-1 --by ben 2>&1); rc=$?
+check "DS-1563 an admit whose release is replaced while it loads still admits, and says so" \
+  '[ "$(readlink "$RL/current")" = releases/b ] && [ $rc -eq 0 ] && [ "$(qget tickets.FL-1.state)" = triaged ] && [ "$(last)" = "summary: 1 of 1 admitted: FL-1 admitted" ]'
+out=$(node --input-type=module -e "import { isMain } from '$B/is-main.mjs'; const u = 'file://$RL/releases/a/bin/intake.mjs';
+console.log([isMain(u, '$RL/bin/intake.mjs'), isMain(u, '$RL/gone/intake.mjs'), isMain(u, '$RL/bin/queue.mjs'), isMain(u, '$B/intake.mjs'), isMain(u, undefined)].join(' '))")
+check "DS-1563 only the same script, in this release or another, reads as the one started" '[ "$out" = "true true false false false" ]'
+
+rec NS-1 A; rec NS-2 A
+echo "{\"pid\":$$,\"since\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" > "$T/state/intake.lock"
+out=$(admit NS-1 NS-2 --by ben); rc=$?
+check "DS-1563 AC1: with another intake holding the lock, the summary names each ticket and the exit is 11" \
+  '[ $rc -eq 11 ] && grep -q "^intake: skipped, another intake is running (pid $$)" <<< "$out" && [ "$(last)" = "summary: 0 of 2 admitted, 2 not admitted: NS-1 NS-2 not admitted" ]'
+rm -f "$T/state/intake.lock"
+out=$(admit NS-1 --base feat/nope); rc=$?
+check "DS-1563 AC1: so does a call that admits nothing before any triage" '[ $rc -eq 11 ] && grep -q "^admits nothing: " <<< "$out" && [ "$(last)" = "summary: 0 of 1 admitted, 1 not admitted: NS-1 not admitted" ]'
+out=$(admit NS-1 --assign maybe); rc=$?
+check "DS-1563 AC1: so does a call refused for a flag" '[ $rc -eq 11 ] && grep -q "^intake: --assign wants yes or no" <<< "$out" && [ "$(last)" = "summary: stopped before it finished, 0 of 1 admitted: NS-1 not reported admitted" ]'
+mv "$T/state/intake.json" "$T/intake.kept"; mkdir "$T/state/intake.json"
+out=$(admit NS-1 --by ben); rc=$?
+check "DS-1563 AC1: so does an admit that crashes" '[ $rc -eq 11 ] && grep -q "EISDIR" <<< "$out" && [ "$(last)" = "summary: stopped before it finished, 0 of 1 admitted: NS-1 not reported admitted" ]'
+rmdir "$T/state/intake.json"; mv "$T/intake.kept" "$T/state/intake.json"
+# Jira does not have the ticket yet: the read by key fails, and so does its triage, which reads it again.
+rec NS-3 A; touch "$T/get/NS-3.fails" "$T/recs/NS-3.fails"; : > "$T/jira.calls"
+out=$(admit NS-3 --by ben); rc=$?
+check "DS-1563 AC2 AC3: a ticket Jira does not return yet is read by key, not search, said so, and ends on a summary" \
+  '[ $rc -eq 11 ] && grep -q "^get NS-3 " "$T/jira.calls" && ! grep -q "^search " "$T/jira.calls" && grep -qx "NS-3 could not be read from Jira by its key (desk-jira get): its triage reads it again" <<< "$out" && [ "$(last)" = "summary: 0 of 1 admitted, 1 not admitted: NS-3 not admitted" ]'
+rm -f "$T/get/NS-3.fails" "$T/recs/NS-3.fails"
+out=$(admit NS-3 --by ben); rc=$?
+check "DS-1563 AC3: admitted again once Jira has it, it is in" '[ $rc -eq 0 ] && [ "$(last)" = "summary: 1 of 1 admitted: NS-3 admitted" ]'
 
 finish
