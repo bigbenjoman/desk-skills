@@ -4,7 +4,7 @@
 // A scratch repo with one interrupted build's worktree, its queue, config and subscriptions under a
 // throwaway HOME. The answers go through needs-you.mjs record and the real queue.mjs; no worker, provider
 // or GitHub is reached.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
@@ -119,7 +119,7 @@ refuses('a session nothing says has ended', 'its last session is not known to ha
 refuses('a worktree on another branch', 'not its branch', { edit: (w) => git(w.worktree, 'checkout', '-q', '-b', `other-${w.key}`) });
 refuses('a worktree that is gone', 'no longer exists', { edit: (w) => rmSync(w.worktree, { recursive: true }) });
 refuses('no recipient', 'approve names who may take it: approve work', { action: 'approve' });
-refuses('a recipient that is no login here', 'nobody is not one of this computer\'s logins', { action: 'approve nobody' });
+refuses('a login the pass does not run on, on a repo that codes on Codex', 'new sessions here start on work, not spare', { action: 'approve spare' });
 refuses('a test summary of two lines', 'no test summary of one line', { said: 'one\ntwo' });
 refuses('the decider', 'only a person approves a checkpoint', { more: { by: 'decider' } });
 {
@@ -130,8 +130,16 @@ refuses('the decider', 'only a person approves a checkpoint', { more: { by: 'dec
   t('AC2 a process still running the session refuses it', live.line.includes(`pid 71 still runs session ${w.tk.session_id}`), true);
   t('AC2 so does one working in its worktree', approve({ users: () => [{ pid: 72 }] }).line.includes('pid 72 works in its worktree'), true);
   t('AC2 neither runs a queue command', calls.length, 0);
-  const moved = approveCheckpoint({ slug, stateDir: state, q: {} }, w.tk, { to: 'work', queue: () => ({ ok: false, out: 'its state is running now' }), reads: { rows: () => [], users: () => [] } });
-  t('AC2 a ticket moved on since it was read is refused with the queue\'s reason', j([moved.ok, moved.line]), j([false, 'not approved: its state is running now. Nothing was changed.']));
+}
+// A pass or another answer changed the ticket after the approval read it: the real queue.mjs refuses the write.
+for (const [field, change] of [['state', { state: 'running' }], ['session_id', { session_id: 'sid-later' }], ['park.since', { park: { question: 'later', since: '2026-12-02T00:00:00.000Z' } }]]) {
+  const w = world();
+  writeFileSync(queue, j({ version: 1, batch: 'shop-batch', concurrency: 1, tickets: { [w.key]: { ...w.tk, ...change } } }));
+  const before = text();
+  const run = (args) => { const r = spawnSync('node', [join(import.meta.dirname, '../desk/bin/queue.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, DESK_QUEUE: queue } }); return { ok: r.status === 0, out: r.stderr || r.stdout }; };
+  const res = approveCheckpoint({ slug, stateDir: state, q: {} }, w.tk, { to: 'work', queue: run, reads: { rows: () => [], users: () => [] } });
+  t(`AC2 a ticket whose ${field} moved on since it was read is refused, saying so`, !res.ok && res.line.includes(`${w.key}'s ${field} is `) ? '' : res.line, '');
+  t(`AC2 a ticket whose ${field} moved on is left as it is`, text() === before, true);
 }
 {
   config('');
@@ -141,13 +149,14 @@ refuses('the decider', 'only a person approves a checkpoint', { more: { by: 'dec
 
 // ---- who the item names: the login a new session starts on
 {
-  const k = { login: { name: 'own', codex: { name: 'pro' } } };
-  t('AC1 a repo that codes on Codex names the login the build\'s start recorded', j(recipientFor(slug, k)), j({ name: 'own', pinned: false }));
+  const k = { login: { name: 'own', codex: { name: 'pro' } } }, ran = { slug, q: { pass: { login: 'spare' } } };
+  const names = () => j([recipientFor(ran, k), recipientFor({ slug, q: {} }, k)]);
+  t('AC1 a repo that codes on Codex names the login its last pass ran on, else the one the build\'s start recorded', names(), j(['spare', 'own']));
   subscriptions(null);
-  t('AC1 a repo on a Claude subscription names its login', j(recipientFor(slug, k)), j({ name: 'work', pinned: true }));
+  t('AC1 a repo on a Claude subscription names its login', names(), j(['work', 'work']));
   refuses('a login new sessions do not start on', 'new sessions here start on work, not spare', { action: 'approve spare' });
   rmSync(process.env.DESK_SUBSCRIPTIONS);
-  t('AC1 with no subscriptions file it names the login the build\'s start recorded', j(recipientFor(slug, k)), j({ name: 'own', pinned: false }));
+  t('AC1 with no subscriptions file it names the login its last pass ran on, else the build\'s', names(), j(['spare', 'own']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

@@ -5,7 +5,6 @@
 // writes nothing.
 import { uptime } from 'node:os';
 import { APPROVAL_MAX_MS, checkpointRefusal, checkpointWriter, newCheckpoint, worktreeUsers } from './checkpoint.mjs';
-import { claudeLogins } from './claude-logins.mjs';
 import { codingPinOf, repoConfigValue, subscriptionsPath } from './desk-env.mjs';
 import { handoffTarget } from './handoff.mjs';
 import { readSubscriptions, repoSubscription } from './logins.mjs';
@@ -25,32 +24,29 @@ export function approvalArgs(id, text) {
   return { to, tests };
 }
 
-// Who a new session of ticket `t` in repo `slug` starts on, as an approval names it (pass/start-login.mjs
-// checkpointPick): { name, pinned }. `pinned` is false where that is the pass's own login (a repo that
-// codes on Codex, or one with no subscriptions file): this process cannot read it, so `name` is the one
-// the build's own start recorded, null with none.
-export function recipientFor(slug, t) {
+// Who a new session of ticket `t` in batch `r` starts on, as an approval names it (pass/start-login.mjs
+// checkpointPick), or null. On a repo that codes on Codex, or one with no subscriptions file, that is the
+// pass's own login: the one its last pass recorded, else the one the build's own start did.
+export function recipientFor(r, t) {
   const subs = readSubscriptions(subscriptionsPath());
-  const s = repoSubscription(subs, codingPinOf(null, subs, slug));
-  if (s.go) return { name: s.go.name, pinned: true };
-  if (s.codex || (!subs.exists && s.source === 'default')) return { name: t.login?.name ?? null, pinned: false };
-  return { name: s.login?.name ?? null, pinned: true };
+  const s = repoSubscription(subs, codingPinOf(null, subs, r.slug));
+  if (s.go) return s.go.name;
+  if (s.codex || (!subs.exists && s.source === 'default')) return r.q?.pass?.login ?? t.login?.name ?? null;
+  return s.login?.name ?? null;
 }
 
 // Why no session of `to` would take ticket `t`, or null.
-function recipientRefusal(slug, t, to) {
-  const on = recipientFor(slug, t);
-  if (!to) return `approve names who may take it: approve ${on.name ?? '<login>'}`;
-  if (on.pinned) return on.name === to ? null : `new sessions here start on ${on.name ?? 'no login now'}, not ${to}`;
-  const known = [...new Set([on.name, ...claudeLogins().map((l) => l.name)].filter(Boolean))];
-  return known.includes(to) ? null : `${to} is not one of this computer's logins (${known.join(', ')})`;
+function recipientRefusal(r, t, to) {
+  const on = recipientFor(r, t);
+  if (!to) return `approve names who may take it: approve ${on ?? '<login>'}`;
+  return on === to ? null : `new sessions here start on ${on ?? 'no login now'}, not ${to}`;
 }
 
 // The item: approving it is recommended, and says what that does. `need`, `note` and `more` (the actions
 // after approve and resume) are the parked item's own.
 export function checkpointItem(r, t, { need, note, more }) {
   let to = null;
-  try { to = recipientFor(r.slug, t).name; } catch { /* unreadable subscriptions: the person names the login */ }
+  try { to = recipientFor(r, t); } catch { /* unreadable subscriptions: the person names the login */ }
   return { kind: 'parked', need, note, actions: [
     [`approve${to ? ` ${to}` : ''}`, `hands its last commit to one new session on ${to ?? 'the login you name'}, which carries on from there and is given nothing else of the interrupted one. It is refused, with nothing changed, if the branch has moved, the worktree holds uncommitted work or the old session may still be running, and it lasts ${HOURS} hours`,
       `${to ? '' : 'approve "<login>"; '}add "<test summary>" to say what was tested, or the new session is told no tests were run`],
@@ -65,7 +61,7 @@ export function approveCheckpoint(r, t, { to, tests = '', by = null, now = Date.
   if (by === 'decider') return no('only a person approves a checkpoint');
   const owner = repoConfigValue(r.slug, 'github-handle');
   if (!owner) return no('config §1 GitHub handle is not set, so the approval would name nobody');
-  const refused = recipientRefusal(r.slug, t, to) ?? handoffTarget({ worktree: t.worktree, branch: t.branch });
+  const refused = recipientRefusal(r, t, to) ?? handoffTarget({ worktree: t.worktree, branch: t.branch });
   if (refused) return no(refused);
   const base = r.q?.base ?? defaultOf(r);
   const checkpoint = newCheckpoint(t, { base, by: owner, to, tests, now });
