@@ -3132,7 +3132,7 @@ function itemFor(r, x, reads, finds) {
   }
   const stalled = OW.stalledItem(r, t); if (stalled) return stalled; // else its questions, as the digest page words them, so a put-off entry keys to the same text
   // `r.register`: a caller's own read-only register; unset, it is read there with writes on.
-  const need = one(openQuestions({ ...digestList(r)[0], triage: (k) => triageOf(r, k) }, {}, r.register).find((q) => q.ticket === t.key && q.kind === 'triage')?.text) || `${t.open_questions} triage question(s) open`;
+  const need = one(openQuestions({ ...digestList(r)[0], triage: (k) => triageOf(r, k) }, {}, r.register, r.q).find((q) => q.ticket === t.key && q.kind === 'triage')?.text) || `${t.open_questions} triage question(s) open`;
   return { kind: 'triage', need, actions: [['answer', 'answering clears its questions, so the next pass can start it'], ['not-now']] };
 }
 

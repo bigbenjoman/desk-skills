@@ -75,6 +75,16 @@ if (process.env.SEEN_DISK_T) {
   put(archive, JSON.stringify({ tickets: { 'A-1': { key: 'A-1', state: 'moved' } } }));
   t('a changed archive is read again', readsOf(build, JSONS), [['moved', 'moved', 'moved', 'moved'], 2]);
 
+  // A needs-you listing asks each ticket its open triage questions, all from the queue it already read.
+  const { collect } = await import('../desk/bin/needs-you.mjs');
+  put(archive, JSON.stringify({ tickets: { 'A-1': { key: 'A-1', state: 'done' } } }));
+  put(queuePath, JSON.stringify({ tickets: Object.fromEntries(['A-2', 'A-3', 'A-4'].map((key) => [key, { key, state: 'triaged', open_questions: 1 }])) }));
+  const list = () => newBuild(() => collect().items.filter((i) => i.kind === 'triage').map((i) => i.t.key).sort());
+  const QUEUE = /^readFileSync desk\/repos\/acme__web\/queue\.json$/;
+  const [listedKeys] = readsOf(list, QUEUE);
+  t('three tickets with open questions are listed', listedKeys, ['A-2', 'A-3', 'A-4']);
+  t('AC3 their questions read the queue no more than a listing with none', readsOf(list, QUEUE)[1], 0);
+
   // AC3: triage logs, across processes.
   put(join(triage, 'A-1.log'), line({ type: 'desk_triage_end', outcome: 'finished' }), HOUR);
   put(join(triage, 'A-2.log'), line({ type: 'desk_triage_limit', resets_at: 99 }) + line({ type: 'desk_triage_end', outcome: 'limit' }), HOUR);
