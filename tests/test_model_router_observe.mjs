@@ -314,7 +314,7 @@ const P = { issue_type: 'story', size_band: 'M', planned_files: '1', coverage: '
   t('AC7 a start older than the window is not observed at all', [later.observed, later.skipped, lineOf(U, late) ?? null, sent], [0, 0, null, 0]);
 }
 
-// ---- DS-1895: the activities of each recorded pass --------------------------------------------------
+// ---- the activities of each recorded pass -----------------------------------------------------------
 const passLine = (S, at, candidates = []) => writeFileSync(decisionsPath(S), `${JSON.stringify({ at: new Date(at).toISOString(), repo: 'acme__widgets', batch: null, candidates, counts: {} })}\n`, { flag: 'a' });
 const passesOf = (U) => readFileSync(auditFile('acme__widgets', U), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === 'activities');
 const spent = () => ({ allowance: 'exhausted', resets_at: new Date(NOON + H).toISOString() });
@@ -437,7 +437,7 @@ const REVIEWED = { ...ROUTER, activities: { review: { routes: [OPUS] }, research
   t('DS-1895 a run takes no more passes with candidates than its bound, the rest at the next', [first.passes, first.passes_left, second.passes, second.passes_left], [2, 1, 1, 0]);
 }
 
-// ---- DS-1908: the economic pick beside the other two --------------------------------------------------
+// ---- the economic pick beside the other two -----------------------------------------------------------
 {
   const HAIKU = 'claude/claude-haiku-5-5@claude-code:low';
   const economics = { value_of_time_gbp_per_hour: 30, order: [HAIKU], data_handling: { claude: 'no-training' } };

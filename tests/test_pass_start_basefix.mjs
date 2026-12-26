@@ -206,7 +206,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC3 with no queue write of its own and nothing run', `${rec.q.length} ${rec.calls.length}`, '0 0');
 }
 
-// DS-1870 AC1: while the last try's session is not known to have ended, no try starts or resumes on the base.
+// While the last try's session is not known to have ended, no try starts or resumes on the base.
 {
   const left = [{ pid: 4180, ppid: 1, pgid: 4100, args: 'node build.mjs' }];
   const says = 'its last session is not known to have ended: pid 4180 is left in process group 4100, which session sid-old ran in';

@@ -517,7 +517,7 @@ for (const [what, out, extra] of [
   }
 }
 
-// DS-1870 AC1: a resume whose last session is not known to have ended starts nothing and writes nothing, so
+// A resume whose last session is not known to have ended starts nothing and writes nothing, so
 // its branch stays held; one whose processes are all gone resumes in its own session as before.
 {
   const loginDir = join(T, 'login-ds1870');
@@ -546,7 +546,7 @@ for (const [what, out, extra] of [
   t('DS-1870 a group recorded before a restart does not hold the resume', rebooted.rec.spawns.length, 2);
 }
 
-// DS-1870 AC1: any new session on the branch (a handoff, a review try in its place, a requeued round) waits
+// Any new session on the branch (a handoff, a review try in its place, a requeued round) waits
 // on the pass's worktree hold while the last session is not known to have ended. So does a resume, which that
 // session's own exit record does not free; a checkpoint's new session is checked as it starts.
 {
@@ -563,7 +563,7 @@ for (const [what, out, extra] of [
   t('one with a checkpoint is not', hold({ resume: 'pending', login: { codex: { name: 'pro' } }, checkpoint: { session: 'sid-31' } }), null);
 }
 
-// DS-1870 AC2, AC3: a new session from an interrupted writer's approved checkpoint. A synthetic one: a scratch
+// A new session from an interrupted writer's approved checkpoint. A synthetic one: a scratch
 // repo, a stubbed process table and a stubbed spawn, so no worker and no provider is reached.
 {
   const HOUR = 3_600_000;
@@ -614,7 +614,7 @@ for (const [what, out, extra] of [
   t('a spent checkpoint says no session was recorded', await startFromCheckpoint(s.ctx, s.tk, pick), 'not_recorded');
   t('DS-1870 AC2 a second try finds it spent: still one session, and the running ticket is not parked', j([s.rec.spawns.length, s.rec.q.length, s.rec.waits.at(-1)?.[0]]), j([1, 0, 'rerun']));
 
-  // AC3, and every other way a checkpoint does not hold: the ticket parks, spent, and no session starts anywhere.
+  // Every way a checkpoint does not hold: the ticket parks, spent, and no session starts anywhere.
   const parks = async (what, says, { over, approved, edit = () => {}, to = pick } = {}) => {
     const c = setup(over, approved);
     edit(c);

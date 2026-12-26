@@ -43,7 +43,7 @@ const has = (d, route, reason) => reasonsOf(d, route).includes(reason);
   t('... which keep the model they would turn to', ds.filter((d) => d.escalation).map((d) => `${d.activity} ${d.escalation.route} ${d.escalation.basis}`), [`intake ${OPUS} static_order`, `recovery ${OPUS} static_order`]);
 }
 
-// ---- AC1: no eligible model -----------------------------------------------------------------------
+// ---- no eligible model ----------------------------------------------------------------------------
 {
   const spent = (c) => ({ allowance: 'exhausted', resets_at: c.effort === 'high' ? '2026-12-03T17:00:00.000Z' : '2026-12-03T15:00:00.000Z' });
   const two = { candidates: [cand(), sonnet()], activities: { research: { routes: [OPUS, SONNET] } } };
@@ -61,7 +61,7 @@ const has = (d, route, reason) => reasonsOf(d, route).includes(reason);
   t('AC1 a route no wait lifts is never, and the activity waits for another policy', [fable.rejections[0].next.event, fable.next_check], ['never', { event: 'policy-changes', at: null }]);
 }
 
-// ---- AC2: the gates -------------------------------------------------------------------------------
+// ---- the gates ------------------------------------------------------------------------------------
 {
   const p = load({ activities: EVERYWHERE });
   t('AC2 independence: another maker than the author\'s may review', one(p, ['review']).route, OPUS);
@@ -86,7 +86,7 @@ const has = (d, route, reason) => reasonsOf(d, route).includes(reason);
   t('AC2 spend: a route paid per use is excluded', has(one(load({ candidates: [cand(), cand({ provider: 'gateway', model: 'glm-5' })] }), ['build']), 'gateway/glm-5@claude-code:high', 'spend_unapproved'), true);
 }
 
-// ---- AC3: an unknown prior ------------------------------------------------------------------------
+// ---- an unknown prior -----------------------------------------------------------------------------
 {
   const p = load({ activities: { research: { routes: [SONNET, OPUS] } } });
   const order = one(p, ['research']);

@@ -2636,8 +2636,8 @@ const cloudEnv = (c) => (c.login && 'config_dir' in c.login ? loginEnv({ tool: '
 const cloudLoginOf = (c) => (c.login && 'config_dir' in c.login ? loginOf(c.login.config_dir) : OWN_LOGIN);
 // " on login <name> (<email>)": the account a message to cloud session `c` went on, for its report line.
 const cloudOn = (c) => ` on login ${c.login?.name ?? cloudLoginOf(c).name}${c.login?.email ? ` (${c.login.email})` : ''}`;
-// Why cloud session `c` waits rather than being sent a fix try or handed to a new writer, or null
-// (issue-1965): its login is not the one new work starts on (REPO_LOGIN), and is at a limit by a week of
+// Why cloud session `c` waits rather than being sent a fix try or handed to a new writer, or null:
+// its login is not the one new work starts on (REPO_LOGIN), and is at a limit by a week of
 // readings, or by the reset a pass kept on its record, unless a recent reading shows that limit gone
 // (usage-probe.mjs heldLimit). Another login with neither is not held, and with no login for new work
 // (REPO_LOGIN null) nothing is. cloudLoginHold gives the same answer with the reset it waits for:

@@ -370,7 +370,7 @@ const reviewCtx = (limited) => {
   t('DS-1829 and the decision record is told it is a slow-start wait, not a usage hold', j([heldAt.ctx.subscriptionHolds?.[0] ?? null,heldAt.ctx.slowStartWait, full.ctx.slowStartWait ?? false]), j([null, true, false]));
   const fixGone = codexCtx({ pro: { state: 'signed out' } });
   t('DS-1303 a fix try or handoff on a Codex repo holds while its Codex login is signed out', taskPick(fixGone.ctx) === null, true);
-  // DS-1870 AC2: on a Codex repo a checkpoint starts on the pass's own login, and only where its approval names it.
+  // On a Codex repo a checkpoint starts on the pass's own login, and only where its approval names it.
   const to = (name) => checkpointPick(ctx, { approved: { to: name } });
   t('DS-1870 AC2 a checkpoint approved for the pass\'s own login starts on it on a Codex repo', j([to('own')?.login === own, to('own')?.codex ?? null, to('own')?.vars]), j([true, null, {}]));
   t('DS-1870 any other approval keeps the configured subscription', j([to('pro')?.codex?.name, to('spare')?.codex?.name, checkpointPick(ctx, {})?.codex?.name]), j(['pro', 'pro', 'pro']));

@@ -734,7 +734,7 @@ const twoGo = parseSubscriptions(GO_FILE.replace('| `opencode-go` | `gmail` | `~
   '| `opencode-go` | `opencode-go` | `~/a/opencode-go.key` | `unused` |\n| `opencode-go` | `bench` | `~/b/bench.key` | `unused` |').replace(/\n## OpenCode Go[\s\S]*?\n\n(?=## Repos)/, '\n'));
 t('DS-1275 the bench key takes a free name where its own and bench are taken', `${twoGo.errors.length} ${L.withBenchGo(twoGo, '/k/opencode-go.key').go.map((g) => g.name).join(',')}`, '0 opencode-go,bench,bench-2');
 
-// AC4 AC5: another Claude login is never made the default while the current one is at a usage
+// Another Claude login is never made the default while the current one is at a usage
 // limit (its newest reading at 100% with the reset ahead, or the limit the pass noted for it), through
 // setDefault and setCodingDefault, with usage-probe.mjs loginLimit reading fixture usage. Once nothing
 // shows a limit, the change goes through as before.
@@ -775,7 +775,7 @@ t('DS-1275 the bench key takes a free name where its own and bench are taken', `
   t('DS-1838 AC5 with no reading at all, the change goes through', tryDefault('b'), 'b was own');
   t('DS-1838 AC5 a caller that reads no usage changes it as before', L.setDefault(subs, { tool: 'claude', who: 'b' }).login.name, 'b');
 
-  // AC1: heldLimit, which a cloud session's hold reads: the limit above, or a reset kept on its record.
+  // heldLimit, which a cloud session's hold reads: the limit above, or a reset kept on its record.
   const { heldLimit } = await import('../desk/bin/usage-probe.mjs');
   const iso = (secs) => new Date(secs * 1000).toISOString();
   const weekly = ahead + 3 * 86400;

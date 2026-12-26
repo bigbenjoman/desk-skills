@@ -12,6 +12,7 @@
 //     failed   { at, why, detail } where a later build failed: `why` ends "The 13:50 update failed because"
 import { pathToFileURL } from 'node:url';
 import { cutText } from './cut-text.mjs';
+import { MONTHS } from './day-keys.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { ageWords, cap, esc, plural } from './page-words.mjs';
 
@@ -63,7 +64,6 @@ export function mapFigures(r) {
 
 // ---- what the page says, as data ---------------------------------------------------------------
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const clock = (iso) => new Date(iso).toISOString().slice(11, 16); // cut-ok: a time
 // A time in UTC, with its day where that is not `ref`'s.
 function when(iso, ref) {

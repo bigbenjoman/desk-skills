@@ -46,7 +46,7 @@ const states = (dir) => claims(dir).map((c) => `${c.ticket}:${c.state}`);
 const log = (dir) => readFileSync(join(dir, 'claims', 'claims.log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const GONE = { run: 'gone', started: false, worktree: 'clean', remote: 'still' };
 
-// ---- AC1: one writer and one debit ---------------------------------------------------------------------
+// ---- one writer and one debit --------------------------------------------------------------------------
 const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i += 1) await new Promise((r) => { setTimeout(r, 50); }); return ok(); };
 // A process that says it is up, waits for the file `go`, then reserves `w` once. -> { pid, said: its answer }
 function taker(dir, w, f, go, up = () => {}) {
@@ -141,7 +141,7 @@ for (const [name, wantOf, f, why] of [
   t('AC1 an expired claim still holds its branch, its debit and its slot', [said(take(dir, { activity: 'fix' }, {}, NOW + 9 * MIN), 'is held by'), said(take(dir, other(2), pool(15), NOW + 9 * MIN), '5 left'), said(take(dir, other(2), { slots: { process: 1, test: 0 } }, NOW + 9 * MIN), '0 of 1')], [true, true, true]);
 }
 
-// ---- AC2: a crash after the reservation -----------------------------------------------------------------
+// ---- a crash after the reservation ----------------------------------------------------------------------
 const expired = (dir, o = {}, ack = false) => {
   const { token } = take(dir, o);
   if (ack) acknowledge(token, { dir, now: NOW });
@@ -256,7 +256,7 @@ for (const [name, ack, evidence, why] of [
   t('a process table that cannot be read says nothing', runningOf(c, { rows: () => { throw new Error('ps'); }, starts: () => new Map() }), 'unknown');
 }
 
-// ---- AC3: a late process, a stale epoch --------------------------------------------------------------------
+// ---- a late process, a stale epoch -------------------------------------------------------------------------
 {
   const dir = lease();
   const old = expired(dir, {}, true);

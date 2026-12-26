@@ -133,7 +133,7 @@ const typo = run(['machine', 'set', 'release-channel=beta'], { config: blank, ma
 t('machine set refuses a channel that is not stable or early, writing nothing', [typo.code, typo.err, run(['machine', 'get', 'release-channel'], { config: blank, machine: setMachine }).out],
   [1, 'nothing written: `release-channel` is "beta": want stable or early', 'early']);
 
-// AC3: paused-login-move is ignored where a profile still holds it, and desk-env machine says it
+// paused-login-move is ignored where a profile still holds it, and desk-env machine says it
 // was removed and why.
 const moveOn = profile('| `paused-login-move` | `on` | set by hand |');
 const removedWhy = '`paused-login-move` was removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits under Anthropic\'s terms, so desk never does it, whatever this row says; a paused worker waits for its own login\'s reset, or, paused on the repo\'s own login, goes to OpenCode Go through vendor-fallback where that is on';

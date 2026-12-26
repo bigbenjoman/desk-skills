@@ -257,7 +257,7 @@ check "--end-paused ends a paused worker's live process, then requeues it with i
 check "and records the stop for the memory watch"                                       'grep -q "\"U-5\"" "$T/state/worker-stops.json"'
 check "DS-1099 and leaves a reaped killed stop row for the session it ended" \
   'jq -e ".session == \"s-U-5\" and .stop.class == \"killed\" and .stop.reaped == true and .stop.host_action == \"requeue\" and .stop.cause == \"usage_limit\"" "$T/state/workers/U-5.exit.json" >/dev/null'
-# DS-1870 AC1: a process an interrupted worker left in its group, its wrapper gone, holds the branch: no
+# A process an interrupted worker left in its group, its wrapper gone, holds the branch: no
 # requeue sends it to a new worker until that process has ended.
 running U-12; q set U-12 "$PAUSED"; worker U-12; mkdir -p "$T/state/workers"; echo "$WPID s-U-12" > "$T/state/workers/U-12.pid"
 echo "x" > "$T/wt/U-12/x.txt"; kill -9 "$WPID"; wait "$WPID" 2>/dev/null
