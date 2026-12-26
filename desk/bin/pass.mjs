@@ -960,6 +960,7 @@ import {
   havePrHead,
   headContains,
   issueOf,
+  keepDoneBy,
   linkArgs,
   ranId,
   removeFinished,
@@ -1495,23 +1496,22 @@ const AS_JSON = process.argv.includes('--json');
 const CODES = { go_on: EXIT.GO_ON, nothing_yet: EXIT.NOTHING_YET, show_person: EXIT.SHOW_PERSON, idle: EXIT.SHOW_PERSON, error: EXIT.SHOW_PERSON };
 // The queue's `pass` record, for desk-q: who ran the last pass and when, what held its spawns, how many
 // passes in a row have errored and the last error's first line, `idle_at` when the pass found the batch
-// idle (its loop stops on purpose then, so desk-q reads that stop as idle), the last time a ticket started, merged
-// or was released, and the tickets held and merged at that pass (a later pass that finds one no
-// longer held counts it released, and one newly merged counts it merged). `session_at` is the last
-// pass a session ran, kept through the supervisor's, so a session beside the supervisor shows. It is
-// written once the queue reads, and never by a pass another orchestrator's lock refused.
-// It goes in the pass's last queue write, with every change not yet written: -> the report lines of
-// that write's refusals and of fields another writer had changed, which the verdict adds.
+// idle (its loop stops on purpose then, so desk-q reads that stop as idle), the last time a ticket
+// started, merged or was released, and the tickets held and merged at that pass (one a later pass finds
+// no longer held counts as released, one newly merged as merged). `session_at` is the last pass a session
+// ran, kept through the supervisor's, so a session beside the supervisor shows. It is written once the
+// queue reads, never by a pass another orchestrator's lock refused, in the pass's last queue write with
+// every change not yet written: -> that write's report lines, which the verdict adds.
 let RECORDS = false;
-// Whether the pass's last write archives the tickets done with: not where it left merged PRs unread.
-let ARCHIVE = true;
+// That write's options: it archives the tickets done with, but where the pass left merged PRs unread.
+let archiving = () => ({ archive: true, keep: keepDoneBy(QW.view(), (pick) => prListsNow().openConfirmed(pick), GH_REPO) });
 function recordPass(f) {
   if (!RECORDS) return [];
   try {
     const prev = QW.view().pass ?? {};
     const rec = { ...prev, at: PASS_AT, by: PASS_BY, ...(PASS_BY === 'session' ? { session_at: PASS_AT } : {}), ...f(prev) };
     if (!QW.apply(['set-batch', `pass=${JSON.stringify(rec)}`]).ok) return [];
-    return writeLines(QW.flush({ archive: ARCHIVE }));
+    return writeLines(QW.flush(archiving()));
   } catch { return []; /* advisory: the verdict still goes out */ }
 }
 function verdict(status, message, fields = {}) {
@@ -9197,10 +9197,10 @@ const repoGql = (query, vars = {}) => {
 // Each merged ticket's PR time by stage (merge-stages.mjs stagesStep), read from its GitHub timeline
 // once it has merged, a few a pass, into the repo's merge-stages.jsonl and, with the ledger lever on,
 // the ledger. Both reads take the live tickets' merged PRs not yet recorded, so past the soft deadline they
-// are left to the next pass, which reads the same ones: this pass archives nothing (ARCHIVE), as an
-// archived ticket is read by neither.
+// are left to the next pass, which reads the same ones: this pass archives nothing (archiving), as
+// an archived ticket is read by neither.
 const mergedReadsDeferred = !DRY && SOFT.defer('merge stages and review misses: the merged PRs not yet read stay due');
-if (mergedReadsDeferred) ARCHIVE = false;
+if (mergedReadsDeferred) archiving = () => ({ archive: false });
 if (!DRY && !mergedReadsDeferred) {
   let desk = null, clean = null, outages = [], required = [];
   try { desk = E.verdictLogins(); clean = E.configValue('clean-verdict'); required = E.configValues('required-checks') ?? []; } catch { /* unread: no desk rounds */ }
@@ -10377,7 +10377,7 @@ PASS_CLOCK.mark('ledger difference'); // ---------------------------------------
 const ledgerLate = [];
 let ledgerRec = {};
 if (!DRY && ledgerOn()) {
-  ledgerLate.push(...writeLines(QW.flush({ archive: ARCHIVE })));
+  ledgerLate.push(...writeLines(QW.flush(archiving())));
   const missed = [...report.failed, ...ledgerLate].filter((l) => l.startsWith(MISSED_PREFIX)).length;
   let check;
   try { check = queueDifference(QUEUE_FILE, { seed: true, by: 'pass', waitMs: LOCK_WAIT_MS }); }
