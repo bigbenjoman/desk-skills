@@ -13,7 +13,9 @@
 //   merge-park {key, cond}        -> the park asks only who merges its PR: {call, pr, head, grant}, or null
 //   check {key, cond}             -> the clears-when check (clears-when.mjs checkCond): {holds, note} or {error}
 //   wait {key, cause, line}       a line for the person this pass, said once however many steps say it
-//   own-merged {key}              -> {pr: the ticket's own merged PR, or null}, or {error} where unread
+//   own-merged {key}              -> {pr: the ticket's own merged PR, or null, open, earlier}, or {error} where
+//                                    unread (own-merge.mjs)
+//   assign-back, post-once        the end of a routed step's route (route-steps.mjs withdrawRoute)
 //   tail-after-merge {key}        -> false where its after-merge steps were not requeued (tailAfterMerge)
 //   other-merged {key, pr}        -> {why, at, others, covered?} where PR pr is not the ticket's own (shared.mjs
 //                                    notOwnPr) and the ticket holds no work of its own (pr itself, recorded on
@@ -95,6 +97,7 @@ import { blockersOf, isBaseRedRepair } from '../queue-states.mjs';
 import { personMoves } from '../wait-graph.mjs';
 import { tryLabel } from './fix-tries.mjs';
 import { LOCK_PARK_KIND } from './lock-requests.mjs';
+import { withdrawRoute } from './route-steps.mjs';
 import {
   LINKS_MADE,
   deskSteps,
@@ -109,19 +112,20 @@ import {
 
 // ---- parks whose condition cleared ---------------------------------------------
 // A park that recorded what clears it (clears-when.mjs) is checked each pass, and settled once that
-// holds, as the recovery rules say and with no model: left for a person on lane C or a lane D
-// parked at triage on its design, closed out where the ticket's own PR merged, requeued otherwise. A check that cannot run leaves the park as it is.
+// holds, as the recovery rules say and with no model: closed out where the ticket's own PR merged, whatever
+// its question says, left for a person on lane C or a lane D parked at triage on its design, requeued
+// otherwise. A check that cannot run leaves the park as it is.
 //
 // A claimed ticket is released only by the claims loop, once its session is idle and its worktree
 // clean, so a condition that holds never hands it to a worker under a live session. A ticket left in a
 // finished feature batch is the person's to move, whatever its earlier park waited on.
 // A park the ask gate asks the person on (park.gate, ask-gate.mjs routeOf) is theirs, whatever its
-// condition: never requeued off it until they answer (settleClear's answered park).
-const clearable = (t, s) => {
+// condition: never requeued off it until they answer (settleClear's answered park), only closed out.
+const clearable = (t) => {
   const c = t.park?.clears_when;
-  return !(t.state !== 'parked' || isHeld(t) || spinePark(t) || leftPark(t) || t.park?.claim?.session || !recorded(c) || passRuns(c.kind)
-    || (t.park?.gate?.asked && !s.answered?.has(t.key)));
+  return !(t.state !== 'parked' || isHeld(t) || spinePark(t) || leftPark(t) || t.park?.claim?.session || !recorded(c) || passRuns(c.kind));
 };
+const gateAsked = (t, s) => !!t.park?.gate?.asked && !s.answered?.has(t.key);
 // "base contains <branch>" is checked after the base sync, so the pass that syncs the base also
 // requeues what waited on it ("parks waiting on the base").
 const BASE_CONTAINS = 'base-contains';
@@ -140,14 +144,17 @@ export function decideLapsedRestates(s) {
   ]);
 }
 
-// Each clearable park in turn: those on "base contains" where `onBase`, every other one where not.
+// Each clearable park in turn: those on "base contains" where `onBase`, every other one where not. A hold for
+// capacity waits on no condition, so it is only closed out.
 //
 // The snapshot: tickets, onBase, dry, putOff (the keys whose park the person put off with not-now), passAt
 // (when the pass started, ISO), answered (the keys whose briefing holds an answer saved since their park,
-// other than a not-now).
+// other than a not-now), routeNote (whether §3 jira-others or jira-comment lets desk tell a routed step's
+// person it is no longer needed).
 export function* decideClears(s) {
   for (const t of Object.values(s.tickets)) {
-    if (clearable(t, s) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);
+    if (clearable(t) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);
+    else if (!s.onBase && capacityHold(t)) yield* settleCapacity(t);
     else if (!s.onBase && foreignOf(t)) yield* settleForeign(t, foreignOf(t), s);
   }
 }
@@ -182,14 +189,30 @@ function* doneByOther(t, n, other, what, s) {
     yield say(t.key, 'done', `${t.key}: "${what}" holds, and #${n} is not its own (${other.why})${beside}: recorded done by #${n}, no worker spawned${wt ? `; ${wt}` : ''}`);
   }
 }
+// A ticket held for capacity whose own PR merged has nothing left to hold back: the hold ends and it is
+// recorded done. Any other stays held until queue.mjs release, as does one sent back for more work since.
+function* settleCapacity(t) {
+  const own = yield { type: 'own-merged', key: t.key };
+  if (own.error) { yield say(t.key, 'clears', `${t.key}: held for capacity, and whether its own PR merged could not be read (${own.error}): left held`); return; }
+  if (own.pr == null || own.earlier) return;
+  if (own.open != null) { yield say(t.key, 'clears', `${t.key}: held for capacity, and its PR #${own.pr} merged, but its PR #${own.open} is still open: left held`); return; }
+  if (yield { type: 'write', key: t.key, fields: [...doneOnPr(own.pr, { summary: `closed out: its PR #${own.pr} merged while it was held for capacity` }), 'handoff=null', 'resume=null'] }) {
+    yield say(t.key, 'done', `${t.key}: its PR #${own.pr} merged while it was held for capacity: hold ended, recorded done`);
+  }
+}
+// Why a worker never takes park t, for its line: its lane, or a question naming a step no worker may take.
+const sessionWhy = (t) => (['C', 'D'].includes(t.lane) ? `it is lane ${t.lane}` : 'its park names a step no worker may take');
 function* settleClear(t, s) {
   const c = t.park.clears_when;
   const cond = describeCond(c);
+  // Asked of the person by the ask gate and not answered: only a merge of its own PR settles it.
+  const asked = gateAsked(t, s);
+  if (asked && c.kind === 'push-ok') return;
   // A lane left for a person never has its push made for it.
-  if (c.kind === 'push-ok' && needsSession(t)) { yield say(t.key, 'clears', `${t.key}: "${cond}" not tried, since it is lane ${t.lane}: left parked for a person`); return; }
+  if (c.kind === 'push-ok' && needsSession(t)) { yield say(t.key, 'clears', `${t.key}: "${cond}" not tried, since ${sessionWhy(t)}: left parked for a person`); return; }
   // A merge question whose rows now let desk merge its green, clean PR (mergeParkOf) is done on it, as
   // the harvest records one: the undraft step and the merge driver take it from there.
-  const merges = yield { type: 'merge-park', key: t.key, cond: c };
+  const merges = asked ? null : yield { type: 'merge-park', key: t.key, cond: c };
   if (merges?.call === 'done') {
     yield set(t.key, ...doneOnPr(merges.pr, { summary: `parked only on who merges PR #${merges.pr}, which desk now merges: recorded done` }),
       // Steps desk made alone (link and upload steps) do not hold the park's words: those are added after them.
@@ -199,6 +222,7 @@ function* settleClear(t, s) {
     return;
   }
   const r = yield { type: 'check', key: t.key, cond: c };
+  if (asked && !r.holds) return;
   // A park the person has answered since it parked is theirs settled: its check usually measures what
   // the answered worker is about to do (a sign-off the worker writes, a check its push turns green), so
   // one that does not hold yet is not waited on, or the answer never reaches a worker. Not a lane left
@@ -242,28 +266,42 @@ function* settleClear(t, s) {
     }
   }
   // A done ticket parked only on links the pass did not make (parkLinks) goes back to done on its PR.
-  if (c.kind === LINKS_MADE) {
+  if (c.kind === LINKS_MADE && !asked) {
     yield set(t.key, 'state=done', 'park=null', ...(c.pr ? [`result.pr=${c.pr}`] : []));
     const review = c.pr ? yield { type: 'pr-verdict', key: t.key, pr: String(c.pr) } : null;
     yield say(t.key, 'done', `${t.key}: ${review ? `${review}; ` : ''}${what}, each read on Jira: recorded done again${c.pr ? ` on PR #${c.pr}` : ''}, no longer parked`);
     return;
   }
-  if (needsSession(t)) {
-    yield say(t.key, 'clears', `${t.key}: "${what}" holds, but it is lane ${t.lane}: left parked for a person, never requeued for a headless worker`);
-    return;
-  }
+  // Its own PR's merge is read before whose park it is: merged, nothing its question asks for is left to do.
   const own = yield { type: 'own-merged', key: t.key };
   if (own.error) {
     yield say(t.key, 'clears', `${t.key}: "${what}" holds, but whether its own PR merged could not be read (${own.error}): left parked`);
     return;
   }
-  // Its own PR merged with its ticket not done in Jira: the after-merge steps are still to run. One whose
-  // Jira could not be read is left parked, not recorded done.
-  if (own.pr != null && own.pr === mergedTailPr(t) && (yield { type: 'tail-after-merge', key: t.key }) !== false) return;
-  if (own.pr != null) {
-    if (yield { type: 'write', key: t.key, fields: doneOnPr(own.pr, { summary: `closed out: ${what}, and its PR #${own.pr} merged` }) }) {
-      yield say(t.key, 'clears', `${t.key}: "${what}" holds and its PR #${own.pr} merged: recorded done`);
+  if (own.open != null) {
+    yield say(t.key, 'clears', `${t.key}: "${what}" holds and its PR #${own.pr} merged, but its PR #${own.open} is still open: left parked`);
+    return;
+  }
+  // No worker takes this one, so it is never requeued, not even for its after-merge steps: recorded done, and
+  // the pass's Done step moves it in Jira. A merge from before it was sent back for more work ends nothing here.
+  const theirs = asked || needsSession(t);
+  if (own.pr != null && !(theirs && own.earlier)) {
+    const route = yield* withdrawRoute(t, own.pr, s);
+    if (!route.ok) { yield say(t.key, 'clears', `${t.key}: "${what}" holds and its PR #${own.pr} merged, but ${route.why}: left parked, tried again next pass`); return; }
+    // Its ticket not done in Jira: the after-merge steps are still to run. One whose Jira could not be read
+    // is left parked, not recorded done.
+    if (!theirs && own.pr === mergedTailPr(t) && (yield { type: 'tail-after-merge', key: t.key }) !== false) {
+      if (route.said) yield say(t.key, 'clears', `${t.key}: "${what}" holds and its PR #${own.pr} merged${route.said}`);
+      return;
     }
+    if (yield { type: 'write', key: t.key, fields: doneOnPr(own.pr, { summary: `closed out: ${what}, and its PR #${own.pr} merged` }) }) {
+      yield say(t.key, 'clears', `${t.key}: "${what}" holds and its PR #${own.pr} merged: recorded done${route.said}`);
+    }
+    return;
+  }
+  if (asked) return;
+  if (theirs) {
+    yield say(t.key, 'clears', `${t.key}: "${what}" holds, but ${sessionWhy(t)}: left parked for a person, never requeued for a headless worker`);
     return;
   }
   // A fix try parked before its worker started was drafted from the PR as it read then, and the park

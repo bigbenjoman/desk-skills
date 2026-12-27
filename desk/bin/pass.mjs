@@ -964,6 +964,7 @@ import {
   parseStatus,
   parseTransitions,
 } from './pass/review-move.mjs';
+import { ownMerge } from './pass/own-merge.mjs';
 import { decideRouteSteps } from './pass/route-steps.mjs';
 import {
   runPhase,
@@ -3503,7 +3504,9 @@ const CLEARS_HANDLERS = {
     return checkCond(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })),
       lock: (pool) => LOCK_REQUESTS.parkFree(t.key, pool) });
   },
-  'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
+  'own-merged': (a, s) => ownMerge(s.tickets[a.key], { mergedPr: ownMergedPr, view: clearsRead.pr, openList: (pick) => prListsNow().openConfirmed((l) => pick(l.prs)) }),
+  'assign-back': (a) => assignBack(a.key),
+  'post-once': (a) => postOnce(a.key, a.mark, a.body),
   // Whether a park's "ticket <KEY> done" has a PR of KEY still open, as the reconcile step reads it.
   landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, String(E.configValue('default-branch') ?? '').trim() || 'main'),
   wait: sayWaitOnce,
@@ -3553,7 +3556,7 @@ const runClears = (onBase) => runSteps({
   name: onBase ? 'parks waiting on the base' : 'parks whose condition cleared',
   snapshot: () => {
     const { tickets } = queue();
-    return { tickets, onBase, dry: DRY, passAt: PASS_AT, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
+    return { tickets, onBase, dry: DRY, passAt: PASS_AT, routeNote: ['jira-others', 'jira-comment'].some((k) => E.permission(k) === 'yes'), putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
       answered: new Set(Object.values(tickets).filter(answeredPark).map((t) => t.key)) };
   },
   decide: decideClears,
@@ -3622,6 +3625,7 @@ if (onJira) {
     decide: decideRouteSteps,
     handlers: {
       ...PHASE_HANDLERS,
+      check: CLEARS_HANDLERS.check,
       assignee: (a) => assignedToPerson(a.key),
       'ticket-text': (a) => readTicketText(a.key),
       'resolve-user': (a) => resolveAccount(a.name),
