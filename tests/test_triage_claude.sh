@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: triage on a Claude coding login (DS-1941)
 # layer: L2
-# covers: desk/bin/triage-claude.mjs desk/bin/triage-hold.mjs desk/bin/triage-tool-check.mjs desk/bin/triage-route.mjs desk/bin/triage.sh desk/bin/intake.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-settings.mjs
+# covers: desk/bin/triage-lane.mjs desk/bin/triage-claude.mjsdesk/bin/triage-hold.mjs desk/bin/triage-tool-check.mjs desk/bin/triage-route.mjs desk/bin/triage.sh desk/bin/intake.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-settings.mjs
 # The real triage.sh, route and admission with a stub claude on PATH: which login, model and read limits
 # each call gets, a usage limit, and a route that cannot run triage as one needs-you item for the repo.
 # Scratch HOME, repo and logins only.
@@ -27,8 +27,9 @@ if [ "$1" = auth ]; then
 fi
 n=$(ls "$T/argv".* 2>/dev/null | wc -l | tr -d ' ')
 printf '%s\0' "$@" > "$T/argv.$n"
-prev=''; prompt=''
+prev=''; prompt=''; model=''
 for a in "$@"; do
+  [ "$prev" != --model ] || model="$a"
   [ "$prev" != --settings ] || cp "$a" "$T/settings.$n.json"
   [ "$prev" != -p ] || prompt="$a"
   prev="$a"
@@ -36,7 +37,10 @@ done
 printf '%s\n' "${CLAUDE_CODE_DISABLE_ATTACHMENTS:-unset} $(jq -r '.env.CLAUDE_CODE_DISABLE_ATTACHMENTS // "unset"' "$T/settings.$n.json")" > "$T/attach.$n"
 printf '%s %s %s\n' "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM" "$GIT_CONFIG_VALUE_0" > "$T/gitenv"
 printf '%s %s %s\n' "$me" "${FORCE_PROMPT_CACHING_5M:-unset}" "${ANTHROPIC_API_KEY:-nokey}" >> "$T/logins"
-printf '{"type":"system","subtype":"init","session_id":"s-%s","model":"%s"}\n' "$n" "${STUB_MODEL:-claude-opus-5-6}"
+printf '{"type":"system","subtype":"init","session_id":"s-%s","model":"%s"}\n' "$n" "${STUB_MODEL:-claude-$model-5-6}"
+# STUB_ONLY limits STUB_CLAUDE and STUB_ONLY_LANE to the calls on that model.
+[ "${STUB_ONLY:-$model}" = "$model" ] || { STUB_CLAUDE=''; STUB_ONLY_LANE=''; }
+ran="$model"; [ "${STUB_CLAUDE:-}" != other ] || ran=opus
 case "${STUB_CLAUDE:-}" in
   limit)
     printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day","resetsAt":%s}}\n' "$STUB_RESET"
@@ -48,13 +52,13 @@ case "$prompt" in
   'Read-only semantic check.'*) answer='{"verdict":"pass","evidence":["a.js:1"],"confidence":0.9}' ;;
   'A first triage pass'*) answer='{"verdict":"CONFIRM","lane":"C","reason":"stub"}' ;;
   *) key="$(sed -n 's/^  "ticket": "\(.*\)",$/\1/p' <<< "$prompt" | head -1)"
-     answer="$(printf '{"ticket":"%s","lane":"%s","branch":"fix/%s","change_kind":"surface"}' "$key" "${LC_STUB_LANE:-A}" "$key")" ;;
+     answer="$(printf '{"ticket":"%s","lane":"%s","branch":"fix/%s","change_kind":"surface","summary":"by %s"}' "$key" "${STUB_ONLY_LANE:-${LC_STUB_LANE:-A}}" "$key" "$model")" ;;
 esac
 jq -cn --arg r "Here it is:
 \`\`\`json
 $answer
-\`\`\`" --arg s "s-$n" '{type:"result",subtype:"success",is_error:false,result:$r,session_id:$s,total_cost_usd:0.12,
-  modelUsage:{"claude-opus-5-6":{inputTokens:10,outputTokens:5,cacheReadInputTokens:0,cacheCreationInputTokens:0}}}'
+\`\`\`" --arg s "s-$n" --arg m "claude-$ran-5-6" '{type:"result",subtype:"success",is_error:false,result:$r,session_id:$s,total_cost_usd:0.12,
+  modelUsage:{($m):{inputTokens:10,outputTokens:5,cacheReadInputTokens:0,cacheCreationInputTokens:0}}}'
 STUB
 chmod +x "$T/stub/codex" "$T/stub/claude"
 
@@ -190,6 +194,85 @@ for how in missing broken open; do
   check "a tool check that is $how holds triage before any call, and the item says so" '[ $rc -eq 1 ] && [ "$(calls)" = 0 ] && [[ "$out" == *"triage is held: the check on what it may read does not hold"* ]] && items | jq -r ".[0].need" | grep -q "triage-tool-check.mjs"'
 done
 rm -f "$HOLD"
+
+# DS-2061: the lane call on the model the triage-model lever names, set as the person sets it.
+export LC_STUB_LANE=A DESK_CONFIG_ROOT="$T/croot"
+lever_row(){ printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `%s` |\n' "$1"; }
+mkdir -p "$DESK_CONFIG_ROOT/repos/acme__widgets"
+{ cat "$T/config.md"; lever_row auto; } > "$T/config-lever.md"; cp "$T/config-lever.md" "$DESK_CONFIG_ROOT/repos/acme__widgets/config.md"
+{ cat "$T/config-sem.md"; lever_row auto; } > "$T/config-lever-sem.md"
+export DESK_CONFIG="$T/config-lever.md"
+decide(){ out=$(node "$B/levers.mjs" decide widgets triage-model "$1" 2>&1); rc=$?; }
+LEVERS="$(node --input-type=module -e 'const { logFile } = await import(process.argv[1]); console.log(logFile("acme__widgets"));' "$B/lever-log.mjs")"
+ROWS="$T/state/triage/lane-comparisons.jsonl"
+rows(){ [ ! -f "$ROWS" ] || jq -s length "$ROWS"; }
+asks(){ jq -s '[.[] | select(.kind == "needs_you")] | length' "$LEVERS"; }
+# Tickets both models triage, and ones they do not.
+keys(){ node --input-type=module -e 'const { compares } = await import(process.argv[1]);
+  console.log(Array.from({ length: 80 }, (_, i) => `lane-try-${i}`).filter((k) => compares(k) === (process.argv[2] === "both")).join(" "));' "$B/triage-lane.mjs" "$1"; }
+read -r -a BOTH <<< "$(keys both)"; read -r -a ONE <<< "$(keys one)"
+for k in "${BOTH[@]}" "${ONE[@]}"; do printf '# %s\n\nSource: the user\n\nFix it.\n' "$k" > "$T/state/tickets/$k.md"; done
+tri(){ fresh; out=$(bash "$B/triage.sh" --force "$1" 2>&1); rc=$?; REC="$T/state/triage/$1.json"; }
+rec(){ jq -r "$@" "$REC"; }
+models_called(){ for f in "$STUB_LOG".*; do n="${f##*.}"; for m in opus sonnet; do ! has "$n" --model "$m" || printf '%s ' "$m"; done; done; }
+
+check "DS-2061 AC3: about one ticket in five is given to both models" '[ "${#BOTH[@]}" -ge 8 ] && [ "${#BOTH[@]}" -le 24 ]'
+tri "${BOTH[0]}"
+check "DS-2061 AC8: with the lever unset, one call on the configured model and nothing added to the record" \
+  '[ $rc -eq 0 ] && [ "$(models_called)" = "opus " ] && [ "$(rec "has(\"lane_model\")")" = false ] && [ ! -f "$ROWS" ]'
+decide fable; check "DS-2061 AC7: Fable is refused by levers decide, writing nothing" '[ $rc -eq 2 ] && [ ! -s "$LEVERS" ]'
+decide trial; check "DS-2061: so is a trial, which this lever never has" '[ $rc -eq 2 ] && [[ "$out" == *"one of its values (config, sonnet)"* ]]'
+for m in claude-fable-5-1 mystery-9; do
+  fresh; out=$(node --input-type=module -e 'const { claudeTry, triageRoute } = await import(process.argv[1]); console.log(JSON.stringify(await claudeTry(triageRoute(), process.argv[2], "Triage ticket x", 5)));' "$B/triage-route.mjs" "$m" 2>&1)
+  check "DS-2061 AC7: a call on $m is refused before it is made" '[ "$(calls)" = 0 ] && [[ "$out" == *"$m is not a Claude model triage may use"* ]]'
+done
+decide sonnet; check "DS-2061 AC1: levers decide sets the lever to sonnet" '[ $rc -eq 0 ]'
+tri "${ONE[0]}"
+check "DS-2061 AC1: the lane call runs on Sonnet alone, and the record names the model that ran" \
+  '[ $rc -eq 0 ] && [ "$(models_called)" = "sonnet " ] && [ "$(rec -c "[.summary, .lane_model.used, .triage_route.model, .model_calls]")" = "[\"by sonnet\",\"claude-sonnet-5-6\",\"opus\",1]" ]'
+LC_STUB_LANE=C DESK_CONFIG="$T/config-lever-sem.md" tri "${ONE[0]}"
+check "DS-2061 AC2: the admission checks and the lane challenge stay on the configured model" '[ $rc -eq 0 ] && [ "$(models_called)" = "opus opus sonnet opus " ]'
+tri "${BOTH[0]}"
+check "DS-2061 AC3: a ticket picked for both is triaged by both, Sonnet's record standing where the lanes agree" \
+  '[ $rc -eq 0 ] && [ "$(models_called)" = "sonnet opus " ] && [ "$(rec -c "[.summary, .lane_model.lanes, .model_calls]")" = "[\"by sonnet\",{\"sonnet\":\"A\",\"opus\":\"A\"},2]" ] && [ "$(rows)" = 1 ]'
+tri "${BOTH[0]}"; check "DS-2061 AC3: and picked again on the next run" '[ "$(models_called)" = "sonnet opus " ]'
+
+# A Sonnet call that gives no valid record is no comparison.
+n=$(rows)
+STUB_ONLY=sonnet STUB_ONLY_LANE=Z tri "${BOTH[0]}"
+check "DS-2061 AC4: where Sonnet's record is not valid, the configured model's stands whole" \
+  '[ $rc -eq 0 ] && [ "$(models_called)" = "sonnet opus " ] && [ "$(rec -c "[.summary, .lane, .lane_model.used]")" = "[\"by opus\",\"A\",\"opus\"]" ] && [[ "$(rec .lane_model.why)" == *"bad lane"* ]] && [ "$(rows)" = "$n" ]'
+for how in refused limit other; do
+  STUB_ONLY=sonnet STUB_CLAUDE=$how STUB_RESET=$RESET tri "${ONE[0]}"
+  check "DS-2061 AC6: Sonnet that cannot start ($how) leaves the configured model's record, saying so, and no hold on the route" \
+    '[ $rc -eq 0 ] && [ "$(rec -c "[.summary, .lane_model.used, .model_calls]")" = "[\"by opus\",\"opus\",2]" ] && [[ "$(rec .lane_model.why)" == "sonnet did not answer: "* ]] && [ ! -f "$HOLD" ]'
+done
+STUB_ONLY=opus STUB_CLAUDE=limit STUB_RESET=$RESET tri "${BOTH[0]}"
+check "DS-2061 AC6: a comparison stopped at a usage limit is exit 3, as any triage call is" '[ $rc -eq 3 ] && [[ "$out" == *"USAGE LIMIT: ${BOTH[0]}"* ]] && [ ! -f "$REC" ]'
+STUB_ONLY=opus STUB_ONLY_LANE=Z tri "${BOTH[0]}"
+check "DS-2061 AC6: and one that is malformed fails the triage" '[ $rc -eq 1 ] && [[ "$out" == *"malformed"* ]] && [ "$(rows)" = "$n" ]'
+
+export STUB_ONLY=sonnet STUB_ONLY_LANE=B
+tri "${BOTH[1]}"
+check "DS-2061 AC4: where the lanes differ, the record is the configured model's, whole" \
+  '[ $rc -eq 0 ] && [ "$(rec -c "[.summary, .lane, .lane_model.used, .lane_model.lanes]")" = "[\"by opus\",\"A\",\"opus\",{\"sonnet\":\"B\",\"opus\":\"A\"}]" ]'
+tri "${BOTH[2]}"; tri "${BOTH[3]}"
+check "DS-2061 AC5: three differences stop nothing" '[ "$(asks)" = 0 ]'
+tri "${BOTH[4]}"
+check "DS-2061 AC5: the fourth raises one needs-you item saying why" \
+  '[ "$(asks)" = 1 ] && jq -rs "last | .lever + \" \" + .reason" "$LEVERS" | grep -q "^triage-model sonnet chose another lane than opus on 4 of the first 6 tickets both triaged (${BOTH[1]}: B, not A;"'
+tri "${ONE[1]}"; one="$(models_called)$(rec .lane_model.why)"; tri "${BOTH[5]}"
+check "DS-2061 AC5: every later ticket runs on the configured model alone, with no second item" \
+  '[ "$one" = "opus sonnet is stopped after 4 different lanes in 6 comparisons" ] && [ "$(models_called)" = "opus " ] && [ "$(asks)" = 1 ]'
+decide sonnet; tri "${ONE[1]}"
+check "DS-2061 AC5: setting the lever again starts a new count" '[ "$(models_called)" = "sonnet " ]'
+unset STUB_ONLY STUB_ONLY_LANE
+decide config; tri "${BOTH[0]}"
+check "DS-2061 AC8: set to config, nothing is added" '[ "$(models_called)" = "opus " ] && [ "$(rec "has(\"lane_model\")")" = false ]'
+out=$(node --input-type=module -e 'const { stoppedBy } = await import(process.argv[1]);
+  const rows = (...d) => Array.from({ length: 25 }, (_, i) => ({ state_id: "s", differs: d.includes(i) }));
+  console.log([rows(0, 1, 19), rows(0, 1, 19, 20, 21), rows(0, 1, 2, 19)].map((r) => !!stoppedBy(r, "s")).join(" "), !!stoppedBy(rows(0, 1, 2, 3), "other"));' "$B/triage-lane.mjs")
+check "DS-2061 AC5: only the first 20 comparisons since the lever was set count" '[ "$out" = "false false true false" ]'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

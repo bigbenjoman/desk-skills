@@ -149,7 +149,7 @@ export function decide({ repo, lever, choice, share = null, configRoot = deskCon
   const r = resolveRepo(repo, configRoot);
   checkLever(lever, registry);
   const choices = decideChoices(lever, registry);
-  if (!choices.includes(choice)) refuse(`levers decide: the choice ${isValued(registry[lever]) ? `for ${lever}, which has more than two arms, is one of its values or trial (${choices.join(', ')})` : `is ${choices.join(' or ')}`}, not "${choice}"`);
+  if (!choices.includes(choice)) refuse(`levers decide: the choice ${isValued(registry[lever]) ? `for ${lever}, which has more than two arms, is one of its values${registry[lever].trialled ? ' or trial' : ''} (${choices.join(', ')})` : `is ${choices.join(' or ')}`}, not "${choice}"`);
   if (choice === 'trial' && !registry[lever].trialled) refuse(`levers decide: ${lever} is not trialled; name it in the repo's Phase 0 levers row to turn it on`);
   checkShare(lever, choice, share, registry);
   checkRow(r, lever, configRoot);

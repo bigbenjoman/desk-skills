@@ -101,7 +101,8 @@ const FINDER_MODELS = Object.freeze(['sonnet', 'haiku']);
 // its allowance has room (bench-gate.mjs), and its workers run through the endpoint (worker-endpoint.mjs).
 const WORKER_MODELS = Object.freeze(['sonnet', `${OPENCODE_GO.kind}/kimi-k3.1-pro`]);
 const TEXT_MODELS = Object.freeze(['sonnet']);
-const MODEL_KINDS = Object.freeze(['finder', 'worker', 'text']);
+const TRIAGE_MODELS = Object.freeze(['sonnet']);
+const MODEL_KINDS = Object.freeze(['finder', 'worker', 'text', 'triage']);
 
 // A lever's code: a whole file, or with `part` only the lines its file marks for that part (partBlocks),
 // where the file is shared with code that is not the lever's.
@@ -122,7 +123,7 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // values a low-risk one is drawn on only once it has an evaluation on record in the repo
 // (leverEvaluated). A model
 // lever names in `model` the §3b Worker models model it moves (`worker`, every start's, `finder`,
-// desk-review's Claude finders', or `text`, the Stage 7 start's): its baseline is `config`, that model as the row names it, and each
+// desk-review's Claude finders', `text`, the Stage 7 start's, or `triage`, the lane call's): its baseline is `config`, that model as the row names it, and each
 // other value is a model to run instead (a finder's an Agent tool alias). A lever weighed on
 // only some of its tickets names them in `rows`; one with a guardrail of its own declares it in
 // `guardrails`, beside the shared ones, its breach code `guardrail_` and its key in snake_case. A lever
@@ -360,6 +361,16 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/fix-tries.mjs'), code('desk/bin/diagnose.mjs')],
     preconditions: [],
   },
+  // The model of triage's lane call on a Claude coding route, in place of §3b Worker models' high model
+  // (`config`), one ticket in five also triaged on that model (triage-lane.mjs). It is a repo's setting,
+  // read before a ticket is admitted, so no ticket draws it: `levers decide` alone sets it, never trialled.
+  'triage-model': {
+    layer: 'low-risk', trialled: false, model: 'triage', values: [MODEL_BASELINE, ...TRIAGE_MODELS], baseline: MODEL_BASELINE,
+    mechanism: metric('dollars per lane call', null),
+    trips: [POST_MERGE_REVERT],
+    code: [code('desk/bin/triage-lane.mjs')],
+    preconditions: [],
+  },
 });
 
 // The closed list of reason codes a lever log event may carry (lever-log.mjs refuses any other), each
@@ -420,6 +431,7 @@ export const REASON_CODES = Object.freeze({
   arms_all_stopped: 'every arm but the baseline is stopped for harm, so its tickets run on the baseline and Ben decides',
   arm_model_unproven: 'too few of an arm\'s starts are proven to have run the model it assigned, so the arms cannot be judged',
   arm_launch_mismatch: 'more than 10% of an arm\'s worker starts launched at another effort or model than the arm gave them, so the arms cannot be judged',
+  lane_differences: 'its model chose another lane than the usual one on too many of the tickets both triaged, so triage is back on the usual model until Ben decides',
   instrument_trial_open: 'a worker model lever\'s trial is open in the repo, so a finder lever does not adopt until it adopts or stops',
 });
 
@@ -593,8 +605,8 @@ export const armOff = (l, arm) => (isValued(l) ? valueOf(l, arm) === l.baseline 
 // lever with no band scope.
 export const inBand = (l, size) => !l?.bands || l.bands.includes(size ?? 'unsized');
 // The choices `levers decide` takes for a lever: off or trial, or a lever with more than two arms'
-// values or trial.
-export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, 'trial'] : ['off', 'trial']);
+// values, and trial where it is trialled.
+export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, ...(registry[name].trialled ? ['trial'] : [])] : ['off', 'trial']);
 // The choices it takes for an ended pair trial (levers.mjs decidePair): off leaves it ended, trial tests it again.
 export const PAIR_CHOICES = Object.freeze(['off', 'trial']);
 

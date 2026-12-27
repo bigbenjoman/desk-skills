@@ -449,4 +449,13 @@ out=$(DESK_CONFIG="$T/config-holds.md" LC_STUB_LANE=B LC_STUB_EXTRA=',"lane_reas
 check "issue-1530 AC4: a plan touching no held path has no merge_holds, even one the model wrote" \
   '[ $rc -eq 0 ] && [ "$(lc .merge_holds)" = null ] && [[ "$out" != *"needs a person'\''s merge"* ]]'
 
+# DS-2061 AC8: the triage-model lever set to sonnet changes nothing on a Codex route.
+{ cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `auto` |\n'; } > "$T/config-lever.md"
+node --input-type=module -e 'const { append } = await import(process.argv[1]);
+  append("acme__widgets", { kind: "override", lever: "triage-model", actor: "ben", reason_code: "ben_override", reason: "x", from: "off", to: "overridden", value: "sonnet" });' "$B/lever-log.mjs"
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
+out=$(DESK_CONFIG="$T/config-lever.md" DESK_REPO_OVERRIDE=acme/widgets LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-2061 AC8: on a Codex route the lever changes nothing: one Codex call, no Claude one" \
+  '[ $rc -eq 0 ] && [ "$(lc -c "[has(\"lane_model\"), .model_calls]")" = "[false,1]" ] && flags_ok 0 && [ ! -f "$T/claude-called" ]'
+
 echo "triage: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

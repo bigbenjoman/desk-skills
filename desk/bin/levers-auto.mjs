@@ -327,6 +327,12 @@ export const harmHeld = (events, t, byLever) => events.find((e, i) => e.kind ===
   && (isPairKey(t.key) ? e.pair === t.key && e.trial_id === t.id : e.lever === t.key && (e.state_id ?? null) === (byLever[t.key]?.id ?? null))
   && !events.slice(i + 1).some((x) => spendsNeedsYou(e, x)));
 
+// The needs-you event that stopped the triage-model lever's model (triage-lane.mjs) since the lever was last
+// set, or undefined: `byLever` the repo's lever states (leverStatesIn).
+export const TRIAGE_LEVER = 'triage-model';
+export const laneStop = (events, byLever) => events.find((e) => e.kind === 'needs_you' && e.reason_code === 'lane_differences'
+  && e.lever === TRIAGE_LEVER && (e.state_id ?? null) === (byLever[TRIAGE_LEVER]?.id ?? null));
+
 // The arms of `lever` (one that stops arms alone, lever-registry.mjs stopsArms) stopped for harm in the
 // run of its state in `byLever` (leverStatesIn), each with the `arm_stop` event that stopped it. An arm
 // stays stopped until Ben clears it (levers.mjs clear); a change of the lever's state ends every stop.
