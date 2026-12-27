@@ -744,7 +744,7 @@ export function triagePlacement(rec, root = deskConfigRoot()) {
   for (const d of calls) {
     const fromSelf = new RegExp(`\\bfrom\\s+(?:this\\s+|the\\s+)?(?:${selfNames.map(escapeRe).join('|')})(?![\\w-])`, 'gi');
     if (selfNames.length && named(d.chose.replace(fromSelf, ''), selfNames)) continue;
-    const hits = repos.filter((r) => r.slug !== self.slug && !selfNames.some((n) => n.toLowerCase() === r.ghRepo.toLowerCase()) && named(d.chose, namesOf(r.slug, r.ghRepo)));
+    const hits = repos.filter((r) => r.slug !== self.slug && !selfNames.some((n) => sameRepo(n, r.ghRepo)) && named(d.chose, namesOf(r.slug, r.ghRepo)));
     if (hits.length !== 1) continue;
     const p = repoPlacement(hits[0].ghRepo, root);
     if (p && !p.unknown) return { ...p, why: `triage decided to run it in ${p.ghRepo} ("${d.chose.trim()}")` };
