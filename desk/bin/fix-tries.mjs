@@ -1840,12 +1840,20 @@ function gapLists(body, gaps) {
 // The gap_lists of a fix that carries out a call on a PR's gaps (gapsFix, instructionFix), as its fields.
 // `places`: { t, body }, the ticket and the body of desk's review at the PR's head (null unread or none),
 // or null with config §3b "Review: gap place lists" off, which adds nothing. With no gap in the body, the
-// ticket's stuck record names the person's; with none there either, a gaps call (`gapsCall`) says so.
+// ticket's stuck record names the person's; with none there either, a gaps call (`gapsCall`) says so, and
+// so does any other whose review was not read though the ticket's records say it left gaps.
 function callLists(places, gapsCall) {
   if (!places) return {};
-  const gaps = [reviewGaps(places.body), personGapsIn(stuckAtHead(places.t)?.why)].find((x) => x.length);
-  return gaps ? { gap_lists: gapLists(places.body, gaps) } : gapsCall ? { gap_lists: [{ unread: true }] } : {};
+  const why = stuckAtHead(places.t)?.why;
+  const gaps = [reviewGaps(places.body), personGapsIn(why)].find((x) => x.length);
+  if (gaps) return { gap_lists: gapLists(places.body, gaps) };
+  return gapsCall || (places.body == null && (draftHasGaps(places.t) || countsGaps(why))) ? { gap_lists: [{ unread: true }] } : {};
 }
+// The `places` a fix on ticket t's PR takes its gap lists from (callLists, personReviewFix): `v` is the PR
+// as GitHub has it now, { headRefOid, reviews } (null unread), `row` config §3b "Review: gap place lists"
+// as set, `logins` desk's verdict logins. null with the row off.
+export const gapPlacesOn = (row) => !/^off$/i.test(String(row ?? '').trim());
+export const gapPlacesAt = (t, v, { row, logins }) => (gapPlacesOn(row) ? { t, body: verdictReviewAt(v?.reviews, logins, v?.headRefOid)?.body ?? null } : null);
 export { recommendedOf };
 // What a recommendation may need that §3 can deny workers: the row, what it reads like, and the action.
 // A worker under a row that is not yes cannot carry it out, so no try is spent on it.
@@ -2509,10 +2517,36 @@ export function stuckFindings(why) {
 // (desk-needs-you `fix`), marked `person`: not one of the pass's tries, so the review of its new head
 // that still lists one goes back to the person; numbered as the last of the tries made, for the views
 // that show a try's number. null for a reason that is not a review's, or quotes no finding.
-export function personReviewFix(t, { pr, head, why }) {
+// `places` as gapPlacesAt gives them, with `accepted`, the gaps the person accepted: the gaps the review
+// left code to close then go with the try as gaps, each with its places (gapsBeside).
+export function personReviewFix(t, { pr, head, why, places = null }) {
   const findings = stuckFindings(why);
   const n = triesMade(t.fix_tries) + 1;
-  return findings.length ? { try: n, of: n, kind: 'review', person: true, pr, head: head ?? null, what: 'review not clean: sent back by the person for one more try', findings } : null;
+  return findings.length ? { try: n, of: n, kind: 'review', person: true, pr, head: head ?? null, what: 'review not clean: sent back by the person for one more try', findings, ...(places && countsGaps(why) ? gapsBeside(why, findings, places) : {}) } : null;
+}
+// Whether a review stuck reason counts gaps among what is open (reviewFix's `what`: `1 P1, 2 gaps`): it
+// counts only those code can close.
+const countsGaps = (why) => /^review not clean\b/.test(String(why ?? '')) && /\b\d+ gaps?\b/.test(String(why).split(' — ')[0]);
+// A stuck reason quotes such gaps after its last finding with nothing to tell them from its text, so that
+// finding is cut where the first one starts: by the gaps the review `body` lists or, with no body read, at
+// the first criterion label an item opens with. -> { findings, gaps?, gaps_untried?, gap_lists? }: `gaps`
+// the ones left for code, `gaps_untried` those of them the reason does not name, which have tries of their
+// own left, so this try's record leaves them out (pass/shared.mjs fixTryQuote).
+const LABELLED = /; (?=(?:AC|DoD)\s?\d+\b)/i;
+function gapsBeside(why, findings, { body, accepted = [] }) {
+  const all = reviewGaps(body);
+  const answered = (g) => `${untagged(g)}${ANSWERED_NOTE}`;
+  const last = findings.at(-1);
+  const starts = (all.length ? all.flatMap((g) => [g, answered(g)]).map((g) => last.text.indexOf(`; ${g}`)) : [last.text.search(LABELLED)]).filter((i) => i >= 0);
+  const at = starts.length ? Math.min(...starts) : last.text.length;
+  const named = last.text.slice(at + 2);
+  // One tagged the person's call, in the review or by the reason (personLabel), is not this try's.
+  const gaps = !all.length ? (named ? named.split(LABELLED) : [])
+    : all.filter((g) => !accepted.includes(g)).flatMap((g) => (personsCall(g) ? (named.includes(answered(g)) ? [answered(g)] : []) : String(why).includes(`PERSON'S CALL · ${g}`) ? [] : [g]));
+  const untried = all.length ? gaps.filter((g) => !named.includes(g)) : [];
+  const lists = gaps.length ? gapLists(body, gaps) : all.length ? null : [{ unread: true }];
+  return { findings: [...findings.slice(0, -1), { ...last, text: last.text.slice(0, at) }],
+    ...(gaps.length ? { gaps } : {}), ...(untried.length ? { gaps_untried: untried } : {}), ...(lists ? { gap_lists: lists } : {}) };
 }
 
 // A review feedback stuck reason's findings as the feedback fix the person sends back for one more try

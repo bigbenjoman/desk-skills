@@ -4148,7 +4148,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     case 'fix': {
       const pr = x.t.result.pr;
       if (item.feedback) return feedbackDo();
-      const fix = personReviewFix(x.t, { pr, head: x.t.pr_status?.head, why: stuckOf(x.t, r.ctx)?.why });
+      const fix = personReviewFix(x.t, { pr, head: x.t.pr_status?.head, why: stuckOf(x.t, r.ctx)?.why, places: gapPlacesOf(r, x.t, readPr(pr, ',reviews,comments').v) });
       if (!fix) return say(false, `PR #${pr}'s stuck reason quotes no review finding, so nothing was sent.`);
       const no = sendFix(fix);
       if (no) return say(false, no);

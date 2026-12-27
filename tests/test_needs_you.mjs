@@ -765,6 +765,17 @@ const GAP2 = 'PERSON\'S CALL · AC2: "totals match the invoice" — rounding dif
   t('DS-2056 AC2 and so does an instruction on that PR', `${ok2} ${f2?.kind} ${JSON.stringify(f2?.gap_lists) === want}`, 'true instruction true');
   const [ok3, f3] = sent('GL-3', 'answer');
   t('DS-2056 AC3 a review GitHub does not give still sends the answer, the gaps marked unread', `${ok3} ${JSON.stringify(f3?.gap_lists)}`, 'true [{"unread":true}]');
+  // The person's `fix` on a PR stuck on a finding and a gap: each goes as its own, the gap with its places.
+  const AT = '7'.repeat(40), P1 = 'src/c.ts:4 drops a column', GAP = 'AC1: "the export lists every order" — src/a.mjs:4 skips refunds';
+  const withP1 = review586('me', AT, [GAP]);
+  withP1.body = withP1.body.replace('p1=0', 'p1=1').replace('\n## desk-review', `\n<!-- desk-review:places v=1 gaps=1 items=${JSON.stringify([PLACES])} -->\n## desk-review`).replace('### Requirement gaps', `### P1\n- ${P1}\n\n### Requirement gaps`);
+  put('gpf', { handle: 'me', port: 4209, beat: 1, supervised: true, tickets: { 'GF-1': { state: 'done', lane: 'A', result: { pr: 315 },
+    stuck: { pr: 315, head: AT, at: minsAgo(30), why: `review not clean after 2 fix tries (2 review): 1 P1, 1 gap — P1: ${P1}; ${GAP}` },
+    pr_status: { pr: 315, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: AT, checks: passed, at: minsAgo(1) } } } });
+  onGitHub(315, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: AT, reviews: [withP1], comments: [] });
+  const gf = N.record({ word: 'gpf', ticket: 'GF-1', action: 'fix' }), ff = queueOf('gpf').tickets['GF-1'].fix;
+  t('DS-2056 AC2 fix sends the finding and the gap apart, the gap with its search and every place', JSON.stringify([gf.ok, ff?.findings, ff?.gaps, ff?.gap_lists]),
+    JSON.stringify([true, [{ sev: 'P1', text: P1 }], [GAP], [{ gap: 'AC1', texts: [GAP], search: PLACES.search, places: PLACES.places }]]));
   const c = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gpl', 'config.md');
   writeFileSync(c, `${readFileSync(c, 'utf8')}\n## 3b. Machine limits\n\n| Field | Value |\n|---|---|\n| Review: gap place lists | \`off\` |\n`);
   const [ok4, f4] = sent('GL-4', 'answer');

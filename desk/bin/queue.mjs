@@ -193,6 +193,8 @@ import {
   workerFindings,
 } from './findings-log.mjs';
 import {
+  gapPlacesAt,
+  gapPlacesOn,
   gapsOnOpenPr,
   instructionFix,
   ownEntry,
@@ -717,6 +719,9 @@ let unstarted = null;
 // pr, fetchError }, its own open PR (handoff.mjs openPrOf), whether its head could be fetched, and the
 // queue fields that chose it, checked again under the lock.
 let prePr = null;
+// Read there as well, for a `handback` of a ticket done on an open PR: { pr, body }, that PR and the body of
+// desk's review at its head (null unread or none), or null with §3b "Review: gap place lists" off.
+let preReview = null;
 // The kept PR reads of the pass that started this command (batches.mjs readAsPass), or null for any other.
 let asPass = null;
 // Read before the queue lock as well, for `finish`: the PR it names, as GitHub shows it, or { error }.
@@ -1166,7 +1171,9 @@ function handback(q, key, note) {
 // it as a try being sent; a refused requeue takes it back.
 function handbackPr(q, key, t, pr, note) {
   const s = Number(t.pr_status?.pr) === Number(pr) ? t.pr_status : null;
-  const fix = instructionFix(t, { pr, head: s?.head ?? null, ready: s?.isDraft === false, answer: note, from: 'handback' });
+  // The gaps the review at the PR's head left go with it, each with its places, as they do with a resume's.
+  const places = preReview?.pr === pr ? { t, body: preReview.body } : null;
+  const fix = instructionFix(t, { pr, head: s?.head ?? null, ready: s?.isDraft === false, answer: note, from: 'handback', places });
   const { class: cls, class_rule } = fixClass(fix, t);
   const was = t.fix;
   t.fix = { ...fix, ...(cls ? { class: cls, class_rule } : {}), at: new Date().toISOString() };
@@ -1963,6 +1970,13 @@ if (['handback', 'requeue', 'step-done', 'reject'].includes(cmd) && args[0] && e
     // A requeue moves only to its recorded PR: one found by naming the ticket may be another's.
     const pr = openPrOf({ key: args[0], pr: ownPr(t), repo: hereRepo(), worktree: t.worktree, naming: cmd === 'handback', view: asPass?.view });
     prePr = { key: args[0], worktree: t.worktree, branch: t.branch, recordedPr: ownPr(t), pr, fetchError: fetchPrHead({ worktree: t.worktree, pr }) };
+  }
+  const done = cmd === 'handback' && t ? doneOnOpenPr(t) : null;
+  const row = configValue('gap-places');
+  if (done != null && gapPlacesOn(row)) {
+    const { prView } = await import('./needs-you-mirror.mjs');
+    const { v } = hereRepo() ? prView(hereRepo(), done, 'headRefOid,reviews', { fresh: true }) : { v: null };
+    preReview = { pr: done, body: gapPlacesAt(t, v, { row, logins: verdictLogins() }).body };
   }
 }
 // finish's gh read, like handback's, runs before the lock.

@@ -582,6 +582,39 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   const sb = briefOf(spentBeside).split('\n');
   t('AC3 a diagnosis brief quotes each gap it asks for the places of, one its open items leave out included', `${spentBeside?.fix?.kind} ${spentBeside?.fix?.left?.some((x) => x.includes(EVERY))} ${sb.includes(`- Gap: ${EVERY}`)} ${sb.includes(LIST_FIRST)}`, 'diagnosis false true true');
 
+  // The person's `fix` on a PR stuck on a finding and a gap: the gap leaves the finding's text and takes its places.
+  const both = (body) => `${P1}\n\n${body}`;
+  const counts = { p0: '0', p1: '1', gaps: '1' };
+  const F1 = reviewFindings(P1)[0].text;
+  const twice = tried.map((x) => ({ ...x, findings: reviewFindings(P1), gaps: [EVERY] }));
+  const stuckWhy = fixOf(both(withList([LIST])), {}, [...twice, { try: 1, head: 'd'.repeat(40), kind: 'diagnosis' }], counts).why;
+  t('the stuck reason quotes the gap after the finding', stuckWhy.includes(`P1: ${F1}; ${EVERY}`), true);
+  const sentOn = (body, o = {}, why = stuckWhy) => personReviewFix(tk(), { pr: 702, head: HEAD, why, places: { t: tk(), body, ...o } });
+  const theirs = sentOn(both(withList([LIST])));
+  const pb = fixBrief(tk({ fix: theirs })).split('\n');
+  t('AC2 the person\'s fix parts the gap from the finding', JSON.stringify([theirs.findings, theirs.gaps]), JSON.stringify([[{ sev: 'P1', text: F1 }], [EVERY]]));
+  t('AC2 and its brief quotes the gap, the search and every place', [`- Gap: ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => pb.includes(x)), true);
+  t('AC5 and its task asks for a report on each place', fixTask(tk({ fix: theirs })).includes('said=<for each place of each gap, fixed, or why it does not apply>.'), true);
+  for (const [how, body] of [...Object.entries(unread).map(([k, b]) => [k, both(b)]), ['a review not read', null]]) {
+    const f = sentOn(body), lines = fixBrief(tk({ fix: f })).split('\n');
+    t(`AC3 the person's fix, ${how}: the brief quotes the gap and asks for the places first`, `${f.findings[0].text === F1} ${lines.includes(`- Gap: ${EVERY}`)} ${lines.includes(LIST_FIRST)}`, 'true true true');
+  }
+  const unlabelled = sentOn(null, {}, stuckWhy.replace(EVERY, 'the pass still makes one'));
+  t('AC3 with no review read and no label to part it by, the worker is told to read the gaps first', `${JSON.stringify(unlabelled.gap_lists)} ${unlabelled.findings[0].text.endsWith('; the pass still makes one')}`, '[{"unread":true}] true');
+  t('a gap the person accepted since is not sent', JSON.stringify([sentOn(both(old), { accepted: [EVERY] })].map((f) => [f.findings[0].text === F1, 'gaps' in f, 'gap_lists' in f])), '[[true,false,false]]');
+  const AC4_GAP = 'AC4: "each row is named" — src/d.mjs:7 names none';
+  const extra = sentOn(both(personBody(2, `- ${EVERY}`, `- ${AC4_GAP}`)));
+  t('AC4 a gap with tries of its own left goes along, and the try\'s record leaves it out', JSON.stringify([extra.gaps, extra.gap_lists.map((x) => x.gap), fixTryQuote(extra).gaps]), JSON.stringify([[EVERY, AC4_GAP], ['AC1', 'AC4'], [EVERY]]));
+  const tagged = sentOn(both(personBody(2, `- ${EVERY}`, PERSON_GAP)), {}, stuckWhy.replace(EVERY, `${EVERY}; ${PERSON_GAP.slice(2)}`));
+  t('AC4 the person\'s own gap is left out', JSON.stringify(tagged.gaps), JSON.stringify([EVERY]));
+  const p1Only = 'review not clean after 2 fix tries (2 review): 1 P1 — P1: src/c.ts:4 drops a column; AC1: is unaffected';
+  t('a reason that counts no gap keeps its finding whole', JSON.stringify(sentOn(both(withList([LIST])), {}, p1Only)), JSON.stringify(personReviewFix(tk(), { pr: 702, head: HEAD, why: p1Only })));
+  t('AC7 with the row off the person\'s fix is as before', JSON.stringify(personReviewFix(tk(), { pr: 702, head: HEAD, why: stuckWhy, places: null })), JSON.stringify(personReviewFix(tk(), { pr: 702, head: HEAD, why: stuckWhy })));
+
+  // An instruction whose PR's review could not be read, on a PR its records say has gaps.
+  const saidGaps = { ...heldOn(null), t: tk({ ...heldOn(null).t, undraft: { call: 'person', why: 'its review verdict at aaaa is not clean (gaps=1)' } }) };
+  t('AC3 an instruction on a PR whose gaps could not be read has its worker read them first', JSON.stringify(instructionFix(tk(), { pr: 702, head: HEAD, answer: 'x', places: saidGaps }).gap_lists), '[{"unread":true}]');
+
   const off = fixOf(withList([LIST]), { gapPlaces: false });
   const today = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: old }, { judgement: 'yes' });
   t('DS-2056 AC7 with the row off the fix, brief and task are as with no list', JSON.stringify([off, briefOf(off), fixTask(tk({ fix: off.fix }))]), JSON.stringify([today, briefOf(today), fixTask(tk({ fix: today.fix }))]));

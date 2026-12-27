@@ -5,7 +5,7 @@
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
 import { repoConfigValue, repoVerdictLogins } from './desk-env.mjs';
-import { verdictReviewAt } from './fix-tries.mjs';
+import { acceptedGaps, gapPlacesAt, verdictReviewAt } from './fix-tries.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { DESK_REVIEW_CLEAN, verdictAtHead } from './undraft.mjs';
 
@@ -20,12 +20,13 @@ export function draftReviewOf(r, t, reads) {
   return verdictReviewAt(v?.reviews, logins, at);
 }
 
-// The places a fix on ticket t's PR takes its gap lists from (fix-tries.mjs callLists): the ticket and the
-// body of desk's review at the head, from `v`, the PR as GitHub has it now with its reviews (null unread).
-// null where config §3b "Review: gap place lists" is off.
+// The places a fix on ticket t's PR takes its gap lists from (fix-tries.mjs gapPlacesAt), from `v`, the PR
+// as GitHub has it now with its reviews (null unread), and `accepted`, the gaps the person accepted there,
+// where `v` holds its comments. null where config §3b "Review: gap place lists" is off.
 export function gapPlacesOf(r, t, v) {
-  if (/^off$/i.test(String(repoConfigValue(r.slug, 'gap-places') ?? '').trim())) return null;
-  return { t, body: verdictReviewAt(v?.reviews, repoVerdictLogins(r.slug), v?.headRefOid)?.body ?? null };
+  const logins = repoVerdictLogins(r.slug);
+  const places = gapPlacesAt(t, v, { row: repoConfigValue(r.slug, 'gap-places'), logins });
+  return places && { ...places, accepted: acceptedGaps(t, v, { logins }) };
 }
 
 // The undraft reasons for a review read off the head (undraft.mjs verdictAt and plainVerdictAt): the
