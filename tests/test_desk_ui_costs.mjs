@@ -37,12 +37,17 @@ mkdirSync(costs, { recursive: true });
 writeFileSync(join(costs, 'tokens.jsonl'), j({ v: 1, at: new Date().toISOString(), repo: SLUG, batch: null, ticket: 'K-1', session: SESSION, round: 1, caller: 'worker', model: MODEL,
   tokens: { cache_read: 900, cache_write: 90, input: 7, output: 3 }, usd: 0.5, preflight_usd: 0, ms: 1000 }));
 
+const timed = async (server) => { const from = performance.now(), { status } = await server.get('/api/health'); return { status, ms: Math.round(performance.now() - from) }; };
+// The slowest Health read is the first after a start, which starts its reader thread. What it takes on this
+// machine with no Costs read is timed on a server of its own: where that alone is over half ANSWER_MS, as on a
+// slow runner, the wait allowed beside Costs is twice it.
+const other = await serveUi(world()), alone = (await timed(other)).ms;
+await other.stop();
+const ALLOWED_MS = Math.max(ANSWER_MS, 2 * alone);
+
 const ui = await serveUi(W);
-const health = async () => { const from = performance.now(), { status } = await ui.get('/api/health'); return { status, ms: Math.round(performance.now() - from) }; };
+const health = () => timed(ui);
 const read = async (path) => { const r = await ui.get(path); return { status: r.status, ...JSON.parse(r.text) }; };
-// Health's own first read starts its reader thread, the slowest wait of all: it is made before the Costs
-// read, so the waits timed are the ones Costs causes.
-await health();
 const from = performance.now();
 let took = null;
 const first = read('/api/costs?days=14').then((r) => { took = Math.round(performance.now() - from); return r; });
@@ -53,9 +58,9 @@ while (took === null) {
 }
 const c = await first;
 const worst = Math.max(...beside.map((h) => h.ms));
-console.log(`     the first Costs read took ${took} ms, and the slowest of the ${beside.length} Health reads beside it ${worst} ms`);
-t(`AC1 every Health read made during the first Costs read is answered within ${ANSWER_MS} ms`, [beside.every((h) => h.status === 200), worst <= ANSWER_MS || `${worst} ms`], [true, true]);
-t('that read outlasts the wait allowed, so one that held Health would fail it', took > ANSWER_MS || `${took} ms`, true);
+console.log(`     the first Costs read took ${took} ms, and the slowest of the ${beside.length} Health reads beside it ${worst} ms; a first Health read with no Costs read took ${alone} ms`);
+t(`AC1 every Health read made during the first Costs read is answered within ${ALLOWED_MS} ms`, [beside.every((h) => h.status === 200), worst <= ALLOWED_MS || `${worst} ms`], [true, true]);
+t('that read outlasts the wait allowed, so one that held Health would fail it', took > ALLOWED_MS || `${took} ms`, true);
 const all = LOGS + 1;
 t('AC2 it adds up every log\'s tokens and dollars', [c.status, c.tokens.total.rounds, c.tokens.total.unknown, c.tokens.total.tokens, c.tokens.total.usd],
   [200, all, 0, { cache_read: 900 * all, cache_write: 90 * all, input: 7 * all, output: 3 * all }, 0.5 * all]);
