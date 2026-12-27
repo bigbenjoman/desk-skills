@@ -242,11 +242,14 @@ const isTarget = (w) => PLACES.has(w) || /\d/.test(w);
 // How alike a worker's step and criterion `x` are: the share of the shorter's words found in the longer.
 // 0 where the shorter has too few to judge by and is not the same words, and where they read as one check
 // made on two things: each names a target the other lacks, or they differ only by a word or two swapped.
+// 0 too where the first criterion label each gives (`AC7: …`) differs: the step says it is another's check.
 // A pair kept apart in error is listed twice; one joined in error loses the criterion.
 const FEW_WORDS = 4;
 const SWAPPED = 2;
 function alike(step, x) {
   const text = reviewStep(x.step);
+  const [mine, its] = [step, `${x.gap ?? ''} ${text}`].map((s) => criteriaNamed(s)[0]);
+  if (mine && its && mine !== its) return 0;
   const [short, long] = [wordsOf(step), wordsOf(text)].sort((p, q) => p.size - q.size);
   const share = short.size ? [...short].filter((w) => long.has(w)).length / short.size : 0;
   if (short.size < FEW_WORDS && !(share === 1 && short.size === long.size)) return 0;

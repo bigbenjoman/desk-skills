@@ -243,6 +243,21 @@ const lists = (acts) => acts.at(-1);
   }
   t('DS-2026 AC3 one label on two tickets is two names', steps(run(snap([merged('N6', [{ ...named, gap: 'DS-1 AC2' }], [{ ...ac7, gap: 'DS-2 AC2' }])])))?.length, 2);
 
+  // A step naming its criterion only in its text never joins another one, however alike their words.
+  const ring = 'ring the staging clinic line and check the booking';
+  const lands = `${ring} lands in the calendar`;
+  const shows = { gap: 'AC7', type: 'person', step: `${ring} shows up` };
+  const minute = { gap: 'AC8', type: 'person', step: `${lands} within a minute with a confirmation text` };
+  for (const text of [`AC7: ${lands}`, `ac 7 (person): ${lands}`, `once merged, AC7: ${lands}`]) {
+    const h = { step: text, row: null, after: 'main' };
+    t(`DS-2026 AC4 "${text}" does not take AC8, which keeps its own step`,
+      j(steps(run(snap([merged('T4', [h], [shows, minute])]))).filter((x) => x.gap === 'AC8')), j([{ step: minute.step, row: null, from: 'review', gap: 'AC8', pr: 15, type: 'person' }]));
+    t(`DS-2026 AC4 nor on a ticket that holds both: "${text}"`,
+      ofType(run(snap([merged('T5', [h, { ...read(minute), pr: 15 }], [minute], { post_merge_read: 15 })])), 'follow-on').length, 0);
+  }
+  const eight = { step: `AC8: ${lands}`, row: null, after: 'main' };
+  t('DS-2026 AC1 a step whose text names the criterion still joins it', j(steps(run(snap([merged('T6', [eight], [minute])])))), j([joined(eight, minute)]));
+
   // A joined step takes no second criterion on a later pass, though its label is the same.
   const [onStaging, onRollout] = ['AC7 staging', 'AC7 rollout'].map((gap) => ({ ...ac7, gap, step: `${gap}: ${ac7.step}` }));
   const labelled = merged('L1', [named], [onStaging, onRollout]);
