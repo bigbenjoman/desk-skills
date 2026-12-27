@@ -9,7 +9,10 @@
 // full-screen view and the desk-q command, re-exports all of it.
 import { ASK_BY_ENV } from './ask-ledger.mjs';
 import { readAsks } from './asks.mjs';
-import { START_TRIES_MAX } from './base-fix.mjs';
+import {
+  START_TRIES_MAX,
+  heldByPromotion,
+} from './base-fix.mjs';
 import {
   HOST_ACTION,
   badLabelText,
@@ -987,6 +990,10 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // Its review gaps routed to the person config §4 People gives their step (pass/route-steps.mjs): it
   // waits on them, not on the person, and needs-you lists it for information only.
   if (routedOpen(t)) return { k: 'waiting', segs: [[routedText(routedOpen(t)), null]] };
+  // Red only on what the batch's promotion PR has in hand (base-fix.mjs heldByPromotion), it waits on that, its
+  // own spent tries included; a conflict, review feedback or a draft's other step is still said below.
+  const redNow = [...new Set(evaluateGate(ps.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] }).failing.map((f) => f.name))];
+  if (!prInConflict(ps) && !/^review feedback: /.test(String(t.merge_blocked ?? '')) && (ps.isDraft !== true || t.undraft?.call === 'checks') && heldByPromotion(q, t, redNow)) return merging(...baseRedRow(redNow, ctx.base));
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
@@ -1224,10 +1231,13 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   const b = t.base_red;
   const red = failingNow(t);
   if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head && red?.length && red.every((n) => b.checks.includes(n))) {
-    return merging(['base red', WARN], [` · ${b.checks.join(', ')} red as ${ctx.base ?? 'its base'} is, held until it is repaired, then updated from it`, null]);
+    return merging(...baseRedRow(b.checks, ctx.base));
   }
   return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
+
+// The row of a PR held on `checks`, which its base `base` is red on too.
+const baseRedRow = (checks, base) => [['base red', WARN], [` · ${checks.join(', ')} red as ${base ?? 'its base'} is, held until it is repaired, then updated from it`, null]];
 
 // A draft's red checks now, by name: those its undraft call recorded as holding it (undraft.mjs `failing`,
 // the gate's code-red checks and the red §4 State checks a person clears, kept by pass/undraft.mjs). Never

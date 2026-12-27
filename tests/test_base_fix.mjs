@@ -1,6 +1,6 @@
 // suite: base conflict fix (a batch base in conflict with the default branch goes to a worker, twice)
 // layer: L1
-import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
+import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, repairPending, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
 import { epicDue, epicCarry } from '../desk/bin/batch-state.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -221,6 +221,22 @@ t('DS-786 the check briefing has its section', promotionChecksBrief(pctx).starts
 const ptask = promotionChecksTask(pctx);
 t('DS-786 the check task pushes HEAD to the base from its detached worktree', ptask.includes('push with git push origin HEAD:refs/heads/feat/x.') && ptask.includes('on a detached HEAD at origin/feat/x'), true);
 t('DS-786 the check task parks on a check no change on the base clears, and never undrafts or merges', ptask.includes('push nothing for it and park naming the check') && ptask.includes('Never mark the PR ready, merge it'), true);
+
+// DS-2014: a draft promotion PR with children still to come is repaired only for a check that holds a child.
+{
+  const child = (checks, o = {}) => ({ state: 'done', result: { pr: 31 }, base_red: { head: 'h', checks, held: true }, pr_status: { pr: 31, state: 'OPEN', head: 'h', checks: ['tests', 'lint'].map((name) => ({ name, status: 'completed', conclusion: 'failure' })) }, ...o });
+  const red = (tickets, draft = true) => promotionTryRed(['tests', 'budget'], { draft, tickets })?.join() ?? null;
+  t('DS-2014 AC1 a draft counts the check that holds a child, and no other', red({ A: child(['tests']) }), 'tests');
+  t('DS-2014 AC2 a child held on another check, or on none, counts nothing', `${red({ A: child(['lint']) })} ${red({ A: { state: 'triaged' } })}`, 'null null');
+  t('DS-2014 AC2 nor does a hold from an older head, or one no longer held', `${red({ A: child(['tests'], { base_red: { head: 'old', checks: ['tests'], held: true } }) })} ${red({ A: child(['tests'], { base_red: { head: 'h', checks: ['tests'], held: false } }) })}`, 'null null');
+  t('DS-2014 out of draft, or with every child through, every red check counts', `${red({ A: { state: 'triaged' } }, false)} ${red({ A: { state: 'done', merged_at: 'x' } })}`, 'tests,budget tests,budget');
+  const rec = { pr: 400, checks: ['tests'] };
+  const pr = (...checks) => ({ pr: 400, state: 'OPEN', checks: checks.map(([name, status]) => ({ name, status })) });
+  t('DS-2014 AC4 a repair stands while its check has yet to finish', [pr(['tests', 'queued']), pr(['lint', 'in_progress']), pr(['tests', 'completed'], ['lint', 'queued']), { ...pr(['tests', 'queued']), pr: 401 }].map((v) => repairPending(rec, v)).join(), 'true,true,false,false');
+  t('DS-2014 AC4 and while its worker is live', repairPending(rec, pr(['tests', 'completed']), { live: true }), true);
+  const by = (promotion, names = ['tests']) => heldByPromotion({ promotion: { pr: 400, ...promotion } }, child(['tests']), names);
+  t('DS-2014 AC4 AC5 a child red only on what the promotion PR has in hand is held by it', [by({ repair: rec }), by({ red: rec }), by({ repair: rec }, ['tests', 'lint']), by({}), by({ repair: { ...rec, pr: 399 } })].join(), 'true,true,false,false,false');
+}
 
 // DS-1034: a merge try that is due and does not start spends no try; START_TRIES_MAX failed starts are the person's.
 {

@@ -6428,6 +6428,26 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('green756', { port: 4757, beat: 1, tickets: { 'G-1': { state: 'done', result: { pr: 40 } }, 'G-2': { state: 'done', result: { pr: 41 }, merged_at: '2026-11-20T18:00:00.000Z', base_red: hold(['tests'], minsAgo(5)) },
     'G-3': ticket(42, hold(['tests'], minsAgo(5)), { pr_status: st(42, []) }) } });
   t('#756 no PR held now, no item: a merged one, or one green at the head its hold read', N.collect({ word: 'green756' }).items.filter((i) => i.kind === 'base-red').length, 0);
+  // DS-2014: a check the batch's promotion PR has in hand. One child's own tries are spent on it (stuck), one is a draft.
+  const mid = (promotion) => {
+    put('mid2014', { port: 4758, beat: 1, supervised: true, batch: { base: 'feat/x', feature: true, epic: 'E-1', promotion: { pr: 500, ...promotion } }, tickets: {
+      'C-1': ticket(51, hold(['tests'], minsAgo(300)), { lane: 'A', stuck: { act: 'checks', why: 'still red after 2 fix tries: tests', lead: 'still red after 2 fix tries', checks: [{ name: 'tests' }] } }),
+      'C-2': ticket(52, hold(['tests'], minsAgo(300)), { lane: 'A', pr_status: st(52, ['tests'], { isDraft: true }), undraft: { call: 'checks', why: 'its checks are not green', failing: [{ name: 'tests' }] } }),
+      'C-3': ticket(53, hold(['tests'], minsAgo(300)), { lane: 'A', pr_status: st(53, ['tests', 'lint']), stuck: { act: 'checks', why: 'still red after 2 fix tries: lint', lead: 'still red after 2 fix tries', checks: [{ name: 'lint' }] } }) } });
+    return N.collect({ word: 'mid2014', reads: { ...STUB, baseState: () => () => 'fail' } }).items;
+  };
+  const keysOf = (items) => items.map((i) => i.t.key).sort().join();
+  const rec = { pr: 500, head: 'e'.repeat(40), checks: ['tests'], since: minsAgo(20) };
+  t('DS-2014 control: with no repair, the base and the stuck children are listed', keysOf(mid({})), 'C-1,C-3,base-red:feat/x');
+  t('DS-2014 AC4 while its repair runs or is due, only the child red on its own check is', keysOf(mid({ repair: rec })), 'C-3');
+  const cannot = mid({ repair: { ...rec, held: 'the base worktree /w has uncommitted changes' } });
+  t('DS-2014 a repair that cannot start leaves one item, saying why', `${keysOf(cannot)} ${/the worker due to repair feat\/x cannot start, since the base worktree \/w has uncommitted changes/.test(cannot.find((i) => i.kind === 'base-red')?.need ?? '')}`, 'C-3,base-red:feat/x true');
+  const spent = mid({ red: { ...rec, tried: 2, why: 'still failing tests at eeeeeeeeeeee after 2 check tries; the last try parked: the document is 1 token over' } });
+  t('DS-2014 AC5 with the tries used up, one item covers the branch and the PRs it holds', keysOf(spent), 'C-3,promotion:500');
+  t('DS-2014 AC5 naming what the last try found and each PR held',
+    /after 2 check tries; the last try parked: the document is 1 token over, .* It holds #51 \(C-1\), #52 \(C-2\) and #53 \(C-3\), which the pass updates from feat\/x once feat\/x passes$/.test(spent.find((i) => i.t.key === 'promotion:500')?.need ?? ''), true);
+  const ungranted = mid({ red: { ...rec, tried: 0, why: 'tests fails, and config §3 standing-base-push is "no", so no worker may push a fix to the base' } });
+  t('DS-2014 AC3 without the grant, the one item names the row', `${keysOf(ungranted)} ${/failing tests; tests fails, and config §3 standing-base-push is "no"/.test(ungranted.find((i) => i.t.key === 'promotion:500')?.need ?? '')}`, 'C-3,promotion:500 true');
 }
 
 // ---- DS-1514: while the base is red, a draft whose base-testing jobs fail with it is held, not the person's,

@@ -42,7 +42,10 @@ import {
   epicTryDue,
   notStarted,
   promotionChecksCall,
+  promotionHolds,
   promotionRedCall,
+  promotionTryRed,
+  repairPending,
 } from './base-fix.mjs';
 import {
   RUN_TIMEOUT_MS as BASE_FORMAT_RUN_MS,
@@ -2105,7 +2108,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   CONFLICT_TREES, PASS_BY, PR_FINGERPRINTS, frozen, hostFullNow, baseSnapshot,
   takenRerun, waivedAt, settledOf, recordVerdict, enrollShadow, replyThread, resolveThread, addWaiverLabel, settleAcceptance, readAccepting,
-  outageHeld: null, outageRerun: [],
+  outageHeld: null, outageRerun: [], promotionHolds: [],
   get acceptAgent() { return acceptAgent; },
   get readCheckout() { return readCheckout; },
   set readCheckout(v) { readCheckout = v; },
@@ -5978,6 +5981,8 @@ const epicPr = epicOn ? readEpicPr(fresh) : null;
 const featureOn = !!BASE && !!SOURCE && BASE !== SOURCE && fresh.feature === true;
 const promoPr = featureOn ? readPromotionPr(fresh) : null;
 const promoRed = promotionRed(fresh, promoPr);
+// The checks its check tries, or its one line for the person, answer for this pass: a child held on them is said there.
+CTX.promotionHolds = [...new Set([...promotionFails(promoPr), ...promotionHolds(fresh)])];
 const baseWorkerHeld = held === PACE_HELD ? null : held;
 // The holds on a base worker that come before the slot count; baseFixRoom adds the budgets.
 const baseWorkerMay = !CTX.baseHeld && !baseWorkerHeld && !lowMemory && !LOCK_QUEUE?.holds && running.length < concurrency;
@@ -6525,16 +6530,16 @@ function readBasePr(qx, { extra = '', fresh = false } = {}) {
   const view = { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
   return { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v, view };
 }
-// The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
-// still to merge into the base is not red yet: the base gate takes it out of draft once they have. A
-// review gate (fix-tries.mjs reviewGates: every §4 State check and the verdict job) reads the PR's
-// review or approval, which no change on the base clears, so it is not counted (checkTryRed).
-function promotionRed(qx, v) {
-  if (!v || v.state !== 'OPEN' || v.head == null) return null;
-  if (v.isDraft && Object.values(qx.tickets ?? {}).some((t) => !childDone(t))) return null;
-  const failing = checkTryRed(v.checks, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks });
-  return failing.length ? failing : null;
+// The checks an open promotion PR fails, by name. A review gate (fix-tries.mjs reviewGates: every §4 State
+// check and the verdict job) reads the PR's review or approval, which no change on the base clears, so it is
+// not counted (checkTryRed).
+function promotionFails(v) {
+  if (!v || v.state !== 'OPEN' || v.head == null) return [];
+  return checkTryRed(v.checks, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks });
 }
+// Those a check try takes on, or null for none: on a draft with children still to merge into the base, only
+// the ones that hold a child's PR (base-fix.mjs promotionTryRed).
+function promotionRed(qx, v) { return promotionTryRed(promotionFails(v), { draft: v?.isDraft === true, tickets: qx.tickets }); }
 
 // The newest PR from the base into the default branch that has merged, for a base worktree holding
 // commits origin's base does not (base-sync.mjs promotedWork): { pr, mergedAt, head }, null with none, or
@@ -9769,11 +9774,13 @@ PASS_CLOCK.mark('promotion PR checks'); // -------------------------------------
 // A feature batch's promotion PR whose checks fail (promotionRed) gets check tries in the base worktree
 // (promotionChecksCall), as a child PR's red checks get fix tries. Once they are spent, or a try left
 // the head where it was, it is the person's: recorded as `promotion.red` ({ pr, head, checks, why,
-// tried, since }), which needs-you lists, and cleared once the PR is no longer red. While it is red the
-// batch is not idle, so a pass is there to clear it.
+// tried, since }), which needs-you lists, and cleared once the PR is no longer red. Until then its try is
+// recorded as `promotion.repair` (base-fix.mjs repairPending), so needs-you lists neither the base nor a child
+// held on it. While it is red or being repaired the batch is not idle, so a pass is there to clear it.
 async function promotionChecksStep(qx) {
   const p = qx.promotion ?? {};
   const clear = () => { if (p.red && !DRY) q('set-batch', 'promotion.red=null'); };
+  const setRepair = (r) => { if (!DRY && JSON.stringify(p.repair ?? null) !== JSON.stringify(r)) q('set-batch', `promotion.repair=${JSON.stringify(r)}`); };
   const callOf = (v, failing) => promotionRedCall(bf, v, failing, p.red, { alive: baseFixLive, push: BASE_PUSH, at: PASS_AT });
   const last = bf?.tries?.[bf.tries.length - 1];
   // Why no check try of the call `c` on PR `n` starts this pass: { say }, its line's end, or { held }, what the person clears; null
@@ -9795,27 +9802,35 @@ async function promotionChecksStep(qx) {
   // and the next pass meets a change since the tick.
   const acts = (v) => {
     const f = promotionRed(qx, v);
-    if (v.unreadable || !f) return v.unreadable || !!p.red;
+    if (v.unreadable || !f) return v.unreadable || !!p.red || !!p.repair;
     const { c, red, recorded } = callOf(v, f);
-    return red ? !recorded : !!p.red || !waitOf(v.pr, c);
+    return red ? !recorded || !!p.repair : !!p.red || !p.repair || !waitOf(v.pr, c);
   };
   const now = PRR.rereadWhere(promoPr ? readPromotionPr(qx) : null, acts, () => readPromotionPr(qx, { fresh: true }));
   // Unread, what was recorded stands until a pass can read it, and a PR this pass found red keeps the
   // batch from idling until one does.
-  if (now?.unreadable && p.pr === now.pr) { out.push(`promotion PR #${now.pr}: its checks could not be read; the next pass tries again`); return !!p.red || promoRed != null; }
+  if (now?.unreadable && p.pr === now.pr) { out.push(`promotion PR #${now.pr}: its checks could not be read; the next pass tries again`); return !!p.red || !!p.repair || promoRed != null; }
   const failing = promotionRed(qx, now);
-  if (!failing || p.pr !== now?.pr || p.merged_at) { clear(); return false; }
+  if (!failing || p.pr !== now?.pr || p.merged_at) {
+    clear();
+    const live = baseFixLive && last?.kind === 'checks' && last.pr === now?.pr;
+    if (p.merged_at || !repairPending(p.repair, now, { live })) { setRepair(null); return false; }
+    out.push(`promotion PR #${now.pr}: ${p.repair.checks.join(', ')} ${live ? `is with check try ${last.try} of ${FIX_TRIES_MAX}` : `runs again at ${String(now.head).slice(0, 12)}`}`);
+    return true;
+  }
   const n = now.pr;
   const link = p.url ?? `https://github.com/${GH_REPO}/pull/${n}`;
   const said = `promotion PR #${n}: ${failing.join(', ')} ${failing.length === 1 ? 'fails' : 'fail'}`;
   const { c, red, recorded } = callOf(now, failing);
   if (red) {
+    setRepair(null);
     if (!recorded && !DRY) q('set-batch', `promotion.red=${JSON.stringify(red)}`);
     sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours. ${link}`);
     return true;
   }
   clear();
   const wait = waitOf(n, c);
+  setRepair({ pr: n, head: now.head, checks: failing, since: p.repair?.pr === n ? p.repair.since : PASS_AT, ...(wait?.held ? { held: wait.held } : {}) });
   if (wait?.say) out.push(`${said}; ${wait.say}`);
   else if (wait) sayWait('step', `PROMOTION PR: #${n} is red (${failing.join(', ')}), and its check try ${c.fix.try} of ${c.fix.of} cannot start, since ${wait.held}. ${link}`);
   else await startBaseTry(c.fix);
