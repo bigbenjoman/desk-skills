@@ -1,7 +1,7 @@
 // What the Models screen says of the catalogue GET /api/models gives (desk-ui-models.mjs): which models a
 // choice, a search and the filters keep, and each figure in words. Every score is the server's, and so is the
 // order, but for a filter that leaves a model another best effort (rowsOf).
-import { capital, listed, plural } from './words.js';
+import { capital, counted, listed, plural } from './words.js';
 
 // desk's own (desk/bin/config-schema.mjs EFFORTS, models-store.mjs effortAt), which the window cannot import;
 // tests/test_desk_ui_models.mjs holds the two to the same answers.
@@ -86,7 +86,7 @@ export function verdictOf(l, agents = 8) {
   if (l.verdict === 'passes') return { word: 'Passes', tone: 'good' };
   if (l.verdict === 'too_slow') return { word: 'Too slow', tone: 'warn' };
   if (l.verdict === 'too_big') return { word: 'Too big', tone: 'warn' };
-  if (l.verdict === 'fast_no_score') return { word: 'Fast, no score', tone: 'plain' };
+  if (l.verdict === 'fast_no_score') return { word: 'Fast, no index', tone: 'plain' };
   if (l.total_tokens_per_second == null) return { word: 'Not tested', tone: 'plain' };
   if (l.tested_agents !== agents) return { word: `Not tested at ${agents}`, tone: 'plain' };
   // With its memory known, what a run lacks is its build, its context per agent or its source.
@@ -101,6 +101,8 @@ export function localBrief(m, l) {
   return { ...verdictOf(l), note };
 }
 export const memoryText = (l, of) => (l.weights_gb == null ? 'Not known' : l.memory_gb > of ? `${gb(l.memory_gb)}, over ${of}` : `${gb(l.weights_gb)}${l.context_gb ? ` + ${gb(l.context_gb)} context` : ''} of ${of}`);
+// The Mac a speed was measured on, where it is not one of `of` GB, as "a 512 GB Mac"; null where it is, or nothing says.
+export const macText = (l, of) => (l.total_tokens_per_second == null || !l.host || l.host_gb === of ? null : l.host_gb ? `a ${l.host_gb} GB Mac` : l.host);
 
 // ---- which models ------------------------------------------------------------------------------------
 export const SCOPES = [['mine', 'Models you can run'], ['all', 'All measured models'], ['open', 'Open weights'], ['fits', 'Fits a 256 GB Mac'], ['pass', 'Runs 8 agents locally']];
@@ -193,19 +195,24 @@ export function effortWhy(items) {
 }
 // The local view's headline and the lines under it. `mine` is the best model that can be run now, { m, best }.
 export function localSaid(items, mine, { agents, memory_gb }) {
-  const passes = items.filter((m) => m.local.verdict === 'passes');
-  const slow = items.find((m) => m.local.verdict === 'too_slow' && m.coding_index != null);
-  const best = passes[0];
-  const head = !best ? 'No scored model passes yet' : passes.length === 1 ? `${best.release} is the only scored model that passes` : `${passes.length} scored models pass, ${best.release} with the best score`;
-  const against = mine ? `, against ${indexText(mine.best)} for ${nameAt(mine.m, mine.best, ' at ')}` : '';
+  const passes = items.filter((m) => m.local.verdict === 'passes'), best = passes[0];
+  const slow = best ? null : items.find((m) => m.local.verdict === 'too_slow' && m.coding_index != null);
+  // Fast enough with no index to pass on, and faster than the one that passes where one does.
+  const fast = items.filter((m) => m.local.verdict === 'fast_no_score' && (!best || m.local.tokens_per_second_each > best.local.tokens_per_second_each)).map((m) => m.release);
+  const families = uniq(fast.map((name) => /^[A-Za-z]+/.exec(name)?.[0])), family = families.length === 1 && families[0] ? `${families[0]} ` : '';
+  const head = !best ? 'No model passes yet' : passes.length === 1 ? `${best.release} is the only model that passes` : `${passes.length} models pass, ${best.release} with the best score`;
+  const against = mine ? `, against ${indexText(mine.best)} for ${nameAt(mine.m, mine.best, ' at ')}` : '', mac = best && macText(best.local, memory_gb);
   return { head, why: [
-    best && `It gives ${agents} agents about ${eachText(best.local)} tokens a second each. Its coding index is ${indexText(best)}${against}.`,
+    best && `It gives ${agents} agents about ${eachText(best.local)} tokens a second each${mac ? `, tested on ${mac}` : ''}. Its coding index is ${indexText(best)}${against}.`,
     slow && `${slow.release} scores ${indexText(slow)}${slow.local.memory_gb != null ? ` and fits in ${memory_gb} GB` : ''}, but is too slow for ${agents} agents.`,
+    fast.length > 0 && `${fast.length === 1 ? `${fast[0]} is` : `${counted(fast.length)} ${family}models are`} ${best ? 'faster' : 'fast enough'} but ${fast.length === 1 ? 'has' : 'have'} no index.`,
   ].filter(Boolean).join(' ') };
 }
 // The sites a credit links to: the ones the shell opens (desk/shell/app.mjs CREDIT_SITES, held to these by
 // models.test.jsx). Any other is credited in words alone.
 export const CREDIT_SITES = ['artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
-export const linkOf = (site) => (site === 'github.com' || CREDIT_SITES.includes(site) ? `https://${site}/` : null);
+// The page of a source that is one of many on github.com, by the name it is credited by.
+const PAGES = { inferd: 'https://github.com/Incept5-AI/inferd' };
+export const linkOf = (site, name) => (site === 'github.com' && Object.hasOwn(PAGES, name ?? '') ? PAGES[name] : site === 'github.com' || CREDIT_SITES.includes(site) ? `https://${site}/` : null);
 // Whom to credit for figures: { name, site } once each.
 export const creditsOf = (sources) => [...new Map(sources.filter((s) => s?.site).map((s) => [s.site, { name: s.attribution ?? s.site, site: s.site }])).values()];
