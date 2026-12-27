@@ -233,7 +233,9 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   on its own, waiting on CI or a blocker's PR, waits until a note or its age makes it theirs), and, where intake or a push hands it to the
   digest because it cannot run unattended, one notification naming the ticket, its summary and why
   (`expedited:<slug>:<TICKET>`, sent once per ticket and recorded for the repo in
-  `expedite-pushed.json`). The page still lists both.
+  `expedite-pushed.json`). The page still lists both. A Sentry investigation that started no work
+  sends one too (`investigated:<slug>:<issue id>:<when it ended>`, recorded in `sentry-pushed.json`),
+  and a Bug of its that is also expedited is named by only one of the two.
 - **Remembered keys (Stage 6b).** A pass's `push` entry is sent only when its `key` is not among the
   keys you remember, and you then remember every key of that pass's `push`, sent or not. A key that
   stays listed, such as `release-failed-<sha>` on every pass while main sits at that commit, is not

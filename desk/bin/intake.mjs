@@ -1854,10 +1854,11 @@ async function pushOne(key, { state, now }) {
   const result = (code, extra = {}) => ({ code, lines, ...extra });
   let q;
   try { q = readQueue(); } catch (e) { lines.push(`intake: admits nothing: the queue at ${E.queueFile()} cannot be read (${e.message})`); return result(EXIT.NOTHING_YET); }
-  const already = (text) => { lines.push(`intake: ${key} ${text}: nothing changed`); return result(EXIT.GO_ON); };
+  const already = (text, extra) => { lines.push(`intake: ${key} ${text}: nothing changed`); return result(EXIT.GO_ON, extra); };
   if (q?.tickets?.[key]) return already(`is already in batch ${q.batch ?? '?'} (${q.tickets[key].state})`);
   const entry = reg.tickets[key];
-  if (['admitted', 'handed'].includes(entry?.outcome)) return already(`is already in the intake register (${entry.outcome}: ${entry.text})`);
+  // `handed` tells the producer that a standing intake reached its ticket first and did not admit it.
+  if (['admitted', 'handed'].includes(entry?.outcome)) return already(`is already in the intake register (${entry.outcome}: ${entry.text})`, entry.outcome === 'handed' ? { handed: true } : {});
   if (skipped(entry, key)) return already(`is already in the intake register (elsewhere: ${entry.text})`);
   const away = belongsElsewhere(key, null, E.queueFile());
   if (away?.unreadable) { lines.push(`intake: ${key} not admitted yet: ${away.why}`); return result(EXIT.NOTHING_YET); }

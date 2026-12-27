@@ -361,12 +361,14 @@ function fileBug(state, id, rec, { r, short, permalink, environment, issue, sha,
   try { rmSync(draft, { force: true }); } catch { /* gone */ }
 
   const pushed = run(process.execPath, [join(HERE, 'intake.mjs'), 'push', key, '--json'], { timeout: PUSH_TIMEOUT_MS });
-  let pushLines = [];
-  try { pushLines = JSON.parse(pushed.out.trim().split('\n').pop() || '{}').lines ?? []; } catch { pushLines = [said(pushed)]; }
-  const pushSaid = oneLine(pushLines.join(' / ') || said(pushed), 400);
-  const admitted = pushed.status === 0;
-  const notes = [...createNote, ...(pr.topAsked ? [`filed ${key} at ${pr.chosen}${caseText}`] : []), ...(admitted ? [] : [`filed ${key}, but the push did not admit it: ${pushSaid}`])];
-  return rec.done({ ...base, result: 'filed', ticket: key, summary: `filed ${key}${pr.chosen ? ` at ${pr.chosen}` : ''} and pushed it: ${pushSaid}`, ...(notes.length ? { digest: notes.join('; ') } : {}) });
+  let push = {};
+  try { push = JSON.parse(pushed.out.trim().split('\n').pop() || '{}') ?? {}; } catch { push = { lines: [said(pushed)] }; }
+  const pushSaid = oneLine((push.lines ?? []).join(' / ') || said(pushed), 400);
+  // Push also exits 0 for a ticket a standing intake reached first and handed to the digest.
+  const admitted = pushed.status === 0 && push.handed !== true;
+  const unadmitted = `filed ${key}, but the push did not admit it: ${pushSaid}`;
+  const notes = [...createNote, ...(pr.topAsked ? [`filed ${key} at ${pr.chosen}${caseText}`] : []), ...(admitted ? [] : [unadmitted])];
+  return rec.done({ ...base, result: 'filed', ticket: key, admitted, summary: admitted ? `filed ${key}${pr.chosen ? ` at ${pr.chosen}` : ''} and pushed it: ${pushSaid}` : unadmitted, ...(notes.length ? { digest: notes.join('; ') } : {}) });
 }
 
 if (isMain(import.meta.url, process.argv[1])) {
