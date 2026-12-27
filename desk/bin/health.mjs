@@ -1248,7 +1248,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
       const c = realCall(key, login, env, last, now);
       if (c.kept) calls[key] = c.kept;
       if (key === 'claude') { callTaken = c.taken; noteAnswer(key)(); }
-      return c.refused ? { ok: false, why: `a real call was refused: ${c.refused.why}`, kind: 'auth', refused: c.refused.status } : r;
+      return c.refused ? { ok: false, why: `a real call was refused: ${c.refused.why}`, kind: 'auth', refused: c.refused.status ?? 'login' } : r;
     };
     const own = (() => { try { return loginOf(env.CLAUDE_CONFIG_DIR); } catch { return null; } })();
     results.claude = real('claude', own, results.claude);
@@ -1528,6 +1528,26 @@ export function refusedIn(rec, login, own) {
 }
 // The same, read from the last health run at `state`.
 export const refusedLogin = (state, login, own) => refusedIn(seenRecord(state), login, own);
+
+// The logins a session of this repo's found refused, by config folder: { <dir>: { at, why } }.
+const refusedFile = (state) => join(E.repoStateOf(state), 'refused-logins.json');
+const readRefused = (state) => { try { return JSON.parse(readFileSync(refusedFile(state), 'utf8')) ?? {}; } catch { return {}; } };
+// Records that a session on the login at `dir` was refused at `at` (ISO), saying `why`.
+export function noteRefused(state, dir, { at, why }) {
+  mkdirSync(dirname(refusedFile(state)), { recursive: true });
+  writeJsonAtomic(refusedFile(state), { ...readRefused(state), [dir]: { at, why } });
+}
+// The last refusal noted for a login (noteRefused), { at, why }, while no real call of its health check at
+// `state` has answered since, or null. A login no health check covers is never held by a note, as nothing
+// would lift it. `own` is the caller's login, which a null `login` is.
+export function refusedSince(state, login, own) {
+  const note = readRefused(state)[(login ?? own).dir];
+  if (!note || /^off$/i.test(process.env.AUTOPILOT_HEALTH_CHECKS ?? '')) return null;
+  const rec = seenRecord(state);
+  const key = login?.configDir && rec?.logins?.[loginKey(login)] ? `login:${loginKey(login)}`
+    : (!login || login.dir === own.dir) && rec?.results?.claude ? 'claude' : null;
+  return !key || Date.parse(rec.calls?.[key]?.at) > Date.parse(note.at) ? null : note;
+}
 
 const HELD_WORDS = 'no PR red only on a §4 State check of kind verdict gets a review or fix try until it passes, except a fix for a review at its head with findings, and build workers still start';
 // A mismatch still lets through the review the merge driver needs (pass/fix-tries.mjs heldReview): it

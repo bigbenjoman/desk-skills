@@ -2,9 +2,12 @@
 // layer: L1
 // covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
 // Pure functions, plus scratch output files under a throwaway directory.
-import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, harvestFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
+import { fileURLToPath } from 'node:url';
+import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, followFound, followRunning, followWaited, foundText, owedSteps, checkOf, noVerdict, readFollow, harvestFollow, reportFault, reportLate, reportOf, startReport, stopReport, uncheckedReport, uncheckedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_REPORT_MS, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
+import { noteRefused, refusedSince } from '../desk/bin/health.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
@@ -289,11 +292,12 @@ const STEPS = [CI, { step: 'read audit.jsonl for the cost', row: null }];
 }
 {
   const p = output('one', `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'pass', found: 'ok', evidence: 'u' }] })}`);
-  t('a step the checker left out is failed, its evidence the output file', j(readFollow(p, STEPS).results[1]), j({ ...STEPS[1], result: 'fail', found: 'the checker gave no result for it', evidence: p }));
+  t('a step the checker left out is not checked, its evidence the output file', j(readFollow(p, STEPS).results[1]),
+    j({ ...STEPS[1], result: 'unchecked', found: 'the checker gave no result for it', evidence: p, tried: 'it did not say' }));
 }
 {
   const p = output('pending', `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'pending', found: 'run 9 in progress', evidence: 'u' }, { n: 1, result: 'maybe' }] })}`);
-  t('a step whose run has not finished is pending; a result it does not know is failed', j(readFollow(p, STEPS).results.map((x) => x.result)), '["pending","fail"]');
+  t('a step whose run has not finished is pending; a result it does not know is not checked', j(readFollow(p, STEPS).results.map((x) => x.result)), '["pending","unchecked"]');
 }
 // #1318: a run that passed while the step making the evidence produced nothing is broken, not failed.
 {
@@ -354,8 +358,95 @@ t('#1628 the prompt asks for the absent line, the run\'s conclusion and the suit
 }
 t('a checker that left no result line is an error', readFollow(output('none', 'I could not finish.'), STEPS).error, `gave no ${FOLLOW_RESULT_MARK} line`);
 t('a checker with no output is an error', readFollow(join(T, 'missing.json'), STEPS).error, 'gave no output');
-t('an error fails every step of the run, naming why and where', j(failedRun({ out: '/o', steps: [CI] }, 'left no output')),
-  j([{ ...CI, result: 'fail', found: 'the follow-step checker left no output', evidence: '/o' }]));
+
+// ---- DS-2024: a run that reached no verdict, a refused login, and a report run on its own ------------
+const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
+{
+  const r = readFollow(FIXTURE('follow-no-verdict.json'), [CI]);
+  t('DS-2024 AC1 a real checker that ended with its report still running gave no verdict', j([r.error, r.said.startsWith('The report is running again in the background')]), j([`gave no ${FOLLOW_RESULT_MARK} line`, true]));
+  const once = followFound({ result: { pr: 7 } }, uncheckedRun(run(), r.error, r.said), { at: '2026-11-20T11:59:00.000Z', cost: r.cost });
+  t('DS-2024 AC1 its step is recorded as not checked, with its last words as what was tried', j([once[0].result, once[0].found, once[0].retried ?? null, /^a checker started 2026-11-20T11:55:00\.000Z, which ended saying "The report is running again/.test(once[0].tried)]),
+    j(['unchecked', `the follow-step checker gave no ${FOLLOW_RESULT_MARK} line`, null, true]));
+  const tk = merged('A', { follow_on: [CI], follow_checks: once });
+  t('DS-2024 AC1 and is owed another run', j(decideFollowSteps(snap([tk]))), j([{ type: 'start', key: 'A', steps: [CI] }]));
+  const twice = followFound(tk, uncheckedRun(run(), 'gave no output'), { at: '2026-11-20T12:00:00.000Z' });
+  t('DS-2024 AC6 with no verdict a second time it is settled as not checked, and run no more', j([twice[0].result, twice[0].retried, twice[0].tried, settled(twice[0]), decideFollowSteps(snap([merged('A', { follow_on: [CI], follow_checks: twice })]))]),
+    j(['unchecked', true, 'a checker started 2026-11-20T11:55:00.000Z, which left no reply', true, []]));
+  t('DS-2024 AC6 the pass report says so', foundText(twice), 'passed 0 and failed 0, 1 it could not check a second time, listed in needs-you');
+}
+{
+  const old = (found) => ({ ...CI, pr: 7, result: 'fail', found, evidence: '/o', at: '2026-11-01T00:00:00.000Z' });
+  const owed = (found) => decideFollowSteps(snap([merged('A', { follow_on: [CI], follow_checks: [old(found)] })])).length;
+  t('DS-2024 AC7 a step an older release failed only for want of a result line is owed a run', j([`gave no ${FOLLOW_RESULT_MARK} line`, 'gave no output', 'gave no result (empty output)', `gave an unreadable ${FOLLOW_RESULT_MARK} line`].map((w) => owed(`the follow-step checker ${w}`))), '[1,1,1,1]');
+  t('DS-2024 AC7 one a checker did fail is not', j([owed('run 9 failed lint'), noVerdict(old('the checker gave no cost line'))]), '[0,false]');
+  t('DS-2024 AC7 it is one more run: no verdict again settles it as not checked',
+    j(followFound(merged('A', { follow_on: [CI], follow_checks: [old('the follow-step checker gave no output')] }), uncheckedRun(run(), 'gave no output'), { at: 'x' }).map((c) => [c.result, c.retried])), '[["unchecked",true]]');
+}
+{
+  const r = readFollow(FIXTURE('follow-login-refused.json'), [CI]);
+  t('DS-2024 AC2 a real refused login is read as that, with no result for any step', j([/this login reached its time limit and cannot be renewed/.test(r.refused), Number.isFinite(Date.parse(r.at)), r.error ?? null, r.results ?? null]), '[true,true,null,null]');
+  t('DS-2024 AC2 and with nothing recorded the step is still owed, and the batch waits on it',
+    j([decideFollowSteps(snap([merged('A')])).map((a) => a.type), followAwaits(snap([merged('A')]))]), '[["start"],true]');
+  // The refusal holds the login until a health check's real call made after it answers.
+  const state = join(T, 'batches', 'b1'); mkdirSync(state, { recursive: true });
+  const own = { dir: '/l/own', configDir: null, name: 'default' }, b = { dir: '/l/b', configDir: '/l/b', name: 'b' };
+  const health = (calls, more = {}) => writeFileSync(join(state, 'health.json'), j({ results: { claude: { ok: true } }, logins: { b: { ok: true } }, calls, stamp: j(calls), ...more }));
+  noteRefused(state, b.dir, { at: '2026-11-20T12:00:00.000Z', why: r.refused });
+  health({ 'login:b': { at: '2026-11-20T11:58:00.000Z' }, claude: { at: '2026-11-20T12:05:00.000Z' } });
+  t('DS-2024 AC3 a login refused since its health check last passed is held, another is not', j([refusedSince(state, b, own)?.why === r.refused, refusedSince(state, null, own)]), '[true,null]');
+  t('DS-2024 AC3 in every batch of the repo', (() => { const other = join(T, 'batches', 'b2-longer'); mkdirSync(other, { recursive: true }); writeFileSync(join(other, 'health.json'), readFileSync(join(state, 'health.json'))); return refusedSince(other, b, own)?.at; })(), '2026-11-20T12:00:00.000Z');
+  health({ claude: { at: '2026-11-20T12:05:00.000Z' } }, { logins: { b: { ok: false } } });
+  t('DS-2024 AC3 and still while its health check fails', refusedSince(state, b, own) != null, true);
+  health({ 'login:b': { at: '2026-11-20T12:16:00.000Z' } });
+  t('DS-2024 AC3 until that check passes', refusedSince(state, b, own), null);
+  noteRefused(state, own.dir, { at: '2026-11-20T12:20:00.000Z', why: 'x' });
+  health({ claude: { at: '2026-11-20T12:10:00.000Z' } });
+  t('DS-2024 AC3 the caller\'s own login is held by the claude check likewise', refusedSince(state, null, own)?.why, 'x');
+}
+{
+  const cmd = (step) => reportOf({ step });
+  t('DS-2024 AC4 the report a step names is read with the flags after it',
+    j(['run phase0-report --days 7 for desk-skills: its spent in the window line agrees', "compare calls (phase0-report --per-ticket's wait_calls)", 'node ~/.claude/desk/bin/phase0-report.mjs --per-ticket --days 14 shows it',
+      'cache-report --since 2026-12-01 shows 80%', '`cache-report --before 2026-11-01..2026-11-07 --after 2026-11-08..2026-11-14.`', 'the CI run on main is green'].map(cmd)),
+    j(['phase0-report --days 7', 'phase0-report --per-ticket', 'phase0-report --per-ticket --days 14', 'cache-report --since 2026-12-01', 'cache-report --before 2026-11-01..2026-11-07 --after 2026-11-08..2026-11-14', null]));
+  t('DS-2024 AC4 a report named twice is run once, and two reports one after the other',
+    j(["run phase0-report --days 7: phase0-report's two spend lines agree", 'phase0-report --days 7 and cache-report agree on spend'].map(cmd)), j(['phase0-report --days 7', 'phase0-report --days 7 and cache-report --json']));
+  t('DS-2024 AC4 only a report\'s own flags, with a plain value, reach the command', j(['phase0-report --days 7;rm -rf /', 'phase0-report --days $(id)', 'phase0-report spawn-line --ticket X', 'cache-report --root /etc'].map(cmd)),
+    j(['phase0-report', 'phase0-report', 'phase0-report', 'cache-report --json']));
+  const REP = { step: 'run phase0-report --days 7: its two spend lines agree', row: null };
+  const tk = (more = {}) => merged('A', { follow_on: [REP], ...more });
+  const START = '2026-11-20T11:30:00.000Z';
+  const rep = (started = START) => ({ id: 'A-r', pid: 4242, started, out: '/s/r.out', steps: [{ step: REP.step }], report: 'phase0-report --days 7' });
+  const types = (x, opts) => j(decideFollowSteps(snap([x], opts)).map((a) => [a.type, (a.steps ?? a.run.steps).length]));
+  t('DS-2024 AC4 a step naming a report has the report started, not a checker', j(decideFollowSteps(snap([tk()]))), j([{ type: 'report', key: 'A', steps: [REP], report: 'phase0-report --days 7' }]));
+  t('DS-2024 AC4 a ticket\'s other steps go to a checker first', types(tk({ follow_on: [REP, CI] })), '[["start",1]]');
+  t('DS-2024 AC4 no checker while the report runs, and one once it has ended', j([types(tk({ follow_run: rep() }), { alive: ['A'] }), types(tk({ follow_run: rep() }))]), j(['[]', '[["report-ended",1]]']));
+  t('DS-2024 AC5 a report that has run 60 minutes is stopped', types(tk({ follow_run: rep(new Date(NOW - FOLLOW_REPORT_MS).toISOString()) }), { alive: ['A'] }), '[["report-stop",1]]');
+  t('DS-2024 a report whose step the person settled meanwhile is dropped', types(tk({ follow_run: rep(), follow_on_done: 'x' }), { alive: ['A'] }), '[["report-drop",0]]');
+  const late = uncheckedReport(rep(), reportLate(rep(), new Date(NOW + 30 * 60000)));
+  t('DS-2024 AC5 its step is recorded as not checked, naming the report and the time', j(late.map((c) => [c.result, c.found, c.tried])),
+    j([['unchecked', 'phase0-report --days 7 was stopped after 60 minutes, unfinished', `phase0-report --days 7, started ${START}`]]));
+  t('DS-2024 needs-you waits on a running report for its hour, and on a checker for its quarter', j([followRunning({ follow_run: rep() }, NOW), followRunning({ follow_run: { ...rep(), report: undefined } }, NOW)]), '[true,false]');
+  t('DS-2024 a step not checked once stays desk\'s for FOLLOW_WAIT_MS after that run', j([1, FOLLOW_WAIT_MS].map((ms) => followWaited(CI, { result: 'unchecked', at: new Date(NOW - ms).toISOString() }, NOW - 9 * FOLLOW_WAIT_MS, NOW))), '[false,true]');
+  t('DS-2024 AC4 the checker is told where the report\'s output is, and not to run it again',
+    /desk has already run phase0-report --days 7 for these steps, started 2026-11-20T11:30:00\.000Z\. All it printed is in \/s\/r\.out: judge the steps on that, and do not run that report again/.test(followPrompt({ slug: 's', repo: 'a/b', t: { key: 'A', result: { pr: 7 } }, steps: [REP], bin: '/b', dirs: ['/s'], ran: rep() })), true);
+
+  // The report as a real process: a stand-in script in a directory whose name needs quoting.
+  const bin = join(T, "it's bin"); mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'phase0-report.mjs'), "import { spawn } from 'node:child_process';\nconst d = process.argv[3];\nif (d === '1') { console.error('no config'); process.exit(4); }\nif (d === '9') { spawn('sleep', ['300'], { stdio: 'inherit' }); setTimeout(() => {}, 300000); } else console.log(process.argv.slice(2).join(' '));\n");
+  const state = join(T, 'reports');
+  const alive = (pid) => spawnSync('ps', ['-o', 'stat=', '-g', String(pid)], { encoding: 'utf8' }).stdout.split('\n').some((l) => l.trim() && !l.trim().startsWith('Z'));
+  const wait = (until) => { for (let i = 0; i < 200 && !until(); i++) spawnSync('sleep', ['0.05']); return until(); };
+  const start = (key, days) => startReport({ state, bin, t: { key }, steps: [REP], report: `phase0-report --days ${days}`, cwd: T });
+  const [ok, bad, slow] = [start('R-1', 7), start('R-2', 1), start('R-3', 9)];
+  const code = (r) => existsSync(r.out.replace(/\.out$/, '.code'));
+  wait(() => code(ok) && code(bad));
+  t('DS-2024 AC4 the report runs on its own, its output kept for the checker', j([readFileSync(ok.out, 'utf8'), reportFault(ok, state), ok.steps]), j(['--days 7\n', null, [{ step: REP.step }]]));
+  t('DS-2024 a report that ended in an error says which and why', reportFault(bad, state), 'phase0-report --days 1 exited 4 (no config)');
+  stopReport(slow);
+  t('DS-2024 AC5 a stopped report leaves no process of its own', wait(() => !alive(slow.pid)), true);
+  t('DS-2024 and reads as stopped', reportFault(slow, state), 'phase0-report --days 9 stopped before it finished');
+}
 
 // ---- the PR comment, the settings and the prompt ------------------------------------
 {

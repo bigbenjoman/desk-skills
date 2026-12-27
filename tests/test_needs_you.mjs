@@ -3928,6 +3928,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     // #1599: a checker that could not read the evidence; once, it waits on the next pass's retry.
     'K-17': merged(107, 5, { follow_on: [CI], follow_checks: [failed(107, { result: 'unchecked', found: 'could not read the run', tried: 'gh run view 9: denied' })] }),
     'K-18': merged(108, 5, { follow_on: [CI], follow_checks: [failed(108, { result: 'unchecked', found: 'could not read the run', tried: 'gh run view 9: denied', retried: true })] }),
+    // DS-2024: no verdict once (long after it fell due), no verdict twice, and a report still running.
+    'K-19': merged(109, 300, { follow_on: [CI], follow_checks: [failed(109, { result: 'unchecked', found: 'the follow-step checker gave no output', tried: 'x' })] }),
+    'K-20': merged(110, 300, { follow_on: [CI], follow_checks: [failed(110, { result: 'unchecked', found: 'the follow-step checker gave no FOLLOW_RESULT: line', tried: 'a checker started 2026-12-21T10:00:00.000Z, which ended saying "Step 0 is not judged yet"', retried: true })] }),
+    'K-21': merged(111, 300, { follow_on: [CI], follow_run: { ...run(50), report: 'phase0-report --days 7' } }),
+    'K-22': merged(112, 300, { follow_on: [CI], follow_checks: [failed(112, { found: 'the follow-step checker gave no FOLLOW_RESULT: line' })] }),
   } });
   const byKey = () => Object.fromEntries(N.collect({ word: 'follow798' }).items.filter((i) => i.kind === 'follow').map((i) => [i.t.key, i]));
   // A checker's step is an item of its own, keyed by the ticket and the step.
@@ -3952,6 +3957,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('#1599 AC3 could not check a second time, it is listed as that, with what was tried, not as failed',
     (checked(g, 'K-18')[0]?.need ?? '').replace(/^.*? or less\. /, ''),
     'A follow-step checker could not check it, twice: could not read the run (tried: gh run view 9: denied; evidence: https://github.com/acme/x/actions/runs/9). Then say done.');
+  t('DS-2024 a step with no verdict once, or whose report is running, stays desk\'s', ['K-19', 'K-21'].map((k) => checked(g, k).length).join(), '0,0');
+  t('DS-2024 AC6 a step with no verdict twice is listed as could not check, with what was tried, never as failed',
+    (checked(g, 'K-20')[0]?.need ?? '').replace(/^.*? or less\. /, ''),
+    'A follow-step checker could not check it, twice: the follow-step checker gave no FOLLOW_RESULT: line (tried: a checker started 2026-12-21T10:00:00.000Z, which ended saying "Step 0 is not judged yet"; evidence: https://github.com/acme/x/actions/runs/9). Then say done.');
+  t('DS-2024 AC7 one an older release recorded as failed for want of a verdict is not said to have failed', /it failed/.test(checked(g, 'K-22')[0]?.need ?? ''), false);
   t('DS-798 AC3 a step carrying a person-step label is listed as today', /Check: needs-ben: read audit\.jsonl/.test(g['follow:K-3']?.need ?? ''), true);
   t('DS-798 AC4 a step the classifier cannot tell is runnable is listed as today', /Check: check the invoice totals look right\. Then say done\.$/.test(g['follow:K-4']?.need ?? ''), true);
   t('DS-798 a runnable step no checker ran once the wait is over is listed, saying so',

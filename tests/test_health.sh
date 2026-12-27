@@ -555,10 +555,18 @@ check "DS-812 AC3 no worker starts on it"                     '[ "$(field H-30 s
 check "DS-812 AC3 one notification names it"                  '[[ "$(pushes)" =~ ^health:[^\ ]+:claude:b$ ]] && [[ "$json" == *"Claude login b is refused by the Claude API"* ]]'
 dec=$(node --input-type=module -e 'const { startDecider } = await import(process.argv[1]); const r = startDecider({ state: process.argv[2], slug: "acme__widgets", bin: process.argv[3], report: "", items: [], rules: "", cwd: process.argv[2] }); console.log(JSON.stringify(r))' "$B/decider.mjs" "$T/state" "$B")
 check "DS-812 AC3 nor a decider: it waits, naming the login"  '[[ "$dec" == *"\"wait\":\"its login b failed its health check, a real call was refused: the Claude API refused the call with HTTP 401"* ]] && [ ! -d "$T/state/decider" ]'
+# DS-2024: Claude Code finds a login past its time limit itself, and makes no call: no HTTP status.
+rm -f "$T/state/health.json"; echo null > "$HOME/.claude-logins/b/refused"
+pj
+check "DS-2024 AC3 a login refused with no HTTP status fails its health check, and no worker starts on it" '[ "$(field H-30 state)" = triaged ] && grep -qF "health: Claude login b (~/.claude-logins/b) is refused by the Claude API (a real call was refused: Claude Code refused the login before any call (Failed to authenticate" <<< "$out"'
 rm -f "$HOME/.claude-logins/b/refused" "$T/state/health.json"
 before=$(calls claude-p)
 pj
 check "DS-812 both logins answer: the ticket spawns"          '[ "$(field H-30 state)" = running ] && [ "$(calls claude-p)" = $((before + 2)) ] && grep -q "health: all checks pass" <<< "$out"'
+# DS-2024 AC3: a session on login b refused after that passing call holds the login until a later call answers.
+held(){ node --input-type=module -e 'const [dec, h, state, dir, at] = process.argv.slice(1); const { headlessCall } = await import(dec); const { noteRefused } = await import(h); if (at) noteRefused(state, dir, { at, why: "Failed to authenticate" }); console.log(headlessCall({ state, kind: "follow", id: "x", settings: {}, prompt: "p", addDirs: [], effort: "low" }).wait ?? "starts")' "$B/decider.mjs" "$B/health.mjs" "$T/state" "$HOME/.claude-logins/b" "${1:-}"; }
+check "DS-2024 AC3 a login refused since its health check passed takes no new session" '[[ "$(held 2099-01-01T00:00:00.000Z)" == "its login b was refused at 2099-01-01T00:00:00.000Z and has passed no health check since: Failed to authenticate" ]]'
+check "DS-2024 AC3 and takes one once a check passed after the refusal" '[ "$(held 2020-01-01T00:00:00.000Z)" = starts ]'
 before=$(calls claude-p)
 pj
 check "DS-812 AC2 checks run again under 15 minutes after a passing call: no new call" '[ "$(calls claude-p)" = "$before" ] && [ "$(calls claude)" -gt 0 ] && grep -q "health: all checks pass (checked now" <<< "$out"'
