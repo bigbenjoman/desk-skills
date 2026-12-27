@@ -180,7 +180,7 @@
 // with work left (done records nothing; the next pass clears it).
 // `others-prs` is the repo's too, listed here only (desk-q does not count it): the open PRs by anyone but
 // §1 GitHub handle that are approved and clean or in conflict, each with its age, read from GitHub on
-// each listing where §3 read-others is yes (done records nothing; desk takes no action on them).
+// each listing where §3 read-others is yes, for information only (done records nothing; desk takes no action on them). `remind:<person>` is the repo's too: what one colleague has not answered in §3b "Remind a colleague after (working days)" (needs-you-waiting.mjs).
 // Items are what desk-q's home screen counts as "◆ needs you", and its follow items it counts apart as
 // checks after merge, in order: a PRODUCTION BROKEN park
 // first, then most held tickets waiting behind it (each item says how many), then the longest waiting,
@@ -591,6 +591,7 @@ import {
   faultItems,
   pageItems,
 } from './needs-you-uploads.mjs';
+import * as WT from './needs-you-waiting.mjs';
 import {
   DEFAULT_DAYS,
   NOT_NOW,
@@ -2607,17 +2608,17 @@ const adoptedTicketless = (batches) => ticketlessOnce(batches).filter(({ r, p })
   .map(({ r, p }) => ({ r, key: `${TICKETLESS}${p.pr}`, pr: p.pr, text: ADOPTED }));
 // It is put off for the repo, in the standing batch's register, on words that name no batch, title or
 // base, so a put-off holds whichever of its batches a list reads it from.
-function ticketlessItems(batches) {
-  return ticketlessOnce(batches)
+function ticketlessItems(batches, reads = null) {
+  return ticketlessOnce(batches).map(({ r, p }) => ({ r, p: WT.freshTicketless(reads, r, p) })).filter(({ p }) => p)
     .map(({ r, p }) => ({ r, p, hold: ticketlessHold(r, p) }))
     // One the merge driver merges by itself needs nothing of the person: no item (DS-1460 AC2).
     .filter(({ p, hold }) => reviewersOf(p).length || hold)
     .map(({ r, p, hold }) => ({ r, dir: standingDir(r), t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
-      ...(reviewersOf(p).length ? { waitingOn: reviewersOf(p) } : {}),
+      ...(reviewersOf(p).length ? { waitingOn: reviewersOf(p), requests: WT.ticketlessRequests(r, p) } : {}),
       need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${reviewersOf(p).length ? `waits on ${andList(reviewersOf(p))}, its requested reviewer${reviewersOf(p).length === 1 ? '' : 's'}: it is yours again once the review is answered` : hold.need}`,
       ...(hold ? { putOffNeed: `PR #${p.pr} is yours to merge or close: ${hold.why}` } : {}),
       actions: [['done', 'once it is merged or closed, the next pass drops this item; done records nothing'], ['not-now']],
-      since: timeOf(p.since) } }));
+      since: reviewersOf(p).length ? WT.askedSince(p) : timeOf(p.since) } }));
 }
 
 // ---- other authors' PRs that are ready or stuck: one item a repo, to be seen only -------------------
@@ -2655,12 +2656,12 @@ function othersListed(r, read, now) {
 }
 // With no `since`, it ranks after every item that waits on the person.
 const othersPrItems = (repos, scope, read, now) => repoRecords(repos, scope).flatMap((r) => {
-  return othersListed(r, read, now).map(({ listed, cut }) => ({ r, dir: r.stateDir, t: { key: OTHERS_PRS }, item: { kind: OTHERS_PRS, repoLevel: true,
+  return othersListed(r, read, now).map(({ listed, cut }) => ({ r, dir: r.stateDir, t: { key: OTHERS_PRS }, item: { kind: OTHERS_PRS, repoLevel: true, fyi: true,
     need: `other people's PRs in ${ghRepoOf(r)} that are ready or stuck, for you to see (desk does not merge, push to or rebase them): ${listed.length ? listed.map((p) => p.text).join('; ') : 'none among those read'}${cut ? `; only ${OTHERS_PRS_MAX} open PRs were read, so there may be more` : ''}`,
     // Ages are left out, so a not-now holds until a PR joins, leaves or changes state.
     putOffNeed: listed.length ? listed.map((p) => `#${p.pr} ${p.state}`).join('; ') : 'none read',
     if_silent: 'desk leaves them as they are',
-    actions: [['done', 'a PR leaves this list once it is merged, closed or neither approved and clean nor in conflict; done records nothing'], ['not-now']],
+    actions: [['done', null, 'a PR leaves this list once it is merged, closed or neither approved and clean nor in conflict; done records nothing'], ['not-now']],
     since: null } }));
 });
 
@@ -2710,9 +2711,9 @@ function cloudItems(batches) {
       since: timeOf(done[done.length - 1].at) } }];
   });
 }
-// ---- parks routed to another person (pass/route-steps.mjs): one item a ticket, for information -----
-// A park routed to the person config §4 People gives its step to waits on them, not on the person, so it
-// is listed for information only (forInfo), naming who and since when, never counted and never pushed.
+// ---- parks routed to another person (pass/route-steps.mjs): one entry a ticket ----------------------
+// A park routed to the person config §4 People gives its step to waits on them, not on the person, so list
+// has it in `waiting`, naming who and since when, and desk-q for information (forInfo): counted and pushed nowhere.
 // done records nothing: the item goes once they answer on the ticket and a pass brings the ticket back.
 // A ticket in no batch the pass routed (route-step.mjs routeIdle) is listed the same way, from the standing
 // batch's register.
@@ -2722,7 +2723,7 @@ const routedItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap(
   ...(r.batch == null ? routedWaiting(r.stateDir).filter((x) => !r.q.tickets?.[x.key]).map((x) => ({ key: x.key, h: x })) : []),
 ].map(({ key, h }) => {
   const role = h.role ? roleLabel(h.role) : 'another person', tried = stopWords(stopOf(r.q.tickets?.[key]));
-  return { r, dir: r.stateDir, t: { key: `${ROUTED}${key}` }, item: { kind: 'routed', repoLevel: true, ticket: key, fyi: true,
+  return { r, dir: r.stateDir, t: { key: `${ROUTED}${key}` }, item: { kind: 'routed', repoLevel: true, ticket: key, fyi: true, waitingOn: [h.to], requests: WT.routedRequests(r, key, h),
     need: `${key} waits on ${h.to} (${role}) since ${Number.isNaN(Date.parse(h.at)) ? 'an unrecorded time' : utc(h.at)}: desk routed it to them in Jira with the ask "${one(h.ask)}". It comes back to you, with their answer recorded, once they answer on the ticket${tried ? `. ${tried}` : ''}`,
     actions: [['done', 'once they have answered, the next pass brings it back; done records nothing'], ['not-now']],
     since: timeOf(h.at) } };
@@ -3294,7 +3295,7 @@ function stampItem(r, x, item, by = null) {
 export function needsCount(r) {
   const registers = new Map();
   const register = (b) => { if (!registers.has(b.stateDir)) registers.set(b.stateDir, readRegister(b.stateDir)); return registers.get(b.stateDir); };
-  const rows = [], held = [];
+  const rows = [], held = [], own = (r.batches ?? [r]).filter((x) => x.q), asked = WT.reviewWaiting(own);
   let putOff = 0;
   const items = [], offItems = [], offRows = [], fyi = [], fyiRows = new Map();
   // An item that is no ticket row, by its register entry: put off, dropped (neither listed nor
@@ -3314,7 +3315,7 @@ export function needsCount(r) {
     const b = x.b ?? r;
     if (stepHeld(b, x) || noPrHeld(b, x) || planFirstHeld(b, x)) { held.push(x); continue; }
     const j = judged(b, x, register(b));
-    if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else if (forInfo(j.item)) fyiRows.set(x, j.item); else rows.push(x);
+    if (asked.takes(b, x, j.item)) fyiRows.set(x, j.item); else if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else if (forInfo(j.item)) fyiRows.set(x, j.item); else rows.push(x);
   }
   const live = new Set(), liveNoPr = new Set();
   for (const s of stepItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir, () => live.add(s.item.step), forInfo(s.item) ? fyi : items);
@@ -3344,13 +3345,12 @@ export function needsCount(r) {
     offItems.push(...off);
   }
   for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...epicReviewItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir, undefined, forInfo(f.item) ? fyi : items);
-  const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...reviewerItems(own), ...faultItems(own)]) place(s, s.dir);
   for (const s of [...NL.signinItems(own), ...NL.trustItems(own), ...NL.codexStopItems(own), ...NL.codexRefusedItems(own), ...NL.triageRouteItems(own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...unblockStops(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own), ...PUN.unreadPrItems(own, ghRepoOf)]) {
-    if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : !forSession(s.item) ? items : s.item.claim ? checking : follows);
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...unblockStops(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own), ...PUN.unreadPrItems(own, ghRepoOf), ...WT.reminderItems([...asked.entries(), ...ticketlessItems(own), ...routedItems(own)])]) {
+    if (!s.item.waitingOn || forInfo(s.item)) place(s, s.dir, undefined, forInfo(s.item) ? fyi : !forSession(s.item) ? items : s.item.claim ? checking : follows);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows };
 }
@@ -3429,9 +3429,11 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     if (behind > 0 && say) item.need = `${item.need} (${(holding ? holdingWords : behindWords)(behind)})`;
     items.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since, broken: false, ...(behind > 0 ? { behind } : {}) });
   };
-  for (const r of scope.filter((x) => !x.error && x.q)) {
+  const inScope = scope.filter((x) => !x.error && x.q), theirRepos = repos.filter((x) => !x.error && x.q && inScope.some((y) => y.slug === x.slug));
+  const asked = WT.reviewWaiting(theirRepos, reads);
+  for (const r of inScope) {
     const register = readRegister(r.stateDir);
-    for (const x of [...batchRows(r), ...needsRows(r)]) {
+    for (const x of [...batchRows(r), ...needsRows(r)].map((y) => asked.row(r, y))) {
       if ((rows && x.t.key !== rows) || stepHeld(r, x) || noPrHeld(r, x) || planFirstHeld(r, x)) continue;
       if (x.usage) {
         const l = lookupItem(register, putOffKey(r, x.t, itemOf(r, x)));
@@ -3439,7 +3441,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
         continue;
       }
       const { item, l } = judged(r, x, register, reads);
-      if (l.status === 'dismissed') continue;
+      if (asked.takes(r, x, item) || l.status === 'dismissed') continue;
       // A put-off batch-wide hold is no ticket row, so a drop finds it in `off` as a repo-level item.
       if (l.status === 'put_off') { putOff++; offList.push({ r, t: x.t, ...item, entry: l.entry }); if (!r.q.tickets?.[x.t.key]) off.push({ r, t: x.t, ...item, putOffKey: putOffKey(r, x.t, item), putOffDir: r.stateDir }); continue; }
       const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.baseFixStart ? timeOf(r.q.base_fix.start.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.approveBatch ? timeOf(r.q.merge_tap.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
@@ -3473,7 +3475,6 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     }
   }
   // A step once for its repo, over every readable batch of it, listed where a batch in scope waits on it.
-  const inScope = scope.filter((x) => !x.error && x.q);
   for (const slug of new Set(inScope.map((x) => x.slug))) {
     const dirs = new Set(inScope.filter((x) => x.slug === slug).map((x) => resolve(x.stateDir)));
     for (const s of stepItems(repos.filter((x) => x.slug === slug && !x.error && x.q))) {
@@ -3518,14 +3519,14 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of [...macosWaitItems(repos, named, now), ...MI.modelsItems(loginRow, now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of askItems(scope, now)) claimable(s, s.item.claim);
   for (const s of [...proposalItems(inScope), ...stuckItems(inScope, now), ...PUN.unreadPrItems(inScope, ghRepoOf)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  // A PR no ticket owns waiting on its requested reviewer is listed in `waiting`, never as the person's item.
-  const waiting = [];
-  for (const s of ticketlessItems(inScope)) {
-    if (s.item.waitingOn) waiting.push({ r: s.r, t: s.t, ...s.item, broken: false });
+  // What waits on a colleague, a review asked of them or a step routed to them, is listed in `waiting`, never as the person's item. A routed step put off stays so.
+  const waiting = asked.entries().filter((i) => inScope.includes(i.r)), unowned = ticketlessItems(inScope, reads), routed = routedItems(inScope), rest = theirRepos.filter((x) => !inScope.includes(x));
+  for (const s of [...unowned, ...routed]) {
+    const key = putOffKey(s.r, s.t, s.item), off = s.item.kind === 'routed' && ['put_off', 'dismissed'].includes(lookupItem(readRegister(s.dir), key).status);
+    if (s.item.waitingOn && !off) waiting.push({ r: s.r, t: s.t, ...s.item, putOffKey: key, putOffDir: s.dir, broken: false });
     else repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
-  for (const s of cloudItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of routedItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...cloudItems(inScope), ...WT.reminderItems([...asked.entries(), ...unowned, ...routed, ...ticketlessItems(rest), ...routedItems(rest)], now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // Unscoped, every configured repo: a quiet repo, which the home screen does not show, is where a lane goes stale.
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   if (othersPrs) for (const s of othersPrItems(repos, word ? scope : repos, othersPrs, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3542,7 +3543,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     if (item) repoItem(r, { key: TEMPLATES }, item, item.since);
   }
   const flakyItems = items.filter((i) => i.t.flaky).map((i) => ({ r: i.r, key: i.t.key }));
-  if (only) for (const l of [items, offList, checking]) l.splice(0, l.length, ...l.filter((i) => i.t.key === only));
+  if (only) for (const l of [items, offList, checking, waiting]) l.splice(0, l.length, ...l.filter((i) => i.t.key === only));
   // An ask's contract is what it said, and `missing` names each field it left out, none for a session's,
   // as the four are the person's to read; any other item's is derived.
   for (const i of items) {
@@ -3664,7 +3665,7 @@ export function causeOf(i) {
 // ticket's PR, and `approve` the write its park waits for the person to approve, its body verbatim.
 // A key record answers through recordRepoItem: an item of the repo's own, not a queue ticket's.
 function repoItem(ticket) {
-  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket.startsWith(`${UNBLOCK_STOP}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || MI.isModelsKey(ticket) || ticket === NL.OWNER_UNSET ||ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(`${NL.TRIAGE_ROUTE}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK) || ticket.startsWith(`${PUN.PR_UNREAD}:`);
+  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket.startsWith(`${UNBLOCK_STOP}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || MI.isModelsKey(ticket) || ticket === NL.OWNER_UNSET ||ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(`${NL.TRIAGE_ROUTE}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(`${WT.REMIND}:`) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK) || ticket.startsWith(`${PUN.PR_UNREAD}:`);
 }
 // Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
 // item's only for an ask's answer (never a choice, whose options are named by the session that asked)
@@ -3719,12 +3720,12 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json), put_off_items: c.offList.map(NYOff.offJson),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     flaky: c.flaky.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
-    waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })), waiting_steps: batches.flatMap((b) => waitingSteps(b, now, reads)),
+    waiting: c.waiting.map(WT.waitingJson), waiting_steps: batches.flatMap((b) => waitingSteps(b, now, reads)),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
     checking: claimedChecks(c, sessionItems, now).map(claimedJson),
     claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
       actions: i.resume ? [actionJson(i, [i.resume[0], null, i.resume[2]])] : [] })),
-    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts(), ...(asksOf ? { asks: asksOf(c.items, { now }) } : {}) };
+    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts(), ...(asksOf ? { asks: asksOf(WT.answerable(c), { now }) } : {}) };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
@@ -4282,7 +4283,7 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
   const c = collect({ word, now, repos, reads: null, ...NO.keyReads(ticket, reads ?? READS, READ_OWNERS),
     ...(action.startsWith('done') ? { baseState: null } : {}) });
   let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null || y.epicReview != null || y.promotionOwner != null || y.promotionApprove != null) && y.t.key === ticket)
-    ?? c.checking.find((y) => y.t.key === ticket);
+    ?? [...c.checking, ...c.waiting.filter((y) => y.kind === 'routed')].find((y) => y.t.key === ticket);
   // A row set since the list was shown no longer groups its parks there; done still finds them. One
   // put off is dropped as it stands, before that.
   if (!i && ticket.startsWith(UNSET) && c.named && !(action.split(/\s+/)[0] === 'drop' && c.off.some((y) => y.t.key === ticket))) {
@@ -4419,6 +4420,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === 'ticketless') return say(true, `noted: the next pass that finds PR #${i.pr} merged or closed drops this item; done records nothing.`);
   if (i.doneSays) return say(true, i.doneSays);
   if (i.kind === 'routed') return say(true, `noted: the next pass that reads their answer on ${i.ticket} brings it back to you and drops this item; done records nothing.`);
+  if (i.kind === WT.REMIND) return WT.remind(i, { reads: reads ?? READS, say, now });
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
   if (i.kind === FAULT) return say(true, 'noted: the next pass tries the uploads again, and this item goes once the upload queue works; done records nothing.');

@@ -163,8 +163,9 @@ export { samePr };
 export const approvalReason = (s) => String(s ?? '').replace(/: a person approves it before desk merges it$/, '');
 // What the approval that holds the person's own PR is for, or null: not their PR, or not held by an
 // approval alone. `w` is prWhy's.
-export function ownApproval(slug, t, w) {
-  if (!w || !ownPr(slug, t)) return null;
+export const ownApproval = (slug, t, w) => (w && ownPr(slug, t) ? approvalAlone(slug, t, w) : null);
+// The same, whoever opened the PR.
+function approvalAlone(slug, t, w) {
   const ask = approvalAsk(t, w);
   if (ask) return ask.left.length ? null : ask.cause.why;
   if (w.code === 'approval') return approvalReason(one(w.text));
@@ -251,6 +252,25 @@ const ENDS = {
 };
 const endText = (end) => ENDS[end.state][0](andList(end.by));
 const endStep = (end) => `${endText(end)}, so ${ENDS[end.state][1](andList(end.by))}`;
+
+// The logins desk asked for a review of ticket t's PR that have submitted none since, each { login, at }.
+export function stillAsked(t) {
+  const done = [...(t.pr_status?.approvals ?? []), ...answersSince(t).map((a) => a.by)];
+  return askedNow(t).filter((l) => !done.some((a) => same(a, l))).map((login) => ({ login, at: askedOf(t).at ?? null }));
+}
+// Whether what holds ticket t's PR (`w`, prWhy's) is an approval alone, of people already asked for it, so that
+// nothing on it is the person's: `asked` are the logins GitHub lists as requested. A reviewer who answered with
+// no approval leaves the person a step until they are asked again.
+export function reviewWaits(slug, t, w, asked) {
+  if (!w || !approvalAlone(slug, t, w) || onlyMine(slug, t, w)) return false;
+  const end = reviewEnd(t);
+  return !end || end.state === 'APPROVED' || end.by.every((b) => asked.some((l) => same(`@${l}`, b)));
+}
+// The name config §4 People gives GitHub login `login`, else the login.
+export function nameOfLogin(slug, login) {
+  const rows = Object.values(peopleOf(slug)).filter((v) => typeof v === 'string' && !unsetRow(v));
+  return rows.flatMap((v) => peopleIn(v)).find((p) => same(p.login, login))?.name ?? login;
+}
 
 // Whether ticket t's PR waits on a review the logins `to` can give: it is open, out of draft and unapproved by
 // them, and wants an approval.

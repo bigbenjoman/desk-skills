@@ -68,6 +68,25 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   t('a dry run writes no record', j(decideTicketless(snap({ dry: true })).map((a) => a.type)), '["out","out"]');
 }
 
+// DS-2020: when each reviewer was first seen asked, on a PR no ticket owns and on a ticket's own.
+{
+  const [T1, T2] = ['2026-12-01T10:00:00.000Z', '2026-12-02T10:00:00.000Z'];
+  const user = (login) => ({ __typename: 'User', login });
+  const lone = (...rr) => pr(20, { reviewRequests: rr });
+  const first = ticketlessPrs(snap({ prs: [lone(user('mousedown'), { __typename: 'Team', slug: 'acme/web' }, { __typename: 'Bot', login: 'copilot' })], passAt: T1 }));
+  t('DS-2020 AC4 a person\'s request is kept with when it was first seen; a team\'s and a bot\'s with none', j([first[0].waiting_on, first[0].asked_at]), j([['mousedown', 'acme/web', 'copilot'], { mousedown: T1 }]));
+  const next = ticketlessPrs(snap({ prs: [lone(user('mousedown'), user('joni-p'))], passAt: T2, recorded: first }));
+  t('DS-2020 AC4 a later pass keeps that time, and gives one newly asked its own', j(next[0].asked_at), j({ mousedown: T1, 'joni-p': T2 }));
+  t('DS-2020 AC4 requests gh could not read keep both', j(ticketlessPrs(snap({ prs: [lone()], passAt: T2, recorded: first, reviewsUnread: true }))[0].asked_at), j({ mousedown: T1 }));
+  const owned = pr(15, { reviewRequests: [user('mousedown'), user('DeskBot')] });
+  const run = (o) => decideTicketless(snap({ prs: [owned], own: TICKETS, passAt: T1, ...o }));
+  const kept = [{ pr: 15, waiting_on: ['mousedown'], asked_at: { mousedown: T1 } }];
+  t('DS-2020 AC1 a ticket\'s PR with a review requested from someone else is recorded, never a request to the person', j(run({})), j([{ type: 'set-batch', fields: [`review_requests=${j(kept)}`] }]));
+  t('DS-2020 AC1 it is written again only when it changes, never on a dry run, nor for another batch\'s ticket', j([run({ requested: kept, passAt: T2 }), run({ dry: true }), run({ own: [] })]), '[[],[],[]]');
+  t('DS-2020 AC7 the review answered, or the PR closed, the next pass drops it', j([run({ prs: [pr(15, { reviewRequests: [] })], requested: kept }), run({ prs: [], requested: kept })]),
+    j(Array(2).fill([{ type: 'set-batch', fields: ['review_requests=null'] }])));
+}
+
 // DS-1154: with another batch's queue unread, the record only shrinks.
 {
   const rec = ticketlessPrs(snap());

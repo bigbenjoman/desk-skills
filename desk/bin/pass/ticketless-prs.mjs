@@ -15,6 +15,8 @@
 //   recorded  the queue's `ticketless_prs`, or null
 //   reviewsUnread  the PRs' review requests could not be read: each PR keeps the `waiting_on` recorded for it
 //   ownersUnread   another batch's queue could not be read: the record may lose PRs but gains none
+//   own       this batch's own tickets, and `requested` the queue's `review_requests` for their PRs, or null
+//   passAt    the pass's start time, ISO: when a review request it had not seen before is kept as asked
 //   dry       a dry run
 import { prNames } from '../recoveries.mjs';
 import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
@@ -74,15 +76,28 @@ export function ticketlessPrs(s) {
 }
 
 // A PR's `waiting_on` field: its reviewers other than the person, or, with the requests unread, what
-// was recorded for it, so a failed read neither lists the PR as the person's nor drops a wait.
-function waitingField(s, p) {
-  const was = (Array.isArray(s.recorded) ? s.recorded : []).find((w) => Number(w?.pr) === Number(p.number));
-  const names = s.reviewsUnread ? (Array.isArray(was?.waiting_on) ? was.waiting_on : []) : waitingOn(p, s.handle);
-  return names.length ? { waiting_on: names } : {};
+// was recorded for it, so a failed read neither lists the PR as the person's nor drops a wait. `asked_at`
+// beside it is when a pass first saw each person's request ({ login: ISO }), kept while it stands; a team, a
+// bot and a request with no name have none, as no one person can be reminded.
+function waitingField(s, p, recorded = s.recorded) {
+  const was = (Array.isArray(recorded) ? recorded : []).find((w) => Number(w?.pr) === Number(p.number));
+  if (s.reviewsUnread) return was?.waiting_on?.length ? { waiting_on: was.waiting_on, ...(was.asked_at ? { asked_at: was.asked_at } : {}) } : {};
+  const names = waitingOn(p, s.handle);
+  if (!names.length) return {};
+  const people = s.passAt ? names.filter((n) => p.reviewRequests.some((x) => x?.login === n && x.__typename !== 'Bot')) : [];
+  return { waiting_on: names, ...(people.length ? { asked_at: Object.fromEntries(people.map((n) => [n, was?.asked_at?.[n] ?? s.passAt])) } : {}) };
 }
 
+// The open PRs of this batch's tickets (`own`) with a review requested from someone other than the handle,
+// as the queue's `review_requests`: [{ pr, waiting_on, asked_at }], in PR order.
+export const reviewRequests = (s) => s.prs
+  .filter((p) => (s.own ?? []).some((t) => t.result?.pr != null && Number(t.result.pr) === Number(p.number)))
+  .map((p) => ({ pr: Number(p.number), ...waitingField(s, p, s.requested) }))
+  .filter((p) => p.waiting_on)
+  .sort((a, b) => a.pr - b.pr);
+
 // -> actions:
-//   { type: 'set-batch', fields }  the queue's `ticketless_prs`, written only when it changed
+//   { type: 'set-batch', fields }  the queue's `ticketless_prs` or `review_requests`, each written only when it changed
 //   { type: 'out', line }          a report line for each PR listed for the first time
 // An unread PR list leaves the record as it is, so a gh failure neither lists nor drops anything.
 // With another batch's queue unread (`ownersUnread`), that batch may own any PR, so the record only
@@ -95,6 +110,10 @@ export function decideTicketless(s) {
   const out = [];
   if (!s.dry && JSON.stringify(now) !== JSON.stringify(was)) {
     out.push({ type: 'set-batch', fields: [`ticketless_prs=${now.length ? JSON.stringify(now) : 'null'}`] });
+  }
+  const asked = reviewRequests(s);
+  if (!s.dry && JSON.stringify(asked) !== JSON.stringify(s.requested ?? [])) {
+    out.push({ type: 'set-batch', fields: [`review_requests=${asked.length ? JSON.stringify(asked) : 'null'}`] });
   }
   for (const p of now.filter((x) => !was.some((w) => Number(w.pr) === x.pr))) {
     out.push({ type: 'out', line: `PR #${p.pr} (${p.branch}) into ${s.base} ${p.fence === false ? 'is under the handle with no desk fence' : 'was opened by a desk session'} and no ticket owns it: desk adopts it, and the merge driver merges it once green and clean-reviewed at its head under config §3's own grant (needs-you lists it only where that merge is the person's)` });

@@ -1,0 +1,242 @@
+// What waits on a colleague, for needs-you.mjs: the review requests standing on the tickets' PRs, which its list
+// keeps in `waiting` rather than among the person's items, and the one item per person offering to remind them
+// of what they have not answered (config §3b "Remind a colleague after (working days)"; unset, none is offered).
+//
+// A ticket's PR waits on whoever desk asked for a review who has submitted none since (step-owner.mjs
+// stillAsked), and on whoever GitHub lists as requested, as the last pass read it (the queue's
+// `review_requests`, pass/ticketless-prs.mjs). A listing given reads asks GitHub about each such PR again, so an
+// answer or a merge since that pass takes it off at once; a read that fails leaves it as recorded.
+//
+// When each person was last reminded of each request is kept in REMINDED_FILE, in the state folder of the
+// repo's standing batch: { "<request id>\t<person>": ISO }. The wait is counted from there.
+import { HAND_END } from './accept-gaps.mjs';
+import { ownPr } from './batch-state.mjs';
+import { repoConfigValue } from './desk-env.mjs';
+import {
+  ghRepoOf,
+  prWhy,
+} from './desk-q-model.mjs';
+import {
+  withDirLock,
+  writeJsonAtomic,
+} from './dir-lock.mjs';
+import { andList } from './needs-you-contract.mjs';
+import {
+  finite,
+  one,
+  standingDir,
+} from './needs-you-shared.mjs';
+import { waitingOn } from './pass/ticketless-prs.mjs';
+import { answerOf } from './route-step.mjs';
+import {
+  headApprovals,
+  nameOfLogin,
+  reviewAnswers,
+  reviewWaits,
+  samePr,
+  stillAsked,
+} from './step-owner.mjs';
+import { utc } from './utc.mjs';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const REMIND = 'remind';
+const REMINDED_FILE = 'reminders.json';
+
+// ---- the review requests standing on tickets' PRs --------------------------------------------------
+// Who ticket t of batch r's PR waits on for a review, each { login, at }, `at` null where no pass saw it asked.
+function askedOn(r, t) {
+  const pr = ownPr(t), ps = samePr(t.pr_status?.pr, pr) ? t.pr_status : null;
+  if (pr == null || t.merged_at || ['MERGED', 'CLOSED'].includes(ps?.state)) return [];
+  const rec = (r.q.review_requests ?? []).find((p) => samePr(p?.pr, pr));
+  const all = [...(t.state === 'done' && ps ? stillAsked(t) : []), ...(rec?.waiting_on ?? []).map((login) => ({ login, at: rec.asked_at?.[login] ?? null }))];
+  return all.filter((p, n) => all.findIndex((x) => sameLogin(x.login, p.login)) === n);
+}
+const sameLogin = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
+// PR `pr` of batch r on GitHub now: { v, logins }, `logins` those still requested, or null where it is unread.
+function onGitHub(reads, r, pr, o) {
+  const v = reads?.pr?.(r, pr, ',reviewRequests,reviews', o)?.v;
+  if (!v?.state) return null;
+  return { v, logins: v.state !== 'OPEN' ? [] : Array.isArray(v.reviewRequests) ? waitingOn(v, null) : null };
+}
+// A PR no ticket owns (`p`, the queue's ticketless_prs record) with its reviewers as GitHub has them now, or
+// null once it is merged or closed. One that waits on nobody is not read.
+export function freshTicketless(reads, r, p) {
+  const now = p.waiting_on?.length ? onGitHub(reads, r, p.pr) : null;
+  if (!now) return p;
+  if (now.v.state !== 'OPEN') return null;
+  return now.logins ? { ...p, waiting_on: p.waiting_on.filter((l) => now.logins.some((x) => sameLogin(x, l))) } : p;
+}
+
+// Ticket t with the reviews GitHub shows now, so its item says what a reviewer has answered since the last pass.
+const withReviews = (t, v) => (Array.isArray(v.reviews) ? { ...t, pr_status: { ...t.pr_status, approvals: headApprovals(v.reviews, v.headRefOid), answers: reviewAnswers(v.reviews, v.headRefOid) } } : t);
+
+// The requests standing on the tickets' PRs of `batches`:
+//   row(r, x)          x, a ticket row, with its ticket as read now
+//   takes(r, x, item)  whether that row's item is nobody's but its reviewers', or its PR has merged, so that it
+//                      is not listed, put off or not (handing it to a reviewer puts it off, and it is theirs
+//                      until they answer); the item is kept for the entry
+//   entries()          the PRs waiting, as `waiting` lists them
+export function reviewWaiting(batches, reads = null) {
+  const id = (r, t) => `${r.stateDir}\t${t.key}`, held = new Map();
+  for (const r of batches) {
+    for (const t of Object.values(r.q.tickets ?? {})) {
+      const by = askedOn(r, t);
+      if (!by.length) continue;
+      const now = onGitHub(reads, r, ownPr(t));
+      held.set(id(r, t), { r, t: now ? withReviews(t, now.v) : t, merged: now?.v.state === 'MERGED', by: now?.logins ? by.filter((p) => now.logins.some((l) => sameLogin(l, p.login))) : by, item: null });
+    }
+  }
+  return {
+    row: (r, x) => { const h = x.pr ? held.get(id(r, x.t)) : null; return h ? { ...x, t: h.t } : x; },
+    takes(r, x, item) {
+      const h = x.pr && item.kind === 'pr' ? held.get(id(r, x.t)) : null;
+      if (!h) return false;
+      const logins = h.by.map((p) => p.login), handed = item.actions.find(([, why]) => why != null)?.[0] ?? '';
+      // Handing it to someone already asked is no step either.
+      const waits = h.merged || (logins.length > 0 && (reviewWaits(r.slug, h.t, prWhy(r, h.t), logins) || logins.some((l) => sameLogin(handed, `hand ${l}`))));
+      if (waits) h.item = item;
+      return waits;
+    },
+    entries: () => [...held.values()].filter((h) => h.by.length).map(prEntry),
+  };
+}
+function prEntry({ r, t, by, item }) {
+  const pr = ownPr(t), logins = by.map((p) => p.login), since = earliest(by.map((p) => p.at));
+  return { r, t, kind: 'pr', actions: [], ...item, ticket: t.key, pr, waitingOn: logins, since, broken: false, requests: by.map((p) => reviewRequest(r, pr, p, t.key)),
+    need: `PR #${pr} (${t.key}) waits on ${andList(logins)} for a review${since == null ? '' : `, asked for ${utc(since)}`}: it is off your list until the review is answered or the PR merges` };
+}
+const earliest = (ats) => finite(Math.min(...ats.map((at) => Date.parse(at)).filter(Number.isFinite)));
+
+// ---- one reminder per person ------------------------------------------------------------------------
+// One thing asked of one person: { r, id, label, name, at } and `login` and `pr` for a review, or `routed` (the
+// route's record) and `key` for a step. `id` is what the reminder is posted on.
+const reviewRequest = (r, pr, { login, at }, key = null) => ({ r, id: `#${pr}`, pr, login, name: nameOfLogin(r.slug, login), at, label: `a review of PR #${pr}${key ? ` (${key})` : ''}` });
+export const ticketlessRequests = (r, p) => p.waiting_on.map((login) => reviewRequest(r, p.pr, { login, at: p.asked_at?.[login] ?? null }));
+export const askedSince = (p) => earliest(Object.values(p.asked_at ?? {}));
+// None for a route whose comment is still owed: they have not been asked yet.
+export const routedRequests = (r, key, h) => (h.uncommented ? [] : [{ r, id: key, key, routed: h, name: one(h.to), at: h.at ?? null, label: `the step on ${key} ("${one(h.ask)}")` }]);
+
+// The working days a request of repo `slug` stands before a reminder is offered, or null for never.
+export function remindAfter(slug) {
+  let raw = null;
+  try { raw = repoConfigValue(slug, 'colleague-reminder'); } catch { /* an unreadable config reads as unset */ }
+  const v = String(raw ?? '').trim();
+  return /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : null;
+}
+// The whole working days, Monday to Friday on this computer's clock, from `from` to `now`: one asked on a
+// Friday at 15:00 has stood for one on Monday at 15:00, and one asked at a weekend counts from Monday's start.
+export function workingDays(from, now) {
+  const d = new Date(from), weekend = () => [0, 6].includes(d.getDay());
+  if (Number.isNaN(d.getTime())) return 0;
+  if (weekend()) d.setHours(0, 0, 0, 0);
+  while (weekend()) d.setDate(d.getDate() + 1);
+  for (let n = 0; ; n++) {
+    do d.setDate(d.getDate() + 1); while (weekend());
+    if (d.getTime() > now) return n;
+  }
+}
+
+const whoKey = (name) => one(name).toLowerCase();
+const remindedId = (q) => `${q.id}\t${whoKey(q.name)}`;
+function readReminded(dir) {
+  try { const v = JSON.parse(readFileSync(join(dir, REMINDED_FILE), 'utf8')); return v && typeof v === 'object' ? v : {}; } catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
+}
+// When request `q` started waiting: when it was asked, or last reminded.
+const waitFrom = (q, reminded) => Math.max(Date.parse(q.at), Date.parse(reminded[remindedId(q)]) || 0);
+
+// One item for each person of a repo with requests past its row (remindAfter), over the `requests` of `entries`,
+// what waits on others: reviewWaiting's entries, and needs-you.mjs's ticketless and routed items.
+export function reminderItems(entries, now = Date.now()) {
+  const groups = new Map();
+  for (const q of entries.flatMap((i) => (i.item ?? i).requests ?? []).filter((x) => Number.isFinite(Date.parse(x.at)))) {
+    const id = `${q.r.slug}\t${whoKey(q.name)}`;
+    groups.set(id, [...(groups.get(id) ?? []), q]);
+  }
+  return [...groups.values()].flatMap((all) => {
+    const [{ r, name }] = all, days = remindAfter(r.slug), dir = standingDir(r);
+    if (days == null) return [];
+    let reminded;
+    // With no record of who was reminded when, one could go out twice, so none is offered.
+    try { reminded = readReminded(dir); } catch { return []; }
+    const due = all.filter((q, n) => all.findIndex((x) => x.id === q.id) === n && workingDays(waitFrom(q, reminded), now) >= days)
+      .map((q) => ({ ...q, reminded: reminded[remindedId(q)] ?? null }));
+    if (!due.length) return [];
+    const ids = due.map((q) => q.id), n = due.length;
+    const said = due.map((q) => `${q.label}, asked for ${utc(q.at)}${q.reminded ? ` and last reminded ${utc(q.reminded)}` : ''}`);
+    return [{ r, dir, t: { key: `${REMIND}:${whoKey(name).normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'someone'}` }, item: { kind: REMIND, repoLevel: true, person: name, requests: due,
+      need: `${name} has not answered ${n === 1 ? 'a request that has' : `${n} requests that have`} stood for ${days} working day${days === 1 ? '' : 's'} or more: ${said.join('; ')}`,
+      putOffNeed: [...ids].sort().join(', '),
+      blocked: andList(ids),
+      why_you: `a reminder goes to ${name} in your name, so desk posts one only when you say so`,
+      if_silent: `nothing is posted, and desk goes on waiting for ${name}`,
+      actions: [[REMIND, `posts one comment to ${name} on ${n === 1 ? ids[0] : `each of ${andList(ids)}`}, and the wait starts again`], ['not-now']],
+      since: finite(Math.min(...due.map((q) => waitFrom(q, reminded)))) } }];
+  });
+}
+
+// What a reminder says: on a PR, @-mentioning the reviewer and ending as desk's other hand-offs do; on a ticket,
+// naming its assignee, with the marker that keeps desk from reading it as an answer or an owner.
+const body = (q) => (q.pr != null
+  ? `@${q.login}, a reminder: PR #${q.pr} has waited for your review since ${utc(q.at)}. Please review it on GitHub when you can.\n\n${HAND_END}`
+  : `${q.name}, a reminder: ${q.key} has waited for your answer since ${utc(q.at)}: ${one(q.routed.ask)}\n\nAnswer with a comment on this ticket.\n\n(${q.key}/desk-reminder)`);
+
+// Request `q` read again just before its reminder is posted: null while it stands, else why nothing is posted,
+// `unread` where that could not be told.
+function noLonger(q, reads) {
+  if (q.pr != null) {
+    const now = onGitHub(reads, q.r, q.pr, { fresh: true });
+    if (!now?.logins) return { unread: true, why: `PR #${q.pr} could not be read from GitHub` };
+    if (now.v.state !== 'OPEN') return { why: `PR #${q.pr} is ${now.v.state.toLowerCase()}` };
+    return now.logins.some((l) => sameLogin(l, q.login)) ? null : { why: `GitHub no longer lists @${q.login} as asked to review PR #${q.pr}` };
+  }
+  let comments;
+  try { comments = JSON.parse(reads.jira(q.r, ['comments', q.key, '--json'])); } catch (e) { return { unread: true, why: `${q.key}'s comments could not be read (${one(e.stderr || e.message)})` }; }
+  return answerOf(comments, q.routed) ? { why: `${q.name} has answered on ${q.key}` } : null;
+}
+function post(q, reads) {
+  if (q.pr != null) {
+    const c = reads.gh(['pr', 'comment', String(q.pr), '--repo', ghRepoOf(q.r), '--body', body(q)]);
+    return c.ok ? null : c.out;
+  }
+  try { reads.jira(q.r, ['comment', q.key, body(q)]); return null; } catch (e) { return one(e.stderr || e.message); }
+}
+
+// The person's yes on reminder item `i`: one comment on each request it lists that still stands, each kept as
+// reminded once it is posted, so a failure part way never posts one again.
+export function remind(i, { reads, say, now = Date.now() }) {
+  const dir = standingDir(i.r), file = join(dir, REMINDED_FILE), at = new Date(now).toISOString();
+  const posted = [], over = [], failed = [];
+  try {
+    withDirLock(`${file}.lock`, () => {
+      for (const q of i.requests) {
+        const reminded = readReminded(dir), last = reminded[remindedId(q)] ?? null;
+        // Reminded by another answer since this item was read.
+        if (last !== q.reminded) { over.push(`${q.id} was reminded at ${utc(last)}`); continue; }
+        const gone = noLonger(q, reads), why = gone ? null : post(q, reads);
+        if (gone) { (gone.unread ? failed : over).push(gone.why); continue; }
+        if (why != null) { failed.push(`the comment on ${q.id} was refused (${one(why)})`); continue; }
+        posted.push(q.id);
+        writeJsonAtomic(file, { ...reminded, [remindedId(q)]: at });
+      }
+    });
+  } catch (e) { failed.push(one(e.message)); }
+  const parts = [posted.length ? `posted a reminder to ${i.person} on ${andList(posted)}, and the wait starts again` : `no reminder was posted to ${i.person}`,
+    ...(over.length ? [`not needed: ${over.join('; ')}`] : []), ...(failed.length ? [`not posted: ${failed.join('; ')}. What failed stays on your list`] : [])];
+  return say(!failed.length, `${parts.join('. ')}.`);
+}
+
+// What list `c` (needs-you.mjs collect) holds that an answer to a group of asks can reach: its items, and what
+// waits on a colleague on a ticket, whose not-now or hand record still takes.
+export const answerable = (c) => [...c.items, ...c.waiting.filter((i) => i.kind !== 'ticketless' && i.actions.length)];
+
+// `waiting`'s entry as `list --json` gives it: who it waits on, and since when (null where no pass saw it asked).
+export const waitingJson = (i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr ?? null, waiting_on: i.waitingOn, since: i.since == null ? null : new Date(i.since).toISOString(), question: i.need });
+// The same as one of the lines after list's count.
+export function waitingText(i, named) {
+  const since = i.since == null ? '' : ` since ${utc(i.since)}`, who = i.waitingOn.length === 1 ? 'them' : 'each';
+  const at = [i.kind === 'pr' ? i.t.key : null, named ? null : i.r.name].filter(Boolean).join(', '), where = at ? ` (${at})` : '';
+  return i.kind === 'routed' ? ` Waiting on ${andList(i.waitingOn)}: ${i.ticket}${where}, a step routed to them in Jira${since}; yours again once they answer on the ticket.`
+    : ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${where}, a review requested from ${who}${since}; yours again once it is answered.`;
+}
