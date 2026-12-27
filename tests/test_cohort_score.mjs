@@ -44,7 +44,7 @@ function score({ events = EVENTS, lines = LINES, requests = REQUESTS, now = MATU
   const spend = requests.map((q) => ({ ...q, at: Date.parse(q.at) }));
   const coverage = new Map(C.cohortWeeks('2026-11-01', '2026-11-20').map((w) => [w.days[0], W.weekReport({ lines, spend, week: w })]));
   const records = C.readRecords(events, { batches, ghRepo: 'o/acme', home: 'main', view });
-  const c = C.cohortOf({ repo: REPO, week, ...records, lost, lines, coverage, now, rowsOf: (as) => [...new Set(as.map((a) => a.key))].filter((key) => !gone.includes(key)).map((key) => ({ key, size: SIZES[key] ?? null, ...rows[key] })) });
+  const c = C.cohortOf({ repo: REPO, week, ...records, lost, lines, coverage, now, rowsOf: (as) => [...new Set(as.map((a) => a.key))].filter((key) => !gone.includes(key)).map((key) => ({ key, size: SIZES[key] ?? null, acceptance: rows[key]?.merged_at ? 'accepted' : 'not_accepted', ...rows[key] })) });
   return { c, text: C.scoreText([{ week, cohorts: [c], usage: C.quotaAndCash(week, usage) }]) };
 }
 const without = (f) => (xs) => xs.filter((x) => !f(x));

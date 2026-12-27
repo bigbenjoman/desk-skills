@@ -15,7 +15,8 @@
 //
 // The autopilot pass sweeps the refs a queue owns (one of their tickets is in one of the repo's batches,
 // archived ones included), once a day, stopping at the pass's soft deadline; desk-cleanup sweeps the
-// rest. Origin's ref is deleted where config §3 branch-delete allows, as the pass's side-ref deletion
+// rest, and at branch-delete ask, where the pass may not delete, the refs a queue owns too, by the same
+// rules. Origin's ref is deleted where config §3 branch-delete allows, as the pass's side-ref deletion
 // is: at yes, and from desk-cleanup's confirmed plan at ask too, only the ref and final commit pairs that
 // plan showed. Otherwise it is left, and said. Once origin's is gone, so are this clone's ref and each
 // worktree's unpacked copy of it, where that copy is one of the ref's versions (never a save not yet
@@ -31,7 +32,7 @@
 //       over it (design-refs-log.mjs recordShadows); once per mismatch
 //
 //   node design-refs.mjs cleanup                                desk-cleanup's plan: one line per ref no
-//                                                               queue owns
+//                                                               queue owns, and at ask per ref one does
 //   node design-refs.mjs cleanup --apply <ref>:<sha> [...]      deletes each approved ref still due at that
 //                                                               sha (branch-delete yes or ask)
 import { execFileSync } from 'node:child_process';
@@ -170,18 +171,18 @@ export function linkJql(url, projects) {
 
 // Each ref's verdict: [{...ref, action: 'delete' | 'keep' | 'skip', why, quiet}]. `scope` 'queue' (the
 // pass's) judges the refs a queue owns and skips the rest; 'unowned' (desk-cleanup's) the other way
-// round. `reverted` is revertsOnDefault's answer (queueFinish). `jira` is {lookup(keys) -> keySearch's
-// answer, linking(url) -> jiraSearch's}, or null with no Jira tracker: then a ticket no queue holds a
-// merge of is not known to be finished, and no link search runs. `quiet` marks a keep that is the
-// ordinary course (a ticket not finished, or still inside its window): only a keep Jira made, or one
-// that cannot be judged, is worth a line. Once `over()`, no further link search starts: the ref is
-// kept, marked `cut`, for the next sweep.
+// round; 'all' (desk-cleanup's at branch-delete ask) judges every ref. `reverted` is revertsOnDefault's
+// answer (queueFinish). `jira` is {lookup(keys) -> keySearch's answer, linking(url) -> jiraSearch's}, or
+// null with no Jira tracker: then a ticket no queue holds a merge of is not known to be finished, and no
+// link search runs. `quiet` marks a keep that is the ordinary course (a ticket not finished, or still
+// inside its window): only a keep Jira made, or one that cannot be judged, is worth a line. Once `over()`,
+// no further link search starts: the ref is kept, marked `cut`, for the next sweep.
 export function judgeDesignRefs({ refs, rows, reverted = null, jira = null, now = Date.now(), scope = 'queue', over = () => false, branch = null }) {
   const owned = (r) => r.tickets.some((k) => rows.has(k));
   const per = new Map();
   const want = new Set();
   const out = refs.map((r) => {
-    if ((scope === 'queue') !== owned(r)) {
+    if (scope !== 'all' && (scope === 'queue') !== owned(r)) {
       return { ...r, action: 'skip', quiet: true, why: scope === 'queue' ? 'no queue holds its tickets: desk-cleanup judges it' : `${r.tickets.filter((k) => rows.has(k)).join(', ')} in a batch: the autopilot pass judges it` };
     }
     if (!r.tickets.length) return { ...r, action: 'keep', quiet: false, why: 'its source.json lists no ticket' };
@@ -293,7 +294,7 @@ export function sweep({ root, state, dir, batches, jira, perm, allowed, branch =
   let refs;
   try { refs = readDesignRefs(root, dir); } catch (e) { return done({ lines: [`design refs: not swept, origin's could not be read (${lastLine(e)})`], verdicts: [] }); }
   const rows = queueRows(batches);
-  const verdicts = judgeDesignRefs({ refs, rows, reverted: scope === 'queue' ? revertsFor(root, branch, refs, rows) : null, jira, now, scope, over, branch });
+  const verdicts = judgeDesignRefs({ refs, rows, reverted: scope === 'unowned' ? null : revertsFor(root, branch, refs, rows), jira, now, scope, over, branch });
   cut = verdicts.some((v) => v.cut);
   const lines = [];
   const kept = [];
@@ -348,19 +349,23 @@ export function passSweep({ root, state, branch, deadline = null, now = Date.now
 
 // ---- desk-cleanup's CLI ---------------------------------------------------------------------------
 
+// The pass deletes the refs a queue owns only at branch-delete yes, so at ask they are listed here for
+// approval. Reverts are read on the repo's default branch, as the pass reads them, not a batch's base.
 function cleanup(approved) {
   const root = E.repoRoot();
   const state = E.batchPaths(E.repoSlug()).state;
   const perm = E.permission('branch-delete');
+  const allowed = perm === 'yes' || perm === 'ask';
   const apply = !!approved;
   const { lines, verdicts } = sweep({ root, state, dir: designDir(), batches: allBatches(E.repoSlug()), jira: liveJira(root), perm,
-    allowed: perm === 'yes' || perm === 'ask', scope: 'unowned', apply, approved });
+    allowed, branch: E.configValue('default-branch') || 'main', scope: perm === 'ask' ? 'all' : 'unowned', apply, approved });
   for (const v of verdicts) {
     if (v.action === 'skip') continue;
     const what = v.deleted ? 'deleted' : v.action === 'delete' ? (apply ? 'left' : 'delete') : 'keep';
     console.log([what, v.ref, v.sha, v.tickets.join(',') || '-', v.left ?? v.why].join('\t'));
   }
   for (const l of lines.filter((x) => x.includes('not swept'))) console.error(l);
+  if (!allowed) console.error(`design refs: nothing is deleted, since config §3 branch-delete is "${perm}"`);
 }
 
 const usage = () => { console.error('usage: design-refs.mjs cleanup [--apply <ref>:<sha> ...]'); process.exit(2); };

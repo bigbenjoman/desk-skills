@@ -108,7 +108,7 @@ if (prompt === 'Reply with: ok') {
 }
 u.used += 0.001; fs.writeFileSync(process.env.STUB_USAGE, JSON.stringify(u));
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: a, entries: fs.readdirSync('.'), settings: JSON.parse(fs.readFileSync(val('--settings'), 'utf8')) }) + '\\n');
-say({ type: 'system', subtype: 'init', model: 'claude-' + val('--model') + '-stub' });
+say({ type: 'system', subtype: 'init', model: process.env.STUB_RAN || 'claude-' + val('--model') + '-9-9' });
 const body = val('--model') === 'opus' ? '## Summary\\nWritten by claude-opus-5.\\n' : '## Changes\\nWritten by haiku.\\n';
 say({ type: 'result', subtype: 'success', is_error: false, result: body, total_cost_usd: 0.01,
   modelUsage: { m: { inputTokens: 10, outputTokens: 20, cacheCreationInputTokens: 30, cacheReadInputTokens: 40 } } });
@@ -167,6 +167,7 @@ t('AC1 the no-model side makes no call and records no model or tokens', `${res['
 t('AC1 the no-model side fills the repo template', res['no-model'].body.includes('## Rollback plan') && res['no-model'].template === '.github/pull_request_template.md', true);
 t('AC2 the check passes a description with the section', `${res.opus.check.status} ${res['no-model'].check.status}`, 'passed passed');
 t('AC2 the check fails one without it', res.haiku.check.status, 'failed');
+t('DS-2004 AC4 each model side records the model that ran', `${res.opus.ran_at.model} ${res.haiku.ran_at.model}`, 'claude-opus-9-9 claude-haiku-9-9');
 t('a model side records tokens and points', typeof res.opus.tokens.output === 'number' && typeof res.opus.quota.points === 'number', true);
 t('a task with no merge is left out and named', r.stdout.includes('nomerge: left out, the task records no merge commit'), true);
 
@@ -228,6 +229,14 @@ t('AC3 a row absent or unset reads as no checks configured', `${r.status} ${noRo
 // A repo that cannot be read refuses the run before any task spends.
 r = run(['--tasks', badRepoFile, '--max-budget-usd', '1', '--out', join(dir, 'bad-out'), '--seed', '3']);
 t('a bad repo refuses before anything is spent', `${r.status} ${calls().length} ${/no desk config for acme\/missing/.test(r.stderr)}`, '2 0 true');
+
+// A side whose session ran on another family is failed, and its text is not kept.
+const other = join(dir, 'other-out');
+env.STUB_RAN = 'claude-opus-9-9';
+r = run(['--tasks', plainFile, '--max-budget-usd', '1', '--out', other, '--seed', '3']);
+delete env.STUB_RAN;
+const or = results(other);
+t('DS-2004 AC2 a side that ran on another family is failed, naming both models', `${or.opus.status} ${or.haiku.status} ${or.haiku.body} ${or.haiku.why}`, 'written failed null it ran on claude-opus-9-9, not haiku');
 
 // The quota guard: a model side stops, the no-model side still runs.
 writeFileSync(usageFile, JSON.stringify({ used: 0.9, reset }));
