@@ -5486,7 +5486,8 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       t(`DS-2010 AC4 with no login in ${cell}, it is the person's to add one, and says how`, `${none.mine} | ${none.shown} | ${none.hands} | ${none.advised} | ${none.need.split('is not yours to give: ')[1]}`,
         'F-1 | 1 |  | false | config §4 Code reviewer gives no GitHub login for Sam Reviewer, so add it there with /desk-setup, written "Sam Reviewer (login)", for desk to ask them.');
     }
-    t('DS-2010 AC4 and desk-q\'s row says it too', strip(repoScreen(world('form2010'))).includes('config §4 Code reviewer gives no GitHub login'), true);
+    const drawn = world('form2010');
+    t('DS-2010 AC4 and desk-q\'s row says it too', [...drawn.rows, ...drawn.prs].map((x) => rowText(drawn, x)).join('\n').includes('config §4 Code reviewer gives no GitHub login for Sam Reviewer'), true);
   }
 
   // AC2: the step ticket the person's work waits on, and a parked ticket, each assigned to someone else, to
