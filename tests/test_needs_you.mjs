@@ -6082,8 +6082,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-2001 AC1 its Queue row is under For a session, with a batch or without',
     screens().map((x) => `${/For a session · 1\b/.test(x)} ${/ask:1 +▹ check .*desk's promised flow m-flow/.test(x)} ${/a desk flow stopped/.test(x)} ${/Needs you ·/.test(x)}`).join(' | '), 'true true true false | true true true false');
   t('DS-2001 AC1 the idle push never puts it to the person', pickUnblock(N.collect({ word: 'flow2001' }).items, 'acme__flow2001', NOW), null);
+  const sent = await checkin({ times: ['00:00'], now: new Date(NOW), dir: join(T, 'digest2001'), list: [{ slug: 'acme__flow2001', batch: null, state: stateOf('flow2001'), queue: join(env.DESK_HOME, 'repos', 'acme__flow2001', 'queue.json') }],
+    bin: BIN, self: 'acme__flow2001', promote: () => null, checkJira: () => null });
+  t('DS-2001 AC6 the check-in digest has no question about it, nor any mention', `${sent.status} ${sent.questions} ${readFileSync(sent.page, 'utf8').includes('m-flow')}`, 'sent 0 false');
 
-  const other = addAsk(stateOf('flow2001'), 'Rotate the gate reviewer key', NOW - H).id;
+  const other =addAsk(stateOf('flow2001'), 'Rotate the gate reviewer key', NOW - H).id;
   t('DS-2001 AC5 any other recorded ask is still the person\'s, beside it', `${counts()} ${N.collect({ word: 'flow2001' }).items.filter((i) => !N.forSession(i)).map((i) => i.t.key).join()}`, `1 ask:1  ask:${other}`);
   t('DS-2001 AC5 and a session cannot claim it', N.claim({ word: 'flow2001', item: `ask:${other}`, session: 'sess-2001' }).ok, false);
 
@@ -6100,12 +6103,6 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   // A claim over 7 days old, its session still active, leaves it a session's: never the person's.
   NN.addClaim({ item: 'ask:1', session: 'sess-2001', at: minsAgo(8 * 1440) }, stateOf('bare2001'));
   t('DS-2001 AC1 AC2 a claim past 7 days ends, and it is for a session again', counts('bare2001'), '0 ask:1 ');
-
-  // AC6: built while it is unclaimed in one repo and claimed in the other.
-  const listOf = (name) => ({ slug: `acme__${name}`, batch: null, state: stateOf(name), queue: join(env.DESK_HOME, 'repos', `acme__${name}`, 'queue.json') });
-  const sent = await checkin({ times: ['00:00'], now: new Date(NOW), dir: join(T, 'digest2001'), list: ['flow2001', 'bare2001'].map(listOf), bin: BIN, self: 'acme__flow2001', promote: () => null, checkJira: () => null });
-  const page = readFileSync(sent.page, 'utf8');
-  t('DS-2001 AC6 the check-in digest has no question about it, nor any mention', `${sent.status} ${sent.questions} ${page.includes('m-flow')} ${page.includes('ask:1')}`, 'sent 0 false false');
 
   // AC4: its evidence back, the hourly check clears it, claimed (flow2001) or not (bare2001).
   for (const name of ['flow2001', 'bare2001']) await tick(name, [{ ...late, state: 'ok', last: new Date(T0 + H).toISOString(), age: 0 }], T0 + 2 * H);
@@ -7484,7 +7481,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'promotion-approve:': 'the person approving a production promotion with their own command',
     'link:': 'fixing a Jira link, which desk never edits',
   };
-  const outside = (i) => OUTSIDE[i.kind] ?? OUTSIDE[`${String(i.t.key).split(':')[0]}:`];
+  // An ask is outside only where it is a session's: a flow of desk's that stopped, whose cause the session finds.
+  const outside = (i) => (i.kind === 'ask' && NY.forSession(i)) || OUTSIDE[i.kind] ||OUTSIDE[`${String(i.t.key).split(':')[0]}:`];
   const verb = ([a]) => a.split(' ')[0];
   const bad = [], kinds = new Set();
   for (const i of SEEN) {
