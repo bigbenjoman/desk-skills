@@ -504,7 +504,7 @@ const stuckBeside = gapFix(`${p1Body}\n\n### Requirement gaps\n${PERSON_GAP}`, 1
 const sentBack = personReviewFix(tk(), { pr: 702, head: HEAD, why: stuckBeside?.why });
 t('DS-513 AC3 a try the person sends for the finding is not aimed at the person\'s gap', `${stuckBeside?.why.includes(PERSON_GAP.slice(2))} ${sentBack?.findings.length} ${sentBack?.findings.some((x) => x.text.includes('PERSON'))}`, 'true 1 false');
 t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: onlyPerson }), null);
-// ---- DS-2056: a gap on a criterion about every instance carries its search and places, apart from its text
+// ---- a gap on a criterion about every instance carries its search and places, apart from its text
 {
   const EVERY = 'AC1: "the pass makes no such call" — src/a.mjs:4 still makes one';
   const LIST = { gap: 'AC1', search: "git grep -n 'gh api' -- src", places: ['src/a.mjs:4', 'src/b.mjs:9 (in a retry)'] };

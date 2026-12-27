@@ -521,7 +521,7 @@ t('DS-570 CLI with post-merge criteria prints five lines', `${pmCli.status} ${pm
 const pmOut = spawnSync('node', [SCRIPT, '--post-merge', join(T, 'pm.json')], { encoding: 'utf8' })
 t('DS-570 CLI --post-merge prints the section', `${pmOut.status} ${pmOut.stdout.startsWith('### After the merge\n')}`, '0 true')
 const noPm = spawnSync('node', [SCRIPT, '--post-merge', join(T, 'ok.json')], { encoding: 'utf8' })
-// ---- DS-2056: a gap's search and places go on a line of their own, which the pass reads back
+// ---- a gap's search and places go on a line of their own, which the pass reads back
 {
   const list = (o = {}) => ({ gap: 'AC2', search: "git grep -n 'a --> b' -- src", places: ['src/a.mjs:4', 'src/b.mjs:9'], ...o })
   const lines = render(base({ gaps: 1, places: [list()] })).split('\n')
