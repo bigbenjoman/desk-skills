@@ -20,7 +20,12 @@
 import { cleanEnv } from './desk_q_env.mjs';
 import {
   BIN,
+  STATES,
   qPath,
+  rssOf,
+  ticketRepos,
+  usageRow,
+  withLogs,
   world,
 } from './desk_q_setup.mjs';
 import {
@@ -63,25 +68,7 @@ const launcher = readFileSync(join(ROOT, 'bin', 'desk-q'), 'utf8');
 const FLAGS = /^exec node (.*?)\s*"\$HOME\/\.claude\/desk\/bin\/desk-q-launch\.mjs" "\$@"$/m.exec(launcher)?.[1].split(/\s+/).filter(Boolean) ?? null;
 t('bin/desk-q starts node with flags this suite can read', Array.isArray(FLAGS), true);
 
-// A repo of `n` tickets in every state, each with a triage record and a worker log.
-const STATES = [{ state: 'running', stage: '4/9' }, { state: 'parked', park: { question: 'which copy?' } }, { state: 'triaged', open_questions: 0 },
-  { state: 'done', result: { pr: 7 } }, { state: 'failed' }];
-function repos(names, n, states = STATES) {
-  return Object.fromEntries(names.map((name, r) => {
-    const keys = Array.from({ length: n }, (_, i) => `M${r}-${i}`);
-    return [name, { port: 4000 + r * 10, conc: '3 / 5', beat: 1,
-      queue: { batch: name, concurrency: 3, tickets: Object.fromEntries(keys.map((k, i) => [k, { session_id: `S-${k}`, ...states[i % states.length] }])) },
-      triage: Object.fromEntries(keys.map((k) => [k, { summary: `${k} title`, size: 'M', lane: 'A' }])) }];
-  }));
-}
-function withLogs(W, rs) {
-  for (const [name, r] of Object.entries(rs)) {
-    const logs = join(W.env.HOME, '.desk-autopilot', `acme__${name}`, 'logs');
-    mkdirSync(logs, { recursive: true });
-    for (const k of Object.keys(r.queue.tickets)) writeFileSync(join(logs, `${k}.log`), `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'AUTOPILOT_STAGE: 4/9 verify' }] } })}\n`.repeat(400));
-  }
-  return W;
-}
+const LOG_LINES = () => 400;
 
 // The real queue's state at the sizes desk-q meets on it: each repo's worker logs written in the last
 // hours at the sizes the largest real ones run to (6 to 13 MB, a rate_limit_event only at the session's
@@ -122,7 +109,7 @@ function atRealSizes(W, rs) {
     unpriced: { claude: 0, codex: 0 }, other: { claude: 5, codex: 1 },
     sessions: filled(3, (i) => ({ session: `S-${i}`, repo: 'acme__mem-a', model: 'claude-opus', tokens: { input: 1000, output: 2000, cache_read: 300000, cache_write: 4000 }, usd: 1.5 })) };
   writeFileSync(join(costs, 'use.json'), JSON.stringify(use));
-  writeFileSync(join(costs, 'usage.jsonl'), filled(1.5, (i) => JSON.stringify({ v: 1, id: `M0-${i}:r`, at: d.toISOString(), repo: 'acme__mem-a', batch: null, ticket: `M0-${i % 120}`, session: `S-${i}`, run: `S-${i}@0`, round: 0, caller: 'worker', model: 'claude-opus', tokens: { input: 1000, output: 2000, cache_read: 300000, cache_write: 4000 }, usd: 1.5, ms: 600000 })).join('\n') + '\n');
+  writeFileSync(join(costs, 'usage.jsonl'), filled(1.5, (i) => JSON.stringify(usageRow(i, { at: d.toISOString(), repo: 'mem-a', key: `M0-${i % 120}` }))).join('\n') + '\n');
   writeFileSync(join(usage, 'log-events.json'), JSON.stringify(Object.fromEntries(filled(0.16, (i) => [`/logs/old-${i}.log.round1.gz`, { size: 1000, mtimeMs: 0, ino: i, events: [] }]))));
   writeFileSync(join(usage, 'quota-requests.json'), JSON.stringify(Object.fromEntries(filled(13, (i) => [`R-${i}`, { at: d.toISOString(), ticket: `M0-${i % 120}`, model: 'claude-opus', tokens: 300000 }]))));
   // The GitHub mirror's store for each repo (mirror/store.mjs): 6 MB of open PRs and 0.5 MB of closed ones.
@@ -135,8 +122,6 @@ function atRealSizes(W, rs) {
   }
   return W;
 }
-// A process's resident memory in bytes, as ps reports it (Linux and macOS alike).
-const rssOf = (pid) => Number(spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()) * 1024;
 // Where Linux has /proc, the process's peak RSS and its RSS split into anonymous and file-backed pages,
 // and of the anonymous pages malloc's own heap and those in transparent huge pages, printed beside each
 // figure so a failure shows whether V8's heap, malloc or the mapped binary holds it.
@@ -152,8 +137,8 @@ const rssParts = (pid) => {
 const dayPart = process.argv.includes('--day');
 if (!dayPart) {
 // ---- AC2: a fresh desk-q's first frame --------------------------------------------------------------
-const bigRepos = repos(['mem-a', 'mem-b', 'mem-c'], 120);
-const W2 = atRealSizes(withLogs(world(bigRepos), bigRepos), bigRepos);
+const bigRepos = ticketRepos(['mem-a', 'mem-b', 'mem-c'], 120, { prefix: 'M' });
+const W2 = atRealSizes(withLogs(world(bigRepos), bigRepos, LOG_LINES), bigRepos);
 // On the default login whatever login runs the suite, as a screen opened from a terminal is: under a
 // worker's own CLAUDE_CONFIG_DIR desk-q reads none of the fixture's logs for its usage, the gzipped
 // rounds among them, and the frame measured is lighter than the one a terminal's desk-q draws.
@@ -191,8 +176,8 @@ if (dayPart) {
 // No worker runs on this machine (the fixture world's voicepa, whose do, is left out), and the screen runs
 // on the default login whatever login runs the suite, so the usage probe is due whenever its timer fires
 // (probesDue).
-const dayRepos = repos(['day-a'], 40, STATES.filter((s) => s.state !== 'running'));
-const W3 = withLogs(world({ ...dayRepos, voicepa: null }), dayRepos);
+const dayRepos = ticketRepos(['day-a'], 40, { prefix: 'M', states: STATES.filter((s) => s.state !== 'running') });
+const W3 = withLogs(world({ ...dayRepos, voicepa: null }), dayRepos, LOG_LINES);
 // Probe children still run throughout, without starting one every four refresh timers.
 const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: DAY_RUN, NEW_EVERY: 25, MARK_EVERY: 20, PROBE_MS: 200 };
 const r = spawnSync(process.execPath, [...(FLAGS ?? []), join(HERE, 'lib', 'desk_q_memory_child.mjs'), JSON.stringify(args)],

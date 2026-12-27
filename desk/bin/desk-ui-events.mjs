@@ -76,11 +76,17 @@ export function counts(file) {
 // otherwise hold every request behind it; `checkin.of` is made here, as no function crosses back.
 // `memory` is the server's memory warning (desk-ui-timing.mjs memoryWatch over()), which the Health badge counts.
 let modelThread = null;
+const inModelThread = (what, ...args) => (modelThread ??= offThread(import.meta.url, 'modelWork', { label: 'feed' }))(what, ...args);
 export async function readModel(now, { memory = null } = {}) {
-  const { slugs, checkinId, ...m } = await (modelThread ??= offThread(import.meta.url, 'buildModel'))(now, memory);
+  const { slugs, checkinId, ...m } = await inModelThread('model', now, memory);
   const H = await import('./desk-ui-health.mjs');
   return { ...m, checkin: { id: checkinId, of: (at) => H.latestCheckin(slugs, at)?.id ?? null } };
 }
+// The usage probes due (desk-ui-probes.mjs probesDueNow), read in the model's thread, between its builds: both
+// load every repo, and a thread of its own would hold a second copy of all of them.
+export const probesDue = (now) => inModelThread('probes', now);
+// What the model's thread runs.
+export const modelWork = async (what, ...args) => (what === 'probes' ? (await import('./desk-ui-probes.mjs')).probesDueNow(...args) : buildModel(...args));
 // readModel's build, run in its worker: the model with the repos' slugs and the check-in id in place of
 // `checkin`. It is read as one build (build-memo.mjs newBuild), as desk-q reads a view: each git, ps or
 // claude question is asked once however many repos, tickets and steps ask it, where unmemoised every

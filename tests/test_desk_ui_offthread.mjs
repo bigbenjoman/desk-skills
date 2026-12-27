@@ -47,13 +47,29 @@ t('a call still waiting its turn is not started', existsSync(at('second')), fals
 t('a thread that never answers holds the exit for its cap, not for good', [reading.end, reading.ms >= 4500, reading.ms < 30_000], [3, true, true]);
 t('a thread with no call out does not hold the exit', [idle.end, idle.ms < 4500], [3, true]);
 // A thread keeps no garbage between calls, and an idle one is closed.
-const { offThread } = await import(OFF);
+const { collect, heapSizes, offThread } = await import(OFF);
 const litter = offThread(pathToFileURL(file('litter.mjs', `import { getHeapStatistics } from 'node:v8';
 export function read() { const used = getHeapStatistics().used_heap_size / 1048576; let a = []; for (let i = 0; i < 100; i++) a.push(new Array(131072).fill(i + 0.5)); a = null; return used; }
 `)).href, 'read');
 const used = [];
 for (let i = 0; i < 8; i++) used.push(await litter());
-t('a thread starts each call without the last ones\' garbage', Math.max(...used) < 70, true);
+t('a thread starts each call without the last ones\' garbage', Math.max(...used) < 30, true);
+// A read whose answer is large leaves nothing of it behind, in its thread or in the copy that arrives here.
+const MB = 1024 * 1024;
+const large = offThread(pathToFileURL(file('large.mjs', `export const read = (n) => Array.from({ length: n }, (_, i) => ({ i, at: 'row ' + i, half: i / 2 }));\n`)).href, 'read', { label: 'large' });
+const heapOf = (name) => heapSizes().threads.find((h) => h.name === name);
+await large(1);
+collect();
+const small = { thread: heapOf('large').used, main: heapSizes().main.used };
+t('an answer of a million rows arrives', (await large(1_000_000)).length, 1_000_000);
+for (let i = 0; i < 200 && heapSizes().main.used - small.main > 32 * MB; i++) await new Promise((r) => { setTimeout(r, 10); });
+await large(1); // its thread has said its heap since the large read
+t('the thread and this one gave back what a large answer took', [heapOf('large').used - small.thread < 8 * MB, heapSizes().main.used - small.main < 32 * MB], [true, true]);
+// Collecting holds the thread it runs in, so with as much live here as the whole budget leaves room for, it is timed.
+const kept = Array.from({ length: 2_000_000 }, (_, i) => ({ i, half: i / 2 }));
+const from = performance.now();
+for (let i = 0; i < 5; i++) { new Array(5 * MB).fill(i + 0.5); collect(); }
+t('collecting beside 100 MB of live data holds the thread for under a second', [kept.length, (performance.now() - from) / 5 < 1000], [2_000_000, true]);
 const resting = offThread(pathToFileURL(file('which.mjs', `import { threadId } from 'node:worker_threads';\nexport const read = () => threadId;\n`)).href, 'read', { idleMs: 150 });
 const was = await resting();
 t('a thread called again within its idle time is kept', await resting() === was, true);
