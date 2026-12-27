@@ -53,7 +53,7 @@ import { benchStanding, endpointGate, isEndpointModel, readResults } from './ben
 import { armVendor, metered } from './bench-quota.mjs';
 import { allowancePrice, allowanceSettings, codexAllowance, unknownPrice } from './allowance-price.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, queueFile, stateDir, subscriptionsPath } from './desk-env.mjs';
+import { SAFE_ID, queueFile, stateDir, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
 import { callLogin } from './call-login.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { VERCEL_TOKEN_PASS, isEndpointKind } from './endpoint-subscriptions.mjs';
@@ -64,7 +64,7 @@ import { contextWindow } from './model-windows.mjs';
 import { isFable } from './models-common.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { readSubscriptions, subTitle, toolDefault } from './logins.mjs';
+import { claudeDefaultSubscription, readSubscriptions, repoSubscription, subTitle, toolDefault } from './logins.mjs';
 import { keyOf, readSnapshots } from './quota-snapshot.mjs';
 import { creditSpentWhy, creditWhy } from './token-pass-usage.mjs';
 import { fullWindow, newestReading, usageDir } from './usage-pace.mjs';
@@ -212,14 +212,24 @@ export function loadPolicy(dir = usageDir()) {
 //   where no login here can run it; Codex's codexReading's
 //
 // The Claude login read is the one this repo's new workers start on, picked by call-login.mjs
-// callLogin as the pass picks it: the repo's subscription, or, with no subscriptions file or a
-// subscription that is the caller's own login, the caller's own login (CLAUDE_CONFIG_DIR). A subscription
-// naming an account no login here is signed in to has no login to run on.
+// callLogin as the pass picks it for a call whose model is fixed, which every route's is: the repo's
+// subscription, or, with no subscriptions file or a subscription that is the caller's own login, the
+// caller's own login (CLAUDE_CONFIG_DIR). A repo that codes on a Codex or endpoint subscription, for which
+// callLogin runs no Claude call, is read on this computer's Claude default (`other`): the reading starts
+// nothing. A subscription naming an account no login here is signed in to has no login to run on.
 //   -> { login } or { missing: why }
-export function claudeRouteLogin({ env = process.env, now = Date.now(), call = callLogin } = {}) {
-  const c = call({ env, now });
-  if (c.refuse) return { missing: c.refuse };
-  return { login: c.login ?? loginOf(env.CLAUDE_CONFIG_DIR) };
+export function claudeRouteLogin({ env = process.env, now = Date.now(), call = callLogin, other = claudeBesideCoding } = {}) {
+  const c = call({ env, now, fixed: true });
+  if (!c.refuse) return { login: c.login ?? loginOf(env.CLAUDE_CONFIG_DIR) };
+  const login = other();
+  return login ? { login } : { missing: c.refuse };
+}
+// This computer's Claude default login where this repo codes on a Codex or endpoint subscription, else null.
+function claudeBesideCoding() {
+  const subs = readSubscriptions(subscriptionsPath());
+  if (subs.errors.length) return null;
+  const coding = thisRepoSubscription({ repoSubscription }, subs, {});
+  return coding.go || coding.codex ? claudeDefaultSubscription(subs).login : null;
 }
 // A Claude login's newest reading: its worker logs across every state directory and its own probe's
 // output.
@@ -369,8 +379,8 @@ export function sensitivityOf(record) {
 // ticket of `sensitivity` (sensitivityOf's; null judges none). The
 // reasons, in the order checked: not_in_snapshot, evidence_missing, evidence_unverified (verified after
 // the snapshot), evidence_expired, bench_unpassed, endpoint_unusable, harness_unsupported,
-// tools_insufficient, context_unknown, context_insufficient, handling_unknown (a candidate of the Models data
-// whose provider the policy's `economics` names no handling for) or handling_disallowed, sensitive_disallowed (the
+// tools_unknown (it names none) or tools_insufficient, context_unknown, context_insufficient,
+// handling_unknown (a candidate of the Models data whose provider the policy's `economics` names no handling for) or handling_disallowed, sensitive_disallowed (the
 // ticket is sensitive, or not known not to be, and the policy's `sensitive` does not name how the route
 // handles data), model_prohibited (any
 // Fable), spend_unapproved (a provider that is no plan of the person's, so paid per use), login_missing,
@@ -392,7 +402,8 @@ export function eligibility(policy, snapshot, { sensitivity = null } = {}) {
     if (s?.bench === 'unpassed') why.push('bench_unpassed');
     if (s?.allowance === 'unusable') why.push('endpoint_unusable');
     if (!q.harnesses.includes(c.harness)) why.push('harness_unsupported');
-    if (!q.tools.every((t) => c.tools.includes(t))) why.push('tools_insufficient');
+    if (!c.tools.length) why.push('tools_unknown');
+    else if (!q.tools.every((t) => c.tools.includes(t))) why.push('tools_insufficient');
     const window = windowOf(c);
     if (window == null) why.push('context_unknown');
     else if (window < q.context_tokens) why.push('context_insufficient');

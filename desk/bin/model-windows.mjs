@@ -18,13 +18,15 @@ export function default1m(model) {
   return major > since[0] || (major === since[0] && minor >= since[1]);
 }
 
+// `n` where it is a whole number of tokens above 0, else null.
+export const tokenCount = (n) => (Number.isInteger(n) && n > 0 ? n : null);
+
 // The window in tokens of a worker-model lever value, or null when the file does not record one (an
 // alias such as `opus` names no version, so it has none either).
 export function contextWindow(lever) {
   const v = String(lever ?? '');
   if (v.includes('/')) {
-    const n = FILE.context_tokens?.[v];
-    return Number.isInteger(n) && n > 0 ? n : null;
+    return tokenCount(FILE.context_tokens?.[v]);
   }
   if (!/^claude-/i.test(v)) return null;
   return default1m(v) || /\[1m\]/i.test(v) ? LARGE_WINDOW : SMALL_WINDOW;

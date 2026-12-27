@@ -15,12 +15,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { codexHome } from './codex-usage.mjs';
+import { tokenCount } from './model-windows.mjs';
 
 // In the same folder desk-codex reads each call's session log from, so both name one login.
 export const catalogPath = (env = process.env) => join(codexHome(env), 'models_cache.json');
 
 // -> { path, models: [slug, …] in the catalog's priority order, efforts: { <slug>: the efforts it takes, none where it gives
-//      none }, fetched_at: when codex fetched it, as it wrote it } | { path, unreadable: why }
+//      none }, contexts: { <slug>: its window in tokens, null where it gives none }, fetched_at: when codex fetched it,
+//      as it wrote it } | { path, unreadable: why }
 export function readCatalog(env = process.env) {
   const path = catalogPath(env);
   let j;
@@ -29,7 +31,8 @@ export function readCatalog(env = process.env) {
   if (!rows.length) return { path, unreadable: 'it lists no models' };
   const rank = (m) => (Number.isFinite(m.priority) ? m.priority : Infinity);
   const effortsOf = (m) => (Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : []).map((l) => l?.effort).filter((e) => typeof e === 'string' && e);
-  return { path, models: [...rows].sort((a, b) => rank(a) - rank(b)).map((m) => m.slug), efforts: Object.fromEntries(rows.map((m) => [m.slug, effortsOf(m)])), fetched_at: j.fetched_at };
+  return { path, models: [...rows].sort((a, b) => rank(a) - rank(b)).map((m) => m.slug), efforts: Object.fromEntries(rows.map((m) => [m.slug, effortsOf(m)])),
+    contexts: Object.fromEntries(rows.map((m) => [m.slug, tokenCount(m.context_window)])), fetched_at: j.fetched_at };
 }
 
 export const unreadableLine = (cat) => `this Codex login's model catalog ${cat.path} is unreadable (${cat.unreadable})`;

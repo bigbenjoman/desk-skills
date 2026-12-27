@@ -1,11 +1,12 @@
 // suite: the shadow router's economic pick (routes ranked by expected cost, time, allowance and measured chance)
-// layer: L1
-// covers: desk/bin/model-router-rank.mjs desk/bin/model-router.mjs desk/bin/model-router-chance.mjs desk/bin/models-store.mjs desk/bin/models-benchmarks.mjs
+// layer: L2
+// covers: desk/bin/model-router-rank.mjs desk/bin/model-router.mjs desk/bin/model-router-chance.mjs desk/bin/models-store.mjs desk/bin/models-benchmarks.mjs desk/bin/models-routes.mjs
 // A made-up Models snapshot and benchmark document are published to a throwaway usage folder and read back
 // through the stores, with synthetic plan readings and finished tickets on a fixed clock. Nothing is read from
 // this computer's logins and nothing is sent.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 const T = scratch('model-router-rank-');
@@ -17,7 +18,7 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_CONFIG_ROOT: CONFIG, DE
 writeFileSync(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | default | ~/.claude | default |', '| codex | default | ~/.codex | default |', ''].join('\n'));
 const { publish } = await import('../desk/bin/models-store.mjs');
 const { importBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
-const { checkPolicy, parseRoute, routeId, takeSnapshot } = await import('../desk/bin/model-router.mjs');
+const { checkPolicy, claudeRouteLogin, parseRoute, readStanding, routeId, takeSnapshot } = await import('../desk/bin/model-router.mjs');
 const { difficultyOf, modelsCandidates, prepareRanking, rankRoutes, readEconomics } = await import('../desk/bin/model-router-rank.mjs');
 
 let fails = 0;
@@ -266,6 +267,60 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
 for (const [name, e] of [['an unknown field', { speed: 1 }], ['a negative value of time', { value_of_time_gbp_per_hour: -1 }], ['a rate that is text', { allowance_rate: '1' }], ['an order that names no route', { order: ['opus'] }],
   ['a route twice in the order', { order: [OPUS, OPUS] }], ['handling that is no name', { data_handling: { claude: 1 } }], ['null', null]]) t(`policy invalid: ${name}`, checkPolicy(block({}, { economics: e })).invalid, 'economics');
 t('a policy without the block is checked to the fields it had, so its digest is as it was', Object.keys(load(block(null)).policy), ['requirements', 'candidates', 'rules', 'threshold', 'allowance']);
+
+// ---- the routes the daily job writes ---------------------------------------------------------------------------
+// Fake claude and codex on PATH answer a sign-in check and the model list alone, and the Claude login's reading is
+// its own probe log's, so its route's login is found as it is on a real computer.
+{
+  const HOME = process.env.HOME, FAKES = join(T, 'fakes'), usage = join(T, 'usage-built'), GO_LIST = join(T, 'go.json');
+  for (const d of [FAKES, usage, join(HOME, '.claude'), join(HOME, '.codex')]) mkdirSync(d, { recursive: true });
+  const put = (file, body) => writeFileSync(file, typeof body === 'string' ? body : JSON.stringify(body));
+  Object.assign(process.env, { DESK_USAGE_DIR: usage, DESK_CONFIG: join(CONFIG, 'desk-config.md'), DESK_OPENCODE_MODELS_URL: pathToFileURL(GO_LIST).href, PATH: `${FAKES}:${process.env.PATH}` });
+  for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_SUBSCRIPTION', 'DESK_SUBSCRIPTIONS']) delete process.env[k];
+  put(process.env.DESK_CONFIG, '## 3b. Limits\n\n| Key | Value | Why |\n|---|---|---|\n');
+  const listed = [['opus', 'claude-opus-5-5', 'high'], ['sonnet', 'claude-sonnet-5-5', 'medium']].map(([value, resolvedModel, effort]) => ({ value, resolvedModel, supportedEffortLevels: [effort] }));
+  put(join(FAKES, 'claude'), `#!${process.execPath}
+if (process.argv[2] === 'auth') { console.log('{"loggedIn":true}'); process.exit(0); }
+process.stdin.once('data', (d) => { console.log(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: JSON.parse(d).request_id, response: { models: ${JSON.stringify(listed)} } } })); process.exit(0); });
+`);
+  put(join(FAKES, 'codex'), '#!/bin/sh\nexit 0\n');
+  for (const f of ['claude', 'codex']) chmodSync(join(FAKES, f), 0o755);
+  put(join(HOME, '.codex', 'models_cache.json'), { fetched_at: AT, models: [{ slug: 'gpt-6.1-sol', priority: 1, context_window: 272000, supported_reasoning_levels: [{ effort: 'high' }] }] });
+  const goRow = (id, more) => ({ id, type: 'chat', capabilities: { reasoning: { effort: ['high'] } }, ...more });
+  put(GO_LIST, { data: [goRow('kimi-k3.1-pro', { limit: { context: 1048576 } }), goRow('bare-1')] });
+  for (const k of ['go', 'pass']) writeFileSync(join(HOME, `${k}.key`), 'k\n', { mode: 0o600 });
+  const subscriptions = (goRule) => put(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | default | ~/.claude | default |', '| codex | default | ~/.codex | default |',
+    `| opencode-go | go | ~/go.key | ${goRule} |`, '| vercel-token-pass | pass | ~/pass.key | unused |', ''].join('\n'));
+  subscriptions('unused');
+  const probe = join(usage, 'probe.log'), window = (utilization) => ({ utilization, resetsAt: (NOW + MID) / 1000 });
+  put(probe, `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { seven_day: window(0.2875) } } })}\n`);
+  utimesSync(probe, NOW / 1000, NOW / 1000);
+
+  const { buildRoutes } = await import('../desk/bin/models-routes.mjs');
+  const { callLogin } = await import('../desk/bin/call-login.mjs');
+  importBenchmarks(OWNER, document({ ...FIGURES, 'kimi-k3.1-pro high': [55, 3, 1800], 'glm-5.3 high': [54, 2, 1800], 'bare-1 high': [40, 1, 1800] }), { now: NOW - 1 });
+  const built = await buildRoutes({ now: NOW });
+  t('the daily job reads every list', [built.failed, built.lines.filter((l) => l.includes('could not be read'))], [false, []]);
+  const GO = 'opencode-go/kimi-k3.1-pro@claude-code:high', PASS = 'vercel-token-pass/zai/glm-5.3@claude-code:default', BARE = 'opencode-go/bare-1@claude-code:high';
+  const HANDLING = { claude: 'no-training', codex: 'no-training', 'opencode-go': 'no-training', 'vercel-token-pass': 'no-training' };
+  const data = readEconomics(join(T, 'state'), { now: NOW });
+  const ranked = ({ bench = 'passed', from = data } = {}) => rankRoutes(prepareRanking(load(block({ ...ECONOMICS, data_handling: HANDLING })), { ...from, results: [...HISTORY, ...ten(GO, 'M', 9), ...ten(PASS, 'M', 9)], chance: CHANCE },
+    { now: NOW, rows: [], readings: { codex: () => codex(0.2875) }, standing: (c, at, o) => (HANDLING[c.provider] && c.provider.includes('-') ? { allowance: 'ok', bench } : readStanding(c, at, o)) }), { projection: medium, sensitivity: 'ordinary' });
+  const r = ranked();
+  t('DS-1993 AC1 a signed-in Claude login with a reading is not left out', [OPUS, SONNET].map((x) => why(r, x)), [null, null]);
+  t('DS-1993 AC3 every built route that passes is ranked', r.ranked.map((x) => x.route).sort(), [OPUS, SONNET, SOL, GO, PASS, 'vercel-token-pass/moonshotai/kimi-k3.1-pro@claude-code:default'].sort());
+  t('DS-1993 AC3 each Claude and Codex one has a score, and an endpoint one names what it has no figure for', [OPUS, SONNET, SOL, GO, PASS].map((x) => [row(r, x).score != null, row(r, x).missing]),
+    [[true, []], [true, []], [true, []], [false, ['allowance']], [false, ['coding_index', 'price', 'time', 'allowance']]]);
+  t('DS-1993 AC4 one whose context nothing gives is left out, saying so', r.excluded, [{ route: BARE, reasons: ['context_unknown'] }]);
+  const plans = ranked({ bench: 'unpassed' });
+  t('DS-1993 AC3 with the endpoint ones left out the pick is by score', [says(plans), plans.ranked.map((x) => x.route)], [[SOL, 'score', 'lowest_expected_cost', []], [SOL, OPUS, SONNET]]);
+  const opus = data.routes.find((x) => x.path === 'claude-opus-5-5');
+  t('DS-1993 AC4 one whose tools nothing gives is left out, saying so', why(ranked({ from: { ...data, routes: [{ ...opus, tools: [] }] } }), OPUS), ['tools_unknown']);
+  t('DS-1993 of two records of one route, the one whose facts are known stands', [[{ ...opus, tools: [] }, opus], [opus, { ...opus, context: null }]].map((routes) => { const [c] = modelsCandidates({ routes }); return [c.tools.length > 0, c.context_tokens]; }), [[true, 1_000_000], [true, 1_000_000]]);
+
+  subscriptions('default');
+  t('DS-1993 AC1 in a repo that codes on OpenCode Go they are read on the Claude default, and a real call is still refused', [claudeRouteLogin({ now: NOW }).login?.name, callLogin({ now: NOW, fixed: true }).refuse !== null, why(ranked(), OPUS)], ['default', true, null]);
+}
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);
