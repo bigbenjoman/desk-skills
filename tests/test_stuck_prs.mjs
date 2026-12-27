@@ -197,6 +197,11 @@ t('DS-1515 AC2 one never tried says so, and names the check its gate fails on, n
 t('DS-1515 AC2 done records nothing and says when it goes', [p1?.actions.map(([a]) => a), /goes once it reads clean and green or a fix try is under way; done records nothing/.test(p1?.doneSays ?? '')], [['done', 'not-now'], true]);
 const at = (h, priority = 'P1', order = ORDER) => stuckPrItems([batch([doneOn('P-1', 801, stuck(red(801), h))])], () => ({ priority }), NOW, () => order).length;
 t('DS-1515 AC2 the wait is two hours', [at(1.99), at(2)], [0, 1]);
+{
+  const st = stuck(red(801), 3), on = st.checks.filter((c) => c.conclusion === 'failure').map((c) => c.name);
+  const inHand = (promotion) => stuckPrItems([{ ...batch([doneOn('P-1', 801, st, { base_red: { head: st.head, checks: on, held: true } })]) }].map((b) => ({ ...b, q: { ...b.q, promotion } })), () => ({ priority: 'P1' }), NOW, () => ORDER).length;
+  t('DS-2014 AC4 a PR red only on what the promotion PR is being repaired for is not listed', [inHand(null), inHand({ pr: 500, repair: { pr: 500, checks: on } })], [1, 0]);
+}
 const JIRA = ['highest', 'high', 'medium', 'low', 'lowest'];
 t('DS-1515 AC2 P0 and P1 are the two highest of §4 Priority: Jira\'s Highest and High where it lists none', [at(3, 'High', JIRA), at(3, 'Highest', JIRA), at(3, 'Medium', JIRA), at(3, 'P1', JIRA)], [1, 1, 0, 0]);
 

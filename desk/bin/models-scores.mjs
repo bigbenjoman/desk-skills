@@ -42,7 +42,7 @@ const refuse = (why) => { throw new Refusal(why); };
 const absent = (v) => v == null || v === '';
 const shown = (v) => JSON.stringify(v);
 // Names that differ only in case, spaces, hyphens or underscores are one name.
-const nameKey = (v) => v.toLowerCase().replace(/[\s_-]+/g, ' ');
+export const nameKey = (v) => v.toLowerCase().replace(/[\s_-]+/g, ' ');
 const harnessKey = (v) => (v == null ? null : HARNESS[nameKey(v)] ?? nameKey(v));
 const bare = (version) => version.replace(/^v/i, '');
 const micro = (usd) => Math.round(usd * 1e6);
