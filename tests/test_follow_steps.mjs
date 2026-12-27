@@ -93,6 +93,10 @@ t('DS-1159 a sign-off is the person\'s, typed ops or person',
     'an operator triggers the nightly workflow on main and confirms it passes', 're-enable the nightly workflow on main', 'turn the nightly workflow off', 'toggle the nightly workflow off',
     'mark base tests as a required check on main', 'an operator marks base tests as a required check', 'once merged run the nightly workflow on main', 'an operator redeploys the worker, then checks the CI run is green',
     'seed the live store, then confirm the CI run is green', 'confirm the CI run is green before toggling the workflow off', 'read the CI run to unblock the queue', 'the lead cancels the job that failed', "check PR #81's checks, then merge conflict fixes into main",
+    // An act in the same clause as a read, with no comma, or parted from it by a symbol.
+    'check the CI run is green & toggle the nightly workflow off', 'once the required checks pass merge the promotion PR', 'when the base tests run is green enable the nightly workflow', 'once the CI run is green turn on the nightly workflow',
+    'the lead disables the journeys-e2e workflow once the CI run passes', 'the nightly workflow has to be enabled on main', 'the base tests check has to be added to the required checks',
+    'once the CI checks pass run the nightly workflow', 'after the tests run the nightly workflow', 'once the required checks pass merge PR #81', 'check the CI run is green / Enable E2E runs', 'enable/disable the nightly workflow',
   ];
   for (const s of ACTS) t(`DS-2023 AC7 an ops step that acts is the person's: ${s}`, [kind(s, ops), followWho([{ step: s, row: null, ...ops }])].join(), 'person,person');
   for (const s of ['run the E2E tests against staging and check the CI run', 'run tests/test_seed.mjs against staging and read the CI run', 'check the CI run is green, then do the push to main']) t(`DS-2023 nor is an untyped step that acts let through by the run it names: ${s}`, kind(s), 'unknown');

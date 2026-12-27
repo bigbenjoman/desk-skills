@@ -141,33 +141,52 @@ const DEPLOY = new RegExp([
 ].join('|'), 'i');
 export const deployStep = (text) => DEPLOY.test(String(text ?? '').replace(/[`*]/g, ''));
 
-// Whether every clause of step text (wordsOf) only reads: it opens with a word for reading, runs a command
-// the checker may, or states how a run, check or report went. No list of the ways to say "change it" is
-// ever whole, so a clause that is none of these is an act, and the step is the person's.
-const CLAUSES = /[.;:,!?](?=\s|$)|[()\n]|\s[-–—]+\s|\b(?:and|then|but|or)\b/i;
-// When the step is to be read: "once merged", "a week after the merge".
-const TIMING = /^(?:(?:[\w-]+\s+){1,2}(?:days?|weeks?)\s+(?:after|since)\s+|(?:after|once|when|as soon as|since|following|on|at)\s+|post-)(?:(?:the|this|its|it|is|a|pr|#\d+)\s+)*merg(?:es?|ed|ing)\b(?:\s+(?:to|into|on)\s+\S+)?\s*/i;
-const OUTCOME = String.raw`(?:pass(?:es|ed)?|succeed(?:s|ed)?|conclude[sd]?|finish(?:es|ed)?|fail(?:s|ed)?|reports?|shows?|prints?|reads|gives|names|lists|records|takes|stays|contains|has|have|(?:is|are|was|were)(?=\s+(?:(?:not|still|all|now)\s+)*(?:green|red|done|there|passing|passed|complete|successful|reconciled|under|over|above|below|at (?:least|most)|\d)))\b`;
-const SUBJECT = String.raw`(?:desk-report|ci|line|[a-z]+-\d+|[\w./-]+\.(?:ya?ml|jsonl?|md)|(?:the|this|its|each|every|all|both|no|an?|\d+)(?:\s+[\w'’/#.-]+){0,4}?\s+(?:runs?|checks?|jobs?|shards?|suites?|tests?|workflows?|reports?|logs?|desk-report))`;
-const READ_CLAUSE = new RegExp([
-  String.raw`^(?:read|check(?!\s+(?:in|off|out)\b)|confirm|verify|see(?!\s+to\b)|compare)\b`,
-  String.raw`^run\s+(?:(?:the|desk['’]s)\s+)?(?:desk-report|gh\s+(?:run|pr|issue)\s+(?:list|view|checks)|desk-q)\b`,
-  String.raw`^(?:(?:after|once|when|as soon as)\s+)?${SUBJECT}\b(?:\s+(?!(?:that|which)\b)\S+){0,8}?(?<!\b(?:the|an?|all|any|each|every))\s+${OUTCOME}`,
-  // The rest of the clause before it: "…, shard 1/8 included", "… and no failed suites", "… and passes".
-  String.raw`^(?:shards?\s+\d+\/\d+(?:\s+included)?|no\s+(?:[\w-]+\s+){0,2}(?:suites?|tests?|checks?|jobs?|shards?|failures?|errors?))$`,
-  String.raw`^(?:passes|passed|succeeds|succeeded|concludes|is green)\b`,
-].join('|'), 'i');
-// An act inside a clause that opens as a read: who does it, or what is to happen around the read.
-const ACT_WITHIN = /\b(?:before|until|while|unless|so|by|operator|manager|maintainer|admin\w*|engineer|someone|you|we)\b|\bafter\s+(?!(?:(?:the|this|its|a|pr|#\d+)\s+)*merg)|\bto\s+(?!(?:the|an?|its|be|main)\b|\S*[\d/])/i;
-const readsThroughout = (rest) => rest.replace(/`/g, ' ').split(CLAUSES).map((c) => c.trim().replace(TIMING, '').trim())
-  .every((c) => !c || (READ_CLAUSE.test(c) && !ACT_WITHIN.test(c)));
+// Whether step text (wordsOf) only reads: every word of it is one for reading a run or a report, a command
+// the checker may run, an identifier, or a workflow's name. No list of the ways to say "change it" is ever
+// whole, so a word that is none of these may be an act wherever it stands, and the step is the person's.
+const READ_WORDS = new Set([
+  'read check checks checked confirm verify see look compare that which whether if',
+  'the a an this its it each every all both no any one two three four five six seven eight nine ten twice once first second next last latest previous same other',
+  'in on of for from at after since when as soon by to with without against and or then but not still also again within under over above below least most than between during per',
+  'is are was were be been has had main base github ci action actions pr prs merges merged merging commits branches end',
+  'runs workflow workflows job jobs shard shards step steps tests suite suites check status required scheduled nightly daily hourly weekly types',
+  'green red pass passes passed passing succeeds succeeded success successful concludes concluded conclusion finishes finished fails failed failure failures failing error errors done',
+  'result results reports reported shows reads gives names lists records says prints takes contains included includes stays',
+  'line lines logs output url row rows column columns figure figures value values number count counts rate hits median average total totals percent',
+  'cost costs cohort cohorts session sessions ticket tickets worker workers week weeks day days hour hours minute minutes seconds cycle cycles reconciled flagged higher lower more less fewer desk audit desk-report',
+].join(' ').split(' '));
+// Words that name a thing after a word leading a noun, and are an act anywhere else ("then merge …").
+const NOUNS = new Set('merge commit report release test build branch log triage repair fix score'.split(' '));
+const NOUN_LEAD = /^(?:the|an?|this|its|each|every|no|any|first|next|last|latest|of|for|in|on|from|per|with|after|since|pr|merge|audit|worker|desk-report|.+['’]s)$/;
+const RUN_LEAD = /^(?:the|an?|this|that|its|each|every|no|first|next|last|latest|tests?|ci|e2e|workflow|check|job|action|actions|nightly|scheduled|.+\.ya?ml)$/;
+const RUN_NEXT = /^(?:|on|of|in|for|from|at|after|since|with|against|that|which|is|was|has|and|but|to|still|pass(?:es|ed|ing)|(?:conclud|finish|fail|succeed)\w*|reports|shows|reads|names|gives|takes|prints|logs?|url|results?|conclusion|output|\d.*)$/;
+const RUN_THINGS = /^(?:e2e|runs?|workflows?|jobs?|checks?|tests?|suites?|shards?)$/;
+// A command the checker may run, as the one word desk-report.
+const READ_COMMAND = /(?:\brun\s+)?(?:\b(?:the|desk['’]s)\s+)?\b(?:desk-report|gh\s+(?:run|pr|issue)\s+(?:list|view|checks)|desk-q)\b/gi;
+function readsThroughout(rest) {
+  // The words, with '' wherever punctuation or a symbol parts two of them.
+  const words = rest.replace(/`/g, ' ').replace(READ_COMMAND, ' desk-report ').split(/\s+/).filter(Boolean).flatMap((w) => {
+    const [, before, word, after] = /^(\W*)(.*?)(\W*)$/.exec(w);
+    return [...(before.replace('#', '') ? [''] : []), ...(word ? [word] : []), ...(after ? [''] : [])];
+  });
+  return words.every((word, i) => {
+    const w = word.toLowerCase().replace(/['’]s$/, '');
+    const prev = (words[i - 1] ?? '').toLowerCase(), next = (words[i + 1] ?? '').toLowerCase();
+    if (!w || READ_WORDS.has(w)) return true;
+    if (w === 'run') return RUN_LEAD.test(prev) && RUN_NEXT.test(next);
+    if (NOUNS.has(w)) return NOUN_LEAD.test(prev);
+    if (/\d|\w[._]\w/.test(w)) return true; // an id, a number, a file, a URL
+    if (/[-/]/.test(w)) return w.split(/[-/]/).every((x) => READ_WORDS.has(x));
+    return /^[A-Z][a-z]+$/.test(word) && (NOUN_LEAD.test(prev) || /^(?:scheduled|nightly|daily|two|three)$/.test(prev)) && RUN_THINGS.test(next); // a workflow's name
+  });
+}
 
 // A follow step `s` ({ step, row, after, type }) as a checker would take it: 'runnable' where it only
 // reads CI, desk's logs, desk's state or desk's reports; 'person' where a review criterion typed it
 // person (undraft.mjs postMergeSteps), it carries one of `labels` (the repo's §4 Person-step labels), or
 // it is typed ops and is not runnable; and 'unknown' otherwise, a deploy, a step naming a §3 row or one
 // gated on production included. An ops step, or one naming a push, a live system or a suite's file only
-// to say which run it reads, is runnable only where each clause reads (readsThroughout).
+// to say which run it reads, is runnable only where every word reads (readsThroughout).
 export function followKind(s, labels = []) {
   const text = String(s?.step ?? '');
   if ((s?.type && s.type !== 'ops') || labels.some((l) => l && carries(text, l))) return 'person';
@@ -177,7 +196,7 @@ function onlyReads(s, text) {
   if (deployStep(text) || s?.row || (s?.after ?? 'merge') === 'production') return false;
   const rest = wordsOf(text);
   if (ELSEWHERE.test(rest)) return false;
-  if ((s?.type || rest !== withoutReports(text)) && (HUMAN.test(rest) || !readsThroughout(rest))) return false;
+  if ((s?.type || rest !== withoutReports(text)) && !readsThroughout(rest)) return false;
   return namesReport(text) || CI.test(rest) || DESK.test(rest);
 }
 
