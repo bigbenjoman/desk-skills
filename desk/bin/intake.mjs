@@ -1857,9 +1857,9 @@ async function pushOne(key, { state, now }) {
   const already = (text, extra) => { lines.push(`intake: ${key} ${text}: nothing changed`); return result(EXIT.GO_ON, extra); };
   if (q?.tickets?.[key]) return already(`is already in batch ${q.batch ?? '?'} (${q.tickets[key].state})`);
   const entry = reg.tickets[key];
-  // `handed` tells the producer that a standing intake reached its ticket first and did not admit it.
-  if (['admitted', 'handed'].includes(entry?.outcome)) return already(`is already in the intake register (${entry.outcome}: ${entry.text})`, entry.outcome === 'handed' ? { handed: true } : {});
-  if (skipped(entry, key)) return already(`is already in the intake register (elsewhere: ${entry.text})`);
+  // `unadmitted` tells the producer that a standing intake reached its ticket first and did not admit it.
+  if (['admitted', 'handed'].includes(entry?.outcome)) return already(`is already in the intake register (${entry.outcome}: ${entry.text})`, entry.outcome === 'handed' ? { unadmitted: true } : {});
+  if (skipped(entry, key)) return already(`is already in the intake register (elsewhere: ${entry.text})`, { unadmitted: true });
   const away = belongsElsewhere(key, null, E.queueFile());
   if (away?.unreadable) { lines.push(`intake: ${key} not admitted yet: ${away.why}`); return result(EXIT.NOTHING_YET); }
   if (away) return already(`belongs to another batch: ${away.why}`);

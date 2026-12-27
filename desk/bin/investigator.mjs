@@ -364,8 +364,8 @@ function fileBug(state, id, rec, { r, short, permalink, environment, issue, sha,
   let push = {};
   try { push = JSON.parse(pushed.out.trim().split('\n').pop() || '{}') ?? {}; } catch { push = { lines: [said(pushed)] }; }
   const pushSaid = oneLine((push.lines ?? []).join(' / ') || said(pushed), 400);
-  // Push also exits 0 for a ticket a standing intake reached first and handed to the digest.
-  const admitted = pushed.status === 0 && push.handed !== true;
+  // Push also exits 0 for a ticket a standing intake reached first and did not admit.
+  const admitted = pushed.status === 0 && push.unadmitted !== true;
   const unadmitted = `filed ${key}, but the push did not admit it: ${pushSaid}`;
   const notes = [...createNote, ...(pr.topAsked ? [`filed ${key} at ${pr.chosen}${caseText}`] : []), ...(admitted ? [] : [unadmitted])];
   return rec.done({ ...base, result: 'filed', ticket: key, admitted, summary: admitted ? `filed ${key}${pr.chosen ? ` at ${pr.chosen}` : ''} and pushed it: ${pushSaid}` : unadmitted, ...(notes.length ? { digest: notes.join('; ') } : {}) });

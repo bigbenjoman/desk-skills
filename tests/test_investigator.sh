@@ -317,7 +317,7 @@ check 'DS-2007 AC1 no cause: it names the Sentry issue and why, and the digest s
 reset; seed 115; watch > /dev/null; out=$(unstarted)
 check 'DS-2007 AC1 an investigator that died: a failure, named' '[[ "$out" == "WEB-115||"*"no work started: ended without a result" ]] && [[ "$(handed)" == *"ended without a result"* ]]'
 printf '%s\n' "$BUG" > "$T/claude.result"
-for says in '{"code":11,"lines":["intake: handed DS-77 to the digest: size XL"]}' '{"code":0,"handed":true,"lines":["intake: DS-77 is already in the intake register (handed: size XL): nothing changed"]}'; do
+for says in '{"code":11,"lines":["intake: handed DS-77 to the digest: size XL"]}' '{"code":0,"unadmitted":true,"lines":["intake: DS-77 is already in the intake register (handed: size XL): nothing changed"]}'; do
   reset; issue 116; seed 116; printf '%s\n' "$says" > "$T/push.says"
   investigate 116 > /dev/null; watch > /dev/null; out=$(unstarted)
   check "DS-2007 AC2 a Bug not admitted names the issue, the ticket and why (push exit $(jq .code <<<"$says"))" \
