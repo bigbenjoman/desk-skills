@@ -1,7 +1,7 @@
 // Preloading: the reads of the screen about to be opened, put in the window's store (resources.js)
 // before it is, from signals the window already has: the Inbox items either side of the
-// one open, a row the pointer rests on or keyboard focus lands on, a ticket page's PR tab and a red
-// check's log, and a notification's item.
+// one open, a Queue's rows on and near the screen, a row the pointer rests on or keyboard focus lands on,
+// a ticket page's PR tab and a red check's log, and a notification's item.
 //
 // Each read carries X-Desk-Preload, which the server answers from local state and the GitHub mirror only
 // (desk/bin/desk-ui-preload.mjs): never a live gh or Jira call, never a needs-you list run. One read goes
@@ -17,6 +17,10 @@ export const PRELOAD_HEADER = 'X-Desk-Preload';
 export const HOVER_MS = 80;
 // How long a screen's list of preloads must stay put before its reads start.
 export const SETTLE_MS = 30;
+// A list's rows are looked at for pages to preload at most this often: at once when drawn, then as it scrolls.
+const ROWS_EVERY_MS = 100;
+// How many ticket pages one read asks for, the server's limit (desk-ui-preload.mjs PAGES_MAX).
+export const PAGES_MAX = 80;
 // How long preloading pauses once the server says its CPU budget for the hour is spent.
 export const BUDGET_PAUSE_MS = 5 * 60 * 1000;
 
@@ -78,29 +82,43 @@ export function readsOf(path, snapshot) {
 // answers). An answer the window read meanwhile, or one newer at its source, wins.
 async function readOne(get, r, signal) {
   const { url, key = url } = r;
-  const held = r.always ? null : freshBody(key);
-  if (held != null) return held;
+  const held = () => (r.always ? null : freshBody(key));
+  if (held() != null) return held();
   if (reading(key) && !r.live) return savedBody(key);
-  const run = turn.then(async () => {
-    if (signal.aborted || !preloading()) return null;
-    const from = Date.now();
-    let d;
-    try { d = await readUrl((u) => get(u, { headers: { [PRELOAD_HEADER]: '1' }, signal, priority: 'low' }), url); } catch { return null; }
-    if (signal.aborted) return null;
-    if (!d.ok) {
-      if (d.code === 'preload_off') stopped = Infinity;
-      else if (d.code === 'preload_budget') stopped = Date.now() + BUDGET_PAUSE_MS;
-      return null;
-    }
-    if (d.kept) return null;
-    const q = client.getQueryCache().find({ queryKey: [key], exact: true });
-    if (q && (q.state.dataUpdatedAt > from || (reading(key) && !r.live) || sourceAt(savedBody(key)) > sourceAt(d.body))) return savedBody(key);
-    // The window's own read, where one is out, carries on and replaces this copy when it answers.
-    client.setQueryData([key], d);
-    return d.body;
+  return inTurn(async () => {
+    // The read before it may have brought this one's answer (preloadPages).
+    if (held() != null) return held();
+    const from = Date.now(), d = await ask(get, url, signal);
+    return d && hold(key, d, from, r.live);
   });
+}
+
+// `read()` once every preload asked for before it has ended.
+function inTurn(read) {
+  const run = turn.then(read);
   turn = run.then(() => {}, () => {});
   return run;
+}
+
+// The server's answer to `url` as a preload, or null where it gave none to keep.
+async function ask(get, url, signal) {
+  if (signal.aborted || !preloading()) return null;
+  let d;
+  try { d = await readUrl((u) => get(u, { headers: { [PRELOAD_HEADER]: '1' }, signal, priority: 'low' }), url); } catch { return null; }
+  if (signal.aborted) return null;
+  if (d.code === 'preload_off') stopped = Infinity;
+  else if (d.code === 'preload_budget') stopped = Date.now() + BUDGET_PAUSE_MS;
+  return d.ok && !d.kept ? d : null;
+}
+
+// Puts answer `d`, asked for at `from`, in the store under `key`, but for one the window read meanwhile, is
+// reading itself (but for `live`) or that is newer at its source: the body then held.
+function hold(key, d, from, live = false) {
+  const q = client.getQueryCache().find({ queryKey: [key], exact: true });
+  if (q && (q.state.dataUpdatedAt > from || (reading(key) && !live) || sourceAt(savedBody(key)) > sourceAt(d.body))) return savedBody(key);
+  // The window's own read, where one is out, carries on and replaces this copy when it answers.
+  client.setQueryData([key], d);
+  return d.body;
 }
 
 // The body held for `key` once no read of it is out (at once where none is), or null once `signal` aborts.
@@ -134,6 +152,19 @@ export async function preloadPaths(get, paths, snapshot, signal) {
   }
 }
 
+// Preloads the pages of repo `slug`'s tickets `keys` (at most PAGES_MAX) in one read, each kept as its own
+// read would be. Without `again`, one held fresh or asked for within FRESH_MS (`asked`, by key) is left out.
+export async function preloadPages(get, slug, keys, signal, { asked = new Map(), again = false } = {}) {
+  const now = Date.now();
+  const due = keys.filter((k) => again || (freshBody(ticketUrl(slug, k)) == null && now - (asked.get(k) ?? -Infinity) >= FRESH_MS));
+  if (!due.length) return;
+  for (const k of due) asked.set(k, now);
+  await inTurn(async () => {
+    const from = Date.now(), d = await ask(get, `${queueUrl(slug)}/tickets?keys=${due.map(encodeURIComponent).join(',')}`, signal);
+    for (const [key, body] of Object.entries(d?.body.pages ?? {})) hold(ticketUrl(slug, key), { ...d, body }, from);
+  });
+}
+
 // Preloads `paths` while a screen gives them: any it started is cancelled once the list changes or the
 // screen goes. The snapshot read is the one at the time the list changed. They are preloaded again
 // whenever `again` moves.
@@ -152,6 +183,43 @@ export function usePreload(get, paths, snapshot, again = null) {
     const timer = setTimeout(() => preloadPaths((u, o) => now.current(u, o), key.split('\n'), snap.current, ctrl.signal), SETTLE_MS);
     return () => { clearTimeout(timer); ctrl.abort(); };
   }, [key, again]);
+}
+
+// The ticket pages the rows of repo `slug`'s list at `box` (a ref) open, named in `data-preload`, are
+// preloaded together, the PAGES_MAX nearest the screen, so one is held before the pointer reaches its row,
+// one just scrolled to included: a read of one started as the pointer rests takes longer than the click
+// after it. Read as rows are drawn or scrolled to, and those on screen again every FRESH_MS while the
+// window is visible.
+export function useRowPages(box, get, slug) {
+  const now = useRef(null);
+  now.current = { get, slug };
+  const look = useRef(null);
+  useEffect(() => {
+    const ctrl = new AbortController(), asked = new Map();
+    let timer = null, last = -Infinity;
+    const read = (again) => {
+      if (document.hidden || !box.current || !preloading()) return;
+      // `off`: how far the row is off the screen, 0 on it.
+      const rows = [...box.current.querySelectorAll('[data-preload]')].map((el) => {
+        const { top, bottom } = el.getBoundingClientRect();
+        return { key: ticketAt(el.dataset.preload)?.key, off: Math.max(0, -bottom, top - window.innerHeight) };
+      });
+      const near = rows.filter((r) => r.key && !(again && r.off)).sort((a, b) => a.off - b.off).slice(0, PAGES_MAX);
+      preloadPages(now.current.get, now.current.slug, near.map((r) => r.key), ctrl.signal, { asked, again });
+    };
+    look.current = () => { timer ??= setTimeout(() => { timer = null; last = Date.now(); read(false); }, Math.max(0, last + ROWS_EVERY_MS - Date.now())); };
+    const every = setInterval(() => read(true), FRESH_MS);
+    const moves = [[window, 'scroll'], [window, 'resize'], [document, 'visibilitychange']];
+    // A scroll of the list's own box reaches the window only as it is captured.
+    for (const [on, name] of moves) on.addEventListener(name, look.current, true);
+    return () => {
+      ctrl.abort();
+      clearTimeout(timer);
+      clearInterval(every);
+      for (const [on, name] of moves) on.removeEventListener(name, look.current, true);
+    };
+  }, []);
+  useEffect(() => { look.current(); });
 }
 
 // A list whose rows name the screen they open in `data-preload`: the row the pointer rests on for
