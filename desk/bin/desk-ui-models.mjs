@@ -300,7 +300,8 @@ function testShown(tests) {
   const top = [...tests].sort(byTest)[0];
   if (!top) return undefined;
   const runs = [...new Map(tests.filter((o) => testOf(o) === testOf(top)).sort((a, b) => newer(b, a)).map((o) => [o.run.row, o])).values()];
-  return { ...top, value: runs.reduce((n, o) => n + o.value, 0) / runs.length };
+  // Rounded, so an average that is the pass mark never falls just short of it.
+  return { ...top, value: Number((runs.reduce((n, o) => n + o.value, 0) / runs.length).toFixed(3)) };
 }
 // How a model does on one Mac, by its `runs`: the speed test a row shows with its build's published size, or its smallest
 // copy where none was tested. One whose smallest copy is over the Mac's memory is too big, whatever was tested.

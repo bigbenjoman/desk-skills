@@ -76,7 +76,7 @@ const speeds = () => a.runs().filter((r) => r.figures.local_total_speed.value !=
   t('AC2 a 256 GB Mac comes before a 512 GB one, however much faster, and AC5 a build with no published size has none', row('DeepSeek V4.1 Flash 1214'), [74.5, 16384, 256, 'inferd’s 256 GB build', null, 'too_slow']);
   t('AC2 the exact preset comes before the fast one', row('GLM-5.3-Flash'), [121.5, 16384, 512, '4-bit, oQ4e', null, 'too_slow']);
   const nano = local(v, 'Mistral 5 Nano');
-  t('AC3 a model tested only on another Mac names it, and passes with its published context', [nano.verdict, nano.host_gb, Number(nano.total_tokens_per_second.toFixed(2)), nano.weights_gb, nano.context_gb], ['passes', 512, 194.95, 63.3, 1.8]);
+  t('AC3 a model tested only on another Mac names it, and passes with its published context', [nano.verdict, nano.host_gb, nano.total_tokens_per_second, nano.weights_gb, nano.context_gb], ['passes', 512, 194.95, 63.3, 1.8]);
   t('AC4 one whose smallest published copy is over 256 GB is too big, at that size', ['Qwen3.8 Max', 'Kimi K3.1 Pro'].map((m) => [local(v, m).verdict, local(v, m).memory_gb, local(v, m).total_tokens_per_second]), [['too_big', 397.3, null], ['too_big', 592.7, null]]);
   t('one with a copy that fits and no test is not tested', ['GLM-5.3', 'Muse Glimmer 1.5', 'Mistral 5 Flash'].map((m) => [local(v, m).verdict, local(v, m).memory_gb]), [['not_tested', 216.7], ['not_tested', 17.4], ['not_tested', 242.9]]);
   t('AC10 the speed is credited to inferd and the size to Hugging Face', [nano.source.attribution, nano.source.site, nano.size_source.attribution, nano.size_source.site], ['inferd', 'github.com', 'Hugging Face', 'huggingface.co']);
