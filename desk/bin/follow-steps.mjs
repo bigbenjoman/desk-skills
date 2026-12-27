@@ -192,7 +192,7 @@ const LOOSE = /^(?:this|each|after|since|per)$/;
 const ORDINAL = /^(?:first|next|last|latest)$/;
 const READS = /^(?:read|check|confirm|verify|compare|desk-report)$/;
 const led = ({ before }) => FIRM.test(before) || READS.test(before);
-const noun = (at) => FIRM.test(at.prev) || (ORDINAL.test(at.prev) && led(at)) || (LOOSE.test(at.prev) && !at.next);
+const noun = (at) => FIRM.test(at.prev) || (ORDINAL.test(at.prev) && FIRM.test(at.before)) || (LOOSE.test(at.prev) && !at.next);
 const RUN_THINGS = /^(?:e2e|runs?|workflows?|jobs?|checks?|tests?|suites?|shards?)$/;
 // What follows a noun already whole, so that it was no act on what comes next.
 const THEN = /^(?:|is|was|has|on|of|for|in|at|and|that|shows|reads|gives|says|passes|passed|concludes|concluded)$/;
@@ -204,7 +204,7 @@ const AGENT = /^(?:workers?|sessions?)$/;
 const did = (at) => ended(at) && !(AGENT.test(at.prev) && at.next);
 // A noun that is an act on what follows it: "ticket the failures", "cycle the workers".
 const counted = (at) => ended(at) && (noun(at) || /^(?:each|every|per|one|github|ci|\d.*)$/.test(at.prev) || /^\d/.test(at.next));
-const RUN_LEAD = /^(?:the|an?|this|that|its|each|every|no|first|next|last|latest|tests?|ci|e2e|workflow|check|job|action|actions|nightly|scheduled|.+\.ya?ml)$/;
+const RUN_LEAD = /^(?:the|an?|this|that|its|each|every|no|first|next|last|latest|tests?|ci|e2e|workflow|check|job|action|actions|nightly|scheduled|workflow_dispatch|.+\.ya?ml)$/;
 const RUN_NEXT = /^(?:|on|of|in|for|from|at|after|since|with|against|that|which|is|was|has|and|but|to|still|green|red|pass(?:es|ed|ing)|(?:conclud|finish|fail|succeed)\w*|reports|shows|reads|names|gives|takes|prints|logs?|url|results?|conclusion|output)$/;
 // What a run or a report leaves, which can say or name something and change nothing; a worker can.
 const SAYS = /^(?:lines?|logs?|output|reports?|desk-report|rows?|columns?|shards?|runs?|jobs?|checks?|workflows?|suites?)$/;
@@ -235,7 +235,7 @@ const PLACED = {
   reports: says, names: says, lists: says, records: says,
   takes: ({ next }) => /^(?:less|fewer|under|at|no|more|over|\d.*)$/.test(next),
   pass: did, passes: did, passed: did, passing: did, fails: did, failed: did, finishes: did, finished: did, concludes: did, concluded: did,
-  gives: says,
+  gives: ({ prev }) => !AGENT.test(prev),
   commits: noun, test: noun, branch: noun, triage: noun, repair: noun, score: noun, end: noun,
 };
 // When a step is to be read, as "once this PR merges" or "when PR 81 is merged" says it.
@@ -264,7 +264,7 @@ function shaped(words) {
     if (READS.test(w) || /^(?:see|look|count)$/.test(w)) reading = true;
     else if (CONDITION.test(w)) reading = false;
     else {
-      const end = words.findIndex((x, n) => n > k && (!x || x === 'then'));
+      const end = words.findIndex((x, n) => n > k && /^(?:|then|once|when|if|whether)$/.test(x));
       if (words.slice(k, end < 0 ? undefined : end).some((x) => FINITE.test(x))) continue;
       if (then || !reading || (!FIRM.test(w) && OBJECT.test(words[k + 1] ?? ''))) return false;
     }
