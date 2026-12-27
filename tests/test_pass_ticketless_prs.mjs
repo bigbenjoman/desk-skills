@@ -88,6 +88,13 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   const again = { key: 'DS-9', merged_at: T1, merged_pr: [{ pr: 9, url: null }] };
   t('DS-2020 AC1 so is a PR its worker is still on, a rework\'s new one, running or done, and one a new spawn took off its ticket, which keeps its branch',
     j([{ key: 'DS-9', state: 'running', draft_pr: 15 }, { ...again, state: 'running', draft_pr: 15 }, { ...again, state: 'done', result: { pr: 15 } }, { key: 'DS-9', state: 'running', branch: 'fix/change-15' }].map((x) => run({ own: [x], tickets: [x] })[0]?.fields)), j(Array(4).fill([`review_requests=${j(keptFor('DS-9'))}`])));
+  // An earlier ticket the PR only mentions, in queue order before the one that records it.
+  const follows = pr(15, { title: 'fix(DS-9): follows DS-5', reviewRequests: [user('mousedown')] });
+  const keyFor = (p, mine, others = []) => decideTicketless(snap({ prs: [p], own: mine, tickets: [...mine, ...others], passAt: T1 })).map((a) => JSON.parse(a.fields[0].replace('review_requests=', ''))[0].key);
+  t('DS-2020 AC1 it is kept under the ticket that records the PR, by number or branch, not an earlier one its title mentions',
+    j([{ result: { pr: 15 } }, { draft_pr: 15 }, { branch: 'fix/change-15' }].map((x) => keyFor({ ...follows, title: 'fix: DS-5 then DS-9' }, [{ key: 'DS-5' }, { key: 'DS-9', ...x }])[0])), j(Array(3).fill('DS-9')));
+  t('DS-2020 AC1 with none recording it, under the one it names first', j(keyFor(follows, [{ key: 'DS-5' }, { key: 'DS-9' }])), '["DS-9"]');
+  t('DS-2020 AC1 a PR another batch\'s ticket records is not kept for one of this batch\'s it mentions', j(keyFor(follows, [{ key: 'DS-5' }], [{ key: 'DS-9', result: { pr: 15 } }])), '[]');
   t('DS-2020 AC7 the review answered, or the PR closed, the next pass drops it', j([run({ prs: [pr(15, { reviewRequests: [] })], requested: kept }), run({ prs: [], requested: kept })]),
     j(Array(2).fill([{ type: 'set-batch', fields: ['review_requests=null'] }])));
 }

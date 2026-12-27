@@ -18,6 +18,7 @@
 //   own       this batch's own tickets, and `requested` the queue's `review_requests` for their PRs, or null
 //   passAt    the pass's start time, ISO: when a review request it had not seen before is kept as asked
 //   dry       a dry run
+import { namedFirst } from '../batch-state.mjs';
 import { prNames } from '../recoveries.mjs';
 import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
 
@@ -25,13 +26,16 @@ import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
 // opened under the same handle.
 export { DESK_PR_FENCE };
 
-// The key of the ticket that owns `pr`: its recorded branch is the PR's head, its PR is this one, or the
-// PR's title or head names its key. Null when none does.
+// The key of the ticket that owns `pr`: the one whose recorded branch is the PR's head or whose PR is this
+// one; only where no ticket records it, the one the PR names first of its key's family (namedFirst), else any
+// its title or head names. Null when none does.
 export function ownerOf(pr, tickets) {
   const n = Number(pr.number);
-  return tickets.find((t) => (t.branch && t.branch === pr.headRefName)
-    || [t.result?.pr, t.draft_pr].some((x) => x != null && Number(x) === n)
-    || prNames(t.key)(pr))?.key ?? null;
+  const recorded = tickets.find((t) => (t.branch && t.branch === pr.headRefName)
+    || [t.result?.pr, t.draft_pr].some((x) => x != null && Number(x) === n));
+  if (recorded) return recorded.key;
+  const named = tickets.filter((t) => prNames(t.key)(pr));
+  return (named.find((t) => namedFirst(t.key, pr)) ?? named[0])?.key ?? null;
 }
 
 // The snapshot's `tickets` and `heads`: `start`'s, then those of each batch in `batches` ({ queue }),
@@ -95,10 +99,11 @@ export const sameReviewer = (a, b) => bareName(a) === bareName(b);
 
 // The open PRs of this batch's tickets (`own`) with a review requested from someone other than the handle,
 // as the queue's `review_requests`: [{ pr, key, waiting_on, asked_at, no_person }], in PR order. `key` is the
-// ticket's (ownerOf), as a spawn takes the PR's number off a ticket whose PR is still open.
+// ticket's (ownerOf, over every batch's tickets, so a PR another batch's ticket records is never this batch's
+// for naming one of its keys), as a spawn takes the PR's number off a ticket whose PR is still open.
 export const reviewRequests = (s) => s.prs
-  .map((p) => ({ pr: Number(p.number), key: ownerOf(p, s.own ?? []), ...waitingField(s, p, s.requested) }))
-  .filter((p) => p.key && p.waiting_on)
+  .map((p) => ({ pr: Number(p.number), key: ownerOf(p, s.tickets), ...waitingField(s, p, s.requested) }))
+  .filter((p) => p.waiting_on && (s.own ?? []).some((t) => t.key === p.key))
   .sort((a, b) => a.pr - b.pr);
 
 // -> actions:
