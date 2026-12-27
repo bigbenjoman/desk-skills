@@ -423,7 +423,9 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
   t('DS-1493 AC2 no more "once a repo is set to auto"', h.includes('set to auto'), false);
   // A problem the verdict names, and a result desk can't read, stay on the start card.
   const card = (view) => /<section class="verdict"[^]*?<\/section>/.exec(mainOf(P.renderPages(view)['index.html']))?.[0] ?? '';
-  const breached = card({ ...v, panels: { ...v.panels, guardrails: { ...v.panels.guardrails, rows: [{ status: 'breached', lever: 'preflight', repo: 'desk-skills', name: 'parks' }] } } });
+  // No fix tries here: DS-6's put that figure over its limit, which the card would name first.
+  const calm = V.buildView({ ...m, now: NOW1, tz: 'UTC', generatedAt: NOW1, shippedInputs: (r) => { const s = shippedInputs(r); return { ...s, rows: s.rows.map((x) => ({ ...x, fix_tries: 0 })) }; } });
+  const breached = card({ ...calm, panels: { ...calm.panels, guardrails: { ...calm.panels.guardrails, rows: [{ status: 'breached', lever: 'preflight', repo: 'desk-skills', name: 'parks' }] } } });
   t('DS-1493 a breached check an earlier trial left: badge, words and the setting on the start card',
     `${breached.includes('A check over its limit')} ${/<p>The [^<]* check on preflight in desk-skills went over its limit\./.test(breached)} ${breached.includes('No lever trial is running')}`, 'true true true');
   const broken = card({ ...v, line: { ...v.line, state: 'broken', error: { file: '/x/lever-evals.jsonl', line: 3 } } });
