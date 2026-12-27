@@ -234,28 +234,28 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   deploy, a job to start against the merged code). They depend on the merge; they never block it. Name
   each on your DONE line as `follow_on=` and a one-line JSON array, before any `said=`:
   `AUTOPILOT_DONE: pr=871 jira=In Review follow_on=[{"step": "run provision-telnyx-assistant.ts --env staging", "row": "staging-write"}]`,
-  `row` being the §3 key the step needs (`null` where none does). The field is always that JSON
-  array, even for one step: never a bare word (`follow_on=peak-check`) or a list of names. Before
+  `row` being the §3 key the step needs (`null` where none does). Always that JSON
+  array, even for one step: never a bare word or a list of names. Before
   printing the line, check it with `~/.claude/desk/bin/harvest.mjs --check-done '<the whole DONE
   line>'`, run bare (a `node` command holding `..` is refused), which exits 1 naming the fault on
   anything else; fix it and check again. With no follow-on steps, leave `follow_on=` out. Add `"after"` to a step that needs
   more than the merge: `"main"` once the merge is on the default branch (a staging or deployed check),
   `"production"` once production runs it (config §4 Promotion ref, `desk-env get promotion-ref`, has
   the merge commit). Leave it out
-  for the merge itself; any other value keeps no steps at all. Add `"wait_days": <n>` to a step that
-  can only be checked a set time after the merge ("two weeks after the merge, compare …" is
-  `"wait_days": 14`): it waits until then. On a ticket or PR: `clears_when`, Stage 8. No two
+  for the merge; any other value keeps no steps. Add `"wait_days": <n>` to a step that
+  can only be checked a set time after the merge (two weeks: `14`): it waits until
+  then. On a ticket or PR: `clears_when`, Stage 8. Add `"gap": "AC7"` to a step covering a criterion your
+  review left for after the merge, by the review's name for it, so it is listed once. No two
   steps with the same gate may share their text: desk refuses the list. Put the same steps in your Stage 8
-  ticket comment, one line each, under "Once this merges:". Once the PR merges and each step's gate
-  holds, needs-you lists the step for the person with its row's value. A step that only reads GitHub CI
+  ticket comment, one line each, under "Once this merges:". Once a step's gate
+  holds, needs-you lists it for the person with its row's value. A step that only reads GitHub CI
   results (a run, a check, a shard's time), desk's logs (`passes.jsonl` and the like), desk's state
   files or desk's reports (`FOLLOW_REPORTS` in `follow-steps.mjs`), with no `row`, goes to a desk follow-step checker instead, which says what it
   found on your PR; the person sees it only if it fails or no checker could finish it. So word such a
   step by the run or file it reads, which `--check-done` checks. Name a line that run's log prints: where CI logs
   only each suite's total, name that suite's total line and its 0 failed (`52 checks passed, 0 failed`
   in shard 1/6 of main's tests run), never a per-check line inside it (`ok DS-763 AC4`), which that log
-  never carries. A step you can run before the merge is not a
-  follow-on: run it.
+  never carries. Run a step you can run before the merge.
 - **A check your PR's own tests or CI already make is not a follow-on either.** Name that test in
   your PR's Testing instead. A follow-on needs the merged code running where your checks cannot reach
   it: staging, production, or a live third party.

@@ -201,10 +201,12 @@ same words untyped). Bea does not judge whether a live system is needed: she pos
 that need, so it never holds the PR in draft. The step is what the operator or the person does, as
 the criterion says it. Once the PR merges, the follow-on step it becomes keeps its type and names the
 criterion and the PR (`desk-needs-you`, the check-in digest). It is added even where the worker
-declared follow-on steps of its own, which never stand in for an operator's or a person's step. A
-`person` step goes to the person. An `ops` step is judged by its text: one that only reads a CI run,
-desk's logs, its state or its reports goes to a follow-step checker, where it is worded as a plain read
-("confirm the tests run on main is green"), and any other wording goes to the person.
+declared follow-on steps of its own, unless one of those is the same check (it names the criterion as
+its `gap`, or is worded alike): the two are then one step, with the criterion's type and name and the
+worker's words, gate and wait. A `person` step goes to the person. An `ops` step is judged by its text:
+one that only reads a CI run, desk's logs, its state or its reports goes to a follow-step checker, where
+it is worded as a plain read ("confirm the tests run on main is green"), and any other wording goes to
+the person.
 
 Two of the refusals above still hold for a typed criterion:
 
