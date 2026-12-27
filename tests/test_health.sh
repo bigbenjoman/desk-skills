@@ -2,7 +2,8 @@
 # suite: health (the watchdog holds spawns while a sign-in or free disk fails)
 # layer: L3
 # budget: 450 DS-1858 (371 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
-# pass.mjs runs health.mjs's checks before it spawns: fake gh, desk-jira, claude and codex on PATH, a
+# pass.mjs runs health.mjs's checks before it spawns (cases that read only what the checks say run
+# health() alone, hj below): fake gh, desk-jira, claude and codex on PATH, a
 # fake saved GitHub login for the browser profile and a fake free-disk figure. All passing spawns as
 # usual; a failing required check holds new spawns, leaves running workers alone, names the check and
 # its fix, and pushes it; the real supervisor notifies once per newly failing check; a recovery says
@@ -166,16 +167,35 @@ export DESK_WSL=0 DISPLAY=:0
 # turns it on against its own listing.
 export AUTOPILOT_LOCK_QUEUE=off
 cd "$T/repo" || exit 1
-q(){ node "$B/queue.mjs" "$@" >/dev/null 2>&1; }
-field(){ node -e 'const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tickets[process.argv[2]]; console.log(t?.[process.argv[3]] ?? null)' "$DESK_QUEUE" "$1" "$2"; }
-pushes(){ node -e 'const v = JSON.parse(process.argv[1]); console.log(v.push.map((p) => p.key).filter((k) => k.startsWith("health:")).join(" "))' "$json"; }
+# q <queue.mjs command>. A node start per scratch ticket added or finished cost the suite about 40 CPU
+# seconds, so once queue.mjs has added the first one ($new, its record), jq adds the rest as copies of it
+# and sets their top-level fields. Every other command, a dotted path (result.pr) included, is queue.mjs's.
+new=""
+q(){
+  local cmd=$1 k=${2:-}
+  case "$*" in *.*=*) cmd=other ;; esac
+  [ -n "$new" ] || cmd=other
+  case "$cmd" in
+    add) qwrite --arg k "$k" --argjson t "$new" '.tickets[$k] = ($t | .key = $k | .added_at = (now | todate))' ;;
+    set) shift 2; qwrite --arg k "$k" 'if .tickets | has($k) then .tickets[$k] |= (.updated_at = (now | todate) | reduce $ARGS.positional[] as $p (.; ($p | index("=")) as $i | .[$p[:$i]] = $p[$i + 1:])) else . end' --args "$@" ;;
+    *) node "$B/queue.mjs" "$@" >/dev/null 2>&1; [ "$1" != add ] || new=$(jq -c --arg k "$k" '.tickets[$k]' "$DESK_QUEUE") ;;
+  esac
+}
+qwrite(){ jq "$@" < "$DESK_QUEUE" > "$DESK_QUEUE.new" && mv "$DESK_QUEUE.new" "$DESK_QUEUE"; }
+field(){ jq -r --arg k "$1" --arg f "$2" '.tickets[$k][$f]' "$DESK_QUEUE"; }
+pushes(){ jq -r '[.push[].key | select(startswith("health:"))] | join(" ")' <<< "$json"; }
 # Make the last results 16 minutes old, so the next pass runs the checks again but still knows what
 # failed last time (the 15-minute reuse is AC9's own case).
 # It also ages the GitHub login check past its hour and drops the day of the reviewer login read, so
 # every check runs again.
-stale(){ [ -f "$T/state/health.json" ] && node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.at = new Date(Date.now() - 16 * 60000).toISOString(); if (h.gh_at) h.gh_at = new Date(Date.now() - 61 * 60000).toISOString(); if (h.reviewer) delete h.reviewer.read_day; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"; }
+stale(){ [ -f "$T/state/health.json" ] && jq -c '.at = (now - 16 * 60 | todate) | if .gh_at then .gh_at = (now - 61 * 60 | todate) else . end | if .reviewer then del(.reviewer.read_day) else . end' "$T/state/health.json" > "$T/health.stale" && mv "$T/health.stale" "$T/state/health.json"; }
 # One pass: $json is its verdict, $out its report.
-pj(){ stale; json=$(node "$B/pass.mjs" --json 2>/dev/null); out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json"); }
+pj(){ stale; json=$(node "$B/pass.mjs" --json 2>/dev/null); out=$(jq -r .message <<< "$json"); }
+# The same checks without the pass around them, at about a fifth of its CPU: health() as pass.mjs calls it,
+# $out its line and stalls. For a run that only moves the checks' state on, or whose checks read only that
+# line, those stalls and the pushes. A case that reads a ticket, a dry run or a worktree setup takes pj.
+checks(){ node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs"; }
+hj(){ stale; json=$(checks 2>/dev/null); out=$(jq -r .message <<< "$json"); }
 calls(){ if [ -f "$T/calls.$1" ]; then wc -l < "$T/calls.$1" | tr -d ' '; else echo 0; fi; }
 
 q init h
@@ -235,13 +255,13 @@ pj
 check "DS-969 AC3 a used-up API limit holds no spawn"        '[ "$(field H-L state)" = running ] && grep -q "health: 1 check(s) failing — gh — not holding spawns" <<< "$out"'
 check "DS-969 AC3 DS-1094 AC4 it names the API rate limit and its reset" 'grep -qF "GitHub CLI: the GitHub API rate limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding spawns" <<< "$out"'
 check "DS-969 AC3 no sign-in stall or push, so nothing is asked" '! grep -q "fix: gh auth login" <<< "$out" && ! grep -q "GitHub CLI (gh auth status --active) failed" <<< "$out" && [ -z "$(pushes)" ] && [ "$(calls gh)" = 1 ]'
-pj
+hj
 check "DS-969 AC3 a second run is still not told as a sign-out" '! grep -q "fix: gh auth login" <<< "$out" && [ -z "$(pushes)" ]'
 mode gh netlimit; : > "$T/calls.gh"; rm -f "$T/netl.gh"
-pj
+hj
 check "DS-969 AC3 a limit met on the network retry is still the limit" '[ "$(calls gh)" = 2 ] && grep -qF "the GitHub API rate limit is used up, not a sign-in" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out" && [ -z "$(pushes)" ]'
 mode gh ok
-pj
+hj
 check "DS-969 AC4 once the limit resets, gh passes again"     'grep -q "recovered: gh" <<< "$out"'
 q set H-L state=done
 
@@ -257,10 +277,10 @@ q add H-B; q set H-B state=triaged branch=fix/H-B
 mode gh tworevoked
 pj
 check "DS-995 AC3 active revoked, other limited: spawns are held" '[ "$(field H-B state)" = triaged ] && grep -q "health: 1 check(s) failing — gh — holding new spawns" <<< "$out"'
-pj
+hj
 check "DS-995 AC3 it is told as not signed in"               'grep -qF "health: GitHub CLI (gh auth status --active) failed: - HTTP 401: Bad credentials" <<< "$out" && grep -q "fix: gh auth login" <<< "$out" && ! grep -q "rate limit is used up" <<< "$out"'
 mode gh ok
-pj
+hj
 q set H-B state=done
 # A gh older than --active (Ubuntu 24.04's 2.45) refuses the flag: that is no sign-out.
 q add H-O; q set H-O state=triaged branch=fix/H-O
@@ -271,11 +291,11 @@ check "DS-995 a gh without --active, signed in: it passes and holds no spawn" \
 check "DS-995 it reads every account once the flag is refused" 'grep -qx -- "auth status --active" "$T/calls.gh" && grep -qx "auth status" "$T/calls.gh"'
 q set H-O state=done
 mode gh oldlimit
-pj
+hj
 check "DS-995 a gh without --active, limited: the limit with its reset, no spawn held" \
   'grep -qF "GitHub CLI: the GitHub API rate limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding spawns" <<< "$out"'
 mode gh ok
-pj
+hj
 
 # ---- DS-1094: a server error is retried after 5, 15 and 45 minutes, then one repo item ------------
 # due: make gh's retry due now, as if its backoff had passed. gap: minutes from now to its next retry.
@@ -287,23 +307,23 @@ pj
 check "DS-1094 AC2 a server error holds no spawn and is no sign-in" \
   '[ "$(field H-S state)" = running ] && grep -q "health: 1 check(s) failing — gh — not holding spawns" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out" && [ -z "$(pushes)" ]'
 check "DS-1094 AC2 its first try is retried after 5 minutes" 'grep -qF "GitHub CLI: a server error, not a sign-in (try 1); tried again at" <<< "$out" && [ "$(gap)" = 5 ] && [ "$(calls gh)" = 1 ]'
-pj
+hj
 check "DS-1094 AC2 a pass before the retry is due does not run it again" '[ "$(calls gh)" = 1 ] && grep -qF "(try 1, not due again yet)" <<< "$out" && [ -z "$(pushes)" ]'
 # runs: gh's failing_runs count, which the Health screen shows as "failing N passes".
 runs(){ node -e 'const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(h.failing_runs?.gh?.n)' "$T/state/health.json"; }
 check "DS-732 a pass that skips the retry keeps its failing-runs count" '[ "$(runs)" = 1 ]'
-due; pj
+due; hj
 check "DS-1094 AC2 the second try is retried after 15 minutes, still untold" '[ "$(calls gh)" = 2 ] && [ "$(gap)" = 15 ] && [ -z "$(pushes)" ]'
 check "DS-732 a pass that runs the retry counts it" '[ "$(runs)" = 2 ]'
-due; pj
+due; hj
 check "DS-1094 AC2 the third after 45 minutes, still untold" '[ "$(calls gh)" = 3 ] && [ "$(gap)" = 45 ] && [ -z "$(pushes)" ]'
-due; pj
+due; hj
 check "DS-1094 AC2 the third retry failing raises one health item for the repo and class" \
   '[ "$(calls gh)" = 4 ] && [[ "$(pushes)" =~ ^health:[^\ ]+:server-error$ ]] && grep -q "health: GitHub CLI answered with a server error since .* — not a sign-in; tried again at" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out"'
 check "DS-1094 the backoff then grows threefold" '[ "$(gap)" = 135 ]'
 r=$(node --input-type=module -e "import { serverDelay } from '$B/health.mjs'; console.log([1, 2, 3, 4, 5, 6, 7, 20].map((n) => serverDelay(n) / 60000).join(' '))")
 check "DS-1094 the backoff caps at 24 hours" '[ "$r" = "5 15 45 135 405 1215 1440 1440" ]'
-mode gh ok; due; pj
+mode gh ok; due; hj
 check "DS-1094 a server error that clears is recovered and its backoff dropped" \
   'grep -q "recovered: gh" <<< "$out" && [ -z "$(pushes)" ] && ! grep -q "\"backoff\"" "$T/state/health.json"'
 q set H-S state=done
@@ -331,33 +351,33 @@ check "DS-675 AC3 an expired login holds no spawn"            '[ "$(field H-4 st
 check "DS-675 AC3 the health line says it holds no spawn"     'grep -q "health: 1 check(s) failing — browser — not holding spawns (.*browser failing, not holding spawns: every repo.s screenshot uploads with that login wait in the machine.s upload queue)" <<< "$out"'
 check "DS-675 AC1 told at once as one machine item, naming the sign-in command" '[[ "$(pushes)" =~ ^health:browser-signin:[0-9a-f]{12}$ ]] && grep -qF "health: browser profile failed: the GitHub login in $T/profile.github-session.json expired" <<< "$out" && grep -qF "fix: node ~/.claude/desk/bin/github-signin.mjs" <<< "$out"'
 # Another slot on the machine (another repo's batch) finds the same login expired.
-json=$(DESK_AUTOPILOT_STATE="$T/state2" node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs"); out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json")
+json=$(DESK_AUTOPILOT_STATE="$T/state2" checks); out=$(jq -r .message <<< "$json")
 check "DS-675 AC1 a second slot raises no second item"        '[ -z "$(pushes)" ] && ! grep -q "browser profile failed" <<< "$out" && grep -q "told once for the machine by" <<< "$out"'
 rm -rf "$T/state2"
 # A WSL with no WSLg: the sign-in could open no window, so its display comes first.
 printf '[automount]\nroot = %s/win\n' "$T" > "$T/nox.conf"
-DESK_PLATFORM=linux DESK_WSL=1 DESK_WSL_CONF="$T/nox.conf" DESK_PROC_MOUNTS=/dev/null DESK_X11_DIR="$T/nox" pj
+DESK_PLATFORM=linux DESK_WSL=1 DESK_WSL_CONF="$T/nox.conf" DESK_PROC_MOUNTS=/dev/null DESK_X11_DIR="$T/nox" hj
 check "DS-1541 AC3 with no X display the item names the display fix, not the sign-in" 'grep -qF "fix: the sign-in window has no X display (WSLg is not running (no X0 socket in $T/win/wslg/.X11-unix)), so first run wsl --shutdown" <<< "$out" && grep -q "so first run wsl --shutdown" <<< "$json" && ! grep -q github-signin <<< "$json"'
 mode codex out
-pj
+hj
 check "a local check is told on its first failing run"     '[[ "$(pushes)" =~ ^health:browser-signin:[0-9a-f]{12}$ ]] && grep -q "rechecking before telling you: codex" <<< "$out"'
-pj
+hj
 check "AC7 where §3 codex-review is yes, codex signed out holds" 'grep -q "health: Codex (codex login status) failed" <<< "$out"'
 mode codex ok
 signin "$(( $(date +%s) + 31536000 ))"
-pj
+hj
 check "DS-675 AC2 signed in again: the machine's sign-in item is gone" '[ -d "$HOME/.desk-autopilot/health-browser-signin" ] && [ -z "$(ls -A "$HOME/.desk-autopilot/health-browser-signin")" ] && [ -z "$(pushes)" ] && grep -q "recovered: .*browser" <<< "$out"'
 # A session file that does not parse is still its login's item, which signing it in clears.
 sid=$(node --input-type=module -e 'const { signinId } = await import(process.argv[1]); console.log(signinId(process.argv[2]))' "$B/health.mjs" "$T/profile.github-session.json")
 printf 'not json\n' > "$T/profile.github-session.json"
-pj
+hj
 check "DS-675 a session file that does not parse is its login's item, naming the file" '[ -f "$HOME/.desk-autopilot/health-browser-signin/$sid.json" ] && grep -qF "the GitHub login in $T/profile.github-session.json could not be read" <<< "$out"'
 signin "$(( $(date +%s) + 31536000 ))"
-pj
+hj
 check "DS-675 and signing it in clears it"                    '[ -z "$(ls -A "$HOME/.desk-autopilot/health-browser-signin")" ]'
 
 # ---- AC9: results under 15 minutes old are reused ----------------------------------------------
-pj
+hj
 n=$(calls gh)
 mode gh out
 # Another slot has found the login failing since: a reused passing result does not clear its item.
@@ -368,23 +388,23 @@ check "DS-675 a reused passing result keeps another slot's sign-in item" '[ -f "
 rm -rf "$HOME/.desk-autopilot/health-browser-signin"
 check "AC9 the checks do not run again"                     '[ "$(calls gh)" = "$n" ]'
 check "AC9 the last results are reused"                     'grep -q "health: all checks pass (checked 0 min ago, reused)" <<< "$out"'
-pj
+hj
 check "AC9 results 16 minutes old are run again"            '[ "$(calls gh)" = $((n + 1)) ] && grep -q "health: 1 check(s) failing — gh" <<< "$out"'
 mode gh ok
 
 # ---- AC10: a check that does not answer in time ------------------------------------------------
 mode claude hang
 : > "$T/calls.claude"
-DESK_HEALTH_TIMEOUT_MS=500 pj
+DESK_HEALTH_TIMEOUT_MS=500 hj
 check "DS-333 AC1 a timed-out check is retried"             '[ "$(calls claude)" = 2 ] && grep -q "rechecking before telling you: claude" <<< "$out" && [ -z "$(pushes)" ]'
-DESK_HEALTH_TIMEOUT_MS=500 pj
+DESK_HEALTH_TIMEOUT_MS=500 hj
 check "AC10 the check fails as timed out"                   'grep -q "health: Claude (claude auth status) failed: timed out" <<< "$out"'
 check "DS-333 a timeout names the connection, not a sign-in" 'grep -q "fix: check this machine.s connection to Claude" <<< "$out" && ! grep -q "claude auth login" <<< "$out"'
 mode claude ok
-pj
+hj
 check "a timeout that clears: recovered, nothing pushed"   'grep -q "health: all checks pass (checked now; recovered: claude)" <<< "$out" && [ -z "$(pushes)" ]'
 mode gh once; : > "$T/calls.gh"
-DESK_HEALTH_TIMEOUT_MS=500 pj
+DESK_HEALTH_TIMEOUT_MS=500 hj
 check "DS-333 AC1 a timeout that passes on its retry passes" '[ "$(calls gh)" = 2 ] && grep -q "health: all checks pass (checked now)" <<< "$out"'
 mode gh ok
 
@@ -392,20 +412,20 @@ mode gh ok
 # ---- one check that cannot reach its host -------------------------------------------------------
 # The connection error is above a closing hint, as gh prints it, so it is read from the whole output.
 mode gh net; : > "$T/calls.gh"
-pj
+hj
 check "DS-333 AC1 an unreachable host is retried"           '[ "$(calls gh)" = 2 ] && grep -q "rechecking before telling you: gh" <<< "$out"'
-pj
+hj
 check "DS-333 one unreachable check names the connection"   'grep -q "fix: check this machine.s connection to GitHub CLI" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out"'
 mode gh ok
 mode desk-jira unreach; : > "$T/calls.desk-jira"
-pj
+hj
 check "DS-333 AC1 desk-jira not reaching Jira is retried"   '[ "$(calls desk-jira)" = 2 ]'
 mode desk-jira ok
-pj
+hj
 
 # ---- every remote check unreachable together is the network ------------------------------------
 for c in gh claude codex desk-jira; do mode "$c" net; : > "$T/calls.$c"; done
-pj
+hj
 check "DS-333 AC2 all remote failing: named the network"    'grep -q "health: 4 check(s) failing — gh, jira, claude, codex, every remote check: the network — holding new spawns" <<< "$out"'
 check "DS-333 AC2 a network failure is retried"             '[ "$(calls gh)" = 2 ] && [ "$(calls desk-jira)" = 2 ]'
 check "DS-333 AC2 not told on its first run"                '[ -z "$(pushes)" ]'
@@ -414,23 +434,23 @@ check "DS-333 AC2 then one network push"                    '[[ "$(pushes)" =~ ^
 check "DS-333 AC2 it says the network"                      'grep -q "this machine looks offline, not signed out: check its network connection" <<< "$out"'
 check "DS-333 AC2 no credential remedy"                     '! grep -qE "gh auth login|renew the Jira|claude auth login|codex login" <<< "$out"'
 for c in gh claude codex desk-jira; do mode "$c" ok; done
-pj
+hj
 
 # ---- every remote check failing together, one worded in a way the pattern misses ---------------
 for c in gh claude codex; do mode "$c" net; done; mode desk-jira out
-pj; pj
+hj; hj
 check "DS-333 AC2 all failing, one unmatched: the network"   'grep -q "every remote check: the network" <<< "$out" && [[ "$(pushes)" =~ ^health:.+:network$ ]]'
 check "DS-333 AC2 all failing, one unmatched: no sign-in fix" '! grep -qE "gh auth login|renew the Jira|claude auth login|codex login" <<< "$out"'
 for c in gh claude codex desk-jira; do mode "$c" ok; done
-pj
+hj
 
 # ---- every remote check signed out together is still the sign-ins ------------------------------
 for c in gh claude codex desk-jira; do mode "$c" out; done
-pj; pj
+hj; hj
 check "DS-333 AC3 all signed out: not called the network"   '! grep -q "the network" <<< "$out" && ! [[ "$(pushes)" =~ :network ]]'
 check "DS-333 AC3 all signed out: each sign-in fix pushed"  '[ "$(pushes | wc -w | tr -d " ")" = 4 ] && grep -q "fix: gh auth login" <<< "$out" && grep -q "fix: renew the Jira API token" <<< "$out"'
 for c in gh claude codex desk-jira; do mode "$c" ok; done
-pj
+hj
 
 check "a test pass can turn the checks off"                 'out=$(AUTOPILOT_HEALTH_CHECKS=off node "$B/pass.mjs" 2>&1); grep -q "health: checks off" <<< "$out"'
 
@@ -467,34 +487,34 @@ printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `defaul
 printf '{"oauthAccount":{"emailAddress":"b@example.com"}}\n' > "$HOME/.claude-logins/b/.claude.json"
 # ---- DS-629 AC3: an unused subscription signed out is not checked, and not named
 before=$(calls claude)
-pj
+hj
 check "DS-629 AC3 an unused login signed out is not checked" '[ "$(calls claude)" = $((before + 1)) ]'
 check "DS-629 AC3 nor named under STALLED, nor pushed"       '! grep -q "Claude login b" <<< "$out" && [ -z "$(pushes)" ] && grep -q "health: all checks pass" <<< "$out"'
 # ---- DS-629 AC4: this repo pinned to login b
 SUBROW=b@example.com config yes yes; rm -f "$T/state/health.json"
 before=$(calls claude)
-pj
+hj
 check "DS-463 AC7 login b is checked in its own folder"     '[ "$(calls claude)" = $((before + 2)) ]'
 check "DS-463 AC7 the default login's result is unchanged"  'grep -q "health: all checks pass" <<< "$out"'
 check "DS-463 AC7 DS-629 AC4 the pinned login b is named signed out, with its sign-in command" 'grep -qF "health: Claude login b (~/.claude-logins/b) is signed out" <<< "$out" && grep -qF "sign it in, in another terminal: CLAUDE_CONFIG_DIR=~/.claude-logins/b claude, then /login" <<< "$out"'
 check "DS-463 AC7 and pushed under its own key"             '[[ "$(pushes)" =~ health:.+:claude:b ]]'
 rm -f "$HOME/.claude-logins/b/signed-out"; rm -f "$T/state/health.json"
-pj
+hj
 check "DS-463 AC7 signed back in, nothing is said of it"    '! grep -q "Claude login b" <<< "$out" && [ -z "$(pushes)" ]'
 # ---- DS-1094: login b answering a server error is no sign-out, and waits a second run ----------
 : > "$HOME/.claude-logins/b/server-error"; rm -f "$T/state/health.json"
-pj
+hj
 check "DS-1094 a login's 504 is not told on its first run"   '! grep -qE "^ *health: Claude login b" <<< "$out" && [ -z "$(pushes)" ]'
-pj
+hj
 check "DS-1094 on the second it is told as a server error, with no sign-in command" \
   'grep -qF "health: Claude login b (~/.claude-logins/b) got a server error from Claude, not a sign-in (" <<< "$out" && grep -qF "none needed: a later pass checks it again" <<< "$out" && ! grep -q "sign it in" <<< "$out" && ! grep -q "signed out" <<< "$out" && [[ "$(pushes)" =~ health:.+:claude:b ]]'
 rm -f "$HOME/.claude-logins/b/server-error" "$T/state/health.json"
-pj
+hj
 
 # ---- DS-602: a listed login whose folder does not exist ----------------------------------------
 # Login c is unused, at a folder never made. Another slot is the same health checks run with its
 # own state folder, on the same machine.
-slot(){ json=$(DESK_AUTOPILOT_STATE="$T/state2" node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs"); out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json"); }
+slot(){ json=$(DESK_AUTOPILOT_STATE="$T/state2" checks); out=$(jq -r .message <<< "$json"); }
 printf '| `claude` | `c` | `~/.claude-logins/c` | `unused` |\n' >> "$DESK_SUBSCRIPTIONS"
 note_c="claude login c listed at ~/.claude-logins/c, which does not exist: remove its row (desk-env logins remove claude c) or sign it in (CLAUDE_CONFIG_DIR=~/.claude-logins/c claude, then /login)"
 rm -f "$T/state/health.json"
@@ -504,32 +524,32 @@ check "DS-602 AC1 a login with no folder is not checked"           '[ "$(calls c
 check "DS-602 AC1 no stall line for it, and spawns are not held"   '! grep -qE "^ *health: Claude login c" <<< "$out" && grep -q "health: all checks pass" <<< "$out"'
 check "DS-602 AC1 the health line's notes name the row and folder" 'grep "^health: all checks pass" <<< "$out" | grep -qF "$note_c"'
 check "DS-602 AC2 the first pass on the machine pushes it"         '[ "$(pushes)" = "health:claude-missing:c" ] && [[ "$json" == *"Claude login c is listed at ~/.claude-logins/c, which does not exist"* ]]'
-pj
+hj
 check "DS-602 AC2 the next pass in this slot lists the same key, which the supervisor sends once" '[ "$(pushes)" = "health:claude-missing:c" ] && grep -qF "$note_c" <<< "$out"'
 slot
 check "DS-602 AC2 a pass in another slot names it, does not push"  '[ -z "$(pushes)" ] && grep -qF "$note_c" <<< "$out" && ! grep -qE "^ *health: Claude login c" <<< "$out"'
 : > "$HOME/.claude-logins/b/signed-out"; rm -f "$T/state/health.json"
-pj
+hj
 check "DS-602 AC3 a login whose folder exists is still told signed out" 'grep -qF "health: Claude login b (~/.claude-logins/b) is signed out" <<< "$out" && grep -qF "CLAUDE_CONFIG_DIR=~/.claude-logins/b claude, then /login" <<< "$out" && [[ "$(pushes)" =~ health:.+:claude:b ]]'
 rm -f "$HOME/.claude-logins/b/signed-out"
 mkdir -p "$HOME/.claude-logins/c"
-pj
+hj
 check "DS-602 AC4 once the folder is made and signed in, the note goes" '! grep -q "login c" <<< "$out" && [ -z "$(pushes)" ] && grep -q "health: all checks pass" <<< "$out"'
 slot
 check "DS-602 AC4 in the other slot too"                            '! grep -q "login c" <<< "$out" && [ -z "$(pushes)" ]'
 rm -rf "$HOME/.claude-logins/c"
-pj
+hj
 check "DS-602 a folder that goes missing again is pushed again"    '[ "$(pushes)" = "health:claude-missing:c" ]'
 printf '%s\n' "$T/a-slot-since-removed" > "$HOME/.desk-autopilot/health-missing-logins/c"
 slot
 check "DS-602 a slot whose owner's state folder is gone takes the push over" '[ "$(pushes)" = "health:claude-missing:c" ]'
-pj
+hj
 check "DS-602 and the slot it took it from no longer lists it"     '[ -z "$(pushes)" ] && grep -qF "$note_c" <<< "$out"'
 
 # ---- DS-616: the subscriptions file in its default/unused vocabulary ---------------------------
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n' > "$DESK_SUBSCRIPTIONS"
 : > "$HOME/.claude-logins/b/signed-out"; rm -f "$T/state/health.json"
-pj
+hj
 check "a file saying default and unused: the pinned login b is named signed out, with its sign-in command" 'grep -qF "health: Claude login b (~/.claude-logins/b) is signed out" <<< "$out" && grep -qF "sign it in, in another terminal: CLAUDE_CONFIG_DIR=~/.claude-logins/b claude, then /login" <<< "$out"'
 rm -f "$HOME/.claude-logins/b/signed-out" "$T/state/health.json"
 
@@ -560,10 +580,10 @@ before=$(calls claude-p)
 pj
 check "DS-812 both logins answer: the ticket spawns"          '[ "$(field H-30 state)" = running ] && [ "$(calls claude-p)" = $((before + 2)) ] && grep -q "health: all checks pass" <<< "$out"'
 before=$(calls claude-p)
-pj
+hj
 check "DS-812 AC2 checks run again under 15 minutes after a passing call: no new call" '[ "$(calls claude-p)" = "$before" ] && [ "$(calls claude)" -gt 0 ] && grep -q "health: all checks pass (checked now" <<< "$out"'
 node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); for (const c of Object.values(h.calls)) c.at = new Date(Date.now() - 16 * 60000).toISOString(); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
-pj
+hj
 check "DS-812 AC2 a call older than 15 minutes is made again" '[ "$(calls claude-p)" = $((before + 2)) ]'
 rm -f "$T/state/health.json"
 unset DESK_SUBSCRIPTIONS
@@ -612,10 +632,10 @@ check "DS-1028 AC3 the hung probe is ended at its timeout and the pass carries o
 check "DS-1028 AC1 the health line names the engine"  'grep -q "health: 1 check(s) failing — database — .*Docker not responding: restart OrbStack" <<< "$out"'
 check "DS-1028 AC1 the stall and the alert name it"    'grep -qF "fix: Docker not responding: restart OrbStack (docker ps timed out)" <<< "$out" && [[ "$(pushes)" =~ ^health:.+:database$ ]] && [[ "$json" == *"Fix: Docker not responding: restart OrbStack"* ]] && ! grep -qF "start Docker and the container" <<< "$json"'
 echo colima > "$T/ctx.docker"
-DESK_HEALTH_TIMEOUT_MS=500 pj
+DESK_HEALTH_TIMEOUT_MS=500 hj
 check "DS-1028 AC1 another engine is named by its context" 'grep -qF "Docker not responding: restart colima" <<< "$out" && ! grep -q OrbStack <<< "$out"'
 echo default > "$T/ctx.docker"
-DESK_HEALTH_TIMEOUT_MS=500 pj
+DESK_HEALTH_TIMEOUT_MS=500 hj
 check "DS-1028 AC1 the default context, which names no engine, says Docker" 'grep -qF "Docker not responding: restart Docker" <<< "$out" && ! grep -qF "restart default" <<< "$out"'
 rm -f "$T/ctx.docker"
 mode docker ok
@@ -644,7 +664,7 @@ pj
 check "DS-1128 AC1 the second failure in a row runs docker start" '[ "$(starts)" = 1 ]'
 check "DS-1128 AC1 spawns resume once it answers, that pass"     '[ "$(field H-40 state)" = running ] && grep -qF "health: all checks pass (checked now; started the container acme-pg, restart 1 of 2 today; recovered: database)" <<< "$out"'
 q set H-40 state=done
-mode docker down; pj; pj
+mode docker down; hj; hj
 check "DS-1128 a second stop the same day: the second restart"    '[ "$(starts)" = 2 ] && grep -qF "restart 2 of 2 today" <<< "$out"'
 q add H-41; q set H-41 state=triaged branch=fix/H-41
 mode docker down; pj
@@ -659,13 +679,13 @@ check "DS-1128 the next local day starts it again"               '[ "$(starts)" 
 q set H-41 state=done
 rm -f "$T/state/health.json" "$T/state/db-restarts.json"
 q add H-42; q set H-42 state=triaged branch=fix/H-42
-mode docker down; pj; AUTOPILOT_DRY_RUN=1 pj
+mode docker down; hj; AUTOPILOT_DRY_RUN=1 pj
 check "DS-1128 a dry-run pass starts nothing"                     '[ "$(starts)" = 3 ] && [ ! -f "$T/state/db-restarts.json" ]'
 rm -f "$T/state/health.json"
-mode docker stuck; pj; pj
+mode docker stuck; hj; pj
 check "DS-1128 started but not answering: still held"            '[ "$(starts)" = 4 ] && [ "$(field H-42 state)" = triaged ] && grep -qF "started the container acme-pg, restart 1 of 2 today; it is not answering yet" <<< "$out"'
 check "DS-1462 AC2 the restart is named in what desk tried"     'grep -qF "Desk tried: desk started the container acme-pg (docker start), and pg_isready still failed." <<< "$out"'
-mode docker ok; pj
+mode docker ok; hj
 q set H-42 state=done
 rm -f "$T/state/health.json" "$T/state/db-restarts.json"
 
@@ -739,7 +759,7 @@ q add H-48; q set H-48 state=triaged branch=fix/H-48
 mode docker nodaemon
 DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pjr
 check "DS-1520 AC2 Windows' process list unreadable: Docker Desktop is not started, desk waits and says so" '[ "$(calls desktop)" = 2 ] && [ "$(field H-48 state)" = triaged ] && grep -qF "desk could not tell from Windows'"'"' process list (tasklist.exe not found or failing) whether Docker Desktop ($DD) runs, so it did not start it and waited for its daemon" <<< "$out"'
-mode docker ok; pj
+mode docker ok; hj
 q set H-48 state=done
 rm -f "$T/state/engine-starts.json"
 rm -f "$DD" "$T/state/health.json"
@@ -751,16 +771,16 @@ check "DS-1462 AC2 the record holds since when it holds spawns, and its fix" 'no
 first=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).since.database)' "$T/state/health.json")
 tried=$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).results.database.tried))' "$T/state/health.json")
 starts_desktop=$(calls desktop)
-DESK_WSL=0 pj
+DESK_WSL=0 hj
 check "DS-1462 AC2 a later failing pass keeps the time of the first failure" '[ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).since.database)" "$T/state/health.json")" = "$first" ]'
 check "DS-1462 AC1 off WSL, Docker Desktop is never tried: what desk tried stays the first pass's" '[ "$(calls desktop)" = "$starts_desktop" ] && [ "$(node -e "console.log(JSON.stringify(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).results.database.tried))" "$T/state/health.json")" = "$tried" ]'
 check "DS-1462 AC2 a later pass that tries nothing still names what desk tried" 'grep -qF "Docker Desktop.exe was not found under $T/win/c/ to start it" <<< "$out"'
-mode docker ok; pj
+mode docker ok; hj
 q set H-44 state=done
 : > "$T/calls.docker"; rm -f "$T/state/health.json"
 mode docker down; AUTOPILOT_DRY_RUN=1 pj
 check "DS-1462 AC1 a dry-run pass starts no §4 Local services" '[ -s "$T/calls.docker" ] && ! grep -q "^compose" "$T/calls.docker"'
-mode docker ok; pj
+mode docker ok; hj
 rm -f "$T/repo/compose.yaml" "$T/state/health.json" "$T/state/db-restarts.json" "$T/state/engine-starts.json"
 
 # ---- DS-1800: a §4 Health fixes command runs once per failure streak, then the check again ---------
@@ -793,13 +813,13 @@ q set H-61 state=done
 q add H-62; q set H-62 state=triaged branch=fix/H-62
 mode docker stuck; AUTOPILOT_DRY_RUN=1 pj
 check "DS-1800 a dry-run pass runs no fix" '[ "$(calls fix)" = 1 ]'
-pj
+hj
 check "DS-1800 AC1 a new failure runs it again" '[ "$(calls fix)" = 2 ]'
 AUTOPILOT_DRY_RUN=1 pj
 check "DS-1800 AC1 a dry run after the fix keeps its run in health.json" '[ "$(calls fix)" = 2 ] && grep -q fix_runs "$T/state/health.json"'
 pj
 check "DS-1800 AC1 so the next real pass of that failure does not run it again" '[ "$(calls fix)" = 2 ] && [ "$(field H-62 state)" = triaged ]'
-mode docker ok; pj
+mode docker ok; hj
 q set H-62 state=done
 rm -f "$T/state/health.json" "$T/state/db-restarts.json"
 # A failure worktree setup found (markFailed) is the streak's first, with no fix run: the next pass both
@@ -810,20 +830,20 @@ mode docker stuck
 node --input-type=module -e 'const m = await import(process.argv[1]); m.markFailed("database", "cannot reach Postgres");' "$B/health.mjs"
 pj
 check "DS-1800 a run that restarts the container and runs the fix says it started the container" '[ "$(starts)" = 1 ] && [ "$(calls fix)" = 1 ] && [ "$(field H-63 state)" = triaged ] && grep -qF "started the container acme-pg, restart 1 of 2 today; it is not answering yet" <<< "$out" && ! grep -qF "could not start the container" <<< "$out"'
-mode docker ok; pj
+mode docker ok; hj
 q set H-63 state=done
 rm -f "$T/state/health.json" "$T/state/db-restarts.json"
 # A server error between two failures of a check is no pass of it: the fix still runs once.
 : > "$T/calls.fix"
 EXTRA="| Health fixes | \`gh: echo ran >> $T/calls.fix\` |" config yes yes
-mode gh out; pj
+mode gh out; hj
 check "DS-1800 a sign-in's fix runs on its first failing run" '[ "$(calls fix)" = 1 ]'
-mode gh server; pj
+mode gh server; hj
 node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); delete h.backoff; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
 # Two passes: a sign-in is told once it has failed two runs in a row, which the server error restarted.
-mode gh out; pj; pj
+mode gh out; hj; hj
 check "DS-1800 AC1 a server error in the middle of a failure does not run it again" '[ "$(calls fix)" = 1 ] && grep -qF "Desk tried: desk ran its §4 Health fixes command" <<< "$out"'
-mode gh ok; pj
+mode gh ok; hj
 rm -f "$T/state/health.json"
 DBROW="postgres container acme-pg" config yes yes
 
