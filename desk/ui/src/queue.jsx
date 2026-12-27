@@ -16,7 +16,7 @@ import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
 import { useMoved, useRead } from './connection.jsx';
 import { place, queueUrl, readAgain, savedBody, useResource } from './resources.js';
-import { useHoverPreload } from './preload.js';
+import { useHoverPreload, useRowPages } from './preload.js';
 import { inboxRepoPath, mapPath, queueName, ticketPath, workerPath } from './routes.js';
 import { stageOf, STATE, StateTag, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
@@ -185,11 +185,12 @@ function useTitleLines(box, rows) {
 
 // `rows` are q's that the search and filter leave; `narrow` is whether either is set, which opens every group.
 // `drawn` (wordsOf) draws the table afresh when it changes.
-function List({ id, q, rows: listed, held, drawn, narrow, name, open, known, page, worker, mover, hover }) {
+function List({ id, q, rows: listed, held, drawn, narrow, name, open, known, page, worker, mover, hover, get }) {
   const [toggled, setToggled] = useState(() => LEFT.get(id)?.toggled ?? {});
   useEffect(() => { leave(id, { toggled }); }, [id, toggled]);
   const [table, focused] = useLeftFocus(id, 'data-row');
   const lines = useTitleLines(table, q.rows);
+  useRowPages(table, get, id.split(':')[0]);
   // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.
   const dragging = useRef(null);
   const by = (g) => listed.filter((x) => x.group === g);
@@ -440,7 +441,7 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   const q = read?.body;
   const name = q?.name ?? queueName(raw);
   const mover = useMove(get, id, q?.rows);
-  // The row the pointer rests on, or focus lands on, has its ticket page preloaded (preload.js).
+  // The row the pointer rests on, or focus lands on, has its ticket page and its PR preloaded (preload.js).
   const hover = useHoverPreload(get, snapshot);
   // What a supervisor write that took left it as, until the queue read again says otherwise.
   const [turned, setTurned] = useState(null);
@@ -464,7 +465,7 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   const shown = { ...q, rows: placed(q.rows, mover.pending) };
   const narrow = !!(narrowing.find.trim() || narrowing.only);
   const rows = narrowed(shown.rows, narrowing, held);
-  const body = { id, q: shown, rows, held, drawn, narrow, name, open, known, page, worker, mover, hover };
+  const body = { id, q: shown, rows, held, drawn, narrow, name, open, known, page, worker, mover, hover, get };
   return (
     <div className={`${PAGE} gap-3.5`}>
       <Header {...head} q={q} readAt={read.at} results={rows.length} off={off} />

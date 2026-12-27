@@ -472,9 +472,10 @@ import {
 } from './fix-tries.mjs';
 import {
   FOLLOW_TIMEOUT_MS,
-  checkOf,
   followComment,
   followFound,
+  followNews,
+  followWrite,
   foundText,
   harvestFollow,
   reportFault,
@@ -540,8 +541,6 @@ import {
   keepReviewResults,
   prBodyIn,
   readLog,
-  sameStep,
-  settleSteps,
   workerMarkers,
   workerSaidDone,
 } from './harvest.mjs';
@@ -833,6 +832,10 @@ import {
   decideFollowSteps,
   followAwaits,
 } from './pass/follow-steps.mjs';
+import {
+  checkWait,
+  decideFollowWaits,
+} from './pass/follow-waits.mjs';
 import {
   auditMergeCommit,
   spawnAudit,
@@ -8727,28 +8730,17 @@ function recordFollow(a, results, cost = null) {
   const at = new Date().toISOString();
   const n = t.result?.pr;
   const found = followFound(t, results, { at, cost });
-  const kept = (t.follow_checks ?? []).filter((c) => !found.some((x) => sameStep(x, c) && String(c.pr ?? '') === String(n ?? '')));
-  // The record and the settling of what passed are one write (queue-writer.mjs, as harvest.mjs
-  // settleSteps settles them for needs-you's done), made only while the run and the steps are as read,
-  // or as this write leaves them, which is what the check under the lock sees when nobody else wrote.
   // Refused or skipped, follow_run stays, and the next pass reads the run again.
-  const { left, fields } = settleSteps(t.follow_on, found.filter((c) => c.result === 'pass'), at);
-  const stateOf = (x) => JSON.stringify([x.follow_run?.id ?? null, x.follow_on ?? null, x.follow_on_done ?? null]);
-  const after = fields.length ? { follow_on: left.length ? left : t.follow_on, follow_on_done: left.length ? t.follow_on_done : at } : t;
-  const ok = [stateOf(t), stateOf({ ...after, follow_run: null })];
-  const args = ['set', a.key, 'follow_run=null', `follow_checks=${JSON.stringify([...kept, ...found])}`, ...fields];
-  const w = QW.apply(args, { when: (x) => ok.includes(stateOf(x)) });
+  const { left, fields, when } = followWrite(t, found, at);
+  const args = ['set', a.key, ...fields];
+  const w = QW.apply(args, { when });
   const f = w.ok && !w.skipped ? flushQueue() : null;
   if (!f?.ok || f.skipped.includes(a.key)) {
     if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
     out.push(`${a.key} follow steps: what its follow-step checker found was not recorded (${f && !f.ok ? 'the queue write was refused' : 'the ticket changed since it was read'}); the next pass reads it again`);
     return;
   }
-  // A step still broken, with the same issue tracking it, is not said on the PR again: it was told
-  // when it first broke. `source` is the checker's own words, which vary run to run, so only the
-  // issue tells a new break from the same one.
-  const sameBreak = (c) => { const was = checkOf(t, c); return c.result === 'broken' && was?.result === 'broken' && was.issue === c.issue; };
-  const done = found.filter((c) => c.result !== 'pending' && !sameBreak(c) && !(c.result === 'unchecked' && !c.retried));
+  const done = followNews(t, found);
   let told = '';
   if (!done.length) { /* nothing settled to say */ } else if (n == null) told = '; it has no PR to comment on';
   else if (E.permission('pr-self-review-comment') !== 'yes') told = `; not said on PR #${n}, as config §3 ${E.permissionKey('pr-self-review-comment')} is not "yes"`;
@@ -8770,6 +8762,13 @@ const followSnapshot = () => {
       .filter((g) => t.follow_on.some((s) => (s.after ?? 'merge') === g && followGateHeld(E.repoSlug(), qx, t, s))).map((g) => `${t.key}:${g}`))),
   };
 };
+// First the conditions steps wait on (pass/follow-waits.mjs), so one that holds makes its step due below.
+runSteps({
+  name: 'follow waits', decide: decideFollowWaits, report,
+  snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
+  handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
+    landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
+});
 const followActs = runPhase({
   name: 'follow steps',
   snapshot: () => ({ ...followSnapshot(), alive: new Set(Object.values(queue().tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)) }),

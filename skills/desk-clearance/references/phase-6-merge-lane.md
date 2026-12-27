@@ -44,7 +44,7 @@ Before each merge, from freshly derived state:
    and what each exit means: 3 is a merge or arming another desk path made, or a run's claim still
    holding the PR's branch (refused with `off` too), which you report and do
    not merge; 4 is an unreadable lease store, where merges wait and you report
-   `desk-env lease reset --reason <why>`, or unreadable claims, where you report the file it names). Then claim, merge, record, and, with the kind not `off`,
+   `desk-env lease reset --reason <why>`, a process clock that disagrees with the computer's, where you report the clock and reset nothing, or unreadable claims, where you report the file it names). Then claim, merge, record, and, with the kind not `off`,
    record the merge in the ledger before releasing the lease, where a batch holds the PR's ticket:
    `node ~/.claude/desk/bin/queue.mjs merged <TICKET> --pr <n> --head <branch> --head-sha <head>
    --base <base> --by "session <your session name>"`. A ticket no batch holds is refused there, and

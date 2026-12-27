@@ -5,11 +5,12 @@
 // A ticket's steps are owed a run once its code is out (needs-you.mjs outAt: merged, or promoted for a
 // batch child), each step's own gate holds (needs-you.mjs followGateHeld: an `after: main` step once the
 // default branch has its merge), the step is due (follow-steps.mjs followDelayMs after the code went
-// out) and the pass has made its review's post-merge criteria into steps. A step a checker found pending
-// is checked again, while FOLLOW_WAIT_MS has not passed since it fell due. One run per ticket at a time:
-// a checker for every step it owes that names no desk report, then, for those that name one, the report
-// itself and a checker once it has ended. The run's record (follow_run, with `report` where it is a
-// report) stays on the ticket until a pass reads how it ended.
+// out), any condition it waits on has held (follow-waits.mjs) and the pass has made its review's
+// post-merge criteria into steps. A step a checker found pending is checked again, while FOLLOW_WAIT_MS
+// has not passed since it fell due. One run per ticket at a time: a checker for every step it owes that
+// names no desk report, then, for those that name one, the report itself and a checker once it has ended.
+// The run's record (follow_run, with `report` where it is a report) stays on the ticket until a pass
+// reads how it ended.
 //
 // The snapshot:
 //   tickets   the queue's tickets, by key
@@ -18,6 +19,7 @@
 //   held      a Set of `<key>:<gate>` for each gate (merge, main) that holds for the ticket's steps
 //   alive     a Set of the keys whose follow_run process is still running
 //   now       the time, in ms
+import { metAt } from '../follow-waits.mjs';
 import { followOnPending, postMergeOwed, sameStep } from '../harvest.mjs';
 import { owedSteps, checkOf, followKind, followDue, followRetrying, reportOf, settled, FOLLOW_REPORT_MS, FOLLOW_TIMEOUT_MS } from '../follow-steps.mjs';
 
@@ -62,4 +64,4 @@ export function decideFollowSteps(s) {
 // (followDueSince).
 export const followAwaits = (s) => Object.values(s.tickets).some((t) => t.follow_run || owed(s, t).length
   || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels) === 'runnable'
-    && checkOf(t, x)?.result === 'pending' && followDue(x, s.out.get(t.key), s.now) && followRetrying(x, s.out.get(t.key), s.now))));
+    && checkOf(t, x)?.result === 'pending' && followDue(x, s.out.get(t.key), s.now) && followRetrying(x, s.out.get(t.key), s.now, metAt(t, x)))));
