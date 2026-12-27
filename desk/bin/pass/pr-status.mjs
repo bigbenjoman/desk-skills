@@ -224,6 +224,52 @@ export const repoOfPr = (url) => String(url ?? '').toLowerCase().split('/pull/')
 export const onThisPr = (o, n, url) => !!o && o.state === 'done' && o.result?.pr != null && String(o.result.pr) === String(n)
   && (!o.pr_status?.url || repoOfPr(o.pr_status.url) === repoOfPr(url));
 
+// The words of `s` that tell one check from another: common words and possessives left out, plurals as
+// their singular.
+const COMMON = new Set('a an and are as at be by for from has have in is it its of on or that the then this to with'.split(' '));
+const wordsOf = (s) => new Set((String(s ?? '').toLowerCase().replace(/['’]s\b/g, '').match(/[a-z0-9]+/g) ?? [])
+  .filter((w) => !COMMON.has(w)).map((w) => (w.length > 3 ? w.replace(/s$/, '') : w)));
+// The share of the shorter step's words found in the longer, 0 where the shorter has too few to judge by
+// and is not the same words.
+const FEW_WORDS = 4;
+function alike(a, b) {
+  const [short, long] = [wordsOf(a), wordsOf(b)].sort((x, y) => x.size - y.size);
+  const share = short.size ? [...short].filter((w) => long.has(w)).length / short.size : 0;
+  return short.size >= FEW_WORDS || (share === 1 && short.size === long.size) ? share : 0;
+}
+// Steps at least this alike are one check: set between real pairs wording one check and real steps that
+// are different checks on one subject (tests/test_pass_pr_status.mjs has both).
+const SAME_CHECK = 0.65;
+// Whether two criterion names are one: the same AC number, else the same words in any order.
+const AC = /\bac\d+\b/i;
+function sameCriterion(a, b) {
+  if (!a || !b) return false;
+  const [x, y] = [a, b].map((s) => AC.exec(s)?.[0].toLowerCase());
+  if (x || y) return x === y;
+  const [p, q] = [wordsOf(a), wordsOf(b)];
+  return p.size > 0 && p.size === q.size && [...p].every((w) => q.has(w));
+}
+// Follow-on steps `steps` with each typed criterion of `criteria` joined to the worker's step for the same
+// check: the one naming that criterion (`gap`), else, among those naming none, one worded alike. The
+// closest pair joins first and each side joins once. The joined step keeps the worker's text, gate and
+// wait, which its checks are known by (harvest.mjs sameStep), and takes the criterion's type, name and PR.
+// -> { steps, left }, `left` the criteria no step covers; a step not joined is returned as given.
+function joinCriteria(steps, criteria) {
+  const pairs = steps.flatMap((h, i) => (fromReview(h) || deskStep(h) ? [] : criteria.flatMap((x, j) => {
+    if (!x.type) return [];
+    const words = alike(h?.step, reviewStep(x.step));
+    const score = sameCriterion(h?.gap, x.gap) ? 1 + words : h?.gap ? 0 : words;
+    return score >= SAME_CHECK ? [{ i, j, score }] : [];
+  }))).sort((a, b) => b.score - a.score);
+  const took = new Map();
+  const joined = new Set();
+  for (const { i, j } of pairs) if (!took.has(i) && !joined.has(j)) { took.set(i, criteria[j]); joined.add(j); }
+  return {
+    steps: steps.map((h, i) => { const x = took.get(i); return x ? { ...h, type: x.type, ...(x.gap ? { gap: x.gap, pr: x.pr } : {}) } : h; }),
+    left: criteria.filter((_, j) => !joined.has(j)),
+  };
+}
+
 // Why ticket `t`'s PR #n, as status `st`, is not its own (notOwnPr), or null. A merged PR the ticket was
 // recorded shipped on (shipped_pr: the pass's shippedElsewhere, or the merge driver through queue.mjs
 // merged) was built outside its worker by design, often on a branch of its own that names the key: it is
@@ -272,14 +318,14 @@ export function* decidePrStatus(s) {
     const have = o.follow_on_done ? [] : o.follow_on ?? [];
     const declared = have.some((h) => !fromReview(h) && !deskStep(h));
     // A criterion typed ops or person is a step only an operator or a person takes, so a worker's own steps never stand in for it:
-    // it is added beside them, and a step already worded the same under the same gate takes its type, criterion and PR.
+    // it is added beside them, unless one of them is the same check (joinCriteria), which takes its type, criterion and PR.
     const same = (h, x) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null);
     const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: cutText(reviewStep(x.step), FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}), ...(NEEDS_KEPT.includes(x.needs) ? { needs: x.needs } : {}) }));
-    const later = fresh.filter((x) => !have.some((h) => same(h, x)));
-    const kept = have.map((h) => {
+    const typed = have.map((h) => {
       const x = h?.type ? null : fresh.find((f) => f.type && same(h, f));
       return x ? { ...h, type: x.type, ...(x.gap ? { gap: x.gap, pr: x.pr } : {}) } : h;
     });
+    const { steps: kept, left: later } = joinCriteria(typed, fresh.filter((x) => !have.some((h) => same(h, x))));
     const typedOn = kept.filter((h, i) => h !== have[i]).length;
     const steps = later.length || typedOn ? [`follow_on=${JSON.stringify([...kept, ...later])}`, ...(o.follow_on_done ? ['follow_on_done=null'] : [])] : [];
     // As read, or as this write leaves them, which is what the check under the lock sees when nobody else wrote.
@@ -421,6 +467,18 @@ export function* decidePrStatus(s) {
         }
       }
     }
+  }
+  // A merged ticket whose steps hold one check twice, its worker's and its review's typed criterion, keeps
+  // one (joinCriteria). Not while a checker runs its steps, nor before its criteria are all on it.
+  for (const t of s.dry ? [] : Object.values(s.tickets)) {
+    if (t.state !== 'done' || !followOnPending(t) || t.follow_run || postMergeOwed(t) || postMergeWritten.has(t.key)) continue;
+    const criteria = t.follow_on.filter((h) => fromReview(h) && STEP_TYPES.includes(h.type));
+    const { steps, left } = joinCriteria(t.follow_on, criteria);
+    const n = criteria.length - left.length;
+    if (!n) continue;
+    const follow_on = steps.filter((h) => !criteria.includes(h) || left.includes(h));
+    const w = yield { type: 'follow-on', key: t.key, fields: [`follow_on=${JSON.stringify(follow_on)}`], expect: [followState(t), followState({ ...t, follow_on })] };
+    if (w?.ok && !w.skipped) yield { type: 'out', line: `follow steps: ${t.key}: ${n} ${n === 1 ? 'check' : 'checks'} both its worker and its review left for after the merge, now listed once` };
   }
   // A ticket archived with merge-log lines still unfolded (its batch unseeded, or the append refused, in
   // the pass that merged it) has them folded now, while the ledger knows it. The archive is not written.

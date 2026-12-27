@@ -167,6 +167,76 @@ const lists = (acts) => acts.at(-1);
   t('DS-787 a kept link step and an earlier PR\'s criterion are not declared steps: the criteria are added',
     ofType(run(snap([notWorkers])), 'follow-on')[0].fields[0], `follow_on=${j([...notWorkers.follow_on, { step: 'check prod', row: null, from: 'review' }])}`);
 }
+// ---- DS-2026: one check worded by both the worker and the review is one step
+{
+  // Each pair as a ticket held it: the worker's step, then its review's typed criterion. The AA pairs' subjects are changed.
+  const pairs = {
+    'DS-1633': [{ step: 'once the Phase 0 gates pass, set desk-skills levers row to trial effort (machine config, §3b Phase 0 levers)', row: null, after: 'main' },
+      { gap: 'Verification (manual)', type: 'ops', step: "once the Phase 0 gates pass, Ben or Jim sets desk-skills' levers row to trial effort in the machine config, then checks the next XS or S admissions draw medium and low" }],
+    'DS-1345': [{ step: 'AC12 ops: run /desk-design migrate on this machine and on the other machine (voicepa, pr-ninja), merge each delete PR, then check a fresh clone of each default branch has no design folder except those migrate left tracked', row: null, after: 'main' },
+      { gap: 'AC12', type: 'ops', step: 'Once DS-1287 is on main and /desk-update has run: /desk-design migrate on both machines, merge each delete PR, then check a fresh clone of each repo has no design folder except those listed as left tracked' }],
+    'DS-1811': [{ step: 'answer one grouped ask on the dev machine through /desk-needs-you once the release is installed there, and check each member holds the answer', row: null, after: 'main' },
+      { gap: 'Manual verification', type: 'person', step: 'once the release is installed on the dev machine, answer one group of two or more by its number through /desk-needs-you and check each member holds the answer or is refused by name' }],
+    'DS-750': [{ step: 'AC2: open Usage & costs at 7 days for desk-skills and compare its token and notional totals with phase0-report --days 7 run in desk-skills', row: null, after: 'main', wait_days: 7 },
+      { gap: 'AC2', type: 'person', step: 'after 7 real days of recorded desk-skills runs, open Usage & costs at 7 days for desk-skills and compare its token and notional totals with phase0-report --days 7 run in desk-skills' }],
+    'AA-281': [{ step: 'Sam deploys the bot stack by hand from main, then checks the next release note names nobody', row: null, after: 'main' },
+      { gap: 'Deploy', type: 'ops', step: 'Sam deploys the bot stack by hand from main once PR #15 merges, then checks the next release note names nobody' }],
+    'AA-291': [{ step: "report the repo's job queue p90 and the CI account's spend for that week against the monthly budget", row: null, after: 'main', wait_days: 7 },
+      { gap: 'Verification (manual)', type: 'ops', step: "One week after the runner variable is set on the repo, report its job queue p90 and the CI account's spend for that week against the monthly budget" }],
+  };
+  const merged = (key, follow_on, post_merge, fields = {}) => done(key, 15, { merged_at: 'x', follow_on, pr_status: status(15, 'MERGED', { merged_at: 'x', merge_commit: 'c', post_merge }), ...fields });
+  const read = (step) => ({ ...step, row: null, from: 'review' });
+  const steps = (acts) => { const f = ofType(acts, 'follow-on')[0]?.fields.find((x) => x.startsWith('follow_on=')); return f ? JSON.parse(f.slice('follow_on='.length)) : null; };
+  const joined = (w, c) => ({ ...w, type: c.type, gap: c.gap, pr: 15 });
+  for (const [key, [w, c]] of Object.entries(pairs)) {
+    t(`DS-2026 AC1 AC2 ${key}: one step, the worker's text, gate and wait with the review's type and criterion`, j(steps(run(snap([merged(key, [w], [c])])))), j([joined(w, c)]));
+    const held = merged(key, [w, { ...read(c), pr: 15 }], [c], { post_merge_read: 15 });
+    const acts = run(snap([held]));
+    t(`DS-2026 AC6 ${key}: a pair already on a merged ticket becomes that one step`, j(steps(acts)), j([joined(w, c)]));
+    t(`DS-2026 AC6 ${key}: written only over the steps as read, and said`, j([ofType(acts, 'follow-on')[0]?.expect[0] === followState(held), ofType(acts, 'out').map((a) => a.line)]),
+      j([true, [`follow steps: ${key}: 1 check both its worker and its review left for after the merge, now listed once`]]));
+    t(`DS-2026 AC6 ${key}: the pass after has nothing to join`, ofType(run(snap([{ ...held, follow_on: steps(acts) ?? [] }])), 'follow-on').length, 0);
+  }
+
+  // AC4: DS-1164's steps are different checks on one subject.
+  const promotion = [
+    { step: 'set config §4 Promotion: standing item to on, and §4 Promotion command, in voicepa and pr-ninja', row: null, after: 'main' },
+    { step: 'answer go on a real promote item in voicepa and compare the approvals SHA in promotion.json with the production deployment SHA', row: null, after: 'main' },
+    { step: 'compare each production deployment SHA with approvals entries carrying promoted_at, and the merge-to-deploy p90 against 24 h, for voicepa and pr-ninja', row: null, after: 'main', wait_days: 14 },
+  ];
+  const rollout = { gap: 'Rollout', type: 'ops', step: 'ship with promotion-standing-item off, then turn it on per repo (voicepa first, then pr-ninja) and confirm the evening promotion question stops and the standing item appears' };
+  t('DS-2026 AC4 DS-1164: a criterion on the same subject as three worker steps is a fourth step', j(steps(run(snap([merged('DS-1164', promotion, [rollout])])))),
+    j([...promotion, { step: rollout.step, row: null, from: 'review', gap: 'Rollout', pr: 15, type: 'ops' }]));
+  t('DS-2026 AC4 and the four already on a ticket are left alone', ofType(run(snap([merged('DS-1164', [...promotion, { ...read(rollout), pr: 15 }], [rollout], { post_merge_read: 15 })])), 'follow-on').length, 0);
+
+  // AC3: a step naming its criterion joins it whatever the words, and never another one.
+  const named = { step: 'ring the staging line', row: 'staging-write', after: 'main', gap: 'AC7' };
+  const ac7 = { gap: 'AC7 (ops)', type: 'ops', step: 'the assistant answers a real caller within two rings' };
+  const ac8 = { gap: 'AC8', type: 'ops', step: 'ring the staging line' };
+  t('DS-2026 AC3 a step naming its criterion is joined to it whatever their words', j(steps(run(snap([merged('N1', [named], [ac7])])))), j([joined(named, ac7)]));
+  t('DS-2026 AC3 and not to another criterion worded as it is', j(steps(run(snap([merged('N2', [named], [ac8, ac7])]))).map((x) => [x.step, x.gap])), j([[named.step, 'AC7 (ops)'], [ac8.step, 'AC8']]));
+  t('DS-2026 AC3 a name in other words order is the same name',
+    j(steps(run(snap([merged('N3', [{ ...named, gap: 'Manual verification' }], [{ ...ac7, gap: 'Verification (manual)' }])]))).map((x) => x.gap)), j(['Verification (manual)']));
+
+  // AC5: one step that could be two criteria joins the closest; two steps for one criterion, the closest joins.
+  const call = { step: 'call the staging clinic line and check the booking lands in the calendar', row: null, after: 'main' };
+  const near = { gap: 'AC1', type: 'person', step: 'call the staging clinic line and check the booking lands in the diary' };
+  const nearer = { gap: 'AC2', type: 'person', step: 'call the staging clinic line, then check the booking lands in the calendar' };
+  t('DS-2026 AC5 a step two criteria match joins the closest, and the other is kept', j(steps(run(snap([merged('M1', [call], [near, nearer])]))).map((x) => [x.gap, x.from ?? null])), j([['AC2', null], ['AC1', 'review']]));
+  const other = { step: near.step, row: null, after: 'main' };
+  t('DS-2026 AC5 a criterion two steps match joins the closest, and the other step is untouched', j(steps(run(snap([merged('M2', [other, call], [nearer])])))), j([other, joined(call, nearer)]));
+
+  // Too few words to judge by; a checker running; steps already done.
+  const short = { step: 'check the calendar', row: null, after: 'main' };
+  t('DS-2026 a step of a few words is not joined on them', steps(run(snap([merged('S1', [short], [nearer])])))?.length, 2);
+  const [w, c] = pairs['DS-1811'];
+  const pair = [w, { ...read(c), pr: 15 }];
+  const left = (fields) => ofType(run(snap([merged('S2', pair, [c], { post_merge_read: 15, ...fields })])), 'follow-on').length;
+  t('DS-2026 AC6 a pair is left while a checker runs its steps, and once its steps are done', j([left({ follow_run: { id: 'r' } }), left({ follow_on_done: 'x' })]), j([0, 0]));
+  t('DS-2026 a dry run joins nothing', ofType(run(snap([merged('S3', pair, [c], { post_merge_read: 15 })], { dry: true })), 'follow-on').length, 0);
+  const refused = drive(decidePrStatus(snap([merged('S4', pair, [c], { post_merge_read: 15 })])), (a) => (a.type === 'follow-on' ? { ok: true, skipped: true } : undefined));
+  t('DS-2026 a join skipped because the steps changed under it is not said', ofType(refused, 'out').length, 0);
+}
 {
   // A follow step gated past the merge waits on its PR's merge commit: a merged PR recorded without one is read again.
   const follow = { follow_on: [{ step: 'check main', row: null, after: 'main' }] };
