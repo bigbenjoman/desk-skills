@@ -9,9 +9,10 @@
 //   models   [{ publisher, release, lifecycle, weights: 'open' | 'closed', licence }], `licence` the open weights' own,
 //            null where closed. One the snapshot already holds only has its weights filled in where they were not known
 //   results  one model at one effort:
-//            { publisher, release, basis, version, harness, harness_version, effort, figures, run?, missing? }
-//            `basis` whose figure it is (models-store.mjs BASES), `version` the benchmark's, and `missing` why any
-//            of version, harness, harness_version or effort is null (models-common.mjs MISSING)
+//            { publisher, release, basis, version, harness, harness_version, effort, figures, run?, as_of?, missing? }
+//            `basis` whose figure it is (models-store.mjs BASES), `version` the benchmark's, `as_of` its own date where
+//            that is not the document's, and `missing` why any of version, harness, harness_version or effort is null
+//            (models-common.mjs MISSING)
 //   figures  [{ metric, value, unit, currency?, token_class?, caveat?, missing? }], `missing` why its value is null, `caveat`
 //            true where the source marks it as one to be careful with
 //     coding_index          points          coding_index.<part>   points, percent or share: one part of the index
@@ -33,7 +34,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { isMain } from './is-main.mjs';
 import { MAX_BYTES, NO_LICENCE, Refused, licensedDocument, only, refuse } from './models-catalogue.mjs';
 import { MISSING, checkedDir, iso, over, sha256, site, text, time, within } from './models-common.mjs';
-import { BASES, LIFECYCLES, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, unlike, weightsOf } from './models-store.mjs';
+import { BASES, LIFECYCLES, RUN_EXTRAS, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, unlike, weightsOf } from './models-store.mjs';
 import { same } from './queue-store.mjs';
 
 // ---- a document's results --------------------------------------------------------------------------------
@@ -60,9 +61,10 @@ function figureFault(f, local) {
   if (!Number.isFinite(f.value) || f.value < 0 || (f.metric === 'cost_per_task' && !Number.isSafeInteger(f.value))) return 'invalid_value';
   return f.value === 0 && NEVER_ZERO.includes(f.metric) ? 'zero_value' : null;
 }
-function resultFault(r) {
-  if (!within(r, ['publisher', 'release', 'basis', ...DETAILS, 'figures', 'run', 'missing'])) return 'unknown_field';
+function resultFault(r, now) {
+  if (!within(r, ['publisher', 'release', 'basis', ...DETAILS, 'figures', 'run', 'as_of', 'missing'])) return 'unknown_field';
   if (!text(r.publisher) || !text(r.release)) return 'unknown_model';
+  if (r.as_of !== undefined && (!time(r.as_of) || !over(r.as_of, now))) return 'invalid_date';
   if (!BASES.includes(r.basis)) return 'invalid_basis';
   const missing = r.missing ?? {};
   if (!within(missing, DETAILS) || DETAILS.some((k) => (r[k] == null ? !MISSING.includes(missing[k]) : Object.hasOwn(missing, k)))) return 'missing_reason';
@@ -84,7 +86,7 @@ function modelFault(m) {
 // An id made from what a record is, so the same thing imported again is the same record.
 export const idFrom = (...what) => sha256(JSON.stringify(what)).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
 const nameOf = (m) => JSON.stringify([m?.publisher, m?.release]);
-const runKey = (run) => (run ? RUN_FIELDS.map((k) => run[k]) : null);
+const runKey = (run) => (run ? [...RUN_FIELDS.map((k) => run[k]), ...RUN_EXTRAS.filter((k) => run[k] !== undefined).map((k) => `${k} ${run[k]}`)] : null);
 // What makes a result the one it is, of an observation or of the row it came from. One from an archived copy is never
 // the one read from the source itself, whatever the day.
 const resultKey = (o) => [o.model_id, o.route_id, o.source.url, Date.parse(o.as_of), o.basis ?? null, o.metric_version, o.harness, o.harness_version ?? null, o.effort, runKey(o.run), ...(o.source.archive ? ['archived'] : [])];
@@ -133,10 +135,10 @@ export function importBenchmarks(owner, data, { usage, now = Date.now() } = {}) 
       const aside = (list, index, code) => { if (code) set_aside.push({ in: list, index, code }); return !code; };
       d.models.forEach((m, i) => { if (!aside('models', i, modelFault(m) ?? takeModel(s, ever, m, base))) conflicts.add(nameOf(m)); });
       const idOf = new Map(s.models.map((m) => [nameOf(m), m.id]));
-      const rows = d.results.filter((r, i) => aside('results', i, resultFault(r) ?? (conflicts.has(nameOf(r)) || !idOf.has(nameOf(r)) ? 'unknown_model' : null)));
+      const rows = d.results.filter((r, i) => aside('results', i, resultFault(r, now) ?? (conflicts.has(nameOf(r)) || !idOf.has(nameOf(r)) ? 'unknown_model' : null)));
       if (!rows.length) refuse('no_valid_rows');
       kept = rows.length;
-      const next = rows.map((r) => observationsOf(r, idOf.get(nameOf(r)), source, d.as_of, base));
+      const next = rows.map((r) => observationsOf(r, idOf.get(nameOf(r)), source, r.as_of ?? d.as_of, base));
       if (new Set(next.map(([o]) => JSON.stringify(resultKey(o)))).size !== next.length) refuse('duplicate_record');
       const before = new Map(ever.filter((e) => e.table === 'observations').map((e) => [e.record.id, e.record])), at = new Map(s.observations.map((o, i) => [o.id, i]));
       for (const o of next.flat()) {
