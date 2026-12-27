@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: triage on a Claude coding login (DS-1941)
 # layer: L2
+# budget: 250 DS-2062 (106 and 112 CPU s on two CI runs, 2026-12-27, before the admission-model lever's eight triage runs; 209 locally with them, x 1.2)
 # covers: desk/bin/admission-model.mjs desk/bin/triage-checker.mjs desk/bin/triage-claude.mjs desk/bin/triage-hold.mjs desk/bin/triage-tool-check.mjs desk/bin/triage-route.mjs desk/bin/triage.sh desk/bin/intake.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-settings.mjs
 # The real triage.sh, route and admission with a stub claude on PATH: which login, model and read limits
 # each call gets, a usage limit, and a route that cannot run triage as one needs-you item for the repo.
