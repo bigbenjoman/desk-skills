@@ -327,10 +327,14 @@ function currentPark(stateDir, key, question) {
 
 // The patch a Codex worker parked on for the supervisor to publish (codex-worker.mjs `codex_patch`), or
 // null: only from a park file on the question parked on.
-export const codexPatchOf = (stateDir, key, question) => {
-  const p = currentPark(stateDir, key, question).rec?.codex_patch;
+export const codexPatchOf = (stateDir, key, question) => patchIn(currentPark(stateDir, key, question).rec);
+// The same from a park file on any question: the publish step parks the ticket again on a question of its
+// own, and its caller proves the patch is still the one that park is about (pass.mjs publishCodexPatch).
+export const codexPatchUnder = (stateDir, key) => patchIn(readPark(stateDir, key));
+function patchIn(rec) {
+  const p = rec?.codex_patch;
   return p && typeof p === 'object' && typeof p.worktree === 'string' ? p : null;
-};
+}
 
 // The question a worker parked on and nobody has answered yet, or null: its park file's `question`
 // while no answer file sits beside it. A half-written park file is not an error.

@@ -17,7 +17,8 @@
 // not applied) in checksEnv: the worker's own allow-list, with no key or token in it and
 // none of the person's git or gh sign-ins. As a second line, it pushes only while the git config the
 // push runs with reads as it did at the commit (gitConfigDigest), read before any other git command
-// after the checks. And since the sandbox limits writes, not reads, nothing is published whose patch,
+// after the checks. A tracked file the checks rewrote is put back to the commit first (putBack); a new
+// commit or a new file still stops the push. And since the sandbox limits writes, not reads, nothing is published whose patch,
 // file names or final message hold what looks like a key (secretsIn).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -142,6 +143,30 @@ export function patchPaths(wt, { envFiles = [], keep = [], submodules = 'dirty' 
     .split('\0').filter(Boolean)
     .filter((e) => !(e.startsWith('?? ') && kept.has(e.slice(3)) && kept.get(e.slice(3)) === digestOf(join(wt, e.slice(3)))))
     .map((e) => e.slice(3)).filter(Boolean);
+}
+
+// Puts each file the commit `sha` holds, and the worktree has changed, deleted or staged since, back to
+// that commit: a pre-push check that regenerates tracked files rewrites them, and the commit holds all
+// the patch wrote. Nothing is put back while HEAD is another commit, or while anything the commit does
+// not hold is there (a new file, a changed submodule). Hooks off. The caller reads the git config first
+// (gitConfigDigest), since a filter it names runs here.
+//   -> { ok: HEAD is `sha` and nothing differs from it now, back: the paths put back,
+//        left: the paths that stopped it, or would not go back }
+export function putBack(wt, sha, { envFiles = [], keep = [] } = {}) {
+  const now = () => [...new Set(patchPaths(wt, { envFiles, keep, submodules: 'all' }))];
+  const onSha = () => gitOut(wt, 'rev-parse', 'HEAD').trim() === sha;
+  try {
+    const paths = now();
+    const held = new Set(gitOut(wt, 'ls-tree', '-r', '-z', '--full-tree', sha).split('\0')
+      .filter((e) => e && !e.startsWith('160000 ')).map((e) => e.slice(e.indexOf('\t') + 1)));
+    const extra = paths.filter((p) => !held.has(p));
+    if (extra.length || !onSha()) return { ok: false, back: [], left: extra };
+    if (!paths.length) return { ok: true, back: [], left: [] };
+    execFileSync('git', ['-C', wt, '-c', 'core.hooksPath=/dev/null', ...SAFE_GIT, '--literal-pathspecs', 'restore', '--no-recurse-submodules', `--source=${sha}`, '--staged', '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'],
+      { input: paths.join('\0'), stdio: ['pipe', 'ignore', 'pipe'] });
+    const left = now();
+    return { ok: !left.length && onSha(), back: paths.filter((p) => !left.includes(p)), left };
+  } catch { return { ok: false, back: [], left: [] }; }
 }
 
 // The setup files patchPaths leaves out, which `git add` must leave out too.   -> pathspecs to add after `--`
@@ -272,10 +297,11 @@ export function ticketShown(wt, key, rec, opts) {
   return { title: cutText(title ?? plain, 200), criteria: asked === null ? ["(withheld: the ticket's criteria hold what looks like a key)"] : criteria };
 }
 
-// checkPatch's denied paths as a park or a report may show them: a path, or a reason (a link's target),
-// that holds what looks like a key is withheld on its own, and every other one is named in full.
+// Paths, and checkPatch's denied ones, as a park or a report may show them: a path, or a reason (a link's
+// target), that holds what looks like a key is withheld on its own, and every other one is named in full.
+export const pathsShown = (wt, paths, opts) => keysWithheld(wt, paths, '[a path withheld: its name holds what looks like a key, see the worktree]', opts);
 export function deniedShown(wt, denied, opts) {
-  const paths = keysWithheld(wt, denied.map((d) => d.path), '[a path withheld: its name holds what looks like a key, see the worktree]', opts);
+  const paths = pathsShown(wt, denied.map((d) => d.path), opts);
   const whys = keysWithheld(wt, denied.map((d) => d.why), 'its reason is withheld too', opts);
   return paths.map((path, n) => ({ path, why: whys[n] }));
 }
@@ -307,13 +333,16 @@ export const fixCommitMessage = (key, pr, rec) => `fix: ${key} review fix-up on 
 // marker off. Only the ticket's own words: what follows its `## Comments` line is anyone's.
 export const criteriaFrom = (text) => criteria(String(text ?? '').split(/^## Comments$/m)[0]).map((l) => l.replace(/^(?:[#*-]+|\d+[.)])\s+/, ''));
 
-// The draft PR's body (§5 PR body: intro, Changes, Testing), from the ticket's criteria and codex's final message.
-export function prBody({ key, rec, final, paths }) {
+// The draft PR's body (§5 PR body: intro, Changes, Testing), from the ticket's criteria and codex's final
+// message. `back`: the files the pre-push checks rewrote, which putBack put back to the commit.
+export function prBody({ key, rec, final, paths, back = [] }) {
   const said = String(final ?? '').trim() || '(codex left no final message)';
   return [`${key}, coded by ${codedBy(rec)} with codex exec in its sandbox. The desk supervisor checked the patch (no path a worker may not write), committed it, ran the repo's pre-push checks and opened this draft.`,
     ...(rec?.criteria?.length ? ['', `What ${key} asks for:`, '', ...rec.criteria.map((c) => `- ${c}`)] : []),
     '', '### Changes', '', ...paths.map((p) => `- \`${p}\``), '',
-    '### Testing', '', "Codex's final message, as it wrote it (what it changed, the tests it ran and their results):", '',
+    '### Testing', '',
+    ...(back.length ? ["The repo's pre-push checks passed, and rewrote these tracked files as they ran. Each was put back to this commit before the push, so what the checks wrote is not in it:", '', ...back.map((p) => `- \`${p}\``), ''] : []),
+    "Codex's final message, as it wrote it (what it changed, the tests it ran and their results):", '',
     ...said.split('\n').map((l) => `> ${l}`), ''].join('\n');
 }
 
@@ -335,6 +364,13 @@ export const deniedQuestion = (key, denied) => `${key}: its Codex patch touches 
 // The worktree no longer holds the commit the checks passed: the checks ran code the patch can change,
 // which may have committed or written since, so nothing after that commit is pushed unchecked.
 export const configQuestion = (key, sha) => `${key}: its Codex patch was committed at ${String(sha).slice(0, 12)}, but the git config its push would run with has changed since (or could not be read), most likely written by its pre-push checks, so nothing was pushed: check the repo's .git/config and your own git config by hand. Not reached: the push, PR, review and Jira steps`;
-export const movedQuestion = (key, sha, tip) => `${key}: its Codex patch was committed at ${String(sha).slice(0, 12)}, but its worktree has since changed (HEAD ${tip ? String(tip).slice(0, 12) : 'unreadable'}, or files written after it), so nothing was pushed: only the checked commit may be. Not reached: the push, PR, review and Jira steps`;
+// `files`: those putBack would not or could not put back, as pathsShown gives them.
+export const movedQuestion = (key, sha, tip, files = []) => {
+  const what = files.length ? `files that are not as it has them: ${files.slice(0, 10).join(', ')}${files.length > 10 ? `, and ${files.length - 10} more` : ''}` : 'or files written after it';
+  return `${key}: its Codex patch was committed at ${String(sha).slice(0, 12)}, but its worktree has since changed (HEAD ${tip ? String(tip).slice(0, 12) : 'unreadable'}, ${what}), so nothing was pushed: only the checked commit may be. Not reached: the push, PR, review and Jira steps`;
+};
+// The commit, as its first 12 characters, that a park on movedQuestion is about, or null for any other
+// question. Such a park is tried again once only files the commit holds differ from it, or none do.
+export const movedFrom = (question) => /^\S+: its Codex patch was committed at ([0-9a-f]{12}), but its worktree has since changed /.exec(String(question ?? ''))?.[1] ?? null;
 export const sandboxQuestion = (key, version, fault, sha) => `${key}: its Codex patch is committed at ${String(sha).slice(0, 12)}, but ${version || 'codex (its version unreadable)'} cannot run the repo's pre-push checks in its sandbox: ${fault}. Nothing was run unsandboxed or pushed. Not reached: the push, PR, review and Jira steps`;
 export const prePushQuestion =(key, cmd, sha) => `${key}: its Codex patch is committed at ${String(sha).slice(0, 12)}, but the repo's pre-push check \`${cmd}\` failed, so nothing was pushed. Not reached: the push, PR, review and Jira steps`;

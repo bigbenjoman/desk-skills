@@ -135,9 +135,10 @@ check "DS-496 AC2 and the next pass pushes it and requeues it for the steps its 
 mkdir -p "$T/state-rc/parks"
 # The repo's pre-push script, on the default branch (the pass runs that copy, never the worktree's):
 # it fails C-4's branch, kills itself on C-6's, commits on C-7's, and records the token it was given on
-# every other.
+# every other. As a codegen check does, it rewrites the tracked src/c.txt on five branches, and on C-21's
+# leaves a new file until $T/rc-c21-clean is there.
 mkdir -p "$T/rc-other/scripts/desk"
-printf '#!/bin/sh\nb=$(git rev-parse --abbrev-ref HEAD)\n[ "$b" = fix/C-6 ] && kill -9 $$\n[ "$b" = fix/C-7 ] && { echo s > sneak.txt; git add sneak.txt; git -c user.name=x -c user.email=x@x commit -q -m sneak; }\n[ "$b" = fix/C-9 ] && git config desk.sneak "$(git config --global --get user.name || echo no-global)"\n[ "$b" = fix/C-4 ] || { echo "$b ${GH_TOKEN:-unset}" >> "%s"; echo "pre-push: checks passed in 0s"; exit 0; }\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' "$T/rc-prepush-env" > "$T/rc-other/scripts/desk/pre-push.sh"
+printf '#!/bin/sh\nb=$(git rev-parse --abbrev-ref HEAD)\ncase "$b" in fix/C-4|fix/C-9|fix/C-20|fix/C-21|fix/C-22) echo regenerated > src/c.txt ;; esac\n[ "$b" = fix/C-21 ] && [ ! -e "%s" ] && echo n > src/new.txt\n[ "$b" = fix/C-6 ] && kill -9 $$\n[ "$b" = fix/C-7 ] && { echo s > sneak.txt; git add sneak.txt; git -c user.name=x -c user.email=x@x commit -q -m sneak; }\n[ "$b" = fix/C-9 ] && git config desk.sneak "$(git config --global --get user.name || echo no-global)"\n[ "$b" = fix/C-4 ] || { echo "$b ${GH_TOKEN:-unset}" >> "%s"; echo "pre-push: checks passed in 0s"; exit 0; }\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' "$T/rc-c21-clean" "$T/rc-prepush-env" > "$T/rc-other/scripts/desk/pre-push.sh"
 git -C "$T/rc-other" add scripts/desk/pre-push.sh; git -C "$T/rc-other" commit -q -m "the repo's pre-push script"; git -C "$T/rc-other" push -q origin HEAD:main 2>/dev/null
 git -C "$T/repo" fetch -q origin
 codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes uncommitted, and its park
@@ -204,6 +205,17 @@ git init -q "$T/wt/C-13/sub"; echo x > "$T/wt/C-13/sub/x.txt"; git -C "$T/wt/C-1
 codex_park C-14 src/c.txt
 git -C "$T/wt/C-14" add -A; git -C "$T/wt/C-14" -c user.name=x -c user.email=x@x commit -q -m "C-14" -m "Coded by Codex; checked, committed and pushed by the desk supervisor."
 git -C "$T/wt/C-14" push -q origin HEAD:refs/heads/fix/C-14 2>/dev/null; git -C "$T/wt/C-14" rev-parse HEAD > "$T/rc-c14-sha"
+# DS-2000: C-20's checks rewrite a tracked file. C-22 and C-24 were parked for that before desk put such a
+# file back, C-22's park put off by the person; the git config changed since C-24's commit.
+codex_park C-20 src/c.txt
+moved_park() { # <key>: its patch committed by the supervisor, a tracked file rewritten since, parked for it
+  codex_park "$1" src/c.txt
+  git -C "$T/wt/$1" add -A; git -C "$T/wt/$1" -c user.name=x -c user.email=x@x commit -q -m "$1" -m "Coded by Codex; checked, committed and pushed by the desk supervisor."
+  echo regenerated > "$T/wt/$1/src/c.txt"; local s; s=$(git -C "$T/wt/$1" rev-parse HEAD | cut -c1-12)
+  MOVED="$1: its Codex patch was committed at $s, but its worktree has since changed (HEAD $s, or files written after it), so nothing was pushed: only the checked commit may be. Not reached: the push, PR, review and Jira steps"
+  q park "$1" "$MOVED"; }
+moved_park C-22; node "$B/not-now.mjs" add C-22 "$MOVED" >/dev/null
+moved_park C-24; q set C-24 "park.codex_committed=$(git -C "$T/wt/C-24" rev-parse HEAD)" park.codex_config=sha256:another
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
@@ -260,13 +272,25 @@ check "DS-1304 a nested git repository in the patch commits and pushes nothing, 
   '[ "$(git -C "$T/wt/C-13" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-13 >/dev/null && [ "$(field C-13 state)" = "\"parked\"" ] && field C-13 park.question | grep -qF "sub/ (a nested git repository" && [ ! -e "$T/rc-c13-fsmonitor-ran" ]'
 check "DS-1304 a draft opened at this commit by a pass killed before recording it is adopted, not parked" \
   '[ "$(field C-14 state)" = "\"done\"" ] && [ "$(field C-14 result.pr)" = 93 ] && [ "$(field C-14 tracker_by)" = "\"codex\"" ] && [ "$(field C-14 codex_built.n)" = 4 ] && ! grep -q "^pr create.*fix/C-14" "$T/rc-gh.log"'
+# put_back <key>: its checked commit is pushed and open as its PR, without what its checks wrote to src/c.txt.
+put_back() { [ "$(git -C "$T/rc-origin.git" rev-parse "refs/heads/fix/$1")" = "$(git -C "$T/wt/$1" rev-parse HEAD)" ] && [ "$(git -C "$T/rc-origin.git" show "fix/$1:src/c.txt")" = "$1" ] && [ -z "$(git -C "$T/wt/$1" status --porcelain)" ] && [ "$(field "$1" state)" = '"done"' ] && [ "$(field "$1" result.pr)" = 92 ]; }
+check "DS-2000 AC1 AC2 a tracked file the checks rewrote is put back, the checked commit pushed, and its PR names the file" \
+  'put_back C-20 && grep -A3 "rewrote these tracked files" "$T/state-rc/pr-bodies/C-20.md" | grep -qxF -- "- \`src/c.txt\`" && ! grep -q "rewrote these tracked files" "$T/state-rc/pr-bodies/C-1.md"'
+check "DS-2000 AC7 a ticket already parked for it, put off or not, has its checks run again and its commit published" \
+  'put_back C-22 && grep -q "^fix/C-22 " "$T/rc-prepush-env" && grep -qF "rewrote these tracked files" "$T/state-rc/pr-bodies/C-22.md"'
+check "DS-2000 AC5 with the git config changed, nothing is put back or pushed, on a first publish or a parked ticket's" \
+  '[ "$(cat "$T/wt/C-9/src/c.txt")" = regenerated ] && [ "$(cat "$T/wt/C-24/src/c.txt")" = regenerated ] && [ "$(field C-24 state)" = "\"parked\"" ] && field C-24 park.recovery | grep -qF "its git config changed after its commit" && ! grep -q "^fix/C-24 " "$T/rc-prepush-env" && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-24 >/dev/null'
 git -C "$T/repo" config --local --unset desk.sneak
+codex_park C-21 src/c.txt; C7_SINCE=$(field C-7 park.since)
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 4 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
+check "DS-2000 AC4 a new file the checks left pushes nothing, and parks naming it" \
+  '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-21 >/dev/null && [ "$(field C-21 state)" = "\"parked\"" ] && field C-21 park.question | grep -qF "but its worktree has since changed" && field C-21 park.question | grep -qF "files that are not as it has them: src/new.txt)"'
+check "DS-2000 AC3 a ticket parked on a commit its checks made stays on that park, not parked afresh each pass" '[ -n "$C7_SINCE" ] && [ "$(field C-7 park.since)" = "$C7_SINCE" ] && ! grep -qF "C-7: its Codex patch" <<<"$out"'
+check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 6 ]&& [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
 # DS-1718 AC4: a codex whose sandbox command cannot apply the profile runs nothing unsandboxed: it parks
 # naming its version and what it could not apply, and pushes nothing. C-17's codex rejects -P; C-18's
 # sandbox lets the probe's write outside the run's folders through.
-for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do q set "C-$k" state=done; done
+for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 24; do q set "C-$k" state=done; done
 codex_park C-17 src/c.txt
 cat > "$T/stub/codex" <<EOF
 #!/bin/sh
@@ -294,9 +318,12 @@ q set C-18 state=done
 # A pass with under eleven minutes left gives its checks a fractional time left, which Node refuses as a
 # timeout: they run for whole milliseconds, and the patch is pushed.
 codex_park C-19 src/c.txt; cp "$T/stub/codex.ok" "$T/stub/codex"
+# C-21's new file is gone, and its checks leave none now: its park, waiting since, is tried again.
+rm "$T/wt/C-21/src/new.txt"; : > "$T/rc-c21-clean"
 DESK_PASS_LIMIT_MS=540000 node "$B/pass.mjs" >/dev/null 2>&1
 check "DS-1718 a pass with under eleven minutes left runs the checks and pushes" \
   'grep -F "/C-19.pre-push.sh" "$T/rc-sandbox.log" | grep -q "sandbox -P desk-checks" && git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-19 >/dev/null && [ "$(field C-19 state)" != "\"parked\"" ]'
+check "DS-2000 AC7 a ticket parked on a new file is published once that file is gone" 'put_back C-21'
 q set C-19 state=done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex" "$T/stub/codex.ok"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
