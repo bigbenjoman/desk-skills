@@ -64,7 +64,7 @@ const ROLE_WORDS = [
 ];
 
 // A §4 People row's person, by name: "Ben Lavender (bigbenjoman)" is "Ben Lavender".
-export const nameOf = (row) => String(row ?? '').split(/\s*[(,;:]|\s+@|\s+[—–-]\s/)[0].trim();
+export const nameOf = (row) => String(row ?? '').split(/\s*\\?[(,;:]|\s+@|\s+[—–-]\s/)[0].trim();
 // A row naming no one: unset, `none` or a TODO.
 export const unsetRow = (v) => { const s = String(v ?? '').trim(); return !s || E.isNone(s) || /^todo\b/i.test(s); };
 // A row naming the person: `you`, or the person's own name.

@@ -108,7 +108,7 @@ if (prompt === 'Reply with: ok') {
 }
 u.used += 0.001; fs.writeFileSync(usageFile, JSON.stringify(u));
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: a, settings: JSON.parse(fs.readFileSync(val('--settings'), 'utf8')) }) + '\\n');
-say({ type: 'system', subtype: 'init', model: 'claude-' + val('--model') + '-stub', ...(process.env.STUB_NO_EFFORT ? {} : { effort: val('--effort') }) });
+say({ type: 'system', subtype: 'init', model: 'claude-' + val('--model') + '-9-9', ...(process.env.STUB_NO_EFFORT ? {} : { effort: val('--effort') }) });
 if (prompt.includes('FIX')) fs.writeFileSync('src.txt', ${JSON.stringify(`${NEW_LINE}\n`)});
 say({ type: 'result', subtype: 'success', is_error: false, result: 'done', total_cost_usd: 0.01,
   modelUsage: { m: { inputTokens: 10, outputTokens: 20, cacheCreationInputTokens: 30, cacheReadInputTokens: 40 } } });
@@ -189,7 +189,7 @@ t('AC3 trivial lines are no leak', why.trivial, undefined);
 t('AC3 a task with no merge commit cannot be checked, so is refused', /could not be checked: the task records no merge commit/.test(why.nomerge ?? ''), true);
 
 const res = results(out);
-t('AC4 the result records the model the log names', res['good.packet'].ran_at.model, 'claude-opus-stub');
+t('AC4 the result records the model the log names', res['good.packet'].ran_at.model, 'claude-opus-9-9');
 t('AC4 and the effort', res['good.filed'].ran_at.effort, 'medium');
 t('only the packet said FIX, so only it is accepted', `${res['good.filed'].status} ${res['good.packet'].status}`, 'rejected accepted');
 
@@ -204,7 +204,7 @@ t('AC2 the report lists the tasks left out', /## Left out[\s\S]*- nopacket: no p
 // AC4: an init event with no effort leaves it null in the result.
 const noEffort = join(dir, 'out-noeffort');
 r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', noEffort, '--seed', '7'], { STUB_NO_EFFORT: '1' });
-t('AC4 an effort the log does not name is not assumed', JSON.stringify(results(noEffort)['good.filed'].ran_at), '{"model":"claude-opus-stub","effort":null,"why":"the session\'s log names no effort"}');
+t('AC4 an effort the log does not name is not assumed', JSON.stringify(results(noEffort)['good.filed'].ran_at), '{"model":"claude-opus-9-9","effort":null,"why":"the session\'s log names no effort"}');
 
 // No task with a packet: nothing starts.
 const lone = join(dir, 'lone');
