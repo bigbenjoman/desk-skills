@@ -353,15 +353,24 @@ export function promotionTicketed(fails, taken, tickets) {
 // `promotion.repair`, kept while a check try of the promotion PR, or the repair ticket its checks are left to, is
 // running or due, and until the checks it was for have run again at the head it pushed: { pr, checks, held?,
 // waiting? }, `held` why the try cannot start, which the person clears, and `waiting` the head whose checks it
-// waits on and since when. What to keep of `rec` on PR `v` ({ pr, state, head, checks }) read at `at` with none of its checks red, or null: it stands while its
-// try is live, then while one of its checks has not reported or not finished there, for PENDING_LIMIT_MS at most.
-export function repairPending(rec, v, { live = false, at }) {
+// waits on and since when.
+// What to keep of `rec` on PR `v` ({ pr, state, head, checks }) read at `at`, or null: the checks the live try is
+// for (`live`, by name), and those that have not reported or not finished there, for PENDING_LIMIT_MS at most.
+export function repairPending(rec, v, { live = [], at }) {
   if (!rec || v?.state !== 'OPEN' || rec.pr !== v.pr) return null;
-  const { pr, checks } = rec;
-  if (live) return { pr, checks };
   const finished = (n) => { const mine = v.checks.filter((c) => c.name === n); return mine.length > 0 && mine.every((c) => String(c.status ?? '').toLowerCase() === 'completed'); };
+  const checks = rec.checks.filter((n) => live.includes(n) || !finished(n));
+  if (!checks.length) return null;
+  if (checks.some((n) => live.includes(n))) return { pr: rec.pr, checks };
   const waiting = rec.waiting?.head === v.head ? rec.waiting : { head: v.head, since: at };
-  return checks.every(finished) || Date.parse(at) - Date.parse(waiting.since) >= PENDING_LIMIT_MS ? null : { pr, checks, waiting };
+  return Date.parse(at) - Date.parse(waiting.since) >= PENDING_LIMIT_MS ? null : { pr: rec.pr, checks, waiting };
+}
+// The record to write: the checks a try or the repair ticket takes on now (`now`), with those of `rec` still
+// pending (repairPending) that neither they nor the person's record (`red`) name. null for none.
+export function repairRecord(rec, v, { now = [], red = [], ...opts }) {
+  const rest = rec && { ...rec, checks: rec.checks.filter((n) => !now.includes(n) && !red.includes(n)) };
+  const pending = repairPending(rest, v, opts);
+  return now.length ? { ...pending, pr: v.pr, checks: [...now, ...(pending?.checks ?? [])] } : pending;
 }
 // The checks batch `q`'s promotion PR has in hand, by name: its repair's (`repair`), and those left to the
 // person as its one `promotion:<n>` item (`red`). A child held on them waits on that, and is no item of its own.

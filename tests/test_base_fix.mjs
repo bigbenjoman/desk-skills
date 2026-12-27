@@ -1,7 +1,8 @@
 // suite: base conflict fix (a batch base in conflict with the default branch goes to a worker, twice)
 // layer: L1
-import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, promotionTicketed, repairPending, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
+import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, promotionTicketed, repairPending, repairRecord, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
 import { epicDue, epicCarry } from '../desk/bin/batch-state.mjs';
+import { repairLine } from '../desk/bin/pass/promotion-checks.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -239,7 +240,17 @@ t('DS-786 the check task parks on a check no change on the base clears, and neve
   const at = '2026-12-27T10:00:00.000Z', later = (h) => new Date(Date.parse(at) + h * 3_600_000).toISOString();
   const stands = (v, o = {}, r = rec) => repairPending(r, v, { at, ...o }) != null;
   t('DS-2014 AC4 a repair stands while its check has yet to finish, or to report at the head pushed', [pr(['tests', 'queued']), pr(), pr(['lint', 'completed']), pr(['tests', 'completed'], ['lint', 'queued']), { ...pr(['tests', 'queued']), pr: 401 }].map((v) => stands(v)).join(), 'true,true,true,false,false');
-  t('DS-2014 AC4 and while its worker is live', stands(pr(['tests', 'completed']), { live: true }), true);
+  t('DS-2014 AC4 and while its worker is live', stands(pr(['tests', 'completed']), { live: ['tests'] }), true);
+  // Two repairs at once: `tests` with the repair ticket, `budget` with the check try, which has pushed.
+  const two = { pr: 400, checks: ['budget', 'tests'] }, again = pr(['tests', 'completed'], ['budget', 'in_progress']), over = pr(['tests', 'completed'], ['budget', 'completed']);
+  const kept = (r, v, o) => { const k = repairRecord(r, v, { at, ...o }); return k && `${k.checks.join('+')}${k.waiting ? ` since ${k.waiting.since}` : ''}`; };
+  t('DS-2014 AC4 the try\'s check stands while it runs again, beside the one the repair ticket has', kept(two, again, { now: ['tests'] }), `tests+budget since ${at}`);
+  t('DS-2014 AC4 and while its worker is live', kept(two, over, { now: ['tests'], live: ['budget'] }), 'tests+budget');
+  t('DS-2014 its six hours are counted from the first pass that waits, the ticket\'s check staying', kept(repairRecord(two, again, { now: ['tests'], at }), again, { now: ['tests'], at: later(6) }), 'tests');
+  t('DS-2014 AC4 a check still running stands beside one left to the person', kept(two, again, { red: ['tests'] }), `budget since ${at}`);
+  t('DS-2014 AC5 a finished check nobody is repairing is dropped, beside a live try too', [kept(two, over, { now: ['tests'] }), kept(two, over, { live: ['budget'] }), kept(two, over, {}), kept(null, again, { now: ['tests'] }), kept(null, again, {})].join(), 'tests,budget,,tests,');
+  const line = (checks, o) => repairLine({ pr: 400, checks }, { head: 'abcdef0123456789', ticketed: [], ticket: 'base-red-x', live: [], last: { try: 1 }, ...o });
+  t('DS-2014 AC4 the pass says who has each check', line(['tests', 'budget', 'lint', 'types'], { ticketed: ['tests'], live: ['budget'] }), 'promotion PR #400: tests is with repair ticket base-red-x; budget is with check try 1 of 2; lint, types run again at abcdef012345');
   const waits = repairPending({ ...rec, held: 'x' }, pr(), { at });
   t('DS-2014 what it waits on is kept from the first pass that waits, and no longer says it cannot start', JSON.stringify([waits, repairPending(waits, pr(), { at: later(5) })]), JSON.stringify(Array(2).fill({ ...rec, waiting: { head: 'n', since: at } })));
   t('DS-2014 a check that never reports or finishes holds it six hours at one head, not for good', [stands(pr(), { at: later(6) }, waits), stands(pr(['tests', 'queued']), { at: later(6) }, waits), stands({ ...pr(), head: 'm' }, { at: later(6) }, waits)].join(), 'false,false,true');
