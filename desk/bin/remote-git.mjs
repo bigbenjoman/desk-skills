@@ -45,13 +45,15 @@ export const setGitStop = (why) => { stop = { why, at: Date.now(), reading: fals
 // execFileSync, bounded when it reaches a remote. A call that ran out, or was not tried because one
 // already had, throws with `unreached: true`: it got no answer, so it says nothing about the remote's.
 // While the repository's git stop is set, a git call throws with `stopped: true` and runs nothing.
+// With `alone`, a call to another repository's remote: bounded by its caller's `timeout`, and neither
+// refused for a remote that hung earlier nor the reason a later call is.
 export function execGit(cmd, args, opts = {}) {
   if (cmd === 'git') {
     const why = gitStop();
     if (why) throw Object.assign(new Error(`git not run: ${why}`), { stdout: '', stderr: `git not run: ${why}`, stopped: true });
   }
   const sub = remoteSub(cmd, args);
-  if (!sub) return execFileSync(cmd, args, opts);
+  if (!sub || opts.alone) return execFileSync(cmd, args, opts);
   const unreached = (message) => Object.assign(new Error(message), { stdout: '', stderr: '', unreached: true });
   if (hung) throw unreached(`not tried: ${hung}`);
   const ms = sub === 'push' ? PUSH_GIT_MS : REMOTE_GIT_MS;

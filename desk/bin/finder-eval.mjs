@@ -49,7 +49,8 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { FILE_SAFE, USD, claudeArgs, readRun } from './skill-eval.mjs';
-import { parseFindings, reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
+import { reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
+import { parseFindings } from './seat-answer.mjs';
 import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
 import { sampleOf } from './bench-replay.mjs';
 import { armEnv, both, secretDenies } from './bench.mjs';
@@ -192,7 +193,7 @@ export function refutePrompt(findings) {
 }
 
 // ---- reading answers -----------------------------------------------------------------------------
-// A seat's FINDING blocks are read by bench-arm2.mjs parseFindings, the one parser of that format.
+// A seat's FINDING blocks are read by seat-answer.mjs parseFindings, the one parser of that format.
 
 // The refuter's verdict per finding id (1-based), bold, backticked, quoted, a list item or a heading read
 // like a bare line; null for one it gave none.

@@ -18,8 +18,8 @@ import { refusedIn } from '../health.mjs';
 import { slowHold, slowWhy } from '../codex-holds.mjs';
 import { codexReading } from '../codex-usage.mjs';
 import { GO, KIND_LABEL, aKind, accountOf, goModelCommand, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
-import { VERCEL_TOKEN_PASS, servesModel } from '../endpoint-subscriptions.mjs';
-import { subVendor } from '../machine.mjs';
+import { VERCEL_TOKEN_PASS, isEndpointKind, servesModel } from '../endpoint-subscriptions.mjs';
+import { subVendor, vendorKind } from '../machine.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { turnBack } from './ctx.mjs';
@@ -159,7 +159,12 @@ export function movedPick(ctx, moved) {
 export function recordedPick(ctx, gate, key) {
   const label = subTitle(gate.sub);
   if (gate.kind === 'limit') { recordedWait(ctx, key, `waits for ${label}, which is ${gate.why}`, goHold(gate)); return null; }
-  if (gate.why) { ctx.personStall(`${key}: its next session runs on ${label}, where it started, which ${gate.kind === 'start' ? 'cannot start it' : 'refuses its key'}: ${gate.why}; it waits until that is put right`); return null; }
+  if (gate.why) {
+    const why = `its next session runs on ${label}, where it started, which ${gate.kind === 'start' ? 'cannot start it' : 'refuses its key'}: ${gate.why}`;
+    turnBack(ctx, key, `no login could start a new session: ${why}`);
+    ctx.personStall(`${key}: ${why}; it waits until that is put right`);
+    return null;
+  }
   const pick = goPick(ctx, gate);
   return pick && { ...pick, recorded: key, line: `${pick.line} (where its ticket started)` };
 }
@@ -239,6 +244,10 @@ export const taskPick = (ctx) => repoLogin(ctx);
 export const taskLogin = (ctx) => (ctx.repoSub?.codex ? ctx.ownLogin : ctx.REPO_LOGIN) ?? null;
 // Starts, retries and later stages use the configured route. A legacy Fable try cannot start.
 export const startPick = (ctx, { fable = false } = {}) => fable ? null : repoLogin(ctx);
+// The login a session started from an interrupted Codex build's checkpoint runs on (checkpoint.mjs). A
+// Codex worker starts only a build from Stage 0, so on a Codex repo it is the pass's own login, and only
+// where the owner's approval names that login; any other pick is refused at the start.
+export const checkpointPick = (ctx, checkpoint) => (ctx.repoSub?.codex && checkpoint?.approved?.to && checkpoint.approved.to === ctx.ownLogin.name ? ownPick(ctx) : repoLogin(ctx));
 // The login a local start runs on once resumeRound has said at which stage it starts: a round asked for
 // as a later stage (startPick `later`) on a Codex repo took the pass's own login, and one sent back to
 // Stage 0 (`stage` null: its worktree not kept, or its resume file refused) is a fresh build, which is
@@ -344,10 +353,11 @@ function preflightOnce(ctx, key, wt, workerEnv, drawnFinder) {
 // run on another login, so `ctx.noLoginWhy` stays unset and a signed-out login is still said.
 export function goResumeHitLimit(ctx, t, cost, go, why = null) {
   ctx.logPreflight(t.key, cost, { resume: true });
-  const wait = `${t.key}: waits for ${go.label}, whose preflight was refused at its usage limit (${why ?? 'no reason given'})`;
-  ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: ${wait}`));
+  const wait = `waits for ${go.label}, whose preflight was refused at its usage limit (${why ?? 'no reason given'})`;
+  turnBack(ctx, t.key, `the usage limit was met this pass: its session ${wait}`);
+  ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: ${t.key}: ${wait}`));
   recordHold(ctx, goRefused(ctx, go));
-  ctx.sayWait('usage-reset', wait);
+  ctx.sayWait('usage-reset', `${t.key}: ${wait}`);
 }
 // A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
@@ -385,7 +395,12 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null, go = null, 
 // login. `run(vars)` runs the preflight with a login's spawn variables.
 // -> { pre, pick, wait, noLogin }: the preflight and the login it ran on, and why the session waits
 // (null unless the usage limit refused it), naming the login that holds it.
+// A login whose shared account another computer owns starts nothing (poolWhy): `pool` true, with no
+// preflight run, and only that session waits, with that as its reason for the why-idle line (turnBack).
 export function limitPreflight(ctx, key, pick, run) {
+  const pool = poolWhy(ctx, pick);
+  if (pool) turnBack(ctx, key, pool);
+  if (pool) return { pre: NOT_RUN, pick, wait: pool, pool: true };
   const goWhy = goWaitWhy(ctx, pick);
   if (goWhy) return { pre: NOT_RUN, pick, wait: goWhy };
   const pre = run(pick.vars);
@@ -406,6 +421,19 @@ export function limitPreflight(ctx, key, pick, run) {
   if (!pre.limit) return { pre, pick, wait: null };
   preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails);
   return { pre, pick, wait: `its preflight was refused at ${limitName(pre.limitDetails?.type)} on login ${pick.login.name}` };
+}
+// Why no session may start on `pick` ({ login, email, go, codex }, a pick or a session's own login): another
+// computer owns the account it spends (pool-owner.mjs, through `ctx.poolHeld(sub)`), or null. A Go session
+// recorded with no email spends the account of the subscription with its key file, whichever endpoint
+// provider's that is.
+export function poolWhy(ctx, { login, email = null, go = null, codex = null }) {
+  const goSub = () => {
+    const row = (ctx.subs ? numbered(ctx.subs).find((x) => isEndpointKind(x.tool) && x.dir === go.key_file) : null) ?? null;
+    return { tool: row?.tool ?? vendorKind(subVendor(go)), name: go.name, dir: go.key_file, account: email ?? row?.account ?? null };
+  };
+  const sub = go ? goSub() : codex ? { tool: 'codex', name: codex.name, dir: codex.folder }
+    : { ...login, account: email ?? login.account ?? null };
+  return ctx.poolHeld?.(sub) ?? null;
 }
 // A Codex start whose preflight met a hold after slow starts, begun since codexPick read none: new work
 // waits for it to lift, with nothing failed.   -> why it waits, or null

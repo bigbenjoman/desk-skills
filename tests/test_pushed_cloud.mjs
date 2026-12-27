@@ -90,6 +90,9 @@ const { threw, calls } = withNoIo(() => {
   t('AC3 it takes a cloud session, not a local slot', j(h.filter((a) => /^take-/.test(a.type)).map((a) => a.type)), j(['take-cloud-slot']));
   t('AC2 its placement line says it chose the cloud and why', placeOf(h).why,
     'no local slot is free and a cloud session is (3 of 4 running, §3b "Cloud sessions at once"), and `feat/H` is pushed with nothing unpushed, so its handoff runs in a new cloud session from it (§3b "Cloud for pushed handoffs and fix tries")');
+  READS.busy = { why: 'its last session may still write to its branch', cause: 'step' };
+  t('DS-1870 AC1 a handoff bound for the cloud waits for what is left of the last session here, taking no cloud session', j([handoff('H'), fixTry('F')].map((tk) => run(tk, clean)).map((as) => [last(as).type, as.some((a) => /^take-/.test(a.type))])), j([['skip', false], ['skip', false]]));
+  READS.busy = null;
   const f = run(fixTry('F'), clean);
   t('AC3 opted in, local full, cloud free, pushed: the fix try starts in a cloud session', last(f).how, 'cloud');
   t('AC3 its place makes the ticket its PR\'s cloud ticket, as the conflict route does', j([placeOf(f).where, placeOf(f).cloudFix, placeOf(f).pushed]), j(['cloud', 'new', true]));

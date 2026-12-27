@@ -34,7 +34,7 @@ const limitName = (type) => (type === 'seven_day_overage_included' ? 'separate 7
 const STAGE_WAIT = { resume: 'a resumed session stays on its own subscription', fix: 'a fix waits for it', 'go-only': 'only OpenCode Go can carry this work on', handoff: 'a handoff waits for it', 'later-stage': 'a later stage waits for it', 'open-pr': 'work on an open PR waits for it' };
 const REASON = {
   pacing: 'Held to slow its subscription’s use', memory: 'This Mac is short of memory', load: 'This Mac is busy', lock: 'Another job holds the lock it needs', maintenance: 'The maintenance window is open',
-  budget: 'The batch’s budget is spent', config: 'The repo’s settings hold every start', 'spawn-hold': 'Every start is on hold', 'github-budget': 'GitHub’s request allowance is low', base: 'Its base branch is failing',
+  budget: 'The batch’s budget is spent', config: 'The repo’s settings hold every start', 'spawn-hold': 'Every start is on hold', pool: 'Another computer owns its shared account','github-budget': 'GitHub’s request allowance is low', base: 'Its base branch is failing',
   slots: 'Every slot in its batch is taken', 'machine-cap': 'This Mac runs as many workers as it may', 'repo-cap': 'Its repo runs as many workers as it may', 'cloud-slots': 'Every cloud slot is taken',
   priority: 'A higher priority goes first', collision: 'Another ticket is changing the same files', worktree: 'Its worktree is in use', 'test-lock': 'The queue for the test lock is full', 'no-login': 'No subscription could start it',
   'login-hold': 'Codex is resting after slow starts', preflight: 'Its checks before starting failed', 'spawn-refused': 'Its start was refused', 'setup-failed': 'Its worktree couldn’t be set up', question: 'It waits for your answer',

@@ -109,9 +109,20 @@ export function advanceCloud(ctx, t) {
     return;
   }
   if (!pr) {
-    if (cloudNudged(ctx, t, c, where)) return;
-    const since = `${wallTime(Math.max(0, Date.now() - Date.parse(c.started)) || 0)} since it started`;
-    const stuck = cloudStuck(ctx, t, c);
+    // A session whose login is at a limit cannot work until that login's reset: it is sent nothing, parked
+    // or called stuck before then, since the requeue those lines name starts it on the login new work uses.
+    // The reset is kept (`cloud.held_until`), and its waits run from it (sinceLift).
+    const hold = ctx.cloudLoginHold(c);
+    const heldUntil = hold?.until ?? liftedAt(c.held_until);
+    if (!DRY && c.held_until !== heldUntil) q('set', t.key, `cloud=${JSON.stringify({ ...c, held_until: heldUntil })}`);
+    if (hold) {
+      sayWait('usage-reset', `${t.key}: cloud session ${where} has no PR yet, and its ${hold.why}, so it waits for that reset: neither nudged nor parked until then`);
+      return;
+    }
+    const waits = sinceLift({ ...c, held_until: heldUntil });
+    if (cloudNudged(ctx, t, c, where, waits)) return;
+    const since = `${wallTime(Math.max(0, Date.now() - Date.parse(c.started)) || 0)} since it started${waits.lifted ? '; its login was at a limit, and its waits run from that limit\'s reset' : ''}`;
+    const stuck = cloudStuck(ctx, t, waits);
     const causes = ['stopped on an error',
       ...(c.env ? [`stopped as started outside cloud environment ${c.env} (it ends "wrong cloud environment")`] : []),
       ...(c.desk ? [`stopped as it could not build desk release ${c.desk.slice(0, 12)} (it ends "${DESK_NOT_BUILT}")`] : [])]; // cut-ok: a sha
@@ -134,7 +145,7 @@ export function advanceCloud(ctx, t) {
   }
   // `kept` holds a fix try out to the session while the PR is read again next pass (a scrub); `cloud`,
   // which the ticket keeps once it is done or parked on the PR, has none out.
-  const { unfinished: _was, ...kept } = c;
+  const { unfinished: _was, held_until: _held, ...kept } = c;
   const { fix: _fix, ...settled } = kept;
   const cloud = { ...settled, pr_at: c.fix ? c.pr_at ?? pr.createdAt : pr.createdAt };
   const got = shOut('gh', ['pr', 'view', String(pr.number), '--repo', GH_REPO, '--json', 'body,commits,comments,baseRefName,headRefName,author,title,headRefOid'], { proven: true });
@@ -242,7 +253,7 @@ export function advanceCloud(ctx, t) {
 // session (cloudFixRoute 'new'). A PR merged or closed meanwhile ends the ticket on it, done, its try
 // finished by its PR's status read.
 export function cloudFixPr(ctx, t, c, where) {
-  const { dry: DRY, GH_REPO, q, report, shOut, addDisputes, UNREADS } = ctx;
+  const { dry: DRY, GH_REPO, q, report, shOut, sayWait, addDisputes, UNREADS } = ctx;
   const f = c.fix;
   const label = tryLabel(f);
   const got = shOut('gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', 'number,state,headRefOid,headRefName,title,url,createdAt,comments,reviews'], { proven: true });
@@ -269,12 +280,32 @@ export function cloudFixPr(ctx, t, c, where) {
   const given = cloudFixWait(cloudEtaOf(ctx, t));
   const reply = cloudFixReply({ comments: v.comments, reviews: v.reviews, opener: c.opener, since: f.sent_at });
   const replied = reply ? `, its last reply at ${reply}` : '';
-  const waited = Date.now() - Date.parse(reply ?? f.sent_at);
+  // A session whose login is at a limit cannot work until that login's reset, so its window starts over
+  // there: the reset is kept on the try (`fix.held_until`) whenever a pass finds the login at its limit,
+  // within the window or past it, and the wait is measured from it once it has passed (from the pass that
+  // found the limit gone, where it lifted before it: liftedAt). Otherwise the first pass after the reset
+  // would hand the try on.
+  const now = Date.now();
+  const hold = ctx.cloudLoginHold(c);
+  const heldUntil = hold?.until ?? liftedAt(f.held_until, now);
+  if (heldUntil !== f.held_until && !DRY) q('set', t.key, `cloud=${JSON.stringify({ ...c, fix: { ...f, held_until: heldUntil } })}`);
+  const lifted = hold ? NaN : Date.parse(heldUntil ?? '');
+  const last = Date.parse(reply ?? f.sent_at);
+  const sinceLift = Number.isFinite(lifted) && !(lifted < last);
+  const waited = now - (sinceLift ? lifted : last);
   if (!(waited > given)) {
-    report.quiet.push(`${t.key}: its ${label} is out to cloud session ${where}, no push to PR #${f.pr} yet (${wallTime(Math.max(0, Date.now() - Date.parse(f.sent_at)) || 0)} since it was sent${replied})`);
+    const back = sinceLift ? `; its login's limit lifted ${wallTime(waited)} ago, and its window runs from there` : '';
+    report.quiet.push(`${t.key}: its ${label} is out to cloud session ${where}, no push to PR #${f.pr} yet (${wallTime(Math.max(0, now - Date.parse(f.sent_at)) || 0)} since it was sent${replied}${back})`);
     return null;
   }
-  const quiet = reply ? `no push to PR #${f.pr} and no reply in ${wallTime(waited)} since its last reply` : `no push to PR #${f.pr} and no reply in ${wallTime(waited)}`;
+  const quiet = sinceLift ? `no push to PR #${f.pr} and no reply in ${wallTime(waited)} since its login's limit lifted`
+    : reply ? `no push to PR #${f.pr} and no reply in ${wallTime(waited)} since its last reply` : `no push to PR #${f.pr} and no reply in ${wallTime(waited)}`;
+  // A session quiet because its login is at a limit waits for that login's reset: a new writer would run
+  // on another Claude login.
+  if (hold) {
+    sayWait('usage-reset', `${t.key}: its ${label} out to cloud session ${where} has ${quiet}, but its ${hold.why}, so it waits for that reset rather than going to a new writer`);
+    return null;
+  }
   if (DRY) { report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet} (dry run: nothing recorded)`); return null; }
   // Counted gone: queued again with the try kept, so the next pass routes it to a new cloud session, or
   // a local worker as placement says. The head it was abandoned at is kept, so a push from it after this
@@ -349,9 +380,24 @@ export function cloudUnfinished(ctx, t, c, pr, view, mark, where) {
   const last = (view.commits ?? []).at(-1);
   const head = view.headRefOid ?? last?.oid ?? null;
   const pushedAt = last?.committedDate ?? last?.authoredDate ?? pr.createdAt ?? null;
-  const d = cloudIdle({ prior: c.unfinished ?? null, pr: pr.number, head, pushedAt, checks });
+  // A session whose login is at its limit could not answer its last follow-up: the reset is kept
+  // (`unfinished.held_until`) whenever a pass finds it so, within the follow-up's wait or past it. Once
+  // that limit has lifted, the follow-up is counted unsent, so it is sent again and the session has its
+  // full wait on its own login before it is moved. No hold here means lifted, never just unread:
+  // cloudLoginHold holds to the kept reset while no recent reading shows the limit gone.
+  const hold = ctx.cloudLoginHold(c);
+  const { held_until: heldUntil, ...was } = c.unfinished ?? {};
+  const prior = !c.unfinished ? null : heldUntil && !hold ? { ...was, sent: Math.max(0, (Number(was.sent) || 0) - 1) } : c.unfinished;
+  const d = cloudIdle({ prior, pr: pr.number, head, pushedAt, checks });
+  if (hold) d.record.held_until = hold.until;
   const keep = (record) => q('set', t.key, 'stage=cloud', `branch=${pr.headRefName}`, `cloud=${JSON.stringify({ ...c, unfinished: record })}`);
   const idle = `idle since ${d.record.pushed_at ?? 'its PR opened'}`;
+  if (hold && d.act === 'park') {
+    // Idle at its login's limit: it waits for that reset, since a local worker would run on another login.
+    if (!DRY && c.unfinished?.held_until !== hold.until) keep(d.record);
+    sayWait('usage-reset', `${t.key}: cloud session ${where} left PR #${pr.number} unfinished (${mark}) and is ${idle}, but its ${hold.why}, so it waits for that reset rather than moving to this computer`);
+    return;
+  }
   if (d.act === 'park') {
     // No fix try is out to the session any more: the ticket goes on in a local worker.
     const { unfinished: _u, fix: _f, ...rest } = c;
@@ -410,6 +456,22 @@ function branchPushedAt(ctx, t, { strict = false } = {}) {
   return strict && head.startsWith('ERROR: ') && !/\(HTTP 404\)/.test(head) ? undefined : null;
 }
 
+// A kept reset `heldUntil` as a pass that finds its limit gone keeps it: `now` where that is before the
+// reset, so every later pass counts the session's wait from the one moment it lifted; else as it was.
+const liftedAt = (heldUntil, now = Date.now()) => (Date.parse(heldUntil ?? '') > now ? new Date(now).toISOString() : heldUntil);
+
+// Cloud record `c` as the waits of a session with no PR read it. Where its login was at a limit that has
+// lifted (`held_until`, liftedAt's), it reads as started then, and a nudge or retry sent before then as
+// unsent, since the session could not answer it: each wait runs in full on its own login. For reading
+// only: what is recorded is `c`.
+//   -> c, or a copy with `started` moved, any earlier nudged_at and retried_at dropped, and `lifted` true
+function sinceLift(c) {
+  const lifted = Date.parse(c.held_until ?? '');
+  if (!(lifted > Date.parse(c.started ?? ''))) return c;
+  const after = (at) => (Date.parse(at ?? '') >= lifted ? at : undefined);
+  return { ...c, started: new Date(lifted).toISOString(), nudged_at: after(c.nudged_at), retried_at: after(c.retried_at), lifted: true };
+}
+
 // issue-1974: a cloud session with no PR that the orchestrator names idle (--cloud-idle) and that has
 // pushed nothing to origin: one nudge once §3b "Nudge an idle cloud session after (minutes)" has passed
 // since its start, then, still idle with nothing pushed a window after it, parked for the person as a
@@ -417,7 +479,8 @@ function branchPushedAt(ctx, t, { strict = false } = {}) {
 // (abandonCloud), so a requeue starts it again in a new session (cloud-worker.mjs cloudIdleNudge). The
 // branch is read from GitHub only once the window has passed. -> true where it acted or waits on its
 // nudge, so the ETA retry (cloudStuck) sends nothing beside it; false leaves the session to that.
-function cloudNudged(ctx, t, c, where) {
+// `waits` is `c` as its windows are counted (sinceLift).
+function cloudNudged(ctx, t, c, where, waits) {
   const { E, state: STATE, dry: DRY, q, report, cloudEnv, CLOUD_IDLE } = ctx;
   if (!CLOUD_IDLE.size) return false;
   let others = [];
@@ -430,7 +493,7 @@ function cloudNudged(ctx, t, c, where) {
     if (ctx.nudgeWindow.bad) report.quiet.push(ctx.nudgeWindow.bad);
   }
   const { nudgeWindow } = ctx;
-  const args = { started: c.started, nudged: c.nudged_at ?? null, windowMs: nudgeWindow.ms };
+  const args = { started: waits.started, nudged: waits.nudged_at ?? null, windowMs: nudgeWindow.ms };
   if (!cloudIdleNudge(args)) return false;
   const mins = `${Math.round(nudgeWindow.ms / 60_000)} min`;
   const branch = t.branch ?? 'its branch';
@@ -469,7 +532,8 @@ function cloudNudged(ctx, t, c, where) {
 // Whether a cloud session with no PR may be stuck (cloud-worker.mjs cloudStall): past its ETA with no
 // push for half that ETA, so it is sent one retry follow-up (`retry`), or, once one was sent, past its
 // start plus its ETA plus half that again with no push since. The branch is read from GitHub only once
-// that time has passed. -> { retry, why, margin }, or null
+// that time has passed. `c` is its record as its waits are counted (sinceLift).
+// -> { retry, why, margin }, or null
 export function cloudStuck(ctx, t, c) {
   const { state: STATE } = ctx;
   const eta = cloudEtaOf(ctx, t);
@@ -481,7 +545,7 @@ export function cloudStuck(ctx, t, c) {
   if (!s) return null;
   const was = eta.from === 'estimate' ? 'its saved estimate' : `the typical slot time for its size (${sizeOf(STATE, t.key)})`;
   const pushed = lastPush ? `no push to ${t.branch} since ${lastPush}` : `nothing pushed to ${t.branch ?? 'its branch'}`;
-  return { retry: s.retry, margin: s.margin, why: `${pushed}, past its ETA of ${wallTime(eta.ms)} from its start (${was})${s.retry ? '' : ` plus ${wallTime(s.margin)}`}` };
+  return { retry: s.retry, margin: s.margin, why: `${pushed}, past its ETA of ${wallTime(eta.ms)} from its ${c.lifted ? 'login\'s limit lifting' : 'start'} (${was})${s.retry ? '' : ` plus ${wallTime(s.margin)}`}` };
 }
 
 // Removes from cloud PR `pr` (its `view`, gh pr view --json body,commits,comments,baseRefName,headRefName,author)

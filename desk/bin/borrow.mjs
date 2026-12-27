@@ -321,7 +321,7 @@ export function claimLive(c, now = Date.now()) {
 //   ceiling   the machine's memory ceiling (machineCeiling), or null: with one, each running worker
 //             counts its repo's weight against it as well as one against the cap, and both must hold
 //   weight    this repo's workerWeight; weightOf another repo's GB per worker by its slug
-//   sideOf    another repo's running blind audits and shadow reviews by its slug, which belong to no
+//   sideOf    another repo's running blind audits, shadow reviews and claimed runs by its slug, which belong to no
 //             batch's queue: counted once per repo (none where `running` covers it, `slug` this repo's,
 //             or where a queue of it cannot be read and its cap already stands for all it runs)
 // -> { room, line }   room is Infinity with no machine total
@@ -382,7 +382,7 @@ const rebootWaiting = (t, reboot) => t.resume === 'reboot' && !!rebootReady(t, {
 const isReady = (t, held, reboot) => readyToStart(t) && !startsInCloud(t) && held?.[t.key] !== 'collision' && !rebootWaiting(t, reboot);
 // The causes of a pass's hold on every spawn (pass/report.mjs holdOf) that a free slot or memory lifts:
 // a batch held by any other (a budget, a grant, its base, the test lock) cannot take the slots it claims.
-export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'load', 'repo-cap']);
+export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'load', 'pressure', 'repo-cap']);
 const startsNothing = (q) => { const h = q.pass?.hold; return !!h && typeof h === 'object' && !CAP_HOLDS.has(h.cause); };
 // A base conflict or failing-check fix the pass will start (base-fix.mjs startDue) is ready work for the
 // batch like a ticket, and the one its other tickets wait behind. Without it a batch whose every ticket

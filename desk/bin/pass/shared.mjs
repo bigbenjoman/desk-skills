@@ -683,12 +683,14 @@ const heldAtFront = (t) => (syncStart(t) ? 'as the sync try of the PR next to me
 //   slots(t, ahead, {ticketSlots, localSlots, attempts}) -> the slots decideSpawn reads for t
 //   priorityExempt(t)  whether a priority hold may hold t: never a resume, a handoff or a fronted start
 //   verdict(t, v)      record the loop's verdict on t: a fronted start not started is passed over
+//   gaveBack(key)      that ticket's start was held and its slot given back: a swap it made is undone
 //   settle(running)    once the ticket last given a local start verdict is running (in `running`): the
 //                      lines naming each fronted start passed over before it, and they are cleared; one
 //                      that never ran (a preflight or its memory share refused) leaves them for the next
 export function frontSlotLedger({ slotless = () => false } = {}) {
   let swaps = 0;
   let swapping = false;
+  let swapped = null;
   const passed = new Map();
   let taker = null;
   const pendingAhead = (t, ahead) => ahead.filter((x) => x.key !== t.key && (toResume(x) || toHandoff(x)) && !slotless(x)).length;
@@ -709,10 +711,16 @@ export function frontSlotLedger({ slotless = () => false } = {}) {
     priorityExempt: (t) => toResume(t) || toHandoff(t) || frontFirst(t),
     verdict(t, v) {
       const local = v?.type === 'start' && v.how !== 'cloud' && v.how !== 'send';
-      if (local && swapping) swaps += 1;
+      swapped = local && swapping ? t.key : null;
+      if (swapped) swaps += 1;
       swapping = false;
       if (frontFirst(t) && v?.type !== 'start') passed.set(t.key, { t, why: frontHeldWhy(v) });
       if (local) taker = t.key;
+    },
+    gaveBack(key) {
+      if (key !== swapped) return;
+      swaps -= 1;
+      swapped = null;
     },
     settle(running) {
       if (taker == null || !running.has(taker)) { taker = null; return []; }

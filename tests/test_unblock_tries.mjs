@@ -4,7 +4,7 @@
 // covers: desk/bin/unblock-tries.mjs desk/bin/needs-you-unblock.mjs desk/bin/unblock-pass.mjs desk/bin/unblock-ledger.mjs
 // The step runs over a fixture queue and a real git repo under a throwaway HOME, DESK_HOME and config root.
 // Nothing touches your real ~/.claude or state, and no worker is started.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -280,6 +280,23 @@ t('and none more in the same tick', did().length, 3);
 writeFileSync(join(state, 'orchestrator.lock'), JSON.stringify({ pid: process.pid, since: new Date().toISOString() }));
 const waits = step('--tick=t2');
 t('while a pass holds the batch, its try waits', [did().length, waits.lines?.includes('1 more repair(s) wait for the next tick')], [3, true]);
+
+rmSync(join(state, 'orchestrator.lock'));
+
+// ---- a last session that may still write to the branch ---------------------------------------------
+reset();
+queue({ 'D-1': pr(7, { checks: red, fix_tries: [] }) });
+mkdirSync(join(state, 'workers'), { recursive: true });
+const left = spawn('sh', ['-c', 'sleep 300 & echo; exit 0'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+await new Promise((done) => { left.once('exit', done); });
+writeFileSync(join(state, 'workers', 'D-1.pid'), `${left.pid} 11111111-2222-4333-8444-555555555555`);
+try {
+  const held = step();
+  t('a try waits while a process of the ticket\'s last session is left, and is not recorded as failed', [did(), read().tickets['D-1'].fix ?? null, held.lines?.includes('1 more repair(s) wait for the next tick')], [[], null, true]);
+} finally { process.kill(-left.pid, 'SIGKILL'); }
+left.stdout.destroy();
+step();
+t('and is sent once it has gone', did(), ['sent pr:7']);
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exitCode = fails ? 1 : 0;

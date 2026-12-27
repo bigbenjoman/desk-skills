@@ -21,6 +21,18 @@ export const over = (t, now) => t != null && Date.parse(t) <= now;
 // The site an address is on, or null for one that is no address.
 export const site = (url) => { try { return new URL(url).hostname || null; } catch { return null; } };
 export const isFable = (v) => /fable/i.test(String(v ?? ''));
+// Who made a model: Claude's and OpenAI's by name whoever serves them, any other's as its provider, null
+// for a bare name of neither.
+export function makerOf(model) {
+  const parts = String(model ?? '').toLowerCase().split('/');
+  const name = parts.at(-1);
+  if (/^(claude|opus|sonnet|haiku|fable)\b/.test(name)) return 'claude';
+  if (/^(gpt|codex)\b/.test(name)) return 'codex';
+  return parts.length > 1 && parts[0] ? parts[0] : null;
+}
+// Pounds for one of each currency, and the day the rate is of. The Models window only shows costs by it and ranks
+// none; the shadow router (model-router-rank.mjs) sets a cost beside a value of time by it, and records its day.
+export const FX = Object.freeze({ USD: Object.freeze({ gbp: 0.78, as_of: '2026-12-23' }) });
 
 // ---- files
 export const sha256 = (data) => createHash('sha256').update(data).digest('hex');

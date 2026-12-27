@@ -153,6 +153,12 @@ export function interval(draws, pred = () => false) {
   return { lo90: quantile(s, 0.05), hi90: quantile(s, 0.95), p: draws.filter(pred).length / draws.length };
 }
 
+// The ends of the middle 95% of `draws`.  -> [low, high], or null with no draws
+export function middle95(draws) {
+  const s = [...draws].sort((a, b) => a - b);
+  return s.length ? [s[Math.floor(0.025 * s.length)], s[Math.ceil(0.975 * s.length) - 1]] : null;
+}
+
 // A 32-bit seed from a string, so one evaluation's bootstrap draws the same numbers every time.
 export function seedOf(text) {
   let h = 2166136261;

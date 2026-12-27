@@ -199,11 +199,14 @@ export function startDecides(ctx, pin, moved, t, worktrees) {
   return !!gate && !laterFor(is) && runsLater(gate, is) && !takesMoved(moved, t, is);
 }
 const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
+// The start gate of the provider ticket `t` started on, where its start at `stage` is that provider's and `pick`
+// is another's, or null. A start this gate refuses is held for that ticket alone.
+export const stageGate = (ctx, pin, t, pick, { stage, fixing }) => (stage && !fixing && !pick?.recorded ? recordedGate(ctx, pin, t) ?? null : null);
 // The spawn loop's pick `pick` once the start's `stage` is known (null is Stage 0): a later stage of a ticket
 // that started on another endpoint provider is that provider's, waiting where it refuses a start, and any
 // other start is freshPick's.
 export function stagePick(ctx, pin, t, pick, { stage, fixing }) {
-  const gate = stage && !fixing && !pick?.recorded ? recordedGate(ctx, pin, t) : null;
+  const gate = stageGate(ctx, pin, t, pick, { stage, fixing });
   return gate ? recordedPick(ctx, gate, t.key) : freshPick(ctx, pick, { stage, fixing });
 }
 // The pick for ticket `t` of a pinned repo that does not start on its pin, or undefined where it does.

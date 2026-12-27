@@ -95,7 +95,7 @@ import {
   clipText,
   cutText,
 } from './cut-text.mjs';
-import { OPENCODE_GO, endpointRow, withoutProvider } from './endpoint-subscriptions.mjs';
+import { endpointRow, withoutProvider } from './endpoint-subscriptions.mjs';
 import {
   dollars,
   readSources,
@@ -1548,9 +1548,6 @@ export function endpointModelWhy(kind, model, parsed = parseConfig()) {
   if (allowed.models.some((a) => a.model === name)) return null;
   return `${where} does not name ${name} (it names ${allowed.models.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
 }
-// Why an OpenCode Go start on `model` (with or without its `opencode-go/`) may not run under the §3
-// opencode-go row of `parsed`, or null where the row names it.
-export const goModelWhy = (model, parsed = parseConfig()) => endpointModelWhy(OPENCODE_GO.kind, model, parsed);
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
 // `standard`; lane B, size M and an unsized ticket are `high`.
@@ -1950,6 +1947,8 @@ export function basePushGrant() {
 // Where a review's bar may be in the reviewed repo, first choice first: the file its §4 Review bar (`row`)
 // names, then desk-review's own, where the repo ships it. With neither there it is the installed one.
 export const barPaths = (row) => [...(row && !/^(default|none)\b/i.test(row) ? [row] : []), 'skills/desk-review/references/review-bar.md'];
+// The first of those there in checkout `wt`, else `installed`, desk-review's own. -> a path, or null with none there
+export const barFile = (row, wt, installed) => [...barPaths(row).map((p) => join(wt, p)), installed].find((f) => f && existsSync(f)) ?? null;
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 // Claude Code keys a project's memory dir by the absolute cwd with every non-alphanumeric char as `-`.
@@ -3589,7 +3588,8 @@ export function repoNamed(name, cmd, root = deskConfigRoot()) {
 
 // Pins another repo's coding to `default`, or to an email one of this computer's Claude logins is
 // signed in to: the listed login by name, else the email (stored lowercase), in subscriptions.md's Repos
-// table. An unknown email or repo, or an email whose login is set off, is refused with nothing changed.
+// table. An unknown email or repo, an email whose login is set off, or a move to another Claude account
+// while the repo's current one is at a usage limit (logins.mjs setRepoPin), is refused: its pin stays.
 //   -> { slug, was, now }
 export async function setRepoSubscription(slug, value, root = deskConfigRoot()) {
   const L = await import('./logins.mjs');
@@ -3609,7 +3609,10 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
   const prev = L.repoPin(subs, slug, 'coding');
   const was = prev ? L.repoSubscription(subs, { pin: prev, source: 'row' }).email ?? L.pinWord(prev) : 'default';
   const pin = login ? L.emailPin(subs, now, login) : null;
-  writeWithBackup(path, L.setRepoPin(subs, { slug, role: 'coding', pin }).text);
+  const { loginLimit } = await import('./usage-probe.mjs');
+  let text;
+  try { ({ text } = L.setRepoPin(subs, { slug, role: 'coding', pin, limitOf: (l) => loginLimit({ login: l }) })); } catch (e) { throw new DeskConfigError(`desk-env subscription set: ${e.message.replace(/^logins: /, '')}`); }
+  writeWithBackup(path, text);
   return { slug, was, now };
 }
 
@@ -3653,7 +3656,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // the lever freeze or a repo config row: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'subscription plan', 'subscription account', 'subscription fallback', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'subscription plan', 'subscription account', 'subscription owner', 'subscription fallback', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 // The environment for a child run for another repo: otherRepoEnv without PER_REPO_ENV or the `drop`
 // keys, and pointed at that repo's checkout `root` where one is given.

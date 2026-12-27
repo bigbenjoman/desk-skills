@@ -79,7 +79,7 @@ import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
-import { codexCallLogin } from './codex-login.mjs';
+import { codexCallLogin, reviewHold } from './codex-login.mjs';
 import { GO } from './logins.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 import { secretDenies } from './bench.mjs';
@@ -87,9 +87,8 @@ import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, execArgs, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 import { noteReviewCall, refusal } from './codex-refusals.mjs';
-import { HOLD, catalogRefusal, isFixedNativeModel, ownSlug, readNative, routeGuard, unqualifiedModel } from './worker-policy.mjs';
-import { slowHold, slowWhy } from './codex-holds.mjs';
-import { codexCliFault } from './host-eligibility.mjs';
+import { catalogRefusal, isFixedNativeModel, ownSlug, readNative, routeGuard, unqualifiedModel } from './worker-policy.mjs';
+import { slowWhy } from './codex-holds.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
@@ -163,13 +162,11 @@ const waitExit = (why, until = null) => {
 const choose = (role) => {
   const slug = ownSlug();
   try { pick = codexCallLogin({ slug, held: role === 'probe' ? null : readHeld(slug) }); } catch (e) { pick = { dead: `the review logins could not be read (${e.message})` }; }
-  if (pick.dead) { say(`${pick.dead}, so no ${tool()} call ran`); process.exit(75); }
-  const cliFault = tool() === 'codex' && codexCliFault({ env: pick.env });
-  if (cliFault) { say(`config fault: ${cliFault.why}`); process.exit(EXIT_FAULT); }
+  const no = reviewHold(pick);
+  if (no?.kind === 'dead') { say(`${no.why}, so no ${tool()} call ran`); process.exit(75); }
+  if (no?.kind === 'fault') { say(`config fault: ${no.why}`); process.exit(EXIT_FAULT); }
   if (role === 'probe') writeHeld(slug, pick.sub);
-  if (pick.wait) waitExit(pick.wait.why, pick.wait.until);
-  if (pick.runner !== 'codex' || !routeGuard(pick.env)) waitExit(HOLD);
-  waitOnHold(slowHold(codexHome(pick.env)));
+  if (no) waitExit(no.why, no.until);
 };
 // A login held after slow starts, until `until` (epoch ms): the review waits. A call can meet a hold that
 // began, or a try another call took, after `choose` read none (codex-exec.mjs `heldUntil`).
