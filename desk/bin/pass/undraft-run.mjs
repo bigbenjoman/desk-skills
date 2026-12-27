@@ -330,10 +330,13 @@ export function cancelStuck(ctx, t, n, head, c, rec) {
 }
 
 // Whether check `c`'s job waits on an offline self-hosted runner (offline-runners.mjs runnerWait): its job
-// from the gate's own cache, and the repo's runners read once a pass, only for a self-hosted job.
+// from the gate's own cache, read again where that was kept before the check ended (its runner may have
+// taken it since), and the repo's runners read once a pass, only for a self-hosted job.
 export function checkRunnerWait(ctx, c) {
   const read = (args) => { const r = ctx.shOut('gh', args); if (!r.ok) throw new Error(r.out); return r.out; };
-  const jobs = jobsCache(ctx.E.cacheDir), job = cachedJob(jobs, ctx.GH_REPO, c.jobId, read);
+  const jobs = jobsCache(ctx.E.cacheDir);
+  let job = cachedJob(jobs, ctx.GH_REPO, c.jobId, read);
+  if (job && c.status === 'completed' && job.status !== 'completed') job = cachedJob({ get: () => undefined, set: (k, v) => jobs.set(k, v) }, ctx.GH_REPO, c.jobId, read);
   jobs.save();
   if (!job || !selfHosted(lowered(job.labels))) return null;
   return runnerWait(job, ctx.cached('runners', () => {

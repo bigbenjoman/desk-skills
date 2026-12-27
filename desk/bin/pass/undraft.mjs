@@ -159,7 +159,7 @@ export function* decideRenames(snap) {
 //   outage        the outage step's held checks (pass/fix-tries.mjs decideOutage), or null
 //   outageRerun   the PRs that step re-ran as a hold cleared: each waits for that run, with no fix try
 //   reads         the readers undraftCall and the fix tries call as they need them (pass.mjs's):
-//                 untriggered, runOf, fault, stale, runnerWait (undraftCall's), baseMoves(t, head) -> { carry,
+//                 untriggered, runOf, fault, stale, runnerWait, runsAfter (undraftCall's), baseMoves(t, head) -> { carry,
 //                 scope, baseMerge, mergedOnly, behind }, driver(n, head) (the merge driver's rerun record),
 //                 built(n, head), evidenceRun(n, head), missingShots(body, t) (the files body's cells
 //                 name that t's screenshot directory does not hold), shotDir(t), baseReads(head),
@@ -176,7 +176,7 @@ export function* decideUndraft(snap) {
   if (!snap.drafts.length) return;
   if (snap.evidenceErrors) yield out(`undraft: no evidence runs this pass, since config §4 Evidence workflow does not parse: ${snap.evidenceErrors.join(', ')} (want \`<workflow>.yml\` or \`none\`). Run /desk-setup`);
   if (snap.buildErrors?.length) yield out(`undraft: no check builds this pass, since config §4 Check builds does not parse: ${snap.buildErrors.join(', ')} (want \`<check>: <command>\`). Run /desk-setup`);
-  const passCfg = { ...cfg, untriggered: reads.untriggered, runOf: reads.runOf, fault: reads.fault, stale: reads.stale, runnerWait: reads.runnerWait };
+  const passCfg = { ...cfg, untriggered: reads.untriggered, runOf: reads.runOf, fault: reads.fault, stale: reads.stale, runnerWait: reads.runnerWait, runsAfter: reads.runsAfter };
   // Evidence runs that failed, settled together once every draft is read, so one failure is one fix.
   const evidenceFailed = [];
   for (const { t, s } of snap.drafts) {
@@ -212,7 +212,7 @@ export function* decideUndraft(snap) {
     // What was tried for a check while its self-hosted runner was offline tested nothing, so none of it
     // counts once the runner is back and the check is re-run.
     const tried = reads.driver(n, head);
-    const untested = (c.offline ?? []).map((o) => o.name).filter((name) => tried.reruns?.(name) || tried.rerunsOk?.(name) || tried.cancels?.(name));
+    const untested = (c.offline ?? []).flatMap((o) => [o.name, ...(o.after ?? [])]).filter((name) => tried.reruns?.(name) || tried.rerunsOk?.(name) || tried.cancels?.(name));
     if (untested.length && !snap.dry) yield { type: 'forget-tries', key: t.key, pr: n, head, checks: untested };
     // A verdict carried to this head is recorded there (findings.mjs recordCarry), with no round run.
     if (c.carried && !snap.dry) yield { type: 'record-carry', key: t.key, t, head, from: c.carried, reviews: v.reviews, handle };

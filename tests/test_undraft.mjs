@@ -402,7 +402,7 @@ t('DS-1267 AC1 past the limit, or with no start of its own, its run is read', [s
   const SINCE = at(75);
   const VERA = { name: 'VERA walks the preview', status: 'queued', conclusion: null, runId: '77', jobId: '78', startedAt: SINCE };
   const ended = (conclusion) => ({ ...VERA, status: 'completed', conclusion });
-  const wait = (offline, ran = false) => () => ({ labels: 'self-hosted, vera', since: SINCE, offline, ran });
+  const wait = (offline, ran = false, registered = true) => () => ({ labels: 'self-hosted, vera', since: SINCE, offline, registered, ran });
   const pr = (checks, more = {}) => stuckPr(checks, { status: 'in_progress', startedAt: SINCE, jobs: [{ databaseId: 78, name: VERA.name, status: 'queued', startedAt: SINCE }] }, { runnerWait: wait(true), ...more });
   const GATE = { name: 'Review gate', status: 'completed', conclusion: 'failure', runId: '90', jobId: '91' };
   const gates = { stateChecks: [{ name: 'Review gate', kind: 'approval' }] };
@@ -426,6 +426,19 @@ t('DS-1267 AC1 past the limit, or with no start of its own, its run is read', [s
   const beside = pr([ended('cancelled'), GATE], { ...gates, runnerWait: wait(false) });
   t('DS-2012 AC6 beside a red review gate too, the gate left out of the rerun', `${beside?.call} ${beside?.gate?.failing.map((f) => f.name)}`, `rerun ${VERA.name}`);
   t('DS-2012 AC6 and one that failed with no runner', pr([ended('failure')], { runnerWait: (x) => (x.name === VERA.name ? wait(false)() : null) })?.call, 'rerun');
+  t('DS-2012 one cancelled on a runner that boots for each job, none registered now, is re-run', pr([ended('cancelled')], { runnerWait: wait(true, false, false) })?.call, 'rerun');
+  t('DS-2012 so is one cancelled after a runner took it, whose runner is offline now', pr([ended('cancelled')], { runnerWait: wait(true, true) })?.call, 'rerun');
+  t('DS-2012 its rerun queued past the limit waits under the runner', pr([VERA], { runnerWait: wait(true, false, false) })?.call, 'wait');
+  // The gate job reads the others' results, so it fails once one of them is cancelled.
+  const CI = { name: 'CI gate', status: 'completed', conclusion: 'failure', runId: '77', jobId: '79' };
+  const only = (w) => ({ required: ['CI gate'], runnerWait: (x) => (x.name === VERA.name ? w() : null), runsAfter: (_head, job, check) => job === VERA.name && check === 'CI gate' });
+  const gated = pr([ended('cancelled'), CI], only(wait(true)));
+  t('DS-2012 AC5 a required gate that failed for the cancelled check waits with it', `${gated?.call} ${gated?.offline?.map((o) => [o.name, o.after])}`, `wait ${VERA.name},CI gate`);
+  const again = pr([ended('cancelled'), CI], only(wait(false)));
+  t('DS-2012 AC6 both are re-run once the runner is online', `${again?.call} ${again?.runs} ${again?.gate?.failing.map((f) => f.name)}`, `rerun 77 CI gate,${VERA.name}`);
+  t('DS-2012 negative control: a gate in another run, or one that runs after nothing here, goes to a fix worker', [pr([ended('cancelled'), { ...CI, runId: '80' }], only(wait(true)))?.call, pr([ended('cancelled'), CI], { ...only(wait(true)), runsAfter: () => false })?.call].join(), 'checks,checks');
+  const both = pr([ended('cancelled'), CI, { name: 'build', status: 'completed', conclusion: 'failure', runId: '77', jobId: '81' }], only(wait(true)));
+  t('DS-2012 beside a job that failed itself, that one alone goes to the fix worker', `${both?.call} ${both?.failing?.map((f) => f.name)}`, 'checks build');
   t('DS-2012 AC6 with §3 ci-rerun not yes nothing is re-run', pr([ended('cancelled')], { runnerWait: wait(false), rerun: 'ask' })?.call, 'person');
 }
 

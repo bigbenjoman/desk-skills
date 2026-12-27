@@ -538,21 +538,35 @@ function rerunCall(gate, cfg, n, idle) {
 }
 
 // The checks of a draft that wait on an offline self-hosted runner, by cfg.runnerWait(check)
-// (offline-runners.mjs runnerWait), as `off` (name -> { name, runId, labels, since, status, rerun }): one queued
-// OFFLINE_RUNNER_MS or longer, or one cancelled, timed out or, where no runner ever took it, failed, as
-// GitHub fails a job queued for a day. `idle` names the failed ones no runner took whose runner is back.
-function runnerChecks(checks, cfg) {
+// (offline-runners.mjs runnerWait), as `off` (name -> { name, runId, labels, since, status, rerun, after }): one
+// queued OFFLINE_RUNNER_MS or longer, or one that ended with no runner ever taking it while the repo has
+// that runner registered, offline. Any other ended one is re-run now, since a runner that boots for each
+// job is online only once a job is queued for it: with none, the rerun waits here as a queued one.
+// `idle` names the failed ones no runner took that are re-run now. A check that failed after one of these
+// in its run (cfg.runsAfter(head, job, check), as a gate job reading the others' results does) failed
+// for it, not for the code: it is that one's `after` while it waits, and else in `idle`.
+function runnerChecks(checks, cfg, head) {
   const off = new Map(), idle = new Set();
   if (!cfg.runnerWait) return { off, idle };
   const now = cfg.now ?? Date.now(), adv = new Set(cfg.advisory ?? []);
-  for (const c of latestPerCheck(checks ?? [])) {
+  const latest = latestPerCheck(checks ?? []).filter((c) => !isAdvisory(c, adv)), own = [];
+  for (const c of latest) {
     const queued = c.status === 'queued', failed = c.conclusion === 'failure';
-    if (!c.jobId || isAdvisory(c, adv) || !(queued || failed || INTERRUPTED.has(c.conclusion))) continue;
+    if (!c.jobId || !(queued || failed || INTERRUPTED.has(c.conclusion))) continue;
     if (queued && now - (isoMs(c.startedAt) ?? 0) < OFFLINE_RUNNER_MS) continue;
     const w = cfg.runnerWait(c);
     if (!w || (failed && w.ran) || (queued && now - Date.parse(w.since) < OFFLINE_RUNNER_MS)) continue;
-    if (w.offline) off.set(c.name, { name: c.name, runId: c.runId ?? null, labels: w.labels, since: w.since, status: queued ? 'queued' : c.conclusion, ...(queued ? {} : { rerun: cfg.rerun === 'yes' }) });
+    if (w.offline && (queued || (w.registered && !w.ran))) off.set(c.name, { name: c.name, runId: c.runId ?? null, labels: w.labels, since: w.since, status: queued ? 'queued' : c.conclusion, ...(queued ? {} : { rerun: cfg.rerun === 'yes' }) });
+    else if (queued) continue;
     else if (failed) idle.add(c.name);
+    own.push(c);
+  }
+  for (const c of latest) {
+    if (c.conclusion !== 'failure' || !c.runId || own.includes(c)) continue;
+    const before = own.filter((o) => String(o.runId) === String(c.runId) && cfg.runsAfter?.(head, o.name, c.name));
+    const waits = before.map((o) => off.get(o.name)).find(Boolean);
+    if (waits) waits.after = [...(waits.after ?? []), c.name];
+    else if (before.length) idle.add(c.name);
   }
   return { off, idle };
 }
@@ -974,10 +988,11 @@ export function personHold(t, n, redrafts = []) {
 // runner killed or lost, or null, rerunsOk(name), the reruns GitHub accepted at this head, and passAt,
 // the pass's ISO time, from which a head with no mergeability answer is aged, and updateBranch (§3
 // pr-update-branch), whether that head may be repaired once, and runnerWait(check), whether a check's
-// self-hosted runner is offline (runnerChecks) }.
+// self-hosted runner is offline, and runsAfter(head, job, check), whether that check of the job's run
+// finishes only after it (runnerChecks) }.
 export function undraftCall(t, pr, cfg) {
   if (cfg.spine) return null;
-  const waits = runnerChecks(pr.checks, cfg);
+  const waits = runnerChecks(pr.checks, cfg, pr.head);
   const c = draftCall(t, pr, cfg, waits);
   return c && waits.off.size ? { ...c, offline: [...waits.off.values()] } : c;
 }
@@ -1045,8 +1060,9 @@ function draftCall(t, pr, cfg, { off, idle }) {
   // A check waiting on an offline runner is set aside: alone, or with review gates, it is the runner's to
   // clear, and beside anything else not green, the rest is what the draft waits on now. While one is still
   // queued, a check that never reported may be one that runs after it.
-  const required = (cfg.required ?? []).filter((c) => !off.has(c));
-  const gateOf = (o = {}) => evaluateGate(pr.checks ?? [], { required, advisory: cfg.advisory ?? [], ...o, waived: [...off.keys(), ...(o.waived ?? [])] });
+  const aside = [...off.values()].flatMap((o) => [o.name, ...(o.after ?? [])]);
+  const required = (cfg.required ?? []).filter((c) => !aside.includes(c));
+  const gateOf = (o = {}) => evaluateGate(pr.checks ?? [], { required, advisory: cfg.advisory ?? [], ...o, waived: [...aside, ...(o.waived ?? [])] });
   const runnerWait = { call: 'wait', why: offlineSaid(off) };
   if (off.size) {
     const rest = gateOf({ required: required.filter((c) => !stateNames.has(c)), waived: [...stateNames] });

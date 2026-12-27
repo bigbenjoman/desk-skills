@@ -43,24 +43,26 @@ export function offlineRunnerItems(batches) {
     for (const j of m.jobs) for (const pr of j.prs.length ? j.prs : [null]) add(m.labels, { pr, check: j.job, runId: j.run, since: j.since });
     const x = at(m.labels);
     x.since.push(m.since);
-    Object.assign(x, { names: m.names, required: m.required });
+    Object.assign(x, { names: m.names, required: m.required, unread: m.unread });
   }
   const r = read.find((b) => b.batch == null) ?? [...read].sort((a, c) => String(a.batch).localeCompare(String(c.batch)))[0];
   return [...runners.values()].map((x) => runnerItem(r, x));
 }
 
-function runnerItem(r, { labels, names, required, since, runs }) {
+function runnerItem(r, { labels, names, required, unread, since, runs }) {
   const from = since.filter(Boolean).sort()[0];
   const say = (u) => {
     const on = u.pr == null ? `"${u.check}"` : `"${u.check}" on #${u.pr}`;
     const ended = ENDED[u.status];
     return `${on}${u.runId ? ` (run ${u.runId})` : ''}, queued since ${utcMinute(u.since)}${ended ? ` and now ${ended}` : ''}`;
   };
+  // The health check reads the jobs of the oldest runs alone, so the rest are named as what they may be.
+  const more = unread ? `. ${unread.runs} more waiting ${unread.runs === 1 ? 'run' : 'runs'}${unread.prs.length ? `, for ${andList(unread.prs.map((n) => `#${n}`))},` : ''} may wait on it too: desk has not read their jobs` : '';
   const holds = required ? 'a §4 Required check needs it, so every merge in the repo is paused until then' : "each of those PRs holds until then, but the red base's repair";
   const rerun = runs.some((u) => u.rerun) ? '. desk re-runs each draft\'s ended check once the runner is online' : '';
   return { r, dir: standingDir(r), t: { key: `${OFFLINE_RUNNER}${labels}` }, behind: new Set(runs.map((u) => u.pr).filter((n) => n != null)).size,
     item: { kind: 'offline-runner', repoLevel: true, labels,
-      need: `the self-hosted runner labelled ${labels}${names?.length ? ` (${names.join(', ')})` : ''} has started none of the jobs queued on it since ${utcMinute(from)}: ${andList(runs.map(say))}. Whoever runs that runner brings it back online, or the workflow stops asking for it; ${holds}${rerun}. Then say done`,
+      need: `the self-hosted runner labelled ${labels}${names?.length ? ` (${names.join(', ')})` : ''} has started none of the jobs queued on it since ${utcMinute(from)}: ${andList(runs.map(say))}${more}. Whoever runs that runner brings it back online, or the workflow stops asking for it; ${holds}${rerun}. Then say done`,
       // Put off as the runner being out, not as the PRs waiting on it, which change while it is.
       putOffNeed: `the self-hosted runner labelled ${labels} is offline${required ? ', which pauses every merge' : ''}`,
       actions: [['done', 'desk reads the runs again on each pass and merge driver loop, and this item goes once none waits on that runner'], ['not-now']],

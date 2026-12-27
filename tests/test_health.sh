@@ -1166,6 +1166,7 @@ waits_for 'VERA walks the preview' "$WF_SHA"
 jq -c '.workflow_runs = [range(70; 78) as $i | .workflow_runs[0] + {id: $i}]' "$T/actions.queued.json" > "$T/queued.many" && mv "$T/queued.many" "$T/actions.queued.json"
 cp "$T/actions.jobs.json" "$T/actions.jobs.other.json"; rm -f "$T/state/health.json" "$T/state/runner.json"; ha
 check "DS-2012 AC4 a read cut short still lists the runner, and pauses nothing" '[ "$(runner_ok)" = null ] && [ "$(jq -r "(.ok | tostring), .offline[0].labels, (.offline[0].jobs | length)" "$T/state/runner.json" | tr "\n" "|")" = "null|self-hosted, vera|5|" ]'
+check "DS-2012 AC4 it says how many waiting runs it left unread, and the PRs they are for" '[ "$(jq -c ".offline[0].unread" "$T/state/runner.json")" = "{\"runs\":3,\"prs\":[4933]}" ]'
 rm -f "$T/actions.jobs.other.json" "$T/actions.queued.json"; ha
 check "DS-2012 AC4 a whole read with no job waiting drops it" '[ "$(runner_rec)" = true ] && [ "$(jq -r ".offline // \"gone\"" "$T/state/runner.json")" = gone ]'
 mv "$T/stub/gh.actions" "$T/stub/gh"

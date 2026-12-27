@@ -1196,6 +1196,8 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (u?.call === 'rebuilt') return merging(['draft', null], [' · check built and re-run, out of draft once green', null]);
   // Its evidence run failed for the repo, and a fix ticket in the batch takes it on for every PR it failed.
   if (u?.call === 'evidence-fix') return merging(['draft', null], [` · evidence workflow broken, ${/; (\S+) fixes it/.exec(u.why ?? '')?.[1] ?? 'a fix ticket'} fixes it, then screenshots are taken again`, null]);
+  // A check waiting on an offline self-hosted runner (undraft.mjs offlineSaid): the runner's own item says the rest.
+  if (u?.call === 'wait' && / waits on the self-hosted runner labelled /.test(u.why ?? '')) return merging(['draft', null], [' · waiting on an offline self-hosted runner', null]);
   // A check pending past the limit says how long, rather than reading as checks running.
   const old = u?.call === 'wait' && /^checks/.test(u.why ?? '') ? pendingPast(prStatusOf(t)?.checks, now) : null;
   if (old) return merging([`${old.name} pending ${since(old.age)}`, WARN], [' · stuck: the next pass re-runs it', null]);

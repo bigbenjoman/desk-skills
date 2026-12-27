@@ -93,7 +93,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const rollup = [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'VERA', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/78' }];
   const run = (spent, dry = false) => {
     const snap = undraftSnap([{ t: ticket('A'), s: status() }], { dry });
-    Object.assign(snap.reads, { runnerWait: () => ({ labels: 'self-hosted, vera', since: AT, offline: true, ran: false }), driver: () => ({ reruns: () => spent, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }) });
+    Object.assign(snap.reads, { runnerWait: () => ({ labels: 'self-hosted, vera', since: AT, offline: true, registered: true, ran: false }), driver: () => ({ reruns: () => spent, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }) });
     return drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
   };
   const as = run(2), rec = JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');

@@ -761,19 +761,30 @@ async function sharedRead(repo, state, now, timeoutMs, ttlMs) {
   }
 }
 
-// Whether a §4 Required check needs the stuck job `job`: its own name or its workflow's needs: chain, read
-// at its run's commit (offline-runners.mjs requiredNeeds). True where the row or the workflow cannot be
-// read, so an outage nobody can place still pauses the repo.
-function requiredWaits(repo, job, timeoutMs) {
+// -> (job) => whether a §4 Required check needs that stuck job: its own name or its workflow's needs:
+// chain, read at its run's commit (offline-runners.mjs requiredNeeds). True where the row or the workflow
+// cannot be read, so an outage nobody can place still pauses the repo. Each commit's workflows are read
+// once, and every read together takes timeoutMs at most.
+function requiredWaits(repo, timeoutMs) {
   let required = null;
   try { required = E.configValues('required-checks'); } catch { /* unread: any job may be needed */ }
-  if (!required) return true;
+  if (!required) return () => true;
   const names = [].concat(required).filter((c) => !E.isNone(c));
-  if (!names.length) return false;
-  if (names.includes(job.name)) return true;
-  if (!job.sha || !job.path) return true;
-  const run = (args) => execFileSync('gh', args, { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 });
-  try { return requiredNeeds(job.name, job.path, names, readWorkflows({ repo, ref: job.sha, run, cache: workflowsCache(E.cacheDir) })) ?? true; } catch { return true; }
+  const until = Date.now() + timeoutMs, read = new Map();
+  const run = (args) => {
+    const left = until - Date.now();
+    if (left <= 0) throw new Error('out of time');
+    return execFileSync('gh', args, { encoding: 'utf8', timeout: left, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 });
+  };
+  const workflows = (sha) => {
+    if (!read.has(sha)) read.set(sha, readWorkflows({ repo, ref: sha, run, cache: workflowsCache(E.cacheDir) }));
+    return read.get(sha);
+  };
+  return (job) => {
+    if (!names.length) return false;
+    if (names.includes(job.name) || !job.sha || !job.path) return true;
+    try { return requiredNeeds(job.name, job.path, names, workflows(job.sha)) ?? true; } catch { return true; }
+  };
 }
 
 const waitingJob = (j) => ({ job: j.name, workflow: j.workflow, run: j.run ?? null, prs: j.prs ?? [], since: new Date(queuedAt(j)).toISOString() });
@@ -797,10 +808,10 @@ function missingSets(stuck, was, namesOf) {
 // `offline_at`, where the read found one.
 // `held` is every label set still pausing merges (heldSets): this batch's last good read's, and the
 // repo-wide runner.json's, which any batch may have written. The Actions read is the repo's shared one
-// (sharedRead), so each batch decides on the same read with its own held sets.
+// (sharedRead, given as `read`), so each batch decides on the same read with its own held sets.
 // `checked` is when the Actions read it decided on was made, which a stored read keeps.
-async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
-  const read = await sharedRead(repo, state, now, timeoutMs, ttlMs);
+// It reads workflow files with calls that block, so it runs once every other check has answered.
+function runnerCheck(repo, now, timeoutMs, held, { state, read }) {
   if (read.why) return { ok: null, why: read.why };
   // The wait is this pass's: the runs and jobs that have waited RUNNER_WAIT_MS by now.
   const waited = (x) => now - queuedAt(x) >= RUNNER_WAIT_MS;
@@ -815,8 +826,9 @@ async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
   if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : fine;
   const runners = read.runners ?? [];
   const online = (labels) => runnerOnline(runners, labels);
+  const needed = requiredWaits(repo, timeoutMs);
   const waitingJobs = jobs.filter((job) => !online(job.labels)).sort((a, b) => queuedAt(a) - queuedAt(b))
-    .map((j) => ({ ...j, needed: requiredWaits(repo, j, timeoutMs) }));
+    .map((j) => ({ ...j, needed: needed(j) }));
   const namesOf = (labels) => {
     const named = runners.filter((r) => runnerFits(r, labels));
     return { runner: named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`, names: named.map((r) => r.name) };
@@ -825,7 +837,10 @@ async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
   // A runner past the cut is not known to be back, so a cut read keeps the ones it did not find. One that
   // found none leaves the record as it is, to lapse with its last good read as the pause does.
   const kept = cut ? was.filter((x) => !missing.some((m) => m.labels === x.labels) && !online(x.labels.split(', '))) : [];
-  const offline = missing.length ? { offline: [...missing, ...kept], offline_at: checked } : {};
+  // The runs past the cut may wait on any of them, so each names how many there are and the PRs they are for.
+  const past = eligible.filter((r) => !read.jobsOf.includes(r.id));
+  const unread = past.length ? { unread: { runs: past.length, prs: [...new Set(past.flatMap((r) => r.prs ?? []))] } } : {};
+  const offline = missing.length ? { offline: [...missing, ...kept].map(({ unread: _, ...x }) => ({ ...x, ...unread })), offline_at: checked } : {};
   const stuck = waitingJobs.filter((j) => j.needed);
   // Runs past the cut may hold the stuck job, so a cut read that found none is unread, never ok (an ok
   // would lift a merge pause those jobs still need), unless every held outage's runner is back online.
@@ -1265,13 +1280,14 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const deployAge = now - Date.parse(prev?.deploy?.checked ?? '');
     const deployKept = deployAge >= 0 && deployAge < DEPLOY_TTL_MS ? prev.deploy : null;
     const noteAnswer = (id) => (r) => { answeredAt[id] = new Date().toISOString(); return r; };
-    const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
+    const [ran, ranLogins, ranReviewer, actions, ranDeploy] = await Promise.all([
       Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY, now, remedy).then(noteAnswer(id)))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs, { kept: prev?.reviewer, today, now }) : null,
-      repo ? runnerCheck(repo, now, timeoutMs, held, { state, ttlMs: runnerTtl }) : null,
+      repo ? sharedRead(repo, state, now, timeoutMs, runnerTtl) : null,
       repo && branch && !deployKept ? deployCheck(repo, branch, timeoutMs, now) : null,
     ]);
+    const ranRunner = actions ? runnerCheck(repo, now, timeoutMs, held, { state, read: actions }) : null;
     // A read that failed says nothing new: the last failure found stands, with the read's error beside it.
     const keepLast = (r, was) => (r?.ok === null && was?.ok === false ? { ...was, unread: r.why } : r);
     runnerAnswered = !!ranRunner && ranRunner.ok !== null;
