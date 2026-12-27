@@ -1476,6 +1476,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
     'recheck-base|4|Re-check on a newer base', // DS-1527: the merge driver's re-check reads it
     'fix-repeat-stop|3b|Stop a repeated fix try', // DS-1833: the fix tries step reads it
+    'second-rerun-skip|3b|Skip a second rerun that would repeat', // DS-2059: second-rerun.mjs reads it
     'unblock-pass|3b|Unblock pass', 'unblock-idle-passes|3b|Unblock pass: idle passes',
     'unblock-held-tickets|3b|Unblock pass: tickets held', 'unblock-held-hours|3b|Unblock pass: hours held', // DS-1810
     'independent-activity|3b|Independent activity during a hold',

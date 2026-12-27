@@ -2416,6 +2416,8 @@ t('DS-420 AC4 a PR the driver stopped rerunning says it is red after that many r
   need420(red420(924, {}, { reruns: { Lint: 2, 'Backend tests': 2, 'CI gate': 2 } })), '#924 · red after 2 reruns: Lint +2 · a worker repairs it next');
 // needText reads the clock, so its running check started 30 minutes before this call.
 const m420 = { ...ds280['M-4'], pr_status: { ...ds280['M-4'].pr_status, checks: ds280['M-4'].pr_status.checks.map((c, i) => (i ? c : { ...c, started: clockAgo(30) })) } };
+t('DS-2059 AC5 one whose second rerun was skipped goes to a worker, naming no rerun to come',
+  need420(red420(924, {}, { reruns: { Lint: 1, 'Backend tests': 1, 'CI gate': 1 }, rerun_skips: ['Lint', 'Backend tests', 'CI gate'] })), '#924 · failed the same way when rerun: Lint +2 · a worker repairs it next');
 t('DS-420 AC5 a PR being merged with no decline reads as merging', `${Q.prWhy(r280, m420)} | ${need420(m420)}`, 'null | #904 · check 1 running, 30m · 2 of 3 done');
 t('issue-1530 AC2 a PR a later change put under a merge hold says it now needs the person\'s merge, after its reason',
   need420({ ...m420, new_holds: ['infra/main.tf'] }), '#904 · check 1 running, 30m · 2 of 3 done · now needs your merge: infra/main.tf');

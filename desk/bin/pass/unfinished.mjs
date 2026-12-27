@@ -14,8 +14,8 @@ import {
 import { promisesPass } from './report.mjs';
 
 // The driver's rerun record for PR n at head (`of`), as undraftCall and fixCall read it: the reruns tried per
-// check and those GitHub accepted, the runs the pass cancelled for a check stuck pending, and whether the
-// last rerun has had its cooldown. `cooling` says whether any asked for is still in it, which ends by the
+// check and those GitHub accepted, whether its second rerun was skipped (second-rerun.mjs), the runs the
+// pass cancelled for a check stuck pending, and whether the last rerun has had its cooldown. `cooling` says whether any asked for is still in it, which ends by the
 // clock alone. `lines(file)` reads a file of the driver's.
 export function rerunRecords(lines) {
   let waits = false;
@@ -30,6 +30,7 @@ export function rerunRecords(lines) {
     of: (n, head) => ({
       reruns: (name) => count(`reruns-${n}-${head}`, name),
       rerunsOk: (name) => count(`reruns-ok-${n}-${head}`, name),
+      rerunSkipped: (name) => count(`rerun-skips-${n}-${head}`, name) > 0,
       cancels: (name) => count(`cancels-${n}-${head}`, name),
       cooledDown: cooledDown(n),
     }),

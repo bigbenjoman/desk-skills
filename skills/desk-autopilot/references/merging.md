@@ -187,6 +187,18 @@ the check toward an outage. The list is read from the PR's base branch at origin
 beside them, a cancelled job, a step the runner killed, a read that failed or a repo that lists
 nothing is rerun as below. An epic or promotion PR is too.
 
+**A second rerun that would repeat the first can be skipped.** Every rerun GitHub accepts is recorded
+once it has finished: its PR, head, check, attempt, result and error lines, in
+`<state>/merge-driver/rerun-attempts.jsonl`. Before a second rerun, `second-rerun.mjs` compares every
+finished attempt of each check it would cover. Where each failed with the same error lines every time,
+the rule says skip. It says rerun where any has different or unreadable lines, was cancelled, timed out,
+was ended by its runner or failed on a resource, or is in §4 Known flaky checks. Config §3b "Skip a
+second rerun that would repeat" decides what follows: `report`, the default, reruns as before and
+records the result beside the rule's answer; `on` starts none, logs why, and the next pass treats the PR
+as one red after both reruns; `off` weighs nothing. A skip is never counted as a rerun.
+`node ~/.claude/desk/bin/second-rerun.mjs report`, in the repo, prints the skips, the wrong ones (a check
+it covered went green when rerun at that head) and those with no readable result.
+
 **Fix tries: what the driver cannot merge goes back to a worker, twice.** Each pass reads every
 ready batch PR (`pass.mjs`, `fix-tries.mjs`). One still red after the driver's two reruns at its
 head, and not waived above, or one GitHub reports in conflict with its base, has its ticket
