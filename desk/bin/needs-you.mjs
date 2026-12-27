@@ -169,10 +169,9 @@
 // naming why (done records nothing; it goes once the repair starts or the base reads green).
 // `base-no-ci:<branch>` is a batch's: its feature base has had no run of a §4 Base check on its head for 30
 // minutes (done records nothing; the driver's next read of a head with a run clears it).
-// `offline-runner:<labels>` is a batch's: a self-hosted runner, by its labels, has started none of the
-// jobs queued on it in 20 minutes, naming the PRs' runs waiting on it (done records nothing; the
-// driver's next loop that reads every ready PR and none queued there clears it, as does a record
-// 30 minutes old).
+// `offline-runner:<labels>` is the repo's: a self-hosted runner, by its labels, has started none of the
+// jobs queued on it, naming the PRs' runs waiting on it, drafts' included, and whether it pauses every
+// merge (needs-you-runners.mjs; done records nothing: it goes once no record names the runner).
 // `base-sync` is a batch's: its base sync failed (could not push, fetch or recreate the base) while that
 // holds every spawn, so every ticket ready to spawn is frozen; listed first, naming the failure and, for a
 // refused push, the command that pushes it (done records nothing; the next pass clears it once the base is current).
@@ -220,7 +219,6 @@ import {
   MERGES_SHOWN,
   liveBaseRed,
   liveNoCi,
-  liveOffline,
 } from './base-red.mjs';
 import {
   EXIT,
@@ -463,7 +461,6 @@ import {
   latestPerCheck,
   normaliseRollup,
   promotionStatus,
-  utcMinute,
 } from './gate.mjs';
 import { requeueStage } from './handoff.mjs';
 import {
@@ -557,6 +554,10 @@ import {
   defaultOf,
 } from './needs-you-reads.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
+import {
+  OFFLINE_RUNNER,
+  offlineRunnerItems,
+} from './needs-you-runners.mjs';
 import {
   approvalLines,
   finite,
@@ -1998,21 +1999,6 @@ function repairWaitItems(r) {
       since: timeOf(red.repair_wait.since) } }];
 }
 
-// ---- a self-hosted runner that takes no job (gate.mjs offlineQueued, kept in offline-runners.json) --
-// The merge driver reads a check no §4 row names that has sat queued on a self-hosted runner for 20
-// minutes as queued on an offline runner: it holds every PR but the red base's repair. One item per
-// runner, by its labels, with the runs queued on it, for whoever runs that runner. done records
-// nothing: the driver rewrites the record every loop, and the item goes once no run waits there.
-const OFFLINE_RUNNER = 'offline-runner:';
-function offlineRunnerItems(r) {
-  const rec = r.stateDir ? liveOffline(r.stateDir) : null;
-  return (rec?.runners ?? []).map((x) => ({ r, t: { key: `${OFFLINE_RUNNER}${x.labels}` }, behind: new Set(x.runs.map((u) => u.pr)).size,
-    item: { kind: 'offline-runner', repoLevel: true, labels: x.labels,
-      need: `the self-hosted runner labelled ${x.labels} has started none of the jobs queued on it since ${utcMinute(x.since)}: ${andList(x.runs.map((u) => `"${u.check}" on #${u.pr}${u.runId ? ` (run ${u.runId})` : ''}, queued since ${utcMinute(u.since)}`))}. Whoever runs that runner brings it back online, or the workflow stops asking for it; each of those PRs holds until then, but the red base's repair. Then say done`,
-      actions: [['done', 'the merge driver reads the runs again each loop, and this item goes once none waits on that runner'], ['not-now']],
-      since: timeOf(x.since) } }));
-}
-
 // ---- one ticket queued in two repos (batches.mjs queuedCopies) -----------------------------------
 // A ticket is queued in one repo at most, so a copy here beside one in another configured repo's batch
 // is one item on this copy, keyed by its ticket. The copy held behind blockers its own batch lacks and
@@ -3338,9 +3324,9 @@ export function needsCount(r) {
     putOff += off.length;
     offItems.push(...off);
   }
-  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...epicReviewItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir, undefined, forInfo(f.item) ? fyi : items);
+  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...epicReviewItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir, undefined, forInfo(f.item) ? fyi : items);
   const own = (r.batches ?? [r]).filter((x) => x.q);
-  for (const s of [...reviewerItems(own), ...faultItems(own)]) place(s, s.dir);
+  for (const s of [...reviewerItems(own), ...faultItems(own), ...offlineRunnerItems(own)]) place(s, s.dir);
   for (const s of [...NL.signinItems(own), ...NL.trustItems(own), ...NL.codexStopItems(own), ...NL.codexRefusedItems(own), ...NL.triageRouteItems(own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
@@ -3489,7 +3475,6 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const f of inScope.flatMap((b) => baseRedItems(b, baseState))) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(repairWaitItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(baseNoCiItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
-  for (const f of inScope.flatMap(offlineRunnerItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   // Its need names the follow items waiting on it, so it ranks by them without saying the count.
   for (const f of inScope.flatMap(promotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   // Its need names the tickets it holds in every batch of its repo.
@@ -3499,7 +3484,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const f of inScope.flatMap(standingPromotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir);
   for (const slug of new Set(inScope.map((x) => x.slug))) {
     const all = repos.filter((x) => x.slug === slug && !x.error && x.q);
-    for (const s of [...reviewerItems(all), ...faultItems(all)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+    for (const s of [...reviewerItems(all), ...faultItems(all), ...offlineRunnerItems(all)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind ?? 0, false);
   }
   for (const s of stalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of [...mergeStalls(inScope), ...unblockStops(inScope)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -4406,7 +4391,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === PERSON_HOLD) return say(true, 'noted: the next pass reads the mode again, and this item goes once it is off; done records nothing.');
   if (i.kind === 'dead-root') return say(true, `noted: this item goes once nothing waits on ${i.deadRoot}, or it is no longer post-launch or put off; done records nothing.`);
   if (i.kind === 'base-red') return baseRedDone(i, reads ?? READS, say);
-  if (i.kind === 'offline-runner') return say(true, 'noted: the merge driver reads the runs again each loop, and this item goes once none waits on that runner; done records nothing.');
+  if (i.kind === 'offline-runner') return say(true, 'noted: desk reads the runs again on each pass and merge driver loop, and this item goes once none waits on that runner; done records nothing.');
   if (i.kind === 'repair-wait') return say(true, 'noted: the next pass reads the repair again, and this item goes once it starts or the base reads green; done records nothing.');
   if (i.kind === 'base-no-ci') return say(true, 'noted: the merge driver reads the base again each loop, and this item goes once its head has a run; done records nothing.');
   if (i.kind === 'ci-red') return say(true, 'noted: this item goes once the alarm closes the issue, when every CI lane on main is green and fresh; done records nothing.');

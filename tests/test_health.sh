@@ -1115,6 +1115,64 @@ rm -f "$T/state/health.json"; queued 40 '["self-hosted","linux","arm64"]'; runne
 check "DS-1129 an online runner with the job'\''s labels, busy, is no item"  '! [[ "$keys" =~ :runner ]]'
 rm -f "$T/actions.queued.json"
 
+# ---- DS-2012: only a runner a §4 Required check needs pauses the repo ------------------------------
+# The stub also answers the run's workflow file at its commit from $T/wf.yml, and none once that is gone.
+WF_SHA=0123456789abcdef0123456789abcdef01234567; WF_BLOB=89abcdef0123456789abcdef0123456789abcdef
+cp "$T/stub/gh" "$T/stub/gh.actions"
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+case "\$*" in
+  *contents/.github/workflows/ci.yml*) cat "$T/wf.yml"; exit ;;
+  *contents/.github/workflows*) [ -f "$T/wf.yml" ] && echo "\$(cat "$T/wf.blob") .github/workflows/ci.yml"; exit 0 ;;
+esac
+exec "$T/stub/gh.actions" "\$@"
+EOF
+wf_blob(){ echo "$1" > "$T/wf.blob"; }
+wf_blob "$WF_BLOB"
+# waits_for <job> <sha>: PR 4933's run of ci.yml at that commit, queued 40 minutes, whose <job> waits on vera.
+waits_for(){
+  printf '{"workflow_runs":[{"id":77,"name":"CI","path":".github/workflows/ci.yml","head_sha":"%s","pull_requests":[{"number":4933}],"created_at":"%s"}]}\n' "$2" "$(ago 40)" > "$T/actions.queued.json"
+  printf '{"jobs":[{"name":"%s","status":"queued","labels":["self-hosted","vera"],"created_at":"%s"}]}\n' "$1" "$(ago 40)" > "$T/actions.jobs.json"
+}
+EXTRA='| Required checks | `tests` |' config yes yes
+cat > "$T/wf.yml" <<'EOF'
+on: pull_request
+jobs:
+  build:
+    runs-on: [self-hosted, vera]
+  tests:
+    needs: [build]
+    runs-on: ubuntu-latest
+  walk:
+    name: VERA walks the preview
+    runs-on: [self-hosted, vera]
+EOF
+rm -f "$T/state/health.json" "$T/state/runner.json"; runners offline
+waits_for 'VERA walks the preview' "$WF_SHA"; ha
+check "DS-2012 AC1 a missing runner no required check needs pauses nothing and pushes nothing" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]] && ! grep -q "paused" <<< "$out" && grep -qF "no online self-hosted runner labelled self-hosted, vera (no runner registered on acme/widgets with those labels), which no §4 Required check needs: only the PRs waiting on it hold" <<< "$out"'
+check "DS-2012 AC4 it is recorded with its labels, since when, and the PR waiting on it" 'jq -e --arg s "$(jq -r .jobs[0].created_at "$T/actions.jobs.json")" ".offline == [{labels: \"self-hosted, vera\", required: false, runner: \"no runner registered on acme/widgets with those labels\", names: [], since: \$s, jobs: [{job: \"VERA walks the preview\", workflow: \"CI\", run: 77, prs: [4933], since: \$s}]}] and .offline_at == .checked" "$T/state/runner.json" >/dev/null'
+first=$(jq -r '.offline[0].since' "$T/state/runner.json"); waits_for 'VERA walks the preview' "$WF_SHA"
+jq --arg a "$(ago 20)" '.jobs[0].created_at = $a' "$T/actions.jobs.json" > "$T/jobs.later" && mv "$T/jobs.later" "$T/actions.jobs.json"; ha
+check "DS-2012 AC4 a newer job on the same missing runner keeps the earlier time" '[ "$(jq -r .offline[0].since "$T/state/runner.json")" = "$first" ]'
+waits_for build "$WF_SHA"; ha
+check "DS-2012 AC3 a stuck job a required check needs through needs: pauses the repo" '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && [[ "$keys" =~ :runner ]] && grep -qF "merges in this repo paused" <<< "$out" && [ "$(jq -r .offline[0].required "$T/state/runner.json")" = true ]'
+waits_for tests "$WF_SHA"; rm -f "$T/state/health.json"; ha
+check "DS-2012 AC3 so does the required check'\''s own job" '[ "$(runner_rec)" = false ]'
+mv "$T/wf.yml" "$T/wf.away"; waits_for 'VERA walks the preview' "fedcba9876543210fedcba9876543210fedcba98"; rm -f "$T/state/health.json" "$T/state/runner.json"; ha
+check "DS-2012 AC3 a job whose workflow cannot be read pauses the repo, as before" '[ "$(runner_rec)" = false ] && [[ "$keys" =~ :runner ]]'
+mv "$T/wf.away" "$T/wf.yml"
+# More runs waiting than the check reads jobs for: the read is cut short, yet the runner it found is listed.
+waits_for 'VERA walks the preview' "$WF_SHA"
+jq -c '.workflow_runs = [range(70; 78) as $i | .workflow_runs[0] + {id: $i}]' "$T/actions.queued.json" > "$T/queued.many" && mv "$T/queued.many" "$T/actions.queued.json"
+cp "$T/actions.jobs.json" "$T/actions.jobs.other.json"; rm -f "$T/state/health.json" "$T/state/runner.json"; ha
+check "DS-2012 AC4 a read cut short still lists the runner, and pauses nothing" '[ "$(runner_ok)" = null ] && [ "$(jq -r "(.ok | tostring), .offline[0].labels, (.offline[0].jobs | length)" "$T/state/runner.json" | tr "\n" "|")" = "null|self-hosted, vera|5|" ]'
+rm -f "$T/actions.jobs.other.json" "$T/actions.queued.json"; ha
+check "DS-2012 AC4 a whole read with no job waiting drops it" '[ "$(runner_rec)" = true ] && [ "$(jq -r ".offline // \"gone\"" "$T/state/runner.json")" = gone ]'
+mv "$T/stub/gh.actions" "$T/stub/gh"
+EXTRA='| Priority | `customfield_10207` `P0=10089` `P1=10090` `P2=10091` `P3=10092` |
+| Priorities only you set | `P0` `P1` |' config yes yes
+rm -f "$T/state/health.json" "$T/state/runner.json"
+
 # AC3: the latest run of a deploy workflow on the default branch failed.
 deploys(){ printf '{"workflow_runs":[%s]}\n' "$1" > "$T/actions.deploys.json"; }
 DEP_FAIL='{"workflow_id":5,"name":"Deploy production","path":".github/workflows/deploy.yml","event":"push","head_sha":"abc1234567890","conclusion":"failure","created_at":"2026-11-30T10:00:00Z","html_url":"https://github.com/acme/widgets/actions/runs/900"}'

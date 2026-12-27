@@ -1,0 +1,71 @@
+// suite: offline runners (whether a §4 Required check needs a stuck job, by its workflow's needs: chain)
+// layer: L1
+import { requiredNeeds, runnerWait } from '../desk/bin/offline-runners.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
+
+const CI = '.github/workflows/ci.yml', CALLED = '.github/workflows/suite.yml';
+const workflows = [
+  { file: CI, text: `on: pull_request
+jobs:
+  build:
+    runs-on: [self-hosted, mac]
+  shard:
+    name: shard \${{ matrix.n }}
+    needs: build
+    runs-on: ubuntu-latest
+  gate:
+    name: CI gate
+    needs:
+      - shard
+    if: always()
+    runs-on: ubuntu-latest
+  vera:
+    name: VERA walks the preview
+    runs-on: [self-hosted, vera]
+  suite:
+    uses: ./.github/workflows/suite.yml
+  after:
+    needs: [suite]
+    runs-on: ubuntu-latest
+  away:
+    uses: other/repo/.github/workflows/x.yml@v1
+` },
+  { file: CALLED, text: `on: workflow_call
+jobs:
+  setup:
+    runs-on: [self-hosted, mac]
+  tests:
+    needs: setup
+    runs-on: ubuntu-latest
+  extra:
+    runs-on: [self-hosted, vera]
+` },
+];
+const needs = (job, required, file = CI) => String(requiredNeeds(job, file, required, workflows));
+
+t('AC3 the required check itself', needs('CI gate', ['CI gate']), 'true');
+t('AC3 a job two needs: above the required one', needs('build', ['CI gate']), 'true');
+t('AC3 a required matrix leg after the stuck job', needs('build', ['shard 2']), 'true');
+t('AC1 a job nothing required waits on', needs('VERA walks the preview', ['CI gate']), 'false');
+t('AC1 a job after the required one does not hold it', needs('CI gate', ['build']), 'false');
+t('AC1 one leg of a matrix does not hold another', needs('shard 1', ['shard 2']), 'false');
+t('AC3 a job in a called workflow the required one there needs', needs('suite / setup', ['suite / tests']), 'true');
+t('AC1 one in it that nothing required needs', needs('suite / extra', ['suite / tests']), 'false');
+t('AC3 a job in it that a job after its caller waits on', needs('suite / extra', ['after']), 'true');
+t('AC3 the path as GitHub writes it with a ref', needs('build', ['CI gate'], `${CI}@refs/heads/main`), 'true');
+t('AC3 a workflow file not read is unknown', needs('build', ['CI gate'], '.github/workflows/gone.yml'), 'null');
+t('AC3 a job not in the file is unknown', needs('renamed', ['CI gate']), 'null');
+t("AC3 a required check beside it in another repo's workflow is unknown", needs('away / a', ['away / b']), 'null');
+t("AC1 one there that nothing required is beside", needs('away / a', ['CI gate']), 'false');
+
+const job = { labels: ['self-hosted', 'Vera'], created_at: 'X', runner_name: null };
+const runner = (status, labels = ['self-hosted', 'vera', 'linux']) => ({ status, labels });
+const wait = (j, runners) => JSON.stringify(runnerWait(j, runners));
+t('a job no online runner takes is offline', wait(job, [runner('offline'), runner('online', ['self-hosted'])]), '{"labels":"self-hosted, vera","since":"X","offline":true,"ran":false}');
+t('one an online runner takes is not', wait({ ...job, runner_name: 'v1' }, [runner('online')]), '{"labels":"self-hosted, vera","since":"X","offline":false,"ran":true}');
+t('a GitHub-hosted job, or runners not read, say nothing', `${wait({ ...job, labels: ['ubuntu-latest'] }, [])} ${wait(job, null)}`, 'null null');
+
+console.log(`offline runners: ${fails ? `${fails} failed` : 'all passed'}`);
+process.exit(fails ? 1 : 0);

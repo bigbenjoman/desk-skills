@@ -1111,6 +1111,8 @@ import {
 import {
   baseMovesOf,
   cancelStuck,
+  checkRunnerWait,
+  forgetTries,
   formatOnMerge,
   markGateHold,
   outageRerunRun,
@@ -8834,6 +8836,7 @@ const UNDRAFT_HANDLERS = {
   'base-at': (a) => baseAtOf(a.head),
   upload: (a) => uploadShots(CTX, a.t, a.pr, a.dir),
   'rerun-draft': (a) => rerunDraft(CTX, a.t, a.pr, a.head, a.c),
+  'forget-tries': (a) => forgetTries(CTX, a.pr, a.head, a.checks),
   cancel: (a) => cancelStuck(CTX, a.t, a.pr, a.head, a.c, a.rec),
   build: (a) => startCheckBuild(CTX, a.t, a.pr, a.head, a.c, a.rec),
   rebuilt: (a) => rerunBuilt(CTX, a.t, a.pr, a.head, a.c, a.rec),
@@ -8974,7 +8977,7 @@ runSteps({
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
     causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
-      untriggered: untriggeredOf, runOf, fault: faultOf,
+      untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c),
       // A reopen already made at this base head is not waited on again: the check is the person's then.
       stale: (base, head, branch, baseHead) => {
         let x;

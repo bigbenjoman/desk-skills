@@ -646,14 +646,15 @@ export function jobsCache(dir, { now = Date.now() } = {}) {
   return openCache(d ? join(d, 'gate-jobs.json') : null, { now, ttl: JOB_TTL_MS });
 }
 // The Actions job `id` of `repo`, as `gh api repos/<repo>/actions/jobs/<id>` gives it, from `cache` while
-// read under JOB_TTL_MS ago, as the fields offlineQueued reads; null unread, which is not kept.
+// read under JOB_TTL_MS ago, as the fields offlineQueued and offline-runners.mjs runnerWait read; null
+// unread, which is not kept.
 export function cachedJob(cache, repo, id, run = gh) {
   const key = `job:${repo}:${id}`, kept = cache.get(key);
   if (kept !== undefined) return kept;
   let j = null;
   try { j = JSON.parse(run(['api', `repos/${repo}/actions/jobs/${id}`])); } catch { return null; }
   if (!j || typeof j !== 'object') return null;
-  const v = { status: j.status ?? null, labels: j.labels ?? null, created_at: j.created_at ?? null };
+  const v = { status: j.status ?? null, labels: j.labels ?? null, created_at: j.created_at ?? null, runner_name: j.runner_name || null };
   cache.set(key, v);
   return v;
 }

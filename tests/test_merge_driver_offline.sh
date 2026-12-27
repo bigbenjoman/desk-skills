@@ -61,6 +61,17 @@ check "DS-1213 AC3: an ordinary PR with the same check queued on the offline run
 check "DS-1213 AC2: the loop keeps the runner once, by its labels, with the run queued on it" \
   'jq -e --arg v "$VERA" --arg s "$OLD" ".runners | length == 1 and .[0].labels == \"self-hosted, vera\" and .[0].since == \$s and .[0].runs == [{pr: 1302, check: \$v, runId: \"9321\", since: \$s}]" "$T/state/offline-runners.json" >/dev/null'
 
+# ---- DS-2012 AC1, AC2: the health check found the vera runner offline, and no required check needs it --
+# A second green PR with no job on that runner merges, and the one waiting on it alone is held.
+printf '{"ok":true,"checked":"%s","offline_at":"%s","offline":[{"labels":"self-hosted, vera","required":false,"names":[],"since":"%s","jobs":[{"job":"%s","run":9321,"prs":[1302],"since":"%s"}]}]}\n' "$(ago 1)" "$(ago 1)" "$OLD" "$VERA" "$OLD" > "$T/state/runner.json"
+cp "$T/prs.json" "$T/prs.one"; TICKETS="T-1302 T-1306 base-red-main-20261121090000"
+jq '."1306" = {head: "fix/T-1306", base: "main", sha: "1306130613061306130613061306130613061306", state: "open", draft: false, checks: [["test", "SUCCESS", 9360, 9360]]}' "$T/prs.one" > "$T/prs.json"
+: > "$T/merges.log"; dloop; all="$out"; dloop; all="$all$out"
+check "DS-2012 AC1: a green PR with no job on a missing runner no required check needs merges" '[ "$(merged)" = 1306 ] && ! echo "$all" | grep -q "merges paused"'
+check "DS-2012 AC2: the PR waiting on that runner alone is held" 'echo "$all" | grep -qF "#1302 not green yet (pending): \"$VERA\" queued on an offline runner since $OLD_MIN"'
+mv "$T/prs.one" "$T/prs.json"; rm -f "$T/state/runner.json"; : > "$T/merges.log"; TICKETS="T-1302 base-red-main-20261121090000"
+dloop
+
 # A red main's loop reads its repair alone (red here, so it does not merge): the record of the
 # ordinary PR's run on the offline runner is kept as it was, not rewritten from the repair.
 jq --arg s 1304130413041304130413041304130413041304 '."1304" = {head: "fix/base-red-main-20261121090000", base: "main", sha: $s, state: "open", draft: false, checks: [["test", "FAILURE", 9340, 9340]]}' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"

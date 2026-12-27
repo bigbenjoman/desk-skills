@@ -442,7 +442,7 @@ t('DS-1331 with no cache dir nothing is kept on disk for the next caller', wfCal
   const first = run(at);
   run(at + 4 * 60 * 1000);
   t('DS-1399 AC5 a job read under 5 minutes ago is answered from the cache with no request', sent.filter((p) => p.endsWith('/7')).length, 1);
-  t('DS-1399 AC5 it keeps the fields the offline check reads', JSON.stringify(first[0]), '{"status":"queued","labels":["self-hosted"],"created_at":"2026-12-07T09:00:00Z"}');
+  t('DS-1399 AC5 it keeps the fields the offline check reads', JSON.stringify(first[0]), '{"status":"queued","labels":["self-hosted"],"created_at":"2026-12-07T09:00:00Z","runner_name":null}');
   t('DS-1399 AC5 a job that could not be read is not kept', sent.filter((p) => p.endsWith('/9')).length, 2);
   run(at + JOB_TTL_MS + 60 * 1000);
   t('DS-1399 AC5 past 5 minutes the job is read again', sent.filter((p) => p.endsWith('/7')).length, 2);

@@ -397,6 +397,38 @@ t('DS-1267 AC1 a draft read from the mirror has no run read while its pending ch
 before = reads();
 t('DS-1267 AC1 past the limit, or with no start of its own, its run is read', [stuckPr([ORPHAN], doneRun, { mirrored: true })?.call, stuckPr([{ ...ORPHAN, startedAt: null }], doneRun, { mirrored: true })?.call, reads() - before].join(' '), 'rerun rerun 2');
 
+// DS-2012: a check waiting on an offline self-hosted runner is the runner's, never the draft's person's.
+{
+  const SINCE = at(75);
+  const VERA = { name: 'VERA walks the preview', status: 'queued', conclusion: null, runId: '77', jobId: '78', startedAt: SINCE };
+  const ended = (conclusion) => ({ ...VERA, status: 'completed', conclusion });
+  const wait = (offline, ran = false) => () => ({ labels: 'self-hosted, vera', since: SINCE, offline, ran });
+  const pr = (checks, more = {}) => stuckPr(checks, { status: 'in_progress', startedAt: SINCE, jobs: [{ databaseId: 78, name: VERA.name, status: 'queued', startedAt: SINCE }] }, { runnerWait: wait(true), ...more });
+  const GATE = { name: 'Review gate', status: 'completed', conclusion: 'failure', runId: '90', jobId: '91' };
+  const gates = { stateChecks: [{ name: 'Review gate', kind: 'approval' }] };
+  const said = '"VERA walks the preview" waits on the self-hosted runner labelled self-hosted, vera, which has taken no job since 2026-11-03 07:00Z, so it';
+
+  const q = pr([VERA]);
+  t('DS-2012 a check queued past the limit on an offline runner is left queued, not cancelled', `${q?.call} | ${q?.why}`, `wait | ${said} stays queued`);
+  t('DS-2012 AC5 the call names it for the runner\'s item', JSON.stringify(q?.offline), JSON.stringify([{ name: VERA.name, runId: '77', labels: 'self-hosted, vera', since: SINCE, status: 'queued' }]));
+  t('DS-2012 negative control: its runner online, the stuck run is cancelled as before', pr([VERA], { runnerWait: wait(false) })?.call, 'cancel');
+  t('DS-2012 negative control: a check queued 5 minutes names no runner', JSON.stringify(pr([{ ...VERA, startedAt: at(5 / 60) }])?.offline), undefined);
+  const c = pr([ended('cancelled')], { reruns: () => 2 });
+  t('DS-2012 AC5 a cancelled one waits, whatever tries it spent', `${c?.call} | ${c?.why}`, `wait | ${said} is re-run once that runner is online`);
+  t('DS-2012 AC5 so it does beside a red review gate', pr([ended('cancelled'), GATE], gates)?.call, 'wait');
+  t('DS-2012 one GitHub failed after a day with no runner waits too', pr([ended('failure')])?.call, 'wait');
+  t('DS-2012 negative control: one a runner took and failed goes to a fix worker', pr([ended('failure')], { runnerWait: wait(true, true) })?.call, 'checks');
+  const red = pr([ended('cancelled'), { name: 'build', status: 'completed', conclusion: 'failure', runId: '80', jobId: '81' }], { runnerWait: (x) => (x.name === VERA.name ? wait(true)() : null) });
+  t('DS-2012 beside a red check, that check alone goes to a fix worker, the runner still named', `${red?.call} ${red?.failing?.map((f) => f.name)} ${red?.offline?.length}`, 'checks build 1');
+  t('DS-2012 a required check that runs after a queued one is not asked for', pr([VERA], { required: ['tests', 'after VERA'] })?.call, 'wait');
+  const back = pr([ended('cancelled')], { runnerWait: wait(false) });
+  t('DS-2012 AC6 the runner back online, the cancelled check is re-run', `${back?.call} ${back?.runs} ${back?.offline}`, 'rerun 77 undefined');
+  const beside = pr([ended('cancelled'), GATE], { ...gates, runnerWait: wait(false) });
+  t('DS-2012 AC6 beside a red review gate too, the gate left out of the rerun', `${beside?.call} ${beside?.gate?.failing.map((f) => f.name)}`, `rerun ${VERA.name}`);
+  t('DS-2012 AC6 and one that failed with no runner', pr([ended('failure')], { runnerWait: (x) => (x.name === VERA.name ? wait(false)() : null) })?.call, 'rerun');
+  t('DS-2012 AC6 with §3 ci-rerun not yes nothing is re-run', pr([ended('cancelled')], { runnerWait: wait(false), rerun: 'ask' })?.call, 'person');
+}
+
 // DS-490: rerun.sh re-runs the orphaned job by its id, and logs which and why.
 const tmp490 = scratch('undraft-orphan-');
 mkdirSync(join(tmp490, 'bin'));
