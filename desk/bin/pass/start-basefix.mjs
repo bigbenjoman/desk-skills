@@ -56,6 +56,7 @@ import {
 } from './shared.mjs';
 import { writeBrief } from './start-local.mjs';
 import {
+  defaultMoved,
   goResumeHeld,
   goResumeHitLimit,
   goWaitWhy,
@@ -251,6 +252,9 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // A hold on its Codex login after slow starts: no try is spent, and it starts once the hold lifts.
   const held = heldWait(ctx, pre, pick);
   if (held) { ended('usage_limit'); unstart(); logPreflight(key, pre.cost); waited(held); return; }
+  // Refused as the coding default changed since the pass began: no try is spent, and the next pass starts it.
+  const moved = (out) => { if (!defaultMoved(ctx, key, out)) return false; unstart(); waited('the subscription this repo codes on changed as it started'); return true; };
+  if (pre.failure && moved(pre.failure)) { ended('preflight_failed'); logPreflight(key, pre.cost); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
   if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
@@ -269,6 +273,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   });
   const refused = spawnRefusal(spawned.out);
   ended(refused ? 'spawn_refused' : 'spawned', sid);
+  if (refused && moved(refused)) return;
   if (refused) { failed('could not be spawned', refused); return; }
   leaseToWorker(key, port, spawned.out);
   made[made.length - 1].session = sid;

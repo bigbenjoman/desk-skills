@@ -228,7 +228,7 @@ pass(env);
 t('AC6 after it the next new worker starts on c', `${row('Y-2').state} ${on('Y-2')} ${loginArg(calls('Y-2').at(-1))}`, `running c ${dirOf('c')}`);
 t('AC6 and the running one is left on b', on('Y-1'), 'b');
 
-// A session after a handoff is new, so it starts on the repo's subscription.
+// A session after a handoff is new, but its ticket is not: it starts on the subscription the ticket started on.
 const HANDED = { 'H-1': { key: 'H-1', state: 'triaged', open_questions: 0, handoff: 'pending', handoff_stage: '4b', session_id: 'old', branch: 'fix/H-1', worktree: join(W, 'wt', 'H-1'), login: { name: 'default', config_dir: null } } };
 spawnSync('git', ['init', '-q', '-b', 'fix/H-1', join(W, 'wt', 'H-1')], { env: gitEnv });
 spawnSync('git', ['-C', join(W, 'wt', 'H-1'), 'commit', '-q', '--allow-empty', '-m', 'init'], { env: gitEnv });
@@ -236,7 +236,7 @@ env = world([['default', 'unused', 10, 10], ['b', 'default', 90, 90]], HANDED);
 mkdirSync(join(state, 'handoffs'), { recursive: true });
 writeFileSync(join(state, 'handoffs', 'H-1.json'), JSON.stringify({ ticket: 'H-1', stage: '4b', criteria: ['x'], lane: 'A', verification: [], review: [], evidence: [] }));
 pass(env);
-t('a session after a handoff starts on the repo\'s subscription', `${row('H-1').state} ${on('H-1')}`, 'running b');
+t('DS-2051 AC1 a session after a handoff stays on its ticket\'s login once the default is another', `${row('H-1').state} ${on('H-1')} ${loginArg(calls('H-1').at(-1))}`, 'running default unset');
 
 // AC7: the repo's subscription at its limit, another with room: one preflight learns it, then nothing.
 env = world([['b', 'default', 10, 10], ['c', 'unused', 90, 90]], TWO);

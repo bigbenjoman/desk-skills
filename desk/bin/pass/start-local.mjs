@@ -91,6 +91,7 @@ import {
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
 import {
+  defaultMoved,
   goResumeHitLimit,
   limitPreflight,
   loginVars,
@@ -132,11 +133,13 @@ function parkRefused(ctx, key, what, out, { sets = [], stage = null } = {}) {
   return true;
 }
 
-// The spawn loop's start of ticket `key` whose preflight `pre` failed. A `later` session refused before any
-// worker ran parks (parkRefused); an environment outage (pass/env-outage.mjs) keeps the ticket for a later
-// pass; anything else fails it.  -> whether it was an outage, which stops the loop
+// The spawn loop's start of ticket `key` whose preflight `pre` failed. One refused as the coding default
+// changed since the pass began stays as it is for the next pass (defaultMoved). A `later` session refused
+// before any worker ran parks (parkRefused); an environment outage (pass/env-outage.mjs) keeps the ticket for
+// a later pass; anything else fails it.  -> whether it was an outage, which stops the loop
 export function preflightFailed(ctx, key, pre, { later }) {
   ctx.logPreflight(key, pre.cost);
+  if (defaultMoved(ctx, key, pre.failure)) return false;
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
   if (later && parkRefused(ctx, key, 'its next session', pre.failure, { sets: ['spawn_failed=true'] })) return false;
   if (ctx.envOutage(key, { pre })) return true;
@@ -145,8 +148,13 @@ export function preflightFailed(ctx, key, pre, { later }) {
 }
 // The spawn loop's start of ticket `key` that spawn-worker.sh refused, saying `refused`: a `later` session's
 // refusal parks at `stage` where the start check or its endpoint gave it (parkRefused), and any other fails
-// the ticket. `tried`: it had recorded a fix try as started, which is still unrun, as no worker ran.
+// the ticket. `tried`: it had recorded a fix try as started, which is still unrun, as no worker ran. A new
+// start refused as the coding default changed is queued again as it was (defaultMoved).
 export function spawnFailed(ctx, key, refused, { later, stage, tried }) {
+  if (!later && defaultMoved(ctx, key, refused)) {
+    ctx.q('set', key, 'state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'stage=null', 'login=null');
+    return;
+  }
   const sets = ['session_id=null', 'port=null', 'spawn_failed=true', ...(tried ? ['fix.started=null'] : [])];
   if (!later || !parkRefused(ctx, key, 'its next session', refused, { sets, stage })) ctx.markFailed(key, refused, { sets });
 }
@@ -642,6 +650,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
     logPreflight(t.key, pre.cost);
     // An environment outage (pass/env-outage.mjs): what it starts from is kept, for once a probe start succeeds.
     if (!startRefusal(pre.failure) && ctx.envOutage(t.key, { pre, stage: outageStage })) return { outcome: 'env_outage' };
+    if (defaultMoved(ctx, t.key, pre.failure)) return { outcome: 'not_recorded' };
     fail(`preflight failed —\n${pre.failure}`);
     return { outcome: 'preflight_failed' };
   }

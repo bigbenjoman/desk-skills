@@ -22,6 +22,7 @@ import {
   pinnedToTokenPass,
   recordedVendor,
   routeGuard,
+  startedOn,
   vendorRoute,
 } from '../worker-policy.mjs';
 import {
@@ -59,8 +60,8 @@ export { chainPick } from './start-login.mjs';
 // subscription changed is stale, and chainAfter writes the record lifted. `holdLogin(h, on)` is
 // pass.mjs storedHoldLogin: the login `h.login_dir` names (undefined is the pass's own login), given
 // as `on` where both are on one account.
-// `tickets` is the queue's, for the providers a pinned repo's tickets started on (pinBefore).
-//   -> { fallback, applies, prev, still, walk, pin: pinBefore's }
+// `tickets` is the queue's, for the subscriptions its tickets started on (pinBefore, startGates).
+//   -> { fallback, applies, prev, still, walk, pin: pinBefore's, gates: startGates' }
 export async function chainBefore({ subs, repoSub, repoGo = null, tickets = [], repoLogin, holdLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
   const fallback = { ...E.vendorFallback(), on: false };
   const applies = chainApplies(repoSub);
@@ -79,7 +80,24 @@ export async function chainBefore({ subs, repoSub, repoGo = null, tickets = [], 
   const walk = fallback.on && fallback.order.length && applies && ((stored && here(stored)) || pausedHere || still)
     ? await walkChain({ fallback, subs, endpointGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin), goConfig: E.parseConfig(), since: prev.since })
     : null;
-  return { fallback, applies, prev, still, walk, pin: await pinBefore({ subs, repoSub, repoGo, tickets, checkLogin }) };
+  return { fallback, applies, prev, still, walk, pin: await pinBefore({ subs, repoSub, repoGo, tickets, checkLogin }), gates: await startGates({ subs, repoSub, tickets }) };
+}
+// The start gate of endpoint provider row `sub`, refusing too where its model may not start here.
+async function endpointStartGate(sub) {
+  const gate = await goStartGate(sub);
+  const why = gate.why ? null : endpointStartWhy(sub.model, { keyFile: sub.dir, check: gate.check });
+  return why ? { ...gate, why, kind: 'start' } : gate;
+}
+// The start gate of each endpoint subscription a ticket of `tickets` started on that the repo no longer codes
+// on (worker-policy.mjs startedOn), by its key file.   -> Map
+async function startGates({ subs, repoSub, tickets }) {
+  const gates = new Map();
+  for (const t of tickets) {
+    const was = t.state === 'done' ? null : startedOn(t, repoSub, subs);
+    // eslint-disable-next-line no-await-in-loop
+    if (was?.go && !was.why && !gates.has(was.go.dir)) gates.set(was.go.dir, await endpointStartGate(was.go));
+  }
+  return gates;
 }
 // The same for a repo pinned to Token Pass, `repoGo` its start gate as this pass read it: the order is
 // walked only with its credit read as used up and the setting on. The pin's own subscription, where the
@@ -92,12 +110,7 @@ export async function chainBefore({ subs, repoSub, repoGo = null, tickets = [], 
 async function pinBefore({ subs, repoSub, repoGo, tickets, checkLogin }) {
   if (!repoGo || !pinnedToTokenPass(repoSub)) return null;
   const fallback = E.vendorFallback();
-  const endpointGate = async (sub) => {
-    if (sub.dir === repoGo.sub.dir) return repoGo;
-    const gate = await goStartGate(sub);
-    const why = gate.why ? null : endpointStartWhy(sub.model, { keyFile: sub.dir, check: gate.check });
-    return why ? { ...gate, why, kind: 'start' } : gate;
-  };
+  const endpointGate = async (sub) => (sub.dir === repoGo.sub.dir ? repoGo : endpointStartGate(sub));
   const codex = (sub) => {
     const refused = codexRefused();
     if (refused) return { unusable: refused, until: null };
@@ -144,7 +157,7 @@ function codexState(sub, checkLogin) {
 // is where its new coding work goes. The worker policy allows a start there only on that record, so one
 // not written (a dry run, a failed write) moves nothing. `ctx.pinStays` is why its work that waits does, and
 // `ctx.baseMoved` where a worker on the batch base goes, or null (start-basefix.mjs), and `ctx.baseHeld` what
-// holds every such worker (baseCreditHeld).
+// holds every such worker (baseCreditHeld), and `ctx.startGates` startGates' answer (recordedGate).
 //   -> { chain: the vendor new coding work goes to, or null, hold: the usage hold to set, or null, moved,
 //        record: what the pass's decision record says of the Claude order (chainRecord), or null }
 export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
@@ -166,6 +179,7 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
   }
   if (p?.line && (moved || !p.chain)) report.advanced.push(p.line);
   ctx.baseHeld = baseCreditHeld(ctx);
+  ctx.startGates = before.gates ?? null;
   return { chain: d.chain, hold: !usageHold && before.still ? before.still : null, moved, record: chainRecord({ applies: before.applies, claude, walk: before.walk, decision: d }) };
 }
 // What holds every worker on the batch base: the repo's Token Pass pin at its credit limit, with nowhere for
@@ -180,11 +194,11 @@ function baseCreditHeld(ctx) {
 export const movedStart = (ctx, moved, t, worktrees) => (takesMoved(moved, t, chainFacts(t, worktrees)) ? movedPick(ctx, moved) : undefined);
 const takesMoved = (moved, t, is) => !!moved && !t.login_moved?.to && chainTakes(moved, t, is);
 // The pick for a later session of ticket `t` (a handoff, a fix try, a round resumed at a later stage) that
-// started on another endpoint provider than the repo's Token Pass pin: that provider's, by its gate in `pin`
-// (pinBefore's `recorded`). So is one with a PR and its worktree kept, while that provider takes a start: it
-// may restart at Stage 3 for changed Decisions (start-local.mjs decisionsRestart), known only after this
-// pick, which stagePick settles. Undefined for any other ticket, one that started on Codex included, and
-// where that provider is no longer set up or allowed: its next session is the pinned subscription's.
+// started on another subscription than the repo's now: that subscription's, by its gate (recordedGate). So is
+// one with a PR and its worktree kept, while that subscription takes a start: it may restart at Stage 3 for
+// changed Decisions (start-local.mjs decisionsRestart), known only after this pick, which stagePick settles.
+// Undefined for any other ticket, one that started on Codex included, and, on a Token Pass pin, where that
+// provider is no longer set up or allowed: its next session is the pin's.
 export function laterStart(ctx, pin, t, worktrees) {
   const gate = recordedGate(ctx, pin, t);
   return gate && runsLater(gate, chainFacts(t, worktrees)) ? recordedPick(ctx, gate, t.key) : undefined;
@@ -198,28 +212,38 @@ export function startDecides(ctx, pin, moved, t, worktrees) {
   const is = chainFacts(t, worktrees);
   return !!gate && !laterFor(is) && runsLater(gate, is) && !takesMoved(moved, t, is);
 }
-const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
+// The start gate of the subscription ticket `t` started on, where it is not the repo's now: an endpoint
+// provider's of a Token Pass pin in `pin` (pinBefore's `recorded`), else what worker-policy.mjs startedOn
+// names, refusing with its `why` where it is removed, off or not allowed; a Claude login's holds `login`.
+function recordedGate(ctx, pin, t) {
+  const onPin = pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
+  const was = !onPin && ctx.startGates ? startedOn(t, ctx.repoSub, ctx.subs) : null;
+  if (!was) return onPin;
+  if (was.login) return { ...was, kind: was.why ? 'start' : null };
+  if (was.why) return { sub: was.go, label: was.label, why: `${was.label} ${was.why}`, kind: 'start' };
+  return ctx.startGates.get(was.go.dir) ?? { sub: was.go, why: null, kind: null };
+}
 // The start gate of the provider ticket `t` started on, where its start at `stage` is that provider's and `pick`
 // is another's, or null. A start this gate refuses is held for that ticket alone.
 export const stageGate = (ctx, pin, t, pick, { stage, fixing }) => (stage && !fixing && !pick?.recorded ? recordedGate(ctx, pin, t) ?? null : null);
 // The spawn loop's pick `pick` once the start's `stage` is known (null is Stage 0): a later stage of a ticket
-// that started on another endpoint provider is that provider's, waiting where it refuses a start, and any
+// that started on another subscription is that subscription's, waiting where it refuses a start, and any
 // other start is freshPick's.
 export function stagePick(ctx, pin, t, pick, { stage, fixing }) {
   const gate = stageGate(ctx, pin, t, pick, { stage, fixing });
   return gate ? recordedPick(ctx, gate, t.key) : freshPick(ctx, pick, { stage, fixing });
 }
-// The pick for ticket `t` of a pinned repo that does not start on its pin, or undefined where it does.
+// The pick for ticket `t` where it does not start on the repo's subscription, or undefined where it does.
 export function offPinStart(ctx, pin, moved, t, worktrees) {
   const later = laterStart(ctx, pin, t, worktrees);
   return later === undefined ? movedStart(ctx, moved, t, worktrees) : later;
 }
 // The subscription such a ticket's next session draws on, by offPinStart's rules, for the pass's decision
-// record: { go } or { codex }, as `ctx.repoSub` holds one, or null where it is the repo's own.
+// record: { go }, { codex } or { login, name }, or null where it is the repo's own.
 export function offPinSub(ctx, pin, moved, t, worktrees) {
   const gate = recordedGate(ctx, pin, t);
   const is = chainFacts(t, worktrees);
-  if (gate && runsLater(gate, is)) return { go: gate.sub };
+  if (gate && runsLater(gate, is)) return gate.login ? { login: gate.login, name: gate.login.name } : { go: gate.sub };
   if (!takesMoved(moved, t, is)) return null;
   return moved.vendor === 'codex' ? { codex: moved.sub } : { go: moved.sub };
 }
