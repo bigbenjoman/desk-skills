@@ -222,8 +222,8 @@ export const ENTRIES = Object.freeze({
     ],
   },
   // desk-review's seats per round (rereview-seats.mjs): `config` runs the whole panel every round;
-  // `narrow` runs only correctness and codex from round 2, with each seat holding an open finding and
-  // requirements on an open gap; `narrow+small` also runs a small diff's round 1 on correctness and
+  // `narrow` runs only the routed ones of correctness, security, requirements and codex from round 2, with
+  // each seat holding an open finding; `narrow+small` also runs a small diff's round 1 on correctness and
   // requirements alone. The seats an arm drops run in shadow on a sample of its rounds. It is weighed on
   // what review costs (levers-evaluate.mjs reviewCost), and adopts only once `shadow_rounds` of its arm's
   // rounds have run their dropped seats in shadow.

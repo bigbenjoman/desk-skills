@@ -77,6 +77,8 @@ const HOUR_MS = 60 * 60 * 1000;
 // driver or session that ends, changes the map and writes no file.
 export const REBUILD_MS = 10 * 60 * 1000;
 const LOCK_WAIT_MS = 10_000;
+// How long a named account's review may take before the person is asked to chase it.
+const REVIEW_WAIT_MS = 24 * HOUR_MS;
 
 // ---- roots -------------------------------------------------------------------------------------
 
@@ -158,7 +160,7 @@ const PR_STATES = { red: 'failing checks', conflict: 'a merge conflict', behind:
 // person's step (step-acts.mjs), which every one has and by which alone two of the same person's are one
 // step; `together` names that step, null for a kind that never joins. `prOf(n)` is what is known of a PR
 // node (buildView), `takerOf(n)` who but the person needs-you says takes a ticket node's own step.
-function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf }) {
+function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf, now }) {
   // `act`: its code, or { act, together } as unblock-asks.mjs gives one. Where a question names no code to
   // share, `own` is the kind of step it is on this root alone. One given neither shows `act` null.
   const person = (name, action, act, own = null) => ({ who: name, authority: `person:${name}`, action, ...(act?.act ? act : (act ?? own) ? stepAct(act ?? own, n.id) : { act: null }) });
@@ -213,6 +215,7 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf }) {
     case 'driver': return desk(`restart the merge ${n.key}`);
     case 'design': return { who: 'an interactive session', authority: 'session:an interactive session', action: `render ${n.urls?.length || 'the'} design(s)` };
     case 'health': return /^none needed/i.test(n.fix ?? '') ? desk(`wait out ${n.key}`) : person(me, `fix ${n.key}${n.fix ? `: ${n.fix}` : ''}`, fixAction(n.fix), 'fix');
+    case 'review': return now - Date.parse(earliest(incoming.map((e) => e.since)) ?? '') > REVIEW_WAIT_MS ? person(me, `chase ${n.key}`, 'chase') : desk(`wait for ${n.key}`);
     case 'backlog': return n.reasons?.length ? desk(`make one of ${n.reasons.length} refused candidate(s) ready to start`, 'desk-ask') : person(me, 'add work: no candidate was found', 'backlog');
     case 'outside': {
       const from = n.seenFrom?.[0], owner = from ? graph.ownerFrom(from.stateDir, n.key).owner : 'unknown';
@@ -315,7 +318,7 @@ function repoView(slug, graph, { now, me, prOf, takerOf, dead }) {
     // An open PR that nothing but its own merge waits on holds no row.
     if (!f.frees.count && !f.frees.later.length && !f.holdsWorker) continue;
     const into = incoming.get(id) ?? [], acts = of(id).acts;
-    const c = clearing(n, { acts, incoming: into, nodes, graph, me, prOf, takerOf });
+    const c = clearing(n, { acts, incoming: into, nodes, graph, me, prOf, takerOf, now });
     const since = earliest((acts.length ? acts : into).map((e) => e.since));
     const epic = n.kind === 'pr' && into.some((e) => e.kind === 'epic-merge');
     roots.push({ id, kind: epic ? 'epic-pr' : n.kind, key: n.key, label: `${epic ? 'epic ' : ''}${n.key}`, repo: n.repo ?? null, batch: n.batch ?? null, action: c.action, act: c.act ?? null, who: c.who, authority: c.authority,
