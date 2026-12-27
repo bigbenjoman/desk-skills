@@ -1015,12 +1015,13 @@ export function unreported(gate, checks, { required = [], stateChecks = [] } = {
 // The gate's failing checks that are state checks, each with its kind. lineOf(f) is the run's error
 // line, where it was read: one listed as approval whose line says no verdict it accepts is at the head,
 // or counts the findings or gaps of the one there (countedIn), failed its verdict step, so it takes kind
-// verdict, with `listed` the kind §4 gives it.
+// verdict, with `listed` the kind §4 gives it and `counted` where its line counts.
 export const stateFailing = (failing, stateChecks, lineOf = () => null) => (failing ?? []).flatMap((f) => {
   const s = (stateChecks ?? []).find((x) => x.name === f.name);
   if (!s) return [];
   const line = s.kind === 'approval' ? lineOf(f) : null;
-  return [staleVerdict(line) || countedIn(line) ? { ...f, kind: 'verdict', listed: s.kind } : { ...f, kind: s.kind, ...(s.login ? { login: s.login } : {}) }];
+  const counted = !!countedIn(line);
+  return [counted || staleVerdict(line) ? { ...f, kind: 'verdict', listed: s.kind, ...(counted ? { counted } : {}) } : { ...f, kind: s.kind, ...(s.login ? { login: s.login } : {}) }];
 });
 
 // Whether a red head may merge past its failures because each is a §4 Known flaky check. null when

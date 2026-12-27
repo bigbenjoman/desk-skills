@@ -21,7 +21,7 @@ import {
   repoPermission,
   repoVerdictLogins,
 } from './desk-env.mjs';
-import { mergeNote, parseHoldNote, samePr } from './desk-q-merge-holds.mjs';
+import { mergeNote, parseHoldNote, promotionNote, samePr } from './desk-q-merge-holds.mjs';
 import { ENV_OWNERS, lackedEnv } from './env-access.mjs';
 import {
   approvalHand,
@@ -524,7 +524,7 @@ export function keepReview(p, v, write) {
 function batchHold(q) {
   const p = q.promotion;
   const carried = promotionHolds(Object.values(q.tickets ?? {}), p.since ?? null).flatMap((l) => l.slice(l.indexOf(': ') + 2).split(';')).map((h) => `merge hold: ${h.trim()}`);
-  return carried.find((h) => !holdApproval(h)) ?? p.merge_blocked ?? carried[0] ?? p.hold_green?.hold ?? null;
+  return carried.find((h) => !holdApproval(h)) ?? promotionNote(p) ?? carried[0] ?? p.hold_green?.hold ?? null;
 }
 // Queue `q`'s open promotion or epic PR as a ticket's PR is read here, or null with none, or none read.
 export const BATCH_PR = 'batch PR';
@@ -542,8 +542,8 @@ export function batchPr(q) {
 // null where the approval is not what it waits on: another hold, another author, or approved, its merge theirs.
 export function batchPrStep(slug, q) {
   const t = batchPr(q);
-  const note = mergeNote(t);
-  if (!note) return null;
+  if (!t?.merge_blocked) return null;
+  const note = t.merge_blocked;
   if (!ownApproval(slug, t, /^approval: /.test(note) ? { code: 'approval', text: note } : { code: 'hold' })) return null;
   const who = reviewersOf(slug), { asked, end, stands, due } = requestOf(slug, t);
   const own = 'Your account opened it, so its approval is not yours to give';

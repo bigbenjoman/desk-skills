@@ -4,7 +4,7 @@
 import { readAsks } from '../desk/bin/asks.mjs';
 import { personGapLines } from '../desk/bin/fix-tries.mjs';
 import { newHolds, writeHoldAsks } from '../desk/bin/new-holds.mjs';
-import { mergeNote } from '../desk/bin/desk-q-merge-holds.mjs';
+import { mergeNote, promotionNote } from '../desk/bin/desk-q-merge-holds.mjs';
 import { NOBODY, prNeed } from '../desk/bin/desk-q-model.mjs';
 import { envsNeeded, lackedEnv, lackedEnvs } from '../desk/bin/env-access.mjs';
 import { decideAskApprovals, requestsNow } from '../desk/bin/pass/ask-approvals.mjs';
@@ -432,6 +432,9 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
     [used(`merged-tree check: merged into main at ${OLD}, it fails`), used(`review feedback: 1 unresolved thread on a green PR, first a.ts:1 "broken at ${OLD}"`), used('merge hold: a code owner must approve it — `db/**`')], [true, true, true]);
   const stale = (sha) => prNeed({ tickets: {} }, { key: 'K-9', state: 'done', result: { pr: 9 }, merge_blocked: approval(sha), pr_status: { pr: 9, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', head: HEAD, checks: [{ name: 'gate', status: 'completed', conclusion: 'success' }] } }, NOBODY, null).why?.code;
   t('DS-2011 AC5 a green PR under a note from an older commit is not put to the person as an approval', [stale(OLD) === 'approval', stale(HEAD.slice(0, 9))], [false, 'approval']);
+  t('DS-2011 AC5 so for the batch\'s own PR, against the head kept on its promotion record',
+    [approval(OLD), approval(HEAD.slice(0, 9)), `review gate: at ${OLD} "gate" says: 1 outstanding finding(s)`].map((note) => promotionNote({ pr: 7, merge_blocked: note, review: { pr: 7, head: HEAD } }) === note), [false, true, false]);
+  t('DS-2011 AC5 with no read of that PR, its note stands', promotionNote({ pr: 7, merge_blocked: approval(OLD), review: { pr: 6, head: HEAD } }), approval(OLD));
   t('DS-2011 AC5 nor is a review of it requested', [OLD, 'h7'].map((sha) => asked(drive([pr(7, { merge_blocked: approval(sha === 'h7' ? HEAD.slice(0, 9) : sha) }, { head: HEAD, checks: [] })])).length), [0, 1]);
 }
 

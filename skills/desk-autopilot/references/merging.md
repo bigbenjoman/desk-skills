@@ -338,7 +338,10 @@ An `approval` check on a ready PR whose error line counts findings or gaps (`1 o
 review at the head it counts, whichever account posted it (one of §4 Gate reviewers' where that row
 names any), goes to one review fix with its P2s beside its P0s and P1s, and its gaps go the way a
 desk-review's do. Where desk's own verdict at the head is clean and the check reads another account's
-review alone, no try is sent: the PR is stuck saying whose review is missing. A line desk does not
+review alone, no try is sent: the PR is stuck saying whose review is missing. A gap in another account's
+review that recommends acceptance is stuck too, naming that account, as an acceptance on the PR is
+recorded on desk's own review alone. On the epic or promotion PR, which no fix worker takes, the driver
+records `review gate: at <sha> …` in the check's own words. A line desk does not
 recognise leaves the check the kind §4 gives it. A `merge_blocked` note naming a commit that is not
 the PR's head is left out by desk-q and needs-you until the driver looks again.
 

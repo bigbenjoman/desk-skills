@@ -67,7 +67,7 @@
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
 import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
-import { countedGate, countedReview, countedStuck, otherAccount, staleGate } from '../counted-gate.mjs';
+import { countedGate, countedReview, countedStuck, otherAccount, outsideGaps, staleGate } from '../counted-gate.mjs';
 import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes, verdictHandle } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
@@ -659,11 +659,13 @@ function* countedCall(t, p, s, fb, reads) {
   if (!gate) return { call: null, left: null };
   const of = reviewsOf(t, p, s, fb);
   const review = countedReview(gate.counts, of.reviews, of);
-  const other = review && otherAccount(t, { gate, review, ...of });
+  const other = otherAccount(t, { gate, review, ...of });
   if (other) return { call: other, left: null };
-  const call = review && ((yield* findingsFix(t, p, s, { ...fb, review }, reads, !loginIn(review.login, of.handle), true))
-    ?? personGapsCall(review, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled }));
-  return { call: call || null, left: countedStuck(gate, review) };
+  if (!review) return { call: null, left: countedStuck(gate, null) };
+  const outside = !loginIn(review.login, of.handle);
+  const call = (yield* findingsFix(t, p, s, { ...fb, review }, reads, outside, true))
+    ?? personGapsCall(review, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled });
+  return { call: outside ? outsideGaps(call, gate, review) : call, left: countedStuck(gate, review) };
 }
 
 // A ready PR's review, read as the merge driver reads it (review-threads.mjs): a desk-review at its

@@ -29,6 +29,7 @@ const {
   answerable,
   answeredOpen,
   ANSWER_LEAD,
+  personGapsIn,
 } = coded(FIX_TRIES_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -1192,6 +1193,10 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2011 AC2 both of them', g?.fix?.gaps?.length, 2);
   const persons = review(BOT, { gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 });
   t('DS-2011 AC2 a gap only the person can settle is put to them', callOf(run(['1 open requirement gap(s).'], [mine, persons]))?.why.startsWith('review gaps only you can settle: '), true);
+  const accepting = ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — takes 90s on the largest tenant. Recommended: accept AC2 as built"];
+  const acceptIt = (login) => callOf(run(['1 open requirement gap(s).'], [review(login, { gaps: 1 }, accepting, { at: 2 })]))?.why ?? '';
+  t('DS-2011 AC2 a gap to accept in another account\'s review asks for its fresh review, not for an acceptance desk would never read', j([personGapsIn(acceptIt(BOT)).length, acceptIt(BOT).includes(`Tell ${BOT} your call on each, and ask for a fresh review of the head`), acceptIt(BOT).includes('AC2')]), j([0, true, true]));
+  t('DS-2011 AC2 one in desk\'s own review is still the person\'s to accept', personGapsIn(acceptIt('ben')).length, 1);
   const unjudged = callOf(run([GAPS], [mine, gapReview], { more: { judgement: 'no' } }));
   t('DS-2011 AC2 without autopilot-judgement they are the person\'s, as gaps and not as an approval', j([unjudged?.call, unjudged?.why.includes(GAPS), /approv/i.test(unjudged?.why ?? '')]), j(['stuck', true, false]));
 
@@ -1201,6 +1206,8 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const lost = callOf(run([GAPS], after, { t: worked }));
   t('DS-2011 AC3 a later clean verdict of desk\'s leaves that account\'s review as what is missing', j([lost?.call, lost?.why]),
     j(['stuck', `its "${GATE}" check counts only ${BOT}'s review, and the clean verdict at its head ${HEAD.slice(0, 9)} is ben's, which it does not count: what is missing is a fresh review of that head from ${BOT}, whose last one there is not clean, so ask ${BOT} for it`]));
+  const older = callOf(run([GAPS], [review(BOT, { gaps: 2 }, TWO_GAPS, { sha: OLD }), mine], { t: worked, more: { gateReviewers: BOT } }));
+  t('DS-2011 AC3 where the gate still counts a review of an older head, §4 Gate reviewers names whose is missing', j([older?.call, older?.why.includes(`what is missing is ${BOT}'s review of that head`)]), j(['stuck', true]));
   t('DS-2011 AC3 with no worker sent for that review yet, its gaps still go to one', callOf(run([GAPS], after))?.fix?.kind, 'review');
   const NAMED = `No PullBot review from ${BOT} at ${HEAD.slice(0, 9)} yet.`;
   const pushed = run([NAMED], [review(BOT, { p2: 1 }, P2, { sha: OLD }), mine], { t: tk({ fix_tries: [{ try: 1, head: OLD, kind: 'review' }] }) });
