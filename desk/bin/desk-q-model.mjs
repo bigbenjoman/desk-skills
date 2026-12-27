@@ -9,7 +9,10 @@
 // full-screen view and the desk-q command, re-exports all of it.
 import { ASK_BY_ENV } from './ask-ledger.mjs';
 import { readAsks } from './asks.mjs';
-import { START_TRIES_MAX } from './base-fix.mjs';
+import {
+  START_TRIES_MAX,
+  heldByPromotion,
+} from './base-fix.mjs';
 import {
   HOST_ACTION,
   badLabelText,
@@ -987,6 +990,14 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // Its review gaps routed to the person config §4 People gives their step (pass/route-steps.mjs): it
   // waits on them, not on the person, and needs-you lists it for information only.
   if (routedOpen(t)) return { k: 'waiting', segs: [[routedText(routedOpen(t)), null]] };
+  // Red as the fix tries read it (evaluateGate): a failed advisory check holds nothing and gets no worker.
+  // A required check its workflow never runs on this base the pass records as ps.untriggered.
+  const checks = ps.checks ?? [];
+  const gate = evaluateGate(checks, { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps.untriggered ?? {} });
+  const red = [...new Set(gate.failing.map((f) => f.name))];
+  // Red only on what the batch's promotion PR has in hand (base-fix.mjs heldByPromotion), it waits on that, its
+  // own spent tries included; a conflict, review feedback or a draft's other step is still said below.
+  if (!prInConflict(ps) && !/^review feedback: /.test(String(t.merge_blocked ?? '')) && (ps.isDraft !== true || t.undraft?.call === 'checks') && heldByPromotion(q, t, red)) return merging(...baseRedRow(red, ctx.base));
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
@@ -1001,11 +1012,6 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
   // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
   // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.
-  // Red as the fix tries read it (evaluateGate): a failed advisory check holds nothing and gets no worker.
-  // A required check its workflow never runs on this base the pass records as ps.untriggered.
-  const checks = ps.checks ?? [];
-  const gate = evaluateGate(checks, { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps.untriggered ?? {} });
-  const red = [...new Set(gate.failing.map((f) => f.name))];
   const hold = parseHoldNote(t.merge_blocked);
   const held = hold && { ...hold, checks: heldChecks(gate) };
   if (held && !(held.checks.state === 'failing' && triesLeft)) {
@@ -1224,10 +1230,13 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   const b = t.base_red;
   const red = failingNow(t);
   if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head && red?.length && red.every((n) => b.checks.includes(n))) {
-    return merging(['base red', WARN], [` · ${b.checks.join(', ')} red as ${ctx.base ?? 'its base'} is, held until it is repaired, then updated from it`, null]);
+    return merging(...baseRedRow(b.checks, ctx.base));
   }
   return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
+
+// The row of a PR held on `checks`, which its base `base` is red on too.
+const baseRedRow = (checks, base) => [['base red', WARN], [` · ${checks.join(', ')} red as ${base ?? 'its base'} is, held until it is repaired, then updated from it`, null]];
 
 // A draft's red checks now, by name: those its undraft call recorded as holding it (undraft.mjs `failing`,
 // the gate's code-red checks and the red §4 State checks a person clears, kept by pass/undraft.mjs). Never
@@ -2037,8 +2046,8 @@ const noHistoryText = (F) => `no ship estimate yet, with ${F.count} of the ${MIN
 // A stopped batch has no dates: the forecast assumes passes keep running.
 const stoppedNote = (r, now) => (r.last == null ? 'no pass yet, so no dates until passes start' : `passes stopped ${ago(now - r.last)}, so no dates until they resume`);
 export { needsSession };
-function idleNote(r) {
-  const { shown: you, putOff, rows, fyiRows: { size: others } } = needsCount(r);
+function idleNote(r, count = needsCount) {
+  const { shown: you, putOff, rows, fyiRows: { size: others } } = count(r);
   const off = [putOff && `${putOff} put off with not-now`, others && `${others} wait${others === 1 ? 's' : ''} on someone else`].filter(Boolean).join(', ');
   if (!you) return `Nothing left for autopilot: ${off || 'every ticket is done'}.`;
   const session = rows.filter((x) => x.k === 'needs' && needsSession(x.t)).length;
@@ -4987,7 +4996,7 @@ function stuckNote(l, repos, now) {
 // (the Queue view carries that warning).
 export function portLeaseOf(r, key, now) {
   let held;
-  try { held = peek({ env: LEASE_ENV, now: () => now }); } catch { return null; }
+  try { held = remember(['leases held', now], () => peek({ env: LEASE_ENV, now: () => now })); } catch { return null; }
   const repo = r.slug.toLowerCase();
   return held.filter((l) => {
     const h = l.kind === 'port' && leaseHolder('port', l.label);
@@ -5610,8 +5619,8 @@ const queueHead = ({ kw, ww, nw, sw, hw, tw }, width = null) => bold(cutLine([` 
 // A Needs you row put off with not-now goes under Put off, last and grey: needsCount leaves it out of
 // every count, so Needs you lists exactly what the counts and /desk-needs-you do.
 export const PUT_OFF = 'putoff';
-// A follow item a session can do (needs-you.mjs forSession) goes under For a session, after Needs you:
-// counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
+// A follow item or stopped flow a session can take (needs-you.mjs forSession) goes under For a session, after
+// Needs you: counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
 // claimed (needs-you.mjs claim) is under For a session too, and says so in WHAT IT NEEDS.
 export const AFTER = 'follow';
 // An item listed for information only (needs-you.mjs forInfo) goes under For your information, counted nowhere.
@@ -5628,7 +5637,7 @@ const itemWait = (item, now) => (item.since != null ? span(Math.max(0, now - ite
 export const itemTexts = (r, { r: b, item }) => {
   const checks = followCheckText(item);
   return { need: item.claim ? `checking (${item.claim.session ?? item.claim.person}) · ${checks}` : checks,
-    what: `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}` };
+    what: `${item.kind === 'ask' && item.who === 'agent' ? 'a desk flow stopped' : ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}` };
 };
 const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r: b, t, item }) => {
   const { need: shown, what } = itemTexts(r, { r: b, item });
@@ -5739,9 +5748,9 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const nc = needs ?? needsCount(r);
   if (!r.q) {
     const setUp = `${r.name} · set up, no autopilot batch yet · ${capText(r)} · ports ${r.claim.port}–${r.claim.last}`;
-    // A session's asks need the person with no batch yet: each is a row, as in a batch's Queue.
+    // A session's asks need the person, and a stopped flow a session, with no batch yet: each is a row, as in a batch's Queue.
     /** @type {[name: string, k: string, xs: any[]][]} */
-    const both = [['Needs you', 'needs', nc.items], ['Put off', PUT_OFF, nc.offItems]];
+    const both = [['Needs you', 'needs', nc.items], ['For a session', AFTER, [...nc.follows, ...nc.checking]], ['Put off', PUT_OFF, nc.offItems]];
     const groups = both.filter(([, , xs]) => xs.length);
     if (!groups.length) return { head: [setUp, '', 'Nothing to show until a batch starts. Run /desk-autopilot in that repo to start one.'], ...none };
     const all = groups.flatMap(([, , xs]) => xs);
@@ -5838,7 +5847,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
   held: 'held by the orchestrator to free capacity, never yours: its release starts it',
-  needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run',
+  needs: 'nothing moves until you act', [AFTER]: 'a check after merge, or a flow of desk\'s that stopped: a session claims it, or say done once it has run',
   [FYI]: 'housekeeping desk counts nowhere: done or gone clears it', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the
@@ -6023,7 +6032,7 @@ function warningsOf(t, tr, lane) {
 
 // The ticket page's Starts and Ships. A ticket the forecast cannot date says what it waits for, and
 // Ships reads "no date", with the reason where it is not the hold the page leads with.
-export function timingFields(r, F, x, h, now) {
+export function timingFields(r, F, x, h, now, count = needsCount) {
   const { t, k } = x, who = OW.takerOf(r, x)?.who;
   const e = F && !undatable(F) ? F.T[t.key] : null;
   if (e) {
@@ -6055,7 +6064,7 @@ export function timingFields(r, F, x, h, now) {
         : k === 'needs' ? `once ${who ?? 'you'} ${who ? 'answers' : 'answer'} it` : k === 'failed' ? 'once it is requeued' : r.workers === 0 ? 'not until workers are raised'
           : F?.paused ? 'when passes resume' : '—';
   const b = F && !undatable(F) ? undatedBlockers(r, F, t) : [];
-  const why = !F ? null : F.idle ? idleNote(r) : F.none ? noHistory(r, F) : F.paused ? `${capital(stoppedNote(r, now))}.`
+  const why = !F ? null : F.idle ? idleNote(r, count) : F.none ? noHistory(r, F) : F.paused ? `${capital(stoppedNote(r, now))}.`
     : h || unadmittedKey(k) || ['stuck', 'running', 'failed'].includes(k) ? null : r.workers === 0 ? 'Workers are set to 0, so nothing starts.'
       : k === 'needs' ? `Press c to date it as if ${who ? `${who} had ` : ''}answered at the next check-in.` : b.length ? `Until ${listed(b)} ${b.length > 1 ? 'have dates' : 'has a date'}.` : null;
   const u = promoOf(t);

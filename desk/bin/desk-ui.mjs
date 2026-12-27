@@ -134,9 +134,10 @@
 // GET …/<KEY>/jira is the ticket as Jira has it now (desk-ui-jira.mjs), read with desk-jira in the repo's
 // checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
 // GET …/<KEY>/cost is its rounds in the token log (token-log.mjs ticketRounds), for the Cost tab.
-// A read with X-Desk-Preload: 1 is the window preloading (desk-ui-preload.mjs): only the ticket, its PR,
-// a job log already held, a Queue, or the Inbox list held (no needs-you run), with no gh; 403 preload_off
-// while desk-ui-cache is off, 429 past its CPU budget.
+// A read with X-Desk-Preload: 1 is the window preloading (desk-ui-preload.mjs): only the ticket, the pages
+// of several (GET /api/repos/<slug>/tickets?keys=<KEY>,<KEY>, which only a preload may ask), its PR, a job
+// log already held, a Queue, or the Inbox list held (no needs-you run), with no gh; 403 preload_off while
+// desk-ui-cache is off, 429 past its CPU budget.
 //
 // Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra, budgets }: the token log's window
 // (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves), this month's charges (desk-q-model.mjs billsJson),
@@ -190,7 +191,7 @@
 //
 // Models (desk-ui-models.mjs, which gives each one's parameters and answer), a page at a time, running nothing:
 //   GET /api/models, /api/models/<id>, /api/compare?ids=, /api/performance, /api/policy,
-//   /api/sources and /api/decisions?of=routing: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
+//   /api/sources, /api/decisions?of=routing and ?of=stages: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
 //   take is 400, another owner or an unknown id 404, a cursor the list has moved past 409. A session is
 //   answered MODELS_PER_S of them in any second and 429 past it. `models.changed` on the change stream says
 //   a new revision is in force, or a source of it was read or refused.
@@ -299,7 +300,7 @@ import { parsePs, runPs } from './ps-rows.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwdsAsync, usersText } from './suite-wait.mjs';
 import { execOut, makePrReader, NOT_HELD, prQuote } from './desk-ui-ticket.mjs';
-import { isPreload, makePreloader, OVER_BUDGET, preloadable, preloadOn } from './desk-ui-preload.mjs';
+import { isPreload, makePreloader, OVER_BUDGET, PAGES_MAX, preloadable, preloadOn } from './desk-ui-preload.mjs';
 import { jiraQuote, makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
@@ -1807,6 +1808,18 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
     return send(res, out.status, out.body);
   }
 
+  // The pages of the tickets a preload names in `keys`, comma-separated, from one model read: { pages: {
+  // <key>: as GET …/tickets/<KEY> answers it } }, leaving out a ticket that read refuses.
+  async function ticketPagesRead(res, slugPart, query) {
+    let slug;
+    try { slug = decodeURIComponent(slugPart); } catch { return refuse(res, 400, 'repo', 'That is not a repo.'); }
+    const keys = [...new Set((query.get('keys') ?? '').split(','))];
+    if (keys.length > PAGES_MAX || !keys.every((k) => E.SAFE_ID.test(k) && !k.includes('..'))) return refuse(res, 400, 'ticket', `Name up to ${PAGES_MAX} ticket keys.`);
+    try {
+      return send(res, 200, { pages: await preloader.pages({ slug, keys, at: Date.now() }, () => !res.destroyed) });
+    } catch (e) { if (e.refuse) return refuse(res, ...e.refuse); console.error(`desk-ui: tickets: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+
   // The Repos screen: every repo as home lists it with --all, the repos set up with no batch yet, and the
   // folders under the config root's repos/ that hold no config.md, whose setup was never finished.
   // Home is built in loadAll's worker thread (desk-ui-events.mjs homeView): its needs count asks git and
@@ -1988,8 +2001,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
         try { grants[r.word] = { merge: mergeGrantState(r).state }; } catch { /* a grant that cannot be read is offered nowhere */ }
       }
       // An action the record route takes only with the repo's name typed says so, as confirm: 'typed'.
-      // Another person's step is not the person's to act on, so the Inbox leaves it out, as its count does.
-      const items = (list.items ?? []).filter((i) => !i.theirs).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
+      // Another person's step, or an item a session can take, is not the person's to act on, so the Inbox leaves it out, as its count does.
+      const items = (list.items ?? []).filter((i) => !i.theirs && !i.for_session).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
       // The levers waiting on Ben, from the last Levers build: needs-you neither lists nor counts them.
       let leverItems = [];
       try { leverItems = (await leversOf()).inboxItems(); } catch (e) { console.error(`desk-ui: inbox: levers: ${e.message}`); }
@@ -2796,6 +2809,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
         if (!preloadable(path, method, query)) return refuse(res, 403, 'preload', 'A preload reads only a ticket, its PR, a job log already held, a Queue, or the Inbox list held.');
         if (!preloadOn()) return refuse(res, 403, 'preload_off', "Preloading is off on this computer: its desk-ui-cache setting isn't on.");
         if (preloader.over()) return refuse(res, ...OVER_BUDGET);
+        // Its read, still running once the window closes it, holds back no other.
+        res.once('close', preloader.next);
       }
       // The CPU this process spends until a preload is answered is charged to that budget too: an upper
       // bound, as it holds whatever else the server did meanwhile.
@@ -2867,6 +2882,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return charged(!tk[3] ? pane((out) => ticketRead(out, tk[1], tk[2], undefined, undefined, { preload: pre }), decodeURIComponent(tk[1])) : ticketRead(res, tk[1], tk[2], tk[3], tk[4], { preload: pre }));
+      const tks = pre && path.match(/^\/api\/repos\/([^/]+)\/tickets$/);
+      if (tks) return charged(ticketPagesRead(res, tks[1], new URLSearchParams(query)));
       if (path === '/api/repos') return pane((out) => reposRead(out), null, TICK_TTL_MS); // home's needs count asks git, its slots ps
       const qu = path.match(/^\/api\/repos\/([^/]+)$/);
       if (qu) return charged(pane((out) => queueRead(out, qu[1], { preload: pre }), queueId(qu[1])?.slug ?? null));

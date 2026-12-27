@@ -26,7 +26,7 @@ export const Th = ({ width, right = false, sub, children }) => (
 export const CELL = 'border-b border-border px-2.5 py-[11px]';
 
 export function Site({ name, site }) {
-  const to = linkOf(site);
+  const to = linkOf(site, name);
   if (!to) return name;
   return <a href={to} title="Opens in your browser" className="text-focus underline underline-offset-2" onClick={(e) => { e.preventDefault(); window.desk?.openExternal?.(to); }}>{name}</a>;
 }

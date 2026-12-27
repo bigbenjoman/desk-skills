@@ -64,7 +64,7 @@ const ROLE_WORDS = [
 ];
 
 // A §4 People row's person, by name: "Ben Lavender (bigbenjoman)" is "Ben Lavender".
-export const nameOf = (row) => String(row ?? '').split(/\s*[(,;:]|\s+@|\s+[—–-]\s/)[0].trim();
+export const nameOf = (row) => String(row ?? '').split(/\s*\\?[(,;:]|\s+@|\s+[—–-]\s/)[0].trim();
 // A row naming no one: unset, `none` or a TODO.
 export const unsetRow = (v) => { const s = String(v ?? '').trim(); return !s || E.isNone(s) || /^todo\b/i.test(s); };
 // A row naming the person: `you`, or the person's own name.
@@ -224,6 +224,14 @@ export function routeBody({ key, owner, ask, person = 'the assignee' }) {
     routeMarker(key),
   ].join('\n\n');
 }
+
+// The comment telling a routed step's person, `to`, that PR #pr merging ended it, and the marker it is
+// posted once by.
+export const withdrawnMarker = (key) => `(${key}/desk-route-withdrawn)`;
+export const withdrawnBody = ({ key, to, pr }) => [
+  `${to}, the step desk asked you for on ${key} is no longer needed: its PR #${pr} has merged. There is nothing left for you to do here.`,
+  withdrawnMarker(key),
+].join('\n\n');
 
 // The answer to routed park `routed` ({account, at}) among Jira comments `comments` (desk-jira comments
 // --json): the latest comment its owner wrote after it was routed, not desk's own. -> {text, at} or null.

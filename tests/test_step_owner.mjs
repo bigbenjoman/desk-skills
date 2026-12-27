@@ -5,7 +5,7 @@ import { readAsks } from '../desk/bin/asks.mjs';
 import { personGapLines } from '../desk/bin/fix-tries.mjs';
 import { newHolds, writeHoldAsks } from '../desk/bin/new-holds.mjs';
 import { envsNeeded, lackedEnv, lackedEnvs } from '../desk/bin/env-access.mjs';
-import { decideAskApprovals } from '../desk/bin/pass/ask-approvals.mjs';
+import { decideAskApprovals, requestsNow } from '../desk/bin/pass/ask-approvals.mjs';
 import { causedReport } from '../desk/bin/pass/causes.mjs';
 import { statusOfView } from '../desk/bin/pass/pr-status.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
@@ -66,18 +66,24 @@ const me = { login: 'acme-dev', names: ['Avery Dev'] };
 t('AC1 each reviewer with a login but the person', peopleIn('Avery Dev (@acme-dev), Chris Anthony (@mousedown) and Joni Park (joni-p); reviews apps/web', me), [{ name: 'Chris Anthony', login: 'mousedown' }, { name: 'Joni Park', login: 'joni-p' }]);
 t('AC1 names with no login, `you`, a login alone and no row', [peopleIn('Chris Anthony', me), peopleIn('you', me), peopleIn('@mousedown', me), peopleIn(null, me)], [[{ name: 'Chris Anthony', login: null }], [], [{ name: 'mousedown', login: 'mousedown' }], []]);
 t('AC1 a login on its own takes the name before it, never the person\'s', [peopleIn('Sam, @sam', me), peopleIn('you, @mousedown', me), peopleIn('Avery Dev, @mousedown', me)], [[{ name: 'Sam', login: 'sam' }], ...Array(2).fill([{ name: 'mousedown', login: 'mousedown' }])]);
+{
+  const SAM = [{ name: 'Sam Reviewer', login: 'sam-reviewer' }];
+  const forms = ['(GitHub `sam-reviewer`)', '(GitHub: sam-reviewer)', '(`sam-reviewer`)', '(sam-reviewer)', '\\(sam-reviewer)', '\\(sam-reviewer\\)', '(@sam-reviewer)'];
+  t('DS-2010 AC1 a login is read in each form it is written in', forms.map((f) => peopleIn(`Sam Reviewer ${f}`, me)), forms.map(() => SAM));
+  t('DS-2010 AC1 the word GitHub alone is no login', peopleIn('Sam Reviewer (GitHub)', me), [{ name: 'Sam Reviewer', login: null }]);
+}
 t('AC2 steps by their owner', [stepWords(['A-1', 'A-2']), stepWords(['A-1', 'A-2'], (k) => (k === 'A-1' ? 'Chris' : null))], ['your step A-1, A-2', "Chris's step A-1, your step A-2"]);
 
 // ---- the pass's lines: whose the steps holding a merge are, and whose a stuck PR is
 process.env.DESK_CONFIG_ROOT = scratch('desk-step-owner-');
 const SLUG = 'acme__owner';
 // SLUG's §3 pr-request-review is unset, so desk asks no reviewer; ASKING's is yes; ALONE's too, with no reviewer but the person.
-const ASKING = 'acme__asking', ALONE = 'acme__alone';
-for (const [slug, reviewers, may] of [[SLUG, 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)', null], [ASKING, 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)', 'yes'], [ALONE, 'Avery Dev (@acme-dev)', 'yes']]) {
+const ASKING = 'acme__asking', ALONE = 'acme__alone', NO_LOGIN = 'acme__nologin';
+for (const [slug, reviewers, may] of [[NO_LOGIN, 'Chris Anthony', 'yes'],[SLUG, 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)', null], [ASKING, 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)', 'yes'], [ALONE, 'Avery Dev (@acme-dev)', 'yes']]) {
   mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
   writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| GitHub handle | `acme-dev` |\n| Jira display name | `Avery Dev` |\n\n'
     + (may ? `## 3. Permissions\n\n| Key | Action | Recommended | Your setting |\n|---|---|---|---|\n| \`pr-request-review\` | Request a review | \`ask\` | \`${may}\` |\n\n` : '')
-    + `## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | \`staging\` |\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | \`${reviewers}\` | \`yes\` |\n| Staging owner | \`Sam Ops\` | \`yes\` |\n`);
+    + `## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | \`staging\` |\n| Review account | \`desk-pull: ~/.config/gh-desk-pull\` |\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | \`${reviewers}\` | \`yes\` |\n| Staging owner | \`Sam Ops\` | \`yes\` |\n`);
 }
 // ---- a review gap asking for a measurement: who runs its command
 {
@@ -137,7 +143,7 @@ const LINE = 'Approval required — 1 protected file(s): `apps/web/package.json`
 const pr = (n, more = {}, status = {}) => ({ key: `K-${n}`, state: 'done', result: { pr: n }, ...more,
   pr_status: { pr: n, state: 'OPEN', isDraft: false, author: 'acme-dev', head: `h${n}`, approvals: [], checks: [{ name: 'gate', error: LINE }], ...status } });
 function drive(tickets, more = {}, answer = { ok: true, out: '' }) {
-  const s = { tickets: Object.fromEntries(tickets.map((x) => [x.key, x])), own: (x) => x.pr_status.author === 'acme-dev', red: () => false, reviewers: [{ name: 'Chris', login: 'mousedown' }, { name: 'Jo', login: null }], perm: 'yes', passAt: '2026-12-20T00:00:00.000Z', dry: false, ...more };
+  const s = { tickets: Object.fromEntries(tickets.map((x) => [x.key, x])), own: (x) => x.pr_status.author === 'acme-dev', red: () => false, reviewers: [{ name: 'Chris', login: 'mousedown' }, { name: 'Jo', login: null }], requested: () => ({ logins: [], at: null }), perm: 'yes', passAt: '2026-12-20T00:00:00.000Z', dry: false, ...more };
   return runSteps({ name: 'approvals asked', snapshot: () => s, decide: decideAskApprovals, report: { failed: [] }, handlers: { set: () => null, report: () => null, 'request-review': () => answer } });
 }
 const asked = (as) => as.filter((a) => a.type === 'request-review').map((a) => `${a.pr} ${a.to.join()}`);
@@ -165,6 +171,36 @@ t('AC1 it is asked once a PR: again at a new head only where it was refused or i
 t('AC1 a request is kept with the time it was made, which its answers are read against', record(drive([pr(1)], {}, { ok: true, out: '', at: '2026-12-20T00:03:00.000Z' }))[0].at, '2026-12-20T00:03:00.000Z');
 t('AC1 a refused request is recorded with GitHub\'s reason and reported as failed', [record(drive([pr(1)], {}, { ok: false, out: 'x\nnot a collaborator' }))[0].why, drive([pr(1)], {}, { ok: false, out: 'no' }).find((a) => a.type === 'report').list], ['not a collaborator', 'failed']);
 
+// A review GitHub already lists as requested is kept as asked, and never requested again.
+{
+  const AT = '2026-12-20T02:00:00.000Z', on = (...logins) => ({ requested: () => ({ logins, at: AT }) });
+  const TWO = { reviewers: [{ name: 'Chris', login: 'MouseDown' }, { name: 'Joni', login: 'joni-p' }] };
+  const got = (...a) => { const as = drive(...a); return [asked(as), record(as)]; };
+  const kept = (to, more = {}) => ({ pr: 1, head: 'h1', to, at: AT, found: true, ...more });
+  t('DS-2010 AC3 a reviewer already requested on GitHub is not asked again, and their request is kept', got([pr(1)], on('mousedown')), [[], [kept(['mousedown'])]]);
+  t('DS-2010 AC3 so is it where desk may not ask, as keeping it asks nobody', got([pr(1)], { ...on('mousedown'), perm: 'ask' }), [[], [kept(['mousedown'])]]);
+  t('DS-2010 AC3 someone else\'s request is not the reviewer\'s', [got([pr(1)], { ...on('someone'), perm: 'ask' }), asked(drive([pr(1)], on('someone')))], [[[], []], ['1 mousedown']]);
+  t('DS-2010 AC3 of two reviewers only the one not yet requested is asked, and both are kept; refused, the one that stands is', [got([pr(1)], { ...on('mousedown'), ...TWO }), got([pr(1)], { ...on('mousedown'), ...TWO }, { ok: false, out: 'no' })],
+    [[['1 joni-p'], [kept(['MouseDown']), kept(['MouseDown', 'joni-p'])]], [['1 joni-p'], [kept(['MouseDown'])]]]);
+  const commented = pr(1, { approval_asked: { pr: 1, head: 'h1', to: ['mousedown'], at: '2026-12-20T00:00:00Z' } }, { answers: [{ by: 'mousedown', state: 'COMMENTED', at: '2026-12-20T01:00:00Z' }] });
+  t('DS-2010 AC3 one the person requested again after an answer stands anew', got([commented], on('mousedown')), [[], [kept(['mousedown'])]]);
+  // Of two asked, one answered and the other has not: the answer stays the person's to settle.
+  const half = (state, head = 'h1') => pr(1, { approval_asked: { pr: 1, head, to: ['MouseDown', 'joni-p'], at: '2026-12-20T00:00:00Z' } }, { answers: [{ by: 'mousedown', state, at: '2026-12-20T01:00:00Z' }] });
+  t('DS-2010 AC3 a reviewer still requested takes no place of a request another has answered', ['COMMENTED', 'CHANGES_REQUESTED', 'OUTDATED'].map((x) => got([half(x, 'h0')], { ...on('joni-p'), ...TWO, perm: x === 'OUTDATED' ? 'ask' : 'yes' })), Array(3).fill([[], []]));
+  t('DS-2010 AC3 an outdated one is asked for again beside it, and a refusal is kept, so it is not tried each pass', [got([half('OUTDATED', 'h0')], { ...on('joni-p'), ...TWO }), got([half('OUTDATED', 'h0')], { ...on('joni-p'), ...TWO }, { ok: false, out: 'no' })],
+    [[['1 MouseDown'], [kept(['joni-p', 'MouseDown'])]], [['1 MouseDown'], [{ pr: 1, head: 'h1', to: ['MouseDown'], at: '2026-12-20T00:00:00.000Z', why: 'no' }]]]);
+  // A PR whose request desk knows of, one it asks for no approval, and a dry run.
+  const never = { requested: () => { throw new Error('read'); } };
+  t('DS-2010 AC3 GitHub is not read for a PR that needs no asking', [got([pr(1, { approval_asked: { pr: 1, head: 'h0', to: ['mousedown'], at: 'x' } })], never), got([pr(1, {}, { isDraft: true })], never)], [[[], []], [[], []]]);
+  t('DS-2010 AC3 a dry run keeps nothing', got([pr(1)], { ...on('mousedown'), dry: true }), [[], []]);
+  t('DS-2010 AC3 the batch\'s own PR is kept the same way', drive([], { ...on('mousedown'), batchPr: { ...pr(70), key: 'batch PR' } }).filter((a) => a.type === 'set-batch').map((a) => a.fields[0]),
+    [`promotion.approval_asked=${JSON.stringify({ pr: 70, head: 'h70', to: ['mousedown'], at: AT, found: true })}`]);
+  let reads = 0;
+  const list = requestsNow(() => { reads++; return { prs: [{ number: 1, reviewRequests: [{ login: 'MouseDown' }, { slug: 'core' }] }, { number: 2 }] }; }, () => Date.parse(AT));
+  t('DS-2010 AC3 the open-PR list is read once, a team or an unread request naming no login, with a time before the read', [reads, list(1), list('2').logins, list(3).logins, reads], [0, { at: '2026-12-20T01:59:30.000Z', logins: ['mousedown'] }, [], [], 1]);
+  t('DS-2010 AC3 and one that cannot be read names no one', requestsNow(() => { throw new Error('HTTP 502'); })(1).logins, []);
+}
+
 // ---- the batch's own PR, its epic or promotion PR
 const APPROVE = 'merge hold: a code owner must approve it — `db/**`', APPLY = 'merge hold: apply the migration first — `db/**`';
 const CHRIS = { cause: 'others-step', who: 'Chris Anthony' };
@@ -188,6 +224,11 @@ t('AC1 the person\'s own batch PR held for an approval is its reviewer\'s step; 
   t('AC1 nor is one whose note counts another hold, whose step may be the person\'s, and no review of it is requested',
     [stepOfBatch(read('acme-dev'), counted), asked(drive([], { batchPr: batchPr(batchOf(read('acme-dev'), counted)) }))], [null, []]);
 }
+t('DS-2010 AC4 with no login to ask, a bot\'s approval or none, the batch PR and a stuck PR say to add one',
+  [...[[], ['github-actions']].map((approvals) => batchPrStep(NO_LOGIN, batchOf(read('acme-dev', approvals))).said), prCause(NO_LOGIN, gated('acme-dev'), null, red('gate')).adds],
+  [...Array(2).fill('Your account opened it, so its approval is not yours to give: '), 'Its approval is not yours to give: '].map((lead, i) => `${lead}config §4 Code reviewer gives no GitHub login for Chris Anthony, so add it there with /desk-setup, written "Chris Anthony (login)", for desk to ask them${i < 2 ? '.' : ''}`));
+t('DS-2010 AC5 under a merge hold too, a bot\'s approval, desk\'s review account\'s included, leaves the PR its reviewer\'s step; a person\'s settles it, on the Code reviewer row or not',
+  [['github-actions'], ['desk-pull'], ['joni-p'], ['github-actions', 'joni-p']].map((by) => stepOfBatch(read('acme-dev', by))), [...Array(2).fill(['others-step', 'Chris Anthony', true]), null, null]);
 const kidHeld = (k, hold) => ({ key: k, merged_at: '2026-12-02T00:00:00Z', promotion_hold: hold });
 t('AC1 so is one held by an approval its children carried in, but not beside a carried step the person takes',
   [stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`') }), stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`; apply the migration first — `db/**`') })],

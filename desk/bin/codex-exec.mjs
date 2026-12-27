@@ -10,18 +10,24 @@
 //
 // A review's finder or refuter call with the codex lever off runs this file's review form, the one
 // form a worker may run, since its codex arguments are fixed here and never read from the caller:
-//   node codex-exec.mjs review [--cd <dir>] <prompt>
+//   node codex-exec.mjs review [--cd <dir>] [--base <ref>] [--codex-only] <prompt>
 // `codex exec --sandbox read-only --skip-git-repo-check`, on Desk's fixed model,
-// ended at config §3b Codex review's timeout. Stdout is codex's final message alone. Exit: codex's own,
-// 124 timed out (`codex-exec: timed out after <n>s` on stderr: the review records the seat as died,
+// ended at config §3b Codex review's timeout. Stdout is codex's final message alone.
+// On a repo whose reviews subscription is a Claude login or an OpenCode Go one the call runs there and
+// nowhere else, as desk-codex's does (claude-reviewer.mjs), and says `codex-exec: vendor <claude|opencode-go>`.
+// --base makes it the finder's call there, at the finder's effort with the diff from that ref to Read;
+// without it the call runs at the refuter's. On Codex --base changes nothing: codex runs git itself. With
+// --codex-only, for a caller whose answer must be Codex's, a Claude or Go reviewer is refused, exit 78.
+// Exit: codex's (or claude's) own, 76 the review waits for its Claude or Go subscription, 77 the call ran another
+// model than it was asked for, 124 timed out (`codex-exec: timed out after <n>s` on stderr: the review records the seat as died,
 // "timed out"), 127 codex did not start, 78 a configuration fault, `codex-exec: config fault: …` (this
 // host's codex lacks a flag desk passes, so none ran, or desk's own policy refused the call: `<the policy
-// file> refused the Codex call: <why>; arguments: …`), 1 no final message, 2 usage. After the call it says the model
+// file> refused the Codex call: <why>; arguments: …`), 1 no final message, 2 usage. After a call on Codex it says the model
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
 import { fixedExec, FIXED_MODEL, HOLD, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
 import { SILENT, START_LIMIT_MS, slowWhy, startReported, startSilent, takeStart } from './codex-holds.mjs';
-import { claudeModel, fixedClaude } from './claude-policy.mjs';
+import { fixedClaude, otherModel, withoutCompeting } from './claude-policy.mjs';
 import { noteReviewCall, refusal } from './codex-refusals.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -33,6 +39,7 @@ import { isMain } from './is-main.mjs';
 import { globToRegExp } from './gate.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 import { pick } from './subcommands.mjs';
+import { apiRefusal } from './usage-limit.mjs';
 
 export const KILL_GRACE_MS = 5000;
 // The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker. Each
@@ -73,7 +80,7 @@ export function execArgs({ sandbox, cd = null, model = null, effort, last, promp
 }
 
 const BLOCKED = { policy: 'codex-holds.mjs', blocked: true, why: 'a call on this login reported another model or provider, so the login is blocked until a person clears it' };
-const NOT_CODEX = { policy: 'codex-exec.mjs', why: "the repo's reviews subscription is not a Codex one, and desk has qualified no other for reviews", fix: 'Give the repo a Codex reviews subscription' };
+const NOT_CODEX = { policy: 'codex-exec.mjs', why: "the repo's reviews subscription is not a Codex one, and this call is for Codex alone" };
 
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
@@ -199,10 +206,16 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
 
 // A review call's `[--cd <dir>] <prompt>`, for this file's review form and desk-codex's roles: a --cd
 // that is not a directory exits 2, and anything but one non-empty prompt runs `usage`. With `base`,
-// `--base <ref>` is taken too, before the prompt; with `prompt` false, no prompt is.
-export function cdAndPrompt(rest, say, usage, { base: takesBase = false, prompt: takesPrompt = true } = {}) {
-  let cd = null, base = null;
+// `--base <ref>` is taken too, before the prompt, and with `only`, `--codex-only`; with `prompt` false, no
+// prompt is.
+export function cdAndPrompt(rest, say, usage, { base: takesBase = false, only: takesOnly = false, prompt: takesPrompt = true } = {}) {
+  let cd = null, base = null, codexOnly = false;
   for (;;) {
+    if (takesOnly && rest[0] === '--codex-only' && !codexOnly) {
+      codexOnly = true;
+      rest = rest.slice(1);
+      continue;
+    }
     if (rest[0] === '--cd' && cd == null) {
       cd = rest[1];
       try { if (!cd || !statSync(cd).isDirectory()) throw new Error(); } catch { say(`--cd ${cd ?? ''} is not a directory`); process.exit(2); }
@@ -214,7 +227,7 @@ export function cdAndPrompt(rest, say, usage, { base: takesBase = false, prompt:
   }
   if (!takesPrompt) { if (rest.length) usage(); return { cd, base }; }
   if (rest.length !== 1 || !rest[0].trim()) usage();
-  return { cd, base, prompt: rest[0] };
+  return { cd, base, codexOnly, prompt: rest[0] };
 }
 
 // The files a diff from `base`'s merge base to HEAD touches, read in `cd` (else the current
@@ -260,8 +273,10 @@ export function claudeArgs({ prompt, model = null, effort = null, deny = [] }) {
 // `go` ({ keyFile, model }), through worker-endpoint.mjs on that OpenCode Go subscription's key and
 // model (claude is given the model after its `opencode-go/`, as a Go worker is), its spend on that
 // subscription's ledger lines. `message` is the result's text; `limit` is true where the account
-// answered HTTP 429, and `refused` names why worker-endpoint or its proxy started nothing.
-//   -> Promise<{ code, timedOut, message, tail, error, limit, refused }>
+// answered HTTP 429, and `refused` names why nothing started: worker-endpoint or its proxy, or the account
+// answering 401 or 403 (usage-limit.mjs apiRefusal). `ran` is the models the call reported; where they are not the one asked for
+// (claude-policy.mjs otherModel) the call has failed, code 77, its answer dropped, and `mismatch` says so.
+//   -> Promise<{ code, timedOut, message, tail, error, limit, refused, ran, mismatch }>
 const ENDPOINT = fileURLToPath(new URL('./worker-endpoint.mjs', import.meta.url));
 const REFUSED = /(?:worker-endpoint: )?(refusing to start [^\n]*|could not start the endpoint proxy[^\n]*|could not run [^\n]*)/;
 export async function claudeReviewCall({ prompt, cd = null, model = null, effort = null, deny = [], env = process.env, timeout, go = null, bin = 'claude', node = process.execPath }) {
@@ -274,15 +289,22 @@ export async function claudeReviewCall({ prompt, cd = null, model = null, effort
     ? { bin: node, args: [ENDPOINT, 'run', '--ticket', 'review', '--session', randomUUID(), '--model', go.model, '--config-dir', join(dir, 'config'), '--key-file', go.keyFile, '--', bin, ...args] }
     : { bin, args: fixed.args };
   try {
-    const r = await groupExec({ ...call, env: fixed?.env ?? env, cwd: cd ?? undefined, timeout, out: true });
-    const refused = go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] ?? null : null;
+    const r = await groupExec({ ...call, env: fixed?.env ?? withoutCompeting(env), cwd: cd ?? undefined, timeout, out: true });
     let j = null;
     try { j = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* not a result */ }
-    const drift = !go && Object.keys(j?.modelUsage ?? {}).some((m) => m !== '<synthetic>' && !fixed.models.includes(claudeModel(m)));
-    if (drift) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD, limit: false, refused: HOLD };
+    const status = j?.api_error_status;
+    const refused = (go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] : null) ?? apiRefusal(r.stdout)?.why ?? null;
     const failed = j?.is_error === true;
-    return { code: r.code === 0 && failed ? 1 : r.code, timedOut: r.timedOut, message: failed ? '' : String(j?.result ?? ''),
-      tail: failed ? `${r.tail}\n${String(j.result ?? '')}` : r.tail, error: r.error, limit: j?.api_error_status === 429, refused };
+    const message = failed ? '' : String(j?.result ?? '');
+    const ran = Object.keys(j?.modelUsage ?? {}).filter((m) => m !== '<synthetic>');
+    const want = go ? splitModel(go.model).model : fixed.model;
+    const answered = r.code === 0 && !r.timedOut && !!message.trim();
+    if (otherModel(ran, want, { exact: !!go, answered })) {
+      const mismatch = `ran ${ran.join(' and ') || 'a model claude did not report'}, not ${want}`;
+      return { code: 77, timedOut: false, message: '', tail: `claude ${mismatch}`, error: null, limit: false, refused: null, ran, mismatch };
+    }
+    return { code: r.code === 0 && failed ? 1 : r.code, timedOut: r.timedOut, message,
+      tail: failed ? `${r.tail}\n${String(j.result ?? '')}` : r.tail, error: r.error, limit: status === 429, refused, ran, mismatch: null };
   } finally {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
@@ -305,15 +327,39 @@ export function reportCall({ code, timedOut, message, tail, error }, { say, time
   return true;
 }
 
+// The review form's call on a Claude or Go reviewer, `pick` (codex-login.mjs codexCallLogin's answer): it runs
+// there, or the review waits, exit 76.
+async function claudeReview(pick, { prompt, cd, base, conf, say }) {
+  const { callClaudeReviewer, claudeCallWait, claudeRunAt, sayClaudeModels, sayReviewWait } = await import('./claude-reviewer.mjs');
+  const { reviewHold } = await import('./codex-login.mjs');
+  const wait = (hold) => { sayReviewWait(pick, hold, say); process.exitCode = 76; };
+  const hold = reviewHold(pick);
+  if (hold) return wait(hold);
+  say(`on subscription ${pick.label}`);
+  say(`vendor ${pick.sub.tool}`);
+  const { timeout } = conf;
+  const { model, effort } = claudeRunAt(pick, base ? conf.finder : conf.refuter);
+  const r = await callClaudeReviewer(pick, { prompt, cd, base, finder: !!base, model, effort, timeout, say });
+  const why = claudeCallWait(pick, r);
+  if (why) return wait({ why });
+  // The repo's reviews reach their subscription, so a refusal recorded on an earlier one no longer stands.
+  noteReviewCall(null);
+  sayClaudeModels(r, say);
+  if (r.mismatch) { process.exitCode = 77; return; }
+  reportCall(r, { say, timeout, label: `${model} at ${effort}`, tool: 'claude' });
+}
+
 // The review form: a read-only call whose arguments only this file sets.
 async function review(rest) {
   const say = (m) => process.stderr.write(`codex-exec: ${m}\n`);
-  const { cd, prompt } = cdAndPrompt(rest, say, () => { say('usage: codex-exec.mjs review [--cd <dir>] <prompt>'); process.exit(2); });
-  let timeout, E, model;
-  try { E = await import('./desk-env.mjs'); ({ timeout, finder: { model } } = E.codexReview());
+  const { cd, base, codexOnly, prompt } = cdAndPrompt(rest, say, () => { say('usage: codex-exec.mjs review [--cd <dir>] [--base <ref>] [--codex-only] <prompt>'); process.exit(2); }, { base: true, only: true });
+  let conf, E;
+  try { E = await import('./desk-env.mjs'); conf = E.codexReview();
     if (E.permission('codex-review') === 'no') { say('config §3 codex-review is no'); process.exit(3); } } catch (e) { say(e.message); process.exit(2); }
   const { codexCallLogin } = await import('./codex-login.mjs');
   const pick = codexCallLogin({ slug: E.repoSlug() });
+  if (pick.runner === 'claude' && !codexOnly) return claudeReview(pick, { prompt, cd, base, conf, say });
+  const { timeout, finder: { model } } = conf;
   const { codexCliFault } = await import('./host-eligibility.mjs');
   const cliFault = !pick.dead && pick.runner === 'codex' && codexCliFault({ env: pick.env });
   if (cliFault) { say(`config fault: ${cliFault.why}`); process.exitCode = 78; return; }
@@ -327,7 +373,8 @@ async function review(rest) {
   const since = Date.now();
   const r = pick.runner === 'codex' ? await readOnlyCall({ prompt, cd, model, env: pick.env, timeout, review: true })
     : { refused: refusal(NOT_CODEX, execArgs({ sandbox: 'read-only', cd, model, last: '', prompt })) };
-  noteReviewCall(r.refused);
+  // A --codex-only call refused for the repo's own choice of reviewer is no fault for needs-you to list.
+  if (pick.runner === 'codex') noteReviewCall(r.refused);
   if (r.refused) {
     say(`${r.refused.blocked ? 'codex did not start' : 'config fault'}: ${r.refused.text}`);
     process.exitCode = r.refused.blocked ? 127 : 78;

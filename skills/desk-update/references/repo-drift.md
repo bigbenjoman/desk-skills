@@ -43,7 +43,13 @@ If any parked ticket names a row answered here, say that `/desk-needs-you` (its 
 
 Every install (`install.sh`, by hand or the pass's auto-release) settles each configured repo's
 `MISSING` rows itself where it has a considered value (`drift-asks.mjs`): a §3 permission as `no`,
-which the missing row already reads as; a row whose template default already applies (never one that falls back to the machine profile while absent, which stays absent); §4 Test
+which the missing row already reads as; a row whose template default already applies (never one that falls back to the machine profile while absent, which stays absent); §3b Unblock pass
+as `report`, since missing it still sends the message that nothing is running, which its default `off`
+stops (an `off` an earlier install wrote with its own note is changed to `report` too, and one you set
+is left alone). A row that missing does something its default, or a §3 `no`, does not stays absent, and
+nothing says it was set: §0 Default branch, §3 `merge-feedback-first`, `ci-protection`,
+`batch-base-push`, `accept-review-gaps` and `machine-reboot`, §3b Batches run by and Subscription, and
+§4 Suite weight (`desk-env drift` still names each `MISSING`). It also settles §4 Test
 sign-in as a user the repo's seed files create, where it runs one app; §4 Stale-check paths as
 `none`, what desk did before the row existed, its note naming any lockfile or generated schema the
 repo has where the branch need not be up to date, so listing them stays the person's. Each is written noted

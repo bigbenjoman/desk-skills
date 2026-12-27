@@ -453,11 +453,11 @@ function parseConfigText(path, text) {
   for (const { section, sub, header, cells, label, declared } of table.rows) {
     if (TABLE_IDS.has(`${section}/${sub}`)) { (parsed.tables[`${section}/${sub}`] ??= []).push(cells); continue; }
     const keyCol = header.indexOf('key');
-    const items = cellItems(cells[settingCol(header)] ?? '');
+    const cell = cells[settingCol(header)] ?? '', items = cellItems(cell);
     const s = parsed.sections[section];
     if (declared) parsed.rows.push({ section, byKey: header[0] === 'key', id: norm(label), label });
-    // `value` is the first item (what every single-valued row means); `items` is every backtick span.
-    const entry = { value: items[0], items };
+    // `value` is the first item (what every single-valued row means); `items` is every backtick span; `cell` is as written.
+    const entry = { value: items[0], items, cell };
     if (keyCol >= 0) { const k = norm(cells[keyCol] ?? ''); if (k) s.byKey[k] = entry; }
     else { const n = norm(cells[0] ?? ''); if (n) s.byName[n] = entry; }
   }
@@ -1770,6 +1770,16 @@ export const namesRelease = (path, home = deskHome()) => String(path ?? '').spli
 // them in `batches/<name>/`, so a reader that takes each top-level state folder for a repo slug never
 // meets a batch. An explicit DESK_QUEUE or DESK_AUTOPILOT_STATE wins over both.
 export const BATCHES_DIR = 'batches';
+// The named batches' folders under a standing batch's queue or state folder `dir`, sorted. A name that
+// is not a safe id, `.done` included, is not a batch.
+export function namedBatches(dir) {
+  try {
+    return readdirSync(join(dir, BATCHES_DIR), { withFileTypes: true })
+      .filter((d) => d.isDirectory() && SAFE_ID.test(d.name))
+      .map((d) => d.name)
+      .sort();
+  } catch { return []; /* no named batches */ }
+}
 // The repo's own state folder for a state folder that may be a named batch's (<repo state>/batches/<name>).
 export const repoStateOf = (state) => state.replace(new RegExp(`[/\\\\]${BATCHES_DIR}[/\\\\][^/\\\\]+[/\\\\]?$`), '');
 // DESK_BATCH, or null for the standing batch. It names a directory, so a value that is not a safe id
@@ -2005,6 +2015,8 @@ function configPathOf(slug, root) {
 const otherConfig = (slug, root) => ({ ...parseConfigFile(configPathOf(slug, root)), slugOf: slug });
 // A row from another repo's config, by slug: desk-q reads every repo's cap. Unset is null.
 export const repoConfigValue = (slug, id, root = deskConfigRoot()) => configValueIn(otherConfig(slug, root), id);
+// That row's value cell as written, its backticks and trailing note included, or null where the row is missing.
+export const repoConfigCell = (slug, id, root = deskConfigRoot()) => { const r = rowFor(id); return otherConfig(slug, root).sections[r.section]?.byName[norm(r.row)]?.cell ?? null; };
 // Every item of another repo's row, as configValues reads this repo's. Unset is null.
 export const repoConfigValues = (slug, id, root = deskConfigRoot()) => configValuesIn(otherConfig(slug, root), id);
 
@@ -3356,6 +3368,15 @@ function templateSubsection(tText, t, peers, line, text) {
   return { at: cHeads.slice(sec + 1).find((h) => h.level === 2)?.i ?? text.split('\n').length, block };
 }
 
+// A setting cell holding the items `vs`, one backtick span each, and `note` after them in parentheses.
+export const settingCell = (vs, note = '') => `${vs.map((x) => `\`${x}\``).join(' ')}${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`;
+// Row `id`'s setting cell in the config as written, its note included, or null where the config lacks the row.
+export function rowCell(config, id) {
+  const e = ROW_ENTRY.get(id);
+  const r = tableRows(readFileSync(config, 'utf8')).find((x) => x.section === e.section && x.id === norm(e.label));
+  return r ? (r.cells[settingCol(r.header)] ?? '').trim() : null;
+}
+
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
 // `value` in its setting column (an array is one span per item, for a list row) and `note` after it,
 // placed after the nearest row above it in the
@@ -3393,7 +3414,7 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
     const takes = permValues(t.label);
     if (takes.includes(rec.split(/[\s(]/)[0].toLowerCase()) && !takes.includes(v.split(/[\s(]/)[0])) throw new DeskConfigError(`desk-env add-row: §3 ${t.label} takes ${takes.slice(0, -1).join(', ')} or ${takes.at(-1)}, not "${v}"`);
   }
-  const line = withSetting(t, `${vs.map((x) => `\`${x}\``).join(' ')}${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`);
+  const line = withSetting(t, settingCell(vs, note));
   const peers = tRows.filter((r) => r.table === t.table);
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);
@@ -3412,11 +3433,11 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
 
 // Sets config row `row` (a `desk-env ids` id, a §3 key or the row's name) to `value` (an array is one span
 // per item, for a list row), checked first against the row's form (checkRow), so a value its reader would
-// refuse or misread is never written. The whole setting cell is replaced, its note with it, and the file's
+// refuse or misread is never written. The whole setting cell is replaced, its note by `note`, and the file's
 // previous copy kept as <config>.bak. A row the config lacks is added from the template (addTemplateRow)
 // after the same check. Read back from the file written.
 // -> { section, label, was: [item] | null, now: [item], backup } | { section, label, was, now: was, unchanged: true }
-export function setConfigRow({ config, row, value, template = templatePath() }) {
+export function setConfigRow({ config, row, value, note = '', template = templatePath() }) {
   const id = norm(String(row ?? '').replace(/^"(.*)"$/, '$1'));
   const e = ROW_ENTRY.get(id) ?? ROWS.find((x) => norm(x.label) === id);
   if (!e) throw new DeskConfigError(`desk-env row set: no config row "${row}": desk-env ids lists them`);
@@ -3441,11 +3462,11 @@ export function setConfigRow({ config, row, value, template = templatePath() }) 
   const backup = `${config}.bak`;
   if (c) {
     const lines = text.split('\n');
-    lines[c.i] = withSetting(c, vs.map((x) => `\`${x}\``).join(' '));
+    lines[c.i] = withSetting(c, settingCell(vs, note));
     writeWithBackup(config, lines.join('\n'));
   } else {
     copyFileSync(config, backup);
-    addTemplateRow({ config, section: e.section, row: e.label, value: vs, template });
+    addTemplateRow({ config, section: e.section, row: e.label, value: vs, note, template });
   }
   snapshot = null;
   return { section: e.section, label: e.label, was, now: itemsOf(find(readFileSync(config, 'utf8'))), backup };

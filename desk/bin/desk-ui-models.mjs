@@ -7,7 +7,10 @@
 //   GET /api/compare?ids=<id>,…&order=&harness=&basis=   up to MAX_COMPARE side by side, in the order asked for, each
 //                                          a route id or a model at one effort (`<model id>:<effort>`, none where
 //                                          its result gives none)
-//   GET /api/decisions?of=routing          what the shadow router would have chosen, newest first
+//   GET /api/decisions?of=routing          what the shadow router would have chosen for each new build, newest first, with
+//                                          what its session `ran` on
+//   GET /api/decisions?of=stages           the same for every stage ahead of each ticket a pass judged (stageDecisions);
+//                                          `observer` on both is whether it is recording now (recording)
 //   GET /api/performance?month=&activity=&host=&repo=&size=&harness=&effort=   what the owner's attempts came to, a route an item
 //   GET /api/policy                        the shadow router's candidates, in its order, and its rules
 //   GET /api/sources                       where all of it comes from: each source's last good reading and what is wrong with it
@@ -42,7 +45,8 @@
 // in the last whole month (usage-ledger.mjs planCosts). Work is one model's only where every run of its ticket was.
 //
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
-// (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL
+// (models-store.mjs RUN), and a build's published size is one with a `run` of its build and weights alone and no speed
+// (models-speeds.mjs). view=local gives every open-weight model one verdict for LOCAL
 // (local-inference.mjs localVerdict).
 //
 // A route says what its plan's allowance was last read as (`quota`: `read`, `stale` or `unread`, null where no plan
@@ -62,7 +66,7 @@ import { atCacheShare, costBill } from './costs.mjs';
 import { addMonths } from './day-keys.mjs';
 import * as E from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
-import { LOCAL, localVerdict, sourceOf } from './local-inference.mjs';
+import { LOCAL, hostMemory, localVerdict, sourceOf } from './local-inference.mjs';
 import { readSubscriptions, subscriptionPools } from './logins.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
 import { FX, isFable, iso, over as past, site } from './models-common.mjs';
@@ -109,7 +113,7 @@ const PARAMS = {
   model: {},
   compare: { ids: (v) => { const ids = v.split(','); return ids.length <= MAX_COMPARE && new Set(ids).size === ids.length && ids.every((id) => UUID.test(id) || variantOf(id)); },
     order: oneOf(...Object.keys(ORDERS)), harness: oneOf('any'), basis: oneOf('desk') },
-  decisions: { ...PAGED, of: oneOf('routing') },
+  decisions: { ...PAGED, of: oneOf('routing', 'stages') },
   performance: { ...PAGED, month: (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v), activity: oneOf('build', 'review'), host: oneOf('mac', 'cloud'), repo: (v) => SLUG.test(v), size: oneOf(...SIZES, UNKNOWN),
     harness: oneOf('claude', 'codex'), effort: (v) => NAME.test(v) },
   policy: PAGED,
@@ -277,10 +281,43 @@ function effortsOf(rows, routes, basis, score = () => null) {
 
 // ---- eight agents on one Mac ---------------------------------------------------------------------------
 const NO_RUN = { verdict: 'not_tested', memory_gb: null, weights_gb: null, context_gb: null, total_tokens_per_second: null, tokens_per_second_each: null, at_most: false, tested_agents: null,
-  context_per_agent: null, build: null, host: null, as_of: null, source: null };
-// The most a model's runs show it can do, one of them.
-const localOf = (runs, scored) => runs.map((o) => ({ o, l: localVerdict(o, scored) }))
-  .sort((a, b) => VERDICTS.indexOf(a.l.verdict) - VERDICTS.indexOf(b.l.verdict) || largest(a.l.tokens_per_second_each, b.l.tokens_per_second_each) || newer(a.o, b.o))[0]?.l ?? NO_RUN;
+  context_per_agent: null, build: null, host: null, host_gb: null, as_of: null, source: null, size_source: null };
+// The context each agent has in the test a row shows, where a model was tested with it.
+const CONTEXT = 16384;
+// Where an engine's release sorts: [major, minor, patch, 1 for a release or 0 for a build made on the way to it], zeros where it is not one.
+const releaseOf = (v) => { const [, ...n] = /^(\d+)\.(\d+)\.(\d+)(.*)$/.exec(v ?? '') ?? [null, 0, 0, 0, '-']; return [...n.slice(0, 3).map(Number), n[3] === '' ? 1 : 0]; };
+const byRelease = (a, b) => { const [x, y] = [a, b].map((o) => releaseOf(o.metric_version)); return x.map((n, i) => y[i] - n).find((d) => d !== 0) ?? 0; };
+// Which of a model's speed tests comes first: eight agents, then CONTEXT or else the most, the Mac asked about or else the
+// nearest above it, any preset before the fast one, the newest release, and the last measured.
+const COMES_FIRST = [
+  ({ run: r }) => (r.agents === LOCAL.agents ? 0 : r.agents > LOCAL.agents ? 1 : 2),
+  ({ run: r }) => (r.context_per_agent === CONTEXT ? -Infinity : -(r.context_per_agent ?? 0)),
+  ({ run: r }) => { const gb = hostMemory(r.host); return gb == null ? Infinity : gb >= LOCAL.memory_gb ? gb : 1e6 - gb; },
+  ({ run: r }) => (r.preset === 'fast' ? 1 : 0),
+];
+const byTest = (a, b) => COMES_FIRST.map((of) => [of(a), of(b)]).reduce((d, [x, y]) => d || (x === y ? 0 : x < y ? -1 : 1), 0) || byRelease(a, b) || newer(a, b);
+// What makes two runs the same test. One its source gave no id for is a test of its own.
+const testOf = ({ run: r, ...o }) => JSON.stringify([r.agents, r.context_per_agent, r.host, r.build, r.preset, r.setup, o.metric_version, o.harness, o.basis, site(o.source.url), r.row === undefined ? o.id : null]);
+// The speed test a row shows, of `tests`, at the average of its runs; undefined with none.
+function testShown(tests) {
+  const top = [...tests].sort(byTest)[0];
+  if (!top) return undefined;
+  const runs = tests.filter((o) => testOf(o) === testOf(top));
+  // Rounded, so an average that is the pass mark never falls just short of it.
+  return { ...top, value: Number((runs.reduce((n, o) => n + o.value, 0) / runs.length).toFixed(3)) };
+}
+// How a model does on one Mac, by its `runs`: the speed test a row shows with its build's published size, or its smallest
+// copy where none was tested. One whose smallest copy is over the Mac's memory is too big, whatever was tested.
+function localOf(runs, scored) {
+  const last = [...runs].sort(newer), weighed = last.filter((o) => o.run.weights_gb != null);
+  const sizeOf = new Map(weighed.filter((o) => o.value == null && o.run.build != null).reverse().map((o) => [o.run.build, o]));
+  const sizeFor = (o) => sizeOf.get(o.run.build) ?? null, gbOf = (o) => o.run.weights_gb ?? sizeFor(o)?.run.weights_gb ?? null;
+  // Of one build, only the size read last counts.
+  const smallest = weighed.filter((o) => o.value != null || o.run.build == null || sizeFor(o) === o).sort((a, b) => a.run.weights_gb - b.run.weights_gb)[0];
+  const test = smallest?.run.weights_gb > LOCAL.memory_gb ? undefined : testShown(last.filter((o) => o.value != null && !(gbOf(o) > LOCAL.memory_gb)));
+  const shownRun = test ?? smallest ?? last[0];
+  return shownRun ? localVerdict(shownRun, scored, sizeFor(shownRun)) : NO_RUN;
+}
 
 // Every model of snapshot `s` with its routes and rows, and what `order` ranks a row by among them.
 //   -> { all: [{ m, routes, rows, line }], basis, over, scale, score }
@@ -462,16 +499,63 @@ async function deskResults(s, cw, ids, now) {
 // The repos an owner's sidecar names, so another owner's repo is never read.
 const reposOf = (cw) => (cw.body.repos ?? []).filter((r) => SLUG.test(r));
 
-async function decisions(cw, usage) {
-  if (!cw.body) return { items: [], from: { rev: null, asOf: null, state: cw.state, stale: true } };
-  const { auditLines } = await import('./model-router-observe.mjs');
+const timed = (at) => Number.isFinite(Date.parse(at));
+// What each start of `repos` is known to have run on, by `<repo> <attempt>`: `route` only where its session named the
+// model, else null with `asked`, the route it was set to. A start whose session has not ended has none yet.
+async function executions(repos) {
+  const [{ readLines, readUsageLog }, { routeOfRun }] = await Promise.all([import('./usage-ledger.mjs'), import('./model-router.mjs')]);
+  const runs = Map.groupBy(readLines(readUsageLog().filter((l) => l.attempt && repos.includes(l.repo))), (l) => `${l.repo} ${l.attempt}`);
+  return new Map([...runs].map(([key, its]) => {
+    const named = its.find((l) => l.actual_model), l = named ?? its[0], routeOf = (model) => routeOfRun({ provider: l.runner ?? 'claude', model, effort: l.effort });
+    return [key, { route: named ? routeOf(named.actual_model) : null, asked: named ? null : routeOf(l.model), started_at: its[0].started_at ?? null, ended_at: its.at(-1).ended_at ?? null }];
+  }));
+}
+// Whether the shadow router is recording: `on`, `off`, or `invalid` where its settings cannot be used.
+function recording({ observe, off }, now, inWindow) {
+  if (off) return off === 'settings_invalid' ? 'invalid' : 'off';
+  return inWindow(observe, now) ? 'on' : 'off';
+}
+
+// The starts observed, by when each began: one observed late is as old as its start. One skipped has no decision, and
+// is logged while the router is off too, so it is neither an item nor what the list's `asOf` is taken from.
+function startDecisions(repos, usage, auditLines, ran) {
   const by = new Map(); // a start is observed once; a line written later is the one that stands
-  for (const repo of reposOf(cw)) for (const l of auditLines(repo, usage)) if (!l.dry_run && Number.isFinite(Date.parse(l.at))) by.set(`${repo} ${l.attempt}`, { repo, l });
+  for (const repo of repos) for (const l of auditLines(repo, usage)) if (l.status === 'observed' && !l.dry_run && timed(l.at)) by.set(`${repo} ${l.attempt}`, { repo, l });
   const pick = (a) => (a ? { status: a.status ?? null, route: a.route ?? null, reason: a.reason ?? null, rule: a.rule ?? null } : null);
-  const items = [...by.values()].map(({ repo, l }) => ({ id: l.attempt, at: l.at, repo, ticket: l.ticket ?? null, status: l.status ?? null, skip: l.skip ?? null, decision_id: l.decision?.decision_id ?? null,
-    policy_digest: l.decision?.policy_digest ?? null, fallback: l.decision?.fallback ?? null, control: pick(l.decision?.control), jev: pick(l.decision?.jev), diverges: l.decision?.diverges ?? null }));
-  items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || byText(a.id, b.id));
-  return { items, from: { rev: hash(items.map((i) => [i.id, i.at])), asOf: items[0]?.at ?? null, state: 'current', stale: false } };
+  const items = [...by].map(([key, { repo, l }]) => ({ id: l.attempt, at: l.at, start_at: timed(l.start_at) ? l.start_at : l.at, repo, ticket: l.ticket ?? null, status: l.status, decision_id: l.decision?.decision_id ?? null,
+    policy_digest: l.decision?.policy_digest ?? null, fallback: l.decision?.fallback ?? null, control: pick(l.decision?.control), jev: pick(l.decision?.jev), diverges: l.decision?.diverges ?? null, ran: ran.get(key) ?? null }));
+  return items.sort((a, b) => Date.parse(b.start_at) - Date.parse(a.start_at) || byText(a.id, b.id));
+}
+
+// What each pass's tickets were recommended for every stage ahead, one item per ticket, start and commit: the last
+// pass's that judged it. `latest` is the ticket's from its newest pass, so one recorded late for an older pass, or an
+// older commit, never takes its place.
+function stageDecisions(repos, usage, { auditLines, activityLines }, ran) {
+  const by = new Map(), last = new Map();
+  for (const repo of repos) {
+    const configured = new Map(auditLines(repo, usage).filter((l) => !l.dry_run).map((l) => [l.attempt, l.decision?.fallback ?? null]));
+    for (const l of activityLines(repo, usage)) {
+      if (l.status !== 'observed' || !timed(l.at) || !timed(l.pass?.to)) continue;
+      const order = [Date.parse(l.pass.to), Date.parse(l.at)], after = (was) => !was || order[0] > was[0] || (order[0] === was[0] && order[1] >= was[1]);
+      for (const t of (l.tickets ?? []).filter((x) => x.ticket)) {
+        const attempt = t.attempt ?? null, head = t.head ?? null, ticket = `${repo} ${t.ticket}`, id = hash([repo, t.ticket, attempt, head]);
+        if (after(last.get(ticket)?.order)) last.set(ticket, { order, id });
+        if (after(by.get(id)?.order)) by.set(id, { order, ticket, item: { id, at: l.at, pass_at: l.pass.to, repo, ticket: t.ticket, stage: t.stage ?? null, attempt, head, policy_digest: l.policy_digest ?? null, facts_at: l.snapshot?.at ?? null,
+          real: { verdict: t.real?.verdict ?? null, reason: t.real?.reason ?? null, vendor: t.real?.vendor ?? null }, configured: configured.get(attempt) ?? null, ran: ran.get(`${repo} ${attempt}`) ?? null,
+          decisions: (t.decisions ?? []).map((d) => ({ activity: d.activity, route: d.route ?? null, basis: d.basis ?? null, escalation: d.escalation?.route ?? null, rejections: (d.rejections ?? []).map((r) => ({ route: r.route, reasons: r.reasons ?? [] })), next_check: d.next_check ?? null })) } });
+      }
+    }
+  }
+  return [...by.values()].map(({ ticket, item }) => ({ ...item, latest: last.get(ticket).id === item.id })).sort((a, b) => Date.parse(b.pass_at) - Date.parse(a.pass_at) || byText(a.id, b.id));
+}
+
+async function decisions(cw, usage, of, now) {
+  const { activityLines, auditLines, inWindow, observeSettings } = await import('./model-router-observe.mjs');
+  const observer = recording(observeSettings(usage), now, inWindow);
+  if (!cw.body) return { items: [], more: { observer }, from: { rev: null, asOf: null, state: cw.state, stale: true } };
+  const repos = reposOf(cw), ran = await executions(repos);
+  const items = of === 'stages' ? stageDecisions(repos, usage, { auditLines, activityLines }, ran) : startDecisions(repos, usage, auditLines, ran);
+  return { items, more: { observer }, from: { rev: hash(items), asOf: newest(items.map((i) => i.at)), state: 'current', stale: false } };
 }
 
 // What the attempts at the owner's tickets came to in one month (route-performance.mjs): those every filter keeps
@@ -617,7 +701,7 @@ export async function modelsRead(path, query, now = Date.now()) {
     }
     const cw = owner ? readCrosswalk(owner) : { state };
     if (cw.why) console.error(`desk-ui: models: ${cw.why}`);
-    const got = read === 'decisions' ? await decisions(cw, usageDir()) : read === 'sources' ? sources(s, cw, owner, now) : await performance(s, cw, params, now);
+    const got = read === 'decisions' ? await decisions(cw, usageDir(), params.of, now) : read === 'sources' ? sources(s, cw, owner, now) : await performance(s, cw, params, now);
     return { body: page(read, params, got.items, got.from, now, got.more) };
   } catch (e) {
     if (e instanceof Refused) return { refuse: e.refuse };

@@ -31,6 +31,7 @@ import {
   DRAIN_ROW,
   drainLimit,
 } from './maintenance.mjs';
+import { settleMoved } from './moved-out.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import {
@@ -253,7 +254,7 @@ export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk
 // again only once it changes, for a caller that only reads them; its `q` is then shared, never changed.
 /** @param {{ self?: string, home?: string, seen?: boolean }} [opts] */
 export function otherQueues({ self, home = E.deskHome(), seen = false } = {}) {
-  const raw = (path) => readJsonOrRefuse(path, 'restore it, or start a new batch there');
+  const raw = (path) => settleMoved(path, readJsonOrRefuse(path, 'restore it, or start a new batch there'));
   const read = (path) => (seen ? readQueueSeen(path, (p) => attachArchive(raw(p), p, readArchiveSeen)) : raw(path));
   const dir = join(home, 'repos');
   const out = [];
