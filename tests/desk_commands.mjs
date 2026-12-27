@@ -241,6 +241,7 @@ export const COMMANDS = Object.freeze({
   'review-fingerprint.mjs': { '': R },
   'review-misses.mjs': { '': R },
   'review-post.mjs': { '': W },
+  'review-range-replay.mjs': { '': R },
   'review-threads.mjs': { query: R, read: R, verdict: R, approved: R, fetch: R, drop: R },
   'route-step.mjs': { route: W },
   'run-by.mjs': { offer: R, ensure: W, stage4: W },

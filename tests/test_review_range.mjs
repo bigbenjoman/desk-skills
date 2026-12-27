@@ -1,16 +1,18 @@
 // suite: review-range (the range a desk-review round from round 2 reads, across a rebase or a base merge)
 // layer: L2
 // budget: 60 DS-1757 (one case commits and rebases a 220 MiB binary and reads its 283 MiB patch three times; 10 to 15 CPU s on an M5 Mac, 2026-12-21, no CI figure yet)
-// covers: skills/desk-review/bin/review-range.mjs
+// covers: skills/desk-review/bin/review-range.mjs desk/bin/review-range-replay.mjs
 // review-range.mjs narrows a later round to what changed since the previous reviewed head: the new
 // commits when the branch only grew, the changed or new patches after a rebase, the fixes after a clean
 // base merge, and the whole branch from the merge base whenever it cannot prove the rest was read.
+// review-range-replay.mjs then replays past rounds that read the whole branch against the fixes alone.
 // Each case builds its own throwaway repo, with `main` as the base. Scratch directory only.
 import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { reviewRange } from '../skills/desk-review/bin/review-range.mjs'
+import { fixSpans, placeOf, replayRepo, replayText } from '../desk/bin/review-range-replay.mjs'
 import { scratch } from './scratch.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -300,6 +302,164 @@ function repo() {
   const idGone = cli('id-gone')
   t('cli: git patch-id gone early ends the run with its status, never a wait on git log, exit 2', [idGone.status, idGone.stderr], [2, 'review-range.mjs: git patch-id failed: git exited 4\n'])
   t('cli: the stand-in git leaves a working run alone', JSON.parse(cli('').stdout || '{}').kind, 'rebase')
+}
+
+// ---- DS-2039: the replay (desk/bin/review-range-replay.mjs)
+const numbered = (n, o = {}) => `${Array.from({ length: n }, (_, i) => o[i + 1] ?? `line ${i + 1}`).join('\n')}\n`
+// A reviewed branch of a 40-line file, a fix, a clean merge of main and another fix, as { r, A, F, M, H, live }:
+// the reviewed head, each commit after it, and the range a live review reads there.
+async function aroundMerge() {
+  const r = repo()
+  r.commit('app.txt', numbered(40)); const A = r.commit('other.txt', numbered(3))
+  const F = r.commit('app.txt', numbered(40, { 5: 'fixed 5' }), 'fix one')
+  r.onMain('upstream.txt', 'u\n')
+  r.git('merge', '-q', '--no-edit', 'main')
+  const M = r.head()
+  r.commit('app.txt', numbered(41, { 5: 'fixed 5' }), 'fix two')
+  const H = r.commit('late.txt', numbered(2))
+  return { r, A, F, M, H, live: await r.range(A) }
+}
+const spansOf = (r, previous, o = {}) => fixSpans({ previous, head: r.head(), since: r.git('merge-base', 'main', 'HEAD'), base: 'main', cwd: r.dir, fetch: false, ...o })
+const around = await aroundMerge()
+
+{
+  const { r, A, F, M, H, live } = around
+  t('DS-2039 AC6: a live review of that history still reads the whole branch', [live.kind, live.since === r.git('merge-base', 'main', 'HEAD'), /: a fix sits between [0-9a-f]{7} and the base merge [0-9a-f]{7}$/.test(live.why)], ['whole', true, true])
+  const got = spansOf(r, A)
+  t('DS-2039 AC1: both fix spans, in order', got.spans.map((s) => [s.from, s.to, s.commits, s.files]), [[A, F, 1, ['app.txt']], [M, H, 2, ['app.txt', 'late.txt']]])
+  const at = (where) => placeOf(where, got, { head: H, cwd: r.dir })
+  t('DS-2039 AC3: a line either fix shows, its context included, is inside', ['app.txt:5', 'app.txt:8', 'app.txt:41', 'late.txt:1', 'app.txt:9-38'].map(at), Array(5).fill('inside'))
+  t('DS-2039 AC3: another line of the same file, or a file no fix touched, is outside', ['app.txt:20', 'app.txt:9-37', 'other.txt:2', 'upstream.txt:1'].map(at), Array(4).fill('outside'))
+  t('DS-2039 AC4: a finding with no line, or none at that head, has no place', [undefined, 'app.txt', 'app.txt:42', 'gone.txt:1', 'app.txt:0', 'app.txt:5 and more'].map(at), Array(6).fill(null))
+
+  // The base moving on after the round changes nothing: it is read as it was then.
+  r.onMain('later.txt', 'l\n')
+  t('DS-2039 a base that moved on since gives the same spans', spansOf(r, A).spans, got.spans)
+  t('DS-2039 AC2: a partial earlier round needs the whole branch', /was partial$/.test(spansOf(r, A, { partial: true }).whole), true)
+  t('DS-2039 AC2: missing history needs the whole branch', [{ previous: 'f'.repeat(40) }, { head: 'e'.repeat(40) }].map((o) => spansOf(r, A, o).whole), ['the commit fffffff cannot be found', 'the commit eeeeeee cannot be found'])
+}
+
+// AC2: a merge that resolved a conflict, in a branch with a fix before it.
+{
+  const r = repo()
+  const A = r.commit('shared.txt', 'branch\n')
+  r.commit('fix.txt', 'fix\n')
+  r.onMain('shared.txt', 'main\n')
+  spawnSync('git', ['merge', '-q', '--no-edit', 'main'], { cwd: r.dir })
+  writeFileSync(join(r.dir, 'shared.txt'), 'resolved\n')
+  r.git('commit', '-q', '-am', 'resolve')
+  r.commit('fix2.txt', 'fix\n')
+  t('DS-2039 AC2: a merge that resolved a conflict needs the whole branch', /^the base merge [0-9a-f]{7} resolved conflicts or changed files of its own$/.test(spansOf(r, A).whole), true)
+}
+
+// AC2: a merge with no conflict that carries a change of its own.
+{
+  const r = repo()
+  const A = r.commit('a.txt', 'a\n')
+  r.commit('fix.txt', 'fix\n')
+  r.onMain('upstream.txt', 'u\n')
+  r.git('merge', '-q', '--no-commit', '--no-ff', 'main')
+  writeFileSync(join(r.dir, 'a.txt'), 'slipped in\n')
+  r.git('commit', '-q', '-am', 'merge main')
+  t('DS-2039 AC2: a merge that changed files of its own needs the whole branch', /changed files of its own$/.test(spansOf(r, A).whole), true)
+}
+
+// AC2: a fix and the base changing different lines of one file merge cleanly, yet neither span shows both,
+// whichever side of the merge the fix is on.
+for (const side of ['before', 'after']) {
+  const r = repo()
+  r.onMain('both.txt', numbered(30))
+  r.git('merge', '-q', '--ff-only', 'main')
+  const A = r.commit('a.txt', 'a\n')
+  const fix = () => r.commit('both.txt', numbered(30, { 2: 'fixed', ...(side === 'after' ? { 28: 'base' } : {}) }), 'fix')
+  if (side === 'before') fix(); else r.commit('fix.txt', 'fix\n')
+  r.onMain('both.txt', numbered(30, { 28: 'base' }))
+  r.git('merge', '-q', '--no-edit', 'main')
+  if (side === 'after') fix(); else r.commit('fix.txt', 'fix\n')
+  t(`DS-2039 AC2: a file changed by both the base and a fix ${side} the merge needs the whole branch`, spansOf(r, A).whole, 'both.txt changed in both a fix and main')
+}
+
+// A rebased branch has no spans to read.
+{
+  const r = repo()
+  const A = r.commit('a.txt', 'a\n')
+  r.onMain('upstream.txt', 'u\n')
+  r.git('rebase', '-q', 'main')
+  r.commit('fix.txt', 'fix\n')
+  t('DS-2039 a rebased branch needs the whole branch', /^the branch was rebased since /.test(spansOf(r, A).whole), true)
+}
+
+// The recorded rounds: worker logs holding each round's review-range.mjs call and its results file as the
+// worker wrote and edited it, beside the findings line the pass recorded.
+{
+  const { r, A, H, live } = around
+  const state = join(T, 'state')
+  for (const d of ['logs', 'workers']) mkdirSync(join(state, d), { recursive: true })
+  const NOW = Date.parse('2026-12-20T12:00:00Z')
+  let ids = 0
+  const call = (name, input, output) => {
+    const id = `t${++ids}`
+    return [{ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: output }] } }]
+  }
+  const ranged = (range, flags = '') => call('Bash', { command: `node ~/.agents/skills/desk-review/bin/review-range.mjs ${A} --base origin/main${flags}` }, JSON.stringify(range))
+  const file = (run) => `/w/desk-review-results-${run}.json`
+  const seats = [{ role: 'correctness', vendor: 'claude', status: 'ran' }, { role: 'tests', vendor: 'claude', status: 'shadow' }]
+  const finding = (id, severity, where, o = {}) => ({ id, seat: 'correctness', severity, ...(where ? { where } : {}), result: 'CONFIRMED', refuted_by: 'codex', ...o })
+  const results = (range, findings, o = {}) => ({ sha: H, round: 2, gaps: 0, skipped_files: 0, since: range.since, range: { kind: range.kind, why: range.why }, seats, findings, ...o })
+  const ticket = (key, events, rows) => {
+    writeFileSync(join(state, 'logs', `${key}.log`), events.flat().map((e) => `${JSON.stringify(e)}\n`).join(''))
+    writeFileSync(join(state, 'workers', `${key}.findings.jsonl`), rows.map((row) => `${JSON.stringify({ ticket: key, round: 2, reviewer: 'pr', head: H, p0: 0, p1: 0, p2: 0, fixed: 0, carried: false, at: '2026-12-19T12:00:00Z', ...row })}\n`).join(''))
+  }
+  const wrote = (run, body) => call('Write', { file_path: file(run), content: JSON.stringify(body) }, 'ok')
+  const partial = { ...live, why: 'whole branch: the previous round was partial' }
+  const narrow = { since: A, kind: 'fix', why: 'the branch only grew' }
+
+  // One inside, two outside, one of them confirmed only by a later edit; then a finding with no line, one no
+  // refuter answered, one rejected, one of a shadow seat, a duplicate and a P2, none of which is listed.
+  const open = results(live, [finding('F1', 'P0', 'app.txt:5'), finding('F2', 'P1', 'app.txt:20'), finding('F3', 'P1', 'other.txt:2', { result: 'PENDING' }), finding('F4', 'P1'),
+    { id: 'F5', seat: 'correctness', severity: 'P1', where: 'other.txt:1', result: 'UNREFUTED' }, finding('F6', 'P0', 'other.txt:1', { result: 'REJECTED' }),
+    finding('F7', 'P0', 'other.txt:3', { seat: 'tests' }), finding('F8', 'P1', 'app.txt:20', { result: 'DUPLICATE', duplicate_of: 'F2' }), finding('F9', 'P2', 'other.txt:1')])
+  ticket('ACME-1', [ranged(live), wrote('one', open), call('Edit', { file_path: file('one'), old_string: '"PENDING"', new_string: '"CONFIRMED"' }, 'ok')],
+    [{ review_run: 'one', p0: 1, p1: 4, p2: 1 }, { review_run: 'one', reviewer: 'self', p0: 1, p1: 4, p2: 1 }])
+  ticket('ACME-2', [ranged(partial, ' --partial'), wrote('two', results(partial, []))], [{ review_run: 'two' }])
+  ticket('ACME-3', [ranged(narrow), wrote('three', results(narrow, []))], [{ review_run: 'three' }, { round: 1 }, { round: 3, carried: true }, { round: 4, at: '2026-11-01T12:00:00Z' }])
+  // Records that do not match exactly, one a round.
+  const lost = finding('F1', 'P0', 'other.txt:2')
+  ticket('ACME-4', [ranged(live), wrote('counts', results(live, [lost]))], [{ review_run: 'counts' }])
+  ticket('ACME-5', [wrote('nocall', results(live, [lost]))], [{ review_run: 'nocall', p0: 1 }])
+  ticket('ACME-6', [ranged(live), wrote('edit', results(live, [lost])), call('Edit', { file_path: file('edit'), old_string: 'not there', new_string: 'x' }, 'ok')], [{ review_run: 'edit', p0: 1 }])
+  ticket('ACME-7', [ranged(live), wrote('else', results(live, [lost]))], [{ review_run: 'another', p0: 1 }])
+  ticket('ACME-8', [ranged(live), wrote('norange', results(live, [], { range: undefined }))], [{ review_run: 'norange' }])
+
+  const days = 21
+  const got = replayRepo({ name: 'acme/app', root: r.dir, batches: [{ state, queue: join(state, 'queue.json') }], since: NOW - days * 86400000, fetch: false })
+  t('DS-2039 AC3: the round is replayed once, listing each confirmed P0 and P1 outside its spans', got.spans.map((s) => [s.ticket, s.round, s.previous === A, s.spans.length, s.confirmed, s.outside.map((f) => f.id)]), [['ACME-1', 2, true, 2, 3, ['F2', 'F3']]])
+  t('DS-2039 AC4: a finding with no line is counted apart, and one never refuted is left out', [got.unplaced, got.unrefuted], [1, 1])
+  t('DS-2039 AC2: a round after a partial one is listed as needing the whole branch', got.whole.map((w) => [w.ticket, /was partial$/.test(w.why)]), [['ACME-2', true]])
+  t('DS-2039 a round that read a narrower range, or carried a verdict, is not replayed', got.other, 2)
+  t('DS-2039 AC4: each round whose records do not match is counted apart, with why', got.unmatched, [
+    'its results give other counts than its recorded line', 'the call that gave its range is in no worker log', 'its results are in no worker log', 'its results are in no worker log', 'its results name no range'])
+
+  const text = replayText({ repos: [got], days, now: NOW })
+  const lines = text.split('\n')
+  const s7 = (sha) => sha.slice(0, 7)
+  const from = lines.indexOf('  acme/app ACME-1 round 2')
+  t('DS-2039 AC1: the report prints both spans in order beside the whole-branch range', lines.slice(from + 1, from + 4),
+    [`    whole branch, as read: ${s7(live.since)}..${s7(H)}`, `    fix span 1: ${s7(A)}..${s7(around.F)} (1 commit)`, `    fix span 2: ${s7(around.M)}..${s7(H)} (2 commits)`])
+  t('DS-2039 AC3: and the findings outside them', lines.slice(from + 4, from + 6), ['    outside: P1 app.txt:20 (correctness, F2)', '    outside: P1 other.txt:2 (correctness, F3)'])
+  t('DS-2039 AC4: and what did not match, apart', [text.includes('Not matched exactly, and in no figure above:\n  rounds: 5\n'), text.includes('    its results are in no worker log: 2\n'), text.includes('that name no line at their head: 1')], [true, true, true])
+  const caveat = 'does not show the shorter range is safe'
+  t('DS-2039 AC5: the report says a clean result is not proof, with rounds and with none', [text, replayText({ repos: [], days, now: NOW })].map((x) => x.includes(caveat)), [true, true])
+
+  const REPLAY = join(ROOT, 'desk', 'bin', 'review-range-replay.mjs')
+  const home = join(T, 'home')
+  mkdirSync(home)
+  const env = Object.fromEntries(Object.entries({ ...process.env, HOME: home }).filter(([k]) => !/^(DESK|AUTOPILOT|CLAUDE)_|^XDG_/.test(k)))
+  const run = (...args) => spawnSync(process.execPath, [REPLAY, ...args], { cwd: home, encoding: 'utf8', env })
+  const ran = run()
+  t('DS-2039 AC5: cli: it says so', [ran.status, ran.stdout.includes(caveat)], [0, true])
+  t('DS-2039 cli: a bad --days is a usage error', run('--days', 'x').status, 2)
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed')
