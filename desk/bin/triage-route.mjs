@@ -113,8 +113,6 @@ export async function triageAnswer(route, prompt, timeout) {
   }
 }
 
-export const triageCall = async (route, prompt, timeout) => (await triageAnswer(route, prompt, timeout)).message;
-
 // The admission-model lever's Codex call: on the repo's reviews subscription and the model and effort of
 // config §3b Codex review's finder, under the read limits every triage call has. It throws whatever stops
 // it, and records nothing against the coding route: its caller has that route's answer to use. `started`
@@ -216,7 +214,7 @@ export const SUBCOMMANDS = {
     console.log(JSON.stringify(now));
     noteRouteResolved(now);
   },
-  async call(route, seconds, prompt) { process.stdout.write(await triageCall(JSON.parse(route), prompt, Number(seconds))); },
+  async call(route, seconds, prompt) { process.stdout.write((await triageAnswer(JSON.parse(route), prompt, Number(seconds))).message); },
 };
 if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...args] = process.argv.slice(2);
