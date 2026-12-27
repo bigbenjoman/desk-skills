@@ -152,6 +152,8 @@ export function timeView(t, minN) {
 // whose sequential test crossed its boundary is breached; one that does not apply to the lever, or a
 // signal read by its sequential test alone (levers-evaluate.mjs), keeps the status it was written with.
 export function guardrailStatus(g, n, minN) {
+  // Acceptance has a sample of its own: the tickets old enough to be scored (levers-evaluate.mjs acceptanceCounts).
+  if (g?.tickets) n = Math.min(...[g.tickets.on, g.tickets.off].map((a) => a.accepted + a.not_accepted));
   if (g?.sprt?.crossed) return 'breached';
   if (g?.status === 'not_applicable' || g?.kind === 'sequential') return g.status ?? 'no_data';
   if (g && g.est == null && (g.p_worse != null || g.status === 'too_early')) return 'too_early';
