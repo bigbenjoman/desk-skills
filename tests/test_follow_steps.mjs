@@ -1,11 +1,13 @@
 // suite: follow steps (which follow steps a checker runs, the pass phase that starts and reads it, and what it found)
 // layer: L1
-// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
+// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs desk/bin/follow-waits.mjs desk/bin/pass/follow-waits.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
 // Pure functions, plus scratch output files under a throwaway directory.
 import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, harvestFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
+import { checkWait, decideFollowWaits } from '../desk/bin/pass/follow-waits.mjs';
+import { followHold, waitCond, waitsOnPass } from '../desk/bin/follow-waits.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
 import { readCallLog } from '../desk/bin/usage-ledger.mjs';
@@ -187,6 +189,87 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
   t('DS-966 a batch child promoted after its merge is not woken for at its merge plus the delay', followDueSince(tk(), OUT + DAY, promoted, OUT + 14 * DAY), false);
   t('DS-966 but is at its promotion plus the delay, after an idle pass in between', followDueSince(tk(), OUT + 15 * DAY, promoted, OUT + 34 * DAY), true);
   t('DS-966 nor while its code is not out', followDueSince(tk(), OUT + DAY, () => NaN, OUT + 40 * DAY), false);
+}
+
+// DS-2025: the other ways a step says how many days it waits. The first six are the steps PRs 2889, 2609,
+// 2886, 2893 and 2654 left, as their reviews recorded them.
+{
+  const DAY = 24 * 60 * 60 * 1000;
+  const d = (step, more = {}) => followDelayMs({ step, row: null, ...more }) / DAY;
+  for (const [step, days] of [
+    ['after 14 days at report, read fix-repeat.jsonl and, for each would_stop_repeat entry, check whether that try turned its PR green, before setting config 3b Stop a repeated fix try to on', 14],
+    ['after 14 days of records, read no-progress-report.mjs and propose an active lever only if flagged sessions recover clearly less often', 14],
+    ['once the ledger holds 14 days of rows with spent and launch, run node ~/.claude/desk/bin/allowance-runs.mjs and read it before trialling any model or effort change', 14],
+    ['leave the review-round-change row at report for 14 days, then read review-rounds.jsonl in the state directory and match each would_skip_round line to what that review round posted on its PR', 14],
+    ["count the 'listed again within 24 h of leaving the digest' decider lines in desk-skills supervisor.log and its rotations over the 14 days after install; at most 10", 14],
+    ["count the 'handed on again, more than 24 h after it left the digest' decider lines in the same logs over the same 14 days; at most 10", 14],
+    ['Once merged, after two weeks of rows, compare the counts in audit.jsonl', 14],
+    ['count the retries in audit.jsonl over three days after install', 3],
+  ]) t(`DS-2025 waits ${days} days: ${step.slice(0, 60)}`, d(step), days);
+  for (const step of [
+    'within 14 days of the merge, read audit.jsonl for the cost',
+    'read audit.jsonl for the cost within the 14 days after the merge',
+    'by 14 days after the merge, read audit.jsonl',
+    'in the first 14 days after the merge, read audit.jsonl',
+    'for 3 days after the merge, watch the CI run on main, then read audit.jsonl',
+    'over the next 3 days, watch the CI run on main',
+    'once merged, read audit.jsonl daily for 14 days',
+    'compare the rows in audit.jsonl over the 14 days before the merge',
+    'check that entries drop off the list after 14 days',
+    'check no PR has been open over 14 days',
+  ]) t(`DS-2025 AC7 due at once: ${step}`, d(step), 0);
+  t('DS-2025 wait_days still wins over the text', d('after 14 days at report, read audit.jsonl', { wait_days: 5 }), 5);
+}
+
+// DS-2025: a step that waits on a condition.
+{
+  const T0 = Date.parse('2026-12-10T00:00:00.000Z'), HOUR = 3600e3;
+  const MIGRATE = { step: 'Once DS-1287 is on main and /desk-update has run: /desk-design migrate on both machines, merge each delete PR, then check a fresh clone of each repo has no design folder except those listed as left tracked', row: null };
+  const cond = (step, more = {}, tk = {}) => j(waitCond({ key: 'A-1', result: { pr: 7 }, ...tk }, { step, row: null, ...more }));
+  t('DS-2025 AC3 "Once <KEY> is on main" waits on that ticket', cond(MIGRATE.step), '{"kind":"ticket-done","ticket":"DS-1287"}');
+  t('DS-2025 "once PR <n> merges" waits on that PR', cond('read audit.jsonl once PR #12 merges'), '{"kind":"pr-merged","pr":12}');
+  t('DS-2025 "after <KEY> has been promoted to main" too', cond('after DS-9 has been promoted to main, read audit.jsonl'), '{"kind":"ticket-done","ticket":"DS-9"}');
+  t('DS-2025 landing anywhere else, a deadline, or its own ticket or PR is no condition',
+    [cond('once DS-9 is promoted to production, open the portal'), cond('before PR 12 merges, read audit.jsonl'), cond('once A-1 is done, read audit.jsonl'), cond('once PR 7 merges, read audit.jsonl')].join(), 'null,null,null,null');
+  t('DS-2025 the step\'s clears_when wins over its text', cond('once DS-9 is done, read x', { clears_when: { kind: 'pr-merged', pr: 5 } }), '{"kind":"pr-merged","pr":5}');
+
+  const S = { step: 'once PR 12 merges, the CI run on main is green', row: null };
+  const tk = (more = {}) => ({ key: 'A-1', state: 'done', merged_at: '2026-12-10T00:00:00.000Z', result: { pr: 7 }, follow_on: [S], ...more });
+  const rec = (result, at, more = {}) => [{ step: S.step, pr: 7, cond: { kind: 'pr-merged', pr: 12 }, result, at: new Date(at).toISOString(), ...more }];
+  const hold = (waits, now) => { const h = followHold(tk({ follow_waits: waits }), S, T0, now); return h && [h.waiting, h.note]; };
+  t('DS-2025 not checked yet it waits for the pass, then is listed saying so', j([hold([], T0 + HOUR), hold([], T0 + 3 * HOUR)]), j([[true, null], [false, 'it waits on PR #12 merged, which no pass has checked']]));
+  t('DS-2025 found waiting it is held for a day past its last read, then listed', j([hold(rec('waiting', T0), T0 + 23 * HOUR), hold(rec('waiting', T0), T0 + 24 * HOUR)]),
+    j([[true, null], [false, 'it waits on PR #12 merged, which no pass has read since 2026-12-10T00:00:00.000Z']]));
+  t('DS-2025 a record of another PR of the ticket or another condition is not this one\'s',
+    j([hold(rec('met', T0, { pr: 6 }), T0 + HOUR), hold(rec('met', T0, { cond: { kind: 'pr-merged', pr: 13 } }), T0 + HOUR)]), j([[true, null], [true, null]]));
+  t('DS-2025 AC6 a clears_when no form reads lists the step at once', j(((h) => [h.waiting, h.note])(followHold(tk(), { ...S, clears_when: { kind: 'unreadable', text: 'when it rains' } }, T0, T0))),
+    j([false, 'what it waits on, "when it rains", is not a form desk reads']));
+  const owed = (waits, now) => owedSteps(tk({ follow_waits: waits }), [], { now, out: T0 }).length;
+  t('DS-2025 AC4 a checker is owed the step only once its condition has held',
+    j([owed(rec('waiting', T0), T0 + HOUR), owed(rec('never', T0, { note: 'x' }), T0 + HOUR), owed(rec('met', T0 + 90 * HOUR), T0 + 91 * HOUR)]), '[0,0,1]');
+  const pending = tk({ follow_waits: rec('met', T0 + 90 * HOUR), follow_checks: [{ ...S, pr: 7, result: 'pending', at: new Date(T0 + 90 * HOUR).toISOString() }] });
+  t('DS-2025 and one found pending is retried for FOLLOW_WAIT_MS after that, not after the merge', owedSteps(pending, [], { now: T0 + 91 * HOUR, out: T0 }).length, 1);
+  t('DS-2025 an idle batch is woken for a condition still to be checked, not for one held or past holding',
+    j([[], rec('waiting', T0), rec('unread', T0, { note: 'x' }), rec('met', T0), rec('never', T0, { note: 'x' })].map((w) => waitsOnPass(tk({ follow_waits: w })))), '[true,true,true,false,false]');
+
+  // The pass's check, with `answer` in place of GitHub and Jira.
+  const decide = (ticket, answer, now, more = {}) => {
+    const acts = [], steps = decideFollowWaits({ tickets: { [ticket.key]: ticket }, out: new Map([[ticket.key, T0]]), now, dry: false, ...more });
+    for (let r = steps.next(); !r.done;) { acts.push(r.value); r = steps.next(r.value.type === 'check' ? checkWait(r.value.cond, answer) : undefined); }
+    return { types: acts.map((a) => a.type).join(), waits: JSON.parse(acts.find((a) => a.type === 'set')?.fields[0].replace('follow_waits=', '') ?? 'null'), lines: acts.filter((a) => a.type === 'out').map((a) => a.line) };
+  };
+  const pr = (state) => ({ pr: () => ({ state }) }), down = { pr: () => { throw new Error('HTTP 502'); } };
+  const open = decide(tk(), pr('OPEN'), T0 + HOUR);
+  t('DS-2025 AC3 an open one is recorded as waited on', `${open.types} ${j(open.waits)}`, `check,out,set ${j(rec('waiting', T0 + HOUR).map(({ at, ...x }) => ({ ...x, at })))}`);
+  t('DS-2025 and is written again only once an hour has passed',
+    [decide(tk({ follow_waits: open.waits }), pr('OPEN'), T0 + 1.5 * HOUR).types, decide(tk({ follow_waits: open.waits }), pr('OPEN'), T0 + 2 * HOUR).types].join(' '), 'check check,set');
+  const merged = decide(tk({ follow_waits: open.waits }), pr('MERGED'), T0 + 5 * HOUR);
+  t('DS-2025 AC4 once it holds it is recorded met, and is not checked again', `${merged.waits[0].result} ${decide(tk({ follow_waits: merged.waits }), down, T0 + 6 * HOUR).types || 'none'}`, 'met none');
+  const closed = decide(tk({ follow_waits: open.waits }), pr('CLOSED'), T0 + 5 * HOUR);
+  t('DS-2025 AC5 a PR closed unmerged can never hold, and the step says so', j(hold(closed.waits, T0 + 5 * HOUR)), j([false, 'PR #12 closed without merging, and this step waited on PR #12 merged']));
+  t('DS-2025 AC6 a first read that fails lists the step', j(hold(decide(tk(), down, T0 + HOUR).waits, T0 + HOUR)), j([false, 'it waits on PR #12 merged, which could not be read (HTTP 502)']));
+  t('DS-2025 one that fails after a good read leaves that standing', decide(tk({ follow_waits: open.waits }), down, T0 + 2 * HOUR).types, 'check');
+  t('DS-2025 a dry run records nothing', decide(tk(), pr('OPEN'), T0 + HOUR, { dry: true }).types, 'check,out');
 }
 
 // ---- what is owed, and what was recorded ---------------------------------

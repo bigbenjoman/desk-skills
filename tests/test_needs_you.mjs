@@ -4008,6 +4008,42 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     JSON.stringify(k7), JSON.stringify({ 'follow:K-7': ['check the invoice totals look right'], 'follow:K-7:later': [LATER_PERSON.step] }));
 }
 
+// DS-2025: a step waiting on a date or a condition is off the list until it is due, and is given in
+// waiting_steps with what it waits on.
+{
+  const DAY = 24 * 60;
+  const merged = (pr, mins, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(mins), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(mins) }, ...more });
+  const DAYS14 = { step: 'after 14 days at report, read fix-repeat.jsonl and check whether each try turned its PR green', row: null, type: 'ops' };
+  const MIGRATE = { step: 'Once DS-1287 is on main, run /desk-design migrate', row: null, type: 'ops' };
+  const ON_PR = { step: 'check the export opens in Excel', row: null, clears_when: { kind: 'pr-merged', pr: 12 } };
+  const ODD = { step: 'check the invoice totals look right', row: null, clears_when: { kind: 'unreadable', text: 'when it rains' } };
+  const WITHIN = { step: 'within 14 days of the merge, check the invoice totals look right', row: null };
+  const rec = (s, pr, cond, result, mins, more = {}) => ({ follow_waits: [{ step: s.step, pr, cond, result, at: minsAgo(mins), ...more }] });
+  const TICKET = { kind: 'ticket-done', ticket: 'DS-1287' };
+  put('wait2025', { port: 4225, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'K-1': merged(91, 3 * DAY, { follow_on: [DAYS14] }),
+    'K-2': merged(92, 15 * DAY, { follow_on: [DAYS14] }),
+    'K-3': merged(93, 3 * DAY, { follow_on: [MIGRATE], ...rec(MIGRATE, 93, TICKET, 'waiting', 30) }),
+    'K-4': merged(94, 3 * DAY, { follow_on: [MIGRATE], ...rec(MIGRATE, 94, TICKET, 'met', 30) }),
+    'K-5': merged(95, 3 * DAY, { follow_on: [ON_PR], ...rec(ON_PR, 95, ON_PR.clears_when, 'never', 30, { note: 'PR #12 closed without merging, and this step waited on PR #12 merged' }) }),
+    'K-6': merged(96, 5, { follow_on: [ODD] }),
+    'K-7': merged(97, 5, { follow_on: [WITHIN] }),
+    'K-8': merged(98, 5, { follow_on: [{ step: 'check the invoice totals look right', row: null }, ON_PR] }),
+  } });
+  const json = N.listItems({ word: 'wait2025' });
+  const need = (k) => json.items.filter((i) => i.key === `follow:${k}` || i.key.startsWith(`follow:${k}:`)).map((i) => i.question).join(' ');
+  t('DS-2025 AC1 AC3 a step waiting on 14 days, or on an open ticket, is not listed', `${need('K-1')}|${need('K-3')}`, '|');
+  t('DS-2025 AC2 AC4 each is listed once the days have passed, or the ticket is done',
+    `${need('K-2').includes('Check: after 14 days at report')} ${need('K-4').includes('Check: Once DS-1287 is on main')}`, 'true true');
+  t('DS-2025 AC5 a step waiting on a PR that closed unmerged is listed, saying so', /\. PR #12 closed without merging, and this step waited on PR #12 merged\. Check: check the export opens in Excel\./.test(need('K-5')), true);
+  t('DS-2025 AC6 a step whose condition desk cannot read is listed', /Check: check the invoice totals look right\./.test(need('K-6')), true);
+  t('DS-2025 AC7 a deadline is listed the same day', /Check: within 14 days of the merge/.test(need('K-7')), true);
+  t('DS-2025 a step beside a waiting one is listed without it', `${/invoice totals/.test(need('K-8'))} ${/Excel/.test(need('K-8'))}`, 'true false');
+  t('DS-2025 AC8 list --json gives each waiting step with its date or condition, outside the count',
+    `${json.count} ${JSON.stringify(json.waiting_steps.map((w) => [w.key, w.step.slice(0, 13), w.due === null ? null : Math.round((Date.parse(w.due) - Date.now()) / 864e5), w.on]))}`,
+    `6 ${JSON.stringify([['K-1', 'after 14 days', 11, null], ['K-3', 'Once DS-1287 ', null, 'DS-1287 done'], ['K-8', 'check the exp', null, 'PR #12 merged']])}`);
+}
+
 // A follow step's gate: `main` waits on the merge commit reaching origin/<default>, `production` on it
 // reaching config §4 Promotion ref. Each repo root holds a real origin/main and origin/production.
 {

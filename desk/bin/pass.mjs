@@ -825,6 +825,10 @@ import {
   followAwaits,
 } from './pass/follow-steps.mjs';
 import {
+  checkWait,
+  decideFollowWaits,
+} from './pass/follow-waits.mjs';
+import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
@@ -8730,6 +8734,12 @@ const FOLLOW_HANDLERS = {
 const FOLLOW_MINUTES = FOLLOW_TIMEOUT_MS / 60000;
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
 const followOut = (qx) => new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at)));
+// First the conditions steps wait on (pass/follow-waits.mjs), so one that holds makes its step due below.
+runSteps({
+  name: 'follow waits', decide: decideFollowWaits, report,
+  snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
+  handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })) }) },
+});
 const followActs = runPhase({
   name: 'follow steps',
   snapshot: () => {

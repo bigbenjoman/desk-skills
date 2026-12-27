@@ -841,12 +841,24 @@ check "DS-912 once a unit is free the pass takes it, labelled with the PR, pushe
 q add C-9 Story A; q park C-9 "waiting on KAN-1087"
 q set C-9 'park.clears_when={"kind":"unreadable","text":"KAN-1087s fix PR is merged to main","why":"x","at":"2026-01-01T00:00:00Z"}'
 q set-batch 'usage_hold={"since":"2026-01-01T00:00:00Z","type":"seven_day","paused":[]}'
+# DS-2025: merged tickets whose follow steps wait on a ticket (in the step's words) and on a PR (clears_when).
+follows(){ q add "$1" Story A; q set "$1" state=done "branch=feat/$1" "result.pr=$2" "merged_at=$(node -p 'new Date(Date.now() - 6e5).toISOString()')" "follow_on=$3"
+  printf '{"number":%s,"state":"MERGED","isDraft":false,"headRefName":"feat/%s","mergedAt":"2026-11-23T12:00:00Z","statusCheckRollup":[]}\n' "$2" "$1" > "$T/gh/pr-$2.json"; }
+follows FW-1 1920 '[{"step":"Once ABC-20 is on main, run the migration","row":null}]'; jira ABC-20 "In Progress" indeterminate
+follows FW-2 1921 '[{"step":"check the export opens","row":null,"clears_when":{"kind":"pr-merged","pr":1922}}]'; pr 1922 OPEN false
 out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2025 AC3 a pass records that a follow step's ticket is not done, and its PR not merged" \
+  '[ "$(field FW-1 follow_waits.0.result)" = "\"waiting\"" ] && [ "$(field FW-1 follow_waits.0.cond)" = "{\"kind\":\"ticket-done\",\"ticket\":\"ABC-20\"}" ] && [ "$(field FW-2 follow_waits.0.result)" = "\"waiting\"" ] && grep -qF "FW-1 follow steps: ABC-20 done does not hold yet, so the step waits" <<< "$out"'
+jira ABC-20 Done "done"; pr 1922 CLOSED false
 check "DS-563 AC3 on a usage hold, a line past the window keeps waiting for a decider" \
   '[ "$(field C-9 park.clears_when.kind)" = "\"unreadable\"" ] && ! grep -q "C-9: unreadable" <<< "$out"'
 node -e 'const f = process.argv[1]; const fs = require("fs"); const q = JSON.parse(fs.readFileSync(f, "utf8")); delete q.usage_hold; fs.writeFileSync(f, JSON.stringify(q, null, 2))' "$DESK_QUEUE"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-563 AC3 once the hold lifts it lapses as before" '[ "$(field C-9 park.clears_when)" = "{\"kind\":\"none\"}" ]'
+check "DS-2025 AC4 the ticket done, the next pass makes the step due" \
+  '[ "$(field FW-1 follow_waits.0.result)" = "\"met\"" ] && grep -qF "FW-1 follow steps: ABC-20 done holds, so the step is due" <<< "$out"'
+check "DS-2025 AC5 the PR closed unmerged, the next pass says the step can no longer wait on it" \
+  '[ "$(field FW-2 follow_waits.0.result)" = "\"never\"" ] && field FW-2 follow_waits.0.note | grep -qF "PR #1922 closed without merging"'
 
 # ---- the decider records a condition, and gets an answer to a park it was never handed --------------
 node "$B/answer.mjs" E-2 "go with the second option" >/dev/null 2>&1
