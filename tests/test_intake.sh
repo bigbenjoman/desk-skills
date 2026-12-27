@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: intake, part 1 (standing intake admits a query's tickets into the running batch)
 # layer: L2
-# budget: 165 DS-1858 (137 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
+# budget: 130 DS-1992 (its share of the unsplit suite's 188 CPU s on a slow CI runner, 97, at three quarters of the budget)
 # intake.mjs with a fake desk-jira search, a fake triage.sh that writes set lanes, lint, questions,
 # sizes and blockers, the real queue.mjs on a scratch queue, and the supervisor with a fake pass and
 # merge driver: what is admitted, held, handed to the digest, and what the report says. Scratch HOME only.
@@ -153,6 +153,11 @@ printf "import { appendFileSync } from 'node:fs';\nappendFileSync('%s/digest.cal
 echo "console.log(JSON.stringify({ hold: false, lines: [] }));" > "$T/bin/maintenance.mjs"
 # The unblock map's refresh each tick runs: nothing to build (test_supervisor_batches.sh runs the real one).
 echo "console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));" > "$T/bin/unblock-refresh.mjs"
+# Nor its other steps beside intake and the pass, which no case here reads: about 1.3 CPU seconds a tick
+# when run for real. test_supervisor_batches.sh runs levers-refresh; each of the rest has its own suite.
+echo "console.log(JSON.stringify({ ran: false }));" > "$T/bin/levers-refresh.mjs"
+echo "console.log(JSON.stringify({ driver: false, lines: [] }));" > "$T/bin/unblock-pass.mjs"
+for f in spend-check quota-snapshot roadmap-sync; do : > "$T/bin/$f.mjs"; done
 link_bin "$B" "$T/bin"
 printf '#!/bin/sh\necho "$@" >> "%s/driver.calls"\n' "$T" > "$T/bin/merge-driver.sh"
 # A PR list is whatever $T/prs.json holds (none by default); one by --head and --base is the PRs in
@@ -194,7 +199,7 @@ count(){ if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
 # bare, anything else as JSON, and undefined where the path leads nowhere (a null is a value: null).
 jget(){ jq -r --arg p "$2" "$JQ_AT"' at_or($p; "undefined") | if type == "string" then . else tojson end' "$1"; }
 qget(){ jget "$DESK_QUEUE" "$1"; }
-handed(){ node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const e=r.tickets[process.argv[2]]; console.log(e?`${e.outcome}: ${e.text}`:"none")' "$T/state/intake.json" "$1"; }
+handed(){ jq -r --arg k "$1" '.tickets[$k] | if . then "\(.outcome): \(.text)" else "none" end' "$T/state/intake.json"; }
 running_batch(){ printf '{"version":1,"batch":"b1","supervised":true,"concurrency":2,"tickets":{"R":{"key":"R","state":"running"}}}\n' > "$DESK_QUEUE"; }
 # By hand: intake.mjs admit (/desk-admit). Its output goes to admit.out as it is printed, where a gate
 # can wait on it, and then to stdout.
@@ -206,13 +211,19 @@ needs(){ printf '"blockers":[{"key":"%s","category":"new","type":"Story","summar
 # The spawn order of a queue. The DS-510 AC2 check passes order a feature batch's queue from inside its
 # eval'd condition string, which shellcheck cannot see.
 # shellcheck disable=SC2120
-order(){ node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tickets).join(" "))' "${1:-$DESK_QUEUE}"; }
+order(){ jq -r '.tickets | keys_unsorted | join(" ")' "${1:-$DESK_QUEUE}"; }
 # #1383: a GitHub-issues repo, with §3 gh-issue-edit set to $1, and an issue's body.
 issues_cfg(){ GH_ISSUE_EDIT="$1" config yes '`none`'; printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `none` |\n| Unit tests | `bash tests/run.sh` |\n' >> "$T/cfg/repos/acme__widgets/config.md"; }
 issue_body(){ mkdir -p "$T/issues"; printf '## Goal\nRefunds show in the ledger.\n\n## Proposal\nWrite a ledger row per refund.\n' > "$T/issues/$1.md"; }
 SK="$S/../skills/desk-admit/SKILL.md"
+# DS-568: §4 Person-step labels set to $1.
+steprow(){ printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Person-step labels | %s |\n' "$1" >> "$T/cfg/repos/acme__widgets/config.md"; }
+# design <url> <snapshot or null>: the design fact triage records for one linked canvas.
+design(){ printf '"design":{"ref":"origin/main","canvases":[{"url":"%s","saved":null,"snapshot":%s}],"figma":false}' "$1" "$2"; }
+# DS-1967: ticket $1 as a queue keeps it once another ticket's PR closed it.
+byother(){ printf '{"key":"%s","state":"done","added_at":"2026-01-01T00:00:00Z","merged_at":"2026-01-02T00:00:00Z","done_by":{"pr":41,"why":"x"}}' "$1"; }
 # DS-209: a ticket's intake.json entry as `<outcome> <expedited> <summary>`.
-expd(){ node -e 'const e=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tickets[process.argv[2]]; console.log(`${e.outcome} ${e.expedited ?? "-"} ${e.summary ?? "-"}`)' "$T/state/intake.json" "$1"; }
+expd(){ jq -r --arg k "$1" '.tickets[$k] | "\(.outcome) \(.expedited // "-") \(.summary // "-")"' "$T/state/intake.json"; }
 # What the fake triage prints at the usage limit: copied to $T/recs/<KEY>.limit (or .batchlimit) to stop
 # that ticket's triage there.
 echo 'triage stopped at the weekly usage limit, which resets at 2027-01-15 08:00 UTC' > "$T/usage.limit"
@@ -224,11 +235,12 @@ finish(){
   [ "$FAIL" -eq 0 ]; exit
 }
 
-# This file runs as two CI suites, each with its own CPU budget: part 1 (this suite) runs the cases up
-# to DS-351's checkout and stops there; part 2 (test_intake_features.sh, which runs this file with
-# INTAKE_PART=2) skips them and runs every case from there on. Part 2's cases read nothing part 1 sets
-# up but the helpers above.
-if [ "${INTAKE_PART:-1}" = 1 ]; then
+# This file runs as three CI suites, each with its own CPU budget, by INTAKE_PART: part 1 (this suite)
+# runs the cases up to DS-351's checkout but /desk-admit's; those are the part `admit`
+# (test_intake_admit.sh); part 2 (test_intake_features.sh) runs every case from DS-351's checkout on. No
+# part's cases read anything another sets up but the helpers above.
+part=${INTAKE_PART:-1}
+if [ "$part" = 1 ]; then
 
 # ---- AC10: no query, no intake -------------------------------------------------------------------
 config yes '`none`'; running_batch; search A-1
@@ -405,7 +417,6 @@ check "DS-687 AC6: a step that holds the merge, called not needed, is still a me
 
 # DS-568: a ticket carrying one of §4 Person-step labels is admitted parked as the person's step, so no
 # worker spawns, and a ticket it blocks, in the batch or out of it, is built now and merged after it.
-steprow(){ printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Person-step labels | %s |\n' "$1" >> "$T/cfg/repos/acme__widgets/config.md"; }
 steprow '`ben-step` `operator-task`'
 rec S-1 A '"labels":["ben-step"],"files_in_scope":["infra/images.sh"],"blockers":[{"key":"OUT-6","category":"new"}]'
 rec S-2 A '"files_in_scope":["infra/images.sh"],"blockers":[{"key":"S-1","category":"new","type":"Story","summary":"Rebuild the images"}]'
@@ -547,8 +558,6 @@ R=$(node --input-type=module -e "import { repos } from '$B/digest.mjs'; console.
 check "the digest finds a repo whose only news is intake's" '[ "$R" = acme__other ]'
 
 # ---- a Claude Design canvas no worker can read -------------------------------------------------
-# design <url> <snapshot or null>: the design fact triage records for one linked canvas.
-design(){ printf '"design":{"ref":"origin/main","canvases":[{"url":"%s","saved":null,"snapshot":%s}],"figma":false}' "$1" "$2"; }
 config yes; running_batch; rec G-1 A "$(design https://claude.ai/artifact/G1 null)"; search G-1
 out=$(intake)
 check "DS-358 AC5: intake admits a ticket whose canvas has no snapshot parked, not runnable" '[ "$(qget tickets.G-1.state)" = parked ] && grep -q "^design not snapshotted: https://claude.ai/artifact/G1: snapshot it from a session" <<< "$(qget tickets.G-1.park.question)"'
@@ -566,6 +575,10 @@ node -e 'const f=process.argv[1],fs=require("fs"),q=JSON.parse(fs.readFileSync(f
 out=$(requeue G-2)
 check "DS-358: with its blocker merged, a requeue sends it to a worker" '[ "$(qget tickets.G-2.state)" = triaged ] && [ "$(qget tickets.G-2.held_by)" = null ]'
 
+fi
+
+# ---- part admit (test_intake_admit.sh) ---------------------------------------------------------------
+if [ "$part" = admit ]; then
 # ---- by hand: intake.mjs admit (/desk-admit) -----------------------------------------------------
 config yes '`none`'; running_batch; rm -f "$T/state/intake.json"
 rec H-1 A; n=$(count "$T/triage.calls")
@@ -579,7 +592,6 @@ check "admit: a ticket already in the batch is said so, not triaged again" '[ $r
 # DB-4 unread there, and DB-5 is done on a PR of its own.
 cp "$T/cfg/repos/acme__widgets/config.md" "$T/config.before"
 printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Ticket key pattern | `[A-Z][A-Z0-9]*-[0-9]+` |\n' >> "$T/cfg/repos/acme__widgets/config.md"
-byother(){ printf '{"key":"%s","state":"done","added_at":"2026-01-01T00:00:00Z","merged_at":"2026-01-02T00:00:00Z","done_by":{"pr":41,"why":"x"}}' "$1"; }
 printf '{"version":1,"batch":"b1","supervised":true,"concurrency":2,"tickets":{"R":{"key":"R","state":"running"},"DB-1":%s,"DB-3":%s,"DB-4":%s,"DB-5":{"key":"DB-5","state":"done","merged_at":"2026-01-02T00:00:00Z","result":{"pr":42}}}}\n' "$(byother DB-1)" "$(byother DB-3)" "$(byother DB-4)" > "$T/queue.json"
 printf '{"tickets":{"DB-2":%s}}\n' "$(byother DB-2)" > "${DESK_QUEUE%.json}.archive.json"
 mkdir -p "$T/get"
@@ -980,8 +992,10 @@ rm -f "$DESK_QUEUE"; rm -rf "$T/state/orchestrators"; rec H-33 A
 out=$(admit H-33 --session); rc=$?
 check "#1331 session-run with no batch at all: nothing admitted, even with --session, and it names /desk-autopilot" '[ $rc -eq 11 ] && [ ! -f "$DESK_QUEUE" ] && grep -qF "not admitted H-33: no supervisor runs this repo'"'"'s batches (config §3b \"Batches run by\" is session) and no batch is set up, so no batch is started for it" <<< "$out"'
 check "#1331 desk-admit says what to do with that line" 'grep -q "^| \`no supervisor runs this repo.s batches\` (config §3b Batches run by is \`session\`) | If this session runs the repo.s batches, run step 1 again with \`--session\`" "$SK"'
-rm -f "$DESK_QUEUE"; config yes '`none`'
+finish
+fi
 
+if [ "$part" = 1 ]; then
 # ---- two batches: a ticket is in one batch at most ----------------------------------------------
 NB="$DESK_HOME/repos/acme__widgets/batches/X-1"; mkdir -p "$NB"
 printf '{"version":1,"batch":"X-1","tickets":{"X-2":{"key":"X-2","state":"running"}}}\n' > "$NB/queue.json"
