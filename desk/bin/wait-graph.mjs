@@ -42,7 +42,7 @@ import { fixTriesLeft, prInConflict, repoGate, reviewTriesSpent } from './fix-tr
 import { evaluateGate } from './gate.mjs';
 import { archiveMarker, listBatches, recordedPromotion } from './batches.mjs';
 import { batchSkip } from './driver-sweep.mjs';
-import { describeCond, hasCommit, isAncestor, restating } from './clears-when.mjs';
+import { accountOf, describeCond, hasCommit, isAncestor, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { lookup, notNowPath, readRegister } from './not-now.mjs';
 import { ownerOf as roleOwner, peopleRows, personName, stepRole } from './route-step.mjs';
@@ -270,8 +270,8 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 //   driver      an unmerged PR of a batch (a ticket's, one no ticket owns, or the batch's own epic or
 //               promotion PR) waits on the batch's merge driver while that driver is dead or archived
 //   condition   a parked ticket waits on the ticket its condition names done, or owns the PR it names
-//   review      a ticket parked until a named account reviews a PR, and which a pass settles (settlesByScript),
-//               waits on that review; one put off keeps its put-off edge alone
+//   pr-review   a ticket parked until a named account reviews a PR, and which a pass settles (settlesByScript),
+//               waits on that review; one put off keeps its put-off edge alone (`review` is readiness's own wait)
 //   design      a ticket parked on a design no worker can read (designHold) waits on its repo's design
 //               node, which a session with the artifact clears (`urls`: the designs it names)
 //   person      a ticket desk-q lists under Needs you (rowKey: parked on someone, failed, queued but not
@@ -447,7 +447,7 @@ const BUSY = [...READY, 'running'];
 const triageHolds = (t, b) => t.state === 'triaged' && unverifiedStart(t, (key) => b?.unfinished?.(key) === true);
 
 // The edges to whoever or whatever holds a ticket other than another ticket or PR: design, condition,
-// review, person, session, put-off, relay, health and backlog (typedEdges lists each).
+// pr-review, person, session, put-off, relay, health and backlog (typedEdges lists each).
 function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }) {
   const meOf = (b) => b?.me ?? person ?? 'you';
   const personNode = (name) => typed(`person:${name}`, { kind: 'person', key: name, repo: null, batch: null });
@@ -481,10 +481,8 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     for (const c of n.conds ?? []) add(n, { to: c, kind: 'condition', source: src, since, condition: t.park?.clears_when?.kind ?? null });
     const { kind, pr: reviewed, login } = t.park?.clears_when ?? {};
     if (kind === 'pr-reviewed' && !off && settlesByScript(t)) {
-      // One account with or without an app's [bot] suffix, as the condition reads it (clears-when.mjs).
-      const account = String(login).toLowerCase().replace(/\[bot\]$/, '');
-      const r = typed(`review:${n.repo ?? ''}#${reviewed}:${account}`, { kind: 'review', key: `${login}'s review of #${reviewed}`, repo: n.repo ?? null, batch: null, pr: Number(reviewed), login });
-      add(n, { to: r.id, kind: 'review', source: src, since });
+      const r = typed(`review:${n.repo ?? ''}#${reviewed}:${accountOf(login)}`, { kind: 'review', key: `${login}'s review of #${reviewed}`, repo: n.repo ?? null, batch: null, pr: Number(reviewed), login });
+      add(n, { to: r.id, kind: 'pr-review', source: src, since });
     }
     const from = t.approved === true && typeof t.approved_relayed_from === 'string' ? t.approved_relayed_from.trim() : '';
     if (from) {

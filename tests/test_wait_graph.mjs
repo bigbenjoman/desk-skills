@@ -284,12 +284,14 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1141 a hold cycle across two batches is listed', j(acrossTwo.cycles.map((c) => c.ids)), j([['/s/r1\tR-1', '/s/r2\tR-2']]));
 }
 
-// ---- DS-2022: a ticket parked until a named account reviews a PR waits on that review
+// ---- a ticket parked until a named account reviews a PR waits on that review
 {
+  const { readiness } = await import('../desk/bin/wait-graph.mjs');
   const parked = (login, extra = {}) => ({ state: 'parked', park: { question: 'Wait for the review', since: '2026-12-20T09:00:00.000Z', clears_when: { kind: 'pr-reviewed', pr: 7, login }, ...extra } });
   const edges = (tickets, more) => buildGraph([{ ...batch('acme__web', '/s/web', tickets, more), queue: '/q/web.json' }]).edges.map((e) => [e.from, e.kind, e.to, e.source, e.since]);
   const at = ['/q/web.json', '2026-12-20T09:00:00.000Z'];
-  t('DS-2022 AC1 the ticket has an edge to the review, which names the PR and the account', j(edges({ A: parked('agent-pullbot') })), j([['/s/web\tA', 'review', 'review:acme__web#7:agent-pullbot', ...at]]));
+  t('DS-2022 AC1 the ticket has an edge to the review, which names the PR and the account', j(edges({ A: parked('agent-pullbot') })), j([['/s/web\tA', 'pr-review', 'review:acme__web#7:agent-pullbot', ...at]]));
+  t('DS-2022 readiness does not list it as something a person must settle', j(readiness(buildGraph([batch('acme__web', '/s/web', { A: parked('agent-pullbot') })])).reviews), j([]));
   t('DS-2022 an app with and without its [bot] suffix is one account', new Set(edges({ A: parked('Agent-Pullbot[bot]'), B: parked('agent-pullbot') }).map((e) => e[2])).size, 1);
   t('DS-2022 one the ask gate has put to the person waits on them, not on the review', j(edges({ A: parked('agent-pullbot', { gate: { asked: true } }) }).map((e) => e[1])), j(['person']));
   const off = putOffEntry({ question: 'Wait for the review', ticket: 'A', by: 'Ben', at: '2026-12-20T10:00:00Z', days: LONG });
