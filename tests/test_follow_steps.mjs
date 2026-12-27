@@ -1,7 +1,7 @@
 // suite: follow steps (which follow steps a checker runs, the pass phase that starts and reads it, and what it found)
-// layer: L1
-// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs desk/bin/follow-waits.mjs desk/bin/pass/follow-waits.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
-// Pure functions, plus scratch output files under a throwaway directory.
+// layer: L2
+// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs desk/bin/pass/follow-record.mjs desk/bin/follow-waits.mjs desk/bin/pass/follow-waits.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
+// Pure functions, plus scratch output files and stand-in reports run under a throwaway directory.
 import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
