@@ -203,11 +203,15 @@ if (isMain(import.meta.url, process.argv[1])) {
 
 // Records each check both models were asked, for the lever's evidence. A record that cannot be written
 // never stops triage.
-function pairUp(key, results) {
+// At `codex` an answer of Codex's that was used is recorded alone, so a blocker it missed can be ruled on.
+function pairUp(key, results, mode) {
   const side = ({ by, verdict, evidence, confidence, why }) => ({ ...by, verdict, ...(verdict ? { evidence, confidence } : { why }) });
   try {
     const slug = E.repoSlug();
-    for (const r of results) if (r.codex) recordPair({ slug, ticket: key, kind: r.kind, configured: side(r), codex: side(r.codex) });
+    for (const r of results) {
+      if (r.codex) recordPair({ slug, ticket: key, kind: r.kind, configured: side(r), codex: side(r.codex) });
+      else if (mode === 'codex' && r.verdict && !r.fallback) recordPair({ slug, ticket: key, kind: r.kind, configured: { verdict: null, why: 'not asked' }, codex: side(r) });
+    }
   } catch (e) { console.log(`[semantic] ${key}  the pair was not recorded: ${e.message}`); }
 }
 
@@ -262,7 +266,7 @@ async function run({ key, base, rest, state, pending, out }) {
       const r = await semanticChecks({ key, text, rules, ask, added: mode === 'config' ? null : { mode, ask: askCodex }, repo: { name, root: process.cwd(), base } });
       for (const l of r.lines) console.log(l);
       result = r.result;
-      if (mode === 'paired') pairUp(key, result.results);
+      if (mode !== 'config') pairUp(key, result.results, mode);
       if (pending) writeFileSync(join(state, 'triage', `${key}.semantic.calls`), String(calls));
       if (limit) {
         console.error(`USAGE LIMIT: ${key} ${limit.message}`);

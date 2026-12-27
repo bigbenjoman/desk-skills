@@ -150,6 +150,12 @@ t('AC5 with the evidence there codex is set', [levers('decide', 'widgets', LEVER
   t('AC4 so it does once a judge confirms a blocker Codex passed', /^admission-model: paired \(.*no longer stands: Codex passed W-90 on scope/.test(runsAt()), true);
   rule('gemini-3-pro', 'pass');
   t('AC5 and at codex again once its evidence stands', runsAt(), `${LEVER}: codex`);
+  const alone = A.recordPair({ slug: SLUG, ticket: 'W-95', kind: 'scope', configured: { verdict: null, why: 'not asked' }, codex: { ...ASTRA, verdict: 'pass', evidence: ['b'], confidence: 0.9 } });
+  t('AC4 an answer Codex gave alone changes nothing by itself, and is found by its ticket', [runsAt(), JSON.parse(cli('show', 'W-95').stdout).id], [`${LEVER}: codex`, alone.id]);
+  t('AC4 its own model cannot rule on it', cli('rule', alone.id, '--judge', 'astra', '--verdict', 'fail', '--why', 'x').status, 2);
+  cli('rule', alone.id, '--judge', 'gemini-3-pro', '--verdict', 'fail', '--why', 'the file is gone');
+  t('AC4 a blocker confirmed on it is refused, naming the case, and admission runs as paired', [/Codex passed W-95 on scope/.test(refusal() ?? ''), /^admission-model: paired/.test(runsAt())], [true, true]);
+  cli('rule', alone.id, '--judge', 'gemini-3-pro', '--verdict', 'pass', '--why', 'it was moved');
 }
 {
   levers('decide', 'widgets', LEVER, 'config');

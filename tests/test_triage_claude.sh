@@ -249,6 +249,8 @@ check "DS-2062 AC6: a read limit that does not hold asks Codex nothing and falls
 lrun good
 check "DS-2062 AC5: at codex a valid Codex answer is used and Claude is not asked the checks" \
   '[ $rc -eq 0 ] && [ "$(codex_asked)" = 2 ] && [ "$(claude_asked)" = 0 ] && [ "$(lc -c "[.semantic.results[] | [.verdict, .by.login]]")" = "[[\"unsure\",\"rev\"],[\"unsure\",\"rev\"]]" ]'
+check "DS-2062 AC4: each answer Codex gave alone is recorded, so a blocker it missed can be ruled on" \
+  '[ "$(pairs "[.[80:][] | [.ticket, .kind, .configured.verdict, .codex.verdict, .codex.model]]")" = "[[\"fix-thing\",\"scope\",null,\"unsure\",\"gpt-6.2-astra\"],[\"fix-thing\",\"prior-art\",null,\"unsure\",\"gpt-6.2-astra\"]]" ]'
 lever_config no; lrun good
 check "DS-2062 AC7: with codex-review not at yes no Codex call is made, and the log says why" '[ $rc -eq 0 ] && [ "$(codex_asked)" = 0 ] && [ "$(claude_asked)" = 2 ] && [[ "$out" == *"no added Codex check: "*"codex-review is no"* ]]'
 

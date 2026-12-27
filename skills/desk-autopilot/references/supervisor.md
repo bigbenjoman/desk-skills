@@ -258,7 +258,8 @@ Codex both questions, on the repo's reviews subscription, and records each pair 
 subscription's is still the one used. In the repo, `admission-model.mjs status` lists what `codex` still
 needs and each difference to read. Read one with `show <pair>`, put it to a model that gave neither
 answer, and record what it finds with `rule <pair> --judge <model> --verdict <pass|fail|unsure> --why
-"<reason>"`. A blocker met later that Codex passed is ruled `fail` the same way. At `codex`, Codex's
+"<reason>"`. A blocker met later that Codex passed, beside the other model or alone, is ruled `fail` the
+same way, on the pair `show <ticket>` prints. At `codex`, Codex's
 answer is used, and the coding subscription is asked only where Codex gives none, the record saying why.
 Where that evidence stops standing (another finder model, a changed prompt, a miss ruled later), it runs
 as `paired` until it does again.

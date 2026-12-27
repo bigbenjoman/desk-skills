@@ -6,15 +6,16 @@
 // is refused until the pairs recorded here show it is safe (codexRefusal).
 //
 //   admission-model.mjs status                 what `codex` still needs in this repo, and each difference to read
-//   admission-model.mjs show <pair>            one pair, both answers with their evidence
+//   admission-model.mjs show <pair | ticket>   one pair, or each of a ticket's, the answers with their evidence
 //   admission-model.mjs rule <pair> --judge <model> --verdict <pass|fail|unsure> --why "<reason>"
 //                                              the right verdict, from a judge that is neither model that answered;
-//                                              the latest ruling on a pair counts. A blocker met later that both
-//                                              models passed is ruled `fail` the same way
+//                                              the latest ruling on a pair counts. A blocker met later that
+//                                              Codex passed is ruled `fail` the same way
 //
 // The record is <repo state>/admission-pairs.jsonl, appended and never rewritten:
 //   {type: "pair", id, at, ticket, kind, prompt, configured, codex}   each side { runner, login, model, effort,
-//       tokens, usd, verdict, evidence, confidence }, or, with no answer, { verdict: null, why }
+//       tokens, usd, verdict, evidence, confidence }, or, with no answer, { verdict: null, why }:
+//       Codex's own answers at `codex` are kept this way, the configured model not asked
 //   {type: "ruling", at, pair, judge, verdict, why}
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -75,16 +76,17 @@ const ranOn = (side) => `${side.model}${side.effort ? ` at ${side.effort}` : ''}
 
 // What stands between `pairs` (readPairs) and Codex answering alone on `codex` (codexModel) with today's
 // prompts. The pairs counted are those on the configured model the newest pair ran on; a difference or a
-// missed blocker counts whichever configured model it was found beside.
+// missed blocker counts whichever configured model it was found beside, and a missed one with none.
 //   -> { counts: { <kind>: { n, on } }, unread: [pair], missed: [pair] }
 export function evidence(pairs, codex) {
   const counts = {};
   const mine = [];
   for (const kind of KINDS) {
-    const of = pairs.filter((p) => p.kind === kind && complete(p) && p.prompt === promptId(kind) && ranOn(p.codex) === ranOn(codex));
+    const answered = pairs.filter((p) => p.kind === kind && p.codex?.verdict && p.prompt === promptId(kind) && ranOn(p.codex) === ranOn(codex));
+    const of = answered.filter(complete);
     const on = of.length ? ranOn(of.at(-1).configured) : null;
     counts[kind] = { n: of.filter((p) => ranOn(p.configured) === on).length, on };
-    mine.push(...of);
+    mine.push(...answered);
   }
   return { counts, unread: mine.filter((p) => differs(p) && !p.ruling), missed: mine.filter((p) => p.codex.verdict === 'pass' && p.ruling?.verdict === 'fail') };
 }
@@ -121,19 +123,19 @@ function sameModel(name, side) {
 export function rule({ slug, id, judge, verdict, why, now = new Date() }) {
   const pair = readPairs(slug).find((p) => p.id === id);
   if (!pair) throw new Error(`no pair ${id} in ${pairsPath(slug)}`);
-  if (!complete(pair)) throw new Error(`pair ${id} has only one answer, so there is nothing to rule on`);
+  if (!pair.codex?.verdict) throw new Error(`pair ${id} has no answer from Codex, so there is nothing to rule on`);
   if (!VERDICTS.includes(verdict)) throw new Error(`the verdict is ${VERDICTS.join(', ')}, not "${verdict ?? ''}"`);
   const name = String(judge ?? '').trim().toLowerCase();
   if (!name || ['claude', 'codex', 'gpt', 'chatgpt'].includes(name)) throw new Error('--judge names the model that read the pair, by its own name');
-  const same = [pair.configured, pair.codex].find((side) => sameModel(name, side));
-  if (same) throw new Error(`${judge} is one of the two models that answered pair ${id} (${same.model}), so it cannot judge it`);
+  const same = [pair.configured, pair.codex].find((side) => side.verdict && sameModel(name, side));
+  if (same) throw new Error(`${judge} is a model that answered pair ${id} (${same.model}), so it cannot judge it`);
   if (!String(why ?? '').trim()) throw new Error('--why says what the judge found');
   const ruling = { type: 'ruling', at: now.toISOString(), pair: id, judge: name, verdict, why: String(why).trim() };
   appendRows(pairsPath(slug), [ruling]);
   return ruling;
 }
 
-const usage = () => { throw new Error('usage: admission-model.mjs status | show <pair> | rule <pair> --judge <model> --verdict <pass|fail|unsure> --why "<reason>"'); };
+const usage = () => { throw new Error('usage: admission-model.mjs status | show <pair | ticket> | rule <pair> --judge <model> --verdict <pass|fail|unsure> --why "<reason>"'); };
 export const SUBCOMMANDS = {
   status() {
     const { mode, why } = admissionMode();
@@ -141,9 +143,9 @@ export const SUBCOMMANDS = {
     console.log([`${LEVER}: ${mode}${why ? ` (${why})` : ''}`, ...(need.length ? need.map((n) => `codex needs: ${n}`) : ['codex may be set'])].join('\n'));
   },
   show(id) {
-    const pair = readPairs(E.repoSlug()).find((p) => p.id === id);
-    if (!pair) throw new Error(`no pair ${id ?? ''} in ${pairsPath(E.repoSlug())}`);
-    console.log(JSON.stringify(pair, null, 2));
+    const found = readPairs(E.repoSlug()).filter((p) => p.id === id || p.ticket === id);
+    if (!found.length) throw new Error(`no pair ${id ?? ''} in ${pairsPath(E.repoSlug())}`);
+    for (const p of found) console.log(JSON.stringify(p, null, 2));
   },
   rule(id, ...rest) {
     const opt = (name) => { const i = rest.indexOf(name); return i < 0 ? undefined : rest[i + 1]; };
