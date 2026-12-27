@@ -48,7 +48,8 @@ import { addAsk } from './asks.mjs';
 import { backfill } from './design-backfill.mjs';
 import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, collect, compareVersions, designDir, fillCopy, gitErr, gitJson, gitOut as git, gitRaw, isArtifactUrl, keptFiles, render, restoreBinaries, safeId, snapshotReader, treeOf, treeWithout, unpackTree, withTempIndex } from './desk-design.mjs';
 import { clipText } from './cut-text.mjs';
-import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
+import { childRepoEnv, configFileRoot, configuredRepos, createLabelled } from './desk-env.mjs';
+import { MIGRATE_BRANCH, firstRefsRelease } from './housekeeping.mjs';
 import { jiraFields, jiraWriter } from './jira-writer.mjs';
 import { checkItem } from './needs-you-contract.mjs';
 import { revertedPr, WATCH_DAYS } from './post-merge.mjs';
@@ -56,9 +57,6 @@ import { jiraFinish, jiraProjects, linkingSearch } from './design-refs.mjs';
 
 // A design retires on the window the design ref sweep deletes its ref on: post-merge.mjs's revert window.
 export const RETIRE_DAYS = WATCH_DAYS;
-// The branch each delete PR comes from is this followed by the branch it deletes from, so a re-run on
-// any machine finds the PR already open.
-export const MIGRATE_BRANCH = 'desk-design-migrate/';
 const RANK = { default: 0, base: 1, docs: 2, shots: 3 };
 const DAY = 86_400_000;
 
@@ -202,7 +200,7 @@ function completeCopy(at, c, artifact) {
 }
 
 // Migrates <root>'s design folders. `ticket(key)` gives a ticket's state (classify), `check(dir)` renders
-// a published copy (checkCopy's {ok, why}), `gh` is {openPrs(), create({base, head, title, body}),
+// a published copy (checkCopy's {ok, why}), `gh` is {openPrs(), create({base, head, title, body, say}),
 // edit(n, {title, body}), close(n, comment)}, `release` names the first desk release that reads design
 // refs (or null). `backfill(designs, say)`, where given, puts each design's hand-off on its tickets
 // (design-backfill.mjs) for every folder confirmed on its ref and every design ref origin holds that no
@@ -425,6 +423,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       say(`kept: ${dir}/${k.name}/ stays tracked on ${target.branch}: ${k.why}`);
       out.held.push({ name: k.name, branch: target.branch, why: k.why });
     }
+    // Named by the branch it deletes from, so a re-run on any machine finds the PR already open.
     const head = `${MIGRATE_BRANCH}${target.branch}`;
     if (!deleted.length) {
       if (here.length) say(`no PR: nothing ${target.branch} tracks is safe to delete yet`);
@@ -452,7 +451,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     const pr = openPrs().find((p) => p.headRefName === head && p.baseRefName === target.branch);
     try {
       if (pr) { gh.edit(pr.number, { title, body }); say(`updated: #${pr.number} (${head} into ${target.branch}) now deletes ${deleted.length} folder(s)`); }
-      const number = pr ? pr.number : gh.create({ base: target.branch, head, title, body });
+      const number = pr ? pr.number : gh.create({ base: target.branch, head, title, body, say });
       if (!pr) say(`opened: ${number ? `#${number}` : 'a PR'} (${head} into ${target.branch}) deleting ${deleted.length} folder(s)`);
       out.prs.push({ number, base: target.branch, updated: !!pr, deleted: deleted.map((d) => d.name) });
     } catch (e) {
@@ -712,14 +711,14 @@ function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
   });
 }
 
-// The first commit on the desk checkout's main branch that reads design refs, or null when none does.
-function firstRefsRelease(from) {
-  if (!from) return null;
-  for (const main of ['origin/main', 'main']) {
-    const out = tryGit(from, ['log', '--first-parent', '--reverse', '--format=%h', main,`-S${DESIGN_REFS}`, '--', 'desk/bin/desk-design.mjs']);
-    if (out) return out.split('\n')[0];
-  }
-  return null;
+// Opens a delete PR as a draft on GitHub repo `repo`, with `waiver`'s label (desk-env.mjs ticketlessWaiver).
+// `run(args, input)` is gh -> { ok, out }; `say` gets a line where the label was left off. -> its number, or null.
+export function openDeletePr(repo, { base, head, title, body, say = () => {} }, { waiver, run }) {
+  const { made, note } = createLabelled((args) => run(args, body), ['pr', 'create', '--repo', repo, '--draft', '--base', base, '--head', head, '--title', title, '--body-file', '-'],
+    waiver, () => run(['pr', 'list', '--repo', repo, '--head', head, '--base', base, '--state', 'open', '--json', 'url', '--jq', '.[0].url']));
+  if (!made.ok) throw new Error(`gh pr create failed: ${made.out.trim()}`);
+  if (note) say(`label: ${note}`);
+  return Number(/\/pull\/(\d+)/.exec(made.out)?.[1]) || null;
 }
 
 // Writes to stdout, resolving once written: a pipe's write is asynchronous, and process.exit before it
@@ -786,11 +785,10 @@ if (isMain(import.meta.url, process.argv[1])) {
     const prs = mergedReader((limit) => ghMergedList(repo, { limit, fields: 'number,mergedAt,baseRefName,headRefName,title' }));
     const gh = {
       openPrs: () => ghJson(['pr', 'list', '--repo', repo, '--state', 'open', '--json', 'number,headRefName,baseRefName', '--limit', '500']),
-      create: ({ base, head: h, title, body }) => {
-        const r = spawnSync('gh', ['pr', 'create', '--repo', repo, '--draft', '--base', base, '--head', h, '--title', title, '--body-file', '-'], { encoding: 'utf8', input: body });
-        if (r.status !== 0) throw new Error(`gh pr create failed: ${String(r.stderr).trim()}`);
-        return Number(r.stdout.trim().match(/\/pull\/(\d+)/)?.[1]) || null;
-      },
+      create: (pr) => openDeletePr(repo, pr, { waiver: E.ticketlessWaiver(), run: (args, input) => {
+        const r = spawnSync('gh', args, { encoding: 'utf8', input });
+        return { ok: r.status === 0, out: String(r.status === 0 ? r.stdout : r.stderr || r.error?.message || '') };
+      } }),
       edit: (n, { title, body }) => {
         const r = spawnSync('gh', ['pr', 'edit', String(n), '--repo', repo, '--title', title, '--body-file', '-'], { encoding: 'utf8', input: body });
         if (r.status !== 0) throw new Error(`gh pr edit ${n} failed: ${String(r.stderr).trim()}`);

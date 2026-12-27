@@ -1,6 +1,8 @@
 // suite: pass phase: ticketless PRs (the open PRs a desk session opened that no ticket owns)
 // layer: L1
 import { decideTicketless, ticketlessPrs, ownerOf, repoOwners, waitingOn, DESK_PR_FENCE } from '../desk/bin/pass/ticketless-prs.mjs';
+import { checksState, housekeepingChecks } from '../desk/bin/pass/housekeeping-checks.mjs';
+import { housekeepingKind } from '../desk/bin/housekeeping.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -79,6 +81,31 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   t('DS-1154 a queue unread with nothing recorded: nothing is listed', j(decideTicketless(snap({ ownersUnread: true }))), '[]');
   t('DS-1154 a queue unread: a recorded PR that closed still leaves the record',
     j(decideTicketless(snap({ ownersUnread: true, prs: [], recorded: rec }))), j([{ type: 'set-batch', fields: ['ticketless_prs=null'] }]));
+}
+
+// ---- DS-2018: the PRs desk opened for its own housekeeping are recorded with their head and checks
+{
+  const [A, B] = ['a'.repeat(40), 'b'.repeat(40)];
+  const move = pr(30, { headRefName: 'desk-design-migrate/main', headRefOid: A });
+  t('DS-2018 the two kinds are told by their branch, and no other PR is one',
+    j(['desk-design-migrate/feat/x', 'chore/desk-templates-2026-12-27', 'desk-templates-2026-12-27', 'fix/desk-templates', 'chore/desk-templates-2026-12-27-b', null].map(housekeepingKind)),
+    '["designs","templates","templates",null,null,null]');
+  const check = (name, conclusion, status = 'COMPLETED') => ({ __typename: 'CheckRun', name, status, conclusion });
+  const lists = { required: ['tests'], advisory: ['lint'], extra: [] };
+  t('DS-2018 AC1 checks read as green, red naming the check, or waiting', j([[check('tests', 'SUCCESS'), check('lint', 'FAILURE')], [check('tests', 'FAILURE')], [check('tests', null, 'QUEUED')], [check('tests', 'SKIPPED')], []].map((r) => checksState(r, lists))),
+    j([{ state: 'green', why: [] }, { state: 'red', why: ['"tests" failure'] }, { state: 'waiting', why: ['required check "tests" is queued', 'no check has completed with success'] },
+      { state: 'waiting', why: ['every check was skipped, as CI does on a draft'] }, { state: 'waiting', why: ['required check "tests" has not reported', 'no check has completed with success'] }]));
+  const asked = [];
+  const run = (args) => { asked.push(args); return { ok: true, out: JSON.stringify({ data: { repository: { p30: { number: 30, headRefOid: B, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [check('tests', 'SUCCESS')] } } } }] } } } } }) }; };
+  const states = housekeepingChecks([...PRS, move], 'acme/w', lists, run);
+  t('DS-2018 they are read in one call, for the housekeeping PRs alone', `${asked.length} ${/p30:/.test(asked[0].join(' '))} ${/p10:/.test(asked[0].join(' '))}`, '1 true false');
+  t('DS-2018 with no housekeeping PR nothing is asked', `${housekeepingChecks(PRS, 'acme/w', lists, run).size} ${asked.length}`, '0 1');
+  const rec = ticketlessPrs(snap({ prs: [move], states }))[0];
+  t('DS-2018 the record holds the head its checks were read at', j([rec.head, rec.checks]), j([B, { state: 'green', why: [] }]));
+  t('DS-2018 checks unread keep those recorded at the same head', j(ticketlessPrs(snap({ prs: [{ ...move, headRefOid: B }], recorded: [rec] }))[0].checks), j({ state: 'green', why: [] }));
+  t('DS-2018 and none at another head', j([ticketlessPrs(snap({ prs: [move], recorded: [rec] }))[0]].map((p) => [p.head, 'checks' in p])), j([[A, false]]));
+  t('DS-2018 the report line says needs-you lists it with the others', decideTicketless(snap({ prs: [move], states })).at(-1).line,
+    "PR #30 (desk-design-migrate/main) into main is desk's own housekeeping and no ticket owns it: needs-you lists it with every other one, for one approval");
 }
 
 // ---- repoOwners: the tickets and bases of every batch, as the pass and the merge driver's light loop read them

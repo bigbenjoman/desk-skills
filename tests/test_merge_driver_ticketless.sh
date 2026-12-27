@@ -122,6 +122,54 @@ rvloop
 check "DS-1503: at the day's cap (its one lift spent) it gives its turn to the next PR, which is updated" \
   '! grep -q "^pr update-branch 301 " "$T/gh.log" && grep -q "^pr update-branch 302 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#301 BEHIND at e30111111, but not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used) — not updated this loop"'
 rm -f "$SD"/updated-30* "$SD"/update-count-30* "$SD"/update-lift-30*
+
+# DS-2018: desk's own housekeeping PRs, which the person approves at a head (housekeeping.mjs), under §3
+# standing-merge `tap` and with no clean review at that head (vp-301 holds one with a P1).
+awk '{ print } /^\| `pr-ready`/ { print "| `standing-merge` | Merge | `ask` | `tap` |" }' "$T/config-prod-no.md" > "$T/config-tap.md"
+sed 's/| Main deploys production | `no` |/| Main deploys production | `yes` |/' "$T/config-tap.md" > "$T/config-tap-prod.md"
+HK="$T/state/housekeeping.json"
+hk_ok(){ jq -n --arg h "$1" '{ approved: { "301": { head: $h, target: "main", at: "2026-01-01T00:00:00Z" } } }' > "$HK"; }
+is_draft(){ jq -r '.["301"].draft' "$T/prs.json"; }
+vp 301 "$SHA301" 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
+RV_CONFIG="$T/config-tap.md"
+
+tl_prs hk_none "301|$SHA301|no|true|SUCCESS"; rm -f "$HK"
+rvloop; rvloop
+check "DS-2018 one not approved stays a draft and is not merged" '[ -z "$(merged)" ] && [ "$(is_draft)" = true ]'
+
+tl_prs hk "301|$SHA301|no|true|SUCCESS"; hk_ok "$SHA301"
+rvloop
+check "DS-2018 AC4 one approved is taken out of draft" '[ "$(is_draft)" = false ] && echo "$out" | grep -qF "#301 out of draft: desk'"'"'s own housekeeping, approved at e30111111 into main by the person"'
+rvloop; rvloop
+check "DS-2018 AC4 and merges once green, pinned to the head approved, with no clean review there" \
+  '[ "$(cat "$T/merges.log")" = "301 main $SHA301" ] && echo "$out" | grep -q "#301 MERGED (a desk PR no ticket owns)"'
+
+tl_prs hk_moved "301|$SHA301|no|false|SUCCESS"; hk_ok "$SHA302"
+rvloop; rvloop
+check "DS-2018 AC5 one whose head moved after the approval is not merged" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -qF "#301 desk'"'"'s own housekeeping at e30111111, HELD: #301'"'"'s head moved from e30222222, the head approved, to e30111111 — needs-you asks for it again"'
+vp 301 "$SHA301" "$CLEAN"; RV_CONFIG="$T/config-prod-no.md"
+tl_prs hk_moved_yes "301|$SHA301|no|false|SUCCESS"; rvloop; rvloop
+check "DS-2018 AC5 nor under §3's own grant with a clean review at its new head" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 .*HELD: #301.s head moved"'
+RV_CONFIG="$T/config-tap.md"
+tl_prs hk_moved_draft "301|$SHA301|no|true|SUCCESS"; rvloop
+check "DS-2018 AC5 and a draft whose head moved is not taken out of draft" '[ "$(is_draft)" = true ] && echo "$out" | grep -q "#301 draft, HELD: #301.s head moved"'
+
+tl_prs hk_red "301|$SHA301|no|true|FAILURE"; hk_ok "$SHA301"
+rvloop; rvloop
+check "DS-2018 AC6 one approved with a required check red stays a draft, the check named, and is not merged" \
+  '[ -z "$(merged)" ] && [ "$(is_draft)" = true ] && echo "$out" | grep -qF "HELD red on \"test\" failure"'
+tl_prs hk_red_ready "301|$SHA301|no|false|FAILURE"; rvloop; rvloop
+check "DS-2018 AC6 nor is one already out of draft" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 red at e30111111"'
+
+tl_prs hk_prod "301|$SHA301|no|false|SUCCESS"
+RV_CONFIG="$T/config-tap-prod.md"; rvloop; rvloop
+check "DS-2018 the approval does not cover a merge that deploys production" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 .*HELD: merging it into main deploys production"'
+
+echo 'not json' > "$HK"; RV_CONFIG="$T/config-tap.md"
+tl_prs hk_unread "301|$SHA301|no|false|SUCCESS"; rvloop; rvloop
+check "DS-2018 approvals that cannot be read merge nothing" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 desk.s own housekeeping at e30111111, HELD: housekeeping: "'
+rm -f "$HK"
 RV_CONFIG=""
 
 finish ticketless

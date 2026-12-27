@@ -147,6 +147,7 @@ export const COMMANDS = Object.freeze({
   'handoff.mjs': { write: W },
   'harvest.mjs': { '': R },
   'host-actions.mjs': { 'hold-check': R },
+  'housekeeping.mjs': { covers: R },
   'host-eligibility.mjs': { 'rights grant': W, 'rights revoke': W, recheck: W },
   'host-head-run.mjs': { 'compare-pass': R, replay: R, 'cpu-profile': R },
   'install-playwright.sh': { '': W },

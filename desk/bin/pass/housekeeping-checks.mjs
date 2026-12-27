@@ -1,0 +1,27 @@
+// What GitHub shows of the checks on desk's own housekeeping PRs (housekeeping.mjs), for the pass's
+// ticketless step to record: needs-you shows each one green, red with the check named, or still waiting.
+import { evaluateGate, normaliseRollup, skippedOnly } from '../gate.mjs';
+import { housekeepingKind } from '../housekeeping.mjs';
+import { readStates } from '../pr-states.mjs';
+
+const REASONS = 3;
+// A PR's rollup as { state: 'green' | 'red' | 'waiting', why }, `why` the reasons it is not green. It is judged
+// as the merge driver's gate judges it. Checks all skipped are waiting: a draft's run once it leaves draft.
+export function checksState(rollup, lists) {
+  const checks = normaliseRollup(rollup), gate = evaluateGate(checks, lists);
+  const named = gate.failing.map((f) => `"${f.name}" ${f.conclusion}`);
+  if (named.length) return { state: 'red', why: named };
+  if (gate.state === 'pass') return { state: 'green', why: [] };
+  if (skippedOnly(checks)) return { state: 'waiting', why: ['every check was skipped, as CI does on a draft'] };
+  return { state: gate.state === 'fail' ? 'red' : 'waiting', why: gate.reasons.slice(0, REASONS) }; // cut-ok: a list
+}
+
+// Each housekeeping PR of `prs` (gh's open PRs) on GitHub repo `repo`: Map(number -> { head, checks }), read
+// in one call for every PAGE of them, and none where there is no such PR. One GitHub did not give is left out.
+// `run(args)` is gh -> { ok, out }; `lists` the gate's { required, advisory, extra }.
+export function housekeepingChecks(prs, repo, lists, run) {
+  const mine = (prs ?? []).filter((p) => housekeepingKind(p.headRefName)).map((p) => Number(p.number));
+  if (!mine.length) return new Map();
+  const { states } = readStates(repo, mine, { run: (args) => { const r = run(args); return { status: r.ok ? 0 : 1, stdout: r.out, stderr: r.ok ? '' : r.out }; } });
+  return new Map([...states].map(([n, s]) => [n, { head: s.headRefOid, checks: checksState(s.statusCheckRollup, lists) }]));
+}

@@ -27,7 +27,12 @@ needs-you item says a person merges it. The supervisor's driver sweeps the stand
 no ticket on its queue, so these still merge while it is empty; a named batch with no tickets is
 skipped. A PR without the fence, under the same handle, is adopted the same way (DS-1460): the same
 gate, the same grant. One the driver merges by itself is no needs-you item, only a line under "Moves
-without you"; it is an item only where the merge is the person's (no §3 grant, or production). A desk PR into a
+without you"; it is an item only where the merge is the person's (no §3 grant, or production). The PRs
+desk opens for its own housekeeping (`desk-design-migrate/<base>`, and the `desk-templates-<date>` branch
+`/desk-update` cuts) are one `housekeeping` item across every repo. Approving it pins each PR at the head
+shown (`housekeeping.mjs`); the driver then takes it out of draft and merges it once green at that head,
+the approval standing in for the clean review and §3's grant. A head that moves is asked again, a red one
+stays listed with its check, and production and §4 Merge holds still leave the merge to a person. A desk PR into a
 base no live batch owns (a feature base whose batch is archived or has no tickets) is the
 supervisor's merge driver's: each sweep runs a light loop for every such base of the handle's open
 PRs, §0 Default branch and production aside, under the standing batch's state, while no one batch is

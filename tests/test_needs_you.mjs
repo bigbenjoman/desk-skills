@@ -6899,6 +6899,85 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1235 AC3 and the idle unblock push may choose it again', pickUnblock(a.items, 'acme__answered1235', Date.now())?.t.key, 'ticketless:3907');
 }
 
+// ---- DS-2018: the PRs desk opened for its own housekeeping, in every repo, are one item with one approval
+{
+  const HK = await import('../desk/bin/housekeeping.mjs');
+  const [A, B, C, D] = ['a', 'b', 'c', 'd'].map((x) => x.repeat(40));
+  const day = new Date().toISOString().slice(0, 10);
+  const design = (pr, head, checks) => ({ pr, title: 'chore(design): move them', branch: 'desk-design-migrate/main', since: minsAgo(120), fence: false, head, checks });
+  const green = { state: 'green', why: [] }, red = { state: 'red', why: ['"tests" failure'] };
+  const scripts = { pr: 12, title: 'chore: desk scripts', branch: `chore/desk-templates-${day}`, since: minsAgo(60), head: B, checks: red };
+  const world = (name, port, prs, r = {}) => put(name, { port, beat: 1, supervised: true, deploysProd: 'no', rows: { 'standing-merge': 'tap' }, ...r, batch: { ticketless_prs: prs }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+  const two = (first = [design(11, A, green), scripts]) => { world('hka2018', 7611, first); world('hkb2018', 7612, [design(21, C, { state: 'waiting', why: ['required check "tests" is queued'] })]); };
+  const stateOf = (name) => join(env.HOME, '.desk-autopilot', `acme__${name}`);
+  const list = (word = null) => N.collect({ word, reads: null }).items.filter((i) => i.kind === 'housekeeping');
+  const say = (i, action) => N.record({ word: i.r.word, ticket: i.t.key, action });
+
+  // The desk checkout this computer's desk was installed from: its second commit is the first to read design refs.
+  const src = join(T, 'desk-src-2018'), reader = join(src, 'desk', 'bin', 'desk-design.mjs');
+  const git = (...a) => spawnSync('git', ['-C', src, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...a], { encoding: 'utf8' }).stdout.trim();
+  mkdirSync(dirname(reader), { recursive: true });
+  spawnSync('git', ['init', '-q', '-b', 'main', src]);
+  const commit = (text) => { writeFileSync(reader, text); git('add', '-A'); git('commit', '-q', '-m', text); return git('rev-parse', 'HEAD'); };
+  const [older, first] = [commit('no refs'), commit('reads refs/desk/designs/')];
+  const installedAt = join(env.DESK_HOME, 'installed.json'), wasInstalled = existsSync(installedAt) ? readFileSync(installedAt) : null;
+  const installed = (sha) => writeFileSync(installedAt, JSON.stringify({ commit: sha, from: src, at: 'x' }));
+
+  two();
+  installed(first);
+  mkdirSync(stateOf('hka2018'), { recursive: true });
+  writeFileSync(join(stateOf('hka2018'), 'templates.json'), JSON.stringify({ at: minsAgo(5), ref: 'origin/main', files: [{ path: '.githooks/pre-push', status: 'BEHIND', base: 'x', since: minsAgo(5) }] }));
+  const [one, ...more] = list();
+  t('DS-2018 AC1 housekeeping PRs in two repos are one item, and none is an item of its own',
+    `${!!one} ${more.length} ${N.collect({ reads: null }).items.filter((i) => ['ticketless:11', 'ticketless:12', 'ticketless:21'].includes(i.t.key)).length}`, 'true 0 0');
+  t('DS-2018 AC1 it counts them by repo and says which are green, which are red and why', [
+    '3 pull requests desk opened for its own housekeeping in 2 repos (1 green, 1 red, 1 waiting on checks)',
+    'acme/hka2018, 2: #11 (moves design folders to design refs) at aaaaaaaaa, green; #12 (updates the repo\'s desk scripts) at bbbbbbbbb, red: "tests" failure',
+    'acme/hkb2018, 1: #21 (moves design folders to design refs) at ccccccccc, waiting on its checks: required check "tests" is queued'].filter((x) => !one.need.includes(x)).join(' | '), '');
+  t('DS-2018 AC2 at tap it names standing-merge as why the person is asked', one.need.includes('You are asked because config §3 standing-merge is "tap" in acme/hka2018 and acme/hkb2018'), true);
+  t('DS-2018 AC3 it names the release, that this computer has it, and asks the person to confirm the others',
+    one.need.includes(`Each design-folder one needs desk release ${git('rev-parse', '--short', first)} or later`) && /This computer has it\. Confirm the other computers have it before you approve/.test(one.need), true);
+  t('DS-2018 AC7 with a PR open for them, the item asking for the desk scripts\' update is not listed', N.collect({ word: 'hka2018', reads: null }).items.filter((i) => i.kind === 'templates').length, 0);
+  t('DS-2018 a list for either repo shows the item whole, and one for another repo does not', `${list('hka2018')[0]?.need === one.need} ${list('hkb2018')[0]?.need === one.need} ${list('stray836').length}`, 'true true 0');
+  t('DS-2018 desk-q counts it once, in the row it is listed in', JSON.stringify(NY.housekeepingCount(loadRepos())), JSON.stringify({ slug: one.r.slug, shown: 1, putOff: 0 }));
+
+  installed(older);
+  t('DS-2018 AC3 it says when this computer does not have the release, and approving then leaves the design-folder ones out',
+    `${/This computer does not have it, so run \/desk-update here first/.test(list()[0].need)} ${list()[0].approves.map((a) => a.pr).join()}`, 'true 12');
+  installed(first);
+
+  const said = say(one, 'approve');
+  const kept = (name) => JSON.stringify(Object.entries(HK.readApprovals(stateOf(name))).map(([pr, a]) => [pr, a.head, a.target]));
+  t('DS-2018 AC4 approving records each PR in its own repo at the head and target shown', `${said.ok} ${kept('hka2018')} ${kept('hkb2018')}`, `true ${JSON.stringify([['11', A, 'main'], ['12', B, 'main']])} ${JSON.stringify([['21', C, 'main']])}`);
+  t('DS-2018 AC4 and wakes each repo\'s merge driver', ['hka2018', 'hkb2018'].every((n) => existsSync(join(stateOf(n), 'merge-driver', 'wake'))), true);
+  const [after] = list();
+  t('DS-2018 AC6 the item stays with the red one alone, its check named, and offers no second approval',
+    `${/^1 pull request .*#12 .* red: "tests" failure; approved, and merged once green at that commit/.test(after?.need ?? '')} ${/#11|#21/.test(after?.need ?? '')} ${after?.actions.map(([a]) => a).join()}`, 'true false done,not-now');
+  t('DS-2018 AC4 the approved ones are shown as moving without the person', N.collect({ reads: null }).moving.filter((m) => /which you approved at/.test(m.text)).map((m) => m.pr).sort().join(), '11,21');
+  t('DS-2018 an answer naming the item as it was before finds none', say(one, 'approve').ok, false);
+
+  two([design(11, D, green), { ...scripts, checks: green }]);
+  t('DS-2018 AC5 a PR whose head moved after the approval is asked again at its new head, and the rest are not',
+    `${list()[0]?.approves.map((a) => `${a.pr} ${a.head === D}`).join()} ${/#12|#21/.test(list()[0]?.need ?? '')}`, '11 true false');
+  t('DS-2018 the item can be put off, and desk-q counts it so', `${say(list()[0], 'not-now').ok} ${list().length} ${NY.housekeepingCount(loadRepos())?.putOff}`, 'true 0 1');
+
+  world('hka2018', 7611, [design(11, D, green)], { deploysProd: 'yes' });
+  const prod = list('hka2018')[0];
+  t('DS-2018 where merging deploys production the item says that PR is merged by hand, and approving does not cover it',
+    `${/#11 .*; merge this one yourself: merging it into main deploys production \(§4 Main deploys production is yes\)/.test(prod?.need ?? '')} ${prod?.approves.length}`, 'true 0');
+  world('hka2018', 7611, [design(11, D, green)], { rows: { 'standing-merge': 'ask' } });
+  t('DS-2018 nor where §3 lets desk merge nothing', `${/merge this one yourself: config §3 standing-merge is "ask", so desk merges nothing there/.test(list('hka2018')[0]?.need ?? '')} ${list('hka2018')[0]?.approves.length}`, 'true 0');
+  world('hka2018', 7611, [{ ...design(11, D, green), waiting_on: ['mousedown'] }]);
+  t('DS-2018 one waiting on its requested reviewer is theirs, as any other is', `${list('hka2018').length} ${N.collect({ word: 'hka2018', reads: null }).waiting.map((w) => w.t.key).join()}`, '0 ticketless:11');
+  world('hka2018', 7611, [{ pr: 14, title: 'fix: x', branch: 'fix/desk-templates', since: minsAgo(9), fence: false }]);
+  t('DS-2018 any other PR no ticket owns stays its own item, naming standing-merge as why at tap', N.collect({ word: 'hka2018', reads: null }).items.find((i) => i.t.key === 'ticketless:14')?.need,
+    'PR #14 ("fix: x") from fix/desk-templates into main is under your handle with no desk fence, and no ticket owns it, but config §3 standing-merge is "tap", so desk does not merge it: review it, then merge or close it yourself');
+  world('hka2018', 7611, null); world('hkb2018', 7612, null);
+  t('DS-2018 AC7 with no such PR open the desk scripts\' item is listed again', N.collect({ word: 'hka2018', reads: null }).items.filter((i) => i.kind === 'templates').length, 1);
+  rmSync(join(stateOf('hka2018'), 'templates.json'));
+  if (wasInstalled) writeFileSync(installedAt, wasInstalled); else rmSync(installedAt);
+}
+
 // ---- #1311: a batch's finished cloud sessions are one item, naming each with its URL, until done
 {
   const cloud = (id, extra = {}) => ({ session: `session_${id}`, url: `https://claude.ai/code/session_${id}?from=cli`, started: minsAgo(300), ...extra });
@@ -7406,6 +7485,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'repair-wait': 'a repair slot freeing, which desk waits on',
     reviewer: 'fixing the review account',
     ticketless: 'merging or closing a PR desk did not open',
+    housekeeping: 'fixing the red check on a PR already approved, or merging one desk may not merge',
     routed: 'another person answering on the ticket',
     'cloud-archive': 'archiving a session in claude.ai/code',
     step: 'a Jira step another team owns',
@@ -7450,7 +7530,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
       'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
-      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr'],
+      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr', 'housekeeping'],
   };
   // login-trust, login-owner, codex-stop and triage-route are built from their builders above, in either part.
   BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route');
@@ -7460,7 +7540,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   // Every kind the code returns, written out (`kind: 'x'`) or through a constant (`kind: NAME`, with
   // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over. The
   // modules that build items of their own are read with it.
-  const code = ['needs-you', 'needs-you-logins', 'needs-you-models', 'needs-you-uploads'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
+  const code = ['needs-you', 'needs-you-logins', 'needs-you-models', 'needs-you-ticketless', 'needs-you-uploads'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
   const consts = new Map([...code.matchAll(/\bconst ([A-Z][A-Z\d_]*) = '([a-z-]+)'/g)].map((m) => [m[1], m[2]]));
   const named = [...code.matchAll(/\bkind: ([A-Z][A-Z\d_]*)\b/g)].map((m) => m[1]);
   t('DS-1521 AC5 every kind a constant names is read', named.filter((n) => !consts.has(n)).join(), '');

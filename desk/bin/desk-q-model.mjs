@@ -424,6 +424,7 @@ import { andList } from './needs-you-contract.mjs';
 import {
   TEXT_ACTIONS,
   followCheckText,
+  housekeepingCount,
   itemKey,
   leaseTrialCount,
   liveClaim,
@@ -4712,11 +4713,11 @@ function handOverNote(r) {
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
 // Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, the wait on
-// macOS and the subscriptions with no owner, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
+// macOS, the subscriptions with no owner and desk's own housekeeping PRs, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
 // put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
 // line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
 export function homeNeeds(repos, now) {
-  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now), loginOwnerCount(repos, now)].filter(Boolean);
+  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now), loginOwnerCount(repos, now), housekeepingCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
     if (!seen.has(r.slug)) {

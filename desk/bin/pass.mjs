@@ -832,6 +832,7 @@ import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
+import { housekeepingChecks } from './pass/housekeeping-checks.mjs';
 import { independentStep } from './pass/independent-run.mjs';
 import { scanWorker } from './pass/key-scan.mjs';
 import * as LC from './pass/limit-chain-run.mjs';
@@ -1103,6 +1104,7 @@ import {
 import {
   decideTicketless,
   repoOwners,
+  ticketlessPrs,
 } from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
@@ -9968,7 +9970,9 @@ runPhase({
     if (handle) {
       try { ({ prs, reviewsUnread } = openPrList()); } catch { prs = null; }
     }
-    return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY };
+    const listed = ticketlessPrs({ prs, tickets, heads, base: DEFAULT_BRANCH, handle }).map((p) => p.pr);
+    const states = housekeepingChecks(prs?.filter((p) => listed.includes(Number(p.number))), GH_REPO, { ...gateLists(), extra: mergeExtra() }, (args) => shOut('gh', args));
+    return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, states, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY };
   },
   decide: decideTicketless,
   handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },

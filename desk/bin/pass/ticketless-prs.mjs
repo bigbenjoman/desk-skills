@@ -2,7 +2,8 @@
 // handle that no queued ticket owns. The batch records them as `ticketless_prs`. desk adopts each one,
 // with its body fence or without (`fence: false`, DS-1460): the merge driver merges it once green and
 // clean-reviewed at its head under config §3's own grant, and needs-you lists it only where that merge
-// is the person's. Pure: it reads only the snapshot it is given.
+// is the person's. One desk opened for its own housekeeping (housekeeping.mjs) is recorded with its head and
+// checks, and needs-you lists them all as one item. Pure: it reads only the snapshot it is given.
 //
 // The snapshot:
 //   prs       the open PRs as gh lists them ({ number, title, headRefName, baseRefName, body, createdAt,
@@ -15,7 +16,9 @@
 //   recorded  the queue's `ticketless_prs`, or null
 //   reviewsUnread  the PRs' review requests could not be read: each PR keeps the `waiting_on` recorded for it
 //   ownersUnread   another batch's queue could not be read: the record may lose PRs but gains none
+//   states         each housekeeping PR's head and checks (housekeeping-checks.mjs), by number
 //   dry       a dry run
+import { housekeepingKind } from '../housekeeping.mjs';
 import { prNames } from '../recoveries.mjs';
 import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
 
@@ -69,14 +72,25 @@ export function ticketlessPrs(s) {
       && !(s.heads ?? []).includes(p.headRefName) && !ownerOf(p, s.tickets))
     .map((p) => ({ pr: Number(p.number), title: p.title ?? '', branch: p.headRefName ?? '', since: p.createdAt ?? null,
       ...(String(p.body ?? '').includes(DESK_PR_FENCE) ? {} : { fence: false }),
-      ...waitingField(s, p) }))
+      ...waitingField(s, p), ...headFields(s, p) }))
     .sort((a, b) => a.pr - b.pr);
+}
+
+const recordOf = (s, p) => (Array.isArray(s.recorded) ? s.recorded : []).find((w) => Number(w?.pr) === Number(p.number));
+// A housekeeping PR's `head` and `checks` ({ state, why }), which its needs-you item shows and an approval
+// pins. With its checks unread, those recorded at the same head stand, else it has none.
+function headFields(s, p) {
+  if (!housekeepingKind(p.headRefName)) return {};
+  const read = s.states?.get(Number(p.number)), was = recordOf(s, p);
+  const head = read?.head ?? p.headRefOid ?? was?.head;
+  const checks = read?.checks ?? (was?.head === head ? was?.checks : null);
+  return { ...(head ? { head } : {}), ...(checks ? { checks } : {}) };
 }
 
 // A PR's `waiting_on` field: its reviewers other than the person, or, with the requests unread, what
 // was recorded for it, so a failed read neither lists the PR as the person's nor drops a wait.
 function waitingField(s, p) {
-  const was = (Array.isArray(s.recorded) ? s.recorded : []).find((w) => Number(w?.pr) === Number(p.number));
+  const was = recordOf(s, p);
   const names = s.reviewsUnread ? (Array.isArray(was?.waiting_on) ? was.waiting_on : []) : waitingOn(p, s.handle);
   return names.length ? { waiting_on: names } : {};
 }
@@ -97,7 +111,8 @@ export function decideTicketless(s) {
     out.push({ type: 'set-batch', fields: [`ticketless_prs=${now.length ? JSON.stringify(now) : 'null'}`] });
   }
   for (const p of now.filter((x) => !was.some((w) => Number(w.pr) === x.pr))) {
-    out.push({ type: 'out', line: `PR #${p.pr} (${p.branch}) into ${s.base} ${p.fence === false ? 'is under the handle with no desk fence' : 'was opened by a desk session'} and no ticket owns it: desk adopts it, and the merge driver merges it once green and clean-reviewed at its head under config §3's own grant (needs-you lists it only where that merge is the person's)` });
+    if (housekeepingKind(p.branch)) out.push({ type: 'out', line: `PR #${p.pr} (${p.branch}) into ${s.base} is desk's own housekeeping and no ticket owns it: needs-you lists it with every other one, for one approval` });
+    else out.push({ type: 'out', line: `PR #${p.pr} (${p.branch}) into ${s.base} ${p.fence === false ? 'is under the handle with no desk fence' : 'was opened by a desk session'} and no ticket owns it: desk adopts it, and the merge driver merges it once green and clean-reviewed at its head under config §3's own grant (needs-you lists it only where that merge is the person's)` });
   }
   return out;
 }
