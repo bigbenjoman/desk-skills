@@ -8366,7 +8366,8 @@ function waivedAt(n, head, checks, names) {
 }
 // What desk-q reads of a PR without a network call, beyond GitHub's own: the reruns the merge driver
 // tried per check at this head and when it last reran one (its reruns-<n>-<sha> and cooldown-<n>), the
-// checks whose second rerun was skipped there (rerun-skips-<n>-<sha>), and when the head or a check result last changed, kept from the last read while neither has.
+// checks whose second rerun was skipped there (rerun-skips-<n>-<sha>), and when the head or a check
+// result last changed, kept from the last read while neither has.
 function withHistory(s, was) {
   const seen = (x) => JSON.stringify([x?.head ?? null, (x?.checks ?? []).map((c) => [c.name, c.status, c.conclusion]).sort()]);
   const reruns = {};

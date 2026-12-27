@@ -29,7 +29,6 @@ import { cutText } from './cut-text.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { configValue, configValues, repoSlug, stateDir } from './desk-env.mjs';
 import { NO_FAILURE_MARKERS, errorLinesIn, normaliseLine } from './evidence.mjs';
-import { budgetsOnly, runnerOrResource } from './failure-class.mjs';
 import { repeatStopMode, reportsOnly } from './fix-tries.mjs';
 import { failureNotes, gh, runnerFault } from './gate.mjs';
 import { isMain } from './is-main.mjs';
@@ -53,7 +52,7 @@ const TIMED_OUT = /exceeded the maximum execution time|\bhas timed out after \d+
 const placed = (x) => cutText([...[x.path, x.title].filter((p) => p && p !== '.github' && !x.message.includes(p)), x.message].join(': '), LINE_CHARS);
 
 // Why a red job failed: { lines, stopped }. `lines` are its annotations, else what its failed log names,
-// null where neither could be read; `stopped` says the runner, a resource or a time limit ended it.
+// null where neither could be read; `stopped` says the runner or a time limit ended it.
 function failureOf(run, repo, runId, job) {
   let notes;
   try { notes = JSON.parse(run(['api', `repos/${repo}/check-runs/${job.id}/annotations?per_page=100`])); } catch { return { lines: null }; }
@@ -64,9 +63,7 @@ function failureOf(run, repo, runId, job) {
   if (!lines.length) {
     try { lines = errorLinesIn(run(['run', 'view', String(runId), '--repo', repo, '--job', String(job.id), '--log-failed'])).map((l) => cutText(l, LINE_CHARS)); } catch { lines = []; }
   }
-  if (!lines.length || lines.includes(NO_FAILURE_MARKERS)) return { lines: null, ...(fault ? { stopped: fault } : {}) };
-  const stopped = fault ?? (budgetsOnly(lines) ? 'only CPU budgets failed it' : runnerOrResource(lines) ? 'the machine or a service failed it' : null);
-  return { lines, ...(stopped ? { stopped } : {}) };
+  return { lines: lines.length && !lines.includes(NO_FAILURE_MARKERS) ? lines : null, ...(fault ? { stopped: fault } : {}) };
 }
 
 // Records each finished attempt of `names` in run `runId` not in the log yet. A job GitHub carried into a

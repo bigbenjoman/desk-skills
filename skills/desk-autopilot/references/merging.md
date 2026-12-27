@@ -191,8 +191,8 @@ nothing is rerun as below. An epic or promotion PR is too.
 once it has finished: its PR, head, check, attempt, result and error lines, in
 `<state>/merge-driver/rerun-attempts.jsonl`. Before a second rerun, `second-rerun.mjs` compares every
 finished attempt of each check it would cover. Where each failed with the same error lines every time,
-the rule says skip. It says rerun where any has different or unreadable lines, was cancelled, timed out,
-was ended by its runner or failed on a resource, or is in §4 Known flaky checks. Config §3b "Skip a
+the rule says skip. It says rerun where any has different or unreadable lines, was cancelled, timed out
+or was ended by its runner, or is in §4 Known flaky checks. Config §3b "Skip a
 second rerun that would repeat" decides what follows: `report`, the default, reruns as before and
 records the result beside the rule's answer; `on` starts none, logs why, and the next pass treats the PR
 as one red after both reruns; `off` weighs nothing. A skip is never counted as a rerun.
