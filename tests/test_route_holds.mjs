@@ -8,7 +8,8 @@ import { join } from 'node:path';
 // The machine's own desk is never read: a repo with no subscriptions, in a scratch home.
 const T = scratch('desk-route-holds-');
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|CODEX_|ANTHROPIC_|CLAUDE_|OPENAI_)/.test(k)) delete process.env[k];
-Object.assign(process.env, { HOME: T, DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'), DESK_REPO_OVERRIDE: 'acme/widgets' });
+Object.assign(process.env, { HOME: T, DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'), DESK_REPO_OVERRIDE: 'acme/widgets', DESK_CONFIG: join(T, 'config.md') });
+writeFileSync(process.env.DESK_CONFIG, '## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n');
 
 const { anyHeld, candidateHeld, heldStart, openRoutes, routeWhy } = await import('../desk/bin/pass/route-holds-run.mjs');
 const { ROUTE_CHECK_MS, changeRouteHolds, readRouteHolds } = await import('../desk/bin/route-holds.mjs');
@@ -52,7 +53,7 @@ function pass(repo, tickets, { batch = null, mode = null, check = same, ...extra
     routeWhy: (key, env) => routeWhy(ctx, key, env),
     markFailed: (key) => rec.failed.push(key), envOutage: () => { rec.outages += 1; return false; }, logPreflight: () => 0,
     sayWait: (cause, line) => rec.waits.push([cause, line]),
-    loginDirOf: () => null, recordUnlessTalk: (key, wt, record) => record(), memHeld: () => null, freePort: async () => 3300, fixStarted: () => [],
+    loginDirOf: () => null, checkLogin: () => ({ state: 'signed in' }), processRows: () => [], recordUnlessTalk: (key, wt, record) => record(), memHeld: () => null, freePort: async () => 3300, fixStarted: () => [],
     recordRunning: (key, pairs) => { ctx.ranWith = pairs; return true; },
     spawnRefusal: (out) => (/\[spawn\] ticket=/.test(out) ? null : `spawn refused — ${out}`), leaseToWorker: () => {}, actedOn: () => {},
     runningKeys: new Set(), reviewKeys: new Set(), handoffMemHeld: new Map(), RESUME: { limit: 2 }, resumeRefusal: () => null, rebootReady: () => ({ why: null }), conflictHandle: null,
