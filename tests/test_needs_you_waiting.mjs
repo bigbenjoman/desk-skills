@@ -88,7 +88,16 @@ const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW })
   t('AC7 approved, with a merge hold only the pass has read, it is the person\'s for that hold', list(READS).items.map((i) => [i.key, i.question.includes('apply the migration first')]), [['W-1', true]]);
 }
 
-// ---- AC1 and AC7: a team's request, which one read names by its slug and another with its organisation
+// ---- AC1: a review asked for on a PR its worker is still on, and on a rework's new PR, whose first one merged
+{
+  const rec = (pr) => ({ pr, waiting_on: ['joni-p'], asked_at: { 'joni-p': fresh } }), running = { state: 'running', lane: 'A' };
+  world({ tickets: { 'W-1': { ...running, draft_pr: 401 }, 'W-2': { ...running, result: { pr: 390 }, merged_at: old, draft_pr: 402 }, 'W-3': own(403, { ...asked(403, old), merged_at: old }, { state: 'MERGED' }) }, batch: { review_requests: [rec(401), rec(402)] } });
+  GH.clear();
+  const l = list(READS);
+  t('AC1 a PR held only as a draft waits on its reviewer too, and a merged one on nobody', [l.waiting.map((i) => [i.key, i.pr, i.waiting_on.join(), i.since]), keys(l.items)], [[['W-1', 401, 'joni-p', fresh], ['W-2', 402, 'joni-p', fresh]], '']);
+}
+
+// ---- AC1 and AC7: a team's request,which one read names by its slug and another with its organisation
 {
   world({ tickets: { 'W-1': own(401) }, remind: '3', batch: { review_requests: [{ pr: 401, waiting_on: ['web'], asked_at: { web: old }, no_person: ['web'] }], ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['web'] }] } });
   const team = { reviewRequests: [{ __typename: 'Team', name: 'Web', slug: 'acme/web' }] };

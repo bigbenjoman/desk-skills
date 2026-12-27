@@ -52,12 +52,13 @@ const REMINDED_FILE = 'reminders.json';
 
 // ---- the review requests standing on tickets' PRs --------------------------------------------------
 // Who ticket t of batch r's PR waits on for a review, each { login, at, person }, `at` null where no pass saw it
-// asked and `person` false for a team or a bot.
+// asked and `person` false for a team or a bot. What desk asked is read on the ticket's result.pr alone, which
+// ownPr passes over once it has merged.
 function askedOn(r, t) {
   const pr = ownPr(t), ps = samePr(t.pr_status?.pr, pr) ? t.pr_status : null;
-  if (pr == null || t.merged_at || ['MERGED', 'CLOSED'].includes(ps?.state)) return [];
+  if (pr == null || ['MERGED', 'CLOSED'].includes(ps?.state)) return [];
   const rec = (r.q.review_requests ?? []).find((p) => samePr(p?.pr, pr));
-  const all = [...(t.state === 'done' && ps ? stillAsked(t) : []), ...(rec ? recordedAsks(rec) : [])];
+  const all = [...(t.state === 'done' && ps && samePr(t.result?.pr, pr) ? stillAsked(t) : []), ...(rec ? recordedAsks(rec) : [])];
   return all.filter((p, n) => all.findIndex((x) => sameReviewer(x.login, p.login)) === n);
 }
 // The same from a pass's record of a PR's requests (pass/ticketless-prs.mjs waitingField).
