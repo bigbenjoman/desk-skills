@@ -5,6 +5,7 @@
 import {
   LOCAL,
   cancelJob,
+  hostMemory,
   localProblems,
   localVerdict,
   newBook,
@@ -158,6 +159,11 @@ const held = (b) => Object.fromEntries(Object.entries(b.jobs).map(([id, j]) => [
   t('AC4 contexts nobody measured never pass', verdict({ context_gb: null }), 'not_tested');
   t('AC4 nor a build, a context per agent or a source not named', [verdict({ build: null }), verdict({ context_per_agent: null }), verdict({}, 160, 'a note')], ['not_tested', 'not_tested', 'not_tested']);
   t('AC4 nor a model with no coding score', localVerdict(run(), false).verdict, 'fast_no_score');
+  t('DS-2043 AC6 whatever is known of its memory', localVerdict(run({ weights_gb: null, context_gb: null }), false).verdict, 'fast_no_score');
+  const size = { ...run({ weights_gb: 100 }), source: { url: 'https://sizes.example/x', licence: 'MIT' } }, sized = localVerdict(run({ weights_gb: null, context_gb: 10 }), true, size);
+  t('DS-2043 a build\'s size may come from another source, which is credited for it', [sized.verdict, sized.memory_gb, sized.source.site, sized.size_source.site], ['passes', 110, 'bench.example', 'sizes.example']);
+  t('DS-2043 a run\'s own size comes first', localVerdict(run(), true, size).size_source.site, 'bench.example');
+  t('DS-2043 the Mac a run names says its memory', ['Mac Studio M5 Ultra 512 GB', 'M5 Ultra', null].map(hostMemory), [512, null, null]);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

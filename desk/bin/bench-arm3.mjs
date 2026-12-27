@@ -4,9 +4,8 @@
 //   node bench-arm3.mjs --tasks <file.json> --max-budget-usd <usd> [--total-budget-usd <usd>]
 //                       [--out <dir>] [--timeout <seconds>] [--seed <n>] [--fable]
 //
-// --fable adds a fifth side on Fable. It is refused before any run unless every Claude account desk
-// signs in with reads usage credits off (bench-credits.mjs), checked again before each Fable run. A
-// Fable run whose log records a request using overage is ended, and no further Fable run starts.
+// --fable asks for a fifth side on Fable, which no desk session may run on, so the bench is refused
+// before any run. Its gate on usage credits (bench-credits.mjs) stands behind that refusal.
 //
 // The Claude sides run as every bench arm does (bench.mjs). A Codex side runs through codex-exec.mjs,
 // as desk-codex's calls do: stdin closed, its final message captured to last-message.txt in the run's

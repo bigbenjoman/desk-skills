@@ -27,6 +27,11 @@
 // it fits at its --max-budget-usd ceiling, and one that reports no cost counts as its ceiling. A Codex
 // arm (a GPT or Codex model) has no USD cost and spends none of it: its weekly allowance guards it.
 //
+// A Claude arm runs through claude-policy.mjs, which takes a model family (opus, sonnet or haiku) and
+// runs its newest model whatever version the arm names: `ran_at` says which. An arm on Fable, or on a
+// model of no such family, is stopped before its account is read or a session starts. A session whose
+// log names a model of another family, or no model, is failed and never scored.
+//
 // An arm runs on claude unless it carries a `runner` (a caller's arm, such as bench-arm3.mjs's Codex
 // sides): runner(task, arm, wt, settingsFile, opts, dir) -> { ok, why, cost, tokens, attempts, ranAt,
 // extra, stopArm }, `extra` being more fields for result.json and `stopArm`, when set, why this arm
@@ -53,8 +58,7 @@
 // entry for it: Claude Code on that provider's Anthropic-compatible endpoint (bench-endpoint.mjs).
 // An OpenCode Go arm runs a task only where the config §3 opencode-go row of the task's repo names its
 // model: otherwise the bench is refused before any run.
-import { NO_FILE_MENTIONS } from './claude-policy.mjs';
-import { claudeHold } from './worker-policy.mjs';
+import { CLAUDE_FAMILIES, NO_FILE_MENTIONS, claudeModel, fixedClaude } from './claude-policy.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, mkdtempSync, rmSync, cpSync, openSync, closeSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -63,6 +67,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { FILE_SAFE, USD, claudeArgs, readRun, readTasks } from './skill-eval.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { logTokens } from './worker-cost.mjs';
 import { runItem } from './baseline.mjs';
 import { nearestDir, takesFiles } from './test-scope.mjs';
@@ -184,6 +189,36 @@ export function ranAt(transcript) {
   const model = named(init?.model), effort = named(init?.effort ?? init?.effortLevel);
   const missing = [!model && 'model', !effort && 'effort'].filter(Boolean);
   return { model, effort, why: !init ? 'the session\'s log has no init event' : missing.length ? `the session's log names no ${missing.join(' or ')}` : null };
+}
+
+// Why an arm may not run on its model, or null: Fable on any vendor, and on a Claude login any model
+// that is not of a family claude-policy.mjs allows. An arm that names no model runs on Opus.
+export function modelRefusal(arm) {
+  const what = `arm ${arm.name}'s model ${arm.model}`;
+  if (/fable/i.test(arm.model ?? '')) return `${what} is Fable, which no desk session may run on`;
+  if (Q.armVendor(arm) !== 'claude' || claudeModel(arm.model ?? undefined)) return null;
+  return `${what} is of no family a Claude arm may run on (${CLAUDE_FAMILIES.join(', ')})`;
+}
+
+// A claude command line with its model fixed to a family (claude-policy.mjs fixedClaude) and its settings
+// written to `file`, since an arm's can be past what one argument may hold. Throws on a model it refuses.
+//   -> { args, env, model (the family) }
+export function fixedCall(args, env, file) {
+  const call = fixedClaude(args, env);
+  const at = call.args.lastIndexOf('--settings') + 1;
+  writeFileSync(file, call.args[at], { mode: 0o600 });
+  call.args[at] = file;
+  return call;
+}
+
+// A run's verdict once its log is checked against the family it was started on: failed where the init
+// event or a reply of the main session names another family's model, or where no model is named.
+export function onFamily(run, transcript, family, asked) {
+  const { model } = ranAt(transcript);
+  const names = [model, ...jsonEvents(transcript).filter((d) => d.type === 'assistant' && !d.parent_tool_use_id).map((d) => d.message?.model)];
+  const other = names.find((m) => m && m !== '<synthetic>' && claudeModel(m) !== family);
+  if (other) return { ...run, ok: false, why: `it ran on ${other}, not ${asked ?? family}` };
+  return run.ok && !model ? { ...run, ok: false, why: `the session's log names no model, so it cannot be told to have run on ${asked ?? family}` } : run;
 }
 
 // Which §4 Unit tests items run which hidden files, each file going to the items in the deepest
@@ -318,19 +353,23 @@ export function keepSystem(arm, dir) {
   return join(dir, SYSTEM_FILE);
 }
 export function runClaude(task, arm, wt, settings, opts, dir, { command = ['claude'], killSignal = 'SIGKILL', env = armEnv(), extraArgs = [] } = {}) {
-  const fixedEndpoint = arm.endpoint && command[1] === join(HERE, 'endpoint-proxy.mjs') && command[4] === arm.model && !/fable/i.test(arm.model);
-  if (!fixedEndpoint && claudeHold()) throw new Error(claudeHold());
+  // An endpoint arm's model is fixed by the proxy it runs behind, any other's by claude-policy.mjs.
+  if (arm.endpoint && !(command[1] === join(HERE, 'endpoint-proxy.mjs') && command[4] === arm.model && !/fable/i.test(arm.model))) {
+    throw new Error(`refusing arm ${arm.name}: an endpoint arm runs only behind endpoint-proxy.mjs, on its own model`);
+  }
   const file = join(dir, 'transcript.jsonl');
   const kept = keepSystem(arm, dir);
   const system = kept ? ['--append-system-prompt-file', kept] : [];
+  const args = claudeArgs({ prompt: promptFor(task, arm), arm: 'base', budget: opts.budget, model: arm.model, effort: arm.effort, format: 'stream-json', extra: ['--verbose', '--settings', settings, ...system, ...extraArgs] });
+  const call = arm.endpoint ? { args, env, model: null } : fixedCall(args, env, join(dirname(settings), 'claude-settings.json'));
   const fd = openSync(file, 'w');
   const err = openSync(join(dir, 'stderr.log'), 'w');
-  const args = claudeArgs({ prompt: promptFor(task, arm), arm: 'base', budget: opts.budget, model: arm.model, effort: arm.effort, format: 'stream-json', extra: ['--verbose', '--settings', settings, ...system, ...extraArgs] });
-  const proc = spawnSync(command[0], [...command.slice(1), ...args], { cwd: wt, env, stdio: ['ignore', fd, err], timeout: opts.timeout * 1000, killSignal });
+  const proc = spawnSync(command[0], [...command.slice(1), ...call.args], { cwd: wt, env: call.env, stdio: ['ignore', fd, err], timeout: opts.timeout * 1000, killSignal });
   closeSync(fd);
   closeSync(err);
   const stdout = readFileSync(file, 'utf8');
-  return { ...readRun({ ...proc, stdout }, opts.timeout), tokens: logTokens(stdout), attempts: reachAttempts(stdout), ranAt: ranAt(stdout) };
+  const run = { ...readRun({ ...proc, stdout }, opts.timeout), tokens: logTokens(stdout), attempts: reachAttempts(stdout), ranAt: ranAt(stdout) };
+  return call.model ? onFamily(run, stdout, call.model, arm.model) : run;
 }
 
 // The arm's whole change against the commit it started on, committed or not.
@@ -509,7 +548,7 @@ export function runBench(opts, log = () => {}) {
       // The guard reads the account the run spends, so an arm with its own environment gives it here too.
       const env = arm.env ? arm.env(armEnv()) : armEnv();
       const vendor = Q.armVendor(arm);
-      const refused = (vendor === 'codex' || (arm.endpoint && !/fable/i.test(arm.model)) ? null : claudeHold()) ?? arm.refuse?.(env) ?? null;
+      const refused = modelRefusal(arm) ?? arm.refuse?.(env) ?? null;
       if (refused) { armStops.set(arm.name, refused); log(`stopped ${arm.name}: ${refused}`); return { arm: arm.name, status: 'not run', why: `stopped: ${refused}`, dir: null }; }
       const paid = guard.begin({ vendor, env, id: `${dir}@${new Date().toISOString()}`, label: `${task.id} (${arm.name})`, fields: { task: task.id, arm: arm.name }, arm });
       if (paid.notRun) return { arm: arm.name, ...paid.notRun };
