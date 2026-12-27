@@ -236,7 +236,8 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('DS-1870 AC1 and spends no failed start', j([s.ctx.bf.start.failed, s.ctx.bf.start.why]), j([0, says]));
   t('DS-1870 AC1 it says why, and that the base stays held', j(s.rec.waits), j([['step', `${KEY}: the next conflict fix try waits: ${says}. feature/x stays held and nothing is started on it. End what is left of that session; the next pass looks again`]]));
   const review = held();
-  await spawnBaseFix(review.ctx, { wt: review.wt, fix: { kind: 'review', try: 1, of: 2, head: 'abc123', pr: 12 } });
+  const back = await spawnBaseFix(review.ctx, { wt: review.wt, fix: { kind: 'review', try: 1, of: 2, head: 'abc123', pr: 12 } });
+  t('DS-2014 and its caller is told what holds it', j(back), j({ held: says }));
   t('DS-1870 AC1 a review try waits too, not counted as made at this head', j([review.rec.calls, review.rec.q, review.rec.waits.length]), j([[], [], 1]));
   const ended = held({}, 0);
   await spawnBaseFix(ended.ctx, { wt: ended.wt, fix: mergeFix });

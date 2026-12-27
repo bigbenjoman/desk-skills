@@ -210,14 +210,19 @@ the end of the batch:
 or every child is through, a check that fails on it (§4 State checks aside: no change on the base
 clears those) sends a check try to the base worktree, as a child PR's red check sends a fix try. It is
 a task worker under `base-<branch>`, recorded on `base_fix` as a try of kind `checks`, and it fixes
-what fails on the base and pushes it. A draft still waiting on children gets none: the gate has not
-taken it out of draft yet. It gets two tries per promotion PR, one per head. What a try commits and
-does not push is kept on a ref and dropped from the worktree, so the next sync is not refused. After
-two tries, or a try that left the head where it was, or at once where §3 `batch-base-push` does not
+what fails on the base and pushes it. A draft still waiting on children gets one only for a check that
+also holds a child's PR as red on the base, and that no `base-red-*` repair ticket has; its other red
+checks may be red only for the work still to come. It gets two tries per promotion PR, one per head. What a try commits and
+does not push is kept on a ref and dropped from the worktree, so the next sync is not refused. While a
+try, or that repair ticket, is running or due, and until its checks have run again at the head it pushed (six hours at most), the queue holds
+`promotion.repair`, and `/desk-needs-you` lists neither the base nor a child's PR held only on those
+checks. A try that cannot start for what only you clear is listed, with why. After two tries, or a try that left the head where it was, or at once where §3
+`standing-base-push` (or `batch-base-push` while that row is unset) does not
 let a worker push the base, the PR is recorded as `promotion.red`. It goes under `WAITING ON YOU`, and
-`/desk-needs-you` lists it as a `promotion:<n>` item, naming the failing checks and what the last try
-did, ranked above the follow items that wait on it. The next pass that finds it green, merged or
-closed clears it, and while it is red the batch is not idle.
+`/desk-needs-you` lists it as a `promotion:<n>` item, naming the failing checks, what the last try
+did and the children's PRs held on them, ranked above the follow items that wait on it. The next pass that finds it green, merged or
+closed clears it (it stands while its checks run again, six hours at most), and while it is red or being repaired the batch is not idle. Once the checks pass on
+the base, the pass updates each held child from it.
 
 **Every open promotion PR has one recorded owner and next step.** Each merge driver loop writes
 `promotion.owner` on the queue (`promotion-owner.mjs`): the owner, the next step and since when the
