@@ -539,7 +539,11 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
   return {
     slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
     admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
+    // When it was first admitted, where it has since moved between batches (queue.mjs transfer).
+    ...(t.moved_from?.admitted?.[0] ? { first_admitted_at: t.moved_from.admitted[0] } : {}),
     reworked: liveReworked(q, t),
+    // When it last failed, null once a requeue has cleared that.
+    failed_at: t.failed?.at ?? null,
     // A red base's repair: work on the base, not a ticket, so no lever's sample counts it.
     ...(isBaseRedRepair(t) ? { base_red_repair: true } : {}),
     cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
