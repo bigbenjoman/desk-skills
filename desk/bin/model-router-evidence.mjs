@@ -20,9 +20,9 @@
 // build, and its routes stay unknown.
 // Run by hand, `node model-router-evidence.mjs <TICKET>` prints that ticket's launch evidence as read.
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { readTriage } from './batch-state.mjs';
 import { SAFE_ID, stateDir } from './desk-env.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
@@ -236,10 +236,7 @@ export function attemptEvidence(state, key, spawns = spawnRecords(state), inits 
   });
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const key = process.argv[2];
   if (!key || !SAFE_ID.test(key) || process.argv.length > 3) { console.error('usage: model-router-evidence.mjs <TICKET>'); process.exit(2); }
   console.log(JSON.stringify(launchEvidence(stateDir(), key), null, 2));

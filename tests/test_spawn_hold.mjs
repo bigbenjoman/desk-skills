@@ -35,6 +35,7 @@ const { heldHoldOf, holdOf } = await import('../desk/bin/pass/report.mjs');
 const ST = await import('../desk/bin/stuck-time.mjs');
 const { stallOf } = await import('../desk/bin/repo-stall.mjs');
 const { spawnHoldLines } = await import('../desk/bin/desk-q-model.mjs');
+const { metricsPath } = await import('../desk/bin/pass-metrics.mjs');
 
 const NOW = new Date('2026-12-14T12:00:00Z');
 const at = (s) => SH.parseUntil(s, NOW).at?.toISOString() ?? null;
@@ -123,9 +124,11 @@ t('its end reads back from its words', SH.holdEnd(why)?.toISOString(), '2026-12-
 // ---- AC6: the repo-stalled check -------------------------------------------------------------------
 const since = new Date(NOW.getTime() - 3600e3).toISOString();
 const failing = { at: NOW.toISOString(), holding: ['disk'], since: { disk: since }, results: { disk: { why: 'full' } }, fixes: { disk: 'free some disk' } };
-const stall = (o) => stallOf({ slug: 'acme__widgets', state: join(T, 'state'), queue: join(T, 'queue.json'), now: +NOW, health: failing, beat: null, tick: null, lines: [], ...o });
+const stall = (o) => stallOf({ slug: 'acme__widgets', state: join(T, 'state'), queue: join(T, 'queue.json'), now: +NOW, health: failing, beat: null, tick: null, ...o });
 const pass = (m) => ({ at: new Date(NOW.getTime() - m * 60000).toISOString(), eligible: 2, spawned: 0, merged: 0, running: 0, held_by: { 'W-1': 'other' }, cap: { effective: 2 } });
-const idle = { health: null, beat: { at: +NOW - 60000 }, lines: [pass(61), pass(30), pass(1)] };
+const idle = { health: null, beat: { at: +NOW - 60000 } };
+mkdirSync(join(T, 'state'), { recursive: true });
+writeFileSync(metricsPath(join(T, 'state')), [pass(61), pass(30), pass(1)].map((l) => `${JSON.stringify(l)}\n`).join(''));
 const live = SH.activeHold({ dir: DIR, now: NOW });
 t('without a hold passes that start nothing for an hour are listed', stall({ ...idle, hold: null })?.cause, 'no-start');
 t('AC6 with a hold the repo-stalled check raises nothing for the stop it makes', stall({ ...idle, hold: live }), null);

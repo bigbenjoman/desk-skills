@@ -46,10 +46,11 @@
 // only rule 1 applies to it.
 // The hard lane rules (hardLane): size L or XL, and a pending priority proposal (priority-proposal.mjs),
 // which a person settles first, are lane C.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { labelPark, personStep, lintBlocking, readQueue, sizePark, RULES_EXIT, rulesPath } from './batch-state.mjs';
 import { epicMerged as epicMergedOf, listBatches, readAsPass } from './batches.mjs';
@@ -159,11 +160,7 @@ function batchHolds() {
   return (k) => held.has(k);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const key = process.argv[2];
   const mode = rulesMode();
   if (mode === 'off') process.exit(0);

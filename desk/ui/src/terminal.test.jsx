@@ -157,6 +157,20 @@ describe('a skill in a terminal inside Desk', () => {
     expect(document.querySelector('[data-in-terminal]').textContent).toBe('Opened /desk-ticket SV-3880 in Terminal.');
   });
 
+  it('DS-1985 AC5 when Desk\'s terminal can\'t start claude, the sheet says so and the next press runs it in Terminal', async () => {
+    const ok = api();
+    const get = vi.fn(async (url, init) => (url === '/api/terminals' && init?.method === 'POST' && JSON.parse(init.body).place === 'desk'
+      ? json({ error: { code: 'spawn', message: 'claude did not start; see the daemon log.' } }, 500) : ok(url, init)));
+    await panel({ get, kind: 'session' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Run /desk-ticket SV-3880' })); });
+    expect(screen.getByRole('alert').textContent).toBe("Claude couldn't start in Desk. Choose Open in Terminal to run it there instead.");
+    expect(radio('Open in', 'Terminal').getAttribute('aria-checked')).toBe('true');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open in Terminal' })); });
+    expect(posts(get).map(([, b]) => b.place)).toEqual(['desk', 'terminal']);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.querySelector('[data-in-terminal]').textContent).toBe('Opened /desk-ticket SV-3880 in Terminal.');
+  });
+
   it('a fresh conversation is still the default for any other item, with Desk (chat) as before', async () => {
     await panel({ get: api() });
     expect(radio('Start from', "Fresh, with the ticket's briefing").getAttribute('aria-checked')).toBe('true');

@@ -6,14 +6,14 @@
 // promote answer carries the same line. Nothing is written.
 //
 //   node raise-holds.mjs <KEY> <priority value>   the line, or nothing when the value is no raise; exit 0
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { otherQueues } from './borrow.mjs';
 import { describeCrash } from './batch-state.mjs';
 import { priorityOf } from './candidates.mjs';
-import { readyToStart, startsSoon } from './pass/shared.mjs';
+import { startsSoon } from './pass/shared.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { appendOnlyFrom, collisionFiles } from './scope-report.mjs';
 import { globToRegExp } from './gate.mjs';
@@ -50,7 +50,7 @@ function batchHolds(o, key, to, { mode, order, triage, appendOnly }) {
   const rank = inheritedRank(all, (k) => (k === key ? to : priorityRank(rec(k), order)));
   const succ = {};
   for (const t of all) for (const p of blockersOf(t)) (succ[p] ??= []).push(t.key);
-  const ready = all.filter((t) => unstarted(t) && readyToStart(t) && !blockersOf(t).length).map((t) => t.key);
+  const ready = all.filter((t) => unstarted(t) && startsSoon(t, () => false)).map((t) => t.key);
   return raiseHolds(key, { mode, rank, ready, files: (k) => collisionFiles(rec(k), appendOnly),
     blocks: (a, b) => reach(a, succ[a] ?? [], succ).has(b),
     // A running ticket's collision is the pass's to read at spawn; here only a park, a blocker or a wait.
@@ -106,11 +106,7 @@ export function raiseLine(slug, key, value) {
   catch (e) { return `hold count: could not be read (${describeCrash(e)}); the raise goes on`; }
 }
 
-function isMain() {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-}
-
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [key, value] = process.argv.slice(2);
   if (!key || value == null) { process.stderr.write('usage: raise-holds.mjs <KEY> <priority value>\n'); process.exit(2); }
   // No slug: the active config and this repo's queues, as desk-jira and the pass read them.

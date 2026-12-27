@@ -9,9 +9,9 @@
 // read (registryProblems), fails as well, and so does a row that ships off but is neither new nor
 // carries a dated opt-in reason on the line above it (optInProblems): a new row ships `isNew: true`.
 // Exit 1 on a failure, 2 on a usage error, 0 otherwise.
-import { readFileSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { registryProblems } from './behaviours.mjs';
 import { isRealDay } from './machine.mjs';
 
@@ -98,10 +98,7 @@ const fileAtRef = (ref, path) => {
 };
 const read = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : '');
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const argv = process.argv.slice(2);
   const usage = () => { console.error('usage: behaviour-change.mjs --base <ref> [--labels <JSON array of label names>]'); process.exit(2); };
   let base = null; let labels = [];

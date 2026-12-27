@@ -23,12 +23,11 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { gunzipSync } from 'node:zlib';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
@@ -367,6 +366,16 @@ export function followOnIn(done) {
   return checked(list.map((x) => ({ step: cutText(x.step.trim(), FOLLOW_ON_MAX), row: x.row?.trim() || null, ...gateOf(x.after),
     ...(x.wait_days != null ? { wait_days: x.wait_days } : {}) })), raw);
 }
+// What a DONE marker says already fixed its ticket on the default branch (already_fixed=#<pr> or
+// already_fixed=<commit>), before any said=: { pr }, { commit }, { unread: the field as written } for
+// anything else, or null with no such field.
+export function alreadyFixedIn(done) {
+  const raw = /(?:^|\s)already_fixed=(.*?)(?=\s+[a-z_]+=|$)/.exec(String(done ?? '').replace(/(^|\s)said=.*$/s, '').trim())?.[1]?.trim();
+  if (raw == null) return null;
+  const pr = /^(?:PR )?#(\d+)$/i.exec(raw)?.[1];
+  if (pr) return { pr: Number(pr) };
+  return /^[0-9a-f]{7,40}$/i.test(raw) ? { commit: raw.toLowerCase() } : { unread: raw };
+}
 // What the status table and the digest say of a follow-on field no step could be read from.
 export const unreadableFollowOn = (raw) => `follow-on unreadable: ${raw}`;
 // A queue entry whose follow-on steps wait on the person: its PR merged, steps kept, none said run yet.
@@ -405,12 +414,9 @@ export const postMergeOwed = (t, n = t?.result?.pr) => (t?.pr_status?.post_merge
 export const postMergeUnmade = (t) => t?.state === 'done' && !!t.merged_at && t.result?.pr != null
   && (Number(t.pr_status?.pr) === Number(t.result.pr) ? postMergeOwed(t) : Number(t.shipped_pr) === Number(t.result.pr));
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
+const asCommand = isMain(import.meta.url, process.argv[1]);
 
-if (isMain && process.argv[2] === '--check-done') {
+if (asCommand && process.argv[2] === '--check-done') {
   // A worker's check on its DONE line before printing it: its follow_on= must be the exact JSON array,
   // since a field the pass has to repair or cannot read loses each step's row and gate, and a step a
   // follow-step checker runs must name only desk files that exist or that desk writes
@@ -420,6 +426,8 @@ if (isMain && process.argv[2] === '--check-done') {
   const why = f.error ?? (!f.repaired ? null : f.steps.length ? `follow_on= is ${f.repaired}; write it as the JSON array`
     : `follow_on= ${f.repaired}; with no steps leave follow_on= out, else write it as the JSON array`);
   if (why) { console.error(`${why}: follow_on=[{"step": "<one line>", "row": "<§3 key or null>"}]`); process.exit(1); }
+  const fixed = alreadyFixedIn(line);
+  if (fixed?.unread != null) { console.error(`already_fixed= is ${JSON.stringify(fixed.unread)}; write the pull request or commit that fixed it: already_fixed=#<pr> or already_fixed=<commit sha>`); process.exit(1); }
   // follow-steps.mjs imports this file, so it is loaded once this one has finished evaluating: awaited
   // here, at the top level, the two would wait on each other. It sets exitCode rather than calling
   // process.exit: exiting just after that import can deadlock Node's shutdown against V8's background
@@ -435,7 +443,7 @@ if (isMain && process.argv[2] === '--check-done') {
   });
 }
 
-if (isMain && process.argv[2] !== '--check-done') {
+if (asCommand && process.argv[2] !== '--check-done') {
   const log = process.argv[2];
   const wantBody = process.argv.includes('--pr-body');
   if (!log) { console.error('usage: harvest.mjs <worker.log> [--pr-body]'); process.exit(1); }

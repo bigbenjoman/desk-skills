@@ -147,7 +147,8 @@ value means the same on every computer. The supervisor samples the load at most 
 (machine-load.mjs, `load.jsonl`). While the last two samples are both over the limit, no pass starts a
 local worker of any kind (a new ticket, a resume, a handoff, a fix try, a base repair, an audit or a
 shadow review), unless none is running on the computer: then one may start. A worker paused at a usage
-limit or for the maintenance window does not count as running here, though it keeps its slot. One sample at or under it
+limit or for the maintenance window does not count as running here, though it keeps its slot (unless its Token Pass credit is used up and it
+has exited, when it keeps none). One sample at or under it
 lets the next pass start workers again. Running workers are never stopped, and tickets that can run in
 the cloud still start there. The report and desk-q give the load, the cores and the limit. With no
 usable sample in the last 15 minutes nothing is held, and the report says the load is unknown. A value
@@ -260,6 +261,12 @@ lease list shows>` once the run ends. With the kind `on`, a pass starts no worke
 fit beside what is reserved, naming the ceiling, the reserved total and the largest holders; in
 `shadow` it starts by the rules above and the lease log records each would-refuse; `off` reserves
 nothing. The avail ladder still applies beside it, and the stricter decides.
+
+desk's own lints of a batch base reserve from the same ceiling: a worker's weight, or the ceiling over
+the worker cap where that is more, so at a cap of 1 a base lint runs beside no worker. With the kind
+`on`, the base gate's lint waits until there is room and the baseline's waits 30 seconds, then leaves the
+record to a later pass; each names who holds the memory. In `shadow` they run at once and say they
+would have waited.
 
 **No worker's process tree can grow without bound.** Every local worker starts under `ulimit -u`, the
 machine profile's `worker-proc-cap` (2500 when unset, 10000 on Linux, where the limit counts threads;

@@ -7,8 +7,8 @@
 // With --ticket and a GitHub-issue ticket (`issue-<n>`, §4 Tracker none), a body with no `Closes #<n>`
 // for that issue is flagged too: nothing else closes it at merge.
 //   closing-keywords.mjs <body file> [--ticket <KEY>]   exit 0 none flagged, 1 flagged (one line each), 2 usage
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 
 export const KEYWORD = String.raw`(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)`;
 export const REF = String.raw`(?:https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?:[\w.-]+/[\w.-]+)?#\d+|gh-\d+)`;
@@ -83,8 +83,4 @@ function main(argv) {
   return 1;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(main(process.argv.slice(2)));

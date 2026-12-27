@@ -4,7 +4,7 @@
 // desk-ptyd.mjs install, install.sh's install_desk_ptyd and install.sh --uninstall(-ui) on a throwaway
 // HOME with a fake launchctl and a fake npm: `npm ci` writes a stand-in node-pty, or fails as a native
 // build does where FAKE_NPM_FAIL is set. Nothing touches your real launchd, ~/.claude or state.
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -41,14 +41,28 @@ case "$1" in
 esac
 `, { mode: 0o755 });
 const LOADED = join(T, 'loaded.com.desk-skills.ptyd');
-// npm ci: a stand-in node-pty in its folder, or a native build that fails.
+// npm ci: a stand-in node-pty in its folder, or a native build that fails. Like the real one with its
+// install script skipped, it starts programs through a spawn-helper left at mode 644; with
+// FAKE_NPM_BAD_HELPER that helper runs nothing, whatever its mode.
+const HELPER = join('node_modules', 'node-pty', 'prebuilds', `${process.platform}-${process.arch}`, 'spawn-helper');
+writeFileSync(join(T, 'node-pty.js'), `const { accessSync, constants } = require('node:fs');
+const { spawn } = require('node:child_process');
+const helper = require('node:path').join(__dirname, 'prebuilds', process.platform + '-' + process.arch, 'spawn-helper');
+exports.spawn = (file, args) => {
+  try { accessSync(helper, constants.X_OK); } catch { throw new Error('posix_spawnp failed.'); }
+  const c = spawn(helper, [file, ...args]);
+  return { pid: c.pid, onData: (f) => c.stdout.on('data', (d) => f(String(d))), onExit: (f) => c.on('close', (exitCode) => f({ exitCode })) };
+};
+`);
 writeFileSync(join(T, 'bin', 'npm'), `#!/bin/sh
 echo "npm $*" >> "${T}/npm.calls"
 [ "$1" = ci ] || exit 1
 if [ -n "$FAKE_NPM_FAIL" ]; then echo "gyp ERR! build error" >&2; exit 1; fi
-mkdir -p node_modules/node-pty
+mkdir -p "$(dirname "${HELPER}")"
 echo '{"name":"node-pty","main":"index.js"}' > node_modules/node-pty/package.json
-echo 'exports.spawn = () => { throw new Error("stub"); };' > node_modules/node-pty/index.js
+cp "${T}/node-pty.js" node_modules/node-pty/index.js
+if [ -n "$FAKE_NPM_BAD_HELPER" ]; then printf '#!/bin/sh\\nexit 1\\n' > "${HELPER}"; else printf '#!/bin/sh\\nexec "$@"\\n' > "${HELPER}"; fi
+chmod 644 "${HELPER}"
 `, { mode: 0o755 });
 
 const read = (f) => { try { return readFileSync(f, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
@@ -100,6 +114,20 @@ const again = shFn('install_desk_ptyd');
 t('again: no rebuild, and the running daemon (and its terminals) is not restarted',
   [again.code, /already running/.test(again.out), read(join(T, 'npm.calls')).length, calls().filter((c) => /^(bootout|bootstrap) /.test(c)).length], [0, true, 0, 0]);
 
+// ---- DS-1985: node-pty's helper is executable however npm left it, and a copy is proved by starting a program
+const mode = () => (statSync(join(PTYDIR, HELPER)).mode & 0o777).toString(8);
+const echo = () => spawnSync('node', ['-e', 'require(process.argv[1]).spawn("/bin/echo", ["started"]).onData((d) => process.stdout.write(d))', join(PTYDIR, 'node_modules', 'node-pty')], { encoding: 'utf8', timeout: 10000 }).stdout.trim();
+t('DS-1985 AC1 with npm skipping node-pty\'s install script, the installed copy starts a program', [mode(), echo()], ['755', 'started']);
+chmodSync(join(PTYDIR, HELPER), 0o644);
+clear();
+const repaired = shFn('install_desk_ptyd');
+t('DS-1985 AC3 an unchanged copy whose helper is not executable is repaired, with no rebuild and no restart',
+  [repaired.code, /repaired node-pty/.test(repaired.out), mode(), echo(), read(join(T, 'npm.calls')).length, calls().filter((c) => /^(bootout|bootstrap) /.test(c)).length], [0, true, '755', 'started', 0, 0]);
+writeFileSync(join(PTYDIR, HELPER), '#!/bin/sh\nexit 1\n');
+clear();
+const rebuilt = shFn('install_desk_ptyd');
+t('DS-1985 AC3 one that still cannot start a program is built again, though its source has not changed', [rebuilt.code, echo(), read(join(T, 'npm.calls')).length], [0, 'started', 1]);
+
 // ---- a changed plist (another PATH) reloads the job, though launchd is slow to unload the old
 // one or refuses a bootstrap
 const reload = (dir) => { clear(); return spawnSync('node', [PTYD, 'install', '--src', SRC], { env: { ...env, PATH: `${env.PATH}:${join(T, dir)}` }, encoding: 'utf8', timeout: 60000 }); };
@@ -128,6 +156,12 @@ clear();
 const keep = spawnSync('node', [PTYD, 'install', '--src', SRC2], { env: { ...env, FAKE_NPM_FAIL: '1' }, encoding: 'utf8', timeout: 60000 });
 t('a failed rebuild keeps the previous node-pty and says so', [keep.status, /previous install is still in use/.test(keep.stderr), existsSync(join(PTYDIR, 'node_modules', 'node-pty', 'index.js'))], [1, true, true]);
 t('and leaves the job running', [existsSync(LOADED), calls().filter((c) => c.startsWith('bootout')).length], [true, 0]);
+
+clear();
+const refusedBuild = spawnSync('node', [PTYD, 'install', '--src', SRC2], { env: { ...env, FAKE_NPM_BAD_HELPER: '1' }, encoding: 'utf8', timeout: 60000 });
+t('DS-1985 AC2 a new build that cannot start a program is refused, saying why, and the working copy stays',
+  [refusedBuild.status, /node-pty can't start a program: \/bin\/echo gave no output \(exit 1\)/.test(refusedBuild.stderr), /previous install is still in use/.test(refusedBuild.stderr), read(join(T, 'npm.calls')).length, echo(), existsSync(`${PTYDIR}.build`)],
+  [1, true, true, 1, 'started', false]);
 
 // ---- AC6: install.sh --uninstall unloads the job and removes its plist
 clear();

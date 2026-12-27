@@ -26,6 +26,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armEnv, armOrder, cmdItems, loadBenchTasks, makeCheckout, parseArgs as benchArgs, printBench, readRepo, runClaude, shq, spendGuard } from './bench.mjs';
 import { mergedDiff, noMerge } from './bench-arm1.mjs';
 import { testFiles } from './bench-build.mjs';
@@ -33,6 +34,7 @@ import { allInput, loadRun, meanScore, num, parseArgs as reportArgs, readJoined,
 import { runItem } from './baseline.mjs';
 import { quantile } from './desk-ci.mjs';
 import * as Q from './bench-quota.mjs';
+import { pick } from './subcommands.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 export const NO_MODEL = 'no-model';
@@ -332,19 +334,20 @@ export function parseReportArgs(argv) {
   return reportArgs(i < 0 || i + 1 >= argv.length ? argv : ['--out', outDir({ tasks: argv[i + 1] }), ...argv]);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = {
+  '': (argv) => printBench(runPrText(parseArgs(argv), (m) => console.error(m))),
+  report(argv) {
+    const { path, text } = writePrTextReport(parseReportArgs(argv));
+    process.stdout.write(text);
+    console.log(`report: ${path}`);
+  },
+};
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
-    const argv = process.argv.slice(2);
-    if (argv[0] === 'report') {
-      const { path, text } = writePrTextReport(parseReportArgs(argv.slice(1)));
-      process.stdout.write(text);
-      console.log(`report: ${path}`);
-    } else printBench(runPrText(parseArgs(argv), (m) => console.error(m)));
+    const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+    run(rest);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

@@ -18,9 +18,10 @@
 // the head or base did not export, the suite is not in the tree, the lock stayed busy or the run ran out
 // of time.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUTPUT_TAIL = 200 * 1024;
@@ -92,13 +93,12 @@ export function profileSummary(dir, root, top = TOP) {
   return { processes: files.length, total_ms: Math.round(totalUs / 1000), functions };
 }
 
-function main() {
-  const o = args(process.argv.slice(2));
-  if (!['compare-pass', 'replay', 'cpu-profile'].includes(o.mode)) fail(`no mode ${o.mode}`);
+// One run of the head: `check` refuses its --suite, `profiled` runs that suite under the CPU profiler and
+// the rest compare the head with its base.
+function headRun(o, { check, profiled = false }) {
   if (!/^[0-9a-f]{40}$/.test(String(o.head ?? ''))) fail('--head is not a full commit sha');
   if (!o.repo || !o.base || !o.out) fail('--repo, --base and --out are all needed');
-  if (o.mode !== 'compare-pass' && !SUITE[o.mode].test(String(o.suite ?? ''))) fail(`--suite ${JSON.stringify(o.suite ?? '')} is not a ${o.mode === 'replay' ? 'tests/test_pass*.sh' : 'tests/test_*.mjs'} suite name`);
-  if (o.mode === 'compare-pass' && o.suite) fail('compare-pass takes no --suite: it runs every pass suite');
+  check(o);
   const lockWait = Number(o['lock-wait'] ?? 600);
   const limitMs = Number(o['limit-ms'] ?? 20 * 60 * 1000);
 
@@ -116,7 +116,7 @@ function main() {
   let cmd;
   let base = null;
   let prof = null;
-  if (o.mode === 'cpu-profile') {
+  if (profiled) {
     if (!existsSync(join(headTree, 'tests', o.suite))) fail(`the head has no tests/${o.suite}`);
     prof = join(o.out, 'profiles');
     // NODE_OPTIONS splits on spaces, so the folder named in it may hold none.
@@ -141,7 +141,7 @@ function main() {
   if (r.error) fail(`the run could not start: ${r.error.message}`);
   if (r.status === 75) fail(`the test lock stayed busy for ${lockWait}s, so nothing ran`);
   const code = r.status;
-  const verdict = o.mode === 'cpu-profile'
+  const verdict = profiled
     ? (code === 0 ? 'suite passed' : `suite exited ${code ?? r.signal}`)
     : ({ 0: 'same', 1: 'differs', 2: 'not compared' }[code] ?? `compare_pass exited ${code ?? r.signal}`);
   const out = { handler: o.mode, head: o.head, base, ...(o.suite ? { suite: o.suite } : {}), code, verdict, output,
@@ -149,5 +149,17 @@ function main() {
   console.log(JSON.stringify(out, null, 2));
 }
 
-const real = (p) => { try { return realpathSync(p); } catch { return p; } };
-if (process.argv[1] && real(fileURLToPath(import.meta.url)) === real(process.argv[1])) main();
+const wantsSuite = (what) => (o) => { if (!SUITE[o.mode].test(String(o.suite ?? ''))) fail(`--suite ${JSON.stringify(o.suite ?? '')} is not a ${what} suite name`); };
+// What each subcommand runs, given its options.
+export const SUBCOMMANDS = {
+  'compare-pass': (o) => headRun(o, { check: () => { if (o.suite) fail('compare-pass takes no --suite: it runs every pass suite'); } }),
+  replay: (o) => headRun(o, { check: wantsSuite('tests/test_pass*.sh') }),
+  'cpu-profile': (o) => headRun(o, { check: wantsSuite('tests/test_*.mjs'), profiled: true }),
+};
+function main() {
+  const o = args(process.argv.slice(2));
+  if (!Object.hasOwn(SUBCOMMANDS, o.mode)) fail(`no mode ${o.mode}`);
+  SUBCOMMANDS[o.mode](o);
+}
+
+if (isMain(import.meta.url, process.argv[1])) main();

@@ -27,9 +27,9 @@ import { MIN_COMPARABLE, REPEATS, cohorts, recordsPath, score, sessionIn } from 
 import { gateListsOf } from './pass/shared.mjs';
 import { WORKER_LOG, logRound } from './worker-cost.mjs';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HEADS_A_QUERY = 20;
@@ -158,8 +158,7 @@ function report({ state, repo, running, gate, days, now = Date.now() }) {
   ].join('\n');
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const days = args.length ? Number(args[1]) : 14;
   if ((args.length && (args[0] !== '--days' || args.length !== 2)) || !(days > 0)) {

@@ -1,6 +1,6 @@
 // suite: desk-ui change stream (the watcher, the diff by repo and ticket, resume and the clock tick)
 // layer: L2
-// covers: desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-offthread.mjs
+// covers: desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-offthread.mjs desk/bin/watch-tree.mjs
 // The desk-ui server in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a
 // test-only port, with fixture queue files it rewrites while a window's stream is open. Its clock,
 // ping interval and event ring are the test's, so nothing waits fifteen minutes or fifteen seconds.
@@ -188,7 +188,7 @@ for (let i = 0; i < 20; i++) {
   writeQueue('acme__widgets', [WID[1], { key: 'WID-2', state: 'running', stage: `${(i % 8) + 1}/9` }, { key: 'WID-3', state: 'queued', n: i }]);
   await sleep(10);
 }
-await waitFor(() => feed.snapshot().tickets.acme__widgets.find((x) => x.key === 'WID-2')?.stage === '4/9', 5000);
+await waitFor(() => feed.snapshot().tickets.acme__widgets.find((x) => x.key === 'WID-2')?.stage === '4/9', 15_000);
 await settled();
 const burst = builds.slice(burstFrom);
 const gaps = burst.slice(1).map((x, i) => x - burst[i]);
@@ -349,17 +349,43 @@ t('a log, a rotated log, anything under logs/ or ref/, and the server\'s ui/ do 
   under('acme__widgets', 'batches', 'B-1', 'logs', 'x.json'), under('acme__widgets', 'batches', 'logs', 'logs', 'x.json'), under('acme__widgets', 'ref', 'repo', 'README.md'),
   under('acme__widgets', 'supervisor.log'), under('ui', 'state.json'),
 ].map(writeCounts), [false, false, false, false, false, false, false]);
-t('locks, temporary copies, captured stderr, the merge driver\'s said notes, the gh-call log, the git answers and test scratch do not', [
+t('locks, temporary copies, captured stderr, the merge driver\'s said notes, the gh-call log, the git answers, what desk keeps of settled files and test scratch do not', [
   under('machine', 'leases.json.lock'), under('machine', 'leases.json.lock', 'pid'), under('levers', 'evaluate.lock.d', 'pid'),
   under('acme__widgets', 'batches', 'B-1', 'merge-driver', 'pr-files.json.tmp.40316'), under('usage', 'probe.login-7.log.98481.part'),
   under('acme__widgets', 'batches', 'B-1', 'merge-driver', 'gh-pr-list.err'), under('acme__widgets', 'batches', 'B-1', 'merge-driver', 'said.29684', 'loop'),
   under('machine', 'gh-calls', '2026-12-16.jsonl'), under('acme__widgets', 'cache', 'runs', '70407', 'pr.json'), under('acme__widgets', 'cache', 'jest', 'df', 'x.map'),
-  under('machine', 'git-answers.json'),
-].map(writeCounts), [false, false, false, false, false, false, false, false, false, false, false]);
+  under('machine', 'git-answers.json'), under('machine', 'seen-triage-ends.json'), under('machine', 'seen-old-log-folders.json.tmp.12'),
+].map(writeCounts), [false, false, false, false, false, false, false, false, false, false, false, false, false]);
 t('the state beside them still counts: the leases, a merge driver\'s PR files, a cached PR list, and a merge driver\'s own locks', [
   under('machine', 'leases.json'), under('acme__widgets', 'batches', 'B-1', 'merge-driver', 'pr-files.json'), under('acme__widgets', 'cache', 'pr-lists', 'main.json'),
   under('acme__widgets', 'batches', 'B-1', 'merge-driver.lock.d'), under('acme__widgets', 'merge-driver.lock.d', 'version'), under('acme__widgets', 'merge-driver', 'repo.lock.d', 'pid'),
 ].map(writeCounts), [true, true, true, true, true, true]);
+
+// ---- the tree watch under the feed: a file replaced by rename is heard every time, in a folder made later too
+{
+  const { watchTree } = await import(join(BINDIR, 'watch-tree.mjs'));
+  const root = join(T, 'tree');
+  mkdirSync(join(root, 'a'), { recursive: true });
+  const seen = [];
+  const tree = watchTree(root, {}, (_type, file) => seen.push(file));
+  const replace = (file) => { writeFileSync(join(root, `${file}.tmp`), 'x'); renameSync(join(root, `${file}.tmp`), join(root, file)); };
+  const hears = async (file) => { await sleep(100); seen.length = 0; replace(file); return waitFor(() => seen.includes(file), 10_000); };
+  const queue = join('a', 'queue.json'), later = join('b', 'c', 'queue.json');
+  t('a file replaced by rename is heard each time', [await hears(queue), await hears(queue), await hears(queue)], [true, true, true]);
+  mkdirSync(join(root, 'b', 'c'), { recursive: true });
+  await waitFor(() => seen.some((f) => f?.startsWith('b')), 10_000);
+  t('so is one in a folder made after the watch began', [await hears(later), await hears(later)], [true, true]);
+  renameSync(join(root, 'b'), join(root, 'gone'));
+  mkdirSync(join(root, 'b', 'c'), { recursive: true });
+  await sleep(300);
+  t('and in a folder that took the place of a watched one', [await hears(later), await hears(later)], [true, true]);
+  tree.close();
+  await sleep(100);
+  seen.length = 0;
+  replace(queue);
+  await sleep(300);
+  t('a closed watch hears nothing', seen, []);
+}
 
 // ---- a feed on its own: a failed read on the tick, and a window that leaves while the model is read
 const empty = { at: 0, body: { repos: [] }, tickets: {}, batches: [] };

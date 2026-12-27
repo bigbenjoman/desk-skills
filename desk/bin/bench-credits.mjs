@@ -13,7 +13,7 @@ import { EVENT } from './usage-pace.mjs';
 // Credentials Claude Code would use ahead of the signed-in login. A run carrying one bills somewhere
 // the check never read, so a Fable run and its checks run without them.
 const OUTRANK_LOGIN = /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY))$/;
-const signedIn = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !OUTRANK_LOGIN.test(k)));
+export const signedIn = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !OUTRANK_LOGIN.test(k)));
 
 // A Fable run's environment: on the signed-in login the check read, and nothing that outranks it.
 export const fableEnv = (env = process.env) => loginEnv(accountFor('claude', env).login, signedIn(env));

@@ -13,11 +13,11 @@
 // desk-q's probe and a pass's (probe, probeShared) are not made of a login at a limit whose reset time
 // is known, before that time, nor of one marked signed out until it is signed in again (probeHeld).
 import { NO_FILE_MENTIONS, fixedClaude } from './claude-policy.mjs';
-import { mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, openSync, closeSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { WINDOWS, WINDOW_LABELS, fullWindow, newestReading, stateDirs, usageDir, probeLog, windowUse } from './usage-pace.mjs';
 import { tryBorrowLock } from './borrow.mjs';
@@ -180,10 +180,11 @@ export function probeHeld({ dir = usageDir(), login = null, claude = 'claude', e
 }
 
 // The probe's environment: the caller's without ANTHROPIC_API_KEY, in the login's folder when given one,
-// on the 5-minute prompt cache, as a one-request call never reads a cache an hour later.
+// and never on the 5-minute prompt cache, even where the caller is: probes send the same prompt, often
+// more than 5 minutes apart, so each reads what an earlier one wrote only on the 1-hour cache.
 export function probeEnv(env = process.env, login = null) {
-  const { ANTHROPIC_API_KEY: _key, ...rest } = env;
-  return { ...(login ? loginEnv(asLogin(login), env) : rest), FORCE_PROMPT_CACHING_5M: '1', ...NO_FILE_MENTIONS };
+  const { ANTHROPIC_API_KEY: _key, FORCE_PROMPT_CACHING_5M: _5m, ...rest } = env;
+  return { ...(login ? loginEnv(asLogin(login), rest) : rest), ...NO_FILE_MENTIONS };
 }
 
 // The machine-wide gate on a login's probe start, which desk-q's probe and a pass's (probeShared) both
@@ -335,16 +336,18 @@ export function probeShared({ dir = usageDir(), lockDir = E.lockDir(), claude = 
 // ---- CLI ---------------------------------------------------------------------------------------
 //   readings        each Claude login by name, with its 5-hour and 7-day use and reset times, then
 //                   each Codex login with its plan and the same, read from its session logs
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  if (process.argv[2] === 'readings') {
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  readings() {
     const now = Date.now();
     console.log(allReadingsText(usageByLogin({ now }), codexUsageByLogin({ now }), now));
-  } else {
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const cmd = process.argv[2];
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
     console.error('usage: usage-probe.mjs readings');
     process.exit(2);
   }
+  SUBCOMMANDS[cmd]();
 }

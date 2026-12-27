@@ -117,6 +117,10 @@
 //                                 'refused', message } } as the command words a refusal; refused (403) in a worker
 //   POST /api/subscriptions {kind: 'opencode-go', name}    desk-env subscription add opencode-go <name>; the
 //                                 body adds its number `n` and `key_file`, where its key goes
+//   POST /api/subscriptions/key-file {kind: 'vercel-token-pass', name}   where a Token Pass key goes before
+//                                 its add (`key_file`), and the command that makes one (`key_command`),
+//                                 then {kind: 'vercel-token-pass', name} to POST /api/subscriptions,
+//                                 which desk-env refuses, adding nothing, until Vercel takes the key
 // <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record,
 // undo-not-now and bring-back <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which
 // needs-you must list for the repo (bring-back with no entry_key: among its put_off_items); for answer it is
@@ -166,12 +170,23 @@
 // recording nothing (a conversation's record, exit 10); a config gap's done goes on to the record, which arms its parks.
 //
 // Health and Decisions (desk-ui-health.mjs), both read from what the passes recorded, running nothing:
-//   GET /api/health                 { at, rows, failing, moving, total }: each check's row from every
+//   GET /api/health                 { at, rows, failing, moving, total, heaps }: each check's row from every
 //                                   repo's newest health.json, a `memory` row once the server's resident
 //                                   memory has been over its 600 MB budget for over 5 minutes
-//                                   (desk-ui-timing.mjs memoryWatch), then desk's own row
+//                                   (desk-ui-timing.mjs memoryWatch), then desk's own row. `heaps` is the main
+//                                   thread's heap and each reader thread's (desk-ui-offthread.mjs heapSizes),
+//                                   as they are when the answer is sent
 //   GET /api/decisions?since=<ISO>  { since, checkin, items }: the calls taken since `since`, else since
 //                                   the latest check-in, newest first; a `since` that is no ISO time is 400
+//
+// Health's Restart Desk (desk-ui-restart.mjs), which restarts this server's own launchd job and nothing else:
+//   GET /api/restart                { server_mb, turns, refused, failed }: this server's resident memory now, how
+//                                   many conversations have a turn running, why a restart would be refused now
+//                                   ({ code, message }) or null, and why the last one asked for failed, or null
+//   POST /api/restart {lose_turns?}  202, then launchctl kickstart -k once that is answered. 409, restarting
+//                                   nothing, while a write command runs (`writing`), while a turn runs unless
+//                                   lose_turns is true (`turn`), or where launchd does not run this server
+//                                   (`job`). Once accepted, every other write is 503 until it is done or failed.
 //
 // Models (desk-ui-models.mjs, which gives each one's parameters and answer), a page at a time, running nothing:
 //   GET /api/models, /api/models/<id>, /api/compare?ids=, /api/performance, /api/policy,
@@ -266,16 +281,17 @@ import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
-import { offThread } from './desk-ui-offthread.mjs';
+import { collect, heapSizes, offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { PANE_TTL_MS, TICK_TTL_MS, makePaneCache, paneAnswer, sendPane } from './desk-ui-cache.mjs';
+import { makeRestart } from './desk-ui-restart.mjs';
 import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { alive, isHeld, tryLock, unlock, writeTextAtomic } from './dir-lock.mjs';
@@ -292,8 +308,10 @@ import { makeTerminals } from './desk-ui-terminals.mjs';
 import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import * as Owners from './subscription-owners.mjs';
-import { claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
+import { GO, claudeAccount, goKeysFolder, goNameWhy, keyPath, keysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
+import { VERCEL_TOKEN_PASS, isEndpointKind, planLabel, testHome, withoutProvider } from './endpoint-subscriptions.mjs';
+import { SCOPED_KEY_COMMAND } from './token-pass-usage.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -313,8 +331,9 @@ const MODELS_PER_S = 30;
 // The longest /api/snapshot waits on a rebuild of a model it already holds, leaving room under 2 s to answer.
 const SNAPSHOT_WAIT_MS = 1500;
 const MEMORY_SAMPLE_MS = 30 * 1000;
+// How long a Models reader's thread is kept with nothing to read.
+const MODELS_IDLE_MS = 2 * 60 * 1000;
 
-const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
 export function port() {
   const p = Number(process.env.DESK_UI_TEST_PORT);
   return testHome() && Number.isInteger(p) && p > 0 && p < 65536 ? p : PORT;
@@ -420,6 +439,8 @@ const ROLE_FIELDS = new Set(['role', 'kind', 'name']);
 const MODEL_FIELDS = new Set(['model', 'kind', 'name']);
 const PIN_FIELDS = new Set(['subscription', 'kind', 'name']);
 const ADD_FIELDS = new Set(['kind', 'name']);
+// A Token Pass key is saved before its subscription is added: desk-env adds one only once Vercel takes it.
+const TOKEN_PASS = VERCEL_TOKEN_PASS.kind;
 // What the window says of an OpenCode Go key, by its state as go-usage.mjs checkGoKey names it.
 const KEY_LABEL = { missing: 'waiting for key', accepted: 'ready', refused: 'key refused', error: 'key not checked' };
 // How long an added subscription's sign-in is waited for (screen-spec §11.4, the canvas's 10 min).
@@ -737,8 +758,9 @@ const openFile = (file) => new Promise((resolve) => {
 // and `everyMs` between samples.
 // `preload` passes options to the preloader (desk-ui-preload.mjs makePreloader): the tests' `loader` in
 // place of the low-priority child, and `budget`. `needsYou.run(file, args, opts, timeout)` stands in for
-// the needs-you list child, for a test that counts them.
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {}, preload = {}, needsYou = {} } = {}) {
+// the needs-you list child, for a test that counts them. `restart` passes options to Restart Desk
+// (desk-ui-restart.mjs makeRestart): the tests' `goneMs`.
+export function makeServer({ restart: restartOptions = {}, p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {}, preload = {}, needsYou = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -755,7 +777,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const feed = makeFeed({ memory: () => mem.over(), ...events, onChange: (repo) => { paneCache.invalidate(repo === 'machine' ? null : repo); events.onChange?.(repo); }, onModel: (m) => { events.onModel?.(m); sawNeedsYou(m?.body?.needs_you?.count); } });
   // The warning starts on the clock, between samples, so each sample compares it with the last one's.
   let memWarned = false;
-  const sampleMemory = () => { mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
+  const sampleMemory = () => { collect(); mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
   const memTimer = setInterval(sampleMemory, memory.everyMs ?? MEMORY_SAMPLE_MS);
   memTimer.unref();
   // The Levers reads (desk-ui-levers.mjs), loaded with the first one: they import the Levers build.
@@ -797,6 +819,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } });
   // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
   const terminals = makeTerminals({ socket: ptyd });
+  const restart = makeRestart({ target: `${domain()}/${LABEL}`, jobPid, rss: () => mem.sample(), settling: () => !!inboxState.settling,
+    turns: () => broker.list().filter((c) => c.state === 'running' || c.state === 'starting').length,
+    audit: (argv, exit, more) => audit('/api/restart', argv, exit, more), ...restartOptions });
 
   const mutations = new WeakMap();
   const send = (res, status, body, type = 'application/json; charset=utf-8', extra = {}) => {
@@ -1216,9 +1241,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const checked = logins && new Map(logins.map((l) => [Q.checkKey(l.tool, l.configDir), l]));
     // Joined by kind and name: the numbers move where a row left the file since the list was read.
     const use = new Map(Q.subscriptionUsageJson(all, { now: clock(), checked }).map(({ n, kind, name, ...u }) => [`${kind} ${name}`, u]));
-    // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it.
+    // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it. An endpoint
+    // subscription missing from this read's usage rows is not signed out: it has its PLAN and MODEL words,
+    // and a Token Pass one its credit (desk-env's `credit`) in place of the Month window, with no 5 hour or
+    // 7 day window, shaped as desk-q's own credit rows are (desk-q-endpoints.mjs creditJson).
+    const EP = await import('./desk-q-endpoints.mjs');
+    const endpoint = (s) => {
+      const json = { unusable: null, plan_label: planLabel(s.kind, s.plan), model_label: s.model ? withoutProvider(s.kind, s.model) : 'not set', reading: null };
+      return !s.credit ? json : EP.creditJson({ tool: s.kind, model: s.model },
+        { ...json, reading: { none: ['five_hour', 'seven_day', 'monthly'], why: s.credit.why ?? null, five_hour: null, seven_day: null, monthly: null } });
+    };
     const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
-      ...(s.kind === 'opencode-go' ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
+      ...(isEndpointKind(s.kind) ? endpoint(s) : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
     owners.again();
     const body = () => {
       const pools = owners.pools(json.subscriptions);
@@ -1267,7 +1301,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return done;
   }
 
-  const planRoutes = offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'planRoutes');
+  const planRoutes = offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'planRoutes', { idleMs: MODELS_IDLE_MS });
   // GET /api/subscriptions and GET /api/subscriptions/<n>. One OpenCode Go subscription carries `key`,
   // its key as OpenCode judges it now (go-usage.mjs checkGoKey), and `key_file`.
   async function subscriptionsGet(res, part) {
@@ -1290,7 +1324,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     row = rowNow();
     if (row.restricted) return refuse(res, ...notYours(n));
     Object.assign(row, { shared_with: rows.filter((s) => s.pool === row.pool && s.n !== row.n).map((s) => s.n), ...drawn });
-    if (row.kind !== 'opencode-go') return send(res, 200, row);
+    if (row.kind !== GO) return send(res, 200, row);
     const sub = r.goSubs.find((s) => s.n === row.n && s.name === row.name);
     if (!sub) return refuse(res, 409, 'subscription', `#${n} changed while it was read. Read it again.`);
     const c = r.checks.get(sub.dir);
@@ -1316,12 +1350,15 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // POST /api/subscriptions {kind: 'opencode-go', name}: desk-env subscription add opencode-go <name>. The
   // answer adds its number and the key file its key goes in, whose folder is made here, open to you only,
-  // as desk-q's add makes it (desk-q.mjs startGo). A Claude subscription is added through POST /api/logins.
+  // as desk-q's add makes it (desk-q.mjs startGo). {kind: 'vercel-token-pass', name} is desk-env subscription
+  // add vercel-token-pass <name>, once its key is saved where POST /api/subscriptions/key-file said: desk-env
+  // adds it only once Vercel takes the key as a Token Pass-scoped one with a pass active, and otherwise
+  // refuses (409) saying why, adding nothing. A Claude subscription is added through POST /api/logins.
   async function addSubscription(req, res, path, query) {
     const body = await jsonOnly(req, res, query, ADD_FIELDS);
     if (!body) return;
     const { kind, name } = body;
-    if (kind !== 'opencode-go') return refuse(res, 400, 'kind', 'kind is opencode-go: a Claude subscription is added by signing it in (POST /api/logins), and so is a Codex one.');
+    if (kind !== GO && kind !== TOKEN_PASS) return refuse(res, 400, 'kind', `kind is ${GO} or ${TOKEN_PASS}: a Claude subscription is added by signing it in (POST /api/logins), and so is a Codex one.`);
     if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
     let ran;
     try {
@@ -1332,11 +1369,34 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     let more = {};
     if (ran.exit === 0) {
-      try { mkdirSync(goKeysFolder(), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: add: ${e.message}`); }
-      const s = (await import('./go-usage.mjs')).goSubscriptions().find((x) => x.name === name);
+      if (kind === GO) try { mkdirSync(goKeysFolder(), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: add: ${e.message}`); }
+      const s = (await import('./go-usage.mjs')).endpointSubscriptions().find((x) => x.tool === kind && x.name === name);
       more = { n: s?.n ?? null, key_file: s ? tilde(s.dir) : null };
     }
     return send(res, SUB_STATUS[ran.exit] ?? 500, { ...ran, ...more });
+  }
+
+  // POST /api/subscriptions/key-file {kind: 'vercel-token-pass', name}: where the key of a Token Pass
+  // subscription added under `name` goes, before it is added, with its folder made here, open to you only,
+  // and the command that makes a Token Pass-scoped key. A name desk-env's add would refuse (taken, or its
+  // file another subscription's) is refused now (409), and so is another owner's (403), as its add is.
+  async function keyFile(req, res, query) {
+    const body = await jsonOnly(req, res, query, ADD_FIELDS);
+    if (!body) return;
+    const { kind, name } = body;
+    if (kind !== TOKEN_PASS) return refuse(res, 400, 'kind', `kind is ${TOKEN_PASS}: an OpenCode Go subscription's key file comes with its add (POST /api/subscriptions).`);
+    if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
+    let why;
+    try {
+      const subs = readSubscriptions(E.subscriptionsPath()), owners = Owners.subscriptionOwners({ subs });
+      // goNameWhy matches a name whatever its case, and gives the one listed.
+      const taken = goNameWhy(subs, name, kind);
+      if (owners.reaches(kind, name) || owners.mayName(taken)) return refuse(res, 403, 'restricted', `This subscription ${Owners.RESTRICTED_WHY}`);
+      why = subs.errors.length ? `desk can't read ${tilde(E.subscriptionsPath())}: ${Owners.ownErrors(subs.errors, owners).join('; ')} Fix those rows first.` : taken;
+    } catch (e) { console.error(`desk-ui: key file: ${e.message}`); return refuse(res, 500, 'read', "Could not read this computer's subscriptions; see the server log."); }
+    if (why) return refuse(res, 409, 'name', `${why}.`);
+    try { mkdirSync(keysFolder(kind), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: key file: ${e.message}`); }
+    return send(res, 200, { kind, name, key_file: tilde(keyPath(kind, name)), key_command: SCOPED_KEY_COMMAND });
   }
 
   // POST /api/subscriptions/<n>/role {role, kind, name}: desk-env subscription default <role> <n>. The
@@ -1434,7 +1494,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (done.refused) return refuse(res, 400, 'refused', done.refused.replace(E.FALLBACK_REFUSED_PREFIX, ''));
     feed.changed();
     let chain = null;
-    try { const { Q, all } = await loadAll(); chain = Q.fallbackChainJson(all); } catch (e) { console.error(`desk-ui: fallback: ${e.message}`); }
+    try { const owners = Owners.ownersOverTime(), { Q, all } = await loadAll(); chain = Owners.ownChain(Q.fallbackChainJson(all), owners.again()); } catch (e) { console.error(`desk-ui: fallback: ${e.message}`); }
     return send(res, 200, { fallback_chain: chain });
   }
 
@@ -1952,10 +2012,20 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
+  // Health's held answer with the heaps as they are now (desk-ui-offthread.mjs heapSizes), less the garbage of
+  // the reads made here since it was held. Its ETag is the held answer's, so a reader whose Health is otherwise
+  // unchanged is still told so.
+  function withHeaps(answer) {
+    if (answer.status !== 200) return answer;
+    collect();
+    const body = Buffer.from(JSON.stringify({ ...JSON.parse(answer.body), heaps: heapSizes() }));
+    return { ...answer, headers: { ...answer.headers, 'Content-Length': body.length }, body };
+  }
+
   // The Models reads, each made in a worker thread: a full snapshot takes long enough to check to hold up
   // every other request. What desk's own runs came to, for Compare or My performance, is read from a month of them,
   // so those reads have a thread to themselves.
-  const [modelsRead, resultsRead] = Array.from({ length: 2 }, () => offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead'));
+  const [modelsRead, resultsRead] = ['modelsRead', 'resultsRead'].map((label) => offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead', { idleMs: MODELS_IDLE_MS, label }));
   async function modelsAnswer(res, path, query) {
     try {
       const { body, refuse: no } = await (path === '/api/performance' || new URLSearchParams(query).get('basis') === 'desk' ? resultsRead : modelsRead)(path, query, clock());
@@ -2363,7 +2433,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const appNow = (a = S.appState()) => ({ ...a, restartRequired: oldCode(running(), { commit: a.installed }) });
   let appWas = S.appState();
   let appCounting = false; // one move is counted and announced at a time, in the order they happened
-  const releasedMerges = offThread(new URL('./installed.mjs', import.meta.url), 'releasedMerges');
+  const releasedMerges = offThread(new URL('./installed.mjs', import.meta.url), 'releasedMerges', { idleMs: MODELS_IDLE_MS });
   const appWatch = setInterval(async () => {
     if (appCounting) return; // a move made meanwhile is seen on the next tick, from the one counted
     const next = S.appState();
@@ -2479,27 +2549,23 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), with the
   // rounds it lacks read from each repo's batches' worker logs, for one repo
   // or all; and `infra`, the Bills tab's charges from the cost cache (desk-q-model.mjs billsJson).
+  // The worker logs are read in a thread, which the ticket's Cost tab shares.
+  const costsWork = offThread(new URL('./desk-ui-costs.mjs', import.meta.url), 'costsWork');
   async function costsRead(res, params) {
     const days = Number(params.get('days') ?? 14);
     if (![7, 14].includes(days)) return refuse(res, 400, 'days', 'days is 7 or 14.');
     const repo = params.get('repo') || null;
     if (repo != null && !E.SAFE_ID.test(repo)) return refuse(res, 400, 'repo', 'That is not a repo.');
     try {
-      const [{ tokensView }, { billsJson }, statesOf] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs'), batchStates()]);
+      const { billsJson } = await import('./desk-q-model.mjs');
       const now = clock();
       // Every repo desk holds, so one the token log has no line for is still read from its logs.
       let repos = [];
       try { repos = [...new Set((await loadAll()).all.map((r) => r.slug))]; } catch { /* the token log's repos alone */ }
-      const tokens = tokensView({ repo, days, now, statesOf, repos });
+      const tokens = await costsWork('window', { repo, days, now, repos });
       tokens.top = await withPages(tokens.top);
       return send(res, 200, { tokens, infra: billsJson({ now }), budgets: await budgetsRead() });
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
-  }
-  // (slug) -> that repo's batch state folders, whose worker logs hold the rounds the token log lacks;
-  // a repo whose batches can't be listed reads from its token log alone.
-  async function batchStates() {
-    const { allBatches } = await import('./batches.mjs');
-    return (slug) => { try { return allBatches(slug).map((b) => b.state); } catch { return []; } };
   }
   // Each repo's budget row (budgetRows), or null when desk's state can't be read.
   async function budgetsRead() {
@@ -2573,8 +2639,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
     if (!E.SAFE_ID.test(key) || key.includes('..') || !E.SAFE_ID.test(slug)) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
     try {
-      const [{ readTokenLog, ticketRounds, withUnrecorded }, statesOf] = await Promise.all([import('./token-log.mjs'), batchStates()]);
-      return send(res, 200, { key, ...ticketRounds(withUnrecorded(readTokenLog(), { repos: [slug], statesOf, ticket: key }), { repo: slug, ticket: key }) });
+      return send(res, 200, { key, ...await costsWork('ticket', { repo: slug, ticket: key }) });
     } catch (e) { console.error(`desk-ui: cost: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
   }
 
@@ -2669,6 +2734,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return file && sendOut(res, roundEvents(file, Number(n)));
   }
 
+  // The restart runs once its answer has gone, as it ends the process answering.
+  async function restartDesk(req, res, query) {
+    const body = await jsonOnly(req, res, query, new Set(['lose_turns']));
+    if (!body) return;
+    if (body.lose_turns !== undefined && typeof body.lose_turns !== 'boolean') return refuse(res, 400, 'lose_turns', 'lose_turns is true or false.');
+    const no = restart.ask(body.lose_turns === true);
+    if (no) return refuse(res, ...no);
+    send(res, 202, { restarting: true });
+    if (res.closed) restart.run(); else res.once('close', restart.run);
+  }
+
   async function handle(req, res) {
     const [path, query = ''] = String(req.url ?? '/').split('?');
     const method = req.method ?? 'GET';
@@ -2704,7 +2780,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const s = session(req);
     if (path.startsWith('/api/')) {
       if (!s || !same(String(req.headers[LOAD_HEADER] ?? ''), s.load)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
+      if (path === '/api/restart') return reading ? send(res, 200, restart.state()) : method === 'POST' ? restartDesk(req, res, query) : refuse(res, 405, 'method', 'GET or POST only.');
       if (!reading) {
+        if (restart.closed()) return refuse(res, 503, 'restarting', 'Desk is restarting, so nothing ran. Try again once it is back.');
+        restart.began(req); // until its handler ends (createServer below), whether or not the window waits for it
         const repo = path.match(/^\/api\/(?:settings\/)?repos\/([^/]+)/)?.[1];
         const conversation = path.match(/^\/api\/sessions\/([^/]+)/)?.[1];
         mutations.set(res, repo ? queueId(repo)?.slug ?? null : broker.find(conversation)?.slug ?? null);
@@ -2725,7 +2804,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       // `keep`: a pane asking git about refs, ps, or files outside the watched roots is held only to the
       // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS). A
       // preload's answer is offered to the cache rather than read through it, so no window's read waits on it.
-      const pane = (read, repo = null, keep = PANE_TTL_MS) => (pre ? paneCache.offer : paneCache.read)(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, answer));
+      const pane = (read, repo = null, keep = PANE_TTL_MS, sent = (answer) => answer) => (pre ? paneCache.offer : paneCache.read)(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, sent(answer)));
       const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now|bring-back)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
       const st = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/stop$/);
@@ -2743,7 +2822,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         if (method === 'POST') return addSubscription(req, res, path, query);
         return reading ? subscriptionsGet(res) : refuse(res, 405, 'method', 'GET or POST only.');
       }
-      const sn = path.match(/^\/api\/subscriptions\/([^/]+)(?:\/(role|model|models))?$/);
+      if (path === '/api/subscriptions/key-file') return method === 'POST' ? keyFile(req, res, query) : refuse(res, 405, 'method', 'POST only.');
+      const sn =path.match(/^\/api\/subscriptions\/([^/]+)(?:\/(role|model|models))?$/);
       if (sn) {
         const [, n, what] = sn;
         if (!what) return reading ? subscriptionsGet(res, n) : refuse(res, 405, 'method', 'GET only.');
@@ -2801,7 +2881,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       }
       // Health's desk row asks git for the source checkout's main and reads installed.json, outside the
       // watched roots; Decisions reads only the state roots.
-      if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, path === '/api/health' ? TICK_TTL_MS : PANE_TTL_MS);
+      if (path === '/api/health') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, TICK_TTL_MS, withHeaps);
+      if (path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)));
       const lv = path.match(/^\/api\/levers\/([^/]+)$/);
       if (lv) {
         try {
@@ -2857,7 +2938,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // One line per request: method, path and status only, never a header, a query or a body.
   const server = createServer((req, res) => {
     res.on('finish', () => log(`${new Date().toISOString()} ${req.method} ${cutText(String(req.url ?? '').split('?')[0], 200)} ${res.statusCode}`));
-    timeReads(req, res, () => handle(req, res)).catch(() => { if (!res.headersSent) refuse(res, 500, 'internal', 'Something went wrong.'); else res.destroy(); });
+    timeReads(req, res, () => handle(req, res)).catch(() => { if (!res.headersSent) refuse(res, 500, 'internal', 'Something went wrong.'); else res.destroy(); })
+      .finally(() => restart.ended(req));
   });
   // A browser always sends Origin on an upgrade, so one without the app's is refused like a POST.
   server.on('upgrade', (req, socket) => {
@@ -2901,6 +2983,7 @@ async function serve() {
   // Checked on every start, not only at install: a repo's ports can move onto 4823 after it.
   const claim = claimOn(p);
   if (claim) { console.error(claimMessage(p, claim)); process.exit(3); }
+  delete process.env.MallocLargeCache; // this process's own, read as it started: not for what it starts
   const server = makeServer({ p });
   server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `desk-ui: port ${p} on ${HOST} is in use by another process; not serving.` : `desk-ui: ${e.message}`); process.exit(3); });
   server.listen(p, HOST, () => console.log(`${new Date().toISOString()} desk-ui ${version()} listening on http://${HOST}:${p}`));
@@ -2949,6 +3032,11 @@ function ensureToken() {
   return 'kept';
 }
 
+// How launchd runs the server, for its memory. Answers of several MB cross from the worker threads all day,
+// and macOS keeps freed blocks that size unless its large cache is off; node's young generation is capped as
+// the threads' is.
+export const JOB = { nodeArgs: ['--max-semi-space-size=8'], vars: { MallocLargeCache: '0' } };
+
 async function install() {
   if (platform() !== 'darwin') { console.log('desk-ui: skipped: the server runs under macOS launchd only'); return 0; }
   const made = ensureToken();
@@ -2963,7 +3051,7 @@ async function install() {
   for (let i = 0; taken && i < 10; i++) { await sleep(300); taken = await portTaken(p); }
   const claim = claimOn(p);
   if (claim && !taken) { console.error(claimMessage(p, claim)); return 3; }
-  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log'), reload: true });
+  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log'), reload: true, ...JOB });
   if (r.error) { console.error(`desk-ui: ${r.error}`); return 1; }
   // Loaded all the same, so launchd starts the server once the port frees. serve() also refuses a
   // claimed port, so a claim is named too: the server starts only once that repo moves off it.
@@ -2983,15 +3071,15 @@ function uninstall() {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  const cmd = process.argv[2];
-  if (cmd === 'serve') await serve();
-  else if (cmd === 'install') process.exit(await install());
-  else if (cmd === 'uninstall') process.exit(uninstall());
-  else if (cmd === 'bench') process.exit(await (await import('./desk-ui-bench.mjs')).main(process.argv.slice(3), { port: port(), token: readToken, label: LABEL, domain }));
-  else { console.error('usage: desk-ui.mjs serve | install | uninstall | bench'); process.exit(2); }
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  async serve() { await serve(); },
+  async install() { process.exit(await install()); },
+  async uninstall() { process.exit(uninstall()); },
+  async bench(args) { process.exit(await (await import('./desk-ui-bench.mjs')).main(args, { port: port(), token: readToken, label: LABEL, domain })); },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: desk-ui.mjs serve | install | uninstall | bench'); process.exit(2); }
+  await SUBCOMMANDS[cmd](args);
 }

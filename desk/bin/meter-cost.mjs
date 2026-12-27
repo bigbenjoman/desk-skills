@@ -5,9 +5,9 @@
 // exits 1, never a zero.
 //
 //   node meter-cost.mjs <transcript.jsonl>     -> the dollars, e.g. 1.234567
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { requestOf, sumRequests, transcripts } from './cache-report.mjs';
 
 // A session with no subagent yet has no folder for them; any other failure to list it is thrown.
@@ -25,11 +25,7 @@ function sessionCost(file) {
   } catch { return null; }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const cost = process.argv[2] ? sessionCost(process.argv[2]) : null;
   if (cost == null) process.exitCode = 1;
   else console.log(cost.toFixed(6));

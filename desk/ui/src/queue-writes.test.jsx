@@ -264,6 +264,12 @@ describe('the workers stepper', () => {
     expect(posts).toEqual([['workers', { n: 5 }]]);
   });
 
+  it('DS-1974 AC1: a cap of one digit keeps the room of two, so a wider one moves nothing', async () => {
+    await open(queue({ controls: { workers: 4, cap: 6, running: 4 } }));
+    const cap = document.querySelector('[data-cap]');
+    expect([cap.textContent, cap.parentElement.textContent, cap.className]).toEqual(['6', 'of 6', 'inline-block min-w-[2ch]']);
+  });
+
   it("AC8 at the repo's cap of 30, + is off and says where the cap changes", async () => {
     await open(queue({ controls: { workers: 30, cap: 30, running: 4 } }));
     const plus = screen.getByRole('button', { name: 'More workers' });

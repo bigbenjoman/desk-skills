@@ -13,6 +13,7 @@ import { basename, dirname, join } from 'node:path';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { followOnPending, postMergeUnmade } from './harvest.mjs';
 import { ledgerOn, recordOn, missedLine, recordWrite } from './queue-ledger.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { blockersOf, holdsLaid } from './queue-states.mjs';
 
 export const versionOf = (q) => {
@@ -75,16 +76,22 @@ export function readArchive(file) {
   return a;
 }
 
+// readArchive's answer, parsed again only once the archive changes (parse-cache.mjs), for a caller that only
+// reads it: a build asks for the same archive from several places, and it is the largest file it reads.
+// Every caller shares the one object, so it must never be changed.
+export const readArchiveSeen = (file) => parsedFile('archive', archivePath(file), () => readArchive(file));
+
 const ARCHIVED = Symbol('archived');
 
 // Queue `q`, read from `file`, with its archived tickets found by key behind its live ones. The archive
-// is read on the first key the live tickets lack; an unreadable one finds nothing.
-export function attachArchive(q, file) {
+// is read on the first key the live tickets lack; an unreadable one finds nothing. `read` is
+// readArchiveSeen for a queue its callers only read.
+export function attachArchive(q, file, read = readArchive) {
   if (!q || typeof q.tickets !== 'object' || q.tickets === null || Array.isArray(q.tickets)) return q;
   let got = null;
   const archived = () => {
     if (got) return got;
-    try { got = readArchive(file).tickets; } catch { got = {}; }
+    try { got = read(file).tickets; } catch { got = {}; }
     return got;
   };
   const own = (k) => typeof k === 'string' && Object.hasOwn(archived(), k);
@@ -153,6 +160,9 @@ export const laterMerge = (t, n, st) => st?.state === 'MERGED' && !!t.merged_at 
 // Whether another ticket's merged PR finished ticket t, which records no PR of its own: that PR is its
 // done_by, and that merge its merged_at (pass/parks.mjs doneByFields).
 export const doneByOther = (t) => t?.result?.pr == null && t?.done_by?.pr != null && !!t.merged_at;
+// The number of that PR where ticket t is done by it, or null: an admit takes such a ticket again
+// (intake.mjs byHand, queue.mjs admit), as no work of its own was ever done.
+export const closedByOther = (t) => (t?.state === 'done' && doneByOther(t) ? Number(t.done_by.pr) : null);
 
 // Whether ticket `key` of queue `q` moves to the archive: done, with its PR merged (recorded by
 // `queue.mjs merged`) or closed, or done by another's PR (doneByOther), with no follow-on steps waiting on

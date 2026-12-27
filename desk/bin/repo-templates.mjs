@@ -19,11 +19,11 @@
 //   node repo-templates.mjs check [--force]
 //       the supervisor's: status for this repo, written to the standing batch's templates.json, at
 //       most hourly unless the installed desk version moved
-import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, realpathSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, renameSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { readInstalled } from './installed.mjs';
 
@@ -180,29 +180,28 @@ export function check({ slug = E.repoSlug(), force = false, now = Date.now() } =
   return { skipped: false, record };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
-  const argv = process.argv.slice(2);
-  const opt = (name) => { const i = argv.indexOf(name); if (i < 0) return null; const v = argv[i + 1]; argv.splice(i, 2); return v; };
-  const flag = (name) => { const i = argv.indexOf(name); if (i < 0) return false; argv.splice(i, 1); return true; };
-  try {
-    const cmd = argv.shift();
-    const rootArg = opt('--root');
-    const root = rootArg ? E.expandHome(rootArg) : null;
-    if (cmd === 'status') {
+const usage = () => {
+  console.error('usage: repo-templates.mjs status [--root <dir>] [--json] | diff <path> [--root <dir>] | apply [--root <dir>] [<path>...] | check [--force]');
+  process.exit(2);
+};
+// What each subcommand runs, given its arguments, the --root they named and `flag`, which takes a flag
+// out of them.
+export const SUBCOMMANDS = {
+    status({ root, flag }) {
       const json = flag('--json');
       const all = repoStatus({ root: rootOf(root) });
       if (json) console.log(JSON.stringify(all.map(({ path, status, base, base_date }) => ({ path, status, base: base ?? null, base_date: base_date ?? null }))));
       else console.log(all.length ? all.map(statusLine).join('\n') : 'no desk template is committed in this repo');
       process.exitCode = all.some((s) => s.status === 'BEHIND') ? 1 : 0;
-    } else if (cmd === 'diff' && argv.length === 1) {
+    },
+    diff({ argv, root }) {
+      if (argv.length !== 1) usage();
       const s = fileStatus(argv[0], { root: rootOf(root) });
       if (!s) throw new Error(`${argv[0]} is not a desk template committed in this repo`);
       if (s.status !== 'BEHIND') console.log(statusLine(s));
       else process.stdout.write(templateDiff(s));
-    } else if (cmd === 'apply') {
+    },
+    apply({ argv, root }) {
       const at = rootOf(root);
       const all = repoStatus({ root: at });
       const picked = argv.length ? argv.map((p) => all.find((s) => s.path === p) ?? { path: p, status: 'ABSENT' }) : all.filter((s) => s.status === 'BEHIND');
@@ -217,14 +216,20 @@ if (isMain) {
           for (const c of m.conflicts) console.log(c);
         }
       }
-    } else if (cmd === 'check') {
+    },
+    check({ flag }) {
       const r = check({ force: flag('--force') });
       const behind = r.record.files.filter((f) => f.status === 'BEHIND').map((f) => f.path);
       console.log(`${r.skipped ? 'checked recently' : 'checked'}: ${behind.length ? `behind: ${behind.join(', ')}` : 'no copy behind'}`);
-    } else {
-      console.error('usage: repo-templates.mjs status [--root <dir>] [--json] | diff <path> [--root <dir>] | apply [--root <dir>] [<path>...] | check [--force]');
-      process.exit(2);
-    }
+    },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...argv] = process.argv.slice(2);
+  const opt = (name) => { const i = argv.indexOf(name); if (i < 0) return null; const v = argv[i + 1]; argv.splice(i, 2); return v; };
+  const flag = (name) => { const i = argv.indexOf(name); if (i < 0) return false; argv.splice(i, 1); return true; };
+  try {
+    const rootArg = opt('--root');
+    (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)({ argv, flag, root: rootArg ? E.expandHome(rootArg) : null });
   } catch (e) {
     console.error(`repo-templates: ${e.message}`);
     process.exit(1);

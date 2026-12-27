@@ -11,15 +11,16 @@
 // `FAIL` when the catalog is unreadable or a role's model is not qualified or not listed, exit 78.
 // `default` prints nothing where the catalog has no qualified native model.
 // Exit: 0 · 78 a configured model the catalog does not list · 2 usage or an unreadable config row.
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { codexHome } from './codex-usage.mjs';
 
 // In the same folder desk-codex reads each call's session log from, so both name one login.
 export const catalogPath = (env = process.env) => join(codexHome(env), 'models_cache.json');
 
-// -> { path, models: [slug, …] in the catalog's priority order, fetched_at: when codex fetched it, as it wrote it } | { path, unreadable: why }
+// -> { path, models: [slug, …] in the catalog's priority order, efforts: { <slug>: the efforts it takes, none where it gives
+//      none }, fetched_at: when codex fetched it, as it wrote it } | { path, unreadable: why }
 export function readCatalog(env = process.env) {
   const path = catalogPath(env);
   let j;
@@ -27,7 +28,8 @@ export function readCatalog(env = process.env) {
   const rows = Array.isArray(j?.models) ? j.models.filter((m) => typeof m?.slug === 'string' && m.slug) : [];
   if (!rows.length) return { path, unreadable: 'it lists no models' };
   const rank = (m) => (Number.isFinite(m.priority) ? m.priority : Infinity);
-  return { path, models: [...rows].sort((a, b) => rank(a) - rank(b)).map((m) => m.slug), fetched_at: j.fetched_at };
+  const effortsOf = (m) => (Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : []).map((l) => l?.effort).filter((e) => typeof e === 'string' && e);
+  return { path, models: [...rows].sort((a, b) => rank(a) - rank(b)).map((m) => m.slug), efforts: Object.fromEntries(rows.map((m) => [m.slug, effortsOf(m)])), fetched_at: j.fetched_at };
 }
 
 export const unreadableLine = (cat) => `this Codex login's model catalog ${cat.path} is unreadable (${cat.unreadable})`;
@@ -57,11 +59,6 @@ export const reviewFaults = (cat, cfg, roles) => roles.map((r) => notListed(cat,
 // `Resource not accessible by integration`), so it is no refusal.
 const MODEL_REFUSED = /\bmodel\b[^\n]*\bnot (?:found|accessible)\b|\bmodel[-_]not[-_](?:found|accessible)\b|\bnot in (?:the )?(?:model )?catalog\b/i;
 export const modelRefusal = (text) => MODEL_REFUSED.test(text ?? '');
-
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 
 // The repo's reviews login as desk-codex picks it, so `check` and `default` read the catalog its calls run on.
 async function reviewPick(E) {
@@ -103,10 +100,12 @@ async function printDefault() {
   if (model) console.log(model);
 }
 
-if (isMain) {
+// What each subcommand runs.
+export const SUBCOMMANDS = { check, default: printDefault };
+
+if (isMain(import.meta.url, process.argv[1])) {
   const cmd = process.argv[2];
   // Not awaited: a module check imports may import this one, which must have finished evaluating.
-  if (cmd === 'check' && process.argv.length === 3) check();
-  else if (cmd === 'default' && process.argv.length === 3) printDefault();
+  if (Object.hasOwn(SUBCOMMANDS, cmd) && process.argv.length === 3) SUBCOMMANDS[cmd]();
   else { console.error('usage: codex-catalog.mjs check | default'); process.exit(2); }
 }

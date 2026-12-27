@@ -4,7 +4,9 @@
 //                                                  (DESK_CONFIG_ROOT, DESK_HOME) changed since the last
 //                                                  build, or Desk.app is missing; opens it the
 //                                                  first time. A build that fails leaves the previous
-//                                                  Desk.app in place, names its log and exits 1
+//                                                  Desk.app in place, names its log and exits 1.
+//                                                  A replaced Desk.app stays, hidden, while a copy of
+//                                                  Desk still runs from it; a later install removes it
 //   node desk-app.mjs install-ui --src <desk/ui>   build the desk app (the SPA the desk-ui server serves)
 //                                                  into ~/.claude/desk/ui/dist when its source changed
 //                                                  since the last build, or there is none. A build that
@@ -16,12 +18,13 @@
 // Every build is ad-hoc signed with the fixed identifier com.desk-skills.desk and a designated
 // requirement naming only that identifier, so a rebuild meets the requirement macOS recorded when it
 // granted a permission, and the permission is kept.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
+import { fileHolders } from './ps-rows.mjs';
 import { platform } from './run-by.mjs';
 
 export const APP_ID = 'com.desk-skills.desk';
@@ -116,8 +119,23 @@ function build(src, paths, log) {
   const next = join(appsDir(), '.Desk.app.new');
   rmSync(next, { recursive: true, force: true });
   step(log, 'ditto', [app, next], work);
-  swapIn(next, appPath(), join(appsDir(), '.Desk.app.old'));
+  if (existsSync(appPath())) renameSync(appPath(), join(appsDir(), `${REPLACED}-${Date.now()}`));
+  renameSync(next, appPath());
+  clearReplaced();
   rmSync(work, { recursive: true, force: true });
+}
+
+// macOS refuses accessibility to a process whose bundle is gone: VoiceOver and computer use then read
+// none of its windows until it restarts. So a replaced Desk.app stays while a process runs from it.
+const REPLACED = '.Desk.app.old';
+const replaced = () => (existsSync(appsDir()) ? readdirSync(appsDir()).filter((n) => n.startsWith(REPLACED)).map((n) => join(appsDir(), n)) : []);
+// Kept too where the processes cannot be read (fileHolders answers null).
+function inUse(app) {
+  const exe = join(app, 'Contents', 'MacOS', 'Desk');
+  return existsSync(exe) && fileHolders(exe)?.length !== 0;
+}
+function clearReplaced() {
+  for (const app of replaced()) if (!inUse(app)) rmSync(app, { recursive: true, force: true });
 }
 
 export function install(src) {
@@ -126,6 +144,7 @@ export function install(src) {
   const paths = deskPaths();
   const hash = buildKey(src, paths);
   const had = existsSync(appPath());
+  clearReplaced();
   if (had && readStamp(stampFile()) === hash) { console.log(`Desk.app: unchanged since its last build (${tilde(appPath())})`); return 0; }
   const job = { label: 'Desk.app', what: 'Desk.app', src, log: logFile(), work: join(cacheDir(), 'build'), had,
     kept: 'the previous Desk.app is still in place', none: 'no Desk.app was installed' };
@@ -180,7 +199,7 @@ export function installUi(src) {
 
 export function uninstall() {
   const had = existsSync(appPath()), hadUi = existsSync(uiDir());
-  rmSync(appPath(), { recursive: true, force: true });
+  for (const app of [appPath(), ...replaced()]) rmSync(app, { recursive: true, force: true });
   rmSync(cacheDir(), { recursive: true, force: true });
   rmSync(uiDir(), { recursive: true, force: true });
   console.log(had ? `Desk.app: removed ${tilde(appPath())}` : 'Desk.app: was not installed');
@@ -188,14 +207,14 @@ export function uninstall() {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  const [cmd, flag, src] = process.argv.slice(2);
-  if (cmd === 'install' && flag === '--src' && src) process.exit(install(src));
-  else if (cmd === 'install-ui' && flag === '--src' && src) process.exit(installUi(src));
-  else if (cmd === 'uninstall' && flag === undefined) process.exit(uninstall());
-  else { console.error('usage: desk-app.mjs install --src <desk/shell> | install-ui --src <desk/ui> | uninstall'); process.exit(2); }
+const usage = () => { console.error('usage: desk-app.mjs install --src <desk/shell> | install-ui --src <desk/ui> | uninstall'); return 2; };
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  install: (flag, src) => (flag === '--src' && src ? install(src) : usage()),
+  'install-ui': (flag, src) => (flag === '--src' && src ? installUi(src) : usage()),
+  uninstall: (flag) => (flag === undefined ? uninstall() : usage()),
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  process.exit((Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args));
 }

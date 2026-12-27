@@ -24,13 +24,14 @@
 // Tests stand in for the clock and the commands: DESK_MAINT_NOW (ISO), DESK_BOOT_TIME (ISO or epoch
 // seconds), DESK_SOURCE_CHECKOUT (the desk-skills checkout), DESK_REBOOT_CHECK_CMD and DESK_RESTART_CMD
 // (each run with sh -c).
-import { readFileSync, writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
 import { readWorkers } from './codex-worker.mjs';
@@ -43,7 +44,7 @@ import { gitAnswer } from './git-answers.mjs';
 import { addAsk } from './asks.mjs';
 import { addFindings, findingEntry } from './findings-log.mjs';
 import { MACOS_SHARD, TESTED_SHA, macosShardFaults, testedSha, timedOut } from './macos-shards.mjs';
-import { bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
+import { baseFixHolds, bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
 
 export const WINDOW_ROW = E.CONFIG_ROWS['maintenance-window'].row;
 export const DRAIN_ROW = E.CONFIG_ROWS['maintenance-drain'].row;
@@ -121,11 +122,12 @@ export { runningHere };
 
 // A queue's workers running on this computer, as rows stopForWindow can stop: its running tickets, and
 // its base conflict fix while one runs (pass.mjs keeps it on the queue as `base_fix`, not as a ticket,
-// and runs it in the base worktree here). A base fix the window already stopped (`resume`) is not running.
+// and runs it in the base worktree here). A base fix the window already stopped (`resume`), or
+// one that exited at its used-up credit (baseFixHolds), is not running.
 export function runningWorkers(q) {
   const rows = Object.values(q?.tickets ?? {}).filter(runningHere);
   const bf = q?.base_fix;
-  if (bf?.running && !bf.resume) rows.push({ key: E.baseFixKey(q.base ?? 'base'), session_id: bf.running, base_fix: true });
+  if (baseFixHolds(bf) && !bf.resume) rows.push({ key: E.baseFixKey(q.base ?? 'base'), session_id: bf.running, base_fix: true });
   return rows;
 }
 
@@ -523,25 +525,21 @@ export function macosWaitText(w, at = Date.now()) {
 // rare while main moves faster than the schedule. Once the release has waited on macOS past
 // MACOS_DISPATCH_MS and a lane run on a commit since the installed one succeeded without a pass it
 // could count (a run the step read through gh, so not where DESK_RELEASE_MACOS_CMD stands in), it
-// dispatches the lane on main, whose run tests its own head under the old names: only while main's head
-// is the newest commit whose tests check passed (`to`), once per head (release.json's macos_dispatch,
-// {sha, at, base}). A dispatch that fails is tried again next pass.
+// dispatches the lane to test `to`, the newest commit whose tests check passed, whatever untested commits
+// main has past it: once per commit (release.json's macos_dispatch, {sha, at, base}). While `to` is main's
+// head, the run's shards carry the names an older desk knows. A dispatch that fails is tried again next pass.
 export const MACOS_DISPATCH_MS = 6 * 3600e3;
-function dispatchStalled({ dir, src, base, head, to, check, wait, memo, s, save, at, ahead, lines }) {
+function dispatchStalled({ dir, src, base, to, wait, memo, s, save, at, ahead, lines }) {
   const waited = at - Date.parse(wait.since);
   if (!(waited > MACOS_DISPATCH_MS) || !memo.runs.list?.some((x) => memo.near.has(x.headSha))) return;
-  if (to !== head) {
-    lines.push(`${ahead}; a macOS lane run since it succeeded without a pass this desk can count, so the release dispatches the macOS lane on main once main's head ${short(head)} passes its ${RELEASE_CHECK} check (${check.word})`);
-    return;
-  }
-  if (s.macos_dispatch?.sha === head) return;
+  if (s.macos_dispatch?.sha === to) return;
   // A dispatch would replace a re-run still waiting its turn.
   if (rerunLive(src, s, at)) { lines.push(`${ahead}; the release dispatches the macOS lane on main once the re-run of macOS run ${s.macos_rerun.run} finishes`); return; }
-  const r = run('gh', ['workflow', 'run', MACOS_WORKFLOW, '--ref', 'main'], { cwd: src, timeout: FETCH_TIMEOUT_MS });
-  if (!r.ok) { lines.push(`${ahead}; could not dispatch the macOS lane (${MACOS_WORKFLOW}) on main: ${said(r)}; tried again next pass`); return; }
-  s.macos_dispatch = { sha: head, at: at.toISOString(), base };
+  const r = run('gh', ['workflow', 'run', MACOS_WORKFLOW, '--ref', 'main', '-f', `sha=${to}`], { cwd: src, timeout: FETCH_TIMEOUT_MS });
+  if (!r.ok) { lines.push(`${ahead}; could not dispatch the macOS lane (${MACOS_WORKFLOW}) on ${short(to)}: ${said(r)}; tried again next pass`); return; }
+  s.macos_dispatch = { sha: to, at: at.toISOString(), base };
   save();
-  const text = `dispatched the macOS lane (${MACOS_WORKFLOW}) on main's head ${short(head)}, whose ${RELEASE_CHECK} check passed: the release has waited on macOS for ${minutesText(waited)} behind the installed ${short(base)}, and a lane run since it succeeded without a pass this desk can count (its shard jobs may be named as this desk does not know), so a run on its own head can be`;
+  const text = `dispatched the macOS lane (${MACOS_WORKFLOW}) on ${short(to)}, main's newest commit whose ${RELEASE_CHECK} check passed: the release has waited on macOS for ${minutesText(waited)} behind the installed ${short(base)}, and a lane run since it succeeded without a pass this desk can count (its shard jobs may be named as this desk does not know)`;
   record(dir, at, `release: ${text}`);
   lines.push(`release: ${text}`);
 }
@@ -885,7 +883,7 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
       if (f && !f.error && was?.fault?.run !== f.run) record(dir, at, `release: ${short(head)} not installed: the macOS lane failed: ${macosFaultText(f)}`);
       if (JSON.stringify(faults) !== JSON.stringify(s.macos_faults ?? {}) || JSON.stringify(wait) !== JSON.stringify(s.macos_wait ?? null)) { s.macos_faults = faults; s.macos_wait = wait; save(); }
       lines.push(`${ahead}; waiting on macOS: ${failed} passed no commit since the installed one${to !== head ? ` up to ${short(to)}, the newest whose ${RELEASE_CHECK} check passed` : ''}, so the installed version stays at ${short(base)}`);
-      dispatchStalled({ dir, src, base, head, to, check: c, wait, memo, s, save, at, ahead, lines });
+      dispatchStalled({ dir, src, base, to, wait, memo, s, save, at, ahead, lines });
       await unblock({ dir, git, src, base, head, to, memo, s, save, at, lines });
       return { lines };
     }
@@ -1181,22 +1179,12 @@ function step(s, { dir, at, running, stop, selfQueue, watch }) {
 }
 
 // ---- CLI -----------------------------------------------------------------------------------------
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 const fail = (e) => { console.error(`maintenance: ${e.message}`); process.exit(1); };
 // Not awaited, here and below: the release watch's imports reach back into this module, which must finish
 // loading first.
-if (isMain && process.argv[2] === 'release-check') releaseCheckRun().catch(fail);
-else if (isMain) {
-  if (process.argv[2] !== 'step') {
-    console.error('usage: maintenance.mjs step | release-check');
-    process.exit(2);
-  }
-  // Outside a pass (an idle batch): this repo's running workers are stopped through the session
-  // registry and queued to resume, as a pass does.
+// Outside a pass (an idle batch): this repo's running workers are stopped through the session
+// registry and queued to resume, as a pass does.
+function stepAlone() {
   const qf = E.queueFile();
   let q = null;
   try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { /* no queue: nothing running */ }
@@ -1212,4 +1200,14 @@ else if (isMain) {
     });
   };
   maintenance({ running, stop, selfQueue: qf }).then((r) => console.log(JSON.stringify(r)), fail);
+}
+// What each subcommand runs.
+export const SUBCOMMANDS = { step: stepAlone, 'release-check': () => { releaseCheckRun().catch(fail); } };
+if (isMain(import.meta.url, process.argv[1])) {
+  const cmd = process.argv[2];
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
+    console.error('usage: maintenance.mjs step | release-check');
+    process.exit(2);
+  }
+  SUBCOMMANDS[cmd]();
 }

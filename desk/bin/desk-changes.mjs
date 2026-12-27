@@ -24,10 +24,10 @@
 // audited PR (levers-audit.mjs audit.jsonl), each with its count. A figure with no tickets is null.
 //
 // It only reads: git with --no-optional-locks, nothing fetched; the config backups; the batches' state.
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { allBatches } from './batches.mjs';
 import { DAY_MS, perTicket, spawnRecords } from './phase0-report.mjs';
@@ -259,15 +259,13 @@ export function logLines(log) {
 }
 
 // ---- CLI ------------------------------------------------------------------------------------------
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain() && process.argv[2] === '--config-entries') {
+const asCommand = isMain(import.meta.url, process.argv[1]);
+if (asCommand && process.argv[2] === '--config-entries') {
   // node desk-changes.mjs --config-entries <config path>: configEntries for that file, as JSON, for a
   // reader in another language (desk-checkout's worklog_activity.py), so there is one config diff.
   if (!process.argv[3] || process.argv.length > 4) { console.error('usage: desk-changes.mjs --config-entries <config path>'); process.exit(2); }
   console.log(JSON.stringify(configEntries({ path: process.argv[3] })));
-} else if (isMain()) {
+} else if (asCommand) {
   const args = process.argv.slice(2);
   const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
   const days = opt('--days') == null ? 30 : Number(opt('--days'));

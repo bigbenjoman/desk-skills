@@ -25,10 +25,10 @@
 // reservation stands), `refusal` with its type. Nothing about a request's content or key is written.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, realpathSync, writeSync } from 'node:fs';
+import { closeSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { bodyAllowance, withKey } from './endpoint-proxy.mjs';
 
 // The input tokens the provider adds as its own system prompt to a request carrying tools: above the
@@ -223,9 +223,4 @@ function main([gateFile, command, ...args]) {
   });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2));

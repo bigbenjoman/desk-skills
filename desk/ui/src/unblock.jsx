@@ -2,7 +2,7 @@
 // GET /api/unblock/<slug> (desk-ui-unblock.mjs), which is the model the page desk-q opens is written from, so the
 // roots, the counts and the words are the same in all three.
 import { useEffect, useRef, useState } from 'react';
-import { BTN, Callout, FIELD, matches, NoMatches, PAGE, Search, Summary, TABLE, TABLE_BOX, Tag, TD, TextLink, TH, TITLE } from './boards.jsx';
+import { Afresh, BTN, Callout, FIELD, matches, NoMatches, PAGE, Search, Summary, TABLE, TABLE_BOX, Tag, TD, TextLink, TH, TITLE } from './boards.jsx';
 import { useMoved, useRead } from './connection.jsx';
 import { ExternalLink } from './frame.jsx';
 import { useKept } from './kept.js';
@@ -235,8 +235,7 @@ export function groupsOf(map, batch = null) {
   return { groups, lost: mine.filter((i) => i.lost), putOff: map.items.filter((i) => i.state === 'Put off' && (batch == null || (i.batch ?? '') === batch)).length };
 }
 
-function Group({ title, sub, tag, action = null, items, open: first, sizes, slug, name, go, routes }) {
-  const [open, setOpen] = useState(first);
+function Group({ id, title, sub, tag, action = null, items, open, turn, sizes, slug, name, go, routes }) {
   const shown = items.slice(0, GROUP_SHOWN), n = items.length;
   return (
     <section data-root-group={title} className="overflow-hidden rounded-lg border border-border bg-card">
@@ -244,9 +243,9 @@ function Group({ title, sub, tag, action = null, items, open: first, sizes, slug
         <span className={`${BIG} min-w-11`} data-holds="">{n}</span>
         <div className="min-w-0 flex-1"><h2 className="m-0 text-sm font-semibold">{title}</h2><span className={`${SMALL} line-clamp-3 break-words`}>{sub}</span></div>
         {tag}{action}
-        {n > 0 && <button type="button" className={BTN} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} ${plural(n, 'ticket')}: ${title}`} onClick={() => setOpen((x) => !x)}>{open ? 'Hide' : 'Show'} {plural(n, 'ticket')}</button>}
+        {n > 0 && <button type="button" data-place={`show ${id}`} className={BTN} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} ${plural(n, 'ticket')}: ${title}`} onClick={turn}>{open ? 'Hide' : 'Show'} {plural(n, 'ticket')}</button>}
       </div>
-      {open && n > 0 && <div className="overflow-x-auto border-t border-border" data-sideways="">
+      {open && n > 0 && <div className="overflow-x-auto border-t border-border" data-sideways={id}>
         <table className={`${TABLE} [&_th]:rounded-none!`} aria-label={`Held by ${title}`}>
           <thead><tr>{['Ticket', 'Work', 'Waits for', 'Size'].map((c) => <th key={c} scope="col" className={TH}>{c}</th>)}</tr></thead>
           <tbody>
@@ -257,7 +256,7 @@ function Group({ title, sub, tag, action = null, items, open: first, sizes, slug
             ))}
           </tbody>
         </table>
-        {n > shown.length && <p className="m-0 px-4 py-2.5 text-[13px] text-muted-fg">Showing {shown.length} of {n}. <TextLink onClick={() => go(mapPath(slug, MAP_ITEMS))}>See all {n}</TextLink></p>}
+        {n > shown.length && <p className="m-0 px-4 py-2.5 text-[13px] text-muted-fg">Showing {shown.length} of {n}. <TextLink data-place={`all ${id}`} onClick={() => go(mapPath(slug, MAP_ITEMS))}>See all {n}</TextLink></p>}
       </div>}
     </section>
   );
@@ -266,18 +265,23 @@ function Group({ title, sub, tag, action = null, items, open: first, sizes, slug
 // `read` is the map's (useMap), `rows` the Queue's own, for each ticket's size, and `putOff()` shows its put-off rows.
 export function ByRoot({ read, slug, batch = null, rows, go, routes, putOff }) {
   const map = read?.body, now = useNow(AGAIN_MS);
+  // Kept out here, as the groups are drawn afresh: each one opened or shut, and how each was first drawn.
+  const [turned, setTurned] = useState({}), first = useRef({});
   if (!map?.at) return <NoMap read={read} slug={slug} />;
   const { groups, lost, putOff: off } = groupsOf(map, batch), sizes = new Map(rows.map((x) => [x.key, x.size])), at = { sizes, slug, name: map.name, go, routes };
+  const fold = (id, was) => { const open = turned[id] ?? (first.current[id] ??= was); return { id, open, turn: () => setTurned((t) => ({ ...t, [id]: !open })) }; };
+  // What sets where each part stands: when a newer map or the Queue's sizes change it, they are drawn afresh.
+  const says = JSON.stringify([map.failed, map.stale && [map.updating, passAgo(map.at, now)], lost, off, groups, [...sizes]]);
   return (
-    <div className="flex flex-col gap-3.5" data-by-root="">
+    <Afresh by={says} className="flex flex-col gap-3.5" data-by-root="">
       <Notes map={{ ...map, lost: null }} go={go} routes={routes} now={now} />
-      {lost.length > 0 && <Group key="lost" title="No known root" sub="This is usually a desk bug. Desk has logged it." tag={<Tag>Desk is on it</Tag>} items={lost} open {...at} />}
+      {lost.length > 0 && <Group key="lost" title="No known root" sub="This is usually a desk bug. Desk has logged it." tag={<Tag>Desk is on it</Tag>} items={lost} {...fold('lost', true)} {...at} />}
       {groups.map(({ row, items }, n) => (
-        <Group key={row.ids.join('\n')} title={row.title} sub={<Why why={row.why} />} tag={<Who row={row} />} action={row.action?.inbox ? <Action row={row} go={go} routes={routes} /> : null} items={items} open={n === 0 && !lost.length} {...at} />
+        <Group key={row.ids.join('\n')} title={row.title} sub={<Why why={row.why} />} tag={<Who row={row} />} action={row.action?.inbox ? <Action row={row} go={go} routes={routes} /> : null} items={items} {...fold(row.ids.join('\n'), n === 0 && !lost.length)} {...at} />
       ))}
       {!groups.length && !lost.length && <p data-empty="" className="m-0 rounded-lg border border-border bg-card px-5 py-10 text-center text-[13px] text-muted-fg">Nothing is holding this queue.</p>}
-      {off > 0 && <p className="m-0 text-[13px] text-muted-fg">{off} {groups.length || lost.length ? 'more ' : ''}ticket{off === 1 ? ' is' : 's are'} put off, so {off === 1 ? 'it holds' : 'they hold'} nothing. <TextLink onClick={putOff}>View {off === 1 ? 'it' : 'them'}</TextLink></p>}
-      <p className="m-0 text-xs text-muted-fg" data-built="">Map built {utc(map.at)} UTC · {map.updating ? 'updating…' : passAgo(map.at, now)}</p>
-    </div>
+      {off > 0 && <p className="m-0 text-[13px] text-muted-fg">{off} {groups.length || lost.length ? 'more ' : ''}ticket{off === 1 ? ' is' : 's are'} put off, so {off === 1 ? 'it holds' : 'they hold'} nothing. <TextLink data-place="put-off" onClick={putOff}>View {off === 1 ? 'it' : 'them'}</TextLink></p>}
+      <p key={map.at} className="m-0 text-xs text-muted-fg" data-built="">Map built {utc(map.at)} UTC · {map.updating ? 'updating…' : passAgo(map.at, now)}</p>
+    </Afresh>
   );
 }

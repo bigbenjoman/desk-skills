@@ -235,7 +235,11 @@ const snapshot = () => tree(R) + tree(env.HOME)
 const beforeAudit = snapshot()
 const ia = scan('instructions', '--repo', R, '--policy', 'none')
 const out = ia.stdout.split('\n')
-const launch = out.filter((l) => l.startsWith('launch : '))
+// Claude Code reads the instruction files of every folder above the repo too, and a desk worker's temporary
+// folder is under the person's home, so theirs are listed here. Only those rows show an absolute path.
+const aboveRepo = (l) => /^(launch : [^·]*· |propose : )\//.test(l)
+const above = out.filter((l) => l.startsWith('launch : ') && aboveRepo(l)).length
+const launch = out.filter((l) => l.startsWith('launch : ') && !aboveRepo(l))
 t('instructions: exits 0', `${ia.status} ${ia.stderr}`, '0 ')
 
 // AC1: every file read at launch, with its size; a rule with paths: is not one of them.
@@ -243,7 +247,7 @@ t('AC1 lists the CLAUDE.md and AGENTS.md chain, unscoped rules, MEMORY.md, skill
   launch.map((l) => l.split(' · ').slice(0, 2).join(' · ').replace(/ +/g, ' ')).join('\n'),
   ['launch : CLAUDE.md · ~/.claude/CLAUDE.md', 'launch : CLAUDE.md · CLAUDE.md', 'launch : import · docs/guide.md', 'launch : AGENTS.md · AGENTS.md', 'launch : CLAUDE.local.md · CLAUDE.local.md',
     'launch : rule · .claude/rules/style.md', `launch : MEMORY.md · ${join(memDir, 'MEMORY.md').replace(env.HOME, '~')}`, 'launch : skill · big (~/.claude/skills/big/SKILL.md)',
-    'launch : agent · helper (~/.claude/agents/helper.md)', 'launch : total · 9 files'].join('\n'))
+    'launch : agent · helper (~/.claude/agents/helper.md)', `launch : total · ${9 + above} files`].join('\n'))
 t('AC1 a file row carries its bytes and lines, and says when it is over the cap with its imports', launch[1].endsWith(`· ${Buffer.byteLength(claudeMd.join('\n'))} B · ${claudeMd.length - 1} lines · over cap 200 lines with its imports (${claudeMd.length - 1 + 5})`), true)
 t('AC1 a skill row carries its description length', /· big .* · \d{4} chars of description · over cap 1024 chars$/.test(launch[7]), true)
 t('AC1 a description within the cap is not flagged', launch[8].endsWith('· helper (~/.claude/agents/helper.md) · 15 chars of description'), true)
@@ -252,7 +256,7 @@ t('AC1 a description within the cap is not flagged', launch[8].endsWith('· help
 t('AC3 an import loads with its parent and does not reduce what loads', launch[2].endsWith('· 5 lines · loads with CLAUDE.md: an @ import does not reduce what loads'), true)
 
 // AC2: each oversized file gets moves to a lazily loaded place, and every change as a diff.
-const propose = out.filter((l) => l.startsWith('propose : '))
+const propose = out.filter((l) => l.startsWith('propose : ') && !aboveRepo(l))
 t('AC2 the largest sections move until the file is under the cap, each to where it loads lazily', propose.join('\n'), [
   'propose : CLAUDE.md · "API conventions" (104 lines) → subdirectory CLAUDE.md apps/api/CLAUDE.md',
   'propose : CLAUDE.md · "Data layer" (103 lines) → path-scoped rule .claude/rules/data-layer.md',

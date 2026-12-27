@@ -20,9 +20,10 @@
 // The supervisor runner, its status reader and turnOn are desk-q's too (`desk-q <repo> supervisor`).
 // DESK_SUPERVISOR_MJS and DESK_PLATFORM stand in for the script and the platform in tests.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { runOnce } from './build-memo.mjs';
 import { loadLaunchd, plistPath, readPlist, readUnit, unitPath } from './installed.mjs';
@@ -65,14 +66,15 @@ export function unloadAgent(label, file) {
 }
 // Loads a long-running desk job (desk-ui's server, desk-ptyd's daemon) from `file`, by loadLaunchd's
 // rules: `script` serve, in desk's bin, started at load and kept alive, stdout and stderr to `log`.
+// `nodeArgs` are node's own flags, and `vars` more of the job's environment.
 // Loaded from a release folder, the job runs through ~/.claude/desk/bin, so its next start loads the
 // current release.  -> loadLaunchd's { changed } | { error }
-export function loadAgent(label, file, { script, log, reload }) {
-  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
+export function loadAgent(label, file, { script, log, reload, nodeArgs = [], vars = {} }) {
+  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin', ...vars };
   for (const k of ['DESK_HOME', 'DESK_CONFIG_ROOT']) if (process.env[k]) env[k] = process.env[k];
   const dir = E.runBin() === HERE ? E.binDir() : HERE;
   mkdirSync(dirname(log), { recursive: true });
-  return loadLaunchd({ Label: label, ProgramArguments: [process.execPath, join(dir, script), 'serve'], EnvironmentVariables: env,
+  return loadLaunchd({ Label: label, ProgramArguments: [process.execPath, ...nodeArgs, join(dir, script), 'serve'], EnvironmentVariables: env,
     RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5, StandardOutPath: log, StandardErrorPath: log },
   file, { loaded: () => agentLoaded(label), reload });
 }
@@ -208,12 +210,11 @@ export function offer() {
   return { ask: true, recommended: 'supervisor', options: VALUES };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+// What each subcommand runs.
+export const SUBCOMMANDS = { offer, ensure, stage4 };
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd] = process.argv.slice(2);
-  const out = { offer, ensure, stage4 }[cmd];
+  const out = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
   if (!out) { console.error('usage: run-by.mjs offer | ensure | stage4'); process.exit(2); }
   try {
     const r = out();

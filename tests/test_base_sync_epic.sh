@@ -315,6 +315,23 @@ echo '{"state":"MERGED","mergedAt":"2026-11-06T10:00:00Z"}' > "$T/ep/801.json"; 
 check "DS-594 AC2 with the base held in another worktree, the PR from the base to main is opened" \
   'grep -q "^pr create --repo acme/widgets --draft --base main --head feat/x --title E-8: promote feat/x to main" "$T/ghlog" && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 300 ] && [[ "$out" != *"is checked out in"* ]]'
 
+# DS-1980: main merged into the base while its epic PR's run is under way would cancel the run.
+# epicat <status> <conclusion>: PR #300 out of draft at origin's base, its required check so.
+epicat(){ echo "{\"state\":\"OPEN\",\"isDraft\":false,\"headRefOid\":\"$(origin_tip)\",\"statusCheckRollup\":[{\"name\":\"tests\",\"status\":\"$1\",\"conclusion\":\"$2\"}]}" > "$T/ep/300.json"; }
+fresh epic1980; epicrows; echo '| Required checks | `tests` |' >> "$C/config.md"; current; rm -f "$T/ep"/* "$T/agents.json"
+git -C "$C/repo" commit -q --allow-empty -m base; git -C "$C/repo" push -q origin main main:feat/x
+node "$B/queue.mjs" set-batch epic=E-8 feature=false 'promotion={"pr":300}' >/dev/null
+node "$B/queue.mjs" set T-1 state=done result.pr=801 merged_at=2026-11-06T10:00:00Z >/dev/null
+echo '{"state":"MERGED","mergedAt":"2026-11-06T10:00:00Z"}' > "$T/ep/801.json"
+mainmoves; tip=$(origin_tip); epicat IN_PROGRESS ""; pass
+check "DS-1980 AC1 main moving does not push the base while the epic PR's required check runs, and the pass says until when" \
+  '[ "$(origin_tip)" = "$tip" ] && [[ "$out" == *"base sync: held until "*" UTC, since merging main into feat/x would restart PR #300'"'"'s checks, which are queued or running at its head"* ]]'
+epicat COMPLETED CANCELLED; pass
+check "DS-1980 AC2 once that check is cancelled the base syncs" 'origin_has_main && [[ "$out" == *"base sync: merged 2 commit(s) from main into feat/x and pushed"* ]]'
+conflict; tip=$(origin_tip); epicat IN_PROGRESS ""; pass
+check "DS-1980 AC2 an epic PR in conflict is not held: the sync meets the conflict" \
+  '[ "$(origin_tip)" = "$tip" ] && [[ "$out" == *"merging main into feat/x conflicts, nothing pushed. Conflicting files: a.txt"* ]] && [[ "$out" != *"base sync: held until"* ]]'
+
 # An epic PR the person's own account opened, held for an approval: the pass records who opened it and its
 # reviews, and both of its lines, under the merge driver's note and under a hold a child carried in, say whose
 # approval it needs.

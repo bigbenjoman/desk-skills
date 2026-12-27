@@ -1,7 +1,7 @@
 // Everything a page in Desk's window can ask of the main process, and nothing else: the Dock badge, a
 // notification, a GitHub or Jira link in the browser, deep links into the app and the routes notifications
 // name (to preload), the unreachable
-// card's Try now, and the menu-bar popover's buttons. The main process checks who is asking. No
+// card's Try now, the app's memory and Restart Desk, and the menu-bar popover's buttons. The main process checks who is asking. No
 // Electron object reaches the page.
 // CommonJS, because a sandboxed preload cannot be an ES module.
 const { contextBridge, ipcRenderer } = require('electron');
@@ -22,6 +22,10 @@ contextBridge.exposeInMainWorld('desk', {
     ipcRenderer.on('desk:preload', (_e, route) => { if (typeof route === 'string') fn(route); });
   },
   startServer: () => ipcRenderer.invoke('desk:start-server'),
+  // Health's: the memory the app holds, in MB, and Restart Desk once the server has accepted its restart
+  // (false when the server never went, so the app stays open).
+  memory: () => ipcRenderer.invoke('desk:memory'),
+  restart: () => ipcRenderer.invoke('desk:restart'),
   // Settings · App's theme and density, and Settings · Notifications, kept in the app's own preferences file.
   prefs: () => ipcRenderer.invoke('desk:prefs-get'),
   setPref: (key, value) => ipcRenderer.invoke('desk:prefs-set', { [key]: value }),

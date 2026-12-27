@@ -155,7 +155,26 @@ desk-env subscription model 6 opencode-go/kimi-k3.1-pro   # a benched model only
 desk-env subscription plan 6 "Go Plus"          # a plan the newest bench report's plan table names; sets its allowance
 desk-env subscription account 6 you@example.com # OpenCode gives a Go key no email or plan, so you record them
 desk-env subscription remove 8                  # its folder or key file is kept, and not read again
+desk-env subscription add vercel-token-pass studia ~/.config/desk/vercel-token-pass.key   # checked with Vercel first
+desk-env subscription models 9                  # Token Pass's featured models
+desk-env subscription model 9 zai/glm-5.3       # one of them
 ```
+
+A Vercel AI Gateway Token Pass subscription is a Token Pass-scoped AI Gateway key (make one with
+`vercel ai-gateway api-keys create --token-pass`). `add` takes it only once Vercel does: a key Vercel
+answers 401 is refused as not valid, a team with no active Token Pass is refused, and so is a standard
+AI Gateway key, found by one one-token request for a model Token Pass does not serve, which a scoped
+key is refused at no cost. `subscription list` shows each one's credit as Vercel's credits read gives
+it now, dollars left of the grant and the reset day, or `credit unknown` while Vercel cannot read the
+balance (never `$0`), and the daily quota snapshot records the same. Its models are Token Pass's
+featured ones, benched or not. A worker starts on it only for a model the repo's config §3
+`vercel-token-pass` row names (`<model> <region> zero-retention`); with the row `no` or unset, no repo
+content is sent to it. With the credit used up or under $5, new tickets of a repo pinned to it wait for
+the reset day, or, with `desk-env subscription fallback` on, start on the first provider in that order
+that can take them, on its configured subscription and model, until the credit is back. Codex is passed
+over where config §3 `codex-review` is not `yes`. A ticket that started on OpenCode Go finishes there,
+its handoffs, fix tries and resumes included; one that started on Codex runs its later sessions on Token
+Pass, once that has credit. No other pin moves.
 
 Until desk can code on Codex, that choice is refused, as is a subscription that is off or signed out,
 and an OpenCode Go subscription with no model or no key.
@@ -176,6 +195,39 @@ started on when the default or a pin changes. While an OpenCode Go subscription 
 limits, the repo's new work waits for its reset; while its key is refused or missing, nothing new
 starts and the pass says why. Neither moves the work to another subscription, and no cloud session
 runs on OpenCode Go, so that repo's cloud-eligible tickets run on this computer.
+
+The desk app's Models screen lists the scored models these subscriptions offer. Once a day the
+supervisor asks each tool for its own model list, which spends no model turn, and matches it to the
+imported scores by exact name (`models-routes.mjs`). `node ~/.claude/desk/bin/models-routes.mjs build`
+does it now, and names each listed model with no match and each list it could not read. A model whose
+list has not been read for two days stops counting as one you can run. None of this changes which model
+or subscription a worker uses.
+
+The same daily run reads Artificial Analysis's free list of models: each one's creator, release date,
+general scores, list prices and speeds. It needs two things from you:
+
+- **A key**, on one line of `~/.config/desk/artificial-analysis-key`, readable by you only
+  (`chmod 600 ~/.config/desk/artificial-analysis-key`). Desk sends it only to Artificial Analysis and never
+  prints it.
+- **The terms you use the list under**, in
+  `~/.desk-autopilot/usage/models/v1/<owner>/sources.json`:
+
+  ```json
+  { "v": 1, "sources": [{ "id": "artificial-analysis", "url": "https://artificialanalysis.ai/api/v2/language/models/free", "licence": "<its terms>", "attribution": "<its credit>", "rights_until": null }] }
+  ```
+
+Without either, nothing is sent, and the supervisor's log says what is missing. To read it now, run
+`node ~/.claude/desk/bin/models-catalogue.mjs refresh artificial-analysis --owner <owner>`. A read that
+fails leaves the last good copy in force. `/desk-needs-you` lists each model that is new to the list
+under `For your information`, and says there when the coding scores were read 7 days ago or more, since
+the free list does not carry those.
+
+Once a week the supervisor looks for coding scores in Common Crawl's public archive, in its newest copy
+of Artificial Analysis's page (`models-archive.mjs`). It asks Common Crawl only, never Artificial
+Analysis, and spends no model turn. A copy is weeks old: its scores are dated by the day it was archived
+and stay out of the ranking while later ones are in force. It needs the usage terms and attribution
+recorded with the scores you imported. `node ~/.claude/desk/bin/models-archive.mjs take` looks now, and
+names each model it left out and what to add to take it.
 
 A repo's pins live in the file's Repos table:
 `subscription list` (or `set`) moves a repo's config §3b Subscription pin there while the table has no

@@ -25,7 +25,7 @@ export function passAgo(iso, now = Date.now()) {
   if (m < 1440) return `${Math.floor(m / 60)}h ago`;
   return `${Math.floor(m / 1440)}d ago`;
 }
-// Each vendor of the fallback order, Claude first, as the screens name it.
-export const VENDOR_NAME = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex' };
+// Each vendor new work can run on, Claude first, as the screens name it.
+export const VENDOR_NAME = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex', 'vercel-token-pass': 'Vercel Token Pass' };
 // A commit as the window shows it: its first 8 characters.
 export const short = (sha) => String(sha ?? '').slice(0, 8);

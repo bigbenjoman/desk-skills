@@ -8,6 +8,8 @@
 # Playwright, DESK_REQUIRE_CFN_LINT CI's switch that makes test_github_relay.mjs fail without cfn-lint,
 # and DESK_COMPOSER_SMOKE opts test_pr_composer.mjs in to its live smoke test.
 # Every AUTOPILOT_* (a worker's AUTOPILOT_TASK, ...) goes too; the four switches below are set again.
+# So does the calling session's own login, model and session (CLAUDE_CONFIG_DIR, CODEX_HOME, ...): a
+# suite that starts a worker would have it held, as that login is not the one its fixture names.
 # An autopilot worker (DESK_AUTOPILOT_WORKER=1) gets CI's shellcheck and Playwright switches as well, so
 # its run fails where either is missing rather than skip and pass; a hand run keeps the skip. Neither
 # gets the cfn-lint switch: CI never takes test_github_relay.mjs as passed locally (NEVER_LOCAL).
@@ -16,7 +18,7 @@ keep_env=" DESK_REQUIRE_SHELLCHECK DESK_REQUIRE_PLAYWRIGHT DESK_REQUIRE_CFN_LINT
 for v in $(compgen -e); do
   case "$v" in
     DESK_*) case "$keep_env" in *" $v "*) ;; *) unset "$v" ;; esac ;;
-    AUTOPILOT_*) unset "$v" ;;
+    AUTOPILOT_*|CLAUDE*|ANTHROPIC_*|CODEX_*|OPENAI_*|DISABLE_COMPACT) unset "$v" ;;
   esac
 done
 unset DATABASE_URL DIRECT_DATABASE_URL

@@ -1,10 +1,10 @@
 // Admission follows the coding pin: the fixed native Codex coding route, or the repo's Claude login
 // (triage-claude.mjs). Any other route waits for qualification, as one needs-you item (triage-hold.mjs).
 import { randomUUID } from 'node:crypto';
-import { readFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { SILENT } from './codex-holds.mjs';
 import { KIND_LABEL, checkLogin, signInCommand } from './logins.mjs';
@@ -169,19 +169,20 @@ async function claudeCall(route, prompt, timeout) {
   } finally { stopTouching(); }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
-  const [cmd, route, seconds, prompt] = process.argv.slice(2);
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  resolve(after) {
+    const now = triageRoute({ allowFull: after === '--after' });
+    console.log(JSON.stringify(now));
+    noteRouteResolved(now);
+  },
+  async call(route, seconds, prompt) { process.stdout.write(await triageCall(JSON.parse(route), prompt, Number(seconds))); },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
   try {
-    if (cmd === 'resolve') {
-      const now = triageRoute({ allowFull: route === '--after' });
-      console.log(JSON.stringify(now));
-      noteRouteResolved(now);
-    }
-    else if (cmd === 'call') process.stdout.write(await triageCall(JSON.parse(route), prompt, Number(seconds)));
-    else throw new Error('expected resolve or call');
+    if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error('expected resolve or call');
+    await SUBCOMMANDS[cmd](...args);
   } catch (e) {
     // An override in the caller's environment is no setting of the repo's.
     if (cmd === 'resolve' && !overridden()) { if (e.usageLimit) noteRouteResolved(); else noteTriageHold(holdFor(e)); }

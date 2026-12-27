@@ -30,8 +30,8 @@
 //                                      `<id>\t<merge | leave | open | closed>`: closed is an ask no longer
 //                                      open that records no choice (the person said done)
 //   node dependabot.mjs drop <state dir> <ask id>   removes the ask while it is still open
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { addAsk, answerOf, readAsks, removeAsk } from './asks.mjs';
 import { configValue } from './desk-env.mjs';
 import { checkItem } from './needs-you-contract.mjs';
@@ -97,38 +97,37 @@ export function dropOpen(stateDir, id) {
   return readAsks(stateDir).some((a) => a.id === id) && removeAsk(stateDir, id);
 }
 
-function main([cmd, ...rest]) {
-  if (cmd === 'untended' && !rest.length) {
+// What each subcommand runs, given its arguments, and how many of them it takes. -> exit code
+export const SUBCOMMANDS = {
+  untended: { takes: [0], run() {
     console.log(untendedMode((id) => configValue(id)));
     return 0;
-  }
-  if (cmd === 'list' && (rest.length === 1 || rest.length === 2)) {
-    const [row, mode] = rest;
+  } },
+  list: { takes: [1, 2], run(row, mode) {
     let prs = [];
     try { prs = JSON.parse(readFileSync(0, 'utf8')); } catch { return 1; }
     for (const p of prs) console.log([p.number, bumpLevel(p.title), admitted({ row, mode, ...p }), p.isDraft === true].join('\t'));
     return 0;
-  }
-  if (cmd === 'admits' && (rest.length === 2 || rest.length === 4)) {
-    const [row, title, mode, createdAt] = rest;
+  } },
+  admits: { takes: [2, 4], run(row, title, mode, createdAt) {
     console.log(bumpLevel(title));
     return admitted({ row, mode, title, createdAt }) === 'yes' ? 0 : 1;
-  }
-  if (cmd === 'tap' && (rest.length === 6 || rest.length === 7)) {
-    const [stateDir, n, title, level, base, prod, id] = rest;
+  } },
+  tap: { takes: [6, 7], run(stateDir, n, title, level, base, prod, id) {
     const r = tap(stateDir, { n, title, level, base, prod, id: id ? Number(id) : null });
     console.log(`${r.id}\t${r.state}`);
     return 0;
-  }
-  if (cmd === 'drop' && rest.length === 2) {
-    dropOpen(rest[0], Number(rest[1]));
+  } },
+  drop: { takes: [2], run(stateDir, id) {
+    dropOpen(stateDir, Number(id));
     return 0;
-  }
+  } },
+};
+
+function main([cmd, ...rest]) {
+  if (Object.hasOwn(SUBCOMMANDS, cmd) && SUBCOMMANDS[cmd].takes.includes(rest.length)) return SUBCOMMANDS[cmd].run(...rest);
   console.error('usage: dependabot.mjs untended | list <row> [<untended mode>] | admits <row> <title> [<untended mode> <created at>] | tap <state dir> <n> <title> <level> <base> <prod row> [<ask id>] | drop <state dir> <ask id>');
   return 2;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = main(process.argv.slice(2));

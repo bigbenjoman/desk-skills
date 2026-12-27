@@ -30,6 +30,7 @@ import { cutText } from './cut-text.mjs';
 import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { REFUSED_EXIT, REFUSED_PREFIX, repoName, reserve, settle } from './desk-spend.mjs';
 
 // The installed desk code this module belongs to: <release>/ for <release>/bin/host-actions.mjs.
@@ -601,24 +602,25 @@ export function runHoldCheck(id, { repo, pr, head }, { dir, registry = REGISTRY,
   return c.error ? no(c.error) : runHandler(def, c.params, { dir, deskCode });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
-  const [cmd, id, ...rest] = process.argv.slice(2);
+const usage = () => {
+  console.error('usage: host-actions.mjs hold-check <id> --repo <owner/name> --pr <n> --head <sha> --dir <absolute run dir>');
+  process.exit(2);
+};
+function holdCheck([id, ...rest]) {
   const opt = (name) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] ?? null : null; };
   const pr = Number(opt('--pr'));
   const dir = opt('--dir');
-  if (cmd !== 'hold-check' || !id || !opt('--repo') || !Number.isSafeInteger(pr) || !opt('--head') || !dir || !isAbsolute(dir)) {
-    console.error('usage: host-actions.mjs hold-check <id> --repo <owner/name> --pr <n> --head <sha> --dir <absolute run dir>');
-    process.exit(2);
-  }
+  if (!id || !opt('--repo') || !Number.isSafeInteger(pr) || !opt('--head') || !dir || !isAbsolute(dir)) usage();
   const r = runHoldCheck(id, { repo: opt('--repo'), pr, head: opt('--head') }, { dir });
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'output'), `${r.out}${r.err}`);
   if (r.code === 0 && !r.error) process.exit(0);
   console.log(cutText(String(r.error ?? `handler ${id} failed`).replace(/\s+/g, ' '), 300));
   process.exit(1);
+}
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { 'hold-check': holdCheck };
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(args);
 }

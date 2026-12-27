@@ -34,9 +34,9 @@
 // (DESK_CI_OVERFLOW_CAP, default 10,000), it turns it off again, the latter with an issue. Runs and
 // jobs are read with GH_TOKEN, which opens the issue; the variables, cancels and re-runs need
 // OVERFLOW_TOKEN, a fine-grained token with Variables and Actions write on that repo alone.
-import { realpathSync, readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { parseCiConfig, CI_CONFIG, ghCall, awsSet, readJobs } from './desk-ci.mjs';
 import { configValue } from './desk-env.mjs';
 import { ROWS } from './config-schema.mjs';
@@ -529,6 +529,21 @@ const USAGE = 'usage: aws-fallback.mjs watch | overflow | off --repo owner/name 
 // The AWS runner labels the checkout's .github/desk-ci.yml declares: none without one.
 const ownLabels = () => (existsSync(CI_CONFIG) ? parseCiConfig(readFileSync(CI_CONFIG, 'utf8')).awsLabels : []);
 
+// What each subcommand runs, given the environment, its --repo and the line writer. -> exit code
+export const SUBCOMMANDS = {
+  watch: ({ env, log }) => watch({ env, apiFor: ghApi, issueApi: ghApi(), now: Date.now(), sleep: sleepMs, log }),
+  overflow: ({ env, log }) => overflow({ env, read: ghApi(), write: ghApi(env.OVERFLOW_TOKEN), issueApi: ghApi(), aws: ownLabels(), now: Date.now(), sleep: sleepMs, log }),
+  off({ repo, log }) {
+    if (!repo) { console.error('usage: aws-fallback off --repo owner/name'); return 2; }
+    return off({ api: ghApi(), repo, log });
+  },
+  status({ repo, log }) {
+    let home;
+    try { home = watchHome(); } catch (e) { console.error(msg(e)); return 2; }
+    return status({ api: ghApi(), repos: repo ? [repo] : [], home, log });
+  },
+};
+
 // The CLI, for this file and desk-ci.mjs. -> exit code
 export function cli(args, env = process.env) {
   const [cmd, ...rest] = args;
@@ -536,24 +551,11 @@ export function cli(args, env = process.env) {
   const log = (l) => console.log(l);
   const repo = flag('repo');
   if (repo != null && !REPO.test(repo)) { console.error(`--repo wants owner/name, not ${repo}`); return 2; }
-  if (cmd === 'watch') return watch({ env, apiFor: ghApi, issueApi: ghApi(), now: Date.now(), sleep: sleepMs, log });
-  if (cmd === 'overflow') return overflow({ env, read: ghApi(), write: ghApi(env.OVERFLOW_TOKEN), issueApi: ghApi(), aws: ownLabels(), now: Date.now(), sleep: sleepMs, log });
-  if (cmd === 'off') {
-    if (!repo) { console.error('usage: aws-fallback off --repo owner/name'); return 2; }
-    return off({ api: ghApi(), repo, log });
-  }
-  if (cmd === 'status') {
-    let home;
-    try { home = watchHome(); } catch (e) { console.error(msg(e)); return 2; }
-    return status({ api: ghApi(), repos: repo ? [repo] : [], home, log });
-  }
+  if (Object.hasOwn(SUBCOMMANDS, cmd)) return SUBCOMMANDS[cmd]({ env, repo, log });
   console.error(USAGE);
   return 2;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try { process.exitCode = cli(process.argv.slice(2)); } catch (e) { console.error(msg(e)); process.exitCode = 2; }
 }

@@ -28,10 +28,10 @@
 // keeps running until each is deleted or handed to the person.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { clipText, cutText } from './cut-text.mjs';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, extname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { PREVIEW_DB_STEPS, previewDbStepOf, isNone } from './config-schema.mjs';
 import { MIGRATION_DIR } from './migration-renames.mjs';
 import { SCREENSHOT_FILE } from './desk-env.mjs';
@@ -327,14 +327,12 @@ export function setAside(dir, results) {
   return bad;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
-  const [cmd, ...argv] = process.argv.slice(2);
-  const usage = 'usage: preview-db.mjs up <branch> <pr> | check <screenshot dir>';
-  if (cmd === 'check') {
-    if (argv.length !== 1) { console.error(usage); process.exit(2); }
+const usage = () => { console.error('usage: preview-db.mjs up <branch> <pr> | check <screenshot dir>'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  up,
+  async check(argv) {
+    if (argv.length !== 1) usage();
     const results = checkShots(argv[0]);
     const bad = setAside(argv[0], results);
     const bare = results.filter((r) => r.call === 'no-text');
@@ -363,8 +361,14 @@ if (isMain) {
       unrecorded = !next.checked;
     }
     process.exit(bad.length || bare.length || unrecorded ? 1 : 0);
-  }
-  if (cmd !== 'up') { console.error(usage); process.exit(2); }
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...argv] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(argv);
+}
+
+async function up(argv) {
   const E = await import('./desk-env.mjs');
   const safe = (f) => { try { return f(); } catch { return null; } };
   const repo = safe(E.ghRepo);

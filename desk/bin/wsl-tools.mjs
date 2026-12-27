@@ -80,7 +80,7 @@ const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 export const launchLog = (home = deskHome()) => join(home, 'windows-launches.jsonl');
 // Why this process may not start a Windows program, or null when it may. `self` (this module's file)
 // and `script` stand in for the real ones in tests.
-export function launchRefusal({ home = deskHome(), self = SELF, script = process.argv[1], env = process.env } = {}) {
+export function launchRefusal({ home = deskHome(), self = SELF, script = process.argv[1], env = process.env } = {}) { // main-ok: which script asks, not whether this one was run
   // spawn-worker.sh marks every worker session: one running the installed pass is still a worker.
   if (env.DESK_AUTOPILOT_WORKER === '1') return 'this process runs in an autopilot worker session (DESK_AUTOPILOT_WORKER=1): only desk\'s own pass or supervisor starts Windows programs';
   const bin = dirname(real(self) ?? self);
@@ -100,7 +100,7 @@ export function launchRefusal({ home = deskHome(), self = SELF, script = process
 // Starts `file` with `args`, detached and hidden, where launchRefusal allows it, and records the try.
 // `caller` names the desk code asking, `reason` why. -> { started, why }: why is the refusal or the
 // spawn's error, null once started.
-export function launchWindowsProgram(file, args = [], { caller, reason, home = deskHome(), self = SELF, script = process.argv[1], spawnFn = spawn } = {}) {
+export function launchWindowsProgram(file, args = [], { caller, reason, home = deskHome(), self = SELF, script = process.argv[1], spawnFn = spawn } = {}) { // main-ok: as launchRefusal
   let why = launchRefusal({ home, self, script });
   let started = false;
   if (!why) {
