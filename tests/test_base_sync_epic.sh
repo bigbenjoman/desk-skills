@@ -394,6 +394,32 @@ check "DS-786 a base worktree holding work of its own gets no check try, and the
   '! grep -q "^base-feat-x " "$T/spawns" && [[ "$out" == *"PROMOTION PR: #300 is red (tests), and its check try 1 of 2 cannot start, since the base worktree $C/wt/base-feat-x has uncommitted changes"* ]] && [ -f "$C/wt/base-feat-x/stray.txt" ]'
 rm -f "$C/wt/base-feat-x/stray.txt"; pass
 check "DS-786 AC4 negative: out of draft, the same red gets its check try" 'grep -q "^base-feat-x .*It is promotion PR #300" "$T/spawns"'
+# That draft's red check gets its try while a child's PR is held on it as red on the base.
+# midbatch <case> <held check>: T-2's PR #802, open and red on tests and lint, held on that check.
+KH=$(printf 'c%.0s' $(seq 1 40))
+midbatch(){
+  promobatch "$1" 2; node "$B/queue.mjs" add T-2 >/dev/null
+  local red='[{"name":"tests","status":"completed","conclusion":"failure"},{"name":"lint","status":"completed","conclusion":"failure"}]'
+  node "$B/queue.mjs" set T-2 state=done result.pr=802 branch=feat/T-2 "pr_status={\"pr\":802,\"state\":\"OPEN\",\"head\":\"$KH\",\"checks\":$red}" \
+    "base_red={\"class\":\"base red\",\"head\":\"$KH\",\"merge_base\":\"m\",\"checks\":[\"$2\"],\"cleared\":[],\"since\":\"2026-11-06T10:00:00Z\",\"held\":true}" >/dev/null
+}
+reds(){ jq -c '[.promotion.repair.checks, .promotion.red.checks]' "$DESK_QUEUE"; }
+midbatch mid2014 tests; promo true FAILURE; pass
+check "DS-2014 AC1 a draft's check that holds a child as base red gets one check try, kept as the repair" \
+  '[ "$(grep -c "^base-feat-x .*It is promotion PR #300" "$T/spawns")" = 1 ] && [ "$(jq -r ".base_fix.tries[0].failing | join(\",\")" "$DESK_QUEUE")" = tests ] && [ "$(reds)" = "[[\"tests\"],null]" ]'
+ended "AUTOPILOT_DONE: pr=300 jira=none"; echo "{\"state\":\"OPEN\",\"isDraft\":true,\"headRefOid\":\"$KH\",\"statusCheckRollup\":[{\"name\":\"tests\",\"status\":\"IN_PROGRESS\"}]}" > "$T/ep/300.json"; pass
+check "DS-2014 AC4 the repair stands while its check runs again at the head the try pushed" '[ "$(reds)" = "[[\"tests\"],null]" ] && [[ "$out" == *"promotion PR #300: tests runs again at cccccccccccc"* ]]'
+promo true SUCCESS; pass
+check "DS-2014 AC6 and goes once it passes" '[ "$(reds)" = "[null,null]" ]'
+midbatch other2014 lint; promo true FAILURE; pass
+check "DS-2014 AC2 a child held on another check starts none" '! grep -q "^base-feat-x " "$T/spawns" && [ "$(reds)" = "[null,null]" ]'
+midbatch grant2014 tests; promo true FAILURE
+{ printf '\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `standing-base-push` | Push a base | `ask` | `no` |\n'; } >> "$C/config.md"; pass
+check "DS-2014 AC3 where standing-base-push is not yes no try starts, and the person is told which row" \
+  '! grep -q "^base-feat-x " "$T/spawns" && [ "$(reds)" = "[null,[\"tests\"]]" ] && [[ "$(jq -r .promotion.red.why "$DESK_QUEUE")" == *"config §3 standing-base-push is \"no\""* ]]'
+echo "{\"state\":\"OPEN\",\"isDraft\":true,\"headRefOid\":\"$KH\",\"statusCheckRollup\":[{\"name\":\"tests\",\"status\":\"IN_PROGRESS\"}]}" > "$T/ep/300.json"; pass
+check "DS-2014 AC5 what is left to the person stays theirs, why included, while its check runs again at a new head" \
+  '[ "$(reds)" = "[null,[\"tests\"]]" ] && [[ "$(jq -r .promotion.red.why "$DESK_QUEUE")" == *"standing-base-push"* ]] && [[ "$out" == *"promotion PR #300: tests runs again at cccccccccccc"* ]]'
 
 # DS-1088: the empty commit that opens a feature batch's promotion PR is a push to the base, so it holds
 # the preview-build slot. openbatch <case> <preview mode>: a feature batch whose base is level with main,

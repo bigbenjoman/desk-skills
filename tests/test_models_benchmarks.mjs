@@ -170,6 +170,11 @@ const SUBS = parseSubscriptions(['| Tool | Name | Folder | Rule |', '|---|---|--
   t('a local run is no effort of its model\'s', [d.model(OPEN).efforts, d.model(OPEN).local.length], [[], 3]);
   const got = compareResults([by(8), by(4)]);
   t('runs of different numbers of agents are not ranked', [got.differs.filter((x) => x.blocks).map((x) => x.field), got.ranks], [['agents'], null]);
+
+  const e = desk(), twice = doc([local(200, { preset: 'exact', row: 'r1' }), local(210, { preset: 'exact', row: 'r2' }), { ...local(190, { row: 'r3' }), as_of: isoAt(T0 - 5 * DAY) }]);
+  t('DS-2043 two runs of one test are two results by their source\'s id, and one may give a date of its own', [e.take(twice).coverage.kept, e.all().map((r) => [r.run.row, r.as_of]).sort()],
+    [3, [['r1', isoAt(T0 - DAY)], ['r2', isoAt(T0 - DAY)], ['r3', isoAt(T0 - 5 * DAY)]]]);
+  t('DS-2043 a date to come, or a run field nobody knows, sets a result aside', e.take(doc([local(1), { ...local(2), as_of: isoAt(T0 + DAY) }, local(3, { note: 'x' }), local(4, { preset: '' })])).set_aside.map((s) => s.code), ['invalid_date', 'invalid_run', 'invalid_run']);
 }
 
 // ---- refusals
