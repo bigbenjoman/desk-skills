@@ -695,7 +695,7 @@ export const outcomeIn = (r) => !r.reworked && (!!r.merged_at || OUTCOME_STATES.
 // The fingerprints of a lever's code a row ran on: its starts' records, else its pin's at admission.
 // Each is read through the recount's `map` (lever-fp-history.mjs) as that code's part-only fingerprint;
 // with no map, as recorded.
-function rowFps(r, lever, map = null) {
+export function rowFps(r, lever, map = null) {
   const starts = (r.start_records ?? []).map((s) => s.lever_fp?.[lever]).filter(Boolean);
   const p = r.pin?.fp?.[lever];
   return (starts.length ? starts : p ? [p] : []).map((x) => mapFp(map, lever, x));
