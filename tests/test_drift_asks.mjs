@@ -297,11 +297,28 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
 
   // Every row the schema marks, and none of them said to be at its default already.
   const marked = ROWS.filter((r) => r.whenMissing);
-  t('DS-2015 AC2 the rows marked as differing while unset', marked.map((r) => r.id).join(), 'batches-run-by,unblock-pass');
-  template(marked.map((r) => r.label));
+  t('DS-2015 AC2 the rows marked as differing while unset', marked.map((r) => r.id).join(),
+    'default-branch,merge-feedback-first,ci-protection,batch-base-push,accept-review-gaps,machine-reboot,batches-run-by,subscription,unblock-pass,suite-weight');
+  // Those left out, in each one's own section, of a config that has only another row there.
+  {
+    const out = marked.filter((r) => r.whenMissing.leave), slug = 'acme__leftout';
+    const TITLE = { 0: 'This repo', 3: 'Permissions', '3b': 'Cost and autonomy', 4: 'Tracker, tools and team' };
+    const file = (rows) => Object.entries(TITLE).map(([s, title]) => `## ${s}. ${title}\n${s === '3' ? '| Key | Capability | Recommended | Your setting |\n|---|---|---|---|' : '| Field | Recommended | Your setting |\n|---|---|---|'}\n`
+      + [{ section: s, label: s === '3' ? 'git-push' : 'Anchor' }, ...rows.filter((r) => r.section === s)].map((r) => (s === '3' ? `| \`${r.label}\` | x | x | \`yes\` |` : `| ${r.label} | x | \`x\` |`)).join('\n')).join('\n\n') + '\n';
+    const sections = join(T, 'sections-template.md');
+    writeFileSync(sections, file(out));
+    mkdirSync(join(T, 'cfg', 'repos', slug), { recursive: true });
+    writeFileSync(cfgPath(slug), file([]));
+    const before = readFileSync(cfgPath(slug), 'utf8');
+    t('DS-2015 AC2 the config lacks each row left out', E.configDrift({ config: cfgPath(slug), root: null, template: sections }).missing.length, out.length);
+    const said = D.recordDriftAsks({ short: 'cafe0001', template: sections, repos: [{ slug, config: cfgPath(slug), ghRepo: 'o/r' }], upToDate: () => null });
+    t('DS-2015 AC2 none of them is written, said or asked', `${readFileSync(cfgPath(slug), 'utf8') === before} ${said.join()} ${readAsks(E.batchPaths(slug).state).length}`, `true ${NONE} 0`);
+    t('DS-2015 AC2 so review feedback still holds a merge', E.repoPermissionOrUnset(slug, 'merge-feedback-first', join(T, 'cfg')), null);
+  }
+  template(marked.filter((r) => r.section === '3b').map((r) => r.label));
   const all = install('acme__marked', []);
   t('DS-2015 AC2 none is written its default, or said to have it already',
-    `${marked.filter((r) => cell('acme__marked', r.label)?.startsWith(`\`${r.default}\``)).length} ${readFileSync(cfgPath('acme__marked'), 'utf8').includes(APPLIES)} ${decisions('acme__marked').some((d) => d.question.includes(APPLIES))}`, '0 false false');
+    `${marked.filter((r) => r.section === '3b' && cell('acme__marked', r.label)?.startsWith(`\`${r.default}\``)).length} ${readFileSync(cfgPath('acme__marked'), 'utf8').includes(APPLIES)} ${decisions('acme__marked').some((d) => d.question.includes(APPLIES))}`, '0 false false');
   t('DS-2015 AC2 Batches run by, whose unset reading is the computer\'s, is left out and not asked', `${cell('acme__marked', 'Batches run by')} ${all.length} ${readAsks(E.batchPaths('acme__marked').state).length}`, 'null 1 0');
 
   // A behaviour row unset reads the machine profile, so it is left out where that sets it.

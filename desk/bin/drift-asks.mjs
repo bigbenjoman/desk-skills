@@ -143,9 +143,10 @@ function wrongFills(config) {
 // absence is right (it falls back to the machine profile), or null where it needs the person:
 // - a §3 standing row whose value restates what desk does while it is unset (desk-env standingKeep):
 //   that value, so a release's new row neither widens nor narrows what desk does;
-// - a §3 permission: `no`, which a row the config lacks already reads as, so nothing is widened;
-// - a row that unset does something its default does not (config-schema.mjs whenMissing, or an on/off
-//   behaviour row this machine's profile or release channel sets): what the schema gives for it, or left out;
+// - a row that unset does something its default, or a §3 row's `no`, does not (config-schema.mjs
+//   whenMissing, or an on/off behaviour row this machine's profile or release channel sets): what the
+//   schema gives for it, or left out;
+// - any other §3 permission: `no`, which a row the config lacks already reads as, so nothing is widened;
 // - any other row with a default, which already applies while it is unset: that default;
 // - §4 Test sign-in: a user the repo's seed files create, for its one app (devDirs, the §4 Dev server
 //   items' directories, '.' for the root). An email a seed file creates is read, not guessed.
@@ -160,12 +161,12 @@ export function considered(m, { root = null, devDirs = [], upToDate = () => null
   // changes nothing; one that would change something is the person's, never the template's `ask`.
   if (m.keep) return m.keep.restates ? { value: m.keep.value, why: `what desk does now (${m.keep.why}), so this changes nothing; set it to change that` } : null;
   if (r.id.startsWith('standing-')) return null;
+  if (r.whenMissing) return r.whenMissing;
   if (r.kind === 'perm') return r.type === 'perm' && r.example === 'yes'
     ? { value: 'no', why: 'a §3 row the config lacks already reads as no, so this widens nothing workers may do; set it to yes to grant it' } : null;
   // A row with a machine-profile fallback reads the profile while it is absent, not its default: absent
   // is its right state, so it is neither set nor asked.
   if (r.machine || (r.behaviour && E.machineBehaviour(r.id).value !== r.default)) return { leave: true };
-  if (r.whenMissing) return r.whenMissing;
   if (r.id === 'stale-check-paths') {
     const kept = 'what desk did before the row existed: a green PR merges as it stands';
     if (upToDate() === true) return { value: 'none', why: `the branch must be up to date, so GitHub already holds a PR whose base moved; ${kept}` };
