@@ -596,7 +596,7 @@ export const INTERNAL = Object.freeze({
   'token-log.mjs record': "spawn-worker.sh's wrapper logs what a worker's round cost",
   'triage-checker.mjs run': 'triage.sh runs the semantic checker',
   'triage-lane.mjs call': "triage.sh makes the call that writes a ticket's record",
-  'triage-log.mjs end':'triage.sh writes how the triage ended as it exits',
+  'triage-log.mjs end': 'triage.sh writes how the triage ended as it exits',
   'triage-rules.mjs': 'triage.sh runs the rules first',
   'triage-runs.mjs append': 'triage.sh records each run as it exits',
   'triage.sh': 'the orchestrator and the supervisor triage a ticket',

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, decideChoices, startScoped,repoValuesOf } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, decideChoices, startScoped, repoValuesOf } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, leverRow, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };

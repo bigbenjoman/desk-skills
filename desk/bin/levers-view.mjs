@@ -45,7 +45,7 @@ import { recordBroken } from './levers-refresh.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
-import { REVIEW_LEVER, TRIAGE_LEVER, armStops, codingWhy, harmHeld, laneStop, leverStatesIn,pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
+import { REVIEW_LEVER, TRIAGE_LEVER, armStops, codingWhy, harmHeld, laneStop, leverStatesIn, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
