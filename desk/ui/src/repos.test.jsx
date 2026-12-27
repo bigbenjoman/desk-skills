@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Repos } from './repos.jsx';
 import { LIVE_SESSION } from './queue.jsx';
+import { readAgain } from './resources.js';
 import { json } from './test-server.js';
 
 const NOW = Date.now();
@@ -266,8 +267,19 @@ describe('while it loads, nothing drawn is moved', () => {
     was.open = true;
     await act(async () => { fireEvent(was, new Event('toggle')); });
     await show({ snapshot: { ...SNAP, repos: [...FIRST] } });
+    // Read again, and not answered yet.
+    expect([screen.queryByRole('alert'), folds()?.open]).toEqual([null, true]);
     await answer('/api/repos', { ...HOME, repos: FIRST });
     expect([screen.queryByRole('alert'), callout(), was.isConnected, folds().open]).toEqual([null, null, false, true]);
+  });
+
+  it('with no snapshot, the search and merge time stay while repos that failed are read again', async () => {
+    const { answer } = load({ snapshot: null, sized: true });
+    await answer('/api/levers/ops', OPS);
+    await answer('/api/repos');
+    expect([!!screen.queryByRole('alert'), !!search(), !!folds()]).toEqual([true, true, true]);
+    await act(async () => { readAgain('/api/repos'); });
+    expect([!!screen.queryByRole('alert'), !!search(), !!folds(), held()]).toEqual([false, true, true, null]);
   });
 
   it('once the repos are read, a callout that comes or goes leaves the table and the folds in place', async () => {

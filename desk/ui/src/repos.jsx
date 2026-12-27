@@ -4,7 +4,7 @@
 // Inbox filtered to that repo. The rows come from the server's home read (desk-ui.mjs GET /api/repos), the
 // live snapshot's until it answers. Under the table, merge time by stage and time parked by cause, each a
 // fold closed on its headline (GET /api/levers/ops).
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Afresh, Callout, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TextLink, TH, TITLE } from './boards.jsx';
 import { Hold, ResourceStamp } from './loading.jsx';
 import { fullName, TicketLink } from './frame.jsx';
@@ -219,7 +219,10 @@ export function Repos({ go, snapshot, sized = snapshot != null, routes = {}, get
   const unread = !home && !snapshot?.repos;
   // The totals' second lines and the callout give the page its height, and come from the snapshot and the
   // repos: nothing is drawn under the totals until both are known, or known not to be coming.
-  const drawn = sized && (!unread || !!read);
+  // `tried` is whether the repos read has ever ended: one tried again after it failed is null until it does.
+  const tried = useRef(false);
+  tried.current ||= !!read;
+  const drawn = sized && (!unread || tried.current);
   const readyIn = repos.filter((r) => r.ready > 0).length;
   const needs = snapshot?.needs_you?.count ?? sum('needs_you');
   const runningSub = drawn && m ? [m.cap != null && `cap ${m.cap}`, m.room != null && `room for ${m.room} more`].filter(Boolean).join(' · ') : null;
@@ -289,7 +292,7 @@ export function Repos({ go, snapshot, sized = snapshot != null, routes = {}, get
           )}
         </Afresh>
       )}
-      <MergeAndParking snapshot={snapshot} get={get} waiting={!drawn || !read} above={says} />
+      <MergeAndParking snapshot={snapshot} get={get} waiting={!drawn || !tried.current} above={says} />
     </div>
   );
 }
