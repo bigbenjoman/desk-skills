@@ -4,7 +4,7 @@
 // and changes nothing; the pass records what it found on the ticket (follow_checks), settles each step
 // that passed and says so on the PR. needs-you holds a runnable step off the person's list until then,
 // and lists one that failed with what the checker found and where. A step that waits a set time after
-// the merge (followDelayMs) is neither run nor listed until then.
+// the merge (followDelayMs) or on a condition (follow-waits.mjs) is neither run nor listed until then.
 //
 // The classifier is conservative: a step is runnable only when it names one of those sources and
 // nothing else a checker could not read (a page, staging, a script, a write). Anything it cannot tell
@@ -28,6 +28,11 @@ import {
   followGrants,
   toolFindingId,
 } from './follow-tools.mjs';
+import {
+  FOLLOW_WAIT_MS,
+  followHold,
+  metAt,
+} from './follow-waits.mjs';
 import { logDir as ghLogDir } from './gh-calls.mjs';
 import {
   followOnPending,
@@ -50,9 +55,8 @@ export const FOLLOW_RESULT_MARK = 'FOLLOW_RESULT:';
 const FOLLOW_EFFORT = 'low';
 // A checker still running this long after it started is stopped, and its steps read as failed.
 export const FOLLOW_TIMEOUT_MS = 15 * 60 * 1000;
-// A runnable step no checker has passed or failed this long after its code went out is listed for the
-// person after all, saying so: a pass that never ran, or CI that never finished, must not hide it for good.
-export const FOLLOW_WAIT_MS = Number(process.env.DESK_FOLLOW_WAIT_MS) || 2 * 60 * 60 * 1000;
+// How long after a step fell due a checker's result is waited for before the step is the person's.
+export { FOLLOW_WAIT_MS };
 // A step a checker found still pending (a run not finished yet) is checked again this long after, until
 // FOLLOW_WAIT_MS after its code went out.
 export const FOLLOW_RETRY_MS = 10 * 60 * 1000;
@@ -100,24 +104,44 @@ const RUN_NAMES = [
 // Step `text` as the word lists below read it: without its reports, and without what only names a run.
 const wordsOf = (text) => RUN_NAMES.reduce((s, re) => s.replace(re, ' '), withoutReports(text));
 
-// How long after its code went out a step waits before it is due: its `wait_days`, else "<n> days" or
-// "<n> weeks after the merge" in its text, else 0. A number is whole ("twenty-one", never its "one"), and
-// one after a word setting a deadline ("within two days after the merge") is a window, not a wait.
+// How long after its code went out a step waits before it is due: its `wait_days`, else the longest wait
+// its text names, else 0. A number is whole ("twenty-one", never its "one"). Waits are "<n> days after the
+// merge" (or weeks) and a clause opening "after <n> days"; and, only in a step that reads what built up
+// over that time (READS_BACK, and not one that watches as it goes), "over the <n> days after …", "for <n>
+// days, then …" and "once … holds <n> days of …". A deadline ("within <n> days", "by", "in the first") is a
+// window, not a wait, and so is "for <n> days, watch …".
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NUMBER = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fourteen: 14, twenty: 20, thirty: 30 };
 const COMPOUND = '(?:twenty|thirty)[\\s-](?:one|two|three|four|five|six|seven|eight|nine)';
-const DEADLINE = '(?<!\\b(?:within|for|over|during|by|in\\s+the\\s+first)\\s+)';
-const DELAY = new RegExp(`(?<![\\w-])${DEADLINE}(\\d+|${COMPOUND}|${Object.keys(NUMBER).join('|')})[\\s-]+(days?|weeks?)\\s+(?:after|past|since)\\s+(?:the\\s+|this\\s+|its\\s+|it\\s+|pr\\s+)?merg`, 'i');
+const DEADLINE = '(?<!\\b(?:within|for|over|during|by|in\\s+the\\s+first|(?:within|by)\\s+the)\\s+)';
+const SPAN = `(\\d+|${COMPOUND}|${Object.keys(NUMBER).join('|')})[\\s-]+(days?|weeks?)\\b`;
+const LEAST = '(?:at\\s+least\\s+)?';
+const DELAYS = [
+  `(?<![\\w-])${DEADLINE}${SPAN}\\s+(?:after|past|since)\\s+(?:the\\s+|this\\s+|its\\s+|it\\s+|pr\\s+)?merg`,
+  `(?:^|[.;:(])\\s*(?:then,?\\s+)?after\\s+${LEAST}${SPAN}`,
+].map((x) => new RegExp(x, 'i'));
+const BUILT_UP = [
+  `\\bover\\s+(?:the|these|those)\\s+(?:(?:same|next|following|first)\\s+)?${SPAN}(?!\\s+(?:before|prior|until|ending|leading|up\\s+to)\\b)`,
+  `\\bover\\s+${SPAN}\\s+(?:after|since|from)\\b`,
+  `\\bfor\\s+${LEAST}(?:the\\s+(?:next|first)\\s+)?${SPAN}[,;]?\\s+(?:(?:and\\s+)?then\\b|before\\s+\\w+ing\\b)`,
+  `\\b(?:once|when|after|until)\\b[^.;:]{0,80}?\\b(?:for|holds?|has|have|covers?|spans?)\\s+${LEAST}${SPAN}`,
+  `\\b(?:once|when|after)\\s+(?:there\\s+(?:are|is)\\s+)?${LEAST}${SPAN}\\s+of\\b`,
+].map((x) => new RegExp(x, 'i'));
+const READS_BACK = /\b(?:read|count|compare|measure|tally|average)\b/i;
+const AS_IT_GOES = /\b(?:watch|monitor|keep an eye|daily|(?:each|every) (?:day|morning))\b/i;
 export function followDelayMs(s) {
   const days = Number(s?.wait_days);
   if (Number.isFinite(days) && days > 0) return days * DAY_MS;
-  const m = DELAY.exec(String(s?.step ?? ''));
-  if (!m) return 0;
-  const n = /^\d+$/.test(m[1]) ? Number(m[1]) : m[1].toLowerCase().split(/[\s-]+/).reduce((a, w) => a + NUMBER[w], 0);
-  return n * (/^w/i.test(m[2]) ? 7 : 1) * DAY_MS;
+  const text = String(s?.step ?? '');
+  const waits = [...DELAYS, ...(READS_BACK.test(text) && !AS_IT_GOES.test(text) ? BUILT_UP : [])].map((re) => re.exec(text)).filter(Boolean).map((m) => {
+    const n = /^\d+$/.test(m[1]) ? Number(m[1]) : m[1].toLowerCase().split(/[\s-]+/).reduce((a, w) => a + NUMBER[w], 0);
+    return n * (/^w/i.test(m[2]) ? 7 : 1) * DAY_MS;
+  });
+  return Math.max(0, ...waits);
 }
-// When step `s` falls due, given when its code went out (`out`, ms).
-export const followDueAt = (s, out) => out + followDelayMs(s);
+// When step `s` falls due, given when its code went out (`out`, ms) and when the condition it waits on
+// held (`met`, follow-waits.mjs metAt; null where it has none).
+export const followDueAt = (s, out, met = null) => Math.max(out + followDelayMs(s), met ?? -Infinity);
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Whether `text` carries `label` whole: `needs-ben` is not carried by `needs-bento`.
@@ -312,7 +336,7 @@ export const followDueSince = (tickets, since, outOf, now = Date.now()) => Objec
   if (!Number.isFinite(out)) return false;
   return t.follow_on.some((s) => {
     const c = checkOf(t, s);
-    const due = broken(c) || (shortOfRuns(c) && followRetrying(s, out, now, c)) ? Date.parse(c.at) + FOLLOW_BROKEN_RETRY_MS : followDelayMs(s) && !c ? followDueAt(s, out) : NaN;
+    const due = broken(c) || (shortOfRuns(c) && followRetrying(t, s, out, now)) ? Date.parse(c.at) + FOLLOW_BROKEN_RETRY_MS : followDelayMs(s) && !c ? followDueAt(s, out) : NaN;
     return due > since && due <= now;
   });
 });
@@ -331,21 +355,22 @@ export const settled = (c) => c?.result === 'pass' || c?.result === 'fail' || (u
 export const broken = (c) => c?.result === 'broken';
 // Whether a checker found the step pending because fewer runs had finished than it asks for (runsShort).
 export const shortOfRuns = (c) => c?.result === 'pending' && !!c.runs;
-// Whether a step not settled yet, its record `c`, is still checked again at `now`: FOLLOW_WAIT_MS, or
-// FOLLOW_RUNS_WAIT_MS where it is short of runs, has not passed since it fell due, its code having gone
-// out at `out` (ms).
-export const followRetrying = (s, out, now = Date.now(), c = null) => now - followDueAt(s, out) < (shortOfRuns(c) ? FOLLOW_RUNS_WAIT_MS : FOLLOW_WAIT_MS);
+// Whether step `s` of ticket `t`, not settled yet, is still checked again at `now`: FOLLOW_WAIT_MS, or
+// FOLLOW_RUNS_WAIT_MS where its record is short of runs, has not passed since it fell due, its code having
+// gone out at `out` (ms) and any condition it waits on having held (follow-waits.mjs metAt).
+export const followRetrying = (t, s, out, now = Date.now()) => now - followDueAt(s, out, metAt(t, s)) < (shortOfRuns(checkOf(t, s)) ? FOLLOW_RUNS_WAIT_MS : FOLLOW_WAIT_MS);
 // The steps of `t` a checker owes a run, its code having gone out at `out` (ms): runnable, due
-// (followDueAt), and none recorded yet, or found pending at least FOLLOW_RETRY_MS (short of runs,
-// FOLLOW_BROKEN_RETRY_MS) before `now` while followRetrying, or found broken at least
-// FOLLOW_BROKEN_RETRY_MS before `now`, or unchecked once (the next pass runs it again, once).
+// (followDueAt), waiting on no condition (follow-waits.mjs followHold), and none recorded yet, or found
+// pending at least FOLLOW_RETRY_MS (short of runs, FOLLOW_BROKEN_RETRY_MS) before `now` while
+// followRetrying, or found broken at least FOLLOW_BROKEN_RETRY_MS before `now`, or unchecked once (the
+// next pass runs it again, once).
 export const owedSteps = (t, labels, { now = Date.now(), out }) => (Array.isArray(t?.follow_on) ? t.follow_on : [])
   .filter((s) => {
-    if (followKind(s, labels) !== 'runnable' || !followDue(s, out, now)) return false;
+    if (followKind(s, labels) !== 'runnable' || !followDue(s, out, now) || followHold(t, s, out, now)) return false;
     const c = checkOf(t, s);
     if (broken(c)) return now - Date.parse(c.at) >= FOLLOW_BROKEN_RETRY_MS;
     if (unchecked(c)) return !c.retried;
-    return !c || (followRetrying(s, out, now, c) && !settled(c) && now - Date.parse(c.at) >= (shortOfRuns(c) ? FOLLOW_BROKEN_RETRY_MS : FOLLOW_RETRY_MS));
+    return !c || (followRetrying(t, s, out, now) && !settled(c) && now - Date.parse(c.at) >= (shortOfRuns(c) ? FOLLOW_BROKEN_RETRY_MS : FOLLOW_RETRY_MS));
   });
 
 // ---- the session ---------------------------------------------------------------------------------

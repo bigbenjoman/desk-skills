@@ -5,8 +5,9 @@
 // A ticket's steps are owed a run once its code is out (needs-you.mjs outAt: merged, or promoted for a
 // batch child), each step's own gate holds (needs-you.mjs followGateHeld: an `after: main` step once the
 // default branch has its merge), the step is due (follow-steps.mjs followDelayMs after the code went
-// out) and the pass has made its review's post-merge criteria into steps. A step a checker found pending
-// is checked again while followRetrying. One checker per ticket at a time, for every step it owes; its record (follow_run) stays on the
+// out), any condition it waits on has held (follow-waits.mjs) and the pass has made its review's post-merge
+// criteria into steps. A step a checker found pending is checked again while followRetrying. One checker
+// per ticket at a time, for every step it owes; its record (follow_run) stays on the
 // ticket until a pass reads how it ended.
 //
 // The snapshot:
@@ -47,4 +48,4 @@ export function decideFollowSteps(s) {
 // once it is due (followDueSince).
 export const followAwaits = (s) => Object.values(s.tickets).some((t) => t.follow_run
   || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels) === 'runnable' && ((unchecked(checkOf(t, x)) && !checkOf(t, x).retried)
-    || (checkOf(t, x)?.result === 'pending' && !shortOfRuns(checkOf(t, x)) && followDue(x, s.out.get(t.key), s.now) && followRetrying(x, s.out.get(t.key), s.now))))));
+    || (checkOf(t, x)?.result === 'pending' && !shortOfRuns(checkOf(t, x)) && followDue(x, s.out.get(t.key), s.now) && followRetrying(t, x, s.out.get(t.key), s.now))))));

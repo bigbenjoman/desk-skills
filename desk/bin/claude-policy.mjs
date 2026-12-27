@@ -23,6 +23,18 @@ export const NO_FILE_MENTIONS = Object.freeze({ CLAUDE_CODE_DISABLE_FILE_MENTION
 export const asText = (text) => text.replace(/@/g, '@ ');
 export const outsideText = (text) => (text.includes('@') ? `${asText(text)}\n\n(In the text above, each at sign has had a space put after it. Leave that space out wherever you write the same text.)` : text);
 const competing = /^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$|OPENAI_API_KEY$)/;
+// `env` without what could point a claude at another model, account or endpoint, or tell it that it runs
+// inside another Claude session.
+export const withoutCompeting = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => !competing.test(name)));
+// Whether the models a finished call reported (its result's modelUsage names, `ran`) are not the one it
+// was asked for: on a Claude login the family `want`, beside no other but Haiku, which the CLI runs for
+// its own small calls; on an endpoint (`exact`), whose every request names one model, `want` alone. A call
+// that `answered` without reporting `want` is not confirmed; one that failed may have stopped before it ran.
+const HELPER = 'haiku';
+export function otherModel(ran, want, { exact = false, answered = true } = {}) {
+  const asked = (m) => (exact ? m === want : claudeModel(m) === want);
+  return (answered && !ran.some(asked)) || ran.some((m) => !asked(m) && (exact || claudeModel(m) !== HELPER));
+}
 // True for a variable fixedClaude itself sets on every call, at a value it could have set.
 export const ownModelVar = (name, value) => (name === 'ANTHROPIC_DEFAULT_FABLE_MODEL' ? value === NO_MODEL
   : name === 'CLAUDE_CODE_SUBAGENT_MODEL' && CLAUDE_FAMILIES.includes(value));
@@ -108,7 +120,7 @@ export function fixedClaude(args, env = process.env) {
   }
   if (!out.includes('-p') && !out.includes('--print')) reject();
   if (!settings || typeof settings !== 'object' || Array.isArray(settings) || settings.fallbackModel || settings.fallbackModels || settings.modelOverrides) reject();
-  const kept = Object.fromEntries(Object.entries(env).filter(([name]) => !competing.test(name)));
+  const kept = withoutCompeting(env);
   const aliases = {
     ANTHROPIC_DEFAULT_FABLE_MODEL: NO_MODEL,
     CLAUDE_CODE_SUBAGENT_MODEL: model,
