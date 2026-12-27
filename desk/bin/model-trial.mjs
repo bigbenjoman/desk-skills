@@ -30,13 +30,13 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { armEnv, armOrder, both, keyPaths, parseArgs as benchArgs, ranAt, runKey, secretDenies, spendGuard } from './bench.mjs';
+import { armEnv, armOrder, both, keyPaths, modelRefusal, onFamily, parseArgs as benchArgs, ranAt, runKey, secretDenies, spendGuard } from './bench.mjs';
 import { runCodex, codexRefusal } from './bench-arm3.mjs';
 import { endpointArms } from './bench-endpoint.mjs';
 import { gitOut, promptFrom, stored, taskInputs } from './bench-pr-text.mjs';
 import * as Q from './bench-quota.mjs';
 import { loadPlans, meanScore, readJoined } from './bench-report.mjs';
-import { claudeModel, fixedClaude } from './claude-policy.mjs';
+import { fixedClaude } from './claude-policy.mjs';
 import { readCatalog } from './codex-catalog.mjs';
 import { configuredRepos, endpointModelWhy, parseConfigFile, queueFile, repoConfigDir, repoRoot, slugOf, stateDir, worktreesDir } from './desk-env.mjs';
 import { grounded, namedSuite } from './diagnose.mjs';
@@ -243,9 +243,7 @@ export function runPolicyClaude(task, arm, wt, settings, opts, dir, { env = armE
   const p = spawnSync('claude', call.args, { cwd: wt, env: call.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout * 1000, killSignal: 'SIGKILL', maxBuffer: 256 << 20 });
   const stdout = String(p.stdout ?? '');
   writeFileSync(join(dir, 'transcript.jsonl'), stdout);
-  const ran = ranAt(stdout);
-  const run = { ...readRun({ ...p, stdout }, opts.timeout), tokens: logTokens(stdout), ranAt: ran };
-  return ran.model && claudeModel(ran.model) !== call.model ? { ...run, ok: false, why: `it ran on ${ran.model}, not ${arm.model}` } : run;
+  return onFamily({ ...readRun({ ...p, stdout }, opts.timeout), tokens: logTokens(stdout), ranAt: ranAt(stdout) }, stdout, call.model, arm.model);
 }
 
 const replyOf = (arm, run, dir) => (arm.runner === runCodex ? readFileSync(join(dir, 'last-message.txt'), 'utf8') : run.reply);
@@ -299,8 +297,8 @@ export function runTrial(o, { root = repoRoot(), log = () => {} } = {}) {
   const named = o.rest.includes('--arm') ? [] : defaultArms(readCatalog({ CODEX_HOME: Q.accountFor('codex', env).login.dir }));
   const opts = benchArgs(['--tasks', o.out, ...o.rest, ...named.flatMap((a) => ['--arm', a])]);
   const codex = (a) => Q.armVendor(a) === 'codex';
-  const bad = opts.arms.find((a) => Q.armVendor(a) === 'claude' && !claudeModel(a.model));
-  if (bad) throw new Error(`refusing to start: arm ${bad.name}'s model ${bad.model} is not opus, sonnet or haiku`);
+  const bad = opts.arms.map((a) => (a.model ? modelRefusal(a) : `arm ${a.name} names no model`)).find(Boolean);
+  if (bad) throw new Error(`refusing to start: ${bad}`);
   const arms = endpointArms(opts.arms.map((a) => (codex(a) ? { ...a, runner: runCodex, sandbox: 'read-only', config: [] } : a)), resolve(opts.providers ?? providersPath()));
   const refused = arms.filter(codex).map((a) => codexRefusal(a, env)).find(Boolean);
   if (refused) throw new Error(`refusing to start: ${refused}`);

@@ -67,6 +67,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { FILE_SAFE, USD, claudeArgs, readRun, readTasks } from './skill-eval.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { logTokens } from './worker-cost.mjs';
 import { runItem } from './baseline.mjs';
 import { nearestDir, takesFiles } from './test-scope.mjs';
@@ -214,12 +215,7 @@ export function fixedCall(args, env, file) {
 // event or a reply of the main session names another family's model, or where no model is named.
 export function onFamily(run, transcript, family, asked) {
   const { model } = ranAt(transcript);
-  const names = [model];
-  for (const line of transcript.split('\n')) {
-    let d;
-    try { d = JSON.parse(line); } catch { continue; }
-    if (d?.type === 'assistant' && !d.parent_tool_use_id) names.push(d.message?.model);
-  }
+  const names = [model, ...jsonEvents(transcript).filter((d) => d.type === 'assistant' && !d.parent_tool_use_id).map((d) => d.message?.model)];
   const other = names.find((m) => m && m !== '<synthetic>' && claudeModel(m) !== family);
   if (other) return { ...run, ok: false, why: `it ran on ${other}, not ${asked ?? family}` };
   return run.ok && !model ? { ...run, ok: false, why: `the session's log names no model, so it cannot be told to have run on ${asked ?? family}` } : run;
