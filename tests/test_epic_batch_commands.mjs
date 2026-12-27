@@ -65,7 +65,9 @@ const SHARED = {
     'queue.mjs admit', 'intake.mjs forget', 'intake.mjs admit', 'intake.mjs push', 'merge-driver.sh --all-batches',
     // The Sentry register is the supervisor's own: its watcher runs in the standing batch's tick, and
     // the digest prints `clear` with that state pinned, so an epic's batch never runs it.
-    'sentry-watch.mjs clear'],
+    'sentry-watch.mjs clear',
+    // A lever and the pairs it is judged on are the repo's, whichever batch admits.
+    'levers.mjs decide', 'admission-model.mjs status'],
 };
 const verb = (c) => /([\w.-]+\.(?:mjs|sh)|desk-env)[ \t]+([\w-]+)/.exec(c)?.slice(1).join(' ') ?? c;
 const untwinned = (text, exempt = []) => {
