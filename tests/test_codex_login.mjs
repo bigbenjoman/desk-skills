@@ -2,7 +2,7 @@
 // one their review started on, and never move to another login)
 // layer: L2
 // budget: 75 DS-1989 (30 CPU s locally with the Claude and Go reviewers' calls, and a PR run's p90 is about twice a local run, so ~60 s, x 1.2)
-// covers: desk/bin/codex-login.mjs desk/bin/desk-codex.mjs desk/bin/review-wait.mjs desk/bin/codex-catalog.mjs
+// covers: desk/bin/codex-login.mjs desk/bin/desk-codex.mjs desk/bin/claude-reviewer.mjs desk/bin/codex-exec.mjsdesk/bin/review-wait.mjs desk/bin/codex-catalog.mjs
 // A scratch HOME with ~/.codex and folders under ~/.codex-logins, each with its own rollout log in the
 // shape Codex writes, and a fake codex on PATH that records the CODEX_HOME each call ran under. A folder
 // holding a `signed-out` file fails `codex login status`, and one holding `at-limit` fails each call as
@@ -68,13 +68,22 @@ const env = () => {
 const read = (f) => (existsSync(join(T, f)) ? readFileSync(join(T, f), 'utf8') : null);
 const count = (f) => (read(f) ?? '').split('\n').filter(Boolean).length;
 let asWorker = false, extraEnv = {};
-const codex = (...args) => {
+const call = (script, args, own = {}) => {
   for (const f of ['calls', 'statuses', 'codex-home']) rmSync(join(T, f), { force: true });
-  const r = spawnSync('node', [SCRIPT, ...args], { env: { ...env(), ...(asWorker ? { DESK_AUTOPILOT_WORKER: '1' } : {}), ...extraEnv }, encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync('node', [script, ...args], { env: { ...env(), ...own, ...(asWorker ? { DESK_AUTOPILOT_WORKER: '1' } : {}), ...extraEnv }, encoding: 'utf8', timeout: 30000 });
   const on = r.stderr.match(/on Codex login ([^\s,]+)/)?.[1] ?? null;
   const sub = r.stderr.match(/on subscription (.+)$/m)?.[1] ?? null;
   const until = r.stderr.match(/waits until (\S+)$/m)?.[1] ?? null;
   return { status: r.status, out: r.stdout, err: r.stderr, on, sub, until, home: read('codex-home'), calls: count('calls'), statuses: count('statuses') };
+};
+const codex = (...args) => call(SCRIPT, args);
+// The review form a review calls with the codex lever off, on the same config with no lever on.
+const leverOff = (...args) => {
+  const off = join(T, 'config-off.md');
+  writeFileSync(off, readFileSync(CFG, 'utf8').replace(/(\| Phase 0 levers \| `none` \|) `codex` \|/, '$1 `none` |'));
+  rmSync(join(T, 'claude-calls'), { force: true });
+  const r = call(join(root, 'desk', 'bin', 'codex-exec.mjs'), ['review', ...args], { DESK_CONFIG: off });
+  return { ...r, claude: count('claude-calls') };
 };
 // A new review: the subscription the last review's probe recorded is forgotten.
 const newReview = () => rmSync(join(T, 'state', 'codex-review'), { recursive: true, force: true });
@@ -253,6 +262,27 @@ commit('RESOLVED-BOTH\n', 'merge main');
 r = codex('finder', '--cd', MG, '--base', 'main', 'Find bugs');
 t('DS-1989 AC1 the finder runs on claude, given the branch\'s diff and commits as files',
   [r.status, r.calls, claudeArgv().some((l) => /^- \S+branch\.diff: the output of `git diff main\.\.\.HEAD`/.test(l)), read('claude-commits').includes('RESOLVED-BOTH'), read('claude-commits').includes('    merge main')], [0, 0, true, true, true]);
+// DS-2045 AC1: with the codex lever off, the review form's calls run there too.
+const REFUSED = join(T, 'state', 'codex-policy-refusal.json');
+writeFileSync(REFUSED, JSON.stringify({ policy: 'codex-exec.mjs', why: 'w', text: 't' }));
+r = leverOff('--cd', MG, '--base', 'main', 'Find bugs');
+t('DS-2045 AC1 lever off: the finder runs on the pinned Claude login at the finder\'s effort, codex not run',
+  [r.status, r.out, r.calls, r.claude, read('claude-dir'), pairOf('--model'), pairOf('--effort'), pairOf('--tools')], [0, 'CODEX_OK\n', 0, 1, CL, 'opus', 'medium', 'Read,Grep,Glob']);
+t('DS-2045 AC1 lever off: it is given the branch\'s diff and commits as files',
+  [claudeArgv().some((l) => /^- \S+branch\.diff: the output of `git diff main\.\.\.HEAD`/.test(l)), read('claude-commits').includes('RESOLVED-BOTH')], [true, true]);
+t('DS-2045 AC1 lever off: it names the subscription, the vendor the verdict records and the models that ran',
+  [r.sub, /^codex-exec: vendor claude$/m.test(r.err), /^codex-exec: model confirmed: claude-opus-9-1 and claude-haiku-9$/m.test(r.err)], ['#2 Claude Ultra', true, true]);
+t('DS-2045 lever off: a refusal an earlier review recorded no longer stands', existsSync(REFUSED), false);
+r = leverOff('Refute this: a.ts:1');
+t('DS-2045 AC1 lever off: the refuter runs there at the refuter\'s effort, its prompt as given',
+  [r.status, r.out, r.calls, r.claude, pairOf('--effort'), claudeArgv().slice(-2), /^codex-exec: vendor claude$/m.test(r.err)], [0, 'CODEX_OK\n', 0, 1, 'low', ['--', 'Refute this: a.ts:1'], true]);
+t('DS-2045 AC1 lever off: its tools may not read any login\'s credentials, desk\'s tokens or an env file', denied(...CREDS, ...PRIVATE).every(Boolean), true);
+writeFileSync(join(T, 'claude-ran'), '{"claude-sonnet-9":{}}');
+r = leverOff('x');
+t('DS-2045 lever off: a call that ran another model has failed, exit 77, with no answer', [r.status, r.out, r.calls, r.err.includes('(record the seat as died, "ran claude-sonnet-9, not opus")')], [77, '', 0, true]);
+rmSync(join(T, 'claude-ran'));
+r = leverOff('--codex-only', 'x');
+t('DS-2045 a call for Codex alone runs on neither, exit 78, and is no fault to list', [r.status, r.out, r.calls, r.claude, existsSync(REFUSED)], [78, '', 0, 0, false]);
 // DS-1989 AC4: a call that ran another model, or reported none, has failed, whatever it answered.
 for (const [name, ran, said] of [['Fable', '{"claude-fable-9":{}}', 'claude-fable-9'], ['Fable beside the model asked for', '{"claude-opus-9-1":{},"claude-fable-9":{}}', 'claude-opus-9-1 and claude-fable-9'],
   ['another allowed family beside it', '{"claude-opus-9-1":{},"claude-sonnet-9":{}}', 'claude-opus-9-1 and claude-sonnet-9'], ['the helper alone', '{"claude-haiku-9":{}}', 'claude-haiku-9'],
@@ -268,6 +298,9 @@ for (const [status, why] of [['429', 'answered that it is at its usage limit (HT
   writeFileSync(join(T, 'claude-status'), status);
   r = codex('refuter', 'x');
   t(`DS-1989 AC5 an account answering ${status}: exit 76, the review waits, codex is not run`, [r.status, r.calls, r.err.includes(`the review waits: #2 Claude Ultra, ${why}`)], [76, 0, true]);
+  const off = leverOff('x');
+  t(`DS-2045 AC3 lever off: so does the review form's call answered ${status}, with the same question to park with`,
+    [off.status, off.out, off.calls, off.err.match(/codex-exec: (park question: .+)$/m)?.[1]], [76, '', 0, r.err.match(/desk-codex: (park question: .+)$/m)?.[1]]);
 }
 rmSync(join(T, 'claude-status'));
 const claudeQ = r.err.match(/^desk-codex: park question: (.+)$/m)?.[1] ?? '';
@@ -276,6 +309,8 @@ writeFileSync(join(CL, 'signed-out'), '');
 newReview();
 r = codex('probe');
 t('DS-1279 AC3 a signed-out Claude reviewer: exit 76 before any call, and codex is not run', [r.status, r.calls, /acme__widgets's reviewer pin, #2 claude rev, is not signed in/.test(r.err)], [76, 0, true]);
+r = leverOff('x');
+t('DS-2045 AC3 lever off: exit 76 too, and nothing runs on codex or another Claude login', [r.status, r.calls, r.claude, /codex-exec: the review waits: .*#2 claude rev, is not signed in/.test(r.err)], [76, 0, 0, true]);
 rmSync(join(CL, 'signed-out'));
 // A Claude reviewer pinned to an account (multi-account mode) signed in to another: it waits, and no
 // diff goes through that other account; signed in to its own, it reviews.
@@ -294,6 +329,8 @@ writeFileSync(SUBS, readFileSync(SUBS, 'utf8').replace(/(\| claude \| rev .*\| )
 newReview();
 r = codex('probe');
 t('DS-1989 AC5 a Claude reviewer set off: exit 76, the review waits, and codex is not run', [r.status, r.calls, /#2 claude rev, is off \(desk-env logins set claude rev unused\)/.test(r.err)], [76, 0, true]);
+r = leverOff('x');
+t('DS-2045 AC3 lever off: a Claude reviewer set off waits too', [r.status, r.calls, r.claude, /the review waits: .*#2 claude rev, is off/.test(r.err)], [76, 0, 0, true]);
 // An OpenCode Go reviews default with no model reviews on nothing, not on Codex.
 newReview();
 writeFileSync(SUBS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | codex-2 | ${dir('codex-2')} | default |\n| opencode-go | go7 | ${join(H, 'go7.key')} | unused |\n\n| Reviews default |\n|---|\n| opencode-go go7 |\n`);
@@ -302,6 +339,8 @@ t('DS-1989 AC5 a Go reviews default with no model: exit 76, the review waits, an
 writeFileSync(SUBS, `${readFileSync(SUBS, 'utf8')}\n## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| go7 | - | Go | opencode-go/kimi-k3.1-pro |\n`);
 r = codex('refuter', 'x');
 t('DS-1279 AC3 a Go reviews default with no key: the review waits, and codex is not run', [r.status, r.calls, /the reviews default, #2 opencode-go go7, has no key desk can use/.test(r.err)], [76, 0, true]);
+r = leverOff('x');
+t('DS-2045 AC3 lever off: a Go reviews default with no key waits too', [r.status, r.calls, r.claude, /the review waits: .*#2 opencode-go go7, has no key desk can use/.test(r.err)], [76, 0, 0, true]);
 // DS-1989 AC2: with its key in place, every call runs through worker-endpoint.mjs and its proxy on that
 // key and model. The usage read finds nothing listening, so no request leaves this computer.
 {
@@ -328,6 +367,13 @@ t('DS-1279 AC3 a Go reviews default with no key: the review waits, and codex is 
   t('DS-1989 AC2 on that subscription\'s key, its spend on its own ledger lines', [spent.keyFile, spent.model, spent.subscription], [join(H, 'go7.key'), 'opencode-go/kimi-k3.1-pro', true]);
   t('DS-1989 AC2 behind the proxy, in a session of its own, its key and every login\'s credentials kept from its tools',
     [/^http:\/\/127\.0\.0\.1:\d+ desk-endpoint-/.test(read('claude-reach')), read('claude-nested'), ...denied(join(H, 'go7.key'), join(DEFAULT, 'auth.json'), join(dir('codex-2'), 'auth.json'))], [true, 'unset unset', true, true, true]);
+  for (const [role, args] of [['finder', ['--cd', MG, '--base', 'main', 'Find bugs']], ['refuter', ['Refute this: x']]]) {
+    r = leverOff(...args);
+    const line = readFileSync(join(usage, 'bench-quota.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+    t(`DS-2045 AC2 lever off: the ${role} runs on the Go subscription's model with its key, and codex is not run`,
+      [r.status, r.out, r.calls, r.claude, pairOf('--model'), line.keyFile, /^codex-exec: vendor opencode-go$/m.test(r.err)], [0, 'CODEX_OK\n', 0, 1, 'kimi-k3.1-pro', join(H, 'go7.key'), true]);
+    if (r.status) console.log(r.err);
+  }
   writeFileSync(join(T, 'claude-ran'), '{"kimi-k3.1-pro":{},"glm-5.3":{}}');
   r = made('refuter', 'x');
   t('DS-1989 AC4 a Go call that ran another model beside its own has failed', [r.status, r.out, r.calls, /not kimi-k3\.1-pro/.test(r.err)], [77, '', 0, true]);
