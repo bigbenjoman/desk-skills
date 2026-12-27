@@ -140,7 +140,7 @@ u.used += 0.001; fs.writeFileSync(process.env.STUB_USAGE, JSON.stringify(u));
 const seen = look(process.cwd());
 const settings = JSON.parse(fs.readFileSync(val('--settings'), 'utf8'));
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'claude', prompt, args: a, ...seen, permissions: settings.permissions }) + '\\n');
-say({ type: 'system', subtype: 'init', model: 'claude-opus-stub' });
+say({ type: 'system', subtype: 'init', model: process.env.STUB_RAN || 'claude-opus-9-9' });
 say({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01, modelUsage: { m: { inputTokens: 10, outputTokens: 20, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 } },
   result: 'FINDING\\nseverity: P1\\nfile: src.txt:5\\ntitle: unguarded\\ndetail: d\\nevidence: e\\nsuggested_fix: none\\n\\nFINDING\\nseverity: P2\\nfile: src.txt:28\\ntitle: unrelated worry\\ndetail: d\\nevidence: e\\nsuggested_fix: none\\n\\nFILES READ: src.txt\\n' });
 `);
@@ -246,10 +246,11 @@ t('a seeded task stays frozen', JSON.parse(readFileSync(seedFile, 'utf8')).marke
 r = run(['seed', '--tasks', setFile, '--findings', csv, '--rewrite']);
 t('--rewrite seeds again', JSON.parse(readFileSync(seedFile, 'utf8')).marker, undefined);
 
-// The real Claude benchmark guard refuses before calling its fake CLI.
-const heldOut = join(dir, 'out-held');
-r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', heldOut, '--seed', '3', '--timeout', '3'], { NODE_OPTIONS: '' });
-t('DS-1856 the unqualified Claude benchmark stays held', `${calls('claude').length} ${Object.values(results(heldOut)).filter((x) => x.arm === 'current' && /fixed non-Fable model cannot be verified/.test(x.why)).length}`, '0 2');
+// A current seat whose session ran on another family is failed, and none of its findings are kept.
+const otherOut = join(dir, 'out-other');
+r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', otherOut, '--seed', '3', '--timeout', '3'], { STUB_RAN: 'claude-sonnet-9-9' });
+t('DS-2004 AC2 a current seat that ran on another family is failed, naming both models', Object.values(results(otherOut)).filter((x) => x.arm === 'current').map((x) => `${x.status} ${x.findings.length} ${x.why}`).join('; '),
+  Array(2).fill('failed 0 it ran on claude-sonnet-9-9, not opus').join('; '));
 
 // A run: the current seat hits the seed and raises an unmatched finding; Codex misses on one task and hangs on the other.
 const out = join(dir, 'out');
@@ -275,6 +276,7 @@ t('the current seat runs Opus with the finder prompt, by file', `${of(cl).args[o
 t('the current seat sends no inline system prompt', of(cl).args.includes('--append-system-prompt'), false);
 t('the Codex seat is read-only', of(cx).args[of(cx).args.indexOf('--sandbox') + 1], 'read-only');
 const one = res['one.codex'], oneC = res['one.current'], hang = res['hang.codex'];
+t('DS-2004 AC4 the current seat gives a result, recording the model that ran', `${oneC.status} ${oneC.ran_at.model}`, 'reviewed claude-opus-9-9');
 t('AC3 the current seat found the seed', JSON.stringify(scoreFindings(oneC.seeds, oneC.findings).found), '["seed-1"]');
 t('AC3 the Codex seat missed it', JSON.stringify(scoreFindings(one.seeds, one.findings).found), '[]');
 t('AC5 the verdict is read from the captured last message, not the progress', `${one.verdict} ${one.verdict_from}`, 'clean last-message.txt');

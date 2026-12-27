@@ -78,6 +78,11 @@ relative to the file:
 `hidden_tests.run` (default: every file) names the files handed to the test command; the rest,
 such as fixtures, are only copied in.
 
+A Claude arm's model must be `opus`, `sonnet` or `haiku`, or a version of one. The bench runs the
+newest model of that family whichever version the arm names, and `ran_at` records the one that ran. An
+arm on Fable, or on a Claude model of no such family, is stopped before its account is read. A session
+whose log names a model of another family, or no model, is a failed run and is never scored.
+
 The bench spends at most a set share of each weekly allowance and always leaves a reserve for your own
 work. Before each run it reads the weekly use of the account the run will spend: for Claude, a usage
 probe on that login; for an arm on a GPT or Codex model, the signed-in Codex login's session logs.
@@ -384,7 +389,8 @@ with every paragraph an earlier file already holds dropped. Each pack run keeps 
 and its run key hashes it, so a changed skill file is a new run. The baseline arm keeps the name an
 earlier run gave it (`--baseline-arm`, default `opus`), so its stored results are reused rather than
 paid for again. The model is part of a run's key, so give `--model` the model the stored runs named:
-the DS-535 baseline ran as `claude-opus-5-5`, which `opus` does not reuse. No arm may read the skills folder. `bench-report.mjs` then puts the two side by side:
+the DS-535 baseline ran as `claude-opus-5-5`, which `opus` does not reuse. A new run under that name
+is still on the newest Opus, so compare each side's `ran_at` before trusting the pair. No arm may read the skills folder. `bench-report.mjs` then puts the two side by side:
 
 ```
 node ~/.claude/desk/bin/bench-arm-pack.mjs --tasks <tasks.json> --max-budget-usd <usd> [--total-budget-usd 5] \
@@ -442,8 +448,8 @@ lost and no fewer tasks accepted. A line is lost when the model was not shown it
 of its own, as often as it was printed: one past the 24,000 characters is, and so is one `rtk` rewrites.
 Each treatment reads met, not met, or insufficient evidence (fewer than 12 pairs, nothing treated, no
 failing command among them, a failed command in a format whose lost lines cannot be counted, or a pair
-whose sessions did not both name the same model: an alias such as `opus` can change meaning between a
-stored baseline and a new run, so name the full model in `--model`). Nothing is adopted from it. The
+whose sessions did not both name the same model: a new run is on the newest model of its family, so a
+baseline stored before a new version came out has to be run again). Nothing is adopted from it. The
 tasks are whole implementation tasks, not Stage 4b sessions, so only the replay speaks for Stage 4b.
 `report` prints it again without running anything:
 
@@ -497,13 +503,8 @@ everything in the Codex login's folder but its `AGENTS.md`, `AGENTS.override.md`
 comparable: the report lists it as not run, it gets no blind sheet, any blind score it has counts
 nowhere, and the next bench runs it again. Score that new run on sheets exported to a new `--dest`.
 
-`--fable` adds a fifth side, `fable`, on Claude Fable. Before you use it, confirm usage credits are
-switched off in the settings of every Claude account desk signs in with. A headless request that
-would bill them goes through without asking, so the side also checks for itself: it probes each
-login, and refuses before anything runs unless every login's newest reading shows overage rejected
-for a reason other than `out_of_credits`, naming any login that does not and its reading. It checks
-again before each Fable run. A run whose log records `isUsingOverage` is ended, no further Fable run
-starts, and the task and account are printed and listed in the report:
+`--fable`, which asks for a fifth side on Claude Fable, is refused before anything runs: no desk
+session may run on Fable.
 
 ```
 node ~/.claude/desk/bin/bench-arm3.mjs --tasks <tasks.json> --max-budget-usd <usd> [--total-budget-usd 5] \
