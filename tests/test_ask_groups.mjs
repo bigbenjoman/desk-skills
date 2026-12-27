@@ -84,6 +84,15 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
   t('a member names the repo whose map has it as a root', [m?.repos, m?.map], [['acme__web'], 'acme__app']);
 }
 
+{
+  // Tickets parked until a named account reviews a PR.
+  const on = (pr, since) => ({ state: 'parked', park: { question: 'Wait for the review', since, clears_when: { kind: 'pr-reviewed', pr, login: 'agent-pullbot' } } });
+  const old = '2026-12-19T10:00:00.000Z';
+  t('DS-2022 AC2 a review a day late is one ask of the person, however many tickets wait on it', list(batch({ 'R-1': on(7, old), 'R-2': on(7, old) })).groups.map((g) => [g.who, askLines(g)]), [[null, [
+    'chase agent-pullbot\'s review of #7. It lets 2 tickets start. Recommended: ask for each review, which must be of the PR\'s latest commit, then answer waiting "<whom you asked>".']]]);
+  t('DS-2022 AC2 negative control: one under a day old is no ask', list(batch({ 'R-1': on(7, '2026-12-20T10:00:00.000Z') })).groups, []);
+}
+
 // ---- AC2: numbered, most valuable first, each with a recommendation
 {
   const l = list(batch({ 'A-1': asks('Which colour?', '2026-12-19T10:00:00.000Z'), 'A-2': asks('Check it on a real phone.'), 'A-3': asks('Needs a phone session.'), 'H-1': held('A-2'), 'H-2': held('A-3') }), { items: ['A-1', 'A-2', 'A-3'].map((key) => ({ r: { slug: 'acme__app', batch: null }, t: { key }, kind: 'parked', actions: [['resume'], ['not-now']] })) });

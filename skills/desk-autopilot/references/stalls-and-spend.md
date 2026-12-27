@@ -193,6 +193,18 @@ and dollars of rounds whose fingerprint matches an earlier round on the same PR.
 fingerprint is listed as unknown, never as unique, and fingerprints of two versions never match. It is
 read-only, and nothing in a review reads a fingerprint.
 
+**What later rounds would have missed with fewer seats** is `node ~/.claude/desk/bin/rereview-seats-report.mjs
+[--days <n>]`: from round 2 the whole panel still runs, and each round records which confirmed P0s and
+P1s only the seats a smaller panel leaves out raised. It prints the complete rounds, the misses by seat
+and those seats' tokens, and changes no review.
+
+**What a later round would miss if it read only the fixes around a clean base merge** is
+`node ~/.claude/desk/bin/review-range-replay.mjs [--days <n>]` (21 by default): each past round that read
+the whole branch, with its fix spans beside that range and the confirmed P0s and P1s outside them, or why
+it needs the whole branch. A round or finding whose records do not match exactly is counted apart. Finding
+nothing outside the spans does not show the shorter range is safe. It is read-only, and live reviews
+pick their range as before.
+
 **What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
 `--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
 caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`. It also counts the

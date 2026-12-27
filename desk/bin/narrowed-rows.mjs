@@ -10,7 +10,7 @@ import * as E from './desk-env.mjs';
 import { OUTAGE_HOLD_FILE, outageHoldAt } from './fix-tries.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { CLASSES, answerOf } from './standing.mjs';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 // How the note on a §3 row desk fills in at `no` starts its reason (drift-asks.mjs considered).
@@ -30,9 +30,9 @@ const DOES = {
 // each at yes.
 export function narrowedRows(config) {
   if (!config || !existsSync(config)) return [];
-  const text = readFileSync(config, 'utf8'), parsed = E.parseConfigFile(config);
+  const parsed =E.parseConfigFile(config);
   const at = (id) => E.permissionOrUnset(id, parsed);
-  return Object.entries(CLASSES).filter(([, c]) => !c.prod && at(c.row) === 'no' && E.rowCell(text, '3', c.row)?.includes(OLD_NOTE)).flatMap(([cls, c]) =>
+  return Object.entries(CLASSES).filter(([, c]) => !c.prod && at(c.row) === 'no' && E.rowCell(config, c.row)?.includes(OLD_NOTE)).flatMap(([cls, c]) =>
     (answerOf(cls, { orUnset: (id) => (id === c.row ? null : at(id)) }).answer === 'yes' ? [{ cls, row: c.row, older: c.legacy }] : []));
 }
 

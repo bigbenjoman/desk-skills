@@ -317,6 +317,7 @@ const RECOMMENDED = {
   staging: { what: 'check them in one session on staging', verb: 'done', words: SAW },
   production: { what: 'look at production once for all of them' },
   approve: { what: 'approve them on GitHub in one go', verb: 'waiting', words: '<who approves>' },
+  chase: { what: 'ask for each review, which must be of the PR\'s latest commit', verb: 'waiting', words: '<whom you asked>' },
   merge: { what: 'merge them on GitHub in one go' },
   signin: { what: 'sign in to each in one sitting' },
   release: { what: 'let them all start', verb: 'start' },
@@ -357,9 +358,9 @@ const WORDS = { done: 'Done.', approve: 'Approved.' };
 const OFFERED = ['done', 'approve', 'waiting', 'answer', 'resume', 'requeue', 'start', 'reject'];
 // The codes an approval answers, where no member's own item takes one by that name.
 const APPROVALS = ['signoff', 'prod', 'priced'];
-// The ones it offers of those on the asks of this list alone, not-now apart: who owns production is a name, and a
-// Dependabot PR leaves the list once GitHub shows it merged or closed.
-const LONE_ANSWERS = { 'prod-owner': ['answer'], bump: [], 'bump-review': [] };
+// The ones it offers of those on the asks of this list alone, not-now apart: who owns production is a name, a
+// Dependabot PR leaves the list once GitHub shows it merged or closed, and a review to chase once it is in.
+const LONE_ANSWERS = { 'prod-owner': ['answer'], bump: [], 'bump-review': [], chase: ['waiting'] };
 const OWNER_NAME = { verb: 'answer', words: '"me", or the name of who does' };
 // Whether `was`, member `m`'s answer, put it off until a time now past. An item has a deadline of its own in the
 // not-now register, so this is for a member that has none.
