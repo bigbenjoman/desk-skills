@@ -351,6 +351,12 @@ export function forgetTries(ctx, n, head, checks) {
     catch (e) { if (e.code !== 'ENOENT') ctx.out.push(`undraft: PR #${n}: the tries of ${checks.join(', ')} while its runner was offline could not be cleared (${e.message}), so they still count`); }
   }
 }
+// The undraft step's handlers for a draft's reruns and cancels, and for the tries of either to drop.
+export const rerunHandlers = (ctx) => ({
+  'rerun-draft': (a) => rerunDraft(ctx, a.t, a.pr, a.head, a.c),
+  'forget-tries': (a) => forgetTries(ctx, a.pr, a.head, a.checks),
+  cancel: (a) => cancelStuck(ctx, a.t, a.pr, a.head, a.c, a.rec),
+});
 
 // A review's inline comments as fix-tries.mjs inlineFindings reads them, by the review's GraphQL node
 // id (gh pr view's `id`), as { comments } or { comments: null, error }. The review is on PR `pr` of ticket `key`.
