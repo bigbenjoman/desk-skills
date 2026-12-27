@@ -11,20 +11,24 @@
 // passed at least NEEDED times. The kept tasks go to calibrated/v<n>.json beside the task set, a task set
 // itself, with the ones left out and why. A version is never rewritten: a calibration that comes out
 // different saves the next one. A try that failed (timed out, errored) is not a pass. Where a budget or
-// the quota guard stopped it before every try, nothing is saved, and the same command goes on from there.
+// the quota guard stopped it before every try, nothing is saved, and the command without --fresh goes on
+// from there.
 //
 // `compare` runs Opus afresh beside the arms given, once per task, all on the one version: calibration's
 // own runs chose the tasks, so they would flatter Opus. A set changed since it was saved is refused, and
 // one with fewer than MIN_TASKS tasks runs nothing, its report saying the bench cannot judge.
 //
-// Each calibration (calibrated/runs-<n>/) and comparison (calibrated/compare-v<n>-<arms>-<n>/) has a folder
-// of its own. The same command goes on in the newest, reusing its scored runs; --fresh starts another.
-// Neither writes to the results file the levers gate reads (bench-report.mjs writeReport).
+// Each calibration (calibrated/runs-<digest>-<n>/, the digest of its tasks and their hidden tests) and
+// comparison (calibrated/compare-v<version>-<digest>-<n>/, the digest of its arms) has a folder of its own.
+// The same command goes on in the newest, reusing its scored runs; --fresh starts another. Neither writes
+// to the results file the levers gate reads (bench-report.mjs writeReport).
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { loadBenchTasks, parseArgs as benchArgs, runBench } from './bench.mjs';
+import { codexRefusal, runCodex } from './bench-arm3.mjs';
+import { armVendor } from './bench-quota.mjs';
 import { MIN_TASKS, calibrationOf, writeReport } from './bench-report.mjs';
 
 const USAGE = `usage: bench-calibrate.mjs run --tasks <tasks.json> --max-budget-usd <usd> [--total-budget-usd <usd>] [--timeout <seconds>] [--seed <n>] [--fresh]
@@ -50,7 +54,8 @@ export function parseArgs([cmd, ...argv]) {
   const o = benchArgs([...rest, '--arm', `${OPUS}=${OPUS}:${EFFORT}`]);
   const bare = o.arms.find((a) => !a.model);
   if (bare) throw new Error(`--arm ${bare.name}: name its model, as <name>=<model>[:<effort>]`);
-  return { ...o, arms: o.arms.map((a) => ({ ...a, effort: a.effort ?? EFFORT })), ...own };
+  const codex = { runner: runCodex, refuse(env) { return codexRefusal(this, env); } };
+  return { ...o, arms: o.arms.map((a) => ({ ...a, effort: a.effort ?? EFFORT, ...(armVendor(a) === 'codex' ? codex : {}) })), ...own };
 }
 
 // The newest numbered folder or file `<prefix><n><suffix>` in `dir`. -> n, 0 where there is none
@@ -93,7 +98,7 @@ export function calibrate(opts, log = () => {}, { bench = runBench } = {}) {
   const source = resolve(opts.tasks);
   const dir = join(dirname(source), 'calibrated');
   const tasks = loadBenchTasks(source);
-  const out = runFolder(dir, 'runs-', opts.fresh);
+  const out = runFolder(dir, `runs-${setDigest(tasks)}-`, opts.fresh);
   const { report, quota } = bench({ ...opts, out, set: { calibration: true }, secrets: [dirname(source)] }, log);
   const judged = new Map(report.map((t) => [t.task, judgeTask(t.runs)]));
   const notRun = [...judged.values()].reduce((s, j) => s + j.notRun, 0);
@@ -125,7 +130,8 @@ export function compare(opts, log = () => {}, { bench = runBench } = {}) {
   if (!set) throw new Error(`refusing to start: ${file} is not a calibrated set. Make one with bench-calibrate.mjs run`);
   const { left_out: leftOut = [], tasks: listed, calibration: { source } } = JSON.parse(readFileSync(file, 'utf8'));
   const names = opts.arms.map((a) => a.name);
-  const out = runFolder(dirname(file), `compare-v${set.version}-${[...names].sort().join('-')}-`, opts.fresh);
+  const arms = createHash('sha256').update(JSON.stringify(opts.arms.map((a) => [a.name, a.model, a.effort]).sort())).digest('hex').slice(0, 12);
+  const out = runFolder(dirname(file), `compare-v${set.version}-${arms}-`, opts.fresh);
   if (set.tasks < MIN_TASKS) {
     const why = `set v${set.version} has too few tasks to judge a model by`;
     log(`nothing run: ${why}`);
@@ -133,7 +139,7 @@ export function compare(opts, log = () => {}, { bench = runBench } = {}) {
     const tasks = listed.map((t) => ({ task: t.id, order: names, runs: names.map((arm) => ({ arm, status: 'not run', why, dir: null })) }));
     writeFileSync(join(out, 'run.json'), `${JSON.stringify({ seed: opts.seed, spent: 0, tasks, left_out: leftOut, set }, null, 2)}\n`);
   } else {
-    if (setDigest(loadBenchTasks(file)) !== set.digest) throw new Error(`refusing to start: the tasks or hidden tests of set v${set.version} have changed since it was saved. Calibrate again with bench-calibrate.mjs run --fresh`);
+    if (setDigest(loadBenchTasks(file)) !== set.digest) throw new Error(`refusing to start: the tasks or hidden tests of set v${set.version} have changed since it was saved. Calibrate again with bench-calibrate.mjs run`);
     bench({ ...opts, out, set, leftOut, secrets: [dirname(resolve(dirname(file), source))] }, log);
   }
   return writeReport({ tasks: file, out, blind: join(out, 'blind'), baseline: join(out, 'phase0-baseline.txt'), plans: resolve(opts.plans ?? join(out, 'plans.json')) });
@@ -145,7 +151,7 @@ export const SUBCOMMANDS = {
   run(o) {
     const r = calibrate(o, toStderr);
     if (!r.path) {
-      console.log(`No set saved: ${r.notRun} of ${r.tries} tries have not run${r.stopped ? ` (${r.stopped})` : ''}. Run the same command again to go on from there: a scored try is not run twice.`);
+      console.log(`No set saved: ${r.notRun} of ${r.tries} tries have not run${r.stopped ? ` (${r.stopped})` : ''}. Run the command again without --fresh to go on from there: a scored try is not run twice.`);
       process.exitCode = 1;
       return;
     }

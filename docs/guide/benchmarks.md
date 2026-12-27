@@ -229,8 +229,8 @@ fails ranks nobody, so `run` has Opus try every task three times at medium effor
 passed at least twice. They are saved as `calibrated/v<n>.json` beside the task set, with each task left
 out and why. A try that failed (timed out or errored) is not a pass. A saved version is never rewritten:
 a calibration that comes out different saves the next one. Where the budget or the weekly cap stops it
-before every try has run, nothing is saved. The same command goes on from where it stopped, trying
-failed runs again:
+before every try has run, nothing is saved. The same command, without `--fresh`, goes on from where it
+stopped, trying failed runs again:
 
 ```
 node ~/.claude/desk/bin/bench-calibrate.mjs run --tasks <tasks.json> --max-budget-usd <usd> [--total-budget-usd 5] \
@@ -241,12 +241,14 @@ node ~/.claude/desk/bin/bench-calibrate.mjs compare --tasks <set dir>/calibrated
 
 `compare` runs Opus beside each model you name, once per task, all on that one version. Opus runs afresh:
 the calibration runs chose the tasks, so they would flatter it. An arm that names no effort runs at
-medium. With fewer than 20 tasks in the set it runs nothing, and the report says the bench cannot
-judge; it says so too when fewer than 20 tasks were scored on every arm. A set whose tasks or hidden
-tests have changed since it was saved is refused.
+medium. One on a GPT or Codex model runs through Codex, as in `bench-arm3.mjs`. With fewer than 20 tasks
+in the set it runs nothing, and the report says the bench cannot judge; it says so too when fewer than
+20 tasks were scored on every arm. A set whose tasks or hidden tests have changed since it was saved is
+refused.
 
-Each calibration and comparison has a folder of its own under `calibrated/`, which `--fresh` starts
-again. Neither adds a line to `bench-results.jsonl`, so no model goes live on a comparison alone.
+Each calibration and comparison has a folder of its own under `calibrated/`: a changed task or hidden
+test, or an arm on another model or effort, starts a new one, and so does `--fresh`. Neither adds a line
+to `bench-results.jsonl`, so no model goes live on a comparison alone.
 
 **`bench-blind.mjs`** turns a bench run into blind scoring sheets. `export` reads the output
 folder's `run.json` and writes, under `<out>/blind`, one Markdown sheet per task in `sheets/`: the
