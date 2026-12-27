@@ -592,27 +592,27 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1997 AC7 a green PR nothing holds, unmerged past the window, is raised', green.state, 'never');
   const gated = on('merge-on-green', { 50: pr({ mergeStateStatus: 'UNSTABLE' }, run('review gate', 'FAILURE')) });
   t('DS-1997 AC4 a failed approval gate reads not owed, naming the approval', [gated.state, gated.why.startsWith('PR #50 is not green: "review gate" waits on a person\'s approval, so no merge is owed yet: ')], ['n/a', true]);
-  const status = (head) => writeFileSync(join(Q, 'queue.json'), JSON.stringify({ tickets: { 'DS-1': { key: 'DS-1', state: 'done', pr_status: { pr: 50, head, checks: [{ name: 'gate', error: '2 protected file(s): `a`, `b` need approval' }] } } } }));
+  const status = (head, error = '2 protected file(s): `a`, `b` need approval') => writeFileSync(join(Q, 'queue.json'), JSON.stringify({ tickets: { 'DS-1': { key: 'DS-1', state: 'done', pr_status: { pr: 50, head, checks: [{ name: 'gate', error }] } } } }));
   const byLine = () => on('merge-on-green', { 50: pr({ mergeStateStatus: 'UNSTABLE' }, run('gate', 'FAILURE')) }).why.split(', so ')[0];
   status(HEAD);
   t('DS-1997 AC4 a gate §4 does not name is known by its error line in the queue', byLine(), 'PR #50 is not green: "gate" waits on a person\'s approval');
+  status(HEAD, 'TypeError: approveOrder is not a function');
+  t('DS-1997 AC4 an error that only mentions approving is a failure', byLine(), 'PR #50 is not green: "gate" failed');
   status('b'.repeat(40));
   t('DS-1997 AC4 but not by one read at another head', byLine(), 'PR #50 is not green: "gate" failed');
   t('DS-1997 AC7 a failed advisory check holds no merge', on('merge-on-green', { 50: pr({ mergeStateStatus: 'UNSTABLE' }, run('lighthouse', 'FAILURE')) }).state, 'never');
   t('DS-1997 AC8 the merge-on-green item goes', await clearsOn('merge-on-green', green, gated), [1, 0, []]);
 
   const PAUSE = 'merges are paused: job "test" has waited 40 min for a self-hosted runner';
-  const paused = `10:00:00Z merges paused: job "test" has waited 40 min for a self-hosted runner (health check; they resume once a runner is online)\n10:00:00Z #50 not merging it this loop: ${PAUSE}\n`;
-  log(paused, 'merge-driver.log');
-  const held = on('merge-on-green', { 50: pr() });
-  t('DS-1997 AC5 a green PR while the driver has paused merges reads not owed, naming the pause', [held.state, held.why.startsWith(`PR #50 waits on the merge driver: ${PAUSE}, so no merge is owed yet: `)], ['n/a', true]);
-  log(`${paused}10:09:00Z #50 at abcdef123 has no clean review\n`, 'merge-driver.log');
-  t('DS-1997 AC7 a pause that lifted holds nothing, though its line is still among the log\'s last', on('merge-on-green', { 50: pr() }).state, 'never');
-  // A line said again is left out of the log, so the driver's record of the PR says what it last read.
+  log(`10:00:00Z merges paused: job "test" has waited 40 min for a self-hosted runner (health check; they resume once a runner is online)\n10:00:00Z #50 not merging it this loop: ${PAUSE}\n`, 'merge-driver.log');
+  t('DS-1997 AC7 a pause only the driver\'s log still holds excuses nothing', on('merge-on-green', { 50: pr() }).state, 'never');
   const SAID = join(O, 'merge-driver', 'said.9');
   mkdirSync(SAID, { recursive: true });
-  writeFileSync(join(SAID, '50'), `12\n#50 not merging it this loop: ${PAUSE}\n`);
-  t('DS-1997 AC5 the driver\'s record of the PR comes before its log', on('merge-on-green', { 50: pr() }).state, 'n/a');
+  const said = (line, iso) => { const f = join(SAID, '50'); writeFileSync(f, `12\n#50 ${line}\n`); utimesSync(f, ...at(iso)); return on('merge-on-green', { 50: pr() }); };
+  const held = said(`not merging it this loop: ${PAUSE}`, '2026-12-09T11:58:00Z');
+  t('DS-1997 AC5 a green PR while the driver has paused merges reads not owed, naming the pause', [held.state, held.why.startsWith(`PR #50 waits on the merge driver: ${PAUSE}, so no merge is owed yet: `)], ['n/a', true]);
+  t('DS-1997 AC7 a pause the driver has not said again for over 15 minutes excuses nothing', said(`not merging it this loop: ${PAUSE}`, '2026-12-09T11:40:00Z').state, 'never');
+  t('DS-1997 AC7 nor does one that lifted', said('at abcdef123 has no clean review', '2026-12-09T11:58:00Z').state, 'never');
 
   log(`${header('5T07:00:00')}undraft: PR #60 (DS-2) stays draft for now: checks still running (tests)\n`);
   const draft = (...checks) => pr({ isDraft: true, mergeStateStatus: 'DRAFT' }, ...checks);

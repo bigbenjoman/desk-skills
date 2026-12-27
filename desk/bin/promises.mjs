@@ -119,6 +119,7 @@ import {
 import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
 import { driverPause, driverSaid } from './pass/driver-said.mjs';
+import { STALL_MS } from './pass/merge-stall.mjs';
 import {
   EVERY_SPAWN,
   passesHeld,
@@ -130,6 +131,7 @@ import {
 } from './queue-store.mjs';
 import { archiveGaps } from './models-owner.mjs';
 import { prNames } from './recoveries.mjs';
+import { approvalCause } from './step-owner.mjs';
 import {
   fileSha,
   linkedShas,
@@ -747,7 +749,7 @@ function redWords(c, pr, ctx) {
   const kept = [...queuedTickets(ctx.dirs?.queue).values()].map((t) => t?.pr_status).find((s) => Number(s?.pr) === Number(c.pr) && s.head === pr.headRefOid);
   const lineOf = (f) => kept?.checks?.find((x) => x.name === f.name)?.error ?? null;
   const asks = new Set(stateFailing(failing, parseStateChecks(ctx.list?.('state-checks') ?? null).checks, lineOf).filter((f) => f.kind === 'approval').map((f) => f.name));
-  for (const f of failing) if (/approv/i.test(lineOf(f) ?? '')) asks.add(f.name);
+  for (const f of failing) if (approvalCause(lineOf(f))) asks.add(f.name);
   const named = (names) => names.map((n) => `"${n}"`).join(', ');
   const other = [...new Set(failing.map((f) => f.name))].filter((n) => !asks.has(n));
   return [...(asks.size ? [`${named([...asks])} waits on a person's approval`] : []), ...(other.length ? [`${named(other)} failed`] : [])].join(', and ');
@@ -756,7 +758,7 @@ function redWords(c, pr, ctx) {
 // The words for why a merge of call `c`'s open PR `pr` is not owed yet, else null: it is not green, or the
 // merge driver holds every merge (driverPause), read where the batch whose log holds the call keeps its
 // driver's record, and in the repo's own.
-function mergeWaits(c, pr, ctx) {
+function mergeWaits(c, pr, ctx, now) {
   if (pr?.isDraft) return `PR #${c.pr} is a draft again`;
   const red = redWords(c, pr, ctx);
   if (red) return `PR #${c.pr} is not green: ${red}`;
@@ -764,7 +766,7 @@ function mergeWaits(c, pr, ctx) {
   const why = behindOwed ? null : NOT_GREEN[pr?.mergeStateStatus];
   if (why) return `PR #${c.pr} is not green: ${why}`;
   for (const dir of new Set([dirname(c.p), ctx.dirs.state])) {
-    const pause = driverPause(c.pr, driverSaid(join(dir, 'merge-driver')), (logLines(join(dir, 'merge-driver.log'), ctx) ?? []).map((x) => x.l));
+    const pause = driverPause(c.pr, driverSaid(join(dir, 'merge-driver')), now, STALL_MS);
     if (pause) return `PR #${c.pr} waits on the merge driver: ${pause}`;
   }
   return null;
@@ -964,7 +966,7 @@ function rowsOf(flows, ctx, now) {
       const spawnWait = (c) => refused(c) ?? passesHeld(logLines(c.p, ctx), c, now, parseSpan(f.window), spanWords);
       if (perPr(f.trigger)) {
         const prWait = f.trigger.green ? mergeWaits : f.trigger.draft ? undraftWaits : null;
-        const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : prWait ? (c, pr) => prWait(c, pr, ctx) : undefined);
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : prWait ? (c, pr) => prWait(c, pr, ctx, now) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) {
           const why = open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
