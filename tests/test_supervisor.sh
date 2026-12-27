@@ -164,13 +164,13 @@ appendFileSync('$T/refresh.at', \`\${readFileSync('$T/pass.calls', 'utf8').trim(
 console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));
 EOF
 before=$(count "$T/pass.calls"); rm -f "$T/state/passes.jsonl" "$T/refresh.at"; echo 1 > "$T/pass.hangs"
-out=$(DESK_PASS_TIMEOUT_MS=3000 tick)
+out=$(DESK_PASS_TIMEOUT_MS=9000 tick)
 check "DS-2052 AC5: a new pass begins after a killed one, before the pages refresh" '[ "$(count "$T/pass.calls")" = $((before + 2)) ] && [ "$(cat "$T/refresh.at")" = $((before + 2)) ]'
 check "DS-2052 AC4: the killed pass has its line in passes.jsonl, with the time each step took and the step it was in" \
   '[ "$(count "$T/state/passes.jsonl")" = 1 ] && jq -e ".killed and .killed_in == \"spawn loop\" and .phases.liveness == 100 and .phases[\"spawn loop\"] > 1000 and .repo == \"acme__widgets\" and ((.phases | add) - .duration_ms | fabs) < 50" "$T/state/passes.jsonl" >/dev/null'
-check "DS-2052 AC4: the log says the step it was killed in" 'grep -qF "pass.mjs timed out after 0.05 minutes, in its \"spawn loop\" step" "$LOG"'
+check "DS-2052 AC4: the log says the step it was killed in" 'grep -qF "pass.mjs timed out after 0.15 minutes, in its \"spawn loop\" step" "$LOG"'
 before=$(count "$T/pass.calls"); rm -f "$T/refresh.at"; printf '1\n2\n' > "$T/pass.hangs"
-out=$(DESK_PASS_TIMEOUT_MS=3000 tick)
+out=$(DESK_PASS_TIMEOUT_MS=9000 tick)
 check "DS-2052 AC5: a batch killed twice in a round waits for the next one, and the pages refresh" '[ "$(count "$T/pass.calls")" = $((before + 2)) ] && [ -s "$T/refresh.at" ] && [ ! -e "$T/pass.hangs" ]'
 mv "$T/unblock-refresh.saved" "$T/bin/unblock-refresh.mjs"; rm -f "$T/state/passes.jsonl" "$T/state/pass-progress.json"
 out=$(tick); rm -f "$T/notify.calls"

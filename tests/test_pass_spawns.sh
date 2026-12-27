@@ -71,18 +71,18 @@ if [ \$w = preflight ]; then echo "[preflight] pass"; else echo "[spawn] ticket=
 EOF
 q init ov; q set-batch concurrency=3
 for k in OV-1 OV-2 OV-3 OV-4; do q add $k; q set $k state=triaged branch=fix/$k; done
-# OV-2 names a file OV-1 does, and a file has one place.
-for k in OV-1 OV-2; do printf '{"ticket":"%s","summary":"s","files_in_scope":["src/pay.ts"]}' $k > "$T/state-ov/triage/$k.json"; done
+# OV-3 names a file OV-1 does, and a file has one place.
+for k in OV-1 OV-3; do printf '{"ticket":"%s","summary":"s","files_in_scope":["src/pay.ts"]}' $k > "$T/state-ov/triage/$k.json"; done
 cp "$T/config.md" "$T/config-ov.md"; printf '\n## 3b. Budgets\n| Field | Recommended | Your setting |\n|---|---|---|\n| Per-file collision budget | `2` | `1` |\n' >> "$T/config-ov.md"
 : > "$T/ov-calls"; out=$(DESK_CONFIG="$T/config-ov.md" node "$B/pass.mjs" 2>&1)
 before(){ [ "$(grep -n -m1 "^$1" "$T/ov-calls" | cut -d: -f1)" -lt "$(grep -n -m1 "^$2" "$T/ov-calls" | cut -d: -f1)" ]; }
-check "DS-2052 AC3 the waits of two starts overlap: the second's preflight begins before the first's ends" 'before "OV-3 preflight begins" "OV-1 preflight ends"'
+check "DS-2052 AC3 the waits of two starts overlap: the second's preflight begins before the first's ends" 'before "OV-2 preflight begins" "OV-1 preflight ends"'
 check "DS-2052 AC3 the worker cap holds as one at a time: 3 slots start 3 tickets, less the one its file holds" \
-  '[ "$(field OV-1 state)$(field OV-3 state)$(field OV-4 state)" = "\"running\"\"running\"\"running\"" ] && [ "$(tail -n 1 "$T/state-ov/passes.jsonl" | jq -c ".cap.started")" = 3 ]'
+  '[ "$(field OV-1 state)$(field OV-2 state)$(field OV-4 state)" = "\"running\"\"running\"\"running\"" ] && [ "$(tail -n 1 "$T/state-ov/passes.jsonl" | jq -c ".cap.started")" = 3 ]'
 check "DS-2052 AC3 the collision check holds: a ticket on a file of one still starting is held, not started beside it" \
-  '[ "$(field OV-2 state)" = "\"triaged\"" ] && ! grep -q "^OV-2 " "$T/ov-calls"'
+  '[ "$(field OV-3 state)" = "\"triaged\"" ] && ! grep -q "^OV-3 " "$T/ov-calls"'
 check "DS-2052 AC3 each start has a port of its own" '[ "$(grep -E "spawn begins" "$T/ov-calls" | cut -d" " -f4 | sort -u | grep -c .)" = 3 ]'
-check "DS-2052 AC1 the metrics line times each start" 'tail -n 1 "$T/state-ov/passes.jsonl" | jq -e "[.starts[].key] == [\"OV-1\",\"OV-3\",\"OV-4\"] and ([.starts[].ms] | min) >= 4000" >/dev/null'
+check "DS-2052 AC1 the metrics line times each start" 'tail -n 1 "$T/state-ov/passes.jsonl" | jq -e "[.starts[].key] == [\"OV-1\",\"OV-2\",\"OV-4\"] and ([.starts[].ms] | min) >= 4000" >/dev/null'
 # The recent passes took 15 of the 20 minutes after their spawn loop, and 6 for a start: none is begun.
 export DESK_QUEUE="$T/queue-tl.json" DESK_AUTOPILOT_STATE="$T/state-tl"
 mkdir -p "$T/state-tl/logs"; q init tl; q set-batch concurrency=3
