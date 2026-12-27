@@ -44,6 +44,7 @@ import {
   promotionChecksCall,
   promotionHolds,
   promotionRedCall,
+  promotionTicketed,
   promotionTryRed,
   repairPending,
 } from './base-fix.mjs';
@@ -9802,12 +9803,14 @@ async function promotionChecksStep(qx) {
     const held = baseWtHolds(baseWt);
     return held ? { held } : null;
   };
+  // The checks PR `v` fails that the red base's repair ticket has, while that repair is live.
+  const ticketedOf = (v, f) => (baseRedLive() ? promotionTicketed(promotionFails(v), f, qx.tickets) : []);
   // Read again here, as the base sync or base gate may have moved it since the pass began: fresh where it decides a write or
   // starts a try; a PR read green with nothing recorded, red just as recorded, or red while its try runs or waits does neither,
   // and the next pass meets a change since the tick.
   const acts = (v) => {
     const f = promotionRed(qx, v);
-    if (v.unreadable || !f) return v.unreadable || !!p.red || !!p.repair;
+    if (v.unreadable || !f) return v.unreadable || !!p.red || !!p.repair || ticketedOf(v, f).length > 0;
     const { c, red, recorded } = callOf(v, f);
     return red ? !recorded || !!p.repair : !!p.red || !p.repair || !waitOf(v.pr, c);
   };
@@ -9816,13 +9819,15 @@ async function promotionChecksStep(qx) {
   // batch from idling until one does.
   if (now?.unreadable && p.pr === now.pr) { out.push(`promotion PR #${now.pr}: its checks could not be read; the next pass tries again`); return !!p.red || !!p.repair || promoRed != null; }
   const failing = promotionRed(qx, now);
-  if (!failing || p.pr !== now?.pr || p.merged_at) {
+  const ours = p.pr === now?.pr && !p.merged_at;
+  const ticketed = ours ? ticketedOf(now, failing) : [];
+  if (!failing || !ours) {
     clear();
     const live = baseFixLive && last?.kind === 'checks' && last.pr === now?.pr;
-    const kept = p.merged_at ? null : repairPending(p.repair, now, { live, at: PASS_AT });
+    const kept = ticketed.length ? { pr: now.pr, checks: ticketed } : p.merged_at ? null : repairPending(p.repair, now, { live, at: PASS_AT });
     setRepair(kept);
     if (!kept) return false;
-    out.push(`promotion PR #${now.pr}: ${kept.checks.join(', ')} ${live ? `is with check try ${last.try} of ${FIX_TRIES_MAX}` : `runs again at ${String(now.head).slice(0, 12)}`}`);
+    out.push(`promotion PR #${now.pr}: ${kept.checks.join(', ')} ${ticketed.length ? `is with repair ticket ${baseRedRepair.key}` : live ? `is with check try ${last.try} of ${FIX_TRIES_MAX}` : `runs again at ${String(now.head).slice(0, 12)}`}`);
     return true;
   }
   const n = now.pr;
@@ -9830,7 +9835,7 @@ async function promotionChecksStep(qx) {
   const said = `promotion PR #${n}: ${failing.join(', ')} ${failing.length === 1 ? 'fails' : 'fail'}`;
   const { c, red, recorded } = callOf(now, failing);
   if (red) {
-    setRepair(null);
+    setRepair(ticketed.length ? { pr: n, checks: ticketed } : null);
     if (!recorded && !DRY) q('set-batch', `promotion.red=${JSON.stringify(red)}`);
     sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours. ${link}`);
     return true;
@@ -9840,7 +9845,7 @@ async function promotionChecksStep(qx) {
   if (wait?.say) out.push(`${said}; ${wait.say}`);
   else if (wait) sayWait('step', `PROMOTION PR: #${n} is red (${failing.join(', ')}), and its check try ${c.fix.try} of ${c.fix.of} cannot start, since ${wait.held}. ${link}`);
   const held = wait ? wait.held : (await startBaseTry(c.fix))?.held;
-  setRepair({ pr: n, checks: failing, ...(held ? { held } : {}) });
+  setRepair({ pr: n, checks: [...failing, ...ticketed], ...(held ? { held } : {}) });
   return true;
 }
 // Starts a try on a PR of the base's in the base worktree, after the spawn summary is printed, so it says

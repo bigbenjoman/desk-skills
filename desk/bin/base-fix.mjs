@@ -343,11 +343,17 @@ export function promotionTryRed(failing, { draft, tickets, repaired = () => fals
   const red = held ? failing.filter((n) => held.has(n) && !repaired(n)) : failing;
   return red.length ? red : null;
 }
+// Those of the checks it fails (`fails`) that hold a child's PR and that its check try leaves (`taken`, or null)
+// to the merge driver's repair ticket.
+export function promotionTicketed(fails, taken, tickets) {
+  const held = new Set(Object.values(tickets ?? {}).flatMap(heldOnBase));
+  return fails.filter((n) => held.has(n) && !taken?.includes(n));
+}
 
-// `promotion.repair`, kept while a check try of the promotion PR is running or due, and until the checks it was
-// for have run again at the head it pushed: { pr, checks, held?, waiting? }, `held` why the try cannot start,
-// which the person clears, and `waiting` the head whose checks it waits on and since when. What to keep of `rec`
-// on PR `v` ({ pr, state, head, checks }) read at `at` with none of its checks red, or null: it stands while its
+// `promotion.repair`, kept while a check try of the promotion PR, or the repair ticket its checks are left to, is
+// running or due, and until the checks it was for have run again at the head it pushed: { pr, checks, held?,
+// waiting? }, `held` why the try cannot start, which the person clears, and `waiting` the head whose checks it
+// waits on and since when. What to keep of `rec` on PR `v` ({ pr, state, head, checks }) read at `at` with none of its checks red, or null: it stands while its
 // try is live, then while one of its checks has not reported or not finished there, for PENDING_LIMIT_MS at most.
 export function repairPending(rec, v, { live = false, at }) {
   if (!rec || v?.state !== 'OPEN' || rec.pr !== v.pr) return null;
@@ -357,11 +363,11 @@ export function repairPending(rec, v, { live = false, at }) {
   const waiting = rec.waiting?.head === v.head ? rec.waiting : { head: v.head, since: at };
   return checks.every(finished) || Date.parse(at) - Date.parse(waiting.since) >= PENDING_LIMIT_MS ? null : { pr, checks, waiting };
 }
-// The checks batch `q`'s promotion PR has in hand, by name: its check try's (`repair`), or those left to the
+// The checks batch `q`'s promotion PR has in hand, by name: its repair's (`repair`), and those left to the
 // person as its one `promotion:<n>` item (`red`). A child held on them waits on that, and is no item of its own.
 export function promotionHolds(q) {
-  const p = q?.promotion, rec = p?.red ?? p?.repair;
-  return rec && rec.pr === p.pr && !p.merged_at && Array.isArray(rec.checks) ? rec.checks : [];
+  const p = q?.promotion;
+  return [p?.red, p?.repair].flatMap((rec) => (rec && rec.pr === p.pr && !p.merged_at && Array.isArray(rec.checks) ? rec.checks : []));
 }
 // Whether every check red on ticket `t`'s PR (`red`, by name) is one it is held on and the promotion PR has in hand.
 export function heldByPromotion(q, t, red) {

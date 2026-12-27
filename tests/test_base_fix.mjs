@@ -1,6 +1,6 @@
 // suite: base conflict fix (a batch base in conflict with the default branch goes to a worker, twice)
 // layer: L1
-import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, repairPending, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
+import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, promotionTicketed, repairPending, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
 import { epicDue, epicCarry } from '../desk/bin/batch-state.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -230,8 +230,10 @@ t('DS-786 the check task parks on a check no change on the base clears, and neve
   t('DS-2014 AC2 a child held on another check, or on none, counts nothing', `${red({ A: child(['lint']) })} ${red({ A: { state: 'triaged' } })}`, 'null null');
   t('DS-2014 AC2 nor does a hold from an older head, or one no longer held', `${red({ A: child(['tests'], { base_red: { head: 'old', checks: ['tests'], held: true } }) })} ${red({ A: child(['tests'], { base_red: { head: 'h', checks: ['tests'], held: false } }) })}`, 'null null');
   t('DS-2014 out of draft, or with every child through, every red check counts', `${red({ A: { state: 'triaged' } }, false)} ${red({ A: { state: 'done', merged_at: 'x' } })}`, 'tests,budget tests,budget');
-  const mine = (draft, tickets) => promotionTryRed(['tests', 'budget'], { draft, tickets, repaired: (n) => n === 'tests' })?.join() ?? null;
-  t('DS-2014 nor does a check a repair ticket has, which out of draft counts as before', `${mine(true, { A: child(['tests']) })} ${mine(true, { A: child(['tests']), B: child(['budget'], { pr_status: { pr: 32, state: 'OPEN', head: 'h', checks: [{ name: 'budget', status: 'completed', conclusion: 'failure' }] } }) })} ${mine(false, {})}`, 'null budget tests,budget');
+  const mine = (draft, tickets) => promotionTryRed(['tests', 'budget'], { draft, tickets, repaired: (n) => n === 'tests' });
+  const both = { A: child(['tests']), B: child(['budget'], { pr_status: { pr: 31, state: 'OPEN', head: 'h', checks: [{ name: 'budget', status: 'completed', conclusion: 'failure' }] } }) };
+  t('DS-2014 nor does a check a repair ticket has, which out of draft counts as before', JSON.stringify([mine(true, { A: both.A }), mine(true, both), mine(false, {})]), '[null,["budget"],["tests","budget"]]');
+  t('DS-2014 AC4 what a repair ticket has is what holds a child and the check try leaves', JSON.stringify([promotionTicketed(['tests', 'budget'], null, { A: both.A }), promotionTicketed(['tests', 'budget'], mine(true, both), both), promotionTicketed(['tests', 'budget'], ['tests', 'budget'], both), promotionTicketed(['tests'], null, {})]), '[["tests"],["tests"],[],[]]');
   const rec = { pr: 400, checks: ['tests'] };
   const pr = (...checks) => ({ pr: 400, state: 'OPEN', head: 'n', checks: checks.map(([name, status]) => ({ name, status })) });
   const at = '2026-12-27T10:00:00.000Z', later = (h) => new Date(Date.parse(at) + h * 3_600_000).toISOString();
@@ -242,7 +244,7 @@ t('DS-786 the check task parks on a check no change on the base clears, and neve
   t('DS-2014 what it waits on is kept from the first pass that waits, and no longer says it cannot start', JSON.stringify([waits, repairPending(waits, pr(), { at: later(5) })]), JSON.stringify(Array(2).fill({ ...rec, waiting: { head: 'n', since: at } })));
   t('DS-2014 a check that never reports or finishes holds it six hours at one head, not for good', [stands(pr(), { at: later(6) }, waits), stands(pr(['tests', 'queued']), { at: later(6) }, waits), stands({ ...pr(), head: 'm' }, { at: later(6) }, waits)].join(), 'false,false,true');
   const by = (promotion, names = ['tests']) => heldByPromotion({ promotion: { pr: 400, ...promotion } }, child(['tests']), names);
-  t('DS-2014 AC4 AC5 a child red only on what the promotion PR has in hand is held by it', [by({ repair: rec }), by({ red: rec }), by({ repair: rec }, ['tests', 'lint']), by({}), by({ repair: { ...rec, pr: 399 } })].join(), 'true,true,false,false,false');
+  t('DS-2014 AC4 AC5 a child red only on what the promotion PR has in hand is held by it', [by({ repair: rec }), by({ red: rec }), by({ repair: rec }, ['tests', 'lint']), by({}), by({ repair: { ...rec, pr: 399 } }), by({ red: { pr: 400, checks: ['lint'] }, repair: rec })].join(), 'true,true,false,false,false,true');
 }
 
 // DS-1034: a merge try that is due and does not start spends no try; START_TRIES_MAX failed starts are the person's.
