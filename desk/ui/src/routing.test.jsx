@@ -11,7 +11,7 @@ import { Models } from './models.jsx';
 import { CHAIN, incidentPasses } from './pass.fixture.js';
 import { client } from './resources.js';
 import { ROUTING } from './routing.js';
-import { HEAD, OLD_HEAD, OPUS, record, SOL, stage as recommended, stagesBody } from './stages.fixture.js';
+import { HEAD, OLD_HEAD, OPUS, record as judged, SOL, stage as recommended, stagesBody } from './stages.fixture.js';
 import { json } from './test-server.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -240,7 +240,7 @@ describe('Routing & capacity', () => {
   const stages = async (label) => { fireEvent.click(await screen.findByText(label)); return document.querySelector('[data-stages]'); };
 
   it('DS-1897 AC1 an opened decision gives what ran and what was recommended a label and evidence each', async () => {
-    await show(snap([repo('web', 'started')]), { stages: stagesBody([record(AT)]) });
+    await show(snap([repo('web', 'started')]), { stages: stagesBody([judged(AT)]) });
     await stages('Shadow decisions by stage · 1 ticket');
     fireEvent.click(screen.getByText(/^B-9 · Stage 4b/));
     const ran = screen.getByRole('region', { name: 'Executed for B-9' }), shadow = screen.getByRole('region', { name: 'Shadow recommendation for B-9' });
@@ -255,8 +255,8 @@ describe('Routing & capacity', () => {
   });
 
   it('DS-1897 AC1 a route the session never named, or work that never started, is never shown as one that ran', async () => {
-    const rows = [record(AT, { id: 'held', ticket: 'B-1', attempt: null, ran: null, real: { verdict: 'held', reason: 'usage', vendor: null } }), record(AT, { id: 'quiet', ticket: 'B-2', ran: { route: null, asked: SOL, started_at: AT, ended_at: AT } }),
-      record(AT, { id: 'live', ticket: 'B-3', ran: null, configured: OPUS }), record(AT, { id: 'resumed', ticket: 'B-4', attempt: null, ran: null })];
+    const rows = [judged(AT, { id: 'held', ticket: 'B-1', attempt: null, ran: null, real: { verdict: 'held', reason: 'usage', vendor: null } }), judged(AT, { id: 'quiet', ticket: 'B-2', ran: { route: null, asked: SOL, started_at: AT, ended_at: AT } }),
+      judged(AT, { id: 'live', ticket: 'B-3', ran: null, configured: OPUS }), judged(AT, { id: 'resumed', ticket: 'B-4', attempt: null, ran: null })];
     await show(snap([repo('desk', 'empty')]), { stages: stagesBody(rows) });
     await stages('Shadow decisions by stage · 4 tickets');
     const said = (key) => screen.getByRole('region', { name: `Executed for ${key}`, hidden: true }).textContent;
@@ -267,13 +267,13 @@ describe('Routing & capacity', () => {
   });
 
   it('DS-1897 AC2 a refresh that brings a late decision on an old commit lists it as earlier, under the current one', async () => {
-    const current = record(AT);
+    const current = judged(AT);
     let items = [current];
     await show(snap([repo('desk', 'empty')]), { stages: () => stagesBody(items) });
     await stages('Shadow decisions by stage · 1 ticket');
     expect(records()).toEqual(['B-9 · Stage 4b · latest, pass of 22 Dec 2026, 07:50 UTC · commit c0ffee12']);
     // Recorded after the current one, for the pass before it.
-    items = [current, record(EARLIER, { id: 'r0', at: '2026-12-22T07:58:00Z', head: OLD_HEAD, latest: false, decisions: [recommended('review', OPUS)] })];
+    items = [current, judged(EARLIER, { id: 'r0', at: '2026-12-22T07:58:00Z', head: OLD_HEAD, latest: false, decisions: [recommended('review', OPUS)] })];
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(await screen.findByText('Earlier decisions · 1')).toBeTruthy();
     expect(records()).toEqual(['B-9 · Stage 4b · latest, pass of 22 Dec 2026, 07:50 UTC · commit c0ffee12']);
@@ -283,7 +283,7 @@ describe('Routing & capacity', () => {
 
   it('DS-1897 AC3 with the shadow router off, what it recorded is still readable and says it is not new', async () => {
     const off = { observer: 'off', asOf: AT };
-    await show(snap([repo('desk', 'empty')]), { stages: stagesBody([record(AT)], off), decisions: { state: 'current', items: [DECISION], next: null, ...off } });
+    await show(snap([repo('desk', 'empty')]), { stages: stagesBody([judged(AT)], off), decisions: { state: 'current', items: [DECISION], next: null, ...off } });
     const list = await stages('Shadow decisions by stage · 1 ticket');
     expect(list.querySelector('[data-stopped]').textContent).toBe('The shadow router is off, so it is recording nothing new. What is here was recorded before, the last on 22 Dec 2026, 07:50 UTC.');
     fireEvent.click(screen.getByText(/^B-9 · Stage 4b/));
@@ -299,7 +299,7 @@ describe('Routing & capacity', () => {
   });
 
   it('DS-1897 a software stage and a hold say so, more than ten tickets wait to be asked for, and no control changes the router', async () => {
-    const many = Array.from({ length: 12 }, (_, i) => record(AT, { id: `r${i}`, ticket: `B-${i}`, stage: '7', decisions: [recommended('release', 'software'), recommended('recovery', 'software', { escalation: OPUS })] }));
+    const many = Array.from({ length: 12 }, (_, i) => judged(AT, { id: `r${i}`, ticket: `B-${i}`, stage: '7', decisions: [recommended('release', 'software'), recommended('recovery', 'software', { escalation: OPUS })] }));
     await show(snap([repo('desk', 'empty')]), { stages: stagesBody(many, { total: 60 }) });
     const list = await stages('Shadow decisions by stage · 12 tickets');
     expect(list.textContent).toContain('The newest 12 of 60 are here.');

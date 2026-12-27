@@ -236,14 +236,14 @@ const stages = async () => (await read('/api/decisions?of=stages')).items.map((i
 log('acme__web', passLine('2026-12-22T08:00:00Z', '2026-12-22T08:01:00Z', [judged('a2', HEADS[0], 'codex/sol@codex:high')]), passLine('2026-12-22T07:30:00Z', '2026-12-22T07:31:00Z', [{ ticket: null, decisions: [] }], { empty: true }));
 log('employer__app', passLine('2026-12-22T08:00:00Z', '2026-12-22T08:01:00Z', [{ ...judged('secret-attempt', HEADS[0], null), ticket: 'EMP-1' }]));
 for (const key of ['WEB-1', 'WEB-2']) writeFileSync(join(batchPaths('acme__web').state, 'triage', `${key}.json`), JSON.stringify({ size: 'M' }));
-appendFileSync(ledger, `${[['a1', null, 'glint/pro'], ['a2', 'glint/pro', 'open']].map(([attempt, actual_model, ran]) => JSON.stringify({ v: 1, id: `ran-${attempt}`, repo: 'acme__web', ticket: attempt.replace('a', 'WEB-'), run: `ran-${attempt}`, session: 'session-secret', attempt, runner: 'claude', effort: 'high', model: ran, actual_model,
+appendFileSync(ledger, `${[['a1', null, 'swift'], ['a2', 'swift', 'open']].map(([attempt, actual_model, ran]) => JSON.stringify({ v: 1, id: `ran-${attempt}`, repo: 'acme__web', ticket: attempt.replace('a', 'WEB-'), run: `ran-${attempt}`, session: 'session-secret', attempt, runner: 'claude', effort: 'high', model: ran, actual_model,
   started_at: '2026-12-22T08:00:05Z', ended_at: '2026-12-22T09:00:00Z', usd: 7391.25 })).join('\n')}\n`);
 const staged = (await read('/api/decisions?of=stages')).items;
-t('DS-1897 AC1 a stage\'s recommendation is beside what its attempt\'s session named, not the model that used the most', staged.map((i) => [i.ticket, i.attempt, i.decisions[0].route, i.ran.route, i.ran.asked, i.real.verdict]), [['WEB-101', 'a2', 'codex/sol@codex:high', 'claude/glint/pro@claude-code:high', null, 'started']]);
+t('DS-1897 AC1 a stage\'s recommendation is beside what its attempt\'s session named, not the model that used the most', staged.map((i) => [i.ticket, i.attempt, i.decisions[0].route, i.ran.route, i.ran.asked, i.real.verdict]), [['WEB-101', 'a2', 'codex/sol@codex:high', 'claude/swift@claude-code:high', null, 'started']]);
 const { record } = await import('../desk/ui/src/stages.fixture.js');
 const shape = (i) => [i, i.ran, i.real, i.decisions[0], i.decisions[0].rejections[0]].map((x) => Object.keys(x).sort());
 t('DS-1897 the window\'s fixture has the server\'s own fields', shape(record(AT)), shape(staged[0]));
-t('DS-1897 AC1 a start has its session\'s route only where the session named it, else what it was set to', (await read('/api/decisions?of=routing')).items.map((i) => [i.id, i.ran.route, i.ran.asked]), [['a2', 'claude/glint/pro@claude-code:high', null], ['a1', null, 'claude/glint/pro@claude-code:high']]);
+t('DS-1897 AC1 a start has its session\'s route only where the session named it, else what it was set to', (await read('/api/decisions?of=routing')).items.map((i) => [i.id, i.ran.route, i.ran.asked]), [['a2', 'claude/swift@claude-code:high', null], ['a1', null, 'claude/swift@claude-code:high']]);
 log('acme__web', passLine('2026-12-22T07:00:00Z', '2026-12-22T08:30:00Z', [judged(null, HEADS[1], null, 'held')]));
 t('DS-1897 AC2 one recorded later, for an older pass on an old commit, is not the latest', await stages(), [['a2', 'c0ffee12', true], [null, '0ddba115', false]]);
 log('acme__web', passLine('2026-12-22T09:00:00Z', '2026-12-22T09:01:00Z', [judged(null, HEADS[2], null, 'held')]), passLine('2026-12-22T09:10:00Z', '2026-12-22T09:11:00Z', [judged(null, HEADS[2], null, 'held')]));
