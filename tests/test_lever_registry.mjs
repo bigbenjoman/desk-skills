@@ -35,10 +35,10 @@ const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
 t('AC1 an entry desk-env does not know fails loading, by name', loadError({ ...ENTRIES, turbo: ENTRIES.memory }), 'lever-registry: entry "turbo" is not a lever desk-env knows (add it to LEVERS in desk-env.mjs)');
 t('AC1 the quality-risk layer is trialled (DS-646)', Object.values(REGISTRY).filter((l) => l.layer === 'quality-risk').every((l) => l.trialled === true), true);
-t('AC1 the low-risk layer is trialled, but the ledger levers', Object.values(REGISTRY).filter((l) => l.layer === 'low-risk' && !['admission-model', 'ledger','ledger-record', 'liveness-lock-aware', 'progress-budget', 'triage-model'].includes(l.name)).every((l) => l.trialled === true), true);
+t('AC1 the low-risk layer is trialled, but the ledger levers', Object.values(REGISTRY).filter((l) => l.layer === 'low-risk' && !['admission-model', 'ledger', 'ledger-record', 'liveness-lock-aware', 'progress-budget', 'triage-model'].includes(l.name)).every((l) => l.trialled === true), true);
 t('AC1 the ledger is declared but not trialled (DS-893)', REGISTRY.ledger.trialled, false);
 t('the ledger-record lever is declared but not trialled', REGISTRY['ledger-record'].trialled, false);
-// DS-2061: triage's lane call on another model, set by hand and never trialled.
+// Triage's lane call on another model, set by hand and never trialled.
 const tl = REGISTRY['triage-model'];
 t('DS-2061 triage-model is config or sonnet, config the baseline, never trialled', `${tl.model} ${tl.values.join(',')} ${tl.baseline} ${tl.trialled}`, 'triage config,sonnet config false');
 t('DS-2061 so levers decide takes its values alone, and trial for one that is trialled', `${decideChoices('triage-model').join(',')} ${decideChoices('text-model').join(',')}`, 'config,sonnet config,sonnet,trial');

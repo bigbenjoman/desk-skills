@@ -170,6 +170,17 @@ export function leverStatesIn(events, registry = REGISTRY) {
   return out;
 }
 
+// What a lever no ticket draws was set to by hand in this repo: { slug, value, id }, `id` the event that set
+// it, or null at its baseline. Throws where the lever log cannot be read whole.
+export function setByHand(lever) {
+  if (leverStates({}).states[lever] !== 'auto') return null;
+  const slug = repoSlug();
+  const log = read(slug);
+  if (log.bad.length) throw new Error(`line ${log.bad[0].line} of its lever log does not parse`);
+  const s = leverStatesIn(log.events)[lever];
+  return s.state === 'overridden' && s.value && s.value !== REGISTRY[lever].baseline ? { slug, value: s.value, id: s.id } : null;
+}
+
 // The size a ticket is blocked by: its triage size on desk's scale, or null.
 const blockSize = (size) => {
   const s = String(size ?? '').trim().toUpperCase();

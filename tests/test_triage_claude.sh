@@ -197,7 +197,7 @@ for how in missing broken open; do
 done
 rm -f "$HOLD"
 
-# DS-2061: the lane call on the model the triage-model lever names, set as the person sets it.
+# The lane call on the model the triage-model lever names, set as the person sets it.
 export LC_STUB_LANE=A DESK_CONFIG_ROOT="$T/croot"
 lever_row(){ printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `%s` |\n' "$1"; }
 mkdir -p "$DESK_CONFIG_ROOT/repos/acme__widgets"

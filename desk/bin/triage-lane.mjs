@@ -24,8 +24,8 @@ import { claudeModel } from './claude-policy.mjs';
 import * as E from './desk-env.mjs';
 import { isMain } from './is-main.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
-import { appendChecked, read, stampAfter } from './lever-log.mjs';
-import { TRIAGE_LEVER, laneStop, leverStatesIn } from './levers-auto.mjs';
+import { appendChecked, stampAfter } from './lever-log.mjs';
+import { TRIAGE_LEVER, laneStop, leverStatesIn, setByHand } from './levers-auto.mjs';
 import { appendRows } from './session-cost.mjs';
 import { claudeTry, sayFailure, triageAnswer } from './triage-route.mjs';
 
@@ -77,16 +77,12 @@ function unusable(d, ticket) {
 // The lever as set by hand in this repo: { slug, model, id }, `id` the lever log event that set it; null
 // where the lane call runs on the route's own model alone.
 function leverFor(route) {
-  if (route.runner !== 'claude' || E.leverStates({}).states[TRIAGE_LEVER] !== 'auto') return null;
+  if (route.runner !== 'claude') return null;
   try {
-    const slug = E.repoSlug();
-    const log = read(slug);
-    if (log.bad.length) throw new Error(`line ${log.bad[0].line} does not parse`);
-    const s = leverStatesIn(log.events)[TRIAGE_LEVER];
-    if (s.state !== 'overridden' || !s.value || s.value === E.MODEL_BASELINE || claudeModel(s.value) === route.model) return null;
-    return { slug, model: s.value, id: s.id };
+    const set = setByHand(TRIAGE_LEVER);
+    return set && claudeModel(set.value) !== route.model ? { slug: set.slug, model: set.value, id: set.id } : null;
   } catch (e) {
-    say(`the lever log could not be read (${e.message}), so the ${TRIAGE_LEVER} lever is taken as off`);
+    say(`the ${TRIAGE_LEVER} lever could not be read (${e.message}), so it is taken as off`);
     return null;
   }
 }
