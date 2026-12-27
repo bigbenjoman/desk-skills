@@ -260,12 +260,16 @@ t('CLI default mode is unchanged', spawnSync(process.execPath, [SCRIPT, results]
   writeFileSync(path, log)
   recordFindings(dir, 'DS-1835', path, 'sess-1')
   const rec = jsonl(findingsPath(dir, 'DS-1835'))
-  t('DS-1835 AC1 the recorded line gives each seat its input and output tokens from the log, each message once',
-    JSON.stringify(rec[0]?.seats), JSON.stringify([{ role: 'correctness', surviving: 1, read: 2, outside: 1, input: 3112, output: 100 }, { role: 'codex', surviving: 1, input: 52000, output: 3100 }]))
+  // A Codex call prints only its input and output, so its other figures are null.
+  const notPrinted = { cache_write: null, cache_write_1h: null, cache_read: null, tool_calls: null, model: null }
+  t('DS-1835 AC1 the recorded line gives each seat its tokens and cache figures from the log, each message once',
+    JSON.stringify(rec[0]?.seats), JSON.stringify([
+      { role: 'correctness', surviving: 1, read: 2, outside: 1, input: 3112, output: 100, cache_write: 100, cache_write_1h: 100, cache_read: 3000, tool_calls: 0, model: null },
+      { role: 'codex', surviving: 1, input: 52000, output: 3100, ...notPrinted }]))
   writeFileSync(path, said(findingsLine(seatsRound, 'pr', { run: 'zzz0000-other1' })) + '\n')
   recordFindings(dir, 'DS-1835b', path, 'sess-2')
   t('DS-1835 a seat whose calls the log does not hold has null tokens, never 0',
-    JSON.stringify(jsonl(findingsPath(dir, 'DS-1835b'))[0]?.seats[1]), JSON.stringify({ role: 'codex', surviving: 1, input: null, output: null }))
+    JSON.stringify(jsonl(findingsPath(dir, 'DS-1835b'))[0]?.seats[1]), JSON.stringify({ role: 'codex', surviving: 1, input: null, output: null, ...notPrinted }))
   t('DS-1835 malformed seat figures are refused', parseFindings(marker({ seats: [{ role: 'correctness', surviving: 1, read: 1, outside: 2 }] }).replace(/^AUTOPILOT_FINDINGS: /, '')).ok, false)
 }
 
