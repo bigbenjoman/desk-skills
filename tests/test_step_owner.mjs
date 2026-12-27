@@ -83,7 +83,7 @@ for (const [slug, reviewers, may] of [[NO_LOGIN, 'Chris Anthony', 'yes'],[SLUG, 
   mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
   writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| GitHub handle | `acme-dev` |\n| Jira display name | `Avery Dev` |\n\n'
     + (may ? `## 3. Permissions\n\n| Key | Action | Recommended | Your setting |\n|---|---|---|---|\n| \`pr-request-review\` | Request a review | \`ask\` | \`${may}\` |\n\n` : '')
-    + `## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | \`staging\` |\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | \`${reviewers}\` | \`yes\` |\n| Staging owner | \`Sam Ops\` | \`yes\` |\n`);
+    + `## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | \`staging\` |\n| Review account | \`desk-pull: ~/.config/gh-desk-pull\` |\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | \`${reviewers}\` | \`yes\` |\n| Staging owner | \`Sam Ops\` | \`yes\` |\n`);
 }
 // ---- a review gap asking for a measurement: who runs its command
 {
@@ -184,6 +184,11 @@ t('AC1 a refused request is recorded with GitHub\'s reason and reported as faile
     [[['1 joni-p'], [kept(['MouseDown']), kept(['MouseDown', 'joni-p'])]], [['1 joni-p'], [kept(['MouseDown'])]]]);
   const commented = pr(1, { approval_asked: { pr: 1, head: 'h1', to: ['mousedown'], at: '2026-12-20T00:00:00Z' } }, { answers: [{ by: 'mousedown', state: 'COMMENTED', at: '2026-12-20T01:00:00Z' }] });
   t('DS-2010 AC3 one the person requested again after an answer stands anew', got([commented], on('mousedown')), [[], [kept(['mousedown'])]]);
+  // Of two asked, one answered and the other has not: the answer stays the person's to settle.
+  const half = (state, head = 'h1') => pr(1, { approval_asked: { pr: 1, head, to: ['MouseDown', 'joni-p'], at: '2026-12-20T00:00:00Z' } }, { answers: [{ by: 'mousedown', state, at: '2026-12-20T01:00:00Z' }] });
+  t('DS-2010 AC3 a reviewer still requested takes no place of a request another has answered', ['COMMENTED', 'CHANGES_REQUESTED', 'OUTDATED'].map((x) => got([half(x, 'h0')], { ...on('joni-p'), ...TWO, perm: x === 'OUTDATED' ? 'ask' : 'yes' })), Array(3).fill([[], []]));
+  t('DS-2010 AC3 an outdated one is asked for again beside it, and a refusal is kept, so it is not tried each pass', [got([half('OUTDATED', 'h0')], { ...on('joni-p'), ...TWO }), got([half('OUTDATED', 'h0')], { ...on('joni-p'), ...TWO }, { ok: false, out: 'no' })],
+    [[['1 MouseDown'], [kept(['joni-p', 'MouseDown'])]], [['1 MouseDown'], [{ pr: 1, head: 'h1', to: ['MouseDown'], at: '2026-12-20T00:00:00.000Z', why: 'no' }]]]);
   // A PR whose request desk knows of, one it asks for no approval, and a dry run.
   const never = { requested: () => { throw new Error('read'); } };
   t('DS-2010 AC3 GitHub is not read for a PR that needs no asking', [got([pr(1, { approval_asked: { pr: 1, head: 'h0', to: ['mousedown'], at: 'x' } })], never), got([pr(1, {}, { isDraft: true })], never)], [[[], []], [[], []]]);
@@ -220,9 +225,10 @@ t('AC1 the person\'s own batch PR held for an approval is its reviewer\'s step; 
     [stepOfBatch(read('acme-dev'), counted), asked(drive([], { batchPr: batchPr(batchOf(read('acme-dev'), counted)) }))], [null, []]);
 }
 t('DS-2010 AC4 with no login to ask, a bot\'s approval or none, the batch PR and a stuck PR say to add one',
-  [...[[], ['review-bot']].map((approvals) => batchPrStep(NO_LOGIN, batchOf(read('acme-dev', approvals))).said), prCause(NO_LOGIN, gated('acme-dev'), null, red('gate')).adds],
+  [...[[], ['github-actions']].map((approvals) => batchPrStep(NO_LOGIN, batchOf(read('acme-dev', approvals))).said), prCause(NO_LOGIN, gated('acme-dev'), null, red('gate')).adds],
   [...Array(2).fill('Your account opened it, so its approval is not yours to give: '), 'Its approval is not yours to give: '].map((lead, i) => `${lead}config §4 Code reviewer gives no GitHub login for Chris Anthony, so add it there with /desk-setup, written "Chris Anthony (login)", for desk to ask them${i < 2 ? '.' : ''}`));
-t('DS-2010 AC5 under a merge hold too, a bot\'s approval leaves the PR its reviewer\'s step', stepOfBatch(read('acme-dev', ['review-bot'])), ['others-step', 'Chris Anthony', true]);
+t('DS-2010 AC5 under a merge hold too, a bot\'s approval, desk\'s review account\'s included, leaves the PR its reviewer\'s step; a person\'s settles it, on the Code reviewer row or not',
+  [['github-actions'], ['desk-pull'], ['joni-p'], ['github-actions', 'joni-p']].map((by) => stepOfBatch(read('acme-dev', by))), [...Array(2).fill(['others-step', 'Chris Anthony', true]), null, null]);
 const kidHeld = (k, hold) => ({ key: k, merged_at: '2026-12-02T00:00:00Z', promotion_hold: hold });
 t('AC1 so is one held by an approval its children carried in, but not beside a carried step the person takes',
   [stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`') }), stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`; apply the migration first — `db/**`') })],

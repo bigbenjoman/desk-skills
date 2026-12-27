@@ -5460,7 +5460,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
     t('DS-1861 AC1 and so does a push that outdates their approval, as the pass may not ask again', JSON.stringify(after(late('OUTDATED'), 'h282')), JSON.stringify(['H-1', '', 'a push outdated the approval from @mousedown, so ask @mousedown to review it again']));
   }
 
-  // DS-2010: the reviewer's login in each form the Code reviewer row is written in (`cell`, as the config file has
+  // The reviewer's login in each form the Code reviewer row is written in (`cell`, as the config file has
   // it), on a PR of the person's own whose head a bot approved.
   {
     const forms = ['Sam Reviewer (GitHub `sam-reviewer`)', '`Sam Reviewer` (GitHub `sam-reviewer`)', '`Sam Reviewer (GitHub `sam-reviewer`)`', '`Sam Reviewer (GitHub sam-reviewer)`', 'Sam Reviewer (`sam-reviewer`)',
@@ -5486,6 +5486,11 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       t(`DS-2010 AC4 with no login in ${cell}, it is the person's to add one, and says how`, `${none.mine} | ${none.shown} | ${none.hands} | ${none.advised} | ${none.need.split('is not yours to give: ')[1]}`,
         'F-1 | 1 |  | false | config §4 Code reviewer gives no GitHub login for Sam Reviewer, so add it there with /desk-setup, written "Sam Reviewer (login)", for desk to ask them.');
     }
+    const toAdd = (cell) => { const n = asks(cell, 'yes'); return `${n.mine} | ${n.need.split('is not yours to give: ')[1]}`; };
+    t('DS-2010 AC4 a row naming no one desk can read, a bare login or a team, is quoted', ['`sam-reviewer`', '`the platform team`'].map(toAdd).join('\n'),
+      ['sam-reviewer', 'the platform team'].map((v) => `F-1 | config §4 Code reviewer gives no GitHub login for "${v}", so add it there with /desk-setup, written "Name (login)", for desk to ask them.`).join('\n'));
+    t('DS-2010 AC4 and one naming no one, or only the person, says to name a reviewer', ['`none`', '`you`'].map(toAdd).join('\n'), Array(2).fill('F-1 | name another reviewer in config §4 Code reviewer with /desk-setup and ask them.').join('\n'));
+    asks('`Sam Reviewer`', 'yes');
     const drawn = world('form2010');
     t('DS-2010 AC4 and desk-q\'s row says it too', [...drawn.rows, ...drawn.prs].map((x) => rowText(drawn, x)).join('\n').includes('config §4 Code reviewer gives no GitHub login for Sam Reviewer'), true);
   }

@@ -9,7 +9,8 @@
 // dismissed or approved an earlier commit (step-owner.mjs reviewEnd, which reads reviews against `at`).
 //
 // A reviewer GitHub already lists as requested, by whoever asked, is not asked again: that request is kept the
-// same way, with `found`, under any value of pr-request-review, since keeping it asks nobody anything.
+// same way, with `found`, under any value of pr-request-review, since keeping it asks nobody anything. It never
+// replaces a request someone has answered and is not asked again on (step-owner.mjs standsAnew).
 //
 // The batch's own PR, its epic or promotion PR, is asked about the same way: no ticket owns it, so it is read
 // as one (step-owner.mjs batchPr) and what was asked is kept on the queue's promotion record.
@@ -18,7 +19,7 @@
 //   request-review {key, pr, to}   -> {ok, out, at} (gh pr edit --add-reviewer), `at` when it was made
 //   set-batch {fields}             queue fields to set on the batch
 import { evaluateGate } from '../gate.mjs';
-import { batchPr, ownPr, requestUnknown, reviewDue, reviewersOf } from '../step-owner.mjs';
+import { batchPr, ownPr, requestUnknown, reviewDue, reviewersOf, standsAnew } from '../step-owner.mjs';
 import { PROVEN_MS } from './pr-changes.mjs';
 import { set, say } from './shared.mjs';
 
@@ -35,7 +36,8 @@ export function* decideAskApprovals(s) {
     const ps = t.pr_status, { pr } = t.result, open = s.requested(pr);
     const on = all.filter((l) => open.logins.includes(l.toLowerCase())), to = due ? all.filter((l) => !on.includes(l)) : [];
     const keep = (asked) => { const f = `approval_asked=${JSON.stringify({ pr, head: ps.head ?? null, ...asked })}`; return t === s.batchPr ? { type: 'set-batch', fields: [`promotion.${f}`] } : set(t.key, f); };
-    if (on.length && !s.dry) {
+    const anew = standsAnew(t, on);
+    if (on.length && anew && !s.dry) {
       yield keep({ to: on, at: open.at, found: true });
       yield say(t.key, 'advanced', `${t.key}: a review of PR #${pr} from ${named(on)} is already requested on GitHub, so desk does not request it again`);
     }
@@ -44,9 +46,9 @@ export function* decideAskApprovals(s) {
     if (s.dry) { yield say(t.key, 'advanced', `${t.key}: would request a review of PR #${pr} from ${who}, as your account opened it (dry run)`); continue; }
     const r = yield { type: 'request-review', key: t.key, pr, to };
     const why = r?.ok ? null : String(r?.out ?? 'no answer').trim().split('\n').pop();
-    // A request refused beside one that stands leaves that one kept as it is.
+    // A request refused beside one kept above leaves that one as it is.
     if (!why) yield keep({ to: [...on, ...to], at: on.length ? open.at : r?.at ?? s.passAt, ...(on.length ? { found: true } : {}) });
-    else if (!on.length) yield keep({ to, at: r?.at ?? s.passAt, why });
+    else if (!on.length || !anew) yield keep({ to, at: r?.at ?? s.passAt, why });
     yield say(t.key, why ? 'failed' : 'advanced', why ? `${t.key}: PR #${pr} needs an approval from ${who}, but GitHub refused the review request (${why}): ${t === s.batchPr ? 'ask them for it' : 'needs-you offers hand to ask again'}`
       : `${t.key}: requested a review of PR #${pr} from ${who}: it needs an approval, and your account opened it`);
   }
