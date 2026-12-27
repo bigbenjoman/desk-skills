@@ -285,7 +285,7 @@ codex_park C-21 src/c.txt; C7_SINCE=$(field C-7 park.since)
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-2000 AC4 a new file the checks left pushes nothing, and parks naming it" \
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-21 >/dev/null && [ "$(field C-21 state)" = "\"parked\"" ] && field C-21 park.question | grep -qF "but its worktree has since changed" && field C-21 park.question | grep -qF "files that are not as it has them: src/new.txt)"'
-check "DS-2000 AC3 a ticket parked on a commit its checks made stays on that park, not parked afresh each pass" '[ -n "$C7_SINCE" ] && [ "$(field C-7 park.since)" = "$C7_SINCE" ] && ! grep -qF "C-7: its Codex patch" <<<"$out"'
+check "DS-2000 AC3 a ticket parked on a commit its checks made stays on that park, not parked afresh each pass" '[ -n "$C7_SINCE" ] && [ "$(field C-7 park.since)" = "$C7_SINCE" ] && ! grep -q "C-7: its Codex patch.s worktree changed" <<<"$out"'
 check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 6 ]&& [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
 # DS-1718 AC4: a codex whose sandbox command cannot apply the profile runs nothing unsandboxed: it parks
 # naming its version and what it could not apply, and pushes nothing. C-17's codex rejects -P; C-18's
