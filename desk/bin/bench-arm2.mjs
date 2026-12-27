@@ -36,12 +36,15 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armEnv, armOrder, both, deskEnv, loadBenchTasks, makeCheckout, parseArgs as benchArgs, printBench, readRepo, runClaude, spendGuard, writeSettings } from './bench.mjs';
 import { noMerge } from './bench-arm1.mjs';
 import { runCodex } from './bench-arm3.mjs';
 import { haveCommit } from './bench-build.mjs';
 import { loadRun, notComparable } from './bench-report.mjs';
-import { barPaths, parseCodexReview, skillsDir } from './desk-env.mjs';
+import { barFile, parseCodexReview, skillsDir } from './desk-env.mjs';
+import { parseFindings } from './seat-answer.mjs';
+import { pick } from './subcommands.mjs';
 import { parseAgent } from './worker-agents.mjs';
 import * as Q from './bench-quota.mjs';
 
@@ -251,10 +254,9 @@ export function lenaPrompt() {
 
 const optional = (repo, ...args) => { try { return deskEnv(repo, ...args); } catch { return ''; } };
 
-// The bar a review of this checkout reads: the repo's §4 Review bar, else its own copy of the default, else
-// the installed default.
+// The bar a review of this checkout reads.
 export function reviewBar(repo, wt, parts) {
-  const file = [...barPaths(optional(repo, 'get', 'review-bar').trim()).map((p) => join(wt, p)), parts.defaultBar].find((f) => f && existsSync(f));
+  const file = barFile(optional(repo, 'get', 'review-bar').trim(), wt, parts.defaultBar);
   if (!file) throw new Error(`no review bar: looked for ${parts.defaultBar}`);
   return readFileSync(file, 'utf8').trim();
 }
@@ -279,34 +281,6 @@ export function seatBrief({ bar, asks, learned = '', files, instructions, intent
     '## Format', 'Answer with one block per finding, or NO FINDINGS:', parts.format,
     'End your answer, after the blocks or NO FINDINGS, with one line `FILES READ: <path>, <path>, …`: every repo-relative file you opened, the diff\'s included.',
   ].join('\n\n') + '\n';
-}
-
-const FIELDS = ['severity', 'file', 'title', 'detail', 'evidence', 'suggested_fix'];
-
-// "<path>:<line>" or "<path>:<start>-<end>", repo-relative. -> { file, line, end }, line null when it names none
-export function findingPlace(text, wt = null) {
-  const s = String(text ?? '').replace(/`/g, '').trim();
-  const m = /^(.*?):(\d+)(?:-(\d+))?$/.exec(s);
-  const relative = (p) => (wt && p.startsWith(`${wt}/`) ? p.slice(wt.length + 1) : p).replace(/^\.\//, '');
-  if (!m) return { file: relative(s), line: null, end: null };
-  return { file: relative(m[1]), line: Number(m[2]), end: Number(m[3] ?? m[2]) };
-}
-
-// A seat's answer. -> { findings } ([] for NO FINDINGS), or null when it holds neither form.
-export function parseFindings(text, wt = null) {
-  const lines = String(text).split('\n');
-  const blocks = [];
-  let cur = null, field = null;
-  for (const raw of lines) {
-    const l = raw.trim();
-    if (/^[`*#\s]*FINDING[`*:\s]*$/.test(l)) { cur = {}; blocks.push(cur); field = null; continue; }
-    if (/^FILES READ:/i.test(l)) { cur = null; continue; }
-    if (!cur) continue;
-    const m = /^([a-z_]+):\s*(.*)$/.exec(l);
-    if (m && FIELDS.includes(m[1])) { field = m[1]; cur[field] = m[2]; } else if (field && l && !/^`+$/.test(l)) cur[field] += `\n${l}`;
-  }
-  if (!blocks.length) return lines.some((l) => /^[`*\s]*NO FINDINGS[`*.\s]*$/.test(l)) ? { findings: [] } : null;
-  return { findings: blocks.map((b) => ({ severity: b.severity ?? null, ...findingPlace(b.file, wt), title: b.title ?? null, detail: b.detail ?? null, evidence: b.evidence ?? null, suggested_fix: b.suggested_fix ?? null })) };
 }
 
 // Which seeds the findings hit, and the findings that hit none. -> { found: [seed id], unmatched: [finding] }
@@ -537,31 +511,34 @@ export function markFinding(out, id, mark) {
   return hit;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = {
+  '': (argv) => printBench(runArm2(parseArgs(argv), (m) => console.error(m))),
+  seed(argv) {
+    for (const s of writeSeeds(parseSeedArgs(argv), (m) => console.error(m))) {
+      console.log(`${s.task}: ${s.planted} seed(s) planted${s.kept ? ' (kept)' : ''}`);
+      for (const k of s.skipped) console.log(`  skipped ${k.finding.file}:${k.finding.line}: ${k.why}`);
+    }
+  },
+  report(argv) {
+    const { out, rest } = parseReportArgs(argv);
+    noneLeft(rest);
+    const { path, text } = writeReport(out);
+    process.stdout.write(text);
+    console.log(`report: ${path}`);
+  },
+  mark(argv) {
+    const { out, rest } = parseReportArgs(argv);
+    if (rest.length !== 2) throw new Error('usage: bench-arm2.mjs mark --tasks <file.json> [--out <dir>] <finding id> real|false-alarm');
+    const { finding } = markFinding(out, rest[0], rest[1]);
+    console.log(`${rest[0]} marked ${rest[1]}: ${finding.title}`);
+  },
+};
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
-    const [cmd, ...argv] = process.argv.slice(2);
-    if (cmd === 'seed') {
-      for (const s of writeSeeds(parseSeedArgs(argv), (m) => console.error(m))) {
-        console.log(`${s.task}: ${s.planted} seed(s) planted${s.kept ? ' (kept)' : ''}`);
-        for (const k of s.skipped) console.log(`  skipped ${k.finding.file}:${k.finding.line}: ${k.why}`);
-      }
-    } else if (cmd === 'report') {
-      const { out, rest } = parseReportArgs(argv);
-      noneLeft(rest);
-      const { path, text } = writeReport(out);
-      process.stdout.write(text);
-      console.log(`report: ${path}`);
-    } else if (cmd === 'mark') {
-      const { out, rest } = parseReportArgs(argv);
-      if (rest.length !== 2) throw new Error('usage: bench-arm2.mjs mark --tasks <file.json> [--out <dir>] <finding id> real|false-alarm');
-      const { finding } = markFinding(out, rest[0], rest[1]);
-      console.log(`${rest[0]} marked ${rest[1]}: ${finding.title}`);
-    } else printBench(runArm2(parseArgs(process.argv.slice(2)), (m) => console.error(m)));
+    const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+    run(rest);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

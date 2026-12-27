@@ -72,6 +72,7 @@ import {
   parseLevers,
   parseLocalShare,
   parseOpencodeGo,
+  MODEL_SPAN_FORM,
   parseServicePort,
   parseTzItem,
   parseWorkerEffort,
@@ -94,6 +95,7 @@ import {
   clipText,
   cutText,
 } from './cut-text.mjs';
+import { endpointRow, withoutProvider } from './endpoint-subscriptions.mjs';
 import {
   dollars,
   readSources,
@@ -102,6 +104,7 @@ import {
   spendRow,
 } from './desk-spend.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { isMain } from './is-main.mjs';
 import {
   capReach,
   reachText,
@@ -189,7 +192,8 @@ export { benchGoKeyFile };
 export const SCREENSHOT_FILE = /\.(png|jpe?g)$/i;
 
 // ---- which repo, which config --------------------------------------------------------------
-export const deskConfigRoot = () => expandHome(process.env.DESK_CONFIG_ROOT ?? join(HOME, '.config', 'desk'));
+const CONFIG_ROOT = join(HOME, '.config', 'desk');
+export const deskConfigRoot = () => expandHome(process.env.DESK_CONFIG_ROOT ?? CONFIG_ROOT);
 
 export const git = (dir, ...args) => outOrNull(runOnce('git', ['-C', dir, ...args])) ?? '';
 
@@ -580,8 +584,8 @@ export function setVendorFallback({ on, order } = {}) {
   const rows = [];
   if (order !== undefined) {
     const refused = (why) => ({ refused: `${FALLBACK_REFUSED_PREFIX}${why}; nothing changed` });
-    const odd = Array.isArray(order) ? order.find((w) => !/^[a-z]+$/.test(w) || w === 'none') : undefined;
-    if (odd !== undefined) return refused(`"${odd}" is not a vendor desk falls back to: list go and codex, or none`);
+    const odd = Array.isArray(order) ? order.find((w) => !/^[a-z0-9][a-z0-9-]*$/.test(w) || w === 'none') : undefined;
+    if (odd !== undefined) return refused(M.notVendorWhy(odd));
     const o = M.vendorOrderOf(Array.isArray(order) ? (order.length ? order.join(',') : 'none') : order);
     if (o.problem) return refused(o.problem.replace(/^`[^`]+` is "[^"]*": /, ''));
     rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' });
@@ -1517,23 +1521,32 @@ export function codexRiskyPaths() {
   try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
 }
 
-// §3 opencode-go in a parsed config (this repo's by default), read by parseOpencodeGo (config-schema.mjs):
-// the OpenCode Go models that may be sent repo content. No config at all reads as the row unset.
-//   -> [{ model, region }], [] unset or `no`; throws DeskConfigError on a span it refuses
-function opencodeGoModels(parsed) {
-  const items = parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS['opencode-go'])]?.items;
-  return parseOpencodeGo(!items || unset(items[0]) ? [] : items);
+// The §3 data-permission row of endpoint subscription kind `kind` in a parsed config (this repo's by
+// default), read by parseOpencodeGo (config-schema.mjs): the models of that kind that may be sent repo
+// content. Each kind's row is named by the kind, opencode-go's among them. No config at all reads as
+// the row unset; `absent` says the config has no such row at all.
+//   -> { models: [{ model, region }], [] unset or `no`; absent }; throws DeskConfigError on a span it refuses
+function endpointModels(kind, parsed) {
+  const row = parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS[kind] ?? kind)];
+  const items = row?.items;
+  return { models: parseOpencodeGo(!items || unset(items[0]) ? [] : items, kind), absent: !row };
 }
-// Why an OpenCode Go start on `model` (with or without its `opencode-go/`) may not run under the §3
-// opencode-go row of `parsed`, or null where the row names it.
-export function goModelWhy(model, parsed = parseConfig()) {
-  const name = String(model).replace(/^opencode-go\//, '');
+// Why a start on `model` of endpoint subscription kind `kind` (with or without its `<kind>/`) may not
+// run under that kind's §3 row of `parsed`, or null where the row names it. A kind the config schema
+// declares no row for (a row added to the provider table before its §3 row) and the config leaves out
+// is refused naming the row to add.
+export function endpointModelWhy(kind, model, parsed = parseConfig()) {
+  const name = withoutProvider(kind, model);
+  const label = endpointRow(kind)?.label ?? kind;
   let allowed;
-  try { allowed = opencodeGoModels(parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
-  const where = parsed.exists ? 'config §3 opencode-go' : `config §3 opencode-go (no config at ${parsed.path ?? configPathHint()})`;
-  if (!allowed.length) return `${where} names no OpenCode Go model, so no repo content may be sent to OpenCode Go`;
-  if (allowed.some((a) => a.model === name)) return null;
-  return `${where} does not name ${name} (it names ${allowed.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
+  try { allowed = endpointModels(kind, parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
+  const where = parsed.exists ? `config §3 ${kind}` : `config §3 ${kind} (no config at ${parsed.path ?? configPathHint()})`;
+  if (allowed.absent && parsed.exists && !PERMISSION_KEYS[kind]) {
+    return `config §3 has no ${kind} row, so no repo content may be sent to ${label}: add one, \`| \`${kind}\` | ${label} models that may be sent repo content | \`no\` | \`${MODEL_SPAN_FORM}\` |\`, naming ${name}`;
+  }
+  if (!allowed.models.length) return `${where} names no ${label} model, so no repo content may be sent to ${label}`;
+  if (allowed.models.some((a) => a.model === name)) return null;
+  return `${where} does not name ${name} (it names ${allowed.models.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
 }
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
@@ -1934,6 +1947,8 @@ export function basePushGrant() {
 // Where a review's bar may be in the reviewed repo, first choice first: the file its §4 Review bar (`row`)
 // names, then desk-review's own, where the repo ships it. With neither there it is the installed one.
 export const barPaths = (row) => [...(row && !/^(default|none)\b/i.test(row) ? [row] : []), 'skills/desk-review/references/review-bar.md'];
+// The first of those there in checkout `wt`, else `installed`, desk-review's own. -> a path, or null with none there
+export const barFile = (row, wt, installed) => [...barPaths(row).map((p) => join(wt, p)), installed].find((f) => f && existsSync(f)) ?? null;
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 // Claude Code keys a project's memory dir by the absolute cwd with every non-alphanumeric char as `-`.
@@ -1980,7 +1995,14 @@ export function repoPortClaims(root = deskConfigRoot()) {
 }
 
 // Another repo's parsed config, carrying its slug, so `<slug>` in its rows means that repo (expandSlug).
-const otherConfig = (slug, root) => ({ ...parseConfigFile(join(root, 'repos', slug, 'config.md')), slugOf: slug });
+// A home build asks about 20,000 rows of a handful of repos, so each repo's path is joined once.
+const configPaths = new Map();
+function configPathOf(slug, root) {
+  const k = `${root}\0${slug}`;
+  if (!configPaths.has(k)) configPaths.set(k, join(root, 'repos', slug, 'config.md'));
+  return configPaths.get(k);
+}
+const otherConfig = (slug, root) => ({ ...parseConfigFile(configPathOf(slug, root)), slugOf: slug });
 // A row from another repo's config, by slug: desk-q reads every repo's cap. Unset is null.
 export const repoConfigValue = (slug, id, root = deskConfigRoot()) => configValueIn(otherConfig(slug, root), id);
 // Every item of another repo's row, as configValues reads this repo's. Unset is null.
@@ -3566,7 +3588,8 @@ export function repoNamed(name, cmd, root = deskConfigRoot()) {
 
 // Pins another repo's coding to `default`, or to an email one of this computer's Claude logins is
 // signed in to: the listed login by name, else the email (stored lowercase), in subscriptions.md's Repos
-// table. An unknown email or repo, or an email whose login is set off, is refused with nothing changed.
+// table. An unknown email or repo, an email whose login is set off, or a move to another Claude account
+// while the repo's current one is at a usage limit (logins.mjs setRepoPin), is refused: its pin stays.
 //   -> { slug, was, now }
 export async function setRepoSubscription(slug, value, root = deskConfigRoot()) {
   const L = await import('./logins.mjs');
@@ -3586,7 +3609,10 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
   const prev = L.repoPin(subs, slug, 'coding');
   const was = prev ? L.repoSubscription(subs, { pin: prev, source: 'row' }).email ?? L.pinWord(prev) : 'default';
   const pin = login ? L.emailPin(subs, now, login) : null;
-  writeWithBackup(path, L.setRepoPin(subs, { slug, role: 'coding', pin }).text);
+  const { loginLimit } = await import('./usage-probe.mjs');
+  let text;
+  try { ({ text } = L.setRepoPin(subs, { slug, role: 'coding', pin, limitOf: (l) => loginLimit({ login: l }) })); } catch (e) { throw new DeskConfigError(`desk-env subscription set: ${e.message.replace(/^logins: /, '')}`); }
+  writeWithBackup(path, text);
   return { slug, was, now };
 }
 
@@ -3630,7 +3656,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // the lever freeze or a repo config row: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'subscription plan', 'subscription account', 'subscription fallback', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'subscription plan', 'subscription account', 'subscription owner', 'subscription fallback', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 // The environment for a child run for another repo: otherRepoEnv without PER_REPO_ENV or the `drop`
 // keys, and pointed at that repo's checkout `root` where one is given.
@@ -3850,15 +3876,8 @@ export { KNOWN_UNTRACKED, treeStatus };
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// The subcommands the CLI (desk-env-cli.mjs) handles: any other is refused with its usage.
-// tests/test_desk_env_commands.mjs holds that file's switch equal to it.
-export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
-  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'lint-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'hold', 'tree-status', 'seats', 'promises']);
-
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an
 // empty answer as no checks. Not awaited: the command line imports this module. A module importing this
 // one never runs it, so the scope planner reads no load from it (loads()).
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) import('./desk-env-cli.mjs');
+if (isMain(import.meta.url, process.argv[1])) import('./desk-env-cli.mjs');

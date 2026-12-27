@@ -109,6 +109,12 @@ fieldtree sid3 'session_id: "never-3-passsetupDAPBBt"' 'A-1: no process for sess
 cmp "$T/sid1" "$T/sid3"
 check "a session id that differs before that suffix is still listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 session_id: base \"never-2-<SID>\", head \"never-3-<SID>\""'
 
+# A process left running is named by its pid and its process group, both new each run.
+fieldtree group1 'why: "pid 11911 is left in process group 11904, which session s-1 ran in"' 'A-1: pid 11911 is left in process group 11904, which session s-1 ran in'
+fieldtree group2 'why: "pid 12042 is left in process group 12035, which session s-1 ran in"' 'A-1: pid 12042 is left in process group 12035, which session s-1 ran in'
+cmp "$T/group1" "$T/group2"
+check "a pid and process group that differ in a queue field and a report line are not reported" "$same0"
+
 # A pass drops the stale leases an earlier pass left, on ports that pass picked from what was free then,
 # and picks this run's ports from what is free now, so which stale port a ticket
 # of this run shares differs between replays.
@@ -610,7 +616,7 @@ PASS_CMP_RETRY=0 wcmp "$T/base" "$T/winguard"
 check "DS-1566 AC1 a suite that reaches one on the head alone fails the comparison too" '[ $rc = 2 ] && echo "$out" | grep -qF "FAIL test_pass.sh on the head reached" && ! echo "$out" | grep -qF "FAIL test_pass.sh on the base reached"'
 # A base commit whose suite reached one is never cached, so a later comparison still fails.
 git init -q -b main "$T/wrepo"; cp -R "$T/winguard/." "$T/wrepo/"; cp -R "$T/crepo/tests/lib" "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/wrepo/tests/"
-cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/ps-rows.mjs" "$SRC/desk/bin/queue-fields.mjs" "$SRC/desk/bin/wsl-tools.mjs" "$SRC/desk/bin/usage-files.mjs" "$T/wrepo/desk/bin/"
+cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/ps-rows.mjs" "$SRC/desk/bin/queue-fields.mjs" "$SRC/desk/bin/wsl-tools.mjs" "$SRC/desk/bin/usage-files.mjs" "$SRC/desk/bin/endpoint-subscriptions.mjs" "$T/wrepo/desk/bin/"
 git -C "$T/wrepo" add -A; git -C "$T/wrepo" -c user.name=t -c user.email=t@example.com commit -qm base
 rm -rf "$CD"
 out=$(TEST_REAL_WSL_CONF="$T/real-wsl.conf" bash "$T/wrepo/tests/compare_pass.sh" HEAD HEAD 2>"$T/err"); rc=$?

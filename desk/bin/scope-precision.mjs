@@ -7,9 +7,9 @@
 // the record's key (a title can list many keys, as a promotion PR's does), then prints precision (named files changed / files named) and recall (changed
 // files named / files changed), overall and for the 10 most-named files. It ends with a proposed k for
 // each of those files and a proposed hot-serial list, per repo.
-import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { slugOf } from './desk-env.mjs';
 import { fileBudget } from './config-schema.mjs';
 import { keyPattern } from './batch-state.mjs';
@@ -124,10 +124,7 @@ export function run(repos, { days = 30, now = Date.now(), records = (repo) => sc
   }));
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--days');
   const days = at >= 0 ? Number(args[at + 1]) : 30;

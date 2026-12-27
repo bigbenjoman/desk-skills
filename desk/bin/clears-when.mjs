@@ -62,10 +62,9 @@
 // {key, type, other} is on Jira, and the ticket goes back to done on PR `pr`. Only the person's step
 // makes that one hold, so its park is still put to them (personClears), not left to wait unseen.
 
-import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, posix } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { isRealDay } from './machine.mjs';
 
 // A check's name, quoted: names hold spaces.
@@ -698,11 +697,6 @@ export function checkCond(c, read) {
   } catch (e) { return { error: String(e?.message ?? e).trim().split('\n').pop() || 'the check failed' }; }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // The --check command, for this file and queue.mjs clears-when --check: checkLine on `args` against
 // this repo, printed, exiting 0 or 1. A checks-pass line is checked against the PR's checks as gh reads
 // them and §4 Pre-merge steps; either that cannot be read is left out, so it refuses nothing.
@@ -729,7 +723,7 @@ export async function runCheck(args) {
 }
 
 // A worker's check: its settings allow this, and never queue.mjs.
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   if (process.argv[2] !== '--check') { console.error('usage: clears-when.mjs --check "<condition>"'); process.exit(2); }
   await runCheck(process.argv.slice(3));
 }

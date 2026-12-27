@@ -13,10 +13,10 @@
 // slash command. A subagent's requests are joined to the Agent call that launched them, through its
 // tool use id, and take that call's skill and trigger. Anything with no skill or trigger to give is
 // `unattributed`, never dropped. A request is counted once by its request id, as cache-report does.
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { clipText } from './cut-text.mjs';
 import { basename, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { isSubagentFile, keepRequest, requestOf, requestUsd, sessionOfFile, span, table, textOf, tokens, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 
@@ -216,11 +216,7 @@ export function reportText(rep, window) {
 
 // ---- CLI ---------------------------------------------------------------------------------------
 const USAGE = 'usage: interactive-usage.mjs --since <YYYY-MM-DD> [--until <YYYY-MM-DD>]';
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const argv = process.argv.slice(2);
   const windows = argv.includes('--before') || argv.includes('--after') ? null : windowsFromArgs(argv);
   if (!windows) { console.error(USAGE); process.exit(2); }

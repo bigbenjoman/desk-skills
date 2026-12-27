@@ -577,9 +577,20 @@ check "DS-1259 AC4 with the sink unwritable the draw, preflights and launch argu
 # neither runs nor waits on it, so the same starts make the same draw, preflights and launches.
 mkdir -p "$T/usage-obs"; : > "$T/usage-obs/model-router-observer"
 printf '{"shadow":"on","approval":{"provider":"opencode-go","origin":"https://opencode.ai","projection_version":1,"approved_at":"2026-12-01T00:00:00Z","revoked_at":null},"key_file":"router.key","deadline_ms":120000,"request_limit_per_day":5,"billing":{"limits_verified":true,"overage":false,"shares_quota_with_workers":false},"observe":{"activated_at":"2026-01-01T00:00:00Z","until":null,"retention_days":7}}' > "$T/usage-obs/model-router.json"
+# Its policy prices each plan's allowance and ranks routes by cost, and puts another route than the row's first.
+obs_policy=$(node --input-type=module -e '
+  import { readFileSync, writeFileSync } from "node:fs";
+  const [f, bin] = process.argv.slice(1), s = JSON.parse(readFileSync(f, "utf8"));
+  const route = (provider, model, harness) => ({ provider, model, harness, effort: "high", tools: ["bash"], data_handling: "no-training", evidence: { verified_at: "2026-12-01T00:00:00.000Z", expires_at: "2099-01-01T00:00:00.000Z" } });
+  s.router = { requirements: { harnesses: ["claude-code", "codex"], tools: ["bash"], context_tokens: 200000, data_handling: ["no-training"] }, threshold: 0.6, allowance: { reserve: 0.4 },
+    candidates: [route("claude", "claude-haiku-5-5", "claude-code"), route("claude", "claude-opus-5-5", "claude-code")],
+    economics: { value_of_time_gbp_per_hour: 0, allowance_rate: 1, order: ["claude/claude-haiku-5-5@claude-code:high"], data_handling: { claude: "no-training" } } };
+  writeFileSync(f, JSON.stringify(s));
+  const { loadPolicy } = await import(`${bin}/model-router.mjs`), { dirname } = await import("node:path");
+  console.log(loadPolicy(dirname(f)).invalid ?? "sound");' "$T/usage-obs/model-router.json" "$B" 2>&1)
 wm_again; DESK_USAGE_DIR="$T/usage-obs" node "$B/pass.mjs" >/dev/null 2>&1; trace_obs=$(wm_trace)
-check "DS-1260 AC2 with observation on and its store unavailable the draw, preflights and launch arguments are the same" \
-  '[ "$trace_obs" = "$trace_on" ] && [ -f "$T/usage-obs/model-router-observer" ] && [ ! -e "$T/usage-obs/model-router-requests.jsonl" ]'
+check "DS-1260 AC2 with observation on, a policy that prices and ranks routes, and its store unavailable, the draw, preflights and launch arguments are the same" \
+  '[ "$obs_policy" = sound ] && [ "$trace_obs" = "$trace_on" ] && [ -f "$T/usage-obs/model-router-observer" ] && [ ! -e "$T/usage-obs/model-router-requests.jsonl" ]'
 for k in WM-1 WM-2 WM-3; do q set "$k" state=done session_id=null; done
 fm_pin='levers={"set":["finder-model"],"arms":{"finder-model":"haiku"},"trial_ids":{},"values":{"finder-model":"haiku"},"at":"2026-11-27T00:00:00Z"}'
 q add WM-4; q set WM-4 state=triaged lane=A branch=feat/WM-4 "$fm_pin"

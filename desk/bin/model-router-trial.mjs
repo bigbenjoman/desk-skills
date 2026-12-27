@@ -6,6 +6,11 @@
 //   node model-router-trial.mjs prepare --spec <spec.json> --tasks <tasks.json> --out <dir> [--audit <audit.json>]
 //   node model-router-trial.mjs run     --out <dir> --synthetic <endpoint.json>
 //   node model-router-trial.mjs report  --out <dir> [--json]
+//   node model-router-trial.mjs freeze  --out <dir> --opus <route id> --kimi <route id>
+//
+// freeze runs no trial: it writes <out>/replay.json, the redacted evidence of this repo's last 14 days
+// that `model-router-report.mjs --replay` compares every routing policy on, the two fixed routes named here
+// among them (model-router-freeze.mjs). Evidence already there is never replaced.
 //
 // spec.json is the person's, written before any outcome: the approved cases and the evidence thresholds.
 //   {"seed": <int>, "rubric": "<name>", "shared_cost": "control" | "jev" | "split",
@@ -42,9 +47,9 @@
 // whether the machine's bench results ledger was left byte-identical.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armOrder, runInWorkspace } from './bench.mjs';
 import { exportBlind } from './bench-blind.mjs';
 import { resultsPath, writeReport } from './bench-report.mjs';
@@ -52,6 +57,7 @@ import { stable } from './desk-ci.mjs';
 import { stateDir } from './desk-env.mjs';
 import { seedOf } from './lever-stats.mjs';
 import { MODEL, PROJECTION_VERSION, QUESTION_VERSION, plain } from './model-router-classify.mjs';
+import { readEvidence, writeEvidence } from './model-router-freeze.mjs';
 import { ARMS, PLAN_VERSION, agreementOf, pairedReport, planDigest, planInvalid, readResults, renderPaired } from './model-router-report.mjs';
 import { AUDIT_VERSION, auditJoin } from './model-router-observe.mjs';
 import { parseRoute } from './model-router.mjs';
@@ -59,7 +65,8 @@ import { FILE_SAFE, readTasks } from './skill-eval.mjs';
 
 const USAGE = 'usage: model-router-trial.mjs prepare --spec <spec.json> --tasks <tasks.json> --out <dir> [--audit <audit.json>]\n'
   + '       model-router-trial.mjs run --out <dir> --synthetic <endpoint.json>\n'
-  + '       model-router-trial.mjs report --out <dir> [--json]';
+  + '       model-router-trial.mjs report --out <dir> [--json]\n'
+  + '       model-router-trial.mjs freeze --out <dir> --opus <route id> --kimi <route id>';
 const SHA = /^[0-9a-f]{40}$/;
 const MAX_RETRIES = 5;
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -364,44 +371,53 @@ export function reportTrial({ out }) {
 // ---- the command --------------------------------------------------------------------------------
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  const flags = { prepare: ['--spec', '--tasks', '--out', '--audit'], run: ['--out', '--synthetic'], report: ['--out', '--json'] }[cmd];
-  if (!flags) throw new Error(USAGE);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error(USAGE);
+  const { flags, needs } = SUBCOMMANDS[cmd];
   const o = { cmd };
   for (let i = 0; i < rest.length; i++) {
     const f = rest[i];
     if (!flags.includes(f)) throw new Error(`unknown argument ${f}\n${USAGE}`);
     if (f === '--json') { o.json = true; continue; }
     if (i + 1 >= rest.length) throw new Error(`${f} needs a value`);
-    o[f.slice(2)] = resolve(rest[++i]);
+    const v = rest[++i];
+    o[f.slice(2)] = ['--opus', '--kimi'].includes(f) ? v : resolve(v);
   }
-  const need = { prepare: ['spec', 'tasks', 'out'], run: ['out', 'synthetic'], report: ['out'] }[cmd].filter((k) => !o[k]);
+  const need = needs.filter((k) => !o[k]);
   if (need.length) throw new Error(`${cmd} needs --${need.join(' and --')}\n${USAGE}`);
   return o;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+// Each subcommand's flags, the options it cannot run without, and what it runs given parseArgs' options.
+export const SUBCOMMANDS = {
+  prepare: { flags: ['--spec', '--tasks', '--out', '--audit'], needs: ['spec', 'tasks', 'out'], run(o) {
+    const r = prepare(o);
+    const sel = r.plan.cases.filter((c) => c.selected);
+    console.log(`plan ${r.plan.digest}${r.unchanged ? ' (already frozen, unchanged)' : ''}: ${r.path}`);
+    console.log(`  ${r.plan.cases.length} approved case(s), ${sel.length} selected (${sel.filter((c) => c.set === 'held_out').length} held out, ${sel.filter((c) => c.set === 'tuning').length} tuning), ${r.plan.excluded.length} excluded`);
+    for (const x of r.plan.excluded) console.log(`  excluded ${x.attempt}${x.task ? ` (${x.task})` : ''}: ${x.why}`);
+  } },
+  run: { flags: ['--out', '--synthetic'], needs: ['out', 'synthetic'], run(o) {
+    const r = runTrial(o);
+    console.log(`${r.records.length} attempt record(s): ${r.path}`);
+    if (r.stopped) console.log(`stopped: ${r.stopped}`);
+  } },
+  report: { flags: ['--out', '--json'], needs: ['out'], run(o) {
+    const r = reportTrial(o);
+    if (o.json) console.log(JSON.stringify({ paired: r.paired, bench: r.bench, ledger: r.ledger }, null, 2));
+    else console.log([...r.lines, '', `bench report: ${r.bench ?? 'none, no trial has run'}`].join('\n'));
+    console.error(`live bench results ledger ${r.ledger.path}: ${r.ledger.unchanged ? 'byte-identical' : 'CHANGED'}`);
+    if (!r.ledger.unchanged) process.exit(1);
+  } },
+  freeze: { flags: ['--out', '--opus', '--kimi'], needs: ['out', 'opus', 'kimi'], run(o) {
+    const evidence = readEvidence({ fixed: { opus: o.opus, kimi: o.kimi } });
+    const path = writeEvidence(o.out, evidence);
+    console.log(`evidence ${evidence.digest}: ${path}\n  ${evidence.cases.length} ticket(s), ${evidence.cases.filter((c) => c.settled).length} finished, records reaching ${evidence.window.covered_days} of ${evidence.window.days} days`);
+  } },
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
-    if (o.cmd === 'prepare') {
-      const r = prepare(o);
-      const sel = r.plan.cases.filter((c) => c.selected);
-      console.log(`plan ${r.plan.digest}${r.unchanged ? ' (already frozen, unchanged)' : ''}: ${r.path}`);
-      console.log(`  ${r.plan.cases.length} approved case(s), ${sel.length} selected (${sel.filter((c) => c.set === 'held_out').length} held out, ${sel.filter((c) => c.set === 'tuning').length} tuning), ${r.plan.excluded.length} excluded`);
-      for (const x of r.plan.excluded) console.log(`  excluded ${x.attempt}${x.task ? ` (${x.task})` : ''}: ${x.why}`);
-    } else if (o.cmd === 'run') {
-      const r = runTrial(o);
-      console.log(`${r.records.length} attempt record(s): ${r.path}`);
-      if (r.stopped) console.log(`stopped: ${r.stopped}`);
-    } else {
-      const r = reportTrial(o);
-      if (o.json) console.log(JSON.stringify({ paired: r.paired, bench: r.bench, ledger: r.ledger }, null, 2));
-      else console.log([...r.lines, '', `bench report: ${r.bench ?? 'none, no trial has run'}`].join('\n'));
-      console.error(`live bench results ledger ${r.ledger.path}: ${r.ledger.unchanged ? 'byte-identical' : 'CHANGED'}`);
-      if (!r.ledger.unchanged) process.exit(1);
-    }
+    SUBCOMMANDS[o.cmd].run(o);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

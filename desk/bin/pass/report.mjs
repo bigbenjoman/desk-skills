@@ -532,7 +532,7 @@ export function lockHeldLine({ gate, held, running, concurrency }) {
 // Who an eligibility hold (pass/eligibility.mjs's `held`) is held by, from its words: [cause, scope].
 // A config row first: the pacing row's name has "usage" in it.
 const ELIGIBILITY_CAUSES = [
-  [/^config §/, 'config', 'repo'], [/^the maintenance window/, 'maintenance', 'machine'], [/^a timed spawn hold/, 'spawn-hold', 'machine'], [/^the batch budget/, 'budget', 'batch'],
+  [/^config §/, 'config', 'repo'], [/^the shared account rule/, 'pool', 'machine'], [/^the maintenance window/, 'maintenance', 'machine'], [/^a timed spawn hold/, 'spawn-hold', 'machine'], [/^the batch budget/, 'budget', 'batch'],
   [/^the GitHub budget holds/, 'github-budget', 'machine'], [/^a failing health check/, 'health', 'repo'], [/usage|limit/i, 'usage', 'machine'],
 ];
 // An eligibility hold's words (pass/eligibility.mjs's `held`, memory harm's included) as the
@@ -544,6 +544,7 @@ export function heldHoldOf(text) {
   // machine-load.mjs loadWords, its figures read back for a view that words the hold itself.
   const load = said.match(/^load ([\d.]+) on (\d+) cores? .*over the limit of ([\d.]+) a core/);
   if (load) return { cause: 'load', scope: 'machine', numbers: { load: +load[1], cores: +load[2], limit: +load[3] }, detail: said };
+  if (/^host pressure: /.test(said)) return { cause: 'pressure', scope: 'machine', detail: said };
   if (!/holds every spawn|^the GitHub budget holds new spawns/.test(said) && !/^config §3 \S+ is "[^"]*"$/.test(said)) return null;
   const [, cause, scope] = ELIGIBILITY_CAUSES.find(([re]) => re.test(said)) ?? [null, 'config', 'repo'];
   return { cause, scope, detail: said };
@@ -560,8 +561,9 @@ function eligibilityAction(text, bins) {
 
 // The hold that kept anything from spawning while something could have, as the pass record's `hold`,
 // or null: the first that applied this pass. Its fields:
-//   cause    test-lock, person, machine, load, repo-cap, base, memory, harm, collision, concurrency, or for
-//            an eligibility hold maintenance, spawn-hold, usage, budget, github-budget, health or config
+//   cause    test-lock, person, machine, load, pressure, repo-cap, base, memory, harm, collision,
+//            concurrency, or for an eligibility hold maintenance, spawn-hold, pool, usage, budget,
+//            github-budget, health or config
 //   scope    machine, repo or batch: what the cause holds
 //   numbers  the figures it was read from, or null
 //   holders  the test lock's holders (test-lock only, else [])
@@ -595,6 +597,7 @@ export function holdOf(s) {
     const { load, cores, limit } = s.machine.load;
     return h('load', 'machine', { numbers: { load, cores, limit }, detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
   }
+  if (s.machine.room <= 0 && s.machine.pressure) return h('pressure', 'machine', { detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
   if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });

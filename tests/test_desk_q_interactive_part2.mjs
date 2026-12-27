@@ -841,7 +841,20 @@ try {
   put(I.T, I.env, 'bfixc', { port: 5944, conc: '2 / 3', beat: 1, queue: { batch: 'bfixc', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: 'repo workers: 6 of the §3b cap of 7 running — batch bfixc (this pass) 0, the standing batch 2; 1 kept for batch VPL-970, which has 1 ready and 0 running: nothing starts this pass' }), tickets } });
   // The no-lock hold (pass/eligibility.mjs) also opens "repo workers:", but it is not the cap.
   put(I.T, I.env, 'bfixk', { port: 5945, conc: '2 / 3', beat: 1, queue: { batch: 'bfixk', base: 'feat/x', concurrency: 2, base_fix: fixOf(3, null, { why: "repo workers: nothing starts this pass: the repo's batches share its §3b cap, and the borrow lock is held by pid 7 (waited 120s)" }), tickets } });
-  const bfix = ['bfix3', 'bfix2', 'bfixr', 'bfixf', 'bfixg', 'bfixl', 'bfixm', 'bfixh', 'bfixu', 'bfixb', 'bfixc', 'bfixk'];
+  // Its Token Pass credit used up: a fix waiting to start, one whose worker exited and waits to go on, and each
+  // with a reset that is not known. No supervisor stop, so the pass's base hold is the batch's own note.
+  const credit = (days) => ({ type: 'credit:vercel-token-pass', resets_at: days == null ? null : Math.floor(NOW / 1000) + days * 86_400 });
+  const baseHeld = { at: minsAgo(1), by: 'session', held: 'held: the base', hold: { cause: 'base', scope: 'batch', numbers: null, holders: [], tickets: [], action: null }, errors: 0, progress_at: minsAgo(185) };
+  const spent = 'Token Pass is at its credit limit (used up)';
+  const failing = { base: 'feat/x', source: 'main', since, what: 'conflict fix', try: 1, of: 2, state: 'running', why: 'conflicts' };
+  for (const [i, days] of [20, null].entries()) {
+    const start = fixOf(3, null, { why: spent });
+    put(I.T, I.env, `bfixp${i}`, { port: 5946 + 2 * i, conc: '2 / 3', beat: 1, queue: { batch: `bfixp${i}`, base: 'feat/x', concurrency: 2, base_fix: { ...start, start: { ...start.start, usage_paused: credit(days) } }, tickets } });
+    put(I.T, I.env, `bfixe${i}`, { port: 5947 + 2 * i, conc: '2 / 3', beat: 1, queue: { batch: `bfixe${i}`, base: 'feat/x', concurrency: 2, base_sync_failing: failing,
+      base_fix: { tries: [{ try: 1 }], running: 'sid-gone', port: null, usage_paused: credit(days) }, tickets, pass: baseHeld } });
+  }
+  put(I.T, I.env, 'bfixw', { port: 5950, conc: '2 / 3', beat: 1, queue: { batch: 'bfixw', base: 'feat/x', concurrency: 2, base_fix: { tries: [{ try: 1 }], running: 'sid-gone', port: null }, tickets, pass: baseHeld } });
+  const bfix = ['bfixp0', 'bfixe0', 'bfixp1', 'bfixe1', 'bfixw', 'bfix3', 'bfix2', 'bfixr', 'bfixf', 'bfixg', 'bfixl', 'bfixm', 'bfixh', 'bfixu', 'bfixb', 'bfixc', 'bfixk'];
   const ov1034 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => bfix.includes(r.repo)), { now: NOW, avail: 30 }));
   t('DS-1034 AC3 DS-1049 AC1 three passes waiting for a worker: a grey note says the conflict fix waits, why, and that nothing is to do', greyIn(ov1034, 'bfix3').join(' / '),
     `feat/x's conflict fix has waited to start since ${at}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`);
@@ -864,6 +877,22 @@ try {
     `feat/x's conflict fix has waited to start since ${at}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`);
   t('VPL-489 a base fix the borrow lock held is not said to wait on the repo cap', greyIn(ov1034, 'bfixk').join(' / '),
     `feat/x's conflict fix has waited to start since ${at}: every worker it may use is busy. Nothing to do: it starts once one is free.`);
+  const spentUntil = (days) => `the Token Pass credit limit is reached${days == null ? '' : ` and resets ${Q.resetsWhen(credit(days).resets_at)}`}.`;
+  for (const [i, days] of [20, null].entries()) {
+    const name = days == null ? 'with no known reset' : 'with its reset';
+    t(`DS-1762 a base fix that waits for used-up credit to start is amber and names the credit limit, ${name}`, `${notesIn(ov1034, `bfixp${i}`).join(' / ')} // ${greyIn(ov1034, `bfixp${i}`).length}`,
+      `feat/x's conflict fix has waited to start since ${at}: ${spentUntil(days)} Press 6 to switch subscription. // 0`);
+    t(`DS-1762 a base fix whose worker exited at used-up credit is amber too, never said to be under way, ${name}`, `${notesIn(ov1034, `bfixe${i}`).join(' / ')} // ${greyIn(ov1034, `bfixe${i}`).length}`,
+      `nothing started or merged for 3h 5m: the default batch's base needs fixing before new work can start from it, and ${spentUntil(days)} Press 6 to switch subscription. / feat/x has not synced with main since ${at}: conflict fix try 1 of 2 waits: ${spentUntil(days)} Press 6 to switch subscription. // 0`);
+    const out = { key: 'BF-1', state: 'triaged', open_questions: 0, usage_paused: credit(days) };
+    t(`DS-1762 a ready ticket out of credit says so, not that a worker is busy or the next pass starts it, ${name}`, Q.startWait({ live: true, q: { tickets: { 'BF-1': out } }, rows: [] }, out),
+      `waits for the Token Pass credit limit${days == null ? '' : `, which resets ${Q.resetsWhen(credit(days).resets_at)}`}`);
+  }
+  const foot = Q.homeJson(Q.loadRepos(NOW).filter((r) => /^bfix[pe]/.test(r.repo)), { now: NOW, avail: 30 }).lines.foot.map((l) => (typeof l === 'string' ? l : l.text ?? ''));
+  t('DS-1762 the Desk app and --json, which draw the same lines, mark each amber',
+    ['bfixp0', 'bfixe0', 'bfixp1', 'bfixe1'].map((k) => foot.filter((l) => l.includes(k) && l.includes('credit limit')).map((l) => /^(note)?\s*▲/.test(l)).join()).join(' / '), 'true / true,true / true / true,true');
+  t('DS-1762 a base fix a worker has is grey, with nothing to do', `${notesIn(ov1034, 'bfixw').length} ${greyIn(ov1034, 'bfixw').join(' / ')}`,
+    "0 nothing started or merged for 3h 5m: the default batch's base needs fixing before new work can start from it. Nothing to do: a worker is fixing it.");
   t('DS-1049 AC5 no base-fix note shows the pass\'s own reason', noteBlock(ov1034).filter((l) => banned1049.test(l) || /preflight|ceiling|§3b/.test(l)).join(' // '), '');
 }
 

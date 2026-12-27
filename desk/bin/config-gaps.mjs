@@ -10,9 +10,9 @@
 //
 //   node config-gaps.mjs queued <slug>        the rows approved for /desk-setup, as JSON
 //   node config-gaps.mjs clear <slug> <row>   drop one once /desk-setup has written it
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { refusedStep } from './batch-state.mjs';
 import { PERMISSION_KEYS, batchPaths, templateRowLine } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
@@ -60,13 +60,13 @@ export const queueRow = (slug, { row, line, tickets, at }) =>
   edit(slug, (rows) => [...rows.filter((r) => r.row !== row), { row, value: 'yes', line, tickets, at }]);
 export const clearRow = (slug, row) => edit(slug, (rows) => rows.filter((r) => r.row !== row));
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  const [cmd, slug, row] = process.argv.slice(2);
-  if (cmd === 'queued' && slug) console.log(JSON.stringify(queuedRows(slug), null, 2));
-  else if (cmd === 'clear' && slug && row) { clearRow(slug, row); console.log(`${row}: cleared from ${queuedPath(slug)}`); }
-  else { console.error('usage: config-gaps.mjs queued <slug> | clear <slug> <row>'); process.exit(2); }
+const usage = () => { console.error('usage: config-gaps.mjs queued <slug> | clear <slug> <row>'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  queued(slug) { if (!slug) usage(); console.log(JSON.stringify(queuedRows(slug), null, 2)); },
+  clear(slug, row) { if (!slug || !row) usage(); clearRow(slug, row); console.log(`${row}: cleared from ${queuedPath(slug)}`); },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

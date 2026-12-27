@@ -15,8 +15,8 @@
 //   node lever-pin.mjs values <TICKET>  the pin's values as DESK_LEVER_VALUES takes them
 //                                     (`<lever>=<value>`, space-separated; an empty line with none, and
 //                                     always for a blind audit); exits as `env` does
-import { existsSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { levers, queueFile, ticketKind } from './desk-env.mjs';
 import { readQueue } from './batch-state.mjs';
 
@@ -72,19 +72,21 @@ export const leverValueFor = (name, t) => pinnedValues(t)?.[name] ?? null;
 // Values as DESK_LEVER_VALUES carries them: `<lever>=<value>`, space-separated.
 const valuesEnv = (values) => Object.entries(values ?? {}).map(([k, v]) => `${k}=${v}`).join(' ');
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+// What each subcommand prints of a ticket's pin, given its set and its values.
+export const SUBCOMMANDS = {
+  env: (set) => envValue(set),
+  values: (set, values) => valuesEnv(values),
+};
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, key] = process.argv.slice(2);
-  if (!['env', 'values'].includes(cmd) || !key) { console.error('usage: lever-pin.mjs env|values <TICKET>'); process.exit(2); }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !key) { console.error('usage: lever-pin.mjs env|values <TICKET>'); process.exit(2); }
   try {
-    if (ticketKind(key).kind === 'audit') { console.log(cmd === 'env' ? envValue([]) : ''); process.exit(0); }
+    if (ticketKind(key).kind === 'audit') { console.log(SUBCOMMANDS[cmd]([], {})); process.exit(0); }
     const qf = queueFile();
     const t = existsSync(qf) ? readQueue(qf).tickets?.[key] : null;
     const set = pinnedSet(t);
     if (set == null) process.exit(3);
-    console.log(cmd === 'env' ? envValue(set) : valuesEnv(pinnedValues(t)));
+    console.log(SUBCOMMANDS[cmd](set, cmd === 'values' ? pinnedValues(t) : null));
   } catch (e) {
     console.error(`lever-pin: ${e.message ?? e}`);
     process.exit(1);

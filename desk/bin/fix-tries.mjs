@@ -125,7 +125,7 @@ import {
   dirname,
   join,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 // What a worker is told to run after it merges the base in, before it pushes (config-schema.mjs
 // mergeFixRows' rows). It lives here, not beside mergeFixRows: config-schema.mjs is shared by every
@@ -3822,10 +3822,7 @@ function fixTaskText(t, review = null) {
 // and lists each test or command check for the worker to run itself (verifyTarget): it runs nothing.
 // Prints the result as JSON ({ from, closed, failing, run, semantic }), or with --regressions-only what
 // the worker runs and the model review is left to read (regressionsBrief). Exit 2 on a target it cannot read.
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain && process.argv[2] === '--verify') {
+if (isMain(import.meta.url, process.argv[1]) && process.argv[2] === '--verify') {
   const [file, ...rest] = process.argv.slice(3);
   const brief = rest.includes('--regressions-only');
   const fail = (m) => { process.stderr.write(`fix-tries.mjs: ${m}\n`); process.exit(2); };

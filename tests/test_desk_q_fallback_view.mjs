@@ -4,6 +4,7 @@
 // The model's parts against chains given by hand, then desk-q open on Usage under a throwaway HOME,
 // DESK_HOME, DESK_CONFIG_ROOT, machine profile and subscriptions file, on a fixed clock, NO_COLOR, where
 // o edits the order and enter writes the same two machine rows `desk-env subscription fallback` writes.
+import { TP_KIND } from './endpoint-test-row.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,6 +96,13 @@ t('all full: the chain line under says it too',
 t('work on Claude: no fallback headline', F.fallbackHeadline(chainOf(), def, FIXED), null);
 t('turned off since the pass last ran: no fallback headline', F.fallbackHeadline(chainOf({ active: 'go' }, { on: false }), def, FIXED), null);
 t('its vendor taken out of the order since: no fallback headline', F.fallbackHeadline(chainOf({ active: 'go' }, { order: ['codex'] }), def, FIXED), null);
+{
+  const tp = chainOf({ active: TP_KIND }, { order: [TP_KIND, 'codex'], vendors: [usable(TP_KIND, '#5 Test'), usable('codex', 'Codex')] });
+  t('DS-1765 while another endpoint provider has the work, the headline names it',
+    text(F.fallbackHeadline(tp, null, FIXED)).slice(0, 2), ['▲ Claude is at its usage limit.', '  New coding work is on #5 Test until Claude has room again.']);
+  t('DS-1765 the chain line names it by its short label', text(F.fallbackRows(tp, FIXED)).slice(0, 2),
+    ['  When Claude is full   1 Claude → 2 Test → 3 Codex → wait  Press o to change it.', '                        Test in use']);
+}
 
 // ---- the order editor
 let ed = F.orderEditor(chainOf({}, { order: ['codex'] }));

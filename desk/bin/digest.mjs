@@ -68,6 +68,7 @@ import {
 import { readDecisions } from './decisions.mjs';
 import { configEntries } from './desk-changes.mjs';
 import * as E from './desk-env.mjs';
+import { baseCredit } from './desk-q-endpoints.mjs';
 import {
   STALL_FOR,
   andList,
@@ -86,6 +87,7 @@ import {
   browserSignins,
 } from './health.mjs';
 import { handedByIntake } from './intake.mjs';
+import { isMain } from './is-main.mjs';
 import {
   jiraSearch,
   keySearch,
@@ -172,7 +174,6 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
@@ -181,7 +182,6 @@ import {
   join,
   resolve,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // The §3b Check-in times and their slots live in checkin-slot.mjs; re-exported for this module's readers.
 export { DEFAULT_TIMES, checkinTimes, latestSlot, repoCheckinTimes };
@@ -347,8 +347,8 @@ export function sessionWork(r) {
 // settles unless only a session may take the ticket or only the person's step makes it hold, or it has
 // aged past §3b's limit, batch-state.mjs agedPark) and each triaged or held ticket's unanswered triage unknowns. Questions
 // already answered from a digest are left out. A put-off question whose inputs changed says what changed.
-// `r.triage(key)`, where given, reads a ticket's triage record in place of its file, so a listing that
-// has read it already reads it once.
+// `r.triage(key)`, where given, reads a ticket's triage record in place of its file, and `q` is the queue
+// as already read, so a listing that has read either reads it once.
 // A batch base that has not synced (pass/batch-base.mjs), as one line: a fix try holding it, or, once
 // none is left, the person's base-sync item in /desk-needs-you. -> string, or null
 export function baseSyncLine(r, q = readJson(r.queue, null)) {
@@ -356,11 +356,10 @@ export function baseSyncLine(r, q = readJson(r.queue, null)) {
   const s = q?.base_sync_stuck;
   if (s?.base) return `${s.base} has not synced with ${s.source ?? 'the default branch'}${s.since ? ` since ${when(s.since)}` : ''}, and it is yours: ${s.why} (its base-sync item in /desk-needs-you)`;
   const f = q?.base_sync_failing;
-  return f?.base ? `${baseFailingText(f, when(f.since))} ${f.why ?? ''}`.trim() : null;
+  return f?.base ? `${baseFailingText(f, when(f.since), baseCredit(q))} ${f.why ?? ''}`.trim() : null;
 }
 
-export function openQuestions(r, answered = {}, register = readRegister(r.state)) {
-  const q = readJson(r.queue, null);
+export function openQuestions(r, answered = {}, register = readRegister(r.state), q = readJson(r.queue, null)) {
   const out = [];
   // What the decider handed on: a park says why beside its question, anything else is its own line.
   // A browser sign-in is the machine's: once a slot finds its login passing it is gone, even from a
@@ -1051,47 +1050,33 @@ export function askAgain({ slug, ticket, list = repos() }) {
   return clearPutOff({ ticket, question }, r.state);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
-  const { EXIT, crashShowsPerson } = await import('./batch-state.mjs');
-  crashShowsPerson();
-  const [cmd, slug, target, ...rest] = process.argv.slice(2);
-  const text = rest.join(' ').trim();
-  const refuse = (why) => { console.error(why); process.exit(EXIT.SHOW_PERSON); };
-  if (cmd === 'checkin') {
+// What each subcommand runs, given its repo slug, target and text, and `refuse`, which says why and exits.
+// `needs` names the ones it cannot run without.
+export const SUBCOMMANDS = {
+  checkin: { needs: [], async run({ refuse }) {
     const times = checkinTimes(checkinRow());
     if (!times.ok) refuse(times.why);
     const self = E.repoSlug();
     console.log(JSON.stringify(await checkin({ times: times.times, self, list: repos({ self: { slug: self, batch: E.batchName(), state: E.stateDir(), queue: E.queueFile(), self: true } }) })));
     process.exit(0);
-  }
-  if (cmd === 'ask-again' && slug && target) {
-    if (!E.SAFE_ID.test(slug) || slug.includes('..')) refuse(`'${slug}' is not a repo slug`);
+  } },
+  'ask-again': { needs: ['slug', 'target'], run({ slug, target, refuse }) {
     const r = askAgain({ slug, ticket: target });
     if (!r.ok) refuse(`not cleared: ${r.why}`);
     console.log(`digest: ${target}'s question is out of ${slug}'s not-now register; the next check-in lists it to answer`);
-    process.exit(0);
-  }
-  if (!['answer', 'override', 'promote'].includes(cmd) || !slug || !target || !text) {
-    refuse('usage: digest.mjs answer <slug> <TICKET> "<answer>" | digest.mjs override <slug> <decision-id> "<choice>" | digest.mjs ask-again <slug> <TICKET> | digest.mjs promote <slug> <from>..<to> go');
-  }
-  if (!E.SAFE_ID.test(slug) || slug.includes('..')) refuse(`'${slug}' is not a repo slug`);
-  if (cmd === 'promote') {
+  } },
+  promote: { needs: ['slug', 'target', 'text'], run({ slug, target, text, refuse }) {
     const r = promote({ slug, range: target, text });
     if (!r.ok) refuse(`not recorded: ${r.why}`);
     console.log(`digest: promoting ${slug} ${r.from}..${r.to} approved and recorded in its batch notes. Now run that repo's own promotion steps; skills never deploy production.`);
-    process.exit(0);
-  }
-  if (cmd === 'answer') {
+  } },
+  answer: { needs: ['slug', 'target', 'text'], run({ slug, target, text, refuse }) {
     const r = answer({ slug, ticket: target, text });
     if (!r.ok) refuse(r.why);
     process.stdout.write(r.out);
     console.log(r.marked ? 'digest: marked answered on the page' : 'digest: recorded; the latest page does not list that question');
-  } else {
+  } },
+  override: { needs: ['slug', 'target', 'text'], run({ slug, target, text, refuse }) {
     const r = override({ slug, id: target, choice: text });
     if (!r.ok) refuse(r.why);
     console.log(r.leverEvent && r.superseded
@@ -1100,5 +1085,19 @@ if (isMain) {
       ? `digest: decision ${target} overridden: ${r.leverEvent.lever} is ${r.leverEvent.value} in ${slug} by hand, for every ticket admitted from now on`
       : `digest: decision ${target} overridden to "${text}" by ${r.entry.by}; the next pass in ${slug} lists ${r.entry.ticket} under WAITING ON YOU`);
     if (!r.marked) console.log('digest: the latest page does not list that decision');
+  } },
+};
+
+if (isMain(import.meta.url, process.argv[1])) {
+  const { EXIT, crashShowsPerson } = await import('./batch-state.mjs');
+  crashShowsPerson();
+  const [cmd, slug, target, ...rest] = process.argv.slice(2);
+  const given = { slug, target, text: rest.join(' ').trim() };
+  const refuse = (why) => { console.error(why); process.exit(EXIT.SHOW_PERSON); };
+  const sub = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
+  if (!sub?.needs.every((k) => given[k])) {
+    refuse('usage: digest.mjs answer <slug> <TICKET> "<answer>" | digest.mjs override <slug> <decision-id> "<choice>" | digest.mjs ask-again <slug> <TICKET> | digest.mjs promote <slug> <from>..<to> go');
   }
+  if (sub.needs.includes('slug') && (!E.SAFE_ID.test(slug) || slug.includes('..'))) refuse(`'${slug}' is not a repo slug`);
+  await sub.run({ ...given, refuse });
 }

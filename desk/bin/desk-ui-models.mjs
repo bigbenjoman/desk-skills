@@ -32,7 +32,10 @@
 // evidence of its model alone: it is no measurement, in the ranks, a comparison or a verdict.
 // harness=any ranks results of every harness together, for an index that scores each model in one of its own:
 // each row still says which. A model measured at one effort in several keeps the one that does best in the order
-// asked for. Costs stay in their own currency, with FX beside them to show them in pounds.
+// asked for. `scores_read_at` is the day the newest set of scores ranked was read, never when it was imported.
+// A figure from a public archive's copy (models-archive.mjs) is dated history while its source has later scores: it is
+// shown under its own date, and is no part of the ranking or that day.
+// Costs stay in their own currency, with FX beside them to show them in pounds.
 //
 // A comparison of models at an effort gives the figures the catalogue shows for the same order and harness, what an
 // EXAMPLE task costs at each one's list price, and, with basis=desk, what this computer's own work on each came to
@@ -52,7 +55,7 @@
 // `short` (how many of its `of` accounts are at that status) on a quota's. `kind` is `scores`, `speeds`, `models`,
 // `tariffs`, `quota` or `outcomes`; `status` `ok`, `stale`, `offline`, `limited` (asked to wait until
 // `retry_at`), `refused` (a sign-in or its rights), `failed` (what came back could not be used), `unread` or
-// `missing`. `good_at` is its last good reading, which a failure never moves, and `until` how long that stands.
+// `missing`. `good_at` is its last good reading, which a failure never moves (for scores and speeds the day they are of, not of their import), and `until` how long that stands.
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { atCacheShare, costBill } from './costs.mjs';
@@ -62,7 +65,7 @@ import { legacyIdentity } from './launched-model.mjs';
 import { LOCAL, localVerdict, sourceOf } from './local-inference.mjs';
 import { readSubscriptions, subscriptionPools } from './logins.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
-import { isFable, iso, over as past, site } from './models-common.mjs';
+import { FX, isFable, iso, over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ANY_HARNESS, LIFECYCLES, TRUST, UUID, effortAt, readCrosswalk, readModels, unlike } from './models-store.mjs';
@@ -83,8 +86,6 @@ const ORDERS = {
   speed: { coding_index: 30, cost: 10, time: 60 },
 };
 const FIGURES = { coding_index: ['coding_index', 'points'], cost: ['cost_per_task', 'micro'], time: ['time_per_task', 'seconds'] };
-// Pounds for one of each currency, and the day the rate is of: only to show a cost, never to rank one.
-const FX = { USD: { gbp: 0.78, as_of: '2026-12-23' } };
 // The name desk starts a worker on where a repo's config names no other.
 const DEFAULT_MODEL = 'opus';
 // The task a cache assumption is priced on: one size for every model, with no cache writes, its input sent over
@@ -170,27 +171,48 @@ function page(read, params, items, from, now, more = {}) {
 const newer = (a, b) => byText(b.as_of, a.as_of) || byText(b.captured_at, a.captured_at) || byText(a.id, b.id);
 const isMeasured = (o, now) => o.basis !== 'estimate' && !past(o.source.rights_until, now);
 
+// Whether observation `o` is of an archived copy older than the scores its source has among `usable`. One read from the
+// source itself on the copy's own day is the later.
+function historyIn(usable) {
+  const last = new Map();
+  for (const { o, kind } of usable) {
+    if (kind !== 'coding_index' || o.value == null) continue;
+    const key = `${site(o.source.url)} ${!!o.source.archive}`;
+    last.set(key, Math.max(last.get(key) ?? -Infinity, Date.parse(o.as_of)));
+  }
+  const since = (o, archived) => last.get(`${site(o.source.url)} ${archived}`) ?? -Infinity;
+  return (o) => !!o.source.archive && (since(o, true) > Date.parse(o.as_of) || since(o, false) >= Date.parse(o.as_of));
+}
+
 // What was measured of each model at each effort, by model id: a row for each source, basis, harness and its
-// version, benchmark version and route, its figures the newest of each kind. A figure with no value is left out, never read as zero.
+// version, benchmark version and route, its figures the newest of each kind. A figure with no value is left out, never
+// read as zero, and where the reading that gave the index has none for its cost or time, no older one stands in.
+// Archived figures that are `history` (historyIn) have a row of their own.
 function measured(observations, now) {
   const kindOf = (o) => Object.keys(FIGURES).find((k) => FIGURES[k][0] === o.metric && FIGURES[k][1] === o.unit && (k === 'cost') === (o.currency != null));
-  const usable = observations.filter((o) => isMeasured(o, now)).map((o) => ({ o, kind: o.value == null ? null : kindOf(o) })).filter((x) => x.kind);
-  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.harness_version, o.metric_version, o.route_id, o.basis, o.source.url])).entries()].map(([key, xs]) => {
-    const pick = (k) => xs.filter((x) => x.kind === k).map((x) => x.o).sort(newer)[0] ?? null;
-    const [index, cost, time] = ['coding_index', 'cost', 'time'].map(pick);
+  const usable = observations.filter((o) => isMeasured(o, now)).map((o) => ({ o, kind: kindOf(o) })).filter((x) => x.kind), isHistory = historyIn(usable);
+  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.harness_version, o.metric_version, o.route_id, o.basis, o.source.url, isHistory(o)])).entries()].flatMap(([key, xs]) => {
+    const pick = (k) => xs.filter((x) => x.kind === k && x.o.value != null).map((x) => x.o).sort(newer)[0] ?? null;
+    const index = pick('coding_index');
+    const beside = (k) => {
+      const o = pick(k), blank = index && xs.some((x) => x.kind === k && x.o.value == null && x.o.as_of === index.as_of);
+      return o && blank && Date.parse(o.as_of) < Date.parse(index.as_of) ? null : o;
+    };
+    const [cost, time] = ['cost', 'time'].map(beside);
     const used = [index, cost, time].filter(Boolean);
-    return { key, model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version, basis: used[0].basis ?? 'unstated',
+    return !used.length ? [] : { key, history: isHistory(used[0]), model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version, basis: used[0].basis ?? 'unstated',
       missing: { version: used[0].missing?.metric_version, harness: used[0].missing?.harness },
       coding_index: index?.value ?? null, cost_micro: cost?.value ?? null, currency: cost?.currency ?? null, cost_caveat: cost?.caveat === true, time_s: time?.value ?? null,
-      as_of: oldest(used.map((o) => o.as_of)), read_at: oldest(used.map((o) => o.captured_at)), source: sourceOf(used[0]), dates: { index: index?.as_of ?? null, cost: cost?.as_of ?? null } };
+      as_of: oldest(used.map((o) => o.as_of)), source: sourceOf(used[0]), dates: { index: index?.as_of ?? null, cost: cost?.as_of ?? null } };
   });
   return Map.groupBy(rows, (r) => r.model_id);
 }
 // Whether row `r` was measured as `basis` (basisOf) was, where anything is ranked.
-const alike = (r, basis) => !!basis && !unlike([r, basis], basis.fields).length;
+const alike = (r, basis) => !!basis && !r.history && !unlike([r, basis], basis.fields).length;
 // The row every one ranked must be like, with the currency ranked and the `fields` they must share (unlike's own
 // unless given), or null where none can be. Of those measured on one day, it is one that the most others are like.
-function basisOf(rows, fields) {
+function basisOf(measuredRows, fields) {
+  const rows = measuredRows.filter((r) => !r.history);
   const kindOf = (r) => JSON.stringify([r.source.site, r.version, r.basis, r.harness]);
   const sizes = Map.groupBy(rows, kindOf), size = (r) => sizes.get(kindOf(r)).length;
   const last = (list, date) => list.filter((r) => r.dates[date]).sort((a, b) => TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || byText(b.dates[date], a.dates[date]) || byText(b.version, a.version)
@@ -232,23 +254,21 @@ const READINGS = ['read', 'stale', 'unread'];
 const readingOf = (windows) => (!windows.length || windows.some((w) => w.used == null) ? 'unread' : windows.some((w) => w.stale) ? 'stale' : 'read');
 // Snapshot `s` with each route's `quota`: the best reading of the allowances it can draw on.
 function withQuota(s) {
-  const pools = new Map(s.pools.map((p) => [p.id, p.windows]));
-  const read = (r, e) => readingOf(pools.get(e.pool_id).filter((w) => w.model_ids === null || w.model_ids.includes(r.model_id)));
-  return { ...s, routes: s.routes.map((r) => ({ ...r, quota: r.entitlements.filter(covers).map((e) => read(r, e)).sort((a, b) => READINGS.indexOf(a) - READINGS.indexOf(b))[0] ?? null })) };
+  return { ...s, routes: s.routes.map((r) => ({ ...r, quota: r.entitlements.filter(covers).map((e) => readingOf(e.windows)).sort((a, b) => READINGS.indexOf(a) - READINGS.indexOf(b))[0] ?? null })) };
 }
 const routeLine = (r, now) => ({ id: r.id, provider: r.provider, path: r.path, effort: r.effort, harness: r.harness, region: r.region, tools: r.tools, covered: covered(r), runnable: canRun(r), plans: plansOf(r),
   held: [...r.held, ...(retired(r) ? ['model_retired'] : [])], quota: r.quota, price_changed_at: r.price_changed_at && Date.parse(r.price_changed_at) > now - REPRICED_MS ? r.price_changed_at : null });
 const modelLine = (m, routes) => ({ id: m.id, publisher: m.publisher, release: m.release, lifecycle: m.lifecycle, weights: m.weights, weight_licence: m.weight_licence,
   runnable: routes.some(canRun), prohibited: isFable(m.release) });
 const figuresOf = (r) => ({ effort: r.effort, measured: true, harness: r.harness, version: r.version, basis: r.basis, coding_index: r.coding_index, cost_micro: r.cost_micro, currency: r.currency, cost_caveat: r.cost_caveat, time_s: r.time_s,
-  as_of: r.as_of, read_at: r.read_at, source: r.source });
-const UNMEASURED = { measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, read_at: null, source: null };
+  as_of: r.as_of, source: r.source });
+const UNMEASURED = { measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, source: null };
 
-// One row for each effort a model was measured at, one like those ranked first, then the best by `score` where one
-// is given, the most trusted and the fullest, and one for each effort only its routes have, which reads as not measured.
+// One row for each effort a model was measured at, one like those ranked first and history last, then the best by `score`
+// where one is given, the most trusted and the fullest, and one for each effort only its routes have, which reads as not measured.
 function effortsOf(rows, routes, basis, score = () => null) {
   const full = (r) => [r.coding_index, r.cost_micro, r.time_s].filter((v) => v != null).length;
-  const best = [...Map.groupBy(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => alike(b, basis) - alike(a, basis)
+  const best = [...Map.groupBy(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => alike(b, basis) - alike(a, basis) || a.history - b.history
     || rankable(b, basis) - rankable(a, basis) || largest(score(a), score(b)) || TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
   const have = new Set(best.map((r) => r.effort));
   const none = [...new Set(routes.map((r) => r.effort))].filter((e) => e !== null && !have.has(e));
@@ -306,7 +326,7 @@ function catalogue(s, { order, view, harness, provider, weights, runnable, lifec
   return {
     items: items.map(({ exact, item }, i) => (order ? { ...item, rank: exact == null ? null : i + 1 } : item)),
     more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over, version: basis?.version ?? null, basis: basis?.basis ?? null, harness: harness ? null : basis?.harness ?? null, currency: basis?.currency ?? null,
-      scores_read_at: oldest(used.map((r) => r.read_at)), sources: [...new Set(used.map((r) => r.source.site))].sort(byText) }, fx: FX } : {},
+      scores_read_at: newest(used.map((r) => r.dates.index)), sources: [...new Set(used.map((r) => r.source.site))].sort(byText) }, fx: FX } : {},
   };
 }
 
@@ -386,7 +406,7 @@ function compared(s, ids, params, feeds, now) {
     return { ...(v ? { id, effort, routes: x.routes.map((row) => routeLine(row, now)), example: exampleCost(x.routes, feeds, now) } : routeFull(r, now)),
       model: { id: x.m.id, publisher: x.m.publisher, release: x.m.release, weights: x.m.weights, runnable: x.line.runnable, prohibited: x.line.prohibited }, figures: got ? figuresOf(got) : { effort, ...UNMEASURED } };
   });
-  const differs = found.length < 2 ? [] : [...unlike(found, params.harness ? ANY_HARNESS : undefined).map((d) => d.field), ...(new Set(found.map((r) => r.currency).filter(Boolean)).size > 1 ? ['currency'] : [])];
+  const differs = found.length < 2 ? [] : [...unlike(found, params.harness ? ANY_HARNESS : undefined).map((d) => d.field), ...(found.some((r) => r.history) ? ['history'] : []), ...(new Set(found.map((r) => r.currency).filter(Boolean)).size > 1 ? ['currency'] : [])];
   return { items, more: { differs, unmeasured: items.filter((i) => !i.figures.measured).map((i) => i.id), example: EXAMPLE, fx: FX } };
 }
 
@@ -512,6 +532,8 @@ function feedStatus({ state, failed, held = [] }) {
   }
   return state === 'absent' ? as('missing') : held.length ? as('stale', held[0]) : as('ok');
 }
+// What each source has listed for `owner`, less those this screen has no design for.
+const shownFeeds = (owner, now) => (owner ? readCatalogue(owner, { now }).filter((f) => !FEEDS[f.id]?.offScreen) : []);
 const SOURCE = { code: null, good_at: null, until: null, retry_at: null, attribution: null, licence: null, site: null };
 // A copy put back was read when it says it was: the pointer's `checked_at` is still that of the one it replaced.
 const feedItem = (f) => ({ ...SOURCE, id: f.id, kind: (FEEDS[f.id] ? !FEEDS[f.id].read : f.rows.some((r) => r.currency)) ? 'tariffs' : 'models', ...feedStatus(f),
@@ -520,7 +542,7 @@ const feedItem = (f) => ({ ...SOURCE, id: f.id, kind: (FEEDS[f.id] ? !FEEDS[f.id
 // Whose figures of `metrics` the snapshot holds, a source each, an estimate's left out; one with nothing usable any more is refused.
 const figureItems = (s, kind, metrics, now) => [...Map.groupBy(s.observations.filter((o) => metrics.includes(o.metric) && o.value != null && o.basis !== 'estimate'), (o) => site(o.source.url))].map(([from, os]) => {
   const lapsed = !os.some((o) => isMeasured(o, now)), { attribution, licence } = sourceOf([...os].sort(newer)[0]);
-  return { ...SOURCE, id: `${kind}:${from}`, kind, status: lapsed ? 'refused' : 'ok', code: lapsed ? 'rights_expired' : null, good_at: newest(os.map((o) => o.captured_at)), attribution, licence, site: from };
+  return { ...SOURCE, id: `${kind}:${from}`, kind, status: lapsed ? 'refused' : 'ok', code: lapsed ? 'rights_expired' : null, good_at: newest(os.map((o) => o.as_of)), attribution, licence, site: from };
 });
 
 // Each kind of plan that covers a route: how its accounts' allowances were last read, the worst of them. `until` on one
@@ -540,8 +562,8 @@ function sources(s, cw, owner, now) {
   if (!owner && s.state === 'owner_unset') return { items: [], from: { rev: null, asOf: null, state: s.state, stale: true } };
   const broken = s.state === 'unreadable', none = (kind) => ({ ...SOURCE, id: kind, kind, status: broken ? 'failed' : 'missing', code: broken ? 'unreadable' : null });
   const some = (items, kind) => (items.length ? items : [none(kind)]);
-  const tried = owner ? readCatalogue(owner, { now }) : [];
-  const feeds = [...tried, ...Object.keys(FEEDS).filter((id) => !tried.some((f) => f.id === id)).map((id) => ({ id, state: 'absent', failed: null, rows: [] }))].sort((a, b) => byText(a.id, b.id));
+  const tried = shownFeeds(owner, now);
+  const feeds = [...tried, ...Object.keys(FEEDS).filter((id) => !FEEDS[id].offScreen && !tried.some((f) => f.id === id)).map((id) => ({ id, state: 'absent', failed: null, rows: [] }))].sort((a, b) => byText(a.id, b.id));
   const items = [...some(figureItems(s, 'scores', Object.values(FIGURES).map(([metric]) => metric), now), 'scores'), ...figureItems(s, 'speeds', ['local_total_speed'], now), ...feeds.map(feedItem),
     ...some(quotaItems(s, now), 'quota'), { ...SOURCE, id: 'outcomes', kind: 'outcomes', status: cw.state === 'applied' ? 'ok' : cw.state === 'unreadable' ? 'failed' : 'missing', good_at: cw.state === 'applied' ? cw.pin.at : null }];
   return { items, from: { rev: hash(items), asOf: newest(items.map((i) => i.good_at)), state: 'current', stale: false } };
@@ -582,13 +604,13 @@ export async function modelsRead(path, query, now = Date.now()) {
     if (read === 'models') { const c = catalogue(s, params, now); return { body: page(read, params, c.items, from, now, c.more) }; }
     // As the catalogue does, so the window keeps the model or comparison it has rather than hearing that it is gone.
     const untold = s.state === 'unreadable' ? { body: page(read, params, [], from, now) } : null;
-    if (read === 'model') return untold ?? { body: page(read, params, [await oneModel(s, id, owner ? readCatalogue(owner, { now }) : [], owner ? readCrosswalk(owner) : { state }, now)], from, now) };
+    if (read === 'model') return untold ?? { body: page(read, params, [await oneModel(s, id, shownFeeds(owner, now), owner ? readCrosswalk(owner) : { state }, now)], from, now) };
     if (read === 'compare') {
       if (!params.ids) throw new Refused(400, 'filter', `ids names 1 to ${MAX_COMPARE} routes or models.`);
       const ids = params.ids.split(',');
       if (params.basis && !ids.every(variantOf)) throw new Refused(400, 'filter', 'Desk’s own results are of models at an effort, never of a route.');
       if (untold) return untold;
-      const c = compared(s, ids, params, owner ? readCatalogue(owner, { now }) : [], now);
+      const c = compared(s, ids, params, shownFeeds(owner, now), now);
       if (!params.basis) return { body: page(read, params, c.items, from, now, c.more) };
       const own = await deskResults(s, readCrosswalk(owner), ids, now);
       return { body: page(read, params, own.items, from, now, own.more) };

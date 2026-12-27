@@ -42,13 +42,15 @@
 // result against the pass rule. <out>/report.md and <out>/results.json hold the report, which is also
 // printed.
 import { claudeHold } from './worker-policy.mjs';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { FILE_SAFE, USD, claudeArgs, readRun } from './skill-eval.mjs';
-import { parseFindings, reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
+import { reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
+import { parseFindings } from './seat-answer.mjs';
 import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
 import { sampleOf } from './bench-replay.mjs';
 import { armEnv, both, secretDenies } from './bench.mjs';
@@ -56,6 +58,7 @@ import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, provi
 import { EFFORTS, readSubs, skillsDir } from './desk-env.mjs';
 import * as logins from './logins.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 import { wilson } from './quantile.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -85,7 +88,8 @@ export function parseSeat(spec) {
   const [, seat, model, named] = m;
   if (!FINDER_SEATS.includes(seat)) throw new Error(`seat ${spec}: ${seat} is not a finder seat (${FINDER_SEATS.join(', ')}, or codex)`);
   if (named && !EFFORTS.includes(named)) throw new Error(`seat ${spec}: unknown effort ${named} (${EFFORTS.join(', ')})`);
-  const kind = model.includes('/') ? 'endpoint' : 'claude';
+  if (model.startsWith('/')) throw new Error(`seat ${spec}: ${model} names no provider before its slash (<provider>/<model>)`);
+  const kind = splitModel(model).provider ? 'endpoint' : 'claude';
   const effort = named ?? (kind === 'claude' ? DEFAULT_EFFORT : null);
   return { label: `${seat}@${model}:${effort ?? 'none'}`, kind, seat, model, effort };
 }
@@ -189,7 +193,7 @@ export function refutePrompt(findings) {
 }
 
 // ---- reading answers -----------------------------------------------------------------------------
-// A seat's FINDING blocks are read by bench-arm2.mjs parseFindings, the one parser of that format.
+// A seat's FINDING blocks are read by seat-answer.mjs parseFindings, the one parser of that format.
 
 // The refuter's verdict per finding id (1-based), bold, backticked, quoted, a list item or a heading read
 // like a bare line; null for one it gave none.
@@ -394,11 +398,11 @@ export function runFinderEval(o, log = () => {}) {
   // Every endpoint seat's provider entry and key, before any run.
   const seats = o.seats.map((s) => {
     if (s.kind !== 'endpoint') return s;
-    const provider = s.model.slice(0, s.model.indexOf('/'));
+    const { provider, model } = splitModel(s.model);
     const path = o.providers ? resolve(o.providers) : providersPath();
     const providers = loadProviders(path);
     if (!Object.hasOwn(providers, provider)) throw new Error(`refusing to start: seat ${s.label} is on ${provider}, and the providers file ${path} has no entry for it`);
-    const e = endpointOf(providers[provider], provider, s.model.slice(s.model.indexOf('/') + 1), path);
+    const e = endpointOf(providers[provider], provider, model, path);
     if (e.why) throw new Error(`refusing to start: seat ${s.label}: ${e.why}`);
     return { ...s, endpoint: e.endpoint };
   });
@@ -487,7 +491,4 @@ export function main(argv) {
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2));

@@ -29,9 +29,13 @@ import { evaluateGate, parseStateChecks, stateFailing } from './gate.mjs';
 import { plural } from './levers-page.mjs';
 import { queueDid } from './needs-you-shared.mjs';
 import { sendFixTry } from './pass/fix-tries-run.mjs';
+import { bootTime } from './pass/shared.mjs';
 import { entry, heldAsPass, mainCheckout, print } from './unblock-entry.mjs';
 import { lineKey } from './unblock-ledger.mjs';
 import { loadBatches } from './wait-graph.mjs';
+import { lastWriterHeld } from './worker-stop.mjs';
+import { uptime } from 'node:os';
+import { join } from 'node:path';
 
 export const REVIEW_HOLDS = 3;
 export const STOP_AFTER = 2;
@@ -101,11 +105,14 @@ function sendTry(b, t, fix, at) {
 }
 
 // Runs `send(q, t, at)` on PR `c`'s queue once no pass holds it, where the PR is still as it was read. `at`
-// is the try's own time, which its ledger line keeps as `try_at`.
+// is the try's own time, which its ledger line keeps as `try_at`. A ticket whose last session is not known to
+// have ended waits for a later tick (null): requeue refuses it meanwhile, and a try it refused is not sent again.
+const writerLeft = (b, t) => lastWriterHeld(join(b.stateDir, 'workers'), t.key, t.session_id, { bootMs: bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()) });
 const whileSame = (c, send) => (es) => heldAsPass(c.b.stateDir, () => {
   const q = readQueue(c.b.queue), t = c.t && q.tickets?.[c.t.key], st = q.promotion?.review_stuck;
   const same = c.t ? prStatusOf(t)?.head === c.head && !(t.fix && !t.fix.finished) : st?.pr === c.pr && st.head === c.head && !st.accepted && !st.fresh && !q.base_fix?.running;
   if (!same) return [];
+  if (c.t && writerLeft(c.b, t)) return null;
   const at = new Date().toISOString(), no = send(q, t, at);
   return es.map((e) => ({ ...e, result: no ? 'failed' : 'sent', detail: no ?? e.detail, try_at: at }));
 });

@@ -180,6 +180,34 @@ describe('the Inbox grouped by root', () => {
     expect(seen).toEqual(['DEMO-301 detail', 'DEMO-401 detail', ASKS[2].seen, 'DEMO-700 detail']);
   });
 
+  // `seen` names the group and nothing else it says, so each of these comes under the same one (DS-1974).
+  it.each([['a price', { price: 'about £4, once' }], ['a recommendation', { recommendation: 'read the diff first, then answer approve' }],
+    ['an answer given elsewhere', { answered: { at: INBOX.generated_at, action: 'approve', text: '' } }]])('AC1 %s that arrives draws the cards and the open group afresh', async (_, more) => {
+    await open();
+    await press(`Review and answer: ${PRODS}`);
+    const parts = () => [card(SIGN), document.getElementById('ask-members')], was = parts();
+    const again = (body) => act(async () => { client.setQueryData(['/api/inbox'], (held) => ({ ...held, body })); });
+    await again({ ...INBOX, generated_at: '2026-12-23T14:03:00.000Z' });
+    expect(parts()).toEqual(was);
+    expect(was.map((el) => el.isConnected)).toEqual([true, true]);
+    await again({ ...INBOX, asks: [...ASKS.slice(0, 2), { ...ASKS[2], ...more }] });
+    expect(was.map((el) => el.isConnected)).toEqual([false, false]);
+    expect(parts().every((el) => el?.isConnected)).toBe(true);
+  });
+
+  it('AC1 an open group drawn afresh keeps the answer being typed and its caret', async () => {
+    await open();
+    await press(`Review and answer: ${PRODS}`);
+    fireEvent.click(within(detail()).getByRole('radio', { name: /answer/ }));
+    const box = () => within(detail()).getByRole('textbox'), was = box();
+    fireEvent.change(was, { target: { value: 'Yes, after 18:00.' } });
+    was.focus();
+    was.setSelectionRange(3, 6);
+    await act(async () => { client.setQueryData(['/api/inbox'], (held) => ({ ...held, body: { ...INBOX, asks: [...ASKS.slice(0, 2), { ...ASKS[2], price: 'about £4, once' }] } })); });
+    expect(was.isConnected).toBe(false);
+    expect([box().value, document.activeElement, box().selectionStart, box().selectionEnd]).toEqual(['Yes, after 18:00.', box(), 3, 6]);
+  });
+
   it('a list with no groups read is the plain list', async () => {
     await open({ list: { ...INBOX, asks: null } });
     expect(cards()).toEqual([]);

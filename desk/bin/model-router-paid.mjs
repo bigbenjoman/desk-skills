@@ -16,8 +16,8 @@
 // The plan digest binds the approval to the plan's routes and each arm's input digests. The approval's
 // bytes are read, hashed and parsed once before every attempt and retry; one that is missing, revoked,
 // changed since the run began, or that does not cover every selected route with a fixed endpoint,
-// prices and an account, refuses it. An OpenCode Go route is refused too unless this repo's config §3
-// opencode-go row names its model (desk-env.mjs goModelWhy), whatever the approval says.Providers publish no API for a hard cap or overage, so each charged
+// prices and an account, refuses it. An endpoint subscription's route (OpenCode Go, Token Pass) is refused too
+// unless this repo's config §3 row for its provider names its model (desk-env.mjs endpointModelWhy), whatever the approval says. Providers publish no API for a hard cap or overage, so each charged
 // account's are the person's declaration, bound to the approval's digest; an account is refused where the
 // declaration is missing or says otherwise, where it is a Claude or Codex login or its key is one a live
 // worker spends (the live providers file), and where a meter reading, when there is one, contradicts it.
@@ -51,13 +51,15 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armOrder } from './bench.mjs';
 import { exportBlind } from './bench-blind.mjs';
 import { baseUrlProblem, loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
 import { GO, metered } from './bench-quota.mjs';
 import { resultsPath } from './bench-report.mjs';
-import { expandHome, goModelWhy, parseConfig } from './desk-env.mjs';
+import { endpointModelWhy, expandHome, parseConfig } from './desk-env.mjs';
 import { sleepSync, withDirLock } from './dir-lock.mjs';
+import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import { runningVersion } from './installed.mjs';
 import { plain, rowsOf } from './model-router-classify.mjs';
 import { ARMS } from './model-router-report.mjs';
@@ -74,7 +76,7 @@ export const APPROVAL_VERSION = 1;
 export const REFUSALS = Object.freeze([
   'approval_missing', 'approval_invalid', 'approval_revoked', 'approval_changed', 'approval_mismatch', 'route_not_granted', 'route_unbounded',
   'account_undeclared', 'account_shared', 'cap_unverified', 'overage_enabled', 'key_unreadable', 'meter_contradicts', 'insufficient_headroom',
-  'opencode_go_not_granted', 'total_exhausted', 'adapter_unsupported', 'containment_unverified', 'input_mismatch',
+  'opencode_go_not_granted', 'endpoint_not_granted', 'total_exhausted', 'adapter_unsupported', 'containment_unverified', 'input_mismatch',
   'path_not_granted', 'model_not_granted', 'request_unbounded', 'request_not_granted', 'request_over_budget', 'redirect_refused', 'ledger_unwritable',
 ]);
 const EPS = 1e-9;
@@ -348,8 +350,8 @@ function gatedRunner({ out, plan, c, approval, key, adapter, attemptId }) {
 // ---- the paid trial -----------------------------------------------------------------------------
 // Runs every selected case on both arms, behind every gate.  -> { records, refusals, stopped, path }
 // `meter`, `revision`, `live` (the live providers file) and `shared` (the qualification state's folder)
-// are this computer's unless given; `config` is this repo's parsed config, read for an OpenCode Go
-// route's §3 opencode-go row.
+// are this computer's unless given; `config` is this repo's parsed config, read for the §3 row of
+// an endpoint subscription route's provider (OpenCode Go, Token Pass).
 export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null, revision = runningVersion(), live = providersPath(), shared = dirname(resultsPath()), config = null } = {}) {
   const plan = readPlan(out);
   if (existsSync(resultsFile(out)) && !existsSync(ledgerFile(out))) throw new Error(`refusing to run paid attempts: ${resultsFile(out)} holds a fixture trial's outcomes`);
@@ -372,9 +374,9 @@ export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null,
     if (bad) return { refusal: bad };
     const route = parseRoute(c.routes[arm]);
     const provider = route.provider;
-    // The trial's cases are this repo's content, so this repo's row decides which Go models may see them.
-    const go = provider === GO ? goModelWhy(route.model, config ?? parseConfig()) : null;
-    if (go) return { refusal: refusal('opencode_go_not_granted', go) };
+    // The trial's cases are this repo's content, so this repo's row for an endpoint provider decides which of its models may see them.
+    const row = isEndpointKind(provider) ? endpointModelWhy(provider, route.model, config ?? parseConfig()) : null;
+    if (row) return { refusal: refusal(provider === GO ? 'opencode_go_not_granted' : 'endpoint_not_granted', row) };
     const acct = ap.approval.accounts[provider];
     const k = accountKey(provider, acct, { live });
     if (k.refusal) return { refusal: k.refusal };
@@ -467,7 +469,7 @@ export function paidStatus(out) {
 // ---- the command --------------------------------------------------------------------------------
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  if (!['run', 'status'].includes(cmd)) throw new Error(USAGE);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error(USAGE);
   const o = { cmd };
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--json' && cmd === 'status') { o.json = true; continue; }
@@ -479,26 +481,26 @@ export function parseArgs(argv) {
   return o;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+// What each subcommand runs, given parseArgs' options.
+export const SUBCOMMANDS = {
+  run(o) {
+    const r = runPaid(o);
+    console.log(`${r.records.length} attempt record(s): ${r.path}`);
+    for (const x of r.refusals) console.log(`refused ${x.attempt_id ?? ''} ${x.type}: ${x.why}`);
+    if (r.stopped) { console.log(`stopped: ${r.stopped}`); process.exit(1); }
+  },
+  status(o) {
+    const s = paidStatus(o.out);
+    if (o.json) { console.log(JSON.stringify(s, null, 2)); return; }
+    for (const [acct, v] of Object.entries(s.accounts)) console.log(`${acct}: ${v.known_usd.toFixed(4)} USD known, ${v.reserved_usd.toFixed(4)} USD reserved for ${v.unknown} unknown`);
+    console.log(`committed: ${s.committed_usd.toFixed(4)} USD`);
+    for (const x of s.refusals) console.log(`refused ${x.attempt_id ?? ''}${x.request ? ` request ${x.request}` : ''} ${x.refusal}: ${x.why}`);
+  },
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
-    if (o.cmd === 'run') {
-      const r = runPaid(o);
-      console.log(`${r.records.length} attempt record(s): ${r.path}`);
-      for (const x of r.refusals) console.log(`refused ${x.attempt_id ?? ''} ${x.type}: ${x.why}`);
-      if (r.stopped) { console.log(`stopped: ${r.stopped}`); process.exit(1); }
-    } else {
-      const s = paidStatus(o.out);
-      if (o.json) console.log(JSON.stringify(s, null, 2));
-      else {
-        for (const [acct, v] of Object.entries(s.accounts)) console.log(`${acct}: ${v.known_usd.toFixed(4)} USD known, ${v.reserved_usd.toFixed(4)} USD reserved for ${v.unknown} unknown`);
-        console.log(`committed: ${s.committed_usd.toFixed(4)} USD`);
-        for (const x of s.refusals) console.log(`refused ${x.attempt_id ?? ''}${x.request ? ` request ${x.request}` : ''} ${x.refusal}: ${x.why}`);
-      }
-    }
+    SUBCOMMANDS[o.cmd](o);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

@@ -16,12 +16,13 @@
 import { GO, accountFor, armVendor, benchLines, goGate, goLimit, goUse, ledgerPath, metered, quotaSettings, readLedger } from './bench-quota.mjs';
 import { chooseBaseline, loadPlans, money as gbp, resultsPath } from './bench-report.mjs';
 import { readResults } from './usage-files.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 
 const lower = (s) => String(s ?? '').toLowerCase();
 const pct = (x) => `${Math.round(x * 100)}%`;
 
 // Whether a lever value names an endpoint model.
-export const isEndpointModel = (v) => typeof v === 'string' && v.indexOf('/') > 0 && !metered(armVendor({ model: v }));
+export const isEndpointModel = (v) => typeof v === 'string' && splitModel(v).provider != null && !metered(armVendor({ model: v }));
 
 // The results file's lines, oldest first (usage-files.mjs).
 export { readResults };

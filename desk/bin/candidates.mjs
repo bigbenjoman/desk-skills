@@ -90,11 +90,10 @@ import { lintTicket } from './ticket-lint.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   readFileSync,
-  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 // Jira's largest page for a search returning fields.
 export const SEARCH_MAX = 100;
@@ -851,8 +850,7 @@ function designStep(c, { ds, dry, at, waits }) {
   return { why, lines };
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const asJson = args.includes('--json');
   const bad = args.filter((a) => a !== '--json');

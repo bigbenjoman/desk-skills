@@ -12,10 +12,10 @@
 //   node levers-refresh.mjs --stopped error <why> [<started>]   records a build that died with no result
 //
 //   import { refresh, recordStopped, pageState, serveLevers, leversUrl, whereOf, inputOf } from './levers-refresh.mjs'
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync, mkdirSync, utimesSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, utimesSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, join, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { deskConfigRoot } from './desk-env.mjs';
 import { autopilotRoot, buildLock, buildRecord, buildView, inputFiles, leversDir, writeChangesSlices, writePages } from './levers-view.mjs';
 import { ageWords, failureNote, isPageFile, pageView, renderPages, withFailure } from './levers-page.mjs';
@@ -203,10 +203,7 @@ export function refresh({ root = autopilotRoot(), configRoot = deskConfigRoot(),
   } finally { unlock(f.lock); }
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [flag, reason, arg, startedAt = null] = process.argv.slice(2);
   let r;
   try {

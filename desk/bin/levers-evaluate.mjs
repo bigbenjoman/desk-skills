@@ -71,9 +71,9 @@
 //   node levers-evaluate.mjs --recount --accept-reset  the same, writing the map for a trial it would empty
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, stopsArms, trialArms, trialValues, inBand } from './lever-registry.mjs';
 import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from './lever-sprt.mjs';
@@ -1912,10 +1912,7 @@ export function trialRecountText(lever, name, c, registry = REGISTRY) {
     + `The fingerprint map keeps ${lever}'s entries as they were until you decide. Count it on today's code from now (node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide ${name} ${lever} ${keep})`;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   if (args[0] !== '--recount' || args.slice(1).some((a) => !['--dry-run', '--accept-reset'].includes(a))) { console.error('usage: levers-evaluate.mjs --recount [--dry-run] [--accept-reset]'); process.exit(2); }
   const checkout = readInstalled()?.from ?? null;

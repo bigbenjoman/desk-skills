@@ -109,7 +109,6 @@ import {
   readSync,
   readdirSync,
   readlinkSync,
-  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -119,7 +118,7 @@ import {
   basename,
   join,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -475,12 +474,13 @@ export function sampleLoad({ platform = process.platform, proc = '/proc', run = 
 // callerClass: repair or standing) and the modes in force as it waited, the lock-priority-repair
 // lever's (`priority`), the slot kind's (`broker`) and the lock-order row's (`order`), and the lane it
 // waited in (`lane`: express, the light lock's express lane; repair, the heavy pool's repair lane; else
-// shared), which gate-report.mjs reads.
-export const waitFields = ({ cls, worktree, waited, queue, sample, caller = null, priority = null, broker = null, order = null, lane = null }) => ({
+// shared), which gate-report.mjs reads. A run that fell back to the lock files with the slot kind on
+// says why (`fallback`), and, where it could not count the held leases there, why not (`unread`).
+export const waitFields = ({ cls, worktree, waited, queue, sample, caller = null, priority = null, broker = null, order = null, lane = null, fallback = null, unread = null }) => ({
   class: cls, worktree, wait_s: waited, queue,
   load_1m: sample?.load_1m ?? null, mem_free_pct: sample?.mem_free_pct ?? null, compressed_gb: sample?.compressed_gb ?? null,
   ...(caller ? { caller } : {}), ...(priority ? { priority_mode: priority } : {}), ...(broker ? { slot_mode: broker } : {}),
-  ...(order ? { order_mode: order } : {}), ...(lane ? { lane } : {}),
+  ...(order ? { order_mode: order } : {}), ...(lane ? { lane } : {}), ...(fallback ? { fallback } : {}), ...(unread ? { leases_unread: unread } : {}),
 });
 
 // Appends one line to the log without the store lock: a lock run's queued, grant or gave-up line
@@ -1154,12 +1154,13 @@ export function list({ env, dir = leaseDir(), now = Date.now, lapsed = null }) {
   });
 }
 // The leases list() would leave, read without the store lock and changing nothing, for a screen that
-// shows leases and never lapses one. Throws LeaseStoreError when the store cannot be read.
-export function peek({ env, dir = leaseDir(), now = Date.now }) {
-  const store = readStore(storeFile(dir));
-  const starts = ownerStarts(store, env);
-  const t = now();
-  return store.leases.filter((l) => !lapseOf(l, starts, t));
+// shows leases and never lapses one. Throws LeaseStoreError when the store cannot be read. `only(lease, t)`
+// narrows them first, and with none left no owner is looked up, so no ps runs.
+export function peek({ env, dir = leaseDir(), now = Date.now, only = () => true }) {
+  const t = now(), leases = readStore(storeFile(dir)).leases.filter((l) => only(l, t));
+  if (!leases.length) return [];
+  const starts = ownerStarts({ leases }, env);
+  return leases.filter((l) => !lapseOf(l, starts, t));
 }
 // A held lease past its expiry: its owner is alive and has not renewed it. A slot lease is never
 // overdue: nothing renews it, and like lapseOf's hard lapse it is held for as long as its owner runs.
@@ -1382,52 +1383,54 @@ function sizing(opt, sub) {
   return { ttl, units, label: String(opt.label ?? '').trim() || (sub === 'renew' ? null : 'unlabelled') };
 }
 
-// The CLI: prints what happened and returns the exit code. `env` is desk-env's exports.
-export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log(s), err = (s) => console.error(s) }) {
-  const [sub, ...rest] = args;
-  try {
-    if (sub === 'acquire' || sub === 'renew') {
-      const { pos, opt } = parseArgs(rest, ['ttl', 'units', 'wait', 'label', 'pid', 'owner'].filter((k) => sub === 'acquire' || k !== 'wait'), ['no-owner', ...(sub === 'acquire' ? ['front'] : [])]);
-      const [id, kind, key, extra] = sub === 'acquire' ? [null, ...pos] : pos;
-      if (extra != null) throw usage(`${sub} takes ${sub === 'renew' ? 'a lease id, ' : ''}a kind and a key, not "${extra}"`);
-      if (sub === 'renew' && !id) throw usage('renew takes a lease id, a kind and a key');
-      const caps = capacities(env);
-      const { mode, problem } = kindMode(kind, env);
-      poolOf(kind, key, mode === 'off' ? offCaps(caps) : caps); // a bad kind or key is named before a missing --ttl
-      const s = sizing(opt, sub);
-      if (opt.wait != null && !/^\d+(\.\d+)?$/.test(opt.wait)) throw usage(`--wait is a number of seconds, not "${opt.wait}"`);
-      if (problem) err(`desk-env lease: the machine profile's ${problem}`);
-      const req = { kind, key, ...s, wait: opt.wait == null ? 0 : Number(opt.wait), pid: requestedOwner(opt, kind, env) };
-      if (opt.front && req.pid != null) throw usage('--front is for a request with --no-owner: one with an owner waits in the queue');
-      if (opt.front) req.front = true;
-      const onWait = (why) => err(`desk-env lease: waiting for ${poolOf(kind, key, caps).one}: ${why}`);
-      const r = sub === 'acquire' ? acquire(req, { env, dir, caps, onWait }) : renew(id, req, { env, dir, caps });
-      if (sub === 'acquire' && r.lease) out(r.lease.id);
-      if (r.why) (r.code === EXIT_OK && sub === 'renew' ? out : err)(r.why);
-      return r.code;
-    }
-    if (sub === 'release') {
+// `acquire` and `renew`, which take the same request.
+function acquireOrRenew(sub, rest, { env, dir, out, err }) {
+  const { pos, opt } = parseArgs(rest, ['ttl', 'units', 'wait', 'label', 'pid', 'owner'].filter((k) => sub === 'acquire' || k !== 'wait'), ['no-owner', ...(sub === 'acquire' ? ['front'] : [])]);
+  const [id, kind, key, extra] = sub === 'acquire' ? [null, ...pos] : pos;
+  if (extra != null) throw usage(`${sub} takes ${sub === 'renew' ? 'a lease id, ' : ''}a kind and a key, not "${extra}"`);
+  if (sub === 'renew' && !id) throw usage('renew takes a lease id, a kind and a key');
+  const caps = capacities(env);
+  const { mode, problem } = kindMode(kind, env);
+  poolOf(kind, key, mode === 'off' ? offCaps(caps) : caps); // a bad kind or key is named before a missing --ttl
+  const s = sizing(opt, sub);
+  if (opt.wait != null && !/^\d+(\.\d+)?$/.test(opt.wait)) throw usage(`--wait is a number of seconds, not "${opt.wait}"`);
+  if (problem) err(`desk-env lease: the machine profile's ${problem}`);
+  const req = { kind, key, ...s, wait: opt.wait == null ? 0 : Number(opt.wait), pid: requestedOwner(opt, kind, env) };
+  if (opt.front && req.pid != null) throw usage('--front is for a request with --no-owner: one with an owner waits in the queue');
+  if (opt.front) req.front = true;
+  const onWait = (why) => err(`desk-env lease: waiting for ${poolOf(kind, key, caps).one}: ${why}`);
+  const r = sub === 'acquire' ? acquire(req, { env, dir, caps, onWait }) : renew(id, req, { env, dir, caps });
+  if (sub === 'acquire' && r.lease) out(r.lease.id);
+  if (r.why) (r.code === EXIT_OK && sub === 'renew' ? out : err)(r.why);
+  return r.code;
+}
+
+// What each subcommand runs, given its arguments and leaseCli's { env, dir, out, err }. -> exit code
+export const SUBCOMMANDS = {
+    acquire: (rest, io) => acquireOrRenew('acquire', rest, io),
+    renew: (rest, io) => acquireOrRenew('renew', rest, io),
+    release(rest, { env, dir, out, err }) {
       const { pos, opt } = parseArgs(rest, ['pid', 'if-expires']);
       if (pos.length !== 1) throw usage('release takes one lease id');
       const r = release(pos[0], ownerPid(opt.pid), { env, dir, ifExpires: opt['if-expires'] ?? null });
       (r.code === EXIT_OK ? out : err)(r.why);
       return r.code;
-    }
-    if (sub === 'force-release') {
+    },
+    'force-release'(rest, { env, dir, out }) {
       const { pos, opt } = parseArgs(rest, ['reason']);
       if (pos.length !== 1) throw usage('force-release takes one lease id');
       const r = forceRelease(pos[0], opt.reason, { env, dir });
       out(r.why);
       return r.code;
-    }
-    if (sub === 'reset') {
+    },
+    reset(rest, { dir, out, err }) {
       const { pos, opt } = parseArgs(rest, ['reason']);
       if (pos.length) throw usage(`reset takes no arguments, not "${pos[0]}"`);
       const r = resetStore(opt.reason, { dir });
       (r.code === EXIT_OK ? out : err)(r.why);
       return r.code;
-    }
-    if (sub === 'list') {
+    },
+    list(rest, { env, dir, out }) {
       const { pos, opt } = parseArgs(rest, ['days'], ['json', 'clashes']);
       if (pos.length) throw usage(`list takes no arguments, not "${pos[0]}"`);
       if (opt.days != null && !opt.clashes) throw usage('--days goes with --clashes');
@@ -1446,8 +1449,8 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
       else if (!leases.length) out('no leases');
       else { out(LIST_HEAD); for (const l of leases) out(listRow(l)); }
       return EXIT_OK;
-    }
-    if (sub === 'mode') {
+    },
+    mode(rest, { env, out, err }) {
       const { pos } = parseArgs(rest, []);
       if (pos.length > 1) throw usage('mode takes at most one kind');
       if (pos[0] != null && !KINDS.includes(pos[0])) throw usage(`unknown lease kind "${pos[0]}": want one of ${KINDS.join(', ')}`);
@@ -1456,7 +1459,14 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
       if (problem) err(`desk-env lease: the machine profile's ${problem}`);
       for (const k of kinds) out(pos.length ? kindMode(k, env).mode : `${k}\t${kindMode(k, env).mode}`);
       return EXIT_OK;
-    }
+    },
+};
+
+// The CLI: prints what happened and returns the exit code. `env` is desk-env's exports.
+export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log(s), err = (s) => console.error(s) }) {
+  const [sub, ...rest] = args;
+  try {
+    if (Object.hasOwn(SUBCOMMANDS, sub)) return SUBCOMMANDS[sub](rest, { env, dir, out, err });
     throw usage(sub ? `unknown lease command "${sub}"` : 'which lease command?');
   } catch (e) {
     if (e instanceof LeaseUsageError) { err(`desk-env lease: ${e.message}`); err(LEASE_USAGE); return EXIT_USAGE; }
@@ -1465,9 +1475,5 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // Run directly, nothing is mid-evaluation, so desk-env can be imported here.
-if (isMain) process.exit(leaseCli(process.argv.slice(2), { env: await import('./desk-env.mjs') }));
+if (isMain(import.meta.url, process.argv[1])) process.exit(leaseCli(process.argv.slice(2), { env: await import('./desk-env.mjs') }));

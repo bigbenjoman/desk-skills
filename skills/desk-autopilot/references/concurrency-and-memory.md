@@ -147,11 +147,36 @@ value means the same on every computer. The supervisor samples the load at most 
 (machine-load.mjs, `load.jsonl`). While the last two samples are both over the limit, no pass starts a
 local worker of any kind (a new ticket, a resume, a handoff, a fix try, a base repair, an audit or a
 shadow review), unless none is running on the computer: then one may start. A worker paused at a usage
-limit or for the maintenance window does not count as running here, though it keeps its slot. One sample at or under it
+limit or for the maintenance window does not count as running here, though it keeps its slot (unless its Token Pass credit is used up and it
+has exited, when it keeps none). One sample at or under it
 lets the next pass start workers again. Running workers are never stopped, and tickets that can run in
 the cloud still start there. The report and desk-q give the load, the cores and the limit. With no
 usable sample in the last 15 minutes nothing is held, and the report says the load is unknown. A value
 that is not a number over 0 reads as unset, and `desk-env machine detect` and the report name it.
+
+**A computer can hold new local workers to the room it measures: the profile's `host-reserve-gb` row**,
+unset unless you set it (`desk-env machine set host-reserve-gb=<GB>`; `host-reserve-gb=` with no value
+takes it off). The GB are kept for you: a pass starts a local worker only where available memory, less
+the reserve and what the running workers may still grow to, holds one more (host-pressure.mjs). A worker
+is sized at the 95th percentile of the worker process trees the supervisor sampled in the last 7 days, or
+3 GB while under 20 are sampled. Nothing starts, whatever is running, in three cases: a figure (memory,
+swap, disk or the workers' trees) cannot be read or the last sample is over 15 minutes old; swap in use
+grew over 0.5 GB within 15 minutes; or memory is under the reserve, or free disk under §3b "Free disk
+floor". Growing swap also lowers the most workers the computer runs to one under those running, and
+a figure that cannot be read, or memory or disk running short, lowers it to those running. That number, shared by every repo, comes back
+by one after each 15 minutes of clear readings. Running workers and every other process are never
+touched, and tickets that can run in the cloud still start there. The report, desk-q and the pass's
+recorded hold name the reading (`host pressure: …`). Processor load stays `load-limit-per-core`'s.
+
+**An account several computers share can have one owner: `owner <computer>` in the profile's
+`shared-accounts` row** (`desk-env machine set "shared-accounts=<account> until <day> owner <computer>"`,
+the computer's name as `hostname` prints it, domain and case aside). Set the same row on each computer
+that shares the account. Until that day only the owner starts work on it. The others start nothing on
+it, here or in the cloud, blind audits, shadow reviews and resumes included, and the report says who
+owns it (pool-owner.mjs); running workers carry on. Nothing checks one computer against another, so a
+row that differs between them is not caught. An entry with no owner holds nothing, but on a computer
+with `host-reserve-gb` set it holds until an owner is named. A row that names an owner but does not read, or an account that cannot be
+read while another computer owns one, holds.
 
 **The machine budget weighs workers by their repo's memory, not only counts them.** Where the
 machine profile sets `memory-ceiling-gb` beside its `autopilot-concurrency` cap, each running worker
@@ -260,6 +285,12 @@ lease list shows>` once the run ends. With the kind `on`, a pass starts no worke
 fit beside what is reserved, naming the ceiling, the reserved total and the largest holders; in
 `shadow` it starts by the rules above and the lease log records each would-refuse; `off` reserves
 nothing. The avail ladder still applies beside it, and the stricter decides.
+
+desk's own lints of a batch base reserve from the same ceiling: a worker's weight, or the ceiling over
+the worker cap where that is more, so at a cap of 1 a base lint runs beside no worker. With the kind
+`on`, the base gate's lint waits until there is room and the baseline's waits 30 seconds, then leaves the
+record to a later pass; each names who holds the memory. In `shadow` they run at once and say they
+would have waited.
 
 **No worker's process tree can grow without bound.** Every local worker starts under `ulimit -u`, the
 machine profile's `worker-proc-cap` (2500 when unset, 10000 on Linux, where the limit counts threads;

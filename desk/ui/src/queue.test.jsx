@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Queue, WAITING_SHOWN } from './queue.jsx';
+import { client } from './resources.js';
 import { passAgo } from './words.js';
 import { json } from './test-server.js';
 import { ALPHA, BETA } from './two-queues.fixture.js';
@@ -190,6 +191,109 @@ describe('the Queue board', () => {
 });
 
 describe('reading the queue', () => {
+  it('DS-1974 AC1: unread, the header holds the room of what the read brings, and its passes line is drawn afresh', async () => {
+    client.clear();
+    let answer;
+    const get = vi.fn((url) => new Promise((ok) => { if (url.startsWith('/api/repos/')) answer = ok; }));
+    render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} routes={{ inbox: () => null, workers: () => null }} snapshot={{ at: ago(0), repos: [] }} get={get} />);
+    const held = document.querySelector('[data-held-button]'), passes = document.querySelector('[data-passes]'), room = document.querySelector('[data-results]');
+    expect([held.textContent, held.className.includes('invisible'), held.getAttribute('aria-hidden')]).toEqual(['Needs you', true, 'true']);
+    expect(room.parentElement.previousElementSibling.className).toContain('min-w-44');
+    await act(async () => { answer(json({ ...queue(), controls: { workers: 4, cap: 30 } })); });
+    expect([held.isConnected, passes.isConnected, document.querySelector('[data-held-button]')]).toEqual([false, false, null]);
+    expect(screen.getByRole('button', { name: 'Needs you, in the Inbox' }).className).toBe(held.className.replace(' invisible', ''));
+    expect(document.querySelector('[data-workers]').className).toContain('min-w-44');
+    // The count fills the room held for it.
+    expect(document.querySelector('[data-results]')).toBe(room);
+    expect(room.textContent).toBe('9 results');
+  });
+
+  it.each(['list', 'board'])('DS-1974 AC1: the roots that hold tickets arrive after the rows, and the %s is then drawn afresh, focus kept', async (view) => {
+    client.clear();
+    let map;
+    const get = vi.fn((url) => (url.startsWith('/api/repos/') ? Promise.resolve(json(queue())) : new Promise((ok) => { map = ok; })));
+    render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ at: ago(0), repos: [] }} get={get} />);
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
+    const shown = document.querySelector('[data-board]') ? 'board' : 'list';
+    if (shown !== view) press('v');
+    const at = (key) => document.querySelector(view === 'list' ? `[data-row="${key}"]` : `[data-card="${key}"]`);
+    const was = at('DS-673');
+    if (view === 'list') act(() => was.focus());
+    await act(async () => { map(json({ at: ago(0), items: [{ key: 'DS-673', batch: null, held_by: 'The deploy key', who: 'You' }] })); });
+    expect([was.isConnected, at('DS-673').querySelector('[data-held-by]').textContent.includes('The deploy key')]).toEqual([false, true]);
+    if (view === 'list') expect(document.activeElement).toBe(at('DS-673'));
+  });
+
+  it.each(['list', 'board'])('DS-1974 AC1: a ticket renamed since the last read has the %s drawn afresh only where its title takes another line, focus kept', async (view) => {
+    client.clear();
+    // jsdom lays nothing out, so a title is given the height its words would take.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function height() { return this.textContent.length > 40 ? 40 : 20; });
+    const A = 'acme__desk-skills';
+    let rows = ROWS;
+    const get = vi.fn(async (url) => json(url.startsWith('/api/repos/') ? queue({ rows }) : {}));
+    const page = (n) => <Queue path={`/repos/${A}`} go={vi.fn()} snapshot={{ at: ago(0), repos: [{ slug: A, ready: n }] }} get={get} />;
+    const { rerender } = render(page(1));
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
+    if ((document.querySelector('[data-board]') ? 'board' : 'list') !== view) press('v');
+    const at = (key) => document.querySelector(view === 'list' ? `[data-row="${key}"]` : `[data-card="${key}"]`);
+    const was = at('DS-660');
+    if (view === 'list') act(() => at('DS-673').focus());
+    const rename = async (n, title) => {
+      rows = ROWS.map((x) => (x.key === 'DS-660' ? { ...x, title } : x));
+      await act(async () => { rerender(page(n)); });
+      await waitFor(() => expect(at('DS-660').textContent).toContain(title));
+    };
+    await rename(2, 'A short title');
+    expect(was.isConnected).toBe(true);
+    await rename(3, 'A much longer title that takes a second line in its column');
+    expect(was.isConnected).toBe(false);
+    if (view === 'list') expect(document.activeElement).toBe(at('DS-673'));
+    vi.restoreAllMocks();
+  });
+
+  it('DS-1974 AC1: a board card saved with no title has the board drawn afresh when one arrives', async () => {
+    client.clear();
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function height() { return this.textContent ? 20 : 0; });
+    let title = null;
+    const get = vi.fn(async (url) => json(url.startsWith('/api/repos/') ? queue({ rows: ROWS.map((x) => (x.key === 'DS-660' ? { ...x, title } : x)) }) : {}));
+    const page = (n) => <Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ at: ago(0), repos: [{ slug: 'acme__desk-skills', ready: n }] }} get={get} />;
+    const { rerender } = render(page(1));
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
+    if (!document.querySelector('[data-board]')) press('v');
+    const card = (key) => document.querySelector(`[data-card="${key}"]`), was = card('DS-615');
+    expect(card('DS-660').querySelector('[data-title]').className).toBe('hidden');
+    title = 'Its title';
+    await act(async () => { rerender(page(2)); });
+    await waitFor(() => expect(card('DS-660').textContent).toContain('Its title'));
+    expect(was.isConnected).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it("DS-1974: a named batch's title, read, is drawn afresh with the line beside it", async () => {
+    client.clear();
+    let answer;
+    const get = vi.fn((url) => new Promise((ok) => { if (url.startsWith('/api/repos/')) answer = ok; }));
+    render(<Queue path="/repos/acme__desk-skills:DS-631" go={vi.fn()} snapshot={{ at: ago(0), repos: [] }} get={get} />);
+    const line = document.querySelector('[data-passes-line]'), title = document.querySelector('h1');
+    await act(async () => { answer(json({ ...queue(), name: 'desk-skills · the DS-631 epic' })); });
+    await screen.findByRole('heading', { name: 'desk-skills · the DS-631 epic · Queue', level: 1 });
+    expect([line.isConnected, title.isConnected, !!document.querySelector('[data-passes-line]')]).toEqual([false, false, true]);
+  });
+
+  it('DS-1974: the read stamp stands left of the header buttons, its words cut in a narrow window and never its Try again', async () => {
+    client.clear();
+    let down = false;
+    const get = vi.fn(async (url) => { if (down) throw new Error('down'); return json(url.startsWith('/api/repos/') ? queue() : {}); });
+    const page = (n) => <Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ at: ago(0), repos: [{ slug: 'acme__desk-skills', ready: n }] }} get={get} />;
+    const { rerender } = render(page(1));
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
+    down = true;
+    rerender(page(2));
+    const words = await screen.findByText(/Desk did not answer/);
+    expect([words.className.includes('truncate'), words.nextElementSibling.className.includes('shrink-0')]).toEqual([true, true]);
+    expect(words.closest('.desk-resource-stamp').nextElementSibling.textContent).toMatch(/^Unblock map/);
+  });
+
   it("says so when the server doesn't know the repo", async () => {
     const get = vi.fn(async () => json({ error: { code: 'repo', message: 'That is not a configured repo or batch.' } }, 404));
     render(<Queue path="/repos/acme__nope" go={vi.fn()} snapshot={{ at: ago(0) }} get={get} />);
@@ -344,7 +448,7 @@ describe('two repos\' Queues (DS-1880)', () => {
     expect((await screen.findByRole('alert')).textContent).toContain(why);
     expect([...new Set(Object.values(counts()))]).toEqual(['—']);
     expect(keys()).toEqual([]);
-    expect(document.querySelector('[data-results]')).toBeNull();
+    expect(document.querySelector('[data-results]').textContent).toBe('');
     // Nothing of a queue that can't be read may be acted on.
     for (const name of ACTS) expect(screen.queryByRole('button', { name })).toBeNull();
     expect(document.body.textContent).not.toMatch(/AL-|alpha/);

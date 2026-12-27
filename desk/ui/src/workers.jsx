@@ -7,7 +7,7 @@
 // POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Hold, Unanswered } from './loading.jsx';
-import { BoardHead, BoardTable, CELL, Filters, GUTTER, NoMatches, RepoLink, repoNames, RepoTabs, ROW, Tag, TextLink, useFilter } from './boards.jsx';
+import { Afresh, BoardHead, BoardTable, CELL, Filters, GUTTER, NoMatches, RepoLink, RepoTabs, ROW, Tag, TextLink, useFilter, useRepoNames } from './boards.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
@@ -380,7 +380,7 @@ function stopsMoved(stops, read) {
 const HELD_ROWS = 12;
 
 // Every repo's workers, or only `repo`'s.
-function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
+function List({ read, repo, snapshot, sized, go, get, reload, routes, Events }) {
   const now = useNow();
   const filter = useFilter('workers-filter');
   // Each stop this window ran, by worker id: { w, gone, ...its result }. A worker its stop held keeps its
@@ -408,15 +408,17 @@ function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
   const machine = snapshot?.machine;
   const expected = Math.min(HELD_ROWS, (repo ? snapshot?.repos?.find((r) => r.name === repo)?.running : machine?.running) ?? 0);
   const free = machine?.avail_gib == null ? null : `${Number(machine.avail_gib).toFixed(1)} GiB`;
+  const repos = useRepoNames(snapshot, listed, repo, sized);
+  const idle = !read || read.error || inRepo.length ? null : workers.length ? `No worker is running in ${repo}.` : idleLine(read);
   return (
     <div className="flex min-h-full flex-col">
       <BoardHead title="Workers" line={headerLine(machine, listed)} url="/api/workers" retry={reload ?? undefined} data-header-line="" />
       <div className={`flex grow flex-col gap-4 pb-6 ${GUTTER}`}>
-        <RepoTabs label="Workers by repository" all="All workers" base="/workers" repos={repoNames(snapshot, listed, repo)} current={repo} go={go} />
+        <RepoTabs label="Workers by repository" all="All workers" base="/workers" repos={repos} current={repo} go={go} />
         <Filters noun="workers" by="stage" filter={filter} groups={inRepo.map(stageOf)} n={read && !read.error ? shown.length : null} />
         {read?.error && <Unanswered error={read.error} retry={reload ?? undefined} />}
         {!read && !expected && <Hold className="h-9 w-full" />}
-        {read && !read.error && !inRepo.length && <p data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{workers.length ? `No worker is running in ${repo}.` : idleLine(read)}</p>}
+        {idle && <p key={idle} data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{idle}</p>}
         {inRepo.length > 0 && !shown.length && <NoMatches clear={filter.clear} />}
         {(shown.length > 0 || (!read && expected > 0)) && (
           <BoardTable label="Workers" cols={COLS}>
@@ -426,11 +428,17 @@ function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
               held={heldOf(stops[idOf(w)], listed.find((x) => idOf(x) === idOf(w)))} stopped={stopped(w)} />)}
           </BoardTable>
         )}
-        <p data-capacity="" className="m-0 text-[13px] text-muted-fg">
-          Running counts describe this snapshot. {free ? `Host headroom is ${free}.` : 'Host headroom is unknown.'}
-          {routes.health && <> <TextLink data-place="capacity" onClick={() => go('/health')}>Check capacity →</TextLink></>}
-          {routes.models && <> <TextLink data-place="routing" onClick={() => go(ROUTING)}>See what each ticket waits for →</TextLink></>}
-        </p>
+        {/* Under rows not read yet it would be pushed down as they arrive, and its links move with the figure
+            before them: it waits for both reads, and is drawn afresh when either changes. */}
+        {read && sized && (
+          <Afresh by={`${read.error} ${shown.length} ${idle} ${free}`}>
+            <p data-capacity="" className="m-0 text-[13px] text-muted-fg">
+              Running counts describe this snapshot. {free ? `Host headroom is ${free}.` : 'Host headroom is unknown.'}
+              {routes.health && <> <TextLink data-place="capacity" onClick={() => go('/health')}>Check capacity →</TextLink></>}
+              {routes.models && <> <TextLink data-place="routing" onClick={() => go(ROUTING)}>See what each ticket waits for →</TextLink></>}
+            </p>
+          </Afresh>
+        )}
       </div>
     </div>
   );
@@ -447,7 +455,8 @@ function Stages({ label, times }) {
         return (
           <li key={id} data-stage={id} aria-current={state === 'c' ? 'step' : undefined} className="flex min-w-0 flex-1 flex-col gap-1.5 text-xs">
             <i className={`block h-[5px] rounded-sm ${state === 'f' ? 'bg-border' : 'bg-focus'}`} />
-            <span title={`${id} ${name}`} className={`truncate ${state === 'f' ? 'text-muted-fg' : 'font-medium'}`}>{state === 'd' ? '✓ ' : ''}{id} {name}</span>
+            {/* A stage newly done gains a mark before its name, so its name is drawn afresh. */}
+            <span key={state} title={`${id} ${name}`} className={`truncate ${state === 'f' ? 'text-muted-fg' : 'font-medium'}`}>{state === 'd' ? '✓ ' : ''}{id} {name}</span>
             <span className="font-mono text-[11px] text-muted-fg">{times[id] ? clock(times[id]) : ' '}</span>
           </li>
         );
@@ -479,7 +488,8 @@ function EventTable({ rows, pending }) {
   useLayoutEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [rows.length]);
   return (
     <BoardTable label="Events" cols={EVENT_COLS} ref={box} role="region" aria-label="Worker events" tabIndex={0} data-events="" className="h-44 overflow-y-auto">
-      <tbody>
+      {/* A stage read later can stand between two rows, so new rows are drawn afresh. */}
+      <tbody key={rows.map((r) => r.id).join()}>
         {rows.map((r) => (
           <tr key={r.id} className={ROW} data-event={r.id}>
             <td className={`${CELL} tabular-nums`}>{r.at != null ? clock(r.at) : 'Not reported'}</td>
@@ -525,10 +535,11 @@ const ToolCard = memo(function ToolCard({ e, out, running, base, get }) {
         className="flex w-full items-center gap-2 px-3 py-2 text-left font-mono text-[12.5px] font-medium enabled:hover:bg-muted">
         <span className="text-muted-fg"><Icon name={TOOL_ICON[e.name] ?? 'square-terminal'} size={14} /></span>
         {e.name}<span className="min-w-0 truncate font-normal text-muted-fg">{e.summary}</span>
-        {e.added != null && <span className="text-done">+{e.added}</span>}
-        {e.removed != null && <span className="text-fail">−{e.removed}</span>}
+        {/* These end at the right, or follow words cut to fit, so they are drawn afresh as the result arrives. */}
+        {e.added != null && <span key={`added ${!!out}`} className="text-done">+{e.added}</span>}
+        {e.removed != null && <span key={`removed ${!!out}`} className="text-fail">−{e.removed}</span>}
         <span className="grow" />
-        {out ? <span className={out.error ? 'text-fail' : 'text-done'}>{out.error ? '✕' : '✓'} {plural(out.lines, 'line')}</span> : running && <span className="text-muted-fg">running</span>}
+        {out ? <span key="result" className={out.error ? 'text-fail' : 'text-done'}>{out.error ? '✕' : '✓'} {plural(out.lines, 'line')}</span> : running && <span key="running" className="text-muted-fg">running</span>}
         {out && <Icon name="chevron-right" size={14} className={`text-muted-fg ${open ? 'rotate-90' : ''}`} />}
       </button>
       {open && (
@@ -573,10 +584,11 @@ function Cards({ events, w, base, get, thinking, shownRounds, showRound }) {
       case 'thinking': return thinking ? <p key={k} data-thinking="" className="m-0 text-[13px] leading-5 text-muted-fg italic whitespace-pre-wrap">{e.text}</p> : null;
       case 'tool': return <ToolCard key={k} e={e} out={outs.get(e.id)} running={e === lastTool && !outs.get(e.id)} base={base} get={get} />;
       case 'tools': return <div key={k} data-tools="" className="px-3 font-mono text-xs text-muted-fg">▸ +{plural(e.n, 'tool call')}{e.names?.length ? ` (${e.names.join(', ')})` : ''}</div>;
-      case 'spawn': return <Divider key={k}>{[`Spawned${e.at ? ` ${clock(e.at)}` : ''}`, w?.port && `port ${w.port}`, w?.subscription].filter(Boolean).join(' · ')}</Divider>;
+      // A divider is centred, so one that says more of its worker once the list is read is drawn afresh.
+      case 'spawn': return <Divider key={`${k} ${w?.port} ${w?.subscription}`}>{[`Spawned${e.at ? ` ${clock(e.at)}` : ''}`, w?.port && `port ${w.port}`, w?.subscription].filter(Boolean).join(' · ')}</Divider>;
       case 'preflight': return <Divider key={k}>Preflight{e.at ? ` ${clock(e.at)}` : ''}</Divider>;
       case 'stage': return <Divider key={k}>Stage {stageName(e.label)}{e.at ? ` · ${clock(e.at)}` : ''}</Divider>;
-      case 'rotated': return <RoundDivider key={k} round={e.round} at={e.at} w={w} shownRounds={shownRounds} showRound={showRound} />;
+      case 'rotated': return <RoundDivider key={`${k} ${w?.fix_try}`} round={e.round} at={e.at} w={w} shownRounds={shownRounds} showRound={showRound} />;
       case 'result': return (
         <div key={k} data-result="" className={`rounded-lg border px-4 py-3 text-[13px] ${e.ok ? 'border-done-bd bg-done-bg' : 'border-fail-bd bg-fail-bg'}`}>
           {e.ok ? '✓ Finished' : '✕ Ended with an error'}{e.duration_ms != null ? ` in ${took(e.duration_ms)}` : ''}{e.cost_usd != null ? ` · $${Number(e.cost_usd).toFixed(2)} notional` : ''}
@@ -621,7 +633,7 @@ function stuckVerdict(w, log, now) {
 function Facts({ rows }) {
   return (
     <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
-      {rows.filter(([, v]) => v != null && v !== '').map(([dt, dd]) => [<dt key={`${dt}t`} className="text-muted-fg">{dt}</dt>, <dd key={`${dt}d`} className="m-0 min-w-0 truncate tabular-nums">{dd}</dd>])}
+      {rows.map(([dt, dd]) => [<dt key={`${dt}t`} className="text-muted-fg">{dt}</dt>, <dd key={`${dt}d`} className="m-0 min-w-0 truncate tabular-nums">{dd}</dd>])}
     </dl>
   );
 }
@@ -698,10 +710,14 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
     if (!shownRounds.has(n) && fetched[n]?.error) setFetched((f) => { const g = { ...f }; delete g[n]; return g; });
     setShownRounds((was) => { const s = new Set(was); if (s.has(n)) s.delete(n); else s.add(n); return s; });
   };
-  const hero = nowLine(log, label, now);
+  const err = log?.error;
+  const doing = !err && log?.backfilled && !log.waiting ? nowLine(log, label, now) : null;
+  const paused = w?.usage_paused && !held ? pauseNote(w, now) : null;
   const verdict = stuckVerdict(w, log, now);
   const last = lastOf(w, log);
-  const err = log?.error;
+  const canStop = !!w && !held && !w.base_fix;
+  // A fact of the worker's own, a dash until the list is read or where it has no such worker.
+  const fact = (v) => (w ? v ?? 'Unknown' : '—');
   const cardProps = { w, base, get, thinking, shownRounds, showRound };
 
   return (
@@ -709,7 +725,8 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
       {!embedded && <BoardHead title="Workers" line={null} url="/api/workers" retry={reload ?? own.reload} />}
       <div className={`flex flex-col gap-3.5 pb-6 ${embedded ? 'pt-4' : ''} ${GUTTER}`}>
         {!embedded && <nav aria-label="Breadcrumb" className="flex"><TextLink onClick={() => go(`/workers/${encodeURIComponent(repo)}`)}>← {repo} workers</TextLink></nav>}
-        <div className="flex flex-wrap items-start gap-x-2.5 gap-y-2">
+        {/* As tall as its buttons whether or not it has any, so ones the list brings move nothing under it. */}
+        <div data-worker-head="" className="flex min-h-7 flex-wrap items-start gap-x-2.5 gap-y-2">
           {!embedded && (
             <div className="flex min-h-7 flex-wrap items-center gap-2.5">
               <h2 className="m-0 text-[13px] font-medium">{openTicket && !w?.base_fix ? <TextLink data-place="ticket" title={`Open ${ticket}'s page`} onClick={openTicket}>{ticket}</TextLink> : ticket}</h2>
@@ -719,24 +736,27 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
             </div>
           )}
           {(w && !w.base_fix) || s.result || converse ? (
-            <section aria-label="Actions" className={`flex min-w-0 flex-col gap-2 ${embedded ? '' : 'ml-auto items-end'}`}>
+            // They end at the right, so Stop's room is held until the list is read, and they are drawn afresh where it has no Stop.
+            <Afresh by={!read || canStop} className={`max-w-full ${embedded ? '' : 'ml-auto'}`}><section aria-label="Actions" className={`flex min-w-0 flex-col gap-2 ${embedded ? '' : 'items-end'}`}>
               {embedded && held && <p data-state-line="" className="m-0 text-[13px] font-medium text-needs">◆ held <span className="font-normal">{heldLine(held, label)}</span></p>}
               <div className="flex flex-wrap items-center gap-2">
                 {converse && <button type="button" className={OUTLINE} onClick={converse}>Open conversation about this worker</button>}
-                {w && !held && !w.base_fix && <StopButton w={w} s={s} label="Stop worker…" variant="outline" trigger={trigger} />}
+                {canStop && <StopButton w={w} s={s} label="Stop worker…" variant="outline" trigger={trigger} />}
+                {!read && <Button variant="outline" disabled aria-hidden="true" data-held-stop="" className="invisible">Stop worker…</Button>}
               </div>
-              <div className="max-w-[640px]"><StopPanel w={w ?? { slug, key: ticket }} s={s} back={trigger} /></div>
-            </section>
+              <div data-stop-panel="" className="max-w-[640px] empty:hidden"><StopPanel w={w ?? { slug, key: ticket }} s={s} back={trigger} /></div>
+            </section></Afresh>
           ) : null}
         </div>
         <section aria-label="Stage" className="flex flex-col gap-3 rounded-lg border border-border bg-subtle px-4 py-3.5">
           <h2 data-stage-title="" className="m-0 truncate text-[17px] leading-6 font-semibold tracking-tight" title={w?.title ?? title ?? undefined}>{[label ? stageName(label) : 'Stage not reported yet', w?.title ?? title].filter(Boolean).join(' · ')}</h2>
           <Stages label={label} times={times} />
           <p className="m-0 text-xs text-muted-fg">{STAGE_NOTE}</p>
-          {w?.usage_paused && !held ? <p data-hero="" data-pause-note="" className="m-0 rounded-md bg-needs-bg px-3.5 py-2 text-[13px] leading-5 text-needs">{pauseNote(w, now)}</p>
-            : !err && log?.backfilled && !log.waiting && (
-              <p data-hero="" className="m-0 text-[13px] leading-5 break-words"><b className="font-semibold">{hero.lead}:</b> {hero.rest}</p>
-            )}
+          {/* One line, its room held whether or not there is anything to say yet, so what is under it stays put. */}
+          <div data-hero-room="" className="h-9">
+            {paused ? <p key="paused" data-hero="" data-pause-note="" title={paused} className="m-0 truncate rounded-md bg-needs-bg px-3.5 py-2 text-[13px] leading-5 text-needs">{paused}</p>
+              : doing && <p key={doing.lead} data-hero="" title={`${doing.lead}: ${doing.rest}`} className="m-0 truncate py-2 text-[13px] leading-5"><b className="font-semibold">{doing.lead}:</b> {doing.rest}</p>}
+          </div>
         </section>
         <EventTable rows={eventsOf(w, label, times, now, held)} pending={!read && !log?.backfilled} />
         <section aria-label="Live log" className="relative flex min-h-0 flex-col rounded-lg border border-border bg-card">
@@ -745,7 +765,8 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
             <button type="button" data-place="thinking" aria-pressed={thinking} className={GHOST} onClick={() => setThinking((t) => !t)}>{thinking ? 'Hide thinking' : 'Show thinking'}</button>
           </div>
           <div aria-live="polite" className="sr-only">{label ? `Stage ${stageName(label)}. ` : ''}{verdict.text}</div>
-          <div ref={box} data-stream="" onScroll={onScroll} className="flex min-h-0 flex-col gap-3 overflow-y-auto px-3.5 py-3.5" style={{ maxHeight: embedded ? '70vh' : '50vh' }}>
+          {/* One height, read or not, so its events move nothing under it. */}
+          <div ref={box} data-stream="" onScroll={onScroll} className="flex min-h-0 flex-col gap-3 overflow-y-auto px-3.5 py-3.5" style={{ height: embedded ? '70vh' : '50vh' }}>
             {err ? (
               <div role="alert" className="flex items-start gap-2 rounded-lg border border-fail-bd bg-fail-bg px-3.5 py-3 text-[13px]">
                 <Icon name="file-x" size={14} className="mt-0.5" />
@@ -773,7 +794,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
                     );
                   })}
                   {/* The round's own divider once the kept events no longer start with it. */}
-                  {log.round > 1 && !log.events.some((e) => e.kind === 'rotated') && <RoundDivider round={log.round} at={log.roundAt} w={w} shownRounds={shownRounds} showRound={showRound} />}
+                  {log.round > 1 && !log.events.some((e) => e.kind === 'rotated') && <RoundDivider key={`${w?.fix_try}`} round={log.round} at={log.roundAt} w={w} shownRounds={shownRounds} showRound={showRound} />}
                   <Cards events={log.events} {...cardProps} />
                 </>
               )}
@@ -788,14 +809,14 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
           {/* Fixed columns, so a fact that arrives late moves none beside it. */}
           <div className="grid grid-cols-2 gap-x-8 gap-y-2">
             <Facts rows={[
-              ['Last activity', last != null ? ago(now - last) : 'None yet'], ['Idle passes', w ? String(w.idle_passes ?? 'Unknown') : null],
+              ['Last activity', last != null ? ago(now - last) : 'None yet'], ['Idle passes', fact(w?.idle_passes)],
               ['Model', [modelWord(log?.model) ?? modelWord(w?.model) ?? 'Unknown', `effort ${log?.effort ?? w?.effort ?? 'unknown'}`].join(' · ')],
-              ['Subscription', w ? w.subscription ?? 'Unknown' : null],
+              ['Subscription', fact(w?.subscription)],
             ]} />
             <Facts rows={[
-              ['Port', w ? <span className="font-mono">{w.port ?? 'Unknown'}</span> : null],
+              ['Port', <span className="font-mono">{fact(w?.port)}</span>],
               ['Session', <span className="font-mono text-xs">{log?.session ?? 'Not reported yet'}</span>],
-              ['Log', w ? <span className="font-mono text-xs" title={w.log ?? undefined}>{w.log ?? 'Unknown'}</span> : null],
+              ['Log', <span className="font-mono text-xs" title={w?.log ?? undefined}>{fact(w?.log)}</span>],
             ]} />
           </div>
           {health && <div><TextLink data-place="health" onClick={health}>Check health →</TextLink></div>}
@@ -808,7 +829,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
 // /workers, /workers/<repo> and /workers/<repo>/<KEY>: <repo> is the snapshot's repos[].name. A worker's view opens the
 // Start sheet on its ticket beside it (Open conversation about this worker), once the Conversations
 // route exists; forking the worker's own session is the conversation transcript's to add.
-export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
+export function Workers({ path, go, snapshot, sized = snapshot != null, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
   const [, , name, key] = path.split('/').map(decoded);
   // Read again as a worker starts, ends, pauses at a usage limit or resumes from one.
   const { read, reload } = useWorkers(get, `${snapshot?.machine?.running ?? ''}/${snapshot?.machine?.paused ?? ''}`);
@@ -828,5 +849,5 @@ export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch
       </div>
     );
   }
-  return <List read={read} repo={name || null} snapshot={snapshot} go={go} get={get} reload={reload} routes={routes} Events={Events} />;
+  return <List read={read} repo={name || null} snapshot={snapshot} sized={sized} go={go} get={get} reload={reload} routes={routes} Events={Events} />;
 }

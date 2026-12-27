@@ -10,9 +10,9 @@
 // sessions the run's log started, `fingerprint` its record's inputs_hash (triage-inputs.mjs), null where the
 // ticket could not be read, and `verdict` the lane and triage's own size estimate (`sized`) of the record it finished, null for a run that
 // did not finish one.
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { appendRows } from './session-cost.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { callEvents } from './triage-log.mjs';
@@ -52,16 +52,19 @@ export const triageCalls = (states) => states.flatMap(readTriageRuns).map((r) =>
   caller: 'triage', at: Date.parse(r.at), fingerprint: r.fingerprint == null ? null : `${r.ticket} ${r.fingerprint}`, version: r.fingerprint_version ?? null, verdict: r.verdict ?? null,
 }));
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  const [verb, state, ticket, ...rest] = process.argv.slice(2);
-  const opt = (name) => { const i = rest.indexOf(name); return i < 0 ? undefined : rest[i + 1]; };
-  if (verb !== 'append' || !state || !ticket || !opt('--started') || opt('--calls') == null || !opt('--log')) {
-    console.error('usage: triage-runs.mjs append <state> <TICKET> --started <iso> --calls <n> --log <path> --rc <exit> [--hash <h>] [--out <record>]');
-    process.exit(2);
-  }
-  appendRows(runsPath(state), [runRow({ ticket, started: opt('--started'), calls: opt('--calls'), log: opt('--log'), rc: opt('--rc'), hash: opt('--hash'), out: opt('--out') })]);
+const usage = () => {
+  console.error('usage: triage-runs.mjs append <state> <TICKET> --started <iso> --calls <n> --log <path> --rc <exit> [--hash <h>] [--out <record>]');
+  process.exit(2);
+};
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  append(state, ticket, ...rest) {
+    const opt = (name) => { const i = rest.indexOf(name); return i < 0 ? undefined : rest[i + 1]; };
+    if (!state || !ticket || !opt('--started') || opt('--calls') == null || !opt('--log')) usage();
+    appendRows(runsPath(state), [runRow({ ticket, started: opt('--started'), calls: opt('--calls'), log: opt('--log'), rc: opt('--rc'), hash: opt('--hash'), out: opt('--out') })]);
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [verb, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, verb) ? SUBCOMMANDS[verb] : usage)(...args);
 }

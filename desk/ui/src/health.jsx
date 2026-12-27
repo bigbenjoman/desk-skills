@@ -1,12 +1,14 @@
 // The Health screen (screen-spec 9.7), as its approved board draws it: every check the passes last ran,
-// failing ones first with why, how long, what each holds and its fix, then desk's own row and this
-// computer's free memory. Read from GET /api/health, again on each snapshot and whenever the stream's
-// health badge carries a new `rev`, so it moves as the passes record. A failing check opens the
-// decisions of a repo it fails in, with the check named in the path (decisionsPath).
+// failing ones first with why, how long, what each holds and its fix, then desk's own row, this
+// computer's free memory, and the memory Desk holds with Restart Desk (restart.jsx). The checks are read
+// from GET /api/health, again on each snapshot and whenever the stream's health badge
+// carries a new `rev`, so it moves as the passes record. A failing check opens the decisions of a repo
+// it fails in, with the check named in the path (decisionsPath).
 import { Hold, Unanswered } from './loading.jsx';
 import { Afresh, BoardHead, BoardTable, Callout, CELL, GUTTER, ROW, Tag, TextLink } from './boards.jsx';
 import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
+import { heldLine, RestartButton, useHeld } from './restart.jsx';
 import { Command, clock } from './system.jsx';
 import { plural } from './words.js';
 
@@ -60,6 +62,7 @@ function NextAction({ row, go, routes }) {
   return (
     <div className="flex flex-col items-start gap-1.5">
       {row.fix && <p className="m-0 leading-5 break-words" data-fix="">{row.fix}</p>}
+      {row.id === 'memory' && <RestartButton place="restart-memory" />}
       {row.run && <div className="w-full" data-run=""><Command text={row.run} /></div>}
       {link}
       {repos.map((repo) => <TextLink key={repo} data-place={`decisions-${row.id}-${repo}`} onClick={() => go?.(decisionsPath(repo, row.id))}>Review {repo} decisions</TextLink>)}
@@ -91,16 +94,27 @@ function HeadroomRow({ machine, go, routes }) {
   );
 }
 
+// What Desk itself holds, with the button that frees it: a reading too, and so not counted either.
+function DeskMemoryRow({ held }) {
+  const read = Number.isFinite(held.server) || Number.isFinite(held.app);
+  return (
+    <CheckRow id="desk-memory" name="Desk memory" tag={read ? ['Measured', 'neutral'] : ['Unknown', 'neutral']} next={<RestartButton place="restart" />}>
+      <p className="m-0 leading-5 tabular-nums" data-line="">{heldLine(held)}</p>
+    </CheckRow>
+  );
+}
+
 // What the rows say, but for the digits, which are all one width. A row that says something new can take
 // another line or lose its command, moving every row under it, so the rows are then drawn afresh together;
 // a time, a count or the disk's GB moving on by a digit leaves them be.
-const shapeOf = (rows) => JSON.stringify(rows).replace(/\d/g, '0');
+export const shapeOf = (rows) => JSON.stringify(rows).replace(/\d/g, '0');
 
 const COLS = [{ name: 'Check', w: 14 }, { name: 'State', w: 11 }, { name: 'Evidence', w: 42 }, { name: 'Next action', w: 33 }];
 
 export function Health({ snapshot, go, routes = {}, get = (u, o) => fetch(u, o) }) {
   // A read that fails after one answered keeps that answer and says nothing (connection.jsx useRead).
   const read = useRead(get, '/api/health', `${snapshot?.at} ${snapshot?.health?.rev}`, "desk can't read the health checks.");
+  const held = useHeld(get);
   const h = read?.body ?? null;
   const error = read?.error ?? null;
   const failing = h?.rows.filter((r) => r.state === 'failed' && r.id !== 'desk') ?? [];
@@ -126,6 +140,7 @@ export function Health({ snapshot, go, routes = {}, get = (u, o) => fetch(u, o) 
               <tbody>
                 {rows.map((r) => <CheckRow key={r.id} id={r.id} name={r.name ?? r.id} tag={stateOf(r)} next={<NextAction row={r} go={go} routes={routes} />}><Evidence row={r} /></CheckRow>)}
                 <HeadroomRow machine={snapshot?.machine} go={go} routes={routes} />
+                <DeskMemoryRow held={held} />
               </tbody>
             </BoardTable>
           </Afresh>

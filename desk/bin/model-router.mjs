@@ -14,7 +14,21 @@
 //                     "evidence": {"verified_at": "<ISO time>", "expires_at": "<ISO time>"}}, ...],
 //     "rules": [{"id": "hard-builds", "when": {"complexity": ["high"], "ambiguity": {"max": 0.5}},
 //                "prefer": "claude/claude-opus-5-5@claude-code:high"}],
-//     "threshold": 0.6}
+//     "threshold": 0.6,
+//     "activities": {"review": {"routes": ["codex/gpt-6.1-sol@codex:high"], "tools": ["bash"]}},
+//     "sensitive": {"data_handling": ["zero-retention"]},
+//     "allowance": {"reserve": 0.65, "band": 0.15},   (allowance-price.mjs ALLOWANCE_DEFAULTS, each optional)
+//     "economics": {"value_of_time_gbp_per_hour": <n>, "allowance_rate": <n>, "order": ["<route id>", ...],
+//                   "data_handling": {"claude": "no-training"}}}
+// `economics` is optional, as is each field of it, and is the economic pick's alone (model-router-rank.mjs), whose
+// candidates are the Models data's and not the ones here: the pounds an hour is worth, the pounds charged for each
+// pound of API price drawn from a plan at its reserve line, the approved fixed order for when no score can be
+// worked out, which adds no candidate, and how each provider handles data.
+// `activities` and `sensitive` are optional, `activities` read by model-router-activity.mjs alone. An activity's
+// `routes` are the only ones approved for it, in its static order, and its `tools`, `context_tokens` and
+// `data_handling` stand in for the requirements'. One not named has no approved route, but for `build`,
+// which every candidate may do. `sensitive` names the data handling a sensitive ticket may go to; without
+// it no route may take one.
 // Candidates are in the control's order. A rule's conditions all hold for it to match, `min` and `max`
 // inclusive; rules are tried in order and the first whose route is eligible wins. The threshold gates
 // complexity's confidence, the one answer that carries one; with a threshold set, a missing confidence
@@ -22,7 +36,8 @@
 // included), a repeated route or a rule preferring a route no candidate names makes the whole policy
 // invalid, never a default.
 //
-// A route id is `<provider>/<model>@<harness>:<effort>`, each part free of `/`, `@` and `:`.
+// A route id is `<provider>/<model>@<harness>:<effort>`, each part free of `/`, `@` and `:`, but that an endpoint
+// subscription's model may be `<maker>/<model>`: its provider ends at the first slash.
 //
 // A candidate of provider `local` runs on a computer of the person's own, and alone carries
 //   "local": {"licence": "MIT", "host": "studio", "host_key": "SHA256:…", "boundary": "owner-network", "context_tokens": 200000}
@@ -31,21 +46,27 @@
 // route. Every local route is excluded as local_inactive besides: no setting here turns one on, and the
 // configured fallback being one gives the Jev arm no route.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { readQueue, readTriage } from './batch-state.mjs';
-import { endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
+import { benchStanding, endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
 import { armVendor, metered } from './bench-quota.mjs';
+import { allowancePrice, allowanceSettings, codexAllowance, unknownPrice } from './allowance-price.mjs';
 import { stable } from './desk-ci.mjs';
 import { SAFE_ID, queueFile, stateDir, subscriptionsPath } from './desk-env.mjs';
 import { callLogin } from './call-login.mjs';
 import { loginOf } from './claude-logins.mjs';
+import { VERCEL_TOKEN_PASS, isEndpointKind } from './endpoint-subscriptions.mjs';
+import { endpointSubscriptions } from './go-usage.mjs';
 import { localProblems } from './local-inference.mjs';
 import { QUESTIONS, SKIP, assess, only, plain, settingsPath, unit } from './model-router-classify.mjs';
 import { contextWindow } from './model-windows.mjs';
+import { isFable } from './models-common.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { readSubscriptions, toolDefault } from './logins.mjs';
+import { readSubscriptions, subTitle, toolDefault } from './logins.mjs';
+import { keyOf, readSnapshots } from './quota-snapshot.mjs';
+import { creditSpentWhy, creditWhy } from './token-pass-usage.mjs';
 import { fullWindow, newestReading, usageDir } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
@@ -60,16 +81,37 @@ export const SKIP_ROUTE = Object.freeze({
 });
 if (SKIP.some((s) => !Object.hasOwn(SKIP_ROUTE, s))) throw new Error('model-router: a classifier skip has no route in SKIP_ROUTE');
 
+// Each activity: whether desk's own software does it (`only`) or tries first and a model takes what it
+// cannot settle (`first`), whether it works on one fixed commit (`head`), and whether its model must
+// come from another maker than the work's author (`independent`).
+export const ACTIVITIES = Object.freeze({
+  intake: { software: 'first' }, research: {}, planning: {}, build: {},
+  review: { head: true, independent: true }, refutation: { head: true, independent: true },
+  tests: { software: 'only', head: true }, repairs: {}, release: { software: 'only', head: true }, recovery: { software: 'first' },
+});
+
 const COMPLEXITY = Object.keys(QUESTIONS.complexity.criteria);
 const PART = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/;
-const ROUTE = /^([^/@:]+)\/([^/@:]+)@([^/@:]+):([^/@:]+)$/;
+const ROUTE = /^([^/@:]+)\/([^@:]+)@([^/@:]+):([^/@:]+)$/;
+
+// Whether `model` is one a route on `provider` can name. A maker that is the provider itself is its name given twice.
+const modelPart = (provider, model) => {
+  const parts = model.split('/');
+  return parts.length <= (isEndpointKind(provider) ? 2 : 1) && parts.every((p) => PART.test(p)) && !(parts.length > 1 && parts[0] === provider);
+};
 
 export const routeId = (r) => `${r.provider}/${r.model}@${r.harness}:${r.effort}`;
 // A route id's parts, or null when it is not one.
 export function parseRoute(id) {
   const m = typeof id === 'string' ? ROUTE.exec(id) : null;
-  if (!m || !m.slice(1).every((p) => PART.test(p))) return null;
+  if (!m || ![m[1], m[3], m[4]].every((p) => PART.test(p)) || !modelPart(m[1], m[2])) return null;
   return { provider: m[1], model: m[2], harness: m[3], effort: m[4] };
+}
+// The route id of a session on record, or null where its model is not known or is not one a route can name.
+export function routeOfRun({ provider, model, effort }) {
+  if (!model) return null;
+  const id = routeId({ provider, model: model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model, harness: provider === 'codex' ? 'codex' : 'claude-code', effort: effort ?? 'default' });
+  return parseRoute(id) ? id : null;
 }
 // The worker-model lever value a route runs: a bare model on Claude or Codex, `<provider>/<model>` elsewhere.
 export const leverOf = (r) => (metered(r.provider) ? r.model : `${r.provider}/${r.model}`);
@@ -84,12 +126,14 @@ export const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(
 
 const isLocal = (r) => r?.provider === 'local';
 const LOCAL_FACTS = ['licence', 'host', 'host_key', 'boundary', 'context_tokens'];
-const checkLocal = (l) => only(l, LOCAL_FACTS) && Object.entries(l).every(([k, v]) => v === null || (k === 'context_tokens' ? Number.isInteger(v) && v > 0 : typeof v === 'string'));
+const contextTokens = (n) => Number.isInteger(n) && n > 0;
+const checkLocal = (l) => only(l, LOCAL_FACTS) && Object.entries(l).every(([k, v]) => v === null || (k === 'context_tokens' ? contextTokens(v) : typeof v === 'string'));
 
 function checkCandidate(c) {
   if (!only(c, ['provider', 'model', 'harness', 'effort', 'tools', 'data_handling', 'evidence', 'local'])) return null;
   if (c.local !== undefined && !(isLocal(c) && checkLocal(c.local))) return null;
-  if (!['provider', 'model', 'harness', 'effort', 'data_handling'].every((k) => typeof c[k] === 'string' && PART.test(c[k]))) return null;
+  if (!['provider', 'harness', 'effort', 'data_handling'].every((k) => typeof c[k] === 'string' && PART.test(c[k]))) return null;
+  if (typeof c.model !== 'string' || !modelPart(c.provider, c.model)) return null;
   if (!tokens(c.tools)) return null;
   const parts = { provider: c.provider, model: c.model, harness: c.harness, effort: c.effort };
   if (armVendor({ model: leverOf(parts) }) !== c.provider) return null;
@@ -108,13 +152,27 @@ function checkRule(r, routes) {
   return ['ambiguity', 'verifiability'].every((k) => w[k] === undefined || bound(w[k]));
 }
 
+function checkActivity([name, a], routes) {
+  if (!Object.hasOwn(ACTIVITIES, name) || ACTIVITIES[name].software === 'only') return false;
+  if (!only(a, ['routes', 'tools', 'context_tokens', 'data_handling'])) return false;
+  if (!Array.isArray(a.routes) || !a.routes.length || new Set(a.routes).size !== a.routes.length || !a.routes.every((r) => routes.has(r))) return false;
+  return ['tools', 'data_handling'].every((k) => a[k] === undefined || tokens(a[k])) && (a.context_tokens === undefined || contextTokens(a.context_tokens));
+}
+
+const amount = (n) => Number.isFinite(n) && n >= 0;
+const namedRoute = (id) => { const r = parseRoute(id); return !!r && !isFable(r.model); };
+const checkEconomics = (e) => only(e, ['value_of_time_gbp_per_hour', 'allowance_rate', 'order', 'data_handling'])
+  && ['value_of_time_gbp_per_hour', 'allowance_rate'].every((k) => e[k] === undefined || amount(e[k]))
+  && (e.order === undefined || (Array.isArray(e.order) && e.order.length > 0 && new Set(e.order).size === e.order.length && e.order.every(namedRoute)))
+  && (e.data_handling === undefined || (plain(e.data_handling) && Object.entries(e.data_handling).flat().every((s) => typeof s === 'string' && PART.test(s))));
+
 // A router block checked.  -> { policy, digest } | { invalid: <why> }
 export function checkPolicy(block) {
   if (block === undefined) return { invalid: 'policy_absent' };
-  if (!only(block, ['requirements', 'candidates', 'rules', 'threshold'])) return { invalid: 'policy_fields' };
+  if (!only(block, ['requirements', 'candidates', 'rules', 'threshold', 'allowance', 'activities', 'sensitive', 'economics'])) return { invalid: 'policy_fields' };
   const q = block.requirements;
   if (!has(q, ['harnesses', 'tools', 'context_tokens', 'data_handling']) || !tokens(q.harnesses) || !tokens(q.tools)
-    || !tokens(q.data_handling) || !Number.isInteger(q.context_tokens) || q.context_tokens <= 0) return { invalid: 'requirements' };
+    || !tokens(q.data_handling) || !contextTokens(q.context_tokens)) return { invalid: 'requirements' };
   if (!Array.isArray(block.candidates) || !block.candidates.length) return { invalid: 'candidates' };
   const candidates = block.candidates.map(checkCandidate);
   if (candidates.includes(null)) return { invalid: 'candidates' };
@@ -123,7 +181,15 @@ export function checkPolicy(block) {
   const rules = block.rules ?? [];
   if (!Array.isArray(rules) || !rules.every((r) => checkRule(r, routes)) || new Set(rules.map((r) => r.id)).size !== rules.length) return { invalid: 'rules' };
   if (block.threshold !== undefined && !unit(block.threshold)) return { invalid: 'threshold' };
-  const policy = { requirements: q, candidates, rules, threshold: block.threshold ?? null };
+  const allowance = allowanceSettings(block.allowance);
+  if (!allowance) return { invalid: 'allowance' };
+  const { activities, sensitive, economics } = block;
+  if (activities !== undefined && !(plain(activities) && Object.entries(activities).every((a) => checkActivity(a, routes)))) return { invalid: 'activities' };
+  if (sensitive !== undefined && !(has(sensitive, ['data_handling']) && tokens(sensitive.data_handling))) return { invalid: 'sensitive' };
+  if (economics !== undefined && !checkEconomics(economics)) return { invalid: 'economics' };
+  // Each only where set, so a policy without them keeps the digest its recorded decisions carry.
+  const policy = { requirements: q, candidates, rules, threshold: block.threshold ?? null, allowance, ...(activities ? { activities } : {}), ...(sensitive ? { sensitive } : {}),
+    ...(economics ? { economics } : {}) };
   return { policy, digest: digest(policy) };
 }
 
@@ -171,31 +237,71 @@ function codexDefaultReading(now) {
 }
 const resetAt = (s) => new Date(s * 1000).toISOString();
 const someWindow = (r) => !!(r && (r.five_hour || r.seven_day));
-export function subscriptionStanding(c, at, { claude = claudeReading, codex = codexDefaultReading } = {}) {
+// Each standing carries `price`, the plan's allowance priced from the same reading (allowance-price.mjs
+// allowancePrice, under `pricing`, its settings). Nothing here or in eligibility reads it.
+export function subscriptionStanding(c, at, { claude = claudeReading, codex = codexDefaultReading, pricing } = {}) {
   if (c.provider === 'codex') {
     const r = codex(at);
-    if (!someWindow(r?.reading)) return { allowance: 'unread' };
-    return r.until != null && r.until * 1000 > at ? { allowance: 'exhausted', why: `at its limit until ${resetAt(r.until)}` } : { allowance: 'ok' };
+    const price = allowancePrice(codexAllowance(r?.reading), at, pricing);
+    if (!someWindow(r?.reading)) return { allowance: 'unread', price };
+    return r.until != null && r.until * 1000 > at ? { allowance: 'exhausted', why: `at its limit until ${resetAt(r.until)}`, resets_at: resetAt(r.until), price } : { allowance: 'ok', price };
   }
   const reading = claude(at);
-  if (reading?.missing) return { allowance: 'no_login', why: reading.missing };
-  if (!someWindow(reading)) return { allowance: 'unread' };
+  if (reading?.missing) return { allowance: 'no_login', why: reading.missing, price: unknownPrice('no_login') };
+  const price = allowancePrice(reading, at, pricing);
+  if (!someWindow(reading)) return { allowance: 'unread', price };
   const asOf = Number.isFinite(reading.at) ? { as_of: new Date(reading.at).toISOString() } : {};
   const full = fullWindow(reading, at);
-  return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}`, ...asOf } : { allowance: 'ok', ...asOf };
+  return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}`, resets_at: resetAt(full.resetsAt), ...asOf, price } : { allowance: 'ok', ...asOf, price };
+}
+
+// The credit of Token Pass subscription `sub` as the daily quota snapshot last recorded it by `at`, never asked of
+// Vercel. One read longer ago than CREDIT_MAX_AGE_MS, or whose credit has reset since, says nothing about now.
+const CREDIT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+function creditStanding(sub, at, snapshots) {
+  const off = (why) => ({ allowance: 'unusable', why: `${subTitle(sub)}: ${why}` });
+  const row = snapshots.filter((r) => keyOf(r) === keyOf(sub) && Date.parse(r.at) <= at).at(-1);
+  if (!row?.credit) return off('no credit reading is recorded');
+  const { remaining_usd: remaining, granted_usd: granted, resets_at: resets, why } = row.credit;
+  const readAt = Date.parse(row.read_at ?? row.at);
+  if (at - readAt > CREDIT_MAX_AGE_MS) return off(`its newest credit reading is from ${row.read_at ?? row.at}, too old to go by`);
+  if (resets != null && Date.parse(resets) <= at) return off(`its credit has reset since it was read at ${row.read_at}`);
+  const check = why ? { state: 'error', why } : { state: 'accepted', credit: { remaining, granted, resetsAt: resets == null ? null : Date.parse(resets) / 1000 } };
+  const short = creditWhy(check);
+  const as_of = new Date(readAt).toISOString();
+  if (!short) return { allowance: 'ok', as_of };
+  return creditSpentWhy(check) ? { allowance: 'exhausted', why: `${subTitle(sub)}: ${short}`, ...(resets == null ? {} : { resets_at: resets }), as_of } : off(short);
+}
+// A Token Pass route's standing: its bench row, then the first subscription set to be used that has its key file and
+// credit over the reserve, else why the first of them has not.
+function tokenPassStanding(lever, at, { rows, results, providers, subs, snapshots }) {
+  const st = benchStanding(lever, rows ?? readResults(results));
+  if (!st.passed) return { allowance: 'unread', bench: 'unpassed', why: `waiting on the bench: ${st.why}` };
+  const mine = (subs ?? endpointSubscriptions()).filter((s) => s.tool === VERCEL_TOKEN_PASS.kind && s.rule !== 'off');
+  if (!mine.length) return { allowance: 'unusable', bench: 'passed', why: `no ${VERCEL_TOKEN_PASS.label} subscription here is set to be used` };
+  const recorded = snapshots ?? readSnapshots();
+  const each = mine.map((sub) => {
+    const { why } = workerEndpoint(lever, { providers, keyFile: sub.dir });
+    return why ? { allowance: 'unusable', why } : creditStanding(sub, at, recorded);
+  });
+  return { ...(each.find((s) => s.allowance === 'ok') ?? each[0]), bench: 'passed' };
 }
 
 // A candidate's standing read now from local files, with no probe. An endpoint model's through the gate
 // the pass draws endpoint models by (bench-gate.mjs endpointGate, with worker-endpoint.mjs's key-file
-// check): its bench row, key file and allowance ledger. A Claude or Codex route's by subscriptionStanding.
+// check): its bench row, key file and allowance ledger; a Token Pass one's by tokenPassStanding, which that
+// gate has no guard for. A Claude or Codex route's by subscriptionStanding.
 //   opts: rows (the bench results, read when absent), results, providers, readings ({ claude, codex }:
-//   each `(now) -> reading`, for subscriptionStanding), and the gate's plansOf, ledger, settings and env
+//   each `(now) -> reading`, for subscriptionStanding), pricing (the policy's allowance settings), subs and
+//   snapshots (the endpoint subscriptions and the quota snapshot's rows, read when absent), and the gate's plansOf, ledger, settings and env
 // A local route has no allowance to read, and its host is never asked.
-//   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login' | 'none', bench?: 'passed' | 'unpassed', why? }
-export function readStanding(c, at, { rows = null, results, providers, readings, ...opts } = {}) {
+//   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login' | 'none', bench?: 'passed' | 'unpassed', why?,
+//        resets_at?: when an exhausted login's window or Token Pass credit resets (ISO), as_of?, price?: a Claude or Codex route's }
+export function readStanding(c, at, { rows = null, results, providers, readings, pricing, subs, snapshots, ...opts } = {}) {
   if (isLocal(c)) return { allowance: 'none' };
   const lever = leverOf(c);
-  if (!isEndpointModel(lever)) return subscriptionStanding(c, at, readings);
+  if (!isEndpointModel(lever)) return subscriptionStanding(c, at, { ...readings, pricing });
+  if (c.provider === VERCEL_TOKEN_PASS.kind) return tokenPassStanding(lever, at, { rows, results, providers, subs, snapshots });
   const endpointWhy = (v) => workerEndpoint(v, { providers }).why ?? null;
   const hold = endpointGate({ rows, results, endpointWhy, ...opts, now: at })(lever);
   if (!hold) return { allowance: 'ok', bench: 'passed' };
@@ -205,8 +311,10 @@ export function readStanding(c, at, { rows = null, results, providers, readings,
 
 // Where a route's eligibility evidence comes from, read with no probe, as of when and until when, and
 // how it stands at the snapshot's time: `absent` with no evidence, `expired` past its expiry,
-// `unverified` verified after the snapshot; its allowance reading `absent` where none was read.
-//   -> { source, verified_at, expires_at, evidence, reading_as_of, reading }
+// `unverified` verified after the snapshot; its allowance reading `absent` where none was read. Its
+// `allowance_price` is allowance-price.mjs allowancePrice's; an endpoint plan's is not worked out, and a local
+// route has no plan to price.
+//   -> { source, verified_at, expires_at, evidence, reading_as_of, reading, allowance_price }
 function provenanceOf(c, s, at) {
   const e = c.evidence;
   const evidence = !e ? 'absent' : Date.parse(e.verified_at) > at ? 'unverified' : Date.parse(e.expires_at) <= at ? 'expired' : 'current';
@@ -216,8 +324,9 @@ function provenanceOf(c, s, at) {
   return {
     source: isLocal(c) ? 'local_policy' : endpoint ? 'endpoint_gate' : 'login_reading',
     verified_at: e?.verified_at ?? null, expires_at: e?.expires_at ?? null, evidence,
-    reading_as_of: unread ? null : endpoint ? new Date(at).toISOString() : s.as_of ?? null,
+    reading_as_of: unread ? null : endpoint ? s.as_of ?? new Date(at).toISOString() : s.as_of ?? null,
     reading: unread ? 'absent' : 'read',
+    allowance_price: s?.price ?? unknownPrice(isLocal(c) ? 'local_route' : endpoint ? 'endpoint_plan' : 'no_reading'),
   };
 }
 
@@ -231,27 +340,46 @@ function provenanceOf(c, s, at) {
 export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(), startedAt = null, standing = readStanding, ...opts } = {}) {
   const at = new Date(now).toISOString();
   const rows = opts.rows ?? (policy.candidates.some((c) => isEndpointModel(leverOf(c))) ? readResults(opts.results) : []);
-  const read = (c) => { try { return standing(c, now, { ...opts, rows }); } catch (e) { return { allowance: 'unusable', why: e.message }; } };
+  const read = (c) => { try { return standing(c, now, { ...opts, rows, pricing: policy.allowance }); } catch (e) { return { allowance: 'unusable', why: e.message }; } };
   const routes = Object.fromEntries(policy.candidates.map((c) => [c.route, read(c)]));
   const provenance = Object.fromEntries(policy.candidates.map((c) => [c.route, provenanceOf(c, routes[c.route], now)]));
   const timing = Number.isFinite(startedAt) ? (now >= startedAt ? 'observational' : 'launch') : null;
   return { id: digest({ policy_digest: policyDigest, at, timing, routes, provenance }), at, policy_digest: policyDigest, timing, routes, provenance };
 }
 
-// A route's window: a Claude model's from its family and version, a local one's as the policy gives it,
-// any other model's as model-windows.json records it under `<provider>/<model>`.
-const windowOf = (c) => (isLocal(c) ? c.local?.context_tokens ?? null : contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`));
+// A route's window: a candidate of the Models data's as its route there gives it, a local one's as the policy
+// does, a Claude model's from its family and version, and any other model's as model-windows.json records it
+// under `<provider>/<model>`.
+const windowOf = (c) => (isLocal(c) ? c.local?.context_tokens ?? null : c.context_tokens ?? contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`));
 
-// Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time. The
+// `login` and `password` may hold a break of their own, as `LogInForm` does once split into `Log-In-Form`.
+const SENSITIVE = /(^|[^a-z])(o?auth|authentication|authorization|log[-_]?ins?|credentials?|secrets?|pass[-_]?words?|payments?|billing|legal|privacy|permissions?|migrations?)([^a-z]|$)/i;
+// A path with a break wherever its case starts a new word: `useAuth.ts` as `use-Auth.ts`, `JWTAuth` as `JWT-Auth`.
+const wordsApart = (path) => path.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z])([A-Z][a-z])/g, '$1-$2');
+// Whether a triage record's planned files touch sensitive ground.  -> 'sensitive' | 'ordinary' | 'unknown'
+// with no record, or none that names its files
+export function sensitivityOf(record) {
+  const files = record?.files_in_scope;
+  if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === 'string')) return 'unknown';
+  // As written too: `PASSword.ts` splits inside its word, as `PAS-Sword`.
+  return files.some((f) => SENSITIVE.test(f) || SENSITIVE.test(wordsApart(f))) ? 'sensitive' : 'ordinary';
+}
+
+// Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time, for a
+// ticket of `sensitivity` (sensitivityOf's; null judges none). The
 // reasons, in the order checked: not_in_snapshot, evidence_missing, evidence_unverified (verified after
 // the snapshot), evidence_expired, bench_unpassed, endpoint_unusable, harness_unsupported,
-// tools_insufficient, context_unknown, context_insufficient, handling_disallowed, login_missing,
+// tools_insufficient, context_unknown, context_insufficient, handling_unknown (a candidate of the Models data
+// whose provider the policy's `economics` names no handling for) or handling_disallowed, sensitive_disallowed (the
+// ticket is sensitive, or not known not to be, and the policy's `sensitive` does not name how the route
+// handles data), model_prohibited (any
+// Fable), spend_unapproved (a provider that is no plan of the person's, so paid per use), login_missing,
 // allowance_exhausted, then for a local route licence_unknown, host_unpinned, boundary_unknown and
 // local_inactive, which every local route has. A Claude route this repo's subscription has no login here to run on is
 // login_missing. A Claude or Codex route whose login has a window at its limit is allowance_exhausted,
 // read from that login's newest local reading. An eligible one with no local reading at all carries the caveat
 // allowance_unread: only a probe, which this does not run, would read it.
-export function eligibility(policy, snapshot) {
+export function eligibility(policy, snapshot, { sensitivity = null } = {}) {
   const at = Date.parse(snapshot.at);
   const q = policy.requirements;
   return policy.candidates.map((c) => {
@@ -268,7 +396,11 @@ export function eligibility(policy, snapshot) {
     const window = windowOf(c);
     if (window == null) why.push('context_unknown');
     else if (window < q.context_tokens) why.push('context_insufficient');
-    if (!q.data_handling.includes(c.data_handling)) why.push('handling_disallowed');
+    if (c.data_handling == null) why.push('handling_unknown');
+    else if (!q.data_handling.includes(c.data_handling)) why.push('handling_disallowed');
+    if (sensitivity !== null && sensitivity !== 'ordinary' && !policy.sensitive?.data_handling.includes(c.data_handling)) why.push('sensitive_disallowed');
+    if (isFable(c.model)) why.push('model_prohibited');
+    if (!metered(c.provider) && !isEndpointKind(c.provider) && !isLocal(c)) why.push('spend_unapproved');
     if (s?.allowance === 'no_login') why.push('login_missing');
     if (s?.allowance === 'exhausted') why.push('allowance_exhausted');
     if (isLocal(c)) why.push(...localProblems(c.local), 'local_inactive');
@@ -282,6 +414,11 @@ const within = (v, b) => b === undefined || (typeof v === 'number' && (b.min ===
 const matches = (when, a) => (when.complexity === undefined || when.complexity.includes(a.complexity?.value))
   && within(a.ambiguity?.value, when.ambiguity) && within(a.verifiability?.value, when.verifiability);
 const assessed = (a) => a?.status === 'assessed' && COMPLEXITY.includes(a.complexity?.value) && unit(a.ambiguity?.value) && unit(a.verifiability?.value);
+// Why assessment `a` is not one to go by under `policy`, or null where it is.
+export function unsure(policy, a) {
+  if (!assessed(a)) return 'classification_unavailable';
+  return policy.threshold != null && !(unit(a.complexity.confidence) && a.complexity.confidence >= policy.threshold) ? 'below_threshold' : null;
+}
 
 // The assessment's codes, never its content beyond the answers the rules read.
 function assessmentOf(a) {
@@ -295,27 +432,34 @@ function assessmentOf(a) {
 function jevArm(policy, ranked, a, fallback, work) {
   if (work !== 'build') return { status: 'skipped', reason: 'out_of_scope' };
   if (a?.status === 'skipped' && SKIP_ROUTE[a.reason] !== 'fallback') return { status: 'skipped', reason: 'disclosure_denied' };
-  const fall = (reason) => (isLocal(parseRoute(fallback)) ? { status: 'fallback', route: null, reason: 'local_inactive' } : { status: 'fallback', route: fallback, reason });
-  if (!assessed(a)) return fall('classification_unavailable');
-  if (policy.threshold != null && !(unit(a.complexity.confidence) && a.complexity.confidence >= policy.threshold)) return fall('below_threshold');
+  const first = ranked.find((e) => e.eligible);
+  // A fallback the snapshot does not find eligible is not recommended: the first eligible route in order
+  // is, or none, marked `unqualified`.
+  const fall = (reason) => {
+    if (isLocal(parseRoute(fallback))) return { status: 'fallback', route: null, reason: 'local_inactive' };
+    if (ranked.find((e) => e.route === fallback)?.eligible) return { status: 'fallback', route: fallback, reason };
+    return { status: 'fallback', route: first?.route ?? null, reason, unqualified: true };
+  };
+  const why = unsure(policy, a);
+  if (why) return fall(why);
   const eligible = new Set(ranked.filter((e) => e.eligible).map((e) => e.route));
   const rule = policy.rules.find((r) => eligible.has(r.prefer) && matches(r.when, a));
   if (rule) return { status: 'recommended', route: rule.prefer, reason: 'rule', rule: rule.id };
-  const first = ranked.find((e) => e.eligible);
   return first ? { status: 'recommended', route: first.route, reason: 'order' } : { status: 'recommended', route: null, reason: 'none_eligible' };
 }
 
 // Both arms' recommendations for one ticket.
 //   opts: policy ({ policy, digest } from loadPolicy), snapshot (takeSnapshot), assessment (assess()'s
-//   result, or null), fallback (the configured pre-draw route id), work ('build' is in scope), ticket
+//   result, or null), fallback (the configured pre-draw route id), work ('build' is in scope), ticket,
+//   sensitivity (the ticket's, as eligibility takes it)
 //   -> { decision_id, ticket, policy_digest, snapshot: { id, at }, fallback, assessment, eligibility,
 //        control, jev, diverges }
-export function recommend({ policy: loaded, snapshot, assessment = null, fallback, work, ticket = null }) {
+export function recommend({ policy: loaded, snapshot, assessment = null, fallback, work, ticket = null, sensitivity = null }) {
   const { policy, digest: policyDigest } = loaded;
   if (snapshot.policy_digest !== policyDigest) throw new Error('model-router: the snapshot was taken for another policy');
   const fb = parseRoute(fallback);
   if (!fb) throw new Error(`model-router: the fallback ${JSON.stringify(fallback)} is not a route id`);
-  const ranked = eligibility(policy, snapshot);
+  const ranked = eligibility(policy, snapshot, { sensitivity });
   const first = ranked.findIndex((e) => e.eligible);
   const control = first < 0 ? { route: null, reason: 'none_eligible' } : { route: ranked[first].route, reason: 'order', rank: first + 1 };
   const jev = jevArm(policy, ranked, assessment, fallback, work);
@@ -335,12 +479,9 @@ export function recommend({ policy: loaded, snapshot, assessment = null, fallbac
   return { decision_id: digest(out), ...out };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
 // Run by hand: `node model-router.mjs <TICKET> --fallback <route id>` assesses the ticket's triage
 // record, takes a snapshot and prints both recommendations for a build.
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [key, flag, fallback, ...rest] = process.argv.slice(2);
   const usage = () => { console.error('usage: model-router.mjs <TICKET> --fallback <provider>/<model>@<harness>:<effort>'); process.exit(2); };
   if (!key || !SAFE_ID.test(key) || flag !== '--fallback' || !parseRoute(fallback) || rest.length) usage();
@@ -349,7 +490,7 @@ if (isMain()) {
   const queue = existsSync(queueFile()) ? readQueue(queueFile()) : { tickets: {} };
   // A classifier that fails (its reservation lock or ledger unwritable) leaves the Jev arm on the fallback,
   // never the control unprinted.
-  let assessment = null;
-  try { assessment = await assess(readTriage(stateDir(), key), { ticket: queue.tickets?.[key] }); } catch (e) { console.error(`model-router: no assessment: ${e.message}`); }
-  console.log(JSON.stringify(recommend({ policy: loaded, snapshot: takeSnapshot(loaded), assessment, fallback, work: 'build', ticket: key })));
+  let assessment = null, record = null;
+  try { record = readTriage(stateDir(), key); assessment = await assess(record, { ticket: queue.tickets?.[key] }); } catch (e) { console.error(`model-router: no assessment: ${e.message}`); }
+  console.log(JSON.stringify(recommend({ policy: loaded, snapshot: takeSnapshot(loaded), assessment, fallback, work: 'build', ticket: key, sensitivity: sensitivityOf(record) })));
 }

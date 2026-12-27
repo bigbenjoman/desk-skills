@@ -25,11 +25,14 @@ import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { noteReviewCall, refusal } from './codex-refusals.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { globToRegExp } from './gate.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
+import { pick } from './subcommands.mjs';
 
 export const KILL_GRACE_MS = 5000;
 // The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker. Each
@@ -194,11 +197,6 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
   });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // A review call's `[--cd <dir>] <prompt>`, for this file's review form and desk-codex's roles: a --cd
 // that is not a directory exits 2, and anything but one non-empty prompt runs `usage`. With `base`,
 // `--base <ref>` is taken too, before the prompt; with `prompt` false, no prompt is.
@@ -268,7 +266,7 @@ const ENDPOINT = fileURLToPath(new URL('./worker-endpoint.mjs', import.meta.url)
 const REFUSED = /(?:worker-endpoint: )?(refusing to start [^\n]*|could not start the endpoint proxy[^\n]*|could not run [^\n]*)/;
 export async function claudeReviewCall({ prompt, cd = null, model = null, effort = null, deny = [], env = process.env, timeout, go = null, bin = 'claude', node = process.execPath }) {
   const dir = go ? mkdtempSync(join(tmpdir(), 'review-go-')) : null;
-  const args = claudeArgs({ prompt, model: go ? go.model.slice(go.model.indexOf('/') + 1) : model, effort: go ? null : effort, deny });
+  const args = claudeArgs({ prompt, model: go ? splitModel(go.model).model : model, effort: go ? null : effort, deny });
   let fixed;
   try { if (!go) fixed = fixedClaude(args, env); }
   catch (e) { return { code: 1, timedOut: false, message: '', tail: '', error: e.message, limit: false, refused: e.message }; }
@@ -351,8 +349,8 @@ async function review(rest) {
   reportCall(r, { say, timeout });
 }
 
-if (isMain && process.argv[2] === 'review') review(process.argv.slice(3));
-else if (isMain) {
+// The call codex-worker.mjs and desk's own callers give as JSON on stdin, its result printed as JSON.
+function stdinCall() {
   let call;
   try {
     call = JSON.parse(readFileSync(0, 'utf8'));
@@ -362,4 +360,10 @@ else if (isMain) {
     process.exit(2);
   }
   codexExec({ ...call, review: false, profile: null, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
+}
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = { '': stdinCall, review };
+if (isMain(import.meta.url, process.argv[1])) {
+  const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+  run(rest);
 }

@@ -25,11 +25,12 @@
 // accepted and rejected runs passed (the task set's added_checks, bench-checks.mjs). A run whose
 // result.json predates that figure is counted from its test-output.log. A failed run's figure is not
 // measured, and a task frozen before bench-build recorded added checks reads not available.
-import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { quantile } from './desk-ci.mjs';
 import { GO, OWN_USE, armVendor } from './bench-quota.mjs';
+import { OPENCODE_GO } from './endpoint-subscriptions.mjs';
 import { tallyChecks, UNFINISHED } from './bench-checks.mjs';
 import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
 import { usdAt } from './cache-report.mjs';
@@ -317,7 +318,7 @@ function pricesSection(figures, values, plans) {
 // [vendor, label, what its points measure where a reading does not say it]. Built when called, since
 // bench-quota.mjs imports this module and its bindings are not yet set while this one loads.
 const allowances = () => [['claude', 'Claude', ''], ['codex', 'Codex', ''],
-  [GO, 'OpenCode Go', ` (a share of each model's weekly allowance; ${OWN_USE})`]];
+  [GO, OPENCODE_GO.label, ` (a share of each model's weekly allowance; ${OWN_USE})`]];
 const TOKEN_KINDS = [['uncached', 'uncached input'], ['cacheWrite', 'cache-write'], ['cacheRead', 'cache-read'], ['output', 'output']];
 
 // One arm's figures over the runs it made. `scores` is joined.json's entry for the arm, or null.
@@ -527,12 +528,7 @@ export function writeReport(o, { results = resultsPath() } = {}) {
   return { path, ...r };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const { path, text } = writeReport(parseArgs(process.argv.slice(2)));
     process.stdout.write(text);

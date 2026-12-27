@@ -50,7 +50,10 @@
 #           A slot whose lock file a live run holds with no lease (an older wrapper) counts as held.
 #           Once granted, the run also holds the first free lock file, without waiting, so an older
 #           wrapper waiting on the lock files alone queues behind it.
-#           An unreadable store or a failing broker falls back to the lock files, saying so once.
+#           An unreadable store or a failing broker falls back to the lock files, saying so once and
+#           naming why on its lines in the lease log (`fallback`). It takes a lock file only while the
+#           live leases leave its pool a slot (leases_full); where they cannot be counted, on the lock
+#           files alone, counting again at each retry.
 # In every mode the grant line names the commit of the release that took the slot (`release`).
 # The lease is owned by this script's pid, which execs into the command (for test, tsc and light into
 # locked-run.mjs, which runs it as a child to keep its run record), or by the command's pid where the
@@ -109,6 +112,11 @@ set -uo pipefail
 # This script's own directory, taken before --cwd moves us: desk-env-cli.mjs is installed beside it.
 here="$(cd "$(dirname "$0")" && pwd -P)"
 name="${1:?usage: with-lock.sh <test|tsc|browser|light|install|nolock> [--timeout <seconds>] [--tz <zone>] [--cwd <dir> -- | --] <command...>}"; shift
+# Every lock it takes: any other word is refused here, and --subcommands prints them, a line each
+# (tests/test_desk_q_reach.mjs holds tests/desk_commands.mjs equal to them).
+SUBCOMMANDS="test tsc browser light install nolock"
+[ "$name" != --subcommands ] || { printf '%s\n' $SUBCOMMANDS; exit 0; }
+case " $SUBCOMMANDS " in *" $name "*) ;; *) echo "with-lock.sh: unknown lock '$name'" >&2; exit 2 ;; esac
 # A repo whose §4 Suite weight is `light` runs its suites under the light lock instead: slots of its
 # own, box-wide, so a long light suite neither holds nor queues behind the heavy suites and typechecks
 # that share the test lock. It runs again under that name, so the pass, which counts only `test` and
@@ -351,13 +359,27 @@ case "$name" in test|tsc) wdir="$dir/desk-test.waiting" ;; *) wdir="$dir/desk-$n
 queued=""; w=""
 waited_s() { if [ -n "$w" ]; then echo "$w"; elif [ -n "$queued" ]; then echo $((SECONDS - t0)); else echo 0; fi; }
 # Logs this run's queued, grant or gave-up line ($1), saying nothing whatever happens. A queued one
-# names the command, for the run's record.
+# names the command, for the run's record. A run that fell back to the lock files says why (`fallback`,
+# empty for any other), and why it could not count the held leases there (`unread`).
+fallback=""; unread=""; why="$dir/desk-fallback.$$"
 note() {
   if [ "$1" = queued ]; then
-    node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" -- "$run_words" </dev/null >/dev/null 2>&1 || true
+    node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" ${fallback:+--fallback "$fallback"} ${unread:+--leases-unread "$unread"} -- "$run_words" </dev/null >/dev/null 2>&1 || true
   else
-    node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" ${lane:+--lane "$lane"} </dev/null >/dev/null 2>&1 || true
+    node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" ${lane:+--lane "$lane"} ${fallback:+--fallback "$fallback"} ${unread:+--leases-unread "$unread"} </dev/null >/dev/null 2>&1 || true
   fi
+}
+# For a run that fell back: 0 while the live leases and lock files leave its pool no slot (slot-lease.mjs
+# room). 1 for any other run, and where the leases cannot be counted, said as that starts.
+leases_full() {
+  [ -n "$fallback" ] || return 1
+  local out rc
+  out="$(node "$here/slot-lease.mjs" room "$name" --pid "$$" </dev/null 2>/dev/null)"; rc=$?
+  case $rc in 0) unread=""; return 1 ;; 3) unread=""; return 0 ;; esac
+  out="${out:-the count exited $rc}"
+  [ -n "$unread" ] || echo "with-lock.sh: the held leases could not be counted ($out), so this run waits on the $name lock files alone" >&2
+  unread="$out"
+  return 1
 }
 # This wrapper's process start time as leases.mjs startTimes reads it and admit-ledger.mjs startStamp
 # writes it (/proc's starttime, else ps's lstart in UTC), which the marker holds so a reader tells a
@@ -429,7 +451,7 @@ end_child() {
 left_wait() {
   trap - TERM INT
   [ -z "$waiter" ] || end_child "$waiter"
-  unwatch; rm -f "$wdir/$$" "$wdir/$$.lease" "$wdir/$$.repair" 2>/dev/null; [ -z "${ldir:-}" ] || rm -rf "$ldir" 2>/dev/null
+  unwatch; rm -f "$wdir/$$" "$wdir/$$.lease" "$wdir/$$.repair" "$why" 2>/dev/null; [ -z "${ldir:-}" ] || rm -rf "$ldir" 2>/dev/null
   note gave-up
   local by=""
   by="$(cat "$gone" 2>/dev/null)"; by="${by//[!0-9]/}"
@@ -472,10 +494,11 @@ say_waiting() {
   echo "with-lock.sh: waiting for $name lock ($1)${by:+: $by}" >&2
 }
 
-# The slot lease. Anything but shadow or on, a failing node included, is off. Its stderr names a
-# lease-kinds row the machine profile check cannot read. The mode read here holds for the whole run.
-lease_mode="$(node "$here/slot-lease.mjs" mode)" || lease_mode=off
-[ "$name" = install ] && lease_mode=off
+# The slot lease. Anything but shadow or on is off. Its stderr names a lease-kinds row the machine
+# profile check cannot read. The mode read here holds for the whole run. A mode that does not read, a
+# failing node included, is a fallback to the lock files: the kind may be on.
+lease_mode="$(node "$here/slot-lease.mjs" mode)" || { lease_mode=off; fallback="broker failed: the slot kind's mode could not be read"; }
+[ "$name" = install ] && { lease_mode=off; fallback=""; }
 # The machine profile's lock-exit-resume lever (slot-lease.mjs exit-mode), for an autopilot worker's own
 # test, tsc or light run: never one inside another locked run, nor one bounded by --timeout (the
 # pre-push hook), whose caller already must not wait. `on` tries for the lease for one second, long
@@ -591,9 +614,9 @@ if [ "$lease_mode" = on ]; then
   # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
   # the same marker as one on the lock files, so admission looks at it the same way.
   watch_admission
-  if [ "$exit_mode" = on ]; then waits_on node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout 1 --resumable "$exit_for" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
-  elif [ -n "$timeout" ]; then waits_on node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
-  else waits_on node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} ${would_lane:+--would-lane} ${exit_for:+--would-queue "$exit_for"} -- "$@" </dev/null; fi
+  if [ "$exit_mode" = on ]; then waits_on node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --why "$why" --timeout 1 --resumable "$exit_for" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
+  elif [ -n "$timeout" ]; then waits_on node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --why "$why" --timeout "$timeout" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
+  else waits_on node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --why "$why" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} ${exit_for:+--would-queue "$exit_for"} -- "$@" </dev/null; fi
   rc=$?
   unwatch
   case $rc in
@@ -602,7 +625,11 @@ if [ "$lease_mode" = on ]; then
     75) [ "$exit_mode" = on ] && exit_parked; exit 75 ;;
     # It said why: the lock files below, as with the kind off, sized afresh (the pool read before the
     # wait may have shrunk since), where a run waits (shadow, for lock-exit-resume).
-    *) lease_mode=off; read_pool; t0=$SECONDS; [ "$exit_mode" = on ] && exit_mode=shadow ;;
+    *) lease_mode=off; read_pool; t0=$SECONDS; [ "$exit_mode" = on ] && exit_mode=shadow
+       fallback="$(cat "$why" 2>/dev/null)"; rm -f "$why" 2>/dev/null
+       [ -n "$fallback" ] || fallback="broker failed: the lease client exited $rc"
+       # take has said the store is unreadable: leases_full says it again only once it has read.
+       [ "$rc" -ne 4 ] || unread="$fallback" ;;
   esac
 fi
 
@@ -690,8 +717,9 @@ fi
 
 if command -v flock >/dev/null 2>&1; then
   # A repair with lock-repair-lane in shadow waits in the retry loop below instead, so its would-lane
-  # note is asked for again on each retry (lane_check).
-  if [ "$slots" -eq 1 ] && [ -z "$admit_on" ] && [ -z "$express" ] && [ -z "$would_lane" ]; then
+  # note is asked for again on each retry (lane_check). So does a run that fell back, which counts the
+  # held leases on each retry (leases_full).
+  if [ "$slots" -eq 1 ] && [ -z "$fallback" ] && [ -z "$admit_on" ] && [ -z "$express" ] && [ -z "$would_lane" ]; then
     # The descriptor form, so a wait is said before it blocks, a timeout is told apart from the
     # command's own exit status, and a shadow lease is taken once the lock is held. The command
     # inherits fd 9, so the lock is held until it exits.
@@ -708,12 +736,19 @@ if command -v flock >/dev/null 2>&1; then
     run_cmd "$@"
   fi
   # Several slots, or admission on: try each without blocking, and wait 2 s between rounds. A run let
-  # in above the floor tries every slot up to the ceiling (slot_order), at once and then each round.
+  # in above the floor tries every slot up to the ceiling (slot_order), at once and then each round. A
+  # run that fell back tries them only while the leases leave room, and gives one back where a lease
+  # took the room first: its holder file goes before the lock does, as this pid lives on.
   waited=0
   while :; do
-    for i in $(slot_order); do
+    leases_full || for i in $(slot_order); do
       exec 9>>"$(slot_path "$i")" || exit 2
-      flock -n 9 && { holder "$i"; held; granted "$$" "$@"; run_cmd "$@"; }
+      if flock -n 9; then
+        holder "$i"
+        leases_full || { held; granted "$$" "$@"; run_cmd "$@"; }
+        rm -f "$(slot_path "$i").pid" 2>/dev/null; exec 9>&-
+        break
+      fi
       exec 9>&-
     done
     admit_round && continue
@@ -725,8 +760,9 @@ if command -v flock >/dev/null 2>&1; then
     [ -n "$timeout" ] && [ "$waited" -ge "$timeout" ] && gave_up
     [ "$waited" -eq 0 ] && [ -z "$admit_on" ] && waiting "$(held_text)"
     lane_check
-    waited=$((waited + 2))
     sleep 2
+    # By the clock where each round also counts the leases, so --timeout still bounds the wait.
+    if [ -n "$fallback" ]; then waited=$((SECONDS - t0)); else waited=$((waited + 2)); fi
   done
 fi
 
@@ -766,24 +802,29 @@ waited=0
 last_holders=""
 ldir=""
 while [ -z "$ldir" ]; do
-  for i in $(slot_order); do
+  # A run that fell back takes one only while the leases leave room, and gives it back where a lease
+  # took the room first. The pid goes in as it is taken, so the broker counts the slot from then.
+  leases_full || for i in $(slot_order); do
     d="$(slot_path "$i").d"   # distinct from flock's file so the two can never be confused
-    if take "$d"; then ldir="$d"; break; fi
+    take "$d" || continue
+    ldir="$d"; echo "$$" > "$ldir/pid"
+    ! leases_full || { rm -rf "$ldir" 2>/dev/null; ldir=""; }
+    break
   done
   [ -n "$ldir" ] && break
   admit_round && continue
-  if [ -n "$express" ] && take "$elock.d"; then ldir="$elock.d"; took_express; break; fi
+  if [ -n "$express" ] && take "$elock.d"; then ldir="$elock.d"; echo "$$" > "$ldir/pid"; took_express; break; fi
   [ -n "$timeout" ] && [ "$waited" -ge "$timeout" ] && gave_up
   if [ "$waited" -eq 0 ] && [ -z "$admit_on" ]; then
-    if [ "$slots" -eq 1 ] && [ -z "$express" ]; then waiting "held by pid ${last_holders:-?}"
+    if [ "$slots" -eq 1 ] && [ -z "$express" ] && [ -z "$fallback" ]; then waiting "held by pid ${last_holders:-?}"
     else waiting "$(held_text)"; fi
   fi
   lane_check
-  waited=$((waited + 2))
   sleep 2
+  # By the clock where each round also counts the leases, as on the flock path.
+  if [ -n "$fallback" ]; then waited=$((SECONDS - t0)); else waited=$((waited + 2)); fi
 done
 
-echo "$$" > "$ldir/pid"
 release() { rm -rf "$ldir" 2>/dev/null || true; }
 held
 

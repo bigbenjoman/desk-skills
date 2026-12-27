@@ -228,7 +228,8 @@ re-running a ticket from scratch.
   one, or one Claude Code names some other way. A headless worker ends its session at the limit.
   `pass.mjs` reads the limit from the worker's log (`usage-limit.mjs`), keeps the ticket running,
   reports `paused on the usage limit: <TICKET> on <limit> until <reset>`, and never stops it as
-  wedged or marks it failed. While a limit holds, the batch holds every spawn and resume. A limit
+  wedged or marks it failed. A ticket whose Token Pass credit is used up is the exception: once its
+  worker has exited it goes back to waiting, takes no slot, and resumes when the credit is back. While a limit holds, the batch holds every spawn and resume. A limit
   with a known reset time lifts at that time, and no probe is made of its login before then, by a
   pass or by desk-q: when a paused worker moves to another login, the pass notes the limit it left
   beside that login's probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
@@ -260,10 +261,16 @@ re-running a ticket from scratch.
   reads as unused, and the next write of subscriptions.md (`desk-env logins list` or `migrate`, or
   desk-q view 6 opening) stores it as `unused`. The pass says once a batch, under ADVANCED, `login:
   <name> is no longer a fallback`, and clears a switch an older pass recorded on the queue
-  (`login_fallback`). A worker paused on that login, or one a ticket row says started on the fallback,
-  is requeued as a fresh session on the repo's subscription from a handoff built from its transcript
-  (`move-handoff.mjs`), whatever `paused-login-move` says, once nothing holds the repo's login; a
-  worker still running there finishes its stage first.
+  (`login_fallback`). A worker paused at a limit on any login other than the repo's, that one
+  included, is never moved to another Claude login (DS-1838: it would circumvent the usage limit under
+  Anthropic's terms): it waits for its own login's reset and resumes its own session there. Only a
+  worker paused on the repo's own login goes to OpenCode Go or another endpoint provider, through the
+  fallback order below. The
+  `paused-login-move` machine row is ignored.
+- **The Claude default does not change while it is at a usage limit.** `desk-env logins default
+  claude <name>` and `desk-env subscription default coding <n>` (and desk-q's and the Desk app's
+  same writes) refuse to make another Claude login the default while the current one's noted limit
+  or newest reading at 100% has a reset still ahead. Once the limit lifts, the change goes through.
 - **At a real Claude limit, new coding work can move to another vendor.** With `desk-env subscription
   fallback` on, a repo coding on the Claude default walks its order (`desk/bin/pass/limit-chain.mjs`) while a
   limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model the
@@ -271,10 +278,23 @@ re-running a ticket from scratch.
   vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
   wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
   (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.
-  Usage pacing never starts it, and a pinned repo is unchanged. The pass says each switch and each
+  Usage pacing never starts it, and a pinned repo is unchanged, but for one pinned to Token Pass.
+  With that pin's credit read as used up or under the start minimum, its new coding work starts on the
+  first vendor in the order usable, on that vendor's configured subscription and model, until the credit
+  is back; everything else it has, and a credit that cannot be read, waits. The worker policy
+  (`desk/bin/worker-policy.mjs`) allows that start only on the pass's record of it (`pinned`), with the
+  pin, the setting, the order and the subscription read again. The pass says each switch and each
   return under ADVANCED (`fallback: ...`) and records the state in `fallback-state.json`, with the
   login the limit is on. Once the default is another login, that record and a `usage_hold` naming the
   old one hold nothing: the next pass writes the record lifted and clears the hold.
+- **A review or checks can go on while a limit holds coding.** With config §3b "Independent activity
+  during a hold" at `on` (unset is `off`), a pass starts a Codex review of the committed head of a
+  ticket waiting at Stage 4b, or the §4 Pre-push checks on it, one at a time and never by a coding
+  worker (`independent-activity.mjs`). It says so as `independent activity: started …`, or why none
+  was. The answer reaches that ticket's Stage 4b session only at the same commit; a head that moved,
+  or a claim that passed to another run, drops it. One refused before it started (no room in its pool,
+  or no machine worker cap set) waits 30 minutes, and what else is due starts meanwhile. Resumes and fix tries still wait. Each run logs one
+  line in `independent/runs.log` in the state directory.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before
   left, of a login set aside at its limit or of a ticket waiting to move to another login, is
   cleared, and that ticket resumes its own session on its own login, as a paused worker does.

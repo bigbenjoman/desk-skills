@@ -1,16 +1,20 @@
 // suite: pass start login: the login a new session starts on, and its preflight at the usage limit
 // layer: L1
+// First, so the fixture endpoint subscription kind is in the table before any desk module reads it.
+import { TP_KIND } from './endpoint-test-row.mjs';
 import { nextCheck } from '../desk/bin/capacity-check.mjs';
 import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
-import { signInCommand } from '../desk/bin/logins.mjs';
+import { setCodingDefault, signInCommand } from '../desk/bin/logins.mjs';
 import { passRecord } from '../desk/bin/pass-decisions.mjs';
 import { passCtx } from '../desk/bin/pass/ctx.mjs';
 import {
+  checkpointPick,
   freshPick,
   goResumeHeld,
   goResumeHitLimit,
   limitPreflight,
   noLogin,
+  poolWhy,
   preflight,
   preflightHitLimit,
   repoLogin,
@@ -203,6 +207,22 @@ const reviewCtx = (limited) => {
   t('DS-1274 a prohibited escalation cannot start during a Go limit', startPick(goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' }).ctx, { task: true, fable: true }) === null, true);
   t('DS-1274 any other fix try on a Go repo starts on the subscription', j(startPick(goCtx({}).ctx, { task: true })?.vars), j({ AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro', AUTOPILOT_GO_KEY: '/keys/plus.key' }));
 
+  // A repo coding on a subscription of another kind in the table starts there the same way, on
+  // its model and key file; one coding with a model its kind does not serve starts nothing.
+  const tp = { tool: TP_KIND, name: 'tp', folder: '~/.config/desk/test-logins/tp.key', dir: '/keys/tp.key', n: 8, plan: null, account: null, model: `${TP_KIND}/glm-5.3` };
+  const tpCtx = (sub) => fakeCtx({}, { repoSub: { login: null, go: sub, email: null, source: 'row' }, repoGo: { sub, why: null, kind: null } });
+  const tpMade = tpCtx(tp);
+  const tpPick = repoLogin(tpMade.ctx);
+  t('DS-1764 AC2 a worker starts on the fixture provider subscription\'s model and key file, on the pass\'s own login',
+    j([tpPick?.vars, tpPick?.login === own, tpPick?.line, tpMade.stalls]), j([{ AUTOPILOT_MODEL: `${TP_KIND}/glm-5.3`, AUTOPILOT_GO_KEY: '/keys/tp.key' }, true, ' on #8 Test', []]));
+  const tpOther = tpCtx({ ...tp, model: 'opencode-go/kimi-k3.1-pro' });
+  t('DS-1764 a fixture provider subscription coding with a Go model starts nothing, naming its kind',
+    repoLogin(tpOther.ctx) === null && /opencode-go\/kimi-k3\.1-pro, not a Test Provider model/.test(tpOther.stalls[0] ?? ''), true);
+  let tpDefault = null;
+  try { setCodingDefault({ errors: [], logins: [], go: [tp] }, tp); } catch (e) { tpDefault = e.message; }
+  t('DS-1764 a fixture provider subscription is refused as the coding default, naming the repo pin instead',
+    tpDefault, `#8 ${TP_KIND} tp is a Test Provider subscription, which codes only for a repo pinned to it, never as the coding default: desk-env subscription set <repo> coding <n>`);
+
   const full = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
   t('DS-1277 AC8 at its monthly limit no worker starts', repoLogin(full.ctx), null);
   t('DS-1277 AC8 the repo shows it waiting for that subscription\'s reset, once, as a wait not a stall', `${full.waits.length} ${full.waits[0]?.[0]} ${full.stalls.length}`, '1 usage-reset 0');
@@ -269,6 +289,19 @@ const reviewCtx = (limited) => {
   t('DS-1277 and the subscription\'s limit neither holds it nor reaches its preflight', `${ar.wait} ${j(auditRuns)} ${audit.waits.length}`, 'null [{}] 0');
   t('DS-1277 a pick limitPreflight moved to that names the Go subscription reads as the pass\'s own login', j(reviewOf(ctx, pick)?.vars), '{}');
   t('DS-1277 and its variables carry no Go model or key', j(reviewVars(pick.vars)), '{}');
+  // The account checked is the one the session spends: a review's is the pass's own login, not Go's.
+  const asked = [];
+  audit.ctx.poolHeld = (sub) => { asked.push([sub.tool, sub.dir]); return sub.tool === 'claude' ? 'another computer owns it' : null; };
+  const pooled = limitPreflight(audit.ctx, 'audit.DS-9', auditPick, (vars) => { auditRuns.push(vars); return { failure: null, limit: false, cost: {} }; });
+  t('DS-1894 AC1 a review waits, with no preflight, while another computer owns the account it would spend', j([pooled.wait, pooled.pool, auditRuns.length]), j(['another computer owns it', true, 1]));
+  t('DS-1894 AC1 the coding start beside it is checked on the Go subscription, and starts', j([poolWhy(audit.ctx, pick), asked]), j([null, [['claude', '/own'], ['opencode-go', pick.go.key_file]]]));
+  const accounts = [];
+  poolWhy({ subs: { logins: [], go: [go] }, poolHeld: (sub) => { accounts.push(sub.account); return null; } }, { login: own, go: pick.go });
+  t('DS-1894 AC1 a Go session recorded with no email is checked on its key file\'s account', j(accounts), j(['ben@x.io']));
+  const tpSub = { tool: 'vercel-token-pass', name: 'tp', folder: '/keys/tp.key', dir: '/keys/tp.key', account: 'team@x.io', model: 'vercel-token-pass/zai/glm-5.3' };
+  const seen = [];
+  for (const rows of [[go, tpSub], [go]]) poolWhy({ subs: { logins: [], go: rows }, poolHeld: (sub) => { seen.push([sub.tool, sub.account]); return null; } }, { login: own, go: { name: 'tp', key_file: tpSub.dir, model: tpSub.model } });
+  t('a Token Pass session is checked on its own subscription\'s account, and as Token Pass with that row gone', j(seen), j([['vercel-token-pass', 'team@x.io'], ['vercel-token-pass', null]]));
   const workIn = { work: { state: 'signed in', email: 'work@example.com' } };
   t('DS-1277 on a Claude-coding repo a review picks as repoLogin does', j(reviewPick(fakeCtx(workIn).ctx)), j(repoLogin(fakeCtx(workIn).ctx)));
   t('DS-1277 and its variables are kept', j(reviewVars({ AUTOPILOT_LOGIN_DIR: '/fb' })), j({ AUTOPILOT_LOGIN_DIR: '/fb' }));
@@ -345,6 +378,9 @@ const reviewCtx = (limited) => {
   t('DS-1274 a numbered one is named by number and plan', /^this repo codes on #1 Codex.*, and no cloud session runs on Codex$/.test(subscriptionCloudGap({ codex: { ...pro, n: 1 } }, null)?.why ?? ''), true);
   t('DS-1274 a Go-coding repo has its own', /no cloud session runs on OpenCode Go$/.test(subscriptionCloudGap({ go: {} }, { sub: { tool: 'opencode-go', name: 'plus', folder: '/k', dir: '/k', n: 6, plan: 'Go Plus', account: null, model: 'opencode-go/kimi-k3.1-pro' } })?.why ?? ''), true);
   t('DS-1274 a Claude repo has none', subscriptionCloudGap({ login: own }, null), null);
+  t('DS-1764 AC5 a repo coding on any endpoint subscription is refused a cloud session, naming its kind',
+    subscriptionCloudGap({ go: {} }, { sub: { tool: TP_KIND, name: 'tp', folder: '/k', dir: '/k', n: 8, plan: null, account: null, model: `${TP_KIND}/glm-5.3` } })?.why,
+    'this repo codes on #8 Test, and no cloud session runs on Test Provider');
   const preOut = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] usage-limit: #1 Codex is at its usage limit\n  LIMIT  FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
   t('DS-1303 a preflight reads the usage-limit line\'s reason', `${preOut.limit} ${preOut.limitWhy}`, 'true #1 Codex is at its usage limit');
   // A sign-out only the preflight saw waits for a sign-in, as one codexPick saw does: never a failure.
@@ -362,6 +398,10 @@ const reviewCtx = (limited) => {
   t('DS-1829 and the decision record is told it is a slow-start wait, not a usage hold', j([heldAt.ctx.subscriptionHolds?.[0] ?? null,heldAt.ctx.slowStartWait, full.ctx.slowStartWait ?? false]), j([null, true, false]));
   const fixGone = codexCtx({ pro: { state: 'signed out' } });
   t('DS-1303 a fix try or handoff on a Codex repo holds while its Codex login is signed out', taskPick(fixGone.ctx) === null, true);
+  // On a Codex repo a checkpoint starts on the pass's own login, and only where its approval names it.
+  const to = (name) => checkpointPick(ctx, { approved: { to: name } });
+  t('DS-1870 AC2 a checkpoint approved for the pass\'s own login starts on it on a Codex repo', j([to('own')?.login === own, to('own')?.codex ?? null, to('own')?.vars]), j([true, null, {}]));
+  t('DS-1870 any other approval keeps the configured subscription', j([to('pro')?.codex?.name, to('spare')?.codex?.name, checkpointPick(ctx, {})?.codex?.name]), j(['pro', 'pro', 'pro']));
   // DS-1304 AC7: a review fix-up on a Codex-built PR runs as a Codex worker on the repo's subscription.
   t('DS-1304 AC7 a review fix-up on a Codex-built PR starts on the Codex subscription', j(startPick(ctx, { task: true, codexFix: true })?.vars), j({ AUTOPILOT_MODEL: 'gpt-6.2-sol', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
   t('DS-1304 AC7 and waits for that subscription while it is signed out', startPick(fixGone.ctx, { task: true, codexFix: true }), null);
@@ -452,6 +492,21 @@ const reviewCtx = (limited) => {
   // A review worker's limit: sooner, and no ticket waits on its login.
   bothWays('a limit no ticket waits on gives way to Codex', ['codex', 'claude'], { codex: at(3), claude: at(1) }, ['reset', 'codex', iso(at(3))], { waiting: ['codex'] });
   bothWays('and to Go', ['go', 'claude'], { go: at(3), claude: at(1) }, ['reset', 'go', iso(at(3))], { waiting: ['go'] });
+
+  // A Token Pass session out of credit: its hold is Token Pass's own monthly one, never OpenCode Go's.
+  const TP = 'vercel-token-pass';
+  const tp = { name: 'tp', label: '#7 Token Pass', key_file: '/keys/tp.key', model: `${TP}/zai/glm-5.3` };
+  const tpAfter = (check) => {
+    const { ctx } = fakeCtx({}, { goStanding: () => ({ why: null, window: null, resetsAt: null, claude: null }) });
+    const why = goResumeHeld(ctx, tp, check);
+    const line = passRecord({ at: new Date(now).toISOString(), repo: 'acme__w', limits: ctx.subscriptionHolds ?? [], everyMs: 180_000, candidates: [{ ...waits.go, pool: { login: 'tp', vendor: TP } }] });
+    const next = nextCheck(null, line, { now, random: () => 0 });
+    return j([why, line.usage && [line.usage.vendor, line.usage.login, line.usage.window], next && [next.event, next.pool.vendor, next.resets_at]]);
+  };
+  t('DS-1762 a Token Pass resume out of credit is recorded and checked again as Token Pass\'s monthly limit', tpAfter({ state: 'limit', why: 'at its credit limit (x)', resetsAt: at(200) }),
+    j(['#7 Token Pass is at its credit limit (x)', [TP, 'tp', 'monthly'], ['reset', TP, iso(at(200))]]));
+  t('DS-1762 one whose credit cannot be read is retried', tpAfter({ state: 'limit', why: 'unreadable', resetsAt: null }), j(['#7 Token Pass is unreadable', [TP, 'tp', 'monthly'], ['retry', TP, null]]));
+  t('DS-1762 a refused Token Pass key is no hold', tpAfter({ state: 'refused', why: 'key refused (x)', resetsAt: null }), j([null, undefined, null]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

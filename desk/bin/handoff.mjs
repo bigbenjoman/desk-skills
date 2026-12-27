@@ -26,12 +26,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 // The stages a session may start at after a handoff (those a resume starts at), and the stage each
 // one follows.
@@ -191,14 +190,7 @@ export function handoffFromArgs(args, env = process.env) {
   return { data: d };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
-  const [cmd, ...args] = process.argv.slice(2);
-  if (cmd !== 'write') { console.error(WRITE_USAGE); process.exit(2); }
+function write(args) {
   const got = handoffFromArgs(args);
   if (got.error) { console.error(got.error); process.exit(2); }
   const dir = stateDir();
@@ -206,6 +198,13 @@ if (isMain) {
   mkdirSync(join(dir, 'handoffs'), { recursive: true });
   writeFileSync(path, `${JSON.stringify(got.data, null, 2)}\n`);
   console.log(`wrote ${path}: ${got.data.criteria.length} criteria, for Stage ${got.data.stage}${got.data.left ? `, mid-stage at ${got.data.context}% (handoff-threshold ${got.data.threshold})` : ''}`);
+}
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { write };
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error(WRITE_USAGE); process.exit(2); }
+  SUBCOMMANDS[cmd](args);
 }
 
 // null when the session can start in this worktree on this branch, else what is missing.
@@ -383,6 +382,13 @@ export const resumeFilePath = (worktree, key) => join(worktree, '.claude', `desk
 // A worker's resume file. The harness write-protects a worktree's `.claude/`, so a worker keeps its
 // resume file in the state dir, where its settings let it write this one file.
 export const workerResumePath = (stateDir, key) => join(stateDir, 'resume', `${key}.json`);
+
+// Moves an earlier session's handoff briefing and resume file aside to `.old`, so neither stands in for
+// the new session's (desk-ticket resumes from a resume file it finds). `resume: false` keeps the resume
+// file, for a round that is resumed.
+export function setAsideRound(stateDir, key, { resume = true } = {}) {
+  for (const p of [handoffPath(stateDir, key), ...(resume ? [workerResumePath(stateDir, key)] : [])]) if (existsSync(p)) renameSync(p, `${p}.old`);
+}
 
 // Whether the round can be resumed in this worktree: { ok: true, path } or { ok: false, why, path }. The
 // worktree must be on the queue's branch, and desk-ticket's resume file, where there is one, must record

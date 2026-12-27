@@ -2,13 +2,18 @@
 // layer: L2
 // The machine profile: hardware parsing from fixture output, the sizing rules, the profile file, and
 // the §3b fallback through desk-env. Scratch directories only; nothing reads this computer.
+import { TP_KIND } from './endpoint-test-row.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile, benchSettingError, vendorOrderOf } from '../desk/bin/machine.mjs';
+import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile, benchSettingError, vendorOrderOf, removedRows } from '../desk/bin/machine.mjs';
 import { applyCap } from '../desk/bin/pass/worker-cap-run.mjs';
 import { scratch } from './scratch.mjs';
+import { ENDPOINT_KINDS, OPENCODE_GO } from '../desk/bin/endpoint-subscriptions.mjs';
+
+// The words vendor-fallback-order takes, as its refusal lists them: go, codex, then each other provider row's kind.
+const VENDOR_WORDS = ((w) => `${w.slice(0, -1).join(', ')} and ${w.at(-1)}`)(['go', 'codex', ...ENDPOINT_KINDS.filter((k) => k !== OPENCODE_GO.kind)]);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const sized = (hw) => Object.fromEntries(propose(hw).map((r) => [r.key, r]));
@@ -386,14 +391,27 @@ t('vendor order none is empty', vendorOrderOf('none').order.length, 0);
 t('vendor order refuses claude', /Claude is always first/.test(vendorOrderOf('claude,go').problem), true);
 t('vendor order refuses a vendor twice', /go is named twice: one subscription per vendor/.test(vendorOrderOf('go,go').problem), true);
 t('vendor order refuses another word, reading as go,codex', `${/"kimi" is not a vendor/.test(vendorOrderOf('kimi').problem)} ${vendorOrderOf('kimi').order.join()}`, 'true go,codex');
+t('DS-1765 vendor order takes an endpoint provider by its row\'s kind', JSON.stringify(vendorOrderOf(`${TP_KIND}, go,codex`)), JSON.stringify({ order: [TP_KIND, 'go', 'codex'], problem: null }));
+t('DS-1765 AC4 a word that is neither a provider nor codex is refused, naming the words it takes', vendorOrderOf('kimi,go').problem, `\`vendor-fallback-order\` is "kimi,go": "kimi" is not a vendor desk falls back to: list ${VENDOR_WORDS}, or none`);
+t('DS-1765 the words it takes are go, codex, then each other provider row, the test row last', VENDOR_WORDS.startsWith('go, codex, ') && VENDOR_WORDS.endsWith(` and ${TP_KIND}`) && !VENDOR_WORDS.includes('opencode-go'), true);
+t('DS-1765 AC4 OpenCode Go keeps its word: its kind is not one', /"opencode-go" is not a vendor/.test(vendorOrderOf('opencode-go').problem), true);
+t('DS-1765 AC4 the machine config check refuses it too', (benchSettingError('vendor-fallback-order', 'kimi') ?? '').includes(`list ${VENDOR_WORDS}, or none`), true);
 t('vendor-fallback is an on/off lever', benchSettingError('vendor-fallback', 'yes') != null && benchSettingError('vendor-fallback', 'on') == null, true);
 t('vendor-fallback-order is checked as the order', benchSettingError('vendor-fallback-order', 'go,go') != null && benchSettingError('vendor-fallback-order', 'codex') == null, true);
 t('a hand-edited order row is a profile problem', profileProblems({ sizing: { 'vendor-fallback-order': { value: 'claude' } } }).some((p) => /the order reads as go,codex/.test(p)), true);
+// A profile still holding the removed paused-login-move row is told it is ignored, and why
+// (desk-env machine detect prints these lines); it is no profile problem.
+{
+  const held = { sizing: { 'paused-login-move': { value: 'on' }, 'job-tokens': { value: 'on' } } };
+  const [line] = removedRows(held);
+  t('DS-1838 AC3 the removed row is named, with why and how to take it out', [removedRows(held).length, line.startsWith('`paused-login-move` was removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits'), line.endsWith('. It is ignored; desk-env machine set paused-login-move= takes it out')].join(' '), '1 true true');
+  t('DS-1838 AC3 it is no profile problem, and a profile without it names nothing', JSON.stringify([profileProblems(held), removedRows({ sizing: { 'job-tokens': { value: 'on' } } })]), '[[],[]]');
+}
 {
   const fbMachine = join(T, 'fallback-machine.md');
   const subsRoot = join(T, 'no-subscriptions');
   const fb = (...a) => { try { return { code: 0, out: execFileSync('node', [BIN, 'subscription', 'fallback', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DESK_CONFIG: join(T, 'absent.md'), DESK_CONFIG_ROOT: subsRoot, DESK_MACHINE: fbMachine, HOME: T } }).trim() }; } catch (e) { return { code: e.status, out: String(e.stderr).trim() }; } };
-  t('fallback says when the pass acts on it, naming no Claude fallback row', /^the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to OpenCode Go only$/m.test(fb().out) && !/fallback row/.test(fb().out), true);
+  t('fallback says when the pass acts on it, naming no Claude fallback row', /^the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to an endpoint provider only, never Codex$/m.test(fb().out) && !/fallback row/.test(fb().out), true);
   const first = (r) => r.out.split('\n')[0];
   t('fallback is off when unset, keeping the default order', first(fb()), 'fallback: off; when Claude is full, its repos wait for the reset (order kept: go,codex)');
   t('fallback codex,go turns it on in that order, naming each one used or skipped', /^fallback: when Claude is full, new coding work goes to (#\d+ )?Codex.*, then OpenCode Go \(none on this computer, so skipped\), then waits$/.test(first(fb('codex,go'))), true);

@@ -12,8 +12,9 @@
 //     failed   { at, why, detail } where a later build failed: `why` ends "The 13:50 update failed because"
 import { pathToFileURL } from 'node:url';
 import { cutText } from './cut-text.mjs';
+import { MONTHS } from './day-keys.mjs';
 import { andList } from './needs-you-contract.mjs';
-import { ageWords, cap, esc, plural } from './page-words.mjs';
+import { UNKNOWN_OWNER, ageWords, cap, esc, plural } from './page-words.mjs';
 
 const NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 const inWords = (n) => NUMBERS[n] ?? String(n);
@@ -63,7 +64,6 @@ export function mapFigures(r) {
 
 // ---- what the page says, as data ---------------------------------------------------------------
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const clock = (iso) => new Date(iso).toISOString().slice(11, 16); // cut-ok: a time
 // A time in UTC, with its day where that is not `ref`'s.
 function when(iso, ref) {
@@ -111,7 +111,7 @@ function thenOf({ step }, titles) {
 function whoOf({ side, step, roots }) {
   if (side === 'off') return { text: PUT_OFF, note: null };
   if (side === 'desk') return { text: 'Desk is on it', note: null };
-  if (side === 'other') return { text: step.who === 'owner unknown' ? 'Owner unknown' : `With ${step.who}`, note: null };
+  if (side === 'other') return { text: step.who === UNKNOWN_OWNER ? 'Owner unknown' : `With ${step.who}`, note: null };
   return { text: 'Needs you', note: roots.some((x) => x.returned) ? 'Back with you' : step.desk_may_act === 'ask' ? 'One yes, then desk does it' : null };
 }
 

@@ -15,8 +15,7 @@
 // Each port in the range no other session leases is leased (or renewed) under the label
 // "<repo> <batch> range". Its own pass may give a worker a port in that range: it hands that port's
 // lease to the worker rather than refusing it.
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { EXIT_OK, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, claudeAncestor, kindMode, list, peek, renew, tryAcquire } from './leases.mjs';
 
 // The pass's hold on a port while it spawns the worker.
@@ -147,12 +146,9 @@ const spans = (ports) => {
 };
 const USAGE = 'usage: port-lease.mjs range <from>-<to> [--batch <name>]';
 
-async function cli() {
-  // desk-env takes `--batch <name>` out of process.argv as it loads, so the arguments are read after it.
-  const E = await import('./desk-env.mjs');
+async function range(E, [text, extra]) {
   const { parseRange } = await import('./port-claims.mjs');
-  const [cmd, text, extra] = process.argv.slice(2);
-  if (cmd !== 'range' || extra != null) { console.error(USAGE); return EXIT_USAGE; }
+  if (extra != null) { console.error(USAGE); return EXIT_USAGE; }
   const r = parseRange(text);
   if (r.error) { console.error(`port-lease: ${r.error}. ${USAGE}`); return EXIT_USAGE; }
   const ttl = RANGE_TTL;
@@ -176,7 +172,15 @@ async function cli() {
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) process.exit(await cli());
+// What each subcommand runs, given desk-env's exports and its arguments. -> exit code
+export const SUBCOMMANDS = { range };
+
+async function cli() {
+  // desk-env takes `--batch <name>` out of process.argv as it loads, so the arguments are read after it.
+  const E = await import('./desk-env.mjs');
+  const [cmd, ...args] = process.argv.slice(2);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error(USAGE); return EXIT_USAGE; }
+  return SUBCOMMANDS[cmd](E, args);
+}
+
+if (isMain(import.meta.url, process.argv[1])) process.exit(await cli());

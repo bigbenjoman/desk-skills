@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { scratch } from './scratch.mjs';
+import { TP_KIND, testRowEnv } from './endpoint-test-row.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -20,9 +21,6 @@ writeFileSync(configFile, goConfig('`kimi-k3.1-pro eu zero-retention` `other us 
 // DESK_OPENCODE_USAGE_URL: each start reads Go's usage meter, and nothing listens there, so none reaches OpenCode.
 Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_CONFIG: configFile, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/' });
 mkdirSync(process.env.HOME, { recursive: true });
-const { addDenies, endpointResumeWhy, endpointStartWhy, keyDenies, ledgerLine, runWorker, waitsForGo, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
-const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
-const { goUse, readLedger, record } = await import('../desk/bin/bench-quota.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
 const EP = 'opencode-go/kimi-k3.1-pro';
 
@@ -47,6 +45,12 @@ const upstreamLog = join(dir, 'upstream.jsonl');
 const upstream = spawn(process.execPath, [upstreamScript, portFile, upstreamLog, goodFile], { stdio: 'ignore' });
 for (let i = 0; i < 200 && !existsSync(portFile); i++) await new Promise((r) => setTimeout(r, 25));
 const port = readFileSync(portFile, 'utf8').trim();
+// A test-only endpoint subscription kind whose table row's endpoint is the stub's, with no
+// providers file entry, set before the first desk module reads the table.
+testRowEnv(`http://127.0.0.1:${port}/test/anthropic`);
+const { addDenies, endpointResumeWhy, endpointStartWhy, keyDenies, ledgerLine, runWorker, waitsForGo, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
+const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
+const { goUse, readLedger, record } = await import('../desk/bin/bench-quota.mjs');
 
 // The stub claude: one Messages call through the proxy, then what it saw into its log, and its session
 // into its config folder, as claude keeps one there.
@@ -269,8 +273,11 @@ t('DS-1868 AC3 a second failed read counts toward a longer wait', [readGoHold(su
 const answered = goRetryAt('plus', subs);
 t('DS-1868 AC3 OpenCode showing room lets it resume and ends the hold', [await resumeAt(answered, usageAt(answered, {})), readGoHold(subs[0])], [null, null]);
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
-t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
-  'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');
+t('DS-1764 AC4 a key file for a provider with no table row is refused, naming the kinds that take one', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
+  `zai/glm-5 is on zai, which is no endpoint subscription's provider, so no subscription's key is sent to it: only ${(await import('../desk/bin/endpoint-subscriptions.mjs')).ENDPOINT_KINDS.join(', ')} models take one`);
+const badProviders = join(dir, 'bad-providers.json');
+writeFileSync(badProviders, '{ not json');
+t('DS-1764 AC1 a providers file that is there but unreadable still refuses a Go start, never falling back to the table row', /^cannot read the providers file /.test(workerEndpoint(EP, { providers: badProviders, keyFile: keyFile2 }).why ?? ''), true);
 
 // DS-1452: the repo's config §3 opencode-go row decides which OpenCode Go models a start may send its
 // content to, a worker's, a review's (codex-exec.mjs runs it as `run`) and spawn-worker.sh's `deny`.
@@ -297,8 +304,118 @@ t('DS-1452 AC3 a worker start on a model the row does not name is refused the sa
 const { spawnSync } = await import('node:child_process');
 const denyRun = (cfg) => spawnSync(process.execPath, [new URL('../desk/bin/worker-endpoint.mjs', import.meta.url).pathname, 'deny', settingsFile, EP], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(dir, `${cfg}.md`) } });
 const denied = denyRun('other-only');
-t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row', [denied.status, denied.stderr.trim()],
+const { startRefusal } = await import('../desk/bin/worker-policy.mjs');
+t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row, marked so the pass reads it as a refusal', [denied.status, startRefusal(denied.stderr)],
   [1, `worker-endpoint: ${EP}: config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it`]);
+
+// A worker on a subscription of any kind in the endpoint subscription table runs on that kind's
+// endpoint (the table row's, as the providers file has no entry for it) with that subscription's key,
+// under the §3 row named by the kind.
+const TP = `${TP_KIND}/glm-5.3`;
+const KEY3 = ['sk', 'test', 'tp', Math.random().toString(36).slice(2)].join('-');
+const keyFile3 = join(dir, 'keys', 'tp.key');
+writeFileSync(keyFile3, `${KEY3}\n`);
+chmodSync(keyFile3, 0o600);
+const GO_ROW = '| `opencode-go` | models | `no` | `kimi-k3.1-pro eu zero-retention` |\n';
+const rowsConfig = (name, rows) => { const f = join(dir, `${name}.md`); writeFileSync(f, `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n${rows}`); return parseConfigFile(f); };
+const tpAllowed = rowsConfig('tp-allowed', `${GO_ROW}| \`${TP_KIND}\` | models | \`no\` | \`glm-5.3 eu zero-retention\` |\n`);
+const tpMissing = rowsConfig('tp-missing', GO_ROW);
+const ledger3 = join(dir, 'ledger-ds1764.jsonl');
+const onTp = { providers, ledger: ledger3, subs: [...subs, { tool: TP_KIND, name: 'tp', dir: keyFile3, folder: keyFile3, n: 8, plan: null, model: TP }], keyFile: keyFile3 };
+t('DS-1764 AC2 a start on the fixture provider\'s subscription, its row naming the model, may go ahead', endpointStartWhy(TP, { ...onTp, config: tpAllowed }), null);
+const upAt = readFileSync(upstreamLog, 'utf8').trim().split('\n').length;
+const askedOpenCode = [];
+const askOpenCode = async (s) => { askedOpenCode.push(s.name); return { state: 'refused', why: 'not a Go key' }; };
+const code10 = await start({ ...onTp, model: TP, session: 's10', configDir: join(dir, 'endpoint', 'DS-9', 's10'), config: tpAllowed, check: askOpenCode });
+t('another kind\'s key is never checked with OpenCode, at a start or a resume', [await endpointResumeWhy(TP, { ...onTp, config: tpAllowed }, askOpenCode), askedOpenCode], [null, []]);
+const sentTp = readFileSync(upstreamLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+t('DS-1764 AC2 claude runs through the proxy against the table row\'s base URL with that subscription\'s key', [code10, sentTp.length - upAt, sentTp.at(-1)],
+  [0, 1, { url: '/test/anthropic/v1/messages', auth: `Bearer ${KEY3}` }]);
+t('DS-1764 AC2 on the model after the kind, with no Claude credential and never the key', [seen().model, seen().apiKey, seen().oauth, seen().env.includes(KEY3)], ['glm-5.3', null, null, false]);
+const tpLine = readLedger(ledger3);
+t('DS-1764 AC2 its spend is recorded under the kind\'s account and key file, with no limit desk reads', tpLine.map((e) => [e.account, e.keyFile, e.limit, !!e.ended]), [[`${TP_KIND}:${TP}`, keyFile3, null, true]]);
+t('DS-1764 AC2 and its key never goes to OpenCode\'s usage meter', tpLine[0]?.meter_before, { why: 'Test Provider has no usage meter desk reads' });
+t('DS-1764 AC3 a repo whose config has no row for the provider refuses the start, naming the row to add',
+  /^config §3 has no test-provider row, so no repo content may be sent to Test Provider: add one, `\| `test-provider` \| .* \| `<model> <eu\|us> zero-retention` \|`, naming glm-5\.3$/.test(endpointStartWhy(TP, { ...onTp, config: tpMissing }) ?? ''), true);
+const ranTp = readFileSync(claudeLog, 'utf8');
+t('DS-1764 AC3 and the worker does not start, before claude runs',
+  [await start({ ...onTp, model: TP, session: 's11', configDir: join(dir, 'endpoint', 'DS-9', 's11'), config: tpMissing }), readFileSync(claudeLog, 'utf8') === ranTp], [1, true]);
+t('DS-1764 a Go subscription\'s key is never sent with the fixture provider\'s model', endpointStartWhy(TP, { ...onTp, keyFile: keyFile2, config: tpAllowed }),
+  `${TP} is not an OpenCode Go model, so #6 Go Plus's key is not sent to ${TP_KIND}`);
+
+// DS-1932: a Token Pass resume asks for the key's scope and its credit, as the pass's start gate does.
+{
+  const VTP = 'vercel-token-pass/zai/glm-5.3';
+  const sub = { tool: 'vercel-token-pass', name: 'vtp', dir: keyFile3, folder: keyFile3, n: 9, plan: null, model: VTP };
+  const config = rowsConfig('vtp', '| `vercel-token-pass` | models | `no` | `zai/glm-5.3 us zero-retention` |\n');
+  const asked = [], told = [];
+  const why = async (answer, over = {}) => endpointResumeWhy(VTP, { providers, ledger: ledger3, subs: [sub], keyFile: keyFile3, config, onCheck: (c) => told.push(c.state), ...over }, askOpenCode,
+    async (s, o) => { asked.push(o?.scope); return answer; });
+  const room = { state: 'accepted', credit: { remaining: 40, granted: 150, resetsAt: null } };
+  t('DS-1932 AC3 with a scoped key and credit it may resume', [await why(room), asked, told], [null, [true], []]);
+  t('DS-1932 AC6 a key not scoped to Token Pass is refused', [await why({ state: 'refused', why: 'only a Token Pass-scoped key is accepted' }), told], ['#9 Token Pass has key refused (only a Token Pass-scoped key is accepted)', ['refused']]);
+  t('DS-1932 with its credit used up it waits', [/^#9 Token Pass is at its credit limit/.test(await why({ ...room, credit: { ...room.credit, remaining: 0 } })), told], [true, ['refused', 'limit']]);
+  t('DS-1932 a model config §3 does not name is refused before its key is sent', [/^config §3/.test(await why(room, { config: tpMissing })), asked.length], [true, 3]);
+  // Refused since the pass checked it: the start itself refuses it, before claude runs, in words the pass
+  // waits on, or parks a later session on where its preflight met it.
+  const ran = readFileSync(claudeLog, 'utf8');
+  console.error = (s) => { refusal = s; };
+  let code;
+  try {
+    code = await start({ providers, ledger: ledger3, subs: [sub], keyFile: keyFile3, model: VTP, session: 's12', configDir: join(dir, 'endpoint', 'DS-9', 's12'), config, check: askOpenCode,
+      tokenPass: async () => ({ state: 'refused', why: 'Vercel answered 401: the key is not valid' }) });
+  } finally { console.error = oldError; }
+  t('DS-1932 AC9 a key Vercel refuses at the start is refused before claude runs', [code, refusal, readFileSync(claudeLog, 'utf8') === ran],
+    [1, `worker-endpoint: refusing to start DS-9 on ${VTP}: key_unusable: #9 Token Pass: Vercel answered 401: the key is not valid`, true]);
+  const keyRefusal = refusal;
+  const reset = Math.floor(Date.now() / 1000) + 30 * 86400;
+  console.error = (s) => { refusal = s; };
+  try {
+    code = await start({ providers, ledger: ledger3, subs: [sub], keyFile: keyFile3, model: VTP, session: 's13', configDir: join(dir, 'endpoint', 'DS-9', 's13'), config, check: askOpenCode,
+      tokenPass: async () => ({ state: 'accepted', credit: { remaining: 0, granted: 150, resetsAt: reset } }) });
+  } finally { console.error = oldError; }
+  t('DS-1956 AC5 credit used up since the pass read it refuses the start before claude runs, in the words the pass waits on',
+    [code, refusal.startsWith(`worker-endpoint: refusing to start DS-9 on ${VTP}: usage_limit_reached: #9 Token Pass is at its credit limit (`), refusal.includes(`until it resets ${new Date(reset * 1000).toISOString().slice(0, 10)}`), waitsForGo(refusal), readFileSync(claudeLog, 'utf8') === ran], [1, true, true, true, true]);
+  console.error = (s) => { refusal = s; };
+  try {
+    code = await start({ providers, ledger: ledger3, subs: [sub], keyFile: keyFile3, model: VTP, session: 's14', configDir: join(dir, 'endpoint', 'DS-9', 's14'), config, check: askOpenCode,
+      tokenPass: async () => ({ state: 'error', why: 'Vercel answered HTTP 500 to the credits read' }) });
+  } finally { console.error = oldError; }
+  t('DS-1959 AC6 a key check that gives an error refuses the start before claude runs, in the words the pass waits on',
+    [code, refusal, waitsForGo(refusal), readFileSync(claudeLog, 'utf8') === ran], [1, `worker-endpoint: refusing to start DS-9 on ${VTP}: usage_limit_reached: #9 Token Pass could not be checked (Vercel answered HTTP 500 to the credits read)`, true, true]);
+  const { creditSpentWhy } = await import('../desk/bin/token-pass-usage.mjs');
+  t('DS-1956 credit that cannot be read is not read as used up', [creditSpentWhy({ state: 'error', why: 'x' }), creditSpentWhy({ state: 'accepted', credit: { remaining: null } }), creditSpentWhy(room)], [null, null, null]);
+  refusal = keyRefusal;
+  t('DS-1932 AC9 which the pass waits on, or parks on at a preflight', [waitsForGo(refusal), startRefusal(`  MODEL  FAIL     (no check answered; the CLI said: ${refusal})`)], [true, refusal]);
+}
+
+// A Token Pass run its credit ended writes its limit to its log, which usage-limit.mjs reads as one.
+{
+  const { runEnding, CREDIT_RECHECK_S } = await import('../desk/bin/worker-endpoint.mjs');
+  const { usageLimit, apiRefusal, limitName, creditKind } = await import('../desk/bin/usage-limit.mjs');
+  const fx = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
+  const RESET = Date.parse(fx.exhausted.token_pass.resets_at) / 1000;
+  const credit = async () => ({ state: 'accepted', credit: { remaining: 0, granted: 150, resetsAt: RESET } });
+  const tp = { kind: 'vercel-token-pass', keyFile: '/k/tp.key', ticket: 'DS-9', check: credit, now: 1_000_000_000_000 };
+  const ended = await runEnding([0.01, null, { error: 403, credit: true }], tp);
+  t('DS-1767 AC4 a run that ended on the credit-used-up 403 writes its limit with the reset Vercel reads', ended,
+    { out: JSON.stringify({ type: 'endpoint_limit', kind: 'vercel-token-pass', limit: 'credit', resetsAt: RESET }) });
+  const unread = await runEnding([{ error: 403, credit: true }], { ...tp, check: async () => ({ state: 'error', why: 'Vercel could not be reached: ETIMEDOUT' }) });
+  t('DS-1767 with the credit unread it is read again in an hour, not resumed at once', JSON.parse(unread.out).resetsAt, 1_000_000_000 + CREDIT_RECHECK_S);
+  const other = await runEnding([{ error: 403 }], tp);
+  t('DS-1767 AC6 any other 403 is said as its key or model refused, not a limit', [!!other.err, /not for its credit: its key or the model was refused, which is not a limit$/.test(other.err ?? '')], [true, true]);
+  t('DS-1767 a run that did not end on a 403, or on Go, writes nothing',
+    [await runEnding([0.01], tp), await runEnding([{ error: 429 }], tp), await runEnding([{ error: 403, credit: true }], { ...tp, kind: 'opencode-go' })], [null, null, null]);
+  // The log as a Token Pass worker leaves it: Claude Code's 403 result, then the wrapper's line.
+  const result = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 403, result: `API Error: 403 ${JSON.stringify(fx.credit_used_up.body)}` });
+  const log = `${result}\n\n${ended.out}\n`;
+  const u = usageLimit(log);
+  t('DS-1767 AC4 usage-limit reads the line as the Token Pass credit limit, with its reset', [u.last, u.unrecognised.length], [{ kind: 'limit', type: 'credit:vercel-token-pass', resetsAt: RESET, resumed: false }, 0]);
+  t('DS-1767 AC4 named as such', [limitName(u.last.type), creditKind(u.last.type), creditKind('five_hour')], ['the Token Pass credit limit', 'vercel-token-pass', null]);
+  t('DS-1767 AC6 a 403 with no such line is no limit', usageLimit(`${result}\n`).last, null);
+  t('DS-1767 AC6 but the API\'s refusal of the call', apiRefusal(`${result}\n`)?.status, 403);
+  t('DS-1767 a line naming no endpoint kind is unrecognised, never guessed', usageLimit('{"type":"endpoint_limit","kind":"nope","limit":"credit","resetsAt":1}\n').last, { kind: 'unrecognised' });
+}
 
 upstream.kill();
 rmSync(dir, { recursive: true, force: true });

@@ -28,6 +28,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armEnv, keepSystem, parseArgs as benchArgs, printBench, promptFor, runBench, runClaude } from './bench.mjs';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict, execArgs, KILL_GRACE_MS } from './codex-exec.mjs';
 import { accountFor } from './bench-quota.mjs';
@@ -182,12 +183,7 @@ export function parseArgs(argv) {
   return { ...o, fable, arms: sides.map((a) => ({ ...a })) };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const opts = parseArgs(process.argv.slice(2));
     const refused = opts.fable ? claudeHold() : null;

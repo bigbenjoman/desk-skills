@@ -28,8 +28,8 @@
 //   node models-store.mjs cost <costs.json>                          what { usage, fees, tariffs, fx } costs in GBP, as measured and at 0%,
 //                                                                    50% and 95% cache reads (costs.mjs cacheScenarios), as JSON; a tariff with
 //                                                                    no `prices` takes desk's list prices for its route; exit 1 with any unknown
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { EFFORTS } from './config-schema.mjs';
 import { cacheScenarios } from './costs.mjs';
 import * as E from './desk-env.mjs';
@@ -72,10 +72,11 @@ const amount = (v) => Number.isFinite(v) && v >= 0;
 const oneOf = (...list) => (v) => list.includes(v);
 const texts = (v) => Array.isArray(v) && v.every(text) && new Set(v).size === v.length;
 const subscription = (v) => isObject(v) && Object.keys(v).length === 2 && Object.hasOwn(PROVIDER_OF, v.kind) && text(v.name);
-// An imported source (models-benchmarks.mjs) also says who to credit and when its rights end, null where they do not.
-const SOURCE = ['url', 'sha256', 'licence', 'attribution', 'rights_until'];
+// An imported source (models-benchmarks.mjs) also says who to credit and when its rights end, null where they do not,
+// and `archive`, the address of the copy it was read from, where that was a public archive's.
+const SOURCE = ['url', 'sha256', 'licence', 'attribution', 'rights_until', 'archive'];
 const source = (v) => within(v, SOURCE) && text(v.url) && /^[0-9a-f]{64}$/.test(v.sha256) && text(v.licence)
-  && (v.attribution === undefined || text(v.attribution)) && (v.rights_until == null || time(v.rights_until));
+  && (v.attribution === undefined || text(v.attribution)) && (v.rights_until == null || time(v.rights_until)) && (v.archive === undefined || text(v.archive));
 // What a local run was measured under. A figure its source does not give is null.
 const RUN = { host: text, build: text, agents: (v) => Number.isSafeInteger(v) && v > 0, context_per_agent: amount, weights_gb: amount, context_gb: amount };
 export const RUN_FIELDS = Object.keys(RUN);
@@ -128,7 +129,7 @@ const TABLES = {
     basis: optional(must(oneOf(...BASES))), harness_version: optional(may(text)), run: optional(must(localRun)), caveat: optional(must(oneOf(true))) } },
 };
 const keyPart = (r, k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null);
-const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));
+export const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));
 // Whether `now` may be the record `old` was: the same key, bar a field `old` had not learned.
 const stillIs = (table, now, old) => TABLES[table].key.every((k) => same(keyPart(now, k), keyPart(old, k)) || (old[k] === null && old.missing?.[k] !== 'not_applicable'));
 const tablesOf = (s) => Object.keys(TABLES).map((name) => [name, Array.isArray(s?.[name]) ? s[name].filter(isObject) : []]);
@@ -282,28 +283,34 @@ function putNext(dir, owner, was, snapshot, accounts, now) {
   return rev;
 }
 // Puts what `make` gives in force as `owner`'s next revision: make(a copy of the snapshot in force, or an
-// empty one; every record a revision has held) under the writer's lock. It is for evidence, so its entitlements
-// are not checked against the subscriptions file again. One that changes nothing writes nothing.
+// empty one; every record a revision has held; the account hash each pool was published for) under the writer's
+// lock. Its entitlements are checked against the subscriptions file, as publish does, only where `subs` gives it:
+// evidence changes none. One that changes nothing writes nothing.
 //   -> { rev, changed, problems }, rev null when refused
-export function amend(owner, make, { usage, now = Date.now() } = {}) {
+export function amend(owner, make, { usage, subs = null, now = Date.now() } = {}) {
   return writing(owner, usage, (dir) => {
     const was = revisionNow(dir, owner);
     if (was.state === 'unreadable') throw new Error(`the revision in force cannot be read, so its ids cannot be kept: ${was.why}`);
     const before = was.body?.snapshot ?? { v: 1, owner, ...Object.fromEntries(Object.keys(TABLES).map((k) => [k, []])) };
-    const next = make(structuredClone(before), was.body ? everRecorded(was.body) : []);
+    const next = make(structuredClone(before), was.body ? everRecorded(was.body) : [], { ...was.body?.accounts });
     if (same(next, before)) return { rev: was.pin?.rev ?? null, changed: false, problems: [] };
-    const problems = snapshotProblems(next, owner, { was: was.body ?? null });
-    return problems.length ? { rev: null, changed: false, problems } : { rev: putNext(dir, owner, was, next, {}, now), changed: true, problems };
+    const problems = snapshotProblems(next, owner, { subs, was: was.body ?? null });
+    return problems.length ? { rev: null, changed: false, problems }
+      : { rev: putNext(dir, owner, was, next, subs ? poolAccounts(next.entitlements, subs) : {}, now), changed: true, problems };
   });
 }
 
+// The `source` of an entitlement the daily build made from a tool's own model list (models-routes.mjs).
+export const BUILT_SOURCE = 'tool model list';
 // What `owner`'s revision in force says is theirs: each subscription it entitles a route to, as `<kind> <name>`, and
-// the account each one's pool was published for, hashed (accountHash), where it could be read then.
+// the account each one's pool was published for, hashed (accountHash), where it could be read then. With `built`
+// false, leaving out what the daily build made (BUILT_SOURCE): it covers each login no one had claimed that day,
+// which does not prove whose the login is.
 //   -> { names: Set, accounts: Set }, or null where the revision cannot be read
-export function claimsOf(owner, { usage } = {}) {
+export function claimsOf(owner, { usage, built = true } = {}) {
   const got = revisionNow(checkedDir(owner, usage), owner);
   if (got.state === 'unreadable') return null;
-  const mine = got.body?.snapshot.entitlements ?? [];
+  const mine = (got.body?.snapshot.entitlements ?? []).filter((e) => built || e.source !== BUILT_SOURCE);
   return { names: new Set(mine.map((e) => `${e.subscription.kind} ${e.subscription.name}`)), accounts: new Set(mine.map((e) => got.body.accounts[e.pool_id]).filter(Boolean)) };
 }
 
@@ -325,8 +332,9 @@ function heldBy(e, windows, sub, spends, published, now) {
   ];
 }
 
-// `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each
-// pool once with its windows and the routes that draw on it. `held` says why a route may not be used,
+// `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each of those
+// with the `windows` of its pool that limit the route's model, and each pool once with all of its windows and
+// the routes that draw on it. `held` says why a route may not be used,
 // empty only where one of its entitlements stands and no source's catalogue that has listed its path holds
 // it (models-catalogue.mjs catalogueHolds), whose reasons alone are `catalogue_held`.
 // `price_changed_at` is when one of them last saw its price move, null where none has. With no snapshot to trust there
@@ -345,7 +353,7 @@ export function readModels(owner, { usage, subs = readSubscriptions(E.subscripti
     const sub = listed.find((x) => x.tool === e.subscription.kind && x.name === e.subscription.name) ?? null;
     const mine = windows.filter((w) => w.pool_id === e.pool_id && (w.model_ids === null || w.model_ids.includes(modelOf.get(e.route_id))));
     const spends = accounts.get(`${e.subscription.kind} ${e.subscription.name}`);
-    return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, mine, sub, spends, got.body.accounts[e.pool_id], now) };
+    return { ...e, plan: sub ? planOf(sub) : null, windows: mine, held: heldBy(e, mine, sub, spends, got.body.accounts[e.pool_id], now) };
   });
   const models = new Map(s.models.map((m) => [m.id, { ...m, weights: weightsOf(m) }])), entitled = new Map(s.routes.map((r) => [r.id, []]));
   for (const e of entitlements) entitled.get(e.route_id).push(e);
@@ -467,9 +475,29 @@ function cost(file) {
   return Object.values(runs).some((r) => r.unknown.length) ? 1 : 0;
 }
 
-function main(argv) {
-  const [cmd, ...rest] = argv;
-  if (cmd === 'cost' && rest.length === 1) return cost(rest[0]);
+function snapshotSaid({ rev, problems }) {
+  for (const p of problems) console.log(problemLine(p));
+  console.log(problems.length ? `refused: ${problems.length} problem${problems.length > 1 ? 's' : ''}, nothing written` : rev ? `revision ${rev} is in force` : 'no problem found');
+  return problems.length ? 1 : 0;
+}
+const legacySaid = (got) => { console.log(JSON.stringify(got)); return got.history_intact === false ? 1 : 0; };
+const readSnapshot = (file) => JSON.parse(readFileSync(file, 'utf8'));
+// Each subcommand: `takes` 'file' (one, a snapshot, or cost's own with no owner) or 'repos' beside its
+// --owner, and what it runs given { owner, file, repos }. -> exit code
+export const SUBCOMMANDS = {
+  check: { takes: 'file', run: ({ owner, file }) => snapshotSaid({ rev: null, problems: nextProblems(owner, readSnapshot(file)).problems }) },
+  publish: { takes: 'file', run: ({ owner, file }) => snapshotSaid(publish(owner, readSnapshot(file))) },
+  show: { run({ owner }) {
+    const { state, why, body, unresolved } = readCrosswalk(owner);
+    console.log(JSON.stringify({ ...readModels(owner), crosswalk: { state, ...(why ? { why } : {}), counts: body?.counts ?? null, unresolved } }, null, 2));
+    return 0;
+  } },
+  migrate: { takes: 'repos', run: ({ owner, repos }) => legacySaid(migrateLegacy(owner, { repos })) },
+  reverse: { run: ({ owner }) => legacySaid(reverseLegacy(owner)) },
+  cost: { takes: 'file', ownerless: true, run: ({ file }) => cost(file) },
+};
+
+function main([cmd, ...rest]) {
   const words = [], repos = [];
   let owner = null;
   for (let i = 0; i < rest.length; i++) {
@@ -477,28 +505,11 @@ function main(argv) {
     else if (rest[i] === '--repo') repos.push(rest[++i]);
     else words.push(rest[i]);
   }
-  const files = ['check', 'publish'].includes(cmd) ? 1 : 0;
-  if (!['check', 'publish', 'show', 'migrate', 'reverse'].includes(cmd) || !owner || words.length !== files || repos.includes(undefined) || (cmd === 'migrate') !== repos.length > 0) { console.error(USAGE); return 2; }
-  if (files) {
-    const snapshot = JSON.parse(readFileSync(words[0], 'utf8'));
-    const { rev, problems } = cmd === 'publish' ? publish(owner, snapshot) : { rev: null, problems: nextProblems(owner, snapshot).problems };
-    for (const p of problems) console.log(problemLine(p));
-    console.log(problems.length ? `refused: ${problems.length} problem${problems.length > 1 ? 's' : ''}, nothing written` : rev ? `revision ${rev} is in force` : 'no problem found');
-    return problems.length ? 1 : 0;
-  }
-  if (cmd === 'show') {
-    const { state, why, body, unresolved } = readCrosswalk(owner);
-    console.log(JSON.stringify({ ...readModels(owner), crosswalk: { state, ...(why ? { why } : {}), counts: body?.counts ?? null, unresolved } }, null, 2));
-    return 0;
-  }
-  const got = cmd === 'migrate' ? migrateLegacy(owner, { repos }) : reverseLegacy(owner);
-  console.log(JSON.stringify(got));
-  return got.history_intact === false ? 1 : 0;
+  const sub = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
+  if (!sub || !owner !== !!sub.ownerless || words.length !== (sub.takes === 'file' ? 1 : 0) || repos.includes(undefined) || (sub.takes === 'repos') !== repos.length > 0) { console.error(USAGE); return 2; }
+  return sub.run({ owner, file: words[0], repos });
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error(`models-store: ${e.message}`); process.exitCode = 1; }
 }

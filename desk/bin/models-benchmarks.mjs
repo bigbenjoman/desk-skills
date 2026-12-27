@@ -4,8 +4,8 @@
 // only where they were measured alike. It reads no network, runs no model and grants no route.
 //
 // A document: { v: 1, source, as_of, models, results }
-//   source   { url, licence, attribution, rights_until }, `url` where it came from (never read), `rights_until`
-//            null where the licence has no end
+//   source   { url, licence, attribution, rights_until, archive? }, `url` where it came from (never read), `rights_until`
+//            null where the licence has no end, `archive` the address of the public archive's copy it was read from
 //   models   [{ publisher, release, lifecycle, weights: 'open' | 'closed', licence }], `licence` the open weights' own,
 //            null where closed. One the snapshot already holds only has its weights filled in where they were not known
 //   results  one model at one effort:
@@ -29,8 +29,8 @@
 //   node models-benchmarks.mjs show --owner <owner>                     every result and each model's efforts, as JSON
 //   node models-benchmarks.mjs compare <result id>... --owner <owner>   two or more results side by side; exit 1 where no
 //                                                                       rank can be given
-import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, statSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { MAX_BYTES, NO_LICENCE, Refused, licensedDocument, only, refuse } from './models-catalogue.mjs';
 import { MISSING, checkedDir, iso, over, sha256, site, text, time, within } from './models-common.mjs';
 import { BASES, LIFECYCLES, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, unlike, weightsOf } from './models-store.mjs';
@@ -82,11 +82,12 @@ function modelFault(m) {
 
 // ---- an import --------------------------------------------------------------------------------------------
 // An id made from what a record is, so the same thing imported again is the same record.
-const idFrom = (...what) => sha256(JSON.stringify(what)).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
+export const idFrom = (...what) => sha256(JSON.stringify(what)).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
 const nameOf = (m) => JSON.stringify([m?.publisher, m?.release]);
 const runKey = (run) => (run ? RUN_FIELDS.map((k) => run[k]) : null);
-// What makes a result the one it is, of an observation or of the row it came from.
-const resultKey = (o) => [o.model_id, o.route_id, o.source.url, Date.parse(o.as_of), o.basis ?? null, o.metric_version, o.harness, o.harness_version ?? null, o.effort, runKey(o.run)];
+// What makes a result the one it is, of an observation or of the row it came from. One from an archived copy is never
+// the one read from the source itself, whatever the day.
+const resultKey = (o) => [o.model_id, o.route_id, o.source.url, Date.parse(o.as_of), o.basis ?? null, o.metric_version, o.harness, o.harness_version ?? null, o.effort, runKey(o.run), ...(o.source.archive ? ['archived'] : [])];
 
 // Adds document model `m` to snapshot `s`, or fills in the weights the one it holds did not know.  -> why not, or null
 function takeModel(s, ever, m, base) {
@@ -120,7 +121,7 @@ export function importBenchmarks(owner, data, { usage, now = Date.now() } = {}) 
   checkedDir(owner, usage);
   let set_aside = [];
   try {
-    const d = licensedDocument(data, now, ['v', 'source', 'as_of', 'models', 'results'], ['url', 'licence', 'attribution', 'rights_until']);
+    const d = licensedDocument(data, now, ['v', 'source', 'as_of', 'models', 'results'], ['url', 'licence', 'attribution', 'rights_until'], { archived: true });
     if (!time(d.as_of) || !over(d.as_of, now) || !Array.isArray(d.models) || !Array.isArray(d.results)) refuse('invalid_schema');
     const hash = sha256(data), base = { owner, captured_at: iso(now) }, source = { ...d.source, sha256: hash };
     const named = d.models.filter((m) => !modelFault(m)).map(nameOf);
@@ -172,7 +173,8 @@ export function withdraw(owner, hash, { usage, now = Date.now() } = {}) {
 const HEADLINES = ['coding_index', 'cost_per_task', 'time_per_task'];
 const usable = (f) => f?.value != null && !f.lapsed;
 const valued = (r, k) => usable(r.figures[k]);
-const newest = (a, b) => Date.parse(b.as_of) - Date.parse(a.as_of) || Date.parse(b.read_at) - Date.parse(a.read_at) || (a.id < b.id ? -1 : 1);
+// Of one day, a reading of the source itself comes before an archived copy of it, whichever was imported last.
+const newest = (a, b) => Date.parse(b.as_of) - Date.parse(a.as_of) || !!a.source.archive - !!b.source.archive || Date.parse(b.read_at) - Date.parse(a.read_at) || (a.id < b.id ? -1 : 1);
 
 // Its figures may be of several `documents`, one having corrected another, each under its own rights: one whose
 // rights have ended is `lapsed`. What is said of the whole is the last one's.
@@ -251,32 +253,39 @@ const USAGE = `usage: models-benchmarks.mjs import <file.json> --owner <owner>
        models-benchmarks.mjs show --owner <owner>
        models-benchmarks.mjs compare <result id> <result id>... --owner <owner>`;
 
+// Whether each subcommand takes the words after it, and what it runs given the owner and those words.
+// -> exit code
+export const SUBCOMMANDS = {
+  import: { fits: (words) => words.length === 1, run(owner, [file]) {
+    if (statSync(file).size > MAX_BYTES) throw new Error(`${file} is over ${MAX_BYTES} bytes`);
+    const got = importBenchmarks(owner, readFileSync(file, 'utf8'));
+    console.log(JSON.stringify(got));
+    return got.status === 'rejected' ? 1 : 0;
+  } },
+  withdraw: { fits: (words) => words.length === 1, run(owner, [sha]) {
+    const got = withdraw(owner, sha);
+    console.log(`${got.withdrawn} figures taken out of force in revision ${got.rev}, kept as history`);
+    return 0;
+  } },
+  show: { fits: (words) => !words.length, run(owner) { console.log(JSON.stringify(readBenchmarks(owner), null, 2)); return 0; } },
+  compare: { fits: (words) => words.length > 1 && new Set(words).size === words.length, run(owner, words) {
+    const all = new Map(Object.values(readBenchmarks(owner).results).flat().map((r) => [r.id, r]));
+    const absent = words.filter((id) => !all.has(id));
+    if (absent.length) throw new Error(`no result ${absent.join(', ')}`);
+    const got = compareResults(words.map((id) => all.get(id)));
+    console.log(JSON.stringify(got, null, 2));
+    return got.comparable ? 0 : 1;
+  } },
+};
+
 function main(argv) {
   const at = argv.indexOf('--owner');
   const owner = at < 0 ? null : argv[at + 1];
   const [cmd, ...words] = argv.filter((_, i) => at < 0 || (i !== at && i !== at + 1));
-  const fits = { import: words.length === 1, withdraw: words.length === 1, show: !words.length, compare: words.length > 1 && new Set(words).size === words.length };
-  if (!owner || !Object.hasOwn(fits, cmd) || !fits[cmd]) { console.error(USAGE); return 2; }
-  if (cmd === 'withdraw') { const got = withdraw(owner, words[0]); console.log(`${got.withdrawn} figures taken out of force in revision ${got.rev}, kept as history`); return 0; }
-  if (cmd === 'import') {
-    if (statSync(words[0]).size > MAX_BYTES) throw new Error(`${words[0]} is over ${MAX_BYTES} bytes`);
-    const got = importBenchmarks(owner, readFileSync(words[0], 'utf8'));
-    console.log(JSON.stringify(got));
-    return got.status === 'rejected' ? 1 : 0;
-  }
-  const read = readBenchmarks(owner);
-  if (cmd === 'show') { console.log(JSON.stringify(read, null, 2)); return 0; }
-  const all = new Map(Object.values(read.results).flat().map((r) => [r.id, r]));
-  const absent = words.filter((id) => !all.has(id));
-  if (absent.length) throw new Error(`no result ${absent.join(', ')}`);
-  const got = compareResults(words.map((id) => all.get(id)));
-  console.log(JSON.stringify(got, null, 2));
-  return got.comparable ? 0 : 1;
+  if (!owner || !Object.hasOwn(SUBCOMMANDS, cmd) || !SUBCOMMANDS[cmd].fits(words)) { console.error(USAGE); return 2; }
+  return SUBCOMMANDS[cmd].run(owner, words);
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error(`models-benchmarks: ${e.message}`); process.exitCode = 1; }
 }

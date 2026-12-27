@@ -11,14 +11,15 @@
 // No model, no Jira: local files, plus one `gh pr list` in a build for tickets that merged before
 // the queue recorded `merged_at`. `forecast` turns the history and a queue into desk-q's dates, and
 // <state>/eta.jsonl keeps the first of them per ticket beside its merge time, for the hit rate.
-import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, readdirSync, openSync, readSync, closeSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, readdirSync, openSync, readSync, closeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { readLogFile } from './harvest.mjs';
 import { seededRandom as rng } from './seeded-random.mjs';
 import { quantile as interpolated } from './quantile.mjs';
 import { parsedFile } from './parse-cache.mjs';
+import { MONTHS as MON, WEEKDAYS as DOW } from './day-keys.mjs';
 
 export const HISTORY_FILE = 'eta-history.jsonl';
 export const WINDOW_DAYS = 30;
@@ -316,8 +317,6 @@ export const HALF_LIFE_DAYS = 7;
 // The user's check-ins: a ticket waiting on them is dated at the next one when they press c.
 export const CHECKIN_HOURS = [8, 17];
 export const HOUR = 3_600_000, DAY = 86_400_000;
-const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 // The history lines that merged in the last WINDOW_DAYS before `now`, each with a usable duration.
 export function recentHistory(lines, now) {
@@ -715,18 +714,19 @@ export function describe(r) {
   return out.join('\n');
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
-  const { stateDir, queueFile, ghRepo } = await import('./desk-env.mjs');
-  const { readQueue } = await import('./batch-state.mjs');
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  async build() {
+    const { stateDir, queueFile, ghRepo } = await import('./desk-env.mjs');
+    const { readQueue } = await import('./batch-state.mjs');
+    try {
+      const queue = existsSync(queueFile()) ? readQueue(queueFile()) : { tickets: {} };
+      console.log(describe(buildHistory({ state: stateDir(), queue, mergedPrs: () => ghMergedPrs(ghRepo()) })));
+    } catch (e) { console.error(`desk-q-eta: ${e.message ?? e}`); process.exit(11); }
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd] = process.argv.slice(2);
-  if (cmd !== 'build') { console.error('usage: desk-q-eta.mjs build   (adds every merged ticket not yet in <state>/eta-history.jsonl)'); process.exit(2); }
-  try {
-    const queue = existsSync(queueFile()) ? readQueue(queueFile()) : { tickets: {} };
-    console.log(describe(buildHistory({ state: stateDir(), queue, mergedPrs: () => ghMergedPrs(ghRepo()) })));
-  } catch (e) { console.error(`desk-q-eta: ${e.message ?? e}`); process.exit(11); }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: desk-q-eta.mjs build   (adds every merged ticket not yet in <state>/eta-history.jsonl)'); process.exit(2); }
+  await SUBCOMMANDS[cmd]();
 }

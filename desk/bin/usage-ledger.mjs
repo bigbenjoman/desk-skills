@@ -60,6 +60,10 @@
 //                  dollars already hold the seat's (ticketRunCost); a Codex seat's line has no dollars
 // A call that left no result event has null tokens and dollars with `why`, as a session does.
 //
+// And a line for each claim that has ended (recordDebits), with neither a `run` nor a `call`: { v, id, at (when
+// it ended), debit (its token), repo, ticket, activity, session, pool, reserved, spent, outcome }, `reserved` and
+// `spent` the units of each of its pool's windows, `spent` null where nobody knows it.
+//
 // Ledger figures stay on this computer: they are read here and in the terminal only, never in a PR
 // body, a commit message or a Jira comment.
 //
@@ -114,6 +118,7 @@ import {
 } from './queue-ledger.mjs';
 import { FINISHED } from './queue-states.mjs';
 import { INSUFFICIENT, capacityEstimate, keyOf, monthUse, readingsOf } from './quota-snapshot.mjs';
+import { readClaims, tokenOf } from './run-claims.mjs';
 import { seatRows } from './seat-usage.mjs';
 import { callEvents } from './triage-log.mjs';
 import { windowEvents } from './usage-pace.mjs';
@@ -140,7 +145,6 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   statSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -148,7 +152,7 @@ import {
   basename,
   join,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const CALLER = 'worker';
 const START_KINDS = ['fresh', 'resume', 'task'];
@@ -602,6 +606,21 @@ export function recordCloudUsage(stateDir, { queue, cwd, path = usageLogPath(), 
   }
 }
 
+// Writes the line of each ended claim (run-claims.mjs) in lease folder `dir`: what it held of its pool and
+// what it spent, once for each claim and epoch, and again once a spend nobody knew is given. A write that
+// fails is made by the next call, as an ended claim is kept until its spend is known and for a week after.
+// -> the report lines, never a figure. Never throws.
+export function recordDebits({ dir, path = usageLogPath(), waitMs = LOCK_WAIT_MS } = {}) {
+  try {
+    appendOnce(path, readClaims(dir).claims.filter((c) => c.state === 'ended').map((c) => ({
+      id: `debit:${tokenOf(c)}:${c.spend === null ? 'unknown' : 'spent'}`, v: 1, at: c.ended_at, debit: tokenOf(c), repo: basename(c.repo_dir), ticket: c.ticket, activity: c.activity, session: c.session,
+      pool: c.pool, reserved: c.debit, spent: c.spend, outcome: c.outcome })), waitMs);
+    return [];
+  } catch (e) {
+    return [`usage ledger: the ended claims' lines could not be written (${String(e?.message ?? e).split('\n')[0]})`];
+  }
+}
+
 // ---- reading it ------------------------------------------------------------------------------------
 // The ledger's lines as they stand: each repo, ticket and run's latest reading, by repo, ticket then
 // start, each with its ticket's PR, the latest any of its lines recorded, so a line written before the
@@ -1046,61 +1065,53 @@ export async function readPlanCosts(E, { month, fx = [], now = Date.now(), workl
 }
 
 // ---- CLI -------------------------------------------------------------------------------------------
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-// Never awaited at the top level: a module `outcomes` imports imports this one, and would wait on it for ever.
-async function main() {
-  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>] | outcomes <TICKET> | plan-cost <YYYY-MM> [--rates <file.json>] | admission <TICKET> | triage <TICKET> <log> <started> [<admitted>]';
-  const [cmd, ...args] = process.argv.slice(2);
-  const opt = (k) => { const i = args.indexOf(k); return i < 0 ? null : args[i + 1] ?? ''; };
-  try {
-    const E = await import('./desk-env.mjs');
-    const queue = E.queueFile();
-    const { repoDir, batch } = ledgerTarget(queue);
-    const repo = basename(repoDir);
-    if (cmd === 'record') {
+const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>] | outcomes <TICKET> | plan-cost <YYYY-MM> [--rates <file.json>] | admission <TICKET> | triage <TICKET> <log> <started> [<admitted>]';
+const usage = () => { console.error(USAGE); process.exit(2); };
+// What each subcommand runs, given its arguments, a reader of its options, desk-env's exports, and the
+// queue's file, repo and batch.
+export const SUBCOMMANDS = {
+    async record({ E, queue }) {
       const lines = await recordSessions(E.stateDir(), { queue });
       for (const l of lines) console.error(l);
       process.exit(lines.length ? 1 : 0);
-    } else if (cmd === 'triage') {
+    },
+    triage({ args, queue }) {
       const [ticket, out, at, admitted] = args;
-      if (!ticket || !out || !Number.isFinite(Date.parse(at ?? ''))) { console.error(USAGE); process.exit(2); }
+      if (!ticket || !out || !Number.isFinite(Date.parse(at ?? ''))) usage();
       const lines = recordCalls({ queue, caller: 'triage', ticket, admitted_at: admitted || null, out, at });
       for (const l of lines) console.error(l);
       process.exit(lines.length ? 1 : 0);
-    } else if (cmd === 'admission') {
+    },
+    admission({ args, queue }) {
       const [ticket] = args;
-      if (!ticket) { console.error(USAGE); process.exit(2); }
+      if (!ticket) usage();
       // One that has finished is triaged for its next admission.
       let t = null;
       try { t = readQueue(queue).tickets[ticket]; } catch { /* no queue yet: in no admission */ }
       if (t && !FINISHED.includes(t.state)) console.log(t.added_at ?? '');
-    } else if (cmd === 'rollup') {
+    },
+    rollup({ opt, repo }) {
       const pr = opt('--pr') == null ? null : Number(opt('--pr'));
-      if (pr != null && !Number.isInteger(pr)) { console.error(USAGE); process.exit(2); }
+      if (pr != null && !Number.isInteger(pr)) usage();
       for (const r of rollup(readLines(readUsageLog()), { pr, repo })) console.log(JSON.stringify(r));
-    } else if (cmd === 'outcomes') {
+    },
+    async outcomes({ args, E, repo }) {
       const [ticket] = args;
-      if (args.length !== 1 || !E.SAFE_ID.test(ticket)) { console.error(USAGE); process.exit(2); }
+      if (args.length !== 1 || !E.SAFE_ID.test(ticket)) usage();
       const { attemptEvidence } = await import('./model-router-evidence.mjs');
       const { readLog } = await import('./merge-log.mjs');
       console.log(JSON.stringify(attemptOutcomes({ repo, ghRepo: E.ghRepo(), ticket, attempts: attemptEvidence(E.stateDir(), ticket), entries: readUsageLog(), calls: readCallLog(), merges: readLog() }), null, 2));
-    } else if (cmd === 'plan-cost') {
+    },
+    async 'plan-cost'({ args, opt, E }) {
       const [month] = args, rates = opt('--rates');
-      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '') || rates === '' || args.length !== (rates == null ? 1 : 3)) { console.error(USAGE); process.exit(2); }
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '') || rates === '' || args.length !== (rates == null ? 1 : 3)) usage();
       const fx = rates == null ? [] : JSON.parse(readFileSync(rates, 'utf8')).fx ?? [];
       console.log(JSON.stringify(await readPlanCosts(E, { month, fx }), null, 2));
-    } else if (cmd === 'reconcile' && args.includes('--week')) {
-      const W = await import('./usage-week.mjs');
-      const week = args[0] === '--week' && args.length <= 2 ? W.weekTo(args[1]) : null;
-      if (!week) { console.error(USAGE); process.exit(2); }
-      if (week.to > Date.now()) { console.error(`usage-ledger: ${args[1]} is not over yet (UTC), so its sessions are still running`); process.exit(2); }
-      const rows = readLines(readUsageLog());
-      const r = W.weekReport({ lines: rows, spend: W.readSpend(W.readWindow(rows, week)), week });
-      console.log(W.weekText(r));
-      process.exit(r.ok ? 0 : 1);
-    } else if (cmd === 'reconcile') {
+    },
+    async reconcile({ args, opt, E, queue, repo, batch }) {
+      if (args.includes('--week')) return reconcileWeek(args);
       const m = opt('--month') ?? new Date().toISOString().slice(0, 7);
-      if (!/^\d{4}-\d{2}$/.test(m)) { console.error(USAGE); process.exit(2); }
+      if (!/^\d{4}-\d{2}$/.test(m)) usage();
       const [year, month] = m.split('-').map(Number);
       const all = readLines(readUsageLog());
       // The use reading takes seconds over every login's transcripts; --no-month leaves it out.
@@ -1114,10 +1125,31 @@ async function main() {
       console.log(`usage ledger reconcile ${m}: ${r.sessions.length} of ${own.length} session line(s) in this batch read against their worker logs; month ${r.month ? `ledger ${r.month.ledger} tokens, use reading ${r.month.use} worker tokens` : `not read (${why})`}`);
       for (const p of r.problems) console.log(`  MISMATCH ${p}`);
       process.exit(r.ok ? 0 : 1);
-    } else { console.error(USAGE); process.exit(2); }
+    },
+};
+async function reconcileWeek(args) {
+  const W = await import('./usage-week.mjs');
+  const week = args[0] === '--week' && args.length <= 2 ? W.weekTo(args[1]) : null;
+  if (!week) usage();
+  if (week.to > Date.now()) { console.error(`usage-ledger: ${args[1]} is not over yet (UTC), so its sessions are still running`); process.exit(2); }
+  const rows = readLines(readUsageLog());
+  const r = W.weekReport({ lines: rows, spend: W.readSpend(W.readWindow(rows, week)), week });
+  console.log(W.weekText(r));
+  process.exit(r.ok ? 0 : 1);
+}
+// Never awaited at the top level: a module `outcomes` imports imports this one, and would wait on it for ever.
+async function main() {
+  const [cmd, ...args] = process.argv.slice(2);
+  const opt = (k) => { const i = args.indexOf(k); return i < 0 ? null : args[i + 1] ?? ''; };
+  try {
+    const E = await import('./desk-env.mjs');
+    const queue = E.queueFile();
+    const { repoDir, batch } = ledgerTarget(queue);
+    if (!Object.hasOwn(SUBCOMMANDS, cmd)) usage();
+    await SUBCOMMANDS[cmd]({ args, opt, E, queue, repo: basename(repoDir), batch });
   } catch (e) {
     console.error(`usage-ledger: ${e.message ?? e}`);
     process.exit(1);
   }
 }
-if (isMain()) main();
+if (isMain(import.meta.url, process.argv[1])) main();

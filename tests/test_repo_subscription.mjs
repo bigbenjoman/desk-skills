@@ -1,11 +1,12 @@
 // suite: repo subscription (config §3b Subscription; desk-env subscription, list and set; logins remove)
 // layer: L2
-// covers: desk/bin/desk-env.mjs desk/bin/logins.mjs desk/bin/needs-you-logins.mjs desk-config.md
+// covers: desk/bin/desk-env.mjs desk/bin/logins.mjs desk/bin/needs-you-logins.mjs desk-config.md desk/bin/endpoint-subscriptions.mjs
 // A scratch HOME with three Claude logins, each folder's .claude.json naming its account, a
 // subscriptions file and three repo configs: resolution from DESK_SUBSCRIPTION, the row and the
 // default; an unknown email; one login and no file; set and its refusals; remove refused for a repo's
 // login; the list; the template row; the numbered list of Claude, Codex and OpenCode Go subscriptions
-// with its roles, repo pins, Go rows and models. Nothing reads this computer's logins or configs.
+// with its roles, repo pins, Go rows and models; a fixture provider row in the table of endpoint
+// subscriptions. Nothing reads this computer's logins or configs.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -379,7 +380,7 @@ snap = readFileSync(S2, 'utf8');
 t('DS-1696 AC4 a plan the table does not name is refused, naming the Go plans it knows', unchanged(subP(['plan', '6', 'Ultra']), '"Ultra" is not a plan the newest bench report\'s plan table names: choose one of Go, Go Plus') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1696 AC4 with no plan table, a plan is refused saying why', unchanged(sub(['plan', '6', 'Go']), 'desk knows no OpenCode Go plan yet: no bench report names a plan table') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1696 an account that is not an email is refused', unchanged(subP(['account', '6', 'ben']), '"ben" is not an email address') && readFileSync(S2, 'utf8') === snap, true);
-t('DS-1696 a Claude or Codex subscription takes neither by hand', unchanged(subP(['plan', '1', 'Go']), 'only an OpenCode Go subscription takes its plan by hand') && unchanged(subP(['account', '4', 'a@x.io']), 'only an OpenCode Go subscription takes its account by hand'), true);
+t('DS-1696 a Claude or Codex subscription takes neither by hand', unchanged(subP(['plan', '1', 'Go']), 'only an OpenCode Go subscription takes its plan by hand') && unchanged(subP(['account', '4', 'a@x.io']), 'only an API key subscription takes its account by hand'), true);
 t('DS-1696 both exit 4 in a worker, saying so', ['plan 6 Go', 'account 6 a@x.io'].every((c) => {
   const r = sub(c.split(' '), { DESK_USAGE_DIR: U2, DESK_AUTOPILOT_WORKER: '1' });
   return r.code === 4 && r.err === `desk-env subscription ${c.split(' ')[0]}: refused in an autopilot worker; this change is the user's to confirm.`;
@@ -413,6 +414,88 @@ t('DS-1277 a Claude subscription made the coding default takes it back from the 
 t('DS-1277 and the Go row is unused again', readFileSync(S2, 'utf8').includes('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `-` | `unused` |'), true);
 const pinGo = sub(['set', 'ai-agents', 'coding', '6']);
 t('DS-1277 a Go subscription is accepted as a repo\'s coding pin', `${pinGo.code} ${JSON.parse(run(['subscription', '--json'], { ...ENV, DESK_CONFIG: aiCfg }).out).name}`, '0 gmail');
+
+// ---- a repo's coding pin while the Claude login it codes on is at a usage limit. #2 is the default,
+// acme__studia-web follows it, acme__late is pinned to #1; c4 is a second folder on c2's account.
+signedIn('c4', 'b@x.io');
+{
+  const { noteLimit } = await import('../desk/bin/usage-probe.mjs');
+  const full = (...names) => {
+    for (const n of ['c1', 'c2']) rmSync(join(U, `probe.${n}.until`), { force: true });
+    for (const n of names) noteLimit({ tool: 'claude', name: n, configDir: join(H, '.claude-logins', n) }, { type: 'seven_day', resetsAt: Math.floor(Date.now() / 1000) + 3600 }, U);
+  };
+  const base = readFileSync(S2, 'utf8');
+  const web = (...args) => sub(['set', 'acme__studia-web', ...args]);
+  const late = (...args) => sub(['set', 'acme__late', ...args]);
+  const refusedFor = (r, name, stays) => r.code !== 0 && readFileSync(S2, 'utf8') === base && r.err.startsWith(`desk-env subscription set: claude ${name} is at the weekly usage limit until `)
+    && r.err.endsWith(` UTC, and desk does not rotate Claude logins around a usage limit: it stays ${stays} until then`);
+  const took = (r) => { const ok = `${r.code} ${readFileSync(S2, 'utf8') !== base}${r.code ? ` ${r.err}` : ''}`; writeFileSync(S2, base); return ok; };
+  full('c2');
+  t('with the default at its limit, a coding pin to another Claude account by number is refused', refusedFor(web('coding', '3'), 'c2', 'the default'), true);
+  t('and by email', refusedFor(web('c@x.io'), 'c2', 'the default'), true);
+  t('a reviews pin to another Claude account is allowed', took(web('reviews', '3')), '0 true');
+  t('a coding pin to Codex is allowed', took(web('coding', '4')), '0 true');
+  t('and to OpenCode Go', took(web('coding', '6')), '0 true');
+  t('and to the limited login itself, which moves nothing', took(web('coding', '2')), '0 true');
+  writeFileSync(S2, base.replace('| `claude` | `c3` | `~/.claude-logins/c3` | `c@x.io` |', '| `claude` | `c4` | `~/.claude-logins/c4` | `b@x.io` |'));
+  t('and to another folder on the same account', took(web('coding', '3')), '0 true');
+  t('a repo pinned to a login with room moves onto the limited default as before', took(late('coding', 'default')), '0 true');
+  full('c1');
+  t('with a repo\'s pinned login at its limit, unpinning it to the Claude default is refused', refusedFor(late('coding', 'default'), 'c1', 'acme__late\'s coding pin'), true);
+  t('and in the email form', refusedFor(late('default'), 'c1', 'acme__late\'s coding pin'), true);
+  t('and a pin to a third account by email', refusedFor(late('c@x.io'), 'c1', 'acme__late\'s coding pin'), true);
+  t('a repo on another login is free to move', took(web('coding', '3')), '0 true');
+  full();
+  t('with no limit, the pin moves as before', [took(web('coding', '3')), took(web('c@x.io')), took(late('coding', 'default')), took(late('default'))].join(), '0 true,0 true,0 true,0 true');
+}
+
+// ---- A fixture provider row in the table of endpoint subscriptions; its subscriptions list
+// with that row's label and are added under its key folder.
+const S4 = join(T, 'subscriptions-ds1763.md');
+writeFileSync(S4, `${['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `claude` | `default` | `~/.claude` | `default` |',
+  '| `test-provider` | `tp1` | `~/.config/desk/test-logins/tp1.key` | `unused` |'].join('\n')}\n`);
+const TP = { DESK_SUBSCRIPTIONS: S4, DESK_TEST_ENDPOINT_SUBSCRIPTIONS: JSON.stringify([{ kind: 'test-provider', label: 'Test Provider', short: 'Test', keys: 'test-logins' }]) };
+t('DS-1763 without the row, its subscription is left out', JSON.parse(run(['subscription', 'list', '--json'], { DESK_SUBSCRIPTIONS: S4 }).out).errors.some((e) => e.includes('tool "test-provider" is not one of')), true);
+const tpAdd = run(['subscription', 'add', 'test-provider', 'tp2'], TP);
+t('DS-1763 AC3 a subscription is added under the row\'s key folder', `${tpAdd.code} ${tpAdd.out.split('\n').at(-1)}`,
+  '0 #4 test-provider tp2: added. Put its API key in ~/.config/desk/test-logins/tp2.key, open to you only (chmod 600); desk never shows it.');
+const tpRows = JSON.parse(run(['subscription', 'list', '--json'], TP).out).subscriptions.filter((r) => r.kind === 'test-provider');
+t('DS-1763 AC3 both list, each with its key file in the row\'s key folder', tpRows.map((r) => `${r.n}:${r.name}:${r.folder}:${r.model}`).join(' '),
+  '2:tp1:~/.config/desk/test-logins/tp1.key:null 4:tp2:~/.config/desk/test-logins/tp2.key:null');
+const tpText = run(['subscription', 'list'], TP).out;
+t('DS-1763 AC3 the text list gives the row\'s label', /^2 +Test Provider +tp1 /m.test(tpText) && /^4 +Test Provider +tp2 /m.test(tpText), true);
+t('DS-1763 AC3 and where each reads its key', tpText.includes('Each Test Provider subscription reads its key from its Folder; desk never shows it.\n  #2 tp1: ~/.config/desk/test-logins/tp1.key\n  #4 tp2: ~/.config/desk/test-logins/tp2.key'), true);
+t('DS-1763 the file gains no OpenCode Go table for it', readFileSync(S4, 'utf8').includes('## OpenCode Go'), false);
+
+// Removing one endpoint kind leaves another kind on the same key file in place.
+const S5 = join(T, 'subscriptions-shared-key.md');
+writeFileSync(S5, `${['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `claude` | `default` | `~/.claude` | `default` |',
+  '| `opencode-go` | `go1` | `~/.config/desk/test-logins/shared.key` | `unused` |',
+  '| `test-provider` | `tp1` | `~/.config/desk/test-logins/shared.key` | `unused` |'].join('\n')}\n`);
+const SHARED_TP = { ...TP, DESK_SUBSCRIPTIONS: S5 };
+const sharedBefore = JSON.parse(run(['subscription', 'list', '--json'], SHARED_TP).out).subscriptions;
+const sharedN = sharedBefore.find((r) => r.kind === 'test-provider').n;
+const sharedRemove = run(['subscription', 'remove', String(sharedN)], SHARED_TP);
+const sharedAfter = JSON.parse(run(['subscription', 'list', '--json'], SHARED_TP).out).subscriptions;
+t('DS-1763 removing a fixture provider succeeds', sharedRemove.code, 0);
+t('DS-1763 removal leaves the OpenCode Go row on the shared key file', sharedAfter.some((r) => r.kind === 'opencode-go' && r.name === 'go1'), true);
+t('DS-1763 removal takes only the selected fixture provider', sharedAfter.some((r) => r.kind === 'test-provider'), false);
+
+// Reserved login kinds and duplicate endpoint kinds cannot change how subscription rows are read.
+const S6 = join(T, 'subscriptions-reserved-kinds.md');
+writeFileSync(S6, `${['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `claude` | `c1` | `~/.claude` | `default` |',
+  '| `codex` | `x1` | `~/.codex` | `unused` |', '| `test-provider` | `tp1` | `~/.config/desk/test-logins/tp1.key` | `unused` |'].join('\n')}\n`);
+const RESERVED_TP = { DESK_SUBSCRIPTIONS: S6, DESK_TEST_ENDPOINT_SUBSCRIPTIONS: JSON.stringify([
+  { kind: 'claude', label: 'Wrong Claude', short: 'Wrong', keys: 'wrong-claude' },
+  { kind: 'codex', label: 'Wrong Codex', short: 'Wrong', keys: 'wrong-codex' },
+  { kind: 'test-provider', label: 'Test Provider', short: 'Test', keys: 'test-logins' },
+  { kind: 'test-provider', label: 'Duplicate Provider', short: 'Duplicate', keys: 'duplicate-logins' },
+]) };
+const reservedRows = JSON.parse(run(['subscription', 'list', '--json'], RESERVED_TP).out).subscriptions;
+t('DS-1763 a test row cannot reclassify a Claude login', reservedRows.find((r) => r.name === 'c1')?.folder, '~/.claude');
+t('DS-1763 a test row cannot reclassify a Codex login', reservedRows.find((r) => r.name === 'x1')?.folder, '~/.codex');
+const reservedText = run(['subscription', 'list'], RESERVED_TP).out;
+t('DS-1763 a duplicate test kind keeps the first row', reservedText.includes('Test Provider') && !reservedText.includes('Duplicate Provider'), true);
 
 // ---- the template
 const TEMPLATE = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');

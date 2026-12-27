@@ -83,8 +83,8 @@ node ~/.claude/desk/bin/needs-you.mjs record <repo> <TICKET> <action> "<text>"
 node ~/.claude/desk/bin/needs-you.mjs record <repo> <TICKET> override <id> "<choice>"
 ```
 
-Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `override`, `move`, `reply`, `accept` and
-`promote`.
+Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `override`, `move`, `reply`, `accept`,
+`promote` and `approve <login>`.
 
 - **`MESSAGE <name>: <text>`** on the next line: a live session runs that batch, so the ticket was
   answered but not requeued. `SendMessage` that text to the session named `<name>`. If unreachable,
@@ -98,7 +98,7 @@ Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `overrid
 - **`waiting`**: as `not-now`, until the PR gets an approval or its head moves.
 - **A refusal** (exit 11): show the line; offer to answer differently or skip it.
 
-Never run `queue.mjs`, `answer.mjs` or `digest.mjs` yourself, or edit a queue: `record` does.
+Never run `queue.mjs`, `answer.mjs` or `digest.mjs`, or edit a queue: `record` does.
 
 An answer by number ("3: done"): read `references/groups.md`.
 
