@@ -2000,7 +2000,7 @@ export function reviewFix(t, review, opts = {}) {
   const diagnosed = diagnosedIn(done);
   const stuckAfter = (why, left, found) => (diagnosed
     ? { call: 'stuck', act: 'settle', why: `${why}${diagnosed.head ? ` (after the diagnosis try at ${String(diagnosed.head).slice(0, 12)})` : ' (after the diagnosis try)'}${lastSaid(t, 'diagnosis')}` }
-    : diagnosisFix(review, { why, left, findings: withChecks(found, checks), verdict: v, lists: listsOf(allGaps.filter((g) => !persons(g))) }));
+    : diagnosisFix(review, { why, left, findings: withChecks(found, checks), verdict: v, lists: listsOf([...allGaps.filter((g) => !persons(g)), ...taken.map((x) => x.gap)]) }));
   // Under the progress budget its tries are the budget's, not REVIEW_TRIES_CEILING's or FIX_TRIES_MAX's.
   const budget = budgetOn(t);
   // The review's findings: its body's, then each inline one the body does not list at its file:line.

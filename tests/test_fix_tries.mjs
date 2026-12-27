@@ -526,6 +526,9 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   const spentTries = [1, 2].map((n) => ({ try: n, head: `${n}`.repeat(40), kind: 'review', gaps: [EVERY] }));
   const undiagnosed = fixOf(withList([LIST]), {}, spentTries);
   t('DS-2056 AC2 AC5 so do the diagnosis try\'s brief and task', `${undiagnosed?.fix?.kind} ${briefOf(undiagnosed).includes('  - src/b.mjs:9 (in a retry)')} ${fixTask(tk({ fix: undiagnosed.fix })).includes('then each place of each gap, fixed or why it does not apply>')}`, 'diagnosis true true');
+  const TAKEN = `PERSON'S CALL · ${EVERY}. Recommended: split it to the already-filed follow-up`;
+  const outlasted = fixOf(withList([LIST], personBody(1, `- ${TAKEN}`)), {}, spentTries.map(({ gaps, ...x }) => ({ ...x, taken: [{ gap: TAKEN, answer: 'split it to the already-filed follow-up' }] })));
+  t('DS-2056 AC2 and for a gap whose recommendation the tries carried out', `${outlasted?.fix?.kind} ${briefOf(outlasted).includes('  - src/b.mjs:9 (in a retry)')}`, 'diagnosis true');
 
   const unread = { 'an older review': old, 'an empty list': withList([]), 'a list with no places': withList([{ ...LIST, places: [] }]), 'a list with no search': withList([{ ...LIST, search: '' }]),
     'JSON cut short': withList('[{"gap":"AC1"]'), 'entries that are no list': withList([null, 'AC1', { ...LIST, places: 'src/a.mjs:4' }]), 'another criterion\'s list': withList([{ ...LIST, gap: 'AC11' }]), 'two lists for it': withList([LIST, LIST]) };

@@ -716,8 +716,7 @@ export function render(r) {
   if (t.accepted.length) lines.push(`<!-- desk-review:accepted v=1 gaps=${t.accepted.length} -->`)
   if (t.postMerge.length) lines.push(postMergeMarker(t.postMerge))
   lines.push(`<!-- desk-review:method v=1 fallback=${t.fallback.length} -->`)
-  // JSON with every ">" escaped, so no path can close the comment.
-  if (t.restsOn) lines.push(`<!-- desk-review:rests-on v=1 files=${JSON.stringify(t.restsOn).replace(/>/g, '\\u003e')} -->`)
+  if (t.restsOn) lines.push(`<!-- desk-review:rests-on v=1 files=${markerJson(t.restsOn)} -->`)
   if (t.targeted) lines.push(...targetedLines(t))
   if (t.range) lines.push(`Range read: ${t.range.why.replace(/`/g, "'")}`)
   // Last, so every line a gate or test reads by its place keeps it.
@@ -735,15 +734,17 @@ function rangeName(t) {
   return `${RANGE_NAMES[t.range?.kind ?? 'fix']} ${from}`
 }
 
-// The post-merge line: the count, then the items as JSON with every ">" escaped, so no step can close
-// the comment. desk/bin/undraft.mjs postMergeIn reads it back.
-const postMergeMarker = (items) => `<!-- desk-review:post-merge v=1 gaps=${items.length} items=${JSON.stringify(items).replace(/>/g, '\\u003e')} -->`
-// The checks line: each counted finding with its check or semantic, as JSON with every ">" escaped.
-// desk/bin/fix-tries.mjs reviewChecks reads it back.
-const checksMarker = (items) => `<!-- desk-review:checks v=1 findings=${items.length} items=${JSON.stringify(items).replace(/>/g, '\\u003e')} -->`
-// The places line: each listed gap's search and places, as JSON with every ">" escaped.
-// desk/bin/fix-tries.mjs reviewPlaces reads it back.
-const placesMarker = (items) => `<!-- desk-review:places v=1 gaps=${items.length} items=${JSON.stringify(items).replace(/>/g, '\\u003e')} -->`
+// JSON for a marker line, with every ">" escaped, so nothing in it can close the comment.
+const markerJson = (x) => JSON.stringify(x).replace(/>/g, '\\u003e')
+// A marker line holding a list: how many `counted` it has, then the items.
+const itemsMarker = (name, counted, items) => `<!-- desk-review:${name} v=1 ${counted}=${items.length} items=${markerJson(items)} -->`
+// The post-merge line. desk/bin/undraft.mjs postMergeIn reads it back.
+const postMergeMarker = (items) => itemsMarker('post-merge', 'gaps', items)
+// The checks line: each counted finding with its check or semantic. desk/bin/fix-tries.mjs reviewChecks
+// reads it back.
+const checksMarker = (items) => itemsMarker('checks', 'findings', items)
+// The places line: each listed gap's search and places. desk/bin/fix-tries.mjs reviewPlaces reads it back.
+const placesMarker = (items) => itemsMarker('places', 'gaps', items)
 
 // What a targeted round re-read at this head and what it carried from the clean review it follows.
 const code = (p) => `\`${p.replace(/`/g, "'")}\``
