@@ -15,6 +15,7 @@ import {
   ADMIT_RETRY_MS,
   ADMIT_TRIES,
   CANDIDATES_EVERY_MS,
+  OUTSIDE_WHY,
   OWN_GAP_MS,
   OWN_WAIT_MS,
   OWN_WAIT_PREFIX,
@@ -791,6 +792,18 @@ esac
   const unnamed = readsOf({ issues: [mine('SV-202', 'Bug', 'P0')] });
   const late = list({ ...unnamed, placement, description: () => ({ ok: true, text: CLEAN, repository: 'web' }) });
   t('DS-1996 AC1 with the field\'s id unread, the ticket\'s own read leaves it out', [late.offered, late.left], [[], [{ key: 'SV-202', why: 'work in acme/web, which its Repository field names' }]]);
+  // The person's own whose summary holds an outside-work word, with the field's id unread.
+  const worded = (repository) => {
+    const i = mine('SV-203', 'Bug', 'P0');
+    const got = list({ ...readsOf({ issues: [{ ...i, fields: { ...i.fields, summary: 'Rotate the policy keys' } }] }),
+      placement: (n) => (n === 'other' ? { unknown: true } : placement(n)), description: () => ({ ok: true, text: CLEAN, repository }) });
+    return [got.offered.length, got.left];
+  };
+  t('DS-1996 AC1 with the field\'s id unread, another repo\'s ticket worded as outside work is left out naming that repo, and routed to nobody',
+    worded('web'), [0, [{ key: 'SV-203', why: 'work in acme/web, which its Repository field names' }]]);
+  t('DS-1996 AC2 so is one whose field names no configured repo',
+    worded('other'), [0, [{ key: 'SV-203', why: 'work outside the repo: its Repository field, other, is no repo configured on this computer' }]]);
+  t('DS-1996 AC3 one with no Repository value is still routed as outside work', [worded(null)[1][0].own, worded(null)[1][0].why.startsWith(OUTSIDE_WHY)], [true, true]);
 }
 
 // The step's own needs-you items go once their reason has gone (settleSlotAsks), on the real asks file.

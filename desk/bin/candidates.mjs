@@ -353,8 +353,12 @@ export function listCandidates({ project, priority, person = null, handle = null
       let why = leftOut(i, ctx, { own: mine });
       // A word like "policy" can name a page in the repo: one whose description names repo files, or
       // whose Repository field names this repo, is repo work whatever its summary says.
-      if (why?.startsWith(OUTSIDE_WHY) && repoWorkOf(describe(i.key), { ownRepo: (r) => reads.ownRepo?.(r) ?? false, files: repoFiles })) {
-        why = leftOut(i, ctx, { own: mine, repoWork: true });
+      if (why?.startsWith(OUTSIDE_WHY)) {
+        const d = describe(i.key);
+        if (repoWorkOf(d, { ownRepo: (r) => reads.ownRepo?.(r) ?? false, files: repoFiles })) why = leftOut(i, ctx, { own: mine, repoWork: true });
+        // The search shows no Repository field where its id could not be read: the ticket's own read does,
+        // so another repo's is not routed to anyone.
+        else why = (d?.ok && repoLeftOut(d.repository, reads.placement)) || why;
       }
       if (!why) {
         if (open === undefined) open = reads.openPrs();
