@@ -262,7 +262,13 @@ for how in refused limit other; do
   STUB_ONLY=sonnet STUB_CLAUDE=$how STUB_RESET=$RESET tri "${ONE[0]}"
   check "DS-2061 AC6: Sonnet that cannot start ($how) leaves the configured model's record, saying so, and no hold on the route" \
     '[ $rc -eq 0 ] && [ "$(rec -c "[.summary, .lane_model.used, .model_calls]")" = "[\"by opus\",\"opus\",2]" ] && [[ "$(rec .lane_model.why)" == "sonnet did not answer: "* ]] && [ ! -f "$HOLD" ]'
+  [ "$how" != limit ] || cp "$T/state/triage/${ONE[0]}.log" "$T/limit.log"
 done
+# desk-q's reading of that log as it stood while the configured model ran, and of the same log had the triage stopped there.
+mkdir -p "$T/seen"; sed '/desk_triage_goes_on/q' "$T/limit.log" > "$T/seen/on.log"; sed '/desk_triage_goes_on/,$d' "$T/limit.log" > "$T/seen/stopped.log"
+out=$(node --input-type=module -e 'const { readTriageLogs } = await import(process.argv[2]);
+  console.log(JSON.stringify(Object.fromEntries(readTriageLogs(process.argv[3]).map((l) => [l.key, l.end?.limit ?? null]))));' x "$B/desk-q-seen.mjs" "$T/seen" 2>&1)
+check "DS-2061: after Sonnet's usage limit desk-q reads the triage as running, not as waiting for the limit" '[ "$(jq -c "[.on, .stopped]" <<< "$out")" = "[null,true]" ]'
 STUB_ONLY=opus STUB_CLAUDE=limit STUB_RESET=$RESET tri "${BOTH[0]}"
 check "DS-2061 AC6: a comparison stopped at a usage limit is exit 3, as any triage call is" '[ $rc -eq 3 ] && [[ "$out" == *"USAGE LIMIT: ${BOTH[0]}"* ]] && [ ! -f "$REC" ]'
 STUB_ONLY=opus STUB_ONLY_LANE=Z tri "${BOTH[0]}"

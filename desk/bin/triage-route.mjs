@@ -15,7 +15,7 @@ import { claudeModel, otherModel } from './claude-policy.mjs';
 import { codexReading, reviewCallEvidence } from './codex-usage.mjs';
 import { claudeTriageCall, claudeTriageRoute, claudeTriageUsage } from './triage-claude.mjs';
 import { noteRouteResolved, noteTriageHold, routeFault } from './triage-hold.mjs';
-import { keepFresh, logCall, logLimit } from './triage-log.mjs';
+import { keepFresh, logCall, logGoesOn, logLimit } from './triage-log.mjs';
 import { profileFault, triageProfile } from './triage-profile.mjs';
 import { resetText } from './usage-limit.mjs';
 import { configuredRoute, nativeConfig } from './worker-policy.mjs';
@@ -180,7 +180,7 @@ export async function claudeTry(route, model, prompt, timeout) {
     const { message, limit, ran } = await claudeTriageCall({ ...route, model }, prompt, timeout);
     if (limit) return { why: limit.why };
     return otherModel(ran, claudeModel(model)) ? { why: `it ran on ${ran.join(', ') || 'a model it did not name'}` } : { message, ran };
-  } catch (e) { return { why: e.message }; } finally { stopTouching(); }
+  } catch (e) { return { why: e.message }; } finally { stopTouching(); logGoesOn(); }
 }
 
 // A failed call or route, as triage.sh reads it from the log: a usage limit's line and exit 3, else a FAIL line.
