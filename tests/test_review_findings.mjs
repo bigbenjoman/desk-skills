@@ -224,6 +224,41 @@ t('DS-1438 a round whose only open findings are in shadow reads clean', render(s
 t('DS-1438 the recorder keeps a round\'s shadow counts', JSON.stringify(parseFindings(JSON.stringify(ml)).line).includes('"shadow_confirmed":2,"shadow_missed":1'), true)
 t('DS-1438 the recorder refuses more misses than confirmed findings', parseFindings(JSON.stringify({ ...ml, shadow_missed: 3 })).why, 'shadow_confirmed and shadow_missed must be whole numbers, missed no more than confirmed')
 
+// ---- DS-2040: what a smaller panel would have missed, on a round where the whole panel ran
+{
+  const panel = { kept: ['correctness', 'codex'], left_out: ['api', 'simplicity'] }
+  const ROUND = { round: 2, since: PREV, seats: [seat('correctness'), seat('codex', 'codex'), seat('api'), seat('simplicity')] }
+  const cround = (findings, o = {}) => base({ ...ROUND, comparison: panel, findings, ...o })
+  const af = (o = {}) => f({ id: 'A1', seat: 'api', where: 'src/api.ts:40', ...o })
+  const cmp = (...a) => line(cround(...a), 'self').comparison
+  const missed = (...a) => cmp(...a).misses.map((m) => `${m.id}:${m.seats.join('+')}`).join()
+
+  const alone = [af({ title: 'drops the\ntenant filter' })]
+  t('AC4 a confirmed P1 only a left-out seat raised is recorded with its finding and seat', JSON.stringify(cmp(alone)),
+    JSON.stringify({ left_out: ['api', 'simplicity'], misses: [{ id: 'A1', seats: ['api'], severity: 'P1', where: 'src/api.ts:40', title: 'drops the tenant filter' }], incomplete: [] }))
+  t('AC3 the verdict and report are the same with or without the comparison', render(cround(alone)), render(base({ ...ROUND, findings: alone })))
+  t('AC3 and the left-out seat\'s P1 still blocks', /p0=0 p1=1 /.test(render(cround(alone))), true)
+  t('AC4 a P2, a rejected P1 and a kept seat\'s P1 are no miss', missed([af({ severity: 'P2' }), af({ id: 'A2', result: 'REJECTED' }), f()]), '')
+  t('AC4 one finding two left-out seats raised is one miss naming both', missed([af(), f({ id: 'S1', seat: 'simplicity', result: 'DUPLICATE', duplicate_of: 'A1' })]), 'A1:api+simplicity')
+  t('AC5 merged into a kept seat\'s finding', missed([f(), af({ result: 'DUPLICATE', duplicate_of: 'F1' })]), '')
+  t('AC5 or a kept seat\'s merged into it', missed([af(), f({ result: 'DUPLICATE', duplicate_of: 'A1' })]), '')
+  t('AC5 or left unmerged on the same line', missed([af(), f({ where: 'src/api.ts:40' })]), '')
+  t('AC5 another finding a line away is its own, so still a miss', missed([af(), f({ where: 'src/api.ts:41' })]), 'A1:api')
+  t('AC5 one the refuter rejected from the kept seat would not have stood, so still a miss', missed([af(), f({ where: 'src/api.ts:40', result: 'REJECTED' })]), 'A1:api')
+  const died = { seats: [seat('correctness'), { ...seat('codex', 'codex'), status: 'died' }, seat('api')] }
+  t('AC6 a seat that died, or that never ran, makes it incomplete', cmp([], died).incomplete.join(), 'codex died,simplicity did not run')
+  t('AC6 so does a finding never refuted, a P2 included, and one merged into it', cmp([af({ severity: 'P2', result: 'UNREFUTED', refuted_by: undefined }), f({ result: 'DUPLICATE', duplicate_of: 'A1' })]).incomplete.join(), 'A1 was not refuted,F1 was not refuted')
+  t('AC6 an unproven premise and a missing anchor do not', cmp([af({ severity: 'PREMISE', result: undefined, refuted_by: undefined }), f(noAnchor())]).incomplete.length, 0)
+  t('a round with no comparison records none', 'comparison' in line(base(), 'self'), false)
+  t('a comparison on round 1 is refused', refused(() => line(base({ comparison: panel }), 'self')), 'comparison is for round 2 on, as desk-env seats prints it')
+  t('a seat in neither list is refused', /^seat security is in neither/.test(refused(() => line(cround([], { seats: [...ROUND.seats, seat('security')] }), 'self'))), true)
+  t('a seat in shadow is refused', /^seat api ran in shadow/.test(refused(() => line(cround([], { seats: [seat('correctness'), { ...seat('api'), status: 'shadow' }] }), 'self'))), true)
+  harvest('DS-2040', findingsLine(cround(alone), 'self'))
+  t('the pass records it', JSON.stringify(jsonl(findingsPath(dir, 'DS-2040'))[0]?.comparison), JSON.stringify(cmp(alone)))
+  const garbled = parseFindings(marker({ round: 2, comparison: { left_out: ['api'], misses: 'none', incomplete: [] } }).replace(/^AUTOPILOT_FINDINGS: /, ''))
+  t('a garbled comparison is left out, and the round keeps its line', [garbled.ok, 'comparison' in garbled.line].join(), 'true,false')
+}
+
 // ---- the CLI
 const results = join(dir, 'results.json')
 writeFileSync(results, JSON.stringify(ac1))
