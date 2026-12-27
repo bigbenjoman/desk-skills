@@ -152,7 +152,9 @@ t('a second round\'s cost and tokens add up', [of('haiku')[0].cost, of('haiku')[
 const before = calls.length;
 r = run('run', '--out', out, ...arms, '--max-budget-usd', '1', '--total-budget-usd', '50', '--seed', '1');
 t('a stopped trial carries on: a written run is reused', [r.status, readFileSync(log, 'utf8').trim().split('\n').length].join(), `0,${before}`);
-t('a Claude arm on Fable is refused before any call', /not opus, sonnet or haiku/.test(run('run', '--out', out, '--activity', 'refutation', '--arm', 'f=claude-fable-5-2', '--max-budget-usd', '1').stderr), true);
+for (const [arm, why] of [['f=claude-fable-5-2', 'is Fable'], ['x=model-x', 'is of no family'], ['none', 'names no model']]) {
+  t(`a Claude arm that ${why} is refused before any call`, run('run', '--out', out, '--activity', 'refutation', '--arm', arm, '--max-budget-usd', '1').stderr.includes(why) && readFileSync(log, 'utf8').trim().split('\n').length === before, true);
+}
 
 const blind = spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'bench-blind.mjs'), 'export', '--tasks', join(out, 'refutation', 'tasks.json'), '--out', join(out, 'refutation')], { cwd: repo, encoding: 'utf8', env });
 const sheetText = existsSync(join(out, 'refutation', 'blind', 'sheets', 'r1.md')) ? readFileSync(join(out, 'refutation', 'blind', 'sheets', 'r1.md'), 'utf8') : blind.stderr;
