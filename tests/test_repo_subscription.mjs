@@ -380,7 +380,7 @@ snap = readFileSync(S2, 'utf8');
 t('DS-1696 AC4 a plan the table does not name is refused, naming the Go plans it knows', unchanged(subP(['plan', '6', 'Ultra']), '"Ultra" is not a plan the newest bench report\'s plan table names: choose one of Go, Go Plus') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1696 AC4 with no plan table, a plan is refused saying why', unchanged(sub(['plan', '6', 'Go']), 'desk knows no OpenCode Go plan yet: no bench report names a plan table') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1696 an account that is not an email is refused', unchanged(subP(['account', '6', 'ben']), '"ben" is not an email address') && readFileSync(S2, 'utf8') === snap, true);
-t('DS-1696 a Claude or Codex subscription takes neither by hand', unchanged(subP(['plan', '1', 'Go']), 'only an OpenCode Go subscription takes its plan by hand') && unchanged(subP(['account', '4', 'a@x.io']), 'only an OpenCode Go subscription takes its account by hand'), true);
+t('DS-1696 a Claude or Codex subscription takes neither by hand', unchanged(subP(['plan', '1', 'Go']), 'only an OpenCode Go subscription takes its plan by hand') && unchanged(subP(['account', '4', 'a@x.io']), 'only an API key subscription takes its account by hand'), true);
 t('DS-1696 both exit 4 in a worker, saying so', ['plan 6 Go', 'account 6 a@x.io'].every((c) => {
   const r = sub(c.split(' '), { DESK_USAGE_DIR: U2, DESK_AUTOPILOT_WORKER: '1' });
   return r.code === 4 && r.err === `desk-env subscription ${c.split(' ')[0]}: refused in an autopilot worker; this change is the user's to confirm.`;
@@ -414,6 +414,40 @@ t('DS-1277 a Claude subscription made the coding default takes it back from the 
 t('DS-1277 and the Go row is unused again', readFileSync(S2, 'utf8').includes('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `-` | `unused` |'), true);
 const pinGo = sub(['set', 'ai-agents', 'coding', '6']);
 t('DS-1277 a Go subscription is accepted as a repo\'s coding pin', `${pinGo.code} ${JSON.parse(run(['subscription', '--json'], { ...ENV, DESK_CONFIG: aiCfg }).out).name}`, '0 gmail');
+
+// ---- a repo's coding pin while the Claude login it codes on is at a usage limit. #2 is the default,
+// acme__studia-web follows it, acme__late is pinned to #1; c4 is a second folder on c2's account.
+signedIn('c4', 'b@x.io');
+{
+  const { noteLimit } = await import('../desk/bin/usage-probe.mjs');
+  const full = (...names) => {
+    for (const n of ['c1', 'c2']) rmSync(join(U, `probe.${n}.until`), { force: true });
+    for (const n of names) noteLimit({ tool: 'claude', name: n, configDir: join(H, '.claude-logins', n) }, { type: 'seven_day', resetsAt: Math.floor(Date.now() / 1000) + 3600 }, U);
+  };
+  const base = readFileSync(S2, 'utf8');
+  const web = (...args) => sub(['set', 'acme__studia-web', ...args]);
+  const late = (...args) => sub(['set', 'acme__late', ...args]);
+  const refusedFor = (r, name, stays) => r.code !== 0 && readFileSync(S2, 'utf8') === base && r.err.startsWith(`desk-env subscription set: claude ${name} is at the weekly usage limit until `)
+    && r.err.endsWith(` UTC, and desk does not rotate Claude logins around a usage limit: it stays ${stays} until then`);
+  const took = (r) => { const ok = `${r.code} ${readFileSync(S2, 'utf8') !== base}${r.code ? ` ${r.err}` : ''}`; writeFileSync(S2, base); return ok; };
+  full('c2');
+  t('with the default at its limit, a coding pin to another Claude account by number is refused', refusedFor(web('coding', '3'), 'c2', 'the default'), true);
+  t('and by email', refusedFor(web('c@x.io'), 'c2', 'the default'), true);
+  t('a reviews pin to another Claude account is allowed', took(web('reviews', '3')), '0 true');
+  t('a coding pin to Codex is allowed', took(web('coding', '4')), '0 true');
+  t('and to OpenCode Go', took(web('coding', '6')), '0 true');
+  t('and to the limited login itself, which moves nothing', took(web('coding', '2')), '0 true');
+  writeFileSync(S2, base.replace('| `claude` | `c3` | `~/.claude-logins/c3` | `c@x.io` |', '| `claude` | `c4` | `~/.claude-logins/c4` | `b@x.io` |'));
+  t('and to another folder on the same account', took(web('coding', '3')), '0 true');
+  t('a repo pinned to a login with room moves onto the limited default as before', took(late('coding', 'default')), '0 true');
+  full('c1');
+  t('with a repo\'s pinned login at its limit, unpinning it to the Claude default is refused', refusedFor(late('coding', 'default'), 'c1', 'acme__late\'s coding pin'), true);
+  t('and in the email form', refusedFor(late('default'), 'c1', 'acme__late\'s coding pin'), true);
+  t('and a pin to a third account by email', refusedFor(late('c@x.io'), 'c1', 'acme__late\'s coding pin'), true);
+  t('a repo on another login is free to move', took(web('coding', '3')), '0 true');
+  full();
+  t('with no limit, the pin moves as before', [took(web('coding', '3')), took(web('c@x.io')), took(late('coding', 'default')), took(late('default'))].join(), '0 true,0 true,0 true,0 true');
+}
 
 // ---- A fixture provider row in the table of endpoint subscriptions; its subscriptions list
 // with that row's label and are added under its key folder.

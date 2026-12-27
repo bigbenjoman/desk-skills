@@ -54,7 +54,7 @@ export const REASONS = [
   // started
   'started',
   // what holds every spawn on this computer (the causes pass/report.mjs heldHoldOf reads, memory harm as memory)
-  'usage', 'pacing', 'memory', 'load', 'lock', 'maintenance', 'budget', 'config', 'health', 'spawn-hold', 'github-budget', 'base', 'environment',
+  'usage', 'pacing', 'memory', 'load', 'lock', 'maintenance', 'budget', 'config', 'health', 'spawn-hold', 'pool', 'github-budget', 'base', 'environment',
   // the slots
   'slots', 'machine-cap', 'repo-cap', 'cloud-slots', 'soft-deadline',
   // one ticket's own
@@ -100,6 +100,7 @@ const WHY_CODES = [
   [/test-lock queue/, 'test-lock'],
   [/upload/, 'upload'],
   [/read-only repo/, 'read-repos'],
+  [/shared account/, 'pool'],
   [/no login/, 'no-login'],
   [/to be archived|archived/, 'archive'],
   [/head could not be read/, 'archive'],
@@ -113,7 +114,7 @@ export function whyCode(why) {
 }
 
 // The outcome of a start after its `start` verdict (model-router-evidence.mjs launch outcomes, and what
-// pass/start-local.mjs resumeKilled and spawnHandoff return), as a verdict and a code.
+// pass/start-local.mjs resumeKilled, startFromCheckpoint and spawnHandoff return), as a verdict and a code.
 const LAUNCH = {
   spawned: ['started', 'started'],
   preflight_failed: ['refused', 'preflight'],
@@ -122,10 +123,16 @@ const LAUNCH = {
   parked: ['skipped', 'question'],
   memory_held: ['held', 'memory'],
   usage_limit: ['held', 'usage'],
+  own_limit: ['held', 'usage'],
+  pool_held: ['held', 'pool'],
+  writer_held: ['held', 'worktree'],
   env_outage: ['held', 'environment'],
   no_login: ['held', 'no-login'],
   not_recorded: ['held', 'not-recorded'],
 };
+// The outcomes that held a ticket for its own account, branch or recorded provider's limit alone, so the local slot its start took is
+// the next ticket's.
+const GIVES_SLOT_BACK = new Set(['pool_held', 'writer_held', 'own_limit']);
 export function launchOutcome(outcome) {
   const [verdict, reason] = LAUNCH[outcome] ?? ['held', 'unknown'];
   return { verdict, reason, ...(LAUNCH[outcome] ? {} : { hold: scrub(outcome) }) };
@@ -253,7 +260,8 @@ export function appendPassDecisions(state, build, { append = appendFileSync } = 
 //   started(key)           whether the ticket was recorded running this pass (a cloud start returns nothing)
 //   holds()                { spawnHeld, memory, maintenance, lock }: what holds every spawn this pass
 //   rooms()                { machine, repo, memory, load }: the free worker slots each limit left, as
-//                          counted (`load` the load limit's, Infinity while it holds nothing)
+//                          counted (`load` the least of the load limit's and the room measured on the
+//                          computer, Infinity while neither holds anything)
 //   spawned()              the local starts so far, which the machine's and the repo's room are less
 //   loginName(t)           the name of the Claude login a ticket whose row names none runs on
 //   repoSub, repoLogin     what a fresh session draws on: the repo's subscription, and the Claude login of
@@ -286,7 +294,8 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
       return stop;
     },
     // How a start ended (launchOutcome): a resume's or a handoff's return, or a local start's launch outcome.
-    launched(t, outcome) { decided(t, launchOutcome(outcome)); },
+    //   -> whether the slot it took goes back to the pass
+    launched(t, outcome) { decided(t, launchOutcome(outcome)); return GIVES_SLOT_BACK.has(outcome); },
     // A cloud start returns nothing: it started where it was recorded running this pass.
     cloud(t) { decided(t, started(t.key) ? { ...launchOutcome('spawned'), cloud: true } : { verdict: 'held', reason: 'unknown', hold: 'its cloud start ended with no session started' }); },
     // A launch attempt whose end also records the start's outcome (notingEnd).

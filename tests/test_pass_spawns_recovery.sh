@@ -115,6 +115,51 @@ check "DS-1965 AC5 a park refused as the pass ends is that ticket's reason on th
   '[ "$(field RR-7 state)" = "\"triaged\"" ] && echo "$out" | grep -q "RR-7: queue write refused, not recorded — park" && echo "$out" | grep -q "why idle: .*RR-7: its queue write was refused, so its park was not recorded: the queue is locked by pid" && ! echo "$out" | grep -q "no reason recorded"'
 q set RR-7 state=done
 
+# ---- One slot, and a ticket that holds without starting: the slot goes to the next ticket --------------
+# SL-1's killed session left a process in its group, working outside its worktree; SL-3's handoff waits for a
+# run on its branch that holds a claim. Neither takes the batch's one slot from a fresh ticket.
+SLQ="$DESK_QUEUE" SLS="$DESK_AUTOPILOT_STATE"
+export DESK_QUEUE="$T/queue-sl.json" DESK_AUTOPILOT_STATE="$T/state-sl"; mkdir -p "$T/state-sl/logs" "$T/state-sl/tickets" "$T/state-sl/handoffs" "$T/state-sl/workers"
+: > "$T/rr-spawns"; q init sl; q set-batch concurrency=1
+sl_config(){ { cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | `2 / 3` | `%s` |\n| Independent activity during a hold | `off` | `on` |\n' "$1"; } > "$T/config-sl.md"; }
+sl_config '1 / 3'
+sl_pass(){ out=$(DESK_CONFIG="$T/config-sl.md" node "$B/pass.mjs" 2>&1); }
+# sl_claim <state> <branch>: the claims this computer holds, one, of a run in this repo.
+sl_claim(){ mkdir -p "$HOME/.desk-autopilot/machine/claims"; node -e 'const [f, state, branch, dir] = process.argv.slice(1); const at = (ms) => new Date(Date.now() + ms).toISOString();
+  require("fs").writeFileSync(f, JSON.stringify({ v: 1, epoch: 1, claims: [{ id: "C-1", epoch: 1, repo: "acme/widgets", repo_dir: dir, branch, ticket: "SL-9", activity: "review", head: "a".repeat(40), revision: "7", pr: null, session: "sid-claim",
+    worktree: "/", runs: "/none", pool: null, debit: {}, slots: { process: 1, test: 0 }, read_only: true, state, owner: { pid: 1, start: "x" }, group: null, reserved_at: at(-1000), expires_at: at(3600000), acked_at: at(-1000), why: null,
+    ...(state === "ended" ? { ended_at: at(0), outcome: "done", spend: {} } : {}) }] }))' "$HOME/.desk-autopilot/machine/claims/claims.json" "$1" "$2" "$T/desk/repos/acme__widgets"; }
+git -C "$T/repo" worktree add -q -b fix/SL-1 "$T/wt/SL-1"
+( cd / && perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' bash -c 'sleep 300 >/dev/null 2>&1 & echo "$$ $!" > "$0"' "$T/sl-left" )
+read -r SLGROUP SLCHILD < "$T/sl-left"; echo "$SLGROUP sess-sl1" > "$T/state-sl/workers/SL-1.pid"
+q add SL-1; q set SL-1 state=triaged lane=A branch=fix/SL-1 "worktree=$T/wt/SL-1" session_id=sess-sl1 resume=pending resume_why=x
+q add SL-2; q set SL-2 state=triaged lane=A branch=fix/SL-2
+sl_pass
+check "a resume held for its last session's leftover process takes no slot: the fresh ticket after it starts" \
+  '[ "$(spawns_of SL-1)" = 0 ] && [ "$(field SL-1 resume)" = "\"pending\"" ] && [ "$(spawns_of SL-2)" = 1 ] && [ "$(field SL-2 state)" = "\"running\"" ]'
+check "and the pass names the process that holds it" 'echo "$out" | grep -qF "SL-1: WORKTREE IN USE" && echo "$out" | grep -qF "pid $SLCHILD is left in process group $SLGROUP"'
+kill "$SLCHILD"; q set SL-2 state=done session_id=null
+sl_pass
+check "with that process gone it resumes, and its worktree hold is dropped" 'grep -qx "SL-1 resume=yes stage=" "$T/rr-spawns" && [ "$(field SL-1 worktree_busy)" = null ]'
+q set SL-1 state=done session_id=null
+git -C "$T/repo" worktree add -q -b fix/SL-3 "$T/wt/SL-3"
+q add SL-3; q set SL-3 state=triaged lane=A branch=fix/SL-3 "worktree=$T/wt/SL-3" handoff=pending handoff_stage=4b; hfile SL-3 4b "typecheck: pass"
+q add SL-4; q set SL-4 state=triaged lane=A branch=fix/SL-4
+sl_claim running fix/SL-3; sl_pass
+check "a handoff held as it starts gives its slot back: the fresh ticket after it starts" \
+  'echo "$out" | grep -qF "SL-3: its independent review at" && [ "$(spawns_of SL-3)" = 0 ] && [ "$(field SL-3 handoff)" = "\"pending\"" ] && [ "$(spawns_of SL-4)" = 1 ]'
+q set SL-4 state=done session_id=null; sl_pass
+check "with nothing else to start, the why-idle line gives that handoff its reason" 'echo "$out" | grep -q "why idle: .*SL-3: " && ! echo "$out" | grep -q "no reason recorded"'
+q set SL-3 state=done
+# A claimed run fills one of the repo's workers: with it and batch X-1's one, a cap of two leaves no room.
+sl_config '1 / 2'; q add SL-5; q set SL-5 state=triaged lane=A branch=fix/SL-5
+sl_claim running fix/SL-9; sl_pass
+check "a claimed run counts against the worker cap" '[ "$(spawns_of SL-5)" = 0 ] && [ "$(field SL-5 state)" = "\"triaged\"" ]'
+sl_claim ended fix/SL-9; sl_pass
+check "and once its claim ends the ticket starts" '[ "$(spawns_of SL-5)" = 1 ]'
+rm -rf "$HOME/.desk-autopilot/machine/claims"
+export DESK_QUEUE="$SLQ" DESK_AUTOPILOT_STATE="$SLS"
+
 # ---- DS-662: a deep test lock queue holds new workers and resumes into Stage 4 ------------------------
 # The ps stub prints $T/ps.out: two wrappers wait on the test lock with no profile (1 slot x 2), one
 # from another repo; a third holds it. Every other suite runs its passes with the gate off (run.sh).
@@ -444,6 +489,44 @@ check "DS-1914 AC2 the report and the record desk-q reads give the load, the cor
 ld_sample 0 20; ld_pass
 check "DS-1914 AC4 a new sample under the limit: the next pass starts both" '[ "$(spawns_of LD-1)" = 1 ] && [ "$(spawns_of LD-2)" = 1 ]'
 for k in LD-1 LD-2; do q set "$k" state=done session_id=null; done
+# With host-reserve-gb set, a computer whose memory, swap or disk cannot be read, or whose swap
+# grows, starts nothing and leaves the sibling batch's X-9 running; once clear it starts one worker, not
+# both. An account the profile gives another computer starts nothing here either.
+hp_machine(){ printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `8 / 8` | test |\n%s\n' "$1" > "$T/machine-hp.md"; }
+hp_machine '| `host-reserve-gb` | `8` | test |'
+mkdir -p "$T/leases-hp"
+hp_samples(){ node -e 'const [f, ...swap] = process.argv.slice(1); require("fs").writeFileSync(f, swap.map((s, i) => `${JSON.stringify({ at: new Date(Date.now() - (swap.length - i) * 4 * 60e3).toISOString(), load_1m: 1, cores: 18, mem_avail_gb: 60, swap_used_gb: +s, disk_free_gb: 500, workers: 1, trees_gb: [1] })}\n`).join(""))' "$T/leases-hp/load.jsonl" "$@"; }
+hp_pass(){ out=$(AUTOPILOT_MACHINE_LOAD=on DESK_LEASE_DIR="$T/leases-hp" DESK_MACHINE="$T/machine-hp.md" node "$B/pass.mjs" 2>&1); }
+hp_spawns(){ echo $(( $(spawns_of HP-1) + $(spawns_of HP-2) )); }
+for k in HP-1 HP-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+hp_pass
+check "DS-1894 AC2 with no reading of the computer, nothing starts and the running worker is left" \
+  '[ "$(hp_spawns)" = 0 ] && [ "$(x1field X-9 state)" = "\"running\"" ] && echo "$out" | grep -qF "host pressure: unknown, no sample in the last 15 minutes: no new local worker starts" && [ "$(bfield pass.hold.cause)" = "\"pressure\"" ]'
+hp_samples 1 4; hp_pass
+check "DS-1894 AC2 swap grew 3 GB: nothing starts, the budget drops under the one running, and it is left running" \
+  '[ "$(hp_spawns)" = 0 ] && [ "$(x1field X-9 state)" = "\"running\"" ] && [ "$(jq .budget "$T/leases-hp/host-pressure.json")" = 0 ] && echo "$out" | grep -qF "swap in use grew 3 GB to 4 GB"'
+hp_samples 4 4; hp_pass
+check "DS-1894 AC3 one clear reading gives no slot back" '[ "$(hp_spawns)" = 0 ] && [ "$(jq .budget "$T/leases-hp/host-pressure.json")" = 0 ]'
+node -e 'const fs = require("fs"), f = process.argv[1]; fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), budget: 1, clear_since: new Date(Date.now() - 16 * 60e3).toISOString() }))' "$T/leases-hp/host-pressure.json"
+hp_pass
+check "DS-1894 AC3 after 15 clear minutes one slot is back: one of the two starts, beside the one running" \
+  '[ "$(hp_spawns)" = 1 ] && [ "$(jq .budget "$T/leases-hp/host-pressure.json")" = 2 ]'
+for k in HP-1 HP-2; do q set "$k" state=done session_id=null; done
+q add HP-3; q set HP-3 state=triaged lane=A branch=fix/HP-3
+hp_machine '| `shared-accounts` | `pool@example.test until soon owner elsewhere` | test |'; hp_pass
+check "DS-1894 AC1 a shared account rule that does not show this computer owns the account starts nothing" \
+  '[ "$(spawns_of HP-3)" = 0 ] && echo "$out" | grep -qF "the shared account rule holds every spawn on this computer" && [ "$(bfield pass.hold.cause)" = "\"pool\"" ]'
+hp_machine '| `host-reserve-gb` | `8` | test |
+| `shared-accounts` | `pool@example.test` | test |'; hp_samples 4 4; hp_pass
+check "DS-1894 AC1 with capacity measured, a shared account with no owner named starts nothing until one is" \
+  '[ "$(spawns_of HP-3)" = 0 ] && [ "$(bfield pass.hold.cause)" = "\"pool\"" ]'
+# Rolling both rows back gives a waiting ticket its start again, but not one held for its own reason.
+q add HP-4; q set HP-4 state=triaged lane=A branch=fix/HP-4; q park HP-4 "its result is not verified"
+hp_machine ''; hp_pass
+check "DS-1894 with both rows off again, it starts as before" '[ "$(spawns_of HP-3)" = 1 ]'
+check "DS-1894 and unverified work stays held" '[ "$(spawns_of HP-4)" = 0 ] && [ "$(field HP-4 state)" = "\"parked\"" ]'
+q set HP-4 state=done session_id=null
+q set HP-3 state=done session_id=null
 export DESK_QUEUE="$pu_prev"
 rm -f "$T/ps.out" "$T/lsof.out"
 rm "$T/desk/bin/queue.mjs"; ln -s "$B/queue.mjs" "$T/desk/bin/queue.mjs"

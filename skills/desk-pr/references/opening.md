@@ -105,6 +105,7 @@ mode merge`), the claim, the arming or merge and its record sit inside one hold 
 taken with the ledger check first (`merge-lease.mjs take … --owner claude`) and released once the
 arming call returns, or after the `merged` record, and on every other path out (a refused claim
 too): `desk-ticket` Stage 7 has the command, its timeout and what each exit means. With it `off`,
+the same `take` runs first, takes no lease, and still refuses a PR whose branch a run's claim holds; then
 arm or merge as before.
 
 **The title follows §5 PR title exactly** — the format (e.g. conventional commits

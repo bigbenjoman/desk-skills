@@ -20,7 +20,7 @@ const WORDS = [
   'costs detect', 'costs propose', 'costs write', 'costs show',
   'logins list', 'logins check', 'logins set', 'logins default', 'logins remove', 'logins pin', 'logins fee', 'logins migrate',
   'subscription', 'subscription list', 'subscription set', 'subscription default', 'subscription add', 'subscription remove',
-  'subscription models', 'subscription model', 'subscription plan', 'subscription account', 'subscription fallback', 'subscription cloud-trust',
+  'subscription models', 'subscription model', 'subscription plan', 'subscription account', 'subscription owner', 'subscription fallback', 'subscription cloud-trust',
   'lease', 'preview-slot', 'hold', 'hold off', 'hold status', 'tree-status', 'seats', 'promises',
 ];
 export const SUBCOMMANDS = Object.freeze(Object.fromEntries(WORDS.map((w) => [w, w])));

@@ -155,10 +155,19 @@ desk-env subscription model 6 opencode-go/kimi-k3.1-pro   # a benched model only
 desk-env subscription plan 6 "Go Plus"          # a plan the newest bench report's plan table names; sets its allowance
 desk-env subscription account 6 you@example.com # OpenCode gives a Go key no email or plan, so you record them
 desk-env subscription remove 8                  # its folder or key file is kept, and not read again
+desk-env subscription owner 2 work              # whose a Claude account is, work or personal (- for none)
 desk-env subscription add vercel-token-pass studia ~/.config/desk/vercel-token-pass.key   # checked with Vercel first
 desk-env subscription models 9                  # Token Pass's featured models
 desk-env subscription model 9 zai/glm-5.3       # one of them
 ```
+
+A Claude subscription's owner is its account's, so every folder signed in to one account shows the
+same owner. The machine profile's `login-owners` row says which owners this computer's repos may draw
+on, and until when: `desk-env machine set login-owners='owner=work owners=work,personal until=2027-01-04'`
+pools both owners until that day, and from it permits only this computer's own (`owner=`). A
+subscription with no owner is never permitted, and while the row is set needs-you names each one.
+`desk-env subscription list` and desk-q's Usage show each owner beside its account, and desk-q says
+when the pooling has ended. desk shows the rule only: it never picks a login by it.
 
 A Vercel AI Gateway Token Pass subscription is a Token Pass-scoped AI Gateway key (make one with
 `vercel ai-gateway api-keys create --token-pass`). `add` takes it only once Vercel does: a key Vercel
@@ -167,7 +176,9 @@ AI Gateway key, found by one one-token request for a model Token Pass does not s
 key is refused at no cost. `subscription list` shows each one's credit as Vercel's credits read gives
 it now, dollars left of the grant and the reset day, or `credit unknown` while Vercel cannot read the
 balance (never `$0`), and the daily quota snapshot records the same. Its models are Token Pass's
-featured ones, benched or not. A worker starts on it only for a model the repo's config §3
+featured ones, benched or not. Vercel gives its key no email either: with a `shared-accounts` entry
+another computer owns, record its account (`desk-env subscription account 9 you@example.com`), as desk
+starts nothing on an account it cannot tell from that one. A worker starts on it only for a model the repo's config §3
 `vercel-token-pass` row names (`<model> <region> zero-retention`); with the row `no` or unset, no repo
 content is sent to it. With the credit used up or under $5, new tickets of a repo pinned to it wait for
 the reset day, or, with `desk-env subscription fallback` on, start on the first provider in that order
