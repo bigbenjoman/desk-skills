@@ -82,7 +82,7 @@ const shipped = (r) => ({
 }[r.slug] ?? { rows: [], admissions: 0, errors: [], gaps: [] });
 
 // The view, on a fresh scratch machine each call. `levers` is every repo's levers row: `none` is board 2's
-// empty state (F), no repo enrolled.
+// empty state (F), no repo enrolled and nothing merged yet.
 export function sixWeeks({ levers = 'auto' } = {}) {
   const base = scratch('levers-fixture-');
   const configRoot = join(base, 'config');
@@ -97,7 +97,7 @@ export function sixWeeks({ levers = 'auto' } = {}) {
   w(join(root, DS, 'lever-evals.jsonl'), jsonl(evals));
   w(join(root, DS, 'levers.jsonl'), jsonl(log));
   w(join(root, DS, 'levers-evidence/evl_1.jsonl'), jsonl(rows));
-  const view = V.buildView({ root, configRoot, now: NOW, tz: 'UTC', generatedAt: NOW, changeLogs, shippedInputs: shipped });
+  const view = V.buildView({ root, configRoot, now: NOW, tz: 'UTC', generatedAt: NOW, changeLogs, shippedInputs: levers === 'none' ? () => shipped({}) : shipped });
   view.panels.merge_stages = { repos: [
     { name: 'ai-agents', prs: 1, stages: { desk: { n: 1, median: 40, p75: 40 }, merge: { n: 1, median: 30, p75: 30 } } },
     { name: 'desk-skills', prs: 66, stages: { desk: { n: 66, median: 138, p75: 330 }, undraft: { n: 60, median: 8, p75: 11 }, merge: { n: 66, median: 5, p75: 19 } }, outage: 0 }] };
