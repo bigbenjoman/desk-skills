@@ -64,9 +64,10 @@ export function classify(rows) {
   });
 }
 
-// One repo's rounds from `since` on (epoch ms), over its `batches` ({queue, state}, batches.mjs): each
-// kind's count, the dollars of those whose cost is known, and how many are not.
-export function repoRounds({ batches, since }) {
+// Every recorded round of a repo's `batches` ({queue, state}, batches.mjs) by ticket: Map key -> { rows, logs }.
+// `rows` are its rounds however old (findings.mjs roundRows), and `logs(since)` the worker logs its reviews
+// ran in, oldest first, less any last written before `since` (epoch ms).
+export function recordedRounds(batches) {
   const rows = new Map();
   const homes = new Map(); // key -> [{state, log}], `log` the key its worker's log is named by
   for (const { queue, state } of batches) {
@@ -80,13 +81,19 @@ export function repoRounds({ batches, since }) {
       if (q?.epic === key && q.base) homes.get(key).push({ state, log: baseFixKey(q.base) });
     }
   }
+  return new Map([...rows].map(([key, all]) => [key, { rows: all,
+    logs: (since) => homes.get(key).flatMap((h) => workerLogs(h.state, h.log, new Date(since).toISOString()).sort((a, b) => logRound(a) - logRound(b))) }]));
+}
+
+// One repo's rounds from `since` on (epoch ms), over its `batches`: each kind's count, the dollars of those
+// whose cost is known, and how many are not.
+export function repoRounds({ batches, since }) {
   const out = Object.fromEntries(['duplicate', 'unique', 'unknown'].map((k) => [k, { rounds: 0, usd: 0, uncosted: 0 }]));
-  for (const [key, all] of rows) {
-    const mine = classify(all).filter((r) => r.at >= since);
+  for (const { rows, logs } of recordedRounds(batches).values()) {
+    const mine = classify(rows).filter((r) => r.at >= since);
     if (!mine.length) continue;
     const costs = new Map();
-    const logs = homes.get(key).flatMap((h) => workerLogs(h.state, h.log, new Date(since).toISOString()).sort((a, b) => logRound(a) - logRound(b)));
-    for (const log of logs) {
+    for (const log of logs(since)) {
       let text;
       try { text = readLogFile(log); } catch { continue; /* its rounds' cost stays unknown */ }
       for (const [k, v] of roundCosts(text)) if (!costs.has(k)) costs.set(k, v);

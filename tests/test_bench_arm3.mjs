@@ -97,7 +97,7 @@ if (prompt === 'Reply with: ok') {
 }
 u.used += 0.001; fs.writeFileSync(process.env.STUB_USAGE, JSON.stringify(u));
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'claude', args: a, credential: process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN || null }) + '\\n');
-say({ type: 'system', subtype: 'init', model: 'claude-' + val('--model') + '-stub', ...(val('--effort') ? { effort: val('--effort') } : {}) });
+say({ type: 'system', subtype: 'init', model: 'claude-' + val('--model') + '-9-9', ...(val('--effort') ? { effort: val('--effort') } : {}) });
 if (prompt.includes('OVERAGE') && val('--model').includes('fable')) {
   say({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', overageStatus: 'allowed', isUsingOverage: true } });
   setInterval(() => {}, 1000);
@@ -208,15 +208,15 @@ let r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', out, '--seed'
 if (r.status !== 0) console.log(r.stderr);
 t('runs to completion', r.status, 0);
 const cx = calls('codex'), cl = calls('claude');
-t('AC1 each task runs once per side', `${cx.length} codex, ${cl.length} claude`, '4 codex, 0 claude');
+t('AC1 each task runs once per side', `${cx.length} codex, ${cl.length} claude`, '4 codex, 4 claude');
 const flag = (c, f) => c.args[c.args.indexOf(f) + 1];
 t('AC1 the Codex sides on Codex Sol at medium and at high', cx.map((c) => `${flag(c, '-m')}:${c.configs.find((v) => v.startsWith('model_reasoning_effort='))}`).sort().join(' '),
   `${CODEX_MODEL}:model_reasoning_effort="high" ${CODEX_MODEL}:model_reasoning_effort="high" ${CODEX_MODEL}:model_reasoning_effort="medium" ${CODEX_MODEL}:model_reasoning_effort="medium"`);
-t('DS-1856 each unqualified Claude arm is explicitly held',
-  JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).arm_stops.map((r) => r.arm).sort().join(), 'opus-medium,sonnet');
+t('DS-2004 AC1 the Claude sides start on Opus and on Sonnet', cl.map((c) => flag(c, '--model')).sort().join(), 'opus,opus,sonnet,sonnet');
+t('DS-2004 AC4 no side is stopped', JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).arm_stops, undefined);
 const res = results(out);
 const wts = Object.values(res).map((x) => x.dir);
-t('AC1 every side has its own run', new Set(wts).size, 4);
+t('AC1 every side has its own run', new Set(wts).size, 8);
 t('AC1 each Codex side in its own checkout', new Set(cx.map((c) => flag(c, '--cd'))).size, 4);
 t('AC2 Codex runs in the workspace-write sandbox', cx.every((c) => flag(c, '--sandbox') === 'workspace-write'), true);
 t('AC2 with no network and neither temporary folder writable', cx.every((c) => SANDBOX_CONFIG.every((s) => c.configs.includes(s))), true);
@@ -231,23 +231,24 @@ t('AC3 its tokens come from its own session log', JSON.stringify(fixHigh.tokens)
 t('AC3 and the log is kept beside the result', existsSync(join(fixHigh.dir, 'codex-session.jsonl')), true);
 t('AC3 the model and effort the log names', `${fixHigh.ran_at.model} ${fixHigh.ran_at.effort}`, `${CODEX_MODEL} high`);
 t('AC3 its quota points are the Codex weekly rise during the run', `${fixHigh.quota.account} ${fixHigh.quota.points}`, 'Codex login codex-home 2');
-t('DS-1856 no unqualified Claude result exists', res['fix.opus-medium'], undefined);
+t('DS-2004 AC4 each Claude side is scored, recording the model that ran', ['opus-medium', 'sonnet'].map((a) => `${res[`fix.${a}`].status} ${res[`nofix.${a}`].status} ${res[`fix.${a}`].ran_at.model}`).join(' | '),
+  'accepted rejected claude-opus-9-9 | accepted rejected claude-sonnet-9-9');
 t('AC4 the sandbox refusal is in the result', JSON.stringify(fixHigh.refusals.map((x) => x.output)), JSON.stringify(['bash: /etc/outside: Operation not permitted']));
 t('AC4 naming the call it refused', /echo x > \/etc\/outside/.test(fixHigh.refusals[0].call), true);
 t('AC4 and the run carries on to its own result', fixHigh.status, 'accepted');
-t('a Codex side spends none of the USD budget', JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).spent.toFixed(2), '0.00');
+t('only the Claude sides spend the USD budget', JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).spent.toFixed(2), '0.04');
 
 // AC5: the report, Claude and Codex on separate allowance lines.
 const joined = { arms: Object.fromEntries(ARMS.filter((a) => res[`fix.${a.name}`]).map((a) => [a.name, { scores: [{ task: 'fix', score: 3, at: res[`fix.${a.name}`].at }] }])) };
 const reportOf = () => renderReport({ out, run: loadRun(out), joined, baseline: { ok: false, why: 'none', path: 'x' } }).text;
 const report = reportOf();
 const row = (label, text = report) => text.split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ').slice(2).map((c) => c.replace(/ \|$/, '')).join(' / ');
-t('AC5 both native sides are reported and blocked arms are named', ['codex-high', 'codex-medium', 'opus-medium', 'sonnet', 'Arms stopped'].every((name) => report.includes(name)), true);
-t('AC5 accepted tasks', row('Tasks accepted, of tasks run'), '1 of 2');
-t('AC5 blind score', row('Mean blind score (1 to 5)'), '3.00 (1 scored)');
-t('AC5 tokens per accepted task', row('Median output tokens per accepted task'), '50');
-t('AC5 the Codex allowance on its own line', row('Codex quota points per accepted task (median), per account'), 'Codex login codex-home: 2');
-t('DS-1856 blocked Claude arms have no measured allowance', row('Claude quota points per accepted task (median), per account'), '—');
+t('AC5 every side is reported', ['codex-high', 'codex-medium', 'opus-medium', 'sonnet'].every((name) => report.includes(name)), true);
+t('AC5 accepted tasks', row('Tasks accepted, of tasks run'), '1 of 2 / 1 of 2 / 1 of 2 / 1 of 2');
+t('AC5 blind score', row('Mean blind score (1 to 5)'), Array(4).fill('3.00 (1 scored)').join(' / '));
+t('AC5 tokens per accepted task', row('Median output tokens per accepted task'), '50 / 50 / 20 / 20');
+t('AC5 the Codex allowance on its own line', row('Codex quota points per accepted task (median), per account'), 'Codex login codex-home: 2 / Codex login codex-home: 2 / — / —');
+t('AC5 and the Claude one on its own', row('Claude quota points per accepted task (median), per account'), '— / — / Claude login default: 0.1 / Claude login default: 0.1');
 
 // A Codex side sees none of the person's skills, its login stays reachable, and a stored result that
 // records no isolation is not comparable.
@@ -269,7 +270,7 @@ const oldExport = spawnSync(process.execPath, [join(dirname(SCRIPT), 'bench-blin
 t('DS-1558 AC2 and gets no blind sheet', `${oldExport.status} ${Object.values(JSON.parse(readFileSync(join(dir, 'blind-old', 'key.json'), 'utf8')).tasks.fix).find((x) => x.arm === 'codex-high').change}`, '0 false');
 r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', out, '--seed', '3'], { DESK_USAGE_DIR: join(dir, 'usage-again') });
 t('DS-1558 AC2 and the next bench runs it alone again', `${r.status} ${calls('codex').length} ${calls('claude').length} ${!!results(out)['fix.codex-high'].isolation}`, '0 1 0 true');
-t('DS-1558 AC2 whose score the replaced run\'s sheet does not give', row('Mean blind score (1 to 5)', reportOf()), 'not scored');
+t('DS-1558 AC2 whose score the replaced run\'s sheet does not give', row('Mean blind score (1 to 5)', reportOf()), `not scored / ${Array(3).fill('3.00 (1 scored)').join(' / ')}`);
 
 // A login that signs in again itself while a run refreshes its own copy keeps its own.
 process.env.DESK_USAGE_DIR = join(dir, 'usage');
@@ -301,8 +302,8 @@ const uruns = Object.fromEntries(ures.tasks[0].runs.map((x) => [x.arm, x]));
 t('DS-1481 AC4 no Codex call ran', calls('codex').length, 0);
 t('DS-1481 AC4 each Codex side is not run, naming its model and the models the login offers', ['codex-medium', 'codex-high'].map((a) => `${uruns[a].status}: ${uruns[a].why}`).join(' | '),
   ['codex-medium', 'codex-high'].map((a) => `not run: stopped: bench arm ${a}'s model ${CODEX_MODEL} is not in this Codex login's catalog (${join(codexHome, 'models_cache.json')}), which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review`).join(' | '));
-t('DS-1481 AC4 the bench goes on with its other sides', [r.status, uruns['opus-medium'].status, uruns.sonnet.status].join(), '0,not run,not run');
-t('DS-1481 AC4 run.json records each stop', ures.arm_stops.map((s) => s.arm).sort().join(), 'codex-high,codex-medium,opus-medium,sonnet');
+t('DS-1481 AC4 the bench goes on with its other sides', [r.status, uruns['opus-medium'].status, uruns.sonnet.status].join(), '0,rejected,rejected');
+t('DS-1481 AC4 run.json records each stop', ures.arm_stops.map((s) => s.arm).sort().join(), 'codex-high,codex-medium');
 writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: CODEX_MODEL }] }));
 
 // The Fable side and the usage-credit gate.

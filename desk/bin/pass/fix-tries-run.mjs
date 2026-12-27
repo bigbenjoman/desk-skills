@@ -321,6 +321,13 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     ctx.stuckWaits.push({ key: t.key, cause: 'base red' });
     return;
   }
+  // Held only on checks the batch's promotion PR fails too, it waits on that PR's check try, or on the
+  // person's one line for that PR (pass.mjs promotionChecksStep).
+  if (c.call === 'held' && !c.label && (!c.theirs?.length || apart) && heldOn.length && heldOn.every((x) => ctx.promotionHolds?.includes(x))) {
+    ctx.out.push(`base red: PR #${n} (${t.key}) is held with no fix try, and waits on the batch's promotion PR, which fails ${heldOn.join(', ')} too`);
+    ctx.stuckWaits.push({ key: t.key, cause: 'base red' });
+    return;
+  }
   // An outage's PRs are named in its one waiting line (pass/fix-tries.mjs decideOutage).
   if (c.call === 'held' && c.label === 'OUTAGE') {
     // Held on the outage alone, every red check is a held one, so a stuck record naming one drops it,

@@ -115,7 +115,7 @@ export function namedSuite(f, text) {
 const sameSuite = (named, s) => named === bare(s) || (basename(named) === basename(bare(s)) && /\.[A-Za-z]+$/.test(named));
 // Runs the diagnosis in `cwd`. `run` stands in for spawnSync in tests. -> { text } | { why }
 export function diagnose(f, cwd, { run = spawnSync } = {}) {
-  const r = run(process.execPath, [join(HERE, 'codex-exec.mjs'), 'review', '--cd', cwd, diagnosisPrompt(f)], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = run(process.execPath, [join(HERE, 'codex-exec.mjs'), 'review', '--cd', cwd, '--codex-only', diagnosisPrompt(f)], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const text = String(r?.stdout ?? '').trim();
   if (r?.status === 0 && text) {
     const suite = namedSuite(f, text);

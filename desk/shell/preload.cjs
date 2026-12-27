@@ -1,6 +1,6 @@
 // Everything a page in Desk's window can ask of the main process, and nothing else: the Dock badge, a
 // notification, a GitHub or Jira link in the browser, deep links into the app and the routes notifications
-// name (to preload), the unreachable
+// name (to preload), its first frame, the unreachable
 // card's Try now, the app's memory and Restart Desk, and the menu-bar popover's buttons. The main process checks who is asking. No
 // Electron object reaches the page.
 // CommonJS, because a sandboxed preload cannot be an ES module.
@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('desk', {
     if (typeof fn !== 'function') return;
     ipcRenderer.on('desk:preload', (_e, route) => { if (typeof route === 'string') fn(route); });
   },
+  // The page's first frame is drawn, so its window can come on screen.
+  firstFrame: () => ipcRenderer.invoke('desk:first-frame'),
   startServer: () => ipcRenderer.invoke('desk:start-server'),
   // Health's: the memory the app holds, in MB, and Restart Desk once the server has accepted its restart
   // (false when the server never went, so the app stays open).

@@ -500,6 +500,9 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('dedupe: a pin mismatch is still left out', v.panels.cost.this_week.usd_per_admitted, 20);
   t('dedupe: the data quality tally counts ticket-wide reasons only', j(v.panels.data_quality.excluded), '{"cost_incomplete":0,"pin_mismatch":1,"cloud usage missing":0,"other":0}');
   t('dedupe: each ticket once', v.panels.data_quality.tickets, 4);
+  // The evidence holds a ticket still open for acceptance alone.
+  const withOpen = view(machine({ repos: autoRepos, files: evidence(DS, [...rows, { ...row('DS-5', 2, { cost: 1, merged: null }), open: true }, { ...row('DS-6', 2, { complete: false, merged: null }), open: true }]) })).panels;
+  t('DS-2031 an open ticket is in no cost, count or exclusion', j([withOpen.cost.this_week.usd_per_admitted, withOpen.data_quality.tickets, withOpen.data_quality.excluded.cost_incomplete]), '[20,3,0]');
   // An older evaluation's copy sorts after the newer one by name: the newer copy still wins.
   const m2 = machine({ repos: autoRepos, files: {
     ...evidence(DS, [row('DS-1', 2, { cost: 12 })], 'evl_new.jsonl'),

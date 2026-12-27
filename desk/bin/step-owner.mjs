@@ -15,9 +15,11 @@
 import { promotionHolds } from './batch-state.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import {
+  repoConfigCell,
   repoConfigValue,
   repoConfigValues,
   repoPermission,
+  repoVerdictLogins,
 } from './desk-env.mjs';
 import { parseHoldNote, samePr } from './desk-q-merge-holds.mjs';
 import { ENV_OWNERS, lackedEnv } from './env-access.mjs';
@@ -25,6 +27,7 @@ import {
   approvalHand,
   approvalOnly,
   peopleLogin,
+  peopleText,
 } from './feedback-options.mjs';
 import {
   draftHasGaps,
@@ -33,7 +36,7 @@ import {
   personGapsIn,
   stuckFindings,
 } from './fix-tries.mjs';
-import { approvalFiles, holdWantsApproval } from './gate.mjs';
+import { approvalFiles, holdWantsApproval, isBot, loginIn } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { one } from './needs-you-shared.mjs';
 import { UNKNOWN_OWNER } from './page-words.mjs';
@@ -51,6 +54,8 @@ const capital = (s) => s[0].toUpperCase() + s.slice(1);
 const same = (a, b) => !!a && !!b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 // Repo `slug`'s config value `id`, or null where it names nothing or cannot be read.
 const row = (slug, id) => { try { const v = repoConfigValue(slug, id); return unsetRow(v) ? null : String(v).trim(); } catch { return null; } };
+// The same of a §4 People row that can name a GitHub login, which its brackets may hold (peopleText).
+export const peopleRow = (slug, id) => { const v = row(slug, id); return v && peopleText(v, () => repoConfigCell(slug, id)); };
 const myLogin = (slug) => row(slug, 'github-handle')?.replace(/^@/, '') ?? null;
 const myNames = (slug) => ['jira-display-name', 'name'].map((id) => row(slug, id)).filter(Boolean);
 
@@ -107,7 +112,7 @@ function rowPeople(slug, v) {
   return { me: entriesOf(v).some((p) => isMe(p, me)), others: peopleIn(v, me) };
 }
 // Who can approve a PR the person opened: §4 Code reviewer's people but the person.
-export const reviewersOf = (slug) => peopleIn(row(slug, 'code-reviewer'), { login: myLogin(slug), names: myNames(slug) });
+export const reviewersOf = (slug) => peopleIn(peopleRow(slug, 'code-reviewer'), { login: myLogin(slug), names: myNames(slug) });
 
 // Whose approval an item asks for: on the person's own PR its reviewers', else the role §4 People gives it
 // to, the code reviewer, else the product owner: everyone that row names but the PR's author, the person first.
@@ -122,7 +127,7 @@ export function approverOf(slug, t) {
   const who = [...(me ? ['your'] : []), ...others.filter((p) => !same(p.login, t?.pr_status?.author)).map((p) => `${p.name}'s`)];
   return `${who.length ? who.join(' or ') : `${nameOf(v) || v}'s`} approval`;
 }
-const approverRow = (slug) => row(slug, 'code-reviewer') ?? row(slug, 'product-owner');
+const approverRow = (slug) => peopleRow(slug, 'code-reviewer') ?? peopleRow(slug, 'product-owner');
 
 // What the merge hold in a ticket's merge note wants the PR approved for, or null where it wants no approval.
 export function holdApproval(note) {
@@ -163,13 +168,21 @@ export function ownApproval(slug, t, w) {
   const ask = approvalAsk(t, w);
   if (ask) return ask.left.length ? null : ask.cause.why;
   if (w.code === 'approval') return approvalReason(one(w.text));
-  const open = w.code === 'hold' && w.checks?.state !== 'failing' && !(t.pr_status?.approvals ?? []).length;
-  return open ? approvalHold(t) : null;
+  const reviewers = reviewersOf(slug), settled = approvedBy(t, reviewers) || (t.pr_status?.approvals ?? []).some((a) => !botLogin(slug, a));
+  return w.code === 'hold' && w.checks?.state !== 'failing' && !settled ? approvalHold(t) : null;
+}
+// Whether one of `reviewers` (reviewersOf) approved ticket t's PR at its head.
+const approvedBy = (t, reviewers) => (t.pr_status?.approvals ?? []).some((a) => reviewers.some((p) => same(p.login, a)));
+// Whether `login` is a bot's: one gate.mjs knows, or the account desk posts its reviews from (§4 Review account).
+function botLogin(slug, login) {
+  let desk = null;
+  try { desk = repoVerdictLogins(slug); } catch { /* unread: gate.mjs's alone */ }
+  return isBot({ login }) || loginIn(login, desk);
 }
 // The hand options of an approval item: one for each reviewer of the person's own PR with a GitHub login,
 // else the code reviewer's.
 export const handOptions = (slug, t) => (ownPr(slug, t) ? reviewersOf(slug).flatMap((p) => approvalHand({ codeReviewer: p.login && `@${p.login}` }))
-  : approvalHand({ me: row(slug, 'github-handle'), codeReviewer: row(slug, 'code-reviewer') }));
+  : approvalHand({ me: row(slug, 'github-handle'), codeReviewer: peopleRow(slug, 'code-reviewer') }));
 
 // Config §3 pr-request-review, 'unread' where it cannot be read, which grants nothing.
 const mayAsk = (slug) => { try { return repoPermission(slug, 'pr-request-review'); } catch { return 'unread'; } };
@@ -212,15 +225,21 @@ export function reviewAnswers(reviews, head) {
 // refused or was never made: { state, by, at }, `by` the logins. A request for changes is named before a comment,
 // and either before the two that desk asks again after. A review in the request's own second, or at a time
 // unread, came after it. APPROVED, last, is an approval of the head on a PR that still wants one (two are
-// needed, or a code owner's), with no one else asked: GitHub waits on nobody, whether or not desk asked them.
+// needed, or a code owner's), with no one else asked: GitHub waits on nobody. Where desk asked no one, it is
+// that only if `reviewers` gave it (approvedBy).
 const ASK_AGAIN = ['DISMISSED', 'OUTDATED'];
-function reviewEnd(t) {
-  const was = askedOf(t), to = was && !was.why ? was.to ?? [] : [], approved = t.pr_status?.approvals ?? [];
-  const since = (t.pr_status?.answers ?? []).filter((a) => to.some((l) => same(l, a.by)) && !(Date.parse(a.at) + 1000 <= Date.parse(was.at)));
+const askedNow = (t) => { const was = askedOf(t); return was && !was.why ? was.to ?? [] : []; };
+// What those desk's request on ticket t's PR asked have answered since it was made.
+const answersSince = (t) => (t.pr_status?.answers ?? []).filter((a) => askedNow(t).some((l) => same(l, a.by)) && !(Date.parse(a.at) + 1000 <= Date.parse(askedOf(t).at)));
+// Whether the requests GitHub lists, of the logins `on`, can take the place of the one desk kept on ticket t's PR:
+// everyone who answered that one is asked again. Else an answer would be lost while another reviewer's is awaited.
+export const standsAnew = (t, on) => answersSince(t).every((a) => on.some((l) => same(l, a.by)));
+function reviewEnd(t, reviewers = []) {
+  const to = askedNow(t), approved = t.pr_status?.approvals ?? [], since = answersSince(t);
   const state = ['CHANGES_REQUESTED', 'COMMENTED', ...ASK_AGAIN].find((s) => since.some((a) => a.state === s));
   const said = since.filter((a) => a.state === state);
   if (state) return { state, by: said.map((a) => `@${a.by}`), at: said.map((a) => a.at).sort().at(-1) };
-  return approved.length && to.every((l) => approved.some((a) => same(l, a))) ? { state: 'APPROVED', by: approved.map((a) => `@${a}`), at: t.pr_status.head } : null;
+  return (to.length ? to.every((l) => approved.some((a) => same(l, a))) : approvedBy(t, reviewers)) ? { state: 'APPROVED', by: approved.map((a) => `@${a}`), at: t.pr_status.head } : null;
 }
 // What the reviewers answered, and with it the person's step where desk asks no one again.
 const ENDS = {
@@ -233,30 +252,43 @@ const ENDS = {
 const endText = (end) => ENDS[end.state][0](andList(end.by));
 const endStep = (end) => `${endText(end)}, so ${ENDS[end.state][1](andList(end.by))}`;
 
-// Whether a review of ticket t's PR is due from the logins `to`, under §3 pr-request-review `yes`: the one
-// rule for the pass step that requests it (pass/ask-approvals.mjs) and for every line saying it will, so
-// none promises a review nobody requests. The PR is open, out of draft and unapproved by them, and either
-// never asked about, or at a new head since the request was refused, or since its answer was dismissed or outdated.
-export function reviewDue(t, to, red = false) {
+// Whether ticket t's PR waits on a review the logins `to` can give: it is open, out of draft and unapproved by
+// them, and wants an approval.
+const reviewWanted = (t, to, red) => {
   const ps = t.pr_status, pr = t.result?.pr;
   if (!to.length || t.state !== 'done' || pr == null || t.merged_at || !samePr(ps?.pr, pr) || ps.state !== 'OPEN' || ps.isDraft !== false) return false;
-  if (!wanted(t, red) || (ps.approvals ?? []).some((a) => to.includes(a))) return false;
+  return wanted(t, red) && !(ps.approvals ?? []).some((a) => to.some((l) => same(l, a)));
+};
+// Whether a review of ticket t's PR is due from the logins `to`, under §3 pr-request-review `yes`: the one
+// rule for the pass step that requests it (pass/ask-approvals.mjs) and for every line saying it will, so
+// none promises a review nobody requests. The PR waits on their review (reviewWanted), and was either
+// never asked about, or is at a new head since the request was refused, or since its answer was dismissed or outdated.
+export function reviewDue(t, to, red = false) {
+  if (!reviewWanted(t, to, red)) return false;
   const was = askedOf(t);
-  return !was || (was.head !== ps.head && (!!was.why || ASK_AGAIN.includes(reviewEnd(t)?.state)));
+  return !was || (was.head !== t.pr_status.head && (!!was.why || ASK_AGAIN.includes(reviewEnd(t)?.state)));
 }
-// Desk's review request on ticket t's PR: { asked, end, stands, due }, what it recorded asking, what ended the
+// Whether ticket t's PR waits on their review with no request desk knows of standing: one made on GitHub by
+// someone else is then looked for, whatever §3 grants.
+export const requestUnknown = (t, to, red = false) => reviewWanted(t, to, red) && (!askedOf(t) || !!askedOf(t).why || !!reviewEnd(t));
+// The review request on ticket t's PR: { asked, end, stands, due }, what desk recorded of it, what ended the
 // request, whether it stands, and whether the next pass makes one.
 function requestOf(slug, t) {
-  const asked = askedOf(t), end = reviewEnd(t);
-  return { asked, end, stands: !!asked && !asked.why && !end, due: mayAsk(slug) === 'yes' && reviewDue(t, reviewersOf(slug).map((p) => p.login).filter(Boolean)) };
+  const who = reviewersOf(slug), asked = askedOf(t), end = reviewEnd(t, who);
+  return { asked, end, stands: !!asked && !asked.why && !end, due: mayAsk(slug) === 'yes' && reviewDue(t, who.map((p) => p.login).filter(Boolean)) };
 }
-// Whether desk asked the reviewers of the person's own PR on GitHub (pass/ask-approvals.mjs approval_asked).
+// The person's step where config §4 Code reviewer names someone else and gives a GitHub login for no one, else
+// null. Words that read as no one's name (a bare login, a team) are quoted as the row has them.
+function addLogin(slug) {
+  const who = reviewersOf(slug), v = peopleRow(slug, 'code-reviewer');
+  if (who.some((p) => p.login) || !v || (!who.length && rowPeople(slug, v).me)) return null;
+  return `config §4 Code reviewer gives no GitHub login for ${who.length ? andList(who.map((p) => p.name)) : `"${v}"`}, so add it there with /desk-setup, written "${who[0]?.name ?? 'Name'} (login)", for desk to ask them`;
+}
+// Whether the reviewers of the person's own PR are asked on GitHub (pass/ask-approvals.mjs approval_asked).
 function askedText(slug, t) {
-  const who = reviewersOf(slug), logins = who.filter((p) => p.login);
-  if (!who.length) return 'Config §4 Code reviewer names no one but you, so no one is asked: name another reviewer there with /desk-setup.';
-  if (!logins.length) return `§4 Code reviewer gives no GitHub login for ${andList(who.map((p) => p.name))}, so desk cannot ask them: add it with /desk-setup.`;
   const { asked: a, end, stands, due } = requestOf(slug, t);
-  if (stands) return `Desk requested a review from ${andList(a.to.map((l) => `@${l}`))} on GitHub.`;
+  if (stands) { const to = andList(a.to.map((l) => `@${l}`)); return a.found ? `A review from ${to} is requested on GitHub.` : `Desk requested a review from ${to} on GitHub.`; }
+  if (!reviewersOf(slug).length) return 'Config §4 Code reviewer names no one but you, so no one is asked: name another reviewer there with /desk-setup.';
   if (end) return `${capital(due ? `${endText(end)}, so the next pass requests their review again on GitHub` : endStep(end))}.`;
   if (due) return 'The next pass requests their review on GitHub.';
   if (a) return `Desk's review request was refused (${one(a.why)}): hand asks again.`;
@@ -265,7 +297,7 @@ function askedText(slug, t) {
   return t.pr_status?.isDraft === true ? 'Desk requests their review only once the PR is out of draft: hand asks them now.' : 'The next pass requests their review on GitHub.';
 }
 // What the person does where nobody is asked for the approval they cannot give.
-const askThem = (slug) => { const who = reviewersOf(slug).map((p) => p.name); return who.length ? `ask ${who.join(' or ')} to review it` : 'name another reviewer in config §4 Code reviewer with /desk-setup and ask them'; };
+const askThem = (slug) => { const who = reviewersOf(slug); return addLogin(slug) ?? (who.length ? `ask ${who.map((p) => p.name).join(' or ')} to review it` : 'name another reviewer in config §4 Code reviewer with /desk-setup and ask them'); };
 
 // ---- who takes a step ------------------------------------------------------------------------------
 // The `assignee` of ticket `key`, where they are not the person: null too where none was read, or §1 names
@@ -353,14 +385,13 @@ export function handItem(item, o) {
 // (desk-q-owner.mjs prTaker) and the list of asks (ask-groups.mjs).
 export const itemTaker = (i) => (i?.theirs ? i.owner ?? UNKNOWN_OWNER : null);
 const unadvised = (actions) => actions.map(([name, why, note]) => (note ?? why ? [name, null, note ?? why] : [name]));
-// Item `item` of the person's own PR, whose reviewer answered with no approval that counts (`end`, reviewEnd's)
-// and whom desk does not ask again: a step the person takes, its need saying what was answered. `answered`
-// tells one answer from another, so a new one brings back an item put off, and `askNext` is the step alone.
-function answeredItem(item, end) {
-  const askNext = endStep(end);
-  return { ...item, answered: `${end.state} by ${end.by.join(', ')} at ${end.at}`, askNext, actions: unadvised(item.actions),
-    need: `${ended(item.need)} Your account opened it, so its approval is not yours to give: ${askNext}.` };
-}
+// Item `item` of the person's own PR where the next step to its approval, `askNext`, is the person's: its need
+// says that step.
+const askItem = (item, askNext) => ({ ...item, askNext, actions: unadvised(item.actions),
+  need: `${ended(item.need)} Your account opened it, so its approval is not yours to give: ${askNext}.` });
+// The same where its reviewer answered with no approval that counts (`end`, reviewEnd's) and desk does not ask
+// them again. `answered` tells one answer from another, so a new one brings back an item put off.
+const answeredItem = (item, end) => ({ ...askItem(item, endStep(end)), answered: `${end.state} by ${end.by.join(', ')} at ${end.at}` });
 
 // Whether what holds ticket t's open PR (`w`, prWhy's) only the person settles, whoever has the ticket: review
 // gaps, which desk settles on their own comment or needs-you answer alone (fix-tries.mjs acceptancesAtHead), and
@@ -409,9 +440,11 @@ export const NEXT_SESSION = 'queued for your next interactive session, ';
 // (`mine()`). `w` is prWhy's for a PR, `text` a park's words, `assignee` the ticket's as triage read it.
 export function handed(r, t, item, { w = null, assignee = null, text = '', mine = () => false } = {}) {
   if (ownApproval(r.slug, t, w)) {
-    const who = reviewersOf(r.slug).map((p) => p.name), { end, due } = requestOf(r.slug, t);
-    if (!end || due) return handItem(item, { name: who.length ? andList(who) : null, said: `It is not yours to approve: your account opened the PR. ${askedText(r.slug, t)}` });
-    item = answeredItem(item, end); // no longer the reviewers', so whose step it is, is read as any other's
+    const who = reviewersOf(r.slug), { end, stands, due } = requestOf(r.slug, t);
+    // With no reviewer to ask, an approval the PR has is not the one it waits on: the person names who gives that.
+    const login = end || stands ? null : addLogin(r.slug) ?? (!who.length && t.pr_status.approvals?.length ? askThem(r.slug) : null);
+    if (!login && (!end || due)) return handItem(item, { name: who.length ? andList(who.map((p) => p.name)) : null, said: `It is not yours to approve: your account opened the PR. ${askedText(r.slug, t)}` });
+    item = login ? askItem(item, login) : answeredItem(item, end); // not the reviewers', so whose step it is, is read as any other's
   }
   if (t.park?.approve || t.park?.route || /^\s*production broken\b/i.test(text) || t.pr_status?.state === 'CLOSED') return item;
   if (w && onlyMine(r.slug, t, w)) return mineBeside(r.slug, t, item, w, assignee);
@@ -442,10 +475,11 @@ export function mergeTaker(slug, t, rec) {
   const i = slug ? handedPr(slug, t, rec, { code: 'hold' }) : {};
   return i.theirs ? i.owner ?? 'someone else' : null;
 }
-// The person's step on ticket t's PR where its reviewer's answer left it theirs, saying what was answered, or
-// null: desk-q says it in place of why the PR waits (`w`, prWhy's).
+// The person's step to the approval of ticket t's PR where its reviewer's answer left it theirs, saying what was
+// answered, or where config gives no login to ask (addLogin), or null: desk-q says it in place of why the PR
+// waits (`w`, prWhy's).
 export function answeredStep(slug, t, rec, w) {
-  if (!slug || !reviewEnd(t)) return null;
+  if (!slug || !ownPr(slug, t)) return null;
   const i = handedPr(slug, t, rec, w);
   return i.theirs ? null : i.askNext ?? null;
 }
