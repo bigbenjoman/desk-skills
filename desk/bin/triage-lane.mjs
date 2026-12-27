@@ -12,7 +12,7 @@
 //
 // `lane_model` is { asked, used, why?, lanes? }: the lever's model, the one that wrote the record, why it is
 // not the one asked, and the lane each gave where both did. A finished comparison is a line of
-// lane-comparisons.jsonl in the repo's triage folder.
+// lane-comparisons.jsonl in the repo's state folder, which a batch move leaves in place (move-batch.mjs).
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -92,7 +92,7 @@ function leverFor(route) {
 }
 const say = (text) => console.error(`[triage] ${text}`);
 
-const comparisonsPath = () => join(E.repoStateOf(E.stateDir()), 'triage', 'lane-comparisons.jsonl');
+const comparisonsPath = () => join(E.repoStateOf(E.stateDir()), 'lane-comparisons.jsonl');
 // The differences that stop the lever as set by event `id`, or null while it runs on.
 export function stoppedBy(rows, id) {
   const first = rows.filter((r) => r.state_id === id).slice(0, WINDOW); // cut-ok: a list of rows

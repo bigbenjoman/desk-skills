@@ -112,7 +112,7 @@ t('DS-1036 AC3 finder-model carries sonnet and haiku against config, the row\'s 
 t('DS-1000 each model is one the finder= check takes', fm.values.filter((v) => v !== fm.baseline).map((v) => parseWorkerModels(`default finder=${v}`).finder).join(' '), 'sonnet haiku');
 t('DS-1000 a lever with no model carries none', 'model' in lever('effort'), false);
 t('DS-1036 a finder model that is no alias fails loading', loadError(without('finder-model', (e) => { e.values = ['config', 'claude-sonnet-5-5']; return e; })), 'lever-registry: lever "finder-model" has finder model "claude-sonnet-5-5"; want an Agent tool alias');
-t('DS-1036 a model kind desk has not got fails loading', loadError(without('finder-model', (e) => { e.model = 'sonnet'; return e; })), 'lever-registry: lever "finder-model" has model "sonnet"; want finder, worker or text');
+t('DS-1036 a model kind desk has not got fails loading', loadError(without('finder-model', (e) => { e.model = 'sonnet'; return e; })), 'lever-registry: lever "finder-model" has model "sonnet"; want finder, worker, text or triage');
 t('DS-1036 a model lever with no values fails loading', loadError(without('finder-model', (e) => { delete e.values; delete e.baseline; return e; })), 'lever-registry: lever "finder-model" is missing "values"');
 t('DS-1036 a model lever\'s baseline is config', loadError(without('finder-model', (e) => { e.baseline = 'sonnet'; return e; })), 'lever-registry: lever "finder-model" has model "finder" and baseline "sonnet"; a model lever\'s baseline is config');
 t('DS-1000 quality-risk, dollars per start, minimum unset', `${fm.layer} ${fm.mechanism.metric} ${fm.mechanism.minimum}`, 'quality-risk dollars per start null');

@@ -204,12 +204,13 @@ mkdir -p "$DESK_CONFIG_ROOT/repos/acme__widgets"
 export DESK_CONFIG="$T/config-lever.md"
 decide(){ out=$(node "$B/levers.mjs" decide widgets triage-model "$1" 2>&1); rc=$?; }
 LEVERS="$(node --input-type=module -e 'const { logFile } = await import(process.argv[1]); console.log(logFile("acme__widgets"));' "$B/lever-log.mjs")"
-ROWS="$T/state/triage/lane-comparisons.jsonl"
+ROWS="$T/state/lane-comparisons.jsonl"
 rows(){ [ ! -f "$ROWS" ] || jq -s length "$ROWS"; }
 asks(){ jq -s '[.[] | select(.kind == "needs_you")] | length' "$LEVERS"; }
-# Tickets both models triage, and ones they do not.
-keys(){ node --input-type=module -e 'const { compares } = await import(process.argv[1]);
-  console.log(Array.from({ length: 80 }, (_, i) => `lane-try-${i}`).filter((k) => compares(k) === (process.argv[2] === "both")).join(" "));' "$B/triage-lane.mjs" "$1"; }
+# Tickets both models triage, and ones they do not. The `x` keeps the module's path out of argv[1], where
+# importing it would run its command line.
+keys(){ node --input-type=module -e 'const { compares } = await import(process.argv[2]);
+  console.log(Array.from({ length: 80 }, (_, i) => `lane-try-${i}`).filter((k) => compares(k) === (process.argv[3] === "both")).join(" "));' x "$B/triage-lane.mjs" "$1"; }
 read -r -a BOTH <<< "$(keys both)"; read -r -a ONE <<< "$(keys one)"
 for k in "${BOTH[@]}" "${ONE[@]}"; do printf '# %s\n\nSource: the user\n\nFix it.\n' "$k" > "$T/state/tickets/$k.md"; done
 tri(){ fresh; out=$(bash "$B/triage.sh" --force "$1" 2>&1); rc=$?; REC="$T/state/triage/$1.json"; }
@@ -223,7 +224,7 @@ check "DS-2061 AC8: with the lever unset, one call on the configured model and n
 decide fable; check "DS-2061 AC7: Fable is refused by levers decide, writing nothing" '[ $rc -eq 2 ] && [ ! -s "$LEVERS" ]'
 decide trial; check "DS-2061: so is a trial, which this lever never has" '[ $rc -eq 2 ] && [[ "$out" == *"one of its values (config, sonnet)"* ]]'
 for m in claude-fable-5-1 mystery-9; do
-  fresh; out=$(node --input-type=module -e 'const { claudeTry, triageRoute } = await import(process.argv[1]); console.log(JSON.stringify(await claudeTry(triageRoute(), process.argv[2], "Triage ticket x", 5)));' "$B/triage-route.mjs" "$m" 2>&1)
+  fresh; out=$(node --input-type=module -e 'const { claudeTry, triageRoute } = await import(process.argv[2]); console.log(JSON.stringify(await claudeTry(triageRoute(), process.argv[3], "Triage ticket x", 5)));' x "$B/triage-route.mjs" "$m" 2>&1)
   check "DS-2061 AC7: a call on $m is refused before it is made" '[ "$(calls)" = 0 ] && [[ "$out" == *"$m is not a Claude model triage may use"* ]]'
 done
 decide sonnet; check "DS-2061 AC1: levers decide sets the lever to sonnet" '[ $rc -eq 0 ]'
@@ -284,9 +285,9 @@ check "DS-2061 AC5: setting the lever again starts a new count" '[ "$(models_cal
 unset STUB_ONLY STUB_ONLY_LANE
 decide config; tri "${BOTH[0]}"
 check "DS-2061 AC8: set to config, nothing is added" '[ "$(models_called)" = "opus " ] && [ "$(rec "has(\"lane_model\")")" = false ]'
-out=$(node --input-type=module -e 'const { stoppedBy } = await import(process.argv[1]);
+out=$(node --input-type=module -e 'const { stoppedBy } = await import(process.argv[2]);
   const rows = (...d) => Array.from({ length: 25 }, (_, i) => ({ state_id: "s", differs: d.includes(i) }));
-  console.log([rows(0, 1, 19), rows(0, 1, 19, 20, 21), rows(0, 1, 2, 19)].map((r) => !!stoppedBy(r, "s")).join(" "), !!stoppedBy(rows(0, 1, 2, 3), "other"));' "$B/triage-lane.mjs")
+  console.log([rows(0, 1, 19), rows(0, 1, 19, 20, 21), rows(0, 1, 2, 19)].map((r) => !!stoppedBy(r, "s")).join(" "), !!stoppedBy(rows(0, 1, 2, 3), "other"));' x "$B/triage-lane.mjs")
 check "DS-2061 AC5: only the first 20 comparisons since the lever was set count" '[ "$out" = "false false true false" ]'
 
 echo "$PASS checks passed, $FAIL failed"
