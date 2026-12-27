@@ -36,6 +36,19 @@ export function driverSaid(dir) {
   return said;
 }
 
+// A driver line on a ready PR a loop tried no PR for, since every merge waits (merge-driver.sh untried): merges
+// paused for a missing runner, or the base unreadable or red.
+const UNTRIED = /^(?:\d\d:\d\d:\d\dZ )?#[0-9]+ not merging it this loop: (merges are paused: .+|.+ is unreadable, so every merge waits until it can be read|.+ is red, and only its repair merges until it is green)$/;
+// The driver's hold on every merge, in its words, that PR `n` waits on now, else null. `said` is driverSaid's
+// record, and `log` the driver log's lines, oldest first: its last line on the PR stands in where the record
+// holds none. The loop's own pause line (merge-stall.mjs LOOP_HOLD) does not tell: a repeat is left out of
+// the log, so that line can stay among its last long after merges resumed.
+export function driverPause(n, said, log) {
+  const own = new RegExp(`^(?:\\d\\d:\\d\\d:\\d\\dZ )?#${n}(?![0-9])`);
+  const last = said?.[n]?.lines?.at(-1) ?? log.findLast((l) => own.test(l));
+  return UNTRIED.exec(last ?? '')?.[1] ?? null;
+}
+
 // When the driver keeping the record in `dir` started (it makes a said.<run> directory then), epoch ms, or
 // null where there is none or the file system does not say.
 export function driverStarted(dir) {
