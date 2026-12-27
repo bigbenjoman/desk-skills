@@ -440,7 +440,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   const panel = pages['lever-memory.html'].split('id="decide-memory-desk-skills"')[1]?.split('</section>')[0] ?? '';
   t('DS-2035 AC2 the open card reads both questions', two.every((a) => panel.includes(a.reason.slice(1).replace('\'', '&#39;'))), true);
   t('DS-2035 AC2 and gives each choice its command', card.choices.every((c) => panel.includes(`data-copy="${c.command}"`)), true);
-  t('DS-2035 AC2 saying which commands answer them all', text(panel).includes('A levers decide command answers all 2 questions, and any other answers only its own.'), true);
+  t('DS-2035 AC2 saying which commands answer them all', text(panel).includes('A levers decide command answers both questions, and any other answers only its own.'), true);
 
   // AC5: both arms past the minimum, and the latest check held it.
   t('DS-2035 AC5 the overview says the lever was held and why', text(top).includes('memory has enough tickets, 45 with it on and 41 with it off, but the latest check held it: cost ratio 0.98× does not rule out 1.05×.'), true);

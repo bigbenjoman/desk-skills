@@ -728,8 +728,9 @@ function decisionPanel(lever, layer, a, tz) {
   const asks = a.asks ?? [a];
   const many = asks.length > 1;
   const until = a.turned_off ? `Until you choose, ${esc(lever)} stays ${a.baseline ? `on ${esc(a.baseline)}` : 'off'}. ` : '';
-  const answers = !many ? '' : a.choices?.every((c) => decides(c.command)) ? ` Any of them answers all ${asks.length} questions.`
-    : ` A <span class="mono">levers decide</span> command answers all ${asks.length} questions, and any other answers only its own.`;
+  const every = asks.length === 2 ? 'both questions' : `all ${asks.length} questions`;
+  const answers = !many ? '' : a.choices?.every((c) => decides(c.command)) ? ` Any of them answers ${every}.`
+    : ` A <span class="mono">levers decide</span> command answers ${every}, and any other answers only its own.`;
   const id = decideId({ ...a, lever: a.lever ?? lever });
   const choices = a.choices?.length ? `<div class="choices">${a.choices.map((c) => choiceCard(lever, a, c)).join('')}</div><p class="note">${until}Run ${a.choices.length === 2 ? 'either command' : 'one of these commands'} in a terminal, and this page updates on the next build.${answers}</p>`
     : `<p class="note">Run <code class="mono">${esc(a.command)}</code> to decide.</p>`;
