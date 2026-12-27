@@ -912,7 +912,7 @@ o = await opening({ hidden: true });
 o.shell.open();
 t('DS-1995 AC3 opened before that frame is drawn, it waits for it', [o.w.visible, await o.frame(), o.w.visible], [false, true, true]);
 
-// ---- the package Desk.app is built from----------------------------------------------------------
+// ---- the package Desk.app is built from ----------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(SHELL, 'package.json'), 'utf8'));
 t('the bundle identifier and name are fixed', [pkg.build.appId, pkg.build.productName, pkg.main], ['com.desk-skills.desk', 'Desk', 'main.mjs']);
 t('every file the app loads is packaged', ['main.mjs', 'app.mjs', 'preload.cjs', 'status.html', 'status.js'].every((x) => pkg.build.files.includes(x)), true);
