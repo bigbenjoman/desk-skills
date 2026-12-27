@@ -74,7 +74,7 @@ export const BOARDS = [
 export const OPENED = { id: 'routing-decisions', at: '/models/routing', shows: 'Named by the session itself', act: async (page) => {
   for (const name of ['Shadow decisions by stage', 'latest, pass of', '1 route ruled out', 'Earlier decisions', 'Shadow decisions for new builds']) await page.locator('summary').filter({ hasText: name, visible: true }).first().click();
 } };
-export const caseName =({ board, width, theme }) => `${board} · ${width} · ${theme}`;
+export const caseName = ({ board, width, theme }) => `${board} · ${width} · ${theme}`;
 // All 246: every board at every size in both themes.
 export const CASES = BOARDS.flatMap((b) => SIZES.flatMap(({ width }) => THEMES.map((theme) => ({ board: b.id, width, theme }))));
 
