@@ -20,6 +20,7 @@ import {
   readMarked,
   startHeadless,
 } from './decider.mjs';
+import { shellQuote } from './desk-env.mjs';
 import {
   addFindings,
   findingEntry,
@@ -302,11 +303,10 @@ export const followWaited = (s, c, out, now = Date.now()) => now - Math.max(foll
 // detached (check-build.mjs), its output in <state>/follow-reports/, and starts the checker on that
 // output once it has ended.
 const reportDir = (state) => join(state, 'follow-reports');
-const quoted = (s) => `'${s.replaceAll("'", "'\\''")}'`;
 // -> the run to keep on the ticket (follow_run) while it goes: { id, pid, started, out, steps, report }.
 export function startReport({ state, bin, t, steps, report, cwd, now = new Date() }) {
   const id = `${t.key}-${now.getTime()}`;
-  const command = report.split(' and ').map((r) => { const [name, ...args] = r.split(' '); return [process.execPath, join(bin, `${name}.mjs`), ...args].map(quoted).join(' '); }).join(' && ');
+  const command = report.split(' and ').map((r) => { const [name, ...args] = r.split(' '); return [process.execPath, join(bin, `${name}.mjs`), ...args].map(shellQuote).join(' '); }).join(' && ');
   const pid = startDetached(reportDir(state), id, { command, cwd, streams: ['out', 'err'], label: 'follow-report', record: { ticket: t.key, report } });
   return { id, pid, started: now.toISOString(), out: join(reportDir(state), `${id}.out`), steps: runSteps(steps), report };
 }

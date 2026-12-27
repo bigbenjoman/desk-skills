@@ -1142,8 +1142,15 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   // (logins.mjs), checked as the default is: a subscription no work here runs on is not checked. A
   // listed row whose folder does not exist is a row to remove or sign in, told apart from the
   // sign-outs. A folder the file does not list counts only once signed in, so it is not told as signed out.
-  const listed = (() => { try { return readSubscriptions(E.subscriptionsPath()).logins.filter((l) => l.tool === 'claude' && l.configDir && inUse(l)); } catch { return []; } })();
-  const missing = listed.filter((l) => !isDir(l.dir));
+  // ~/.claude is among them only where this run's own login, which the `claude` check covers, is another.
+  const own = (() => { try { return loginOf(env.CLAUDE_CONFIG_DIR); } catch { return null; } })();
+  const listed = (() => {
+    try {
+      const subs = readSubscriptions(E.subscriptionsPath());
+      return subs.logins.filter((l) => l.tool === 'claude' && inUse(l) && (l.configDir || (subs.exists && own && l.dir !== own.dir)));
+    } catch { return []; }
+  })();
+  const missing = listed.filter((l) => l.configDir && !isDir(l.dir));
   const pinned = (() => { try { return workLoginDirs((subs) => [E.thisRepoSubscription({ repoSubscription }, subs, env)]); } catch { return new Set(); } })();
   const others = listed.filter((l) => isDir(l.dir) && pinned.has(l.dir));
   const reusedLogins = others.every((l) => prev?.logins?.[loginKey(l)]?.ok);
@@ -1250,7 +1257,6 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
       if (key === 'claude') { callTaken = c.taken; noteAnswer(key)(); }
       return c.refused ? { ok: false, why: `a real call was refused: ${c.refused.why}`, kind: 'auth', refused: c.refused.status ?? 'login' } : r;
     };
-    const own = (() => { try { return loginOf(env.CLAUDE_CONFIG_DIR); } catch { return null; } })();
     results.claude = real('claude', own, results.claude);
     for (const l of others) loginResults[loginKey(l)] = real(`login:${loginKey(l)}`, l, loginResults[loginKey(l)]);
     // §4 Health fixes: a check failing this run in a way that holds spawns, with a fix the row names,
@@ -1517,13 +1523,19 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   return { off: false, reused, at, results, failing, holding, budgetHold: budgetHeld, recovered, unconfirmed, fixedElsewhere, notRequired: skip, line, stalls, push, reviewer: held, logins: loginResults, runner, deploy };
 }
 
+// The check of health run `rec` that covers `login`: { result, call }, `call` its real call's key in
+// `calls`, or null. A login checked on its own is judged by that result; the caller's login (`own`, or a
+// null `login`) by the `claude` check's, which ran on it; any other was not called.
+function coveringCheck(rec, login, own) {
+  const key = login && loginKey(login);
+  if (key && rec?.logins?.[key]) return { result: rec.logins[key], call: `login:${key}` };
+  return (!login || (own && login.dir === own.dir)) && rec?.results?.claude ? { result: rec.results.claude, call: 'claude' } : null;
+}
 // Why a health run (`rec`: health()'s result or its health.json record) found the API refusing a real
-// call on `login`, or null. A login with a config folder is judged by its own result; the caller's
-// login (`own`, or a null `login`) by the `claude` check's, which ran on it; any other was not called.
-// A pass starts no new worker on that login, and the supervisor no decider.
+// call on `login` (coveringCheck), or null. A pass starts no new worker on that login, and the
+// supervisor no decider.
 export function refusedIn(rec, login, own) {
-  const r = (login?.configDir && rec?.logins?.[loginKey(login)])
-    || (!login || (own && login.dir === own.dir) ? rec?.results?.claude : null);
+  const r = coveringCheck(rec, login, own)?.result;
   return r && !r.ok && r.refused ? r.why : null;
 }
 // The same, read from the last health run at `state`.
@@ -1544,9 +1556,8 @@ export function refusedSince(state, login, own) {
   const note = readRefused(state)[(login ?? own).dir];
   if (!note || /^off$/i.test(process.env.AUTOPILOT_HEALTH_CHECKS ?? '')) return null;
   const rec = seenRecord(state);
-  const key = login?.configDir && rec?.logins?.[loginKey(login)] ? `login:${loginKey(login)}`
-    : (!login || login.dir === own.dir) && rec?.results?.claude ? 'claude' : null;
-  return !key || Date.parse(rec.calls?.[key]?.at) > Date.parse(note.at) ? null : note;
+  const check = coveringCheck(rec, login, own);
+  return !check || Date.parse(rec.calls?.[check.call]?.at) > Date.parse(note.at) ? null : note;
 }
 
 const HELD_WORDS = 'no PR red only on a §4 State check of kind verdict gets a review or fix try until it passes, except a fix for a review at its head with findings, and build workers still start';

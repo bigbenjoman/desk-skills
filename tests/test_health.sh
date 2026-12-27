@@ -564,7 +564,7 @@ before=$(calls claude-p)
 pj
 check "DS-812 both logins answer: the ticket spawns"          '[ "$(field H-30 state)" = running ] && [ "$(calls claude-p)" = $((before + 2)) ] && grep -q "health: all checks pass" <<< "$out"'
 # DS-2024 AC3: a session on login b refused after that passing call holds the login until a later call answers.
-held(){ node --input-type=module -e 'const [dec, h, state, dir, at] = process.argv.slice(1); const { headlessCall } = await import(dec); const { noteRefused } = await import(h); if (at) noteRefused(state, dir, { at, why: "Failed to authenticate" }); console.log(headlessCall({ state, kind: "follow", id: "x", settings: {}, prompt: "p", addDirs: [], effort: "low" }).wait ?? "starts")' "$B/decider.mjs" "$B/health.mjs" "$T/state" "$HOME/.claude-logins/b" "${1:-}"; }
+held(){ node --input-type=module -e 'const [dec, h, state, dir, at] = process.argv.slice(1); const { headlessCall } = await import(dec); const { noteRefused } = await import(h); if (at) noteRefused(state, dir, { at, why: "Failed to authenticate" }); console.log(headlessCall({ state, kind: "follow", id: "x", settings: {}, prompt: "p", addDirs: [], effort: "low" }).wait ?? "starts")' "$B/decider.mjs" "$B/health.mjs" "$T/state" "${2:-$HOME/.claude-logins/b}" "${1:-}"; }
 check "DS-2024 AC3 a login refused since its health check passed takes no new session" '[[ "$(held 2099-01-01T00:00:00.000Z)" == "its login b was refused at 2099-01-01T00:00:00.000Z and has passed no health check since: Failed to authenticate" ]]'
 check "DS-2024 AC3 and takes one once a check passed after the refusal" '[ "$(held 2020-01-01T00:00:00.000Z)" = starts ]'
 before=$(calls claude-p)
@@ -573,6 +573,15 @@ check "DS-812 AC2 checks run again under 15 minutes after a passing call: no new
 node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); for (const c of Object.values(h.calls)) c.at = new Date(Date.now() - 16 * 60000).toISOString(); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
 pj
 check "DS-812 AC2 a call older than 15 minutes is made again" '[ "$(calls claude-p)" = $((before + 2)) ]'
+# DS-2024 AC3: a pass running on login b while the repo works on the default login checks the default too.
+rm -f "$T/state/health.json"; mkdir -p "$HOME/.claude"; config yes yes; mode api null
+CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" pj
+check "DS-2024 AC3 the default login refused under a pass on login b is named, and no session starts on it" \
+  'grep -qF "health: Claude login default (~/.claude) is refused by the Claude API" <<< "$out" && [[ "$(CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" held)" == "its login default failed its health check, a real call was refused"* ]]'
+rm -f "$T/mode.api" "$T/state/health.json"
+CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" pj
+check "DS-2024 AC3 a refusal of it since its check passed holds it, and one before does not" \
+  '[[ "$(CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" held 2099-01-01T00:00:00.000Z "$HOME/.claude")" == "its login default was refused at 2099-"* ]] && [ "$(CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" held 2020-01-01T00:00:00.000Z "$HOME/.claude")" = starts ]'
 rm -f "$T/state/health.json"
 unset DESK_SUBSCRIPTIONS
 

@@ -402,6 +402,10 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
   noteRefused(state, own.dir, { at: '2026-11-20T12:20:00.000Z', why: 'x' });
   health({ claude: { at: '2026-11-20T12:10:00.000Z' } });
   t('DS-2024 AC3 the caller\'s own login is held by the claude check likewise', refusedSince(state, null, own)?.why, 'x');
+  const std = { dir: '/l/default', configDir: null, name: 'default' };
+  noteRefused(state, std.dir, { at: '2026-11-20T12:20:00.000Z', why: 'y' });
+  const heldAt = (at) => { health({ 'login:default': { at }, claude: { at: '2026-11-20T12:30:00.000Z' } }, { logins: { default: { ok: true } } }); return refusedSince(state, std, own)?.why ?? null; };
+  t('DS-2024 AC3 the default login under another caller is held until its own check passes', j([heldAt('2026-11-20T12:10:00.000Z'), heldAt('2026-11-20T12:25:00.000Z')]), '["y",null]');
 }
 {
   const cmd = (step) => reportOf({ step });
