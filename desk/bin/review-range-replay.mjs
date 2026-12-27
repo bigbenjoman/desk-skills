@@ -112,15 +112,15 @@ export function reviewRecords(texts) {
   for (const text of texts) {
     if (!text.includes('desk-review-results-') && !text.includes('review-range.mjs')) continue;
     for (const { tool, input, error, body } of outcomes(text)) {
-      if (error || !input) continue;
-      if (tool === 'Bash') {
+      if (!input) continue;
+      if (tool === 'Bash') { // one that errored may be a later command of the same line: a printed range stands
         const m = RANGE_CALL.exec(String(input.command ?? ''));
         const range = m && String(body ?? '').split('\n').map((l) => (l.startsWith('{') ? parsed(l) : null)).find((d) => d?.since && d.kind && d.why);
         if (range) calls.push({ previous: m[1], base: /--base[ =](\S+)/.exec(m[2])?.[1], partial: /(^|\s)--partial\b/.test(m[2]), since: range.since, kind: range.kind, why: range.why.trim() });
         continue;
       }
       const run = RESULTS.exec(basename(String(input.file_path ?? '')))?.[1];
-      if (!run) continue;
+      if (!run || error) continue;
       if (tool === 'Write') files.set(run, String(input.content ?? ''));
       else if (tool === 'Edit' || tool === 'MultiEdit') files.set(run, (input.edits ?? [input]).reduce(edited, files.get(run) ?? null));
     }
