@@ -40,6 +40,7 @@ import { openCache, repoCachePath } from './read-cache.mjs';
 import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean, rowSet } from './undraft.mjs';
 import { pairs, queueFile } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
+import { readSettled } from './moved-out.mjs';
 import { LOCAL_MARKERS } from '../templates/scripts/desk/review-gate.mjs';
 import { isHuman, loginIn } from './gate.mjs';
 import { verdictHandle } from './pass/shared.mjs';
@@ -267,7 +268,7 @@ const at = (flag) => (a.includes(flag) ? a[a.indexOf(flag) + 1] : undefined);
 // The queue record of --ticket, or null (no flag, no queue, or no such ticket).
 const ticketOf = () => {
   if (!at('--ticket')) return null;
-  try { return JSON.parse(readFileSync(queueFile(), 'utf8')).tickets?.[at('--ticket')] ?? null; } catch { return null; }
+  try { return readSettled(queueFile()).tickets?.[at('--ticket')] ?? null; } catch { return null; }
 };
 // The logins whose verdict counts on --pr: --handle, and a cloud ticket's PR opener on its own PR
 // (pass/shared.mjs verdictHandle), as the pass reads the same PR. Given the payload, its reviews go in
