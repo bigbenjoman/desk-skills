@@ -51,10 +51,10 @@ import { isMain } from './is-main.mjs';
 import { readQueue, readTriage } from './batch-state.mjs';
 import { benchStanding, endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
 import { armVendor, metered } from './bench-quota.mjs';
-import { allowancePrice, allowanceSettings, codexAllowance, unknownPrice } from './allowance-price.mjs';
+import { allowancePrice, allowanceSettings, codexAllowance, recordedAllowance, unknownPrice } from './allowance-price.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, queueFile, stateDir, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
-import { callLogin } from './call-login.mjs';
+import { SAFE_ID, queueFile, stateDir, subscriptionsPath } from './desk-env.mjs';
+import { callLogin, subscriptionOf } from './call-login.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { VERCEL_TOKEN_PASS, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { endpointSubscriptions } from './go-usage.mjs';
@@ -64,7 +64,7 @@ import { contextWindow } from './model-windows.mjs';
 import { isFable } from './models-common.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { claudeDefaultSubscription, readSubscriptions, repoSubscription, subTitle, toolDefault } from './logins.mjs';
+import { readSubscriptions, subTitle, toolDefault } from './logins.mjs';
 import { keyOf, readSnapshots } from './quota-snapshot.mjs';
 import { creditSpentWhy, creditWhy } from './token-pass-usage.mjs';
 import { fullWindow, newestReading, usageDir } from './usage-pace.mjs';
@@ -224,12 +224,10 @@ export function claudeRouteLogin({ env = process.env, now = Date.now(), call = c
   const login = other();
   return login ? { login } : { missing: c.refuse };
 }
-// This computer's Claude default login where this repo codes on a Codex or endpoint subscription, else null.
+// The Claude login call-login.mjs subscriptionOf gives this repo, null where the subscriptions file has errors.
 function claudeBesideCoding() {
   const subs = readSubscriptions(subscriptionsPath());
-  if (subs.errors.length) return null;
-  const coding = thisRepoSubscription({ repoSubscription }, subs, {});
-  return coding.go || coding.codex ? claudeDefaultSubscription(subs).login : null;
+  return subs.errors.length ? null : subscriptionOf(subs, {}).login;
 }
 // A Claude login's newest reading: its worker logs across every state directory and its own probe's
 // output.
@@ -265,12 +263,14 @@ export function subscriptionStanding(c, at, { claude = claudeReading, codex = co
   return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}`, resets_at: resetAt(full.resetsAt), ...asOf, price } : { allowance: 'ok', ...asOf, price };
 }
 
-// The credit of Token Pass subscription `sub` as the daily quota snapshot last recorded it by `at`, never asked of
-// Vercel. One read longer ago than CREDIT_MAX_AGE_MS, or whose credit has reset since, says nothing about now.
+// Endpoint subscription `sub`'s row of the daily quota snapshot, the last recorded by `at`: its provider is never asked.
+const recordedRow = (sub, at, snapshots) => (sub ? snapshots.filter((r) => keyOf(r) === keyOf(sub) && Date.parse(r.at) <= at).at(-1) : undefined);
+// The credit of Token Pass subscription `sub` as that row has it. One read longer ago than CREDIT_MAX_AGE_MS, or whose
+// credit has reset since, says nothing about now.
 const CREDIT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
-function creditStanding(sub, at, snapshots) {
+function creditStanding(sub, at, { snapshots, pricing }) {
   const off = (why) => ({ allowance: 'unusable', why: `${subTitle(sub)}: ${why}` });
-  const row = snapshots.filter((r) => keyOf(r) === keyOf(sub) && Date.parse(r.at) <= at).at(-1);
+  const row = recordedRow(sub, at, snapshots);
   if (!row?.credit) return off('no credit reading is recorded');
   const { remaining_usd: remaining, granted_usd: granted, resets_at: resets, why } = row.credit;
   const readAt = Date.parse(row.read_at ?? row.at);
@@ -279,12 +279,12 @@ function creditStanding(sub, at, snapshots) {
   const check = why ? { state: 'error', why } : { state: 'accepted', credit: { remaining, granted, resetsAt: resets == null ? null : Date.parse(resets) / 1000 } };
   const short = creditWhy(check);
   const as_of = new Date(readAt).toISOString();
-  if (!short) return { allowance: 'ok', as_of };
+  if (!short) return { allowance: 'ok', as_of, price: allowancePrice(recordedAllowance(row), at, pricing) };
   return creditSpentWhy(check) ? { allowance: 'exhausted', why: `${subTitle(sub)}: ${short}`, ...(resets == null ? {} : { resets_at: resets }), as_of } : off(short);
 }
 // A Token Pass route's standing: its bench row, then the first subscription set to be used that has its key file and
 // credit over the reserve, else why the first of them has not.
-function tokenPassStanding(lever, at, { rows, results, providers, subs, snapshots }) {
+function tokenPassStanding(lever, at, { rows, results, providers, subs, snapshots, pricing }) {
   const st = benchStanding(lever, rows ?? readResults(results));
   if (!st.passed) return { allowance: 'unread', bench: 'unpassed', why: `waiting on the bench: ${st.why}` };
   const mine = (subs ?? endpointSubscriptions()).filter((s) => s.tool === VERCEL_TOKEN_PASS.kind && s.rule !== 'off');
@@ -292,7 +292,7 @@ function tokenPassStanding(lever, at, { rows, results, providers, subs, snapshot
   const recorded = snapshots ?? readSnapshots();
   const each = mine.map((sub) => {
     const { why } = workerEndpoint(lever, { providers, keyFile: sub.dir });
-    return why ? { allowance: 'unusable', why } : creditStanding(sub, at, recorded);
+    return why ? { allowance: 'unusable', why } : creditStanding(sub, at, { snapshots: recorded, pricing });
   });
   return { ...(each.find((s) => s.allowance === 'ok') ?? each[0]), bench: 'passed' };
 }
@@ -300,21 +300,26 @@ function tokenPassStanding(lever, at, { rows, results, providers, subs, snapshot
 // A candidate's standing read now from local files, with no probe. An endpoint model's through the gate
 // the pass draws endpoint models by (bench-gate.mjs endpointGate, with worker-endpoint.mjs's key-file
 // check): its bench row, key file and allowance ledger; a Token Pass one's by tokenPassStanding, which that
-// gate has no guard for. A Claude or Codex route's by subscriptionStanding.
+// gate has no guard for. Either's allowance is priced from the quota snapshot's row of the subscription whose key it
+// was judged by. A Claude or Codex route's by subscriptionStanding.
 //   opts: rows (the bench results, read when absent), results, providers, readings ({ claude, codex }:
 //   each `(now) -> reading`, for subscriptionStanding), pricing (the policy's allowance settings), subs and
 //   snapshots (the endpoint subscriptions and the quota snapshot's rows, read when absent), and the gate's plansOf, ledger, settings and env
 // A local route has no allowance to read, and its host is never asked.
 //   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login' | 'none', bench?: 'passed' | 'unpassed', why?,
-//        resets_at?: when an exhausted login's window or Token Pass credit resets (ISO), as_of?, price?: a Claude or Codex route's }
+//        resets_at?: when an exhausted login's window or Token Pass credit resets (ISO), as_of?, price?: its plan's allowance, priced }
 export function readStanding(c, at, { rows = null, results, providers, readings, pricing, subs, snapshots, ...opts } = {}) {
   if (isLocal(c)) return { allowance: 'none' };
   const lever = leverOf(c);
   if (!isEndpointModel(lever)) return subscriptionStanding(c, at, { ...readings, pricing });
-  if (c.provider === VERCEL_TOKEN_PASS.kind) return tokenPassStanding(lever, at, { rows, results, providers, subs, snapshots });
+  if (c.provider === VERCEL_TOKEN_PASS.kind) return tokenPassStanding(lever, at, { rows, results, providers, subs, snapshots, pricing });
   const endpointWhy = (v) => workerEndpoint(v, { providers }).why ?? null;
   const hold = endpointGate({ rows, results, endpointWhy, ...opts, now: at })(lever);
-  if (!hold) return { allowance: 'ok', bench: 'passed' };
+  if (!hold) {
+    const { keyFile } = workerEndpoint(lever, { providers }).endpoint;
+    const sub = (subs ?? endpointSubscriptions()).find((s) => s.dir === keyFile);
+    return { allowance: 'ok', bench: 'passed', price: allowancePrice(recordedAllowance(recordedRow(sub, at, snapshots ?? readSnapshots())), at, pricing) };
+  }
   if (hold.kind === 'bench') return { allowance: 'unread', bench: 'unpassed', why: hold.why };
   return { allowance: hold.kind === 'allowance' && !hold.unreadable ? 'exhausted' : 'unusable', bench: 'passed', why: hold.why };
 }
@@ -322,8 +327,8 @@ export function readStanding(c, at, { rows = null, results, providers, readings,
 // Where a route's eligibility evidence comes from, read with no probe, as of when and until when, and
 // how it stands at the snapshot's time: `absent` with no evidence, `expired` past its expiry,
 // `unverified` verified after the snapshot; its allowance reading `absent` where none was read. Its
-// `allowance_price` is allowance-price.mjs allowancePrice's; an endpoint plan's is not worked out, and a local
-// route has no plan to price.
+// `allowance_price` is allowance-price.mjs allowancePrice's; an endpoint plan's is not worked out where its
+// standing was not read as far as its allowance, and a local route has no plan to price.
 //   -> { source, verified_at, expires_at, evidence, reading_as_of, reading, allowance_price }
 function provenanceOf(c, s, at) {
   const e = c.evidence;

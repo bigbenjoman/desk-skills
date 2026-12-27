@@ -19,7 +19,7 @@ const HOME = join(T, 'home'), CONFIG = join(T, 'config'), FAKES = join(T, 'fakes
 const LOGINS = { one: join(HOME, '.claude-logins', 'one'), two: join(HOME, '.claude-logins', 'two'), codex: join(HOME, '.codex') };
 for (const d of [CONFIG, FAKES, ...Object.values(LOGINS)]) mkdirSync(d, { recursive: true });
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_USAGE_DIR: join(T, 'usage'), DESK_COST_DIR: join(T, 'costs'),
-  DESK_TEST_ENDPOINT_SUBSCRIPTIONS: JSON.stringify([{ kind: 'test-pass', label: 'Test Pass', short: 'Pass', keys: 'test-pass-keys', models: ['maker/far-1', 'maker/none-1'], contexts: { 'maker/far-1': 500000 } }]),
+  DESK_TEST_ENDPOINT_SUBSCRIPTIONS: JSON.stringify([{ kind: 'test-pass', label: 'Test Pass', short: 'Pass', keys: 'test-pass-keys', models: ['maker/far-1', 'maker/none-1'], contexts: { 'maker/far-1': 500000 }, efforts: { 'maker/far-1': ['high'] } }]),
   DESK_OPENCODE_MODELS_URL: pathToFileURL(GO_LIST).href, CALLS, PATH: `${FAKES}:${process.env.PATH}` });
 for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_SUBSCRIPTIONS']) delete process.env[k];
 
@@ -167,7 +167,7 @@ t('a fixed-list subscription with no key is named, and offers nothing', [(await 
 writeFileSync(join(HOME, 'team.key'), 'k\n', { mode: 0o600 });
 t('with one, its models are matched by the name after their vendor', [(await build(T1)).lines.filter((l) => l.includes('test-pass/')), (await shown(T1)).find((m) => m.release === 'Far 1').routes.map((r) => [r.path, r.harness, r.runnable])],
   [["  no exact match in Desk's models: test-pass/maker/none-1"], [['test-pass/maker/far-1', 'claude', true]]]);
-t('DS-1993 AC2 and its route has the context recorded beside the list', facts('test-pass/maker/far-1', T1), ['claude', WORKER_TOOLS, 500000]);
+t('DS-1993 AC2 and its route has the context and the effort recorded beside the list', [facts('test-pass/maker/far-1', T1), readModels('ben', { now: T1 }).routes.filter((r) => r.path === 'test-pass/maker/far-1').map((r) => r.effort)], [['claude', WORKER_TOOLS, 500000], ['high']]);
 goLists(GO_ROWS.map(({ limit, ...r }) => r));
 await build(T1);
 t('DS-1993 AC4 a model whose list gives no context has none, saying why', readModels('ben', { now: T1 }).routes.filter((r) => r.path === 'opencode-go/kite-k3.1-pro').map((r) => [r.context, r.missing.context]), Array(3).fill([null, 'not_published']));

@@ -10,11 +10,12 @@
 //
 // The rule is adapted from `decide` in Auto Model Router's auto_router/quota.py (MIT; no code copied):
 // https://github.com/fstandhartinger/auto-model-router/blob/80a09591e4da97c5ee141c976d10b4afbefe36aa/auto_router/quota.py
+import { GO_WINDOWS } from './bench-quota.mjs';
 import { only } from './model-router-classify.mjs';
 import { WEEK_MS, WINDOWS } from './usage-pace.mjs';
 
 const HOUR_MS = 60 * 60 * 1000;
-const LENGTH_MS = { five_hour: 5 * HOUR_MS, seven_day: WEEK_MS };
+const LENGTH_MS = { five_hour: 5 * HOUR_MS, seven_day: WEEK_MS, monthly: GO_WINDOWS.at(-1).hours * HOUR_MS };
 
 // The settings, `allowance` in model-router.json's router block. The reserve lines and the band are
 // shares of a window's limit. A reading older than `max_reading_age_hours` prices nothing, and a rate is
@@ -43,6 +44,14 @@ export function codexAllowance(r) {
   return { ...Object.fromEntries(WINDOWS.map((k) => [k, of(k)])), at: r.at, none: r.none };
 }
 
+// An endpoint subscription's row of the daily quota snapshot (quota-snapshot.mjs) in the same shape, its monthly
+// window among the others. One the row lists with no figure or no reset is null, one it does not list is in `none`.
+export function recordedAllowance(row) {
+  if (!row?.read_at) return null;
+  const of = (w) => (w.used == null || !w.resets_at ? null : { utilization: w.used / 100, resetsAt: Date.parse(w.resets_at) / 1000 });
+  return { ...Object.fromEntries(Object.entries(row.windows).map(([k, w]) => [k, of(w)])), at: Date.parse(row.read_at), none: WINDOWS.filter((k) => !row.windows[k]) };
+}
+
 // One window's price at `now`, from its use as read at `at`.
 function windowPrice(k, w, { at, now, s }) {
   const resetsAt = w.resetsAt * 1000;
@@ -57,15 +66,15 @@ function windowPrice(k, w, { at, now, s }) {
 }
 
 // A plan's allowance priced from its login's newest reading, in a Claude reading's shape (usage-pace.mjs
-// newestReading). A window in `none` is one the plan does not have; any other window with no figure
-// leaves the price unknown, since it could be the dearer one. A Claude reading's `at` is when its log was
+// newestReading), with `monthly` where the plan has one. A window in `none` is one the plan does not
+// have; any other window with no figure leaves the price unknown, since it could be the dearer one. A Claude reading's `at` is when its log was
 // last written, so a figure from a long session's start can be older than it says.
 //   -> { share: 0 to 1, or null with `why`, window: the window that sets it, why, as_of,
 //        windows: { <window>: { used, projected, reserve, share, resets_at: ISO, or null where it has reset
 //        since the reading } } }
 //   why: no_reading | reading_undated | reading_too_old | window_unread
 export function allowancePrice(reading, now, settings = ALLOWANCE_DEFAULTS) {
-  const held = WINDOWS.filter((k) => !reading?.none?.includes(k));
+  const held = [...WINDOWS, ...(reading?.monthly === undefined ? [] : ['monthly'])].filter((k) => !reading?.none?.includes(k));
   if (!held.some((k) => reading?.[k])) return unknownPrice('no_reading');
   if (!Number.isFinite(reading.at)) return unknownPrice('reading_undated');
   const asOf = new Date(reading.at).toISOString();

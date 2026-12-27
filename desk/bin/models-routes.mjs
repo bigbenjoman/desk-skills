@@ -75,7 +75,7 @@ const READ = {
   },
 };
 // A kind that serves a fixed list (Token Pass) has no list to ask for: desk's own copy is it, less each model's vendor.
-const fixedList = (kind) => async (login, { now }) => ({ at: now, rows: (endpointRow(kind).models ?? []).map((m) => ({ path: `${kind}/${m}`, names: [m.slice(m.lastIndexOf('/') + 1)], efforts: [], context: endpointRow(kind).contexts?.[m] ?? null })) }); // cut-ok: from a slash's position
+const fixedList = (kind) => async (login, { now }) => ({ at: now, rows: (endpointRow(kind).models ?? []).map((m) => ({ path: `${kind}/${m}`, names: [m.slice(m.lastIndexOf('/') + 1)], efforts: endpointRow(kind).efforts?.[m] ?? [], context: endpointRow(kind).contexts?.[m] ?? null })) }); // cut-ok: from a slash's position
 // Why login `s` cannot be asked, or null.
 function unusable(s, env) {
   if (isEndpointKind(s.tool)) return readKey(s.dir).why ?? null;

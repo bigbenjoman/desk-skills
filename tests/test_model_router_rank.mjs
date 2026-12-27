@@ -18,7 +18,7 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_CONFIG_ROOT: CONFIG, DE
 writeFileSync(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | default | ~/.claude | default |', '| codex | default | ~/.codex | default |', ''].join('\n'));
 const { publish } = await import('../desk/bin/models-store.mjs');
 const { importBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
-const { checkPolicy, claudeRouteLogin, parseRoute, readStanding, routeId, takeSnapshot } = await import('../desk/bin/model-router.mjs');
+const { checkPolicy, claudeRouteLogin, parseRoute, routeId, takeSnapshot } = await import('../desk/bin/model-router.mjs');
 const { difficultyOf, modelsCandidates, prepareRanking, rankRoutes, readEconomics } = await import('../desk/bin/model-router-rank.mjs');
 
 let fails = 0;
@@ -54,7 +54,7 @@ const snapshot = (change = () => {}) => {
 // Each model's figures at one effort: its coding index, dollars and seconds a task, null for one not published.
 const FIGURES = { 'claude-opus-5-5 high': [60, 10, 3600], 'claude-sonnet-5-5 medium': [50, 2, 1800], 'gpt-6.1-sol high': [58, 10, 3600] };
 const document = (figures = FIGURES, more = () => ({})) => JSON.stringify({ v: 1, source: { url: 'https://bench.example.test/coding', licence: 'Example terms 1', attribution: 'Example Bench', rights_until: null }, as_of: MEASURED,
-  models: Object.keys(figures).map((k) => k.split(' ')[0]).map((release) => ({ publisher: release.startsWith('gpt') ? 'openai' : 'anthropic', release, lifecycle: 'active', weights: 'closed', licence: null })),
+  models: [...new Set(Object.keys(figures).map((k) => k.split(' ')[0]))].map((release) => ({ publisher: release.startsWith('gpt') ? 'openai' : 'anthropic', release, lifecycle: 'active', weights: 'closed', licence: null })),
   results: Object.entries(figures).map(([k, [index, usd, seconds]]) => {
     const [release, effort] = k.split(' ');
     const figure = (metric, value, unit, extra = {}) => ({ metric, value, unit, ...extra, ...(value === null ? { missing: 'not_published' } : {}) });
@@ -135,7 +135,7 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   const subs = [{ n: 1, tool: TP, name: 'tp', dir: key('tp.key'), rule: 'unused' }];
   const arm = (name, m) => ({ arm: name, model: m, ran: ['t1'], accepted: 1, rejected: 0, failed: 0, gbp_per_task: 1 });
   const rows = [{ at: AT, report: '/r.md', baseline: 'opus', arms: [arm('opus', 'opus'), arm('glm', EP)] }];
-  const read = (left, over = {}) => ({ v: 1, day: '2026-12-23', at: AT, kind: TP, name: 'tp', read_at: AT, windows: {}, credit: { remaining_usd: left, granted_usd: 200, resets_at: LATER, why: null }, ...over });
+  const read = (left, over = {}) => ({ v: 1, day: '2026-12-23', at: AT, kind: TP, name: 'tp', read_at: AT, windows: { monthly: left == null ? { used: null, resets_at: null, why: 'x' } : { used: (200 - left) / 2, resets_at: LATER } }, credit: { remaining_usd: left, granted_usd: 200, resets_at: LATER, why: null }, ...over });
   const refused = read(null, { read_at: null, credit: { remaining_usd: null, granted_usd: null, resets_at: null, why: 'Vercel answered 401: the key is not valid' } });
   // Through prepareRanking and readStanding, the network refused: a reading that asked for it would throw.
   const fetchWas = globalThis.fetch;
@@ -143,13 +143,16 @@ const why = (r, routeName) => r.excluded.find((x) => x.route === routeName)?.rea
   globalThis.fetch = (url) => { asked.push(String(url)); throw new Error('no network here'); };
   const at = (snapshots, over = {}) => {
     const ready = prepareRanking(load(block({ ...ECONOMICS, order: [route, OPUS], data_handling: { ...ECONOMICS.data_handling, [TP]: 'no-training' } })),
-      { ...BASE, routes: [...BASE.routes, { ...BASE.routes[0], provider: TP, path: EP }], results: HISTORY, chance: CHANCE },
+      { ...BASE, routes: [...BASE.routes, { ...BASE.routes[0], provider: TP, path: EP }], results: [...HISTORY, ...ten(route, 'M', 9)], chance: CHANCE },
       { now: NOW, rows, subs, snapshots, providers: join(T, 'no-providers.json'), readings: { claude: () => claude(0.2875), codex: () => codex(0.2875) }, ...over });
     const r = rankRoutes(ready, { projection: medium, sensitivity: 'ordinary' });
     return { excluded: why(r, route), ranked: row(r, route), standing: ready.snapshot.routes[route], from: ready.snapshot.provenance[route] };
   };
   const good = at([read(120)]);
-  t('a Token Pass route with credit over the reserve is ranked, its score unknown for want of its allowance\'s price', [good.excluded, good.ranked?.score, good.ranked?.missing.includes('allowance'), good.standing.allowance], [null, null, true, 'ok']);
+  // 40% of the month's credit gone with a day of it left will expire unused, so the hour at £60 over a 90% chance is all it costs.
+  t('a Token Pass route with credit over the reserve is ranked and scored, its credit priced as a monthly window', [good.excluded, good.ranked?.score, good.ranked?.missing, good.standing.allowance, good.from.allowance_price.window], [null, 66.666667, [], 'ok', 'monthly']);
+  const old = iso(NOW - 5 * H), stale = at([read(120, { at: old, read_at: old })]);
+  t('... unscored where its reading is too old to price, saying so', [stale.excluded, stale.ranked?.score, stale.ranked?.missing, stale.from.allowance_price.why], [null, null, ['allowance'], 'reading_too_old']);
   t('... its reading dated when Vercel was asked', [good.from.reading, good.from.reading_as_of], ['read', AT]);
   const spent = at([read(120, { at: iso(NOW - DAY) }), read(4.5)]);
   t('one whose newest reading is under the reserve is left out as used up, with its reset', [spent.excluded, spent.ranked ?? null, spent.standing.resets_at, /\$4\.50 of credit left, under the \$5\.00 reserve/.test(spent.standing.why)], [['allowance_exhausted'], null, LATER, true]);
@@ -298,22 +301,35 @@ process.stdin.once('data', (d) => { console.log(JSON.stringify({ type: 'control_
 
   const { buildRoutes } = await import('../desk/bin/models-routes.mjs');
   const { callLogin } = await import('../desk/bin/call-login.mjs');
-  importBenchmarks(OWNER, document({ ...FIGURES, 'kimi-k3.1-pro high': [55, 3, 1800], 'glm-5.3 high': [54, 2, 1800], 'bare-1 high': [40, 1, 1800] }), { now: NOW - 1 });
+  const EFFORTS = ['low', 'high', 'max'];
+  importBenchmarks(OWNER, document({ ...FIGURES, ...Object.fromEntries(EFFORTS.flatMap((e) => [[`kimi-k3.1-pro ${e}`, [55, 3, 1800]], [`glm-5.3 ${e}`, [54, 2, 1800]]])), 'bare-1 high': [40, 1, 1800] }), { now: NOW - 1 });
   const built = await buildRoutes({ now: NOW });
   t('the daily job reads every list', [built.failed, built.lines.filter((l) => l.includes('could not be read'))], [false, []]);
-  const GO = 'opencode-go/kimi-k3.1-pro@claude-code:high', PASS = 'vercel-token-pass/zai/glm-5.3@claude-code:default', BARE = 'opencode-go/bare-1@claude-code:high';
+  const GO_MODELS = ['opencode-go/kimi-k3.1-pro', 'opencode-go/bare-1'], PASS_MODELS = ['vercel-token-pass/zai/glm-5.3', 'vercel-token-pass/moonshotai/kimi-k3.1-pro'];
+  const [GO, BARE] = GO_MODELS.map((m) => `${m}@claude-code:high`), PASSES = PASS_MODELS.flatMap((m) => EFFORTS.map((e) => `${m}@claude-code:${e}`));
+  // Each endpoint model has passed the bench, its key file is in place, and the quota snapshot holds its plan's use.
+  const plans = join(T, 'plans.json'), providers = join(T, 'providers.json');
+  put(plans, { plans: [{ provider: 'OpenCode', plan: 'Go', price: 10, currency: 'USD', read: '2026-11-20', url: 'https://opencode.ai/docs/console/go', windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: GO_MODELS.map((model) => ({ model })) }] });
+  put(providers, { providers: { 'opencode-go': { base_url: 'http://127.0.0.1:9/go', key_file: join(HOME, 'go.key') } } });
+  const benched = [{ at: AT, report: '/r.md', plans, baseline: 'opus', arms: ['opus', ...GO_MODELS, ...PASS_MODELS].map((m) => ({ arm: m, model: m, ran: ['t1'], accepted: 1, rejected: 0, failed: 0, gbp_per_task: 1 })) }];
+  const HALF = iso(NOW + 15 * DAY); // half the month gone
+  const recorded = (read_at) => [{ v: 1, day: '2026-12-23', at: read_at, read_at, kind: 'opencode-go', name: 'go', windows: { five_hour: { used: 1, resets_at: iso(NOW + 2 * H) }, seven_day: { used: 1, resets_at: iso(NOW + MID) }, monthly: { used: 40, resets_at: HALF } } },
+    { v: 1, day: '2026-12-23', at: read_at, read_at, kind: 'vercel-token-pass', name: 'pass', windows: { monthly: { used: 20, resets_at: HALF } }, credit: { remaining_usd: 160, granted_usd: 200, resets_at: HALF, why: null } }];
   const HANDLING = { claude: 'no-training', codex: 'no-training', 'opencode-go': 'no-training', 'vercel-token-pass': 'no-training' };
   const data = readEconomics(join(T, 'state'), { now: NOW });
-  const ranked = ({ bench = 'passed', from = data } = {}) => rankRoutes(prepareRanking(load(block({ ...ECONOMICS, data_handling: HANDLING })), { ...from, results: [...HISTORY, ...ten(GO, 'M', 9), ...ten(PASS, 'M', 9)], chance: CHANCE },
-    { now: NOW, rows: [], readings: { codex: () => codex(0.2875) }, standing: (c, at, o) => (HANDLING[c.provider] && c.provider.includes('-') ? { allowance: 'ok', bench } : readStanding(c, at, o)) }), { projection: medium, sensitivity: 'ordinary' });
+  const ranked = ({ rows = benched, from = data, read = AT } = {}) => rankRoutes(prepareRanking(load(block({ ...ECONOMICS, data_handling: HANDLING })), { ...from, results: [...HISTORY, ...[GO, ...PASSES].flatMap((x) => ten(x, 'M', 9))], chance: CHANCE },
+    { now: NOW, rows, providers, ledger: join(T, 'no-ledger.jsonl'), settings: { cap: 50, reserve: 10 }, snapshots: recorded(read), readings: { codex: () => codex(0.2875) } }), { projection: medium, sensitivity: 'ordinary' });
   const r = ranked();
   t('DS-1993 AC1 a signed-in Claude login with a reading is not left out', [OPUS, SONNET].map((x) => why(r, x)), [null, null]);
-  t('DS-1993 AC3 every built route that passes is ranked', r.ranked.map((x) => x.route).sort(), [OPUS, SONNET, SOL, GO, PASS, 'vercel-token-pass/moonshotai/kimi-k3.1-pro@claude-code:default'].sort());
-  t('DS-1993 AC3 each Claude and Codex one has a score, and an endpoint one names what it has no figure for', [OPUS, SONNET, SOL, GO, PASS].map((x) => [row(r, x).score != null, row(r, x).missing]),
-    [[true, []], [true, []], [true, []], [false, ['allowance']], [false, ['coding_index', 'price', 'time', 'allowance']]]);
+  t('DS-1993 AC3 every built route that passes is ranked, each effort Token Pass\'s models take among them', r.ranked.map((x) => x.route).sort(), [OPUS, SONNET, SOL, GO, ...PASSES].sort());
+  t('DS-1993 AC3 and each has a score, so the pick is by it', [r.ranked.filter((x) => x.score == null || x.missing.length), r.basis, r.missing], [[], 'score', []]);
+  // $3 at 0.78, charged in full: the month is on course to end at 80%, past its line. Token Pass's is on course for 40%.
+  t('DS-1993 AC3 an endpoint plan is charged for by its recorded use', [GO, PASSES[1]].map((x) => row(r, x).attempt.allowance_gbp), [2.34, 0]);
+  const stale = ranked({ read: iso(NOW - 5 * H) });
+  t('DS-1993 AC3 with its use read too long ago it is ranked with that figure named, never guessed', [stale.basis, stale.missing, [GO, ...PASSES].map((x) => row(stale, x).score)], ['fixed_order', ['allowance'], Array(7).fill(null)]);
   t('DS-1993 AC4 one whose context nothing gives is left out, saying so', r.excluded, [{ route: BARE, reasons: ['context_unknown'] }]);
-  const plans = ranked({ bench: 'unpassed' });
-  t('DS-1993 AC3 with the endpoint ones left out the pick is by score', [says(plans), plans.ranked.map((x) => x.route)], [[SOL, 'score', 'lowest_expected_cost', []], [SOL, OPUS, SONNET]]);
+  const own = ranked({ rows: [] });
+  t('DS-1993 AC3 with the endpoint ones left out, not having passed the bench, the pick is among the rest', [says(own), own.ranked.map((x) => x.route)], [[SOL, 'score', 'lowest_expected_cost', []], [SOL, OPUS, SONNET]]);
   const opus = data.routes.find((x) => x.path === 'claude-opus-5-5');
   t('DS-1993 AC4 one whose tools nothing gives is left out, saying so', why(ranked({ from: { ...data, routes: [{ ...opus, tools: [] }] } }), OPUS), ['tools_unknown']);
   t('DS-1993 of two records of one route, the one whose facts are known stands', [[{ ...opus, tools: [] }, opus], [opus, { ...opus, context: null }]].map((routes) => { const [c] = modelsCandidates({ routes }); return [c.tools.length > 0, c.context_tokens]; }), [[true, 1_000_000], [true, 1_000_000]]);

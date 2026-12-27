@@ -194,8 +194,18 @@ t('readStanding: an endpoint route with no bench row is unpassed', readStanding(
   const arm = (a, model, x) => ({ arm: a, model, ran: ['t1', 't2'], accepted: 2, rejected: 0, failed: 0, gbp_per_task: 1, ...x });
   const rows = [{ at: '2026-12-02T00:00:00.000Z', report: '/bench/report.md', plans, baseline: 'opus', arms: [arm('opus', 'opus', { gbp_per_task: 2 }), arm('go-kimi', EP)] }];
   const ledger = (name, entry) => { const p = join(ep, name); writeFileSync(p, entry ? `${JSON.stringify({ id: 'r1', account: `opencode-go:${EP}`, model: EP, at: new Date(NOW).toISOString(), ended: new Date(NOW).toISOString(), ...entry })}\n` : ''); return p; };
-  const read = (l, settings = { cap: 50, reserve: 10 }) => readStanding({ provider: 'opencode-go', model: 'kimi-k3.1-pro' }, NOW, { rows, providers, ledger: l, settings });
-  t('readStanding: a passed endpoint with room in its allowance is ok', JSON.stringify(read(ledger('empty.jsonl'))), '{"allowance":"ok","bench":"passed"}');
+  const sub = { n: 1, tool: 'opencode-go', name: 'go', dir: join(ep, 'keys', 'go.key'), rule: 'unused' };
+  const read = (l, settings = { cap: 50, reserve: 10 }, snapshots = []) => readStanding({ provider: 'opencode-go', model: 'kimi-k3.1-pro' }, NOW, { rows, providers, ledger: l, settings, subs: [sub], snapshots });
+  const roomy = (snapshots) => { const s = read(ledger('empty.jsonl'), undefined, snapshots); return [s.allowance, s.bench, s.price.share, s.price.window, s.price.why].join(); };
+  t('readStanding: a passed endpoint with room in its allowance is ok, its price unknown with no reading', roomy([]), 'ok,passed,,,no_reading');
+  const at = (ms) => new Date(NOW + ms).toISOString(), DAY = 86_400_000;
+  const used = (five, week, month) => ({ five_hour: { used: five, resets_at: at(DAY / 8) }, seven_day: { used: week, resets_at: at(3 * DAY) }, monthly: { used: month, resets_at: at(15 * DAY) } });
+  const row = (windows, over = {}) => ({ v: 1, day: '2026-12-03', at: at(-60_000), read_at: at(-60_000), kind: 'opencode-go', name: 'go', windows, ...over });
+  t('DS-1993 AC3 readStanding: its price is its dearest recorded window\'s, the monthly one included', roomy([row(used(1, 1, 60))]), 'ok,passed,1,monthly,');
+  t('DS-1993 AC3 ... and nothing while every window will end well under its line', roomy([row(used(1, 1, 2))]).split(',')[2], '0'); // cut-ok: a list
+  t('DS-1993 AC3 ... unknown with a window unread, a reading too old or another subscription\'s alone',
+    [roomy([row({ ...used(1, 1, 2), monthly: { used: null, resets_at: null, why: 'x' } })]), roomy([row(used(1, 1, 2), { read_at: at(-DAY / 4) })]), roomy([row(used(1, 1, 2), { name: 'other' })])].join(' '),
+    'ok,passed,,,window_unread ok,passed,,,reading_too_old ok,passed,,,no_reading');
   t('readStanding: a spent allowance is exhausted', read(ledger('spent.jsonl', { allowance: 0.3 }), { cap: 0.4, reserve: 10 }).allowance, 'exhausted');
   t('readStanding: an allowance that cannot be read (a run with none recorded) is unusable, never exhausted', read(ledger('unknown.jsonl', { why: 'no usage in the response' })).allowance, 'unusable');
 }
