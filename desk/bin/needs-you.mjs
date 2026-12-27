@@ -2609,8 +2609,7 @@ const adoptedTicketless = (batches) => ticketlessOnce(batches).filter(({ r, p })
 // It is put off for the repo, in the standing batch's register, on words that name no batch, title or
 // base, so a put-off holds whichever of its batches a list reads it from.
 function ticketlessItems(batches, reads = null) {
-  return ticketlessOnce(batches).map(({ r, p }) => ({ r, p: WT.freshTicketless(reads, r, p) })).filter(({ p }) => p)
-    .map(({ r, p }) => ({ r, p, hold: ticketlessHold(r, p) }))
+  return ticketlessOnce(batches).map(({ r, p }) => ({ r, p: WT.freshTicketless(reads, r, p) })).filter(({ p }) => p).map(({ r, p }) => ({ r, p, hold: ticketlessHold(r, p) }))
     // One the merge driver merges by itself needs nothing of the person: no item (DS-1460 AC2).
     .filter(({ p, hold }) => reviewersOf(p).length || hold)
     .map(({ r, p, hold }) => ({ r, dir: standingDir(r), t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
@@ -3429,8 +3428,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     if (behind > 0 && say) item.need = `${item.need} (${(holding ? holdingWords : behindWords)(behind)})`;
     items.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since, broken: false, ...(behind > 0 ? { behind } : {}) });
   };
-  const inScope = scope.filter((x) => !x.error && x.q), theirRepos = repos.filter((x) => !x.error && x.q && inScope.some((y) => y.slug === x.slug));
-  const asked = WT.reviewWaiting(theirRepos, reads);
+  const inScope = scope.filter((x) => !x.error && x.q), theirRepos = repos.filter((x) => !x.error && x.q && inScope.some((y) => y.slug === x.slug)), asked = WT.reviewWaiting(theirRepos, reads);
   for (const r of inScope) {
     const register = readRegister(r.stateDir);
     for (const x of [...batchRows(r), ...needsRows(r)].map((y) => asked.row(r, y))) {
