@@ -760,7 +760,8 @@ case "$1" in
   search) echo "$*" >> '${S}/searches'; case "$2" in *currentUser*) cat '${S}/jira/own.json' ;; *) echo '{"issues":[]}' ;; esac ;;
 esac
 `, { mode: 0o755 });
-  writeFileSync(join(S, 'bin', 'gh'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 });  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'candidates.mjs');
+  writeFileSync(join(S, 'bin', 'gh'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 });
+  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'candidates.mjs');
   const env = { ...process.env, PATH: `${join(S, 'bin')}:${process.env.PATH}`, HOME: join(S, 'home'), DESK_CONFIG_ROOT: join(S, 'cfg'), DESK_AUTOPILOT_STATE: join(S, 'state') };
   for (const k of ['DESK_CONFIG', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_SLUG', 'DESK_STATE', 'DESK_GH_REPO', 'DESK_BATCH', 'DESK_QUEUE']) delete env[k];
   const listed = (repo) => {
