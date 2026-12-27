@@ -805,6 +805,13 @@ export function settleSlotAsks({ state, now = Date.now(), dry = false, admits, p
   return lines;
 }
 
+// The pass's needs-you step for a free slot, once slotLines has kept the listing: the items an earlier run
+// raised go before ownWaitLines raises any, both judged on the same reading of the two §3b rows.
+export function slotAskLines({ state, now = Date.now(), dry = false, proposeOn = slotCandidatesOn(), admits = proposeOn && admitCandidatesOn(), reads = null }) {
+  const on = { state, now, dry, admits, proposeOn };
+  return [...settleSlotAsks({ ...on, reads }), ...ownWaitLines({ ...on, own: slotOwn(state) })];
+}
+
 // The real design step: siblingDesign on this repo's tracker, borrowDesign's write under §3 jira-edit
 // (ok once the ticket lints with no design finding), and needs-you's ask, settled by the admit or by
 // settleSlotAsks. `asks(key)` gives the ask already made for a ticket, open and answered, as designHeld

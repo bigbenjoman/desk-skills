@@ -44,6 +44,7 @@ import {
   renderLines,
   settleSlotAsks,
   siblingsJql,
+  slotAskLines,
   slotCandidatesOn,
   slotLines,
   slotOwn,
@@ -842,6 +843,17 @@ esac
   says(at, true);
   at += step;
   t('DS-1996 AC7 a row turned off again asks once more after a day', [first, day()], [1, 1]);
+
+  // The pass's one step for both: the old item goes, then the ticket still waiting a day is asked for.
+  const P = scratch('slot-asks-step-');
+  slotLines({ state: P, now, ownOnly: true, list: () => ({ lines: [], result: { ok: true, offered: [{ key: 'SV-6', own: true }] } }) });
+  const old = wait(P, ['SV-1']);
+  writeFileSync(join(P, 'own-waiting.json'), JSON.stringify({ seen: new Date(now).toISOString(), since: { 'SV-6': new Date(now - OWN_WAIT_MS).toISOString() } }));
+  const both = (o) => slotAskLines({ state: P, now, reads: { description: (k) => tickets[k], queued: () => new Set(), placement: () => null }, ...o });
+  t('DS-1996 a dry pass changes neither', [both({ dry: true, proposeOn: false }), open(P)], [[], [old]]);
+  t('DS-1996 the pass takes off the item whose reason has gone, then asks for the one still waiting', [both({ proposeOn: false }), readAsks(P).map((a) => a.until)],
+    [[`free slot: needs-you: ask ${old} dropped, as SV-1 is Done`, 'free slot: needs-you: SV-6 listed for over 24 hours with nothing to admit it'], [['SV-6']]]);
+  t('DS-1996 AC7 with both rows on, the pass leaves no waiting item', [both({ proposeOn: true, admits: true, now: now + CANDIDATES_EVERY_MS }).length, open(P)], [1, []]);
 }
 
 // A design-link item the person closed is not asked again until its ticket is edited.
