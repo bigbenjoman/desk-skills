@@ -128,7 +128,7 @@ function put(name, r) {
     (r.inputLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-input labels | \`${r.inputLabels}\` |\n` : '') +
     (r.stepLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-step labels | \`${r.stepLabels}\` |\n` : '') +
     (r.lacks ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | ${r.lacks.map((x) => `\`${x}\``).join(' ')} |\n` : '') +
-    (r.people ? `\n## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n${Object.entries(r.people).map(([k, v]) => `| ${k} | \`${v}\` | \`yes\` |`).join('\n')}\n` : ''));
+    (r.people ? `\n## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n${Object.entries(r.people).map(([k, v]) => `| ${k} | ${v.cell ?? `\`${v}\``} | \`yes\` |`).join('\n')}\n` : ''));
   const state = join(env.HOME, '.desk-autopilot', slug);
   if (!r.tickets) return;
   const q = join(env.DESK_HOME, 'repos', slug, 'queue.json');
@@ -5494,6 +5494,41 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       ['H-1', '', '@mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again'],
       ['H-1', '', '@mousedown requested changes, so settle them, then ask @mousedown to review it again']]));
     t('DS-1861 AC1 and so does a push that outdates their approval, as the pass may not ask again', JSON.stringify(after(late('OUTDATED'), 'h282')), JSON.stringify(['H-1', '', 'a push outdated the approval from @mousedown, so ask @mousedown to review it again']));
+  }
+
+  // The reviewer's login in each form the Code reviewer row is written in (`cell`, as the config file has
+  // it), on a PR of the person's own whose head a bot approved.
+  {
+    const forms = ['Sam Reviewer (GitHub `sam-reviewer`)', '`Sam Reviewer` (GitHub `sam-reviewer`)', '`Sam Reviewer (GitHub `sam-reviewer`)`', '`Sam Reviewer (GitHub sam-reviewer)`', 'Sam Reviewer (`sam-reviewer`)',
+      'Sam Reviewer \\(sam-reviewer)', '`Sam Reviewer (sam-reviewer)`', '`Sam Reviewer (@sam-reviewer)`', 'Sam Reviewer (GitHub `sam-reviewer`) (set 2026-12-27 by Avery and you)', 'Avery Dev (GitHub `acme-dev`), Sam Reviewer (GitHub `sam-reviewer`)'];
+    const asks = (cell, may, more = {}) => {
+      put('form2010', { port: 4876, beat: 1, supervised: true, merge: 'yes', handle: 'acme-dev', rows: { 'pr-request-review': may }, people: { 'Code reviewer': { cell } }, tickets: { 'F-1': { ...by('acme-dev', gateStuck(291, protectedLine)), ...more } } });
+      const q = world('form2010').q.tickets['F-1'], file = join(env.DESK_HOME, 'repos', 'acme__form2010', 'queue.json'), whole = JSON.parse(readFileSync(file, 'utf8'));
+      whole.tickets['F-1'].pr_status = { ...q.pr_status, approvals: ['review-bot'] };
+      writeFileSync(file, JSON.stringify(whole));
+      const s = split('form2010'), i = s.of('F-1');
+      return { mine: s.mine, fyi: s.fyi, shown: s.shown, owner: i?.owner ?? null, need: i?.need ?? '', hands: i?.actions.map(([a]) => a).filter((a) => a.startsWith('hand')).join(), advised: i?.actions.some(([, why]) => why != null) };
+    };
+    for (const cell of forms) {
+      const { owner, hands, need } = asks(cell, 'yes');
+      t(`DS-2010 AC1 the login is read from: ${cell}`, `${owner} | ${hands} | ${need.endsWith('The next pass requests their review on GitHub.')}`, 'Sam Reviewer | hand sam-reviewer | true');
+    }
+    const may = asks(forms[0], 'ask');
+    t('DS-2010 AC2 at ask, the item says which row stopped the request, a bot\'s approval or not', `${may.fyi} | ${may.need.endsWith('Desk has not asked them, as config §3 pr-request-review is "ask": hand asks them.')}`, 'F-1 | true');
+    const found = asks(forms[0], 'ask', { approval_asked: { pr: 291, head: 'h291', to: ['sam-reviewer'], at: minsAgo(3), found: true } });
+    t('DS-2010 AC3 AC5 a review already requested on GitHub is the reviewer\'s step, in no count', `${found.mine} | ${found.fyi} | ${found.shown} | ${found.owner} | ${found.need.endsWith('A review from @sam-reviewer is requested on GitHub.')}`, ' | F-1 | 0 | Sam Reviewer | true');
+    for (const cell of ['`Sam Reviewer`', '`Sam Reviewer` (confirmed)', '`Sam Reviewer` (GitHub)']) {
+      const none = asks(cell, 'yes');
+      t(`DS-2010 AC4 with no login in ${cell}, it is the person's to add one, and says how`, `${none.mine} | ${none.shown} | ${none.hands} | ${none.advised} | ${none.need.split('is not yours to give: ')[1]}`,
+        'F-1 | 1 |  | false | config §4 Code reviewer gives no GitHub login for Sam Reviewer, so add it there with /desk-setup, written "Sam Reviewer (login)", for desk to ask them.');
+    }
+    const toAdd = (cell) => { const n = asks(cell, 'yes'); return `${n.mine} | ${n.need.split('is not yours to give: ')[1]}`; };
+    t('DS-2010 AC4 a row naming no one desk can read, a bare login or a team, is quoted', ['`sam-reviewer`', '`the platform team`'].map(toAdd).join('\n'),
+      ['sam-reviewer', 'the platform team'].map((v) => `F-1 | config §4 Code reviewer gives no GitHub login for "${v}", so add it there with /desk-setup, written "Name (login)", for desk to ask them.`).join('\n'));
+    t('DS-2010 AC4 and one naming no one, or only the person, says to name a reviewer', ['`none`', '`you`'].map(toAdd).join('\n'), Array(2).fill('F-1 | name another reviewer in config §4 Code reviewer with /desk-setup and ask them.').join('\n'));
+    asks('`Sam Reviewer`', 'yes');
+    const drawn = world('form2010');
+    t('DS-2010 AC4 and desk-q\'s row says it too', [...drawn.rows, ...drawn.prs].map((x) => rowText(drawn, x)).join('\n').includes('config §4 Code reviewer gives no GitHub login for Sam Reviewer'), true);
   }
 
   // AC2: the step ticket the person's work waits on, and a parked ticket, each assigned to someone else, to
