@@ -220,7 +220,10 @@ t('DS-1989 AC1 the refuter runs read-only on claude, at opus and the refuter\'s 
   [r.status, r.out, r.calls, claudeArgv()[0], pairOf('--tools'), pairOf('--permission-mode'), pairOf('--model'), pairOf('--effort'), claudeArgv().slice(-2), read('claude-dir')],
   [0, 'CODEX_OK\n', 0, '-p', 'Read,Grep,Glob', 'dontAsk', 'opus', 'low', ['--', 'Refute: a.ts:1'], CL]);
 t('DS-1989 AC1 it runs on that login alone, with nothing of the caller\'s endpoint or session', [read('claude-reach'), read('claude-nested')], ['unset unset', 'unset unset']);
-t('DS-1989 AC1 its tools may not read the login\'s own credentials', JSON.parse(pairOf('--settings')).permissions.deny.includes(`Read(/${join(CL, '.credentials.json')})`), true);
+const denied = (...paths) => { const { deny } = JSON.parse(pairOf('--settings')).permissions; return paths.map((p) => deny.includes(`Read(/${p})`)); };
+// No reviewer may read any login's credentials: its own, the other logins' and the endpoint keys.
+const CREDS = [join(CL, '.credentials.json'), join(H, '.claude', '.credentials.json'), join(DEFAULT, 'auth.json'), join(dir('codex-2'), 'auth.json'), join(H, '.codex-logins', '*', 'auth.json')];
+t('DS-1989 AC1 its tools may not read any login\'s credentials, its own or another\'s', denied(...CREDS), CREDS.map(() => true));
 extraEnv = {};
 t('DS-1989 AC1 settings prints the models the roles run at there, and the vendor', codex('settings').out, 'finder=opus:medium refuter=opus:low timeout=5 vendor=claude\n');
 // A finder there has no shell: it is given the diff from --base, and each commit, a base merge's conflict
@@ -310,8 +313,8 @@ t('DS-1279 AC3 a Go reviews default with no key: the review waits, and codex is 
   }
   const spent = readFileSync(join(usage, 'bench-quota.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
   t('DS-1989 AC2 on that subscription\'s key, its spend on its own ledger lines', [spent.keyFile, spent.model, spent.subscription], [join(H, 'go7.key'), 'opencode-go/kimi-k3.1-pro', true]);
-  t('DS-1989 AC2 behind the proxy, in a session of its own, the key kept from its tools',
-    [/^http:\/\/127\.0\.0\.1:\d+ desk-endpoint-/.test(read('claude-reach')), read('claude-nested'), JSON.parse(pairOf('--settings')).permissions.deny.includes(`Read(/${join(H, 'go7.key')})`)], [true, 'unset unset', true]);
+  t('DS-1989 AC2 behind the proxy, in a session of its own, its key and every login\'s credentials kept from its tools',
+    [/^http:\/\/127\.0\.0\.1:\d+ desk-endpoint-/.test(read('claude-reach')), read('claude-nested'), ...denied(join(H, 'go7.key'), join(DEFAULT, 'auth.json'), join(dir('codex-2'), 'auth.json'))], [true, 'unset unset', true, true, true]);
   writeFileSync(join(T, 'claude-ran'), '{"kimi-k3.1-pro":{},"glm-5.3":{}}');
   r = made('refuter', 'x');
   t('DS-1989 AC4 a Go call that ran another model beside its own has failed', [r.status, r.out, r.calls, /not kimi-k3\.1-pro/.test(r.err)], [77, '', 0, true]);
@@ -327,6 +330,13 @@ t('DS-1279 AC3 a Go reviews default with no key: the review waits, and codex is 
       t(`DS-1989 AC3 ${model}, ${args[0]}: exit 76, nothing sent, the subscription and the model named`,
         [r.status, r.out, r.calls, r.claude, r.err.includes(`, is set to review on ${model}: Worker held`), /the review waits: #2 OpenCode Go /.test(r.err)], [76, '', 0, 0, true, true]);
     }
+  }
+  // A model on no OpenCode Go provider, as a hand-edited file can hold: a Fable one, and an allowed one.
+  for (const [model, why] of [['claude-fable-9', ': Worker held'], ['vercel-token-pass/zai/glm-5.3', ', which is not an OpenCode Go model']]) {
+    writeFileSync(SUBS, kimi.replace('opencode-go/kimi-k3.1-pro', model));
+    r = made('refuter', 'x');
+    t(`DS-1989 AC3 ${model}: exit 76, nothing sent, the subscription and the model named`,
+      [r.status, r.out, r.calls, r.claude, r.err.includes(` is set to review on ${model}${why}`), /#2 (OpenCode Go|opencode-go go7)/.test(r.err)], [76, '', 0, 0, true, true]);
   }
   writeFileSync(CFG, cfg);
   rmSync(join(T, 'claude-ran'));

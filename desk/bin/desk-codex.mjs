@@ -47,7 +47,7 @@
 // A Claude login or an OpenCode Go subscription reviews too: each call is then `claude -p` with the
 // read-only tools alone (codex-exec.mjs claudeArgs), on that login's folder at CLAUDE_REVIEW_MODEL and
 // the role's §3b effort, or on OpenCode's endpoint with that subscription's model and key
-// (worker-endpoint.mjs), its credential denied to those tools. Having no shell, a finder there is given
+// (worker-endpoint.mjs), every login's credential and every key denied to those tools. Having no shell, a finder there is given
 // the diff from --base as a file to Read. Each call also says `desk-codex: vendor <claude|opencode-go>`, the vendor the
 // review records for its codex seat, and settings adds ` vendor=<that vendor>`. A call whose model is
 // Fable, or not one desk can fix, sends nothing: a wait, exit 76, naming the subscription and the model.
@@ -85,8 +85,7 @@ import * as E from './desk-env.mjs';
 import { CLAUDE_REVIEW_MODEL, askedModel, codexCallLogin, reviewHold } from './codex-login.mjs';
 import { GO } from './logins.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
-import { secretDenies } from './bench.mjs';
-import { keyDenies } from './worker-endpoint.mjs';
+import { credentialDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, execArgs, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 import { noteReviewCall, refusal } from './codex-refusals.mjs';
@@ -246,10 +245,6 @@ function vetModels(roles, refused = []) {
   for (const f of faults) say(`config fault: ${f}`);
   if (faults.length) process.exit(78);
 }
-// The credential a Claude or Go reviewer's tools may not read: the Go subscription's key file and its
-// folder, or the Claude login's own .credentials.json, so no prompt in a reviewed diff can have it
-// quoted into a finding.
-const credentialDenies = () => (pick.sub.tool === GO ? keyDenies(pick.sub.dir) : secretDenies([join(pick.login.dir, '.credentials.json')]));
 // A finder on claude has no shell, so it cannot run the git diff its brief names: the branch's diff
 // from `base`, and each of its commits with its patch, are saved for it to Read, so a round from 2 on
 // still reads only its brief's fix range, and the prompt says where.   -> { prompt, dir }
@@ -376,7 +371,7 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
   const given = pick.runner === 'claude' && role === 'finder' ? withDiff(prompt, cd, base) : { prompt, dir: null };
   const since = Date.now();
   const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout, review: true })
-    : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
+    : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(pick.sub.tool === GO ? [pick.sub.dir] : []), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
   call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
     waitOnHold(r.heldUntil);
     if (pick.runner !== 'claude' && policyFault(r)) return;
