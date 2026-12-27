@@ -858,6 +858,7 @@ import {
   syncWaits,
 } from './pass/merge-stall.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
+import { ownMerge } from './pass/own-merge.mjs';
 import {
   decideClaimRelease,
   decideClears,
@@ -964,7 +965,6 @@ import {
   parseStatus,
   parseTransitions,
 } from './pass/review-move.mjs';
-import { ownMerge } from './pass/own-merge.mjs';
 import { decideRouteSteps } from './pass/route-steps.mjs';
 import {
   runPhase,
