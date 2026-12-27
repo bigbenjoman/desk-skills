@@ -10,7 +10,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pairedInterval, pairedReport, planDigest, readResults, renderPaired, renderShadow, selectedAttempts, shadowSummary, ticketOutcomes } from '../desk/bin/model-router-report.mjs';
+import { ticketOutcomes } from '../desk/bin/model-router-evidence.mjs';
+import { pairedInterval, pairedReport, planDigest, readResults, renderPaired, renderShadow, selectedAttempts, shadowSummary } from '../desk/bin/model-router-report.mjs';
 import { scratch } from './scratch.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));

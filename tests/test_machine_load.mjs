@@ -40,12 +40,12 @@ const vmStat = ['Mach Virtual Memory Statistics: (page size of 16384 bytes)', 'P
 const df = 'Filesystem     1024-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5    971350180 600000000 104857600    86%    /System/Volumes/Data\n';
 const mac = { sysctl, vm_stat: vmStat, df };
 const macRun = (outs) => (cmd) => { if (!(cmd in outs)) throw Object.assign(new Error(`spawnSync ${cmd} ENOENT`), { code: 'ENOENT' }); return outs[cmd]; };
-const fixed = { cores: () => 12, workers: () => 3 };
+const fixed = { cores: () => 12, workers: () => 3, trees: () => [1.5, 2] };
 
 // AC1: one sample carries each measure.
-t('AC1 on darwin the sample has load, cores, memory available, compressed, swap, free disk and workers',
+t('AC1 on darwin the sample has load, cores, memory available, compressed, swap, free disk, workers and each worker tree\'s memory',
   takeSample({ now: T0, platform: 'darwin', run: macRun(mac), disk: '/Users/x', ...fixed }),
-  { at: '2026-12-21T09:00:00.000Z', load_1m: 9.5, cores: 12, mem_avail_gb: 4, compressed_gb: 3, swap_used_gb: 2, disk_free_gb: 100, workers: 3 });
+  { at: '2026-12-21T09:00:00.000Z', load_1m: 9.5, cores: 12, mem_avail_gb: 4, compressed_gb: 3, swap_used_gb: 2, disk_free_gb: 100, workers: 3, trees_gb: [1.5, 2] });
 const calls = [];
 takeSample({ now: T0, platform: 'darwin', run: (cmd, args) => { calls.push([cmd, ...args].join(' ')); return macRun(mac)(cmd); }, disk: '/Users/x', ...fixed });
 t('AC1 on darwin free disk is read with df -Pk on the disk given', calls.filter((c) => c.startsWith('df')), ['df -Pk /Users/x']);
@@ -56,7 +56,7 @@ const proc = {
 const read = (p) => { if (!(p in proc)) throw new Error(`ENOENT ${p}`); return proc[p]; };
 t('AC1 on linux the sample reads /proc and df',
   takeSample({ now: T0, platform: 'linux', proc: '/p', read, run: macRun({ df }), ...fixed }),
-  { at: '2026-12-21T09:00:00.000Z', load_1m: 3.25, cores: 12, mem_avail_gb: 6, compressed_gb: 0.25, swap_used_gb: 0.5, disk_free_gb: 100, workers: 3 });
+  { at: '2026-12-21T09:00:00.000Z', load_1m: 3.25, cores: 12, mem_avail_gb: 6, compressed_gb: 0.25, swap_used_gb: 0.5, disk_free_gb: 100, workers: 3, trees_gb: [1.5, 2] });
 {
   const q = (tickets, extra = {}) => ({ slug: 'o__r', q: { tickets: Object.fromEntries(tickets.map(([key, state]) => [key, { key, state }])), ...extra } });
   const claim = { pid: process.pid, at: new Date().toISOString(), floor: 6 };
@@ -68,15 +68,15 @@ t('AC1 df: the Available column of its last line, in GiB', [parseDf(df), parseDf
 // AC3: a reading that cannot be taken is null, and the rest are kept.
 t('AC3 on darwin with vm_stat and df missing those two are null',
   takeSample({ now: T0, platform: 'darwin', run: macRun({ sysctl }), disk: '/d', ...fixed }),
-  { at: '2026-12-21T09:00:00.000Z', load_1m: 9.5, cores: 12, mem_avail_gb: null, compressed_gb: 3, swap_used_gb: 2, disk_free_gb: null, workers: 3 });
+  { at: '2026-12-21T09:00:00.000Z', load_1m: 9.5, cores: 12, mem_avail_gb: null, compressed_gb: 3, swap_used_gb: 2, disk_free_gb: null, workers: 3, trees_gb: [1.5, 2] });
 t('AC3 on darwin with every command failing and the worker count unreadable every reading but cores is null',
-  takeSample({ now: T0, platform: 'darwin', run: macRun({}), disk: '/d', cores: () => 8, workers: () => { throw new Error('queue unreadable'); } }),
-  { at: '2026-12-21T09:00:00.000Z', load_1m: null, cores: 8, mem_avail_gb: null, compressed_gb: null, swap_used_gb: null, disk_free_gb: null, workers: null });
+  takeSample({ now: T0, platform: 'darwin', run: macRun({}), disk: '/d', cores: () => 8, workers: () => { throw new Error('queue unreadable'); }, trees: () => { throw new Error('ps could not be read'); } }),
+  { at: '2026-12-21T09:00:00.000Z', load_1m: null, cores: 8, mem_avail_gb: null, compressed_gb: null, swap_used_gb: null, disk_free_gb: null, workers: null, trees_gb: null });
 t('AC3 on darwin a vm_stat that prints nothing useful is null, not 0',
   takeSample({ now: T0, platform: 'darwin', run: macRun({ ...mac, vm_stat: 'vm_stat: error\n' }), disk: '/d', ...fixed }).mem_avail_gb, null);
 t('AC3 on linux an unreadable /proc leaves load and memory null',
   takeSample({ now: T0, platform: 'linux', proc: '/none', read, run: macRun({ df }), ...fixed }),
-  { at: '2026-12-21T09:00:00.000Z', load_1m: null, cores: 12, mem_avail_gb: null, compressed_gb: null, swap_used_gb: null, disk_free_gb: 100, workers: 3 });
+  { at: '2026-12-21T09:00:00.000Z', load_1m: null, cores: 12, mem_avail_gb: null, compressed_gb: null, swap_used_gb: null, disk_free_gb: 100, workers: 3, trees_gb: [1.5, 2] });
 
 // AC1: the tick samples at most every 5 minutes.
 {

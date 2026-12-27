@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CAP_DEFAULT, PS_COLUMNS, overBy, treeOf, treeSettings, treeText, treeWatch } from '../desk/bin/proc-tree.mjs';
+import { CAP_DEFAULT, PS_COLUMNS, WORKER_COLUMNS, overBy, treeOf, treeSettings, treeText, treeWatch, workerTrees } from '../desk/bin/proc-tree.mjs';
 import { benchSettingError } from '../desk/bin/machine.mjs';
 import { parsePs } from '../desk/bin/ps-rows.mjs';
 import { scratch } from './scratch.mjs';
@@ -54,6 +54,20 @@ t('its top commands, most first, a path with spaces kept whole', m.top, [['node'
 t('a pid that leads no group (reused) is not a wrapper', treeOf(101, ps), null);
 t('nor one that is gone', treeOf(555, ps), null);
 t('nor a group leader that is not a shell', treeOf(140, ps), null);
+
+// Every worker's tree at once, by its wrapper's command line: 200 with an orphan still in its group, and
+// 210, a wrapper its own test run started in a group of its own; 300 another worker; 400 no worker.
+{
+  const GB = 1024 * 1024;
+  const row = (pid, ppid, pgid, rss, args) => `${pid} ${ppid} ${pgid} ${rss} ${args}`;
+  const listed = parsePs([
+    row(200, 1, 200, GB / 4, 'bash -c x desk-worker claude -p'), row(201, 200, 200, GB, 'claude -p'), row(202, 1, 200, GB / 2, 'node orphan.js'),
+    row(210, 201, 210, GB / 4, 'bash -c y desk-worker claude -p'), row(300, 1, 300, 2 * GB, '/bin/bash -c x desk-worker node codex-worker.mjs'),
+    row(400, 1, 400, 9 * GB, '/Applications/IDE.app/ide'), row(500, 201, 200, 0, 'grep desk-worker x'),
+  ].join('\n'), WORKER_COLUMNS);
+  t('each worker\'s tree in GB, an orphan in its group and a wrapper under it included', workerTrees(listed), [2, 2]);
+  t('no worker running: no tree', workerTrees(listed.filter((r) => r.pid === 400)), []);
+}
 
 // ---- the decision
 const s = treeSettings(rows({}));

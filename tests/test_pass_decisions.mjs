@@ -68,6 +68,8 @@ t('AC1 a memory share refused after the preflight is held on memory', JSON.strin
 t('AC1 a refused spawn is refused', launchOutcome('spawn_refused').verdict, 'refused');
 t('AC1 a resume or handoff that ends parked, failed, or waiting on an outage is never started',
   ['parked', 'failed', 'env_outage'].map((o) => JSON.stringify(launchOutcome(o))).join(' '), '{"verdict":"skipped","reason":"question"} {"verdict":"refused","reason":"setup-failed"} {"verdict":"held","reason":"environment"}');
+t('DS-1870 a start whose last session may still run is held on its worktree', JSON.stringify(launchOutcome('writer_held')), '{"verdict":"held","reason":"worktree"}');
+t('DS-1894 an account another computer owns is one hold, whether it holds every spawn, a resume or a start', [holdCode('the shared account rule holds every spawn on this computer: x'), whyCode("another computer owns its session's shared account"), launchOutcome('pool_held')].map((r) => r.reason).join(), 'pool,pool,pool');
 t('AC1 a start that returned no outcome is unknown, never started', launchOutcome(undefined).verdict, 'held');
 t('AC1 the launch kinds', [launchKind({ resume: true }), launchKind({ handoff: true }), launchKind({ fix: true }), launchKind()].join(','), 'resume,handoff,fix,new');
 // Every way a local start ends is noted, and the evidence's own end still runs.
@@ -228,6 +230,8 @@ log.launched(queued[6], 'usage_limit');
 const dir = join(root, 'ds1829');
 log.write(dir, { at: AT, repo: 'acme__w', batch: null, eligible: queued, heldBack: [], spawnable: queued, tickets: queued, usageHold: hold({ login: { name: 'ben@example.com' } }), fallback: { decision: 'none', skipped: [] } });
 const [line] = lineOf(dir);
+t('a start held for its own account, branch or recorded provider alone gives its slot back, and no other end does',
+  ['pool_held', 'writer_held', 'own_limit', 'spawned', 'usage_limit', 'memory_held', 'failed'].map((o) => log.launched(queued[6], o)).join(' '), 'true true true false false false false');
 t('AC3 each start names its login and vendor: Claude, Go, Codex, the pass\'s own where the row names none, and a cloud session\'s',
   line.candidates.slice(0, 5).map((r) => `${r.login}/${r.vendor}`).join(' '), 'login-5/claude plus/go pro/codex default/claude login-6/claude');
 t('AC3 one that did not start names none', 'login' in line.candidates[6] || 'vendor' in line.candidates[6], false);

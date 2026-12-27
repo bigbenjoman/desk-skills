@@ -131,9 +131,9 @@ const tmpdirs = (() => {
 })();
 const TMP = new RegExp(String.raw`(?:` + tmpdirs.map((d) => `${d}|`).join('')
   + String.raw`(?:\/[^/\s"']+)*\/desk-test\.[A-Za-z0-9]{6}\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
-// The machine's memory as the pass read it, a process id, and a repo slug hashed from its scratch path.
+// The machine's memory as the pass read it, a process id or process group's, and a repo slug hashed from its scratch path.
 const MEM = /\b((?:vmmem|avail|rss)=)[0-9.]+[KMGT]?i?B?|\b[0-9.]+[KMGT]i?B?(?= available\b)/g;
-const PID = /\b(pid:? |"pid":\s*)\d+/g;
+const PID = /\b(pid:? |"pid":\s*|process group )\d+/g;
 const SLUG = /\b(local__[\w.-]*?)-[0-9a-f]{8}\b/g;
 // A port the pass took from what was free on the machine when it ran ("port=47704", "port 47704"),
 // named per run as a SHA is (renamer), cut short by the pass or not.
