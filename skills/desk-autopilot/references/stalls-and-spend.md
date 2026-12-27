@@ -306,7 +306,7 @@ init confirmed one.
 Each recorded route also carries its plan's `allowance_price` (`desk/bin/allowance-price.mjs`): the share
 of the API price its allowance is worth, 0 while it would otherwise expire unused and 1 from its reserve
 line, with the window that sets it, or null with the reason where no recent reading gives one. An
-endpoint plan's is always null. The optional `allowance` block in `model-router.json`'s `router` sets the
+endpoint plan's is read from the daily quota snapshot, so it is null once that is too old. The optional `allowance` block in `model-router.json`'s `router` sets the
 reserve lines, the band and the oldest usable reading. No start or usage hold reads it, and of the
 recommendations only the economic one below does.
 Each observed start, and each ticket of a pass with a build ahead of it, also has an `economic` pick

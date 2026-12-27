@@ -10,6 +10,9 @@
 //             for the kind, whose base_url a bench run and such a worker take instead
 //   models    the models its subscriptions may code with, as the provider names them, where it serves a
 //             fixed list; absent where desk reads the list from the provider (OpenCode Go's model list)
+//   contexts  the window in tokens of each of those models the provider gives one for. Only Models data's routes
+//             take it: a worker's own window is model-windows.mjs's
+//   efforts   the efforts each of those models takes, where the provider names them, for the same routes
 //
 // DESK_TEST_ENDPOINT_SUBSCRIPTIONS, a JSON array of rows, adds rows after these, read only under a test
 // HOME. This module imports only node:os, so any module may read the table.
@@ -17,9 +20,12 @@ import { userInfo } from 'node:os';
 
 export const OPENCODE_GO = Object.freeze({ kind: 'opencode-go', label: 'OpenCode Go', short: 'Go', keys: 'opencode-logins', endpoint: 'https://opencode.ai/inference/go/anthropic' });
 // Vercel AI Gateway Token Pass: a Token Pass-scoped AI Gateway key, whose credit Vercel reports
-// (token-pass-usage.mjs). Its models are Token Pass's featured ones.
+// (token-pass-usage.mjs). Its models are Token Pass's featured ones, their windows and efforts each one's
+// `context_window` and `reasoning_options` in AI Gateway's model list (ai-gateway.vercel.sh/v1/models).
 export const VERCEL_TOKEN_PASS = Object.freeze({ kind: 'vercel-token-pass', label: 'Vercel Token Pass', short: 'Token Pass', keys: 'vercel-token-pass-logins',
-  endpoint: 'https://ai-gateway.vercel.sh/claude-code', models: Object.freeze(['zai/glm-5.3', 'zai/glm-5.3-flash', 'moonshotai/kimi-k3', 'moonshotai/kimi-k3.1-pro']) });
+  endpoint: 'https://ai-gateway.vercel.sh/claude-code', models: Object.freeze(['zai/glm-5.3', 'zai/glm-5.3-flash', 'moonshotai/kimi-k3', 'moonshotai/kimi-k3.1-pro']),
+  contexts: Object.freeze({ 'zai/glm-5.3': 1_000_000, 'zai/glm-5.3-flash': 1_000_000, 'moonshotai/kimi-k3': 1_000_000, 'moonshotai/kimi-k3.1-pro': 1_000_000 }),
+  efforts: Object.freeze({ 'zai/glm-5.3': ['low', 'high', 'max'], 'zai/glm-5.3-flash': ['none', 'low', 'medium', 'high'], 'moonshotai/kimi-k3': ['low', 'high', 'max'], 'moonshotai/kimi-k3.1-pro': ['low', 'high', 'max'] }) });
 export const ENDPOINT_SUBSCRIPTIONS = Object.freeze([OPENCODE_GO, VERCEL_TOKEN_PASS]);
 
 const KIND = /^[a-z0-9][a-z0-9-]*$/;
@@ -36,7 +42,8 @@ const testRows = () => {
     seen.add(r.kind);
     return true;
   }).map((r) => Object.freeze({ kind: r.kind, label: r.label, short: r.short, keys: r.keys, endpoint: r.endpoint ?? null,
-    ...(Array.isArray(r.models) ? { models: Object.freeze(r.models.filter((m) => typeof m === 'string' && m)) } : {}) }));
+    ...(Array.isArray(r.models) ? { models: Object.freeze(r.models.filter((m) => typeof m === 'string' && m)) } : {}),
+    ...(r.contexts ? { contexts: Object.freeze({ ...r.contexts }) } : {}), ...(r.efforts ? { efforts: Object.freeze({ ...r.efforts }) } : {}) }));
 };
 // Every row, the test rows included, read once.
 export const ENDPOINTS = Object.freeze([...ENDPOINT_SUBSCRIPTIONS, ...testRows()]);
