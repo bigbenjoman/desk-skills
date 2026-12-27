@@ -775,6 +775,7 @@ const onPr = (more = {}) => ({ key: 'A', location: 'cloud', result: { pr: 40 }, 
 t('issue-1552 AC1 a fix try on a cloud PR with a live session is sent to it', cloudFixRoute(onPr()), 'send');
 t('issue-1552 AC2 one whose session is recorded abandoned goes to a new session', cloudFixRoute(onPr({ cloud: { session: 'session_x', pr_at: 'x', abandoned_at: 'y' } })), 'new');
 t('issue-1552 AC2 one with no session recorded goes to a new session', cloudFixRoute(onPr({ cloud: { pr_at: 'x' } })), 'new');
+t('DS-2051 AC1 one whose ticket last ran on OpenCode Go is a local worker, as no cloud session runs there', cloudFixRoute(onPr({ cloud: { pr_at: 'x' }, login: { go: { label: '#3 Go Plus' } } })), null);
 t('issue-1552 AC2 with the effort lever on it is a local worker', cloudFixRoute(onPr(), { effort: true }), null);
 // issue-1743: a conflict try goes to its live session first, as a checks try does.
 const conflictFix = { try: 1, of: 2, pr: 40, kind: 'conflict', what: 'conflicts with main', base: 'main', files: ['src/a.mjs', 'src/b.mjs'], head: 'aaaa1111bbbb2222' };

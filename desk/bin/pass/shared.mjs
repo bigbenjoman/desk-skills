@@ -471,7 +471,8 @@ export function cloudFixRoute(t, { effort: on = false, unpushed = () => null } =
   if (t.cloud?.local_pr && !(conflictOnly(t) && unpushed() === 0)) return null;
   if (f.kind === 'conflict' && cloudSessionLive(t)) return 'send';
   if (!cloudTakes(f) || toResume(t) || toHandoff(t) || effort) return null;
-  return cloudSessionLive(t) ? 'send' : 'new';
+  if (cloudSessionLive(t)) return 'send';
+  return endpointHere(t) ? null : 'new';
 }
 // Whether ticket t's pin carries a value of the effort lever: an arm of its trial, its baseline `medium`
 // included, which is not in the pin's set, or a kept or hand-set value. Every one is a launch effort.

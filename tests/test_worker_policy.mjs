@@ -308,6 +308,15 @@ echo ok > "$HOME/last"
       const lost = { source: 'unknown email', email: 'a@x.test', login: null, go: null };
       signedIn('b@x.test');
       saysNow('AC3 another account', refusal(onClaude, { ...claudeWas, email: 'a@x.test' }, lost), 'DS-1 started on Claude c1, which is signed in to b@x.test, not a@x.test');
+      // Bound to the new account since (logins.mjs pinLogin), it is still not the ticket's.
+      writeFileSync(process.env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n| claude | c1 | ${claudeDir} | b@x.test | default |\n`);
+      for (const x of LATER) {
+        row({ ...claudeWas, email: 'a@x.test' });
+        assert.equal(held({ ...onClaude, ...x }, 'DS-1', cxNow()), HOLD, `AC3 ${Object.keys(x)[0]} on a folder bound to another account since`);
+        row({ ...claudeWas, email: 'b@x.test' });
+        assert.equal(held({ ...onClaude, ...x }, 'DS-1', cxNow()), null, `AC1 ${Object.keys(x)[0]} on a folder bound to its account`);
+      }
+      listed();
       signedIn('A@x.test');
       assert.equal(refusal(onClaude, { ...claudeWas, email: 'a@x.test' }, goNow)[0], null, 'AC1 signed in to its own account');
       rmSync(claudeDir, { recursive: true });

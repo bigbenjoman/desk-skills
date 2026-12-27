@@ -91,13 +91,13 @@ function claudeDirOf(t, on) {
   return dir === false ? undefined : resolve(dir || join(E.HOME, '.claude'));
 }
 // Why Claude login `login` takes no session of a ticket recorded on account `email` there, or null. A folder
-// bound to an account takes one only while it is signed in to it (logins.mjs repoSubscription), and any other
-// takes none once it is signed in to another than the ticket's.
+// bound to an account takes one only while it is signed in to it (logins.mjs repoSubscription), and no folder
+// takes one once it is signed in to another than the ticket's, bound to that one since or not.
 function claudeWhy(login, email) {
   if (login.rule === 'off') return 'is off';
-  const want = (login.account ?? email)?.toLowerCase(), live = L.claudeAccount(login).email?.toLowerCase();
-  if (!want || live === want || (!live && !login.account)) return null;
-  return live ? `is signed in to ${live}, not ${want}` : `is not signed in to ${want}`;
+  const [live, bound, was] = [L.claudeAccount(login).email, login.account, email].map((e) => e?.toLowerCase());
+  const want = bound && live !== bound ? bound : was && live && live !== was ? was : null;
+  return want && (live ? `is signed in to ${live}, not ${want}` : `is not signed in to ${want}`);
 }
 // The Claude or endpoint subscription queue row `t` records its last session on, where that is not `route`, the
 // repo's now: its later sessions stay there. The row names only which one: its folder, key file and model are
