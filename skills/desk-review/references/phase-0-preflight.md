@@ -65,13 +65,13 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   `desk-codex: on subscription <label>` (`#4 Codex Pro`): add `"subscription": "<label>"` to `codex`,
   so the verdict names the subscription that reviewed it: where a codex seat ran it is required, and
   verdict.mjs refuses the file without it. Exit 75 means no Codex login can take the call (the
-  Codex login is off, a pin names none, or its kind cannot review yet): codex is unusable for this run (below).
+  Codex login is off, a Codex pin names none, or its kind cannot review yet): codex is unusable for this run (below).
 - **A Claude login or an OpenCode Go subscription can be the reviews subscription.** desk-codex then runs
   every probe, finder and refuter call there (`claude -p`, read-only tools), never on Codex, and each
   call also prints `desk-codex: vendor <claude|opencode-go>` (`settings` adds ` vendor=<v>`). Record
   that vendor for the `codex` seat and as `refuted_by` for its refutations: the run reads
   `same-vendor` under the core's rule, which is what it is, and needs no **proceed**. A call that
-  cannot start there (off, or with no model, included), or whose model is Fable or one desk cannot fix, exits 76, as below. A finished call prints
+  cannot start there (off, with no model, or its pin naming none, included), or whose model is Fable or one desk cannot fix, exits 76, as below. A finished call prints
   `desk-codex: model confirmed: <the models claude reported>`, which goes nowhere in the results file
   (`codex.ran` is for calls on Codex); one that ran another model exits 77, as a Codex call does.
 - **Exit 76 means the review waits**: the repo's reviews subscription is at its limit, signed out

@@ -5,7 +5,7 @@
 // unless the file sets every Codex login it lists off, when no call runs. Otherwise it runs on that subscription and only there: one at its limit,
 // signed out, with its folder gone, a Claude login set off or, for OpenCode Go, with no key or model desk
 // can use is never swapped for another, Codex included, and `wait` says why the review waits. A Codex login
-// off, a pin that names no subscription, or a kind desk cannot review on: no call runs, and `dead` says why. `runner` says what runs the call:
+// off, a pin that names no subscription (a Claude or Go one waits), or a kind desk cannot review on: no call runs, and `dead` says why. `runner` says what runs the call:
 // `codex`, or `claude` for a Claude login and for an OpenCode Go subscription (claude on OpenCode's
 // endpoint with that subscription's model and key, through worker-endpoint.mjs).
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
@@ -102,8 +102,11 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
     : role.pinned ? `${slug}'s reviewer pin, ${sub ? subLabel(sub) : pinWord(role.pin)}`
       : subs.reviewer ? `the reviews default, ${sub ? subLabel(sub) : pinWord(subs.reviewer)}` : `the Codex default, ${sub?.name}`;
   const dead = (why) => ({ ...keep, dead: `${who}, ${why}` });
-  const wait = (why, until = null) => ({ ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', wait: { why: `${who}, ${why}`, until } });
-  if (!sub) return dead(role.pinned || subs.reviewer ? 'names no subscription (desk-env subscription list)' : 'is not listed (desk-env subscription list)');
+  // The kind the reviewer is of, also where its pin names no subscription (a pin by email is a Claude account's).
+  const pin = role.pin ?? subs.reviewer;
+  const kind = sub?.tool ?? (pin?.email ? 'claude' : pin?.kind ?? 'codex');
+  const wait = (why, until = null) => ({ ...keep, runner: kind === 'codex' ? 'codex' : 'claude', wait: { why: `${who}, ${why}`, until } });
+  if (!sub) return (['claude', GO].includes(kind) ? wait : dead)(role.pinned || subs.reviewer ? 'names no subscription (desk-env subscription list)' : 'is not listed (desk-env subscription list)');
   if (!REVIEWS_ON.includes(sub.tool)) return dead(`is ${KIND_LABEL[sub.tool]}, and desk cannot review on ${KIND_LABEL[sub.tool]} yet`);
   if (sub.tool === GO) {
     if (!sub.model) return wait(`has no OpenCode Go model to review with (${goModelCommand(sub.n)})`);
@@ -112,8 +115,8 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
     return w ? wait(w.why, w.until) : { ...keep, env, runner: 'claude', login: sub };
   }
   // The default `logins list` shows (logins.mjs toolDefault). A file whose Codex rows are all off
-  // picks an off one, and no call runs until a person names a default. An off Claude reviewer waits: with
-  // no reviewer to call, a worker's review falls to its own Claude login.
+  // picks an off one, and no call runs until a person names a default. An off Claude reviewer waits, as one
+  // its pin no longer names does: with no reviewer to call, a worker's review falls to its own Claude login.
   if (sub.rule === 'off') return (sub.tool === 'codex' ? dead : wait)(`is off (${role.pinned || kept || sub.tool !== 'codex' ? `desk-env logins set ${sub.tool} ${sub.name} unused` : 'desk-env logins default codex <name>'})`);
   // A default of ~/.codex with no other Codex folder found runs as a sole login always has, unchecked.
   if (sub.tool === 'codex' && !sub.configDir && codexLogins().every((l) => l.dir === sub.dir)) return keep;
@@ -149,7 +152,7 @@ export function reviewHold(pick) {
   if (pick.dead) return held('dead', pick.dead);
   const fault = pick.runner === 'codex' ? codexCliFault({ env: pick.env }) : null;
   if (fault) return held('fault', fault.why);
-  if (pick.runner === 'claude' && askedModel(pick) && !fixedReviewModel(pick)) return held('wait', `${pick.label}, is set to review on ${askedModel(pick)}: ${HOLD}`);
+  if (pick.runner === 'claude' && pick.sub && askedModel(pick) && !fixedReviewModel(pick)) return held('wait', `${pick.label}, is set to review on ${askedModel(pick)}: ${HOLD}`);
   if (pick.wait) return held('wait', pick.wait.why, pick.wait.until);
   if (pick.runner === 'claude') return null;
   if (!routeGuard(pick.env)) return held('wait', HOLD);

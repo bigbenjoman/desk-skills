@@ -181,6 +181,12 @@ newReview();
 pinned([['acme__widgets', 'codex gone']], ['codex-2', 'default']);
 r = codex('refuter', 'x');
 t('DS-1278 a pin naming no subscription: exit 75, and the call does not move to the default', [r.status, r.calls, /acme__widgets's reviewer pin, codex gone, names no subscription/.test(r.err)], [75, 0, true]);
+for (const pin of ['claude gone', 'opencode-go gone', 'gone@x.io']) {
+  newReview();
+  pinned([['acme__widgets', pin]], ['codex-2', 'default']);
+  r = codex('probe');
+  t(`DS-1989 AC5 the pin ${pin}, naming no subscription: exit 76, the review waits, and codex is not run`, [r.status, r.calls, r.err.includes(`the review waits: acme__widgets's reviewer pin, ${pin}, names no subscription`)], [76, 0, true]);
+}
 // DS-1279 AC1: a reviewer pin on a Claude login: every call runs on claude under that login's folder,
 // read-only, at opus, and names the subscription and the vendor the verdict records.
 const CL = join(H, '.claude-logins', 'rev');
