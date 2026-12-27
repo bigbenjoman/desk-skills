@@ -696,7 +696,7 @@ import {
 import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { decisionLog } from './pass-decisions.mjs';
-import { appendMetrics, collisionStep, effectiveCap, heldBy, heldCounts, keepProgress, metricsPath, recentTimes, warningText } from './pass-metrics.mjs';
+import * as PM from './pass-metrics.mjs';
 import {
   decideAdvance,
   decideUsageLimit,
@@ -1047,9 +1047,8 @@ import {
   verdictHandle,
   verdictPosted,
 } from './pass/shared.mjs';
-import { PASS_LIMIT_ENV, softDeadline, softGate, startsDeferred } from './pass/soft-deadline.mjs';
+import * as SD from './pass/soft-deadline.mjs';
 import { decideSpawn } from './pass/spawn-loop.mjs';
-import { collidesOnceRun, startCall, startLane } from './pass/start-lane.mjs';
 import {
   baseConflictDue,
   noteConflict,
@@ -1065,6 +1064,7 @@ import {
   sendCloudFix,
   spawnCloud,
 } from './pass/start-cloud.mjs';
+import * as SL from './pass/start-lane.mjs';
 import {
   decisionsRestart,
   preflightFailed,
@@ -1080,7 +1080,7 @@ import {
   startFromCheckpoint,
   writeBrief,
 } from './pass/start-local.mjs';
-import { checkpointPick, limitPreflight, preflight, preflightCost, preflightHitLimit, preflightNote, refusedOf, reviewOf, startPick } from './pass/start-login.mjs';
+import * as PL from './pass/start-login.mjs';
 import * as SH from './pass/sync-hold-run.mjs';
 import {
   claimCause,
@@ -1659,7 +1659,7 @@ function claim() {
   process.exit(verdict('error', message, { held }));
 }
 claim();
-if (!DRY) PASS_CLOCK.keep((p) => keepProgress(STATE, { at: PASS_AT, pid: process.pid, ...p })); // for a pass killed before its metrics line (pass-metrics.mjs killedLine)
+if (!DRY) PASS_CLOCK.keep((p) => PM.keepProgress(STATE, { at: PASS_AT, pid: process.pid, ...p })); // for a pass killed before its metrics line (pass-metrics.mjs killedLine)
 
 // The lock only exists for the seconds a pass runs, so between passes a second batch's
 // `queue.mjs init` could not see this orchestrator and reset the batch notes its workers still read.
@@ -1670,7 +1670,7 @@ if (!DRY) PASS_CLOCK.keep((p) => keepProgress(STATE, { at: PASS_AT, pid: process
 // for as long as it runs, past LIVE_MS too (borrow.mjs stoppedAt).
 try {
   const prev = lastBeat(STATE, QUEUE_FILE);
-  const limit = Number(process.env[PASS_LIMIT_ENV]);
+  const limit = Number(process.env[SD.PASS_LIMIT_ENV]);
   writeBeat(STATE, QUEUE_FILE, { batch: JSON.parse(readFileSync(QUEUE_FILE, 'utf8')).batch ?? null, next: NEXT, loop: loopCarried(prev, { next: NEXT }), tick: loopTick(prev, { next: NEXT }),
     until: Number.isFinite(limit) && limit > 0 ? performance.timeOrigin + limit : null });
 } catch { /* advisory */ }
@@ -1835,7 +1835,7 @@ const sayWaitOnce = (a) => { if (!saidWaits.has(a.line)) { saidWaits.add(a.line)
 // The soft deadline (pass/soft-deadline.mjs), from the hard limit the supervisor kills this pass at and
 // the time this process started, as the supervisor's timer did: past it, SOFT.defer(what) is true for
 // the work that can wait for the next pass, and says so once, as waiting on the next pass.
-const SOFT = softGate({ deadline: softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin), say: (l) => sayWait('rerun', l) });
+const SOFT = SD.softGate({ deadline: SD.softDeadline(process.env[SD.PASS_LIMIT_ENV], performance.timeOrigin), say: (l) => sayWait('rerun', l) });
 // The snapshot every phase starts from, read as the phase starts.
 const baseSnapshot = () => phaseSnapshot({ tickets: queue().tickets, registry: REGISTRY, now: Date.now() });
 
@@ -4109,7 +4109,7 @@ function publishCodexPatch(t) {
   // The checks run in what is left of the pass, a minute kept for its own end, at most ten minutes:
   // with less than one left, or a run cut off, they wait for the next pass, which finds the commit
   // again (madeCommit) should this pass's record of it be lost.
-  const limit = Number(process.env[PASS_LIMIT_ENV]) || null;
+  const limit = Number(process.env[SD.PASS_LIMIT_ENV]) || null;
   const room = Math.min(10 * 60 * 1000, limit ? limit - performance.now() - 60 * 1000 : Infinity);
   const later = `${t.key}: its Codex patch is committed, but this pass has no time left for its pre-push checks: the next pass runs them`;
   if (room < 60 * 1000 || SOFT.defer(`${t.key}'s Codex patch checks: it stays parked, committed, for the next pass`)) { report.recovered.push(later); return true; }
@@ -5412,7 +5412,7 @@ try { CHECKIN = checkinTimes(checkinRow()); } catch (e) { CHECKIN = { ok: false,
 const HEALTH = await health({ state: STATE });
 // Files the findings log as issues in desk's home repo, at most once a day, under config §3
 // desk-file-findings (desk-findings.mjs). After HEALTH: its model call skips a login the health check refuses.
-const FILING = DRY ? { lines: [] } : await findingsStep(STATE, { refused: (login) => refusedOf(CTX, login) });
+const FILING = DRY ? { lines: [] } : await findingsStep(STATE, { refused: (login) => PL.refusedOf(CTX, login) });
 // The reviewer check passing, or not required, lifts every PR hold it made (gate_hold, below).
 if (!HEALTH.reviewer && !DRY) for (const t of all.filter((x) => x.gate_hold)) { q('set', t.key, 'gate_hold=null'); t.gate_hold = null; }
 // Weekly usage pacing (usage-pace.mjs): new spawns hold while 7-day usage is ahead of an even pace by
@@ -6768,11 +6768,11 @@ async function preflightStart(t, wt, workerEnv, base, text = null) {
   // On a drawn model, AUTOPILOT_MODEL_DRAWN tells spawn-worker.sh that a model the CLI rejects is the
   // worker-model lever's, retried below, so it is not recorded as the preflight lever's own step failing.
   const checkedEnv = drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv;
-  let pre = { ...await preflight(CTX, t.key, wt, checkedEnv, finder), ...fell };
+  let pre = { ...await PL.preflight(CTX, t.key, wt, checkedEnv, finder), ...fell };
   workerEnv.AUTOPILOT_MODEL = checkedEnv.AUTOPILOT_MODEL;
   const sum = (a, b) => (a == null || b == null ? null : a + b);
   const retry = async (out) => {
-    const again = await preflight(CTX,t.key, wt, workerEnv, finder);
+    const again = await PL.preflight(CTX,t.key, wt, workerEnv, finder);
     const cost = again.cost.skipped ? out.cost : { usd: sum(out.cost.usd, again.cost.usd), turns: sum(out.cost.turns, again.cost.turns), skipped: false };
     return { ...again, cost, fellBack: out.fellBack, fellBackWhy: out.fellBackWhy, finderFellBack: out.finderFellBack };
   };
@@ -7316,8 +7316,8 @@ const SPAWN_HANDLERS = {
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
   login: (a, s) => {
     // A round resumed at a later stage (handoff.mjs resumedStage) commits and pushes, so it asks as such work (startPick).
-    const off = a.checkpoint ? checkpointPick(CTX, s.t.checkpoint) : LC.offPinStart(CTX, CHAIN_IN.pin, PIN_MOVED, s.t, WORKTREES);
-    const pick = off !== undefined ? off : CHAIN && chainTakesTicket(s.t) ? LC.chainPick(CTX, CHAIN) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
+    const off = a.checkpoint ? PL.checkpointPick(CTX, s.t.checkpoint) : LC.offPinStart(CTX, CHAIN_IN.pin, PIN_MOVED, s.t, WORKTREES);
+    const pick = off !== undefined ? off : CHAIN && chainTakesTicket(s.t) ? LC.chainPick(CTX, CHAIN) : PL.startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -7468,14 +7468,14 @@ const REPAIR_HELD = new Map();
 for (const t of ELIGIBILITY.creditWaiting) runSteps({ name: 'credit waits', snapshot: () => ({ t, rerun: rerunAllowed.has(t.key) }), decide: CW.decideCreditWait, handlers: { ...SPAWN_HANDLERS, 'credit-wait': () => { const w = CREDIT_WAITS.get(t.key); REPAIR_HELD.set(t.key, CW.creditWait(CTX, t, w)); DEC.decided(t, CW.heldRow(w)); } }, report });
 // The local starts under way (pass/start-lane.mjs), whose preflights and spawns overlap. One dropped, as a
 // start ahead of it stopped the loop, is as if the loop never reached it, but for its preflight's cost.
-const LANE = CTX.LANE = startLane({ onDropped: (key, got) => {
+const LANE = CTX.LANE = SL.startLane({ onDropped: (key, got) => {
   const t = fresh.tickets[key];
-  if (got) logPreflight(key, preflightCost(got.out), { resume: toResume(t) });
+  if (got) logPreflight(key, PL.preflightCost(got.out), { resume: toResume(t) });
   startedNow.delete(key); DEC.undecided(t); giveSlotBack(t);
 } });
 // Whether a start under way may change the loop's answer on `t`: by naming a fronted ticket passed over, by the slot it may give back (which a cloud-able one takes only past those the local-only tickets `ahead` need), or by its files.
-const awaitsStarts = (t, ahead) => FRONT_SLOTS.owes || attempts + (cloudStartable(t) ? localOnlyAhead(ahead) : 0) >= Math.min(resumeFor(t), localFor(t)) || collidesOnceRun(LANE.keys, runningKeys, () => collidesWithRunning(t));
-const HARD_END = softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin, 1), RECENT = recentTimes(STATE);
+const awaitsStarts = (t, ahead) => FRONT_SLOTS.owes || attempts + (cloudStartable(t) ? localOnlyAhead(ahead) : 0) >= Math.min(resumeFor(t), localFor(t)) || SL.collidesOnceRun(LANE.keys, runningKeys, () => collidesWithRunning(t));
+const HARD_END = SD.softDeadline(process.env[SD.PASS_LIMIT_ENV], performance.timeOrigin, 1), RECENT = PM.recentTimes(STATE);
 /* eslint-disable no-await-in-loop */
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const t = step.item;
@@ -7483,7 +7483,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (LANE.keys.length && awaitsStarts(t, step.ahead)) await LANE.drain();
   if (LANE.stopped) break;
   // No further ticket is started once the time left would not cover one more start and the steps after the loop; those not reached stay queued, as at a usage stop.
-  softStop = startsDeferred(SOFT, { hard: HARD_END, times: RECENT, own: LANE.times.map((x) => x.ms), begun: LANE.begun, waiting: () => new Set([t, ...step.ahead].map((x) => x.key)).size });
+  softStop = SD.startsDeferred(SOFT, { hard: HARD_END, times: RECENT, own: LANE.times.map((x) => x.ms), begun: LANE.begun, waiting: () => new Set([t, ...step.ahead].map((x) => x.key)).size });
   if (softStop) break;
   // A fronted start passed over is named once the ticket that took a local slot after it runs.
   for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
@@ -7591,7 +7591,7 @@ async function startHere(t, verdict) {
   // worker never does, so it runs on the pass's own login (a fix try already took it: taskPick).
   // The fallback order takes new coding work only: a round it picked that resumes later waits for Claude.
   if (pick.chain && resumed.stage && !(pick.go && t.login_moved?.to)) { sayWait('usage-reset', `${t.key}: resumes at Stage ${resumed.stage}, which waits for ${limitName(t.usage_paused?.type ?? USAGE_HOLD?.type)}; the fallback order takes new coding work only`); launch.end('usage_limit', { preflight: null, pre: null }); return; }
-  if (pick.codex && resumed.stage && !pick.moved) pick = reviewOf(CTX, pick);
+  if (pick.codex && resumed.stage && !pick.moved) pick = PL.reviewOf(CTX, pick);
   // A round asked for as a later stage that resumeRound sent back to Stage 0 is a fresh Codex build on a
   // Codex repo (stagePick): its login is that subscription's again, or it waits for it. One only its recorded provider (`own`) refuses waits alone, its slot given back, as does the pin's while new work has moved off it.
   const at = { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) }, own = LC.stageGate(CTX, CHAIN_IN.pin, t, pick, at);
@@ -7599,7 +7599,7 @@ async function startHere(t, verdict) {
   if (!pick) { launch.end(own?.kind === 'limit' ? 'usage_limit' : 'no_login', { preflight: null, pre: null }); if (!own) { CW.pinRefused(CTX, t); loginRefused.push(t.key); } if (own || PIN_MOVED) giveSlotBack(t); return; }
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
   // (limitPreflight).
-  const started = await limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
+  const started = await PL.limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); return; }
   // Held by its account's owner, or by the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
@@ -7677,7 +7677,7 @@ async function startHere(t, verdict) {
   const now = new Date().toISOString();
   const earlier = t.spawned_at ? null : firstSpawnFromLogs(STATE, t.key);
   const spawnedAt = earlier && Date.parse(earlier) < Date.parse(now) ? earlier : now;
-  const spawned = await startCall(CTX, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, wt, sid, briefPath], {
+  const spawned = await SL.startCall(CTX, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, wt, sid, briefPath], {
     cwd: MAIN,
     // AUTOPILOT_ATTEMPT: this launch's attempt (model-router-evidence.mjs), on the start's record and a
     // Codex build's exit and stop rows.
@@ -7705,7 +7705,7 @@ async function startHere(t, verdict) {
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(CTX, t, refreshed);
-  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the ${text ? 'text' : 'worker'}-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pre.haikuFallback ? ` (its preflight checks fell back from haiku: ${pre.haikuFallback})` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the ${text ? 'text' : 'worker'}-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pre.haikuFallback ? ` (its preflight checks fell back from haiku: ${pre.haikuFallback})` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${PL.preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
@@ -9138,7 +9138,7 @@ const cleanNow = new Set();
       'sweep-redo': (a) => (SOFT.defer('sweep rebuilds: each conflicting sweep PR waits for the next pass')
         ? { ok: false, reason: 'later', why: 'this pass is past its soft deadline' }
         : rebuildSweep({ path: a.worktree, base: DEFAULT_BRANCH, branch: a.branch, head: a.head, command: a.command, check: a.check,
-          scope: triageRec(a.key)?.files_in_scope ?? [], deadline: softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin, 0.9) })),
+          scope: triageRec(a.key)?.files_in_scope ?? [], deadline: SD.softDeadline(process.env[SD.PASS_LIMIT_ENV], performance.timeOrigin, 0.9) })),
     },
   });
   // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.
@@ -9179,7 +9179,7 @@ if (!DRY && !mergedReadsDeferred) {
   }));
   // What the outside reviewer found after desk's clean verdict on each merged PR, and the review checks
   // learned from it (review-misses.mjs).
-  out.push(...RM.missesStep(E.repoStateOf(STATE), { tickets: queue().tickets, gql: (q) => repoGql(q), run: (p) => RM.runModel(p, { refused: (login) => refusedOf(CTX, login) }), now: PASS_AT, repo: GH_REPO, ctx: { desk, external, clean } }));
+  out.push(...RM.missesStep(E.repoStateOf(STATE), { tickets: queue().tickets, gql: (q) => repoGql(q), run: (p) => RM.runModel(p, { refused: (login) => PL.refusedOf(CTX, login) }), now: PASS_AT, repo: GH_REPO, ctx: { desk, external, clean } }));
 }
 // A reply on review thread `id`, and its resolve: each -> { ok, why } (why: the last line gh printed).
 // Function declarations, so the fix tries step's handlers can call them as the module loads.
@@ -10401,9 +10401,9 @@ if (!DRY) {
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
     running: runningEnd.length, cloud_running: Object.values(qEnd.tickets).filter((t) => t.state === 'running' && runsInCloud(t)).length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length, free_slot: FREE_SLOT,
-    held: heldCounts({ collision: heldBack.length, unspawned: unspawnedKeys.length - priorityKeys.length - Object.keys(busyKeys).length, why: holdWhy, priority: priorityKeys.length, busy: Object.values(busyKeys) }),
+    held: PM.heldCounts({ collision: heldBack.length, unspawned: unspawnedKeys.length - priorityKeys.length - Object.keys(busyKeys).length, why: holdWhy, priority: priorityKeys.length, busy: Object.values(busyKeys) }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
-    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys, busy: busyKeys,
+    held_by: PM.heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys, busy: busyKeys,
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
@@ -10414,7 +10414,7 @@ if (!DRY) {
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
     // `started`: the starts this pass counted against its slots; `repair`, a red base's repair among them above a full cap, in its own slot (eligibility.mjs repairSlotDue) or one a base worker gave back (ticketsFor).
-    cap: effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts, repair: (EXPEDITE_SLOT?.repair && EXPEDITE_TOOK) || REPAIR_GIVEN ? 1 : 0 }),
+    cap: PM.effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts, repair: (EXPEDITE_SLOT?.repair && EXPEDITE_TOOK) || REPAIR_GIVEN ? 1 : 0 }),
     spawned: report.spawned.length,
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
@@ -10426,10 +10426,10 @@ if (!DRY) {
     ...ledgerRec,
     setup: setupTimes,
   };
-  const step = collisionStep({ streak: prevPass.collision_streak, warned: prevPass.collision_warned }, line);
+  const step = PM.collisionStep({ streak: prevPass.collision_streak, warned: prevPass.collision_warned }, line);
   // The warning carries the time it is written, not the pass's start: a check-in sent since the pass
   // began (this pass's own, above, or another repo's) has already read past PASS_AT.
-  if (step.warn) Object.assign(line, { warning: warningText(line, step.streak), warned_at: new Date().toISOString() });
+  if (step.warn) Object.assign(line, { warning: PM.warningText(line, step.streak), warned_at: new Date().toISOString() });
   if (placedSaid.length) {
     Object.assign(line, { queue_moves: placedSaid.map((m) => placedMoveRecord(m).line), moved_at: new Date().toISOString() });
   }
@@ -10441,8 +10441,8 @@ if (!DRY) {
     // Stamped as it is written, as the collision warning is, so a check-in sent since PASS_AT still lists it.
     if (stall.push) { push.push(stall.push); Object.assign(line, { stall_warning: stall.push.text, stall_warned_at: new Date().toISOString() }); }
   } catch (e) { lines.push(`stall sentinel: not run (${String(e?.message ?? e).split('\n')[0]})`); }
-  const wrote = appendMetrics(STATE, line);
-  if (!wrote.ok) lines.push(`metrics: this pass's metrics line was not written to ${metricsPath(STATE)} (${wrote.why})${line.queue_moves ? ', so the check-in digest will not list its placed-ticket moves' : ''}`);
+  const wrote = PM.appendMetrics(STATE, line);
+  if (!wrote.ok) lines.push(`metrics: this pass's metrics line was not written to ${PM.metricsPath(STATE)} (${wrote.why})${line.queue_moves ? ', so the check-in digest will not list its placed-ticket moves' : ''}`);
   else if (step.warn) lines.push(`collision warning (sent to the check-in digest): ${line.warning}`);
   // A warning whose line was not written was not given: the next pass gives it.
   collisionRec = { collision_streak: step.streak, collision_warned: step.warn && !wrote.ok ? false : step.warned };
